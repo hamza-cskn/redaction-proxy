@@ -3,12 +3,14 @@ package llm
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -241,4 +243,45 @@ func TestLegacyExemptDataStaysIdentical(t *testing.T) {
 	if !strings.Contains(got, thinking) || !strings.Contains(got, redacted) {
 		t.Fatalf("exempt blocks changed: %s", got)
 	}
+}
+
+// Ported from test/private-key-markers.test.mjs: one history with every
+// broken key shape. Restoring the client's text (legacy) is superseded by
+// D-21, so only the outbound properties are checked.
+func TestLegacyBrokenKeysInHistory(t *testing.T) {
+	pem := func(line string) string { return testkit.PEM(line) }
+	bodies := []string{testkit.Entropy(24, 101), testkit.Entropy(24, 102), testkit.Entropy(24, 103), testkit.Entropy(24, 104)}
+	broken := []string{
+		"please look at " + pem("BEGIN PRIVATE KEY") + "\n" + bodies[0],
+		bodies[1] + "\n" + pem("END RSA PRIVATE KEY") + "\nok",
+		"PuTTY-User-Key-File-3: ssh-rsa\n" + bodies[2],
+		pem("BEGIN EC PRIVATE KEY") + "\n" + bodies[3] + "\n" + pem("END RSA PRIVATE KEY"),
+	}
+	conversation := func(turns int) string {
+		roles := []string{"user", "assistant"}
+		var msgs jsontree.Array
+		for i, c := range broken {
+			msgs = append(msgs, jsontree.Obj("role", roles[i%2], "content", c))
+		}
+		for i := 1; i <= turns; i++ {
+			msgs = append(msgs, jsontree.Obj("role", "user", "content", fmt.Sprintf("turn %d", i)))
+		}
+		return testkit.Stringify(jsontree.Obj("model", "m", "max_tokens", 16, "messages", msgs))
+	}
+	keyHeader := regexp.MustCompile(`-----(?:BEGIN|END) (?:(?:[A-Z0-9]+ )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----|\bPuTTY-User-Key-File-\d+:`)
+
+	h := newHarness(t, jsonReply(okMessage))
+	for turn := 1; turn <= 3; turn++ {
+		if status, body := h.send(t, conversation(turn)); status != 200 {
+			t.Fatalf("turn %d: status %d (%s): broken keys must not block later turns", turn, status, body)
+		}
+	}
+	if len(h.up) != 3 {
+		t.Fatalf("%d of 3 turns forwarded", len(h.up))
+	}
+	out := h.surfaces()
+	if keyHeader.MatchString(out) {
+		t.Fatal("a private key header reached the upstream request or the logs")
+	}
+	testkit.AssertNoLeak(t, out, "upstream request or logs", bodies...)
 }

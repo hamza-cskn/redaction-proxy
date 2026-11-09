@@ -87,13 +87,34 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 			}
 		}
 		if len(v) >= partialMin && secretType(en.Type) {
-			for off := 0; off+partialChunk <= len(v); off += partialStep {
-				add(v[off:off+partialChunk], knownPat{entry: i, kind: kindPartial, off: off})
+			lo, hi := unarmored(v)
+			for off := lo; off+partialChunk <= hi; off += partialStep {
+				piece := v[off : off+partialChunk]
+				if strings.Index(v, piece) != strings.LastIndex(v, piece) {
+					continue // its place in v is ambiguous, so a match can't be extended
+				}
+				add(piece, knownPat{entry: i, kind: kindPartial, off: off})
 			}
 		}
 	}
 	k.ac = newAutomaton(strs)
 	return k
+}
+
+// unarmored returns the part of v that is secret material: a PEM block's
+// BEGIN and END lines are the same in every key, so pieces of them say
+// nothing about this value.
+func unarmored(v string) (lo, hi int) {
+	lo, hi = 0, len(v)
+	if strings.HasPrefix(v, "-----BEGIN ") {
+		if i := strings.Index(v[len("-----BEGIN "):], "-----"); i >= 0 {
+			lo = len("-----BEGIN ") + i + len("-----")
+		}
+	}
+	if i := strings.LastIndex(v, "-----END "); i >= lo {
+		hi = i
+	}
+	return lo, hi
 }
 
 func (k *knownSet) find(text string) []Finding {

@@ -249,3 +249,20 @@ func TestDERInBase64(t *testing.T) {
 		"blob="+enc(append([]byte{0x30, 0x82, 0x01, 0x00}, make([]byte, 40)...)),
 	)
 }
+
+// An unterminated certificate or public key block (a truncated print) is
+// redacted to the end of the text, like an unterminated private key.
+func TestUnterminatedPublicBlocks(t *testing.T) {
+	ne := engines(t)
+	body := testkit.Entropy(48, 3)
+	for _, c := range []formatCase{
+		{name: "unterminated certificate", text: "head\n" + testkit.PEM("BEGIN CERTIFICATE") + "\n" + body,
+			secrets: map[string]marker.Type{testkit.PEM("BEGIN CERTIFICATE") + "\n" + body: marker.Certificate}, keep: []string{"head\n"}},
+		{name: "unterminated public key", text: "pub: " + testkit.PEM("BEGIN PUBLIC KEY") + "\n" + body,
+			secrets: map[string]marker.Type{testkit.PEM("BEGIN PUBLIC KEY") + "\n" + body: marker.PublicKey}, keep: []string{"pub: "}},
+		{name: "terminated block keeps what follows", text: block(body, "CERTIFICATE") + "\nafter",
+			secrets: map[string]marker.Type{block(body, "CERTIFICATE"): marker.Certificate}, keep: []string{"\nafter"}},
+	} {
+		checkFormat(t, ne, c)
+	}
+}
