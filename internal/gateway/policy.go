@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -29,6 +30,8 @@ type PolicyConfig struct {
 	Mode        Mode     `json:"mode"`
 	Allow       []string `json:"allow"`
 	Passthrough []string `json:"passthrough"` // TLS not decrypted: pinned or embedded roots (D-44)
+	Registries  []string `json:"registries"`  // public package registries besides the built-in ones (§11)
+	DataHosts   []string `json:"data_hosts"`  // hosts that hold your data: unscannable responses are blocked (§11)
 }
 
 // Policy decides where connections may go.
@@ -37,6 +40,8 @@ type Policy struct {
 	allow       []allowRule
 	passthrough []*regexp.Regexp
 	public      []*regexp.Regexp
+	registries  []*regexp.Regexp
+	dataHosts   []*regexp.Regexp
 }
 
 type allowRule struct {
@@ -64,9 +69,20 @@ var publicSurface = mustPatterns(
 	"transfer.sh", "file.io", "0x0.st",
 )
 
+// publicRegistries serve public packages: their archives pass unscanned (§11).
+var publicRegistries = mustPatterns(
+	"registry.npmjs.org", "registry.yarnpkg.com", "files.pythonhosted.org", "pypi.org",
+	"proxy.golang.org", "sum.golang.org", "crates.io", "static.crates.io", "index.crates.io",
+	"rubygems.org", "*.rubygems.org", "repo.maven.apache.org", "repo1.maven.org", "plugins.gradle.org",
+	"registry-1.docker.io", "production.cloudflare.docker.com", "auth.docker.io",
+	"deb.debian.org", "security.debian.org", "archive.ubuntu.com", "security.ubuntu.com",
+	"ports.ubuntu.com", "dl-cdn.alpinelinux.org", "packages.microsoft.com", "nuget.org", "api.nuget.org",
+	"repo.anaconda.com", "conda.anaconda.org", "pkg.go.dev", "hex.pm", "repo.hex.pm", "packagist.org", "repo.packagist.org",
+)
+
 // ParsePolicy validates a policy.
 func ParsePolicy(c PolicyConfig) (*Policy, error) {
-	p := &Policy{Mode: c.Mode, public: publicSurface}
+	p := &Policy{Mode: c.Mode, public: publicSurface, registries: slices.Clone(publicRegistries)}
 	switch p.Mode {
 	case "":
 		p.Mode = ModeDefault
@@ -81,12 +97,17 @@ func ParsePolicy(c PolicyConfig) (*Policy, error) {
 		}
 		p.allow = append(p.allow, r)
 	}
-	for _, e := range c.Passthrough {
-		re, err := hostPattern(e)
-		if err != nil {
-			return nil, err
+	for _, list := range []struct {
+		in  []string
+		out *[]*regexp.Regexp
+	}{{c.Passthrough, &p.passthrough}, {c.Registries, &p.registries}, {c.DataHosts, &p.dataHosts}} {
+		for _, e := range list.in {
+			re, err := hostPattern(e)
+			if err != nil {
+				return nil, err
+			}
+			*list.out = append(*list.out, re)
 		}
-		p.passthrough = append(p.passthrough, re)
 	}
 	return p, nil
 }
@@ -228,6 +249,12 @@ func containsPort(ps []uint16, p uint16) bool {
 
 // Passthrough reports whether TLS to host is tunneled undecrypted (D-44).
 func (p *Policy) Passthrough(host string) bool { return matchAny(p.passthrough, normHost(host)) }
+
+// Registry reports whether host is a public package registry (§11).
+func (p *Policy) Registry(host string) bool { return matchAny(p.registries, normHost(host)) }
+
+// DataHost reports whether host holds the user's data (§11).
+func (p *Policy) DataHost(host string) bool { return matchAny(p.dataHosts, normHost(host)) }
 
 // PublicSurface reports whether host is on the built-in list of services
 // with public surfaces (§6).

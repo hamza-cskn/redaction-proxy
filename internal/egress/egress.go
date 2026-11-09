@@ -40,6 +40,8 @@ type Config struct {
 	UpstreamRoots *x509.CertPool // nil: the system roots
 	BodyLimit     int64          // largest request body accepted; default 64 MiB
 	BufferLimit   int            // text responses up to this size are redacted whole; default 8 MiB
+	ArchiveLimit  int64          // archives up to this size are decompressed and scanned; default 64 MiB
+	InflateLimit  int64          // bytes one archive may decompress to; default 1 GiB
 	Log           *slog.Logger
 }
 
@@ -53,6 +55,12 @@ func New(cfg Config) *Egress {
 	}
 	if cfg.BufferLimit <= 0 {
 		cfg.BufferLimit = 8 << 20
+	}
+	if cfg.ArchiveLimit <= 0 {
+		cfg.ArchiveLimit = 64 << 20
+	}
+	if cfg.InflateLimit <= 0 {
+		cfg.InflateLimit = 1 << 30
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()

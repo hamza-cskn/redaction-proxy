@@ -90,3 +90,25 @@ func TestParsePolicyRejects(t *testing.T) {
 		t.Error("unknown mode accepted")
 	}
 }
+
+func TestRegistriesAndDataHosts(t *testing.T) {
+	p, err := ParsePolicy(PolicyConfig{Registries: []string{"artifacts.corp.example"}, DataHosts: []string{"*.s3.amazonaws.com", "db.internal"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"registry.npmjs.org", "files.pythonhosted.org", "proxy.golang.org", "static.crates.io",
+		"repo.maven.apache.org", "registry-1.docker.io", "deb.debian.org", "artifacts.corp.example"} {
+		if !p.Registry(h) {
+			t.Errorf("%s is not a registry", h)
+		}
+	}
+	if p.Registry("api.github.com") || p.Registry("example.com") {
+		t.Error("ordinary host treated as a public registry")
+	}
+	if !p.DataHost("backups.s3.amazonaws.com") || !p.DataHost("db.internal") || p.DataHost("example.com") {
+		t.Error("data host matching wrong")
+	}
+	if _, err := ParsePolicy(PolicyConfig{DataHosts: []string{"*"}}); err == nil {
+		t.Error("bad data host pattern accepted")
+	}
+}
