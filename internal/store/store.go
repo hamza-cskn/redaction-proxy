@@ -1,0 +1,316 @@
+// Package store is the persistent marker store (design §4.1): the
+// marker↔value mapping, encrypted on disk with AES-256-GCM.
+package store
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"sync"
+	"time"
+
+	"redactproxy/internal/marker"
+)
+
+// Source says where a value was first seen.
+type Source string
+
+const (
+	SourceFile     Source = "file"     // pre-session scrub of files and env vars
+	SourceSandbox  Source = "sandbox"  // sandbox output seen on the LLM path
+	SourceResponse Source = "response" // a response from a host (Anthropic or a third party)
+)
+
+// Origin describes one observation of a value. It never holds the value.
+type Origin struct {
+	Source    Source
+	Ref       string // file path or host
+	InSandbox bool   // the sandbox holds the real value (D-77)
+	Rule      string // the detection rule that found it
+}
+
+// Entry is one marker↔value mapping.
+type Entry struct {
+	ID         string      `json:"id"`
+	Type       marker.Type `json:"type"`
+	Value      string      `json:"value"`
+	Source     Source      `json:"source"`
+	Ref        string      `json:"ref,omitempty"`
+	Rule       string      `json:"rule,omitempty"`
+	InSandbox  bool        `json:"in_sandbox"`
+	Containers []string    `json:"containers"`
+	Created    time.Time   `json:"created"`
+}
+
+// Marker returns the entry's marker.
+func (e Entry) Marker() string { return marker.Format(e.Type, e.ID) }
+
+// Store holds every registered value. It is safe for concurrent use.
+type Store struct {
+	mu        sync.RWMutex
+	path      string
+	aead      cipher.AEAD
+	minter    *marker.Minter
+	container string
+	byID      map[string]*Entry
+	relayed   map[[32]byte]struct{} // hashes of signed or opaque content relayed from Anthropic (D-81)
+	version   uint64
+	dirty     bool
+}
+
+const fileMagic = "RPSTORE1"
+
+// Open loads or creates the store at path. masterKey (32 bytes, from the host
+// keychain via the launcher) derives the file encryption key and the marker
+// HMAC key. containerID is the launcher-assigned ID of the container this
+// proxy serves (D-57, D-76).
+func Open(path string, masterKey []byte, containerID string) (*Store, error) {
+	if len(masterKey) != 32 {
+		return nil, errors.New("store: master key must be 32 bytes")
+	}
+	if containerID == "" {
+		return nil, errors.New("store: container ID required")
+	}
+	encKey, err := hkdf.Key(sha256.New, masterKey, nil, "redactproxy store encryption v1", 32)
+	if err != nil {
+		return nil, err
+	}
+	idKey, err := hkdf.Key(sha256.New, masterKey, nil, "redactproxy marker id v1", 32)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(encKey)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	minter, err := marker.NewMinter(idKey)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{path: path, aead: aead, minter: minter, container: containerID, byID: map[string]*Entry{}, relayed: map[[32]byte]struct{}{}, version: 1}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) load() error {
+	data, err := os.ReadFile(s.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("store: read: %w", err)
+	}
+	ns := s.aead.NonceSize()
+	if len(data) < len(fileMagic)+ns || string(data[:len(fileMagic)]) != fileMagic {
+		return errors.New("store: not a store file")
+	}
+	nonce := data[len(fileMagic) : len(fileMagic)+ns]
+	plain, err := s.aead.Open(nil, nonce, data[len(fileMagic)+ns:], []byte(fileMagic))
+	if err != nil {
+		return errors.New("store: decryption failed (wrong key or corrupted file)")
+	}
+	var c contents
+	if err := json.Unmarshal(plain, &c); err != nil {
+		return errors.New("store: corrupted contents")
+	}
+	for _, e := range c.Entries {
+		s.byID[e.ID] = e
+	}
+	for _, h := range c.Relayed {
+		b, err := hex.DecodeString(h)
+		if err != nil || len(b) != 32 {
+			return errors.New("store: corrupted contents")
+		}
+		s.relayed[[32]byte(b)] = struct{}{}
+	}
+	return nil
+}
+
+// contents is the store file's plaintext.
+type contents struct {
+	Entries []*Entry `json:"entries"`
+	Relayed []string `json:"relayed,omitempty"` // hex SHA-256 hashes
+}
+
+// Register records an observation of value with type t and returns its
+// marker. A value keeps the type of its first registration, so its marker
+// never changes.
+func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) {
+	if value == "" {
+		return "", errors.New("store: empty value")
+	}
+	if !t.Valid() {
+		return "", fmt.Errorf("store: invalid type %q", t)
+	}
+	id := s.minter.ID(value)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e, ok := s.byID[id]; ok {
+		if e.Value != value {
+			return "", errors.New("store: marker ID collision")
+		}
+		if o.InSandbox && !e.InSandbox {
+			e.InSandbox = true
+			s.dirty = true
+		}
+		if !slices.Contains(e.Containers, s.container) {
+			e.Containers = append(e.Containers, s.container)
+			s.dirty = true
+		}
+		return e.Marker(), nil
+	}
+	e := &Entry{
+		ID: id, Type: t, Value: value,
+		Source: o.Source, Ref: o.Ref, Rule: o.Rule, InSandbox: o.InSandbox,
+		Containers: []string{s.container}, Created: time.Now().UTC(),
+	}
+	s.byID[id] = e
+	s.version++
+	s.dirty = true
+	return e.Marker(), nil
+}
+
+// Lookup returns the entry for a marker ID, in any container's scope.
+func (s *Store) Lookup(id string) (Entry, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	e, ok := s.byID[id]
+	if !ok {
+		return Entry{}, false
+	}
+	c := *e
+	c.Containers = slices.Clone(e.Containers)
+	return c, true
+}
+
+// Registered reports whether id belongs to a registered marker. Only
+// registered markers are exempt from detection (D-80).
+func (s *Store) Registered(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.byID[id]
+	return ok
+}
+
+// AddRelayed records the hash of signed or opaque content (a thinking block,
+// an encrypted server-tool result) that the proxy relayed from Anthropic.
+// Only such content goes back to Anthropic unscanned (D-81).
+func (s *Store) AddRelayed(h [32]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.relayed[h]; !ok {
+		s.relayed[h] = struct{}{}
+		s.dirty = true
+	}
+}
+
+// Relayed reports whether the proxy relayed content with hash h from Anthropic.
+func (s *Store) Relayed(h [32]byte) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.relayed[h]
+	return ok
+}
+
+// Version changes whenever a new value is registered (D-71).
+func (s *Store) Version() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.version
+}
+
+// Entries returns a copy of every entry.
+func (s *Store) Entries() []Entry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Entry, 0, len(s.byID))
+	for _, e := range s.byID {
+		c := *e
+		c.Containers = slices.Clone(e.Containers)
+		out = append(out, c)
+	}
+	return out
+}
+
+// ContainerID returns the ID of the container this store serves.
+func (s *Store) ContainerID() string { return s.container }
+
+// Flush writes the store to disk if it changed. The write is atomic.
+func (s *Store) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.dirty {
+		return nil
+	}
+	entries := make([]*Entry, 0, len(s.byID))
+	for _, e := range s.byID {
+		entries = append(entries, e)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	relayed := make([]string, 0, len(s.relayed))
+	for h := range s.relayed {
+		relayed = append(relayed, hex.EncodeToString(h[:]))
+	}
+	sort.Strings(relayed)
+	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed})
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, s.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	out := append([]byte(fileMagic), nonce...)
+	out = s.aead.Seal(out, nonce, plain, []byte(fileMagic))
+	if err := writeAtomic(s.path, out); err != nil {
+		return fmt.Errorf("store: write: %w", err)
+	}
+	s.dirty = false
+	return nil
+}
+
+func writeAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".store-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // no-op after a successful rename
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
