@@ -66,11 +66,12 @@ func re(s string) *regexp.Regexp { return regexp.MustCompile(s) }
 func builtinRules() []rule {
 	return []rule{
 		// Private keys are found by privateKeys (keys.go), URL passwords by
-		// urlPasswords (url.go). Public keys and certificates are secrets too (D-02).
+		// urlPasswords (url.go). Public keys and certificates are secrets too
+		// (D-02); an unterminated block runs to the end of the text.
 		{name: "certificate", typ: marker.Certificate, prio: 100, keywords: []string{"certificate"},
-			re: re(`-----BEGIN (?:TRUSTED |X509 |NEW )?CERTIFICATE(?: REQUEST)?-----[\s\S]*?-----END (?:TRUSTED |X509 |NEW )?CERTIFICATE(?: REQUEST)?-----`)},
+			re: re(`-----BEGIN (?:TRUSTED |X509 |NEW )?CERTIFICATE(?: REQUEST)?-----[\s\S]*?(?:-----END (?:TRUSTED |X509 |NEW )?CERTIFICATE(?: REQUEST)?-----|\z)`)},
 		{name: "public-key", typ: marker.PublicKey, prio: 100, keywords: []string{"public key"},
-			re: re(`-----BEGIN (?:RSA |EC |DSA |PGP )?PUBLIC KEY(?: BLOCK)?-----[\s\S]*?-----END (?:RSA |EC |DSA |PGP )?PUBLIC KEY(?: BLOCK)?-----`)},
+			re: re(`-----BEGIN (?:RSA |EC |DSA |PGP )?PUBLIC KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:RSA |EC |DSA |PGP )?PUBLIC KEY(?: BLOCK)?-----|\z)`)},
 		{name: "ssh-public-key", typ: marker.PublicKey, prio: 95, keywords: []string{"ssh-", "ecdsa-"},
 			re: re(`\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) AAAA[0-9A-Za-z+/]{20,}={0,3}`)},
 
