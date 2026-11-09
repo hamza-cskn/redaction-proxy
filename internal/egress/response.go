@@ -37,18 +37,20 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	}
 	br := bufio.NewReaderSize(resp.Body, 4096)
 	head, _ := br.Peek(512)
-	text := isText(resp.Header.Get("Content-Type"), head)
-	if text {
-		// Redacting may change the length.
-		w.Header().Del("Content-Length")
-	} else if resp.ContentLength >= 0 {
-		w.Header().Set("Content-Length", itoa(resp.ContentLength))
-	}
-	w.WriteHeader(resp.StatusCode)
+	ct := resp.Header.Get("Content-Type")
 	var err error
-	if text {
-		err = h.relayText(w, br, o, resp.Header.Get("Content-Type"))
-	} else {
+	switch {
+	case isText(ct, head):
+		w.Header().Del("Content-Length") // redacting may change the length
+		w.WriteHeader(resp.StatusCode)
+		err = h.relayText(w, br, o, ct)
+	case isArchive(ct, head) && !e.cfg.Policy.Registry(h.d.Host):
+		err = h.relayArchive(w, resp, br)
+	default:
+		// Public registries' archives, and other binaries, stream through
+		// the known-value scan on their raw bytes.
+		setLength(w, resp)
+		w.WriteHeader(resp.StatusCode)
 		err = h.relayBinary(w, br)
 	}
 	if e.cfg.Store != nil {
@@ -56,10 +58,16 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 			e.cfg.Log.Error("marker store flush failed", "err", ferr)
 		}
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errRefused) {
 		// The status is out: cut the connection so the client sees a broken
 		// response rather than a complete one.
 		panic(http.ErrAbortHandler)
+	}
+}
+
+func setLength(w http.ResponseWriter, resp *http.Response) {
+	if resp.ContentLength >= 0 {
+		w.Header().Set("Content-Length", itoa(resp.ContentLength))
 	}
 }
 
