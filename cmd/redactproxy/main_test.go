@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -173,5 +174,54 @@ func TestUnpackCommand(t *testing.T) {
 	}
 	if err := unpackCmd([]string{"zip"}, strings.NewReader("not a zip"), io.Discard); err == nil {
 		t.Error("garbage accepted")
+	}
+}
+
+// The launcher runs "redactproxy scrub" before a session (§9): scrubbed
+// copies go to the overlay, the manifest says where they belong, and the
+// store holds the values.
+func TestScrubCommand(t *testing.T) {
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "ws")
+	os.MkdirAll(ws, 0o755)
+	token := "ghp_" + strings.Repeat("Ab3", 12)
+	os.WriteFile(filepath.Join(ws, ".env"), []byte("GITHUB_TOKEN="+token+"\n"), 0o600)
+	os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\n"), 0o644)
+	awsSecret := "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYzQ9xK3vT1pLm" // shaped like a real one: 40 random characters
+	creds := write(t, dir, "aws-credentials", "[default]\naws_secret_access_key = "+awsSecret+"\n")
+	envIn := write(t, dir, "agent.env", "GITHUB_TOKEN="+token+"\nPATH=/usr/bin\n")
+	keyFile := write(t, dir, "store.key", strings.Repeat("ef", 32))
+	overlay, manifest, envOut := filepath.Join(dir, "overlay"), filepath.Join(dir, "manifest.json"), filepath.Join(dir, "agent.scrubbed.env")
+	err := scrubCmd([]string{"-store", filepath.Join(dir, "store.bin"), "-store-key-file", keyFile, "-container-id", "c1",
+		"-workspace", ws, "-overlay", overlay, "-env-file", envIn, "-env-out", envOut, "-mount", creds, "-manifest", manifest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Workspace []string          `json:"workspace"`
+		Mounts    map[string]string `json:"mounts"`
+	}
+	b, _ := os.ReadFile(manifest)
+	if err := json.Unmarshal(b, &m); err != nil || len(m.Workspace) != 1 || m.Workspace[0] != ".env" || len(m.Mounts) != 1 {
+		t.Fatalf("manifest %s: %v", b, err)
+	}
+	scrubbedEnv, _ := os.ReadFile(filepath.Join(overlay, "workspace", ".env"))
+	scrubbedCreds, _ := os.ReadFile(m.Mounts[creds])
+	agentEnv, _ := os.ReadFile(envOut)
+	for name, b := range map[string][]byte{"workspace .env": scrubbedEnv, "mounted credentials": scrubbedCreds, "agent env": agentEnv} {
+		if len(b) == 0 || strings.Contains(string(b), token) || strings.Contains(string(b), awsSecret) || !strings.Contains(string(b), "__redacted_") {
+			t.Errorf("%s: %q", name, b)
+		}
+	}
+	if !strings.Contains(string(agentEnv), "PATH=/usr/bin") {
+		t.Errorf("agent env lost PATH: %q", agentEnv)
+	}
+	if orig, _ := os.ReadFile(filepath.Join(ws, ".env")); !strings.Contains(string(orig), token) {
+		t.Fatal("the workspace was changed in place")
+	}
+	key, _ := hex.DecodeString(strings.Repeat("ef", 32))
+	st, _ := store.Open(filepath.Join(dir, "store.bin"), key, "c1")
+	if len(st.Entries()) < 2 {
+		t.Fatalf("store holds %d values", len(st.Entries()))
 	}
 }
