@@ -31,7 +31,9 @@ type gitWorld struct {
 	fwd    string // host:port git connects to
 }
 
-func newGitWorld(t *testing.T) *gitWorld {
+func newGitWorld(t *testing.T) *gitWorld { return newGitWorldWith(t, nil) }
+
+func newGitWorldWith(t *testing.T, tweak func(*Config)) *gitWorld {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -44,7 +46,7 @@ func newGitWorld(t *testing.T) *gitWorld {
 	if _, err := os.Stat(backend); err != nil {
 		t.Skip("git-http-backend not installed")
 	}
-	w := newWorld(t, allowAll, nil)
+	w := newWorld(t, allowAll, tweak)
 	g := &gitWorld{world: w}
 	root := t.TempDir()
 	g.remote = filepath.Join(root, "repo.git")

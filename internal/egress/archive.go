@@ -1,13 +1,15 @@
 package egress
 
 import (
-	"archive/zip"
 	"bytes"
-	"compress/gzip"
+	"context"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+
+	"redactproxy/internal/detect"
+	"redactproxy/internal/unpack"
 )
 
 // errRefused: the response was refused with a status, nothing to cut.
@@ -41,7 +43,7 @@ func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.
 		w.WriteHeader(resp.StatusCode)
 		return h.relayBinary(w, io.MultiReader(bytes.NewReader(buf), r))
 	}
-	if err := h.scanArchive(buf); err != nil {
+	if err := h.scanArchive(resp.Request.Context(), buf); err != nil {
 		reason := "archive could not be scanned"
 		if errors.Is(err, errKnownValue) {
 			reason = "archive holds a value the sandbox must not receive"
@@ -55,55 +57,25 @@ func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.
 	return err
 }
 
-var errInflate = errors.New("egress: archive decompresses past the limit")
-
 // scanArchive looks for known values in an archive's decompressed
-// contents: every member of a gzip stream (a tarball's files sit in it
-// uncompressed) or every file of a zip.
-func (h *handler) scanArchive(buf []byte) error {
-	budget := h.e.cfg.InflateLimit
-	scan := func(r io.Reader) error {
-		s := h.e.cfg.Engine.NewKnownScanner()
-		chunk := make([]byte, 32<<10)
-		for {
-			n, err := r.Read(chunk)
-			if budget -= int64(n); budget < 0 {
-				return errInflate
-			}
-			if hit := s.Write(chunk[:n]); hit != nil {
-				h.e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
-					"host_sha256", hashed(h.d.Host), "in", "archive")
-				return errKnownValue
-			}
-			if err == io.EOF {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-		}
-	}
+// contents: a gzip stream (a tarball's files sit in it uncompressed) or
+// every file of a zip, each with its own scanner.
+func (h *handler) scanArchive(ctx context.Context, buf []byte) error {
+	kind := unpack.KindZip
 	if bytes.HasPrefix(buf, []byte{0x1f, 0x8b}) {
-		zr, err := gzip.NewReader(bytes.NewReader(buf))
-		if err != nil {
-			return err
-		}
-		return scan(zr)
+		kind = unpack.KindGzip
 	}
-	zr, err := zip.NewReader(bytes.NewReader(buf), int64(len(buf)))
-	if err != nil {
-		return err
-	}
-	for _, f := range zr.File {
-		rc, err := f.Open()
-		if err != nil {
-			return err
+	var s *detect.KnownScanner
+	cur := -1
+	return h.e.unpack(ctx, kind, buf, func(c unpack.Chunk) error {
+		if c.Member != cur {
+			s, cur = h.e.cfg.Engine.NewKnownScanner(), c.Member
 		}
-		err = scan(rc)
-		rc.Close()
-		if err != nil {
-			return err
+		if hit := s.Write(c.Data); hit != nil {
+			h.e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
+				"host_sha256", hashed(h.d.Host), "in", "archive")
+			return errKnownValue
 		}
-	}
-	return nil
+		return nil
+	})
 }
