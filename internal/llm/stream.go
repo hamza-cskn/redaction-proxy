@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
@@ -18,12 +17,6 @@ import (
 // hold-back window; a tool call's input is held until the block ends and is
 // then redacted as JSON; thinking blocks pass untouched (D-70) and are
 // recorded as relayed (D-81).
-
-const (
-	holdBack   = 64       // bytes of text always held back
-	contextLen = 256      // text already sent on, kept as detection context
-	maxPending = 64 << 10 // longest text held back waiting for a word to end
-)
 
 var errBadEvent = errors.New("llm: malformed stream event")
 
@@ -39,11 +32,10 @@ const (
 )
 
 type blockState struct {
-	kind    blockKind
-	pending string          // text not yet sent on
-	sent    string          // tail of the original text already sent on
-	input   strings.Builder // tool input JSON, or thinking text
-	sig     strings.Builder // thinking signature
+	kind  blockKind
+	text  *detect.TextStream // text blocks: redacted with a hold-back window
+	input strings.Builder    // tool input JSON, or thinking text
+	sig   strings.Builder    // thinking signature
 }
 
 type streamRedactor struct {
@@ -156,18 +148,26 @@ func (s *streamRedactor) start(name, data string, obj jsontree.Object) ([]sseEve
 	cb := obj.Object("content_block")
 	switch cb.String("type") {
 	case "text":
-		st := &blockState{kind: blockText}
+		st := &blockState{kind: blockText, text: s.h.engine.NewTextStream(detect.ProfileDefault, s.w.origin)}
 		s.blocks[idx] = st
-		if t := cb.String("text"); t != "" {
-			// Text in the start event is held back like a delta.
-			st.pending = t
-			b, err := jsontree.Encode(obj.With("content_block", cb.With("text", "")))
-			if err != nil {
-				return nil, err
-			}
-			data = string(b)
+		t := cb.String("text")
+		if t == "" {
+			return []sseEvent{{name, data}}, nil
 		}
-		return []sseEvent{{name, data}}, nil
+		// Text in the start event is held back like a delta.
+		b, err := jsontree.Encode(obj.With("content_block", cb.With("text", "")))
+		if err != nil {
+			return nil, err
+		}
+		out := []sseEvent{{name, string(b)}}
+		text, err := st.text.Write(t)
+		if err != nil {
+			return nil, err
+		}
+		if text != "" {
+			out = append(out, textDelta(idx, text))
+		}
+		return out, nil
 	case "thinking":
 		st := &blockState{kind: blockThinking}
 		st.input.WriteString(cb.String("thinking"))
@@ -202,8 +202,7 @@ func (s *streamRedactor) delta(name, data string, obj jsontree.Object) ([]sseEve
 		return []sseEvent{{name, data}}, nil // D-70
 	case "text_delta":
 		if st != nil && st.kind == blockText {
-			st.pending += d.String("text")
-			text, err := s.drain(st, false)
+			text, err := st.text.Write(d.String("text"))
 			if err != nil || text == "" {
 				return nil, err
 			}
@@ -229,7 +228,7 @@ func (s *streamRedactor) stop(name, data string, obj jsontree.Object) ([]sseEven
 	if st != nil {
 		switch st.kind {
 		case blockText:
-			text, err := s.drain(st, true)
+			text, err := st.text.Close()
 			if err != nil {
 				return nil, err
 			}
@@ -249,69 +248,6 @@ func (s *streamRedactor) stop(name, data string, obj jsontree.Object) ([]sseEven
 		}
 	}
 	return append(out, sseEvent{name, data}), nil
-}
-
-// drain redacts and returns the part of the pending text that can be sent
-// on. A value is never split: the cut moves before any finding crossing it.
-func (s *streamRedactor) drain(st *blockState, final bool) (string, error) {
-	p := st.pending
-	cut := len(p)
-	if !final {
-		if cut = safeCut(p); cut > 0 {
-			for _, f := range s.h.engine.Scan(st.sent+p, detect.ProfileDefault) {
-				fs, fe := f.Start-len(st.sent), f.End-len(st.sent)
-				if fs < cut && fe > cut {
-					cut = max(0, fs)
-				}
-			}
-		}
-	}
-	if cut <= 0 {
-		return "", nil
-	}
-	chunk := p[:cut]
-	res, err := s.h.engine.RedactAfter(st.sent, chunk, detect.ProfileDefault, s.w.origin)
-	if err != nil {
-		return "", err
-	}
-	st.pending = p[cut:]
-	st.sent = tail(st.sent+chunk, contextLen)
-	return res.Text, nil
-}
-
-// safeCut returns how much pending text may be sent: all but the last
-// holdBack bytes, never inside a word (values are runs of non-space
-// characters) and never inside an unfinished PEM block.
-func safeCut(p string) int {
-	cut := len(p) - holdBack
-	if cut <= 0 {
-		return 0
-	}
-	if i := strings.LastIndexAny(p[:cut], " \t\r\n"); i >= 0 {
-		cut = i + 1
-	} else if len(p) < maxPending {
-		return 0
-	}
-	if i := strings.LastIndex(p, "-----BEGIN"); i >= 0 && i < cut && !strings.Contains(p[i:], "-----END") && len(p) < maxPending {
-		cut = i
-	}
-	for cut > 0 && cut < len(p) && !utf8.RuneStart(p[cut]) {
-		cut--
-	}
-	return cut
-}
-
-func tail(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	t := s[len(s)-n:]
-	for i := 0; i < len(t); i++ {
-		if utf8.RuneStart(t[i]) {
-			return t[i:]
-		}
-	}
-	return ""
 }
 
 // toolInput redacts a tool call's complete input JSON.
