@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"redactproxy/internal/app"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/netutil"
+	"redactproxy/internal/store"
 )
 
 func main() {
@@ -42,6 +44,9 @@ type addrs struct {
 }
 
 func run(log *slog.Logger, args []string) error {
+	if len(args) > 0 && args[0] == "approvals" {
+		return approvalsCmd(args[1:], os.Stdout)
+	}
 	cfg, at, err := parse(log, args)
 	if err != nil {
 		return err
@@ -172,6 +177,61 @@ func readPolicy(path string) (*gateway.Policy, error) {
 		return nil, fmt.Errorf("-policy-file: %w", err)
 	}
 	return gateway.ParsePolicy(pc)
+}
+
+// approvalsCmd lists and decides the de-redactions the gateway blocked and
+// queued (§8). It runs between sessions, when the proxy isn't using the
+// store. Usage: redactproxy approvals [flags] list | approve N | deny N
+func approvalsCmd(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("approvals", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	storePath := fs.String("store", "/var/lib/redactproxy/store.bin", "marker store file")
+	storeKeyFile := fs.String("store-key-file", "", "file holding the store key as 64 hex characters")
+	containerID := fs.String("container-id", "", "launcher-assigned ID of the agent container")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	keyHex, err := readSecret(*storeKeyFile, "store-key-file")
+	if err != nil {
+		return err
+	}
+	key, err := hex.DecodeString(keyHex)
+	if err != nil || len(key) != 32 {
+		return errors.New("-store-key-file must hold 64 hex characters")
+	}
+	st, err := store.Open(*storePath, key, *containerID)
+	if err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) == 0 {
+		return errors.New("usage: approvals list | approve N | deny N")
+	}
+	switch rest[0] {
+	case "list":
+		for i, a := range st.Pending() {
+			fmt.Fprintf(out, "%d\t%s\t%s\tsource=%s rule=%s\thost=%s field=%s\tseen=%d last=%s\t%s\n",
+				i, a.Type, a.ID, a.Source, a.Rule, a.Host, a.Position, a.Count, a.Last.Format(time.RFC3339), a.Reason)
+		}
+		return nil
+	case "approve", "deny":
+		if len(rest) != 2 {
+			return errors.New("usage: approvals " + rest[0] + " N")
+		}
+		n, err := strconv.Atoi(rest[1])
+		if err != nil {
+			return fmt.Errorf("not a request number: %q", rest[1])
+		}
+		if err := st.Decide(n, rest[0] == "approve"); err != nil {
+			return err
+		}
+		if err := st.Flush(); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s request %d\n", map[string]string{"approve": "approved", "deny": "denied"}[rest[0]], n)
+		return nil
+	}
+	return errors.New("usage: approvals list | approve N | deny N")
 }
 
 // readSecret reads a one-line secret file. The value is never logged.

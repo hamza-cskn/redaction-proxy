@@ -65,6 +65,8 @@ type Store struct {
 	container string
 	byID      map[string]*Entry
 	relayed   map[[32]byte]struct{} // hashes of signed or opaque content relayed from Anthropic (D-81)
+	pending   []Approval            // blocked de-redactions waiting for a decision (§8)
+	approved  []Approval
 	version   uint64
 	dirty     bool
 }
@@ -133,6 +135,7 @@ func (s *Store) load() error {
 	for _, e := range c.Entries {
 		s.byID[e.ID] = e
 	}
+	s.pending, s.approved = c.Pending, c.Approved
 	for _, h := range c.Relayed {
 		b, err := hex.DecodeString(h)
 		if err != nil || len(b) != 32 {
@@ -145,8 +148,89 @@ func (s *Store) load() error {
 
 // contents is the store file's plaintext.
 type contents struct {
-	Entries []*Entry `json:"entries"`
-	Relayed []string `json:"relayed,omitempty"` // hex SHA-256 hashes
+	Entries  []*Entry   `json:"entries"`
+	Relayed  []string   `json:"relayed,omitempty"` // hex SHA-256 hashes
+	Pending  []Approval `json:"pending,omitempty"`
+	Approved []Approval `json:"approved,omitempty"`
+}
+
+// Approval is a blocked de-redaction waiting for, or given, the user's
+// approval (§8). It holds only facts — the value's type, source and rule,
+// the destination and the field — never text the agent wrote.
+type Approval struct {
+	ID       string      `json:"id"` // marker ID
+	Type     marker.Type `json:"type"`
+	Source   Source      `json:"source"`
+	Rule     string      `json:"rule,omitempty"`
+	Host     string      `json:"host"`
+	Position string      `json:"position"`
+	Reason   string      `json:"reason,omitempty"`
+	Count    int         `json:"count"`
+	First    time.Time   `json:"first"`
+	Last     time.Time   `json:"last"`
+}
+
+func (a Approval) same(b Approval) bool {
+	return a.ID == b.ID && a.Host == b.Host && a.Position == b.Position
+}
+
+// Queue records a blocked de-redaction for approval. The value's facts come
+// from its entry; a request already pending is counted, not repeated.
+func (s *Store) Queue(a Approval) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	for i := range s.pending {
+		if s.pending[i].same(a) {
+			s.pending[i].Count++
+			s.pending[i].Last = now
+			s.dirty = true
+			return
+		}
+	}
+	if e, ok := s.byID[a.ID]; ok {
+		a.Type, a.Source, a.Rule = e.Type, e.Source, e.Rule
+	}
+	a.Count, a.First, a.Last = 1, now, now
+	s.pending = append(s.pending, a)
+	s.dirty = true
+}
+
+// Pending returns the requests waiting for a decision.
+func (s *Store) Pending() []Approval {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.pending)
+}
+
+// Decide approves or denies pending request i. An approval persists; a
+// denial only removes the request, which is queued again if it recurs.
+func (s *Store) Decide(i int, approve bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i < 0 || i >= len(s.pending) {
+		return fmt.Errorf("store: no pending request %d", i)
+	}
+	if approve {
+		s.approved = append(s.approved, s.pending[i])
+	}
+	s.pending = slices.Delete(s.pending, i, i+1)
+	s.dirty = true
+	return nil
+}
+
+// Approved reports whether the user approved de-redacting the value with
+// this marker ID to host at position.
+func (s *Store) Approved(id, host, position string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	want := Approval{ID: id, Host: host, Position: position}
+	for _, a := range s.approved {
+		if a.same(want) {
+			return true
+		}
+	}
+	return false
 }
 
 // Register records an observation of value with type t and returns its
@@ -279,7 +363,7 @@ func (s *Store) Flush() error {
 		relayed = append(relayed, hex.EncodeToString(h[:]))
 	}
 	sort.Strings(relayed)
-	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed})
+	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved})
 	if err != nil {
 		return err
 	}

@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 )
 
 func write(t *testing.T, dir, name, content string) string {
@@ -98,5 +102,50 @@ func TestParseGateway(t *testing.T) {
 		if _, _, err := parse(quiet, args); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// Between sessions, the user lists and decides queued de-redactions (§8).
+func TestApprovalsCommand(t *testing.T) {
+	dir := t.TempDir()
+	keyHex := strings.Repeat("cd", 32)
+	keyFile := write(t, dir, "store.key", keyHex)
+	storePath := filepath.Join(dir, "store.bin")
+	key, _ := hex.DecodeString(keyHex)
+	st, err := store.Open(storePath, key, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk, _ := st.Register("S3cretPassw0rd!", marker.Password, store.Origin{Source: store.SourceFile, Rule: "assignment"})
+	id := marker.FindAll(mk)[0].ID
+	st.Queue(store.Approval{ID: id, Host: "db.internal", Position: "auth", Reason: "not bound"})
+	st.Queue(store.Approval{ID: id, Host: "db.internal", Position: "body", Reason: "not bound"})
+	st.Flush()
+
+	common := []string{"-store", storePath, "-store-key-file", keyFile, "-container-id", "c1"}
+	var out bytes.Buffer
+	if err := approvalsCmd(append(common, "list"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "db.internal") || !strings.Contains(out.String(), id) ||
+		!strings.Contains(out.String(), "password") || strings.Contains(out.String(), "S3cretPassw0rd!") {
+		t.Fatalf("list output:\n%s", out.String())
+	}
+	out.Reset()
+	if err := approvalsCmd(append(common, "approve", "0"), &out); err != nil || out.String() != "approved request 0\n" {
+		t.Fatalf("%q %v", out.String(), err)
+	}
+	out.Reset()
+	if err := approvalsCmd(append(common, "deny", "0"), &out); err != nil || out.String() != "denied request 0\n" {
+		t.Fatalf("%q %v", out.String(), err)
+	}
+	for _, bad := range [][]string{{"approve", "5"}, {"approve", "x"}, {"frobnicate"}, {}} {
+		if err := approvalsCmd(append(common, bad...), io.Discard); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	st2, _ := store.Open(storePath, key, "c1")
+	if !st2.Approved(id, "db.internal", "auth") || st2.Approved(id, "db.internal", "body") || len(st2.Pending()) != 0 {
+		t.Fatal("decisions not saved")
 	}
 }
