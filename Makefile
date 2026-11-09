@@ -1,0 +1,45 @@
+.PHONY: build test secrets up up-real down logs try demo agent
+
+build:
+	go build -o bin/redactproxy ./cmd/redactproxy
+
+test:
+	go test ./...
+
+# Creates test secrets once; never overwrites existing ones.
+secrets:
+	@mkdir -p secrets
+	@test -f secrets/store.key || openssl rand -hex 32 > secrets/store.key
+
+# Proxy + mock upstream (prints what would reach Anthropic).
+up: secrets
+	docker compose up --build
+
+# Proxy + real Anthropic API (Claude Code's own login is forwarded).
+up-real: secrets
+	UPSTREAM=https://api.anthropic.com docker compose up --build
+
+down:
+	docker compose down
+
+logs:
+	docker compose logs -f
+
+# Sends a request with fake secrets; check the mock's output.
+try:
+	curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/v1/messages \
+	  -H 'content-type: application/json' \
+	  -d '{"model":"x","max_tokens":10,"messages":[{"role":"user","content":"ip 10.0.3.7 token ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789 db postgres://admin:S3cretPassw0rd!@db:5432/prod"}]}'
+
+# Demo workspace with fake secrets for the agent to read.
+demo:
+	@mkdir -p demo
+	@test -f demo/.env || printf '%s\n' \
+	  'DATABASE_URL=postgres://admin:S3cretPassw0rd!@10.0.3.7:5432/prod' \
+	  'STRIPE_KEY=sk_live_51HxTestTestTestTestTestTest00' \
+	  'GITHUB_TOKEN=ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789' > demo/.env
+
+# Claude Code in a container, talking only to the proxy. Run "make up" or
+# "make up-real" in another terminal first.
+agent: demo
+	docker compose --profile agent run --rm --build --no-deps agent

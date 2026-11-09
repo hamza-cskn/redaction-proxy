@@ -1,0 +1,341 @@
+package detect
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+
+	"redactproxy/internal/marker"
+)
+
+// rule is one regex detector (design §10.2). Patterns use Go's regexp, which
+// runs in linear time (N5).
+type rule struct {
+	name     string
+	typ      marker.Type
+	prio     int
+	re       *regexp.Regexp
+	group    int       // capture group holding the value; 0 = whole match
+	keywords []string  // lowercase; the rule only runs when one appears
+	profiles []Profile // nil = every profile
+	check    func(text string, s, e int) bool
+	// match replaces group, typ and check for rules that need the whole match.
+	match func(text string, m []int) (s, e int, t marker.Type, ok bool)
+}
+
+func (r *rule) apply(text, lower string, p Profile, out []Finding) []Finding {
+	if r.profiles != nil && !slices.Contains(r.profiles, p) {
+		return out
+	}
+	if len(r.keywords) > 0 && !containsAny(lower, r.keywords) {
+		return out
+	}
+	for _, m := range r.re.FindAllStringSubmatchIndex(text, -1) {
+		var s, e int
+		t := r.typ
+		if r.match != nil {
+			var ok bool
+			if s, e, t, ok = r.match(text, m); !ok {
+				continue
+			}
+		} else {
+			s, e = m[2*r.group], m[2*r.group+1]
+			if s < 0 || s == e {
+				continue
+			}
+			if r.check != nil && !r.check(text, s, e) {
+				continue
+			}
+		}
+		out = append(out, Finding{Start: s, End: e, Type: t, Rule: r.name, prio: r.prio})
+	}
+	return out
+}
+
+func containsAny(s string, subs []string) bool {
+	for _, x := range subs {
+		if strings.Contains(s, x) {
+			return true
+		}
+	}
+	return false
+}
+
+func re(s string) *regexp.Regexp { return regexp.MustCompile(s) }
+
+func builtinRules() []rule {
+	return []rule{
+		// Private keys are found by privateKeys (keys.go), URL passwords by
+		// urlPasswords (url.go). Public keys and certificates are secrets too (D-02).
+		{name: "certificate", typ: marker.Certificate, prio: 100, keywords: []string{"certificate"},
+			re: re(`-----BEGIN (?:TRUSTED |X509 |NEW )?CERTIFICATE(?: REQUEST)?-----[\s\S]*?-----END (?:TRUSTED |X509 |NEW )?CERTIFICATE(?: REQUEST)?-----`)},
+		{name: "public-key", typ: marker.PublicKey, prio: 100, keywords: []string{"public key"},
+			re: re(`-----BEGIN (?:RSA |EC |DSA |PGP )?PUBLIC KEY(?: BLOCK)?-----[\s\S]*?-----END (?:RSA |EC |DSA |PGP )?PUBLIC KEY(?: BLOCK)?-----`)},
+		{name: "ssh-public-key", typ: marker.PublicKey, prio: 95, keywords: []string{"ssh-", "ecdsa-"},
+			re: re(`\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) AAAA[0-9A-Za-z+/]{20,}={0,3}`)},
+
+		// Provider credentials, aligned with the legacy proxy's formats. A
+		// token may follow a separator (MY_npm_...) but not a letter or digit.
+		{name: "github-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"},
+			re: re(`github_pat_[A-Za-z0-9_\-]{20,}|gh[pousr]_[A-Za-z0-9_\-]{20,}`)},
+		{name: "gitlab-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"gl"},
+			re: re(`gl(?:pat|oas|dt|rt|rtr|cbt|ptt|ft|imt|agent|wt|soat|ffct)-[A-Za-z0-9_\-]{8,}`)},
+		{name: "slack-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"xox", "xapp-"},
+			re: re(`xox[abposr]-[A-Za-z0-9_\-]{10,}|xapp-[A-Za-z0-9_\-]{10,}`)},
+		{name: "slack-webhook", typ: marker.Token, prio: 90, keywords: []string{"hooks.slack.com"},
+			re: re(`https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_\-]+`)},
+		{name: "stripe-key", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"_live_", "_test_", "whsec_"},
+			re: re(`(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9_\-]{8,}|whsec_[A-Za-z0-9_\-]{8,}`)},
+		{name: "anthropic-key", typ: marker.APIKey, prio: 91, check: tokenOK, keywords: []string{"sk-ant-"},
+			re: re(`sk-ant-[A-Za-z0-9_\-]{10,}`)},
+		{name: "openai-key", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"sk-"},
+			re: re(`sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}`)},
+		{name: "google-api-key", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"aiza"},
+			re: re(`AIza[0-9A-Za-z_\-]{20,}`)},
+		{name: "google-oauth-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"ya29."},
+			re: re(`ya29\.[A-Za-z0-9_\-]{20,}`)},
+		{name: "google-oauth-secret", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"gocspx-"},
+			re: re(`GOCSPX-[A-Za-z0-9_\-]{20,}`)},
+		{name: "huggingface-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"hf_"},
+			re: re(`hf_[A-Za-z0-9_\-]{20,}`)},
+		{name: "aws-access-key-id", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"akia", "asia", "abia", "acca", "a3t"},
+			re: re(`(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16,}`)},
+		{name: "npm-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"npm_"},
+			re: re(`npm_[A-Za-z0-9]{36}[A-Za-z0-9_\-]*`)},
+		{name: "pypi-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"pypi-"},
+			re: re(`pypi-[A-Za-z0-9_\-]{85,}`)},
+		{name: "sendgrid-key", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"sg."},
+			re: re(`SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}`)},
+		// JWT and JWE: dotted base64url whose header decodes to JSON with "alg".
+		{name: "jwt", typ: marker.JWT, prio: 85, keywords: []string{"."}, check: jwtOK,
+			re: re(`[A-Za-z0-9_\-]+={0,2}(?:\.[A-Za-z0-9_\-]*={0,2}){2,}`)},
+
+		// Credentials in HTTP headers and config syntax (D-59).
+		{name: "authorization-header", typ: marker.Token, prio: 80, keywords: []string{"authorization"}, group: 1, check: notPlaceholder,
+			re: re(`(?i)\b(?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest|negotiate|ntlm|aws4-hmac-sha256)\s+([^\s"']{8,})`)},
+		{name: "api-key-header", typ: marker.APIKey, prio: 80, keywords: []string{"api-key", "auth-token", "access-token", "private-token"}, group: 1, check: notPlaceholder,
+			re: re(`(?i)\b(?:x-api-key|api-key|x-auth-token|x-access-token|private-token|x-goog-api-key)["']?\s*:\s*["']?([^\s"',;]{8,})`)},
+		{name: "cookie-header", typ: marker.Token, prio: 75, keywords: []string{"cookie"}, group: 1,
+			re: re(`(?i)\b(?:set-)?cookie\s*:\s*([^\s=;,"']+=[^\r\n"']*)`)},
+		{name: "password-hash", typ: marker.PasswordHash, prio: 70, keywords: []string{"$2", "$argon2", "$5$", "$6$", "$1$", "$apr1$", "$y$"},
+			re: re(`\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+|\$[56]\$(?:rounds=\d+\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{43,86}|\$(?:1|apr1)\$[./A-Za-z0-9]{1,8}\$[./A-Za-z0-9]{22}|\$y\$[./A-Za-z0-9]+\$[./A-Za-z0-9]{1,86}\$[./A-Za-z0-9]{43}`)},
+		{name: "sql-identified-by", typ: marker.Password, prio: 72, keywords: []string{"identified"}, group: 1,
+			re: re(`(?i)\bidentified\s+(?:with\s+\S+\s+)?by\s+(?:password\s+)?'([^'\r\n]+)'`)},
+		{name: "redis-password", typ: marker.Password, prio: 72, keywords: []string{"requirepass", "masterauth"}, group: 1, check: notPlaceholder,
+			re: re(`(?i)\b(?:requirepass|masterauth)\s+"?([^\s"]+)`)},
+		{name: "netrc-password", typ: marker.Password, prio: 72, keywords: []string{"machine"}, group: 1,
+			re: re(`(?i)\bmachine\s+\S+\s+login\s+\S+\s+password\s+(\S+)`)},
+		{name: "mysql-password-flag", typ: marker.Password, prio: 72, keywords: []string{"mysql", "mariadb"}, group: 1, check: notPlaceholder,
+			re: re(`\b(?:mysql(?:dump|admin)?|mariadb)\b[^\n|;&]*?\s(?:-p|--password=)([^\s\-][^\s]*)`)},
+		{name: "sshpass-password", typ: marker.Password, prio: 72, keywords: []string{"sshpass"}, group: 1, check: notPlaceholder,
+			re: re(`\bsshpass\b[^\n|;&]*?\s-p\s*(\S+)`)},
+		{name: "assignment", prio: 60, match: matchAssignment,
+			keywords: []string{"pass", "pwd", "secret", "token", "key", "credential", "auth", "session"},
+			re:       assignRE},
+
+		// Personal data (D-05).
+		{name: "email", typ: marker.Email, prio: 50, keywords: []string{"@"}, check: emailOK,
+			re: re(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,24}\b`)},
+		{name: "phone", typ: marker.Phone, prio: 30, keywords: []string{"+"}, check: phoneOK,
+			re: re(`\+[1-9]\d{0,2}(?:[ .\-]?\(?\d{1,4}\)?)(?:[ .\-]?\d{2,4}){2,4}\b`)},
+		{name: "card", typ: marker.Card, prio: 30, check: cardOK,
+			re: re(`\b\d(?:[ \-]?\d){12,18}\b`)},
+		{name: "iban", typ: marker.IBAN, prio: 30, check: ibanOK,
+			re: re(`\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b`)},
+		{name: "us-ssn", typ: marker.NationalID, prio: 30, keywords: []string{"-"}, check: ssnOK,
+			re: re(`\b\d{3}-\d{2}-\d{4}\b`)},
+
+		// Network identifiers (D-03).
+		{name: "ipv4", typ: marker.IP, prio: 40, keywords: []string{"."}, match: matchIPv4,
+			re: re(`(?:\d{1,3}\.){3}\d{1,3}`)},
+		{name: "aws-hostname-ipv4", typ: marker.IP, prio: 40, keywords: []string{"ip-"}, group: 1, check: notFollowedByDigit,
+			re: re(`(?i)\bip-((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:-(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})`)},
+		{name: "ipv6", typ: marker.IP, prio: 41, keywords: []string{":"}, check: ipv6OK,
+			re: re(`(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%[0-9a-z]+)?(?:/\d{1,3})?`)},
+	}
+}
+
+var builtinSuffixes = []string{`svc\.cluster\.local`, `home\.arpa`, `internal`, `local`, `lan`, `corp`}
+
+const hostLabel = `(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)`
+
+// hostnameRules detects internal hostnames and names under declared domains (D-04).
+func hostnameRules(declared []string) []rule {
+	rs := []rule{{
+		name: "internal-hostname", typ: marker.Hostname, prio: 40, check: hostOK,
+		keywords: []string{".internal", ".local", ".lan", ".corp", ".home.arpa"},
+		re:       re(`(?i)\b` + hostLabel + `+(?:` + strings.Join(builtinSuffixes, "|") + `)\b`),
+	}}
+	var alts, kws []string
+	for _, d := range declared {
+		d = strings.Trim(strings.ToLower(strings.TrimSpace(d)), ".")
+		if d == "" {
+			continue
+		}
+		alts = append(alts, regexp.QuoteMeta(d))
+		kws = append(kws, d)
+	}
+	if len(alts) > 0 {
+		rs = append(rs, rule{
+			name: "declared-domain", typ: marker.Hostname, prio: 45, check: hostOK, keywords: kws,
+			re: re(`(?i)\b` + hostLabel + `*(?:` + strings.Join(alts, "|") + `)\b`),
+		})
+	}
+	return rs
+}
+
+// assignRE finds key/value pairs whose key ends in a secret-like word.
+// Group 1 is the key; groups 2, 3 and 4 hold a double-quoted, single-quoted
+// or bare value.
+var assignRE = re(`(?i)([A-Za-z0-9_.\-]*(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|credentials?|auth|sessionid|session_id|session-id))["']?[ \t]*(?:=>|:=|=|:)[ \t]*(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s"'#;,&]{1,512}))`)
+
+var (
+	dottedIdent = re(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
+	camelIdent  = re(`^[a-z]+(?:[A-Z][a-z0-9]*)+$`)
+)
+
+func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
+	t, ok := keyType(text[m[2]:m[3]])
+	if !ok {
+		return 0, 0, "", false
+	}
+	var s, e int
+	quoted := true
+	switch {
+	case m[4] >= 0:
+		s, e = m[4], m[5]
+	case m[6] >= 0:
+		s, e = m[6], m[7]
+	default:
+		s, e = m[8], m[9]
+		quoted = false
+	}
+	if !keyedValueOK(text[m[2]:m[3]], text[s:e], quoted, t) {
+		return 0, 0, "", false
+	}
+	return s, e, t, true
+}
+
+// keyedValueOK reports whether value, stored under key, is a secret.
+func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
+	if strings.EqualFold(key, "pwd") && isPathLike(value) {
+		return false // PWD=/home/alice/project is the shell's working directory
+	}
+	return plausibleValue(value, quoted, t)
+}
+
+// plausibleValue filters out placeholders and code that sit where a secret
+// would, such as `password = getPassword()`.
+func plausibleValue(v string, quoted bool, t marker.Type) bool {
+	if len(v) < 4 || isPlaceholder(v) {
+		return false
+	}
+	lv := strings.ToLower(v)
+	for _, w := range []string{"password", "passwd", "secret", "token", "apikey", "api_key", "api-key"} {
+		if strings.Contains(lv, w) {
+			return false
+		}
+	}
+	if !quoted {
+		if strings.ContainsAny(v, "()[]{}<>$%") || dottedIdent.MatchString(v) || camelIdent.MatchString(v) {
+			return false
+		}
+	}
+	if t != marker.Password {
+		// Keys, tokens and secrets are random: entropy, but only together
+		// with the key-name context (D-41).
+		if isPathLike(v) || len(v) < 8 || entropy(v) < 3.0 {
+			return false
+		}
+	}
+	return true
+}
+
+// keyType decides from a key name whether its value is a secret, and which type.
+func keyType(key string) (marker.Type, bool) {
+	toks := splitIdent(key)
+	n := len(toks)
+	if n == 0 {
+		return "", false
+	}
+	last, prev := toks[n-1], ""
+	if n > 1 {
+		prev = toks[n-2]
+	}
+	switch {
+	case hasSuffixAny(last, "password", "passwd", "passphrase") || last == "pass":
+		return marker.Password, true
+	case last == "pwd":
+		return marker.Password, true // a lone PWD holding a path is the shell's directory: see keyedValueOK
+	case strings.HasSuffix(last, "token") || last == "auth" || last == "sessionid":
+		return marker.Token, true
+	case strings.HasSuffix(last, "privatekey"):
+		return marker.PrivateKey, true
+	case strings.HasSuffix(last, "secret") || hasSuffixAny(last, "apikey", "accesskey", "secretkey") ||
+		last == "credential" || last == "credentials":
+		return marker.APIKey, true
+	case last == "key":
+		switch prev {
+		case "api", "access", "secret", "auth", "signing", "encryption", "master", "license":
+			return marker.APIKey, true
+		case "private":
+			return marker.PrivateKey, true
+		}
+	case last == "id" && prev == "session":
+		return marker.Token, true
+	}
+	return "", false
+}
+
+var (
+	envLineRE  = re(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=([^\r\n]*)`)
+	yamlDataRE = re(`(?m)^[ \t]+[A-Za-z0-9_.\-]+:[ \t]+([A-Za-z0-9+/]{8,}={0,2})[ \t]*$`)
+	secretish  = re(`(?i)key|secret|token|pass|pwd|auth|credential|private|dsn|conn|signing|salt|cert|cookie|session|webhook`)
+)
+
+var benignEnv = map[string]bool{
+	"PATH": true, "HOME": true, "SHELL": true, "TERM": true, "USER": true, "LOGNAME": true,
+	"LANG": true, "LC_ALL": true, "LANGUAGE": true, "PWD": true, "OLDPWD": true, "HOSTNAME": true,
+	"SHLVL": true, "_": true, "TZ": true, "EDITOR": true, "PAGER": true, "LS_COLORS": true,
+	"COLORTERM": true, "TERM_PROGRAM": true, "TMPDIR": true, "XDG_RUNTIME_DIR": true,
+}
+
+// secretHeavy is the stricter rule set for output of secret-heavy sources
+// (D-72): env-style lines with a secret-like key or a random-looking value,
+// and base64 values in YAML (kubectl get secret -o yaml).
+func secretHeavy(text string) []Finding {
+	var out []Finding
+	for _, m := range envLineRE.FindAllStringSubmatchIndex(text, -1) {
+		key := text[m[2]:m[3]]
+		s, e := trimQuotes(text, m[4], m[5])
+		v := text[s:e]
+		if e-s < 4 || isPlaceholder(v) || benignEnv[strings.ToUpper(key)] {
+			continue
+		}
+		t, ok := keyType(key)
+		if !ok && (secretish.MatchString(key) ||
+			(len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5)) {
+			t, ok = marker.Token, true
+		}
+		if ok {
+			out = append(out, Finding{Start: s, End: e, Type: t, Rule: "secret-heavy-env", prio: 65})
+		}
+	}
+	for _, m := range yamlDataRE.FindAllStringSubmatchIndex(text, -1) {
+		v := text[m[2]:m[3]]
+		if strings.HasSuffix(v, "=") || entropy(v) >= 3.5 {
+			out = append(out, Finding{Start: m[2], End: m[3], Type: marker.Token, Rule: "secret-heavy-yaml", prio: 65})
+		}
+	}
+	return out
+}
+
+func trimQuotes(text string, s, e int) (int, int) {
+	for e > s && (text[e-1] == '\r' || text[e-1] == ' ' || text[e-1] == '\t') {
+		e--
+	}
+	if e-s >= 2 && (text[s] == '"' && text[e-1] == '"' || text[s] == '\'' && text[e-1] == '\'') {
+		return s + 1, e - 1
+	}
+	return s, e
+}

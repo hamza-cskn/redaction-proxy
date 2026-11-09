@@ -1,0 +1,244 @@
+package detect
+
+import (
+	"net/netip"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"redactproxy/internal/marker"
+)
+
+// URL passwords, ported from the legacy proxy's url-credentials.mjs. Literal
+// URL syntax is scanned, including spaced delimiters and unknown schemes.
+// Templates are not evaluated: anything in the password position of a
+// parseable scheme://user:password@host is a password, whatever it looks
+// like. Unparseable URL-like text is skipped.
+
+var (
+	urlSchemeRE   = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*)([ \t]*(?::+[ \t]*)?/(?:[ \t]*/)*)`)
+	bracketIPv6RE = regexp.MustCompile(`^\[([^\]\s@]+)\]`)
+	spacePunctRE  = regexp.MustCompile(`^[ \t]+[;!—–]`)
+	spaceSchemeRE = regexp.MustCompile(`^[ \t]+[A-Za-z][A-Za-z0-9+.\-]*[ \t]*:[ \t]*/`)
+	hostLikeRE    = regexp.MustCompile(`^[A-Za-z0-9_.\-]+$`)
+	linkTargetRE  = regexp.MustCompile(`^\]\([A-Za-z][A-Za-z0-9+.\-]*://`)
+	placeholderRE = regexp.MustCompile(`^<password>[ \t]*@`)
+	printfPortRE  = regexp.MustCompile(`^%[0-9]*[ds]`)
+	templateRE    = regexp.MustCompile(`^(?:[$#]\{|[$\\]\(|%\(|\{)`)
+)
+
+const maxUserinfo = 512
+
+func isHSpace(c byte) bool { return c == ' ' || c == '\t' }
+
+func isAuthorityEnd(c byte) bool { return strings.IndexByte("@/?#\r\n\"'<>", c) >= 0 }
+
+func isSchemeChar(c byte) bool { return isAlnum(c) || c == '+' || c == '.' || c == '-' }
+
+func skipHSpace(text string, i int) int {
+	for i < len(text) && isHSpace(text[i]) {
+		i++
+	}
+	return i
+}
+
+func spaceAt(text string, i int) bool {
+	r, _ := utf8.DecodeRuneInString(text[i:])
+	return unicode.IsSpace(r)
+}
+
+func byteAt(text string, i int) byte {
+	if i < len(text) {
+		return text[i]
+	}
+	return 0
+}
+
+type authority struct {
+	start, colon int
+	field, ipv6  string
+	doubleSlash  bool
+}
+
+func readAuthority(text string, mEnd int, sep string) (authority, bool) {
+	a := authority{start: mEnd, doubleSlash: strings.NewReplacer(" ", "", "\t", "").Replace(sep) == "://"}
+	fieldStart := skipHSpace(text, mEnd)
+	end := fieldStart
+	if m := bracketIPv6RE.FindStringSubmatch(text[end:]); m != nil {
+		if addr, err := netip.ParseAddr(m[1]); err == nil && addr.Is6() {
+			a.ipv6 = m[0]
+			end += len(m[0])
+		}
+	}
+	for end < len(text) && text[end] != ':' && !isAuthorityEnd(text[end]) {
+		if isHSpace(text[end]) {
+			rest := text[end:]
+			if spacePunctRE.MatchString(rest) || spaceSchemeRE.MatchString(rest) {
+				break
+			}
+		}
+		end++
+	}
+	if byteAt(text, end) != ':' {
+		return a, false
+	}
+	a.field = strings.TrimSpace(text[fieldStart:end])
+	a.colon = end
+	return a, true
+}
+
+func hasAtBefore(text string, i int, delims string) bool {
+	for ; i < len(text); i++ {
+		if text[i] == '@' {
+			return true
+		}
+		if strings.IndexByte(delims, text[i]) >= 0 {
+			return false
+		}
+	}
+	return false
+}
+
+// endsAfterNumericPort reports a host:port followed by prose, so the email
+// in "http://localhost:8080 (contact dev@example.com)" isn't read as userinfo.
+func endsAfterNumericPort(text string, mStart int, a authority, valueStart int) bool {
+	if !a.doubleSlash {
+		return false
+	}
+	hostLike := hostLikeRE.MatchString(a.field) || (a.ipv6 != "" && a.field == a.ipv6)
+	n := 0
+	for valueStart+n < len(text) && isDigit(text[valueStart+n]) {
+		n++
+	}
+	if !hostLike || n == 0 {
+		return false
+	}
+	if port, err := strconv.Atoi(text[valueStart : valueStart+n]); err != nil || n > 5 || port > 65535 {
+		return false
+	}
+	after := valueStart + n
+	if after < len(text) && isHSpace(text[after]) {
+		return byteAt(text, skipHSpace(text, after)) != '@'
+	}
+	if strings.HasPrefix(text[after:], "—") || strings.HasPrefix(text[after:], "–") {
+		return !hasAtBefore(text, after, " \t/?#\r\n\"'<>")
+	}
+	return mStart > 0 && text[mStart-1] == '[' && linkTargetRE.MatchString(text[after:])
+}
+
+// portTemplate returns the template expression (shell, Helm/Jinja,
+// Makefile, Ruby, Swift, Python or printf) at the start of v, if any.
+func portTemplate(v string) string {
+	if m := printfPortRE.FindString(v); m != "" {
+		return m
+	}
+	p := templateRE.FindString(v)
+	if p == "" {
+		return ""
+	}
+	var stack []byte
+	var quote byte
+	for i := len(p) - 1; i < len(v); i++ {
+		c := v[i]
+		if c == '@' || c == '\r' || c == '\n' {
+			return ""
+		}
+		if quote != 0 {
+			if c == '\\' {
+				if n := byteAt(v, i+1); n == '@' || n == '\r' || n == '\n' {
+					return ""
+				}
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			quote = c
+		case '{', '(', '[':
+			if len(stack) >= 64 {
+				return ""
+			}
+			stack = append(stack, c)
+		case '}', ')', ']':
+			open := map[byte]byte{'}': '{', ')': '(', ']': '['}[c]
+			if len(stack) == 0 || stack[len(stack)-1] != open {
+				return ""
+			}
+			stack = stack[:len(stack)-1]
+			if len(stack) == 0 {
+				if p == "%(" {
+					if n := byteAt(v, i+1); n != 'd' && n != 's' {
+						return ""
+					}
+					i++
+				}
+				return v[:i+1]
+			}
+		}
+	}
+	return ""
+}
+
+func readPortOrPassword(text string, start, authStart int) (end, next int, ok bool) {
+	end = start + len(portTemplate(text[start:]))
+	for end < len(text) && !isHSpace(text[end]) && !isAuthorityEnd(text[end]) {
+		if end-authStart >= maxUserinfo {
+			return 0, 0, false
+		}
+		end++
+	}
+	return end, skipHSpace(text, end), true
+}
+
+func passwordSpan(text string, mStart, mEnd int, sep string) (int, int, bool) {
+	a, ok := readAuthority(text, mEnd, sep)
+	if !ok || strings.IndexFunc(a.field, unicode.IsSpace) >= 0 {
+		return 0, 0, false
+	}
+	start := skipHSpace(text, a.colon+1)
+	if placeholderRE.MatchString(text[start:]) || endsAfterNumericPort(text, mStart, a, start) {
+		return 0, 0, false
+	}
+	end, next, ok := readPortOrPassword(text, start, a.start)
+	if !ok || byteAt(text, next) != '@' || start == end || next-a.start > maxUserinfo || !a.doubleSlash {
+		return 0, 0, false
+	}
+	hostStart := skipHSpace(text, next+1)
+	hostEnd := hostStart
+	for hostEnd < len(text) && !spaceAt(text, hostEnd) && !isAuthorityEnd(text[hostEnd]) {
+		hostEnd++
+	}
+	if hostEnd == hostStart || byteAt(text, hostEnd) == '@' {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+func urlPasswords(text string) []Finding {
+	if !strings.Contains(text, "/") || !strings.Contains(text, "@") {
+		return nil
+	}
+	var out []Finding
+	cursor := 0
+	for _, m := range urlSchemeRE.FindAllStringSubmatchIndex(text, -1) {
+		if m[0] > 0 && isSchemeChar(text[m[0]-1]) {
+			continue
+		}
+		sep := text[m[4]:m[5]]
+		if strings.NewReplacer(" ", "", "\t", "").Replace(sep) == "/" || m[1] < cursor {
+			continue // an ordinary relative path
+		}
+		s, e, ok := passwordSpan(text, m[0], m[1], sep)
+		if !ok {
+			continue
+		}
+		out = append(out, Finding{Start: s, End: e, Type: marker.Password, Rule: "url-password", prio: 92})
+		cursor = e
+	}
+	return out
+}
