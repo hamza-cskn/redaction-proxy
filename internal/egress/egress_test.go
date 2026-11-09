@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	neturl "net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -65,9 +67,19 @@ func (s *syncBuffer) String() string {
 
 func newWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Config)) *world {
 	t.Helper()
+	return newSeededWorld(t, policy, tweak, nil)
+}
+
+// newSeededWorld runs seed on the store file before the proxy (container
+// c1) opens it.
+func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Config), seed func(path string, key []byte)) *world {
+	t.Helper()
 	dir := t.TempDir()
 	w := &world{t: t, logs: &syncBuffer{}, orig: map[string]netip.AddrPort{}}
 	log := slog.New(slog.NewTextHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	if seed != nil {
+		seed(filepath.Join(dir, "store.bin"), bytes.Repeat([]byte{8}, 32))
+	}
 	st, err := store.Open(filepath.Join(dir, "store.bin"), bytes.Repeat([]byte{8}, 32), "c1")
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +259,7 @@ func (w *world) do(method, url string, hdr map[string]string, body string) (*htt
 	return resp, string(b), err
 }
 
-func url(scheme, host string, u *upstream, path string) string {
+func endpoint(scheme, host string, u *upstream, path string) string {
 	return scheme + "://" + host + ":" + strconv.Itoa(u.port) + path
 }
 
@@ -267,7 +279,7 @@ func TestResponsesRedacted(t *testing.T) {
 	for _, scheme := range []string{"https", "http"} {
 		w := newWorld(t, allowAll, nil)
 		up := w.serve(scheme == "https", jsonHandler(`{"token":"`+token+`","ip":"10.1.2.3","note":"ok"}`))
-		resp, body, err := w.get(url(scheme, "api.test", up, "/v1/x"), nil)
+		resp, body, err := w.get(endpoint(scheme, "api.test", up, "/v1/x"), nil)
 		if err != nil || resp.StatusCode != 200 {
 			t.Fatalf("%s: %v %v", scheme, resp, err)
 		}
@@ -297,7 +309,7 @@ func TestResponseHeadersRedacted(t *testing.T) {
 		rw.Header().Set("Location", "https://user:S3cretPass-x@other.test/")
 		rw.WriteHeader(302)
 	})
-	resp, _, err := w.get(url("https", "api.test", up, "/login"), nil)
+	resp, _, err := w.get(endpoint("https", "api.test", up, "/login"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +337,7 @@ func TestGzipResponseDecodedAndRedacted(t *testing.T) {
 		io.WriteString(zw, "token "+token+"\n")
 		zw.Close()
 	})
-	resp, body, err := w.get(url("https", "api.test", up, "/"), nil)
+	resp, body, err := w.get(endpoint("https", "api.test", up, "/"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +365,7 @@ func TestLargeTextStreamed(t *testing.T) {
 			rw.(http.Flusher).Flush()
 		}
 	})
-	_, body, err := w.get(url("https", "api.test", up, "/big"), nil)
+	_, body, err := w.get(endpoint("https", "api.test", up, "/big"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,12 +403,12 @@ func TestBinaryResponses(t *testing.T) {
 			rw.Write(dirty)
 		}
 	})
-	_, body, err := w.get(url("https", "files.test", up, "/clean"), nil)
+	_, body, err := w.get(endpoint("https", "files.test", up, "/clean"), nil)
 	if err != nil || body != string(clean) {
 		t.Fatalf("clean binary changed (%d vs %d bytes): %v", len(body), len(clean), err)
 	}
 	for _, path := range []string{"/dirty", "/split"} {
-		_, body, err = w.get(url("https", "files.test", up, path), nil)
+		_, body, err = w.get(endpoint("https", "files.test", up, path), nil)
 		if err == nil {
 			t.Fatalf("%s: a response holding a scrubbed secret was delivered whole", path)
 		}
@@ -418,14 +430,14 @@ func TestRequestWithKnownValueBlocked(t *testing.T) {
 	up := w.serve(true, jsonHandler(`{}`))
 	for name, send := range map[string]func() (*http.Response, string, error){
 		"header": func() (*http.Response, string, error) {
-			return w.get(url("https", "api.test", up, "/"), map[string]string{"X-Data": v})
+			return w.get(endpoint("https", "api.test", up, "/"), map[string]string{"X-Data": v})
 		},
-		"query": func() (*http.Response, string, error) { return w.get(url("https", "api.test", up, "/?q="+v), nil) },
+		"query": func() (*http.Response, string, error) { return w.get(endpoint("https", "api.test", up, "/?q="+v), nil) },
 		"body": func() (*http.Response, string, error) {
-			return w.do("POST", url("https", "api.test", up, "/"), nil, "data="+v)
+			return w.do("POST", endpoint("https", "api.test", up, "/"), nil, "data="+v)
 		},
 		"base64": func() (*http.Response, string, error) {
-			return w.do("POST", url("https", "api.test", up, "/"), nil, "blob="+testkitB64(v))
+			return w.do("POST", endpoint("https", "api.test", up, "/"), nil, "blob="+testkitB64(v))
 		},
 	} {
 		resp, body, err := send()
@@ -451,10 +463,10 @@ func TestNameMismatchRefused(t *testing.T) {
 		_, port, _ := net.SplitHostPort(addr)
 		return w.dial(ctx, n, "api.test:"+port)
 	}
-	if _, _, err := w.get(url("https", "other.test", up, "/"), nil); err == nil {
+	if _, _, err := w.get(endpoint("https", "other.test", up, "/"), nil); err == nil {
 		t.Fatal("TLS for other.test over a connection to api.test succeeded")
 	}
-	resp, _, err := w.get(url("http", "api.test", plain, "/"), map[string]string{"Host": "other.test"})
+	resp, _, err := w.get(endpoint("http", "api.test", plain, "/"), map[string]string{"Host": "other.test"})
 	if err != nil || resp.StatusCode != http.StatusMisdirectedRequest {
 		t.Fatalf("plain HTTP with another Host: %v %v", resp, err)
 	}
@@ -469,7 +481,7 @@ func TestMarkerTarget(t *testing.T) {
 	w := newWorld(t, gateway.PolicyConfig{Allow: []string{"db.test:*"}}, nil)
 	mk, _ := w.store.Register("db.test", marker.Hostname, store.Origin{Source: store.SourceSandbox, InSandbox: true})
 	up := w.serve(true, jsonHandler(`{"ok":true}`))
-	resp, body, err := w.get(url("https", mk, up, "/q"), nil)
+	resp, body, err := w.get(endpoint("https", mk, up, "/q"), nil)
 	if err != nil || resp.StatusCode != 200 || body != `{"ok":true}` {
 		t.Fatalf("%v %q %v", resp, body, err)
 	}
@@ -478,26 +490,170 @@ func TestMarkerTarget(t *testing.T) {
 	}
 }
 
-// Until the de-redaction rules exist, a registered marker in a request is
-// refused, never sent on as is or swapped in unchecked (fail closed).
-func TestRequestMarkersRefusedWithoutRules(t *testing.T) {
+// echoHandler answers with what it received, so tests see what left.
+func echoHandler(rw http.ResponseWriter, r *http.Request) {
+	rw.Header().Set("Content-Type", "text/plain")
+	io.WriteString(rw, "auth="+r.Header.Get("Authorization")+"\nquery="+r.URL.Query().Get("q")+"\npath="+r.URL.Path+"\n")
+}
+
+// Markers are de-redacted at egress (§3.3, R4): the upstream gets the real
+// value, properly encoded for where it sits, and whatever it echoes comes
+// back as the marker again (R5).
+func TestMarkersDeRedacted(t *testing.T) {
 	w := newWorld(t, allowAll, nil)
-	mk, _ := w.store.Register(testkit.GitHub(48), marker.Token, store.Origin{Source: store.SourceFile, Rule: "github-token"})
-	up := w.serve(true, jsonHandler(`{}`))
-	resp, _, err := w.get(url("https", "api.test", up, "/"), map[string]string{"Authorization": "token " + mk})
+	token := testkit.GitHub(49)
+	tokMk, _ := w.store.Register(token, marker.Token, store.Origin{Source: store.SourceFile, Rule: "github-token"})
+	pw := `pa"ss\w&rd 1/2`
+	pwMk, _ := w.store.Register(pw, marker.Password, store.Origin{Source: store.SourceFile, Rule: "assignment"})
+	up := w.serve(true, echoHandler)
+
+	resp, body, err := w.do("POST", endpoint("https", "api.test", up, "/a/"+pwMk+"/b?q="+pwMk),
+		map[string]string{"Authorization": "token " + tokMk, "Content-Type": "application/json"},
+		`{"password":"`+pwMk+`","n":1}`)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	r, sent := up.last(t)
+	if r.Header.Get("Authorization") != "token "+token {
+		t.Fatalf("auth header: %q", r.Header.Get("Authorization"))
+	}
+	// The "/" in the value is escaped: it doesn't split the path.
+	if r.URL.Query().Get("q") != pw || r.URL.Path != "/a/"+pw+"/b" || !strings.Contains(r.URL.EscapedPath(), "1%2F2") {
+		t.Fatalf("url: path %q (%q) query %q", r.URL.Path, r.URL.EscapedPath(), r.URL.Query().Get("q"))
+	}
+	var got struct{ Password string }
+	if err := json.Unmarshal([]byte(sent), &got); err != nil || got.Password != pw {
+		t.Fatalf("JSON body %q: %v", sent, err)
+	}
+	testkit.AssertNoLeak(t, body, "echoed response", token, pw)
+	if !strings.Contains(body, tokMk) {
+		t.Fatalf("echo did not come back as the marker: %q", body)
+	}
+	testkit.AssertNoLeak(t, w.logs.String(), "logs", token, pw)
+	if !strings.Contains(w.logs.String(), "marker de-redacted") {
+		t.Fatalf("de-redaction not logged: %s", w.logs)
+	}
+
+	// Form bodies and Basic auth (git, curl user:pass@host) carry markers
+	// encoded; they are decoded, de-redacted and encoded again.
+	req, _ := http.NewRequest("POST", endpoint("https", "api.test", up, "/form"), strings.NewReader("pw="+pwMk+"&x=1"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth("x-access-token", tokMk)
+	if resp, err := w.client.Do(req); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	r, sent = up.last(t)
+	if u, p, ok := r.BasicAuth(); !ok || u != "x-access-token" || p != token {
+		t.Fatalf("basic auth: %q %q", u, p)
+	}
+	if vals, _ := neturl.ParseQuery(sent); vals.Get("pw") != pw || vals.Get("x") != "1" {
+		t.Fatalf("form body %q", sent)
+	}
+}
+
+func TestMarkersRefused(t *testing.T) {
+	w := newWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*", "api.github.com:*"}}, nil)
+	token := testkit.GitHub(50)
+	tokMk, _ := w.store.Register(token, marker.Token, store.Origin{Source: store.SourceFile, Rule: "github-token"})
+	emailMk, _ := w.store.Register("alice@example.org", marker.Email, store.Origin{Source: store.SourceSandbox, InSandbox: true})
+	crlf, _ := w.store.Register("x\r\nX-Injected: 1", marker.Password, store.Origin{Source: store.SourceFile})
+	up := w.serve(true, echoHandler)
+	for name, send := range map[string]func() (*http.Response, string, error){
+		// Public surfaces get markers in auth headers only (§6).
+		"public surface body": func() (*http.Response, string, error) {
+			return w.do("POST", endpoint("https", "api.github.com", up, "/gists"), nil, `{"content":"`+tokMk+`"}`)
+		},
+		// Personal data is never de-redacted (R6).
+		"personal data": func() (*http.Response, string, error) {
+			return w.do("POST", endpoint("https", "api.test", up, "/"), nil, "to="+emailMk)
+		},
+		// A value that would break the header apart.
+		"header injection": func() (*http.Response, string, error) {
+			return w.get(endpoint("https", "api.test", up, "/"), map[string]string{"X-Key": crlf})
+		},
+		// A marker in a binary body can't be rewritten safely.
+		"binary body": func() (*http.Response, string, error) {
+			return w.do("POST", endpoint("https", "api.test", up, "/"), map[string]string{"Content-Type": "application/octet-stream"}, "\x00\x01"+tokMk)
+		},
+	} {
+		resp, body, err := send()
+		if err != nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s: %v %v", name, resp, err)
+		}
+		testkit.AssertNoLeak(t, body, name, token, "alice@example.org")
+	}
+	if up.count() != 0 {
+		t.Fatalf("%d refused requests reached the upstream", up.count())
+	}
+	// The same token in an auth header of the public surface is fine.
+	resp, _, err := w.get(endpoint("https", "api.github.com", up, "/user"), map[string]string{"Authorization": "token " + tokMk})
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("auth header to the public surface: %v %v", resp, err)
+	}
+}
+
+// Paranoid mode: a provider's secret goes only to the provider's hosts.
+func TestParanoidBinding(t *testing.T) {
+	w := newWorld(t, gateway.PolicyConfig{Mode: gateway.ModeParanoid, Allow: []string{"*.test:*", "api.github.com:*"}}, nil)
+	tokMk, _ := w.store.Register(testkit.GitHub(51), marker.Token, store.Origin{Source: store.SourceFile, Rule: "github-token"})
+	up := w.serve(true, echoHandler)
+	hdr := map[string]string{"Authorization": "token " + tokMk}
+	if resp, _, err := w.get(endpoint("https", "api.github.com", up, "/user"), hdr); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("to its provider: %v %v", resp, err)
+	}
+	if resp, _, err := w.get(endpoint("https", "api.test", up, "/user"), hdr); err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("to another host: %v %v", resp, err)
+	}
+}
+
+// A repository secret (class 3) may leave in real form to its own host and
+// field, and is blocked anywhere else (§9).
+func TestRepositorySecretsInRealForm(t *testing.T) {
+	w := newWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*", "api.github.com:*"}}, nil)
+	token := testkit.GitHub(52)
+	w.store.Register(token, marker.Token, store.Origin{Source: store.SourceSandbox, InSandbox: true, Rule: "github-token"})
+	up := w.serve(true, echoHandler)
+	hdr := map[string]string{"Authorization": "token " + token}
+	if resp, _, err := w.get(endpoint("https", "api.github.com", up, "/user"), hdr); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("to its own host: %v %v", resp, err)
+	}
+	if resp, _, err := w.get(endpoint("https", "api.test", up, "/user"), hdr); err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("to another host: %v %v", resp, err)
+	}
+}
+
+// Only markers issued in this container are de-redacted (§4.1). A
+// marker-shaped string the store doesn't know is plain text (D-80).
+func TestMarkerScope(t *testing.T) {
+	var foreign string
+	w := newSeededWorld(t, allowAll, nil, func(path string, key []byte) {
+		other, _ := store.Open(path, key, "c0")
+		foreign, _ = other.Register(testkit.GitHub(53), marker.Token, store.Origin{Source: store.SourceFile})
+		other.Flush()
+	})
+	up := w.serve(true, echoHandler)
+	resp, _, err := w.get(endpoint("https", "api.test", up, "/"), map[string]string{"Authorization": "token " + foreign})
 	if err != nil || resp.StatusCode != http.StatusForbidden || up.count() != 0 {
-		t.Fatalf("%v %v, upstream got %d", resp, err, up.count())
+		t.Fatalf("another container's marker: %v %v", resp, err)
+	}
+	unknown := marker.Format(marker.Token, strings.Repeat("ab", 16))
+	resp, _, err = w.get(endpoint("https", "api.test", up, "/"), map[string]string{"Authorization": "token " + unknown})
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("unregistered marker: %v %v", resp, err)
+	}
+	if r, _ := up.last(t); r.Header.Get("Authorization") != "token "+unknown {
+		t.Fatalf("got %q", r.Header.Get("Authorization"))
 	}
 }
 
 func TestUnsupportedRequests(t *testing.T) {
 	w := newWorld(t, allowAll, nil)
 	up := w.serve(true, jsonHandler(`{}`))
-	resp, _, err := w.get(url("https", "api.test", up, "/ws"), map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"})
+	resp, _, err := w.get(endpoint("https", "api.test", up, "/ws"), map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"})
 	if err != nil || resp.StatusCode != http.StatusNotImplemented {
 		t.Fatalf("upgrade: %v %v", resp, err)
 	}
-	resp, _, err = w.do("POST", url("https", "api.test", up, "/"), map[string]string{"Content-Encoding": "br"}, "xx")
+	resp, _, err = w.do("POST", endpoint("https", "api.test", up, "/"), map[string]string{"Content-Encoding": "br"}, "xx")
 	if err != nil || resp.StatusCode != http.StatusUnsupportedMediaType {
 		t.Fatalf("compressed request body: %v %v", resp, err)
 	}
@@ -513,7 +669,7 @@ func TestUpstreamCertificateVerified(t *testing.T) {
 	srv := httptest.NewTLSServer(jsonHandler(`{}`)) // a certificate no trusted root signed
 	t.Cleanup(srv.Close)
 	u := &upstream{port: srv.Listener.Addr().(*net.TCPAddr).Port}
-	resp, _, err := w.get(url("https", "api.test", u, "/"), nil)
+	resp, _, err := w.get(endpoint("https", "api.test", u, "/"), nil)
 	if err != nil || resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("%v %v", resp, err)
 	}

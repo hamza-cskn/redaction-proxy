@@ -1,0 +1,129 @@
+package egress
+
+import (
+	"regexp"
+	"strings"
+
+	"redactproxy/internal/gateway"
+	"redactproxy/internal/store"
+)
+
+// Position is where in a request a value sits (§6: field binding).
+type Position int
+
+const (
+	PosAuth   Position = iota // credential headers, cookies, Basic auth
+	PosHeader                 // any other header
+	PosURL                    // path and query
+	PosBody
+)
+
+func (p Position) String() string {
+	return [...]string{"auth", "header", "url", "body"}[p]
+}
+
+// verdict is a rule's decision about one value in one position.
+type verdict struct {
+	allow  bool
+	warn   bool   // allowed, but logged as a warning
+	queue  bool   // blocked; an approval could allow it (§8)
+	reason string // names a rule, never a value
+}
+
+// Approved reports whether the user approved de-redacting the value with
+// this marker ID to host at pos (§8).
+type Approved func(id, host string, pos Position) bool
+
+// rules are the de-redaction and binding rules (§6, §7, §9).
+type rules struct {
+	mode     gateway.Mode
+	policy   *gateway.Policy
+	approved Approved
+}
+
+func newRules(p *gateway.Policy, approved Approved) *rules {
+	if approved == nil {
+		approved = func(string, string, Position) bool { return false }
+	}
+	return &rules{mode: p.Mode, policy: p, approved: approved}
+}
+
+// providerHosts binds the secrets a detection rule names to the provider's
+// hosts (D-53).
+var providerHosts = map[string][]*regexp.Regexp{}
+
+func init() {
+	for rule, hosts := range map[string][]string{
+		"github-token":       {"github.com", "*.github.com", "*.githubusercontent.com"},
+		"gitlab-token":       {"gitlab.com", "*.gitlab.com"},
+		"slack-token":        {"slack.com", "*.slack.com"},
+		"stripe-key":         {"api.stripe.com"},
+		"openai-key":         {"api.openai.com"},
+		"google-api-key":     {"*.googleapis.com"},
+		"google-oauth-token": {"*.googleapis.com"},
+		"huggingface-token":  {"huggingface.co", "*.huggingface.co"},
+		"aws-access-key-id":  {"*.amazonaws.com"},
+		"npm-token":          {"registry.npmjs.org"},
+		"pypi-token":         {"upload.pypi.org", "pypi.org", "test.pypi.org"},
+		"sendgrid-key":       {"api.sendgrid.com"},
+	} {
+		for _, h := range hosts {
+			re := "^" + strings.ReplaceAll(regexp.QuoteMeta(h), `\*\.`, `(?:[a-z0-9_\-]+\.)+`) + "$"
+			providerHosts[rule] = append(providerHosts[rule], regexp.MustCompile(re))
+		}
+	}
+}
+
+// bound reports whether e belongs to host at pos: an issued secret to its
+// issuer, a provider's secret to the provider, in the auth field only.
+func bound(e store.Entry, host string, pos Position) bool {
+	if pos != PosAuth {
+		return false
+	}
+	if e.Source == store.SourceResponse {
+		return e.Ref == host
+	}
+	for _, re := range providerHosts[e.Rule] {
+		if re.MatchString(host) {
+			return true
+		}
+	}
+	return false
+}
+
+// marker decides whether the marker for e may be de-redacted at pos in a
+// request to host (an allowlisted destination).
+func (r *rules) marker(e store.Entry, host string, pos Position) verdict {
+	if e.Type.Personal() {
+		return verdict{reason: "personal data is never de-redacted"}
+	}
+	if r.approved(e.ID, host, pos) {
+		return verdict{allow: true}
+	}
+	if r.mode == gateway.ModeParanoid {
+		if bound(e, host, pos) {
+			return verdict{allow: true}
+		}
+		return verdict{queue: true, reason: "the secret is not bound to this host and field"}
+	}
+	if r.policy.PublicSurface(host) && pos != PosAuth {
+		return verdict{queue: true, reason: "public-surface host: markers are de-redacted in auth headers only"}
+	}
+	return verdict{allow: true, warn: pos == PosBody}
+}
+
+// real decides whether e's value may leave in real form at pos.
+func (r *rules) real(e store.Entry, host string, pos Position) verdict {
+	if !e.InSandbox {
+		return verdict{reason: "a redacted value would leave in real form"}
+	}
+	if e.Type.Personal() {
+		// The sandbox's own files hold it; personal data is protected on the
+		// LLM path and never de-redacted, but not blocked here.
+		return verdict{allow: true, warn: true}
+	}
+	if bound(e, host, pos) || r.approved(e.ID, host, pos) {
+		return verdict{allow: true}
+	}
+	return verdict{queue: true, reason: "a repository secret may leave only to its own host and field"}
+}

@@ -39,6 +39,7 @@ type Config struct {
 	UpstreamRoots *x509.CertPool // nil: the system roots
 	BodyLimit     int64          // largest request body accepted; default 64 MiB
 	BufferLimit   int            // text responses up to this size are redacted whole; default 8 MiB
+	Approved      Approved       // bindings the user approved (§8); nil: none
 	Log           *slog.Logger
 }
 
@@ -97,7 +98,7 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 	defer tr.CloseIdleConnections()
 	l := &oneConn{c: c, closed: make(chan struct{})}
 	srv := &http.Server{
-		Handler:           &handler{e: e, d: d, scheme: scheme, tr: tr},
+		Handler:           &handler{e: e, d: d, scheme: scheme, tr: tr, rules: newRules(e.cfg.Policy, e.cfg.Approved)},
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          log.New(io.Discard, "", 0),
@@ -110,7 +111,10 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 	srv.Serve(l)
 }
 
-var errMisdirected = errors.New("egress: server name differs from the name the client resolved")
+var (
+	errMisdirected = errors.New("egress: server name differs from the name the client resolved")
+	errBlocked     = errors.New("egress: request blocked")
+)
 
 // sameName reports whether the name a client asks for (TLS server name or
 // HTTP Host) is the one it resolved, so a connection to one allowed host
@@ -178,6 +182,7 @@ type handler struct {
 	d      gateway.Destination
 	scheme string
 	tr     *http.Transport
+	rules  *rules
 }
 
 // hopHeaders apply to one connection and are never forwarded.
@@ -206,22 +211,27 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusRequestEntityTooLarge, "request body too large to scan")
 		return
 	}
-	if reason := h.checkRequest(r, body); reason != "" {
-		h.refuse(w, http.StatusForbidden, reason)
+
+	out := r.Clone(r.Context())
+	out.RequestURI = ""
+	for _, k := range hopHeaders {
+		out.Header.Del(k)
+	}
+	if body, err = func() ([]byte, error) {
+		b, blk := h.prepare(out, body)
+		if blk != nil {
+			h.refuse(w, http.StatusForbidden, blk.reason)
+			return nil, errBlocked
+		}
+		return b, nil
+	}(); err != nil {
 		return
 	}
-
-	out := r.Clone(context.Background())
-	out = out.WithContext(r.Context())
-	out.RequestURI = ""
 	out.URL.Scheme = h.scheme
 	out.URL.Host = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
 	out.Host = out.URL.Host
 	if (h.scheme == "https" && d.Port == 443) || (h.scheme == "http" && d.Port == 80) {
 		out.Host = d.Host
-	}
-	for _, k := range hopHeaders {
-		out.Header.Del(k)
 	}
 	// The transport asks for gzip and decodes it: what arrives is scannable.
 	out.Header.Del("Accept-Encoding")
