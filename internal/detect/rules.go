@@ -271,6 +271,8 @@ func keyType(key string) (marker.Type, bool) {
 		return marker.Token, true
 	case strings.HasSuffix(last, "privatekey"):
 		return marker.PrivateKey, true
+	case strings.HasSuffix(last, "publickey"):
+		return marker.PublicKey, true // public keys are secrets too (D-02)
 	case strings.HasSuffix(last, "secret") || hasSuffixAny(last, "apikey", "accesskey", "secretkey") ||
 		last == "credential" || last == "credentials":
 		return marker.APIKey, true
@@ -278,8 +280,10 @@ func keyType(key string) (marker.Type, bool) {
 		switch prev {
 		case "api", "access", "secret", "auth", "signing", "encryption", "master", "license":
 			return marker.APIKey, true
-		case "private":
+		case "private", "preshared":
 			return marker.PrivateKey, true
+		case "public":
+			return marker.PublicKey, true
 		}
 	case last == "id" && prev == "session":
 		return marker.Token, true

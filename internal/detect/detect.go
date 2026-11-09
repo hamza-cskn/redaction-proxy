@@ -66,6 +66,7 @@ type Engine struct {
 // New returns an engine that matches known values from st.
 func New(st *store.Store, cfg Config) *Engine {
 	rules := builtinRules()
+	rules = append(rules, formatRules()...)
 	rules = append(rules, hostnameRules(cfg.DeclaredDomains)...)
 	return &Engine{store: st, rules: rules}
 }
@@ -126,6 +127,11 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 	var res Result
 	last := 0
 	key := ""
+	// Members whose type follows from their object, not from the string alone.
+	byObject := map[int]Finding{}
+	for _, f := range jwkMembers(text) {
+		byObject[f.Start] = f
+	}
 	for _, m := range jsonStringRE.FindAllStringIndex(text, -1) {
 		var s string
 		if json.Unmarshal([]byte(text[m[0]:m[1]]), &s) != nil {
@@ -133,7 +139,10 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 		}
 		var r Result
 		var err error
+		f, inObject := byObject[m[0]+1]
 		switch {
+		case inObject && f.End == m[1]-1 && !e.holdsRegisteredMarker(s):
+			r, err = e.whole(s, f.Type, f.Rule, o)
 		case nextNonSpace(text, m[1]) == ':': // an object key
 			key = s
 			r, err = e.Redact(s, p, o)
@@ -193,13 +202,18 @@ func (e *Engine) RedactField(key, value string, p Profile, o store.Origin) (Resu
 	if fs := e.Scan(value, p); len(fs) == 1 && fs[0].Start == 0 && fs[0].End == len(value) {
 		return e.Redact(value, p, o)
 	}
+	return e.whole(value, t, "key-context", o)
+}
+
+// whole redacts value as one secret of type t.
+func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin) (Result, error) {
 	oo := o
-	oo.Rule = "key-context"
+	oo.Rule = rule
 	mk, err := e.store.Register(value, t, oo)
 	if err != nil {
 		return Result{}, err
 	}
-	f := Finding{Start: 0, End: len(value), Type: markerType(mk), Rule: "key-context", Value: value}
+	f := Finding{Start: 0, End: len(value), Type: markerType(mk), Rule: rule, Value: value}
 	return Result{Text: mk, Findings: []Finding{f}}, nil
 }
 
@@ -293,6 +307,7 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 	out = append(out, e.knownValues().find(text)...)
 	out = append(out, privateKeys(text)...)
 	out = append(out, urlPasswords(text)...)
+	out = append(out, jwkMembers(text)...)
 	lower := strings.ToLower(text)
 	for i := range e.rules {
 		out = e.rules[i].apply(text, lower, p, out)
