@@ -5,6 +5,7 @@
 package egress
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -118,7 +119,29 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 var (
 	errMisdirected = errors.New("egress: server name differs from the name the client resolved")
 	errBlocked     = errors.New("egress: request blocked")
+	errEncoding    = errors.New("egress: unsupported content encoding")
 )
+
+// readBody reads a request body, decoding gzip, up to limit bytes.
+func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
+	var rd io.Reader = http.MaxBytesReader(w, r.Body, limit)
+	switch enc := strings.ToLower(r.Header.Get("Content-Encoding")); enc {
+	case "", "identity":
+	case "gzip", "x-gzip":
+		zr, err := gzip.NewReader(rd)
+		if err != nil {
+			return nil, err
+		}
+		rd = zr
+	default:
+		return nil, errEncoding
+	}
+	b, err := io.ReadAll(io.LimitReader(rd, limit+1))
+	if err == nil && int64(len(b)) > limit {
+		err = errors.New("egress: body too large")
+	}
+	return b, err
+}
 
 // sameName reports whether the name a client asks for (TLS server name or
 // HTTP Host) is the one it resolved, so a connection to one allowed host
@@ -206,13 +229,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "":
 		h.refuse(w, http.StatusNotImplemented, "upgrades and CONNECT are not supported")
 		return
-	case r.Header.Get("Content-Encoding") != "" && !strings.EqualFold(r.Header.Get("Content-Encoding"), "identity"):
-		h.refuse(w, http.StatusUnsupportedMediaType, "compressed request bodies can't be scanned")
-		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, e.cfg.BodyLimit))
-	if err != nil {
-		h.refuse(w, http.StatusRequestEntityTooLarge, "request body too large to scan")
+	body, err := readBody(w, r, e.cfg.BodyLimit)
+	switch {
+	case errors.Is(err, errEncoding):
+		h.refuse(w, http.StatusUnsupportedMediaType, "request body encoding can't be scanned")
+		return
+	case err != nil:
+		h.refuse(w, http.StatusRequestEntityTooLarge, "request body too large or unreadable")
 		return
 	}
 
@@ -221,8 +245,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, k := range hopHeaders {
 		out.Header.Del(k)
 	}
+	out.Header.Del("Content-Encoding") // the body is sent on decoded
 	if body, err = func() ([]byte, error) {
-		b, blk := h.prepare(out, body)
+		var blk *blocked
+		if isPush(r) {
+			blk = h.checkPush(body)
+		}
+		b := body
+		if blk == nil {
+			b, blk = h.prepare(out, body)
+		}
 		if blk != nil {
 			if blk.queue {
 				// Between sessions, the user decides (§8); the agent doesn't wait.
