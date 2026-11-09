@@ -200,6 +200,16 @@ func (s *Store) Lookup(id string) (Entry, bool) {
 	return c, true
 }
 
+// InScope returns the entry for a marker ID if it was issued in this store's
+// container (§4.1). Only such markers are ever de-redacted or resolved.
+func (s *Store) InScope(id string) (Entry, bool) {
+	e, ok := s.Lookup(id)
+	if !ok || !slices.Contains(e.Containers, s.container) {
+		return Entry{}, false
+	}
+	return e, true
+}
+
 // Registered reports whether id belongs to a registered marker. Only
 // registered markers are exempt from detection (D-80).
 func (s *Store) Registered(id string) bool {

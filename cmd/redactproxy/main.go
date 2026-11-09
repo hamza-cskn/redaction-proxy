@@ -1,15 +1,17 @@
-// Command redactproxy runs the redaction proxy's LLM endpoint (design §3.2).
-// Claude Code reaches it through ANTHROPIC_BASE_URL.
+// Command redactproxy runs the redaction proxy: the LLM endpoint (design
+// §3.2), which Claude Code reaches through ANTHROPIC_BASE_URL, and the DNS
+// sinkhole (§3.4).
 package main
 
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,74 +20,106 @@ import (
 	"syscall"
 	"time"
 
-	"redactproxy/internal/detect"
-	"redactproxy/internal/llm"
-	"redactproxy/internal/marker"
+	"redactproxy/internal/app"
 	"redactproxy/internal/netutil"
-	"redactproxy/internal/store"
 )
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if err := run(log); err != nil {
+	if err := run(log, os.Args[1:]); err != nil {
 		log.Error("redactproxy failed", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger) error {
-	var (
-		listen       = flag.String("listen", "127.0.0.1:8080", "address of the LLM endpoint (the target of ANTHROPIC_BASE_URL)")
-		upstream     = flag.String("upstream", "https://api.anthropic.com", "Anthropic API base URL")
-		apiKeyFile   = flag.String("api-key-file", "", "file holding the real Anthropic API key; empty forwards the client's own credentials (testing only)")
-		storePath    = flag.String("store", "/var/lib/redactproxy/store.bin", "marker store file")
-		storeKeyFile = flag.String("store-key-file", "", "file holding the store key as 64 hex characters (from the host keychain, via the launcher)")
-		containerID  = flag.String("container-id", "", "launcher-assigned ID of the agent container")
-		declaredFile = flag.String("declared-file", "", "optional JSON array of declared secrets (exact strings)")
-		domains      = flag.String("declared-domains", "", "comma-separated domains whose names are secrets")
-		mark         = flag.Int("mark", 0, "packet mark (SO_MARK) for the proxy's own connections; Linux only")
-		dumpLimit    = flag.Int("dump-limit", 50, "personal-data values per tool result before it is withheld")
-	)
-	flag.Parse()
+// addrs are the addresses to listen on.
+type addrs struct {
+	llm, dns string
+}
 
-	var apiKey string
+func run(log *slog.Logger, args []string) error {
+	cfg, at, err := parse(log, args)
+	if err != nil {
+		return err
+	}
+	var ls app.Listeners
+	if ls.LLM, err = net.Listen("tcp", at.llm); err != nil {
+		return err
+	}
+	if at.dns != "" {
+		if ls.DNSUDP, err = net.ListenPacket("udp", at.dns); err != nil {
+			return err
+		}
+		if ls.DNSTCP, err = net.Listen("tcp", at.dns); err != nil {
+			return err
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return app.Run(ctx, cfg, ls)
+}
+
+// parse turns the command line into the app's configuration, reading the
+// secret files it names. Secret values are never logged.
+func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
+	fs := flag.NewFlagSet("redactproxy", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var (
+		listen       = fs.String("listen", "127.0.0.1:8080", "address of the LLM endpoint (the target of ANTHROPIC_BASE_URL)")
+		dnsListen    = fs.String("dns-listen", "", "address of the DNS sinkhole, UDP and TCP; empty disables it")
+		upstream     = fs.String("upstream", "https://api.anthropic.com", "Anthropic API base URL")
+		apiKeyFile   = fs.String("api-key-file", "", "file holding the real Anthropic API key; empty forwards the client's own credentials (testing only)")
+		storePath    = fs.String("store", "/var/lib/redactproxy/store.bin", "marker store file")
+		storeKeyFile = fs.String("store-key-file", "", "file holding the store key as 64 hex characters (from the host keychain, via the launcher)")
+		containerID  = fs.String("container-id", "", "launcher-assigned ID of the agent container")
+		declaredFile = fs.String("declared-file", "", "optional JSON array of declared secrets (exact strings)")
+		domains      = fs.String("declared-domains", "", "comma-separated domains whose names are secrets")
+		mark         = fs.Int("mark", 0, "packet mark (SO_MARK) for the proxy's own connections; Linux only")
+		dumpLimit    = fs.Int("dump-limit", 50, "personal-data values per tool result before it is withheld")
+	)
+	if err := fs.Parse(args); err != nil {
+		return app.Config{}, addrs{}, err
+	}
+	cfg := app.Config{StorePath: *storePath, ContainerID: *containerID, DumpLimit: *dumpLimit,
+		DeclaredDomains: splitList(*domains), Log: log}
 	if *apiKeyFile != "" {
 		k, err := readSecret(*apiKeyFile, "api-key-file")
 		if err != nil {
-			return err
+			return app.Config{}, addrs{}, err
 		}
-		apiKey = k
+		cfg.APIKey = k
 	} else {
 		log.Warn("no -api-key-file: forwarding the client's own credentials (testing only)")
 	}
 	keyHex, err := readSecret(*storeKeyFile, "store-key-file")
 	if err != nil {
-		return err
+		return app.Config{}, addrs{}, err
 	}
-	key, err := hex.DecodeString(keyHex)
-	if err != nil || len(key) != 32 {
-		return errors.New("-store-key-file must hold 64 hex characters")
-	}
-	st, err := store.Open(*storePath, key, *containerID)
-	if err != nil {
-		return err
+	if cfg.StoreKey, err = hex.DecodeString(keyHex); err != nil || len(cfg.StoreKey) != 32 {
+		return app.Config{}, addrs{}, errors.New("-store-key-file must hold 64 hex characters")
 	}
 	if *declaredFile != "" {
-		n, err := registerDeclared(log, st, *declaredFile)
+		b, err := os.ReadFile(*declaredFile)
 		if err != nil {
-			return err
+			return app.Config{}, addrs{}, fmt.Errorf("-declared-file: %w", err)
 		}
-		log.Info("declared secrets loaded", "count", n)
+		values, short, err := app.ParseDeclared(b)
+		if err != nil {
+			return app.Config{}, addrs{}, fmt.Errorf("-declared-file: %w", err)
+		}
+		for _, i := range short {
+			log.Warn("short declared secret matches widely", "entry", i)
+		}
+		cfg.Declared = values
 	}
-	up, err := url.Parse(*upstream)
-	if err != nil || up.Scheme == "" || up.Host == "" {
-		return errors.New("invalid -upstream URL")
+	if cfg.Upstream, err = url.Parse(*upstream); err != nil || cfg.Upstream.Scheme == "" || cfg.Upstream.Host == "" {
+		return app.Config{}, addrs{}, errors.New("invalid -upstream URL")
 	}
 	dialer, err := netutil.Dialer(*mark)
 	if err != nil {
-		return err
+		return app.Config{}, addrs{}, err
 	}
-	client := &http.Client{Transport: &http.Transport{
+	cfg.Client = &http.Client{Transport: &http.Transport{
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   15 * time.Second,
@@ -93,24 +127,7 @@ func run(log *slog.Logger) error {
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
 	}}
-	h := llm.New(llm.Config{Upstream: up, APIKey: apiKey, Client: client, Log: log, DumpLimit: *dumpLimit},
-		detect.New(st, detect.Config{DeclaredDomains: splitList(*domains)}), st)
-	srv := &http.Server{Addr: *listen, Handler: h, ReadHeaderTimeout: 10 * time.Second}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	log.Info("llm endpoint listening", "addr", *listen, "upstream", up.Host, "container", *containerID)
-	select {
-	case err := <-errc:
-		return err
-	case <-ctx.Done():
-	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	srv.Shutdown(shutdown)
-	return st.Flush()
+	return cfg, addrs{llm: *listen, dns: *dnsListen}, nil
 }
 
 // readSecret reads a one-line secret file. The value is never logged.
@@ -127,33 +144,6 @@ func readSecret(path, flagName string) (string, error) {
 		return "", fmt.Errorf("-%s is empty", flagName)
 	}
 	return s, nil
-}
-
-// registerDeclared registers the user's declared secrets (D-64) from a JSON
-// array of strings, the legacy proxy's user_defined_secrets.json format.
-// Entries are never logged, only the index and length of short ones.
-func registerDeclared(log *slog.Logger, st *store.Store, path string) (int, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return 0, fmt.Errorf("-declared-file: %w", err)
-	}
-	var values []string
-	if err := json.Unmarshal(b, &values); err != nil {
-		return 0, errors.New("-declared-file must hold a JSON array of strings")
-	}
-	values, short, err := detect.ValidateDeclared(values)
-	if err != nil {
-		return 0, err
-	}
-	for _, i := range short {
-		log.Warn("short declared secret matches widely", "entry", i)
-	}
-	for _, v := range values {
-		if _, err := st.Register(v, marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"}); err != nil {
-			return 0, err
-		}
-	}
-	return len(values), st.Flush()
 }
 
 func splitList(s string) []string {

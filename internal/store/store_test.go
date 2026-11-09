@@ -114,3 +114,33 @@ func TestRelayedPersists(t *testing.T) {
 		t.Fatal("relayed hashes not persisted")
 	}
 }
+
+// A marker is de-redacted only inside the containers it was issued in (§4.1).
+func TestInScope(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s1, err := Open(path, key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk, _ := s1.Register("10.20.30.40", marker.IP, Origin{Source: SourceSandbox})
+	id := marker.FindAll(mk)[0].ID
+	if e, ok := s1.InScope(id); !ok || e.Value != "10.20.30.40" {
+		t.Fatalf("issued in c1, not in scope there: %+v %v", e, ok)
+	}
+	if _, ok := s1.InScope("00000000000000000000000000000000"); ok {
+		t.Fatal("unregistered ID in scope")
+	}
+	s1.Flush()
+	s2, err := Open(path, key(1), "c2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s2.InScope(id); ok {
+		t.Fatal("marker issued in c1 is in scope in c2")
+	}
+	// Seen in c2 too: now it is in scope there.
+	s2.Register("10.20.30.40", marker.IP, Origin{Source: SourceSandbox})
+	if _, ok := s2.InScope(id); !ok {
+		t.Fatal("marker seen in c2 is not in scope there")
+	}
+}
