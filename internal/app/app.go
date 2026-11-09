@@ -1,0 +1,121 @@
+// Package app wires the proxy's parts together: the marker store, the
+// detection engine, the LLM endpoint (§3.2) and the DNS sinkhole (§3.4).
+// It takes ready listeners, so tests run the whole proxy on ephemeral ports.
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"time"
+
+	"redactproxy/internal/detect"
+	"redactproxy/internal/llm"
+	"redactproxy/internal/marker"
+	"redactproxy/internal/sinkhole"
+	"redactproxy/internal/store"
+)
+
+// Config holds everything the proxy needs, already read and validated.
+type Config struct {
+	Upstream        *url.URL     // Anthropic API base URL
+	APIKey          string       // the real key; "" forwards the client's credentials (testing only)
+	Client          *http.Client // for upstream requests; marks its traffic in the container (§3.1)
+	StorePath       string
+	StoreKey        []byte // 32 bytes, from the host keychain via the launcher
+	ContainerID     string // launcher-assigned (D-57, D-76)
+	Declared        []string
+	DeclaredDomains []string
+	DumpLimit       int
+	Log             *slog.Logger
+}
+
+// Listeners are the sockets the proxy serves. DNS is optional.
+type Listeners struct {
+	LLM    net.Listener
+	DNSUDP net.PacketConn
+	DNSTCP net.Listener
+}
+
+// Run serves until ctx is done, then shuts down and writes the store.
+func Run(ctx context.Context, cfg Config, ls Listeners) error {
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+	st, err := store.Open(cfg.StorePath, cfg.StoreKey, cfg.ContainerID)
+	if err != nil {
+		return err
+	}
+	if err := registerDeclared(cfg.Log, st, cfg.Declared); err != nil {
+		return err
+	}
+	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains})
+	h := llm.New(llm.Config{Upstream: cfg.Upstream, APIKey: cfg.APIKey, Client: cfg.Client,
+		Log: cfg.Log, DumpLimit: cfg.DumpLimit}, eng, st)
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+
+	errc := make(chan error, 3)
+	go func() { errc <- srv.Serve(ls.LLM) }()
+	cfg.Log.Info("llm endpoint listening", "addr", ls.LLM.Addr().String(), "upstream", cfg.Upstream.Host, "container", cfg.ContainerID)
+	if ls.DNSUDP != nil || ls.DNSTCP != nil {
+		dns := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
+			e, ok := st.InScope(m.ID)
+			return ok && e.Type == m.Type
+		}})
+		if ls.DNSUDP != nil {
+			go func() { errc <- dns.ServeUDP(ls.DNSUDP) }()
+		}
+		if ls.DNSTCP != nil {
+			go func() { errc <- dns.ServeTCP(ls.DNSTCP) }()
+		}
+	}
+
+	select {
+	case err = <-errc:
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	srv.Shutdown(shutdown)
+	if ls.DNSUDP != nil {
+		ls.DNSUDP.Close()
+	}
+	if ls.DNSTCP != nil {
+		ls.DNSTCP.Close()
+	}
+	if ferr := st.Flush(); err == nil {
+		err = ferr
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	}
+	return err
+}
+
+// ParseDeclared parses the declared-secrets file (D-64): a JSON array of
+// strings, the legacy proxy's user_defined_secrets.json format. It returns
+// the deduplicated values and the indexes of entries short enough to match
+// widely. Errors never contain an entry.
+func ParseDeclared(b []byte) (values []string, short []int, err error) {
+	var raw []string
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, nil, errors.New("declared secrets must be a JSON array of strings")
+	}
+	return detect.ValidateDeclared(raw)
+}
+
+func registerDeclared(log *slog.Logger, st *store.Store, values []string) error {
+	for _, v := range values {
+		if _, err := st.Register(v, marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"}); err != nil {
+			return err
+		}
+	}
+	if len(values) > 0 {
+		log.Info("declared secrets loaded", "count", len(values))
+	}
+	return st.Flush()
+}
