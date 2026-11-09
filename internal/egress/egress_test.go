@@ -698,3 +698,40 @@ func testkitB64(s string) string {
 	}
 	return b.String()
 }
+
+// A blocked de-redaction is queued with its facts; once the user approves
+// it between sessions, the same request goes through (§8).
+func TestApprovalCycle(t *testing.T) {
+	w := newWorld(t, gateway.PolicyConfig{Mode: gateway.ModeParanoid, Allow: []string{"*.test:*"}}, nil)
+	pw := "Adm1n-" + testkit.Entropy(10, 55)
+	pwMk, _ := w.store.Register(pw, marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "assignment"})
+	up := w.serve(true, echoHandler)
+	req := func() int {
+		resp, _, err := w.get(endpoint("https", "db.test", up, "/"), map[string]string{"Authorization": "Bearer " + pwMk})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	if req() != http.StatusForbidden || req() != http.StatusForbidden {
+		t.Fatal("an unbound secret was de-redacted in paranoid mode")
+	}
+	p := w.store.Pending()
+	if len(p) != 1 || p[0].Host != "db.test" || p[0].Position != "auth" || p[0].Type != marker.Password || p[0].Count != 2 {
+		t.Fatalf("queue: %+v", p)
+	}
+	if err := w.store.Decide(0, true); err != nil {
+		t.Fatal(err)
+	}
+	if code := req(); code != 200 {
+		t.Fatalf("approved request: status %d", code)
+	}
+	if r, _ := up.last(t); r.Header.Get("Authorization") != "Bearer "+pw {
+		t.Fatalf("upstream got %q", r.Header.Get("Authorization"))
+	}
+	// The approval covers that field only.
+	resp, _, _ := w.do("POST", endpoint("https", "db.test", up, "/"), map[string]string{"Content-Type": "text/plain"}, pwMk)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("approval for the auth field allowed the body: %d", resp.StatusCode)
+	}
+}

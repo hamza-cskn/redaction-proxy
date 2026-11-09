@@ -42,6 +42,8 @@ type part struct {
 type blocked struct {
 	reason string
 	queue  bool // an approval could allow it (§8)
+	id     string
+	pos    Position
 }
 
 // prepare checks the request about to leave (out, a copy of the client's,
@@ -136,7 +138,7 @@ func (h *handler) checkReal(p *part) *blocked {
 		v := h.rules.real(e, h.d.Host, p.pos)
 		h.logDecision("real value in request", hit.ID, e.Type, p.pos, v)
 		if !v.allow {
-			return &blocked{reason: v.reason, queue: v.queue}
+			return &blocked{reason: v.reason, queue: v.queue, id: hit.ID, pos: p.pos}
 		}
 	}
 	return nil
@@ -163,7 +165,7 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		v := h.rules.marker(e, h.d.Host, p.pos)
 		h.logDecision("marker in request", m.ID, e.Type, p.pos, v)
 		if !v.allow {
-			return "", &blocked{reason: v.reason, queue: v.queue}
+			return "", &blocked{reason: v.reason, queue: v.queue, id: m.ID, pos: p.pos}
 		}
 		val, ok := escape(e.Value, p.esc)
 		if !ok {

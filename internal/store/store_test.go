@@ -144,3 +144,52 @@ func TestInScope(t *testing.T) {
 		t.Fatal("marker seen in c2 is not in scope there")
 	}
 }
+
+// Blocked de-redactions are queued for approval between sessions (§8).
+// Approvals persist; nothing is approved automatically.
+func TestApprovalQueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s, _ := Open(path, key(1), "c1")
+	mk, _ := s.Register("S3cretPassw0rd!", marker.Password, Origin{Source: SourceFile, Ref: ".env", Rule: "assignment"})
+	id := marker.FindAll(mk)[0].ID
+	req := Approval{ID: id, Host: "db-admin.internal", Position: "auth", Reason: "not bound"}
+	s.Queue(req)
+	s.Queue(req) // the same request again is one entry, seen twice
+	s.Queue(Approval{ID: id, Host: "db-admin.internal", Position: "body", Reason: "not bound"})
+	if p := s.Pending(); len(p) != 2 || p[0].Count != 2 || p[0].Type != marker.Password || p[0].Rule != "assignment" || p[0].Source != SourceFile {
+		t.Fatalf("pending: %+v", p)
+	}
+	if s.Approved(id, "db-admin.internal", "auth") {
+		t.Fatal("queued means approved")
+	}
+	s.Flush()
+	raw, _ := os.ReadFile(path)
+	if bytes.Contains(raw, []byte("db-admin.internal")) {
+		t.Fatal("the queue is stored in the clear")
+	}
+
+	// Between sessions: approve one, deny the other.
+	s2, _ := Open(path, key(1), "c1")
+	if err := s2.Decide(0, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Decide(0, false); err != nil { // the body request, now first
+		t.Fatal(err)
+	}
+	if err := s2.Decide(0, true); err == nil {
+		t.Fatal("deciding a request that isn't there")
+	}
+	s2.Flush()
+	s3, _ := Open(path, key(1), "c1")
+	if !s3.Approved(id, "db-admin.internal", "auth") || s3.Approved(id, "db-admin.internal", "body") || s3.Approved(id, "other.internal", "auth") {
+		t.Fatal("approvals wrong after reload")
+	}
+	if len(s3.Pending()) != 0 {
+		t.Fatalf("decided requests still pending: %+v", s3.Pending())
+	}
+	// A denied request that comes back is queued again.
+	s3.Queue(Approval{ID: id, Host: "db-admin.internal", Position: "body", Reason: "not bound"})
+	if len(s3.Pending()) != 1 {
+		t.Fatal("a request denied once is never asked about again")
+	}
+}

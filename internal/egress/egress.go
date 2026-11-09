@@ -39,7 +39,6 @@ type Config struct {
 	UpstreamRoots *x509.CertPool // nil: the system roots
 	BodyLimit     int64          // largest request body accepted; default 64 MiB
 	BufferLimit   int            // text responses up to this size are redacted whole; default 8 MiB
-	Approved      Approved       // bindings the user approved (§8); nil: none
 	Log           *slog.Logger
 }
 
@@ -58,6 +57,11 @@ func New(cfg Config) *Egress {
 		cfg.Log = slog.Default()
 	}
 	return &Egress{cfg: cfg}
+}
+
+// approved reports the user's approvals, kept in the store (§8).
+func (e *Egress) approved(id, host string, pos Position) bool {
+	return e.cfg.Store.Approved(id, host, pos.String())
 }
 
 func hashed(s string) string {
@@ -98,7 +102,7 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 	defer tr.CloseIdleConnections()
 	l := &oneConn{c: c, closed: make(chan struct{})}
 	srv := &http.Server{
-		Handler:           &handler{e: e, d: d, scheme: scheme, tr: tr, rules: newRules(e.cfg.Policy, e.cfg.Approved)},
+		Handler:           &handler{e: e, d: d, scheme: scheme, tr: tr, rules: newRules(e.cfg.Policy, e.approved)},
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          log.New(io.Discard, "", 0),
@@ -220,6 +224,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if body, err = func() ([]byte, error) {
 		b, blk := h.prepare(out, body)
 		if blk != nil {
+			if blk.queue {
+				// Between sessions, the user decides (§8); the agent doesn't wait.
+				e.cfg.Store.Queue(store.Approval{ID: blk.id, Host: d.Host, Position: blk.pos.String(), Reason: blk.reason})
+				if err := e.cfg.Store.Flush(); err != nil {
+					e.cfg.Log.Error("marker store flush failed", "err", err)
+				}
+			}
 			h.refuse(w, http.StatusForbidden, blk.reason)
 			return nil, errBlocked
 		}
