@@ -1,0 +1,269 @@
+// Package gateway is the agent container's transparent egress gateway
+// (design §3.3). iptables redirects every outbound connection here; the
+// gateway learns the original destination, maps synthetic addresses back
+// to the name the agent resolved (§3.4), enforces the allowlist on the
+// real destination, and hands HTTP and TLS to the inspector. Other TCP
+// passes through uninspected, as does TLS to pinned hosts (D-44).
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"strconv"
+	"time"
+
+	"redactproxy/internal/marker"
+	"redactproxy/internal/sinkhole"
+	"redactproxy/internal/store"
+)
+
+// Kind is what a connection carries, judged from its first bytes.
+type Kind int
+
+const (
+	KindRaw Kind = iota
+	KindTLS
+	KindHTTP
+)
+
+// Destination is where a connection goes.
+type Destination struct {
+	Host   string // the real host name or IP literal: what the allowlist sees and the gateway dials
+	Port   uint16
+	Asked  string // the name the agent resolved (a hostname or a marker); "" for an IP literal
+	Marker bool   // Asked is an ip or hostname marker
+}
+
+// Inspector handles an HTTP or TLS connection to an allowed destination.
+// It owns c and must close it.
+type Inspector func(c net.Conn, d Destination, k Kind)
+
+// Names maps synthetic addresses back to names; *sinkhole.Server is one.
+type Names interface {
+	Lookup(netip.Addr) (sinkhole.Target, bool)
+}
+
+// Config configures a gateway.
+type Config struct {
+	Policy  *Policy
+	OrigDst func(net.Conn) (netip.AddrPort, error) // SO_ORIGINAL_DST in the container
+	Names   Names
+	Store   *store.Store
+	// Resolve looks up a real name; Dial connects. In the container both go
+	// around the redirect (SO_MARK, §3.1).
+	Resolve      func(ctx context.Context, host string) ([]netip.Addr, error)
+	Dial         func(ctx context.Context, network, addr string) (net.Conn, error)
+	Inspect      Inspector // nil: HTTP and TLS are refused (fail closed, N4)
+	Pool         netip.Prefix
+	SniffTimeout time.Duration // how long to wait for a client that speaks first
+	Log          *slog.Logger
+}
+
+// Gateway accepts redirected connections. It is safe for concurrent use.
+type Gateway struct{ cfg Config }
+
+// New returns a gateway.
+func New(cfg Config) *Gateway {
+	if !cfg.Pool.IsValid() {
+		cfg.Pool = netip.MustParsePrefix("198.18.0.0/15")
+	}
+	if cfg.SniffTimeout == 0 {
+		cfg.SniffTimeout = 300 * time.Millisecond
+	}
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+	return &Gateway{cfg: cfg}
+}
+
+// Serve handles connections from l until it is closed.
+func (g *Gateway) Serve(l net.Listener) error {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		go g.handle(c)
+	}
+}
+
+// hashed is how names appear in logs: they may be secrets (internal
+// hostnames) or carry data, so never in clear (N2).
+func hashed(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:6])
+}
+
+func (g *Gateway) handle(c net.Conn) {
+	orig, err := g.cfg.OrigDst(c)
+	if err != nil {
+		g.cfg.Log.Warn("connection without original destination", "err", err)
+		c.Close()
+		return
+	}
+	d, err := g.destination(orig)
+	if err != nil {
+		g.cfg.Log.Warn("connection blocked", "reason", err.Error(), "port", orig.Port())
+		c.Close()
+		return
+	}
+	if !g.cfg.Policy.Allowed(d.Host, d.Port) {
+		g.cfg.Log.Warn("connection blocked", "reason", "not allowlisted", "host_sha256", hashed(d.Host), "port", d.Port)
+		c.Close()
+		return
+	}
+	pc, kind := g.sniff(c)
+	switch {
+	case kind == KindRaw, kind == KindTLS && g.cfg.Policy.Passthrough(d.Host):
+		g.tunnel(pc, d)
+	case g.cfg.Inspect == nil:
+		g.cfg.Log.Warn("connection blocked", "reason", "inspection unavailable", "host_sha256", hashed(d.Host), "port", d.Port)
+		pc.Close()
+	default:
+		g.cfg.Inspect(pc, d, kind)
+	}
+}
+
+var (
+	errStale         = errors.New("synthetic address without a mapping")
+	errUnknownMarker = errors.New("marker not registered in this container")
+)
+
+// destination maps the address the agent connected to back to the real
+// destination.
+func (g *Gateway) destination(orig netip.AddrPort) (Destination, error) {
+	a := orig.Addr().Unmap()
+	if !g.cfg.Pool.Contains(a) {
+		return Destination{Host: a.String(), Port: orig.Port()}, nil
+	}
+	t, ok := g.cfg.Names.Lookup(a)
+	if !ok {
+		return Destination{}, errStale
+	}
+	d := Destination{Host: t.Name, Port: orig.Port(), Asked: t.Name, Marker: t.Marker}
+	if t.Marker {
+		ms := marker.FindAll(t.Name)
+		if len(ms) != 1 {
+			return Destination{}, errUnknownMarker
+		}
+		e, ok := g.cfg.Store.InScope(ms[0].ID)
+		if !ok || e.Type != ms[0].Type {
+			return Destination{}, errUnknownMarker
+		}
+		d.Host = e.Value
+	}
+	return d, nil
+}
+
+// prefixConn replays bytes read while sniffing before the rest of the
+// connection.
+type prefixConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (p *prefixConn) Read(b []byte) (int, error) { return p.r.Read(b) }
+
+var httpMethods = [][]byte{[]byte("GET "), []byte("POST "), []byte("PUT "), []byte("HEAD "), []byte("DELETE "),
+	[]byte("PATCH "), []byte("OPTIONS "), []byte("CONNECT "), []byte("TRACE ")}
+
+// sniff reads the first bytes the client sends. A client that sends
+// nothing in time speaks second (SMTP, MySQL): its connection is raw.
+func (g *Gateway) sniff(c net.Conn) (net.Conn, Kind) {
+	var buf [8]byte
+	n := 0
+	deadline := time.Now().Add(g.cfg.SniffTimeout)
+	c.SetReadDeadline(deadline)
+	for n < len(buf) {
+		m, err := c.Read(buf[n:])
+		n += m
+		if err != nil || (n > 0 && buf[0] == 0x16) || bytes.IndexByte(buf[:n], ' ') >= 0 {
+			break
+		}
+	}
+	c.SetReadDeadline(time.Time{})
+	pc := &prefixConn{Conn: c, r: io.MultiReader(bytes.NewReader(bytes.Clone(buf[:n])), c)}
+	switch {
+	case n > 0 && buf[0] == 0x16:
+		return pc, KindTLS
+	case n > 0:
+		for _, m := range httpMethods {
+			if bytes.HasPrefix(buf[:n], m) {
+				return pc, KindHTTP
+			}
+		}
+	}
+	return pc, KindRaw
+}
+
+// DialDestination connects to d's real address. A name is resolved by the
+// proxy itself; synthetic addresses are never dialed.
+func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn, error) {
+	port := strconv.Itoa(int(d.Port))
+	if a, err := netip.ParseAddr(d.Host); err == nil {
+		if g.cfg.Pool.Contains(a.Unmap()) {
+			return nil, errors.New("gateway: refusing to dial a synthetic address")
+		}
+		return g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
+	}
+	addrs, err := g.cfg.Resolve(ctx, d.Host)
+	if err != nil {
+		return nil, err
+	}
+	var last error = errors.New("gateway: no address")
+	for _, a := range addrs {
+		if g.cfg.Pool.Contains(a.Unmap()) {
+			continue
+		}
+		c, err := g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
+		if err == nil {
+			return c, nil
+		}
+		last = err
+	}
+	return nil, last
+}
+
+const dialTimeout = 15 * time.Second
+
+// tunnel copies bytes both ways, uninspected.
+func (g *Gateway) tunnel(c net.Conn, d Destination) {
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	up, err := g.DialDestination(ctx, d)
+	cancel()
+	if err != nil {
+		g.cfg.Log.Warn("upstream connection failed", "host_sha256", hashed(d.Host), "port", d.Port)
+		return
+	}
+	defer up.Close()
+	done := make(chan struct{})
+	go func() {
+		io.Copy(up, c)
+		closeWrite(up)
+		close(done)
+	}()
+	io.Copy(c, up)
+	closeWrite(c)
+	<-done
+}
+
+func closeWrite(c net.Conn) {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		cw.CloseWrite()
+		return
+	}
+	if pc, ok := c.(*prefixConn); ok {
+		closeWrite(pc.Conn)
+	}
+}

@@ -1,0 +1,92 @@
+package gateway
+
+import "testing"
+
+func TestPolicyAllowlist(t *testing.T) {
+	p, err := ParsePolicy(PolicyConfig{Allow: []string{
+		"example.com", "*.github.com", "db.internal:5432", "cache.internal:*", "10.1.0.0/16:5432", "203.0.113.7",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		host string
+		port uint16
+		want bool
+	}{
+		{"example.com", 443, true},
+		{"EXAMPLE.com", 80, true},
+		{"example.com", 22, false},      // a bare host allows only 80 and 443
+		{"www.example.com", 443, false}, // exact entries don't cover subdomains
+		{"api.github.com", 443, true},
+		{"a.b.github.com", 443, true},
+		{"github.com", 443, false}, // "*." needs at least one label
+		{"evilgithub.com", 443, false},
+		{"db.internal", 5432, true},
+		{"db.internal", 443, false},
+		{"cache.internal", 6379, true},
+		{"10.1.2.3", 5432, true},
+		{"10.2.0.1", 5432, false},
+		{"203.0.113.7", 443, true},
+		{"203.0.113.8", 443, false},
+		{"example.com.", 443, true}, // a trailing dot is the same name
+		{"", 443, false},
+	} {
+		if got := p.Allowed(c.host, c.port); got != c.want {
+			t.Errorf("Allowed(%q, %d) = %v, want %v", c.host, c.port, got, c.want)
+		}
+	}
+}
+
+// Nothing reaches Anthropic except through the LLM endpoint, which redacts
+// (R2, §5 rule 5): its hosts are refused even when allowlisted.
+func TestPolicyNeverAllowsAnthropic(t *testing.T) {
+	p, err := ParsePolicy(PolicyConfig{Allow: []string{"api.anthropic.com", "*.anthropic.com", "claude.ai", "*.claude.ai", "anthropic.com:*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"api.anthropic.com", "statsig.anthropic.com", "anthropic.com", "claude.ai", "API.Anthropic.COM."} {
+		if p.Allowed(h, 443) {
+			t.Errorf("%s allowed", h)
+		}
+	}
+}
+
+func TestPolicyPatternsAndLists(t *testing.T) {
+	p, err := ParsePolicy(PolicyConfig{
+		Allow:       []string{"*.example.com"},
+		Passthrough: []string{"pinned.example.com", "*.bank.example"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Passthrough("pinned.example.com") || !p.Passthrough("api.bank.example") || p.Passthrough("other.example.com") {
+		t.Error("passthrough matching wrong")
+	}
+	for _, h := range []string{"github.com", "api.github.com", "raw.githubusercontent.com", "registry.npmjs.org",
+		"pypi.org", "upload.pypi.org", "hooks.slack.com", "discord.com", "mybucket.s3.amazonaws.com",
+		"mybucket.s3.eu-west-1.amazonaws.com", "s3.us-east-2.amazonaws.com", "pastebin.com", "webhook.site", "gitlab.com",
+		"registry-1.docker.io"} {
+		if !p.PublicSurface(h) {
+			t.Errorf("%s is not on the public-surface list", h)
+		}
+	}
+	for _, h := range []string{"api.stripe.com", "sts.amazonaws.com", "db.internal", "example.com"} {
+		if p.PublicSurface(h) {
+			t.Errorf("%s is on the public-surface list", h)
+		}
+	}
+}
+
+func TestParsePolicyRejects(t *testing.T) {
+	for _, bad := range [][]string{
+		{"*"}, {"*.com:443x"}, {"exa mple.com"}, {"example.com:0"}, {"example.com:70000"}, {"10.0.0.0/33"}, {""}, {"*.a.*.b.*.c"},
+	} {
+		if _, err := ParsePolicy(PolicyConfig{Allow: bad}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if _, err := ParsePolicy(PolicyConfig{Mode: "lenient"}); err == nil {
+		t.Error("unknown mode accepted")
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
@@ -26,6 +27,7 @@ import (
 // would start it, with a fake Anthropic upstream.
 type running struct {
 	llm, dnsUDP string
+	gateway     string
 	cancel      func()
 	done        chan error
 	mu          sync.Mutex
@@ -43,6 +45,18 @@ func (r *running) bodies() string {
 // store file first.
 func startApp(t *testing.T, declared []string, seed func(path string, key []byte)) *running {
 	t.Helper()
+	return startAppWith(t, func(cfg *Config, _ *Listeners) {
+		cfg.Declared = declared
+		if seed != nil {
+			seed(cfg.StorePath, cfg.StoreKey)
+		}
+	})
+}
+
+// startAppWith runs the proxy for container c1; adjust may change the
+// config and add listeners before it starts.
+func startAppWith(t *testing.T, adjust func(*Config, *Listeners)) *running {
+	t.Helper()
 	r := &running{done: make(chan error, 1)}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		b, _ := io.ReadAll(req.Body)
@@ -57,10 +71,7 @@ func startApp(t *testing.T, declared []string, seed func(path string, key []byte
 	r.cfg = Config{
 		Upstream: u, APIKey: "real-key", Client: up.Client(),
 		StorePath: filepath.Join(t.TempDir(), "store.bin"), StoreKey: bytes.Repeat([]byte{3}, 32), ContainerID: "c1",
-		Declared: declared, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	if seed != nil {
-		seed(r.cfg.StorePath, r.cfg.StoreKey)
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	llm, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -75,9 +86,14 @@ func startApp(t *testing.T, declared []string, seed func(path string, key []byte
 		t.Fatal(err)
 	}
 	r.llm, r.dnsUDP = "http://"+llm.Addr().String(), dnsU.LocalAddr().String()
+	ls := Listeners{LLM: llm, DNSUDP: dnsU, DNSTCP: dnsT}
+	adjust(&r.cfg, &ls)
+	if ls.Gateway != nil {
+		r.gateway = ls.Gateway.Addr().String()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
-	go func() { r.done <- Run(ctx, r.cfg, Listeners{LLM: llm, DNSUDP: dnsU, DNSTCP: dnsT}) }()
+	go func() { r.done <- Run(ctx, r.cfg, ls) }()
 	t.Cleanup(func() { r.stop(t) })
 	return r
 }
@@ -189,5 +205,95 @@ func TestParseDeclared(t *testing.T) {
 		} else if strings.Contains(err.Error(), "alpha") {
 			t.Errorf("error echoes an entry: %v", err)
 		}
+	}
+}
+
+// A connection the agent makes by name goes through the app's sinkhole and
+// gateway to an allowed upstream; other names are refused.
+func TestGatewayThroughApp(t *testing.T) {
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { echo.Close() })
+	go func() {
+		for {
+			c, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); io.Copy(c, c) }()
+		}
+	}()
+	port := uint16(echo.Addr().(*net.TCPAddr).Port)
+
+	var mu sync.Mutex
+	orig := map[string]netip.AddrPort{}
+	r := startAppWith(t, func(cfg *Config, ls *Listeners) {
+		pol, err := gateway.ParsePolicy(gateway.PolicyConfig{Allow: []string{"echo.test:*"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Policy = pol
+		cfg.OrigDst = func(c net.Conn) (netip.AddrPort, error) {
+			for range 2000 {
+				mu.Lock()
+				d, ok := orig[c.RemoteAddr().String()]
+				mu.Unlock()
+				if ok {
+					return d, nil
+				}
+				time.Sleep(time.Millisecond)
+			}
+			return netip.AddrPort{}, io.EOF
+		}
+		cfg.Resolve = func(_ context.Context, host string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		}
+		cfg.Dial = (&net.Dialer{}).DialContext
+		gl, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ls.Gateway = gl
+	})
+	dial := func(name string) net.Conn {
+		as, err := r.resolve(t, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := net.Dial("tcp", r.gateway)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		orig[c.LocalAddr().String()] = netip.AddrPortFrom(as[0], port)
+		mu.Unlock()
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		return c
+	}
+	c := dial("echo.test")
+	io.WriteString(c, "hi\n")
+	if b, err := io.ReadAll(io.LimitReader(c, 3)); err != nil || string(b) != "hi\n" {
+		t.Fatalf("echo through the gateway: %q %v", b, err)
+	}
+	c.Close()
+	blocked := dial("elsewhere.test")
+	io.WriteString(blocked, "data")
+	if n, _ := blocked.Read(make([]byte, 8)); n != 0 {
+		t.Fatal("a connection to an unlisted host got data")
+	}
+}
+
+func TestRunRejectsGatewayWithoutPolicy(t *testing.T) {
+	l, _ := net.Listen("tcp", "127.0.0.1:0")
+	g, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer l.Close()
+	defer g.Close()
+	u, _ := url.Parse("http://127.0.0.1:1")
+	err := Run(context.Background(), Config{Upstream: u, StorePath: filepath.Join(t.TempDir(), "s"),
+		StoreKey: bytes.Repeat([]byte{1}, 32), ContainerID: "c1"}, Listeners{LLM: l, Gateway: g})
+	if err == nil {
+		t.Fatal("a gateway without a policy started")
 	}
 }

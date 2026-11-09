@@ -68,3 +68,35 @@ func TestParseRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestParseGateway(t *testing.T) {
+	dir := t.TempDir()
+	key := write(t, dir, "store.key", strings.Repeat("ab", 32))
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	pol := write(t, dir, "policy.json", `{"mode":"paranoid","allow":["github.com","db.internal:5432"]}`)
+	cfg, at, err := parse(quiet, []string{"-store-key-file", key, "-gateway-listen", "127.0.0.1:15001", "-policy-file", pol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at.gateway != "127.0.0.1:15001" || cfg.Policy == nil || cfg.Policy.Mode != "paranoid" || !cfg.Policy.Allowed("db.internal", 5432) {
+		t.Fatalf("gateway config wrong: %+v %+v", at, cfg.Policy)
+	}
+	if cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil {
+		t.Fatal("gateway functions not set")
+	}
+	for name, file := range map[string]string{
+		"missing policy": "",
+		"unknown field":  write(t, dir, "unknown.json", `{"allow":["a.com"],"alow":["b.com"]}`),
+		"bad entry":      write(t, dir, "bad.json", `{"allow":["*"]}`),
+		"not json":       write(t, dir, "notjson.json", `allow: a.com`),
+		"absent file":    filepath.Join(dir, "absent.json"),
+	} {
+		args := []string{"-store-key-file", key, "-gateway-listen", "127.0.0.1:15001"}
+		if file != "" {
+			args = append(args, "-policy-file", file)
+		}
+		if _, _, err := parse(quiet, args); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
