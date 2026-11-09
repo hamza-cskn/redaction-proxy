@@ -4,8 +4,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -21,6 +24,7 @@ import (
 	"time"
 
 	"redactproxy/internal/app"
+	"redactproxy/internal/gateway"
 	"redactproxy/internal/netutil"
 )
 
@@ -34,7 +38,7 @@ func main() {
 
 // addrs are the addresses to listen on.
 type addrs struct {
-	llm, dns string
+	llm, dns, gateway string
 }
 
 func run(log *slog.Logger, args []string) error {
@@ -54,6 +58,11 @@ func run(log *slog.Logger, args []string) error {
 			return err
 		}
 	}
+	if at.gateway != "" {
+		if ls.Gateway, err = net.Listen("tcp", at.gateway); err != nil {
+			return err
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return app.Run(ctx, cfg, ls)
@@ -67,6 +76,8 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	var (
 		listen       = fs.String("listen", "127.0.0.1:8080", "address of the LLM endpoint (the target of ANTHROPIC_BASE_URL)")
 		dnsListen    = fs.String("dns-listen", "", "address of the DNS sinkhole, UDP and TCP; empty disables it")
+		gwListen     = fs.String("gateway-listen", "", "address iptables redirects the agent's outbound TCP to; empty disables the gateway")
+		policyFile   = fs.String("policy-file", "", "JSON gateway policy: mode, allow, passthrough (required with -gateway-listen)")
 		upstream     = fs.String("upstream", "https://api.anthropic.com", "Anthropic API base URL")
 		apiKeyFile   = fs.String("api-key-file", "", "file holding the real Anthropic API key; empty forwards the client's own credentials (testing only)")
 		storePath    = fs.String("store", "/var/lib/redactproxy/store.bin", "marker store file")
@@ -119,6 +130,19 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	if err != nil {
 		return app.Config{}, addrs{}, err
 	}
+	if *gwListen != "" {
+		if cfg.Policy, err = readPolicy(*policyFile); err != nil {
+			return app.Config{}, addrs{}, err
+		}
+		// The proxy's own lookups and connections carry the mark, so they
+		// leave the namespace instead of being redirected to itself (§3.1).
+		res := &net.Resolver{PreferGo: true, Dial: dialer.DialContext}
+		cfg.Resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return res.LookupNetIP(ctx, "ip", host)
+		}
+		cfg.Dial = dialer.DialContext
+		cfg.OrigDst = netutil.OriginalDst
+	}
 	cfg.Client = &http.Client{Transport: &http.Transport{
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
@@ -127,7 +151,24 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
 	}}
-	return cfg, addrs{llm: *listen, dns: *dnsListen}, nil
+	return cfg, addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen}, nil
+}
+
+func readPolicy(path string) (*gateway.Policy, error) {
+	if path == "" {
+		return nil, errors.New("-policy-file is required with -gateway-listen")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("-policy-file: %w", err)
+	}
+	var pc gateway.PolicyConfig
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&pc); err != nil {
+		return nil, fmt.Errorf("-policy-file: %w", err)
+	}
+	return gateway.ParsePolicy(pc)
 }
 
 // readSecret reads a one-line secret file. The value is never logged.

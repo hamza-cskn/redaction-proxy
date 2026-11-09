@@ -10,10 +10,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"time"
 
 	"redactproxy/internal/detect"
+	"redactproxy/internal/gateway"
 	"redactproxy/internal/llm"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
@@ -32,19 +34,30 @@ type Config struct {
 	DeclaredDomains []string
 	DumpLimit       int
 	Log             *slog.Logger
+
+	// The egress gateway (§3.3), used when Listeners.Gateway is set.
+	Policy  *gateway.Policy
+	OrigDst func(net.Conn) (netip.AddrPort, error)                       // SO_ORIGINAL_DST in the container
+	Resolve func(ctx context.Context, host string) ([]netip.Addr, error) // real DNS, around the redirect
+	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-// Listeners are the sockets the proxy serves. DNS is optional.
+// Listeners are the sockets the proxy serves. DNS and the gateway are
+// optional.
 type Listeners struct {
-	LLM    net.Listener
-	DNSUDP net.PacketConn
-	DNSTCP net.Listener
+	LLM     net.Listener
+	DNSUDP  net.PacketConn
+	DNSTCP  net.Listener
+	Gateway net.Listener
 }
 
 // Run serves until ctx is done, then shuts down and writes the store.
 func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if ls.Gateway != nil && (cfg.Policy == nil || cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil) {
+		return errors.New("app: the gateway needs a policy, OrigDst, Resolve and Dial")
 	}
 	st, err := store.Open(cfg.StorePath, cfg.StoreKey, cfg.ContainerID)
 	if err != nil {
@@ -58,20 +71,24 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		Log: cfg.Log, DumpLimit: cfg.DumpLimit}, eng, st)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 
-	errc := make(chan error, 3)
+	errc := make(chan error, 4)
 	go func() { errc <- srv.Serve(ls.LLM) }()
 	cfg.Log.Info("llm endpoint listening", "addr", ls.LLM.Addr().String(), "upstream", cfg.Upstream.Host, "container", cfg.ContainerID)
-	if ls.DNSUDP != nil || ls.DNSTCP != nil {
-		dns := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
-			e, ok := st.InScope(m.ID)
-			return ok && e.Type == m.Type
-		}})
-		if ls.DNSUDP != nil {
-			go func() { errc <- dns.ServeUDP(ls.DNSUDP) }()
-		}
-		if ls.DNSTCP != nil {
-			go func() { errc <- dns.ServeTCP(ls.DNSTCP) }()
-		}
+	names := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
+		e, ok := st.InScope(m.ID)
+		return ok && e.Type == m.Type
+	}})
+	if ls.DNSUDP != nil {
+		go func() { errc <- names.ServeUDP(ls.DNSUDP) }()
+	}
+	if ls.DNSTCP != nil {
+		go func() { errc <- names.ServeTCP(ls.DNSTCP) }()
+	}
+	if ls.Gateway != nil {
+		gw := gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
+			Resolve: cfg.Resolve, Dial: cfg.Dial, Log: cfg.Log})
+		go func() { errc <- gw.Serve(ls.Gateway) }()
+		cfg.Log.Info("gateway listening", "addr", ls.Gateway.Addr().String(), "mode", string(cfg.Policy.Mode))
 	}
 
 	select {
@@ -86,6 +103,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	if ls.DNSTCP != nil {
 		ls.DNSTCP.Close()
+	}
+	if ls.Gateway != nil {
+		ls.Gateway.Close()
 	}
 	if ferr := st.Flush(); err == nil {
 		err = ferr
