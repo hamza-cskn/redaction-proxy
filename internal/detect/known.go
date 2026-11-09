@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -263,13 +264,14 @@ func extendPartial(text string, s, e int, v string, off int) (int, int) {
 
 // automaton is an Aho-Corasick matcher over bytes.
 type automaton struct {
-	next []map[byte]int32
-	fail []int32
-	out  [][]int32
+	next  []map[byte]int32
+	fail  []int32
+	out   [][]int32
+	depth []int32 // length of the pattern prefix a state stands for
 }
 
 func newAutomaton(pats []string) *automaton {
-	a := &automaton{next: []map[byte]int32{{}}, fail: []int32{0}, out: [][]int32{nil}}
+	a := &automaton{next: []map[byte]int32{{}}, fail: []int32{0}, out: [][]int32{nil}, depth: []int32{0}}
 	for i, p := range pats {
 		cur := int32(0)
 		for j := 0; j < len(p); j++ {
@@ -279,6 +281,7 @@ func newAutomaton(pats []string) *automaton {
 				a.next = append(a.next, map[byte]int32{})
 				a.fail = append(a.fail, 0)
 				a.out = append(a.out, nil)
+				a.depth = append(a.depth, a.depth[cur]+1)
 				a.next[cur][p[j]] = nx
 			}
 			cur = nx
@@ -313,19 +316,97 @@ func newAutomaton(pats []string) *automaton {
 func (a *automaton) match(text string, fn func(pat, end int)) {
 	state := int32(0)
 	for i := 0; i < len(text); i++ {
-		c := text[i]
-		for {
-			if nx, ok := a.next[state][c]; ok {
-				state = nx
-				break
-			}
-			if state == 0 {
-				break
-			}
-			state = a.fail[state]
-		}
+		state = a.step(state, text[i])
 		for _, p := range a.out[state] {
 			fn(int(p), i+1)
 		}
 	}
+}
+
+func (a *automaton) step(state int32, c byte) int32 {
+	for {
+		if nx, ok := a.next[state][c]; ok {
+			return nx
+		}
+		if state == 0 {
+			return 0
+		}
+		state = a.fail[state]
+	}
+}
+
+// KnownHit is a known value found in a request or a byte stream. It never
+// holds the value.
+type KnownHit struct {
+	Start, End int // in the scanned text; unset for streams
+	ID         string
+	Type       marker.Type
+}
+
+// KnownHits returns every known value in text, in any of its forms (D-79):
+// the gateway blocks requests that carry one (§3.3).
+func (e *Engine) KnownHits(text string) []KnownHit {
+	k := e.knownValues()
+	if len(k.pats) == 0 {
+		return nil
+	}
+	var out []KnownHit
+	k.ac.match(text, func(pi, end int) {
+		p := k.pats[pi]
+		en := &k.entries[p.entry]
+		out = append(out, KnownHit{Start: end - p.n, End: end, ID: en.ID, Type: en.Type})
+	})
+	// A value matches whole and in pieces: one hit per occurrence.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Start != out[j].Start {
+			return out[i].Start < out[j].Start
+		}
+		return out[i].End > out[j].End
+	})
+	merged := out[:0]
+	for _, h := range out {
+		if n := len(merged); n > 0 && merged[n-1].ID == h.ID && h.Start < merged[n-1].End {
+			merged[n-1].End = max(merged[n-1].End, h.End)
+			continue
+		}
+		merged = append(merged, h)
+	}
+	return merged
+}
+
+// KnownScanner finds known values in a byte stream, such as a binary
+// response, without buffering it. It is not safe for concurrent use.
+type KnownScanner struct {
+	k     *knownSet
+	state int32
+	n     int64
+}
+
+// NewKnownScanner returns a scanner over the values known now.
+func (e *Engine) NewKnownScanner() *KnownScanner { return &KnownScanner{k: e.knownValues()} }
+
+// Write scans p and returns the first known value that ends in it.
+func (s *KnownScanner) Write(p []byte) *KnownHit {
+	if len(s.k.pats) == 0 {
+		s.n += int64(len(p))
+		return nil
+	}
+	for _, c := range p {
+		s.state = s.k.ac.step(s.state, c)
+		s.n++
+		if out := s.k.ac.out[s.state]; len(out) > 0 {
+			en := &s.k.entries[s.k.pats[out[0]].entry]
+			return &KnownHit{ID: en.ID, Type: en.Type}
+		}
+	}
+	return nil
+}
+
+// Safe returns how many of the bytes scanned so far can be passed on: all
+// but those that could still be the start of a known value.
+func (s *KnownScanner) Safe() int64 {
+	if len(s.k.pats) == 0 {
+		return s.n
+	}
+	return s.n - int64(s.k.ac.depth[s.state])
 }

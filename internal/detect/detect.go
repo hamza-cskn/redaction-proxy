@@ -4,6 +4,7 @@ package detect
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -203,6 +204,15 @@ func (e *Engine) RedactField(key, value string, p Profile, o store.Origin) (Resu
 		return e.Redact(value, p, o)
 	}
 	return e.whole(value, t, "key-context", o)
+}
+
+// RedactAs redacts value as one secret of type t, found by rule: for
+// values whose position says what they are, such as a cookie's value.
+func (e *Engine) RedactAs(value string, t marker.Type, rule string, o store.Origin) (Result, error) {
+	if !t.Valid() {
+		return Result{}, fmt.Errorf("detect: invalid type %q", t)
+	}
+	return e.whole(value, t, rule, o)
 }
 
 // whole redacts value as one secret of type t.

@@ -5,16 +5,21 @@ package app
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"time"
 
+	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
+	"redactproxy/internal/egress"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/llm"
 	"redactproxy/internal/marker"
@@ -40,6 +45,11 @@ type Config struct {
 	OrigDst func(net.Conn) (netip.AddrPort, error)                       // SO_ORIGINAL_DST in the container
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error) // real DNS, around the redirect
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	CAPath  string // the proxy CA, encrypted with a key derived from StoreKey (§12)
+	// CACertOut, if set, receives the CA certificate (PEM) for the agent
+	// container's trust stores.
+	CACertOut     string
+	UpstreamRoots *x509.CertPool // nil: the system roots
 }
 
 // Listeners are the sockets the proxy serves. DNS and the gateway are
@@ -56,8 +66,8 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	if ls.Gateway != nil && (cfg.Policy == nil || cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil) {
-		return errors.New("app: the gateway needs a policy, OrigDst, Resolve and Dial")
+	if ls.Gateway != nil && (cfg.Policy == nil || cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil || cfg.CAPath == "") {
+		return errors.New("app: the gateway needs a policy, a CA path, OrigDst, Resolve and Dial")
 	}
 	st, err := store.Open(cfg.StorePath, cfg.StoreKey, cfg.ContainerID)
 	if err != nil {
@@ -85,8 +95,10 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		go func() { errc <- names.ServeTCP(ls.DNSTCP) }()
 	}
 	if ls.Gateway != nil {
-		gw := gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
-			Resolve: cfg.Resolve, Dial: cfg.Dial, Log: cfg.Log})
+		gw, err := startGateway(cfg, st, eng, names)
+		if err != nil {
+			return err
+		}
 		go func() { errc <- gw.Serve(ls.Gateway) }()
 		cfg.Log.Info("gateway listening", "addr", ls.Gateway.Addr().String(), "mode", string(cfg.Policy.Mode))
 	}
@@ -114,6 +126,26 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		err = nil
 	}
 	return err
+}
+
+// startGateway builds the egress gateway (§3.3) and its HTTP/TLS inspector.
+func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkhole.Server) (*gateway.Gateway, error) {
+	authority, err := ca.LoadOrCreate(cfg.CAPath, cfg.StoreKey)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.CACertOut != "" {
+		if err := os.WriteFile(cfg.CACertOut, authority.CertPEM(), 0o644); err != nil {
+			return nil, fmt.Errorf("app: writing the CA certificate: %w", err)
+		}
+	}
+	var gw *gateway.Gateway
+	eg := egress.New(egress.Config{Policy: cfg.Policy, CA: authority, Engine: eng, Store: st,
+		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log,
+		Dial: func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
+	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
+		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Log: cfg.Log})
+	return gw, nil
 }
 
 // ParseDeclared parses the declared-secrets file (D-64): a JSON array of
