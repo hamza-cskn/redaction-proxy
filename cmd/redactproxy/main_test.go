@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/hex"
 	"io"
 	"log/slog"
@@ -85,8 +86,8 @@ func TestParseGateway(t *testing.T) {
 	if at.gateway != "127.0.0.1:15001" || cfg.Policy == nil || cfg.Policy.Mode != "paranoid" || !cfg.Policy.Allowed("db.internal", 5432) {
 		t.Fatalf("gateway config wrong: %+v %+v", at, cfg.Policy)
 	}
-	if cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil || cfg.CAPath == "" {
-		t.Fatal("gateway functions or CA path not set")
+	if cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil || cfg.CAPath == "" || cfg.Unpack == nil {
+		t.Fatal("gateway functions, CA path or unpack process not set")
 	}
 	for name, file := range map[string]string{
 		"missing policy": "",
@@ -147,5 +148,30 @@ func TestApprovalsCommand(t *testing.T) {
 	st2, _ := store.Open(storePath, key, "c1")
 	if !st2.Approved(id, "db.internal", "auth") || st2.Approved(id, "db.internal", "body") || len(st2.Pending()) != 0 {
 		t.Fatal("decisions not saved")
+	}
+}
+
+// The binary is its own unpack child: decoded content comes out in frames
+// ending with the end frame.
+func TestUnpackCommand(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write([]byte("decoded content"))
+	zw.Close()
+	var out bytes.Buffer
+	if err := unpackCmd([]string{"gzip"}, &gz, &out); err != nil {
+		t.Fatal(err)
+	}
+	b := out.Bytes()
+	if !bytes.Contains(b, []byte("decoded content")) || !bytes.HasSuffix(b, []byte{0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0}) {
+		t.Fatalf("output %x", b)
+	}
+	for _, bad := range [][]string{{}, {"tar"}, {"gzip", "extra"}} {
+		if err := unpackCmd(bad, bytes.NewReader(nil), io.Discard); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if err := unpackCmd([]string{"zip"}, strings.NewReader("not a zip"), io.Discard); err == nil {
+		t.Error("garbage accepted")
 	}
 }

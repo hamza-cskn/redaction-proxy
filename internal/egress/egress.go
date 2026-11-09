@@ -26,6 +26,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/store"
+	"redactproxy/internal/unpack"
 )
 
 // Config configures the inspector.
@@ -42,7 +43,10 @@ type Config struct {
 	BufferLimit   int            // text responses up to this size are redacted whole; default 8 MiB
 	ArchiveLimit  int64          // archives up to this size are decompressed and scanned; default 64 MiB
 	InflateLimit  int64          // bytes one archive may decompress to; default 1 GiB
-	Log           *slog.Logger
+	// Unpack decodes git packs and archives; in the proxy, in a separate
+	// process (D-48). Nil decodes in this process.
+	Unpack func(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error
+	Log    *slog.Logger
 }
 
 // Egress inspects connections. It is safe for concurrent use.
@@ -66,6 +70,13 @@ func New(cfg Config) *Egress {
 		cfg.Log = slog.Default()
 	}
 	return &Egress{cfg: cfg}
+}
+
+func (e *Egress) unpack(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error {
+	if e.cfg.Unpack != nil {
+		return e.cfg.Unpack(ctx, kind, input, fn)
+	}
+	return unpack.Each(kind, input, unpack.Limits{Inflate: e.cfg.InflateLimit}, fn)
 }
 
 // approved reports the user's approvals, kept in the store (§8).
@@ -257,7 +268,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if body, err = func() ([]byte, error) {
 		var blk *blocked
 		if isPush(r) {
-			blk = h.checkPush(body)
+			blk = h.checkPush(r, body)
 		}
 		b := body
 		if blk == nil {

@@ -25,6 +25,7 @@ import (
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/store"
+	"redactproxy/internal/unpack"
 )
 
 // Config holds everything the proxy needs, already read and validated.
@@ -50,6 +51,9 @@ type Config struct {
 	// container's trust stores.
 	CACertOut     string
 	UpstreamRoots *x509.CertPool // nil: the system roots
+	// Unpack decodes git packs and archives, in a separate process in the
+	// binary (D-48); nil decodes in this process.
+	Unpack func(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error
 }
 
 // Listeners are the sockets the proxy serves. DNS and the gateway are
@@ -141,7 +145,7 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 	}
 	var gw *gateway.Gateway
 	eg := egress.New(egress.Config{Policy: cfg.Policy, CA: authority, Engine: eng, Store: st,
-		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log,
+		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack,
 		Dial: func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
 		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Log: cfg.Log})

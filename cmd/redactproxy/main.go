@@ -18,6 +18,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
+	"redactproxy/internal/unpack"
 )
 
 func main() {
@@ -46,6 +48,9 @@ type addrs struct {
 func run(log *slog.Logger, args []string) error {
 	if len(args) > 0 && args[0] == "approvals" {
 		return approvalsCmd(args[1:], os.Stdout)
+	}
+	if len(args) > 0 && args[0] == "unpack" {
+		return unpackCmd(args[1:], os.Stdin, os.Stdout)
 	}
 	cfg, at, err := parse(log, args)
 	if err != nil {
@@ -150,6 +155,11 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		cfg.Dial = dialer.DialContext
 		cfg.OrigDst = netutil.OriginalDst
 		cfg.CAPath, cfg.CACertOut = *caFile, *caCertOut
+		self, err := os.Executable()
+		if err != nil {
+			return app.Config{}, addrs{}, err
+		}
+		cfg.Unpack = unpackProcess(self).Each
 	}
 	cfg.Client = &http.Client{Transport: &http.Transport{
 		DialContext:           dialer.DialContext,
@@ -177,6 +187,30 @@ func readPolicy(path string) (*gateway.Policy, error) {
 		return nil, fmt.Errorf("-policy-file: %w", err)
 	}
 	return gateway.ParsePolicy(pc)
+}
+
+// unpackProcess runs the decoders in a child process (D-48): this binary
+// again, as "redactproxy unpack <kind>", with nothing from this process's
+// environment.
+func unpackProcess(self string) *unpack.Process {
+	return &unpack.Process{Command: func(ctx context.Context, kind string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, self, "unpack", kind)
+		cmd.Env, cmd.Dir = []string{}, "/"
+		return cmd
+	}}
+}
+
+// unpackCmd is the child process: it decodes stdin and writes frames to
+// stdout.
+func unpackCmd(args []string, in io.Reader, out io.Writer) error {
+	if len(args) != 1 {
+		return errors.New("usage: unpack gitpack|gzip|zip")
+	}
+	switch args[0] {
+	case unpack.KindPack, unpack.KindGzip, unpack.KindZip:
+		return unpack.Child(args[0], in, out, unpack.Limits{})
+	}
+	return fmt.Errorf("unpack: unknown kind %q", args[0])
 }
 
 // approvalsCmd lists and decides the de-redactions the gateway blocked and
