@@ -78,6 +78,8 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		dnsListen    = fs.String("dns-listen", "", "address of the DNS sinkhole, UDP and TCP; empty disables it")
 		gwListen     = fs.String("gateway-listen", "", "address iptables redirects the agent's outbound TCP to; empty disables the gateway")
 		policyFile   = fs.String("policy-file", "", "JSON gateway policy: mode, allow, passthrough (required with -gateway-listen)")
+		caFile       = fs.String("ca-file", "/var/lib/redactproxy/ca.bin", "the proxy CA, encrypted with the store key; created on first start")
+		caCertOut    = fs.String("ca-cert-out", "", "where to write the CA certificate (PEM) for the agent's trust stores")
 		upstream     = fs.String("upstream", "https://api.anthropic.com", "Anthropic API base URL")
 		apiKeyFile   = fs.String("api-key-file", "", "file holding the real Anthropic API key; empty forwards the client's own credentials (testing only)")
 		storePath    = fs.String("store", "/var/lib/redactproxy/store.bin", "marker store file")
@@ -142,6 +144,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		}
 		cfg.Dial = dialer.DialContext
 		cfg.OrigDst = netutil.OriginalDst
+		cfg.CAPath, cfg.CACertOut = *caFile, *caCertOut
 	}
 	cfg.Client = &http.Client{Transport: &http.Transport{
 		DialContext:           dialer.DialContext,

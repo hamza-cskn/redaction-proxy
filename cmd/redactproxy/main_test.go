@@ -81,8 +81,8 @@ func TestParseGateway(t *testing.T) {
 	if at.gateway != "127.0.0.1:15001" || cfg.Policy == nil || cfg.Policy.Mode != "paranoid" || !cfg.Policy.Allowed("db.internal", 5432) {
 		t.Fatalf("gateway config wrong: %+v %+v", at, cfg.Policy)
 	}
-	if cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil {
-		t.Fatal("gateway functions not set")
+	if cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil || cfg.CAPath == "" {
+		t.Fatal("gateway functions or CA path not set")
 	}
 	for name, file := range map[string]string{
 		"missing policy": "",

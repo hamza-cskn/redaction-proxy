@@ -11,7 +11,9 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -228,6 +230,7 @@ func TestGatewayThroughApp(t *testing.T) {
 	port := uint16(echo.Addr().(*net.TCPAddr).Port)
 
 	var mu sync.Mutex
+	var caOut string
 	orig := map[string]netip.AddrPort{}
 	r := startAppWith(t, func(cfg *Config, ls *Listeners) {
 		pol, err := gateway.ParsePolicy(gateway.PolicyConfig{Allow: []string{"echo.test:*"}})
@@ -251,6 +254,9 @@ func TestGatewayThroughApp(t *testing.T) {
 			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 		}
 		cfg.Dial = (&net.Dialer{}).DialContext
+		cfg.CAPath = filepath.Join(t.TempDir(), "ca.bin")
+		cfg.CACertOut = filepath.Join(t.TempDir(), "ca.pem")
+		caOut = cfg.CACertOut
 		gl, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -282,6 +288,31 @@ func TestGatewayThroughApp(t *testing.T) {
 	io.WriteString(blocked, "data")
 	if n, _ := blocked.Read(make([]byte, 8)); n != 0 {
 		t.Fatal("a connection to an unlisted host got data")
+	}
+
+	// HTTP is inspected: the response reaches the agent redacted.
+	token := testkit.GitHub(7)
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "issued "+token)
+	}))
+	t.Cleanup(web.Close)
+	port = uint16(web.Listener.Addr().(*net.TCPAddr).Port)
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return dial("echo.test"), nil }}}
+	resp, err := client.Get("http://echo.test:" + strconv.Itoa(int(port)) + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	testkit.AssertNoLeak(t, string(body), "HTTP response through the app", token)
+	if !strings.HasPrefix(string(body), "issued __redacted_token_") {
+		t.Fatalf("body %q", body)
+	}
+	// The CA certificate is written for the agent's trust stores.
+	pemBytes, err := os.ReadFile(caOut)
+	if err != nil || !bytes.HasPrefix(pemBytes, []byte("-----BEGIN CERTIFICATE-----")) {
+		t.Fatalf("CA certificate not written: %v", err)
 	}
 }
 

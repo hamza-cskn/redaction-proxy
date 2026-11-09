@@ -91,3 +91,66 @@ func TestUnarmored(t *testing.T) {
 		}
 	}
 }
+
+// feed simulates a forwarder: it passes on only what the scanner says is
+// safe. It returns how many bytes went out before a known value was found,
+// and where in the stream that happened (-1: never).
+func feed(s *KnownScanner, data []byte, chunk int) (forwarded int64, hitAt int, hit *KnownHit) {
+	for off := 0; off < len(data); off += chunk {
+		end := min(off+chunk, len(data))
+		h := s.Write(data[off:end])
+		if h != nil {
+			return forwarded, end, h
+		}
+		forwarded = s.Safe()
+	}
+	return int64(len(data)), -1, nil
+}
+
+func TestKnownScannerStreams(t *testing.T) {
+	e := engines(t)()
+	v := testkit.GitHub(31)
+	mk, _ := e.store.Register(v, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "api.example.com"})
+	prefix := []byte(testkit.Entropy(100, 32) + "\x00\x01\xff")
+	// Each form, and the part of it that encodes the value: bytes before
+	// that part may pass on, bytes of it may not.
+	for _, f := range [][2]string{{v, v}, {b64(v), b64(v)}, {"xx" + b64("ab" + v)[2:], b64Embedded(v, 2)}} {
+		form, core := f[0], f[1]
+		data := append(append(append([]byte{}, prefix...), form...), []byte("\x00tail")...)
+		coreAt := int64(strings.Index(string(data), core))
+		for chunk := 1; chunk <= len(data); chunk++ {
+			s := e.NewKnownScanner()
+			forwarded, hitAt, hit := feed(s, data, chunk)
+			if hit == nil {
+				t.Fatalf("form %.10q…, chunk %d: not found", form, chunk)
+			}
+			if hit.ID != marker.FindAll(mk)[0].ID || hit.Type != marker.Token {
+				t.Fatalf("hit %+v", hit)
+			}
+			if forwarded > coreAt {
+				t.Fatalf("form %.10q…, chunk %d: %d bytes passed on before the hit at %d; the value starts at %d",
+					form, chunk, forwarded, hitAt, coreAt)
+			}
+		}
+	}
+	clean := []byte(testkit.Entropy(500, 33))
+	for chunk := 1; chunk <= 64; chunk++ {
+		if forwarded, _, hit := feed(e.NewKnownScanner(), clean, chunk); hit != nil || forwarded != int64(len(clean)) {
+			t.Fatalf("clean data, chunk %d: hit %v, forwarded %d", chunk, hit, forwarded)
+		}
+	}
+}
+
+func TestKnownHits(t *testing.T) {
+	e := engines(t)()
+	v := testkit.GitHub(34)
+	mk, _ := e.store.Register(v, marker.Token, store.Origin{Source: store.SourceFile})
+	hits := e.KnownHits("Authorization: token " + v)
+	// One hit per occurrence, spanning the value, though its pieces match too.
+	if len(hits) != 1 || hits[0].ID != marker.FindAll(mk)[0].ID || hits[0].Start != len("Authorization: token ") || hits[0].End != len("Authorization: token ")+len(v) {
+		t.Fatalf("got %+v", hits)
+	}
+	if hits := e.KnownHits("nothing here"); len(hits) != 0 {
+		t.Fatalf("got %+v", hits)
+	}
+}
