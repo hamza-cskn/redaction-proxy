@@ -46,6 +46,7 @@ type world struct {
 	mu      sync.Mutex
 	orig    map[string]netip.AddrPort
 	limited Config // the egress config, for tests that inspect it
+	caPEM   []byte // the proxy CA certificate, as the agent's trust stores hold it
 }
 
 type syncBuffer struct {
@@ -141,6 +142,7 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(proxyCA.CertPEM())
+	w.caPEM = proxyCA.CertPEM()
 	w.client = &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
@@ -219,6 +221,7 @@ func (w *world) serve(tlsOn bool, h http.HandlerFunc) *upstream {
 		u.reqs = append(u.reqs, r)
 		u.body = append(u.body, b)
 		u.mu.Unlock()
+		r.Body = io.NopCloser(bytes.NewReader(b)) // the handler reads it again
 		h(rw, r)
 	}))
 	if tlsOn {
@@ -733,5 +736,35 @@ func TestApprovalCycle(t *testing.T) {
 	resp, _, _ := w.do("POST", endpoint("https", "db.test", up, "/"), map[string]string{"Content-Type": "text/plain"}, pwMk)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("approval for the auth field allowed the body: %d", resp.StatusCode)
+	}
+}
+
+// A gzip request body is decoded, checked and de-redacted like any other,
+// and sent on decoded.
+func TestGzipRequestBody(t *testing.T) {
+	w := newWorld(t, allowAll, nil)
+	scrubbed := testkit.GitHub(56)
+	w.store.Register(scrubbed, marker.Token, store.Origin{Source: store.SourceFile})
+	pw := "Pw-" + testkit.Entropy(12, 57)
+	pwMk, _ := w.store.Register(pw, marker.Password, store.Origin{Source: store.SourceFile})
+	up := w.serve(true, echoHandler)
+	gz := func(s string) string {
+		var b bytes.Buffer
+		zw := gzip.NewWriter(&b)
+		io.WriteString(zw, s)
+		zw.Close()
+		return b.String()
+	}
+	hdr := map[string]string{"Content-Encoding": "gzip", "Content-Type": "application/json"}
+	resp, _, err := w.do("POST", endpoint("https", "api.test", up, "/"), hdr, gz(`{"k":"`+scrubbed+`"}`))
+	if err != nil || resp.StatusCode != http.StatusForbidden || up.count() != 0 {
+		t.Fatalf("gzip body with a scrubbed secret: %v %v", resp, err)
+	}
+	resp, _, err = w.do("POST", endpoint("https", "api.test", up, "/"), hdr, gz(`{"k":"`+pwMk+`"}`))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("gzip body with a marker: %v %v", resp, err)
+	}
+	if r, body := up.last(t); body != `{"k":"`+pw+`"}` || r.Header.Get("Content-Encoding") != "" {
+		t.Fatalf("upstream got %q (encoding %q)", body, r.Header.Get("Content-Encoding"))
 	}
 }
