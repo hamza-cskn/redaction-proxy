@@ -36,6 +36,7 @@ type blockState struct {
 	text  *detect.TextStream // text blocks: redacted with a hold-back window
 	input strings.Builder    // tool input JSON, or thinking text
 	sig   strings.Builder    // thinking signature
+	tool  string             // a client tool call's name: its input is restored (D-86)
 }
 
 type streamRedactor struct {
@@ -56,7 +57,7 @@ func (h *Handler) redactResponse(body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return jsontree.Encode(out)
+	return jsontree.Encode(h.restoreToolCalls(out))
 }
 
 func (h *Handler) relayStream(w http.ResponseWriter, resp *http.Response) {
@@ -178,7 +179,9 @@ func (s *streamRedactor) start(name, data string, obj jsontree.Object) ([]sseEve
 		s.blocks[idx] = &blockState{kind: blockPass}
 		s.w.unscanned(cb) // records the data as relayed
 		return []sseEvent{{name, data}}, nil
-	case "tool_use", "server_tool_use", "mcp_tool_use":
+	case "tool_use":
+		s.blocks[idx] = &blockState{kind: blockTool, tool: cb.String("name")}
+	case "server_tool_use", "mcp_tool_use":
 		s.blocks[idx] = &blockState{kind: blockTool}
 	default:
 		s.blocks[idx] = &blockState{kind: blockPass}
@@ -236,7 +239,7 @@ func (s *streamRedactor) stop(name, data string, obj jsontree.Object) ([]sseEven
 				out = append(out, textDelta(idx, text))
 			}
 		case blockTool:
-			in, err := s.toolInput(st.input.String())
+			in, err := s.toolInput(st)
 			if err != nil {
 				return nil, err
 			}
@@ -250,8 +253,10 @@ func (s *streamRedactor) stop(name, data string, obj jsontree.Object) ([]sseEven
 	return append(out, sseEvent{name, data}), nil
 }
 
-// toolInput redacts a tool call's complete input JSON.
-func (s *streamRedactor) toolInput(raw string) (string, error) {
+// toolInput redacts a tool call's complete input JSON; a client tool call's
+// input then gets the values the sandbox holds back (D-86).
+func (s *streamRedactor) toolInput(st *blockState) (string, error) {
+	raw := st.input.String()
 	if strings.TrimSpace(raw) == "" {
 		return "", nil
 	}
@@ -264,6 +269,9 @@ func (s *streamRedactor) toolInput(raw string) (string, error) {
 	out, err := s.w.walk(v, false, detect.ProfileDefault) // every string in a tool input is content
 	if err != nil {
 		return "", err
+	}
+	if st.tool != "" {
+		out = s.h.restored(st.tool, out)
 	}
 	b, err := jsontree.Encode(out)
 	return string(b), err
