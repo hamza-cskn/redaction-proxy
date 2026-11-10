@@ -51,6 +51,17 @@ func (f *fakeAnthropic) last(t *testing.T) recorded {
 
 func setup(t *testing.T, respond func(w http.ResponseWriter, body []byte)) (*fakeAnthropic, *store.Store, *httptest.Server) {
 	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{5}, 32), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fa, proxy := setupWith(t, st, io.Discard, respond)
+	return fa, st, proxy
+}
+
+// setupWith serves the handler over st, logging to logs.
+func setupWith(t *testing.T, st *store.Store, logs io.Writer, respond func(w http.ResponseWriter, body []byte)) (*fakeAnthropic, *httptest.Server) {
+	t.Helper()
 	fa := &fakeAnthropic{respond: respond}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -60,18 +71,14 @@ func setup(t *testing.T, respond func(w http.ResponseWriter, body []byte)) (*fak
 		fa.respond(w, b)
 	}))
 	t.Cleanup(up.Close)
-	st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{5}, 32), "c1")
-	if err != nil {
-		t.Fatal(err)
-	}
 	u, _ := url.Parse(up.URL)
 	h := New(Config{
 		Upstream: u, APIKey: realKey, Client: up.Client(),
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DumpLimit: 5,
+		Log: slog.New(slog.NewTextHandler(logs, nil)), DumpLimit: 5,
 	}, detect.New(st, detect.Config{}), st)
 	proxy := httptest.NewServer(h)
 	t.Cleanup(proxy.Close)
-	return fa, st, proxy
+	return fa, proxy
 }
 
 func jsonReply(body string) func(http.ResponseWriter, []byte) {
