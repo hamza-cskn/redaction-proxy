@@ -24,6 +24,7 @@ import (
 	"redactproxy/internal/llm"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
+	"redactproxy/internal/sshagent"
 	"redactproxy/internal/store"
 	"redactproxy/internal/unpack"
 )
@@ -54,15 +55,19 @@ type Config struct {
 	// Unpack decodes git packs and archives, in a separate process in the
 	// binary (D-48); nil decodes in this process.
 	Unpack func(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error
+
+	// SSHKeys are served on Listeners.SSHAgent (§3.3, D-38).
+	SSHKeys []sshagent.File
 }
 
-// Listeners are the sockets the proxy serves. DNS and the gateway are
-// optional.
+// Listeners are the sockets the proxy serves. DNS, the gateway and the
+// ssh-agent socket are optional.
 type Listeners struct {
-	LLM     net.Listener
-	DNSUDP  net.PacketConn
-	DNSTCP  net.Listener
-	Gateway net.Listener
+	LLM      net.Listener
+	DNSUDP   net.PacketConn
+	DNSTCP   net.Listener
+	Gateway  net.Listener
+	SSHAgent net.Listener // a socket file shared with the agent container
 }
 
 // Run serves until ctx is done, then shuts down and writes the store.
@@ -72,6 +77,13 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	if ls.Gateway != nil && (cfg.Policy == nil || cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil || cfg.CAPath == "") {
 		return errors.New("app: the gateway needs a policy, a CA path, OrigDst, Resolve and Dial")
+	}
+	var keys *sshagent.Agent
+	if ls.SSHAgent != nil {
+		var err error
+		if keys, err = sshagent.New(cfg.SSHKeys); err != nil {
+			return err
+		}
 	}
 	st, err := store.Open(cfg.StorePath, cfg.StoreKey, cfg.ContainerID)
 	if err != nil {
@@ -85,7 +97,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		Log: cfg.Log, DumpLimit: cfg.DumpLimit}, eng, st)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 
-	errc := make(chan error, 4)
+	errc := make(chan error, 5)
 	go func() { errc <- srv.Serve(ls.LLM) }()
 	cfg.Log.Info("llm endpoint listening", "addr", ls.LLM.Addr().String(), "upstream", cfg.Upstream.Host, "container", cfg.ContainerID)
 	names := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
@@ -106,6 +118,10 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		go func() { errc <- gw.Serve(ls.Gateway) }()
 		cfg.Log.Info("gateway listening", "addr", ls.Gateway.Addr().String(), "mode", string(cfg.Policy.Mode))
 	}
+	if keys != nil {
+		go func() { errc <- keys.Serve(ls.SSHAgent) }()
+		cfg.Log.Info("ssh-agent socket listening", "path", ls.SSHAgent.Addr().String(), "keys", len(cfg.SSHKeys))
+	}
 
 	select {
 	case err = <-errc:
@@ -122,6 +138,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	if ls.Gateway != nil {
 		ls.Gateway.Close()
+	}
+	if ls.SSHAgent != nil {
+		ls.SSHAgent.Close()
 	}
 	if ferr := st.Flush(); err == nil {
 		err = ferr

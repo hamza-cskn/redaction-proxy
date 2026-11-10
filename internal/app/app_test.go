@@ -3,7 +3,10 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"log/slog"
 	"net"
@@ -19,8 +22,12 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
+
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/sshagent"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -326,5 +333,48 @@ func TestRunRejectsGatewayWithoutPolicy(t *testing.T) {
 		StoreKey: bytes.Repeat([]byte{1}, 32), ContainerID: "c1"}, Listeners{LLM: l, Gateway: g})
 	if err == nil {
 		t.Fatal("a gateway without a policy started")
+	}
+}
+
+// The ssh-agent socket (§3.3) is served with the configured keys; a key
+// that can't be loaded stops the proxy before it serves anything.
+func TestRunServesSSHAgent(t *testing.T) {
+	_, k, _ := ed25519.GenerateKey(rand.Reader)
+	blk, _ := ssh.MarshalPrivateKey(k, "")
+	dir, err := os.MkdirTemp("", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "agent.sock")
+	startAppWith(t, func(cfg *Config, ls *Listeners) {
+		cfg.SSHKeys = []sshagent.File{{Name: "id_ed25519", PEM: pem.EncodeToMemory(blk)}}
+		if ls.SSHAgent, err = sshagent.Listen(sock); err != nil {
+			t.Fatal(err)
+		}
+	})
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	keys, err := agent.NewClient(c).List()
+	if err != nil || len(keys) != 1 || keys[0].Comment != "id_ed25519" {
+		t.Fatalf("agent lists %v, %v", keys, err)
+	}
+
+	l, _ := net.Listen("tcp", "127.0.0.1:0")
+	bad, _ := sshagent.Listen(filepath.Join(dir, "bad.sock"))
+	u, _ := url.Parse("http://127.0.0.1:1")
+	err = Run(context.Background(), Config{Upstream: u, StorePath: filepath.Join(t.TempDir(), "s"),
+		StoreKey: bytes.Repeat([]byte{1}, 32), ContainerID: "c1",
+		SSHKeys: []sshagent.File{{Name: "id_bad", PEM: []byte("not a key")}}}, Listeners{LLM: l, SSHAgent: bad})
+	if err == nil || !strings.Contains(err.Error(), "id_bad") {
+		t.Fatalf("bad key: %v", err)
+	}
+	quick := &http.Client{Timeout: 300 * time.Millisecond}
+	if _, err := quick.Get("http://" + l.Addr().String()); err == nil {
+		t.Fatal("the LLM endpoint served although the proxy failed to start")
 	}
 }
