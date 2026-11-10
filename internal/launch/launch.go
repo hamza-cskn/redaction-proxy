@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/ca"
@@ -28,8 +30,9 @@ type Config struct {
 	PolicyFile string
 	StateDir   string // default ~/.redactproxy/<project>
 	ProxyImage string
-	AgentBase  string // the agent's base image; the launcher adds the CA layer
-	EnvFile    string // optional: the agent's environment, NAME=value lines
+	AgentBase  string            // the agent's base image; the launcher adds the CA layer
+	EnvFile    string            // optional: the agent's environment, NAME=value lines
+	Mounts     map[string]string // credential files: agent path → host path; the agent gets scrubbed copies
 	SSHKeys    []string
 	Upstream   string
 	UpstreamCA string
@@ -61,7 +64,8 @@ const (
 // scrub (§9), the agent image with the CA (§12), both containers, and the
 // self-test. A failed self-test stops the containers again.
 func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
-	if err := cfg.check(); err != nil {
+	policy, err := cfg.check()
+	if err != nil {
 		return nil, err
 	}
 	project := projectName(cfg.Workspace)
@@ -97,7 +101,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	overlay, env, err := scrubAll(cfg, key, id, d.Log)
+	sc, err := scrubAll(cfg, key, id, d.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -107,13 +111,13 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	}
 	agentImage := "redactproxy-agent:" + id
 	fmt.Fprintf(d.Log, "building %s\n", agentImage)
-	if err := BuildAgent(ctx, d.Run, agentImage, cfg.AgentBase, cfg.ProxyImage, authority.CertPEM()); err != nil {
+	if err := BuildAgent(ctx, d.Run, agentImage, cfg.AgentBase, cfg.ProxyImage, authority.CertPEM(), gitHosts(policy.Allow)); err != nil {
 		return nil, err
 	}
 	compose, err := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, AgentImage: agentImage,
 		StateDir: cfg.StateDir, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
-		Overlay: overlay, AgentEnv: env, SSHKeys: cfg.SSHKeys, Upstream: cfg.Upstream, UpstreamCA: cfg.UpstreamCA,
+		Overlay: sc.overlay, Files: sc.files, AgentEnv: sc.env, SSHKeys: cfg.SSHKeys, Upstream: cfg.Upstream, UpstreamCA: cfg.UpstreamCA,
 	}.Compose()
 	if err != nil {
 		return nil, err
@@ -137,6 +141,9 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	for _, r := range results {
 		fmt.Fprintf(d.Log, "  %-17s %s\n", r.Check, status(r))
 	}
+	if len(policy.Passthrough) > 0 { // §12: no de-redaction, no response scanning
+		fmt.Fprintf(d.Log, "not inspected (passed through): %s\n", strings.Join(policy.Passthrough, ", "))
+	}
 	fmt.Fprintf(d.Log, "ready. Use it with: docker compose -p %s -f %s exec agent claude\n", project, file)
 	return &Running{Project: project, ComposeFile: file, Results: results}, nil
 }
@@ -148,20 +155,25 @@ func status(r selftest.Result) string {
 	return "FAILED: " + r.Detail
 }
 
-func (c Config) check() error {
+// check validates the config and returns the policy.
+func (c Config) check() (gateway.PolicyConfig, error) {
 	if !filepath.IsAbs(c.Workspace) {
-		return errors.New("launch: the workspace must be an absolute path")
+		return gateway.PolicyConfig{}, errors.New("launch: the workspace must be an absolute path")
 	}
 	if fi, err := os.Stat(c.Workspace); err != nil || !fi.IsDir() {
-		return fmt.Errorf("launch: workspace %s is not a directory", c.Workspace)
+		return gateway.PolicyConfig{}, fmt.Errorf("launch: workspace %s is not a directory", c.Workspace)
 	}
 	if c.AgentBase == "" || c.ProxyImage == "" {
-		return errors.New("launch: the proxy image and the agent's base image are required")
+		return gateway.PolicyConfig{}, errors.New("launch: the proxy image and the agent's base image are required")
 	}
-	if _, err := gateway.LoadPolicy(c.PolicyFile); err != nil {
-		return fmt.Errorf("launch: %w", err)
+	pc, err := gateway.ReadPolicyConfig(c.PolicyFile)
+	if err == nil {
+		_, err = gateway.ParsePolicy(pc)
 	}
-	return nil
+	if err != nil {
+		return gateway.PolicyConfig{}, fmt.Errorf("launch: %w", err)
+	}
+	return pc, nil
 }
 
 var nameRE = regexp.MustCompile(`[^a-z0-9]+`)
@@ -213,50 +225,80 @@ func containerID(stateDir string) (string, error) {
 	return id, os.WriteFile(path, []byte(id+"\n"), 0o600)
 }
 
+type scrubbed struct {
+	overlay map[string]string // workspace-relative path → scrubbed copy
+	files   map[string]string // agent path → scrubbed copy of a credential file
+	env     []string
+}
+
 // scrubAll runs the pre-session scrub (§9): untracked secret files go to a
-// fresh overlay, and the agent's environment is scrubbed.
-func scrubAll(cfg Config, key []byte, id string, log io.Writer) (map[string]string, []string, error) {
+// fresh overlay, credential files to fresh copies, and the agent's
+// environment is scrubbed.
+func scrubAll(cfg Config, key []byte, id string, log io.Writer) (scrubbed, error) {
+	var sc scrubbed
 	st, err := store.Open(filepath.Join(cfg.StateDir, "store.bin"), key, id)
 	if err != nil {
-		return nil, nil, err
+		return sc, err
 	}
 	eng := detect.New(st, detect.Config{})
 	untracked, err := scrub.Untracked(cfg.Workspace)
 	if err != nil {
-		return nil, nil, err
+		return sc, err
 	}
 	files, err := scrub.Workspace(cfg.Workspace, untracked, eng)
 	if err != nil {
-		return nil, nil, err
+		return sc, err
 	}
-	dir := filepath.Join(cfg.StateDir, "overlay")
-	if err := os.RemoveAll(dir); err != nil { // copies from an earlier launch
-		return nil, nil, err
+	dir, mounts := filepath.Join(cfg.StateDir, "overlay"), filepath.Join(cfg.StateDir, "mounts")
+	for _, d := range []string{dir, mounts} {
+		if err := os.RemoveAll(d); err != nil { // copies from an earlier launch
+			return sc, err
+		}
 	}
 	if err := scrub.WriteOverlay(dir, files); err != nil {
-		return nil, nil, err
+		return sc, err
 	}
-	overlay := map[string]string{}
+	sc.overlay = map[string]string{}
 	for rel := range files {
-		overlay[rel] = filepath.Join(dir, filepath.FromSlash(rel))
+		sc.overlay[rel] = filepath.Join(dir, filepath.FromSlash(rel))
 	}
-	var env []string
+	targets := make([]string, 0, len(cfg.Mounts))
+	for t := range cfg.Mounts {
+		targets = append(targets, t)
+	}
+	slices.Sort(targets)
+	copies := map[string][]byte{}
+	sc.files = map[string]string{}
+	for i, target := range targets {
+		b, err := os.ReadFile(cfg.Mounts[target])
+		if err != nil {
+			return sc, err
+		}
+		if b, err = scrub.File(target, b, eng); err != nil {
+			return sc, err
+		}
+		name := fmt.Sprintf("%d-%s", i, path.Base(target))
+		copies[name], sc.files[target] = b, filepath.Join(mounts, name)
+	}
+	if err := scrub.WriteOverlay(mounts, copies); err != nil {
+		return sc, err
+	}
 	if cfg.EnvFile != "" {
 		b, err := os.ReadFile(cfg.EnvFile)
 		if err != nil {
-			return nil, nil, err
+			return sc, err
 		}
 		for _, line := range strings.Split(string(b), "\n") {
 			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
-				env = append(env, line)
+				sc.env = append(sc.env, line)
 			}
 		}
-		if env, err = scrub.Env(env, eng); err != nil {
-			return nil, nil, err
+		if sc.env, err = scrub.Env(sc.env, eng); err != nil {
+			return sc, err
 		}
 	}
-	fmt.Fprintf(log, "scrubbed %d workspace files and %d environment entries\n", len(files), len(env))
-	return overlay, env, st.Flush()
+	fmt.Fprintf(log, "scrubbed %d workspace files, %d credential files and %d environment entries\n", len(files), len(copies), len(sc.env))
+	return sc, st.Flush()
 }
 
 type docker struct {

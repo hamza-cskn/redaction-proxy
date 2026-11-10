@@ -219,6 +219,9 @@ func TestEndToEnd(t *testing.T) {
 	envFile := filepath.Join(e.dir, "agent.env")
 	os.WriteFile(envFile, []byte("E2E=1\n"), 0o600)
 	upstreamCA := testCA(t, e.dir)
+	awsSecret := testkit.Entropy(40, 4444)
+	creds := filepath.Join(e.dir, "aws-credentials")
+	os.WriteFile(creds, []byte("[default]\naws_secret_access_key = "+awsSecret+"\n"), 0o600)
 	alias := func(a string) map[string]any {
 		return map[string]any{"default": map[string]any{"aliases": []string{a}}}
 	}
@@ -233,7 +236,8 @@ func TestEndToEnd(t *testing.T) {
 
 	cfg := Config{Workspace: ws, PolicyFile: policy, StateDir: filepath.Join(e.dir, "state"), ProxyImage: proxyImage,
 		AgentBase: agentBase, EnvFile: envFile, SSHKeys: []string{sshKeyFile}, Upstream: "http://anthropic.test:9999",
-		UpstreamCA: upstreamCA, AllowedURL: "https://echo.test/", Extra: []string{extraFile}}
+		UpstreamCA: upstreamCA, AllowedURL: "https://echo.test/", Extra: []string{extraFile},
+		Mounts: map[string]string{"/home/agent/.aws/credentials": creds}}
 	e.project = projectName(ws)
 	e.files = []string{filepath.Join(cfg.StateDir, "compose.json"), extraFile}
 	t.Cleanup(func() {
@@ -292,6 +296,10 @@ func TestEndToEnd(t *testing.T) {
 		if out, err := e.agent("sh", "-c", "echo x > /workspace/.env"); err == nil {
 			t.Fatalf("the scrubbed copy is writable: %s", out)
 		}
+		out, err = e.agent("cat", "/home/agent/.aws/credentials")
+		if err != nil || strings.Contains(out, awsSecret) || !marker.Pattern.MatchString(out) {
+			t.Fatalf("agent sees the credential file as %q (%v)", out, err)
+		}
 	})
 
 	t.Run("de-redaction", func(t *testing.T) {
@@ -306,6 +314,13 @@ func TestEndToEnd(t *testing.T) {
 		}
 		if seen := e.logs("echo"); !strings.Contains(seen, "Bearer "+token) {
 			t.Fatalf("echo.test didn't get the real token:\n%s", seen)
+		}
+	})
+
+	t.Run("git over ssh goes over https", func(t *testing.T) {
+		e.agent("git", "ls-remote", "git@echo.test:team/repo.git") // echo.test is no git server; the request is what counts
+		if seen := e.logs("echo"); !strings.Contains(seen, "PATH /team/repo.git/info/refs?service=git-upload-pack") {
+			t.Fatalf("git didn't go to echo.test over HTTPS:\n%s", seen)
 		}
 	})
 

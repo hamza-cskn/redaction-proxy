@@ -11,7 +11,7 @@ import (
 )
 
 func TestAgentDockerfile(t *testing.T) {
-	d := AgentDockerfile("node:22-bookworm-slim", "redactproxy-proxy:dev", "node")
+	d := AgentDockerfile("node:22-bookworm-slim", "redactproxy-proxy:dev", "node", nil)
 	lines := strings.Split(strings.TrimSpace(d), "\n")
 	if lines[0] != "FROM redactproxy-proxy:dev AS proxy" || lines[1] != "FROM node:22-bookworm-slim" || lines[len(lines)-1] != "USER node" {
 		t.Fatalf("stages or user wrong:\n%s", d)
@@ -39,7 +39,7 @@ func TestAgentDockerfile(t *testing.T) {
 		}
 	}
 	// A base image without a user runs as root, as before.
-	if d := AgentDockerfile("alpine:3.22", "p", ""); !strings.HasSuffix(strings.TrimSpace(d), "USER root") {
+	if d := AgentDockerfile("alpine:3.22", "p", "", nil); !strings.HasSuffix(strings.TrimSpace(d), "USER root") {
 		t.Fatalf("no user: %s", d)
 	}
 }
@@ -62,23 +62,51 @@ func TestBuildAgent(t *testing.T) {
 		return nil, nil
 	}
 	pem := "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
-	if err := BuildAgent(context.Background(), run, "redactproxy-agent:c1", "node:22", "redactproxy-proxy:dev", []byte(pem)); err != nil {
+	if err := BuildAgent(context.Background(), run, "redactproxy-agent:c1", "node:22", "redactproxy-proxy:dev", []byte(pem), []string{"github.com"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 2 || calls[0] != "docker image inspect --format {{.Config.User}} node:22" ||
 		!strings.HasPrefix(calls[1], "docker build -q -t redactproxy-agent:c1 ") {
 		t.Fatalf("calls %q", calls)
 	}
-	if ca != pem || dockerfile != AgentDockerfile("node:22", "redactproxy-proxy:dev", "node") {
+	if ca != pem || dockerfile != AgentDockerfile("node:22", "redactproxy-proxy:dev", "node", []string{"github.com"}) {
 		t.Fatalf("build context: %q %q", dockerfile, ca)
 	}
 	fail := func(context.Context, io.Reader, []string, string, ...string) ([]byte, error) {
 		return []byte("no such image"), errors.New("exit status 1")
 	}
-	if err := BuildAgent(context.Background(), fail, "t", "missing:1", "p", []byte(pem)); err == nil || !strings.Contains(err.Error(), "no such image") {
+	if err := BuildAgent(context.Background(), fail, "t", "missing:1", "p", []byte(pem), nil); err == nil || !strings.Contains(err.Error(), "no such image") {
 		t.Fatalf("error %v", err)
 	}
-	if err := BuildAgent(context.Background(), run, "t", "b", "p", []byte("not a certificate")); err == nil {
+	if err := BuildAgent(context.Background(), run, "t", "b", "p", []byte("not a certificate"), nil); err == nil {
 		t.Fatal("built without a CA certificate")
+	}
+}
+
+// Git over SSH to an allowlisted host goes over HTTPS instead, where the
+// gateway can inspect pushes (§3.3).
+func TestAgentDockerfileGitOverHTTPS(t *testing.T) {
+	d := AgentDockerfile("node:22", "p", "node", []string{"github.com", "git.corp.example"})
+	for _, want := range []string{
+		`git config --system --add url."https://github.com/".insteadOf "git@github.com:"`,
+		`git config --system --add url."https://github.com/".insteadOf "ssh://git@github.com/"`,
+		`git config --system --add url."https://git.corp.example/".insteadOf "git@git.corp.example:"`,
+	} {
+		if !strings.Contains(d, want) {
+			t.Errorf("missing %s in\n%s", want, d)
+		}
+	}
+	if strings.Contains(AgentDockerfile("node:22", "p", "node", nil), "insteadOf") {
+		t.Fatal("rewrites without hosts")
+	}
+}
+
+// Only plain host names get the rewrite: a wildcard can't name a host, an
+// entry with a port allows SSH on purpose, and an address isn't a git host.
+func TestGitHosts(t *testing.T) {
+	got := gitHosts([]string{"github.com", "*.github.com", "db.internal:5432", "git.corp.example:*", "10.1.0.0/16",
+		"203.0.113.7", "GitLab.com", "bad host", `x.com"; rm -rf /`})
+	if strings.Join(got, ",") != "github.com,gitlab.com" {
+		t.Fatalf("got %q", got)
 	}
 }

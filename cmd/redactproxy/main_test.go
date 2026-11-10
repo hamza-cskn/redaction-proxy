@@ -374,13 +374,15 @@ func TestLaunchCommand(t *testing.T) {
 	var got launch.Config
 	start := func(_ context.Context, c launch.Config) error { got = c; return nil }
 	err := launchCmd([]string{"-workspace", dir, "-policy-file", "/p/policy.json", "-ssh-key", "/k/id_a", "-ssh-key", "/k/id_b",
-		"-env-file", "/p/agent.env", "-allowed-url", "https://github.com/", "-upstream-ca-file", "/p/ca.pem"}, start)
+		"-env-file", "/p/agent.env", "-allowed-url", "https://github.com/", "-upstream-ca-file", "/p/ca.pem",
+		"-mount", "/Users/me/.aws/credentials:/home/node/.aws/credentials"}, start)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := launch.Config{Workspace: dir, PolicyFile: "/p/policy.json", ProxyImage: "redactproxy-proxy:latest",
 		AgentBase: "redactproxy-agent-base:latest", EnvFile: "/p/agent.env", SSHKeys: []string{"/k/id_a", "/k/id_b"},
-		UpstreamCA: "/p/ca.pem", AllowedURL: "https://github.com/"}
+		UpstreamCA: "/p/ca.pem", AllowedURL: "https://github.com/",
+		Mounts: map[string]string{"/home/node/.aws/credentials": "/Users/me/.aws/credentials"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("config\n got %+v\nwant %+v", got, want)
 	}
@@ -394,5 +396,8 @@ func TestLaunchCommand(t *testing.T) {
 	}
 	if err := launchCmd([]string{"-workspace", dir}, start); err == nil {
 		t.Fatal("launched without a policy")
+	}
+	if err := launchCmd([]string{"-workspace", dir, "-policy-file", "p.json", "-mount", "/no/agent/path"}, start); err == nil {
+		t.Fatal("a mount without an agent path accepted")
 	}
 }

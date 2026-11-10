@@ -25,6 +25,7 @@ type Project struct {
 	PolicyFile  string            // host path of the gateway policy (JSON)
 	Workspace   string            // host path, mounted at /workspace
 	Overlay     map[string]string // workspace-relative path → scrubbed copy on the host (§9)
+	Files       map[string]string // agent path → scrubbed copy of a credential file (§9, D-78)
 	AgentEnv    []string          // the agent's scrubbed environment, NAME=value
 	SSHKeys     []string          // host paths of keys for the ssh-agent socket (§3.3)
 	Upstream    string            // Anthropic API base URL; default https://api.anthropic.com
@@ -170,6 +171,14 @@ func (p Project) Compose() ([]byte, error) {
 	for _, rel := range rels {
 		agent.Volumes = append(agent.Volumes, mount{Type: "bind", Source: p.Overlay[rel], Target: workspaceDir + "/" + rel, ReadOnly: true})
 	}
+	targets := make([]string, 0, len(p.Files))
+	for t := range p.Files {
+		targets = append(targets, t)
+	}
+	slices.Sort(targets)
+	for _, t := range targets {
+		agent.Volumes = append(agent.Volumes, mount{Type: "bind", Source: p.Files[t], Target: t, ReadOnly: true})
+	}
 	var volumes map[string]struct{}
 	if len(p.SSHKeys) > 0 {
 		volumes = map[string]struct{}{"ssh-agent": {}}
@@ -227,6 +236,12 @@ func (p Project) check() error {
 	for rel, src := range p.Overlay {
 		if !filepath.IsAbs(src) || path.IsAbs(rel) || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../") {
 			return fmt.Errorf("launch: overlay entry %q", rel)
+		}
+	}
+	for target, src := range p.Files {
+		inside := func(dir string) bool { return target == dir || strings.HasPrefix(target, dir+"/") }
+		if !path.IsAbs(target) || path.Clean(target) != target || !filepath.IsAbs(src) || inside(workspaceDir) || inside(sshDir) {
+			return fmt.Errorf("launch: credential file %q", target)
 		}
 	}
 	for _, k := range p.SSHKeys {
