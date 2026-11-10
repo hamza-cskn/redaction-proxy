@@ -1,6 +1,9 @@
 package gateway
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestPolicyAllowlist(t *testing.T) {
 	p, err := ParsePolicy(PolicyConfig{Allow: []string{
@@ -110,5 +113,32 @@ func TestRegistriesAndDataHosts(t *testing.T) {
 	}
 	if _, err := ParsePolicy(PolicyConfig{DataHosts: []string{"*"}}); err == nil {
 		t.Error("bad data host pattern accepted")
+	}
+}
+
+// A policy file: unknown fields are errors, so a misspelled key can't
+// silently drop a rule.
+func TestLoadPolicy(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, s string) string {
+		p := dir + "/" + name
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p, err := LoadPolicy(write("ok.json", `{"mode":"paranoid","allow":["github.com","db.internal:5432"]}`))
+	if err != nil || p.Mode != ModeParanoid || !p.Allowed("db.internal", 5432) {
+		t.Fatalf("%+v %v", p, err)
+	}
+	for name, path := range map[string]string{
+		"unknown field": write("unknown.json", `{"allow":["a.com"],"alow":["b.com"]}`),
+		"bad entry":     write("bad.json", `{"allow":["*"]}`),
+		"not json":      write("notjson.json", `allow: a.com`),
+		"absent":        dir + "/absent.json",
+	} {
+		if _, err := LoadPolicy(path); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

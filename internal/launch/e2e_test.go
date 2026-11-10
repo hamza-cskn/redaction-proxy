@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
@@ -23,12 +22,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"redactproxy/internal/ca"
-	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
-	"redactproxy/internal/scrub"
-	"redactproxy/internal/selftest"
-	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -36,16 +30,44 @@ import (
 // the firewall in a real network namespace. It builds images, so it only
 // runs when asked (make e2e).
 
+// fakeAnthropic records what reaches "Anthropic" and answers like the
+// Messages API: token counts, or a short message, streamed when asked.
 const fakeAnthropic = `
-import http.server
+import http.server, json
+EVENTS = [
+    ('message_start', {'type': 'message_start', 'message': {'id': 'msg_e2e', 'type': 'message', 'role': 'assistant', 'model': 'claude-e2e',
+        'content': [], 'stop_reason': None, 'stop_sequence': None, 'usage': {'input_tokens': 10, 'output_tokens': 1}}}),
+    ('content_block_start', {'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text', 'text': ''}}),
+    ('content_block_delta', {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': 'hello from the fake model'}}),
+    ('content_block_stop', {'type': 'content_block_stop', 'index': 0}),
+    ('message_delta', {'type': 'message_delta', 'delta': {'stop_reason': 'end_turn', 'stop_sequence': None}, 'usage': {'output_tokens': 5}}),
+    ('message_stop', {'type': 'message_stop'}),
+]
 class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
     def do_POST(self):
         b = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        print('PATH ' + self.path, flush=True)
         print('BODY ' + b.decode(errors='replace'), flush=True)
         print('KEY ' + str(self.headers.get('x-api-key')), flush=True)
-        out = b'{"input_tokens": 1}'
-        self.send_response(200)
-        self.send_header('Content-Type', 'application/json')
+        try:
+            req = json.loads(b)
+        except Exception:
+            req = {}
+        if self.path.startswith('/v1/messages/count_tokens'):
+            self.send(200, 'application/json', json.dumps({'input_tokens': 1}).encode())
+        elif req.get('stream'):
+            out = ''.join('event: %s\ndata: %s\n\n' % (n, json.dumps(d)) for n, d in EVENTS).encode()
+            self.send(200, 'text/event-stream', out)
+        else:
+            msg = dict(EVENTS[0][1]['message'], content=[{'type': 'text', 'text': 'hello from the fake model'}], stop_reason='end_turn')
+            self.send(200, 'application/json', json.dumps(msg).encode())
+    def do_GET(self):
+        print('GET ' + self.path, flush=True)
+        self.send(404, 'application/json', b'{}')
+    def send(self, code, ctype, out):
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(out)))
         self.end_headers()
         self.wfile.write(out)
@@ -171,72 +193,32 @@ func TestEndToEnd(t *testing.T) {
 	defer cancel()
 	_, here, _, _ := runtime.Caller(0)
 	root := filepath.Join(filepath.Dir(here), "..", "..")
-	e := &e2e{t: t, ctx: ctx, dir: t.TempDir(), project: "rpe2e-" + strings.ToLower(testkit.Entropy(6, uint64(time.Now().UnixNano())))}
+	e := &e2e{t: t, ctx: ctx, dir: t.TempDir()}
 
-	const proxyImage, agentBase, agentImage = "redactproxy-proxy:e2e", "redactproxy-e2e-agent-base", "redactproxy-agent:e2e"
+	const proxyImage = "redactproxy-proxy:e2e"
 	e.must("docker", "build", "-q", "-t", proxyImage, root)
-	e.must("docker", "build", "-q", "-t", agentBase, "-f", filepath.Join(root, "deploy", "e2e-agent.Dockerfile"), filepath.Join(root, "deploy"))
+	// The agent's base image: a small one, or the Claude Code image from
+	// make images (REDACTPROXY_E2E_AGENT_BASE=redactproxy-agent-base:latest).
+	agentBase := os.Getenv("REDACTPROXY_E2E_AGENT_BASE")
+	if agentBase == "" {
+		agentBase = "redactproxy-e2e-agent-base"
+		e.must("docker", "build", "-q", "-t", agentBase, "-f", filepath.Join(root, "deploy", "e2e-agent.Dockerfile"), filepath.Join(root, "deploy"))
+	}
 
-	// The launcher's part: key, CA, scrub, agent image.
-	key := make([]byte, 32)
-	rand.Read(key)
-	const containerID = "e2e-c1"
-	state := filepath.Join(e.dir, "state")
-	os.MkdirAll(state, 0o700)
-	authority, err := ca.LoadOrCreate(filepath.Join(state, "ca.bin"), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := BuildAgent(ctx, Exec, agentImage, agentBase, proxyImage, authority.CertPEM()); err != nil {
-		t.Fatal(err)
-	}
 	ws := filepath.Join(e.dir, "workspace")
 	token := testkit.GitHub(4242)
 	os.MkdirAll(ws, 0o755)
 	os.WriteFile(filepath.Join(ws, ".env"), []byte("GITHUB_TOKEN="+token+"\n"), 0o644)
 	os.WriteFile(filepath.Join(ws, "README.md"), []byte("hello\n"), 0o644)
-	st, err := store.Open(filepath.Join(state, "store.bin"), key, containerID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	untracked, err := scrub.Untracked(ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	scrubbed, err := scrub.Workspace(ws, untracked, detect.New(st, detect.Config{}))
-	if err != nil || len(scrubbed) != 1 {
-		t.Fatalf("scrub: %v %v", scrubbed, err)
-	}
-	overlayDir := filepath.Join(e.dir, "overlay")
-	if err := scrub.WriteOverlay(overlayDir, scrubbed); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	tokenMarker := marker.FindAll(string(scrubbed[".env"]))[0]
-
 	_, sshKey, _ := ed25519.GenerateKey(rand.Reader)
 	blk, _ := ssh.MarshalPrivateKey(sshKey, "")
 	sshKeyFile := filepath.Join(e.dir, "id_e2e")
 	os.WriteFile(sshKeyFile, pem.EncodeToMemory(blk), 0o600)
 	policy := filepath.Join(e.dir, "policy.json")
 	os.WriteFile(policy, []byte(`{"allow":["echo.test"]}`), 0o644)
+	envFile := filepath.Join(e.dir, "agent.env")
+	os.WriteFile(envFile, []byte("E2E=1\n"), 0o600)
 	upstreamCA := testCA(t, e.dir)
-
-	p := Project{
-		Name: e.project, ContainerID: containerID, ProxyImage: proxyImage, AgentImage: agentImage,
-		StateDir: state, PolicyFile: policy, Workspace: ws,
-		Overlay:  map[string]string{".env": filepath.Join(overlayDir, ".env")},
-		AgentEnv: []string{"E2E=1"}, SSHKeys: []string{sshKeyFile},
-		Upstream: "http://anthropic.test:9999", UpstreamCA: upstreamCA,
-	}
-	b, err := p.Compose()
-	if err != nil {
-		t.Fatal(err)
-	}
-	main := filepath.Join(e.dir, "compose.json")
-	os.WriteFile(main, b, 0o644)
 	alias := func(a string) map[string]any {
 		return map[string]any{"default": map[string]any{"aliases": []string{a}}}
 	}
@@ -248,33 +230,39 @@ func TestEndToEnd(t *testing.T) {
 	}})
 	extraFile := filepath.Join(e.dir, "e2e.json")
 	os.WriteFile(extraFile, extra, 0o644)
-	e.files = []string{main, extraFile}
-	e.env = []string{StoreKeyEnv + "=" + hex.EncodeToString(key), APIKeyEnv + "=e2e-real-api-key"}
 
+	cfg := Config{Workspace: ws, PolicyFile: policy, StateDir: filepath.Join(e.dir, "state"), ProxyImage: proxyImage,
+		AgentBase: agentBase, EnvFile: envFile, SSHKeys: []string{sshKeyFile}, Upstream: "http://anthropic.test:9999",
+		UpstreamCA: upstreamCA, AllowedURL: "https://echo.test/", Extra: []string{extraFile}}
+	e.project = projectName(ws)
+	e.files = []string{filepath.Join(cfg.StateDir, "compose.json"), extraFile}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("proxy log:\n%s", e.logs("proxy"))
 		}
 		if os.Getenv("REDACTPROXY_E2E_KEEP") != "" {
-			t.Logf("kept: docker compose -p %s -f %s -f %s", e.project, main, extraFile)
+			t.Logf("kept: docker compose -p %s -f %s -f %s", e.project, e.files[0], e.files[1])
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		e.composeCtx(ctx, "down", "-v", "--remove-orphans", "-t", "1")
 	})
-	if out, err := e.compose("up", "-d", "--wait", "--wait-timeout", "120"); err != nil {
-		t.Fatalf("compose up: %v\n%s\n%s", err, out, e.logs("proxy"))
+
+	// The launcher, for real: only the keychain is in memory.
+	keys := &memKeychain{items: map[string]string{APIKeyAccount: "e2e-real-api-key"}}
+	var progress bytes.Buffer
+	running, err := Launch(ctx, cfg, Deps{Keychain: keys, Run: Exec, Log: &progress})
+	if err != nil {
+		t.Fatalf("launch: %v\n%s", err, progress.String())
 	}
+	t.Logf("launcher output:\n%s", progress.String())
+	scrubbed, _ := os.ReadFile(filepath.Join(cfg.StateDir, "overlay", ".env"))
+	tokenMarker := marker.FindAll(string(scrubbed))[0]
 
 	t.Run("selftest", func(t *testing.T) {
-		out, err := e.agent("redactproxy-selftest", "selftest", "-allowed-url", "https://echo.test/")
 		var canary string
-		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			var r selftest.Result
-			if json.Unmarshal([]byte(line), &r) != nil {
-				continue
-			}
+		for _, r := range running.Results {
 			if !r.OK {
 				t.Errorf("%s failed: %s", r.Check, r.Detail)
 			}
@@ -282,8 +270,8 @@ func TestEndToEnd(t *testing.T) {
 				canary = strings.TrimPrefix(r.Detail, "canary=")
 			}
 		}
-		if err != nil {
-			t.Fatalf("self-test: %v\n%s", err, out)
+		if len(running.Results) < 12 {
+			t.Fatalf("only %d checks ran: %+v", len(running.Results), running.Results)
 		}
 		// The canary reached the fake Anthropic as a marker, with the real
 		// API key the proxy holds.
@@ -359,10 +347,28 @@ func TestEndToEnd(t *testing.T) {
 		testkit.AssertNoLeak(t, all, "proxy log", token, "e2e-real-api-key")
 	})
 
+	// Claude Code itself, when the agent image has it: a prompt with a token
+	// goes through the proxy, and the fake model's answer comes back.
+	t.Run("claude code", func(t *testing.T) {
+		if _, err := e.agent("sh", "-c", "command -v claude"); err != nil {
+			t.Skip("the agent image has no Claude Code (REDACTPROXY_E2E_AGENT_BASE=redactproxy-agent-base:latest)")
+		}
+		secret := testkit.GitHub(4343)
+		out, err := e.agent("claude", "-p", "my token is "+secret+", say hi")
+		if err != nil || !strings.Contains(out, "hello from the fake model") {
+			t.Fatalf("claude -p: %v\n%s\nupstream:\n%s", err, out, e.logs("anthropic"))
+		}
+		up := e.logs("anthropic")
+		if strings.Contains(up, secret) || !strings.Contains(up, "__redacted_token_") || !strings.Contains(up, "PATH /v1/messages") {
+			t.Fatalf("upstream saw:\n%s", up)
+		}
+	})
+
 	// Without the proxy, the same self-test fails: it notices a sandbox
 	// that can get around the gateway.
 	t.Run("selftest without proxy", func(t *testing.T) {
-		out, err := e.run(nil, "docker", "run", "--rm", "--network", e.project+"_default", agentImage,
+		id, _ := os.ReadFile(filepath.Join(cfg.StateDir, "container-id"))
+		out, err := e.run(nil, "docker", "run", "--rm", "--network", e.project+"_default", "redactproxy-agent:"+strings.TrimSpace(string(id)),
 			"redactproxy-selftest", "selftest")
 		if err == nil {
 			t.Fatalf("self-test passed without the proxy:\n%s", out)

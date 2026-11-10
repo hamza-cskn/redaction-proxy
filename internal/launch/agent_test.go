@@ -49,7 +49,7 @@ func TestAgentDockerfile(t *testing.T) {
 func TestBuildAgent(t *testing.T) {
 	var calls []string
 	var dockerfile, ca string
-	run := func(_ context.Context, stdin io.Reader, name string, args ...string) ([]byte, error) {
+	run := func(_ context.Context, stdin io.Reader, _ []string, name string, args ...string) ([]byte, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		if args[0] == "image" {
 			return []byte("node\n"), nil
@@ -72,7 +72,7 @@ func TestBuildAgent(t *testing.T) {
 	if ca != pem || dockerfile != AgentDockerfile("node:22", "redactproxy-proxy:dev", "node") {
 		t.Fatalf("build context: %q %q", dockerfile, ca)
 	}
-	fail := func(context.Context, io.Reader, string, ...string) ([]byte, error) {
+	fail := func(context.Context, io.Reader, []string, string, ...string) ([]byte, error) {
 		return []byte("no such image"), errors.New("exit status 1")
 	}
 	if err := BuildAgent(context.Background(), fail, "t", "missing:1", "p", []byte(pem)); err == nil || !strings.Contains(err.Error(), "no such image") {
