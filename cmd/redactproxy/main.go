@@ -34,6 +34,7 @@ import (
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/scrub"
+	"redactproxy/internal/selftest"
 	"redactproxy/internal/sshagent"
 	"redactproxy/internal/store"
 	"redactproxy/internal/unpack"
@@ -67,6 +68,9 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "health" {
 		return healthCmd(args[1:])
+	}
+	if len(args) > 0 && args[0] == "selftest" {
+		return selftestCmd(args[1:], os.Getenv, os.Stdout, selftest.Run)
 	}
 	cfg, at, err := parse(log, args)
 	if err != nil {
@@ -281,6 +285,27 @@ func runCommand(stdin, name string, args ...string) ([]byte, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Stdin = strings.NewReader(stdin)
 	return cmd.CombinedOutput()
+}
+
+// selftestCmd runs inside the agent container (§12): one JSON line per
+// check; it fails if an isolation check failed.
+func selftestCmd(args []string, getenv func(string) string, out io.Writer,
+	run func(context.Context, selftest.Config) []selftest.Result) error {
+	fs := flag.NewFlagSet("selftest", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	allowed := fs.String("allowed-url", "", "an allowlisted HTTPS URL, to check which tools trust the proxy CA")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rs := run(context.Background(), selftest.Config{LLMBase: getenv("ANTHROPIC_BASE_URL"), AllowedURL: *allowed})
+	enc := json.NewEncoder(out)
+	for _, r := range rs {
+		enc.Encode(r)
+	}
+	if !selftest.Passed(rs) {
+		return errors.New("self-test failed: the sandbox can get around the proxy")
+	}
+	return nil
 }
 
 // healthCmd is the container's health check: the proxy is healthy once it

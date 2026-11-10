@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 
 	"redactproxy/internal/firewall"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/selftest"
 	"redactproxy/internal/store"
 )
 
@@ -339,5 +341,28 @@ func TestHealthCommand(t *testing.T) {
 	os.WriteFile(ready, nil, 0o644)
 	if err := run(slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"health", ready}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSelftestCommand(t *testing.T) {
+	var got selftest.Config
+	results := []selftest.Result{{Check: "dns-synthetic", OK: true, Required: true}, {Check: "tls-curl", OK: false, Detail: "untrusted"}}
+	fake := func(_ context.Context, c selftest.Config) []selftest.Result { got = c; return results }
+	env := func(k string) string { return map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:8080"}[k] }
+	var out bytes.Buffer
+	if err := selftestCmd([]string{"-allowed-url", "https://github.com/"}, env, &out, fake); err != nil {
+		t.Fatal(err)
+	}
+	if got.LLMBase != "http://127.0.0.1:8080" || got.AllowedURL != "https://github.com/" {
+		t.Fatalf("config %+v", got)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	var r selftest.Result
+	if len(lines) != 2 || json.Unmarshal([]byte(lines[1]), &r) != nil || r.Check != "tls-curl" || r.Detail != "untrusted" {
+		t.Fatalf("output %q", out.String())
+	}
+	results[0].OK = false
+	if err := selftestCmd(nil, env, io.Discard, fake); err == nil {
+		t.Fatal("a failed isolation check returned success")
 	}
 }
