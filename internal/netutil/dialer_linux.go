@@ -26,5 +26,10 @@ func Dialer(mark int) (*net.Dialer, error) {
 		}
 		return serr
 	}
+	// Name lookups made while dialing carry the mark too: unmarked, they
+	// would be redirected to the sinkhole and get synthetic addresses. The
+	// copy dials the resolver's own address, an IP, so it needs no lookup.
+	raw := *d
+	d.Resolver = &net.Resolver{PreferGo: true, Dial: raw.DialContext}
 	return d, nil
 }

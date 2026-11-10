@@ -1,4 +1,4 @@
-.PHONY: build test test-linux secrets up up-real down logs try demo agent
+.PHONY: build test test-linux e2e secrets up up-real down logs try demo agent
 
 build:
 	go build -o bin/redactproxy ./cmd/redactproxy
@@ -11,6 +11,14 @@ test:
 test-linux:
 	docker build -q -t redactproxy-test -f deploy/test.Dockerfile deploy
 	docker run --rm -v "$$(go env GOMODCACHE)":/go/pkg/mod:ro -v "$$PWD":/src:ro -w /src redactproxy-test go test ./...
+	# The firewall and packet-mark tests change the container's own network
+	# namespace: root with NET_ADMIN, in a throwaway container.
+	docker run --rm --cap-add NET_ADMIN -u root -e GOCACHE=/tmp/gocache -v "$$(go env GOMODCACHE)":/go/pkg/mod:ro -v "$$PWD":/src:ro -w /src redactproxy-test go test ./internal/firewall/ ./internal/netutil/
+
+# The Docker end-to-end test: real images, the generated compose file, the
+# firewall, the self-test. REDACTPROXY_E2E_KEEP=1 leaves the containers up.
+e2e:
+	REDACTPROXY_E2E=1 go test -count=1 -timeout 25m -run TestEndToEnd -v ./internal/launch/
 
 # Creates test secrets once; never overwrites existing ones.
 secrets:

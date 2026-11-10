@@ -36,12 +36,19 @@ func (c Config) natRules() []string {
 	}
 }
 
-func (c Config) filterRules(reject string) []string {
-	return []string{
+// filterRules: marked and loopback traffic pass, and so do the packets the
+// nat rules redirected. Those can't be told by "-o lo": the output
+// interface is matched as routed before the redirect, so they still show
+// the original one.
+func (c Config) filterRules(reject string, redirects bool) []string {
+	rules := []string{
 		fmt.Sprintf("-A %s -m mark --mark %#x -j ACCEPT", chain, c.Mark),
 		fmt.Sprintf("-A %s -o lo -j ACCEPT", chain),
-		fmt.Sprintf("-A %s -j REJECT --reject-with %s", chain, reject),
 	}
+	if redirects {
+		rules = append(rules, fmt.Sprintf("-A %s -m conntrack --ctstate DNAT -j ACCEPT", chain))
+	}
+	return append(rules, fmt.Sprintf("-A %s -j REJECT --reject-with %s", chain, reject))
 }
 
 func table(name string, rules []string) string {
@@ -50,13 +57,13 @@ func table(name string, rules []string) string {
 
 // IPv4 is the iptables-restore input for IPv4.
 func (c Config) IPv4() string {
-	return table("nat", c.natRules()) + table("filter", c.filterRules("icmp-port-unreachable"))
+	return table("nat", c.natRules()) + table("filter", c.filterRules("icmp-port-unreachable", true))
 }
 
 // IPv6 is the ip6tables-restore input: everything not marked or on the
 // loopback interface is rejected.
 func (c Config) IPv6() string {
-	return table("filter", c.filterRules("icmp6-port-unreachable"))
+	return table("filter", c.filterRules("icmp6-port-unreachable", false))
 }
 
 // Runner runs a command with stdin and returns its combined output.
@@ -79,8 +86,8 @@ func Apply(c Config, run Runner) error {
 		tool   string
 		tables map[string][]string
 	}{
-		{"iptables-save", map[string][]string{"nat": c.natRules(), "filter": c.filterRules("icmp-port-unreachable")}},
-		{"ip6tables-save", map[string][]string{"filter": c.filterRules("icmp6-port-unreachable")}},
+		{"iptables-save", map[string][]string{"nat": c.natRules(), "filter": c.filterRules("icmp-port-unreachable", true)}},
+		{"ip6tables-save", map[string][]string{"filter": c.filterRules("icmp6-port-unreachable", false)}},
 	}
 	for _, s := range checks {
 		out, err := run("", s.tool)
