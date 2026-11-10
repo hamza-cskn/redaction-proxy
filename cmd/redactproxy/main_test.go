@@ -14,11 +14,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 
 	"redactproxy/internal/firewall"
+	"redactproxy/internal/launch"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/store"
@@ -364,5 +366,33 @@ func TestSelftestCommand(t *testing.T) {
 	results[0].OK = false
 	if err := selftestCmd(nil, env, io.Discard, fake); err == nil {
 		t.Fatal("a failed isolation check returned success")
+	}
+}
+
+func TestLaunchCommand(t *testing.T) {
+	dir := t.TempDir()
+	var got launch.Config
+	start := func(_ context.Context, c launch.Config) error { got = c; return nil }
+	err := launchCmd([]string{"-workspace", dir, "-policy-file", "/p/policy.json", "-ssh-key", "/k/id_a", "-ssh-key", "/k/id_b",
+		"-env-file", "/p/agent.env", "-allowed-url", "https://github.com/", "-upstream-ca-file", "/p/ca.pem"}, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := launch.Config{Workspace: dir, PolicyFile: "/p/policy.json", ProxyImage: "redactproxy-proxy:latest",
+		AgentBase: "redactproxy-agent-base:latest", EnvFile: "/p/agent.env", SSHKeys: []string{"/k/id_a", "/k/id_b"},
+		UpstreamCA: "/p/ca.pem", AllowedURL: "https://github.com/"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("config\n got %+v\nwant %+v", got, want)
+	}
+	// Relative paths are made absolute against the working directory.
+	wd, _ := os.Getwd()
+	if err := launchCmd([]string{"-workspace", ".", "-policy-file", "policy.json"}, start); err != nil {
+		t.Fatal(err)
+	}
+	if got.Workspace != wd || got.PolicyFile != filepath.Join(wd, "policy.json") {
+		t.Fatalf("paths %q %q", got.Workspace, got.PolicyFile)
+	}
+	if err := launchCmd([]string{"-workspace", dir}, start); err == nil {
+		t.Fatal("launched without a policy")
 	}
 }

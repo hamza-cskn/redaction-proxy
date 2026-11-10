@@ -4,7 +4,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/hex"
@@ -22,6 +21,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,6 +32,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/firewall"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/launch"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/selftest"
@@ -68,6 +69,16 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "health" {
 		return healthCmd(args[1:])
+	}
+	if len(args) > 0 && args[0] == "launch" {
+		deps := launch.Deps{Keychain: launch.MacKeychain{Run: launch.Exec}, Run: launch.Exec, Log: os.Stdout}
+		return launchCmd(args[1:], func(ctx context.Context, c launch.Config) error {
+			if runtime.GOOS != "darwin" {
+				return errors.New("launch: the launcher keeps its keys in the macOS keychain")
+			}
+			_, err := launch.Launch(ctx, c, deps)
+			return err
+		})
 	}
 	if len(args) > 0 && args[0] == "selftest" {
 		return selftestCmd(args[1:], os.Getenv, os.Stdout, selftest.Run)
@@ -287,6 +298,48 @@ func runCommand(stdin, name string, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
+// launchCmd starts a sandbox from the host (§3): the launcher.
+func launchCmd(args []string, start func(context.Context, launch.Config) error) error {
+	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var c launch.Config
+	var sshKeys stringList
+	fs.StringVar(&c.Workspace, "workspace", ".", "the workspace the agent works in")
+	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, registries, data_hosts")
+	fs.StringVar(&c.StateDir, "state-dir", "", "where the store, the CA and the compose file live (default ~/.redactproxy/<project>)")
+	fs.StringVar(&c.ProxyImage, "proxy-image", "redactproxy-proxy:latest", "the proxy image (make images)")
+	fs.StringVar(&c.AgentBase, "agent-base", "redactproxy-agent-base:latest", "the agent's base image; the CA is added on top")
+	fs.StringVar(&c.EnvFile, "env-file", "", "the agent's environment (NAME=value lines), scrubbed before use")
+	fs.Var(&sshKeys, "ssh-key", "an unencrypted SSH private key for the ssh-agent socket (repeatable)")
+	fs.StringVar(&c.Upstream, "upstream", "", "Anthropic API base URL (default https://api.anthropic.com)")
+	fs.StringVar(&c.UpstreamCA, "upstream-ca-file", "", "PEM certificates of private CAs for allowlisted hosts")
+	fs.StringVar(&c.AllowedURL, "allowed-url", "", "an allowlisted HTTPS URL; the self-test checks which tools trust the CA with it")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if c.PolicyFile == "" {
+		return errors.New("launch: -policy-file is required")
+	}
+	c.SSHKeys = sshKeys
+	for _, p := range []*string{&c.Workspace, &c.PolicyFile, &c.StateDir, &c.EnvFile, &c.UpstreamCA} {
+		if *p != "" {
+			abs, err := filepath.Abs(*p)
+			if err != nil {
+				return err
+			}
+			*p = abs
+		}
+	}
+	for i, k := range c.SSHKeys {
+		abs, err := filepath.Abs(k)
+		if err != nil {
+			return err
+		}
+		c.SSHKeys[i] = abs
+	}
+	return start(context.Background(), c)
+}
+
 // selftestCmd runs inside the agent container (§12): one JSON line per
 // check; it fails if an isolation check failed.
 func selftestCmd(args []string, getenv func(string) string, out io.Writer,
@@ -322,17 +375,11 @@ func readPolicy(path string) (*gateway.Policy, error) {
 	if path == "" {
 		return nil, errors.New("-policy-file is required with -gateway-listen")
 	}
-	b, err := os.ReadFile(path)
+	p, err := gateway.LoadPolicy(path)
 	if err != nil {
 		return nil, fmt.Errorf("-policy-file: %w", err)
 	}
-	var pc gateway.PolicyConfig
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&pc); err != nil {
-		return nil, fmt.Errorf("-policy-file: %w", err)
-	}
-	return gateway.ParsePolicy(pc)
+	return p, nil
 }
 
 // stringList is a repeatable flag.

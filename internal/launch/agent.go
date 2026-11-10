@@ -12,13 +12,17 @@ import (
 	"strings"
 )
 
-// Runner runs a command and returns its combined output.
-type Runner func(ctx context.Context, stdin io.Reader, name string, args ...string) ([]byte, error)
+// Runner runs a command with stdin and extra environment variables, and
+// returns its combined output.
+type Runner func(ctx context.Context, stdin io.Reader, env []string, name string, args ...string) ([]byte, error)
 
 // Exec is the real Runner.
-func Exec(ctx context.Context, stdin io.Reader, name string, args ...string) ([]byte, error) {
+func Exec(ctx context.Context, stdin io.Reader, env []string, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = stdin
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	return cmd.CombinedOutput()
 }
 
@@ -66,7 +70,7 @@ func BuildAgent(ctx context.Context, run Runner, tag, base, proxyImage string, c
 	if b, _ := pem.Decode(caPEM); b == nil || b.Type != "CERTIFICATE" {
 		return errors.New("launch: the CA is not a PEM certificate")
 	}
-	out, err := run(ctx, nil, "docker", "image", "inspect", "--format", "{{.Config.User}}", base)
+	out, err := run(ctx, nil, nil, "docker", "image", "inspect", "--format", "{{.Config.User}}", base)
 	if err != nil {
 		return fmt.Errorf("launch: agent base image %s: %v: %s", base, err, strings.TrimSpace(string(out)))
 	}
@@ -84,7 +88,7 @@ func BuildAgent(ctx context.Context, run Runner, tag, base, proxyImage string, c
 			return err
 		}
 	}
-	if out, err := run(ctx, nil, "docker", "build", "-q", "-t", tag, dir); err != nil {
+	if out, err := run(ctx, nil, nil, "docker", "build", "-q", "-t", tag, dir); err != nil {
 		return fmt.Errorf("launch: building %s: %v: %s", tag, err, strings.TrimSpace(string(out)))
 	}
 	return nil
