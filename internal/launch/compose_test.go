@@ -235,3 +235,29 @@ func TestComposeRejects(t *testing.T) {
 		}
 	}
 }
+
+// Credential files mounted into the agent are scrubbed copies, read-only
+// (§9, D-78).
+func TestComposeCredentialFiles(t *testing.T) {
+	p := project()
+	p.Files = map[string]string{"/home/node/.aws/credentials": "/Users/me/.redactproxy/rp-demo/mounts/1-credentials"}
+	b, err := p.Compose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mountsOf(get(decoded(t, b), "services", "agent"))["/home/node/.aws/credentials"]; got != "bind:/Users/me/.redactproxy/rp-demo/mounts/1-credentials:ro" {
+		t.Fatalf("credential mount %q", got)
+	}
+	for _, bad := range []map[string]string{
+		{"home/node/.aws/credentials": "/x"},
+		{"/home/../etc/passwd": "/x"},
+		{"/home/node/.netrc": "relative"},
+		{"/run/redactproxy-ssh/agent.sock": "/x"},
+		{"/workspace/.env": "/x"},
+	} {
+		p.Files = bad
+		if _, err := p.Compose(); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+}

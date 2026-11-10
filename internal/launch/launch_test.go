@@ -38,13 +38,14 @@ func (k *memKeychain) Set(account, value string) error {
 
 // fakeDocker answers the launcher's docker commands.
 type fakeDocker struct {
-	calls    []string
-	upEnv    []string
-	running  bool
-	results  []selftest.Result // what the self-test prints
-	failExit bool              // the self-test exits non-zero
-	proxyLog string            // "" → a log showing the canary's redaction
-	ca       string            // the CA the agent image was built with
+	calls      []string
+	upEnv      []string
+	running    bool
+	results    []selftest.Result // what the self-test prints
+	failExit   bool              // the self-test exits non-zero
+	proxyLog   string            // "" → a log showing the canary's redaction
+	ca         string            // the CA the agent image was built with
+	dockerfile string            // the agent layer
 }
 
 func (f *fakeDocker) run(_ context.Context, _ io.Reader, env []string, name string, args ...string) ([]byte, error) {
@@ -61,6 +62,8 @@ func (f *fakeDocker) run(_ context.Context, _ io.Reader, env []string, name stri
 	case strings.HasPrefix(cmd, "docker build"):
 		b, _ := os.ReadFile(filepath.Join(args[len(args)-1], "redactproxy-ca.crt"))
 		f.ca = string(b)
+		b, _ = os.ReadFile(filepath.Join(args[len(args)-1], "Dockerfile"))
+		f.dockerfile = string(b)
 		return nil, nil
 	case strings.Contains(cmd, " up -d "):
 		f.upEnv = env
@@ -110,7 +113,7 @@ func newLaunchWorld(t *testing.T) *launchWorld {
 		docker: &fakeDocker{results: passing()}}
 	os.WriteFile(filepath.Join(ws, ".env"), []byte("GITHUB_TOKEN="+w.token+"\n"), 0o644)
 	policy := filepath.Join(dir, "policy.json")
-	os.WriteFile(policy, []byte(`{"allow":["github.com"]}`), 0o644)
+	os.WriteFile(policy, []byte(`{"allow":["github.com"],"passthrough":["pinned.example.com"]}`), 0o644)
 	envFile := filepath.Join(dir, "agent.env")
 	os.WriteFile(envFile, []byte("NPM_TOKEN=npm_"+testkit.Entropy(36, 12)+"\nLANG=C.UTF-8\n"), 0o600)
 	w.cfg = Config{Workspace: ws, PolicyFile: policy, StateDir: filepath.Join(dir, "state"), AgentBase: "node:22",
@@ -179,6 +182,12 @@ func TestLaunch(t *testing.T) {
 	}
 	if w.called(" down ") {
 		t.Fatal("stopped after a passing self-test")
+	}
+	if !strings.Contains(w.docker.dockerfile, `url."https://github.com/".insteadOf "git@github.com:"`) {
+		t.Fatalf("git over SSH not sent to HTTPS for the allowlisted host:\n%s", w.docker.dockerfile)
+	}
+	if !strings.Contains(w.out.String(), "not inspected (passed through): pinned.example.com") {
+		t.Fatalf("passthrough hosts not shown:\n%s", w.out.String())
 	}
 	if !strings.Contains(w.out.String(), "exec agent") {
 		t.Fatalf("output doesn't say how to use the sandbox:\n%s", w.out.String())
@@ -355,5 +364,34 @@ func TestMacKeychain(t *testing.T) {
 	}
 	if err := k.Set("store-key", "two words"); err == nil {
 		t.Fatal("a value the interactive mode would split was accepted")
+	}
+}
+
+// Credential files from the host reach the agent as scrubbed copies.
+func TestLaunchCredentialFiles(t *testing.T) {
+	w := newLaunchWorld(t)
+	secret := testkit.Entropy(40, 21)
+	creds := filepath.Join(t.TempDir(), "credentials")
+	os.WriteFile(creds, []byte("[default]\naws_access_key_id = AKIA"+strings.ToUpper(testkit.Entropy(16, 22))+"\naws_secret_access_key = "+secret+"\n"), 0o600)
+	w.cfg.Mounts = map[string]string{"/home/node/.aws/credentials": creds}
+	r, err := w.launch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose, _ := os.ReadFile(r.ComposeFile)
+	var c map[string]any
+	json.Unmarshal(compose, &c)
+	m := mountsOf(get(c, "services", "agent"))["/home/node/.aws/credentials"]
+	src := strings.TrimSuffix(strings.TrimPrefix(m, "bind:"), ":ro")
+	b, err := os.ReadFile(src)
+	if err != nil || strings.Contains(string(b), secret) || !marker.Pattern.MatchString(string(b)) || !strings.HasPrefix(src, w.cfg.StateDir) {
+		t.Fatalf("mounted copy %q from %q: %v", b, src, err)
+	}
+	if orig, _ := os.ReadFile(creds); !strings.Contains(string(orig), secret) {
+		t.Fatal("the host file was changed")
+	}
+	w.cfg.Mounts = map[string]string{"/home/node/.netrc": filepath.Join(t.TempDir(), "absent")}
+	if _, err := w.launch(); err == nil {
+		t.Fatal("a missing credential file accepted")
 	}
 }

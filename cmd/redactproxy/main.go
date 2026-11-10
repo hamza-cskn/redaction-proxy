@@ -303,7 +303,7 @@ func launchCmd(args []string, start func(context.Context, launch.Config) error) 
 	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var c launch.Config
-	var sshKeys stringList
+	var sshKeys, mounts stringList
 	fs.StringVar(&c.Workspace, "workspace", ".", "the workspace the agent works in")
 	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, registries, data_hosts")
 	fs.StringVar(&c.StateDir, "state-dir", "", "where the store, the CA and the compose file live (default ~/.redactproxy/<project>)")
@@ -311,6 +311,7 @@ func launchCmd(args []string, start func(context.Context, launch.Config) error) 
 	fs.StringVar(&c.AgentBase, "agent-base", "redactproxy-agent-base:latest", "the agent's base image; the CA is added on top")
 	fs.StringVar(&c.EnvFile, "env-file", "", "the agent's environment (NAME=value lines), scrubbed before use")
 	fs.Var(&sshKeys, "ssh-key", "an unencrypted SSH private key for the ssh-agent socket (repeatable)")
+	fs.Var(&mounts, "mount", "host-path:agent-path: a credential file the agent gets as a scrubbed copy (repeatable)")
 	fs.StringVar(&c.Upstream, "upstream", "", "Anthropic API base URL (default https://api.anthropic.com)")
 	fs.StringVar(&c.UpstreamCA, "upstream-ca-file", "", "PEM certificates of private CAs for allowlisted hosts")
 	fs.StringVar(&c.AllowedURL, "allowed-url", "", "an allowlisted HTTPS URL; the self-test checks which tools trust the CA with it")
@@ -336,6 +337,20 @@ func launchCmd(args []string, start func(context.Context, launch.Config) error) 
 			return err
 		}
 		c.SSHKeys[i] = abs
+	}
+	for _, m := range mounts {
+		i := strings.LastIndexByte(m, ':')
+		if i <= 0 || i == len(m)-1 {
+			return fmt.Errorf("launch: -mount %q: want host-path:agent-path", m)
+		}
+		host, err := filepath.Abs(m[:i])
+		if err != nil {
+			return err
+		}
+		if c.Mounts == nil {
+			c.Mounts = map[string]string{}
+		}
+		c.Mounts[m[i+1:]] = host
 	}
 	return start(context.Background(), c)
 }

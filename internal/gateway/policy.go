@@ -83,20 +83,29 @@ var publicRegistries = mustPatterns(
 	"repo.anaconda.com", "conda.anaconda.org", "pkg.go.dev", "hex.pm", "repo.hex.pm", "packagist.org", "repo.packagist.org",
 )
 
-// LoadPolicy reads a policy file (JSON). Unknown fields are errors, so a
-// misspelled key can't silently drop a rule.
+// LoadPolicy reads and validates a policy file.
 func LoadPolicy(path string) (*Policy, error) {
-	b, err := os.ReadFile(path)
+	c, err := ReadPolicyConfig(path)
 	if err != nil {
 		return nil, err
 	}
+	return ParsePolicy(c)
+}
+
+// ReadPolicyConfig reads a policy file (JSON). Unknown fields are errors, so
+// a misspelled key can't silently drop a rule.
+func ReadPolicyConfig(path string) (PolicyConfig, error) {
 	var c PolicyConfig
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return c, err
+	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
-		return nil, fmt.Errorf("policy: %w", err)
+		return c, fmt.Errorf("policy: %w", err)
 	}
-	return ParsePolicy(c)
+	return c, nil
 }
 
 // ParsePolicy validates a policy.

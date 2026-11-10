@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -35,8 +38,10 @@ const (
 // the proxy CA in every trust store it can reach (§12), and the proxy
 // binary for the self-test, copied from the proxy image. user is the base
 // image's user, restored at the end. Settings for tools that aren't
-// installed do nothing; the self-test reports which tools trust the CA.
-func AgentDockerfile(base, proxyImage, user string) string {
+// installed do nothing; the self-test reports which tools trust the CA. Git
+// over SSH to gitHosts goes over HTTPS instead, where the gateway can
+// inspect pushes (§3.3).
+func AgentDockerfile(base, proxyImage, user string, gitHosts []string) string {
 	if user == "" {
 		user = "root"
 	}
@@ -53,6 +58,16 @@ func AgentDockerfile(base, proxyImage, user string) string {
 		"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=" + bundle,
 		"UV_NATIVE_TLS=1",
 	}
+	var git []string
+	for _, h := range gitHosts {
+		for _, from := range []string{"git@" + h + ":", "ssh://git@" + h + "/"} {
+			git = append(git, `git config --system --add url."https://`+h+`/".insteadOf "`+from+`"`)
+		}
+	}
+	gitRun := ""
+	if len(git) > 0 {
+		gitRun = "RUN if command -v git >/dev/null 2>&1; then " + strings.Join(git, " && ") + "; fi\n"
+	}
 	return "FROM " + proxyImage + " AS proxy\n" +
 		"FROM " + base + "\n" +
 		"USER root\n" +
@@ -61,12 +76,29 @@ func AgentDockerfile(base, proxyImage, user string) string {
 		// Java keeps its own store.
 		"RUN if command -v keytool >/dev/null 2>&1; then keytool -importcert -noprompt -cacerts -storepass changeit -alias redactproxy -file " + caFile + "; fi\n" +
 		"COPY --from=proxy /usr/local/bin/redactproxy /usr/local/bin/redactproxy-selftest\n" +
+		gitRun +
 		"ENV " + strings.Join(env, " \\\n    ") + "\n" +
 		"USER " + user + "\n"
 }
 
+var hostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// gitHosts are the allowlist's plain host names. A wildcard names no host,
+// an entry with a port allows SSH on purpose, and an address is no git host.
+func gitHosts(allow []string) []string {
+	var out []string
+	for _, e := range allow {
+		h := strings.ToLower(e)
+		if _, err := netip.ParseAddr(h); err == nil || !hostRE.MatchString(h) || slices.Contains(out, h) {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
 // BuildAgent builds the agent image tag from base with the CA installed.
-func BuildAgent(ctx context.Context, run Runner, tag, base, proxyImage string, caPEM []byte) error {
+func BuildAgent(ctx context.Context, run Runner, tag, base, proxyImage string, caPEM []byte, gitHosts []string) error {
 	if b, _ := pem.Decode(caPEM); b == nil || b.Type != "CERTIFICATE" {
 		return errors.New("launch: the CA is not a PEM certificate")
 	}
@@ -80,7 +112,7 @@ func BuildAgent(ctx context.Context, run Runner, tag, base, proxyImage string, c
 	}
 	defer os.RemoveAll(dir)
 	files := map[string]string{
-		"Dockerfile":         AgentDockerfile(base, proxyImage, strings.TrimSpace(string(out))),
+		"Dockerfile":         AgentDockerfile(base, proxyImage, strings.TrimSpace(string(out)), gitHosts),
 		"redactproxy-ca.crt": string(caPEM),
 	}
 	for name, content := range files {
