@@ -1,0 +1,213 @@
+package detect
+
+import (
+	_ "embed"
+	"encoding/json"
+	"regexp"
+	"strings"
+	"sync"
+
+	"redactproxy/internal/marker"
+)
+
+// gitleaks' rules, imported as data by tools/gitleaks/update.sh (MIT; see
+// gitleaks/LICENSE). They add the provider formats the built-in rules lack.
+// Where both match, the built-in rule names the finding: its priority is
+// higher, and egress binds secrets to hosts by built-in rule names (D-53).
+//
+//go:embed gitleaks/rules.json
+var gitleaksJSON []byte
+
+const gitleaksPrio = 80
+
+// gitleaksExcluded are the rules not imported, with the reason.
+var gitleaksExcluded = map[string]string{
+	"generic-api-key": "generic key=value secrets are the assignment and key-context rules' job, with their own tuning",
+	"private-key":     "PEM private keys are found block by block by privateKeys; this pattern runs across short adjacent blocks and swallows the text between them",
+	// Bound to .tf and .hcl files in gitleaks. On other text it takes code
+	// such as Password = "password" for a secret, and a registered value is
+	// then redacted everywhere; the assignment rule covers real ones.
+	"hashicorp-tf-password": "bound to Terraform files; on other text it takes code constants for passwords",
+}
+
+type glAllowlist struct {
+	Condition string   `json:"condition"`
+	Target    string   `json:"target"`
+	Regexes   []string `json:"regexes"`
+	Stopwords []string `json:"stopwords"`
+	Paths     []string `json:"paths"`
+	Commits   []string `json:"commits"`
+}
+
+type glRule struct {
+	ID          string        `json:"id"`
+	Regex       string        `json:"regex"`
+	SecretGroup int           `json:"secretGroup"`
+	Entropy     float64       `json:"entropy"`
+	Keywords    []string      `json:"keywords"`
+	Path        string        `json:"path"`
+	Allowlists  []glAllowlist `json:"allowlists"`
+}
+
+type glRuleset struct {
+	Version   string        `json:"version"`
+	Allowlist []glAllowlist `json:"allowlist"`
+	Rules     []glRule      `json:"rules"`
+}
+
+// allowlist is a compiled gitleaks allowlist. Scanned text has no file
+// path and no commit, so allowlists of paths or commits never match: under
+// AND they make the whole allowlist fail, under OR they are left out. Both
+// redact more, never less.
+type allowlist struct {
+	and       bool
+	target    string // "match", "line" or "" (the secret)
+	regexes   []*regexp.Regexp
+	stopwords []string // lowercase
+	pathOnly  bool     // under AND: a path or commit is required
+}
+
+func compileAllowlists(ls []glAllowlist) []allowlist {
+	var out []allowlist
+	for _, l := range ls {
+		a := allowlist{and: l.Condition == "AND", target: l.Target}
+		for _, r := range l.Regexes {
+			a.regexes = append(a.regexes, regexp.MustCompile(r))
+		}
+		for _, w := range l.Stopwords {
+			a.stopwords = append(a.stopwords, strings.ToLower(w))
+		}
+		a.pathOnly = a.and && (len(l.Paths) > 0 || len(l.Commits) > 0)
+		if len(a.regexes) == 0 && len(a.stopwords) == 0 {
+			continue // paths or commits only: never matches text
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// allows mirrors gitleaks' checkFindingAllowed for text without a path.
+func (a *allowlist) allows(secret, match, line string) bool {
+	if a.pathOnly {
+		return false
+	}
+	target := secret
+	switch a.target {
+	case "match":
+		target = match
+	case "line":
+		target = line
+	}
+	re := false
+	if target != "" {
+		for _, r := range a.regexes {
+			if r.MatchString(target) {
+				re = true
+				break
+			}
+		}
+	}
+	sw := secret != "" && containsAny(strings.ToLower(secret), a.stopwords)
+	if a.and {
+		return (len(a.regexes) == 0 || re) && (len(a.stopwords) == 0 || sw)
+	}
+	return re || sw
+}
+
+var gitleaksRules = sync.OnceValue(func() []rule { return compileGitleaks(gitleaksJSON) })
+
+// compileGitleaks turns a gitleaks ruleset into rules. The data is
+// embedded, so an error is a broken import: it panics, and the tests load it.
+func compileGitleaks(data []byte) []rule {
+	var set glRuleset
+	if err := json.Unmarshal(data, &set); err != nil {
+		panic("detect: gitleaks rules: " + err.Error())
+	}
+	global := compileAllowlists(set.Allowlist)
+	var out []rule
+	for _, g := range set.Rules {
+		if g.Regex == "" || gitleaksExcluded[g.ID] != "" {
+			continue // a path-only rule: text has no path
+		}
+		r := rule{name: "gitleaks:" + g.ID, typ: gitleaksType(g.ID), prio: gitleaksPrio, re: regexp.MustCompile(g.Regex)}
+		for _, k := range g.Keywords {
+			r.keywords = append(r.keywords, strings.ToLower(k))
+		}
+		// A rule bound to a file path (*.tf, *.yaml) applies to all text:
+		// redacting more is the safe direction.
+		lists := append(compileAllowlists(g.Allowlists), global...)
+		group, minEntropy := g.SecretGroup, g.Entropy
+		r.match = func(text string, m []int) (int, int, marker.Type, bool) {
+			s, e := gitleaksSecret(m, group)
+			for s < e && text[s] == '\n' { // gitleaks trims newlines off a match
+				s++
+			}
+			for e > s && text[e-1] == '\n' {
+				e--
+			}
+			if s == e {
+				return 0, 0, "", false
+			}
+			secret := text[s:e]
+			if minEntropy != 0 && entropy(secret) <= minEntropy {
+				return 0, 0, "", false
+			}
+			match, line := text[m[0]:m[1]], lineAround(text, m[0], m[1])
+			for i := range lists {
+				if lists[i].allows(secret, match, line) {
+					return 0, 0, "", false
+				}
+			}
+			// A secret group that includes its quotes ("…") is redacted
+			// without them.
+			if e-s >= 2 && (text[s] == '"' || text[s] == '\'') && text[e-1] == text[s] {
+				s, e = s+1, e-1
+			}
+			return s, e, r.typ, true
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// gitleaksSecret returns the span gitleaks reports as the secret: the
+// secret group if the rule names one, else the first non-empty group, else
+// the whole match.
+func gitleaksSecret(m []int, group int) (int, int) {
+	if group > 0 {
+		if 2*group+1 >= len(m) {
+			return 0, 0
+		}
+		return m[2*group], m[2*group+1]
+	}
+	for i := 2; i+1 < len(m); i += 2 {
+		if m[i] >= 0 && m[i] < m[i+1] {
+			return m[i], m[i+1]
+		}
+	}
+	return m[0], m[1]
+}
+
+// lineAround returns the whole lines the span [s, e) touches.
+func lineAround(text string, s, e int) string {
+	ls := strings.LastIndexByte(text[:s], '\n') + 1
+	le := strings.IndexByte(text[e:], '\n')
+	if le < 0 {
+		return text[ls:]
+	}
+	return text[ls : e+le]
+}
+
+func gitleaksType(id string) marker.Type {
+	switch {
+	case strings.Contains(id, "private-key"):
+		return marker.PrivateKey
+	case strings.Contains(id, "password"):
+		return marker.Password
+	case strings.HasPrefix(id, "jwt"):
+		return marker.JWT
+	case strings.Contains(id, "token") || strings.Contains(id, "-pat"):
+		return marker.Token
+	}
+	return marker.APIKey
+}

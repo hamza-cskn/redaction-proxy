@@ -1,0 +1,44 @@
+package utils
+
+// Replaces gitleaks' cmd/generate/config/utils/validate.go in the import
+// (tools/gitleaks/update.sh): it records each rule's test cases instead of
+// running gitleaks' own detector on them.
+
+import "github.com/zricethezav/gitleaks/v8/config"
+
+type Case struct {
+	TPs     []string          `json:"tps,omitempty"`
+	FPs     []string          `json:"fps,omitempty"`
+	TPPaths map[string]string `json:"tpPaths,omitempty"`
+	FPPaths map[string]string `json:"fpPaths,omitempty"`
+}
+
+var Cases = map[string]*Case{}
+
+func record(id string) *Case {
+	if Cases[id] == nil {
+		Cases[id] = &Case{}
+	}
+	return Cases[id]
+}
+
+func Validate(rule config.Rule, truePositives []string, falsePositives []string) *config.Rule {
+	c := record(rule.RuleID)
+	c.TPs = append(c.TPs, truePositives...)
+	c.FPs = append(c.FPs, falsePositives...)
+	return &rule
+}
+
+func ValidateWithPaths(rule config.Rule, truePositives map[string]string, falsePositives map[string]string) *config.Rule {
+	c := record(rule.RuleID)
+	if c.TPPaths == nil {
+		c.TPPaths, c.FPPaths = map[string]string{}, map[string]string{}
+	}
+	for k, v := range truePositives {
+		c.TPPaths[k] = v
+	}
+	for k, v := range falsePositives {
+		c.FPPaths[k] = v
+	}
+	return &rule
+}

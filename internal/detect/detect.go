@@ -68,6 +68,7 @@ type Engine struct {
 func New(st *store.Store, cfg Config) *Engine {
 	rules := builtinRules()
 	rules = append(rules, formatRules()...)
+	rules = append(rules, gitleaksRules()...)
 	rules = append(rules, hostnameRules(cfg.DeclaredDomains)...)
 	return &Engine{store: st, rules: rules}
 }
