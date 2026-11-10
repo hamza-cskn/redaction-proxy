@@ -251,6 +251,10 @@ func TestEndToEnd(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		e.composeCtx(ctx, "down", "-v", "--remove-orphans", "-t", "1")
+		// The agent image the launcher built for this run's container ID.
+		if id, err := os.ReadFile(filepath.Join(cfg.StateDir, "container-id")); err == nil {
+			e.runCtx(ctx, nil, "docker", "image", "rm", "redactproxy-agent:"+strings.TrimSpace(string(id)))
+		}
 	})
 
 	// The launcher, for real: only the keychain is in memory.
