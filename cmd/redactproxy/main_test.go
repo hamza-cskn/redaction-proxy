@@ -3,15 +3,21 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"redactproxy/internal/firewall"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 )
@@ -249,5 +255,89 @@ func TestParseSSHAgent(t *testing.T) {
 		if _, _, err := parse(quiet, append([]string{"-store-key-file", key}, args...)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// -firewall needs the mark and the loopback ports the rules redirect to.
+func TestFirewallConfig(t *testing.T) {
+	fw, err := firewallConfig(679, "127.0.0.1:5353", "127.0.0.1:15001")
+	if err != nil || fw != (firewall.Config{Mark: 679, DNSPort: 5353, GatewayPort: 15001}) {
+		t.Fatalf("%+v %v", fw, err)
+	}
+	for name, c := range map[string]struct {
+		mark    uint32
+		dns, gw string
+	}{
+		"no mark":            {0, "127.0.0.1:5353", "127.0.0.1:15001"},
+		"no dns":             {679, "", "127.0.0.1:15001"},
+		"no gateway":         {679, "127.0.0.1:5353", ""},
+		"dns on all addrs":   {679, "0.0.0.0:5353", "127.0.0.1:15001"},
+		"gateway not local":  {679, "127.0.0.1:5353", "10.0.0.1:15001"},
+		"dns without a port": {679, "127.0.0.1", "127.0.0.1:15001"},
+		"port zero":          {679, "127.0.0.1:0", "127.0.0.1:15001"},
+	} {
+		if _, err := firewallConfig(c.mark, c.dns, c.gw); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestParseFirewall(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("SO_MARK needs Linux; run the suite in a Linux container (make test-linux)")
+	}
+	dir := t.TempDir()
+	key := write(t, dir, "store.key", strings.Repeat("ab", 32))
+	pol := write(t, dir, "policy.json", `{"allow":["github.com"]}`)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	_, at, err := parse(quiet, []string{"-store-key-file", key, "-policy-file", pol, "-firewall", "-mark", "679",
+		"-dns-listen", "127.0.0.1:5353", "-gateway-listen", "127.0.0.1:15001", "-ready-file", "/run/redactproxy/ready"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at.firewall == nil || *at.firewall != (firewall.Config{Mark: 679, DNSPort: 5353, GatewayPort: 15001}) || at.ready != "/run/redactproxy/ready" {
+		t.Fatalf("firewall config wrong: %+v %q", at.firewall, at.ready)
+	}
+	if _, at, _ := parse(quiet, []string{"-store-key-file", key}); at.firewall != nil {
+		t.Fatal("firewall on without -firewall")
+	}
+	if _, _, err := parse(quiet, []string{"-store-key-file", key, "-firewall", "-mark", "679", "-dns-listen", "0.0.0.0:53"}); err == nil {
+		t.Fatal("bad firewall flags accepted")
+	}
+}
+
+// -upstream-ca-file adds roots for hosts with a private CA.
+func TestParseUpstreamCA(t *testing.T) {
+	dir := t.TempDir()
+	key := write(t, dir, "store.key", strings.Repeat("ab", 32))
+	pol := write(t, dir, "policy.json", `{"allow":["db.internal"]}`)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	cfg, _, err := parse(quiet, []string{"-store-key-file", key, "-gateway-listen", "127.0.0.1:0", "-policy-file", pol,
+		"-upstream-ca-file", write(t, dir, "ca.pem", string(caPEM))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Certificate().Verify(x509.VerifyOptions{Roots: cfg.UpstreamRoots}); err != nil {
+		t.Fatalf("private CA not trusted: %v", err)
+	}
+	for name, file := range map[string]string{"no certificate": write(t, dir, "empty.pem", "nothing"), "absent": filepath.Join(dir, "absent")} {
+		if _, _, err := parse(quiet, []string{"-store-key-file", key, "-gateway-listen", "127.0.0.1:0", "-policy-file", pol, "-upstream-ca-file", file}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestHealthCommand(t *testing.T) {
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "ready")
+	if run(slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"health", ready}) == nil {
+		t.Fatal("healthy before the ready file exists")
+	}
+	os.WriteFile(ready, nil, 0o644)
+	if err := run(slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"health", ready}); err != nil {
+		t.Fatal(err)
 	}
 }

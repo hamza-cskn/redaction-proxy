@@ -58,6 +58,9 @@ type Config struct {
 
 	// SSHKeys are served on Listeners.SSHAgent (§3.3, D-38).
 	SSHKeys []sshagent.File
+
+	// Ready, if set, is called once every listener is served.
+	Ready func()
 }
 
 // Listeners are the sockets the proxy serves. DNS, the gateway and the
@@ -121,6 +124,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if keys != nil {
 		go func() { errc <- keys.Serve(ls.SSHAgent) }()
 		cfg.Log.Info("ssh-agent socket listening", "path", ls.SSHAgent.Addr().String(), "keys", len(cfg.SSHKeys))
+	}
+	if cfg.Ready != nil {
+		cfg.Ready()
 	}
 
 	select {

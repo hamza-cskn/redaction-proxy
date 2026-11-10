@@ -1,10 +1,16 @@
-.PHONY: build test secrets up up-real down logs try demo agent
+.PHONY: build test test-linux secrets up up-real down logs try demo agent
 
 build:
 	go build -o bin/redactproxy ./cmd/redactproxy
 
 test:
 	go test ./...
+
+# The test suite on Linux, in a container: SO_MARK and SO_ORIGINAL_DST only
+# exist there.
+test-linux:
+	docker build -q -t redactproxy-test -f deploy/test.Dockerfile deploy
+	docker run --rm -v "$$(go env GOMODCACHE)":/go/pkg/mod:ro -v "$$PWD":/src:ro -w /src redactproxy-test go test ./...
 
 # Creates test secrets once; never overwrites existing ones.
 secrets:

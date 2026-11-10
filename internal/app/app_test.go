@@ -378,3 +378,15 @@ func TestRunServesSSHAgent(t *testing.T) {
 		t.Fatal("the LLM endpoint served although the proxy failed to start")
 	}
 }
+
+// Ready is called once every listener is served.
+func TestRunCallsReady(t *testing.T) {
+	ready := make(chan struct{})
+	r := startAppWith(t, func(cfg *Config, _ *Listeners) { cfg.Ready = func() { close(ready) } })
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Ready not called")
+	}
+	r.ask(t, "hello")
+}
