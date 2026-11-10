@@ -192,7 +192,6 @@ var assignRE = re(`(?i)([A-Za-z0-9_.\-]*(?:password|passwd|passphrase|pwd|pass|s
 
 var (
 	dottedIdent = re(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
-	camelIdent  = re(`^[a-z]+(?:[A-Z][a-z0-9]*)+$`)
 )
 
 func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
@@ -238,7 +237,7 @@ func plausibleValue(v string, quoted bool, t marker.Type) bool {
 		}
 	}
 	if !quoted {
-		if strings.ContainsAny(v, "()[]{}<>$%") || dottedIdent.MatchString(v) || camelIdent.MatchString(v) {
+		if strings.ContainsAny(v, "()[]{}<>$%") || dottedIdent.MatchString(v) || camelIdentifier(v) {
 			return false
 		}
 	}
@@ -250,6 +249,46 @@ func plausibleValue(v string, quoted bool, t marker.Type) bool {
 		}
 	}
 	return true
+}
+
+// camelIdentifier reports whether v reads as a camelCase identifier in
+// code (authTokenValue, getHTTPResponse, opaqueValue123): it names a secret,
+// it isn't one. Every chunk is a word or an acronym of two letters or more
+// (a version such as V2 aside), and digits come only at the end. Random strings almost never pass: they
+// have one-letter chunks, or digits in the middle.
+func camelIdentifier(v string) bool {
+	letters := strings.TrimRight(v, "0123456789")
+	if len(letters) < 4 || letters[0] < 'a' || letters[0] > 'z' {
+		return false
+	}
+	upper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
+	lower := func(c byte) bool { return c >= 'a' && c <= 'z' }
+	words := 0
+	for i := 0; i < len(letters); {
+		j := i
+		switch {
+		case lower(letters[i]): // the first word
+			for j < len(letters) && lower(letters[j]) {
+				j++
+			}
+		case upper(letters[i]) && i+1 < len(letters) && lower(letters[i+1]): // a capitalized word
+			for j++; j < len(letters) && lower(letters[j]); j++ {
+			}
+		case upper(letters[i]): // an acronym, up to the capital that starts the next word
+			for j < len(letters) && upper(letters[j]) && !(j+1 < len(letters) && lower(letters[j+1])) {
+				j++
+			}
+		default:
+			return false // a digit in the middle, or another character
+		}
+		// A one-letter chunk only as a version: apiKeyV2.
+		if j-i < 2 && !(j == len(letters) && len(letters) < len(v) && upper(letters[i])) {
+			return false
+		}
+		words++
+		i = j
+	}
+	return words >= 2
 }
 
 // keyType decides from a key name whether its value is a secret, and which type.
@@ -293,7 +332,8 @@ func keyType(key string) (marker.Type, bool) {
 }
 
 var (
-	envLineRE  = re(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=([^\r\n]*)`)
+	// KEY=value, also INI style (key = value) and YAML style (key: value).
+	envLineRE  = re(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.\-]*)(?:[ \t]*=[ \t]*|:[ \t]+)([^\r\n]*)`)
 	yamlDataRE = re(`(?m)^[ \t]+[A-Za-z0-9_.\-]+:[ \t]+([A-Za-z0-9+/]{8,}={0,2})[ \t]*$`)
 	secretish  = re(`(?i)key|secret|token|pass|pwd|auth|credential|private|dsn|conn|signing|salt|cert|cookie|session|webhook`)
 )
