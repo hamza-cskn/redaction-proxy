@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ import (
 
 	"redactproxy/internal/app"
 	"redactproxy/internal/detect"
+	"redactproxy/internal/firewall"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/scrub"
@@ -48,7 +50,9 @@ func main() {
 // addrs are the addresses to listen on.
 type addrs struct {
 	llm, dns, gateway string
-	sshAgent          string // a socket file path
+	sshAgent          string           // a socket file path
+	firewall          *firewall.Config // rules to install before serving (§3.1)
+	ready             string           // file written once the proxy serves
 }
 
 func run(log *slog.Logger, args []string) error {
@@ -60,6 +64,9 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "scrub" {
 		return scrubCmd(args[1:])
+	}
+	if len(args) > 0 && args[0] == "health" {
+		return healthCmd(args[1:])
 	}
 	cfg, at, err := parse(log, args)
 	if err != nil {
@@ -85,6 +92,19 @@ func run(log *slog.Logger, args []string) error {
 	if at.sshAgent != "" {
 		if ls.SSHAgent, err = sshagent.Listen(at.sshAgent); err != nil {
 			return err
+		}
+	}
+	if at.firewall != nil {
+		if err := firewall.Apply(*at.firewall, runCommand); err != nil {
+			return err
+		}
+		log.Info("firewall rules in force", "mark", at.firewall.Mark)
+	}
+	if at.ready != "" {
+		cfg.Ready = func() {
+			if err := os.WriteFile(at.ready, nil, 0o644); err != nil {
+				log.Error("ready file not written", "err", err)
+			}
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -115,6 +135,9 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		dumpLimit    = fs.Int("dump-limit", 50, "personal-data values per tool result before it is withheld")
 		sshSocket    = fs.String("ssh-agent-socket", "", "path of the ssh-agent socket file shared with the agent container; empty disables it")
 		sshKeyFiles  stringList
+		useFirewall  = fs.Bool("firewall", false, "install the iptables rules of the shared network namespace at start (Linux, needs NET_ADMIN)")
+		readyFile    = fs.String("ready-file", "", "file written once the proxy serves; the container's health check looks for it")
+		upstreamCA   = fs.String("upstream-ca-file", "", "PEM certificates trusted for allowlisted hosts besides the system roots (private CAs)")
 	)
 	fs.Var(&sshKeyFiles, "ssh-key-file", "an unencrypted SSH private key the ssh-agent socket signs with (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -187,6 +210,19 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			return app.Config{}, addrs{}, err
 		}
 		cfg.Unpack = unpackProcess(self).Each
+		if *upstreamCA != "" {
+			if cfg.UpstreamRoots, err = readRoots(*upstreamCA); err != nil {
+				return app.Config{}, addrs{}, err
+			}
+		}
+	}
+	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, ready: *readyFile}
+	if *useFirewall {
+		fw, err := firewallConfig(uint32(*mark), *dnsListen, *gwListen)
+		if err != nil {
+			return app.Config{}, addrs{}, err
+		}
+		at.firewall = &fw
 	}
 	cfg.Client = &http.Client{Transport: &http.Transport{
 		DialContext:           dialer.DialContext,
@@ -196,7 +232,65 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
 	}}
-	return cfg, addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket}, nil
+	return cfg, at, nil
+}
+
+// firewallConfig: the rules redirect to 127.0.0.1, so the sinkhole and the
+// gateway listen there and nowhere else.
+func firewallConfig(mark uint32, dns, gw string) (firewall.Config, error) {
+	if mark == 0 {
+		return firewall.Config{}, errors.New("-firewall needs -mark")
+	}
+	port := func(flagName, addr string) (uint16, error) {
+		host, p, err := net.SplitHostPort(addr)
+		n, perr := strconv.ParseUint(p, 10, 16)
+		if err != nil || perr != nil || n == 0 || host != "127.0.0.1" {
+			return 0, fmt.Errorf("-firewall needs -%s on 127.0.0.1 with a port", flagName)
+		}
+		return uint16(n), nil
+	}
+	d, err := port("dns-listen", dns)
+	if err != nil {
+		return firewall.Config{}, err
+	}
+	g, err := port("gateway-listen", gw)
+	if err != nil {
+		return firewall.Config{}, err
+	}
+	return firewall.Config{Mark: mark, DNSPort: d, GatewayPort: g}, nil
+}
+
+// readRoots returns the system roots plus the certificates in path.
+func readRoots(path string) (*x509.CertPool, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("-upstream-ca-file: %w", err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(b) {
+		return nil, errors.New("-upstream-ca-file holds no PEM certificate")
+	}
+	return pool, nil
+}
+
+// runCommand runs a tool with stdin (the firewall's iptables commands).
+func runCommand(stdin, name string, args ...string) ([]byte, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = strings.NewReader(stdin)
+	return cmd.CombinedOutput()
+}
+
+// healthCmd is the container's health check: the proxy is healthy once it
+// wrote its ready file.
+func healthCmd(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: health <ready-file>")
+	}
+	_, err := os.Stat(args[0])
+	return err
 }
 
 func readPolicy(path string) (*gateway.Policy, error) {
