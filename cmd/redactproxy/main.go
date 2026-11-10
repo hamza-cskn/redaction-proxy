@@ -32,6 +32,7 @@ import (
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/scrub"
+	"redactproxy/internal/sshagent"
 	"redactproxy/internal/store"
 	"redactproxy/internal/unpack"
 )
@@ -47,6 +48,7 @@ func main() {
 // addrs are the addresses to listen on.
 type addrs struct {
 	llm, dns, gateway string
+	sshAgent          string // a socket file path
 }
 
 func run(log *slog.Logger, args []string) error {
@@ -80,6 +82,11 @@ func run(log *slog.Logger, args []string) error {
 			return err
 		}
 	}
+	if at.sshAgent != "" {
+		if ls.SSHAgent, err = sshagent.Listen(at.sshAgent); err != nil {
+			return err
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return app.Run(ctx, cfg, ls)
@@ -106,7 +113,10 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		domains      = fs.String("declared-domains", "", "comma-separated domains whose names are secrets")
 		mark         = fs.Int("mark", 0, "packet mark (SO_MARK) for the proxy's own connections; Linux only")
 		dumpLimit    = fs.Int("dump-limit", 50, "personal-data values per tool result before it is withheld")
+		sshSocket    = fs.String("ssh-agent-socket", "", "path of the ssh-agent socket file shared with the agent container; empty disables it")
+		sshKeyFiles  stringList
 	)
+	fs.Var(&sshKeyFiles, "ssh-key-file", "an unencrypted SSH private key the ssh-agent socket signs with (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return app.Config{}, addrs{}, err
 	}
@@ -142,6 +152,16 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		}
 		cfg.Declared = values
 	}
+	if (*sshSocket == "") != (len(sshKeyFiles) == 0) {
+		return app.Config{}, addrs{}, errors.New("-ssh-agent-socket and -ssh-key-file go together")
+	}
+	for _, f := range sshKeyFiles {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return app.Config{}, addrs{}, fmt.Errorf("-ssh-key-file: %w", err)
+		}
+		cfg.SSHKeys = append(cfg.SSHKeys, sshagent.File{Name: filepath.Base(f), PEM: b})
+	}
 	if cfg.Upstream, err = url.Parse(*upstream); err != nil || cfg.Upstream.Scheme == "" || cfg.Upstream.Host == "" {
 		return app.Config{}, addrs{}, errors.New("invalid -upstream URL")
 	}
@@ -176,7 +196,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
 	}}
-	return cfg, addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen}, nil
+	return cfg, addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket}, nil
 }
 
 func readPolicy(path string) (*gateway.Policy, error) {
