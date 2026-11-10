@@ -1,0 +1,102 @@
+package main
+
+// The import's exporter (tools/gitleaks/update.sh): writes gitleaks' rules
+// as data, and each rule's test cases, as JSON. The rule list below is
+// copied from gitleaks' cmd/generate/config/main.go by the script.
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+
+	"github.com/zricethezav/gitleaks/v8/cmd/generate/config/base"
+	"github.com/zricethezav/gitleaks/v8/cmd/generate/config/rules"
+	"github.com/zricethezav/gitleaks/v8/cmd/generate/config/utils"
+	"github.com/zricethezav/gitleaks/v8/config"
+	"github.com/zricethezav/gitleaks/v8/regexp"
+)
+
+type allowlist struct {
+	Condition string   `json:"condition,omitempty"` // "AND"; empty means OR
+	Target    string   `json:"target,omitempty"`    // "match" or "line"; empty means the secret
+	Regexes   []string `json:"regexes,omitempty"`
+	Stopwords []string `json:"stopwords,omitempty"`
+	Paths     []string `json:"paths,omitempty"`
+	Commits   []string `json:"commits,omitempty"`
+}
+
+type rule struct {
+	ID          string      `json:"id"`
+	Regex       string      `json:"regex,omitempty"`
+	SecretGroup int         `json:"secretGroup,omitempty"`
+	Entropy     float64     `json:"entropy,omitempty"`
+	Keywords    []string    `json:"keywords,omitempty"`
+	Path        string      `json:"path,omitempty"`
+	Allowlists  []allowlist `json:"allowlists,omitempty"`
+}
+
+type ruleset struct {
+	Version   string      `json:"version"`
+	Allowlist []allowlist `json:"allowlist"`
+	Rules     []rule      `json:"rules"`
+}
+
+func strs(res []*regexp.Regexp) []string {
+	var out []string
+	for _, r := range res {
+		out = append(out, r.String())
+	}
+	return out
+}
+
+func lists(as []*config.Allowlist) []allowlist {
+	var out []allowlist
+	for _, a := range as {
+		l := allowlist{Target: a.RegexTarget, Regexes: strs(a.Regexes), Stopwords: a.StopWords, Paths: strs(a.Paths), Commits: a.Commits}
+		if a.MatchCondition == config.AllowlistMatchAnd {
+			l.Condition = "AND"
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+func write(path string, v any) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err == nil {
+		err = os.WriteFile(path, append(b, '\n'), 0o644)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func main() {
+	if len(os.Args) != 4 {
+		fmt.Fprintln(os.Stderr, "usage: export VERSION RULES.json CASES.json")
+		os.Exit(2)
+	}
+	all := []*config.Rule{
+		// RULES
+	}
+	set := ruleset{Version: os.Args[1], Allowlist: lists(base.CreateGlobalConfig().Allowlists)}
+	for _, r := range all {
+		// Multi-part rules and rules that only feed others have semantics
+		// the import doesn't carry: refuse rather than import them wrong.
+		if len(r.RequiredRules) > 0 || r.SkipReport {
+			fmt.Fprintf(os.Stderr, "rule %s is a multi-part rule; the import doesn't support it\n", r.RuleID)
+			os.Exit(1)
+		}
+		out := rule{ID: r.RuleID, SecretGroup: r.SecretGroup, Entropy: r.Entropy, Keywords: r.Keywords, Allowlists: lists(r.Allowlists)}
+		if r.Regex != nil {
+			out.Regex = r.Regex.String()
+		}
+		if r.Path != nil {
+			out.Path = r.Path.String()
+		}
+		set.Rules = append(set.Rules, out)
+	}
+	write(os.Args[2], set)
+	write(os.Args[3], utils.Cases)
+}
