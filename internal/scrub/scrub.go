@@ -1,5 +1,5 @@
 // Package scrub is the pre-session scrub (design §9, §10.1): before a
-// session starts, untracked secret files in the workspace, the container's
+// session starts, secret files in the workspace, the container's
 // environment and mounted credential files are scanned; their secrets go to
 // the store, and the sandbox gets copies holding markers. Nothing is changed
 // in place: the copies go into an overlay (D-33).
@@ -7,12 +7,14 @@ package scrub
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -21,11 +23,12 @@ import (
 	"redactproxy/internal/store"
 )
 
-// Untracked lists the files under root that git doesn't track, ignored ones
-// included (.env is usually ignored), relative and slash-separated. Outside
-// a git repository every file is untracked.
-func Untracked(root string) ([]string, error) {
-	cmd := exec.Command("git", "ls-files", "--others", "-z")
+// Files lists the files under root, tracked or not, ignored ones included
+// (.env is usually ignored), relative and slash-separated. A tracked secret
+// file can be scrubbed like any other: the agent's git runs in the proxy,
+// on the real files (gitexec).
+func Files(root string) ([]string, error) {
+	cmd := exec.Command("git", "ls-files", "--cached", "--others", "-z")
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
@@ -33,7 +36,8 @@ func Untracked(root string) ([]string, error) {
 	}
 	var files []string
 	for _, f := range bytes.Split(out, []byte{0}) {
-		if len(f) > 0 {
+		// A conflicted file is listed once per stage.
+		if len(f) > 0 && !slices.Contains(files, string(f)) {
 			files = append(files, string(f))
 		}
 	}
@@ -82,15 +86,18 @@ func SecretFile(p string) bool {
 	return secretNameRE.MatchString(base)
 }
 
-// Workspace scrubs the untracked secret files among untracked (paths
-// relative to root) and returns their scrubbed copies, by path.
-func Workspace(root string, untracked []string, eng *detect.Engine) (map[string][]byte, error) {
+// Workspace scrubs the secret files among files (paths relative to root)
+// and returns their scrubbed copies, by path.
+func Workspace(root string, files []string, eng *detect.Engine) (map[string][]byte, error) {
 	out := map[string][]byte{}
-	for _, rel := range untracked {
+	for _, rel := range files {
 		if !SecretFile(rel) || inDependencies(rel) {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if errors.Is(err, os.ErrNotExist) {
+			continue // tracked, and deleted from the working tree
+		}
 		if err != nil {
 			return nil, fmt.Errorf("scrub: %s: %w", rel, err)
 		}

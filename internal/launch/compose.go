@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"redactproxy/internal/gitexec"
 )
 
 // Project describes one sandbox.
@@ -32,6 +34,10 @@ type Project struct {
 	SSHKeys     []string          // host paths of keys for the ssh-agent socket (§3.3)
 	Upstream    string            // Anthropic API base URL; default https://api.anthropic.com
 	UpstreamCA  string            // optional host path: private CAs of allowlisted hosts
+	// Git: the workspace is a repository. The agent gets no .git; its git
+	// commands run in the proxy (gitexec), as GitUser.
+	Git                       bool
+	GitUserName, GitUserEmail string
 }
 
 // Fixed in-container layout.
@@ -40,6 +46,7 @@ const (
 	LLMAddr      = "127.0.0.1:8080"
 	DNSAddr      = "127.0.0.1:5353"
 	GatewayAddr  = "127.0.0.1:15001"
+	GitAddr      = "127.0.0.1:8081"
 	readyFile    = "/run/redactproxy/ready"
 	sshDir       = "/run/redactproxy-ssh"
 	sshSocket    = sshDir + "/agent.sock"
@@ -170,6 +177,14 @@ func (p Project) Compose() ([]byte, error) {
 		WorkingDir:  workspaceDir,
 		Init:        true,
 	}
+	if p.Git {
+		proxy.Command = append(proxy.Command, "-git-listen="+GitAddr, "-git-worktree="+workspaceDir,
+			"-git-user-name="+p.GitUserName, "-git-user-email="+p.GitUserEmail)
+		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.Workspace, Target: workspaceDir})
+		// An empty directory hides the repository from the agent.
+		agent.Tmpfs = []string{workspaceDir + "/.git:ro,size=4k,mode=0555"}
+		env[gitexec.URLEnv], env[gitexec.WorkTreeEnv] = "http://"+GitAddr, workspaceDir
+	}
 	rels := make([]string, 0, len(p.Overlay))
 	for rel := range p.Overlay {
 		rels = append(rels, rel)
@@ -259,7 +274,8 @@ func (p Project) check() error {
 			return fmt.Errorf("launch: SSH key %q must be an absolute path", k)
 		}
 	}
-	reserved := []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"}
+	reserved := []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+		gitexec.URLEnv, gitexec.WorkTreeEnv}
 	for _, kv := range p.AgentEnv {
 		k, _, ok := strings.Cut(kv, "=")
 		if !ok || !envNameRE.MatchString(k) {

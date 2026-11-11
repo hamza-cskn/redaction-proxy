@@ -44,19 +44,21 @@ func git(t *testing.T, dir string, args ...string) {
 	}
 }
 
-// The pre-session scrub (§9): untracked secret files get scrubbed copies for
-// the overlay; tracked files (class 3) and other files are left alone, and
-// nothing is changed in place (D-33).
+// The pre-session scrub (§9): secret files, tracked or not, get scrubbed
+// copies for the overlay; other files are left alone, and nothing is changed
+// in place (D-33).
 func TestWorkspace(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
 	root := t.TempDir()
 	token, npm, prodPw := testkit.GitHub(90), "npm_"+testkit.Entropy(36, 91), "Pr0d-"+testkit.Entropy(14, 92)
-	committed := "Repo-" + testkit.Entropy(14, 93)
+	committed, tracked := "Repo-"+testkit.Entropy(14, 93), "Stg-"+testkit.Entropy(14, 96)
 	files := map[string]string{
 		".gitignore":             ".env*\n.npmrc\n*.p12\n",
-		"config.yaml":            "db:\n  password: " + committed + "\n", // tracked: class 3
+		"config.yaml":            "db:\n  password: " + committed + "\n", // tracked, no secret file by name
+		"deploy/secrets.yaml":    "password: " + tracked + "\n",          // tracked secret file
+		"deploy/old.pem":         "gone\n",                               // tracked, deleted below
 		"README.md":              "untracked notes, not a secret file\n",
 		".env":                   "GITHUB_TOKEN=" + token + "\nDEBUG=true\n",
 		".env.production":        "DB_PASSWORD=" + prodPw + "\n",
@@ -72,18 +74,20 @@ func TestWorkspace(t *testing.T) {
 		write(t, root, rel, content)
 	}
 	git(t, root, "init", "-q")
-	git(t, root, "add", ".gitignore", "config.yaml", "src/main.go")
+	git(t, root, "add", ".gitignore", "config.yaml", "src/main.go", "deploy")
 	git(t, root, "commit", "-qm", "init")
+	os.Remove(filepath.Join(root, "deploy", "old.pem"))
+	delete(files, "deploy/old.pem")
 
 	eng, st := engine(t)
-	untracked, err := Untracked(root)
+	listed, err := Files(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(untracked, "config.yaml") || !slices.Contains(untracked, ".env") || !slices.Contains(untracked, ".npmrc") {
-		t.Fatalf("untracked files: %v", untracked)
+	if !slices.Contains(listed, "config.yaml") || !slices.Contains(listed, ".env") || !slices.Contains(listed, ".npmrc") {
+		t.Fatalf("files: %v", listed)
 	}
-	out, err := Workspace(root, untracked, eng)
+	out, err := Workspace(root, listed, eng)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +96,7 @@ func TestWorkspace(t *testing.T) {
 		got = append(got, rel)
 	}
 	slices.Sort(got)
-	want := []string{".env", ".env.production", ".npmrc", "certs/client.p12", "services/api/.env", "vendor/lib/credentials"}
+	want := []string{".env", ".env.production", ".npmrc", "certs/client.p12", "deploy/secrets.yaml", "services/api/.env", "vendor/lib/credentials"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("scrubbed files %v, want %v", got, want)
 	}
@@ -100,7 +104,7 @@ func TestWorkspace(t *testing.T) {
 	for _, b := range out {
 		all += string(b) + "\n"
 	}
-	testkit.AssertNoLeak(t, all, "scrubbed files", token, npm, prodPw, "binary-pkcs12")
+	testkit.AssertNoLeak(t, all, "scrubbed files", token, npm, prodPw, tracked, "binary-pkcs12")
 	if !strings.Contains(string(out[".env"]), "DEBUG=true") || !strings.HasPrefix(string(out[".env"]), "GITHUB_TOKEN=__redacted_") {
 		t.Fatalf(".env scrubbed to %q", out[".env"])
 	}

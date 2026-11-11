@@ -32,6 +32,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/firewall"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/gitexec"
 	"redactproxy/internal/launch"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/scrub"
@@ -42,6 +43,9 @@ import (
 )
 
 func main() {
+	if filepath.Base(os.Args[0]) == "git" { // the agent container's git (gitexec.Shim)
+		os.Exit(gitexec.Shim(os.Args[1:], os.Stdout, os.Stderr))
+	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(log, os.Args[1:]); err != nil {
 		log.Error("redactproxy failed", "err", err)
@@ -52,7 +56,8 @@ func main() {
 // addrs are the addresses to listen on.
 type addrs struct {
 	llm, dns, gateway string
-	sshAgent          string           // a socket file path
+	sshAgent          string // a socket file path
+	git               string
 	firewall          *firewall.Config // rules to install before serving (§3.1)
 	ready             string           // file written once the proxy serves
 }
@@ -109,6 +114,11 @@ func run(log *slog.Logger, args []string) error {
 			return err
 		}
 	}
+	if at.git != "" {
+		if ls.Git, err = net.Listen("tcp", at.git); err != nil {
+			return err
+		}
+	}
 	if at.firewall != nil {
 		if err := firewall.Apply(*at.firewall, runCommand); err != nil {
 			return err
@@ -154,6 +164,10 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		readyFile    = fs.String("ready-file", "", "file written once the proxy serves; the container's health check looks for it")
 		upstreamCA   = fs.String("upstream-ca-file", "", "PEM certificates trusted for allowlisted hosts besides the system roots (private CAs)")
 	)
+	gitListen := fs.String("git-listen", "", "address of the git endpoint for the agent's git shim; empty disables it")
+	gitWorkTree := fs.String("git-worktree", "", "the workspace whose repository the git endpoint serves, at the agent's path for it")
+	gitName := fs.String("git-user-name", "", "committer name for the agent's commits")
+	gitEmail := fs.String("git-user-email", "", "committer email for the agent's commits")
 	fs.Var(&sshKeyFiles, "ssh-key-file", "an unencrypted SSH private key the ssh-agent socket signs with (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return app.Config{}, addrs{}, err
@@ -231,7 +245,18 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			}
 		}
 	}
-	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, ready: *readyFile}
+	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, git: *gitListen, ready: *readyFile}
+	if (*gitListen == "") != (*gitWorkTree == "") {
+		return app.Config{}, addrs{}, errors.New("-git-listen and -git-worktree go together")
+	}
+	if *gitListen != "" {
+		cfg.Git = &gitexec.Config{WorkTree: *gitWorkTree, UserName: *gitName, UserEmail: *gitEmail}
+		// Git gets none of the proxy's capabilities (NET_ADMIN, kept for
+		// iptables and SO_MARK).
+		if _, err := exec.LookPath("setpriv"); err == nil && runtime.GOOS == "linux" {
+			cfg.Git.Wrap = []string{"setpriv", "--inh-caps=-all", "--ambient-caps=-all"}
+		}
+	}
 	if *useFirewall {
 		fw, err := firewallConfig(uint32(*mark), *dnsListen, *gwListen)
 		if err != nil {
@@ -405,7 +430,7 @@ func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
 // scrubCmd is the pre-session scrub (§9), run by the launcher before the
 // containers start. It writes scrubbed copies under -overlay (workspace/
-// for untracked secret files, mounts/ for credential files to be mounted)
+// for secret files, mounts/ for credential files to be mounted)
 // and a manifest telling the launcher what to mount where; the values go
 // to the store. Nothing is changed in place (D-33).
 func scrubCmd(args []string) error {
@@ -445,7 +470,7 @@ func scrubCmd(args []string) error {
 		Mounts    map[string]string `json:"mounts"`
 	}{Workspace: []string{}, Mounts: map[string]string{}}
 
-	untracked, err := scrub.Untracked(*workspace)
+	untracked, err := scrub.Files(*workspace)
 	if err != nil {
 		return err
 	}

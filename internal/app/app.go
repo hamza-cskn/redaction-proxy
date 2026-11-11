@@ -21,6 +21,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/egress"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/gitexec"
 	"redactproxy/internal/llm"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
@@ -59,18 +60,22 @@ type Config struct {
 	// SSHKeys are served on Listeners.SSHAgent (§3.3, D-38).
 	SSHKeys []sshagent.File
 
+	// Git runs the agent's git commands, served on Listeners.Git.
+	Git *gitexec.Config
+
 	// Ready, if set, is called once every listener is served.
 	Ready func()
 }
 
-// Listeners are the sockets the proxy serves. DNS, the gateway and the
-// ssh-agent socket are optional.
+// Listeners are the sockets the proxy serves. DNS, the gateway, the
+// ssh-agent socket and the git endpoint are optional.
 type Listeners struct {
 	LLM      net.Listener
 	DNSUDP   net.PacketConn
 	DNSTCP   net.Listener
 	Gateway  net.Listener
 	SSHAgent net.Listener // a socket file shared with the agent container
+	Git      net.Listener // the git shim's endpoint
 }
 
 // Run serves until ctx is done, then shuts down and writes the store.
@@ -100,7 +105,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		Log: cfg.Log, DumpLimit: cfg.DumpLimit}, eng, st)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 
-	errc := make(chan error, 5)
+	errc := make(chan error, 6)
 	go func() { errc <- srv.Serve(ls.LLM) }()
 	cfg.Log.Info("llm endpoint listening", "addr", ls.LLM.Addr().String(), "upstream", cfg.Upstream.Host, "container", cfg.ContainerID)
 	names := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
@@ -125,6 +130,17 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		go func() { errc <- keys.Serve(ls.SSHAgent) }()
 		cfg.Log.Info("ssh-agent socket listening", "path", ls.SSHAgent.Addr().String(), "keys", len(cfg.SSHKeys))
 	}
+	var git *http.Server
+	if ls.Git != nil {
+		if cfg.Git == nil {
+			return errors.New("app: the git endpoint needs its configuration")
+		}
+		gc := *cfg.Git
+		gc.Log = cfg.Log
+		git = &http.Server{Handler: gitexec.New(gc, eng), ReadHeaderTimeout: 10 * time.Second}
+		go func() { errc <- git.Serve(ls.Git) }()
+		cfg.Log.Info("git endpoint listening", "addr", ls.Git.Addr().String())
+	}
 	if cfg.Ready != nil {
 		cfg.Ready()
 	}
@@ -147,6 +163,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	if ls.SSHAgent != nil {
 		ls.SSHAgent.Close()
+	}
+	if git != nil {
+		git.Shutdown(shutdown)
 	}
 	if ferr := st.Flush(); err == nil {
 		err = ferr

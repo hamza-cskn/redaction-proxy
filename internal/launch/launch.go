@@ -114,10 +114,17 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err := BuildAgent(ctx, d.Run, agentImage, cfg.AgentBase, cfg.ProxyImage, authority.CertPEM(), gitHosts(policy.Allow)); err != nil {
 		return nil, err
 	}
+	// A repository's git runs in the proxy; the agent gets no .git.
+	git, name, email := false, "", ""
+	if fi, err := os.Stat(filepath.Join(cfg.Workspace, ".git")); err == nil && fi.IsDir() {
+		git = true
+		name, email = gitConfig(ctx, d.Run, cfg.Workspace, "user.name"), gitConfig(ctx, d.Run, cfg.Workspace, "user.email")
+	}
 	compose, err := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, AgentImage: agentImage,
 		StateDir: cfg.StateDir, UID: os.Getuid(), GID: os.Getgid(), PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Overlay: sc.overlay, Files: sc.files, AgentEnv: sc.env, SSHKeys: cfg.SSHKeys, Upstream: cfg.Upstream, UpstreamCA: cfg.UpstreamCA,
+		Git: git, GitUserName: name, GitUserEmail: email,
 	}.Compose()
 	if err != nil {
 		return nil, err
@@ -146,6 +153,16 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	}
 	fmt.Fprintf(d.Log, "ready. Use it with: docker compose -p %s -f %s exec agent claude\n", project, file)
 	return &Running{Project: project, ComposeFile: file, Results: results}, nil
+}
+
+// gitConfig is a value of the host's git configuration for the workspace,
+// "" if it has none.
+func gitConfig(ctx context.Context, run Runner, workspace, key string) string {
+	out, err := run(ctx, nil, nil, "git", "-C", workspace, "config", key)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func status(r selftest.Result) string {
@@ -231,7 +248,7 @@ type scrubbed struct {
 	env     []string
 }
 
-// scrubAll runs the pre-session scrub (§9): untracked secret files go to a
+// scrubAll runs the pre-session scrub (§9): secret files go to a
 // fresh overlay, credential files to fresh copies, and the agent's
 // environment is scrubbed.
 func scrubAll(cfg Config, key []byte, id string, log io.Writer) (scrubbed, error) {
@@ -241,7 +258,7 @@ func scrubAll(cfg Config, key []byte, id string, log io.Writer) (scrubbed, error
 		return sc, err
 	}
 	eng := detect.New(st, detect.Config{})
-	untracked, err := scrub.Untracked(cfg.Workspace)
+	untracked, err := scrub.Files(cfg.Workspace)
 	if err != nil {
 		return sc, err
 	}
