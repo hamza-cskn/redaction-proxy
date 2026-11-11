@@ -7,10 +7,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/detect"
@@ -26,6 +28,12 @@ type Config struct {
 	Log       *slog.Logger
 	DumpLimit int   // personal-data values per tool result before it is withheld (D-72)
 	MaxBody   int64 // largest request or response body accepted
+	// Debug logs what the client sends, to find out what a client needs:
+	// paths in full, header names, the values of a few headers that hold
+	// no secret, the kind of credential, the body's top-level keys. No
+	// credential and no value of the body is logged. Not for real use: a
+	// path may hold a value.
+	Debug bool
 }
 
 // Handler serves the LLM endpoint. It is safe for concurrent use.
@@ -60,6 +68,9 @@ var allowedPaths = map[string]bool{
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Debug {
+		h.debugRequest(r)
+	}
 	if r.Method != http.MethodPost || !allowedPaths[r.URL.Path] {
 		h.deny(w, r, http.StatusForbidden, "permission_error", "endpoint not allowed")
 		return
@@ -74,6 +85,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.deny(w, r, http.StatusRequestEntityTooLarge, "request_too_large", "request body too large or unreadable")
 		return
+	}
+	if h.cfg.Debug {
+		h.debugBody(r, body)
 	}
 	out, st, err := h.redactRequest(body)
 	if err != nil {
@@ -166,6 +180,55 @@ func (h *Handler) deny(w http.ResponseWriter, r *http.Request, status int, errTy
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	w.Write(body)
+}
+
+// Headers whose values the debug log shows: versions and feature names.
+var debugHeaderShown = map[string]bool{"accept": true, "anthropic-beta": true, "anthropic-version": true,
+	"content-type": true, "user-agent": true, "x-app": true}
+
+func (h *Handler) debugRequest(r *http.Request) {
+	var headers, query []string
+	for k, vs := range r.Header {
+		name := strings.ToLower(k)
+		if debugHeaderShown[name] || strings.HasPrefix(name, "x-stainless-") {
+			name += "=" + strings.Join(vs, ",")
+		}
+		headers = append(headers, name)
+	}
+	for k := range r.URL.Query() {
+		query = append(query, k)
+	}
+	slices.Sort(headers)
+	slices.Sort(query)
+	h.cfg.Log.Info("debug request", "method", r.Method, "path", r.URL.Path, "query_keys", query, "headers", headers,
+		"authorization", credentialKind(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")),
+		"x_api_key", credentialKind(r.Header.Get("X-Api-Key")))
+}
+
+// credentialKind names a credential by Anthropic's prefix for its kind.
+func credentialKind(v string) string {
+	switch {
+	case v == "":
+		return "none"
+	case strings.HasPrefix(v, "sk-ant-oat"):
+		return "oauth token"
+	case strings.HasPrefix(v, "sk-ant-api"):
+		return "api key"
+	}
+	return "other"
+}
+
+func (h *Handler) debugBody(r *http.Request, body []byte) {
+	var top map[string]json.RawMessage
+	json.Unmarshal(body, &top)
+	keys := make([]string, 0, len(top))
+	for k := range top {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var model string
+	json.Unmarshal(top["model"], &model)
+	h.cfg.Log.Info("debug body", "path", r.URL.Path, "keys", keys, "model", model)
 }
 
 func (h *Handler) flush() {

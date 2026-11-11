@@ -41,6 +41,7 @@ type Config struct {
 	Declared        []string
 	DeclaredDomains []string
 	DumpLimit       int
+	DebugLLM        bool // llm.Config.Debug
 	Log             *slog.Logger
 
 	// The egress gateway (§3.3), used when Listeners.Gateway is set.
@@ -102,7 +103,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains})
 	h := llm.New(llm.Config{Upstream: cfg.Upstream, APIKey: cfg.APIKey, Client: cfg.Client,
-		Log: cfg.Log, DumpLimit: cfg.DumpLimit}, eng, st)
+		Log: cfg.Log, DumpLimit: cfg.DumpLimit, Debug: cfg.DebugLLM}, eng, st)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 
 	errc := make(chan error, 6)

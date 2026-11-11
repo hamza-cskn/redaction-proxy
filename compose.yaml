@@ -18,6 +18,9 @@ services:
       - -store-key-file=/run/secrets/store_key
       - -store=/data/store.bin
       - -container-id=local-test
+      # Logs what Claude Code sends (paths, header names, the credential's
+      # kind, body keys; no values). Remove it when not needed.
+      - -debug-llm
     ports:
       - "127.0.0.1:8080:8080"
     secrets: [store_key]
