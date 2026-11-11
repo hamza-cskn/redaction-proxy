@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/x509"
 	"encoding/hex"
@@ -75,14 +76,28 @@ func run(log *slog.Logger, args []string) error {
 		return healthCmd(args[1:])
 	}
 	if len(args) > 0 && args[0] == "launch" {
-		deps := launch.Deps{Keychain: launch.MacKeychain{Run: launch.Exec}, Run: launch.Exec, Log: os.Stdout}
+		keys := launch.MacKeychain{Run: launch.Exec}
+		deps := launch.Deps{Keychain: keys, Run: launch.Exec, Log: os.Stdout}
 		return launchCmd(args[1:], func(ctx context.Context, c launch.Config) error {
 			if runtime.GOOS != "darwin" {
 				return errors.New("launch: the launcher keeps its keys in the macOS keychain")
 			}
-			_, err := launch.Launch(ctx, c, deps)
-			return err
+			return launchOrLogin(onTerminal(),
+				func() error { _, err := launch.Launch(ctx, c, deps); return err },
+				func() error { return launch.Login(ctx, c.AgentBase, keys, terminal(), os.Stdout) })
 		})
+	}
+	if len(args) > 0 && args[0] == "login" {
+		fs := flag.NewFlagSet("login", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		base := fs.String("agent-base", "redactproxy-agent-base:latest", "an image with Claude Code, for its token setup")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if runtime.GOOS != "darwin" {
+			return errors.New("login: the launcher keeps its keys in the macOS keychain")
+		}
+		return launch.Login(context.Background(), *base, launch.MacKeychain{Run: launch.Exec}, terminal(), os.Stdout)
 	}
 	if len(args) > 0 && args[0] == "selftest" {
 		return selftestCmd(args[1:], os.Getenv, os.Stdout, selftest.Run)
@@ -373,6 +388,51 @@ func runCommand(stdin, name string, args ...string) ([]byte, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Stdin = strings.NewReader(stdin)
 	return cmd.CombinedOutput()
+}
+
+// launchOrLogin launches; on first use, when the keychain holds no
+// credential and a user is at the terminal, the sandbox's login comes first.
+func launchOrLogin(interactive bool, start, login func() error) error {
+	err := start()
+	if !errors.Is(err, launch.ErrNoCredentials) || !interactive {
+		return err
+	}
+	if err := login(); err != nil {
+		return err
+	}
+	return start()
+}
+
+// onTerminal reports whether a user is at the terminal.
+func onTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// terminal is the user's terminal, for the login.
+func terminal() launch.Terminal {
+	return launch.Terminal{
+		Run: func(ctx context.Context, name string, args ...string) error {
+			cmd := exec.CommandContext(ctx, name, args...)
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+			return cmd.Run()
+		},
+		// A line read with the terminal's echo off.
+		Secret: func(prompt string) (string, error) {
+			stty := func(arg string) {
+				cmd := exec.Command("stty", arg)
+				cmd.Stdin = os.Stdin
+				cmd.Run()
+			}
+			fmt.Fprint(os.Stderr, prompt)
+			stty("-echo")
+			defer func() {
+				stty("echo")
+				fmt.Fprintln(os.Stderr)
+			}()
+			return bufio.NewReader(os.Stdin).ReadString('\n')
+		},
+	}
 }
 
 // launchCmd starts a sandbox from the host (§3): the launcher.
