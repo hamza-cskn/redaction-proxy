@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ import (
 )
 
 // The Docker end-to-end test: the real images, the generated compose file,
-// the firewall in a real network namespace. It builds images, so it only
+// the firewall and the routes in real network namespaces. It builds images, so it only
 // runs when asked (make e2e).
 
 // fakeAnthropic records what reaches "Anthropic" and answers like the
@@ -392,6 +393,71 @@ func TestEndToEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("network", func(t *testing.T) {
+		// The agent's routes: the proxy on the link, everything else
+		// through it (/proc/net/route: interface, destination, gateway,
+		// flags, …, mask in column 8; addresses in hex).
+		table, err := e.agent("cat", "/proc/net/route")
+		if err != nil {
+			t.Fatalf("routes: %v\n%s", err, table)
+		}
+		var routes [][]string
+		for _, line := range strings.Split(strings.TrimSpace(table), "\n")[1:] {
+			routes = append(routes, strings.Fields(line))
+		}
+		if len(routes) != 2 {
+			t.Fatalf("the agent's routes:\n%s", table)
+		}
+		def, link := routes[0], routes[1]
+		if def[1] != "00000000" {
+			def, link = link, def
+		}
+		if def[1] != "00000000" || def[2] == "00000000" || link[1] != def[2] || link[7] != "FFFFFFFF" || link[0] != def[0] {
+			t.Fatalf("the agent's routes:\n%s", table)
+		}
+		// The proxy's ports are the agent's own to use: its DNS still
+		// answers while the agent holds the sinkhole's port, and its own
+		// server on the LLM endpoint's port is the one it reaches locally.
+		out, err := e.agent("python3", "-c", `
+import socket, threading
+held = []
+for port in (8080, 8081, 5353, 15001):
+    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+        s = socket.socket(socket.AF_INET, kind)
+        s.bind(("0.0.0.0", port))
+        held.append(s)
+srv = held[0]
+srv.listen()
+def serve():
+    c, _ = srv.accept()
+    c.sendall(b"the agent's own")
+    c.close()
+threading.Thread(target=serve, daemon=True).start()
+c = socket.create_connection(("127.0.0.1", 8080), 5)
+print(c.recv(64).decode())
+print(socket.getaddrinfo("echo.test", 443, socket.AF_INET)[0][4][0])
+`)
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		if err != nil || len(lines) != 2 || lines[0] != "the agent's own" || !strings.HasPrefix(lines[1], "198.1") {
+			t.Fatalf("the proxy's ports in the agent: %v\n%s", err, out)
+		}
+		// The proxy's own address is no way to its endpoints, from the
+		// agent or from the proxy's other network.
+		addr := strings.TrimSpace(e.must("docker", "inspect", "-f", `{{(index .NetworkSettings.Networks "`+e.project+`_sandbox").IPAddress}}`, e.project+"-proxy-1"))
+		for _, port := range []string{"8080", "8081", "15001"} {
+			if out, err := e.agent("curl", "-sS", "--max-time", "5", "http://"+addr+":"+port+"/"); err == nil {
+				t.Errorf("the agent reached %s:%s: %s", addr, port, out)
+			}
+		}
+		id, _ := os.ReadFile(filepath.Join(cfg.StateDir, "container-id"))
+		for _, port := range []string{"8080", "8081", "15001"} {
+			if out, err := e.run(nil, "docker", "run", "--rm", "--network", e.project+"_default", "redactproxy-agent:"+strings.TrimSpace(string(id)),
+				"curl", "-sS", "--max-time", "3", "http://proxy:"+port+"/"); err == nil {
+				t.Errorf("the proxy's other network reached port %s: %s", port, out)
+			}
+		}
+	})
+
 	t.Run("ssh-agent", func(t *testing.T) {
 		out, err := e.agent("ssh-add", "-L")
 		if err != nil || !strings.Contains(out, "ssh-ed25519 ") || !strings.Contains(out, "id_e2e") {
@@ -406,6 +472,26 @@ func TestEndToEnd(t *testing.T) {
 		out, err := e.agent("grep", "CapEff", "/proc/self/status")
 		if err != nil || !strings.Contains(out, "0000000000000000") {
 			t.Fatalf("agent capabilities: %v %s", err, out)
+		}
+		// The proxy: the entrypoint installed the rules as root, and the
+		// proxy itself runs as the launcher's user and holds nothing.
+		status, err := e.compose("exec", "-T", "proxy", "cat", "/proc/1/status")
+		if err != nil {
+			t.Fatalf("proxy status: %v %s", err, status)
+		}
+		fields := map[string][]string{}
+		for _, line := range strings.Split(status, "\n") {
+			if f := strings.Fields(line); len(f) > 1 {
+				fields[strings.TrimSuffix(f[0], ":")] = f[1:]
+			}
+		}
+		for _, set := range []string{"CapInh", "CapPrm", "CapEff", "CapAmb"} {
+			if len(fields[set]) != 1 || fields[set][0] != "0000000000000000" {
+				t.Errorf("the proxy's %s: %v", set, fields[set])
+			}
+		}
+		if len(fields["Name"]) != 1 || fields["Name"][0] != "redactproxy" || len(fields["Uid"]) != 4 || fields["Uid"][1] != strconv.Itoa(os.Getuid()) {
+			t.Errorf("the proxy runs as %v %v", fields["Name"], fields["Uid"])
 		}
 	})
 

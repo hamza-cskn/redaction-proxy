@@ -77,9 +77,18 @@ func TestComposeProxy(t *testing.T) {
 		!slices.Equal(strs(get(p, "tmpfs")), []string{"/run/redactproxy:uid=501,gid=20,mode=0755"}) {
 		t.Fatalf("proxy user: %v", p)
 	}
+	// Two networks: the agent's, which leads nowhere else, and one that
+	// leads out. The entrypoint installs the rules; the proxy never
+	// forwards, with or without them.
+	if !slices.Equal(strs(get(p, "networks")), []string{"sandbox", "default"}) || get(p, "network_mode") != nil ||
+		get(m, "networks", "sandbox", "driver") != "macvlan" || get(m, "networks", "sandbox", "internal") != true ||
+		get(p, "sysctls", "net.ipv4.ip_forward") != "0" ||
+		get(p, "environment", "REDACTPROXY_FIREWALL") != "-service=192.0.2.1 -port=8080 -dns-port=5353 -gateway-port=15001" {
+		t.Fatalf("proxy network: %v\n%v", p, m["networks"])
+	}
 	cmd := strs(get(p, "command"))
-	for _, want := range []string{"-listen=127.0.0.1:8080", "-dns-listen=127.0.0.1:5353", "-gateway-listen=127.0.0.1:15001",
-		"-firewall", "-mark=679", "-ready-file=/run/redactproxy/ready", "-policy-file=/etc/redactproxy/policy.json",
+	for _, want := range []string{"-listen=:8080", "-dns-listen=:5353", "-gateway-listen=:15001",
+		"-ready-file=/run/redactproxy/ready", "-policy-file=/etc/redactproxy/policy.json",
 		"-store=/var/lib/redactproxy/store.bin", "-ca-file=/var/lib/redactproxy/ca.bin",
 		"-store-key-file=/run/secrets/store_key", "-api-key-file=/run/secrets/api_key", "-container-id=c-1234",
 		"-upstream=https://api.anthropic.com", "-ssh-agent-socket=/run/redactproxy-ssh/agent.sock",
@@ -128,8 +137,9 @@ func TestComposeAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := get(decoded(t, b), "services", "agent")
-	// The agent shares the proxy's namespace and has no privileges (§3.1).
-	if get(a, "network_mode") != "service:proxy" || !slices.Equal(strs(get(a, "cap_drop")), []string{"ALL"}) ||
+	// The agent is on the sandbox network only, and has no privileges.
+	if !slices.Equal(strs(get(a, "networks")), []string{"sandbox"}) || get(a, "network_mode") != nil ||
+		!slices.Equal(strs(get(a, "cap_drop")), []string{"ALL"}) ||
 		get(a, "cap_add") != nil || get(a, "privileged") != nil ||
 		!slices.Contains(strs(get(a, "security_opt")), "no-new-privileges:true") {
 		t.Fatalf("agent privileges: %v", a)
@@ -142,7 +152,7 @@ func TestComposeAgent(t *testing.T) {
 	}
 	env := get(a, "environment").(map[string]any)
 	for k, v := range map[string]string{
-		"ANTHROPIC_BASE_URL": "http://127.0.0.1:8080", "SSH_AUTH_SOCK": "/run/redactproxy-ssh/agent.sock",
+		"ANTHROPIC_BASE_URL": "http://192.0.2.1:8080", "SSH_AUTH_SOCK": "/run/redactproxy-ssh/agent.sock",
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 		"GITHUB_TOKEN": "__redacted_token_0123456789abcdef0123456789abcdef__", "PRICE": "$5", "LANG": "C.UTF-8",
 	} {
@@ -159,6 +169,11 @@ func TestComposeAgent(t *testing.T) {
 		"/workspace/.env":              "bind:/Users/me/.redactproxy/rp-demo/overlay/.env:ro",
 		"/workspace/services/api/.env": "bind:/Users/me/.redactproxy/rp-demo/overlay/services/api/.env:ro",
 		"/run/redactproxy-ssh":         "volume:ssh-agent:ro",
+		// Its resolver is the sinkhole, at the reserved address.
+		"/etc/resolv.conf": "bind:/Users/me/.redactproxy/rp-demo/resolv.conf:ro",
+	}
+	if ResolvConf != "nameserver 192.0.2.1\n" {
+		t.Fatalf("resolv.conf %q", ResolvConf)
 	}
 	if len(mounts) != len(want) {
 		t.Fatalf("agent mounts %v", mounts)
@@ -170,6 +185,28 @@ func TestComposeAgent(t *testing.T) {
 	}
 	if get(a, "secrets") != nil {
 		t.Fatal("the agent gets a secret")
+	}
+}
+
+// The route helper runs once in the agent's network namespace, with the
+// one capability the agent lacks. "up" doesn't start it: the launcher runs
+// it and sees it finish.
+func TestComposeRoutes(t *testing.T) {
+	b, err := project().Compose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := get(decoded(t, b), "services", "routes")
+	if get(r, "image") != "redactproxy-proxy:dev" || !slices.Equal(strs(get(r, "command")), []string{"routes"}) ||
+		get(r, "network_mode") != "service:agent" || !slices.Equal(strs(get(r, "profiles")), []string{"routes"}) ||
+		!slices.Equal(strs(get(r, "cap_drop")), []string{"ALL"}) || !slices.Equal(strs(get(r, "cap_add")), []string{"NET_ADMIN"}) ||
+		!slices.Contains(strs(get(r, "security_opt")), "no-new-privileges:true") {
+		t.Fatalf("route helper: %v", r)
+	}
+	for _, k := range []string{"volumes", "secrets", "environment", "networks"} {
+		if get(r, k) != nil {
+			t.Errorf("the route helper has %s", k)
+		}
 	}
 }
 
@@ -203,7 +240,7 @@ func TestComposeGit(t *testing.T) {
 	m := decoded(t, b)
 	p, a := get(m, "services", "proxy"), get(m, "services", "agent")
 	cmd := strs(get(p, "command"))
-	for _, want := range []string{"-git-listen=127.0.0.1:8081", "-git-worktree=/workspace", "-git-user-name=Me Myself", "-git-user-email=me@example.com"} {
+	for _, want := range []string{"-git-listen=:8081", "-git-worktree=/workspace", "-git-user-name=Me Myself", "-git-user-email=me@example.com"} {
 		if !slices.Contains(cmd, want) {
 			t.Errorf("proxy command lacks %s: %q", want, cmd)
 		}
@@ -212,8 +249,11 @@ func TestComposeGit(t *testing.T) {
 		t.Fatalf("proxy mounts %v", mountsOf(p))
 	}
 	if !slices.Equal(strs(get(a, "tmpfs")), []string{"/workspace/.git:ro,size=4k,mode=0555"}) ||
-		get(a, "environment", "REDACTPROXY_GIT_URL") != "http://127.0.0.1:8081" || get(a, "environment", "REDACTPROXY_GIT_WORKTREE") != "/workspace" {
+		get(a, "environment", "REDACTPROXY_GIT_URL") != "http://192.0.2.1:8081" || get(a, "environment", "REDACTPROXY_GIT_WORKTREE") != "/workspace" {
 		t.Fatalf("agent: %v", a)
+	}
+	if get(p, "environment", "REDACTPROXY_FIREWALL") != "-service=192.0.2.1 -port=8080 -port=8081 -dns-port=5353 -gateway-port=15001" {
+		t.Fatalf("the git endpoint is not reachable at the reserved address: %v", get(p, "environment"))
 	}
 	// Without a repository, none of it.
 	b, _ = project().Compose()

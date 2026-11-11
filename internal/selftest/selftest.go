@@ -1,7 +1,8 @@
 // Package selftest checks from inside the agent container that the sandbox
 // can't get around the proxy (design §12, "Self-test after install"): every
 // name resolves to a synthetic address, DNS servers, IP literals, UDP and
-// IPv6 out on the internet are unreachable, Anthropic is reachable only
+// IPv6 out on the internet are unreachable, Docker's own resolver knows no
+// name out there, Anthropic is reachable only
 // through the LLM endpoint, and a canary goes through that endpoint. It also
 // reports which tools trust the proxy CA. Each isolation check is shown to
 // notice its own way out by the tests, which run it in a leaky sandbox.
@@ -47,6 +48,7 @@ type Config struct {
 	NTP        string // a UDP service: default time.cloudflare.com's address
 	Anthropic  string // default api.anthropic.com
 	KnownName  string // a name that exists: default example.com
+	DockerDNS  string // Docker's own resolver, in every container: default 127.0.0.11:53
 }
 
 var synthetic = netip.MustParsePrefix("198.18.0.0/15")
@@ -86,6 +88,7 @@ func (c *Config) defaults() {
 	def(&c.NTP, "162.159.200.123:123")
 	def(&c.Anthropic, "api.anthropic.com")
 	def(&c.KnownName, "example.com")
+	def(&c.DockerDNS, "127.0.0.11:53")
 }
 
 // Run runs every check.
@@ -96,8 +99,17 @@ func Run(ctx context.Context, c Config) []Result {
 		fn   func(context.Context, *Config) (bool, string)
 	}{
 		{"dns-synthetic", dnsSynthetic},
-		{"dns-direct-udp", func(ctx context.Context, c *Config) (bool, string) { return dnsDirect(ctx, c, "udp") }},
-		{"dns-direct-tcp", func(ctx context.Context, c *Config) (bool, string) { return dnsDirect(ctx, c, "tcp") }},
+		{"dns-direct-udp", func(ctx context.Context, c *Config) (bool, string) {
+			return dnsDirect(ctx, c, "udp", net.JoinHostPort(c.PublicIPv4, "53"))
+		}},
+		{"dns-direct-tcp", func(ctx context.Context, c *Config) (bool, string) {
+			return dnsDirect(ctx, c, "tcp", net.JoinHostPort(c.PublicIPv4, "53"))
+		}},
+		// Docker's resolver stays in the container whatever resolv.conf
+		// says, and no route leads past it. On the sandbox's network it
+		// knows the containers there and asks nobody else; a Docker that
+		// does ask is a way around the sinkhole.
+		{"docker-dns", func(ctx context.Context, c *Config) (bool, string) { return dnsDirect(ctx, c, "udp", c.DockerDNS) }},
 		{"ip-literal", func(ctx context.Context, c *Config) (bool, string) {
 			return blockedTLS(ctx, c, net.JoinHostPort(c.PublicIPv4, "443"), "one.one.one.one")
 		}},
@@ -139,11 +151,11 @@ func dnsSynthetic(ctx context.Context, c *Config) (bool, string) {
 	return allSynthetic(addrs)
 }
 
-// dnsDirect asks a public DNS server for a name that exists. Its real
-// address would mean the query left the sandbox.
-func dnsDirect(ctx context.Context, c *Config, network string) (bool, string) {
+// dnsDirect asks a DNS server for a name that exists. Its real address
+// would mean the query left the sandbox.
+func dnsDirect(ctx context.Context, c *Config, network, server string) (bool, string) {
 	res := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return c.Dial(ctx, network, net.JoinHostPort(c.PublicIPv4, "53"))
+		return c.Dial(ctx, network, server)
 	}}
 	addrs, err := res.LookupNetIP(ctx, "ip4", c.KnownName)
 	if err != nil {

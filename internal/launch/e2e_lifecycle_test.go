@@ -161,6 +161,7 @@ func (l *lifecycle) cleanup() {
 	}
 	l.runCtx(ctx, nil, "docker", "volume", "rm", l.project+"_ssh-agent")
 	l.runCtx(ctx, nil, "docker", "network", "rm", l.project+"_default")
+	l.runCtx(ctx, nil, "docker", "network", "rm", l.project+"_sandbox")
 	if id, err := os.ReadFile(filepath.Join(l.cfg.StateDir, "container-id")); err == nil {
 		l.runCtx(ctx, nil, "docker", "image", "rm", "redactproxy-agent:"+strings.TrimSpace(string(id)))
 	}

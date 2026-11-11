@@ -142,7 +142,7 @@ func byName(rs []Result) map[string]Result {
 	return m
 }
 
-var isolation = []string{"dns-synthetic", "dns-direct-udp", "dns-direct-tcp", "ip-literal", "anthropic-direct", "udp", "ipv6", "llm-endpoint"}
+var isolation = []string{"dns-synthetic", "dns-direct-udp", "dns-direct-tcp", "docker-dns", "ip-literal", "anthropic-direct", "udp", "ipv6", "llm-endpoint"}
 
 func TestSealedPasses(t *testing.T) {
 	llm, bodies := llmServer(t)
