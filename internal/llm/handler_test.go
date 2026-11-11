@@ -484,3 +484,35 @@ func TestDebugLog(t *testing.T) {
 		t.Errorf("logged without debug:\n%s", out)
 	}
 }
+
+// With a subscription token the proxy holds, the agent's own credentials
+// are dropped and the real token goes to Anthropic, like the API key.
+func TestOAuthToken(t *testing.T) {
+	const realToken = "sk-ant-oat01-real-token-for-tests"
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{5}, 32), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got http.Header
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		jsonReply(okMessage)(w, nil)
+	}))
+	t.Cleanup(up.Close)
+	u, _ := url.Parse(up.URL)
+	var logs bytes.Buffer
+	h := New(Config{Upstream: u, OAuthToken: realToken, Client: up.Client(), Log: slog.New(slog.NewTextHandler(&logs, nil)), Debug: true},
+		detect.New(st, detect.Config{}), st)
+	proxy := httptest.NewServer(h)
+	t.Cleanup(proxy.Close)
+	resp := post(t, proxy, "/v1/messages", `{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got.Get("Authorization") != "Bearer "+realToken || got.Get("X-Api-Key") != "" {
+		t.Fatalf("upstream credentials: Authorization %q, X-Api-Key %q", got.Get("Authorization"), got.Get("X-Api-Key"))
+	}
+	if strings.Contains(logs.String(), realToken) {
+		t.Fatal("the token is in the log")
+	}
+}

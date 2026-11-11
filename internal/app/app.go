@@ -34,6 +34,7 @@ import (
 type Config struct {
 	Upstream        *url.URL     // Anthropic API base URL
 	APIKey          string       // the real key; "" forwards the client's credentials (testing only)
+	OAuthToken      string       // a subscription's token, in place of the API key
 	Client          *http.Client // for upstream requests
 	StorePath       string
 	StoreKey        []byte // 32 bytes, from the host keychain via the launcher
@@ -102,7 +103,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		return err
 	}
 	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains})
-	h := llm.New(llm.Config{Upstream: cfg.Upstream, APIKey: cfg.APIKey, Client: cfg.Client,
+	h := llm.New(llm.Config{Upstream: cfg.Upstream, APIKey: cfg.APIKey, OAuthToken: cfg.OAuthToken, Client: cfg.Client,
 		Log: cfg.Log, DumpLimit: cfg.DumpLimit, Debug: cfg.DebugLLM}, eng, st)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 

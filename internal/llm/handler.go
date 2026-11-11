@@ -22,12 +22,15 @@ import (
 
 // Config configures the handler.
 type Config struct {
-	Upstream  *url.URL     // Anthropic API base URL
-	APIKey    string       // the real key; the agent only has a dummy (D-19)
-	Client    *http.Client // for upstream requests
-	Log       *slog.Logger
-	DumpLimit int   // personal-data values per tool result before it is withheld (D-72)
-	MaxBody   int64 // largest request or response body accepted
+	Upstream *url.URL // Anthropic API base URL
+	APIKey   string   // the real key; the agent only has a dummy (D-19)
+	// OAuthToken is a subscription's token, in place of the API key
+	// ("claude setup-token"). The agent only has a dummy of it too.
+	OAuthToken string
+	Client     *http.Client // for upstream requests
+	Log        *slog.Logger
+	DumpLimit  int   // personal-data values per tool result before it is withheld (D-72)
+	MaxBody    int64 // largest request or response body accepted
 	// Debug logs what the client sends, to find out what a client needs:
 	// paths in full, header names, the values of a few headers that hold
 	// no secret, the kind of credential, the body's top-level keys. No
@@ -105,9 +108,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	copyHeaders(up.Header, r.Header, requestHeaderAllowed)
 	up.Header.Set("Content-Type", "application/json")
-	if h.cfg.APIKey != "" {
+	switch {
+	case h.cfg.APIKey != "":
 		up.Header.Set("X-Api-Key", h.cfg.APIKey)
-	} else {
+	case h.cfg.OAuthToken != "":
+		up.Header.Set("Authorization", "Bearer "+h.cfg.OAuthToken)
+	default:
 		// No proxy key: forward the client's own credentials (subscription
 		// login). Testing only: the credential then lives in the agent
 		// container, which D-19 forbids for real use.
