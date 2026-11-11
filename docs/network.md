@@ -1,0 +1,140 @@
+# The sandbox network
+
+The agent and the proxy are two containers with a network namespace each.
+The agent's only network leads to the proxy, and every packet it sends
+arrives there, whatever address it dials.
+
+```
+ agent container                     proxy container
+ cap_drop: ALL                       no capabilities once it serves
+ ┌──────────────────┐   sandbox     ┌───────────────────────────┐   default
+ │ routes:          │   network     │ firewall rules            │   network
+ │  proxy on link   ├───────────────┤  DNS        → sinkhole    ├────────────► internet
+ │  default → proxy │  (internal,   │  192.0.2.1  → LLM, git    │
+ │ resolv.conf:     │   macvlan)    │  other TCP  → gateway     │
+ │  192.0.2.1       │               │  the rest   → dropped     │
+ └──────────────────┘               └───────────────────────────┘
+```
+
+The code is in `internal/firewall` (rules and routes), `internal/launch`
+(`compose.go`, the layout) and `deploy/proxy-entrypoint.sh`.
+
+## The two networks
+
+- **`sandbox`** joins the agent and the proxy. It is internal: no gateway,
+  no way to the host or the internet, no IPv6. The agent is on this network
+  only.
+- **`default`** is an ordinary Compose network. Only the proxy is on it, and
+  the proxy's own connections leave through it.
+
+`sandbox` is a macvlan network, not a bridge. On an internal bridge network
+the host drops packets for addresses outside the network's subnet before
+they reach the proxy, so only the proxy's own address would be reachable.
+
+## The agent's routes
+
+Docker gives the agent one route, to the sandbox subnet. The route helper
+replaces it with two:
+
+```
+<proxy's address> dev eth0 scope link
+default via <proxy's address> dev eth0
+```
+
+The helper is the `routes` service of the generated Compose file: the proxy
+image, in the agent's network namespace (`network_mode: service:agent`),
+with `NET_ADMIN`. It finds the proxy's address through Docker's resolver,
+sets the routes, reads them back and exits. The launcher runs it after
+`up` and before anything runs in the agent container; if it fails, the
+launcher stops the sandbox.
+
+The agent has no capabilities, so it can't change the routes.
+
+Before the helper has run, and again after a restart of the agent
+container, the agent has Docker's one route. It then reaches the proxy's
+address only, where the rules drop what was not redirected. The sandbox
+fails closed.
+
+## The reserved address
+
+The agent reaches the proxy's own endpoints at `192.0.2.1`:
+
+| Endpoint | Address | Set in the agent as |
+|---|---|---|
+| LLM endpoint | `192.0.2.1:8080` | `ANTHROPIC_BASE_URL` |
+| Git endpoint | `192.0.2.1:8081` | `REDACTPROXY_GIT_URL` |
+| DNS sinkhole | `192.0.2.1:53` | `/etc/resolv.conf` |
+
+No interface has this address. It is from a range reserved for
+documentation (192.0.2.0/24, RFC 5737), so no real host has it either. It
+exists as rules in the proxy: packets for it arrive there like all others,
+and the rules hand them to the right listener. The launcher therefore
+needs to know neither the proxy's address nor the subnet Docker chose.
+
+## The proxy's rules
+
+The image's entrypoint runs `redactproxy firewall` as root with
+`NET_ADMIN`, then starts the proxy as the launcher's user with no
+capabilities. The rules are in chains of their own, jumped to first.
+
+For packets arriving from the agent (`nat`, `PREROUTING`):
+
+1. DNS, UDP and TCP port 53 to any address, goes to the sinkhole.
+2. TCP for `192.0.2.1` on an endpoint's port goes to that endpoint.
+3. All other TCP goes to the gateway, which reads the original destination
+   (`SO_ORIGINAL_DST`).
+
+For packets addressed to the proxy (`filter`, `INPUT`): loopback, answers
+to the proxy's own connections, and the connections the rules above
+redirected are accepted. Everything else is dropped. So the listeners are
+closed to the `default` network, and an agent that dials the proxy's real
+address reaches the gateway like any other destination, never a listener
+directly.
+
+Nothing is forwarded (`filter`, `FORWARD`), and the Compose file sets
+`net.ipv4.ip_forward=0` for the proxy, which holds even without the rules.
+The agent's other UDP and its ICMP end here unanswered: a tool that uses
+them waits for its own timeout.
+
+IPv6: from anywhere but loopback, only answers to the proxy's own
+connections and ICMPv6 are accepted.
+
+The proxy's own connections are not redirected. The rules match what
+arrives on the interface that faces the agent, and nothing the proxy
+sends. The entrypoint finds that interface in the proxy's routes: the one
+that doesn't carry the default route. Docker's interface order is not
+fixed.
+
+After installing them, `redactproxy firewall` reads the rules back with
+`iptables-save` and fails unless they are in force exactly as written. The
+proxy then doesn't start.
+
+## What the agent keeps
+
+The agent's loopback and all its ports are its own. A program in the agent
+can listen on 8080 or 5353; the proxy's listeners are in another namespace.
+
+## What the self-test checks at every launch
+
+Besides the checks of §12 of the design, `docker-dns`: Docker's resolver
+at `127.0.0.11` stays in the agent's namespace whatever `resolv.conf` says.
+On an internal network it knows the sandbox's containers and asks nobody
+else. If a Docker version did forward queries, they would go around the
+sinkhole; the check fails then, and the launcher stops the sandbox.
+
+## Known limits
+
+- **macvlan must be available.** Docker Desktop has it. Rootless Docker
+  does not support macvlan networks, and a Linux host needs the `macvlan`
+  kernel module.
+- **A launcher running as root keeps capabilities in the proxy.** Leaving
+  root is what drops them. `redactproxy launch` runs as the user on macOS.
+- **Tested on Docker Desktop for macOS only** (Docker 29.5, Compose 5.1). A
+  native Linux host has not been tried.
+
+## Tests
+
+- `make test-linux`: the rules and the routes in real network namespaces
+  (`internal/firewall/netns_linux_test.go`).
+- `make e2e`: the launcher, both containers and the helper; the `network`
+  and `no privileges` cases.
