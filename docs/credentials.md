@@ -48,5 +48,5 @@ When the token expires, `redactproxy login` again.
 - **Not yet run against Anthropic with a real token**, and Claude Code's
   interactive mode has not been tried inside the sandbox with a
   subscription; only `claude -p` against the fake.
-- **Finding the kind of client.** The proxy adds no beta header: a client
-  that doesn't send `oauth-2025-04-20` itself gets Anthropic's refusal.
+- **The proxy adds no beta header.** A client that doesn't send
+  `oauth-2025-04-20` itself gets Anthropic's refusal.
