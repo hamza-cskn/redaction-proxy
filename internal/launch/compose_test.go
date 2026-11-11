@@ -14,6 +14,8 @@ func project() Project {
 		ProxyImage:  "redactproxy-proxy:dev",
 		AgentImage:  "redactproxy-agent:c-1234",
 		StateDir:    "/Users/me/.redactproxy/rp-demo",
+		UID:         501,
+		GID:         20,
 		PolicyFile:  "/Users/me/.redactproxy/rp-demo/policy.json",
 		Workspace:   "/Users/me/src/app",
 		Overlay: map[string]string{
@@ -66,8 +68,14 @@ func TestComposeProxy(t *testing.T) {
 	}
 	p := get(m, "services", "proxy")
 	if get(p, "image") != "redactproxy-proxy:dev" || !slices.Equal(strs(get(p, "cap_drop")), []string{"ALL"}) ||
-		!slices.Equal(strs(get(p, "cap_add")), []string{"NET_ADMIN"}) {
+		!slices.Equal(strs(get(p, "cap_add")), []string{"NET_ADMIN", "SETUID", "SETGID"}) {
 		t.Fatalf("proxy privileges: %v", p)
+	}
+	// The entrypoint leaves root for the state directory's owner, who can
+	// also write the ready file.
+	if get(p, "environment", "REDACTPROXY_UID") != "501" || get(p, "environment", "REDACTPROXY_GID") != "20" ||
+		!slices.Equal(strs(get(p, "tmpfs")), []string{"/run/redactproxy:uid=501,gid=20,mode=0755"}) {
+		t.Fatalf("proxy user: %v", p)
 	}
 	cmd := strs(get(p, "command"))
 	for _, want := range []string{"-listen=127.0.0.1:8080", "-dns-listen=127.0.0.1:5353", "-gateway-listen=127.0.0.1:15001",
