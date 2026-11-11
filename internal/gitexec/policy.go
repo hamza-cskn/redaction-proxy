@@ -12,6 +12,7 @@ package gitexec
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -58,7 +59,8 @@ var (
 	// something to get wrong.
 	commands = map[string]command{
 		"status": {opts: []map[string]kind{set(flag, "-s", "--short", "-b", "--branch", "-sb", "--porcelain", "-z",
-			"-u", "-uno", "-uall", "-unormal", "--untracked-files", "--ignored", "--long", "--no-renames")}},
+			"-u", "-uno", "-uall", "-unormal", "--untracked-files", "--ignored", "--long", "--no-renames",
+			"--ignore-submodules")}},
 		"diff": {opts: []map[string]kind{diffOpts}},
 		"log":  {opts: []map[string]kind{logOpts, diffOpts}, authorship: true},
 		"show": {opts: []map[string]kind{logOpts, diffOpts}, authorship: true},
@@ -82,12 +84,16 @@ var (
 		"rev-parse": {opts: []map[string]kind{set(flag, "--abbrev-ref", "--short", "--show-toplevel",
 			"--is-inside-work-tree", "--show-prefix", "--verify", "-q", "--quiet")}},
 		"ls-files": {opts: []map[string]kind{set(flag, "-c", "--cached", "-m", "--modified", "-o", "--others",
-			"-d", "--deleted", "--exclude-standard", "-z")}},
+			"-d", "--deleted", "--exclude-standard", "-z", "--error-unmatch")}},
 		"merge-base": {},
 		"remote":     {opts: []map[string]kind{set(flag, "-v", "--verbose")}, check: remoteRead},
 		"config":     {opts: []map[string]kind{set(flag, "--get", "-l", "--list", "--local")}, check: configRead},
 		"version":    {},
 	}
+
+	// Settings Claude Code passes with "-c", besides "hook.*".
+	dropped = []string{"core.fsmonitor", "core.hooksPath", "core.askPass", "protocol.ext.allow", "submodule.recurse",
+		"log.showSignature", "format.pretty", "gc.auto", "maintenance.auto"}
 
 	// "-5", "-U3", "-M90%": a number attached to a short option.
 	numbered = regexp.MustCompile(`^-[UMn]?[0-9]+%?$`)
@@ -128,7 +134,7 @@ func configRead(opts, rest []string) error {
 
 // Request is a git command the policy allows.
 type Request struct {
-	Dir        string   // from "-C": relative to the caller's directory, "" for none
+	Dir        string   // from "-C": absolute, or relative to the caller's directory; "" for none
 	Args       []string // the subcommand and its arguments
 	Authorship bool
 }
@@ -140,13 +146,23 @@ func Check(argv []string) (Request, error) {
 	i := 0
 	for ; i < len(argv); i++ {
 		switch a := argv[i]; {
-		case a == "--no-pager":
-		case a == "-C" && i+1 < len(argv):
+		case a == "--no-pager" || a == "--no-optional-locks": // the proxy's git runs so anyway
+		case a == "-c" && i+1 < len(argv):
+			// Claude Code hardens every git call with a list of settings.
+			// The proxy sets its own, so those are dropped; no setting of
+			// the agent's reaches git.
 			i++
-			if err := inside(argv[i]); err != nil {
-				return req, err
+			if key, _, _ := strings.Cut(argv[i], "="); !slices.Contains(dropped, key) && !strings.HasPrefix(key, "hook.") {
+				return req, fmt.Errorf("option -c %s is not available in this sandbox", key)
 			}
-			req.Dir = req.Dir + "/" + argv[i]
+		case a == "-C" && i+1 < len(argv):
+			// Where it leads is checked on the file system (Server.dir).
+			i++
+			if filepath.IsAbs(argv[i]) {
+				req.Dir = argv[i]
+			} else {
+				req.Dir = filepath.Join(req.Dir, argv[i])
+			}
 		case a == "--version" || a == "-v":
 			return Request{Args: []string{"version"}}, nil
 		case strings.HasPrefix(a, "-"):
@@ -213,6 +229,7 @@ func (c command) kindOf(opt string) kind {
 // outside the workspace: git diff compares any two files once one of them
 // is outside the repository.
 func inside(a string) error {
+	a = strings.TrimPrefix(a, ":(icase)")                                             // a path, matched without regard to case
 	parts := strings.FieldsFunc(a, func(r rune) bool { return r == '/' || r == ':' }) // "HEAD:../x" too
 	if strings.HasPrefix(a, "/") || strings.HasPrefix(a, ":(") || slices.Contains(parts, "..") {
 		return fmt.Errorf("argument %q: only paths inside the workspace, without \"..\"", a)

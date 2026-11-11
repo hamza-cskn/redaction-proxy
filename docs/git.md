@@ -31,7 +31,11 @@ The code is in `internal/gitexec`; the allowlist is `policy.go`.
 - **No content search by pattern.** `git grep`, `log -S`, `log -G`,
   `log --grep` and `-L` are refused: a search tells what a hidden value is.
 - **No repository or configuration overrides.** `--git-dir`, `--work-tree`,
-  `-c`, and every option that names a file or a program are refused.
+  and every option that names a file or a program are refused. So is `-c`,
+  except for the hardening settings Claude Code puts before each call
+  (`hook.*`, `core.hooksPath`, `core.fsmonitor` and a few more): those are
+  accepted and dropped, because the proxy sets its own. No setting of the
+  agent's reaches git.
 - **Hooks don't run**, and commits are not signed.
 - **No submodules.** While the index holds a submodule entry, every command
   except unstaging is refused. A repository that uses submodules can't use

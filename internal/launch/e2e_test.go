@@ -212,7 +212,7 @@ func TestEndToEnd(t *testing.T) {
 	os.WriteFile(filepath.Join(ws, "README.md"), []byte("hello\n"), 0o644)
 	// A repository with a tracked secret file: the agent gets no .git, and
 	// its git runs in the proxy.
-	tracked := testkit.GitHub(4343)
+	tracked := testkit.GitHub(4345)
 	os.MkdirAll(filepath.Join(ws, "config"), 0o755)
 	os.WriteFile(filepath.Join(ws, "config", "secrets.yaml"), []byte("token: "+tracked+"\n"), 0o644)
 	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"config", "user.name", "E2E Host"}, {"config", "user.email", "host@example.com"},
