@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gofmt -l *)",
+      "Bash(go vet ./...)",
+      "Bash(kubectl get *)",
+      "Bash(docker volume ls *)",
+      "Bash(docker network ls *)",
+      "Bash(git check-ignore *)",
+      "Bash(go version)"
+    ]
+  }
+}
