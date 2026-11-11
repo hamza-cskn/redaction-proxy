@@ -495,3 +495,44 @@ func TestLaunchCommand(t *testing.T) {
 		t.Fatal("a mount without an agent path accepted")
 	}
 }
+
+// First use: no credential in the keychain and a user at the terminal
+// means the login, then the launch. Without a terminal the error stands.
+func TestLaunchOrLogin(t *testing.T) {
+	type world struct {
+		starts, logins int
+		loggedIn       bool
+		loginErr       error
+	}
+	run := func(w *world, interactive bool) error {
+		return launchOrLogin(interactive,
+			func() error {
+				w.starts++
+				if !w.loggedIn {
+					return launch.ErrNoCredentials
+				}
+				return nil
+			},
+			func() error {
+				w.logins++
+				w.loggedIn = w.loginErr == nil
+				return w.loginErr
+			})
+	}
+	w := &world{}
+	if err := run(w, true); err != nil || w.starts != 2 || w.logins != 1 {
+		t.Fatalf("first use: %v, %d starts, %d logins", err, w.starts, w.logins)
+	}
+	w = &world{loggedIn: true}
+	if err := run(w, true); err != nil || w.starts != 1 || w.logins != 0 {
+		t.Fatalf("with a credential: %v, %d starts, %d logins", err, w.starts, w.logins)
+	}
+	w = &world{}
+	if err := run(w, false); !errors.Is(err, launch.ErrNoCredentials) || w.logins != 0 {
+		t.Fatalf("without a terminal: %v, %d logins", err, w.logins)
+	}
+	w = &world{loginErr: errors.New("cancelled")}
+	if err := run(w, true); err == nil || w.starts != 1 {
+		t.Fatalf("failed login: %v, %d starts", err, w.starts)
+	}
+}
