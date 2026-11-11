@@ -59,3 +59,30 @@ func TestRunRedactsHistory(t *testing.T) {
 		}
 	}
 }
+
+// Emails are personal data wherever git prints them: file content, commit
+// messages and the author line, in log and show as in diff.
+func TestRunRedactsEmails(t *testing.T) {
+	s, root, _ := repo(t)
+	const inFile, inMessage, author = "john.q.private@protonmail.com", "sarah.contractor@mailfence.com", "pat.author@fastmail.com"
+	os.WriteFile(filepath.Join(root, "contacts.txt"), []byte("owner: "+inFile+"\n"), 0o644)
+	for _, args := range [][]string{{"add", "."}, {"commit", "-q", "-m", "ask " + inMessage + " first"}} {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=Host", "-c", "user.email=" + author}, args...)...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	for _, args := range [][]string{{"log", "-p"}, {"show", "HEAD"}, {"show", "HEAD:contacts.txt"}, {"show", "--no-patch", "--format=%s", "HEAD"},
+		{"diff", "HEAD~1", "HEAD"}, {"blame", "-e", "contacts.txt"}, {"log", "--format=%ae %ce"}} {
+		r := s.git(t, root, args...)
+		if r.Code != 0 {
+			t.Fatalf("git %v: %+v", args, r)
+		}
+		for _, email := range []string{inFile, inMessage, author} {
+			if strings.Contains(r.Stdout, email) {
+				t.Errorf("git %v shows %s", args, email)
+			}
+		}
+	}
+}

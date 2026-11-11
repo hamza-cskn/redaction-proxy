@@ -158,7 +158,9 @@ func Env(env []string, eng *detect.Engine) ([]string, error) {
 }
 
 // WriteOverlay writes scrubbed copies into dir (the overlay's upper layer),
-// owner-readable only.
+// readable by any user: the agent's user in the container need not be the
+// launcher's. On the host the launcher's state directory (0700) keeps them
+// to their owner.
 func WriteOverlay(dir string, files map[string][]byte) error {
 	for rel, b := range files {
 		p := filepath.Join(dir, filepath.FromSlash(rel))
@@ -168,7 +170,7 @@ func WriteOverlay(dir string, files map[string][]byte) error {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(p, b, 0o600); err != nil {
+		if err := os.WriteFile(p, b, 0o644); err != nil {
 			return err
 		}
 	}

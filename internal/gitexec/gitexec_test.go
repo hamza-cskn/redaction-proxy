@@ -90,6 +90,10 @@ func TestCheckRefuses(t *testing.T) {
 		// value is.
 		"grep AKIA", "grep -c ^AKIA1 -- .env", "log -S secret", "log -Gsecret", "log --grep=x", "log -L /x/,+1:a.go",
 		"blame -L /x/,+1 a.go", "diff -Ix", "diff --word-diff-regex=.", "diff --color-words=.", "log --pickaxe-regex",
+		"log -S secret --format=%s", "config --get remote.origin.url ^https://ci:tok", "config --get a b",
+		"config --list x", "config a b", "show HEAD^{/release}", "log -1 :/release", "show -s main^{/x}",
+		// Formats that print a value in pieces.
+		"log --format=%<(21,trunc)%s", "log --pretty=format:%>(5,ltrunc)%an", "show --format=%<|(30)%b", "branch --format=%<(8)x",
 		// Remotes and other repositories.
 		"push", "push origin main", "fetch", "pull", "clone https://example.com/x", "ls-remote origin",
 		"remote add x https://example.com", "remote set-url origin x", "remote show origin", "remote update",
@@ -108,6 +112,9 @@ func TestCheckRefuses(t *testing.T) {
 		{"log", "-n", "--output=x"}, {"branch", "--contains", "--edit-description"},
 		{"tag", "-l", "-F"}, {"commit", "--message", "--file=/run/secrets/api_key"},
 		{"commit", "-m"}, {"-C"},
+		// "-m=x" is a whole message for git; the next argument is not its value.
+		{"commit", "-m=x", "--pathspec-from-file=/run/secrets/api_key"}, {"commit", "-m=x", "-F/run/secrets/api_key"},
+		{"tag", "-m=x", "-F/run/secrets/api_key", "v1"}, {"commit", "-am=x", "-t/x"}, {"log", "-n=5"},
 	} {
 		if req, err := Check(argv); err == nil {
 			t.Errorf("git %q: allowed as %q", argv, req.Args)

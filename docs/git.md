@@ -43,8 +43,12 @@ The code is in `internal/gitexec`; the allowlist is `policy.go`.
 - **Nothing interactive**: no editor, no `add -p`, no `rebase -i`. No stdin.
 - **Tracked secret files are read-only for the agent.** It sees a copy with
   markers; git sees the real file.
-- **A workspace whose `.git` is a file** (a linked worktree) gets no shim:
-  the agent's own git runs, and scrubbed tracked files show as modified.
+- **A workspace whose `.git` is a file** (a linked worktree) has no git in
+  the sandbox: there is no shim, and the file points at a host path the
+  container doesn't have, so the agent's own git finds no repository.
+- **No formats that pad or truncate** (`%<`, `%>` in `--format`), and no
+  revisions looked up by message text (`:/text`, `rev^{/text}`).
+- **Every email in git's output is redacted**, authors' included.
 - **Only the workspace's own `.git` is hidden**, not those of repositories
   nested in it.
 - Output over 16 MiB and binary output are refused.

@@ -178,7 +178,7 @@ func TestWriteOverlay(t *testing.T) {
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "svc", "api", ".env"))
 	info, _ := os.Stat(filepath.Join(dir, ".env"))
-	if err != nil || string(b) != "B=1\n" || info.Mode().Perm() != 0o600 {
+	if err != nil || string(b) != "B=1\n" || info.Mode().Perm() != 0o644 {
 		t.Fatalf("overlay: %q %v %v", b, err, info.Mode())
 	}
 	outside := filepath.Join(filepath.Dir(dir), "escaped")

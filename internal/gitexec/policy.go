@@ -33,8 +33,6 @@ type command struct {
 	opts []map[string]kind
 	// check, if set, sees the options and the other arguments.
 	check func(opts, rest []string) error
-	// authorship: the output names authors (detect.ProfileAuthorship).
-	authorship bool
 }
 
 func set(k kind, names ...string) map[string]kind {
@@ -62,10 +60,10 @@ var (
 			"-u", "-uno", "-uall", "-unormal", "--untracked-files", "--ignored", "--long", "--no-renames",
 			"--ignore-submodules")}},
 		"diff": {opts: []map[string]kind{diffOpts}},
-		"log":  {opts: []map[string]kind{logOpts, diffOpts}, authorship: true},
-		"show": {opts: []map[string]kind{logOpts, diffOpts}, authorship: true},
+		"log":  {opts: []map[string]kind{logOpts, diffOpts}},
+		"show": {opts: []map[string]kind{logOpts, diffOpts}},
 		"blame": {opts: []map[string]kind{set(flag, "-l", "-s", "-e", "--show-email", "-w", "--porcelain",
-			"--line-porcelain", "--date")}, authorship: true},
+			"--line-porcelain", "--date")}},
 		"add": {opts: []map[string]kind{set(flag, "-A", "--all", "-u", "--update", "-N", "--intent-to-add",
 			"-f", "--force", "-v", "--verbose", "-n", "--dry-run")}},
 		"commit": {opts: []map[string]kind{set(flag, "--message", "-a", "--all", "--amend", "--no-edit",
@@ -120,23 +118,21 @@ func remoteRead(_, rest []string) error {
 	return fmt.Errorf("only the list of remotes and get-url")
 }
 
+// configRead: the whole list, or one value by its name. A second argument
+// would set the value, or with --get be a pattern the value is tested
+// against.
 func configRead(opts, rest []string) error {
-	for _, o := range opts {
-		if o != "--local" {
-			return nil // --get and --list read
-		}
-	}
-	if len(rest) == 1 {
+	list := slices.Contains(opts, "--list") || slices.Contains(opts, "-l")
+	if list && len(rest) == 0 || !list && len(rest) == 1 {
 		return nil
 	}
-	return fmt.Errorf("reads only")
+	return fmt.Errorf("only --list, or one name to read")
 }
 
 // Request is a git command the policy allows.
 type Request struct {
-	Dir        string   // from "-C": absolute, or relative to the caller's directory; "" for none
-	Args       []string // the subcommand and its arguments
-	Authorship bool
+	Dir  string   // from "-C": absolute, or relative to the caller's directory; "" for none
+	Args []string // the subcommand and its arguments
 }
 
 // Check applies the policy to a git command line (without "git"). Errors
@@ -190,14 +186,25 @@ sub:
 			if err := inside(a); err != nil {
 				return req, err
 			}
+			if err := shaped(a); err != nil {
+				return req, err
+			}
 			rest = append(rest, a)
 		case a == "--":
 			paths = true
 		default:
-			opt, _, _ := strings.Cut(a, "=")
+			opt, _, attached := strings.Cut(a, "=")
 			k := c.kindOf(opt)
 			if k == 0 && !(numbered.MatchString(a) && c.kindOf("-n")+c.kindOf("-p") > 0) {
 				return req, fmt.Errorf("git %s: option %s is not available in this sandbox", name, opt)
+			}
+			// "-m=x" is the message "=x" for git, and what follows is an
+			// argument like any other: only "--name=value" attaches a value.
+			if attached && !strings.HasPrefix(a, "--") {
+				return req, fmt.Errorf("git %s: write option %s and its value as two arguments", name, opt)
+			}
+			if err := shaped(a); err != nil {
+				return req, err
 			}
 			opts = append(opts, opt)
 			if k == value {
@@ -212,7 +219,7 @@ sub:
 			return req, fmt.Errorf("git %s: %v", name, err)
 		}
 	}
-	req.Args, req.Authorship = argv[i:], c.authorship
+	req.Args = argv[i:]
 	return req, nil
 }
 
@@ -225,10 +232,25 @@ func (c command) kindOf(opt string) kind {
 	return 0
 }
 
+// shaped refuses a format that pads or truncates ("%<(20,trunc)%s"): it
+// would print a hidden value a few characters at a time, in pieces too
+// short to be recognized.
+func shaped(a string) error {
+	if strings.Contains(a, "%<") || strings.Contains(a, "%>") {
+		return fmt.Errorf("argument %q: formats that pad or truncate are not available in this sandbox", a)
+	}
+	return nil
+}
+
 // inside refuses a path or revision argument that could name something
 // outside the workspace: git diff compares any two files once one of them
 // is outside the repository.
 func inside(a string) error {
+	// ":/text" and "rev^{/text}" name the commit whose message matches: a
+	// search, like --grep.
+	if strings.HasPrefix(a, ":/") || strings.Contains(a, "^{/") {
+		return fmt.Errorf("argument %q: revisions are not looked up by message text in this sandbox", a)
+	}
 	a = strings.TrimPrefix(a, ":(icase)")                                             // a path, matched without regard to case
 	parts := strings.FieldsFunc(a, func(r rune) bool { return r == '/' || r == ':' }) // "HEAD:../x" too
 	if strings.HasPrefix(a, "/") || strings.HasPrefix(a, ":(") || slices.Contains(parts, "..") {
