@@ -13,7 +13,7 @@ import (
 func TestAgentDockerfile(t *testing.T) {
 	d := AgentDockerfile("node:22-bookworm-slim", "redactproxy-proxy:dev", "node", nil)
 	lines := strings.Split(strings.TrimSpace(d), "\n")
-	if lines[0] != "FROM redactproxy-proxy:dev AS proxy" || lines[1] != "FROM node:22-bookworm-slim" || lines[len(lines)-1] != "USER node" {
+	if lines[0] != "FROM redactproxy-proxy:dev AS proxy" || lines[1] != "FROM node:22-bookworm-slim" || lines[len(lines)-2] != "USER node" {
 		t.Fatalf("stages or user wrong:\n%s", d)
 	}
 	for _, want := range []string{
@@ -38,8 +38,15 @@ func TestAgentDockerfile(t *testing.T) {
 			t.Errorf("missing %q", want)
 		}
 	}
+	// Claude Code's first-run screens are done for the agent's user: they
+	// test the connection to Anthropic directly, which the gateway refuses.
+	// A configuration the base image brings is left alone.
+	last := lines[len(lines)-1]
+	if !strings.HasPrefix(last, "RUN ") || !strings.Contains(last, `test -e .claude.json ||`) || !strings.Contains(last, `{"hasCompletedOnboarding":true}`) {
+		t.Fatalf("onboarding: %s", last)
+	}
 	// A base image without a user runs as root, as before.
-	if d := AgentDockerfile("alpine:3.22", "p", "", nil); !strings.HasSuffix(strings.TrimSpace(d), "USER root") {
+	if d := AgentDockerfile("alpine:3.22", "p", "", nil); !strings.Contains(d, "\nUSER root\nRUN ") {
 		t.Fatalf("no user: %s", d)
 	}
 }

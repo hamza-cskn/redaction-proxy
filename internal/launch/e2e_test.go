@@ -478,6 +478,15 @@ print(socket.getaddrinfo("echo.test", 443, socket.AF_INET)[0][4][0])
 		}
 	})
 
+	// Claude Code's first-run screens are done: they would test the
+	// connection to Anthropic directly and stop.
+	t.Run("claude code starts without onboarding", func(t *testing.T) {
+		out, err := e.agent("sh", "-c", "cat ~/.claude.json")
+		if err != nil || !strings.Contains(out, `"hasCompletedOnboarding":true`) {
+			t.Fatalf("~/.claude.json: %q (%v)", out, err)
+		}
+	})
+
 	t.Run("no privileges", func(t *testing.T) {
 		out, err := e.agent("grep", "CapEff", "/proc/self/status")
 		if err != nil || !strings.Contains(out, "0000000000000000") {
