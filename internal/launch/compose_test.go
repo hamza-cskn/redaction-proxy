@@ -210,6 +210,38 @@ func TestComposeRoutes(t *testing.T) {
 	}
 }
 
+// With a subscription the proxy holds its token in the API key's place,
+// and the agent a dummy of the same kind, so Claude Code stays a
+// subscription client.
+func TestComposeSubscription(t *testing.T) {
+	pr := project()
+	pr.Subscription = true
+	b, err := pr.Compose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := decoded(t, b)
+	p, a := get(m, "services", "proxy"), get(m, "services", "agent")
+	cmd := strs(get(p, "command"))
+	if !slices.Contains(cmd, "-oauth-token-file=/run/secrets/oauth_token") || strings.Contains(strings.Join(cmd, " "), "api-key") ||
+		get(m, "secrets", "oauth_token", "environment") != "REDACTPROXY_OAUTH_TOKEN" || get(m, "secrets", "api_key") != nil {
+		t.Fatalf("proxy credentials: %q %v", cmd, m["secrets"])
+	}
+	token, _ := get(a, "environment", "CLAUDE_CODE_OAUTH_TOKEN").(string)
+	if !strings.HasPrefix(token, "sk-ant-oat01-") || get(a, "environment", "ANTHROPIC_API_KEY") != nil || get(a, "secrets") != nil {
+		t.Fatalf("agent credentials: %v", get(a, "environment"))
+	}
+	// Without one, no trace of it; and the agent's environment may set neither.
+	b, _ = project().Compose()
+	if strings.Contains(string(b), "OAUTH") || strings.Contains(string(b), "oauth") {
+		t.Fatal("subscription settings without a subscription")
+	}
+	pr.AgentEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-other"}
+	if _, err := pr.Compose(); err == nil {
+		t.Fatal("the agent's environment overrides the dummy token")
+	}
+}
+
 // "$" is literal everywhere: Compose would otherwise substitute variables
 // into env values, paths and commands.
 func TestComposeEscapesDollar(t *testing.T) {

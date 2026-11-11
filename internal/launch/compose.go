@@ -34,6 +34,9 @@ type Project struct {
 	SSHKeys     []string          // host paths of keys for the ssh-agent socket (§3.3)
 	Upstream    string            // Anthropic API base URL; default https://api.anthropic.com
 	UpstreamCA  string            // optional host path: private CAs of allowlisted hosts
+	// Subscription: the proxy holds a Claude subscription's token, not an
+	// API key.
+	Subscription bool
 	// Git: the workspace is a repository. The agent gets no .git; its git
 	// commands run in the proxy (gitexec), as GitUser.
 	Git                       bool
@@ -64,8 +67,12 @@ const (
 	// The variables the launcher passes the keys in.
 	StoreKeyEnv = "REDACTPROXY_STORE_KEY"
 	APIKeyEnv   = "REDACTPROXY_API_KEY"
+	OAuthEnv    = "REDACTPROXY_OAUTH_TOKEN"
 	// The agent's API key: a dummy, the proxy adds the real one (D-19).
 	dummyAPIKey = "sk-ant-redactproxy-dummy"
+	// The agent's token with a subscription: a dummy of the same kind, so
+	// Claude Code behaves as a subscription client.
+	dummyOAuthToken = "sk-ant-oat01-redactproxy-dummy"
 )
 
 type compose struct {
@@ -141,6 +148,12 @@ func (p Project) Compose() ([]byte, error) {
 	if upstream == "" {
 		upstream = "https://api.anthropic.com"
 	}
+	// The real credential is the proxy's, a secret from the launcher's
+	// environment; the agent has a dummy the proxy replaces (D-19).
+	cred := struct{ flag, secret, env, agentEnv, dummy string }{"api-key-file", "api_key", APIKeyEnv, "ANTHROPIC_API_KEY", dummyAPIKey}
+	if p.Subscription {
+		cred.flag, cred.secret, cred.env, cred.agentEnv, cred.dummy = "oauth-token-file", "oauth_token", OAuthEnv, "CLAUDE_CODE_OAUTH_TOKEN", dummyOAuthToken
+	}
 	// The proxy's endpoints the agent reaches at ServiceAddr.
 	ports := []int{llmPort}
 	if p.Git {
@@ -158,7 +171,7 @@ func (p Project) Compose() ([]byte, error) {
 			fmt.Sprintf("-listen=:%d", llmPort), fmt.Sprintf("-dns-listen=:%d", dnsPort), fmt.Sprintf("-gateway-listen=:%d", gatewayPort),
 			"-ready-file=" + readyFile,
 			"-policy-file=" + policyMount, "-store=" + stateMount + "/store.bin", "-ca-file=" + stateMount + "/ca.bin",
-			"-store-key-file=/run/secrets/store_key", "-api-key-file=/run/secrets/api_key",
+			"-store-key-file=/run/secrets/store_key", "-" + cred.flag + "=/run/secrets/" + cred.secret,
 			"-container-id=" + p.ContainerID, "-upstream=" + upstream,
 		},
 		Networks: []string{"sandbox", "default"},
@@ -180,22 +193,22 @@ func (p Project) Compose() ([]byte, error) {
 		},
 		// Readable by all: the health check runs as root without DAC_OVERRIDE.
 		Tmpfs:   []string{fmt.Sprintf("%s:uid=%d,gid=%d,mode=0755", path.Dir(readyFile), p.UID, p.GID)},
-		Secrets: []secretRef{{"store_key", "store_key"}, {"api_key", "api_key"}},
+		Secrets: []secretRef{{"store_key", "store_key"}, {cred.secret, cred.secret}},
 		Healthcheck: &healthcheck{
 			Test:     []string{"CMD", "/usr/local/bin/redactproxy", "health", readyFile},
 			Interval: "1s", Timeout: "5s", Retries: 60,
 		},
 		Labels: label,
 	}
-	secrets := map[string]secret{"store_key": {Environment: StoreKeyEnv}, "api_key": {Environment: APIKeyEnv}}
+	secrets := map[string]secret{"store_key": {Environment: StoreKeyEnv}, cred.secret: {Environment: cred.env}}
 	if p.UpstreamCA != "" {
 		proxy.Command = append(proxy.Command, "-upstream-ca-file="+upCAMount)
 		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.UpstreamCA, Target: upCAMount, ReadOnly: true})
 	}
 
 	env := map[string]string{
-		"ANTHROPIC_BASE_URL":                       fmt.Sprintf("http://%s:%d", ServiceAddr, llmPort),
-		"ANTHROPIC_API_KEY":                        dummyAPIKey,
+		"ANTHROPIC_BASE_URL": fmt.Sprintf("http://%s:%d", ServiceAddr, llmPort),
+		cred.agentEnv:        cred.dummy,
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 	}
 	agent := service{
@@ -329,7 +342,7 @@ func (p Project) check() error {
 			return fmt.Errorf("launch: SSH key %q must be an absolute path", k)
 		}
 	}
-	reserved := []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+	reserved := []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "SSH_AUTH_SOCK", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
 		gitexec.URLEnv, gitexec.WorkTreeEnv}
 	for _, kv := range p.AgentEnv {
 		k, _, ok := strings.Cut(kv, "=")

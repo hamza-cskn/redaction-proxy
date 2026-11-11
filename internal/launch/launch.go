@@ -58,12 +58,17 @@ type Running struct {
 const (
 	StoreKeyAccount = "store-key"
 	APIKeyAccount   = "anthropic-api-key"
+	OAuthAccount    = "claude-oauth-token" // a Claude subscription's token (claude setup-token)
 )
 
-// Launch starts the sandbox (§3): keys from the keychain, the pre-session
-// scrub (§9), the agent image with the CA (§12), both containers, the
-// agent's routes, and the self-test. A failed self-test stops the containers
-// again.
+// ErrNoCredentials: the keychain holds neither a subscription's token nor an
+// API key.
+var ErrNoCredentials = errors.New("launch: no Claude credentials in the keychain; log in with: redactproxy login")
+
+// Launch starts the sandbox (§3): the store key and Claude's credential
+// from the keychain, the pre-session scrub (§9), the agent image with the
+// CA (§12), both containers, the agent's routes, and the self-test. A
+// failed self-test stops the containers again.
 func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	policy, err := cfg.check()
 	if err != nil {
@@ -77,9 +82,15 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		}
 		cfg.StateDir = filepath.Join(home, ".redactproxy", project)
 	}
-	apiKey, err := d.Keychain.Get(APIKeyAccount)
+	// A subscription's token first, then an API key.
+	credEnv, subscription := OAuthEnv, true
+	cred, err := d.Keychain.Get(OAuthAccount)
 	if errors.Is(err, ErrNotFound) {
-		return nil, errors.New("launch: no Anthropic API key in the keychain; add it with: security add-generic-password -s redactproxy -a " + APIKeyAccount + " -w")
+		credEnv, subscription = APIKeyEnv, false
+		cred, err = d.Keychain.Get(APIKeyAccount)
+	}
+	if errors.Is(err, ErrNotFound) {
+		return nil, ErrNoCredentials
 	}
 	if err != nil {
 		return nil, err
@@ -125,7 +136,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, AgentImage: agentImage,
 		StateDir: cfg.StateDir, UID: os.Getuid(), GID: os.Getgid(), PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Overlay: sc.overlay, Files: sc.files, AgentEnv: sc.env, SSHKeys: cfg.SSHKeys, Upstream: cfg.Upstream, UpstreamCA: cfg.UpstreamCA,
-		Git: git, GitUserName: name, GitUserEmail: email,
+		Git: git, GitUserName: name, GitUserEmail: email, Subscription: subscription,
 	}.Compose()
 	if err != nil {
 		return nil, err
@@ -139,7 +150,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	}
 	dc.files = append([]string{file}, cfg.Extra...)
 	fmt.Fprintf(d.Log, "starting %s\n", project)
-	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), APIKeyEnv + "=" + apiKey}
+	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), credEnv + "=" + cred}
 	if out, err := dc.compose(ctx, keys, "up", "-d", "--wait", "--wait-timeout", "120"); err != nil {
 		// The proxy's log says why, and is gone once the containers are.
 		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "20", "proxy")

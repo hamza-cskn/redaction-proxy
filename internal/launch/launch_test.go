@@ -331,12 +331,41 @@ func TestLaunchFreshOverlay(t *testing.T) {
 	}
 }
 
-func TestLaunchNeedsAPIKey(t *testing.T) {
+// Without a credential nothing starts; the error is one the command can
+// answer with the login.
+func TestLaunchNeedsCredentials(t *testing.T) {
 	w := newLaunchWorld(t)
 	delete(w.keys.items, APIKeyAccount)
 	_, err := w.launch()
-	if err == nil || !strings.Contains(err.Error(), "security add-generic-password") || len(w.docker.calls) != 0 {
+	if !errors.Is(err, ErrNoCredentials) || len(w.docker.calls) != 0 {
 		t.Fatalf("err %v, calls %q", err, w.docker.calls)
+	}
+}
+
+// A subscription's token in the keychain goes to the proxy in the API
+// key's place, through Compose's environment only. It comes first when the
+// keychain holds both.
+func TestLaunchSubscription(t *testing.T) {
+	token := testkit.Entropy(48, 21) // nothing in common with the agent's dummy
+	for name, both := range map[string]bool{"token only": false, "token and key": true} {
+		w := newLaunchWorld(t)
+		w.keys.items[OAuthAccount] = token
+		if !both {
+			delete(w.keys.items, APIKeyAccount)
+		}
+		r, err := w.launch()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		env := strings.Join(w.docker.upEnv, "\n")
+		if !strings.Contains(env, OAuthEnv+"="+token) || strings.Contains(env, APIKeyEnv) {
+			t.Fatalf("%s: compose environment names %q", name, strings.Fields(strings.ReplaceAll(strings.ReplaceAll(env, token, "<token>"), "=", " ")))
+		}
+		compose, _ := os.ReadFile(r.ComposeFile)
+		if !strings.Contains(string(compose), "-oauth-token-file=/run/secrets/oauth_token") || strings.Contains(string(compose), "api-key-file") {
+			t.Fatalf("%s: compose file has the wrong credential", name)
+		}
+		testkit.AssertNoLeak(t, string(compose)+w.out.String(), "compose file and output", token, "sk-ant-api03-real")
 	}
 }
 
