@@ -56,8 +56,8 @@ type Config struct {
 	OrigDst func(net.Conn) (netip.AddrPort, error) // SO_ORIGINAL_DST in the container
 	Names   Names
 	Store   *store.Store
-	// Resolve looks up a real name; Dial connects. In the container both go
-	// around the redirect (SO_MARK, §3.1).
+	// Resolve looks up a real name; Dial connects. Neither is redirected:
+	// the rules match the agent's traffic only (§3.1).
 	Resolve      func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dial         func(ctx context.Context, network, addr string) (net.Conn, error)
 	Inspect      Inspector // nil: HTTP and TLS are refused (fail closed, N4)

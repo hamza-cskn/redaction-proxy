@@ -8,14 +8,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -262,51 +264,117 @@ func TestParseSSHAgent(t *testing.T) {
 	}
 }
 
-// -firewall needs the mark and the loopback ports the rules redirect to.
-func TestFirewallConfig(t *testing.T) {
-	fw, err := firewallConfig(679, "127.0.0.1:5353", "127.0.0.1:15001")
-	if err != nil || fw != (firewall.Config{Mark: 679, DNSPort: 5353, GatewayPort: 15001}) {
-		t.Fatalf("%+v %v", fw, err)
+// The firewall subcommand: the rules name the interface that faces the
+// agent, and are never installed with forwarding on.
+func TestFirewallCmd(t *testing.T) {
+	const routes = "default via 172.26.0.1 dev eth0 \n172.25.0.0/16 dev eth1 scope link  src 172.25.0.3 \n172.26.0.0/16 dev eth0 scope link  src 172.26.0.2 \n"
+	args := []string{"-service=192.0.2.1", "-port=8080", "-port=8081", "-dns-port=5353", "-gateway-port=15001"}
+	// tools answers like ip and the iptables tools: what was restored is
+	// what is saved.
+	tools := func(routes string) (firewall.Runner, map[string]string) {
+		restored := map[string]string{}
+		return func(stdin, name string, _ ...string) ([]byte, error) {
+			switch name {
+			case "ip":
+				return []byte(routes), nil
+			case "iptables-restore", "ip6tables-restore":
+				restored[name] = stdin
+			case "iptables-save", "ip6tables-save":
+				in := restored[strings.Replace(name, "save", "restore", 1)]
+				return []byte(strings.NewReplacer("-I ", "-A ", " 1 -j ", " -j ").Replace(in)), nil
+			}
+			return nil, nil
+		}, restored
 	}
+	forwarding := func(v string) func(string) ([]byte, error) {
+		return func(path string) ([]byte, error) {
+			if path != "/proc/sys/net/ipv4/ip_forward" {
+				return nil, os.ErrNotExist
+			}
+			return []byte(v), nil
+		}
+	}
+	var logged bytes.Buffer
+	run, restored := tools(routes)
+	if err := firewallCmd(slog.New(slog.NewTextHandler(&logged, nil)), args, run, forwarding("0\n")); err != nil {
+		t.Fatal(err)
+	}
+	want := firewall.Config{Interface: "eth1", Service: netip.MustParseAddr("192.0.2.1"), Ports: []uint16{8080, 8081}, DNSPort: 5353, GatewayPort: 15001}
+	if restored["iptables-restore"] != want.IPv4() || restored["ip6tables-restore"] != want.IPv6() {
+		t.Fatalf("restored:\n%s", restored["iptables-restore"])
+	}
+	if !strings.Contains(logged.String(), "firewall rules in force") {
+		t.Fatalf("log: %s", logged.String())
+	}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for name, c := range map[string]struct {
-		mark    uint32
-		dns, gw string
+		args            []string
+		routes, forward string
 	}{
-		"no mark":            {0, "127.0.0.1:5353", "127.0.0.1:15001"},
-		"no dns":             {679, "", "127.0.0.1:15001"},
-		"no gateway":         {679, "127.0.0.1:5353", ""},
-		"dns on all addrs":   {679, "0.0.0.0:5353", "127.0.0.1:15001"},
-		"gateway not local":  {679, "127.0.0.1:5353", "10.0.0.1:15001"},
-		"dns without a port": {679, "127.0.0.1", "127.0.0.1:15001"},
-		"port zero":          {679, "127.0.0.1:0", "127.0.0.1:15001"},
+		"forwarding on":   {args, routes, "1\n"},
+		"one network":     {args, "default via 172.26.0.1 dev eth0 \n172.26.0.0/16 dev eth0 scope link \n", "0\n"},
+		"no service":      {args[1:], routes, "0\n"},
+		"no gateway port": {args[:4], routes, "0\n"},
+		"bad port":        {append([]string{"-port=70000"}, args...), routes, "0\n"},
+		"unknown flag":    {append([]string{"-mark=679"}, args...), routes, "0\n"},
 	} {
-		if _, err := firewallConfig(c.mark, c.dns, c.gw); err == nil {
+		run, restored := tools(c.routes)
+		if err := firewallCmd(quiet, c.args, run, forwarding(c.forward)); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+		if len(restored) != 0 {
+			t.Errorf("%s: rules installed", name)
 		}
 	}
 }
 
-func TestParseFirewall(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("SO_MARK needs Linux; run the suite in a Linux container (make test-linux)")
+// The routes subcommand: the agent's routes go through the one address the
+// proxy has on the agent's network.
+func TestRoutesCmd(t *testing.T) {
+	lookup := func(addrs ...string) func(context.Context, string) ([]netip.Addr, error) {
+		return func(_ context.Context, name string) ([]netip.Addr, error) {
+			if name != "proxy" {
+				return nil, errors.New("no such host")
+			}
+			var out []netip.Addr
+			for _, a := range addrs {
+				out = append(out, netip.MustParseAddr(a))
+			}
+			return out, nil
+		}
 	}
-	dir := t.TempDir()
-	key := write(t, dir, "store.key", strings.Repeat("ab", 32))
-	pol := write(t, dir, "policy.json", `{"allow":["github.com"]}`)
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	_, at, err := parse(quiet, []string{"-store-key-file", key, "-policy-file", pol, "-firewall", "-mark", "679",
-		"-dns-listen", "127.0.0.1:5353", "-gateway-listen", "127.0.0.1:15001", "-ready-file", "/run/redactproxy/ready"})
-	if err != nil {
+	var calls []string
+	shows := []string{"172.26.0.0/16 dev eth0 scope link  src 172.26.0.3 \n", "default via 172.26.0.2 dev eth0 \n172.26.0.2 dev eth0 scope link \n"}
+	run := func(_, name string, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(append([]string{name}, args...), " "))
+		if args[2] == "show" {
+			out := shows[0]
+			shows = shows[1:]
+			return []byte(out), nil
+		}
+		return nil, nil
+	}
+	if err := routesCmd(nil, lookup("172.26.0.2"), run); err != nil {
 		t.Fatal(err)
 	}
-	if at.firewall == nil || *at.firewall != (firewall.Config{Mark: 679, DNSPort: 5353, GatewayPort: 15001}) || at.ready != "/run/redactproxy/ready" {
-		t.Fatalf("firewall config wrong: %+v %q", at.firewall, at.ready)
+	if !slices.Contains(calls, "ip -4 route del 172.26.0.0/16 dev eth0") || !slices.Contains(calls, "ip -4 route add default via 172.26.0.2 dev eth0") {
+		t.Fatalf("calls: %q", calls)
 	}
-	if _, at, _ := parse(quiet, []string{"-store-key-file", key}); at.firewall != nil {
-		t.Fatal("firewall on without -firewall")
+	calls = nil
+	for name, c := range map[string]struct {
+		args []string
+		look func(context.Context, string) ([]netip.Addr, error)
+	}{
+		"unknown name":  {[]string{"-proxy=other"}, lookup("172.26.0.2")},
+		"two addresses": {nil, lookup("172.26.0.2", "172.27.0.2")},
+		"no address":    {nil, lookup()},
+	} {
+		if err := routesCmd(c.args, c.look, run); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
-	if _, _, err := parse(quiet, []string{"-store-key-file", key, "-firewall", "-mark", "679", "-dns-listen", "0.0.0.0:53"}); err == nil {
-		t.Fatal("bad firewall flags accepted")
+	if len(calls) != 0 {
+		t.Fatalf("routes changed without the proxy's address: %q", calls)
 	}
 }
 

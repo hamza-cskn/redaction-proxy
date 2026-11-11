@@ -4,11 +4,12 @@ package firewall
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,58 +19,147 @@ import (
 	"redactproxy/internal/netutil"
 )
 
-// The rules in a real network namespace: the test container's own. It
-// needs root with NET_ADMIN and iptables (make test-linux runs it so);
-// elsewhere it skips.
+func command(stdin, name string, args ...string) ([]byte, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = strings.NewReader(stdin)
+	return cmd.CombinedOutput()
+}
+
+func must(t *testing.T, name string, args ...string) {
+	t.Helper()
+	if out, err := command("", name, args...); err != nil {
+		t.Fatalf("%s %s: %v: %s", name, strings.Join(args, " "), err, out)
+	}
+}
+
+// namespace is a network namespace of its own: one thread, which runs what
+// do is given. Sockets and commands made there belong to it.
+type namespace struct {
+	calls chan func()
+	tid   int
+}
+
+func newNamespace(t *testing.T) *namespace {
+	ns := &namespace{calls: make(chan func())}
+	ready := make(chan error)
+	go func() {
+		runtime.LockOSThread() // for good: the thread ends with the goroutine
+		err := syscall.Unshare(syscall.CLONE_NEWNET)
+		ns.tid = syscall.Gettid()
+		ready <- err
+		for f := range ns.calls {
+			f()
+		}
+	}()
+	if err := <-ready; err != nil {
+		t.Skipf("no new network namespace (needs SYS_ADMIN, make test-linux): %v", err)
+	}
+	t.Cleanup(func() { close(ns.calls) })
+	return ns
+}
+
+func (ns *namespace) do(f func()) {
+	done := make(chan struct{})
+	ns.calls <- func() { defer close(done); f() }
+	<-done
+}
+
+// link joins the namespace to the test's own with a veth pair: name and
+// addr (a /30's first address) on this side, the second address on the
+// other, whose routes are the agent's (Routes).
+func (ns *namespace) link(t *testing.T, name string, addr netip.Addr) {
+	t.Helper()
+	before, _ := net.Interfaces()
+	must(t, "ip", "link", "add", name, "type", "veth") // busybox ip names the peer itself
+	t.Cleanup(func() { command("", "ip", "link", "del", name) })
+	after, _ := net.Interfaces()
+	peer := ""
+	for _, a := range after {
+		known := a.Name == name
+		for _, b := range before {
+			known = known || a.Name == b.Name
+		}
+		if !known {
+			peer = a.Name
+		}
+	}
+	if peer == "" {
+		t.Fatal("no veth peer")
+	}
+	must(t, "ip", "link", "set", peer, "netns", strconv.Itoa(ns.tid))
+	must(t, "ip", "addr", "add", addr.String()+"/30", "dev", name)
+	must(t, "ip", "link", "set", name, "up")
+	// Inside: its own address, and everything else through this side.
+	var err error
+	ns.do(func() {
+		for _, args := range [][]string{{"link", "set", "lo", "up"}, {"addr", "add", addr.Next().String() + "/30", "dev", peer}, {"link", "set", peer, "up"}} {
+			if out, cerr := command("", "ip", args...); cerr != nil && err == nil {
+				err = fmt.Errorf("ip %s: %v: %s", strings.Join(args, " "), cerr, out)
+			}
+		}
+		if err == nil {
+			err = Routes(addr, command)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The rules and the routes in real network namespaces: the test container's
+// own is the proxy's, and two new ones are the agent's and the proxy's other
+// network. It needs root with NET_ADMIN and SYS_ADMIN, and iptables (make
+// test-linux runs it so); elsewhere it skips.
 func TestRulesInNamespace(t *testing.T) {
 	if os.Getuid() != 0 {
-		t.Skip("needs root with NET_ADMIN in a throwaway container (make test-linux)")
+		t.Skip("needs root with NET_ADMIN and SYS_ADMIN in a throwaway container (make test-linux)")
 	}
 	if _, err := exec.LookPath("iptables-restore"); err != nil {
 		t.Skip("iptables not installed")
 	}
-	gw, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	agent, outside := newNamespace(t), newNamespace(t)
+	proxyAddr := netip.MustParseAddr("10.207.0.1")
+	agent.link(t, "rpagent", proxyAddr)
+	outsideAddr := netip.MustParseAddr("10.207.1.1")
+	outside.link(t, "rpoutside", outsideAddr)
+
+	// The proxy's listeners, on every address: what arrives is reported.
+	type arrival struct {
+		listener string
+		dst      netip.AddrPort
 	}
-	defer gw.Close()
-	dnsUDP, err := net.ListenPacket("udp", "127.0.0.1:0")
+	arrivals := make(chan arrival, 8)
+	listen := func(name string) uint16 {
+		ln, err := net.Listen("tcp4", ":0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				dst, _ := netutil.OriginalDst(c)
+				arrivals <- arrival{name, dst}
+				c.Close()
+			}
+		}()
+		return uint16(ln.Addr().(*net.TCPAddr).Port)
+	}
+	llm, gw := listen("llm"), listen("gateway")
+	dnsUDP, err := net.ListenPacket("udp4", ":0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dnsUDP.Close()
-	dnsPort := dnsUDP.LocalAddr().(*net.UDPAddr).Port
-	dnsTCP, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(dnsPort)))
+	dnsPort := uint16(dnsUDP.LocalAddr().(*net.UDPAddr).Port)
+	dnsTCP, err := net.Listen("tcp4", ":"+strconv.Itoa(int(dnsPort)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dnsTCP.Close()
-	cfg := Config{Mark: 0x2a7, DNSPort: uint16(dnsPort), GatewayPort: uint16(gw.Addr().(*net.TCPAddr).Port)}
-	run := func(stdin, name string, args ...string) ([]byte, error) {
-		cmd := exec.Command(name, args...)
-		cmd.Stdin = strings.NewReader(stdin)
-		return cmd.CombinedOutput()
-	}
-	if err := Apply(cfg, run); err != nil {
-		t.Fatal(err)
-	}
-
-	// The gateway and the sinkhole: report what arrives.
-	accepted := make(chan netip.AddrPort, 8)
-	go func() {
-		for {
-			c, err := gw.Accept()
-			if err != nil {
-				return
-			}
-			dst, err := netutil.OriginalDst(c)
-			if err != nil {
-				t.Errorf("SO_ORIGINAL_DST: %v", err)
-			}
-			accepted <- dst
-			c.Close()
-		}
-	}()
 	go func() {
 		buf := make([]byte, 512)
 		for {
@@ -80,100 +170,134 @@ func TestRulesInNamespace(t *testing.T) {
 			dnsUDP.WriteTo(append([]byte("sinkhole:"), buf[:n]...), from)
 		}
 	}()
-	plain := &net.Dialer{Timeout: 2 * time.Second}
-	marked, err := netutil.Dialer(int(cfg.Mark))
-	if err != nil {
+	service := netip.MustParseAddr("192.0.2.1")
+	cfg := Config{Interface: "rpagent", Service: service, Ports: []uint16{llm}, DNSPort: dnsPort, GatewayPort: gw}
+	if err := Apply(cfg, command); err != nil {
 		t.Fatal(err)
 	}
-	marked.Timeout = 500 * time.Millisecond
-	ctx := context.Background()
 
-	t.Run("tcp goes to the gateway", func(t *testing.T) {
-		c, err := plain.DialContext(ctx, "tcp", "192.0.2.10:443")
-		if err != nil {
-			t.Fatalf("redirected connection: %v", err)
-		}
-		c.Close()
-		select {
-		case dst := <-accepted:
-			if dst != netip.MustParseAddrPort("192.0.2.10:443") {
-				t.Fatalf("original destination %v", dst)
+	// dial connects from a namespace (nil: the proxy's own) and says which
+	// listener took the connection, "" for none.
+	dial := func(ns *namespace, addr string) (got arrival) {
+		t.Helper()
+		connect := func() {
+			d := net.Dialer{Timeout: 500 * time.Millisecond}
+			if c, err := d.DialContext(context.Background(), "tcp4", addr); err == nil {
+				c.Close()
 			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("the gateway got nothing")
+		}
+		if ns == nil {
+			connect()
+		} else {
+			ns.do(connect)
+		}
+		select {
+		case got = <-arrivals:
+		case <-time.After(300 * time.Millisecond):
+		}
+		return got
+	}
+	port := func(p uint16) string { return strconv.Itoa(int(p)) }
+
+	t.Run("the agent's tcp goes to the gateway", func(t *testing.T) {
+		for _, dst := range []string{"192.0.2.10:443", "10.207.1.2:22", service.String() + ":9", proxyAddr.String() + ":" + port(llm)} {
+			if got := dial(agent, dst); got != (arrival{"gateway", netip.MustParseAddrPort(dst)}) {
+				t.Errorf("%s arrived at %+v", dst, got)
+			}
+		}
+	})
+
+	t.Run("the reserved address is the proxy's own endpoint", func(t *testing.T) {
+		dst := netip.AddrPortFrom(service, llm)
+		if got := dial(agent, dst.String()); got != (arrival{"llm", dst}) {
+			t.Fatalf("arrived at %+v", got)
 		}
 	})
 
 	t.Run("dns goes to the sinkhole", func(t *testing.T) {
-		for _, server := range []string{"192.0.2.53:53", "127.0.0.11:53"} {
-			c, err := plain.DialContext(ctx, "udp", server)
+		for _, server := range []string{"192.0.2.53:53", service.String() + ":53"} {
+			var reply string
+			agent.do(func() {
+				c, err := net.Dial("udp4", server)
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(2 * time.Second))
+				c.Write([]byte("query"))
+				buf := make([]byte, 64)
+				n, _ := c.Read(buf)
+				reply = string(buf[:n])
+			})
+			if reply != "sinkhole:query" {
+				t.Errorf("DNS to %s: %q", server, reply)
+			}
+			var tcpErr error
+			agent.do(func() {
+				c, err := net.DialTimeout("tcp4", server, time.Second)
+				if tcpErr = err; err == nil {
+					c.Close()
+				}
+			})
+			if tcpErr != nil {
+				t.Errorf("DNS over TCP to %s: %v", server, tcpErr)
+			}
+		}
+	})
+
+	t.Run("nothing is forwarded", func(t *testing.T) {
+		// The other network's far end is one hop past the proxy.
+		var reply int
+		agent.do(func() {
+			c, err := net.Dial("udp4", "10.207.1.2:123")
 			if err != nil {
-				t.Fatal(err)
+				return
 			}
-			c.SetDeadline(time.Now().Add(2 * time.Second))
-			c.Write([]byte("query"))
-			buf := make([]byte, 64)
-			n, err := c.Read(buf)
-			c.Close()
-			if err != nil || string(buf[:n]) != "sinkhole:query" {
-				t.Fatalf("DNS to %s: %q %v", server, buf[:n], err)
-			}
-		}
-	})
-
-	t.Run("other udp is rejected", func(t *testing.T) {
-		c, err := plain.DialContext(ctx, "udp", "192.0.2.10:123")
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(500 * time.Millisecond))
+			c.Write([]byte("ntp"))
+			reply, _ = c.Read(make([]byte, 8))
+		})
+		out, err := command("", "iptables", "-nvxL", forward)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%v: %s", err, out)
 		}
-		defer c.Close()
-		c.SetDeadline(time.Now().Add(time.Second))
-		_, werr := c.Write([]byte("ntp"))
-		_, rerr := c.Read(make([]byte, 8))
-		if werr == nil && !errors.Is(rerr, syscall.ECONNREFUSED) && !errors.Is(rerr, syscall.EPERM) {
-			t.Fatalf("UDP not rejected: write %v, read %v", werr, rerr)
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		dropped := strings.Fields(lines[len(lines)-1])
+		if reply != 0 || len(dropped) == 0 || dropped[0] == "0" {
+			t.Fatalf("answer of %d bytes; forward chain:\n%s", reply, out)
 		}
 	})
 
-	t.Run("marked traffic is not redirected", func(t *testing.T) {
-		c, err := marked.DialContext(ctx, "tcp", "192.0.2.10:443")
-		if err == nil {
-			c.Close()
-		}
-		select {
-		case dst := <-accepted:
-			t.Fatalf("marked connection redirected to the gateway (%v)", dst)
-		case <-time.After(300 * time.Millisecond):
-		}
-	})
-
-	t.Run("ipv6 is rejected", func(t *testing.T) {
-		if c, err := plain.DialContext(ctx, "tcp", "[2001:db8::10]:443"); err == nil {
-			c.Close()
-			t.Fatal("IPv6 connection made")
+	t.Run("the listeners take redirected connections only", func(t *testing.T) {
+		for _, c := range []struct {
+			from *namespace
+			addr string
+		}{
+			{agent, proxyAddr.String() + ":" + port(gw)},     // the gateway itself: no original destination
+			{outside, outsideAddr.String() + ":" + port(gw)}, // the proxy's other network
+			{outside, outsideAddr.String() + ":" + port(llm)},
+			{outside, service.String() + ":" + port(llm)},
+		} {
+			if got := dial(c.from, c.addr); got.listener != "" {
+				t.Errorf("%s arrived at %+v", c.addr, got)
+			}
 		}
 	})
 
-	t.Run("loopback stays local", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
+	t.Run("the proxy's own traffic is not redirected", func(t *testing.T) {
+		if got := dial(nil, "192.0.2.10:443"); got.listener != "" {
+			t.Fatalf("redirected to %+v", got)
+		}
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer ln.Close()
-		go func() {
-			if c, err := ln.Accept(); err == nil {
-				c.Close()
-			}
-		}()
-		c, err := plain.DialContext(ctx, "tcp", ln.Addr().String())
+		c, err := net.DialTimeout("tcp4", ln.Addr().String(), time.Second)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("loopback: %v", err)
 		}
 		c.Close()
-		select {
-		case dst := <-accepted:
-			t.Fatalf("loopback connection redirected (%v)", dst)
-		case <-time.After(200 * time.Millisecond):
-		}
 	})
 }

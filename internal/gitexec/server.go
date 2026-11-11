@@ -25,10 +25,7 @@ type Config struct {
 	WorkTree  string // the workspace, at the path the agent knows it by
 	UserName  string // the committer, from the host's git configuration
 	UserEmail string
-	// Wrap goes before "git": in the container, the command that takes
-	// the proxy's capabilities away.
-	Wrap []string
-	Log  *slog.Logger
+	Log       *slog.Logger
 }
 
 // Call is what the shim sends.
@@ -158,14 +155,14 @@ func (s *Server) submodule(ctx context.Context, dir string) (string, error) {
 
 // command is git with args, on the workspace's repository and nothing else.
 func (s *Server) command(ctx context.Context, dir string, args []string) *exec.Cmd {
-	argv := append(append([]string{}, s.cfg.Wrap...), "git",
+	argv := []string{"git",
 		// The repository is this one, whatever the directory holds.
-		"--git-dir="+filepath.Join(s.cfg.WorkTree, ".git"), "--work-tree="+s.cfg.WorkTree, "--no-pager",
+		"--git-dir=" + filepath.Join(s.cfg.WorkTree, ".git"), "--work-tree=" + s.cfg.WorkTree, "--no-pager",
 		// Nothing of the agent's runs: hooks live in files it can write.
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "color.ui=never",
 		// Nor does git run in a repository the agent put in the workspace.
-		"-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false")
+		"-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false"}
 	if s.cfg.UserName != "" {
 		argv = append(argv, "-c", "user.name="+s.cfg.UserName)
 	}
