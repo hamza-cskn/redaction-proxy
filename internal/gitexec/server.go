@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -189,6 +190,9 @@ func (s *Server) dir(from, change string) (string, error) {
 		return "", errors.New("the workspace is not there")
 	}
 	dir := filepath.Join(from, change)
+	if filepath.IsAbs(change) {
+		dir = change
+	}
 	if rel, err := filepath.Rel(s.cfg.WorkTree, dir); err != nil || !filepath.IsLocal(rel) && rel != "." {
 		return "", errors.New("git runs inside the workspace only")
 	}
@@ -202,17 +206,25 @@ func (s *Server) dir(from, change string) (string, error) {
 	return real, nil
 }
 
+// first names a command for the log: the subcommand, or the global option
+// that came before one. Names only: an argument can hold a value.
 func first(args []string) string {
 	for _, a := range args {
-		if !strings.HasPrefix(a, "-") {
-			if _, ok := commands[a]; ok {
-				return a
-			}
+		name, _, _ := strings.Cut(a, "=")
+		if !plainName.MatchString(name) {
 			break
+		}
+		if !strings.HasPrefix(name, "-") || name != "--no-pager" && name != "-C" {
+			return name
+		}
+		if name == "-C" {
+			break // its value follows
 		}
 	}
 	return "(other)"
 }
+
+var plainName = regexp.MustCompile(`^-{0,2}[A-Za-z][A-Za-z-]*$`)
 
 // capped keeps up to maxOutput bytes.
 type capped struct {

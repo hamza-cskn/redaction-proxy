@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,6 +38,17 @@ func TestCheckAllows(t *testing.T) {
 			t.Errorf("git %s: %v", line, err)
 		}
 	}
+	// Claude Code's own calls: a list of hardening settings before each.
+	harden := "-c core.fsmonitor= -c core.hooksPath=/dev/null -c core.askPass= -c protocol.ext.allow=never " +
+		"-c submodule.recurse=false -c log.showSignature=false -c format.pretty=medium -c gc.auto=0 " +
+		"-c maintenance.auto=false -c hook.pre-commit.enabled=false -c hook.post-index-change.enabled=false "
+	for _, line := range []string{"--no-optional-locks status --short --ignore-submodules=dirty", "--no-optional-locks log --oneline -n 5",
+		"config user.name", "remote", "remote get-url origin", "-C /workspace ls-files --error-unmatch -- :(icase).claude/settings.local.json"} {
+		req, err := Check(strings.Fields(harden + line))
+		if err != nil || slices.Contains(req.Args, "-c") {
+			t.Errorf("git %s: %q %v", line, req.Args, err)
+		}
+	}
 	// A commit message is free text.
 	for _, m := range []string{"- fix the /etc/hosts parser", "../x", "--amend"} {
 		if _, err := Check([]string{"commit", "-m", m}); err != nil {
@@ -50,7 +62,7 @@ func TestCheckRefuses(t *testing.T) {
 		// Programs and configuration of the agent's choosing.
 		"-c core.pager=sh status", "-c alias.x=!sh x", "--exec-path=/tmp status", "--git-dir=/tmp/x status",
 		"--work-tree=/ status", "--namespace=x status", "--bare status", "--super-prefix=x status",
-		"-P status", "--no-optional-locks status", "rev-parse --git-dir", "rev-parse --git-common-dir",
+		"-P status", "rev-parse --git-dir", "rev-parse --git-common-dir",
 		"rev-parse --absolute-git-dir", "rev-parse --resolve-git-dir x", "-p log", "--config-env=a=b status", "log --ext-diff", "show --textconv",
 		"diff --output=/var/lib/redactproxy/store.bin", "log --output=x", "commit -m x -S", "tag -s v1", "tag -v v1",
 		"commit -e", "add -p", "add -i", "add -e", "blame --contents x a.go", "config --global --list",
@@ -64,7 +76,8 @@ func TestCheckRefuses(t *testing.T) {
 		"diff a/../../x b", "add /etc/passwd", "add --pathspec-from-file=/run/secrets/api_key",
 		"checkout --pathspec-from-file=x", "log --ignore-revs-file=x", "blame --ignore-revs-file x a.go",
 		"ls-files -X /run/secrets/api_key", "ls-files --exclude-from=x", "cat-file --batch", "cat-file --textconv a",
-		"show HEAD:../x", "log -- :(top)../x", "-C /run/secrets status", "-C ../.. status", "-C sub/../.. status",
+		"show HEAD:../x", "log -- :(top)../x", "ls-files -- :(icase)../x", "ls-files -- :(icase)/etc/passwd",
+		"-c core.hooksPath=/dev/null -c core.pager=sh log", "-c hooks.x=y status", "-c core.sshCommand=sh status",
 		"status -- /abs", "hash-object /run/secrets/api_key", "apply /tmp/p", "archive HEAD", "bundle create x HEAD",
 		// The working tree: the agent reads it without redaction.
 		"checkout main", "checkout HEAD~1 -- .env", "checkout -b x main", "checkout -- a.go", "checkout .",
@@ -224,8 +237,13 @@ func TestRunStaysInTheWorkspace(t *testing.T) {
 			t.Errorf("git status in %s: %+v", dir, r)
 		}
 	}
-	if r := s.git(t, root, "-C", "link", "status"); r.Code != refused {
-		t.Errorf("-C through a link: %+v", r)
+	for _, to := range []string{"link", "/run/secrets", outside, "../..", "src/../..", filepath.Join(root, "link")} {
+		if r := s.git(t, root, "-C", to, "status"); r.Code != refused {
+			t.Errorf("-C %s: %+v", to, r)
+		}
+	}
+	if r := s.git(t, root, "-C", filepath.Join(root, "src"), "rev-parse", "--show-prefix"); r.Stdout != "src/\n" {
+		t.Errorf("an absolute -C: %+v", r)
 	}
 }
 
