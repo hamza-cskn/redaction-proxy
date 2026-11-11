@@ -191,6 +191,39 @@ func TestComposeEscapesDollar(t *testing.T) {
 	}
 }
 
+// A repository: its git runs in the proxy, on the real workspace, and the
+// agent's .git is an empty directory.
+func TestComposeGit(t *testing.T) {
+	pr := project()
+	pr.Git, pr.GitUserName, pr.GitUserEmail = true, "Me Myself", "me@example.com"
+	b, err := pr.Compose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := decoded(t, b)
+	p, a := get(m, "services", "proxy"), get(m, "services", "agent")
+	cmd := strs(get(p, "command"))
+	for _, want := range []string{"-git-listen=127.0.0.1:8081", "-git-worktree=/workspace", "-git-user-name=Me Myself", "-git-user-email=me@example.com"} {
+		if !slices.Contains(cmd, want) {
+			t.Errorf("proxy command lacks %s: %q", want, cmd)
+		}
+	}
+	if mountsOf(p)["/workspace"] != "bind:/Users/me/src/app:rw" {
+		t.Fatalf("proxy mounts %v", mountsOf(p))
+	}
+	if !slices.Equal(strs(get(a, "tmpfs")), []string{"/workspace/.git:ro,size=4k,mode=0555"}) ||
+		get(a, "environment", "REDACTPROXY_GIT_URL") != "http://127.0.0.1:8081" || get(a, "environment", "REDACTPROXY_GIT_WORKTREE") != "/workspace" {
+		t.Fatalf("agent: %v", a)
+	}
+	// Without a repository, none of it.
+	b, _ = project().Compose()
+	m = decoded(t, b)
+	if get(m, "services", "agent", "tmpfs") != nil || get(m, "services", "agent", "environment", "REDACTPROXY_GIT_URL") != nil ||
+		mountsOf(get(m, "services", "proxy"))["/workspace"] != "" {
+		t.Fatal("git settings without a repository")
+	}
+}
+
 func TestComposeWithoutSSHKeys(t *testing.T) {
 	p := project()
 	p.SSHKeys = nil

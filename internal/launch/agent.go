@@ -77,6 +77,9 @@ func AgentDockerfile(base, proxyImage, user string, gitHosts []string) string {
 		"RUN if command -v keytool >/dev/null 2>&1; then keytool -importcert -noprompt -cacerts -storepass changeit -alias redactproxy -file " + caFile + "; fi\n" +
 		"COPY --from=proxy /usr/local/bin/redactproxy /usr/local/bin/redactproxy-selftest\n" +
 		gitRun +
+		// Git in the workspace is the proxy's (gitexec.Shim); /usr/local/bin
+		// comes first on PATH.
+		"RUN ln -sf redactproxy-selftest /usr/local/bin/git\n" +
 		"ENV " + strings.Join(env, " \\\n    ") + "\n" +
 		"USER " + user + "\n"
 }

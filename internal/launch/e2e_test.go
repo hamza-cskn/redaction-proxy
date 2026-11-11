@@ -210,6 +210,15 @@ func TestEndToEnd(t *testing.T) {
 	os.MkdirAll(ws, 0o755)
 	os.WriteFile(filepath.Join(ws, ".env"), []byte("GITHUB_TOKEN="+token+"\n"), 0o644)
 	os.WriteFile(filepath.Join(ws, "README.md"), []byte("hello\n"), 0o644)
+	// A repository with a tracked secret file: the agent gets no .git, and
+	// its git runs in the proxy.
+	tracked := testkit.GitHub(4343)
+	os.MkdirAll(filepath.Join(ws, "config"), 0o755)
+	os.WriteFile(filepath.Join(ws, "config", "secrets.yaml"), []byte("token: "+tracked+"\n"), 0o644)
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"config", "user.name", "E2E Host"}, {"config", "user.email", "host@example.com"},
+		{"add", "README.md", "config"}, {"commit", "-q", "-m", "init"}} {
+		e.must("git", append([]string{"-C", ws}, args...)...)
+	}
 	_, sshKey, _ := ed25519.GenerateKey(rand.Reader)
 	blk, _ := ssh.MarshalPrivateKey(sshKey, "")
 	sshKeyFile := filepath.Join(e.dir, "id_e2e")
@@ -322,9 +331,53 @@ func TestEndToEnd(t *testing.T) {
 	})
 
 	t.Run("git over ssh goes over https", func(t *testing.T) {
-		e.agent("git", "ls-remote", "git@echo.test:team/repo.git") // echo.test is no git server; the request is what counts
+		// Outside the workspace git is the container's own. echo.test is no
+		// git server; the request is what counts.
+		e.agent("sh", "-c", "cd /tmp && git ls-remote git@echo.test:team/repo.git")
 		if seen := e.logs("echo"); !strings.Contains(seen, "PATH /team/repo.git/info/refs?service=git-upload-pack") {
 			t.Fatalf("git didn't go to echo.test over HTTPS:\n%s", seen)
+		}
+	})
+
+	t.Run("git", func(t *testing.T) {
+		if out, err := e.agent("ls", "-A", "/workspace/.git"); err != nil || out != "" {
+			t.Fatalf("the agent sees .git: %q (%v)", out, err)
+		}
+		// The tracked secret file is a marker copy, and git shows the same.
+		file, err := e.agent("cat", "/workspace/config/secrets.yaml")
+		if err != nil || strings.Contains(file, tracked) || !marker.Pattern.MatchString(file) {
+			t.Fatalf("agent sees the tracked secret file as %q (%v)", file, err)
+		}
+		for _, args := range [][]string{{"show", "HEAD:config/secrets.yaml"}, {"log", "-p"}} {
+			out, err := e.agent(append([]string{"git"}, args...)...)
+			if err != nil || strings.Contains(out, tracked) || !strings.Contains(out, strings.TrimSpace(strings.TrimPrefix(file, "token: "))) {
+				t.Fatalf("git %v: %q (%v)", args, out, err)
+			}
+		}
+		// For git the file is unchanged: it runs on the real one.
+		if out, err := e.agent("git", "status", "--porcelain", "--untracked-files=no"); err != nil || out != "" {
+			t.Fatalf("git status: %q (%v)", out, err)
+		}
+		if out, err := e.agent("sh", "-c", "echo more >> README.md && git add README.md && git commit -q -m 'from the agent' && git log -1 --format='%an|%s'"); err != nil || strings.TrimSpace(out) != "E2E Host|from the agent" {
+			t.Fatalf("commit: %q (%v)", out, err)
+		}
+		if got := strings.TrimSpace(e.must("git", "-C", ws, "log", "-1", "--format=%s")); got != "from the agent" {
+			t.Fatalf("the host's repository has %q", got)
+		}
+		if b, _ := os.ReadFile(filepath.Join(ws, "config", "secrets.yaml")); !strings.Contains(string(b), tracked) {
+			t.Fatal("the tracked secret file was changed")
+		}
+		// Nothing that runs a program, reads the proxy's files, writes the
+		// working tree or reaches a remote.
+		for _, cmd := range []string{"git -c core.pager=id log", "git diff /run/secrets/api_key /dev/null", "git commit -F /run/secrets/api_key",
+			"git checkout HEAD -- config/secrets.yaml", "git mv config/secrets.yaml notes.txt", "git stash", "git push"} {
+			out, err := e.agent("sh", "-c", cmd)
+			if err == nil || !strings.Contains(out, "fatal: ") || strings.Contains(out, "e2e-real-api-key") || strings.Contains(out, tracked) {
+				t.Errorf("%s: %q (%v)", cmd, out, err)
+			}
+		}
+		if out, err := e.agent("sh", "-c", "cd /tmp && git init -q scratch && git -C scratch status --short"); err != nil {
+			t.Fatalf("git outside the workspace: %q (%v)", out, err)
 		}
 	})
 
@@ -363,7 +416,7 @@ func TestEndToEnd(t *testing.T) {
 				t.Fatalf("proxy log lacks %q:\n%s", want, all)
 			}
 		}
-		testkit.AssertNoLeak(t, all, "proxy log", token, "e2e-real-api-key")
+		testkit.AssertNoLeak(t, all, "proxy log", token, tracked, "e2e-real-api-key")
 	})
 
 	// Claude Code itself, when the agent image has it: a prompt with a token
