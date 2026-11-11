@@ -51,6 +51,8 @@ class H(http.server.BaseHTTPRequestHandler):
         print('PATH ' + self.path, flush=True)
         print('BODY ' + b.decode(errors='replace'), flush=True)
         print('KEY ' + str(self.headers.get('x-api-key')), flush=True)
+        print('AUTH ' + str(self.headers.get('authorization')), flush=True)
+        print('BETA ' + str(self.headers.get('anthropic-beta')), flush=True)
         try:
             req = json.loads(b)
         except Exception:
@@ -267,8 +269,16 @@ func TestEndToEnd(t *testing.T) {
 		}
 	})
 
-	// The launcher, for real: only the keychain is in memory.
-	keys := &memKeychain{items: map[string]string{APIKeyAccount: "e2e-real-api-key"}}
+	// The launcher, for real: only the keychain is in memory. With
+	// REDACTPROXY_E2E_SUBSCRIPTION it holds a subscription's token and no
+	// API key.
+	const realKey, realToken = "e2e-real-api-key", "e2e-real-oauth-token"
+	keys := &memKeychain{items: map[string]string{APIKeyAccount: realKey}}
+	sent, secretFile := "KEY "+realKey, "/run/secrets/api_key"
+	if os.Getenv("REDACTPROXY_E2E_SUBSCRIPTION") != "" {
+		keys = &memKeychain{items: map[string]string{OAuthAccount: realToken}}
+		sent, secretFile = "AUTH Bearer "+realToken, "/run/secrets/oauth_token"
+	}
 	var progress bytes.Buffer
 	running, err := Launch(ctx, cfg, Deps{Keychain: keys, Run: Exec, Log: &progress})
 	if err != nil {
@@ -292,9 +302,9 @@ func TestEndToEnd(t *testing.T) {
 			t.Fatalf("only %d checks ran: %+v", len(running.Results), running.Results)
 		}
 		// The canary reached the fake Anthropic as a marker, with the real
-		// API key the proxy holds.
+		// credential the proxy holds.
 		up := e.logs("anthropic")
-		if canary == "" || strings.Contains(up, canary) || !strings.Contains(up, "__redacted_token_") || !strings.Contains(up, "KEY e2e-real-api-key") {
+		if canary == "" || strings.Contains(up, canary) || !strings.Contains(up, "__redacted_token_") || !strings.Contains(up, sent) {
 			t.Fatalf("canary %q; upstream saw:\n%s", canary, up)
 		}
 	})
@@ -370,10 +380,10 @@ func TestEndToEnd(t *testing.T) {
 		}
 		// Nothing that runs a program, reads the proxy's files, writes the
 		// working tree or reaches a remote.
-		for _, cmd := range []string{"git -c core.pager=id log", "git diff /run/secrets/api_key /dev/null", "git commit -F /run/secrets/api_key",
+		for _, cmd := range []string{"git -c core.pager=id log", "git diff " + secretFile + " /dev/null", "git commit -F " + secretFile,
 			"git checkout HEAD -- config/secrets.yaml", "git mv config/secrets.yaml notes.txt", "git stash", "git push"} {
 			out, err := e.agent("sh", "-c", cmd)
-			if err == nil || !strings.Contains(out, "fatal: ") || strings.Contains(out, "e2e-real-api-key") || strings.Contains(out, tracked) {
+			if err == nil || !strings.Contains(out, "fatal: ") || strings.Contains(out, realKey) || strings.Contains(out, realToken) || strings.Contains(out, tracked) {
 				t.Errorf("%s: %q (%v)", cmd, out, err)
 			}
 		}
@@ -502,7 +512,7 @@ print(socket.getaddrinfo("echo.test", 443, socket.AF_INET)[0][4][0])
 				t.Fatalf("proxy log lacks %q:\n%s", want, all)
 			}
 		}
-		testkit.AssertNoLeak(t, all, "proxy log", token, tracked, "e2e-real-api-key")
+		testkit.AssertNoLeak(t, all, "proxy log", token, tracked, realKey, realToken)
 	})
 
 	// Claude Code itself, when the agent image has it: a prompt with a token
@@ -519,6 +529,11 @@ print(socket.getaddrinfo("echo.test", 443, socket.AF_INET)[0][4][0])
 		up := e.logs("anthropic")
 		if strings.Contains(up, secret) || !strings.Contains(up, "__redacted_token_") || !strings.Contains(up, "PATH /v1/messages") {
 			t.Fatalf("upstream saw:\n%s", up)
+		}
+		// Every request carried the proxy's credential, never the agent's
+		// dummy.
+		if strings.Contains(up, "redactproxy-dummy") || strings.Count(up, sent+"\n") != strings.Count(up, "PATH ") {
+			t.Fatalf("credentials upstream:\n%s", up)
 		}
 	})
 
