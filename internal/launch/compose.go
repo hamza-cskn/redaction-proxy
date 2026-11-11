@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -22,6 +23,7 @@ type Project struct {
 	ProxyImage  string
 	AgentImage  string            // with the proxy CA installed (§12)
 	StateDir    string            // host directory for the store and the CA
+	UID, GID    int               // the state directory's owner: the proxy runs as this user
 	PolicyFile  string            // host path of the gateway policy (JSON)
 	Workspace   string            // host path, mounted at /workspace
 	Overlay     map[string]string // workspace-relative path → scrubbed copy on the host (§9)
@@ -125,14 +127,19 @@ func (p Project) Compose() ([]byte, error) {
 			"-store-key-file=/run/secrets/store_key", "-api-key-file=/run/secrets/api_key",
 			"-container-id=" + p.ContainerID, "-upstream=" + upstream,
 		},
-		CapDrop:     []string{"ALL"},
-		CapAdd:      []string{"NET_ADMIN"}, // iptables and SO_MARK (§3.1)
+		CapDrop: []string{"ALL"},
+		// NET_ADMIN: iptables and SO_MARK (§3.1). SETUID and SETGID: the
+		// image's entrypoint leaves root for the launcher's user, who owns
+		// the state directory, and keeps only NET_ADMIN.
+		CapAdd:      []string{"NET_ADMIN", "SETUID", "SETGID"},
+		Environment: map[string]string{"REDACTPROXY_UID": strconv.Itoa(p.UID), "REDACTPROXY_GID": strconv.Itoa(p.GID)},
 		SecurityOpt: []string{"no-new-privileges:true"},
 		Volumes: []mount{
 			{Type: "bind", Source: p.StateDir, Target: stateMount},
 			{Type: "bind", Source: p.PolicyFile, Target: policyMount, ReadOnly: true},
 		},
-		Tmpfs:   []string{path.Dir(readyFile)},
+		// Readable by all: the health check runs as root without DAC_OVERRIDE.
+		Tmpfs:   []string{fmt.Sprintf("%s:uid=%d,gid=%d,mode=0755", path.Dir(readyFile), p.UID, p.GID)},
 		Secrets: []secretRef{{"store_key", "store_key"}, {"api_key", "api_key"}},
 		Healthcheck: &healthcheck{
 			Test:     []string{"CMD", "/usr/local/bin/redactproxy", "health", readyFile},
@@ -224,6 +231,9 @@ func (p Project) check() error {
 	}
 	if p.ProxyImage == "" || p.AgentImage == "" {
 		return errors.New("launch: both images are required")
+	}
+	if p.UID < 0 || p.GID < 0 {
+		return errors.New("launch: invalid user or group ID")
 	}
 	for name, v := range map[string]string{"state dir": p.StateDir, "policy file": p.PolicyFile, "workspace": p.Workspace} {
 		if !filepath.IsAbs(v) {

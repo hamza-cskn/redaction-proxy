@@ -116,7 +116,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	}
 	compose, err := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, AgentImage: agentImage,
-		StateDir: cfg.StateDir, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
+		StateDir: cfg.StateDir, UID: os.Getuid(), GID: os.Getgid(), PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Overlay: sc.overlay, Files: sc.files, AgentEnv: sc.env, SSHKeys: cfg.SSHKeys, Upstream: cfg.Upstream, UpstreamCA: cfg.UpstreamCA,
 	}.Compose()
 	if err != nil {
