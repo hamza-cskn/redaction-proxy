@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,6 +44,7 @@ type fakeDocker struct {
 	running    bool
 	results    []selftest.Result // what the self-test prints
 	failExit   bool              // the self-test exits non-zero
+	failRoutes bool              // the route helper fails
 	proxyLog   string            // "" → a log showing the canary's redaction
 	ca         string            // the CA the agent image was built with
 	dockerfile string            // the agent layer
@@ -67,6 +69,11 @@ func (f *fakeDocker) run(_ context.Context, _ io.Reader, env []string, name stri
 		return nil, nil
 	case strings.Contains(cmd, " up -d "):
 		f.upEnv = env
+		return nil, nil
+	case strings.Contains(cmd, " run --rm --no-deps -T routes"):
+		if f.failRoutes {
+			return []byte("firewall: ip route del: Operation not permitted"), errors.New("exit status 1")
+		}
 		return nil, nil
 	case strings.Contains(cmd, " exec -T agent redactproxy-selftest selftest"):
 		var b bytes.Buffer
@@ -233,6 +240,32 @@ func TestLaunchRefusesWhenRunning(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(w.cfg.StateDir, "store.bin")); err == nil {
 		t.Fatal("the store was written while another proxy owns it")
+	}
+}
+
+// The agent's routes are set once the containers are up and before anything
+// runs in the agent; if that fails, the sandbox stops (fail closed).
+func TestLaunchRoutes(t *testing.T) {
+	w := newLaunchWorld(t)
+	if _, err := w.launch(); err != nil {
+		t.Fatal(err)
+	}
+	index := func(sub string) int {
+		return slices.IndexFunc(w.docker.calls, func(c string) bool { return strings.Contains(c, sub) })
+	}
+	up, routes, selftest := index(" up -d "), index(" run --rm --no-deps -T routes"), index(" exec -T agent ")
+	if up < 0 || routes < up || selftest < routes {
+		t.Fatalf("order: up %d, routes %d, self-test %d: %q", up, routes, selftest, w.docker.calls)
+	}
+	if b, err := os.ReadFile(filepath.Join(w.cfg.StateDir, "resolv.conf")); err != nil || string(b) != ResolvConf {
+		t.Fatalf("the agent's resolv.conf: %q %v", b, err)
+	}
+
+	w = newLaunchWorld(t)
+	w.docker.failRoutes = true
+	_, err := w.launch()
+	if err == nil || !strings.Contains(err.Error(), "Operation not permitted") || !w.called(" down ") || w.called(" exec -T agent ") {
+		t.Fatalf("err %v, calls %q", err, w.docker.calls)
 	}
 }
 

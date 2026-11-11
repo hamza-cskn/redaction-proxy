@@ -1,7 +1,7 @@
 // Package launch starts a sandbox (design §3): a proxy container and an
-// agent container sharing the proxy's network namespace. Compose is given a
-// generated file; the keys reach the proxy through the launcher's
-// environment, never through a file on the host.
+// agent container whose only network leads to the proxy (docs/network.md).
+// Compose is given a generated file; the keys reach the proxy through the
+// launcher's environment, never through a file on the host.
 package launch
 
 import (
@@ -42,11 +42,18 @@ type Project struct {
 
 // Fixed in-container layout.
 const (
-	Mark         = 679 // SO_MARK of the proxy's own traffic
-	LLMAddr      = "127.0.0.1:8080"
-	DNSAddr      = "127.0.0.1:5353"
-	GatewayAddr  = "127.0.0.1:15001"
-	GitAddr      = "127.0.0.1:8081"
+	// ServiceAddr is where the agent finds the proxy's own endpoints. Every
+	// packet of the agent's reaches the proxy, so the address only has to
+	// be one no real host has: it is from a range reserved for
+	// documentation (192.0.2.0/24, RFC 5737).
+	ServiceAddr = "192.0.2.1"
+	// ResolvConf is the agent's /etc/resolv.conf: the sinkhole.
+	ResolvConf   = "nameserver " + ServiceAddr + "\n"
+	resolvFile   = "resolv.conf" // in the state directory
+	llmPort      = 8080
+	gitPort      = 8081
+	dnsPort      = 5353
+	gatewayPort  = 15001
 	readyFile    = "/run/redactproxy/ready"
 	sshDir       = "/run/redactproxy-ssh"
 	sshSocket    = sshDir + "/agent.sock"
@@ -64,14 +71,23 @@ const (
 type compose struct {
 	Name     string              `json:"name"`
 	Services map[string]service  `json:"services"`
+	Networks map[string]network  `json:"networks"`
 	Secrets  map[string]secret   `json:"secrets,omitempty"`
 	Volumes  map[string]struct{} `json:"volumes,omitempty"`
+}
+
+type network struct {
+	Driver   string `json:"driver"`
+	Internal bool   `json:"internal"`
 }
 
 type service struct {
 	Image       string                       `json:"image"`
 	Command     []string                     `json:"command,omitempty"`
+	Profiles    []string                     `json:"profiles,omitempty"`
+	Networks    []string                     `json:"networks,omitempty"`
 	NetworkMode string                       `json:"network_mode,omitempty"`
+	Sysctls     map[string]string            `json:"sysctls,omitempty"`
 	DependsOn   map[string]map[string]string `json:"depends_on,omitempty"`
 	CapDrop     []string                     `json:"cap_drop"`
 	CapAdd      []string                     `json:"cap_add,omitempty"`
@@ -125,21 +141,38 @@ func (p Project) Compose() ([]byte, error) {
 	if upstream == "" {
 		upstream = "https://api.anthropic.com"
 	}
+	// The proxy's endpoints the agent reaches at ServiceAddr.
+	ports := []int{llmPort}
+	if p.Git {
+		ports = append(ports, gitPort)
+	}
+	firewall := "-service=" + ServiceAddr
+	for _, port := range ports {
+		firewall += fmt.Sprintf(" -port=%d", port)
+	}
+	firewall += fmt.Sprintf(" -dns-port=%d -gateway-port=%d", dnsPort, gatewayPort)
 	proxy := service{
 		Image: p.ProxyImage,
+		// On every address: the firewall rules say who reaches a listener.
 		Command: []string{
-			"-listen=" + LLMAddr, "-dns-listen=" + DNSAddr, "-gateway-listen=" + GatewayAddr,
-			"-firewall", fmt.Sprintf("-mark=%d", Mark), "-ready-file=" + readyFile,
+			fmt.Sprintf("-listen=:%d", llmPort), fmt.Sprintf("-dns-listen=:%d", dnsPort), fmt.Sprintf("-gateway-listen=:%d", gatewayPort),
+			"-ready-file=" + readyFile,
 			"-policy-file=" + policyMount, "-store=" + stateMount + "/store.bin", "-ca-file=" + stateMount + "/ca.bin",
 			"-store-key-file=/run/secrets/store_key", "-api-key-file=/run/secrets/api_key",
 			"-container-id=" + p.ContainerID, "-upstream=" + upstream,
 		},
+		Networks: []string{"sandbox", "default"},
+		// The proxy is no router: nothing of the agent's passes through it
+		// unseen, even if the rules are gone.
+		Sysctls: map[string]string{"net.ipv4.ip_forward": "0"},
 		CapDrop: []string{"ALL"},
-		// NET_ADMIN: iptables and SO_MARK (§3.1). SETUID and SETGID: the
-		// image's entrypoint leaves root for the launcher's user, who owns
-		// the state directory, and keeps only NET_ADMIN.
-		CapAdd:      []string{"NET_ADMIN", "SETUID", "SETGID"},
-		Environment: map[string]string{"REDACTPROXY_UID": strconv.Itoa(p.UID), "REDACTPROXY_GID": strconv.Itoa(p.GID)},
+		// For the image's entrypoint only. NET_ADMIN: it installs the
+		// firewall rules (REDACTPROXY_FIREWALL holds their flags). SETUID
+		// and SETGID: it then leaves root for the launcher's user, who owns
+		// the state directory, and keeps no capability.
+		CapAdd: []string{"NET_ADMIN", "SETUID", "SETGID"},
+		Environment: map[string]string{"REDACTPROXY_UID": strconv.Itoa(p.UID), "REDACTPROXY_GID": strconv.Itoa(p.GID),
+			"REDACTPROXY_FIREWALL": firewall},
 		SecurityOpt: []string{"no-new-privileges:true"},
 		Volumes: []mount{
 			{Type: "bind", Source: p.StateDir, Target: stateMount},
@@ -161,29 +194,32 @@ func (p Project) Compose() ([]byte, error) {
 	}
 
 	env := map[string]string{
-		"ANTHROPIC_BASE_URL":                       "http://" + LLMAddr,
+		"ANTHROPIC_BASE_URL":                       fmt.Sprintf("http://%s:%d", ServiceAddr, llmPort),
 		"ANTHROPIC_API_KEY":                        dummyAPIKey,
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 	}
 	agent := service{
 		Image:       p.AgentImage,
 		Command:     []string{"sleep", "infinity"},
-		NetworkMode: "service:proxy",
+		Networks:    []string{"sandbox"},
 		DependsOn:   map[string]map[string]string{"proxy": {"condition": "service_healthy"}},
 		CapDrop:     []string{"ALL"},
 		SecurityOpt: []string{"no-new-privileges:true"},
-		Volumes:     []mount{{Type: "bind", Source: p.Workspace, Target: workspaceDir}},
-		Labels:      label,
-		WorkingDir:  workspaceDir,
-		Init:        true,
+		Volumes: []mount{
+			{Type: "bind", Source: p.Workspace, Target: workspaceDir},
+			{Type: "bind", Source: filepath.Join(p.StateDir, resolvFile), Target: "/etc/resolv.conf", ReadOnly: true},
+		},
+		Labels:     label,
+		WorkingDir: workspaceDir,
+		Init:       true,
 	}
 	if p.Git {
-		proxy.Command = append(proxy.Command, "-git-listen="+GitAddr, "-git-worktree="+workspaceDir,
+		proxy.Command = append(proxy.Command, fmt.Sprintf("-git-listen=:%d", gitPort), "-git-worktree="+workspaceDir,
 			"-git-user-name="+p.GitUserName, "-git-user-email="+p.GitUserEmail)
 		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.Workspace, Target: workspaceDir})
 		// An empty directory hides the repository from the agent.
 		agent.Tmpfs = []string{workspaceDir + "/.git:ro,size=4k,mode=0555"}
-		env[gitexec.URLEnv], env[gitexec.WorkTreeEnv] = "http://"+GitAddr, workspaceDir
+		env[gitexec.URLEnv], env[gitexec.WorkTreeEnv] = fmt.Sprintf("http://%s:%d", ServiceAddr, gitPort), workspaceDir
 	}
 	rels := make([]string, 0, len(p.Overlay))
 	for rel := range p.Overlay {
@@ -226,9 +262,28 @@ func (p Project) Compose() ([]byte, error) {
 	}
 	agent.Environment = env
 
+	// The route helper: once, in the agent's network namespace, it sends
+	// everything to the proxy. It has NET_ADMIN there; the agent never does,
+	// so the routes stay. "up" leaves it out (the profile): the launcher
+	// runs it and sees it finish.
+	routes := service{
+		Image:       p.ProxyImage,
+		Command:     []string{"routes"},
+		Profiles:    []string{"routes"},
+		NetworkMode: "service:agent",
+		CapDrop:     []string{"ALL"},
+		CapAdd:      []string{"NET_ADMIN"},
+		SecurityOpt: []string{"no-new-privileges:true"},
+		Labels:      label,
+	}
+
 	b, err := json.MarshalIndent(compose{
 		Name:     p.Name,
-		Services: map[string]service{"proxy": proxy, "agent": agent},
+		Services: map[string]service{"proxy": proxy, "agent": agent, "routes": routes},
+		// The agent's network has no gateway and no way to the host. A
+		// macvlan network, not a bridge: on a bridge the host drops packets
+		// for addresses outside the network before they reach the proxy.
+		Networks: map[string]network{"sandbox": {Driver: "macvlan", Internal: true}},
 		Secrets:  secrets,
 		Volumes:  volumes,
 	}, "", "  ")

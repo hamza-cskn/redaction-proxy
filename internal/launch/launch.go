@@ -61,8 +61,9 @@ const (
 )
 
 // Launch starts the sandbox (§3): keys from the keychain, the pre-session
-// scrub (§9), the agent image with the CA (§12), both containers, and the
-// self-test. A failed self-test stops the containers again.
+// scrub (§9), the agent image with the CA (§12), both containers, the
+// agent's routes, and the self-test. A failed self-test stops the containers
+// again.
 func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	policy, err := cfg.check()
 	if err != nil {
@@ -133,6 +134,9 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err := os.WriteFile(file, compose, 0o600); err != nil {
 		return nil, err
 	}
+	if err := os.WriteFile(filepath.Join(cfg.StateDir, resolvFile), []byte(ResolvConf), 0o644); err != nil {
+		return nil, err
+	}
 	dc.files = append([]string{file}, cfg.Extra...)
 	fmt.Fprintf(d.Log, "starting %s\n", project)
 	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), APIKeyEnv + "=" + apiKey}
@@ -141,6 +145,12 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "20", "proxy")
 		dc.down()
 		return nil, fmt.Errorf("launch: starting the containers: %v: %s\nproxy log:\n%s", err, out, log)
+	}
+	// Nothing runs in the agent container yet. Its routes first: everything
+	// goes to the proxy (docs/network.md).
+	if out, err := dc.compose(ctx, nil, "run", "--rm", "--no-deps", "-T", "routes"); err != nil {
+		dc.down()
+		return nil, fmt.Errorf("launch: setting the agent's routes: %v: %s", err, out)
 	}
 	results, err := dc.selftest(ctx, cfg.AllowedURL)
 	if err != nil {
