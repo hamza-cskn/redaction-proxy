@@ -58,8 +58,7 @@ type addrs struct {
 	llm, dns, gateway string
 	sshAgent          string // a socket file path
 	git               string
-	firewall          *firewall.Config // rules to install before serving (§3.1)
-	ready             string           // file written once the proxy serves
+	ready             string // file written once the proxy serves
 }
 
 func run(log *slog.Logger, args []string) error {
@@ -87,6 +86,12 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "selftest" {
 		return selftestCmd(args[1:], os.Getenv, os.Stdout, selftest.Run)
+	}
+	if len(args) > 0 && args[0] == "firewall" {
+		return firewallCmd(log, args[1:], runCommand, os.ReadFile)
+	}
+	if len(args) > 0 && args[0] == "routes" {
+		return routesCmd(args[1:], dockerLookup, runCommand)
 	}
 	cfg, at, err := parse(log, args)
 	if err != nil {
@@ -119,12 +124,6 @@ func run(log *slog.Logger, args []string) error {
 			return err
 		}
 	}
-	if at.firewall != nil {
-		if err := firewall.Apply(*at.firewall, runCommand); err != nil {
-			return err
-		}
-		log.Info("firewall rules in force", "mark", at.firewall.Mark)
-	}
 	if at.ready != "" {
 		cfg.Ready = func() {
 			if err := os.WriteFile(at.ready, nil, 0o644); err != nil {
@@ -145,7 +144,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	var (
 		listen       = fs.String("listen", "127.0.0.1:8080", "address of the LLM endpoint (the target of ANTHROPIC_BASE_URL)")
 		dnsListen    = fs.String("dns-listen", "", "address of the DNS sinkhole, UDP and TCP; empty disables it")
-		gwListen     = fs.String("gateway-listen", "", "address iptables redirects the agent's outbound TCP to; empty disables the gateway")
+		gwListen     = fs.String("gateway-listen", "", "address the firewall redirects the agent's outbound TCP to; empty disables the gateway")
 		policyFile   = fs.String("policy-file", "", "JSON gateway policy: mode, allow, passthrough (required with -gateway-listen)")
 		caFile       = fs.String("ca-file", "/var/lib/redactproxy/ca.bin", "the proxy CA, encrypted with the store key; created on first start")
 		caCertOut    = fs.String("ca-cert-out", "", "where to write the CA certificate (PEM) for the agent's trust stores")
@@ -156,11 +155,9 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		containerID  = fs.String("container-id", "", "launcher-assigned ID of the agent container")
 		declaredFile = fs.String("declared-file", "", "optional JSON array of declared secrets (exact strings)")
 		domains      = fs.String("declared-domains", "", "comma-separated domains whose names are secrets")
-		mark         = fs.Int("mark", 0, "packet mark (SO_MARK) for the proxy's own connections; Linux only")
 		dumpLimit    = fs.Int("dump-limit", 50, "personal-data values per tool result before it is withheld")
 		sshSocket    = fs.String("ssh-agent-socket", "", "path of the ssh-agent socket file shared with the agent container; empty disables it")
 		sshKeyFiles  stringList
-		useFirewall  = fs.Bool("firewall", false, "install the iptables rules of the shared network namespace at start (Linux, needs NET_ADMIN)")
 		readyFile    = fs.String("ready-file", "", "file written once the proxy serves; the container's health check looks for it")
 		upstreamCA   = fs.String("upstream-ca-file", "", "PEM certificates trusted for allowlisted hosts besides the system roots (private CAs)")
 	)
@@ -217,19 +214,15 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	if cfg.Upstream, err = url.Parse(*upstream); err != nil || cfg.Upstream.Scheme == "" || cfg.Upstream.Host == "" {
 		return app.Config{}, addrs{}, errors.New("invalid -upstream URL")
 	}
-	dialer, err := netutil.Dialer(*mark)
-	if err != nil {
-		return app.Config{}, addrs{}, err
-	}
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	if *gwListen != "" {
 		if cfg.Policy, err = readPolicy(*policyFile); err != nil {
 			return app.Config{}, addrs{}, err
 		}
-		// The proxy's own lookups and connections carry the mark, so they
-		// leave the namespace instead of being redirected to itself (§3.1).
-		res := &net.Resolver{PreferGo: true, Dial: dialer.DialContext}
+		// The proxy's own lookups and connections aren't redirected: the
+		// rules match what arrives from the agent (docs/network.md).
 		cfg.Resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return res.LookupNetIP(ctx, "ip", host)
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		}
 		cfg.Dial = dialer.DialContext
 		cfg.OrigDst = netutil.OriginalDst
@@ -251,18 +244,6 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	}
 	if *gitListen != "" {
 		cfg.Git = &gitexec.Config{WorkTree: *gitWorkTree, UserName: *gitName, UserEmail: *gitEmail}
-		// Git gets none of the proxy's capabilities (NET_ADMIN, kept for
-		// iptables and SO_MARK).
-		if _, err := exec.LookPath("setpriv"); err == nil && runtime.GOOS == "linux" {
-			cfg.Git.Wrap = []string{"setpriv", "--inh-caps=-all", "--ambient-caps=-all"}
-		}
-	}
-	if *useFirewall {
-		fw, err := firewallConfig(uint32(*mark), *dnsListen, *gwListen)
-		if err != nil {
-			return app.Config{}, addrs{}, err
-		}
-		at.firewall = &fw
 	}
 	cfg.Client = &http.Client{Transport: &http.Transport{
 		DialContext:           dialer.DialContext,
@@ -275,29 +256,86 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	return cfg, at, nil
 }
 
-// firewallConfig: the rules redirect to 127.0.0.1, so the sinkhole and the
-// gateway listen there and nowhere else.
-func firewallConfig(mark uint32, dns, gw string) (firewall.Config, error) {
-	if mark == 0 {
-		return firewall.Config{}, errors.New("-firewall needs -mark")
-	}
-	port := func(flagName, addr string) (uint16, error) {
-		host, p, err := net.SplitHostPort(addr)
-		n, perr := strconv.ParseUint(p, 10, 16)
-		if err != nil || perr != nil || n == 0 || host != "127.0.0.1" {
-			return 0, fmt.Errorf("-firewall needs -%s on 127.0.0.1 with a port", flagName)
+// firewallCmd installs the rules of the proxy's network namespace
+// (docs/network.md). The image's entrypoint runs it as root with NET_ADMIN,
+// before the proxy, which then runs as the launcher's user with no
+// capabilities.
+func firewallCmd(log *slog.Logger, args []string, run firewall.Runner, readFile func(string) ([]byte, error)) error {
+	fs := flag.NewFlagSet("firewall", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var c firewall.Config
+	port := func(dst *uint16) func(string) error {
+		return func(v string) error {
+			n, err := strconv.ParseUint(v, 10, 16)
+			*dst = uint16(n)
+			return err
 		}
-		return uint16(n), nil
 	}
-	d, err := port("dns-listen", dns)
+	fs.Func("service", "the reserved address the agent dials for the proxy's own endpoints", func(v string) (err error) {
+		c.Service, err = netip.ParseAddr(v)
+		return err
+	})
+	fs.Func("port", "a port of the proxy's own endpoints (repeatable)", func(v string) error {
+		var p uint16
+		err := port(&p)(v)
+		c.Ports = append(c.Ports, p)
+		return err
+	})
+	fs.Func("dns-port", "the DNS sinkhole's port", port(&c.DNSPort))
+	fs.Func("gateway-port", "the gateway's port", port(&c.GatewayPort))
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	// The launcher's compose file turns forwarding off, which holds even
+	// when the rules are gone: the proxy is no router for the agent.
+	if b, err := readFile("/proc/sys/net/ipv4/ip_forward"); err != nil || strings.TrimSpace(string(b)) != "0" {
+		return errors.New("firewall: IPv4 forwarding is on in the proxy's namespace (net.ipv4.ip_forward must be 0)")
+	}
+	out, err := run("", "ip", "-4", "route", "show")
 	if err != nil {
-		return firewall.Config{}, err
+		return fmt.Errorf("firewall: ip route show: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	g, err := port("gateway-listen", gw)
+	if c.Interface, err = firewall.AgentInterface(string(out)); err != nil {
+		return err
+	}
+	if err := firewall.Apply(c, run); err != nil {
+		return err
+	}
+	log.Info("firewall rules in force", "interface", c.Interface)
+	return nil
+}
+
+// routesCmd sets the routes of the agent's network namespace: everything
+// goes to the proxy (docs/network.md). The launcher runs it once the agent
+// container is up, in a container that shares the agent's namespace and has
+// NET_ADMIN, which the agent never has.
+func routesCmd(args []string, lookup func(context.Context, string) ([]netip.Addr, error), run firewall.Runner) error {
+	fs := flag.NewFlagSet("routes", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	name := fs.String("proxy", "proxy", "the proxy container's name on the sandbox network")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	addrs, err := lookup(ctx, *name)
 	if err != nil {
-		return firewall.Config{}, err
+		return fmt.Errorf("routes: looking up %s: %w", *name, err)
 	}
-	return firewall.Config{Mark: mark, DNSPort: d, GatewayPort: g}, nil
+	if len(addrs) != 1 {
+		return fmt.Errorf("routes: %s has %d addresses on the agent's network, want one", *name, len(addrs))
+	}
+	return firewall.Routes(addrs[0], run)
+}
+
+// dockerLookup asks Docker's own resolver, which knows the containers of the
+// agent's network by name. The agent's resolv.conf names the sinkhole.
+func dockerLookup(ctx context.Context, name string) ([]netip.Addr, error) {
+	res := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, "127.0.0.11:53")
+	}}
+	return res.LookupNetIP(ctx, "ip4", name)
 }
 
 // readRoots returns the system roots plus the certificates in path.
@@ -316,7 +354,7 @@ func readRoots(path string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// runCommand runs a tool with stdin (the firewall's iptables commands).
+// runCommand runs a tool with stdin (the firewall's iptables and ip commands).
 func runCommand(stdin, name string, args ...string) ([]byte, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Stdin = strings.NewReader(stdin)

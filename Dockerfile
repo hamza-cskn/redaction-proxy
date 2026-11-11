@@ -1,8 +1,9 @@
-# The proxy image. It installs the iptables rules of the namespace it
-# shares with the agent (-firewall), so it carries iptables. Under the
-# launcher it starts as root with NET_ADMIN, SETUID and SETGID and the
-# entrypoint goes on as the launcher's user with only NET_ADMIN. Git is
-# for the agent's git commands, which run here (internal/gitexec).
+# The proxy image. It installs the iptables rules of its own network
+# namespace and the routes of the agent's (docs/network.md), so it carries
+# iptables. Under the launcher it starts as root with NET_ADMIN, SETUID and
+# SETGID, and the entrypoint goes on as the launcher's user with no
+# capabilities. Git is for the agent's git commands, which run here
+# (internal/gitexec).
 FROM golang:1.26.4-alpine3.22 AS build
 WORKDIR /src
 COPY go.mod go.sum ./

@@ -6,14 +6,15 @@ build:
 test:
 	go test ./...
 
-# The test suite on Linux, in a container: SO_MARK and SO_ORIGINAL_DST only
-# exist there.
+# The test suite on Linux, in a container: SO_ORIGINAL_DST and the firewall
+# only exist there.
 test-linux:
 	docker build -q -t redactproxy-test -f deploy/test.Dockerfile deploy
 	docker run --rm -v "$$(go env GOMODCACHE)":/go/pkg/mod:ro -v "$$PWD":/src:ro -w /src redactproxy-test go test ./...
-	# The firewall and packet-mark tests change the container's own network
-	# namespace: root with NET_ADMIN, in a throwaway container.
-	docker run --rm --cap-add NET_ADMIN -u root -e GOCACHE=/tmp/gocache -v "$$(go env GOMODCACHE)":/go/pkg/mod:ro -v "$$PWD":/src:ro -w /src redactproxy-test go test ./internal/firewall/ ./internal/netutil/
+	# The firewall test changes the container's own network namespace and
+	# makes two more: root with NET_ADMIN and SYS_ADMIN, in a throwaway
+	# container.
+	docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN -u root -e GOCACHE=/tmp/gocache -v "$$(go env GOMODCACHE)":/go/pkg/mod:ro -v "$$PWD":/src:ro -w /src redactproxy-test go test -count=1 ./internal/firewall/
 
 # The Docker end-to-end test: real images, the launcher, the firewall, the
 # self-test. REDACTPROXY_E2E_KEEP=1 leaves the containers up;

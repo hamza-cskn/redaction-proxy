@@ -34,7 +34,7 @@ import (
 type Config struct {
 	Upstream        *url.URL     // Anthropic API base URL
 	APIKey          string       // the real key; "" forwards the client's credentials (testing only)
-	Client          *http.Client // for upstream requests; marks its traffic in the container (§3.1)
+	Client          *http.Client // for upstream requests
 	StorePath       string
 	StoreKey        []byte // 32 bytes, from the host keychain via the launcher
 	ContainerID     string // launcher-assigned (D-57, D-76)
@@ -46,7 +46,7 @@ type Config struct {
 	// The egress gateway (§3.3), used when Listeners.Gateway is set.
 	Policy  *gateway.Policy
 	OrigDst func(net.Conn) (netip.AddrPort, error)                       // SO_ORIGINAL_DST in the container
-	Resolve func(ctx context.Context, host string) ([]netip.Addr, error) // real DNS, around the redirect
+	Resolve func(ctx context.Context, host string) ([]netip.Addr, error) // real DNS, not the sinkhole
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	CAPath  string // the proxy CA, encrypted with a key derived from StoreKey (§12)
 	// CACertOut, if set, receives the CA certificate (PEM) for the agent

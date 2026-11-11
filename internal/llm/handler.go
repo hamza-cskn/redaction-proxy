@@ -22,7 +22,7 @@ import (
 type Config struct {
 	Upstream  *url.URL     // Anthropic API base URL
 	APIKey    string       // the real key; the agent only has a dummy (D-19)
-	Client    *http.Client // in the container, its dialer marks traffic with SO_MARK
+	Client    *http.Client // for upstream requests
 	Log       *slog.Logger
 	DumpLimit int   // personal-data values per tool result before it is withheld (D-72)
 	MaxBody   int64 // largest request or response body accepted
