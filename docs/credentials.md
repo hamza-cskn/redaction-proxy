@@ -41,12 +41,23 @@ When the token expires, `redactproxy login` again.
   every request reaches the fake Anthropic with the proxy's token, never
   the dummy.
 
+## Claude Code's first run
+
+Started for the first time, Claude Code tests its connection to
+`api.anthropic.com` and `platform.claude.com` directly, not through the LLM
+endpoint. The gateway refuses both, and Claude Code stops with "Unable to
+connect to Anthropic services". The agent image therefore marks the
+first-run screens as done for the agent's user (`hasCompletedOnboarding` in
+`~/.claude.json`), unless the base image brings a configuration of its own.
+
 ## Known limits
 
 - **The user pastes the token.** The launcher doesn't read it off Claude
   Code's screen.
-- **Not yet run against Anthropic with a real token**, and Claude Code's
-  interactive mode has not been tried inside the sandbox with a
-  subscription; only `claude -p` against the fake.
+- **Claude Code doesn't know the subscription.** With the dummy token it
+  can't read the account, so it shows "Claude API" and picks its default
+  model for that. Requests still go out on the subscription.
+- **Checked once with a real token** (Claude Code 2.1.311, interactive):
+  the launch, the self-test and two requests. Nothing longer.
 - **The proxy adds no beta header.** A client that doesn't send
   `oauth-2025-04-20` itself gets Anthropic's refusal.

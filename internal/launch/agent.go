@@ -38,7 +38,8 @@ const (
 // the proxy CA in every trust store it can reach (§12), and the proxy
 // binary for the self-test, copied from the proxy image. user is the base
 // image's user, restored at the end. Settings for tools that aren't
-// installed do nothing; the self-test reports which tools trust the CA. Git
+// installed do nothing; the self-test reports which tools trust the CA.
+// Claude Code starts without its first-run screens. Git
 // over SSH to gitHosts goes over HTTPS instead, where the gateway can
 // inspect pushes (§3.3).
 func AgentDockerfile(base, proxyImage, user string, gitHosts []string) string {
@@ -81,7 +82,12 @@ func AgentDockerfile(base, proxyImage, user string, gitHosts []string) string {
 		// comes first on PATH.
 		"RUN ln -sf redactproxy-selftest /usr/local/bin/git\n" +
 		"ENV " + strings.Join(env, " \\\n    ") + "\n" +
-		"USER " + user + "\n"
+		"USER " + user + "\n" +
+		// Claude Code's first-run screens test the connection to Anthropic
+		// directly, which the gateway refuses (D-83), and then stop. They
+		// are marked done for the agent's user, unless the base image
+		// brings a configuration of its own.
+		`RUN cd 2>/dev/null && { test -e .claude.json || printf '{"hasCompletedOnboarding":true}\n' > .claude.json; } || true` + "\n"
 }
 
 var hostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
