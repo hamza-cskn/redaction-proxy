@@ -114,10 +114,6 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	if stdout.over || stderr.over {
 		return refuse(fmt.Errorf("the output is larger than %d MiB; narrow the command", maxOutput>>20))
 	}
-	p := detect.ProfileDefault
-	if req.Authorship {
-		p = detect.ProfileAuthorship
-	}
 	var reply Reply
 	n := 0
 	for _, o := range []struct {
@@ -127,7 +123,9 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 		if !utf8.Valid(o.raw) {
 			return refuse(errors.New("the output is binary; it can't be redacted"))
 		}
-		res, err := s.engine.Redact(string(o.raw), p, store.Origin{Source: store.SourceSandbox, Ref: "git " + req.Args[0]})
+		// The default profile, for log and blame too: the authorship one
+		// leaves every email as it is, in file content and messages as well.
+		res, err := s.engine.Redact(string(o.raw), detect.ProfileDefault, store.Origin{Source: store.SourceSandbox, Ref: "git " + req.Args[0]})
 		if err != nil {
 			s.cfg.Log.Error("git output not redacted", "err", err)
 			return Reply{Stderr: "fatal: the proxy could not redact git's output\n", Code: refused}

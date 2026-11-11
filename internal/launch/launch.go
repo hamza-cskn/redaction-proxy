@@ -137,8 +137,10 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	fmt.Fprintf(d.Log, "starting %s\n", project)
 	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), APIKeyEnv + "=" + apiKey}
 	if out, err := dc.compose(ctx, keys, "up", "-d", "--wait", "--wait-timeout", "120"); err != nil {
+		// The proxy's log says why, and is gone once the containers are.
+		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "20", "proxy")
 		dc.down()
-		return nil, fmt.Errorf("launch: starting the containers: %v: %s", err, out)
+		return nil, fmt.Errorf("launch: starting the containers: %v: %s\nproxy log:\n%s", err, out, log)
 	}
 	results, err := dc.selftest(ctx, cfg.AllowedURL)
 	if err != nil {

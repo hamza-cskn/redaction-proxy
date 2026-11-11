@@ -75,7 +75,11 @@ func (a *Agent) Extension(string, []byte) ([]byte, error) {
 // since the sandbox's user differs from the proxy's.
 func Listen(path string) (net.Listener, error) {
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
-		os.Remove(path)
+		if err := os.Remove(path); err != nil {
+			// A socket an earlier proxy left as root, in a directory this
+			// user can't change.
+			return nil, fmt.Errorf("sshagent: the old socket can't be replaced (%v); remove the sandbox's ssh-agent volume: docker volume rm <project>_ssh-agent", err)
+		}
 	}
 	ln, err := net.Listen("unix", path)
 	if err != nil {
