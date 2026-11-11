@@ -150,6 +150,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		caCertOut    = fs.String("ca-cert-out", "", "where to write the CA certificate (PEM) for the agent's trust stores")
 		upstream     = fs.String("upstream", "https://api.anthropic.com", "Anthropic API base URL")
 		apiKeyFile   = fs.String("api-key-file", "", "file holding the real Anthropic API key; empty forwards the client's own credentials (testing only)")
+		oauthFile    = fs.String("oauth-token-file", "", "file holding a Claude subscription's token (claude setup-token), in place of -api-key-file")
 		storePath    = fs.String("store", "/var/lib/redactproxy/store.bin", "marker store file")
 		storeKeyFile = fs.String("store-key-file", "", "file holding the store key as 64 hex characters (from the host keychain, via the launcher)")
 		containerID  = fs.String("container-id", "", "launcher-assigned ID of the agent container")
@@ -175,13 +176,22 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	}
 	cfg := app.Config{StorePath: *storePath, ContainerID: *containerID, DumpLimit: *dumpLimit, DebugLLM: *debugLLM,
 		DeclaredDomains: splitList(*domains), Log: log}
-	if *apiKeyFile != "" {
+	switch {
+	case *apiKeyFile != "" && *oauthFile != "":
+		return app.Config{}, addrs{}, errors.New("-api-key-file and -oauth-token-file exclude each other")
+	case *apiKeyFile != "":
 		k, err := readSecret(*apiKeyFile, "api-key-file")
 		if err != nil {
 			return app.Config{}, addrs{}, err
 		}
 		cfg.APIKey = k
-	} else {
+	case *oauthFile != "":
+		k, err := readSecret(*oauthFile, "oauth-token-file")
+		if err != nil {
+			return app.Config{}, addrs{}, err
+		}
+		cfg.OAuthToken = k
+	default:
 		log.Warn("no -api-key-file: forwarding the client's own credentials (testing only)")
 	}
 	keyHex, err := readSecret(*storeKeyFile, "store-key-file")

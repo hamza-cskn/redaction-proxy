@@ -37,6 +37,32 @@ func write(t *testing.T, dir, name, content string) string {
 	return p
 }
 
+// A subscription's token takes the API key's place; never both.
+func TestParseOAuthToken(t *testing.T) {
+	dir := t.TempDir()
+	key := write(t, dir, "store.key", strings.Repeat("ab", 32)+"\n")
+	api := write(t, dir, "api.key", "real-api-key\n")
+	token := write(t, dir, "oauth.token", "sk-ant-oat01-real\n")
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	cfg, _, err := parse(log, []string{"-store-key-file", key, "-oauth-token-file", token})
+	if err != nil || cfg.OAuthToken != "sk-ant-oat01-real" || cfg.APIKey != "" {
+		t.Fatalf("%+v %v", cfg.OAuthToken, err)
+	}
+	if strings.Contains(logs.String(), "sk-ant-oat01-real") || strings.Contains(logs.String(), "forwarding the client") {
+		t.Fatalf("log: %s", logs.String())
+	}
+	for name, args := range map[string][]string{
+		"both":         {"-api-key-file", api, "-oauth-token-file", token},
+		"absent token": {"-oauth-token-file", filepath.Join(dir, "absent")},
+		"empty token":  {"-oauth-token-file", write(t, dir, "empty", "\n")},
+	} {
+		if _, _, err := parse(log, append([]string{"-store-key-file", key}, args...)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestParse(t *testing.T) {
 	dir := t.TempDir()
 	key := write(t, dir, "store.key", strings.Repeat("ab", 32)+"\n")
