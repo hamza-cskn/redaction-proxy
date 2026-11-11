@@ -432,3 +432,55 @@ func TestModelMarkersPassThrough(t *testing.T) {
 		t.Fatalf("model's marker was altered: %q", text.String())
 	}
 }
+
+// Debug logging shows what the client sends and asks for, never a
+// credential or a value of the body.
+func TestDebugLog(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{5}, 32), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { jsonReply(okMessage)(w, nil) }))
+	t.Cleanup(up.Close)
+	u, _ := url.Parse(up.URL)
+	var logs bytes.Buffer
+	h := New(Config{Upstream: u, Client: up.Client(), Log: slog.New(slog.NewTextHandler(&logs, nil)), Debug: true}, detect.New(st, detect.Config{}), st)
+	proxy := httptest.NewServer(h)
+	t.Cleanup(proxy.Close)
+	send := func(method, path, body string) {
+		req, _ := http.NewRequest(method, proxy.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer sk-ant-oat01-SECRETSECRETSECRET")
+		req.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
+		req.Header.Set("User-Agent", "claude-cli/2.1 (external, cli)")
+		req.Header.Set("X-Custom-Secret", "do-not-log")
+		req.Header.Set("Cookie", "session=abc123")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	send(http.MethodPost, "/v1/messages?beta=true", `{"model":"claude-x","stream":false,"metadata":{"user_id":"u-123"},"messages":[{"role":"user","content":"hello body-value"}]}`)
+	send(http.MethodGet, "/api/oauth/profile?token=query-value", "")
+	out := logs.String()
+	for _, want := range []string{"debug request", "path=/v1/messages", "path=/api/oauth/profile", "anthropic-beta=oauth-2025-04-20",
+		"user-agent=claude-cli/2.1", `authorization="oauth token"`, "x_api_key=none", "x-custom-secret", "cookie",
+		"debug body", "model=claude-x", "messages", "metadata", "query_keys=[token]"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("debug log lacks %q:\n%s", want, out)
+		}
+	}
+	for _, leak := range []string{"SECRETSECRET", "do-not-log", "abc123", "body-value", "u-123", "query-value"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("debug log holds %q:\n%s", leak, out)
+		}
+	}
+	// Without it, nothing of this is logged.
+	logs.Reset()
+	h.cfg.Debug = false
+	send(http.MethodGet, "/api/oauth/profile", "")
+	if out := logs.String(); strings.Contains(out, "debug") || strings.Contains(out, "/api/oauth/profile") || strings.Contains(out, "claude-cli") {
+		t.Errorf("logged without debug:\n%s", out)
+	}
+}

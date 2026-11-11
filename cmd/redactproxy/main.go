@@ -156,6 +156,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		declaredFile = fs.String("declared-file", "", "optional JSON array of declared secrets (exact strings)")
 		domains      = fs.String("declared-domains", "", "comma-separated domains whose names are secrets")
 		dumpLimit    = fs.Int("dump-limit", 50, "personal-data values per tool result before it is withheld")
+		debugLLM     = fs.Bool("debug-llm", false, "log what the client sends to the LLM endpoint: paths, header names, the credential's kind, body keys (testing only)")
 		sshSocket    = fs.String("ssh-agent-socket", "", "path of the ssh-agent socket file shared with the agent container; empty disables it")
 		sshKeyFiles  stringList
 		readyFile    = fs.String("ready-file", "", "file written once the proxy serves; the container's health check looks for it")
@@ -169,7 +170,10 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	if err := fs.Parse(args); err != nil {
 		return app.Config{}, addrs{}, err
 	}
-	cfg := app.Config{StorePath: *storePath, ContainerID: *containerID, DumpLimit: *dumpLimit,
+	if *debugLLM {
+		log.Warn("-debug-llm: request paths and header names are logged (testing only)")
+	}
+	cfg := app.Config{StorePath: *storePath, ContainerID: *containerID, DumpLimit: *dumpLimit, DebugLLM: *debugLLM,
 		DeclaredDomains: splitList(*domains), Log: log}
 	if *apiKeyFile != "" {
 		k, err := readSecret(*apiKeyFile, "api-key-file")
