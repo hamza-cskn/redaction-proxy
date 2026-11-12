@@ -1,11 +1,13 @@
 # The sandbox network
 
-The agent and the proxy are two containers with a network namespace each.
-The agent's only network leads to the proxy, and every packet it sends
-arrives there, whatever address it dials.
+The sandbox (OpenCode's server and its tools) and the proxy are two
+containers with a network namespace each. The sandbox's only network leads
+to the proxy, and every packet it sends arrives there, whatever address it
+dials. The proxy alone also listens on the host's loopback, for the TUI and
+the console (docs/opencode.md).
 
 ```
- agent container                     proxy container
+ sandbox container                     proxy container
  cap_drop: ALL                       no capabilities once it serves
  ┌──────────────────┐   sandbox     ┌───────────────────────────┐   default
  │ routes:          │   network     │ firewall rules            │   network
@@ -21,8 +23,8 @@ The code is in `internal/firewall` (rules and routes), `internal/launch`
 
 ## The two networks
 
-- **`sandbox`** joins the agent and the proxy. It is internal: no gateway,
-  no way to the host or the internet, no IPv6. The agent is on this network
+- **`sandbox`** joins the sandbox and the proxy. It is internal: no gateway,
+  no way to the host or the internet, no IPv6. The sandbox is on this network
   only.
 - **`default`** is an ordinary Compose network. Only the proxy is on it, and
   the proxy's own connections leave through it.
@@ -31,9 +33,9 @@ The code is in `internal/firewall` (rules and routes), `internal/launch`
 the host drops packets for addresses outside the network's subnet before
 they reach the proxy, so only the proxy's own address would be reachable.
 
-## The agent's routes
+## The sandbox's routes
 
-Docker gives the agent one route, to the sandbox subnet. The route helper
+Docker gives the sandbox one route, to the sandbox subnet. The route helper
 replaces it with two:
 
 ```
@@ -42,28 +44,31 @@ default via <proxy's address> dev eth0
 ```
 
 The helper is the `routes` service of the generated Compose file: the proxy
-image, in the agent's network namespace (`network_mode: service:agent`),
+image, in the sandbox's network namespace (`network_mode: service:sandbox`),
 with `NET_ADMIN`. It finds the proxy's address through Docker's resolver,
 sets the routes, reads them back and exits. The launcher runs it after
-`up` and before anything runs in the agent container; if it fails, the
+`up` and before anything runs in the sandbox container; if it fails, the
 launcher stops the sandbox.
 
-The agent has no capabilities, so it can't change the routes.
+The sandbox has no capabilities, so it can't change the routes.
 
-Before the helper has run, and again after a restart of the agent
-container, the agent has Docker's one route. It then reaches the proxy's
+Before the helper has run, and again after a restart of the sandbox
+container, the sandbox has Docker's one route. It then reaches the proxy's
 address only, where the rules drop what was not redirected. The sandbox
 fails closed.
 
 ## The reserved address
 
-The agent reaches the proxy's own endpoints at `192.0.2.1`:
+The sandbox reaches the proxy's own endpoints at `192.0.2.1`:
 
-| Endpoint | Address | Set in the agent as |
+| Endpoint | Address | Set in the sandbox as |
 |---|---|---|
-| LLM endpoint | `192.0.2.1:8080` | `ANTHROPIC_BASE_URL` |
-| Git endpoint | `192.0.2.1:8081` | `REDACTPROXY_GIT_URL` |
+| Vendor face | `192.0.2.1:8080/v/<vendor>` | each provider's `baseURL` in OpenCode's configuration |
 | DNS sinkhole | `192.0.2.1:53` | `/etc/resolv.conf` |
+
+The host-facing port (UI face and console) is published on
+`127.0.0.1` only. A filter rule accepts it on the proxy's other network
+and nowhere else; from the sandbox it is not reachable.
 
 No interface has this address. It is from a range reserved for
 documentation (192.0.2.0/24, RFC 5737), so no real host has it either. It
@@ -77,7 +82,7 @@ The image's entrypoint runs `redactproxy firewall` as root with
 `NET_ADMIN`, then starts the proxy as the launcher's user with no
 capabilities. The rules are in chains of their own, jumped to first.
 
-For packets arriving from the agent (`nat`, `PREROUTING`):
+For packets arriving from the sandbox (`nat`, `PREROUTING`):
 
 1. DNS, UDP and TCP port 53 to any address, goes to the sinkhole.
 2. TCP for `192.0.2.1` on an endpoint's port goes to that endpoint.
@@ -87,20 +92,20 @@ For packets arriving from the agent (`nat`, `PREROUTING`):
 For packets addressed to the proxy (`filter`, `INPUT`): loopback, answers
 to the proxy's own connections, and the connections the rules above
 redirected are accepted. Everything else is dropped. So the listeners are
-closed to the `default` network, and an agent that dials the proxy's real
+closed to the `default` network, and a sandbox that dials the proxy's real
 address reaches the gateway like any other destination, never a listener
 directly.
 
 Nothing is forwarded (`filter`, `FORWARD`), and the Compose file sets
 `net.ipv4.ip_forward=0` for the proxy, which holds even without the rules.
-The agent's other UDP and its ICMP end here unanswered: a tool that uses
+The sandbox's other UDP and its ICMP end here unanswered: a tool that uses
 them waits for its own timeout.
 
 IPv6: from anywhere but loopback, only answers to the proxy's own
 connections and ICMPv6 are accepted.
 
 The proxy's own connections are not redirected. The rules match what
-arrives on the interface that faces the agent, and nothing the proxy
+arrives on the interface that faces the sandbox, and nothing the proxy
 sends. The entrypoint finds that interface in the proxy's routes: the one
 that doesn't carry the default route. Docker's interface order is not
 fixed.
@@ -109,18 +114,26 @@ After installing them, `redactproxy firewall` reads the rules back with
 `iptables-save` and fails unless they are in force exactly as written. The
 proxy then doesn't start.
 
-## What the agent keeps
+## What the sandbox keeps
 
-The agent's loopback and all its ports are its own. A program in the agent
+The sandbox's loopback and all its ports are its own. A program in the sandbox
 can listen on 8080 or 5353; the proxy's listeners are in another namespace.
 
 ## What the self-test checks at every launch
 
 Besides the checks of §12 of the design, `docker-dns`: Docker's resolver
-at `127.0.0.11` stays in the agent's namespace whatever `resolv.conf` says.
+at `127.0.0.11` stays in the sandbox's namespace whatever `resolv.conf` says.
 On an internal network it knows the sandbox's containers and asks nobody
 else. If a Docker version did forward queries, they would go around the
 sinkhole; the check fails then, and the launcher stops the sandbox.
+
+## Strict mode
+
+The sandbox holds markers only, so the gateway is strict: a destination
+named in clear by a value the dictionary knows is refused with an alarm,
+raw TCP and passthrough TLS go only to hosts the policy lists under
+`uninspected`, and loopback, link-local (the cloud metadata endpoint) and
+unspecified addresses are never dialed, whatever the policy says.
 
 ## Known limits
 
@@ -129,8 +142,8 @@ sinkhole; the check fails then, and the launcher stops the sandbox.
   kernel module.
 - **A launcher running as root keeps capabilities in the proxy.** Leaving
   root is what drops them. `redactproxy launch` runs as the user on macOS.
-- **Tested on Docker Desktop for macOS only** (Docker 29.5, Compose 5.1). A
-  native Linux host has not been tried.
+- **Tested on native Linux** (Docker 29.6) with `make e2e`; the earlier
+  Claude Code layout was tested on Docker Desktop for macOS.
 
 ## Tests
 
