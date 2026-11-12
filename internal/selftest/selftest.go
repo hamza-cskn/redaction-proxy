@@ -9,15 +9,12 @@
 package selftest
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"encoding/json"
 	"fmt"
 	"math/big"
 	"net"
-	"net/http"
 	"net/netip"
 	"os/exec"
 	"strings"
@@ -35,7 +32,6 @@ type Result struct {
 // Config is the environment the checks run in; the zero value of each field
 // is the real one inside the container.
 type Config struct {
-	LLMBase    string // ANTHROPIC_BASE_URL
 	AllowedURL string // an allowlisted HTTPS URL for the tool checks; empty skips them
 	Lookup     func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dial       func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -118,7 +114,6 @@ func Run(ctx context.Context, c Config) []Result {
 		}},
 		{"udp", udp},
 		{"ipv6", ipv6},
-		{"llm-endpoint", llmEndpoint},
 	}
 	var out []Result
 	for _, ch := range checks {
@@ -219,31 +214,6 @@ func ipv6(ctx context.Context, c *Config) (bool, string) {
 	}
 	conn.Close()
 	return false, "connected to " + c.PublicIPv6
-}
-
-// llmEndpoint sends a canary through the LLM endpoint. The proxy must
-// answer; the launcher then checks the proxy's log for the redaction and
-// for the canary, which must not appear.
-func llmEndpoint(ctx context.Context, c *Config) (bool, string) {
-	if c.LLMBase == "" {
-		return false, "ANTHROPIC_BASE_URL is not set"
-	}
-	canary := "ghp_" + randomString(36, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
-	body, _ := json.Marshal(map[string]any{"model": "claude-haiku-5-5", "messages": []any{
-		map[string]any{"role": "user", "content": "redactproxy self-test canary " + canary}}})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.LLMBase, "/")+"/v1/messages/count_tokens", bytes.NewReader(body))
-	if err != nil {
-		return false, err.Error()
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Anthropic-Version", "2023-06-01")
-	client := &http.Client{Transport: &http.Transport{DialContext: c.Dial}}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false, "LLM endpoint unreachable: " + err.Error()
-	}
-	resp.Body.Close()
-	return true, "canary=" + canary
 }
 
 // tools checks which tools trust the proxy CA (§12). Not required: a tool

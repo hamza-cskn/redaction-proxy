@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"redactproxy/internal/gateway"
-	"redactproxy/internal/sshagent"
 	"redactproxy/internal/testkit"
 )
 
@@ -88,10 +87,6 @@ func TestBehaviorRunRefusesAndServesNothing(t *testing.T) {
 		{"a store file that is no store", func(t *testing.T, cfg *Config, ls *Listeners) {
 			os.WriteFile(cfg.StorePath, []byte(junk), 0o600)
 		}, testkit.Works},
-		{"an SSH key that is no key", func(t *testing.T, cfg *Config, ls *Listeners) {
-			ls.SSHAgent = listen(t)
-			cfg.SSHKeys = []sshagent.File{{Name: "id_bad", PEM: []byte(junk)}}
-		}, testkit.Works},
 		{"a gateway without OrigDst", func(t *testing.T, cfg *Config, ls *Listeners) {
 			ls.Gateway, cfg.Policy, cfg.CAPath = listen(t), policy, filepath.Join(t.TempDir(), "ca.bin")
 		}, testkit.Works},
@@ -104,7 +99,7 @@ func TestBehaviorRunRefusesAndServesNothing(t *testing.T) {
 			cfg.Resolve = func(context.Context, string) ([]netip.Addr, error) { return nil, io.EOF }
 			cfg.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, io.EOF }
 		}, testkit.Wrong},
-		{"a git endpoint without its configuration", func(t *testing.T, cfg *Config, ls *Listeners) { ls.Git = listen(t) }, testkit.Wrong},
+		{"a host listener without a console token", func(t *testing.T, cfg *Config, ls *Listeners) { ls.Host = listen(t) }, testkit.Wrong},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			u, _ := url.Parse("http://127.0.0.1:1")

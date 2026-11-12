@@ -23,6 +23,10 @@ type Config struct {
 	Ports       []uint16   // those endpoints' ports
 	DNSPort     uint16     // the sinkhole
 	GatewayPort uint16     // the gateway
+	// HostPort, if set, is the listener published on the host's loopback
+	// (console, UI face). It is open on the proxy's other network only,
+	// never to the agent.
+	HostPort uint16
 }
 
 const (
@@ -60,6 +64,9 @@ func (c Config) filter(v6 bool) []rules {
 		in = append(in, "-p ipv6-icmp -j ACCEPT") // neighbour discovery, for the proxy's own IPv6
 	} else {
 		in = append(in, "-i "+c.Interface+" -m conntrack --ctstate DNAT -j ACCEPT")
+		if c.HostPort != 0 {
+			in = append(in, fmt.Sprintf("! -i %s -p tcp -m tcp --dport %d -j ACCEPT", c.Interface, c.HostPort))
+		}
 	}
 	return []rules{{"INPUT", chain, append(in, "-j DROP")}, {"FORWARD", forward, []string{"-j DROP"}}}
 }

@@ -1,6 +1,8 @@
 // Package app wires the proxy's parts together: the marker store, the
-// detection engine, the LLM endpoint (§3.2) and the DNS sinkhole (§3.4).
-// It takes ready listeners, so tests run the whole proxy on ephemeral ports.
+// detection engine, the alarm bus, the filesystem face (projection), the
+// host-facing listener (console, UI face), the LLM endpoint, the DNS
+// sinkhole and the gateway. It takes ready listeners, so tests run the
+// whole proxy on ephemeral ports.
 package app
 
 import (
@@ -17,15 +19,16 @@ import (
 	"os"
 	"time"
 
+	"redactproxy/internal/alarm"
 	"redactproxy/internal/ca"
+	"redactproxy/internal/console"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/egress"
+	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
-	"redactproxy/internal/gitexec"
 	"redactproxy/internal/llm"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
-	"redactproxy/internal/sshagent"
 	"redactproxy/internal/store"
 	"redactproxy/internal/unpack"
 )
@@ -59,25 +62,27 @@ type Config struct {
 	// binary (D-48); nil decodes in this process.
 	Unpack func(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error
 
-	// SSHKeys are served on Listeners.SSHAgent (§3.3, D-38).
-	SSHKeys []sshagent.File
+	// Files, if set, is the filesystem face: the projection of the real
+	// workspace the sandbox mounts (brief §5.3). Its Engine, Store, Alarms
+	// and Log are filled in here.
+	Files *fsproj.Config
 
-	// Git runs the agent's git commands, served on Listeners.Git.
-	Git *gitexec.Config
+	// ConsoleToken guards the console on Listeners.Host.
+	ConsoleToken string
+	// Alarms, if set, is the bus; Run makes one otherwise.
+	Alarms *alarm.Bus
 
 	// Ready, if set, is called once every listener is served.
 	Ready func()
 }
 
-// Listeners are the sockets the proxy serves. DNS, the gateway, the
-// ssh-agent socket and the git endpoint are optional.
+// Listeners are the sockets the proxy serves. All but LLM are optional.
 type Listeners struct {
-	LLM      net.Listener
-	DNSUDP   net.PacketConn
-	DNSTCP   net.Listener
-	Gateway  net.Listener
-	SSHAgent net.Listener // a socket file shared with the agent container
-	Git      net.Listener // the git shim's endpoint
+	LLM     net.Listener
+	DNSUDP  net.PacketConn
+	DNSTCP  net.Listener
+	Gateway net.Listener
+	Host    net.Listener // published on the host's loopback: console and UI face
 }
 
 // Run serves until ctx is done, then shuts down and writes the store.
@@ -88,12 +93,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if ls.Gateway != nil && (cfg.Policy == nil || cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil || cfg.CAPath == "") {
 		return errors.New("app: the gateway needs a policy, a CA path, OrigDst, Resolve and Dial")
 	}
-	var keys *sshagent.Agent
-	if ls.SSHAgent != nil {
-		var err error
-		if keys, err = sshagent.New(cfg.SSHKeys); err != nil {
-			return err
-		}
+	bus := cfg.Alarms
+	if bus == nil {
+		bus = alarm.New(alarm.Config{Log: cfg.Log})
 	}
 	st, err := store.Open(cfg.StorePath, cfg.StoreKey, cfg.ContainerID)
 	if err != nil {
@@ -103,11 +105,25 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		return err
 	}
 	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains})
+	var files *fsproj.Projector
+	if cfg.Files != nil {
+		fc := *cfg.Files
+		fc.Engine, fc.Store, fc.Alarms, fc.Log = eng, st, bus, cfg.Log
+		if files, err = fsproj.New(fc); err != nil {
+			return err
+		}
+		defer files.Close()
+		// The sandbox starts once the proxy is healthy: the projection is
+		// complete before anything in the sandbox reads it.
+		if err := files.Initial(ctx); err != nil {
+			return err
+		}
+	}
 	h := llm.New(llm.Config{Upstream: cfg.Upstream, APIKey: cfg.APIKey, OAuthToken: cfg.OAuthToken, Client: cfg.Client,
 		Log: cfg.Log, DumpLimit: cfg.DumpLimit, Debug: cfg.DebugLLM}, eng, st)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 
-	errc := make(chan error, 6)
+	errc := make(chan error, 8)
 	go func() { errc <- srv.Serve(ls.LLM) }()
 	cfg.Log.Info("llm endpoint listening", "addr", ls.LLM.Addr().String(), "upstream", cfg.Upstream.Host, "container", cfg.ContainerID)
 	names := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
@@ -128,20 +144,23 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		go func() { errc <- gw.Serve(ls.Gateway) }()
 		cfg.Log.Info("gateway listening", "addr", ls.Gateway.Addr().String(), "mode", string(cfg.Policy.Mode))
 	}
-	if keys != nil {
-		go func() { errc <- keys.Serve(ls.SSHAgent) }()
-		cfg.Log.Info("ssh-agent socket listening", "path", ls.SSHAgent.Addr().String(), "keys", len(cfg.SSHKeys))
+	if files != nil {
+		go files.Run(ctx)
 	}
-	var git *http.Server
-	if ls.Git != nil {
-		if cfg.Git == nil {
-			return errors.New("app: the git endpoint needs its configuration")
+	var host *http.Server
+	if ls.Host != nil {
+		if cfg.ConsoleToken == "" {
+			return errors.New("app: the host listener needs a console token")
 		}
-		gc := *cfg.Git
-		gc.Log = cfg.Log
-		git = &http.Server{Handler: gitexec.New(gc, eng), ReadHeaderTimeout: 10 * time.Second}
-		go func() { errc <- git.Serve(ls.Git) }()
-		cfg.Log.Info("git endpoint listening", "addr", ls.Git.Addr().String())
+		cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus}
+		mux := http.NewServeMux()
+		mux.Handle(console.Prefix, cons)
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "redaction proxy: the UI face is not available", http.StatusServiceUnavailable)
+		})
+		host = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		go func() { errc <- host.Serve(ls.Host) }()
+		cfg.Log.Info("host listener serving", "addr", ls.Host.Addr().String())
 	}
 	if cfg.Ready != nil {
 		cfg.Ready()
@@ -163,11 +182,8 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if ls.Gateway != nil {
 		ls.Gateway.Close()
 	}
-	if ls.SSHAgent != nil {
-		ls.SSHAgent.Close()
-	}
-	if git != nil {
-		git.Shutdown(shutdown)
+	if host != nil {
+		host.Close() // event streams never go idle
 	}
 	if ferr := st.Flush(); err == nil {
 		err = ferr
