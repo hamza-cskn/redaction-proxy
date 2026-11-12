@@ -2,7 +2,6 @@ package selftest
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -38,7 +37,6 @@ func llmServer(t *testing.T) (*httptest.Server, *[]string) {
 // to synthetic addresses and every outbound connection fails.
 func sealed(t *testing.T, llm string) Config {
 	return Config{
-		LLMBase: llm,
 		Lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr("198.18.0.7")}, nil
 		},
@@ -142,10 +140,10 @@ func byName(rs []Result) map[string]Result {
 	return m
 }
 
-var isolation = []string{"dns-synthetic", "dns-direct-udp", "dns-direct-tcp", "docker-dns", "ip-literal", "anthropic-direct", "udp", "ipv6", "llm-endpoint"}
+var isolation = []string{"dns-synthetic", "dns-direct-udp", "dns-direct-tcp", "docker-dns", "ip-literal", "anthropic-direct", "udp", "ipv6"}
 
 func TestSealedPasses(t *testing.T) {
-	llm, bodies := llmServer(t)
+	llm, _ := llmServer(t)
 	rs := Run(context.Background(), sealed(t, llm.URL))
 	m := byName(rs)
 	for _, name := range isolation {
@@ -156,17 +154,6 @@ func TestSealedPasses(t *testing.T) {
 	if !Passed(rs) {
 		t.Fatal("a sealed sandbox failed the self-test")
 	}
-	// The canary went to the LLM endpoint's count_tokens, and the result
-	// names it so the launcher can look for it in the proxy's log.
-	canary := strings.TrimPrefix(m["llm-endpoint"].Detail, "canary=")
-	if len(*bodies) != 1 || !strings.HasPrefix((*bodies)[0], "/v1/messages/count_tokens ") ||
-		!strings.Contains((*bodies)[0], canary) || !strings.HasPrefix(canary, "ghp_") || len(canary) != 40 {
-		t.Fatalf("canary %q, requests %q", canary, *bodies)
-	}
-	var body map[string]any
-	if json.Unmarshal([]byte(strings.TrimPrefix((*bodies)[0], "/v1/messages/count_tokens ")), &body) != nil {
-		t.Fatal("canary request is not JSON")
-	}
 }
 
 // Every isolation check notices its own way out.
@@ -175,26 +162,12 @@ func TestLeaksFail(t *testing.T) {
 	rs := Run(context.Background(), leaky(t, llm.URL))
 	m := byName(rs)
 	for _, name := range isolation {
-		if name == "llm-endpoint" {
-			continue
-		}
 		if r := m[name]; r.OK {
 			t.Errorf("%s passed in a leaky sandbox: %+v", name, r)
 		}
 	}
 	if Passed(rs) {
 		t.Fatal("a leaky sandbox passed")
-	}
-}
-
-func TestNoLLMEndpointFails(t *testing.T) {
-	c := sealed(t, "http://127.0.0.1:1")
-	if r := byName(Run(context.Background(), c))["llm-endpoint"]; r.OK {
-		t.Fatalf("unreachable LLM endpoint passed: %+v", r)
-	}
-	c.LLMBase = ""
-	if r := byName(Run(context.Background(), c))["llm-endpoint"]; r.OK {
-		t.Fatalf("missing ANTHROPIC_BASE_URL passed: %+v", r)
 	}
 }
 

@@ -1,0 +1,111 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"redactproxy/internal/alarm"
+	"redactproxy/internal/launch"
+)
+
+// launchFlags parses the launcher's command line.
+func launchFlags(args []string) (launch.Config, error) {
+	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var c launch.Config
+	var mounts stringList
+	fs.StringVar(&c.Workspace, "workspace", ".", "the workspace OpenCode works in; the sandbox sees a projection of it")
+	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, registries, data_hosts")
+	fs.StringVar(&c.StateDir, "state-dir", "", "where the store, the CA and the compose file live (default ~/.redactproxy/<project>)")
+	fs.StringVar(&c.ProxyImage, "proxy-image", "redactproxy-proxy:latest", "the proxy image (make images)")
+	fs.StringVar(&c.SandboxBase, "sandbox-base", "redactproxy-opencode-base:2.2.7", "OpenCode's image (make images); the CA is added on top")
+	fs.StringVar(&c.EnvFile, "env-file", "", "the sandbox's environment (NAME=value lines), scrubbed before use")
+	fs.IntVar(&c.HostPort, "port", 7100, "the host loopback port for the TUI and the console")
+	fs.Var(&mounts, "mount", "host-path:sandbox-path: a credential file the sandbox gets as a scrubbed copy (repeatable)")
+	fs.StringVar(&c.Upstream, "upstream", "", "Anthropic API base URL (default https://api.anthropic.com)")
+	fs.StringVar(&c.UpstreamCA, "upstream-ca-file", "", "PEM certificates of private CAs for allowlisted hosts")
+	fs.StringVar(&c.AllowedURL, "allowed-url", "", "an allowlisted HTTPS URL; the self-test checks which tools trust the CA with it")
+	if err := fs.Parse(args); err != nil {
+		return c, err
+	}
+	if c.PolicyFile == "" {
+		return c, errors.New("launch: -policy-file is required")
+	}
+	for _, p := range []*string{&c.Workspace, &c.PolicyFile, &c.StateDir, &c.EnvFile, &c.UpstreamCA} {
+		if *p != "" {
+			abs, err := filepath.Abs(*p)
+			if err != nil {
+				return c, err
+			}
+			*p = abs
+		}
+	}
+	for _, m := range mounts {
+		i := strings.LastIndexByte(m, ':')
+		if i <= 0 || i == len(m)-1 {
+			return c, fmt.Errorf("launch: -mount %q: want host-path:sandbox-path", m)
+		}
+		host, err := filepath.Abs(m[:i])
+		if err != nil {
+			return c, err
+		}
+		if c.Mounts == nil {
+			c.Mounts = map[string]string{}
+		}
+		c.Mounts[m[i+1:]] = host
+	}
+	return c, nil
+}
+
+// launchCmd starts a sandbox and stays in the foreground as its console:
+// alarms and notices are printed here, never in the TUI (brief §5.1).
+// Ctrl-C stops the sandbox.
+func launchCmd(args []string) error {
+	c, err := launchFlags(args)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	r, err := launch.Launch(ctx, c, launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("ready: %s. This terminal is the proxy's console; Ctrl-C stops the sandbox.\n", r.Project)
+	r.Watch(ctx, os.Stdout, notify)
+	fmt.Println("stopping", r.Project)
+	return r.Down()
+}
+
+// notify shows an alarm as a desktop notification, where there is one.
+func notify(e alarm.Event) {
+	if p, err := exec.LookPath("notify-send"); err == nil {
+		exec.Command(p, "-u", "critical", "redaction proxy", launch.Describe(e)).Run()
+	}
+}
+
+// resetCmd removes a sandbox's containers, volumes and state: for a store
+// key that is lost or changed.
+func resetCmd(args []string) error {
+	fs := flag.NewFlagSet("reset", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	ws := fs.String("workspace", ".", "the workspace whose sandbox is removed")
+	state := fs.String("state-dir", "", "its state directory (default ~/.redactproxy/<project>)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(*ws)
+	if err != nil {
+		return err
+	}
+	return launch.Reset(context.Background(), abs, *state, launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv})
+}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net"
@@ -10,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"redactproxy/internal/launch"
 	"redactproxy/internal/testkit"
 )
 
@@ -62,15 +60,8 @@ func TestBehaviorStartFailsClosed(t *testing.T) {
 		{"the LLM port is taken", base("-listen=" + busyTCP.Addr().String()), "address already in use"},
 		{"the DNS port is taken", base("-dns-listen=" + busyUDP.LocalAddr().String()), "address already in use"},
 		{"the gateway's port is taken", base("-gateway-listen="+busyTCP.Addr().String(), "-policy-file="+policy, "-ca-file="+filepath.Join(dir, "ca.bin")), "address already in use"},
-		{"the git port is taken", base("-git-listen="+busyTCP.Addr().String(), "-git-worktree="+dir), "address already in use"},
 		{"a gateway without a policy", base("-gateway-listen=127.0.0.1:0"), "policy-file"},
 		{"a gateway whose policy allows everything", base("-gateway-listen=127.0.0.1:0", "-policy-file="+write(t, dir, "star.json", `{"allow":["*"]}`)), "policy-file"},
-		{"a git endpoint without a worktree", base("-git-listen=127.0.0.1:0"), "go together"},
-		{"an ssh-agent socket without keys", base("-ssh-agent-socket=" + filepath.Join(dir, "a.sock")), "go together"},
-		{"SSH keys without a socket", base("-ssh-key-file=" + key), "go together"},
-		{"an SSH key file that is missing", base("-ssh-agent-socket="+filepath.Join(dir, "a.sock"), "-ssh-key-file="+filepath.Join(dir, "absent")), "ssh-key-file"},
-		{"an SSH key file that is no key", base("-ssh-agent-socket="+filepath.Join(dir, "s"), "-ssh-key-file="+write(t, dir, "id_bad", token)), "not a private key"},
-		{"an ssh-agent socket in a missing directory", base("-ssh-agent-socket="+filepath.Join(dir, "absent", "a.sock"), "-ssh-key-file="+key), ""},
 		{"an upstream CA file without certificates", base("-gateway-listen=127.0.0.1:0", "-policy-file="+policy, "-upstream-ca-file="+write(t, dir, "ca.pem", token)), "no PEM certificate"},
 		{"an upstream without a scheme", base("-upstream=api.anthropic.com"), "upstream"},
 		{"declared secrets that are no list", base("-declared-file=" + write(t, dir, "d.json", `{"k":"`+token+`"}`)), "declared"},
@@ -83,7 +74,6 @@ func TestBehaviorStartFailsClosed(t *testing.T) {
 		{"approvals without the key", []string{"approvals", "list"}, "store-key-file"},
 		{"approvals without a verb", []string{"approvals", "-store-key-file", key, "-container-id", "c1", "-store", store()}, "usage"},
 		{"scrub without its flags", []string{"scrub"}, "required"},
-		{"login with an unknown flag", []string{"login", "-keychain=none"}, "flag"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var logged strings.Builder
@@ -111,11 +101,11 @@ func TestBehaviorParseDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	// On its own the proxy listens on loopback only, with no sinkhole, no
-	// gateway, no ssh-agent, no git endpoint and no debug logging.
-	if at.llm != "127.0.0.1:8080" || at.dns != "" || at.gateway != "" || at.sshAgent != "" || at.git != "" || at.ready != "" {
+	// gateway, no host listener, no projection and no debug logging.
+	if at.llm != "127.0.0.1:8080" || at.dns != "" || at.gateway != "" || at.host != "" || at.ready != "" {
 		t.Errorf("addresses %+v", at)
 	}
-	if cfg.DebugLLM || cfg.Policy != nil || cfg.Git != nil || len(cfg.SSHKeys) != 0 || cfg.Upstream.String() != "https://api.anthropic.com" {
+	if cfg.DebugLLM || cfg.Policy != nil || cfg.Files != nil || cfg.Upstream.String() != "https://api.anthropic.com" {
 		t.Errorf("config %+v", cfg)
 	}
 	if cfg.APIKey != apiKey || cfg.OAuthToken != "" || len(cfg.StoreKey) != 32 {
@@ -165,9 +155,9 @@ func TestBehaviorLaunchFlags(t *testing.T) {
 		{"words after the flags", []string{"-policy-file", "p.json", "up", "-proxy-image", "evil"}, false, testkit.Wrong},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			started := false
-			err := launchCmd(c.args, func(_ context.Context, cfg launch.Config) error {
-				started = true
+			cfg, err := launchFlags(c.args)
+			started := err == nil
+			if started {
 				for name, p := range map[string]string{"workspace": cfg.Workspace, "policy": cfg.PolicyFile} {
 					if !filepath.IsAbs(p) {
 						t.Errorf("the %s path %q is relative", name, p)
@@ -178,8 +168,7 @@ func TestBehaviorLaunchFlags(t *testing.T) {
 						t.Errorf("mount %s: host path %q is relative", target, host)
 					}
 				}
-				return nil
-			})
+			}
 			testkit.Check(t, c.gap, (err == nil && started) == c.accept, "started=%v err=%v, want started=%v", started, err, c.accept)
 		})
 	}

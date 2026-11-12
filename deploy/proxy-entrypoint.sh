@@ -9,6 +9,11 @@ if [ -n "$REDACTPROXY_FIREWALL" ]; then
 	# The variable holds the subcommand's flags, one word each.
 	/usr/local/bin/redactproxy firewall $REDACTPROXY_FIREWALL || exit 1
 fi
+# The projection volume starts as root's; it becomes the launcher's user's,
+# who the proxy and the sandbox both run as.
+if [ -n "$REDACTPROXY_CHOWN" ]; then
+	chown "$REDACTPROXY_UID:$REDACTPROXY_GID" $REDACTPROXY_CHOWN || exit 1
+fi
 if [ -n "$REDACTPROXY_UID" ]; then
 	exec setpriv --reuid "$REDACTPROXY_UID" --regid "$REDACTPROXY_GID" --clear-groups \
 		--inh-caps=-all --ambient-caps=-all \

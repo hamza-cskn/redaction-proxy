@@ -16,13 +16,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"redactproxy/internal/firewall"
-	"redactproxy/internal/launch"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/store"
@@ -264,32 +262,6 @@ func TestScrubCommand(t *testing.T) {
 	}
 }
 
-func TestParseSSHAgent(t *testing.T) {
-	dir := t.TempDir()
-	key := write(t, dir, "store.key", strings.Repeat("ab", 32))
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	k1 := write(t, dir, "id_ed25519", "-----BEGIN OPENSSH PRIVATE KEY-----\nk1\n")
-	k2 := write(t, dir, "deploy_key", "-----BEGIN OPENSSH PRIVATE KEY-----\nk2\n")
-	cfg, at, err := parse(quiet, []string{"-store-key-file", key, "-ssh-agent-socket", "/run/redactproxy/ssh-agent.sock",
-		"-ssh-key-file", k1, "-ssh-key-file", k2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if at.sshAgent != "/run/redactproxy/ssh-agent.sock" || len(cfg.SSHKeys) != 2 ||
-		cfg.SSHKeys[0].Name != "id_ed25519" || !strings.Contains(string(cfg.SSHKeys[1].PEM), "k2") {
-		t.Fatalf("ssh-agent config wrong: %+v %+v", at, cfg.SSHKeys)
-	}
-	for name, args := range map[string][]string{
-		"socket without keys": {"-ssh-agent-socket", "/run/a.sock"},
-		"keys without socket": {"-ssh-key-file", k1},
-		"absent key file":     {"-ssh-agent-socket", "/run/a.sock", "-ssh-key-file", filepath.Join(dir, "absent")},
-	} {
-		if _, _, err := parse(quiet, append([]string{"-store-key-file", key}, args...)); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-}
-
 // The firewall subcommand: the rules name the interface that faces the
 // agent, and are never installed with forwarding on.
 func TestFirewallCmd(t *testing.T) {
@@ -449,7 +421,7 @@ func TestSelftestCommand(t *testing.T) {
 	if err := selftestCmd([]string{"-allowed-url", "https://github.com/"}, env, &out, fake); err != nil {
 		t.Fatal(err)
 	}
-	if got.LLMBase != "http://127.0.0.1:8080" || got.AllowedURL != "https://github.com/" {
+	if got.AllowedURL != "https://github.com/" {
 		t.Fatalf("config %+v", got)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -460,79 +432,5 @@ func TestSelftestCommand(t *testing.T) {
 	results[0].OK = false
 	if err := selftestCmd(nil, env, io.Discard, fake); err == nil {
 		t.Fatal("a failed isolation check returned success")
-	}
-}
-
-func TestLaunchCommand(t *testing.T) {
-	dir := t.TempDir()
-	var got launch.Config
-	start := func(_ context.Context, c launch.Config) error { got = c; return nil }
-	err := launchCmd([]string{"-workspace", dir, "-policy-file", "/p/policy.json", "-ssh-key", "/k/id_a", "-ssh-key", "/k/id_b",
-		"-env-file", "/p/agent.env", "-allowed-url", "https://github.com/", "-upstream-ca-file", "/p/ca.pem",
-		"-mount", "/Users/me/.aws/credentials:/home/node/.aws/credentials"}, start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := launch.Config{Workspace: dir, PolicyFile: "/p/policy.json", ProxyImage: "redactproxy-proxy:latest",
-		AgentBase: "redactproxy-agent-base:latest", EnvFile: "/p/agent.env", SSHKeys: []string{"/k/id_a", "/k/id_b"},
-		UpstreamCA: "/p/ca.pem", AllowedURL: "https://github.com/",
-		Mounts: map[string]string{"/home/node/.aws/credentials": "/Users/me/.aws/credentials"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("config\n got %+v\nwant %+v", got, want)
-	}
-	// Relative paths are made absolute against the working directory.
-	wd, _ := os.Getwd()
-	if err := launchCmd([]string{"-workspace", ".", "-policy-file", "policy.json"}, start); err != nil {
-		t.Fatal(err)
-	}
-	if got.Workspace != wd || got.PolicyFile != filepath.Join(wd, "policy.json") {
-		t.Fatalf("paths %q %q", got.Workspace, got.PolicyFile)
-	}
-	if err := launchCmd([]string{"-workspace", dir}, start); err == nil {
-		t.Fatal("launched without a policy")
-	}
-	if err := launchCmd([]string{"-workspace", dir, "-policy-file", "p.json", "-mount", "/no/agent/path"}, start); err == nil {
-		t.Fatal("a mount without an agent path accepted")
-	}
-}
-
-// First use: no credential in the keychain and a user at the terminal
-// means the login, then the launch. Without a terminal the error stands.
-func TestLaunchOrLogin(t *testing.T) {
-	type world struct {
-		starts, logins int
-		loggedIn       bool
-		loginErr       error
-	}
-	run := func(w *world, interactive bool) error {
-		return launchOrLogin(interactive,
-			func() error {
-				w.starts++
-				if !w.loggedIn {
-					return launch.ErrNoCredentials
-				}
-				return nil
-			},
-			func() error {
-				w.logins++
-				w.loggedIn = w.loginErr == nil
-				return w.loginErr
-			})
-	}
-	w := &world{}
-	if err := run(w, true); err != nil || w.starts != 2 || w.logins != 1 {
-		t.Fatalf("first use: %v, %d starts, %d logins", err, w.starts, w.logins)
-	}
-	w = &world{loggedIn: true}
-	if err := run(w, true); err != nil || w.starts != 1 || w.logins != 0 {
-		t.Fatalf("with a credential: %v, %d starts, %d logins", err, w.starts, w.logins)
-	}
-	w = &world{}
-	if err := run(w, false); !errors.Is(err, launch.ErrNoCredentials) || w.logins != 0 {
-		t.Fatalf("without a terminal: %v, %d logins", err, w.logins)
-	}
-	w = &world{loginErr: errors.New("cancelled")}
-	if err := run(w, true); err == nil || w.starts != 1 {
-		t.Fatalf("failed login: %v, %d starts", err, w.starts)
 	}
 }

@@ -1,10 +1,10 @@
-// Command redactproxy runs the redaction proxy: the LLM endpoint (design
-// §3.2), which Claude Code reaches through ANTHROPIC_BASE_URL, and the DNS
-// sinkhole (§3.4).
+// Command redactproxy is the redaction proxy around OpenCode: in the proxy
+// container it serves the filesystem face, the console and UI face, the
+// LLM endpoint, the DNS sinkhole and the gateway; on the host, "launch"
+// starts a sandbox and stays in the foreground as its console.
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/x509"
 	"encoding/hex"
@@ -22,7 +22,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,21 +31,16 @@ import (
 	"redactproxy/internal/app"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/firewall"
+	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
-	"redactproxy/internal/gitexec"
-	"redactproxy/internal/launch"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/selftest"
-	"redactproxy/internal/sshagent"
 	"redactproxy/internal/store"
 	"redactproxy/internal/unpack"
 )
 
 func main() {
-	if filepath.Base(os.Args[0]) == "git" { // the agent container's git (gitexec.Shim)
-		os.Exit(gitexec.Shim(os.Args[1:], os.Stdout, os.Stderr))
-	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(log, os.Args[1:]); err != nil {
 		log.Error("redactproxy failed", "err", err)
@@ -57,8 +51,7 @@ func main() {
 // addrs are the addresses to listen on.
 type addrs struct {
 	llm, dns, gateway string
-	sshAgent          string // a socket file path
-	git               string
+	host              string // published on the host's loopback: console and UI face
 	ready             string // file written once the proxy serves
 }
 
@@ -76,28 +69,10 @@ func run(log *slog.Logger, args []string) error {
 		return healthCmd(args[1:])
 	}
 	if len(args) > 0 && args[0] == "launch" {
-		keys := launch.MacKeychain{Run: launch.Exec}
-		deps := launch.Deps{Keychain: keys, Run: launch.Exec, Log: os.Stdout}
-		return launchCmd(args[1:], func(ctx context.Context, c launch.Config) error {
-			if runtime.GOOS != "darwin" {
-				return errors.New("launch: the launcher keeps its keys in the macOS keychain")
-			}
-			return launchOrLogin(onTerminal(),
-				func() error { _, err := launch.Launch(ctx, c, deps); return err },
-				func() error { return launch.Login(ctx, c.AgentBase, keys, terminal(), os.Stdout) })
-		})
+		return launchCmd(args[1:])
 	}
-	if len(args) > 0 && args[0] == "login" {
-		fs := flag.NewFlagSet("login", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		base := fs.String("agent-base", "redactproxy-agent-base:latest", "an image with Claude Code, for its token setup")
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		if runtime.GOOS != "darwin" {
-			return errors.New("login: the launcher keeps its keys in the macOS keychain")
-		}
-		return launch.Login(context.Background(), *base, launch.MacKeychain{Run: launch.Exec}, terminal(), os.Stdout)
+	if len(args) > 0 && args[0] == "reset" {
+		return resetCmd(args[1:])
 	}
 	if len(args) > 0 && args[0] == "selftest" {
 		return selftestCmd(args[1:], os.Getenv, os.Stdout, selftest.Run)
@@ -129,13 +104,8 @@ func run(log *slog.Logger, args []string) error {
 			return err
 		}
 	}
-	if at.sshAgent != "" {
-		if ls.SSHAgent, err = sshagent.Listen(at.sshAgent); err != nil {
-			return err
-		}
-	}
-	if at.git != "" {
-		if ls.Git, err = net.Listen("tcp", at.git); err != nil {
+	if at.host != "" {
+		if ls.Host, err = net.Listen("tcp", at.host); err != nil {
 			return err
 		}
 	}
@@ -173,16 +143,13 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		domains      = fs.String("declared-domains", "", "comma-separated domains whose names are secrets")
 		dumpLimit    = fs.Int("dump-limit", 50, "personal-data values per tool result before it is withheld")
 		debugLLM     = fs.Bool("debug-llm", false, "log what the client sends to the LLM endpoint: paths, header names, the credential's kind, body keys (testing only)")
-		sshSocket    = fs.String("ssh-agent-socket", "", "path of the ssh-agent socket file shared with the agent container; empty disables it")
-		sshKeyFiles  stringList
 		readyFile    = fs.String("ready-file", "", "file written once the proxy serves; the container's health check looks for it")
 		upstreamCA   = fs.String("upstream-ca-file", "", "PEM certificates trusted for allowlisted hosts besides the system roots (private CAs)")
 	)
-	gitListen := fs.String("git-listen", "", "address of the git endpoint for the agent's git shim; empty disables it")
-	gitWorkTree := fs.String("git-worktree", "", "the workspace whose repository the git endpoint serves, at the agent's path for it")
-	gitName := fs.String("git-user-name", "", "committer name for the agent's commits")
-	gitEmail := fs.String("git-user-email", "", "committer email for the agent's commits")
-	fs.Var(&sshKeyFiles, "ssh-key-file", "an unencrypted SSH private key the ssh-agent socket signs with (repeatable)")
+	hostListen := fs.String("host-listen", "", "address of the console and UI face, published on the host's loopback; empty disables it")
+	consoleFile := fs.String("console-token-file", "", "file holding the console's token (with -host-listen)")
+	realDir := fs.String("workspace-real", "", "the real workspace; with -projection, the filesystem face projects it")
+	projDir := fs.String("projection", "", "the projection the sandbox mounts")
 	if err := fs.Parse(args); err != nil {
 		return app.Config{}, addrs{}, err
 	}
@@ -230,15 +197,24 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		}
 		cfg.Declared = values
 	}
-	if (*sshSocket == "") != (len(sshKeyFiles) == 0) {
-		return app.Config{}, addrs{}, errors.New("-ssh-agent-socket and -ssh-key-file go together")
-	}
-	for _, f := range sshKeyFiles {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return app.Config{}, addrs{}, fmt.Errorf("-ssh-key-file: %w", err)
+	if *hostListen != "" {
+		if cfg.ConsoleToken, err = readSecret(*consoleFile, "console-token-file"); err != nil {
+			return app.Config{}, addrs{}, err
 		}
-		cfg.SSHKeys = append(cfg.SSHKeys, sshagent.File{Name: filepath.Base(f), PEM: b})
+	}
+	if (*realDir == "") != (*projDir == "") {
+		return app.Config{}, addrs{}, errors.New("-workspace-real and -projection go together")
+	}
+	if *realDir != "" {
+		cfg.Files = &fsproj.Config{Real: *realDir, Proj: *projDir, State: filepath.Dir(*storePath)}
+		if fi, err := os.Lstat(filepath.Join(*realDir, ".git")); err == nil && fi.IsDir() {
+			real := *realDir
+			cfg.Files.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+				cmd := exec.CommandContext(ctx, "git", append([]string{"-C", real, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
+				cmd.Env = []string{"HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
+				return cmd.Output()
+			}
+		}
 	}
 	if cfg.Upstream, err = url.Parse(*upstream); err != nil || cfg.Upstream.Scheme == "" || cfg.Upstream.Host == "" {
 		return app.Config{}, addrs{}, errors.New("invalid -upstream URL")
@@ -267,13 +243,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			}
 		}
 	}
-	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, git: *gitListen, ready: *readyFile}
-	if (*gitListen == "") != (*gitWorkTree == "") {
-		return app.Config{}, addrs{}, errors.New("-git-listen and -git-worktree go together")
-	}
-	if *gitListen != "" {
-		cfg.Git = &gitexec.Config{WorkTree: *gitWorkTree, UserName: *gitName, UserEmail: *gitEmail}
-	}
+	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, host: *hostListen, ready: *readyFile}
 	cfg.Client = &http.Client{Transport: &http.Transport{
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
@@ -312,6 +282,7 @@ func firewallCmd(log *slog.Logger, args []string, run firewall.Runner, readFile 
 	})
 	fs.Func("dns-port", "the DNS sinkhole's port", port(&c.DNSPort))
 	fs.Func("gateway-port", "the gateway's port", port(&c.GatewayPort))
+	fs.Func("host-port", "the port published on the host's loopback (console, UI face)", port(&c.HostPort))
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -390,108 +361,6 @@ func runCommand(stdin, name string, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
-// launchOrLogin launches; on first use, when the keychain holds no
-// credential and a user is at the terminal, the sandbox's login comes first.
-func launchOrLogin(interactive bool, start, login func() error) error {
-	err := start()
-	if !errors.Is(err, launch.ErrNoCredentials) || !interactive {
-		return err
-	}
-	if err := login(); err != nil {
-		return err
-	}
-	return start()
-}
-
-// onTerminal reports whether a user is at the terminal.
-func onTerminal() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
-}
-
-// terminal is the user's terminal, for the login.
-func terminal() launch.Terminal {
-	return launch.Terminal{
-		Run: func(ctx context.Context, name string, args ...string) error {
-			cmd := exec.CommandContext(ctx, name, args...)
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-			return cmd.Run()
-		},
-		// A line read with the terminal's echo off.
-		Secret: func(prompt string) (string, error) {
-			stty := func(arg string) {
-				cmd := exec.Command("stty", arg)
-				cmd.Stdin = os.Stdin
-				cmd.Run()
-			}
-			fmt.Fprint(os.Stderr, prompt)
-			stty("-echo")
-			defer func() {
-				stty("echo")
-				fmt.Fprintln(os.Stderr)
-			}()
-			return bufio.NewReader(os.Stdin).ReadString('\n')
-		},
-	}
-}
-
-// launchCmd starts a sandbox from the host (§3): the launcher.
-func launchCmd(args []string, start func(context.Context, launch.Config) error) error {
-	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	var c launch.Config
-	var sshKeys, mounts stringList
-	fs.StringVar(&c.Workspace, "workspace", ".", "the workspace the agent works in")
-	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, registries, data_hosts")
-	fs.StringVar(&c.StateDir, "state-dir", "", "where the store, the CA and the compose file live (default ~/.redactproxy/<project>)")
-	fs.StringVar(&c.ProxyImage, "proxy-image", "redactproxy-proxy:latest", "the proxy image (make images)")
-	fs.StringVar(&c.AgentBase, "agent-base", "redactproxy-agent-base:latest", "the agent's base image; the CA is added on top")
-	fs.StringVar(&c.EnvFile, "env-file", "", "the agent's environment (NAME=value lines), scrubbed before use")
-	fs.Var(&sshKeys, "ssh-key", "an unencrypted SSH private key for the ssh-agent socket (repeatable)")
-	fs.Var(&mounts, "mount", "host-path:agent-path: a credential file the agent gets as a scrubbed copy (repeatable)")
-	fs.StringVar(&c.Upstream, "upstream", "", "Anthropic API base URL (default https://api.anthropic.com)")
-	fs.StringVar(&c.UpstreamCA, "upstream-ca-file", "", "PEM certificates of private CAs for allowlisted hosts")
-	fs.StringVar(&c.AllowedURL, "allowed-url", "", "an allowlisted HTTPS URL; the self-test checks which tools trust the CA with it")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if c.PolicyFile == "" {
-		return errors.New("launch: -policy-file is required")
-	}
-	c.SSHKeys = sshKeys
-	for _, p := range []*string{&c.Workspace, &c.PolicyFile, &c.StateDir, &c.EnvFile, &c.UpstreamCA} {
-		if *p != "" {
-			abs, err := filepath.Abs(*p)
-			if err != nil {
-				return err
-			}
-			*p = abs
-		}
-	}
-	for i, k := range c.SSHKeys {
-		abs, err := filepath.Abs(k)
-		if err != nil {
-			return err
-		}
-		c.SSHKeys[i] = abs
-	}
-	for _, m := range mounts {
-		i := strings.LastIndexByte(m, ':')
-		if i <= 0 || i == len(m)-1 {
-			return fmt.Errorf("launch: -mount %q: want host-path:agent-path", m)
-		}
-		host, err := filepath.Abs(m[:i])
-		if err != nil {
-			return err
-		}
-		if c.Mounts == nil {
-			c.Mounts = map[string]string{}
-		}
-		c.Mounts[m[i+1:]] = host
-	}
-	return start(context.Background(), c)
-}
-
 // selftestCmd runs inside the agent container (§12): one JSON line per
 // check; it fails if an isolation check failed.
 func selftestCmd(args []string, getenv func(string) string, out io.Writer,
@@ -502,7 +371,7 @@ func selftestCmd(args []string, getenv func(string) string, out io.Writer,
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	rs := run(context.Background(), selftest.Config{LLMBase: getenv("ANTHROPIC_BASE_URL"), AllowedURL: *allowed})
+	rs := run(context.Background(), selftest.Config{AllowedURL: *allowed})
 	enc := json.NewEncoder(out)
 	for _, r := range rs {
 		enc.Encode(r)

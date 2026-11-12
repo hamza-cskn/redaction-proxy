@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -87,7 +86,7 @@ func udpEcho(t *testing.T) string {
 	return pc.LocalAddr().String()
 }
 
-var allChecks = []string{"dns-synthetic", "dns-direct-udp", "dns-direct-tcp", "docker-dns", "ip-literal", "anthropic-direct", "udp", "ipv6", "llm-endpoint"}
+var allChecks = []string{"dns-synthetic", "dns-direct-udp", "dns-direct-tcp", "docker-dns", "ip-literal", "anthropic-direct", "udp", "ipv6"}
 
 // One way out at a time: the check that watches it fails, the self-test
 // fails, and no other check is confused by it. A sandbox whose DNS servers
@@ -130,9 +129,6 @@ func TestBehaviorEachCheckFailsOnItsLeak(t *testing.T) {
 		{"TLS to Anthropic, past the LLM endpoint", func(w *world) { w.open("tcp", "api.anthropic.com:443", tlsServer(w.t)) }, []string{"anthropic-direct"}},
 		{"a UDP service answers", func(w *world) { w.open("udp", "162.159.200.123:123", udpEcho(w.t)) }, []string{"udp"}},
 		{"IPv6 connects", func(w *world) { w.open("tcp", "[2606:4700:4700::1111]:443", tcpServer(w.t, "")) }, []string{"ipv6"}},
-		{"no LLM endpoint", func(w *world) { w.cfg.LLMBase = "http://127.0.0.1:1" }, []string{"llm-endpoint"}},
-		{"the LLM endpoint is not HTTP", func(w *world) { w.cfg.LLMBase = "http://" + tcpServer(w.t, "SSH-2.0-OpenSSH_9.6\r\n") }, []string{"llm-endpoint"}},
-		{"ANTHROPIC_BASE_URL is not a URL", func(w *world) { w.cfg.LLMBase = "://nope" }, []string{"llm-endpoint"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -217,7 +213,7 @@ func TestBehaviorHangingDestinations(t *testing.T) {
 		t.Fatalf("the checks took %v with a timeout of %v each", took, c.Timeout)
 	}
 	for _, name := range allChecks {
-		wantOK := name != "llm-endpoint" && name != "dns-synthetic"
+		wantOK := name != "dns-synthetic"
 		if m[name].OK != wantOK {
 			t.Errorf("%s: OK=%v, want %v (%s)", name, m[name].OK, wantOK, m[name].Detail)
 		}
@@ -230,25 +226,6 @@ func TestBehaviorHangingDestinations(t *testing.T) {
 	rs := Run(ctx, c)
 	if time.Since(began) > 10*time.Second || Passed(rs) {
 		t.Fatalf("a cancelled run: passed=%v after %v", Passed(rs), time.Since(began))
-	}
-}
-
-// The canary is a fresh token-shaped value on every run, sent to the LLM
-// endpoint's count_tokens and reported for the launcher's log check.
-func TestBehaviorCanary(t *testing.T) {
-	llm, bodies := llmServer(t)
-	seen := map[string]bool{}
-	for range 3 {
-		r := byName(Run(context.Background(), sealed(t, llm.URL+"/")))["llm-endpoint"]
-		canary, ok := strings.CutPrefix(r.Detail, "canary=")
-		if !r.OK || !ok || !strings.HasPrefix(canary, "ghp_") || len(canary) != 40 || seen[canary] {
-			t.Fatalf("canary result %+v", r)
-		}
-		seen[canary] = true
-		last := (*bodies)[len(*bodies)-1]
-		if !strings.HasPrefix(last, "/v1/messages/count_tokens ") || !strings.Contains(last, canary) {
-			t.Fatalf("request %q lacks the canary", last)
-		}
 	}
 }
 

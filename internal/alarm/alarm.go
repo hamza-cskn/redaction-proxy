@@ -1,0 +1,175 @@
+// Package alarm is the proxy's out-of-band alarm channel (brief §4.3, §5.1).
+// An alarm says that a value the dictionary knows appeared in clear in data
+// from the marker zone, or that the proxy refused something on a holder rule.
+// Alarms carry facts the proxy verified (a face, a kind, a marker ID, a path
+// or destination, a rule), never text the model wrote, and never a value.
+// They reach the user through the launcher's console, never the TUI.
+package alarm
+
+import (
+	"log/slog"
+	"sync"
+	"time"
+)
+
+// Severity of an event.
+type Severity string
+
+const (
+	// Alarm: a dictionary value appeared in clear in marker-zone data. Each
+	// one may leak a bit; enough of them freeze the session.
+	Alarm Severity = "alarm"
+	// Notice: something the user should know (a write kept as a marker, a
+	// conflict, a withheld file); it doesn't count toward the freeze.
+	Notice Severity = "notice"
+)
+
+// Event is one alarm or notice.
+type Event struct {
+	Seq      uint64    `json:"seq"`
+	Time     time.Time `json:"time"`
+	Severity Severity  `json:"severity"`
+	Face     string    `json:"face"` // files, vendor, ui, egress, dns, gateway
+	Kind     string    `json:"kind"` // what happened, a fixed phrase
+	MarkerID string    `json:"marker_id,omitempty"`
+	Type     string    `json:"type,omitempty"`   // the value's marker type
+	Path     string    `json:"path,omitempty"`   // a real workspace path, for the files face
+	Dest     string    `json:"dest,omitempty"`   // a destination host
+	Detail   string    `json:"detail,omitempty"` // a fixed phrase from the proxy, never agent text
+}
+
+// Config sets the freeze threshold.
+type Config struct {
+	// FreezeAfter alarms within Window freeze the session; default 3 in 10 minutes.
+	FreezeAfter int
+	Window      time.Duration
+	Log         *slog.Logger
+	Now         func() time.Time
+}
+
+// Bus fans events out to subscribers and keeps the recent ones. It is safe
+// for concurrent use.
+type Bus struct {
+	cfg    Config
+	mu     sync.Mutex
+	seq    uint64
+	recent []Event
+	alarms []time.Time
+	frozen bool
+	subs   map[chan Event]struct{}
+}
+
+const keep = 512
+
+// New returns a bus.
+func New(cfg Config) *Bus {
+	if cfg.FreezeAfter <= 0 {
+		cfg.FreezeAfter = 3
+	}
+	if cfg.Window <= 0 {
+		cfg.Window = 10 * time.Minute
+	}
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Bus{cfg: cfg, subs: map[chan Event]struct{}{}}
+}
+
+// Raise records e and sends it to every subscriber. A full subscriber
+// misses events; the console reads Recent on reconnect.
+func (b *Bus) Raise(e Event) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.seq++
+	e.Seq, e.Time = b.seq, b.cfg.Now().UTC()
+	if e.Severity == "" {
+		e.Severity = Alarm
+	}
+	if e.Severity == Alarm {
+		cut := e.Time.Add(-b.cfg.Window)
+		kept := b.alarms[:0]
+		for _, t := range b.alarms {
+			if t.After(cut) {
+				kept = append(kept, t)
+			}
+		}
+		b.alarms = append(kept, e.Time)
+		if len(b.alarms) >= b.cfg.FreezeAfter && !b.frozen {
+			b.frozen = true
+			b.cfg.Log.Error("session frozen", "alarms", len(b.alarms))
+		}
+	}
+	b.recent = append(b.recent, e)
+	if len(b.recent) > keep {
+		b.recent = b.recent[len(b.recent)-keep:]
+	}
+	for c := range b.subs {
+		select {
+		case c <- e:
+		default:
+		}
+	}
+	b.mu.Unlock()
+	attrs := []any{"severity", e.Severity, "face", e.Face, "kind", e.Kind}
+	for _, kv := range [][2]string{{"marker_id", e.MarkerID}, {"type", e.Type}, {"path", e.Path}, {"dest", e.Dest}, {"detail", e.Detail}} {
+		if kv[1] != "" {
+			attrs = append(attrs, kv[0], kv[1])
+		}
+	}
+	if e.Severity == Alarm {
+		b.cfg.Log.Warn("alarm", attrs...)
+	} else {
+		b.cfg.Log.Info("notice", attrs...)
+	}
+}
+
+// Frozen reports whether the session is frozen: the faces then forward
+// nothing from the marker zone until the user resumes.
+func (b *Bus) Frozen() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.frozen
+}
+
+// Resume lifts a freeze and forgets the alarms that caused it.
+func (b *Bus) Resume() {
+	b.mu.Lock()
+	b.frozen, b.alarms = false, nil
+	b.mu.Unlock()
+	b.cfg.Log.Info("session resumed")
+}
+
+// Recent returns the kept events after seq.
+func (b *Bus) Recent(after uint64) []Event {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []Event
+	for _, e := range b.recent {
+		if e.Seq > after {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// Subscribe returns a channel of new events and a function that ends the
+// subscription.
+func (b *Bus) Subscribe() (<-chan Event, func()) {
+	c := make(chan Event, 64)
+	b.mu.Lock()
+	b.subs[c] = struct{}{}
+	b.mu.Unlock()
+	return c, func() {
+		b.mu.Lock()
+		delete(b.subs, c)
+		b.mu.Unlock()
+	}
+}

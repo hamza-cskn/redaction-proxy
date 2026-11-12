@@ -1,0 +1,346 @@
+package fsproj
+
+import (
+	"context"
+	"crypto/rand"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"redactproxy/internal/alarm"
+	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
+)
+
+type rig struct {
+	t          *testing.T
+	real, proj string
+	st         *store.Store
+	eng        *detect.Engine
+	bus        *alarm.Bus
+	p          *Projector
+}
+
+// newRig projects files into a fresh projection. With git, the workspace is
+// a repository and the files are committed.
+func newRig(t *testing.T, git bool, files map[string]string) *rig {
+	t.Helper()
+	dir := t.TempDir()
+	r := &rig{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(dir, "proj")}
+	for _, d := range []string{r.real, r.proj, filepath.Join(dir, "state")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for f, c := range files {
+		r.writeReal(f, c)
+	}
+	key := make([]byte, 32)
+	rand.Read(key)
+	var err error
+	if r.st, err = store.Open(filepath.Join(dir, "state", "store.bin"), key, "rp-test"); err != nil {
+		t.Fatal(err)
+	}
+	r.eng = detect.New(r.st, detect.Config{})
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	r.bus = alarm.New(alarm.Config{FreezeAfter: 100, Log: quiet})
+	cfg := Config{Real: r.real, Proj: r.proj, State: filepath.Join(dir, "state"), Engine: r.eng, Store: r.st, Alarms: r.bus, Log: quiet}
+	if git {
+		run := func(args ...string) {
+			cmd := exec.Command("git", append([]string{"-C", r.real, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v: %s", args, err, out)
+			}
+		}
+		run("init", "-q")
+		run("add", "-A")
+		run("commit", "-qm", "init", "--allow-empty")
+		cfg.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, "git", append([]string{"-C", r.real}, args...)...).Output()
+		}
+	}
+	if r.p, err = New(cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.p.Close)
+	if err := r.p.Initial(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (r *rig) writeReal(f, c string) {
+	r.t.Helper()
+	p := filepath.Join(r.real, f)
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) readReal(f string) string {
+	r.t.Helper()
+	b, err := os.ReadFile(filepath.Join(r.real, f))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (r *rig) readProj(f string) string {
+	r.t.Helper()
+	b, err := os.ReadFile(filepath.Join(r.proj, f))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return string(b)
+}
+
+// sandboxWrite writes as the sandbox does, then syncs.
+func (r *rig) sandboxWrite(f, c string) {
+	r.t.Helper()
+	p := filepath.Join(r.proj, f)
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+	r.sync()
+}
+
+func (r *rig) sync() {
+	r.t.Helper()
+	if err := r.p.Sync(context.Background()); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) events(sev alarm.Severity) []alarm.Event {
+	var out []alarm.Event
+	for _, e := range r.bus.Recent(0) {
+		if e.Severity == sev {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (r *rig) marker(value string) string {
+	r.t.Helper()
+	for _, e := range r.st.Entries() {
+		if e.Value == value {
+			return e.Marker()
+		}
+	}
+	r.t.Fatalf("value not registered")
+	return ""
+}
+
+func TestProjectionHoldsNoValue(t *testing.T) {
+	tok := testkit.GitHub(1)
+	r := newRig(t, false, map[string]string{"config.yaml": "name: app\ntoken: " + tok + "\n", ".env": "DB_PASSWORD=" + testkit.Entropy(24, 2) + "\n"})
+	for _, f := range []string{"config.yaml", ".env"} {
+		testkit.AssertNoLeak(t, r.readProj(f), f, tok, testkit.Entropy(24, 2))
+	}
+	if !strings.Contains(r.readProj("config.yaml"), r.marker(tok)) {
+		t.Fatal("the token's marker is not in the projection")
+	}
+}
+
+func TestUntouchedRoundTrip(t *testing.T) {
+	tok, key := testkit.GitHub(3), testkit.PrivateKey("RSA", testkit.Entropy(300, 4))
+	orig := "a: 1\ntoken: \"" + tok + "\"\nkey: |\n" + key + "\nz: 2\n"
+	r := newRig(t, false, map[string]string{"c.yaml": orig})
+	// The sandbox rewrites the file unchanged: nothing changes on disk.
+	r.sandboxWrite("c.yaml", r.readProj("c.yaml"))
+	if got := r.readReal("c.yaml"); got != orig {
+		t.Fatalf("an unchanged file did not round-trip:\n%q\n%q", got, orig)
+	}
+	// An edit elsewhere: only that line changes; the redacted lines come
+	// back byte for byte, the multi-line key included.
+	r.sandboxWrite("c.yaml", strings.Replace(r.readProj("c.yaml"), "z: 2", "z: 3", 1))
+	if got, want := r.readReal("c.yaml"), strings.Replace(orig, "z: 2", "z: 3", 1); got != want {
+		t.Fatalf("got\n%q\nwant\n%q", got, want)
+	}
+}
+
+// §9 test 4: a credential's marker written to a tracked file that never held
+// it stays a marker on the real disk, with a notice.
+func TestCredentialMarkerStaysInOtherFile(t *testing.T) {
+	pw := testkit.Entropy(24, 5)
+	r := newRig(t, true, map[string]string{"README.md": "# app\n", "deploy.env.example": "x\n", ".gitignore": ".env\n"})
+	r.writeReal(".env", "DB_PASSWORD="+pw+"\n")
+	r.sync()
+	mk := r.marker(pw)
+	r.sandboxWrite("README.md", "# app\npassword: "+mk+"\n")
+	got := r.readReal("README.md")
+	if strings.Contains(got, pw) || !strings.Contains(got, mk) {
+		t.Fatalf("README.md on disk: %q", got)
+	}
+	if len(r.events(alarm.Notice)) == 0 {
+		t.Fatal("no notice for the kept marker")
+	}
+	// The file that holds the value gets it back.
+	r.sandboxWrite(".env", "DB_PASSWORD="+mk+"\nDEBUG=1\n")
+	if got := r.readReal(".env"); got != "DB_PASSWORD="+pw+"\nDEBUG=1\n" {
+		t.Fatalf(".env on disk: %q", got)
+	}
+}
+
+// Invariant 3: a value in clear in a file the sandbox wrote is a leak or a
+// guess. The write doesn't reach the disk, and an alarm is raised.
+func TestClearValueWriteBlocked(t *testing.T) {
+	tok := testkit.GitHub(6)
+	r := newRig(t, false, map[string]string{"a.txt": "token " + tok + "\n", "b.txt": "hello\n"})
+	r.sandboxWrite("b.txt", "hello\nguess "+tok+"\n")
+	if got := r.readReal("b.txt"); got != "hello\n" {
+		t.Fatalf("b.txt on disk: %q", got)
+	}
+	if as := r.events(alarm.Alarm); len(as) != 1 || as[0].Path != "b.txt" {
+		t.Fatalf("alarms: %+v", as)
+	}
+	// So is a transformed marker: it resolves to nothing and stays text.
+	mk := r.marker(tok)
+	rev := []rune(mk)
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	r.sandboxWrite("b.txt", "hello\n"+string(rev)+"\n")
+	if got := r.readReal("b.txt"); strings.Contains(got, tok) || !strings.Contains(got, string(rev)) {
+		t.Fatalf("b.txt on disk: %q", got)
+	}
+}
+
+func TestNewFilesAndIgnoredPaths(t *testing.T) {
+	r := newRig(t, true, map[string]string{".gitignore": "build/\n", "main.go": "package main\n"})
+	r.sandboxWrite("util.go", "package main\n")
+	r.sandboxWrite("build/out.bin", "artifact")
+	if got := r.readReal("util.go"); got != "package main\n" {
+		t.Fatalf("util.go: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(r.real, "build/out.bin")); err == nil {
+		t.Fatal("an ignored path was written back")
+	}
+	os.MkdirAll(filepath.Join(r.proj, ".git"), 0o755)
+	r.sandboxWrite(".git/config", "[core]\n")
+	if b, _ := os.ReadFile(filepath.Join(r.real, ".git/config")); strings.Contains(string(b), "[core]\n") && len(b) == len("[core]\n") {
+		t.Fatal("the sandbox's .git reached the real one")
+	}
+}
+
+func TestDeleteGoesToTrash(t *testing.T) {
+	r := newRig(t, false, map[string]string{"a.txt": "a\n"})
+	os.Remove(filepath.Join(r.proj, "a.txt"))
+	r.sync()
+	if _, err := os.Stat(filepath.Join(r.real, "a.txt")); err == nil {
+		t.Fatal("not deleted")
+	}
+	m, _ := filepath.Glob(filepath.Join(filepath.Dir(r.real), "state", "trash", "*", "a.txt"))
+	if len(m) != 1 {
+		t.Fatalf("not in the trash: %v", m)
+	}
+}
+
+func TestConflictRealWins(t *testing.T) {
+	r := newRig(t, false, map[string]string{"a.txt": "one\n"})
+	r.writeReal("a.txt", "real\n")
+	os.WriteFile(filepath.Join(r.proj, "a.txt"), []byte("sandbox\n"), 0o644)
+	r.sync()
+	if got := r.readReal("a.txt"); got != "real\n" {
+		t.Fatalf("real: %q", got)
+	}
+	if got := r.readProj("a.txt"); got != "real\n" {
+		t.Fatalf("projection: %q", got)
+	}
+}
+
+func TestRealChangeReprojected(t *testing.T) {
+	r := newRig(t, false, map[string]string{"a.txt": "one\n"})
+	tok := testkit.GitHub(7)
+	r.writeReal("a.txt", "two "+tok+"\n")
+	r.sync()
+	if got := r.readProj("a.txt"); strings.Contains(got, tok) || !strings.HasPrefix(got, "two ") {
+		t.Fatalf("projection: %q", got)
+	}
+}
+
+// A value the sandbox wrote that only later becomes known must not come back
+// as a marker: that would confirm a guess.
+func TestLaterKnownValueQuarantines(t *testing.T) {
+	r := newRig(t, false, map[string]string{"a.txt": "x\n"})
+	guess := testkit.Entropy(30, 8)
+	r.sandboxWrite("a.txt", "x\nvalue "+guess+"\n")
+	if got := r.readReal("a.txt"); !strings.Contains(got, guess) {
+		t.Fatalf("an unknown value was refused: %q", got)
+	}
+	r.st.Register(guess, marker.Password, store.Origin{Source: store.SourceResponse, Ref: "elsewhere"})
+	r.sync()
+	if got := r.readProj("a.txt"); !strings.Contains(got, guess) {
+		t.Fatalf("the sandbox's own bytes were rewritten: %q", got)
+	}
+	if as := r.events(alarm.Alarm); len(as) != 1 {
+		t.Fatalf("alarms: %+v", as)
+	}
+}
+
+func TestNoEscapeThroughLinks(t *testing.T) {
+	outside := t.TempDir()
+	r := newRig(t, false, map[string]string{"a.txt": "a\n"})
+	os.Symlink(outside, filepath.Join(r.real, "out"))
+	if err := r.p.writeReal("out/x", []byte("escaped"), 0o644); err == nil {
+		t.Fatal("a write through a link out of the workspace succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "x")); err == nil {
+		t.Fatal("a file was written outside the workspace")
+	}
+}
+
+func TestContainersWithheld(t *testing.T) {
+	r := newRig(t, false, map[string]string{"a.zip": "PK\x03\x04rest", "db.sqlite": "SQLite format 3\x00rest", "ok.txt": "fine\n"})
+	for _, f := range []string{"a.zip", "db.sqlite"} {
+		if _, err := os.Stat(filepath.Join(r.proj, f)); err == nil {
+			t.Fatalf("%s was projected", f)
+		}
+		if r.p.Withheld[f] == "" {
+			t.Fatalf("%s not listed as withheld", f)
+		}
+	}
+}
+
+func TestNameWithKnownValueRedacted(t *testing.T) {
+	host := "db-7f3a.internal"
+	// The host is known from another file; a name holding it is redacted.
+	r := newRig(t, false, map[string]string{"app.yaml": "db: " + host + "\n", "hosts/" + host + ".yaml": "port: 5432\n"})
+	ents, _ := os.ReadDir(filepath.Join(r.proj, "hosts"))
+	if len(ents) != 1 || strings.Contains(ents[0].Name(), host) {
+		t.Fatalf("projected names: %v", ents)
+	}
+}
+
+func TestMatch(t *testing.T) {
+	for _, c := range []struct{ a, b string }{
+		{"a b c", "a b c"}, {"a b c", "a x c"}, {"a b c", "x a b c y"}, {"a b c d e", "e d c b a"}, {"", "a"}, {"a", ""},
+	} {
+		a, b := strings.Fields(c.a), strings.Fields(c.b)
+		m := match(a, b, 1000)
+		last := -1
+		for i, j := range m {
+			if j < 0 {
+				continue
+			}
+			if j <= last || a[j] != b[i] {
+				t.Fatalf("%v→%v: bad match %v", a, b, m)
+			}
+			last = j
+		}
+	}
+	// The match is maximal.
+	if m := match(strings.Fields("a b c"), strings.Fields("a x c"), 1000); m[0] != 0 || m[1] != -1 || m[2] != 2 {
+		t.Fatalf("got %v", m)
+	}
+}
