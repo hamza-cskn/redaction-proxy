@@ -22,6 +22,7 @@ import (
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
+	"redactproxy/internal/vendor"
 )
 
 // running is the whole proxy started on ephemeral ports, as the binary
@@ -164,7 +165,7 @@ func TestRunEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		keyMarker, _ = mine.Register("real-key", marker.APIKey, store.Origin{})
+		keyMarker, _ = mine.Register("real-key", marker.APIKey, vendor.KeyOrigin("anthropic"))
 		ipMarker, _ = mine.Register("10.20.30.40", marker.IP, store.Origin{Source: store.SourceFile})
 		mine.Flush()
 	})

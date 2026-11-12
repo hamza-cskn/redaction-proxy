@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/store"
+	"redactproxy/internal/uiface"
 	"redactproxy/internal/unpack"
 	"redactproxy/internal/vendor"
 )
@@ -65,6 +67,8 @@ type Config struct {
 	// and Log are filled in here.
 	Files *fsproj.Config
 
+	// UI, if set, is the UI face on Listeners.Host (brief §5.1).
+	UI *UIConfig
 	// ConsoleToken guards the console on Listeners.Host.
 	ConsoleToken string
 	// Alarms, if set, is the bus; Run makes one otherwise.
@@ -72,6 +76,14 @@ type Config struct {
 
 	// Ready, if set, is called once every listener is served.
 	Ready func()
+}
+
+// UIConfig is what the UI face needs besides the store and the engine.
+type UIConfig struct {
+	Sandbox         *url.URL // the sandbox's OpenCode server
+	SandboxPassword string
+	Password        string // the TUI's
+	HostWorkspace   string
 }
 
 // Listeners are the sockets the proxy serves. All but LLM are optional.
@@ -156,9 +168,15 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus}
 		mux := http.NewServeMux()
 		mux.Handle(console.Prefix, cons)
-		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "redaction proxy: the UI face is not available", http.StatusServiceUnavailable)
-		})
+		if cfg.UI != nil {
+			mux.Handle("/", uiface.New(uiface.Config{Sandbox: cfg.UI.Sandbox, SandboxPassword: cfg.UI.SandboxPassword,
+				Password: cfg.UI.Password, HostWorkspace: cfg.UI.HostWorkspace, Engine: eng, Store: st, Alarms: bus,
+				Log: cfg.Log, Client: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Minute}}}))
+		} else {
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "redaction proxy: the UI face is not available", http.StatusServiceUnavailable)
+			})
+		}
 		host = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 		go func() { errc <- host.Serve(ls.Host) }()
 		cfg.Log.Info("host listener serving", "addr", ls.Host.Addr().String())

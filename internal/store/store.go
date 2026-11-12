@@ -30,6 +30,7 @@ const (
 	SourceFile     Source = "file"     // pre-session scrub of files and env vars
 	SourceSandbox  Source = "sandbox"  // sandbox output seen on the LLM path
 	SourceResponse Source = "response" // a response from a host (Anthropic or a third party)
+	SourceUser     Source = "user"     // typed or pasted by the user in the TUI
 )
 
 // Origin describes one observation of a value. It never holds the value.

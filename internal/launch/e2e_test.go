@@ -10,10 +10,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -314,6 +317,93 @@ curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $K" -H 'content-type: appl
 		if !found {
 			t.Fatal("no vendor alarm")
 		}
+	})
+
+	// The UI face, as the TUI uses it, from the host.
+	ui := func(method, path, body string) (int, string) {
+		req, _ := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", r.HostPort, path), strings.NewReader(body))
+		req.SetBasicAuth("opencode", r.UIPassword)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	loc := "?location%5Bdirectory%5D=" + url.QueryEscape(ws)
+
+	t.Run("ui face: the user sees real values", func(t *testing.T) {
+		code, body := ui("GET", "/api/fs/read/config.yaml"+loc, "")
+		if code != 200 || !strings.Contains(body, token) || strings.Contains(body, "__redacted_") {
+			t.Fatalf("%d %s", code, body)
+		}
+	})
+
+	t.Run("ui face: what the user types reaches the vendor as markers", func(t *testing.T) {
+		code, body := ui("POST", "/api/session", `{"agent":"build","model":{"providerID":"anthropic","id":"claude-sonnet-4-5"},"location":{"directory":"`+ws+`"}}`)
+		if code != 200 {
+			t.Fatalf("session: %d %s", code, body)
+		}
+		id := regexp.MustCompile(`ses_[A-Za-z0-9]+`).FindString(body)
+		code, body = ui("POST", "/api/session/"+id+"/prompt", `{"text":"connect with password `+password+` please"}`)
+		if code != 200 {
+			t.Fatalf("prompt: %d %s", code, body)
+		}
+		eventually(t, "the vendor's request", func() bool {
+			logs, _ := e.compose("logs", "--no-color", "anthropic")
+			return strings.Contains(logs, "connect with password __redacted_")
+		})
+		logs, _ := e.compose("logs", "--no-color", "anthropic")
+		testkit.AssertNoLeak(t, logs, "what the vendor got", token, password)
+		// The sandbox's copy of the conversation holds the marker too, and
+		// the TUI gets the value back.
+		_, msgs := ui("GET", "/api/session/"+id+"/message", "")
+		if !strings.Contains(msgs, "connect with password "+password) {
+			t.Fatalf("the TUI doesn't see what it typed: %s", msgs)
+		}
+	})
+
+	// The stock TUI, through the UI face, with a prompt and an answer.
+	t.Run("the stock TUI works through the UI face", func(t *testing.T) {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM redactproxy-opencode-base:2.2.7\nRUN apt-get update && apt-get install -y --no-install-recommends tmux && rm -rf /var/lib/apt/lists/*\n"), 0o644)
+		if out, err := exec.Command("docker", "build", "-q", "-t", "redactproxy-e2e-tui", dir).CombinedOutput(); err != nil {
+			t.Skipf("no TUI client image (needs the network once): %v %s", err, out)
+		}
+		name := "rp-e2e-tui-" + randomHex(4)
+		run := func(args ...string) (string, error) {
+			out, err := exec.Command("docker", args...).CombinedOutput()
+			return string(out), err
+		}
+		if out, err := run("run", "-d", "--name", name, "--network", "host", "-e", "OPENCODE_PASSWORD="+r.UIPassword, "-e", "TERM=xterm-256color",
+			"redactproxy-e2e-tui", "sleep", "600"); err != nil {
+			t.Fatal(out)
+		}
+		t.Cleanup(func() { run("rm", "-f", name) })
+		run("exec", name, "mkdir", "-p", ws)
+		if out, err := run("exec", name, "tmux", "new-session", "-d", "-s", "t", "-x", "160", "-y", "45", "-c", ws,
+			fmt.Sprintf("opencode --server http://127.0.0.1:%d", r.HostPort)); err != nil {
+			t.Fatal(out)
+		}
+		screen := func() string { out, _ := run("exec", name, "tmux", "capture-pane", "-p", "-t", "t"); return out }
+		eventually(t, "the TUI's prompt", func() bool { return strings.Contains(screen(), "Ask anything") || strings.Contains(screen(), "/workspace") })
+		run("exec", name, "tmux", "send-keys", "-t", "t", "hello from the stock tui", "Enter")
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("TUI screen:\n%s", screen())
+				logs, _ := e.compose("logs", "--no-color", "proxy")
+				for _, l := range strings.Split(logs, "\n") {
+					if strings.Contains(l, "refused") || strings.Contains(l, "ERROR") {
+						t.Log(l)
+					}
+				}
+			}
+		})
+		eventually(t, "the model's answer in the TUI", func() bool { return strings.Contains(screen(), "hello from the fake model") })
 	})
 
 	t.Run("the host port needs the console token", func(t *testing.T) {

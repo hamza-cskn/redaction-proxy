@@ -85,8 +85,7 @@ type Config struct {
 type bound struct {
 	v        Vendor
 	upstream *url.URL
-	key      string
-	keyID    string // the marker ID of the key
+	keyID    string // the marker ID of the key from the launcher, if any
 }
 
 // Handler serves the face. It is safe for concurrent use.
@@ -108,24 +107,29 @@ func New(cfg Config) (*Handler, error) {
 		cfg.Client = http.DefaultClient
 	}
 	h := &Handler{cfg: cfg, vendors: map[string]*bound{}}
-	for id, key := range cfg.Keys {
-		v, ok := ByID(id)
-		if !ok {
+	for id := range cfg.Keys {
+		if _, ok := ByID(id); !ok {
 			return nil, fmt.Errorf("vendor: unknown vendor %q", id)
 		}
+	}
+	for _, v := range Vendors {
 		base := v.Upstream
-		if u := cfg.Upstreams[id]; u != "" {
+		if u := cfg.Upstreams[v.ID]; u != "" {
 			base = u
 		}
 		u, err := url.Parse(base)
 		if err != nil || u.Host == "" {
-			return nil, fmt.Errorf("vendor: %s: invalid upstream", id)
+			return nil, fmt.Errorf("vendor: %s: invalid upstream", v.ID)
 		}
-		mk, err := cfg.Store.Register(key, marker.APIKey, KeyOrigin(id))
-		if err != nil {
-			return nil, err
+		b := &bound{v: v, upstream: u}
+		if key := cfg.Keys[v.ID]; key != "" {
+			mk, err := cfg.Store.Register(key, marker.APIKey, KeyOrigin(v.ID))
+			if err != nil {
+				return nil, err
+			}
+			b.keyID = marker.FindAll(mk)[0].ID
 		}
-		h.vendors[id] = &bound{v: v, upstream: u, key: key, keyID: marker.FindAll(mk)[0].ID}
+		h.vendors[v.ID] = b
 	}
 	return h, cfg.Store.Flush()
 }
@@ -139,11 +143,13 @@ func (h *Handler) Marker(id string) string {
 	return marker.Format(marker.APIKey, b.keyID)
 }
 
-// IDs lists the vendors with a key.
+// IDs lists the vendors with a key from the launcher.
 func (h *Handler) IDs() []string {
 	var out []string
-	for id := range h.vendors {
-		out = append(out, id)
+	for id, b := range h.vendors {
+		if b.keyID != "" {
+			out = append(out, id)
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -170,10 +176,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusBadRequest, err.Error(), id)
 		return
 	}
-	// The auth header must carry this vendor's key, as its marker.
+	// The auth header must carry, as its marker, a key bound to this vendor:
+	// the launcher's, or one the user gave in the TUI (a marker is a
+	// capability, invariant 4).
 	cred := strings.TrimPrefix(r.Header.Get(b.v.Header), b.v.Scheme)
-	if ms := marker.FindAll(cred); len(ms) != 1 || ms[0].ID != b.keyID || ms[0].Start != 0 || ms[0].End != len(cred) {
-		h.refuse(w, http.StatusUnauthorized, "the request doesn't carry this vendor's key", id)
+	key, ok := h.keyFor(id, cred)
+	if !ok {
+		h.refuse(w, http.StatusUnauthorized, "the request doesn't carry a key of this vendor's", id)
 		return
 	}
 	// Everything the sandbox wrote, but the credential: no known value in
@@ -212,7 +221,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"Transfer-Encoding", "Upgrade", "Keep-Alive", "Proxy-Connection", "Host") {
 		out.Header.Del(k)
 	}
-	out.Header.Set(b.v.Header, b.v.Scheme+b.key)
+	out.Header.Set(b.v.Header, b.v.Scheme+key)
 	out.ContentLength = int64(len(body))
 	resp, err := h.cfg.Client.Do(out)
 	if err != nil {
@@ -243,6 +252,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.cfg.Log.Info("vendor request", "vendor", id, "status", resp.StatusCode)
+}
+
+// keyFor returns the key whose marker is cred, if it is bound to vendor id.
+func (h *Handler) keyFor(id, cred string) (string, bool) {
+	ms := marker.FindAll(cred)
+	if len(ms) != 1 || ms[0].Start != 0 || ms[0].End != len(cred) || ms[0].Type != marker.APIKey {
+		return "", false
+	}
+	e, ok := h.cfg.Store.InScope(ms[0].ID)
+	want := KeyOrigin(id)
+	if !ok || e.Type != marker.APIKey || e.Ref != want.Ref || e.Rule != want.Rule {
+		return "", false
+	}
+	return e.Value, true
 }
 
 // known finds a dictionary value in s; markers are masked first, so a

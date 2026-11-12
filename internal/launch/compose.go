@@ -66,6 +66,8 @@ const (
 	StoreKeyEnv     = "REDACTPROXY_STORE_KEY"
 	ConsoleTokenEnv = "REDACTPROXY_CONSOLE_TOKEN"
 	VendorKeysEnv   = "REDACTPROXY_VENDOR_KEYS"
+	UIPasswordEnv   = "REDACTPROXY_UI_PASSWORD"
+	SandboxPassEnv  = "REDACTPROXY_SANDBOX_PASSWORD"
 )
 
 type compose struct {
@@ -164,6 +166,8 @@ func (p Project) Compose() ([]byte, error) {
 			"-policy-file=" + policyMount, "-store=" + stateMount + "/store.bin", "-ca-file=" + stateMount + "/ca.bin",
 			"-store-key-file=/run/secrets/store_key", "-console-token-file=/run/secrets/console_token",
 			"-container-id=" + p.ContainerID, "-vendor-keys-file=/run/secrets/vendor_keys",
+			"-ui-password-file=/run/secrets/ui_password", "-sandbox-password-file=/run/secrets/sandbox_password",
+			fmt.Sprintf("-sandbox-url=http://sandbox:%d", openCodePort), "-host-workspace=" + p.Workspace,
 			"-workspace-real=" + realMount, "-projection=" + projMount,
 		},
 		Networks: []string{"sandbox", "default"},
@@ -189,7 +193,7 @@ func (p Project) Compose() ([]byte, error) {
 		},
 		// Readable by all: the health check runs as root without DAC_OVERRIDE.
 		Tmpfs:   []string{fmt.Sprintf("%s:uid=%d,gid=%d,mode=0755", path.Dir(readyFile), p.UID, p.GID)},
-		Secrets: []secretRef{{"store_key", "store_key"}, {"console_token", "console_token"}, {"vendor_keys", "vendor_keys"}},
+		Secrets: []secretRef{{"store_key", "store_key"}, {"console_token", "console_token"}, {"vendor_keys", "vendor_keys"}, {"ui_password", "ui_password"}, {"sandbox_password", "sandbox_password"}},
 		Healthcheck: &healthcheck{
 			Test:     []string{"CMD", "/usr/local/bin/redactproxy", "health", readyFile},
 			Interval: "1s", Timeout: "5s", Retries: 600,
@@ -197,7 +201,7 @@ func (p Project) Compose() ([]byte, error) {
 		Labels: label,
 	}
 	secrets := map[string]secret{"store_key": {Environment: StoreKeyEnv}, "console_token": {Environment: ConsoleTokenEnv},
-		"vendor_keys": {Environment: VendorKeysEnv}}
+		"vendor_keys": {Environment: VendorKeysEnv}, "ui_password": {Environment: UIPasswordEnv}, "sandbox_password": {Environment: SandboxPassEnv}}
 	for _, id := range sortedIDs(p.VendorUpstreams) {
 		proxy.Command = append(proxy.Command, "-vendor-upstream="+id+"="+p.VendorUpstreams[id])
 	}

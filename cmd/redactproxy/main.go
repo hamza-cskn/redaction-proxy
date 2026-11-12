@@ -145,6 +145,10 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	)
 	hostListen := fs.String("host-listen", "", "address of the console and UI face, published on the host's loopback; empty disables it")
 	consoleFile := fs.String("console-token-file", "", "file holding the console's token (with -host-listen)")
+	uiPwFile := fs.String("ui-password-file", "", "file holding the TUI's password; with -sandbox-url, the host listener serves the UI face")
+	sandboxURL := fs.String("sandbox-url", "", "the sandbox's OpenCode server")
+	sandboxPwFile := fs.String("sandbox-password-file", "", "file holding the sandbox server's password")
+	hostWS := fs.String("host-workspace", "", "the workspace's path on the host, as the TUI names it")
 	realDir := fs.String("workspace-real", "", "the real workspace; with -projection, the filesystem face projects it")
 	projDir := fs.String("projection", "", "the projection the sandbox mounts")
 	fs.Var(&vendorUps, "vendor-upstream", "id=URL: a vendor's base URL in place of the built-in one (repeatable; tests)")
@@ -192,6 +196,19 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	}
 	if *hostListen != "" {
 		if cfg.ConsoleToken, err = readSecret(*consoleFile, "console-token-file"); err != nil {
+			return app.Config{}, addrs{}, err
+		}
+	}
+	if *sandboxURL != "" {
+		u, err := url.Parse(*sandboxURL)
+		if err != nil || u.Host == "" {
+			return app.Config{}, addrs{}, errors.New("invalid -sandbox-url")
+		}
+		cfg.UI = &app.UIConfig{Sandbox: u, HostWorkspace: *hostWS}
+		if cfg.UI.Password, err = readSecret(*uiPwFile, "ui-password-file"); err != nil {
+			return app.Config{}, addrs{}, err
+		}
+		if cfg.UI.SandboxPassword, err = readSecret(*sandboxPwFile, "sandbox-password-file"); err != nil {
 			return app.Config{}, addrs{}, err
 		}
 	}
