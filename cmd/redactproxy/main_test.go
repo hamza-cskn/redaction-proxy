@@ -35,27 +35,23 @@ func write(t *testing.T, dir, name, content string) string {
 	return p
 }
 
-// A subscription's token takes the API key's place; never both.
-func TestParseOAuthToken(t *testing.T) {
+// The vendors' keys come as one JSON object; a malformed file is refused.
+func TestParseVendorKeys(t *testing.T) {
 	dir := t.TempDir()
 	key := write(t, dir, "store.key", strings.Repeat("ab", 32)+"\n")
-	api := write(t, dir, "api.key", "real-api-key\n")
-	token := write(t, dir, "oauth.token", "sk-ant-oat01-real\n")
-	var logs bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&logs, nil))
-	cfg, _, err := parse(log, []string{"-store-key-file", key, "-oauth-token-file", token})
-	if err != nil || cfg.OAuthToken != "sk-ant-oat01-real" || cfg.APIKey != "" {
-		t.Fatalf("%+v %v", cfg.OAuthToken, err)
-	}
-	if strings.Contains(logs.String(), "sk-ant-oat01-real") || strings.Contains(logs.String(), "forwarding the client") {
-		t.Fatalf("log: %s", logs.String())
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg, _, err := parse(quiet, []string{"-store-key-file", key, "-vendor-keys-file", write(t, dir, "v.json", `{"anthropic":"k1"}`),
+		"-vendor-upstream", "anthropic=http://fake:9999"})
+	if err != nil || cfg.VendorKeys["anthropic"] != "k1" || cfg.VendorUpstreams["anthropic"] != "http://fake:9999" {
+		t.Fatalf("%v %v %v", err, cfg.VendorKeys, cfg.VendorUpstreams)
 	}
 	for name, args := range map[string][]string{
-		"both":         {"-api-key-file", api, "-oauth-token-file", token},
-		"absent token": {"-oauth-token-file", filepath.Join(dir, "absent")},
-		"empty token":  {"-oauth-token-file", write(t, dir, "empty", "\n")},
+		"not JSON":         {"-vendor-keys-file", write(t, dir, "bad.json", "anthropic=k1")},
+		"absent file":      {"-vendor-keys-file", filepath.Join(dir, "absent")},
+		"upstream no URL":  {"-vendor-upstream", "anthropic"},
+		"upstream no host": {"-vendor-upstream", "anthropic=fake"},
 	} {
-		if _, _, err := parse(log, append([]string{"-store-key-file", key}, args...)); err == nil {
+		if _, _, err := parse(quiet, append([]string{"-store-key-file", key}, args...)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -64,17 +60,17 @@ func TestParseOAuthToken(t *testing.T) {
 func TestParse(t *testing.T) {
 	dir := t.TempDir()
 	key := write(t, dir, "store.key", strings.Repeat("ab", 32)+"\n")
-	api := write(t, dir, "api.key", "real-api-key\n")
+	api := write(t, dir, "vendors.json", `{"anthropic":"real-api-key"}`)
 	declared := write(t, dir, "declared.json", `["codename-orion", "ab"]`)
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 
-	cfg, at, err := parse(log, []string{"-store-key-file", key, "-api-key-file", api, "-declared-file", declared,
+	cfg, at, err := parse(log, []string{"-store-key-file", key, "-vendor-keys-file", api, "-declared-file", declared,
 		"-container-id", "c1", "-dns-listen", "127.0.0.1:5353", "-declared-domains", "corp.example, ,lab.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.APIKey != "real-api-key" || len(cfg.StoreKey) != 32 || cfg.ContainerID != "c1" || cfg.Upstream.Host != "api.anthropic.com" {
+	if cfg.VendorKeys["anthropic"] != "real-api-key" || len(cfg.StoreKey) != 32 || cfg.ContainerID != "c1" {
 		t.Fatalf("config wrong: %+v", cfg)
 	}
 	if len(cfg.Declared) != 2 || len(cfg.DeclaredDomains) != 2 || at.dns != "127.0.0.1:5353" || at.llm != "127.0.0.1:8080" {

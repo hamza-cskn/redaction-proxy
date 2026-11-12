@@ -1,0 +1,198 @@
+package vendor
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"redactproxy/internal/alarm"
+	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
+)
+
+type seen struct {
+	mu   sync.Mutex
+	reqs []*http.Request
+	body []string
+}
+
+type rig struct {
+	h       *Handler
+	st      *store.Store
+	bus     *alarm.Bus
+	up      *seen
+	face    *httptest.Server
+	realKey string
+}
+
+func newRig(t *testing.T) *rig {
+	up := &seen{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		up.mu.Lock()
+		up.reqs, up.body = append(up.reqs, r), append(up.body, string(b))
+		up.mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: one\n\n")
+		w.(http.Flusher).Flush()
+		io.WriteString(w, "data: two\n\n")
+	}))
+	t.Cleanup(upstream.Close)
+	key := make([]byte, 32)
+	rand.Read(key)
+	st, err := store.Open(filepath.Join(t.TempDir(), "s"), key, "rp-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	bus := alarm.New(alarm.Config{FreezeAfter: 100, Log: quiet})
+	realKey := "sk-ant-api03-" + testkit.Entropy(80, 11)
+	h, err := New(Config{Keys: map[string]string{"anthropic": realKey, "openai": "sk-proj-" + testkit.Entropy(48, 12)},
+		Upstreams: map[string]string{"anthropic": upstream.URL, "openai": upstream.URL},
+		Engine:    detect.New(st, detect.Config{}), Store: st, Alarms: bus, Log: quiet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	face := httptest.NewServer(h)
+	t.Cleanup(face.Close)
+	return &rig{h: h, st: st, bus: bus, up: up, face: face, realKey: realKey}
+}
+
+func (r *rig) post(t *testing.T, path, key, body string, hdr ...string) *http.Response {
+	req, _ := http.NewRequest(http.MethodPost, r.face.URL+path, strings.NewReader(body))
+	req.Header.Set("X-Api-Key", key)
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestKeySwappedInAuthHeaderOnly(t *testing.T) {
+	r := newRig(t)
+	mk := r.h.Marker("anthropic")
+	resp := r.post(t, "/v/anthropic/v1/messages?beta=true", mk, `{"messages":[{"content":"`+mk+` is the key"}]}`)
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || string(got) != "data: one\n\ndata: two\n\n" {
+		t.Fatalf("%d %q", resp.StatusCode, got)
+	}
+	req, body := r.up.reqs[0], r.up.body[0]
+	if req.URL.Path != "/v1/messages" || req.URL.RawQuery != "beta=true" || req.Header.Get("X-Api-Key") != r.realKey {
+		t.Fatalf("upstream got %s %s key=%v", req.URL.Path, req.URL.RawQuery, req.Header.Get("X-Api-Key") == r.realKey)
+	}
+	// The marker in the body stays a marker.
+	if strings.Contains(body, r.realKey) || !strings.Contains(body, mk) {
+		t.Fatalf("body %q", body)
+	}
+}
+
+// A marker is a capability: another vendor's key, or a missing key, is no
+// key here.
+func TestOtherKeyRefused(t *testing.T) {
+	r := newRig(t)
+	for _, key := range []string{r.h.Marker("openai"), "", "dummy", r.h.Marker("anthropic") + "x"} {
+		if resp := r.post(t, "/v/anthropic/v1/messages", key, `{}`); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("key %q: %d", key, resp.StatusCode)
+		}
+	}
+	if len(r.up.reqs) != 0 {
+		t.Fatalf("%d requests reached the vendor", len(r.up.reqs))
+	}
+}
+
+// §9 test 2, vendor path: a known value in clear, in any form and any
+// place, blocks the request and alarms.
+func TestKnownValueBlocked(t *testing.T) {
+	r := newRig(t)
+	secret := testkit.GitHub(13)
+	r.st.Register(secret, marker.Token, store.Origin{Source: store.SourceFile, Ref: "config.yaml"})
+	mk := r.h.Marker("anthropic")
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write([]byte(`{"x":"` + secret + `"}`))
+	zw.Close()
+	cases := map[string]func() *http.Response{
+		"body": func() *http.Response { return r.post(t, "/v/anthropic/v1/messages", mk, `{"x":"`+secret+`"}`) },
+		"base64 body": func() *http.Response {
+			return r.post(t, "/v/anthropic/v1/messages", mk, base64.StdEncoding.EncodeToString([]byte(secret)))
+		},
+		"query":  func() *http.Response { return r.post(t, "/v/anthropic/v1/messages?q="+secret, mk, `{}`) },
+		"header": func() *http.Response { return r.post(t, "/v/anthropic/v1/messages", mk, `{}`, "X-Note", secret) },
+		"gzip body": func() *http.Response {
+			return r.post(t, "/v/anthropic/v1/messages", mk, gz.String(), "Content-Encoding", "gzip")
+		},
+		"the real key": func() *http.Response { return r.post(t, "/v/anthropic/v1/messages", mk, `{"k":"`+r.realKey+`"}`) },
+	}
+	for name, send := range cases {
+		before := len(r.bus.Recent(0))
+		if resp := send(); resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: %d", name, resp.StatusCode)
+		}
+		if len(r.bus.Recent(0)) != before+1 {
+			t.Errorf("%s: no alarm", name)
+		}
+	}
+	if len(r.up.reqs) != 0 {
+		t.Fatalf("%d requests reached the vendor", len(r.up.reqs))
+	}
+}
+
+// §9 test 1, vendor part: transformed markers are harmless text.
+func TestTransformedMarkersPass(t *testing.T) {
+	r := newRig(t)
+	secret := testkit.GitHub(14)
+	tm, _ := r.st.Register(secret, marker.Token, store.Origin{Source: store.SourceFile, Ref: "config.yaml"})
+	rev := []byte(tm)
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	x := []byte(tm)
+	for i := range x {
+		x[i] ^= 0x5a
+	}
+	sum := sha256.Sum256([]byte(tm))
+	body := `{"r":"` + string(rev) + `","b":"` + base64.StdEncoding.EncodeToString([]byte(tm)) + `","x":"` + hex.EncodeToString(x) +
+		`","h":"` + hex.EncodeToString(sum[:]) + `"}`
+	if resp := r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), body); resp.StatusCode != 200 {
+		t.Fatalf("%d", resp.StatusCode)
+	}
+	testkit.AssertNoLeak(t, r.up.body[0], "what the vendor got", secret)
+	if len(r.bus.Recent(0)) != 0 {
+		t.Fatal("alarm on harmless text")
+	}
+}
+
+func TestFrozenRefuses(t *testing.T) {
+	r := newRig(t)
+	for range 100 {
+		r.bus.Raise(alarm.Event{Kind: "x"})
+	}
+	if resp := r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{}`); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("%d", resp.StatusCode)
+	}
+}
+
+func TestUnknownVendor(t *testing.T) {
+	r := newRig(t)
+	for _, p := range []string{"/v/google/v1beta/x", "/v1/messages", "/v/"} {
+		if resp := r.post(t, p, r.h.Marker("anthropic"), `{}`); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: %d", p, resp.StatusCode)
+		}
+	}
+}

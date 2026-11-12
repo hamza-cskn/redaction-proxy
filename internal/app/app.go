@@ -15,7 +15,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"time"
 
@@ -26,26 +25,25 @@ import (
 	"redactproxy/internal/egress"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
-	"redactproxy/internal/llm"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/store"
 	"redactproxy/internal/unpack"
+	"redactproxy/internal/vendor"
 )
 
 // Config holds everything the proxy needs, already read and validated.
 type Config struct {
-	Upstream        *url.URL     // Anthropic API base URL
-	APIKey          string       // the real key; "" forwards the client's credentials (testing only)
-	OAuthToken      string       // a subscription's token, in place of the API key
-	Client          *http.Client // for upstream requests
+	// VendorKeys are the LLM vendors' real keys by vendor ID; the vendor
+	// face (brief §5.2) serves on Listeners.LLM.
+	VendorKeys      map[string]string
+	VendorUpstreams map[string]string // vendor ID → base URL, overriding the table (tests)
+	Client          *http.Client      // for upstream requests
 	StorePath       string
 	StoreKey        []byte // 32 bytes, from the host keychain via the launcher
 	ContainerID     string // launcher-assigned (D-57, D-76)
 	Declared        []string
 	DeclaredDomains []string
-	DumpLimit       int
-	DebugLLM        bool // llm.Config.Debug
 	Log             *slog.Logger
 
 	// The egress gateway (§3.3), used when Listeners.Gateway is set.
@@ -119,13 +117,16 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			return err
 		}
 	}
-	h := llm.New(llm.Config{Upstream: cfg.Upstream, APIKey: cfg.APIKey, OAuthToken: cfg.OAuthToken, Client: cfg.Client,
-		Log: cfg.Log, DumpLimit: cfg.DumpLimit, Debug: cfg.DebugLLM}, eng, st)
+	h, err := vendor.New(vendor.Config{Keys: cfg.VendorKeys, Upstreams: cfg.VendorUpstreams, Engine: eng, Store: st,
+		Alarms: bus, Client: cfg.Client, Log: cfg.Log})
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 
 	errc := make(chan error, 8)
 	go func() { errc <- srv.Serve(ls.LLM) }()
-	cfg.Log.Info("llm endpoint listening", "addr", ls.LLM.Addr().String(), "upstream", cfg.Upstream.Host, "container", cfg.ContainerID)
+	cfg.Log.Info("vendor face listening", "addr", ls.LLM.Addr().String(), "vendors", h.IDs(), "container", cfg.ContainerID)
 	names := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
 		e, ok := st.InScope(m.ID)
 		return ok && e.Type == m.Type

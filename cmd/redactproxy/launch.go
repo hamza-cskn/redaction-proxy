@@ -31,7 +31,6 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.StringVar(&c.EnvFile, "env-file", "", "the sandbox's environment (NAME=value lines), scrubbed before use")
 	fs.IntVar(&c.HostPort, "port", 7100, "the host loopback port for the TUI and the console")
 	fs.Var(&mounts, "mount", "host-path:sandbox-path: a credential file the sandbox gets as a scrubbed copy (repeatable)")
-	fs.StringVar(&c.Upstream, "upstream", "", "Anthropic API base URL (default https://api.anthropic.com)")
 	fs.StringVar(&c.UpstreamCA, "upstream-ca-file", "", "PEM certificates of private CAs for allowlisted hosts")
 	fs.StringVar(&c.AllowedURL, "allowed-url", "", "an allowlisted HTTPS URL; the self-test checks which tools trust the CA with it")
 	if err := fs.Parse(args); err != nil {

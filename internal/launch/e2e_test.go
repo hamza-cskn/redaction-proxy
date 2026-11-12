@@ -22,14 +22,63 @@ import (
 	"redactproxy/internal/testkit"
 )
 
+// fakeAnthropic records what reaches "Anthropic" and answers like the
+// Messages API: token counts, or a short message, streamed when asked.
+const fakeAnthropic = `
+import http.server, json
+EVENTS = [
+    ('message_start', {'type': 'message_start', 'message': {'id': 'msg_e2e', 'type': 'message', 'role': 'assistant', 'model': 'claude-e2e',
+        'content': [], 'stop_reason': None, 'stop_sequence': None, 'usage': {'input_tokens': 10, 'output_tokens': 1}}}),
+    ('content_block_start', {'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text', 'text': ''}}),
+    ('content_block_delta', {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': 'hello from the fake model'}}),
+    ('content_block_stop', {'type': 'content_block_stop', 'index': 0}),
+    ('message_delta', {'type': 'message_delta', 'delta': {'stop_reason': 'end_turn', 'stop_sequence': None}, 'usage': {'output_tokens': 5}}),
+    ('message_stop', {'type': 'message_stop'}),
+]
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def do_POST(self):
+        b = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        print('PATH ' + self.path, flush=True)
+        print('BODY ' + b.decode(errors='replace'), flush=True)
+        print('KEY ' + str(self.headers.get('x-api-key')), flush=True)
+        print('AUTH ' + str(self.headers.get('authorization')), flush=True)
+        print('BETA ' + str(self.headers.get('anthropic-beta')), flush=True)
+        try:
+            req = json.loads(b)
+        except Exception:
+            req = {}
+        if self.path.startswith('/v1/messages/count_tokens'):
+            self.send(200, 'application/json', json.dumps({'input_tokens': 1}).encode())
+        elif req.get('stream'):
+            out = ''.join('event: %s\ndata: %s\n\n' % (n, json.dumps(d)) for n, d in EVENTS).encode()
+            self.send(200, 'text/event-stream', out)
+        else:
+            msg = dict(EVENTS[0][1]['message'], content=[{'type': 'text', 'text': 'hello from the fake model'}], stop_reason='end_turn')
+            self.send(200, 'application/json', json.dumps(msg).encode())
+    def do_GET(self):
+        print('GET ' + self.path, flush=True)
+        self.send(404, 'application/json', b'{}')
+    def send(self, code, ctype, out):
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+    def log_message(self, *a):
+        pass
+http.server.ThreadingHTTPServer(('0.0.0.0', 9999), H).serve_forever()
+`
+
 type e2e struct {
 	t       *testing.T
 	ws      string
+	extra   string
 	running *Running
 }
 
 func (e *e2e) compose(args ...string) (string, error) {
-	full := append([]string{"compose", "-p", e.running.Project, "-f", e.running.ComposeFile}, args...)
+	full := append([]string{"compose", "-p", e.running.Project, "-f", e.running.ComposeFile, "-f", e.extra}, args...)
 	out, err := exec.Command("docker", full...).CombinedOutput()
 	return string(out), err
 }
@@ -121,14 +170,19 @@ func TestEndToEnd(t *testing.T) {
 	policy := filepath.Join(root, "policy.json")
 	os.WriteFile(policy, []byte(`{"allow":[]}`), 0o644)
 	key := randomHex(32)
+	vendorKey := "sk-ant-api03-" + testkit.Entropy(60, 903)
+	// The fake vendor, on the proxy's other network only.
+	extra, _ := json.Marshal(map[string]any{"services": map[string]any{
+		"anthropic": map[string]any{"image": "python:3.13-slim", "command": []string{"python3", "-u", "-c", fakeAnthropic},
+			"networks": map[string]any{"default": map[string]any{"aliases": []string{"anthropic.test"}}}},
+	}})
+	extraFile := filepath.Join(root, "e2e.json")
+	os.WriteFile(extraFile, extra, 0o644)
 	cfg := Config{Workspace: ws, PolicyFile: policy, StateDir: state, ProxyImage: "redactproxy-proxy:latest",
-		SandboxBase: "redactproxy-opencode-base:2.2.7", HostPort: freePort(t)}
-	deps := Deps{Run: Exec, Log: testWriter{t}, Getenv: func(k string) string {
-		if k == StoreKeyEnv {
-			return key
-		}
-		return ""
-	}}
+		SandboxBase: "redactproxy-opencode-base:2.2.7", HostPort: freePort(t), Extra: []string{extraFile},
+		VendorUpstreams: map[string]string{"anthropic": "http://anthropic.test:9999"}}
+	env := map[string]string{StoreKeyEnv: key, "ANTHROPIC_API_KEY": vendorKey}
+	deps := Deps{Run: Exec, Log: testWriter{t}, Getenv: func(k string) string { return env[k] }}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	r, err := Launch(ctx, cfg, deps)
@@ -141,7 +195,7 @@ func TestEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &e2e{t: t, ws: ws, running: r}
+	e := &e2e{t: t, ws: ws, extra: extraFile, running: r}
 	tokenMarker := ""
 
 	t.Run("projection holds markers only", func(t *testing.T) {
@@ -221,6 +275,44 @@ func TestEndToEnd(t *testing.T) {
 		out := e.must(e.sandbox(`curl -s -o /dev/null -w '%{http_code}' -u "opencode:$OPENCODE_PASSWORD" http://127.0.0.1:4096/api/info`))
 		if out != "200" {
 			t.Fatalf("api/info: %q", out)
+		}
+	})
+
+	// §5.2: OpenCode's own request reaches the vendor with markers only and
+	// the real key in the auth header.
+	t.Run("vendor face: a prompt goes out in marker form", func(t *testing.T) {
+		script := `set -e
+A="opencode:$OPENCODE_PASSWORD"; B=http://127.0.0.1:4096
+S=$(curl -sf -u "$A" -H 'content-type: application/json' -d '{"agent":"build","model":{"providerID":"anthropic","id":"claude-sonnet-4-5"}}' $B/api/session)
+ID=$(printf '%s' "$S" | sed -n 's/.*"\(ses_[A-Za-z0-9]*\)".*/\1/p' | head -1)
+curl -sf -u "$A" -H 'content-type: application/json' -d '{"text":"what is ` + tokenMarker + `"}' $B/api/session/$ID/prompt`
+		e.must(e.sandbox(script))
+		var logs string
+		eventually(t, "the vendor's request", func() bool {
+			logs, _ = e.compose("logs", "--no-color", "anthropic")
+			return strings.Contains(logs, "KEY ")
+		})
+		testkit.AssertNoLeak(t, logs, "what the vendor got", token, password)
+		if !strings.Contains(logs, "KEY "+vendorKey) || !strings.Contains(logs, tokenMarker) {
+			t.Fatalf("vendor log lacks the real key or the marker:\n%s", logs)
+		}
+	})
+
+	// §9 test 2, vendor path: a guess in clear is blocked and alarms.
+	t.Run("vendor face: a guess in clear is blocked", func(t *testing.T) {
+		out := e.must(e.sandbox(`K=$(printf '%s' "$OPENCODE_CONFIG_CONTENT" | sed -n 's/.*"apiKey":"\([^"]*\)".*/\1/p')
+curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $K" -H 'content-type: application/json' -d '{"messages":[{"role":"user","content":"is it ` + token + `"}]}' http://192.0.2.1:8080/v/anthropic/v1/messages`))
+		if out != "403" {
+			t.Fatalf("status %q", out)
+		}
+		logs, _ := e.compose("logs", "--no-color", "anthropic")
+		testkit.AssertNoLeak(t, logs, "what the vendor got", token)
+		found := false
+		for _, ev := range e.events() {
+			found = found || (ev["severity"] == "alarm" && ev["face"] == "vendor")
+		}
+		if !found {
+			t.Fatal("no vendor alarm")
 		}
 	})
 

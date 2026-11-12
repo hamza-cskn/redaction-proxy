@@ -24,9 +24,11 @@ import (
 	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/store"
+	"redactproxy/internal/vendor"
 )
 
 // Config is what the user gives the launcher.
@@ -39,10 +41,12 @@ type Config struct {
 	EnvFile     string            // optional: the sandbox's environment, NAME=value lines
 	Mounts      map[string]string // credential files: sandbox path → host path; the sandbox gets scrubbed copies
 	HostPort    int               // the host's loopback port for the console and the UI face; default 7100
-	Upstream    string
 	UpstreamCA  string
-	AllowedURL  string   // an allowlisted HTTPS URL for the self-test's tool checks
-	Extra       []string // more Compose files, merged over the generated one
+	// VendorUpstreams: vendor ID → base URL in place of the built-in one
+	// (tests).
+	VendorUpstreams map[string]string
+	AllowedURL      string   // an allowlisted HTTPS URL for the self-test's tool checks
+	Extra           []string // more Compose files, merged over the generated one
 }
 
 // Deps are the launcher's ways out: commands, progress, the environment
@@ -106,7 +110,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		return nil, err
 	}
 	// Before the proxy starts, the launcher is the store's only user.
-	sc, err := scrubAll(cfg, key, id, d.Log)
+	sc, err := scrubAll(cfg, key, id, d.Getenv, d.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -120,14 +124,22 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, authority.CertPEM(), uid, gid); err != nil {
 		return nil, err
 	}
-	oc, err := OpenCodeConfig(nil)
+	providers := map[string]any{}
+	for id, mk := range sc.vendorMarkers {
+		v, _ := vendor.ByID(id)
+		providers[id] = map[string]any{"settings": map[string]any{"baseURL": VendorBase(id, v.BasePath), "apiKey": mk}}
+	}
+	if len(providers) == 0 {
+		fmt.Fprintln(d.Log, "warning: no LLM vendor key in the environment (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...)")
+	}
+	oc, err := OpenCodeConfig(providers)
 	if err != nil {
 		return nil, err
 	}
 	compose, err := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
-		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: randomHex(24), Upstream: cfg.Upstream, UpstreamCA: cfg.UpstreamCA,
+		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: randomHex(24), VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: cfg.UpstreamCA,
 	}.Compose()
 	if err != nil {
 		return nil, err
@@ -142,7 +154,11 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	dc.files = append([]string{file}, cfg.Extra...)
 	token := randomHex(32)
 	fmt.Fprintf(d.Log, "starting %s\n", project)
-	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), ConsoleTokenEnv + "=" + token}
+	vendorKeys, err := json.Marshal(sc.vendorKeys)
+	if err != nil {
+		return nil, err
+	}
+	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), ConsoleTokenEnv + "=" + token, VendorKeysEnv + "=" + string(vendorKeys)}
 	if out, err := dc.compose(ctx, keys, "up", "-d", "--wait", "--wait-timeout", "600"); err != nil {
 		// The proxy's log says why, and is gone once the containers are.
 		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "20", "proxy")
@@ -322,18 +338,32 @@ func containerID(stateDir string) (string, error) {
 }
 
 type scrubbed struct {
-	files map[string]string // sandbox path → scrubbed copy of a credential file
-	env   []string
+	files         map[string]string // sandbox path → scrubbed copy of a credential file
+	env           []string
+	vendorKeys    map[string]string // vendor ID → real key, for the proxy
+	vendorMarkers map[string]string // vendor ID → its key's marker, for the sandbox
 }
 
 // scrubAll scrubs what the sandbox gets besides the projection (§9):
 // credential files become fresh copies, and its environment is scrubbed.
 // The workspace itself is the proxy's to project.
-func scrubAll(cfg Config, key []byte, id string, log io.Writer) (scrubbed, error) {
-	var sc scrubbed
+func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log io.Writer) (scrubbed, error) {
+	sc := scrubbed{vendorKeys: map[string]string{}, vendorMarkers: map[string]string{}}
 	st, err := store.Open(filepath.Join(cfg.StateDir, "store.bin"), key, id)
 	if err != nil {
 		return sc, err
+	}
+	// The vendors' keys: the proxy gets them, the sandbox their markers.
+	for _, v := range vendor.Vendors {
+		k := strings.TrimSpace(getenv(v.Env))
+		if k == "" {
+			continue
+		}
+		mk, err := st.Register(k, marker.APIKey, vendor.KeyOrigin(v.ID))
+		if err != nil {
+			return sc, err
+		}
+		sc.vendorKeys[v.ID], sc.vendorMarkers[v.ID] = k, mk
 	}
 	eng := detect.New(st, detect.Config{})
 	mounts := filepath.Join(cfg.StateDir, "mounts")
