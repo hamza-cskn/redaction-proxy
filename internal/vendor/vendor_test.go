@@ -178,6 +178,31 @@ func TestTransformedMarkersPass(t *testing.T) {
 	}
 }
 
+// A key the user gave in the TUI is bound to its vendor and works there,
+// and only there.
+func TestUserKeyBoundToVendor(t *testing.T) {
+	r := newRig(t)
+	userKey := "sk-ant-api03-" + testkit.Entropy(70, 15)
+	mk, _ := r.st.Register(userKey, marker.APIKey, KeyOrigin("anthropic"))
+	if resp := r.post(t, "/v/anthropic/v1/messages", mk, `{}`); resp.StatusCode != 200 {
+		t.Fatalf("%d", resp.StatusCode)
+	}
+	if got := r.up.reqs[0].Header.Get("X-Api-Key"); got != userKey {
+		t.Fatal("the user's key wasn't sent")
+	}
+	// The same marker toward another vendor is no key there.
+	req, _ := http.NewRequest(http.MethodPost, r.face.URL+"/v/openai/v1/chat/completions", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+mk)
+	if resp, _ := http.DefaultClient.Do(req); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("cross-vendor: %d", resp.StatusCode)
+	}
+	// Nor is a marker of a value that isn't a vendor key.
+	other, _ := r.st.Register(testkit.Entropy(40, 16), marker.APIKey, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	if resp := r.post(t, "/v/anthropic/v1/messages", other, `{}`); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("a file's key: %d", resp.StatusCode)
+	}
+}
+
 func TestFrozenRefuses(t *testing.T) {
 	r := newRig(t)
 	for range 100 {
@@ -190,7 +215,7 @@ func TestFrozenRefuses(t *testing.T) {
 
 func TestUnknownVendor(t *testing.T) {
 	r := newRig(t)
-	for _, p := range []string{"/v/google/v1beta/x", "/v1/messages", "/v/"} {
+	for _, p := range []string{"/v/nonesuch/v1/x", "/v1/messages", "/v/"} {
 		if resp := r.post(t, p, r.h.Marker("anthropic"), `{}`); resp.StatusCode != http.StatusNotFound {
 			t.Errorf("%s: %d", p, resp.StatusCode)
 		}

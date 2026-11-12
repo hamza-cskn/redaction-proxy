@@ -63,6 +63,7 @@ type Running struct {
 	ComposeFile  string
 	HostPort     int
 	ConsoleToken string
+	UIPassword   string // the TUI's
 	Results      []selftest.Result
 	dc           docker
 }
@@ -124,22 +125,30 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, authority.CertPEM(), uid, gid); err != nil {
 		return nil, err
 	}
+	// The vendors with a key go through the vendor face, the key as its
+	// marker. Listing the others would let OpenCode pick one by default.
 	providers := map[string]any{}
-	for id, mk := range sc.vendorMarkers {
-		v, _ := vendor.ByID(id)
-		providers[id] = map[string]any{"settings": map[string]any{"baseURL": VendorBase(id, v.BasePath), "apiKey": mk}}
+	for _, v := range vendor.Vendors {
+		if mk := sc.vendorMarkers[v.ID]; mk != "" {
+			providers[v.ID] = map[string]any{"settings": map[string]any{"baseURL": VendorBase(v.ID, v.BasePath), "apiKey": mk}}
+		}
 	}
-	if len(providers) == 0 {
+	if len(sc.vendorMarkers) == 0 {
 		fmt.Fprintln(d.Log, "warning: no LLM vendor key in the environment (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...)")
 	}
 	oc, err := OpenCodeConfig(providers)
 	if err != nil {
 		return nil, err
 	}
+	sandboxPassword, uiPassword := randomHex(24), randomHex(24)
+	uiPasswordFile := filepath.Join(cfg.StateDir, "ui-password")
+	if err := os.WriteFile(uiPasswordFile, []byte(uiPassword+"\n"), 0o600); err != nil {
+		return nil, err
+	}
 	compose, err := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
-		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: randomHex(24), VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: cfg.UpstreamCA,
+		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: cfg.UpstreamCA,
 	}.Compose()
 	if err != nil {
 		return nil, err
@@ -158,7 +167,8 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), ConsoleTokenEnv + "=" + token, VendorKeysEnv + "=" + string(vendorKeys)}
+	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), ConsoleTokenEnv + "=" + token, VendorKeysEnv + "=" + string(vendorKeys),
+		UIPasswordEnv + "=" + uiPassword, SandboxPassEnv + "=" + sandboxPassword}
 	if out, err := dc.compose(ctx, keys, "up", "-d", "--wait", "--wait-timeout", "600"); err != nil {
 		// The proxy's log says why, and is gone once the containers are.
 		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "20", "proxy")
@@ -183,7 +193,9 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if len(policy.Passthrough) > 0 { // §12: no de-redaction, no response scanning
 		fmt.Fprintf(d.Log, "not inspected (passed through): %s\n", strings.Join(policy.Passthrough, ", "))
 	}
-	return &Running{Project: project, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, Results: results, dc: dc}, nil
+	fmt.Fprintf(d.Log, "open the TUI in another terminal, in %s:\n  OPENCODE_PASSWORD=$(cat %s) opencode --server http://127.0.0.1:%d\n",
+		cfg.Workspace, uiPasswordFile, cfg.HostPort)
+	return &Running{Project: project, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc}, nil
 }
 
 // Down stops the sandbox. The projection and the sandbox's home stay.
