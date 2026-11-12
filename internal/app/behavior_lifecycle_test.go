@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,9 +101,8 @@ func TestBehaviorRunRefusesAndServesNothing(t *testing.T) {
 		{"a host listener without a console token", func(t *testing.T, cfg *Config, ls *Listeners) { ls.Host = listen(t) }, testkit.Wrong},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			u, _ := url.Parse("http://127.0.0.1:1")
 			var logged bytes.Buffer
-			cfg := Config{Upstream: u, APIKey: "real-key", Client: http.DefaultClient,
+			cfg := Config{Client: http.DefaultClient,
 				StorePath: filepath.Join(t.TempDir(), "store.bin"), StoreKey: bytes.Repeat([]byte{3}, 32), ContainerID: "c1",
 				Log: slog.New(slog.NewTextHandler(&logged, nil))}
 			ls := Listeners{LLM: listen(t)}

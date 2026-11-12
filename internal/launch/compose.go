@@ -35,7 +35,9 @@ type Project struct {
 	// SandboxPassword guards the sandbox's OpenCode server. The sandbox's
 	// own tools can read it; no invariant rests on it (brief §8).
 	SandboxPassword string
-	Upstream        string // Anthropic API base URL, for the LLM endpoint
+	// VendorUpstreams: vendor ID → base URL in place of the built-in one
+	// (tests).
+	VendorUpstreams map[string]string
 	UpstreamCA      string // optional host path: private CAs of allowlisted hosts
 }
 
@@ -63,6 +65,7 @@ const (
 	// The variables the launcher passes the keys in.
 	StoreKeyEnv     = "REDACTPROXY_STORE_KEY"
 	ConsoleTokenEnv = "REDACTPROXY_CONSOLE_TOKEN"
+	VendorKeysEnv   = "REDACTPROXY_VENDOR_KEYS"
 )
 
 type compose struct {
@@ -150,10 +153,6 @@ func (p Project) Compose() ([]byte, error) {
 		return nil, err
 	}
 	label := map[string]string{"redactproxy.container-id": p.ContainerID}
-	upstream := p.Upstream
-	if upstream == "" {
-		upstream = "https://api.anthropic.com"
-	}
 	firewall := fmt.Sprintf("-service=%s -port=%d -dns-port=%d -gateway-port=%d -host-port=%d",
 		ServiceAddr, llmPort, dnsPort, gatewayPort, hostPort)
 	proxy := service{
@@ -164,7 +163,7 @@ func (p Project) Compose() ([]byte, error) {
 			fmt.Sprintf("-host-listen=:%d", hostPort), "-ready-file=" + readyFile,
 			"-policy-file=" + policyMount, "-store=" + stateMount + "/store.bin", "-ca-file=" + stateMount + "/ca.bin",
 			"-store-key-file=/run/secrets/store_key", "-console-token-file=/run/secrets/console_token",
-			"-container-id=" + p.ContainerID, "-upstream=" + upstream,
+			"-container-id=" + p.ContainerID, "-vendor-keys-file=/run/secrets/vendor_keys",
 			"-workspace-real=" + realMount, "-projection=" + projMount,
 		},
 		Networks: []string{"sandbox", "default"},
@@ -190,14 +189,18 @@ func (p Project) Compose() ([]byte, error) {
 		},
 		// Readable by all: the health check runs as root without DAC_OVERRIDE.
 		Tmpfs:   []string{fmt.Sprintf("%s:uid=%d,gid=%d,mode=0755", path.Dir(readyFile), p.UID, p.GID)},
-		Secrets: []secretRef{{"store_key", "store_key"}, {"console_token", "console_token"}},
+		Secrets: []secretRef{{"store_key", "store_key"}, {"console_token", "console_token"}, {"vendor_keys", "vendor_keys"}},
 		Healthcheck: &healthcheck{
 			Test:     []string{"CMD", "/usr/local/bin/redactproxy", "health", readyFile},
 			Interval: "1s", Timeout: "5s", Retries: 600,
 		},
 		Labels: label,
 	}
-	secrets := map[string]secret{"store_key": {Environment: StoreKeyEnv}, "console_token": {Environment: ConsoleTokenEnv}}
+	secrets := map[string]secret{"store_key": {Environment: StoreKeyEnv}, "console_token": {Environment: ConsoleTokenEnv},
+		"vendor_keys": {Environment: VendorKeysEnv}}
+	for _, id := range sortedIDs(p.VendorUpstreams) {
+		proxy.Command = append(proxy.Command, "-vendor-upstream="+id+"="+p.VendorUpstreams[id])
+	}
 	if p.UpstreamCA != "" {
 		proxy.Command = append(proxy.Command, "-upstream-ca-file="+upCAMount)
 		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.UpstreamCA, Target: upCAMount, ReadOnly: true})
@@ -331,4 +334,19 @@ func OpenCodeConfig(providers map[string]any) (string, error) {
 	}
 	b, err := json.Marshal(cfg)
 	return string(b), err
+}
+
+func sortedIDs(m map[string]string) []string {
+	ids := make([]string, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// VendorBase is the base URL of a vendor's provider in the sandbox: the
+// vendor face, at the proxy's reserved address.
+func VendorBase(id, basePath string) string {
+	return fmt.Sprintf("http://%s:%d/v/%s%s", ServiceAddr, llmPort, id, basePath)
 }

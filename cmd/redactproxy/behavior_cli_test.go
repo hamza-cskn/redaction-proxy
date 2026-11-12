@@ -45,8 +45,7 @@ func TestBehaviorStartFailsClosed(t *testing.T) {
 		{"a store key file that holds a token", base("-store-key-file=" + write(t, dir, "tok", token)), "64 hex"},
 		{"a store key of 31 bytes", base("-store-key-file=" + write(t, dir, "k31", strings.Repeat("ab", 31))), "64 hex"},
 		{"a store key file that is a directory", base("-store-key-file=" + dir), "store-key-file"},
-		{"an empty API key file", base("-api-key-file=" + write(t, dir, "empty", " \n")), "api-key-file is empty"},
-		{"an API key and a subscription token", base("-api-key-file="+key, "-oauth-token-file="+key), "exclude"},
+		{"an empty vendor keys file", base("-vendor-keys-file=" + write(t, dir, "empty", " \n")), "vendor-keys-file is empty"},
 		{"no container ID", []string{"-listen=127.0.0.1:0", "-store-key-file=" + key, "-store=" + store()}, "container ID"},
 		{"a store that is not a store", base("-store=" + write(t, dir, "junk.bin", "not a store")), ""},
 		{"a store written with another key", base("-store=" + func() string {
@@ -63,9 +62,7 @@ func TestBehaviorStartFailsClosed(t *testing.T) {
 		{"a gateway without a policy", base("-gateway-listen=127.0.0.1:0"), "policy-file"},
 		{"a gateway whose policy allows everything", base("-gateway-listen=127.0.0.1:0", "-policy-file="+write(t, dir, "star.json", `{"allow":["*"]}`)), "policy-file"},
 		{"an upstream CA file without certificates", base("-gateway-listen=127.0.0.1:0", "-policy-file="+policy, "-upstream-ca-file="+write(t, dir, "ca.pem", token)), "no PEM certificate"},
-		{"an upstream without a scheme", base("-upstream=api.anthropic.com"), "upstream"},
 		{"declared secrets that are no list", base("-declared-file=" + write(t, dir, "d.json", `{"k":"`+token+`"}`)), "declared"},
-		{"a dump limit that is no number", base("-dump-limit=many"), "dump-limit"},
 		{"health without a file", []string{"health"}, "usage"},
 		{"health with a missing file", []string{"health", filepath.Join(dir, "absent")}, "no such file"},
 		{"health with two files", []string{"health", key, key}, "usage"},
@@ -96,7 +93,7 @@ func TestBehaviorParseDefaults(t *testing.T) {
 	apiKey := "sk-ant-" + testkit.Entropy(40, 52)
 	var logged strings.Builder
 	log := slog.New(slog.NewJSONHandler(&logged, nil))
-	cfg, at, err := parse(log, []string{"-store-key-file", key, "-container-id", "c1", "-api-key-file", write(t, dir, "api.key", "  "+apiKey+"\n\n")})
+	cfg, at, err := parse(log, []string{"-store-key-file", key, "-container-id", "c1", "-vendor-keys-file", write(t, dir, "v.json", "  {\"anthropic\":\""+apiKey+"\"}\n\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,10 +102,10 @@ func TestBehaviorParseDefaults(t *testing.T) {
 	if at.llm != "127.0.0.1:8080" || at.dns != "" || at.gateway != "" || at.host != "" || at.ready != "" {
 		t.Errorf("addresses %+v", at)
 	}
-	if cfg.DebugLLM || cfg.Policy != nil || cfg.Files != nil || cfg.Upstream.String() != "https://api.anthropic.com" {
+	if cfg.Policy != nil || cfg.Files != nil || len(cfg.VendorUpstreams) != 0 {
 		t.Errorf("config %+v", cfg)
 	}
-	if cfg.APIKey != apiKey || cfg.OAuthToken != "" || len(cfg.StoreKey) != 32 {
+	if cfg.VendorKeys["anthropic"] != apiKey || len(cfg.StoreKey) != 32 {
 		t.Error("the keys were not read as written, without their whitespace")
 	}
 	testkit.AssertNoLeak(t, logged.String(), "the log", apiKey, strings.Repeat("ab", 32))
@@ -120,16 +117,6 @@ func TestBehaviorParseDefaults(t *testing.T) {
 	_, at, err = parse(log, []string{"-store-key-file", key, "-container-id", "c1", "serve", "-gateway-listen", "127.0.0.1:0"})
 	testkit.Check(t, testkit.Wrong, err != nil, "accepted a command line with a stray word; gateway address %q", at.gateway)
 
-	// Without a real key the client's own credential goes upstream: said
-	// aloud, since that is for testing only.
-	logged.Reset()
-	if _, _, err := parse(log, []string{"-store-key-file", key, "-container-id", "c1"}); err != nil || !strings.Contains(logged.String(), "testing only") {
-		t.Errorf("no warning without an API key: %v %s", err, logged.String())
-	}
-	logged.Reset()
-	if cfg, _, err := parse(log, []string{"-store-key-file", key, "-container-id", "c1", "-debug-llm"}); err != nil || !cfg.DebugLLM || !strings.Contains(logged.String(), "-debug-llm") {
-		t.Errorf("no warning with -debug-llm: %v %s", err, logged.String())
-	}
 }
 
 // The launcher's command line: what it refuses before anything starts, and

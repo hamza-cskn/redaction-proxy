@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -26,7 +25,7 @@ import (
 )
 
 // running is the whole proxy started on ephemeral ports, as the binary
-// would start it, with a fake Anthropic upstream.
+// would start it, with a fake LLM vendor upstream.
 type running struct {
 	llm, dnsUDP string
 	gateway     string
@@ -69,9 +68,8 @@ func startAppWith(t *testing.T, adjust func(*Config, *Listeners)) *running {
 		io.WriteString(w, `{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}`)
 	}))
 	t.Cleanup(up.Close)
-	u, _ := url.Parse(up.URL)
 	r.cfg = Config{
-		Upstream: u, APIKey: "real-key", Client: up.Client(),
+		VendorKeys: map[string]string{"anthropic": "real-key"}, VendorUpstreams: map[string]string{"anthropic": up.URL}, Client: up.Client(),
 		StorePath: filepath.Join(t.TempDir(), "store.bin"), StoreKey: bytes.Repeat([]byte{3}, 32), ContainerID: "c1",
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
@@ -116,18 +114,28 @@ func (r *running) stop(t *testing.T) {
 	}
 }
 
-func (r *running) ask(t *testing.T, text string) {
+// ask sends text to the vendor face as the sandbox's OpenCode would, with
+// the key's marker, and returns the status.
+func (r *running) ask(t *testing.T, key, text string) int {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"model": "m", "max_tokens": 8,
 		"messages": []any{map[string]any{"role": "user", "content": text}}})
-	resp, err := http.Post(r.llm+"/v1/messages", "application/json", bytes.NewReader(body))
+	req, _ := http.NewRequest(http.MethodPost, r.llm+"/v/anthropic/v1/messages", bytes.NewReader(body))
+	req.Header.Set("X-Api-Key", key)
+	var resp *http.Response
+	var err error
+	for range 50 { // Run may not serve yet
+		if resp, err = http.DefaultClient.Do(req); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("status %d", resp.StatusCode)
-	}
+	return resp.StatusCode
 }
 
 func (r *running) resolve(t *testing.T, name string) ([]netip.Addr, error) {
@@ -144,7 +152,7 @@ func (r *running) resolve(t *testing.T, name string) ([]netip.Addr, error) {
 func TestRunEndToEnd(t *testing.T) {
 	declared := "project-" + "nightingale"
 	// Another container's marker, in the same store file.
-	var foreign string
+	var foreign, keyMarker, ipMarker string
 	r := startApp(t, []string{declared}, func(path string, key []byte) {
 		st, err := store.Open(path, key, "c0")
 		if err != nil {
@@ -152,20 +160,26 @@ func TestRunEndToEnd(t *testing.T) {
 		}
 		foreign, _ = st.Register("10.99.99.99", marker.IP, store.Origin{Source: store.SourceSandbox})
 		st.Flush()
-	})
-	token := testkit.GitHub(5)
-	r.ask(t, "token "+token+", codename "+declared+", database at 10.20.30.40")
-
-	sent := r.bodies()
-	testkit.AssertNoLeak(t, sent, "upstream", token, declared, "10.20.30.40")
-	var ipMarker string
-	for _, m := range marker.FindAll(sent) {
-		if m.Type == marker.IP {
-			ipMarker = marker.Format(m.Type, m.ID)
+		mine, err := store.Open(path, key, "c1")
+		if err != nil {
+			t.Fatal(err)
 		}
+		keyMarker, _ = mine.Register("real-key", marker.APIKey, store.Origin{})
+		ipMarker, _ = mine.Register("10.20.30.40", marker.IP, store.Origin{Source: store.SourceFile})
+		mine.Flush()
+	})
+	// Markers only: the request goes out, with the real key.
+	if code := r.ask(t, keyMarker, "database at "+ipMarker); code != 200 {
+		t.Fatalf("status %d", code)
 	}
-	if ipMarker == "" || !strings.Contains(sent, "__redacted_declared_") {
-		t.Fatalf("markers missing upstream: %s", sent)
+	// The declared value in clear: blocked, nothing sent (invariant 3).
+	if code := r.ask(t, keyMarker, "codename "+declared); code != 403 {
+		t.Fatalf("a declared value in clear: status %d", code)
+	}
+	sent := r.bodies()
+	testkit.AssertNoLeak(t, sent, "upstream", declared)
+	if !strings.Contains(sent, ipMarker) {
+		t.Fatalf("the marker is missing upstream: %s", sent)
 	}
 
 	// The model may use the IP marker as a connection target (§3.4).
@@ -321,8 +335,7 @@ func TestRunRejectsGatewayWithoutPolicy(t *testing.T) {
 	g, _ := net.Listen("tcp", "127.0.0.1:0")
 	defer l.Close()
 	defer g.Close()
-	u, _ := url.Parse("http://127.0.0.1:1")
-	err := Run(context.Background(), Config{Upstream: u, StorePath: filepath.Join(t.TempDir(), "s"),
+	err := Run(context.Background(), Config{StorePath: filepath.Join(t.TempDir(), "s"),
 		StoreKey: bytes.Repeat([]byte{1}, 32), ContainerID: "c1"}, Listeners{LLM: l, Gateway: g})
 	if err == nil {
 		t.Fatal("a gateway without a policy started")
@@ -338,5 +351,8 @@ func TestRunCallsReady(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Ready not called")
 	}
-	r.ask(t, "hello")
+	// Served: an unknown vendor is refused, not unreachable.
+	if code := r.ask(t, "", "hello"); code != http.StatusUnauthorized {
+		t.Fatalf("status %d", code)
+	}
 }

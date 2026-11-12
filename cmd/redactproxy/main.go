@@ -127,22 +127,19 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	fs := flag.NewFlagSet("redactproxy", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var (
-		listen       = fs.String("listen", "127.0.0.1:8080", "address of the LLM endpoint (the target of ANTHROPIC_BASE_URL)")
+		listen       = fs.String("listen", "127.0.0.1:8080", "address of the vendor face, the sandbox's LLM traffic")
 		dnsListen    = fs.String("dns-listen", "", "address of the DNS sinkhole, UDP and TCP; empty disables it")
 		gwListen     = fs.String("gateway-listen", "", "address the firewall redirects the agent's outbound TCP to; empty disables the gateway")
 		policyFile   = fs.String("policy-file", "", "JSON gateway policy: mode, allow, passthrough (required with -gateway-listen)")
 		caFile       = fs.String("ca-file", "/var/lib/redactproxy/ca.bin", "the proxy CA, encrypted with the store key; created on first start")
 		caCertOut    = fs.String("ca-cert-out", "", "where to write the CA certificate (PEM) for the agent's trust stores")
-		upstream     = fs.String("upstream", "https://api.anthropic.com", "Anthropic API base URL")
-		apiKeyFile   = fs.String("api-key-file", "", "file holding the real Anthropic API key; empty forwards the client's own credentials (testing only)")
-		oauthFile    = fs.String("oauth-token-file", "", "file holding a Claude subscription's token (claude setup-token), in place of -api-key-file")
+		vendorFile   = fs.String("vendor-keys-file", "", "JSON object of the LLM vendors' real keys by vendor ID")
+		vendorUps    stringList
 		storePath    = fs.String("store", "/var/lib/redactproxy/store.bin", "marker store file")
 		storeKeyFile = fs.String("store-key-file", "", "file holding the store key as 64 hex characters (from the host keychain, via the launcher)")
 		containerID  = fs.String("container-id", "", "launcher-assigned ID of the agent container")
 		declaredFile = fs.String("declared-file", "", "optional JSON array of declared secrets (exact strings)")
 		domains      = fs.String("declared-domains", "", "comma-separated domains whose names are secrets")
-		dumpLimit    = fs.Int("dump-limit", 50, "personal-data values per tool result before it is withheld")
-		debugLLM     = fs.Bool("debug-llm", false, "log what the client sends to the LLM endpoint: paths, header names, the credential's kind, body keys (testing only)")
 		readyFile    = fs.String("ready-file", "", "file written once the proxy serves; the container's health check looks for it")
 		upstreamCA   = fs.String("upstream-ca-file", "", "PEM certificates trusted for allowlisted hosts besides the system roots (private CAs)")
 	)
@@ -150,31 +147,27 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	consoleFile := fs.String("console-token-file", "", "file holding the console's token (with -host-listen)")
 	realDir := fs.String("workspace-real", "", "the real workspace; with -projection, the filesystem face projects it")
 	projDir := fs.String("projection", "", "the projection the sandbox mounts")
+	fs.Var(&vendorUps, "vendor-upstream", "id=URL: a vendor's base URL in place of the built-in one (repeatable; tests)")
 	if err := fs.Parse(args); err != nil {
 		return app.Config{}, addrs{}, err
 	}
-	if *debugLLM {
-		log.Warn("-debug-llm: request paths and header names are logged (testing only)")
+	cfg := app.Config{StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: splitList(*domains), Log: log,
+		VendorKeys: map[string]string{}, VendorUpstreams: map[string]string{}}
+	if *vendorFile != "" {
+		s, err := readSecret(*vendorFile, "vendor-keys-file")
+		if err != nil {
+			return app.Config{}, addrs{}, err
+		}
+		if err := json.Unmarshal([]byte(s), &cfg.VendorKeys); err != nil {
+			return app.Config{}, addrs{}, errors.New("-vendor-keys-file must hold a JSON object of strings")
+		}
 	}
-	cfg := app.Config{StorePath: *storePath, ContainerID: *containerID, DumpLimit: *dumpLimit, DebugLLM: *debugLLM,
-		DeclaredDomains: splitList(*domains), Log: log}
-	switch {
-	case *apiKeyFile != "" && *oauthFile != "":
-		return app.Config{}, addrs{}, errors.New("-api-key-file and -oauth-token-file exclude each other")
-	case *apiKeyFile != "":
-		k, err := readSecret(*apiKeyFile, "api-key-file")
-		if err != nil {
-			return app.Config{}, addrs{}, err
+	for _, kv := range vendorUps {
+		id, u, ok := strings.Cut(kv, "=")
+		if pu, err := url.Parse(u); !ok || err != nil || pu.Scheme == "" || pu.Host == "" {
+			return app.Config{}, addrs{}, fmt.Errorf("-vendor-upstream %q: want id=URL", kv)
 		}
-		cfg.APIKey = k
-	case *oauthFile != "":
-		k, err := readSecret(*oauthFile, "oauth-token-file")
-		if err != nil {
-			return app.Config{}, addrs{}, err
-		}
-		cfg.OAuthToken = k
-	default:
-		log.Warn("no -api-key-file: forwarding the client's own credentials (testing only)")
+		cfg.VendorUpstreams[id] = u
 	}
 	keyHex, err := readSecret(*storeKeyFile, "store-key-file")
 	if err != nil {
@@ -215,9 +208,6 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 				return cmd.Output()
 			}
 		}
-	}
-	if cfg.Upstream, err = url.Parse(*upstream); err != nil || cfg.Upstream.Scheme == "" || cfg.Upstream.Host == "" {
-		return app.Config{}, addrs{}, errors.New("invalid -upstream URL")
 	}
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	if *gwListen != "" {
