@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -79,7 +80,15 @@ func launchCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("ready: %s. This terminal is the proxy's console; Ctrl-C stops the sandbox.\n", r.Project)
+	fmt.Printf("ready: %s. This terminal is the proxy's console: list, approve N, deny N, resume; Ctrl-C stops the sandbox.\n", r.Project)
+	go func() {
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			if out := r.Command(sc.Text()); out != "" {
+				fmt.Println(out)
+			}
+		}
+	}()
 	r.Watch(ctx, os.Stdout, notify)
 	fmt.Println("stopping", r.Project)
 	return r.Down()

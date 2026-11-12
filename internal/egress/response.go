@@ -44,6 +44,11 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		w.Header().Del("Content-Length") // redacting may change the length
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayText(w, br, o, ct)
+	case e.cfg.Strict && !e.cfg.Policy.Registry(h.d.Host) && !e.cfg.Policy.Uninspected(h.d.Host):
+		// Binary and archives can't be redacted: what they hold that the
+		// dictionary doesn't know would reach the sandbox in clear.
+		h.refuse(w, http.StatusBadGateway, "a binary or archive response can't be redacted")
+		return
 	case isArchive(ct, head) && !e.cfg.Policy.Registry(h.d.Host):
 		err = h.relayArchive(w, resp, br)
 	default:

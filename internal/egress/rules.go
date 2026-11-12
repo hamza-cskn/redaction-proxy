@@ -39,6 +39,9 @@ type rules struct {
 	mode     gateway.Mode
 	policy   *gateway.Policy
 	approved Approved
+	// bindings, if set, reports the store's bindings: where a value came
+	// with its destination attached (brief §6).
+	bindings func(id, host string, pos Position) bool
 }
 
 func newRules(p *gateway.Policy, approved Approved) *rules {
@@ -101,7 +104,7 @@ func (r *rules) marker(e store.Entry, host string, pos Position) verdict {
 		return verdict{allow: true}
 	}
 	if r.mode == gateway.ModeParanoid {
-		if bound(e, host, pos) {
+		if bound(e, host, pos) || (r.bindings != nil && r.bindings(e.ID, host, pos)) {
 			return verdict{allow: true}
 		}
 		return verdict{queue: true, reason: "the secret is not bound to this host and field"}
@@ -114,6 +117,11 @@ func (r *rules) marker(e store.Entry, host string, pos Position) verdict {
 
 // real decides whether e's value may leave in real form at pos.
 func (r *rules) real(e store.Entry, host string, pos Position) verdict {
+	if r.bindings != nil {
+		// Strict: the sandbox holds no real value, so one in clear is a leak
+		// or a guess (invariant 3).
+		return verdict{reason: "a value the sandbox must not have, in clear"}
+	}
 	if !e.InSandbox {
 		return verdict{reason: "a redacted value would leave in real form"}
 	}

@@ -35,6 +35,11 @@ type PolicyConfig struct {
 	Passthrough []string `json:"passthrough"` // TLS not decrypted: pinned or embedded roots (D-44)
 	Registries  []string `json:"registries"`  // public package registries besides the built-in ones (§11)
 	DataHosts   []string `json:"data_hosts"`  // hosts that hold your data: unscannable responses are blocked (§11)
+	// Uninspected are hosts the sandbox may reach without inspection: raw
+	// TCP, passthrough TLS, binary and archive responses. Their responses
+	// are not redacted (brief §5.3); strict mode refuses all of these
+	// for any other host.
+	Uninspected []string `json:"uninspected"`
 }
 
 // Policy decides where connections may go.
@@ -45,6 +50,7 @@ type Policy struct {
 	public      []*regexp.Regexp
 	registries  []*regexp.Regexp
 	dataHosts   []*regexp.Regexp
+	uninspected []*regexp.Regexp
 }
 
 type allowRule struct {
@@ -128,7 +134,7 @@ func ParsePolicy(c PolicyConfig) (*Policy, error) {
 	for _, list := range []struct {
 		in  []string
 		out *[]*regexp.Regexp
-	}{{c.Passthrough, &p.passthrough}, {c.Registries, &p.registries}, {c.DataHosts, &p.dataHosts}} {
+	}{{c.Passthrough, &p.passthrough}, {c.Registries, &p.registries}, {c.DataHosts, &p.dataHosts}, {c.Uninspected, &p.uninspected}} {
 		for _, e := range list.in {
 			re, err := hostPattern(e)
 			if err != nil {
@@ -277,6 +283,9 @@ func containsPort(ps []uint16, p uint16) bool {
 
 // Passthrough reports whether TLS to host is tunneled undecrypted (D-44).
 func (p *Policy) Passthrough(host string) bool { return matchAny(p.passthrough, normHost(host)) }
+
+// Uninspected reports whether the user let host go uninspected.
+func (p *Policy) Uninspected(host string) bool { return matchAny(p.uninspected, normHost(host)) }
 
 // Registry reports whether host is a public package registry (§11).
 func (p *Policy) Registry(host string) bool { return matchAny(p.registries, normHost(host)) }

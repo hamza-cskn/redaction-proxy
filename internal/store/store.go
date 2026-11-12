@@ -67,6 +67,7 @@ type Store struct {
 	byID      map[string]*Entry
 	relayed   map[[32]byte]struct{} // hashes of signed or opaque content relayed from Anthropic (D-81)
 	pending   []Approval            // blocked de-redactions waiting for a decision (§8)
+	bindings  map[string][]Binding  // marker ID → where the value may go (brief §6)
 	approved  []Approval
 	version   uint64
 	dirty     bool
@@ -136,7 +137,7 @@ func (s *Store) load() error {
 	for _, e := range c.Entries {
 		s.byID[e.ID] = e
 	}
-	s.pending, s.approved = c.Pending, c.Approved
+	s.pending, s.approved, s.bindings = c.Pending, c.Approved, c.Bindings
 	for _, h := range c.Relayed {
 		b, err := hex.DecodeString(h)
 		if err != nil || len(b) != 32 {
@@ -149,10 +150,62 @@ func (s *Store) load() error {
 
 // contents is the store file's plaintext.
 type contents struct {
-	Entries  []*Entry   `json:"entries"`
-	Relayed  []string   `json:"relayed,omitempty"` // hex SHA-256 hashes
-	Pending  []Approval `json:"pending,omitempty"`
-	Approved []Approval `json:"approved,omitempty"`
+	Entries  []*Entry             `json:"entries"`
+	Relayed  []string             `json:"relayed,omitempty"` // hex SHA-256 hashes
+	Pending  []Approval           `json:"pending,omitempty"`
+	Approved []Approval           `json:"approved,omitempty"`
+	Bindings map[string][]Binding `json:"bindings,omitempty"`
+}
+
+// Binding says a value may go to Host in Position: it came with its
+// destination attached (a URL's credentials, a kubeconfig's token, a .netrc
+// entry; brief §6).
+type Binding struct {
+	Host     string `json:"host"`
+	Position string `json:"position"`
+	Ref      string `json:"ref"` // where the binding was found
+}
+
+// Bind records that the value with marker ID id may go to host at position.
+func (s *Store) Bind(id string, b Binding) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range s.bindings[id] {
+		if x.Host == b.Host && x.Position == b.Position {
+			return
+		}
+	}
+	if s.bindings == nil {
+		s.bindings = map[string][]Binding{}
+	}
+	s.bindings[id] = append(s.bindings[id], b)
+	s.dirty = true
+}
+
+// Bound reports whether the value with marker ID id is bound to host at
+// position.
+func (s *Store) Bound(id, host, position string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, x := range s.bindings[id] {
+		if x.Host == host && x.Position == position {
+			return true
+		}
+	}
+	return false
+}
+
+// BoundHost reports whether the value with marker ID id is bound to host
+// at any position.
+func (s *Store) BoundHost(id, host string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, x := range s.bindings[id] {
+		if x.Host == host {
+			return true
+		}
+	}
+	return false
 }
 
 // Approval is a blocked de-redaction waiting for, or given, the user's
@@ -364,7 +417,7 @@ func (s *Store) Flush() error {
 		relayed = append(relayed, hex.EncodeToString(h[:]))
 	}
 	sort.Strings(relayed)
-	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved})
+	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings})
 	if err != nil {
 		return err
 	}

@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"redactproxy/internal/alarm"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
@@ -47,6 +48,13 @@ type Config struct {
 	// process (D-48). Nil decodes in this process.
 	Unpack func(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error
 	Log    *slog.Logger
+	// Strict: the sandbox holds markers only (brief §4). Markers resolve
+	// only where their value is bound (destination and field); any known
+	// value in clear in a request raises an alarm; header names are
+	// scanned; binary and archive responses from hosts the policy doesn't
+	// let go uninspected are refused, as they can't be redacted.
+	Strict bool
+	Alarms *alarm.Bus
 }
 
 // Egress inspects connections. It is safe for concurrent use.
@@ -77,6 +85,15 @@ func (e *Egress) unpack(ctx context.Context, kind string, input []byte, fn func(
 		return e.cfg.Unpack(ctx, kind, input, fn)
 	}
 	return unpack.Each(kind, input, unpack.Limits{Inflate: e.cfg.InflateLimit}, fn)
+}
+
+func (e *Egress) rules() *rules {
+	r := newRules(e.cfg.Policy, e.approved)
+	if e.cfg.Strict {
+		r.mode = gateway.ModeParanoid
+		r.bindings = func(id, host string, pos Position) bool { return e.cfg.Store.Bound(id, host, pos.String()) }
+	}
+	return r
 }
 
 // approved reports the user's approvals, kept in the store (§8).
@@ -122,7 +139,7 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 	defer tr.CloseIdleConnections()
 	l := &oneConn{c: c, closed: make(chan struct{})}
 	srv := &http.Server{
-		Handler:           &handler{e: e, d: d, scheme: scheme, tr: tr, rules: newRules(e.cfg.Policy, e.approved)},
+		Handler:           &handler{e: e, d: d, scheme: scheme, tr: tr, rules: e.rules()},
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          log.New(io.Discard, "", 0),
@@ -275,8 +292,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			b, blk = h.prepare(out, body)
 		}
 		if blk != nil {
+			if e.cfg.Strict && blk.real {
+				e.cfg.Alarms.Raise(alarm.Event{Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: blk.id,
+					Dest: d.Host, Detail: "the request was not sent"})
+			} else if e.cfg.Strict && blk.queue {
+				e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "egress", Kind: "a marker toward a destination it isn't bound to; approve it on the console to allow",
+					MarkerID: blk.id, Dest: d.Host, Detail: "field " + blk.pos.String()})
+			}
 			if blk.queue {
-				// Between sessions, the user decides (§8); the agent doesn't wait.
+				// The user decides on the console (§8); the agent doesn't wait.
 				e.cfg.Store.Queue(store.Approval{ID: blk.id, Host: d.Host, Position: blk.pos.String(), Reason: blk.reason})
 				if err := e.cfg.Store.Flush(); err != nil {
 					e.cfg.Log.Error("marker store flush failed", "err", err)
