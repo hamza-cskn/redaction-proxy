@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -255,6 +256,59 @@ func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Ev
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+// console calls the proxy's console.
+func (r *Running) console(method, path string) (*http.Response, error) {
+	req, err := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/%s", r.HostPort, path), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+r.ConsoleToken)
+	return http.DefaultClient.Do(req)
+}
+
+// Command runs one console command the user typed: list, approve N,
+// deny N, resume. It returns what to print.
+func (r *Running) Command(line string) string {
+	f := strings.Fields(line)
+	if len(f) == 0 {
+		return ""
+	}
+	switch {
+	case f[0] == "list" && len(f) == 1:
+		resp, err := r.console(http.MethodGet, "approvals")
+		if err != nil {
+			return err.Error()
+		}
+		defer resp.Body.Close()
+		var ps []store.Approval
+		if json.NewDecoder(resp.Body).Decode(&ps) != nil || len(ps) == 0 {
+			return "nothing waits for a decision"
+		}
+		var b strings.Builder
+		for i, p := range ps {
+			fmt.Fprintf(&b, "%d: a %s value (from %s %s) to %s in the %s field, %d time(s): %s\n",
+				i, p.Type, p.Source, p.Rule, p.Host, p.Position, p.Count, p.Reason)
+		}
+		return strings.TrimSpace(b.String())
+	case (f[0] == "approve" || f[0] == "deny") && len(f) == 2:
+		resp, err := r.console(http.MethodPost, "decide?verdict="+f[0]+"&n="+url.QueryEscape(f[1]))
+		if err != nil {
+			return err.Error()
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			return "no such request: " + f[1]
+		}
+		return f[0] + "d " + f[1]
+	case f[0] == "resume" && len(f) == 1:
+		if _, err := r.console(http.MethodPost, "resume"); err != nil {
+			return err.Error()
+		}
+		return "resumed"
+	}
+	return "commands: list, approve N, deny N, resume (Ctrl-C stops the sandbox)"
 }
 
 // Describe is one line for the console.

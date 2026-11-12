@@ -3,6 +3,7 @@ package egress
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"mime"
 	"net/http"
 	"net/url"
@@ -42,6 +43,7 @@ type part struct {
 type blocked struct {
 	reason string
 	queue  bool // an approval could allow it (§8)
+	real   bool // a known value in clear
 	id     string
 	pos    Position
 }
@@ -78,6 +80,19 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 				continue
 			}
 			parts = append(parts, &part{pos: pos, text: v, esc: escHeader, set: func(s string) error { vs[i] = s; return nil }})
+		}
+	}
+	if h.e.cfg.Strict {
+		// Header names carry data too; they are checked, never rewritten.
+		for k := range out.Header {
+			// HTTP changes a name's case, so a value in one isn't matched
+			// as it was sent: a secret-shaped name is refused outright.
+			for _, seg := range strings.Split(k, "-") {
+				if len(seg) > 20 {
+					return nil, &blocked{reason: "a header name shaped like a secret", real: true, pos: PosHeader}
+				}
+			}
+			parts = append(parts, &part{pos: PosHeader, text: k, esc: escNone, set: func(string) error { return errors.New("header name") }})
 		}
 	}
 	parts = append(parts, &part{pos: PosBody, text: string(body), esc: bodyEscaping(out.Header.Get("Content-Type"), body),
@@ -138,7 +153,7 @@ func (h *handler) checkReal(p *part) *blocked {
 		v := h.rules.real(e, h.d.Host, p.pos)
 		h.logDecision("real value in request", hit.ID, e.Type, p.pos, v)
 		if !v.allow {
-			return &blocked{reason: v.reason, queue: v.queue, id: hit.ID, pos: p.pos}
+			return &blocked{reason: v.reason, queue: v.queue, real: true, id: hit.ID, pos: p.pos}
 		}
 	}
 	return nil

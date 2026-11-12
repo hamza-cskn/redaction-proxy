@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"redactproxy/internal/alarm"
 	"redactproxy/internal/dns"
 	"redactproxy/internal/marker"
 )
@@ -39,6 +40,10 @@ type Config struct {
 	// markers are ever passed in.
 	MarkerKnown func(marker.Match) bool
 	Log         *slog.Logger
+	// Known, if set, finds a dictionary value in a queried name; such a
+	// query is answered as nonexistent and Alarm raised.
+	Known func(name string) (id, typ string, ok bool)
+	Alarm func(alarm.Event)
 }
 
 // Server answers DNS queries. It is safe for concurrent use.
@@ -165,6 +170,15 @@ func (s *Server) resolve(q dns.Query) (int, []netip.Addr) {
 		return dns.RcodeRefused, nil
 	}
 	t := Target{Name: q.Question.Name}
+	if s.cfg.Known != nil {
+		if id, typ, ok := s.cfg.Known(t.Name); ok {
+			// A name the dictionary knows, in clear: the sandbox can't have
+			// it but by a leak or a guess (brief §4.3).
+			s.cfg.Alarm(alarm.Event{Face: "dns", Kind: "a DNS query for a name the dictionary knows, in clear", MarkerID: id, Type: typ,
+				Detail: "answered as nonexistent"})
+			return dns.RcodeNameError, nil
+		}
+	}
 	if ms := marker.FindAll(t.Name); len(ms) == 1 && marker.Format(ms[0].Type, ms[0].ID) == t.Name {
 		// A marker name resolves only if it is a registered ip or hostname
 		// marker in scope.

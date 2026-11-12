@@ -336,6 +336,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 			e.kind, p0 = kindBinary, r0
 			break
 		}
+		p.bind(real, string(r0))
 		res, err := p.cfg.Engine.Redact(string(r0), profile(real), origin(real))
 		if err != nil {
 			return err

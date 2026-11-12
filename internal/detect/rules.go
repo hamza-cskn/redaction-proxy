@@ -358,8 +358,12 @@ func secretHeavy(text string) []Finding {
 			continue
 		}
 		t, ok := keyType(key)
+		// A URL under a key that names no secret is no secret itself: the
+		// url-password rule takes a credential in it, and the URL keeps its
+		// shape (brief §7: a program parses it).
+		isURL := strings.Contains(v, "://")
 		if !ok && (secretish.MatchString(key) ||
-			(len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5)) {
+			(!isURL && len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5)) {
 			t, ok = marker.Token, true
 		}
 		if ok {

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"time"
 
+	"redactproxy/internal/alarm"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/store"
@@ -64,6 +65,14 @@ type Config struct {
 	Pool         netip.Prefix
 	SniffTimeout time.Duration // how long to wait for a client that speaks first
 	Log          *slog.Logger
+	// Strict: the sandbox holds markers only (brief §4). A destination named
+	// in clear by a value the dictionary knows is a leak or a guess: refused,
+	// with an alarm. Raw TCP and passthrough TLS go only to hosts the policy
+	// lets go uninspected.
+	Strict bool
+	// Known finds a dictionary value in a name; Alarm raises an alarm.
+	Known func(s string) (id, typ string, ok bool)
+	Alarm func(alarm.Event)
 }
 
 // Gateway accepts redirected connections. It is safe for concurrent use.
@@ -117,12 +126,25 @@ func (g *Gateway) handle(c net.Conn) {
 		c.Close()
 		return
 	}
+	if g.cfg.Strict && !d.Marker && g.cfg.Known != nil {
+		if id, typ, ok := g.cfg.Known(d.Host); ok {
+			g.cfg.Alarm(alarm.Event{Face: "gateway", Kind: "a connection to a destination the dictionary knows, named in clear",
+				MarkerID: id, Type: typ, Detail: "refused"})
+			c.Close()
+			return
+		}
+	}
 	if !g.cfg.Policy.Allowed(d.Host, d.Port) {
 		g.cfg.Log.Warn("connection blocked", "reason", "not allowlisted", "host_sha256", hashed(d.Host), "port", d.Port)
 		c.Close()
 		return
 	}
 	pc, kind := g.sniff(c)
+	if g.cfg.Strict && (kind == KindRaw || g.cfg.Policy.Passthrough(d.Host)) && !g.cfg.Policy.Uninspected(d.Host) {
+		g.cfg.Log.Warn("connection blocked", "reason", "uninspected traffic in strict mode", "host_sha256", hashed(d.Host), "port", d.Port)
+		pc.Close()
+		return
+	}
 	switch {
 	case kind == KindRaw, kind == KindTLS && g.cfg.Policy.Passthrough(d.Host):
 		g.tunnel(pc, d)
@@ -211,8 +233,8 @@ func (g *Gateway) sniff(c net.Conn) (net.Conn, Kind) {
 func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn, error) {
 	port := strconv.Itoa(int(d.Port))
 	if a, err := netip.ParseAddr(d.Host); err == nil {
-		if g.cfg.Pool.Contains(a.Unmap()) {
-			return nil, errors.New("gateway: refusing to dial a synthetic address")
+		if g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && never(a)) {
+			return nil, errors.New("gateway: refusing to dial a synthetic, local or link-local address")
 		}
 		return g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
 	}
@@ -222,7 +244,7 @@ func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn,
 	}
 	var last error = errors.New("gateway: no address")
 	for _, a := range addrs {
-		if g.cfg.Pool.Contains(a.Unmap()) {
+		if g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && never(a)) {
 			continue
 		}
 		c, err := g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
@@ -232,6 +254,15 @@ func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn,
 		last = err
 	}
 	return nil, last
+}
+
+// never: addresses the gateway never dials, whatever the policy says:
+// loopback (the proxy's own listeners), link-local (the cloud metadata
+// endpoint, 169.254.169.254), unspecified and multicast (brief §4.1).
+func never(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsUnspecified() || a.IsMulticast() ||
+		a.IsInterfaceLocalMulticast()
 }
 
 const dialTimeout = 15 * time.Second

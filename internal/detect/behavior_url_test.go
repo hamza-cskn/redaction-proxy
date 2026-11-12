@@ -413,7 +413,7 @@ func TestBehaviorURLEmbedded(t *testing.T) {
 		// Debatable: under the secret-heavy profile (printenv, .env) the whole
 		// value goes today. The password must go; the host is what the agent
 		// needs to debug the connection.
-		urlRedact("env line under the secret-heavy profile", "DATABASE_URL="+dsn, pw).prof(ProfileSecretHeavy).keeps("@" + urlHost).fp(),
+		urlRedact("env line under the secret-heavy profile", "DATABASE_URL="+dsn, pw).prof(ProfileSecretHeavy).keeps("@" + urlHost),
 		urlRedact("env line under the authorship profile", "+DATABASE_URL="+dsn, pw).prof(ProfileAuthorship).span(pw, marker.Password),
 	})
 }

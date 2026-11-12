@@ -228,7 +228,21 @@ func TestParseDeclared(t *testing.T) {
 // A connection the agent makes by name goes through the app's sinkhole and
 // gateway to an allowed upstream; other names are refused.
 func TestGatewayThroughApp(t *testing.T) {
-	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	// The gateway never dials loopback; the echo server listens on another
+	// address of this machine.
+	var local netip.Addr
+	if as, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range as {
+			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() && !p.Addr().IsLoopback() && !p.Addr().IsLinkLocalUnicast() {
+				local = p.Addr()
+				break
+			}
+		}
+	}
+	if !local.IsValid() {
+		t.Skip("no non-loopback IPv4 address")
+	}
+	echo, err := net.Listen("tcp", net.JoinHostPort(local.String(), "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +262,7 @@ func TestGatewayThroughApp(t *testing.T) {
 	var caOut string
 	orig := map[string]netip.AddrPort{}
 	r := startAppWith(t, func(cfg *Config, ls *Listeners) {
-		pol, err := gateway.ParsePolicy(gateway.PolicyConfig{Allow: []string{"echo.test:*"}})
+		pol, err := gateway.ParsePolicy(gateway.PolicyConfig{Allow: []string{"echo.test:*"}, Uninspected: []string{"echo.test"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -266,7 +280,7 @@ func TestGatewayThroughApp(t *testing.T) {
 			return netip.AddrPort{}, io.EOF
 		}
 		cfg.Resolve = func(_ context.Context, host string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			return []netip.Addr{local}, nil
 		}
 		cfg.Dial = (&net.Dialer{}).DialContext
 		cfg.CAPath = filepath.Join(t.TempDir(), "ca.bin")
@@ -307,9 +321,13 @@ func TestGatewayThroughApp(t *testing.T) {
 
 	// HTTP is inspected: the response reaches the agent redacted.
 	token := testkit.GitHub(7)
-	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	web := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, "issued "+token)
 	}))
+	if web.Listener, err = net.Listen("tcp", net.JoinHostPort(local.String(), "0")); err != nil {
+		t.Fatal(err)
+	}
+	web.Start()
 	t.Cleanup(web.Close)
 	port = uint16(web.Listener.Addr().(*net.TCPAddr).Port)
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{

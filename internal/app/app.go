@@ -139,10 +139,23 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	errc := make(chan error, 8)
 	go func() { errc <- srv.Serve(ls.LLM) }()
 	cfg.Log.Info("vendor face listening", "addr", ls.LLM.Addr().String(), "vendors", h.IDs(), "container", cfg.ContainerID)
+	// A dictionary value in clear in a name the sandbox looks up or dials.
+	known := func(s string) (string, string, bool) {
+		b := []byte(s)
+		for _, m := range marker.FindAll(s) {
+			for i := m.Start; i < m.End; i++ {
+				b[i] = 0
+			}
+		}
+		if hits := eng.KnownHits(string(b)); len(hits) > 0 {
+			return hits[0].ID, string(hits[0].Type), true
+		}
+		return "", "", false
+	}
 	names := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
 		e, ok := st.InScope(m.ID)
 		return ok && e.Type == m.Type
-	}})
+	}, Known: known, Alarm: bus.Raise})
 	if ls.DNSUDP != nil {
 		go func() { errc <- names.ServeUDP(ls.DNSUDP) }()
 	}
@@ -150,7 +163,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		go func() { errc <- names.ServeTCP(ls.DNSTCP) }()
 	}
 	if ls.Gateway != nil {
-		gw, err := startGateway(cfg, st, eng, names)
+		gw, err := startGateway(cfg, st, eng, names, bus, known)
 		if err != nil {
 			return err
 		}
@@ -165,7 +178,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		if cfg.ConsoleToken == "" {
 			return errors.New("app: the host listener needs a console token")
 		}
-		cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus}
+		cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st}
 		mux := http.NewServeMux()
 		mux.Handle(console.Prefix, cons)
 		if cfg.UI != nil {
@@ -214,7 +227,8 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 }
 
 // startGateway builds the egress gateway (§3.3) and its HTTP/TLS inspector.
-func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkhole.Server) (*gateway.Gateway, error) {
+func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkhole.Server, bus *alarm.Bus,
+	known func(string) (string, string, bool)) (*gateway.Gateway, error) {
 	authority, err := ca.LoadOrCreate(cfg.CAPath, cfg.StoreKey)
 	if err != nil {
 		return nil, err
@@ -226,10 +240,10 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 	}
 	var gw *gateway.Gateway
 	eg := egress.New(egress.Config{Policy: cfg.Policy, CA: authority, Engine: eng, Store: st,
-		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack,
+		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack, Strict: true, Alarms: bus,
 		Dial: func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
-		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Log: cfg.Log})
+		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise})
 	return gw, nil
 }
 

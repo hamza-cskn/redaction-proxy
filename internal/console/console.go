@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/store"
 )
 
 // Prefix is the console's path prefix on the host-facing listener.
@@ -23,6 +24,16 @@ const Prefix = "/__redactproxy/"
 type Handler struct {
 	Token  string
 	Alarms *alarm.Bus
+	// Approvals are the blocked de-redactions the user may allow (§8),
+	// decided during the session: the proxy is the store's only writer.
+	Approvals Approvals
+}
+
+// Approvals is the store's approval queue.
+type Approvals interface {
+	Pending() []store.Approval
+	Decide(i int, approve bool) error
+	Flush() error
 }
 
 // Authorized reports whether r carries the console token.
@@ -45,6 +56,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.Alarms.Resume()
+		w.WriteHeader(http.StatusNoContent)
+	case Prefix + "approvals":
+		if h.Approvals == nil {
+			json.NewEncoder(w).Encode([]store.Approval{})
+			return
+		}
+		json.NewEncoder(w).Encode(h.Approvals.Pending())
+	case Prefix + "decide":
+		if r.Method != http.MethodPost || h.Approvals == nil {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		n, err := strconv.Atoi(r.URL.Query().Get("n"))
+		verdict := r.URL.Query().Get("verdict")
+		if err != nil || (verdict != "approve" && verdict != "deny") {
+			http.Error(w, "want ?n=N&verdict=approve|deny", http.StatusBadRequest)
+			return
+		}
+		if err := h.Approvals.Decide(n, verdict == "approve"); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		h.Approvals.Flush()
 		w.WriteHeader(http.StatusNoContent)
 	case Prefix + "status":
 		json.NewEncoder(w).Encode(map[string]any{"frozen": h.Alarms.Frozen()})

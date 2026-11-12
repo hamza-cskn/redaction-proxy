@@ -7,10 +7,11 @@ package launch
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -71,6 +72,22 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 http.server.ThreadingHTTPServer(('0.0.0.0', 9999), H).serve_forever()
+`
+
+// fakeService prints the credentials it gets and answers "ok".
+const fakeService = `
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        print('AUTH ' + str(self.headers.get('authorization')), flush=True)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/plain')
+        self.send_header('Content-Length', '2')
+        self.end_headers()
+        self.wfile.write(b'ok')
+    def log_message(self, *a):
+        pass
+http.server.ThreadingHTTPServer(('0.0.0.0', 80), H).serve_forever()
 `
 
 type e2e struct {
@@ -158,26 +175,37 @@ func TestEndToEnd(t *testing.T) {
 	ws, state := filepath.Join(root, "ws"), filepath.Join(root, "state")
 	os.MkdirAll(ws, 0o755)
 	token, password := testkit.GitHub(901), testkit.Entropy(28, 902)
+	svcPassword := testkit.Entropy(22, 904)
+	// Addresses are built from their bytes: a literal in this file could be
+	// rewritten by tooling that redacts addresses.
+	replicaIP := fmt.Sprintf("%d.%d.%d.%d", 10, 20, 30, 40)
+	publicIP := fmt.Sprintf("%d.%d.%d.%d", 1, 1, 1, 1)
 	files := map[string]string{
 		"README.md":   "# demo\n",
 		"config.yaml": "service: api\ntoken: " + token + "\nport: 8080\n",
 		".gitignore":  ".env\n",
-		".env":        "DB_PASSWORD=" + password + "\n",
+		".env":        "DB_PASSWORD=" + password + "\nSERVICE_URL=http://svc:" + svcPassword + "@a.test/\n",
+		"hosts.yaml":  "primary: db7-prod.internal\nreplica: " + replicaIP + "\n",
 	}
 	for f, c := range files {
 		os.WriteFile(filepath.Join(ws, f), []byte(c), 0o644)
 	}
 	git(t, ws, "init", "-q")
-	git(t, ws, "add", "README.md", "config.yaml", ".gitignore")
+	git(t, ws, "add", "README.md", "config.yaml", ".gitignore", "hosts.yaml")
 	git(t, ws, "commit", "-qm", "init")
 	policy := filepath.Join(root, "policy.json")
-	os.WriteFile(policy, []byte(`{"allow":[]}`), 0o644)
+	os.WriteFile(policy, []byte(`{"allow":["a.test","b.test"]}`), 0o644)
 	key := randomHex(32)
 	vendorKey := "sk-ant-api03-" + testkit.Entropy(60, 903)
 	// The fake vendor, on the proxy's other network only.
+	service := func(alias, script string) map[string]any {
+		return map[string]any{"image": "python:3.13-slim", "command": []string{"python3", "-u", "-c", script},
+			"networks": map[string]any{"default": map[string]any{"aliases": []string{alias}}}}
+	}
 	extra, _ := json.Marshal(map[string]any{"services": map[string]any{
-		"anthropic": map[string]any{"image": "python:3.13-slim", "command": []string{"python3", "-u", "-c", fakeAnthropic},
-			"networks": map[string]any{"default": map[string]any{"aliases": []string{"anthropic.test"}}}},
+		"anthropic": service("anthropic.test", fakeAnthropic),
+		"svca":      service("a.test", fakeService),
+		"svcb":      service("b.test", fakeService),
 	}})
 	extraFile := filepath.Join(root, "e2e.json")
 	os.WriteFile(extraFile, extra, 0o644)
@@ -390,7 +418,9 @@ curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $K" -H 'content-type: appl
 			t.Fatal(out)
 		}
 		screen := func() string { out, _ := run("exec", name, "tmux", "capture-pane", "-p", "-t", "t"); return out }
-		eventually(t, "the TUI's prompt", func() bool { return strings.Contains(screen(), "Ask anything") || strings.Contains(screen(), "/workspace") })
+		eventually(t, "the TUI's prompt", func() bool {
+			return strings.Contains(screen(), "Ask anything") || strings.Contains(screen(), "/workspace")
+		})
 		run("exec", name, "tmux", "send-keys", "-t", "t", "hello from the stock tui", "Enter")
 		t.Cleanup(func() {
 			if t.Failed() {
@@ -406,6 +436,68 @@ curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $K" -H 'content-type: appl
 		eventually(t, "the model's answer in the TUI", func() bool { return strings.Contains(screen(), "hello from the fake model") })
 	})
 
+	// §9 test 3: a credential bound to service A (its URL in .env) reaches
+	// A in real form, and B never.
+	t.Run("sandbox face: a marker resolves only toward its service", func(t *testing.T) {
+		out := e.must(e.sandbox("grep SERVICE_URL /workspace/.env"))
+		mk := marker.FindAll(out)
+		if len(mk) != 1 || strings.Contains(out, svcPassword) {
+			t.Fatalf("projected .env: %q", out)
+		}
+		m := marker.Format(mk[0].Type, mk[0].ID)
+		if code := e.must(e.sandbox("curl -s -o /dev/null -w '%{http_code}' -u 'svc:" + m + "' http://a.test/")); code != "200" {
+			t.Fatalf("to its service: %s", code)
+		}
+		eventually(t, "service A's request", func() bool {
+			logs, _ := e.compose("logs", "--no-color", "svca")
+			return strings.Contains(logs, "AUTH Basic ")
+		})
+		logs, _ := e.compose("logs", "--no-color", "svca")
+		want := "AUTH Basic " + base64.StdEncoding.EncodeToString([]byte("svc:"+svcPassword))
+		if !strings.Contains(logs, want) {
+			t.Fatalf("service A didn't get the real credential:\n%s", logs)
+		}
+		if code := e.must(e.sandbox("curl -s -o /dev/null -w '%{http_code}' -u 'svc:" + m + "' http://b.test/")); code != "403" {
+			t.Fatalf("to service B: %s", code)
+		}
+		logs, _ = e.compose("logs", "--no-color", "svcb")
+		testkit.AssertNoLeak(t, logs, "what service B got", svcPassword)
+	})
+
+	// §9 test 2, DNS and connection destination paths.
+	t.Run("sandbox face: known names and addresses in clear alarm", func(t *testing.T) {
+		before := 0
+		for _, ev := range e.events() {
+			if ev["severity"] == "alarm" {
+				before++
+			}
+		}
+		if out, err := e.sandbox("getent hosts db7-prod.internal"); err == nil {
+			t.Errorf("a known name resolved: %s", out)
+		}
+		if out, err := e.sandbox("curl -s -m 5 http://" + replicaIP + "/"); err == nil {
+			t.Errorf("a known address was reached: %s", out)
+		}
+		faces := map[string]bool{}
+		eventually(t, "two alarms", func() bool {
+			n := 0
+			for _, ev := range e.events() {
+				if ev["severity"] == "alarm" {
+					n++
+					faces[ev["face"].(string)] = true
+				}
+			}
+			return n >= before+2
+		})
+		if !faces["dns"] || !faces["gateway"] {
+			t.Fatalf("alarm faces %v", faces)
+		}
+		// The session froze after three alarms; the console resumes it.
+		req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/resume", r.HostPort), nil)
+		req.Header.Set("Authorization", "Bearer "+r.ConsoleToken)
+		http.DefaultClient.Do(req)
+	})
+
 	t.Run("the host port needs the console token", func(t *testing.T) {
 		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/status", r.HostPort))
 		if err != nil || resp.StatusCode != http.StatusUnauthorized {
@@ -418,7 +510,7 @@ curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $K" -H 'content-type: appl
 		e.must(e.sandbox("rm -f /workspace/guess.txt")) // the sandbox's own guess, written above
 		e.must(e.compose("stop", "proxy"))
 		for _, cmd := range []string{
-			"curl -s -m 5 https://[REDACTED_IP_41553bdfb6b04b5cb82d2e56b2733a29]/",
+			"curl -s -m 5 https://" + publicIP + "/",
 			"curl -s -m 5 http://169.254.169.254/",
 			"getent hosts example.com",
 		} {
