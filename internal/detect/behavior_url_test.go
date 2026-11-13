@@ -312,7 +312,7 @@ func TestBehaviorURLPasswordTemplates(t *testing.T) {
 		urlKeep("helm value without spaces", dsn("{{.Values.pw}}")).fp(),
 		urlKeep("github actions secret", dsn("${{ secrets.DB_PASS }}")).fp(),
 		urlKeep("printf verb", dsn("%s")).fp(),
-		urlKeep("printf verbs everywhere", `fmt.Sprintf("postgres://%s:%s@%s:%d/%s", user, pass, host, port, name)`).fp(),
+		urlKeep("printf verbs everywhere", `fmt.Sprintf("postgres://%s:%s@%s:%d/%s", user, pass, host, port, name)`),
 		urlKeep("python named format", dsn("%(password)s")).fp(),
 		urlKeep("python f-string field", `f"postgres://{user}:{password}@{host}/{db}"`).fp(),
 		urlKeep("ruby interpolation", dsn("#{ENV['DB_PASS']}")).fp(),
@@ -334,7 +334,7 @@ func TestBehaviorURLPasswordTemplates(t *testing.T) {
 		urlKeep("placeholder password does not taint the word", "postgres://user:password@localhost:5432/mydb\nThen set the password in config.yaml.").fp(),
 		// Debatable: postgres:postgres is a real, if public, default. Either
 		// way the scheme, the user and the database name must stay readable.
-		urlKeep("default credentials do not taint the scheme", "postgres://postgres:postgres@localhost:5432/postgres", "postgres://postgres:", "@localhost:5432/postgres").fp(),
+		urlKeep("default credentials do not taint the scheme", "postgres://postgres:postgres@localhost:5432/postgres", "postgres://postgres:", "@localhost:5432/postgres"),
 		// A literal next to a template is still a secret.
 		urlRedact("template user, literal password", "postgres://${DB_USER}:"+urlPw+"@${DB_HOST}/app", urlPw).span(urlPw, marker.Password).keeps("${DB_USER}", "${DB_HOST}"),
 		urlRedact("literal password with a template suffix", dsn(urlPw+"${SUFFIX}"), urlPw),
@@ -414,6 +414,10 @@ func TestBehaviorURLEmbedded(t *testing.T) {
 		// value goes today. The password must go; the host is what the agent
 		// needs to debug the connection.
 		urlRedact("env line under the secret-heavy profile", "DATABASE_URL="+dsn, pw).prof(ProfileSecretHeavy).keeps("@" + urlHost),
+		// A URL with no password in it is still taken whole when it looks
+		// random: a token as the user, or in the path.
+		urlRedact("env line with a token as the URL's user", "SENTRY_DSN=https://"+urlTok+"@o1.ingest.example/42", urlTok).prof(ProfileSecretHeavy),
+		urlRedact("env line with a token in the URL's path", "WEBHOOK=https://hooks.example/services/"+urlTok, urlTok).prof(ProfileSecretHeavy),
 		urlRedact("env line under the authorship profile", "+DATABASE_URL="+dsn, pw).prof(ProfileAuthorship).span(pw, marker.Password),
 	})
 }

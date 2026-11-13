@@ -183,7 +183,7 @@ func TestTransformedMarkersPass(t *testing.T) {
 func TestUserKeyBoundToVendor(t *testing.T) {
 	r := newRig(t)
 	userKey := "sk-ant-api03-" + testkit.Entropy(70, 15)
-	mk, _ := r.st.Register(userKey, marker.APIKey, KeyOrigin("anthropic"))
+	mk, _ := BindKey(r.st, "anthropic", userKey)
 	if resp := r.post(t, "/v/anthropic/v1/messages", mk, `{}`); resp.StatusCode != 200 {
 		t.Fatalf("%d", resp.StatusCode)
 	}
@@ -219,5 +219,17 @@ func TestUnknownVendor(t *testing.T) {
 		if resp := r.post(t, p, r.h.Marker("anthropic"), `{}`); resp.StatusCode != http.StatusNotFound {
 			t.Errorf("%s: %d", p, resp.StatusCode)
 		}
+	}
+}
+
+// A key first seen in a project file, then given for its vendor, works:
+// the binding decides, not where the value was first seen.
+func TestKeyFirstSeenElsewhere(t *testing.T) {
+	r := newRig(t)
+	k := "sk-ant-api03-" + testkit.Entropy(70, 17)
+	r.st.Register(k, marker.APIKey, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	mk, _ := BindKey(r.st, "anthropic", k)
+	if resp := r.post(t, "/v/anthropic/v1/messages", mk, `{}`); resp.StatusCode != 200 {
+		t.Fatalf("%d", resp.StatusCode)
 	}
 }

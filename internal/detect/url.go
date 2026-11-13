@@ -237,8 +237,25 @@ func urlPasswords(text string) []Finding {
 		if !ok {
 			continue
 		}
+		// A password that is its user's name (postgres:postgres) is a
+		// default credential, not a secret: as a dictionary value it would
+		// be redacted in every file that names it.
+		if pw := text[s:e]; strings.EqualFold(userBefore(text, m[1], s), pw) {
+			cursor = e
+			continue
+		}
 		out = append(out, Finding{Start: s, End: e, Type: marker.Password, Rule: "url-password", prio: 92})
 		cursor = e
 	}
 	return out
+}
+
+// userBefore returns the user name between a URL's scheme separator and its
+// password, if it has one.
+func userBefore(text string, from, pwStart int) string {
+	if pwStart-1 < from || pwStart-1 > len(text) {
+		return ""
+	}
+	u := strings.TrimSpace(text[from : pwStart-1])
+	return strings.TrimSpace(strings.TrimRight(u, ": \t"))
 }

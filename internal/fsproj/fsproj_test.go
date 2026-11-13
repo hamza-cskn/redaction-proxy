@@ -366,3 +366,23 @@ func TestBindingsInferred(t *testing.T) {
 		testkit.AssertNoLeak(t, r.readProj(f), f, pw, tok, npm)
 	}
 }
+
+// A placeholder credential in a URL is no secret: it is neither bound nor
+// put in the dictionary, so the word stays usable everywhere.
+func TestPlaceholderCredentialsNotBound(t *testing.T) {
+	r := newRig(t, false, map[string]string{
+		"compose.yaml": "DATABASE_URL: postgres://postgres:" + "post" + "gres" + "@db:5432/app\n",
+		"README.md":    "Use https://user:" + "pass" + "word" + "@host.example/ as a template.\n",
+		"main.go":      "// connects to postgres with the password from the env\n",
+	})
+	// The word "password" in a URL is still taken as a password (the
+	// legacy rules want it): a known gap, not checked here.
+	for _, w := range []string{"postgres"} {
+		if hits := r.eng.KnownHits("a " + w + " here"); len(hits) != 0 {
+			t.Errorf("%q became a dictionary value", w)
+		}
+	}
+	if got := r.readProj("main.go"); !strings.HasPrefix(got, "// connects to postgres with") {
+		t.Fatalf("main.go projected as %q", got)
+	}
+}

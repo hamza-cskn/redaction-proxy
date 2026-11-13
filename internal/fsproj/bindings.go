@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 
-	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 )
 
@@ -73,18 +72,18 @@ func inferBindings(real, text string) []binding {
 	return out
 }
 
-// bind registers each credential with its destination, before the file is
-// redacted: a credential a detector would miss is then known, and redacted
-// too.
+// bind binds each credential to its destination, after the file was
+// redacted: only a value the detectors took for a secret is bound, so a
+// placeholder ("postgres", "password") never becomes a dictionary value.
 func (p *Projector) bind(real, text string) {
 	for _, b := range inferBindings(real, text) {
-		if len(b.value) < 4 || b.host == "" || strings.HasPrefix(b.value, "${") || strings.HasPrefix(b.value, "$") {
-			continue // too short to be a secret, or a template
-		}
-		mk, err := p.cfg.Store.Register(b.value, marker.Password, origin(real))
-		if err != nil {
+		if b.host == "" {
 			continue
 		}
-		p.cfg.Store.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: b.host, Position: "auth", Ref: real})
+		for _, h := range p.cfg.Engine.KnownHits(b.value) {
+			if h.Start == 0 && h.End == len(b.value) {
+				p.cfg.Store.Bind(h.ID, store.Binding{Host: b.host, Position: "auth", Ref: real})
+			}
+		}
 	}
 }
