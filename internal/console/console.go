@@ -33,6 +33,7 @@ type Handler struct {
 type Approvals interface {
 	Pending() []store.Approval
 	Decide(i int, approve bool) error
+	Exempt(id string) error
 	Flush() error
 }
 
@@ -75,6 +76,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := h.Approvals.Decide(n, verdict == "approve"); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		h.Approvals.Flush()
+		w.WriteHeader(http.StatusNoContent)
+	case Prefix + "exempt":
+		if r.Method != http.MethodPost || h.Approvals == nil {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := h.Approvals.Exempt(r.URL.Query().Get("id")); err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}

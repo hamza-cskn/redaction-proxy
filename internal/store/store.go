@@ -68,6 +68,7 @@ type Store struct {
 	relayed   map[[32]byte]struct{} // hashes of signed or opaque content relayed from Anthropic (D-81)
 	pending   []Approval            // blocked de-redactions waiting for a decision (§8)
 	bindings  map[string][]Binding  // marker ID → where the value may go (brief §6)
+	exempt    map[[32]byte]bool     // hashes of values the user said are no secrets
 	approved  []Approval
 	version   uint64
 	dirty     bool
@@ -138,6 +139,16 @@ func (s *Store) load() error {
 		s.byID[e.ID] = e
 	}
 	s.pending, s.approved, s.bindings = c.Pending, c.Approved, c.Bindings
+	for _, h := range c.Exempt {
+		b, err := hex.DecodeString(h)
+		if err != nil || len(b) != 32 {
+			return errors.New("store: corrupted contents")
+		}
+		if s.exempt == nil {
+			s.exempt = map[[32]byte]bool{}
+		}
+		s.exempt[[32]byte(b)] = true
+	}
 	for _, h := range c.Relayed {
 		b, err := hex.DecodeString(h)
 		if err != nil || len(b) != 32 {
@@ -155,6 +166,38 @@ type contents struct {
 	Pending  []Approval           `json:"pending,omitempty"`
 	Approved []Approval           `json:"approved,omitempty"`
 	Bindings map[string][]Binding `json:"bindings,omitempty"`
+	Exempt   []string             `json:"exempt,omitempty"` // hex SHA-256 of values
+}
+
+// Exempt removes a value the user said is no secret (a detector's false
+// positive) and keeps it from being registered again. Its markers no longer
+// resolve: what holds them shows them as they are.
+func (s *Store) Exempt(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.byID[id]
+	if !ok {
+		return fmt.Errorf("store: no value with marker ID %s", id)
+	}
+	if e.Rule == "vendor-key" || e.Source == SourceFile && e.Ref == "declared" {
+		return errors.New("store: a key or a declared secret can't be exempted")
+	}
+	if s.exempt == nil {
+		s.exempt = map[[32]byte]bool{}
+	}
+	s.exempt[sha256.Sum256([]byte(e.Value))] = true
+	delete(s.byID, id)
+	delete(s.bindings, id)
+	s.version++
+	s.dirty = true
+	return nil
+}
+
+// Exempted reports whether the user said value is no secret.
+func (s *Store) Exempted(value string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.exempt[sha256.Sum256([]byte(value))]
 }
 
 // Binding says a value may go to Host in Position: it came with its
@@ -417,7 +460,12 @@ func (s *Store) Flush() error {
 		relayed = append(relayed, hex.EncodeToString(h[:]))
 	}
 	sort.Strings(relayed)
-	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings})
+	exempt := make([]string, 0, len(s.exempt))
+	for h := range s.exempt {
+		exempt = append(exempt, hex.EncodeToString(h[:]))
+	}
+	sort.Strings(exempt)
+	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt})
 	if err != nil {
 		return err
 	}

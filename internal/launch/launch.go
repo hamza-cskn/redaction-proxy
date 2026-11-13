@@ -301,13 +301,24 @@ func (r *Running) Command(line string) string {
 			return "no such request: " + f[1]
 		}
 		return f[0] + "d " + f[1]
+	case f[0] == "fp" && len(f) == 2:
+		resp, err := r.console(http.MethodPost, "exempt?id="+url.QueryEscape(f[1]))
+		if err != nil {
+			return err.Error()
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			b, _ := io.ReadAll(resp.Body)
+			return strings.TrimSpace(string(b))
+		}
+		return "the value with marker " + f[1] + " is no longer treated as a secret"
 	case f[0] == "resume" && len(f) == 1:
 		if _, err := r.console(http.MethodPost, "resume"); err != nil {
 			return err.Error()
 		}
 		return "resumed"
 	}
-	return "commands: list, approve N, deny N, resume (Ctrl-C stops the sandbox)"
+	return "commands: list, approve N, deny N, fp MARKER-ID, resume (Ctrl-C stops the sandbox)"
 }
 
 // Describe is one line for the console.

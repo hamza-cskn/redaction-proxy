@@ -264,6 +264,13 @@ func (e *Engine) RedactAfter(prefix, text string, p Profile, o store.Origin) (Re
 // apply replaces findings (sorted, non-overlapping spans of text) with
 // their markers.
 func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error) {
+	kept := fs[:0:0]
+	for _, f := range fs {
+		if !e.store.Exempted(f.Value) {
+			kept = append(kept, f)
+		}
+	}
+	fs = kept
 	if len(fs) == 0 {
 		return Result{Text: text}, nil
 	}

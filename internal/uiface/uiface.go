@@ -146,7 +146,7 @@ func (f *Face) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case pol == polRPC && !rpcAllowed[strings.TrimPrefix(r.URL.Path, "/api/rpc/")]:
 		f.refuse(w, http.StatusForbidden, "this plugin call doesn't pass the redaction proxy", r)
 		return
-	case r.Method != http.MethodGet && f.cfg.Alarms.Frozen():
+	case f.cfg.Alarms.Frozen():
 		f.refuse(w, http.StatusServiceUnavailable, "the session is frozen; resume it on the proxy's console", r)
 		return
 	}
@@ -355,17 +355,14 @@ func (f *Face) redactLeaf(s string) string {
 	if err != nil {
 		return "[redaction proxy: not sent]"
 	}
+	for _, m := range marker.FindAll(res.Text) {
+		if strings.Contains(s, marker.Format(m.Type, m.ID)) {
+			continue // the user typed the marker itself
+		}
+		f.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "ui", Kind: "a value you typed was redacted before the sandbox",
+			MarkerID: m.ID, Type: string(m.Type), Detail: "not a secret? type: fp " + m.ID})
+	}
 	if len(res.Findings) > 0 {
-		types := map[string]bool{}
-		for _, fd := range res.Findings {
-			types[string(fd.Type)] = true
-		}
-		var ts []string
-		for t := range types {
-			ts = append(ts, t)
-		}
-		f.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "ui", Kind: "values you typed were redacted before the sandbox",
-			Type: strings.Join(ts, ","), Detail: fmt.Sprintf("%d value(s)", len(res.Findings))})
 		f.cfg.Store.Flush()
 	}
 	return res.Text
@@ -547,6 +544,9 @@ func (f *Face) stream(w http.ResponseWriter, body io.Reader) {
 				}
 			}
 			continue
+		}
+		if f.cfg.Alarms.Frozen() {
+			return // nothing from the sandbox reaches the TUI until you resume
 		}
 		out, ok := f.event(st, []byte(data))
 		if !ok {
