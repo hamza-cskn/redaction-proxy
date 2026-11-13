@@ -178,6 +178,29 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	return err
 }
 
+// upstreamRoots adds the CA certificates the scrub found, whose place the
+// proxy CA took in the sandbox (scrub.Standins), to roots (nil: the system
+// roots).
+func upstreamRoots(roots *x509.CertPool, st *store.Store) *x509.CertPool {
+	ids := st.UpstreamCAs()
+	if len(ids) == 0 {
+		return roots
+	}
+	if roots == nil {
+		if roots, _ = x509.SystemCertPool(); roots == nil {
+			roots = x509.NewCertPool()
+		}
+	} else {
+		roots = roots.Clone()
+	}
+	for _, id := range ids {
+		if e, ok := st.InScope(id); ok {
+			roots.AppendCertsFromPEM([]byte(e.Value))
+		}
+	}
+	return roots
+}
+
 // startGateway builds the egress gateway (§3.3) and its HTTP/TLS inspector.
 func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkhole.Server) (*gateway.Gateway, error) {
 	authority, err := ca.LoadOrCreate(cfg.CAPath, cfg.StoreKey)
@@ -191,7 +214,7 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 	}
 	var gw *gateway.Gateway
 	eg := egress.New(egress.Config{Policy: cfg.Policy, CA: authority, Engine: eng, Store: st,
-		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack,
+		UpstreamRoots: upstreamRoots(cfg.UpstreamRoots, st), Log: cfg.Log, Unpack: cfg.Unpack,
 		Dial: func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
 		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Log: cfg.Log})
