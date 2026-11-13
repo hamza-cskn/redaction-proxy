@@ -410,10 +410,9 @@ func TestBehaviorURLEmbedded(t *testing.T) {
 		// The whole encoded run goes: the URL can't be cut out of it.
 		urlRedact("whole URL percent-encoded in a query", "https://app.example.com/login?next="+url.QueryEscape(dsn), pw).leak(),
 		urlRedact("whole URL in base64", "DATABASE_URL_B64="+base64.StdEncoding.EncodeToString([]byte(dsn)), base64.StdEncoding.EncodeToString([]byte(dsn))),
-		// Debatable: under the secret-heavy profile (printenv, .env) the whole
-		// value goes today. The password must go; the host is what the agent
-		// needs to debug the connection.
-		urlRedact("env line under the secret-heavy profile", "DATABASE_URL="+dsn, pw).prof(ProfileSecretHeavy).keeps("@" + urlHost).fp(),
+		// Under the secret-heavy profile (printenv, .env) the password goes;
+		// the host is what the agent needs to debug the connection.
+		urlRedact("env line under the secret-heavy profile", "DATABASE_URL="+dsn, pw).prof(ProfileSecretHeavy).keeps("@" + urlHost),
 		urlRedact("env line under the authorship profile", "+DATABASE_URL="+dsn, pw).prof(ProfileAuthorship).span(pw, marker.Password),
 	})
 }

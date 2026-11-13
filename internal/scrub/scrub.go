@@ -131,7 +131,8 @@ func File(ref string, content []byte, eng *detect.Engine) ([]byte, error) {
 		}
 		return []byte(res.Text), nil
 	}
-	res, err := eng.Redact(string(content), detect.ProfileSecretHeavy, o)
+	// Programs read these files: a base64 value stays base64 (kubeconfig).
+	res, err := eng.RedactEncoded(string(content), detect.ProfileSecretHeavy, o)
 	if err != nil {
 		return nil, err
 	}

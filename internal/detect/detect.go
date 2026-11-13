@@ -229,6 +229,10 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 }
 
 func (e *Engine) holdsRegisteredMarker(s string) bool {
+	return e.plainRegisteredMarker(s) || len(e.registeredB64(s)) > 0
+}
+
+func (e *Engine) plainRegisteredMarker(s string) bool {
 	for _, m := range marker.FindAll(s) {
 		if e.store.Registered(m.ID) {
 			return true
@@ -289,23 +293,26 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 	return Result{Text: b.String(), Findings: fs, Personal: personal}, nil
 }
 
-// maskRegistered replaces registered markers with NUL bytes so no detector
-// sees them, and returns their spans. Marker-shaped strings that aren't
-// registered are scanned like any other text (D-80).
+// maskRegistered replaces registered markers, and base64 runs that hold
+// one, with NUL bytes so no detector sees them, and returns their spans.
+// Marker-shaped strings that aren't registered are scanned like any other
+// text (D-80).
 func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 	var spans [][2]int
-	var b []byte
 	for _, m := range marker.FindAll(text) {
-		if !e.store.Registered(m.ID) {
-			continue
+		if e.store.Registered(m.ID) {
+			spans = append(spans, [2]int{m.Start, m.End})
 		}
+	}
+	spans = append(spans, e.registeredB64(text)...)
+	var b []byte
+	for _, sp := range spans {
 		if b == nil {
 			b = []byte(text)
 		}
-		for i := m.Start; i < m.End; i++ {
+		for i := sp[0]; i < sp[1]; i++ {
 			b[i] = 0
 		}
-		spans = append(spans, [2]int{m.Start, m.End})
 	}
 	if b == nil {
 		return text, nil
