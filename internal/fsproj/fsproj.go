@@ -164,18 +164,40 @@ func (p *Projector) Initial(ctx context.Context) error {
 	return nil
 }
 
-// Run syncs until ctx is done.
+// Run syncs until ctx is done: on every change inotify reports, shortly
+// after it (a burst of writes is one sync), and every ten intervals in any
+// case. Without inotify it polls every interval.
 func (p *Projector) Run(ctx context.Context) error {
-	t := time.NewTicker(p.cfg.Every)
+	changed := make(chan struct{}, 1)
+	every := p.cfg.Every
+	if watch(ctx, []string{p.cfg.Real, p.cfg.Proj}, changed) {
+		every *= 10
+		p.cfg.Log.Info("watching the workspace and the projection")
+	}
+	t := time.NewTicker(every)
 	defer t.Stop()
+	sync := func() {
+		if err := p.Sync(ctx); err != nil {
+			p.cfg.Log.Error("sync failed", "err", err)
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-t.C:
-			if err := p.Sync(ctx); err != nil {
-				p.cfg.Log.Error("sync failed", "err", err)
+		case <-changed:
+			select {
+			case <-time.After(150 * time.Millisecond):
+			case <-ctx.Done():
+				return nil
 			}
+			select { // events from our own writes, during the pause
+			case <-changed:
+			default:
+			}
+			sync()
+		case <-t.C:
+			sync()
 		}
 	}
 }

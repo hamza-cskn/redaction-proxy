@@ -301,7 +301,7 @@ func TestIdentSharedPieceOrder(t *testing.T) {
 		seen[res.Text]++
 		leaked = leaked || strings.Contains(res.Text, ab[24:30])
 	}
-	testkit.Check(t, testkit.Wrong, len(seen) == 1, "%d different outputs for one input: %v", len(seen), seen)
+	testkit.Check(t, testkit.Works, len(seen) == 1, "%d different outputs for one input: %v", len(seen), seen)
 	// In one of the two orders the six characters after A stay readable.
 	// Under 8 characters, so not a leak by this suite's measure.
 	t.Logf("six characters of AB after A were left in some runs: %v", leaked)
