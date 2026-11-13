@@ -5,6 +5,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -18,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
@@ -96,7 +99,7 @@ func TestWorkspace(t *testing.T) {
 	if !slices.Contains(listed, "config.yaml") || !slices.Contains(listed, ".env") || !slices.Contains(listed, ".npmrc") {
 		t.Fatalf("files: %v", listed)
 	}
-	out, err := Workspace(root, listed, eng)
+	out, err := Workspace(root, listed, eng, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +236,7 @@ func TestFileKubeconfig(t *testing.T) {
 		"\n    server: https://kubernetes.docker.internal:6443\n  name: docker-desktop\n" +
 		"users:\n- name: docker-desktop\n  user:\n    client-certificate-data: " + b64(cert) +
 		"\n    client-key-data: " + b64(key) + "\n"
-	out, err := File("kubeconfig", []byte(in), eng)
+	out, err := File("kubeconfig", []byte(in), eng, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,8 +279,146 @@ func TestFileKubeconfig(t *testing.T) {
 		t.Errorf("server: %q, want https://<hostname marker>:6443", server)
 	}
 	// Scrubbing the copy again changes nothing: no marker inside a marker.
-	again, err := File("kubeconfig", out, eng)
+	again, err := File("kubeconfig", out, eng, nil)
 	if err != nil || string(again) != s {
 		t.Errorf("scrubbed twice:\n%s\nwant:\n%s", again, s)
 	}
+}
+
+// clusterPKI returns a CA certificate and a client certificate it signed,
+// with the client's key, as PEM: what a kubeadm kubeconfig holds.
+func clusterPKI(t *testing.T) (caPEM, certPEM, keyPEM string) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "kubernetes"},
+		NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, _ := x509.ParseCertificate(caDER)
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "docker-for-desktop", Organization: []string{"system:masters"}},
+		NotAfter: time.Now().Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &k.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := func(typ string, b []byte) string { return string(pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: b})) }
+	return enc("CERTIFICATE", caDER), enc("CERTIFICATE", der), enc("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(k))
+}
+
+// A scrubbed kubeconfig holds working stand-ins: the proxy CA in the CA's
+// place, and a dummy pair signed by the proxy CA in the client
+// certificate's. A program loads them as it loads the real ones.
+func TestFileStandins(t *testing.T) {
+	eng, st := engine(t)
+	authority, err := ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca.bin"), bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd := &Standins{CA: authority, Store: st}
+	caPEM, certPEM, keyPEM := clusterPKI(t)
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	kubeconfig := func(ca, cert, key string) string {
+		return "clusters:\n- cluster:\n    certificate-authority-data: " + ca + "\n    server: https://kubernetes.docker.internal:6443\n" +
+			"users:\n- user:\n    client-certificate-data: " + cert + "\n    client-key-data: " + key + "\n"
+	}
+	in := kubeconfig(b64(caPEM), b64(certPEM), b64(keyPEM))
+	out, err := File("kubeconfig", []byte(in), eng, sd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	field := func(name string) []byte {
+		i := strings.Index(s, name+": ")
+		if i < 0 {
+			t.Fatalf("%s missing:\n%s", name, s)
+		}
+		v := s[i+len(name)+2:]
+		dec, err := base64.StdEncoding.DecodeString(v[:strings.IndexByte(v, '\n')])
+		if err != nil {
+			t.Fatalf("%s is not base64: %v", name, err)
+		}
+		return dec
+	}
+	gotCA, gotCert, gotKey := field("certificate-authority-data"), field("client-certificate-data"), field("client-key-data")
+	// Every PEM block and its base64 start alike: compare random material
+	// from the middle of the real values, raw and decoded.
+	mid := func(v string) string { return v[len(v)/2 : len(v)/2+40] }
+	testkit.AssertNoLeak(t, s+string(gotCA)+string(gotCert)+string(gotKey), "scrubbed kubeconfig",
+		mid(certPEM), mid(keyPEM), mid(b64(certPEM)), mid(b64(keyPEM)), mid(caPEM), mid(b64(caPEM)))
+
+	// The checks kubectl makes when it loads the file.
+	if strings.TrimSpace(string(gotCA)) != strings.TrimSpace(string(authority.CertPEM())) {
+		t.Errorf("CA field is not the proxy CA:\n%s", gotCA)
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM(gotCA) {
+		t.Error("CA field doesn't load as a certificate pool")
+	}
+	pair, err := tls.X509KeyPair(gotCert, gotKey)
+	if err != nil {
+		t.Fatalf("client certificate and key don't load as a pair: %v", err)
+	}
+	dummy, _ := x509.ParseCertificate(pair.Certificate[0])
+	if err := dummy.CheckSignatureFrom(caCert(t, authority.CertPEM())); err != nil {
+		t.Errorf("the dummy is not signed by the proxy CA: %v", err)
+	}
+
+	// The store maps the dummy to the real pair, and trusts the real CA.
+	certID, keyID := markerID(t, st, certPEM), markerID(t, st, keyPEM)
+	sdn, ok := st.Standin(certID)
+	if !ok || sdn.Key != keyID || strings.TrimSpace(sdn.CertPEM) != strings.TrimSpace(string(gotCert)) {
+		t.Errorf("stand-in not recorded: %+v %v", sdn, ok)
+	}
+	if dummy.Subject.CommonName != marker.Format(marker.Certificate, certID) {
+		t.Errorf("dummy subject %q, want the real certificate's marker", dummy.Subject.CommonName)
+	}
+	if cas := st.UpstreamCAs(); !slices.Equal(cas, []string{markerID(t, st, caPEM)}) {
+		t.Errorf("upstream CAs %q", cas)
+	}
+
+	// The next launch gets the same stand-in.
+	again, err := File("kubeconfig", []byte(in), eng, sd)
+	if err != nil || string(again) != s {
+		t.Errorf("a second scrub changed the stand-ins")
+	}
+
+	// A key without its certificate stays a marker: nothing could use it.
+	alone, err := File("kubeconfig", []byte(kubeconfig(b64(caPEM), "", b64(keyPEM))), eng, sd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(alone), b64(strings.TrimSuffix(sdn.KeyPEM, "\n"))) || !strings.Contains(string(alone), b64(marker.Format(marker.PrivateKey, keyID)+"\n")) {
+		t.Errorf("a lone key got a stand-in:\n%s", alone)
+	}
+}
+
+func caCert(t *testing.T, p []byte) *x509.Certificate {
+	t.Helper()
+	b, _ := pem.Decode(p)
+	c, err := x509.ParseCertificate(b.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// markerID returns the ID of the entry holding value (a PEM block, without
+// its final newline as detection finds it).
+func markerID(t *testing.T, st *store.Store, value string) string {
+	t.Helper()
+	for _, e := range st.Entries() {
+		if e.Value == strings.TrimSuffix(value, "\n") {
+			return e.ID
+		}
+	}
+	t.Fatalf("no entry holds the value")
+	return ""
 }

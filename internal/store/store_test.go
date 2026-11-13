@@ -193,3 +193,31 @@ func TestApprovalQueue(t *testing.T) {
 		t.Fatal("a request denied once is never asked about again")
 	}
 }
+
+// Stand-ins and upstream CAs survive a restart, so the next launch writes
+// the same stand-in and the proxy trusts the same CAs.
+func TestStandinsPersist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s, err := Open(path, key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd := Standin{Cert: "c", Key: "k", CertPEM: "cert", KeyPEM: "key"}
+	s.AddStandin(Standin{Cert: "c", Key: "old"})
+	s.AddStandin(sd) // replaces the one for the same certificate
+	s.TrustUpstream("ca")
+	s.TrustUpstream("ca")
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path, key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s2.Standin("c"); !ok || got != sd || len(s2.Standins()) != 1 {
+		t.Errorf("stand-ins after reload: %+v", s2.Standins())
+	}
+	if cas := s2.UpstreamCAs(); len(cas) != 1 || cas[0] != "ca" {
+		t.Errorf("upstream CAs after reload: %q", cas)
+	}
+}

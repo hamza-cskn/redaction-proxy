@@ -113,11 +113,12 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	sc, err := scrubAll(cfg, key, id, d.Log)
+	// The CA first: the scrub's stand-ins for certificates are signed by it.
+	authority, err := ca.LoadOrCreate(filepath.Join(cfg.StateDir, "ca.bin"), key)
 	if err != nil {
 		return nil, err
 	}
-	authority, err := ca.LoadOrCreate(filepath.Join(cfg.StateDir, "ca.bin"), key)
+	sc, err := scrubAll(cfg, key, id, authority, d.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -273,19 +274,21 @@ type scrubbed struct {
 
 // scrubAll runs the pre-session scrub (§9): secret files go to a
 // fresh overlay, credential files to fresh copies, and the agent's
-// environment is scrubbed.
-func scrubAll(cfg Config, key []byte, id string, log io.Writer) (scrubbed, error) {
+// environment is scrubbed. Certificates and keys get stand-ins signed by
+// authority (scrub.Standins).
+func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, log io.Writer) (scrubbed, error) {
 	var sc scrubbed
 	st, err := store.Open(filepath.Join(cfg.StateDir, "store.bin"), key, id)
 	if err != nil {
 		return sc, err
 	}
 	eng := detect.New(st, detect.Config{})
+	sd := &scrub.Standins{CA: authority, Store: st}
 	untracked, err := scrub.Files(cfg.Workspace)
 	if err != nil {
 		return sc, err
 	}
-	files, err := scrub.Workspace(cfg.Workspace, untracked, eng)
+	files, err := scrub.Workspace(cfg.Workspace, untracked, eng, sd)
 	if err != nil {
 		return sc, err
 	}
@@ -314,7 +317,7 @@ func scrubAll(cfg Config, key []byte, id string, log io.Writer) (scrubbed, error
 		if err != nil {
 			return sc, err
 		}
-		if b, err = scrub.File(target, b, eng); err != nil {
+		if b, err = scrub.File(target, b, eng, sd); err != nil {
 			return sc, err
 		}
 		name := fmt.Sprintf("%d-%s", i, path.Base(target))

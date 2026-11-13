@@ -58,17 +58,19 @@ func (e Entry) Marker() string { return marker.Format(e.Type, e.ID) }
 
 // Store holds every registered value. It is safe for concurrent use.
 type Store struct {
-	mu        sync.RWMutex
-	path      string
-	aead      cipher.AEAD
-	minter    *marker.Minter
-	container string
-	byID      map[string]*Entry
-	relayed   map[[32]byte]struct{} // hashes of signed or opaque content relayed from Anthropic (D-81)
-	pending   []Approval            // blocked de-redactions waiting for a decision (§8)
-	approved  []Approval
-	version   uint64
-	dirty     bool
+	mu          sync.RWMutex
+	path        string
+	aead        cipher.AEAD
+	minter      *marker.Minter
+	container   string
+	byID        map[string]*Entry
+	relayed     map[[32]byte]struct{} // hashes of signed or opaque content relayed from Anthropic (D-81)
+	pending     []Approval            // blocked de-redactions waiting for a decision (§8)
+	approved    []Approval
+	standins    []Standin // stand-ins for client certificates (standin.go)
+	upstreamCAs []string  // marker IDs of CA certificates trusted upstream
+	version     uint64
+	dirty       bool
 }
 
 const fileMagic = "RPSTORE1"
@@ -136,6 +138,7 @@ func (s *Store) load() error {
 		s.byID[e.ID] = e
 	}
 	s.pending, s.approved = c.Pending, c.Approved
+	s.standins, s.upstreamCAs = c.Standins, c.UpstreamCAs
 	for _, h := range c.Relayed {
 		b, err := hex.DecodeString(h)
 		if err != nil || len(b) != 32 {
@@ -148,10 +151,12 @@ func (s *Store) load() error {
 
 // contents is the store file's plaintext.
 type contents struct {
-	Entries  []*Entry   `json:"entries"`
-	Relayed  []string   `json:"relayed,omitempty"` // hex SHA-256 hashes
-	Pending  []Approval `json:"pending,omitempty"`
-	Approved []Approval `json:"approved,omitempty"`
+	Entries     []*Entry   `json:"entries"`
+	Relayed     []string   `json:"relayed,omitempty"` // hex SHA-256 hashes
+	Pending     []Approval `json:"pending,omitempty"`
+	Approved    []Approval `json:"approved,omitempty"`
+	Standins    []Standin  `json:"standins,omitempty"`
+	UpstreamCAs []string   `json:"upstream_cas,omitempty"`
 }
 
 // Approval is a blocked de-redaction waiting for, or given, the user's
@@ -363,7 +368,8 @@ func (s *Store) Flush() error {
 		relayed = append(relayed, hex.EncodeToString(h[:]))
 	}
 	sort.Strings(relayed)
-	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved})
+	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved,
+		Standins: s.standins, UpstreamCAs: s.upstreamCAs})
 	if err != nil {
 		return err
 	}

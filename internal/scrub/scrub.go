@@ -87,8 +87,9 @@ func SecretFile(p string) bool {
 }
 
 // Workspace scrubs the secret files among files (paths relative to root)
-// and returns their scrubbed copies, by path.
-func Workspace(root string, files []string, eng *detect.Engine) (map[string][]byte, error) {
+// and returns their scrubbed copies, by path. sd, if not nil, puts in
+// stand-ins for certificates and keys.
+func Workspace(root string, files []string, eng *detect.Engine, sd *Standins) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for _, rel := range files {
 		if !SecretFile(rel) || inDependencies(rel) {
@@ -101,7 +102,7 @@ func Workspace(root string, files []string, eng *detect.Engine) (map[string][]by
 		if err != nil {
 			return nil, fmt.Errorf("scrub: %s: %w", rel, err)
 		}
-		s, err := File(rel, b, eng)
+		s, err := File(rel, b, eng, sd)
 		if err != nil {
 			return nil, err
 		}
@@ -117,8 +118,9 @@ func inDependencies(rel string) bool {
 
 // File scrubs one secret file; ref names it in the store (a workspace path,
 // or the mount it came from). A binary file — a keystore, a PKCS#12 bundle —
-// can't hold a marker inside, so it is replaced whole.
-func File(ref string, content []byte, eng *detect.Engine) ([]byte, error) {
+// can't hold a marker inside, so it is replaced whole. sd, if not nil, puts
+// in stand-ins for certificates and keys (Standins).
+func File(ref string, content []byte, eng *detect.Engine, sd *Standins) ([]byte, error) {
 	o := store.Origin{Source: store.SourceFile, Ref: ref}
 	if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
 		t := marker.PrivateKey
@@ -136,7 +138,11 @@ func File(ref string, content []byte, eng *detect.Engine) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []byte(res.Text), nil
+	if sd == nil {
+		return []byte(res.Text), nil
+	}
+	s, err := sd.apply(res.Text)
+	return []byte(s), err
 }
 
 // Env scrubs environment entries (NAME=value); a value is redacted with its
