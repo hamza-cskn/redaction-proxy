@@ -586,7 +586,7 @@ func scrubCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	files, err := scrub.Workspace(*workspace, untracked, eng)
+	files, err := scrub.Workspace(*workspace, untracked, eng, nil)
 	if err != nil {
 		return err
 	}
@@ -602,7 +602,7 @@ func scrubCmd(args []string) error {
 		if err != nil {
 			return fmt.Errorf("scrub: -mount: %w", err)
 		}
-		s, err := scrub.File("mount:"+src, b, eng)
+		s, err := scrub.File("mount:"+src, b, eng, nil)
 		if err != nil {
 			return err
 		}
