@@ -28,8 +28,8 @@ redactproxy launch -workspace . -policy-file policy.json
 
 The launcher prints the TUI command for a second terminal and then stays in
 the foreground as the console: alarms and notices appear there, never in the
-TUI. You type `list`, `approve N`, `deny N` or `resume` there; Ctrl-C stops
-the sandbox. Keys come from the environment only; nothing is written to
+TUI. You type `list`, `approve N`, `deny N`, `fp MARKER-ID` (a value you
+typed that is no secret) or `resume` there; Ctrl-C stops the sandbox. Keys come from the environment only; nothing is written to
 disk. With a different store key the store can't be opened:
 `redactproxy reset -workspace .` removes the sandbox, its volumes and its
 state.
@@ -76,8 +76,11 @@ responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
   - **Values in clear:** a known value in clear in a request, a DNS name or
     a destination is refused with an alarm.
   - **Responses:** they are redacted after decoding.
+  - **Never dialed:** loopback, link-local (the metadata endpoint), the
+    proxy's own addresses and its default gateway (the Docker host).
 - **Alarms** (`internal/alarm`). Three alarms in ten minutes freeze the
-  vendor face and the UI face's writes until you `resume` or stop.
+  session: the vendor face and the UI face, reads and the event stream
+  included, until you `resume` or stop.
 
 ## The acceptance tests (brief §9)
 
@@ -93,7 +96,7 @@ and two fake services; the unit tests cover the same rules in isolation.
 | 5 | a marker in a URL to an unbound host is shown unresolved | uiface `TestURLHolderRule` |
 | 6 | split markers; an overlapping pair round-trips | uiface `TestSplitMarkerInStream`, `TestOverlappingPairRoundTrip` |
 | 7 | with the proxy stopped the sandbox reaches and reads nothing real | e2e "proxy stopped", "no host path in the sandbox" |
-| 8 | an ordinary session works; the vendor capture holds no planted value | e2e "a scripted coding session", "the stock TUI works through the UI face"; a session with a real vendor key is manual |
+| 8 | an ordinary session works; the vendor capture holds no planted value | e2e "a scripted coding session" (OpenCode's read, shell and fetch tools, the fetch over HTTPS to a service with a private CA), "the stock TUI works through the UI face"; a session with a real vendor key is manual |
 
 ## Known limits
 
@@ -116,5 +119,10 @@ and two fake services; the unit tests cover the same rules in isolation.
   Git object IDs don't: the sandbox's repository is its own.
 - **Programs that parse a value** (an IP, a hostname) may break on a
   marker; the markers are not format-preserving.
+- **The word "password" as a URL's password** is still taken as a secret,
+  so it is redacted elsewhere too; `fp` lifts it. A password equal to its
+  user (`postgres:postgres`) is not taken.
+- **Sync** follows inotify on Linux; on Docker Desktop for macOS changes on
+  the host side may only be seen by the ten-second poll.
 - **The projection is rebuilt at every launch.** The sandbox's ignored
   paths (`node_modules`, build output) don't survive a restart.
