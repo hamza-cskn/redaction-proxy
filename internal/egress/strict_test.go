@@ -82,12 +82,12 @@ func TestStrictClearValueAlarms(t *testing.T) {
 	email := "jane.doe.7f3a@corp.example"
 	w.store.Register(email, marker.Email, store.Origin{Source: store.SourceFile, Ref: "AUTHORS", InSandbox: true})
 	up := w.serve(true, echoHandler)
+	// A value in clear becomes its marker, which is then what any marker
+	// is: unbound here, so the request waits for the user's approval (an
+	// email address is never resolved, so it isn't even queued).
 	for name, send := range map[string]func() (*http.Response, string, error){
 		"header": func() (*http.Response, string, error) {
 			return w.get(endpoint("https", "a.test", up, "/"), map[string]string{"X-Note": tok})
-		},
-		"header name": func() (*http.Response, string, error) {
-			return w.get(endpoint("https", "a.test", up, "/"), map[string]string{"X-" + tok: "1"})
 		},
 		"url": func() (*http.Response, string, error) { return w.get(endpoint("https", "a.test", up, "/?q="+tok), nil) },
 		"body": func() (*http.Response, string, error) {
@@ -97,7 +97,7 @@ func TestStrictClearValueAlarms(t *testing.T) {
 			return w.do("POST", endpoint("https", "a.test", up, "/"), map[string]string{"Content-Type": "text/plain"}, "mail "+email)
 		},
 	} {
-		before := alarms(bus, alarm.Alarm)
+		before, queued := alarms(bus, alarm.Alarm), len(w.store.Pending())
 		resp, _, err := send()
 		if err != nil || resp.StatusCode != http.StatusForbidden {
 			t.Errorf("%s: %v %v", name, resp, err)
@@ -105,9 +105,41 @@ func TestStrictClearValueAlarms(t *testing.T) {
 		if alarms(bus, alarm.Alarm) != before+1 {
 			t.Errorf("%s: no alarm", name)
 		}
+		if name != "personal" && len(w.store.Pending()) <= queued { // personal data never resolves
+			t.Errorf("%s: no approval queued for its marker", name)
+		}
+	}
+	// A header name can't be rewritten: refused.
+	before := alarms(bus, alarm.Alarm)
+	if resp, _, err := w.get(endpoint("https", "a.test", up, "/"), map[string]string{"X-" + tok: "1"}); err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Errorf("header name: %v %v", resp, err)
+	}
+	if alarms(bus, alarm.Alarm) != before+1 {
+		t.Error("header name: no alarm")
 	}
 	if up.count() != 0 {
 		t.Fatalf("%d requests reached the service", up.count())
+	}
+}
+
+// A guessed credential, in clear toward the service it is bound to, goes
+// as its marker and resolves there: the guess gains nothing a marker
+// wouldn't.
+func TestStrictClearValueToItsOwnService(t *testing.T) {
+	w, bus := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
+	pw := testkit.Entropy(24, 63)
+	mk, _ := w.store.Register(pw, marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	w.store.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: "a.test", Position: "auth", Ref: ".env"})
+	up := w.serve(true, echoHandler)
+	resp, _, err := w.get(endpoint("https", "a.test", up, "/"), map[string]string{"Authorization": "Bearer " + pw})
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	if req, _ := up.last(t); req.Header.Get("Authorization") != "Bearer "+pw {
+		t.Fatal("the credential didn't reach its service")
+	}
+	if alarms(bus, alarm.Alarm) != 1 {
+		t.Fatal("the value in clear wasn't alarmed")
 	}
 }
 
@@ -124,5 +156,24 @@ func TestStrictBinaryRefused(t *testing.T) {
 	}
 	if resp, body, _ := w.get(endpoint("https", "cdn.test", up, "/blob"), nil); resp.StatusCode != 200 || !strings.Contains(body, "binary") {
 		t.Fatalf("binary from an uninspected host: %d", resp.StatusCode)
+	}
+}
+
+// A client that accepts protobuf (kubectl) is asked for JSON instead: a
+// protobuf response couldn't be redacted.
+func TestStrictAcceptsJSONOnly(t *testing.T) {
+	w, _ := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
+	up := w.serve(true, echoHandler)
+	for accept, want := range map[string]string{
+		"application/vnd.kubernetes.protobuf, */*":                      "*/*",
+		"application/vnd.kubernetes.protobuf":                           "application/json",
+		"application/json;as=Table;v=v1;g=meta.k8s.io,application/json": "application/json;as=Table;v=v1;g=meta.k8s.io, application/json",
+	} {
+		if resp, _, err := w.get(endpoint("https", "a.test", up, "/"), map[string]string{"Accept": accept}); err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%v %v", resp, err)
+		}
+		if req, _ := up.last(t); req.Header.Get("Accept") != want {
+			t.Errorf("Accept %q became %q, want %q", accept, req.Header.Get("Accept"), want)
+		}
 	}
 }

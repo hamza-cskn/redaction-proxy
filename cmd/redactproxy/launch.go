@@ -80,7 +80,7 @@ func launchCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("ready: %s. This terminal is the proxy's console: list, approve N, deny N, fp MARKER-ID, resume; Ctrl-C stops the sandbox.\n", r.Project)
+	fmt.Printf("ready: %s. This terminal is the proxy's console: list, approve N, deny N, fp MARKER-ID; Ctrl-C stops the sandbox.\n", r.Project)
 	go func() {
 		sc := bufio.NewScanner(os.Stdin)
 		for sc.Scan() {

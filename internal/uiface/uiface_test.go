@@ -242,6 +242,7 @@ func TestRefusedRoutes(t *testing.T) {
 		{"GET", "/api/experimental/client-mcp"}, {"POST", "/api/pair"}, {"GET", "/auth/connect/abc"},
 		{"POST", "/api/rpc/evil.plugin/run"}, {"POST", "/api/integration/anthropic/connect/oauth"},
 		{"GET", "/api/experimental/media/abc"}, {"GET", "/api/not-a-route"}, {"POST", "/api/experimental/fs/write"},
+		{"POST", "/api/integration/github-copilot/connect/external"},
 	} {
 		if code, _ := r.do(c.method, c.path, ""); code != http.StatusForbidden {
 			t.Errorf("%s %s: %d", c.method, c.path, code)
@@ -253,6 +254,9 @@ func TestRefusedRoutes(t *testing.T) {
 	}
 	if code, _ := r.do("POST", "/api/rpc/opencode.goal/get", `{"input":{}}`); code != 200 {
 		t.Errorf("the TUI's own plugin call: %d", code)
+	}
+	if code, _ := r.do("POST", "/api/integration/claude-agent/connect/external", `{"methodID":"claude-login"}`); code != 200 {
+		t.Errorf("Claude Agent's connect: %d", code)
 	}
 }
 
@@ -331,8 +335,9 @@ func TestOverlappingPairRoundTrip(t *testing.T) {
 }
 
 // §9 test 2, TUI leg: control events from the sandbox never reach the TUI;
-// a known value in clear is blanked and alarms.
-func TestControlEventsDroppedAndClearValuesBlanked(t *testing.T) {
+// a known value in clear is shown as it is (the user may see real values)
+// and alarms once.
+func TestControlEventsDroppedAndClearValuesAlarm(t *testing.T) {
 	r := newRig(t, nil)
 	val := testkit.GitHub(33)
 	r.register(val, marker.Token)
@@ -346,7 +351,7 @@ func TestControlEventsDroppedAndClearValuesBlanked(t *testing.T) {
 		t.Fatalf("events: %v", got)
 	}
 	title := got[0]["data"].(map[string]any)["title"].(string)
-	if strings.Contains(title, val) || !strings.Contains(title, blank) {
+	if title != "guess "+val {
 		t.Fatalf("title %q", title)
 	}
 	alarms := 0
@@ -358,7 +363,10 @@ func TestControlEventsDroppedAndClearValuesBlanked(t *testing.T) {
 	if alarms != 1 {
 		t.Fatalf("%d alarms", alarms)
 	}
-	// Split across deltas, the value is still caught.
+	// Split across deltas, the value is still caught: a second value, a
+	// second alarm, and the text intact.
+	val = testkit.GitHub(34)
+	r.register(val, marker.Token)
 	got = r.events(
 		ev("session.text.delta", map[string]any{"sessionID": "s", "assistantMessageID": "m", "ordinal": 0, "delta": "it is " + val[:20]}),
 		ev("session.text.delta", map[string]any{"sessionID": "s", "assistantMessageID": "m", "ordinal": 0, "delta": val[20:] + " right"}),
@@ -367,8 +375,17 @@ func TestControlEventsDroppedAndClearValuesBlanked(t *testing.T) {
 	for _, e := range got {
 		joined += e["data"].(map[string]any)["delta"].(string)
 	}
-	if strings.Contains(joined, val) {
-		t.Fatalf("a split value reached the TUI: %q", joined)
+	if joined != "it is "+val+" right" {
+		t.Fatalf("deltas %q", joined)
+	}
+	alarms = 0
+	for _, e := range r.bus.Recent(0) {
+		if e.Severity == alarm.Alarm {
+			alarms++
+		}
+	}
+	if alarms != 2 {
+		t.Fatalf("%d alarms after the split value", alarms)
 	}
 }
 
@@ -465,7 +482,7 @@ func TestControlEventWithKnownValueAlarms(t *testing.T) {
 }
 
 // One guess alarms once, however often the message holding it is fetched.
-func TestBlankAlarmsOnce(t *testing.T) {
+func TestClearValueAlarmsOnce(t *testing.T) {
 	r := newRig(t, nil)
 	val := testkit.GitHub(37)
 	r.register(val, marker.Token)

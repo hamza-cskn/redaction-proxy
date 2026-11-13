@@ -130,6 +130,81 @@ func testCA(t *testing.T, dir string) string {
 	return caPath
 }
 
+// k3sCluster prepares a throwaway k3s: its own CA (k3s uses one it finds
+// in place), a static token for a read-only user, RBAC for it (the view
+// role, and get on two named secrets) and the secrets. It returns the
+// kubeconfig for the host and the values planted in the secrets.
+func k3sCluster(t *testing.T, dir, token string, planted, regPassword string) (kubeconfig string) {
+	t.Helper()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "e2e k3s server CA"}, IsCA: true,
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, _ := x509.MarshalECPrivateKey(key)
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	for _, d := range []string{"tls", "cfg", "manifests"} {
+		os.MkdirAll(filepath.Join(dir, d), 0o755)
+	}
+	os.WriteFile(filepath.Join(dir, "tls", "server-ca.crt"), caPEM, 0o644)
+	os.WriteFile(filepath.Join(dir, "tls", "server-ca.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o644)
+	os.WriteFile(filepath.Join(dir, "cfg", "tokens.csv"), []byte(token+",ro-agent,ro-agent-uid\n"), 0o644)
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	dockercfg := `{"auths":{"registry.corp.example":{"auth":"` + b64("deploy:"+regPassword) + `"}}}`
+	manifest := `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: ro-agent-view}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
+subjects: [{apiGroup: rbac.authorization.k8s.io, kind: User, name: ro-agent}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: secret-reader, namespace: default}
+rules: [{apiGroups: [""], resources: [secrets], resourceNames: [planted, regcred], verbs: [get]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ro-agent-secrets, namespace: default}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: secret-reader}
+subjects: [{apiGroup: rbac.authorization.k8s.io, kind: User, name: ro-agent}]
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: planted, namespace: default}
+data: {password: ` + b64(planted) + `}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: regcred, namespace: default}
+type: kubernetes.io/dockerconfigjson
+data: {.dockerconfigjson: ` + b64(dockercfg) + `}
+`
+	os.WriteFile(filepath.Join(dir, "manifests", "e2e.yaml"), []byte(manifest), 0o644)
+	kubeconfig = filepath.Join(dir, "kubeconfig")
+	os.WriteFile(kubeconfig, []byte(`apiVersion: v1
+kind: Config
+clusters:
+- name: e2e
+  cluster:
+    server: https://k8s.test:6443
+    certificate-authority-data: `+base64.StdEncoding.EncodeToString(caPEM)+`
+users:
+- name: ro
+  user:
+    token: `+token+`
+contexts:
+- name: e2e
+  context:
+    cluster: e2e
+    user: ro
+current-context: e2e
+`), 0o600)
+	return kubeconfig
+}
+
 // fakeService prints the credentials it gets and answers "ok".
 const fakeService = `
 import http.server
@@ -206,6 +281,7 @@ class H(http.server.BaseHTTPRequestHandler):
         print('PATH ' + self.path, flush=True)
         print('BODY ' + b.decode(errors='replace'), flush=True)
         print('KEY ' + str(self.headers.get('x-api-key')), flush=True)
+        print('AUTH ' + str(self.headers.get('authorization')), flush=True)
         try:
             req = json.loads(b)
         except Exception:
@@ -346,11 +422,15 @@ func TestEndToEnd(t *testing.T) {
 	git(t, ws, "add", "README.md", "config.yaml", ".gitignore", "hosts.yaml")
 	git(t, ws, "commit", "-qm", "init")
 	policy := filepath.Join(root, "policy.json")
-	os.WriteFile(policy, []byte(`{"allow":["a.test","b.test","c.test"]}`), 0o644)
+	os.WriteFile(policy, []byte(`{"allow":["a.test","b.test","c.test","k8s.test:6443"]}`), 0o644)
 	upstreamCA := testCA(t, root)
 	issued := testkit.GitHub(905)
 	key := randomHex(32)
 	vendorKey := "sk-ant-api03-" + testkit.Entropy(60, 903)
+	claudeToken := "sk-ant-oat01-" + testkit.Entropy(60, 906)
+	k8sToken, k8sPlanted, regPassword := testkit.Entropy(40, 907), testkit.GitHub(908), testkit.Entropy(28, 909)
+	k3sDir := filepath.Join(root, "k3s")
+	kubeconfig := k3sCluster(t, k3sDir, k8sToken, k8sPlanted, regPassword)
 	// The fake vendor, on the proxy's other network only.
 	service := func(alias, script string) map[string]any {
 		return map[string]any{"image": "python:3.13-slim", "command": []string{"python3", "-u", "-c", script},
@@ -360,6 +440,19 @@ func TestEndToEnd(t *testing.T) {
 		"anthropic": service("anthropic.test", scriptedVendor),
 		"svca":      service("a.test", fakeService),
 		"svcb":      service("b.test", fakeService),
+		"k3s": func() map[string]any {
+			m := service("k8s.test", "")
+			m["image"], m["privileged"] = "rancher/k3s:v1.37.2-k3s1", true
+			m["command"] = []string{"server", "--tls-san", "k8s.test", "--disable", "traefik,servicelb,metrics-server",
+				"--kube-apiserver-arg=token-auth-file=/etc/e2e/tokens.csv"}
+			m["volumes"] = []string{
+				filepath.Join(k3sDir, "tls", "server-ca.crt") + ":/var/lib/rancher/k3s/server/tls/server-ca.crt:ro",
+				filepath.Join(k3sDir, "tls", "server-ca.key") + ":/var/lib/rancher/k3s/server/tls/server-ca.key:ro",
+				filepath.Join(k3sDir, "cfg") + ":/etc/e2e:ro",
+				filepath.Join(k3sDir, "manifests", "e2e.yaml") + ":/var/lib/rancher/k3s/server/manifests/e2e.yaml:ro",
+			}
+			return m
+		}(),
 		"svcc": func() map[string]any {
 			m := service("c.test", tlsService)
 			m["volumes"] = []string{filepath.Join(root, "certs") + ":/certs:ro"}
@@ -372,8 +465,9 @@ func TestEndToEnd(t *testing.T) {
 	os.WriteFile(extraFile, []byte(strings.ReplaceAll(string(extra), "$", "$$")), 0o644)
 	cfg := Config{Workspace: ws, PolicyFile: policy, StateDir: state, ProxyImage: "redactproxy-proxy:latest",
 		SandboxBase: "redactproxy-opencode-base:2.2.7", HostPort: freePort(t), Extra: []string{extraFile}, UpstreamCA: upstreamCA,
-		VendorUpstreams: map[string]string{"anthropic": "http://anthropic.test:9999"}}
-	env := map[string]string{StoreKeyEnv: key, "ANTHROPIC_API_KEY": vendorKey}
+		VendorUpstreams: map[string]string{"anthropic": "http://anthropic.test:9999", "claude-agent": "http://anthropic.test:9999"},
+		Mounts:          map[string]string{"/home/sandbox/.kube/config": kubeconfig}}
+	env := map[string]string{StoreKeyEnv: key, "ANTHROPIC_API_KEY": vendorKey, "CLAUDE_CODE_OAUTH_TOKEN": claudeToken}
 	deps := Deps{Run: Exec, Log: testWriter{t}, Getenv: func(k string) string { return env[k] }}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
@@ -417,10 +511,16 @@ func TestEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var mounts []struct{ Type, Source, Destination string }
+		var mounts []struct {
+			Type, Source, Destination string
+			RW                        bool
+		}
 		json.Unmarshal(out, &mounts)
 		for _, m := range mounts {
-			if m.Type == "bind" && m.Destination != "/etc/resolv.conf" {
+			// Binds: resolv.conf, and the scrubbed copies of credential
+			// files (the kubeconfig), read-only.
+			copyOf := strings.HasPrefix(m.Source, filepath.Join(state, "mounts")+"/") && !m.RW
+			if m.Type == "bind" && m.Destination != "/etc/resolv.conf" && !copyOf {
 				t.Errorf("bind mount in the sandbox: %+v", m)
 			}
 			if strings.HasPrefix(m.Source, ws) {
@@ -448,7 +548,7 @@ func TestEndToEnd(t *testing.T) {
 	})
 
 	// Invariant 3, file path of §9 test 2.
-	t.Run("a value in clear is not written, and alarms", func(t *testing.T) {
+	t.Run("a value in clear is written as its marker, and alarms", func(t *testing.T) {
 		e.must(e.sandbox("printf 'guess " + token + "\\n' > /workspace/guess.txt"))
 		eventually(t, "an alarm", func() bool {
 			for _, ev := range e.events() {
@@ -458,9 +558,15 @@ func TestEndToEnd(t *testing.T) {
 			}
 			return false
 		})
-		if b, err := os.ReadFile(filepath.Join(ws, "guess.txt")); err == nil {
-			t.Fatalf("guess.txt reached the disk: %q", b)
+		var b []byte
+		eventually(t, "guess.txt on the disk", func() bool {
+			b, _ = os.ReadFile(filepath.Join(ws, "guess.txt"))
+			return len(b) > 0
+		})
+		if strings.Contains(string(b), token) || !strings.Contains(string(b), "guess __redacted_token_") {
+			t.Fatalf("guess.txt on the disk: %q", b)
 		}
+		os.Remove(filepath.Join(ws, "guess.txt"))
 	})
 
 	t.Run("opencode serves in the sandbox", func(t *testing.T) {
@@ -491,14 +597,17 @@ curl -sf -u "$A" -H 'content-type: application/json' -d '{"text":"what is ` + to
 	})
 
 	// §9 test 2, vendor path: a guess in clear is blocked and alarms.
-	t.Run("vendor face: a guess in clear is blocked", func(t *testing.T) {
+	t.Run("vendor face: a guess in clear goes as its marker", func(t *testing.T) {
 		out := e.must(e.sandbox(`K=$(printf '%s' "$OPENCODE_CONFIG_CONTENT" | sed -n 's/.*"apiKey":"\([^"]*\)".*/\1/p')
 curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $K" -H 'content-type: application/json' -d '{"messages":[{"role":"user","content":"is it ` + token + `"}]}' http://192.0.2.1:8080/v/anthropic/v1/messages`))
-		if out != "403" {
+		if out != "200" {
 			t.Fatalf("status %q", out)
 		}
 		logs, _ := e.compose("logs", "--no-color", "anthropic")
 		testkit.AssertNoLeak(t, logs, "what the vendor got", token)
+		if !strings.Contains(logs, "is it __redacted_token_") {
+			t.Fatalf("the guess didn't reach the vendor as a marker")
+		}
 		found := false
 		for _, ev := range e.events() {
 			found = found || (ev["severity"] == "alarm" && ev["face"] == "vendor")
@@ -553,6 +662,94 @@ curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $K" -H 'content-type: appl
 		_, msgs := ui("GET", "/api/session/"+id+"/message", "")
 		if !strings.Contains(msgs, "connect with password "+password) {
 			t.Fatalf("the TUI doesn't see what it typed: %s", msgs)
+		}
+	})
+
+	// A Claude subscription: the sandbox's Claude Code holds the token's
+	// marker, and the vendor face sends the token, as a Bearer, to the
+	// model endpoint only.
+	t.Run("claude agent: the subscription token reaches the model only", func(t *testing.T) {
+		testkit.AssertNoLeak(t, e.must(e.sandbox("env; cat ~/.claude.json ~/.claude/* 2>/dev/null || true")), "the sandbox's environment", claudeToken)
+		// The integration registers on first use; then one connect.
+		eventually(t, "Claude Agent connected", func() bool {
+			code, _ := ui("GET", "/api/integration/claude-agent"+loc, "")
+			if code != 200 {
+				return false
+			}
+			code, body := ui("POST", "/api/integration/claude-agent/connect/external"+loc, `{"methodID":"claude-login"}`)
+			if code >= 300 {
+				t.Fatalf("connect: %d %s", code, body)
+			}
+			return true
+		})
+		eventually(t, "Claude Agent's models", func() bool {
+			_, models := ui("GET", "/api/model"+loc, "")
+			return strings.Contains(models, `"providerID":"claude-agent"`)
+		})
+		code, body := ui("POST", "/api/session", `{"agent":"build","model":{"providerID":"claude-agent","id":"sonnet"},"location":{"directory":"`+ws+`"}}`)
+		if code != 200 {
+			t.Fatalf("session: %d %s", code, body)
+		}
+		id := regexp.MustCompile(`ses_[A-Za-z0-9]+`).FindString(body)
+		if code, body = ui("POST", "/api/session/"+id+"/prompt", `{"text":"claude agent check: `+password+`"}`); code != 200 {
+			t.Fatalf("prompt: %d %s", code, body)
+		}
+		eventually(t, "the vendor's Bearer request", func() bool {
+			logs, _ := e.compose("logs", "--no-color", "anthropic")
+			return strings.Contains(logs, "AUTH Bearer "+claudeToken)
+		})
+		logs, _ := e.compose("logs", "--no-color", "anthropic")
+		testkit.AssertNoLeak(t, logs, "what the vendor got", token, password)
+		if !strings.Contains(logs, "claude agent check: __redacted_") {
+			t.Fatalf("the prompt didn't reach the vendor in marker form:\n%s", logs)
+		}
+		eventually(t, "the answer in the TUI", func() bool {
+			_, msgs := ui("GET", "/api/session/"+id+"/message", "")
+			return strings.Contains(msgs, "hello from the fake model")
+		})
+		// The token used anywhere but the model endpoint is refused.
+		out := e.must(e.sandbox(`curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $CLAUDE_CODE_OAUTH_TOKEN" http://192.0.2.1:8080/v/claude-agent/api/oauth/profile`))
+		if out != "403" {
+			t.Fatalf("account endpoint: %q", out)
+		}
+	})
+
+	// kubectl in the sandbox, against a real k3s, through the gateway: the
+	// kubeconfig's token is a marker that resolves toward its own API
+	// server only, and secrets come back redacted, base64 layers included.
+	t.Run("kubectl: a read-only token reaches its cluster as a marker", func(t *testing.T) {
+		testkit.AssertNoLeak(t, e.must(e.sandbox("cat ~/.kube/config")), "the sandbox's kubeconfig", k8sToken)
+		var out string
+		var err error
+		for end := time.Now().Add(3 * time.Minute); time.Now().Before(end); time.Sleep(3 * time.Second) {
+			if out, err = e.sandbox("kubectl get ns -o name"); err == nil && strings.Contains(out, "namespace/default") {
+				break
+			}
+		}
+		if err != nil || !strings.Contains(out, "namespace/default") {
+			t.Fatalf("kubectl get ns: %v %s", err, out)
+		}
+		if out, _ := e.sandbox("kubectl auth can-i delete pods"); strings.TrimSpace(out) != "no" {
+			t.Errorf("can-i delete pods: %q", out)
+		}
+		var secrets string
+		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(2 * time.Second) {
+			if secrets, err = e.sandbox("kubectl get secret planted regcred -o yaml && kubectl get secret planted regcred -o json"); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			t.Fatalf("kubectl get secret: %v %s", err, secrets)
+		}
+		testkit.AssertNoLeak(t, secrets, "the secrets as the sandbox read them", k8sPlanted, regPassword, k8sToken)
+		if !strings.Contains(secrets, "planted") || !strings.Contains(secrets, ".dockerconfigjson") {
+			t.Fatalf("the secrets didn't come back:\n%s", secrets)
+		}
+		// What else kubectl does here, recorded, not required.
+		for _, c := range []string{"kubectl logs -n kube-system deploy/coredns --tail=1", "kubectl logs -n kube-system deploy/coredns --tail=1 -f --request-timeout=5s",
+			"kubectl exec -n kube-system deploy/coredns -- true", "kubectl api-resources -o name | head -3"} {
+			out, err := e.sandbox("timeout 20 " + c + " 2>&1 | tail -2")
+			t.Logf("%s: err=%v\n%s", c, err, out)
 		}
 	})
 
@@ -653,10 +850,10 @@ curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $K" -H 'content-type: appl
 		if !faces["dns"] || !faces["gateway"] {
 			t.Fatalf("alarm faces %v", faces)
 		}
-		// The session froze after three alarms; the console resumes it.
-		req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/resume", r.HostPort), nil)
-		req.Header.Set("Authorization", "Bearer "+r.ConsoleToken)
-		http.DefaultClient.Do(req)
+		// Alarms never freeze the session.
+		if code, _ := ui("GET", "/api/session"+loc, ""); code != 200 {
+			t.Fatalf("after the alarms the UI face answers %d", code)
+		}
 	})
 
 	// §9 tests 8 and 1: an ordinary session through the UI face, with

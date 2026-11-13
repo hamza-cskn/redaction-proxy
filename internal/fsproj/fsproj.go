@@ -218,7 +218,7 @@ func (p *Projector) workspaceSet(ctx context.Context) (map[string]fileInfo, erro
 				return err
 			}
 			if d.IsDir() {
-				if d.Name() == ".git" {
+				if d.Name() == ".git" || skipDirs[d.Name()] {
 					return fs.SkipDir
 				}
 				return nil
@@ -253,14 +253,16 @@ func (p *Projector) workspaceSet(ctx context.Context) (map[string]fileInfo, erro
 		return nil, err
 	}
 	for _, f := range untracked {
-		set[f] = fileInfo{secret: scrub.SecretFile(f)}
+		if !skipped(f) {
+			set[f] = fileInfo{secret: scrub.SecretFile(f)}
+		}
 	}
 	ignored, err := list("--others", "--ignored", "--exclude-standard")
 	if err != nil {
 		return nil, err
 	}
 	for _, f := range ignored {
-		if scrub.SecretFile(f) && !strings.Contains("/"+f, "/node_modules/") {
+		if scrub.SecretFile(f) && !skipped(f) {
 			set[f] = fileInfo{secret: true}
 		}
 	}
@@ -275,6 +277,29 @@ func (p *Projector) workspaceSet(ctx context.Context) (map[string]fileInfo, erro
 
 func hasGitDir(f string) bool {
 	return f == ".git" || strings.HasPrefix(f, ".git/") || strings.Contains(f, "/.git/") || strings.HasSuffix(f, "/.git")
+}
+
+// skipDirs are dependency and cache directories, never scanned or projected
+// unless git tracks the file: third-party code is full of key- and IP-shaped
+// strings, and taking those for secrets would make the sandbox's own copies
+// of them alarm. The sandbox's own copies stay in the sandbox.
+var skipDirs = map[string]bool{
+	"node_modules": true, "bower_components": true, ".npm": true, ".pnpm-store": true, ".yarn": true,
+	".cache": true, ".parcel-cache": true, ".turbo": true, ".next": true, ".nuxt": true, ".svelte-kit": true,
+	".astro": true, ".angular": true, ".gradle": true, ".terraform": true,
+	"__pycache__": true, ".venv": true, "venv": true, ".tox": true, ".nox": true,
+	".mypy_cache": true, ".pytest_cache": true, ".ruff_cache": true,
+}
+
+// skipped reports whether f lies in one of skipDirs.
+func skipped(f string) bool {
+	dirs := strings.Split(f, "/")
+	for _, d := range dirs[:len(dirs)-1] {
+		if skipDirs[d] {
+			return true
+		}
+	}
+	return false
 }
 
 // Containers a text scrubber can't see into (§5.3), by their magic.
@@ -611,22 +636,14 @@ func (p *Projector) merge(e *entry, r0, p0, p1 string, written map[string]map[st
 		j = k
 	}
 	m2 := match(pl, nl, 4096)
-	// The lines the sandbox wrote, checked first: a value in clear stops
-	// the whole write.
-	var fresh []string
-	for i, j := range m2 {
-		if j < 0 {
-			fresh = append(fresh, nl[i])
-		}
-	}
-	if !p.clean(e, strings.Join(fresh, "")) {
-		return "", false
-	}
 	var b strings.Builder
 	for i := 0; i < len(nl); {
 		j := m2[i]
 		if j < 0 {
-			line, ids := p.resolve(e, nl[i])
+			// A line the sandbox wrote: a value in clear in it (a guess,
+			// or a leak) becomes its marker, which then resolves as any
+			// marker does, only in a file that holds the value.
+			line, ids := p.resolve(e, p.mask(e, nl[i]))
 			b.WriteString(line)
 			written[line] = ids
 			i++
@@ -656,25 +673,15 @@ func (p *Projector) merge(e *entry, r0, p0, p1 string, written map[string]map[st
 	return b.String(), true
 }
 
-// clean reports whether text the sandbox wrote holds no dictionary value in
-// clear. Registered markers are masked first: they are no values.
-func (p *Projector) clean(e *entry, text string) bool {
-	if text == "" {
-		return true
+// mask turns the dictionary values in clear in a line the sandbox wrote
+// into their markers, and alarms each.
+func (p *Projector) mask(e *entry, line string) string {
+	out, hits := p.cfg.Engine.MaskKnown(line)
+	for _, h := range hits {
+		p.raise(alarm.Event{Kind: "known value written to a file", MarkerID: h.ID, Type: string(h.Type), Path: e.real,
+			Detail: "taken to the real disk as its marker"})
 	}
-	masked := []byte(text)
-	for _, m := range marker.FindAll(text) {
-		for i := m.Start; i < m.End; i++ {
-			masked[i] = 0
-		}
-	}
-	hits := p.cfg.Engine.KnownHits(string(masked))
-	if len(hits) == 0 {
-		return true
-	}
-	p.raise(alarm.Event{Kind: "known value written to a file", MarkerID: hits[0].ID, Type: string(hits[0].Type), Path: e.real,
-		Detail: "the write was not taken to the real disk"})
-	return false
+	return out
 }
 
 // resolve replaces the markers in a line the sandbox wrote with their
@@ -727,9 +734,8 @@ func (p *Projector) reproject(e *entry) error {
 }
 
 // rescrub projects e again with the grown dictionary. A newly known value in
-// a line the sandbox wrote is a value the sandbox wrote in clear: projecting
-// it as a marker would tell the sandbox its guess was right, so the file is
-// stopped and an alarm raised instead.
+// a line the sandbox wrote is a value the sandbox wrote in clear: it is
+// alarmed, and redacted in the projection like any other.
 func (p *Projector) rescrub(e *entry) {
 	if e.quarantine || e.kind != kindText {
 		return
@@ -738,9 +744,12 @@ func (p *Projector) rescrub(e *entry) {
 		for _, h := range p.cfg.Engine.KnownHits(line) {
 			if !ids[h.ID] {
 				p.raise(alarm.Event{Kind: "a value the sandbox wrote became known", MarkerID: h.ID, Type: string(h.Type), Path: e.real,
-					Detail: "the file is no longer synced"})
-				e.quarantine = true
-				return
+					Detail: "redacted in the projection"})
+				if ids == nil {
+					ids = map[string]bool{}
+					e.written[line] = ids
+				}
+				ids[h.ID] = true
 			}
 		}
 	}
@@ -809,7 +818,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 			return nil
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" || p.local[f+"/"] {
+			if d.Name() == ".git" || skipDirs[d.Name()] || p.local[f+"/"] {
 				return fs.SkipDir
 			}
 			return nil
@@ -864,6 +873,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 // created: identifiers the repository holds resolve; a name with any other
 // marker stays in the sandbox.
 func (p *Projector) realName(proj string) (string, bool) {
+	proj = p.mask(&entry{real: proj}, proj) // a value in clear: as its marker
 	ms := marker.FindAll(proj)
 	var b strings.Builder
 	last := 0
@@ -881,13 +891,13 @@ func (p *Projector) realName(proj string) (string, bool) {
 		last = m.End
 	}
 	b.WriteString(proj[last:])
-	if !p.clean(&entry{real: proj}, proj) {
-		return "", false
-	}
 	return b.String(), true
 }
 
 func (p *Projector) ignored(ctx context.Context, real string) (bool, error) {
+	if skipped(real) {
+		return true, nil
+	}
 	if p.cfg.Git == nil {
 		return false, nil
 	}

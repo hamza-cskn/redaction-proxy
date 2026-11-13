@@ -24,6 +24,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
+	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/selftest"
@@ -129,12 +130,19 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	// marker. Listing the others would let OpenCode pick one by default.
 	providers := map[string]any{}
 	for _, v := range vendor.Vendors {
-		if mk := sc.vendorMarkers[v.ID]; mk != "" {
+		mk := sc.vendorMarkers[v.ID]
+		switch {
+		case mk == "":
+		case v.ID == "claude-agent":
+			// Claude Code takes the token from its environment
+			// (Project.ClaudeToken) and the base URL from the provider.
+			providers[v.ID] = map[string]any{"settings": map[string]any{"baseURL": VendorBase(v.ID, v.BasePath)}}
+		default:
 			providers[v.ID] = map[string]any{"settings": map[string]any{"baseURL": VendorBase(v.ID, v.BasePath), "apiKey": mk}}
 		}
 	}
 	if len(sc.vendorMarkers) == 0 {
-		fmt.Fprintln(d.Log, "warning: no LLM vendor key in the environment (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...)")
+		fmt.Fprintln(d.Log, "warning: no LLM vendor key in the environment (ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, OPENAI_API_KEY, ...)")
 	}
 	oc, err := OpenCodeConfig(providers)
 	if err != nil {
@@ -145,10 +153,26 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err := os.WriteFile(uiPasswordFile, []byte(uiPassword+"\n"), 0o600); err != nil {
 		return nil, err
 	}
+	// The proxy trusts the given CAs and the clusters' from kubeconfigs.
+	upstreamCA := cfg.UpstreamCA
+	if len(sc.upstreamCAs) > 0 {
+		var bundle []byte
+		if upstreamCA != "" {
+			if bundle, err = os.ReadFile(upstreamCA); err != nil {
+				return nil, err
+			}
+			bundle = append(bundle, '\n')
+		}
+		bundle = append(bundle, strings.Join(sc.upstreamCAs, "\n")...)
+		upstreamCA = filepath.Join(cfg.StateDir, "upstream-ca.pem")
+		if err := os.WriteFile(upstreamCA, bundle, 0o644); err != nil {
+			return nil, err
+		}
+	}
 	compose, err := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
-		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: cfg.UpstreamCA,
+		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
 	}.Compose()
 	if err != nil {
 		return nil, err
@@ -418,6 +442,7 @@ type scrubbed struct {
 	env           []string
 	vendorKeys    map[string]string // vendor ID → real key, for the proxy
 	vendorMarkers map[string]string // vendor ID → its key's marker, for the sandbox
+	upstreamCAs   []string          // PEM: the CAs of the clusters in mounted kubeconfigs
 }
 
 // scrubAll scrubs what the sandbox gets besides the projection (§9):
@@ -458,8 +483,18 @@ func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log
 		if err != nil {
 			return sc, err
 		}
+		real := b
 		if b, err = scrub.File(target, b, eng); err != nil {
 			return sc, err
+		}
+		// A credential that names its destination is bound to it (§6).
+		fsproj.BindCredentials(st, eng, target, string(real))
+		if isKubeconfig(real) {
+			var cas []string
+			var dropped int
+			b, cas, dropped = kubeSandboxCopy(b, real)
+			sc.upstreamCAs = append(sc.upstreamCAs, cas...)
+			fmt.Fprintf(log, "%s: the sandbox's copy goes without %d CA and client-certificate fields; the proxy checks the clusters' CAs\n", target, dropped)
 		}
 		name := strconv.Itoa(i) + "-" + path.Base(target)
 		copies[name], sc.files[target] = b, filepath.Join(mounts, name)

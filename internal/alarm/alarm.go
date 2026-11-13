@@ -40,7 +40,9 @@ type Event struct {
 
 // Config sets the freeze threshold.
 type Config struct {
-	// FreezeAfter alarms within Window freeze the session; default 3 in 10 minutes.
+	// FreezeAfter alarms within Window freeze the session. Zero, the
+	// default, never freezes: a value in clear is redacted wherever it can
+	// be, and alarms only inform the console.
 	FreezeAfter int
 	Window      time.Duration
 	Log         *slog.Logger
@@ -63,9 +65,6 @@ const keep = 512
 
 // New returns a bus.
 func New(cfg Config) *Bus {
-	if cfg.FreezeAfter <= 0 {
-		cfg.FreezeAfter = 3
-	}
 	if cfg.Window <= 0 {
 		cfg.Window = 10 * time.Minute
 	}
@@ -99,7 +98,7 @@ func (b *Bus) Raise(e Event) {
 			}
 		}
 		b.alarms = append(kept, e.Time)
-		if len(b.alarms) >= b.cfg.FreezeAfter && !b.frozen {
+		if b.cfg.FreezeAfter > 0 && len(b.alarms) >= b.cfg.FreezeAfter && !b.frozen {
 			b.frozen = true
 			b.cfg.Log.Error("session frozen", "alarms", len(b.alarms))
 		}

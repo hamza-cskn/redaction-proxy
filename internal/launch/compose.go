@@ -30,6 +30,7 @@ type Project struct {
 	Workspace    string            // host path; only the proxy mounts it
 	Files        map[string]string // sandbox path → scrubbed copy of a credential file (§9, D-78)
 	SandboxEnv   []string          // the sandbox's scrubbed environment, NAME=value
+	ClaudeToken  string            // the marker of the Claude subscription token, if any
 	HostPort     int               // published on the host's loopback: console and UI face
 	OpenCode     string            // OpenCode's configuration (JSON), see OpenCodeConfig
 	// SandboxPassword guards the sandbox's OpenCode server. The sandbox's
@@ -147,7 +148,9 @@ var (
 // environment may not.
 var reservedEnv = []string{"HOME", "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG",
 	"OPENCODE_CONFIG_DIR", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_DISABLE_FREE_MODELS",
-	"OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_PROJECT_CONFIG", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"}
+	"OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_PROJECT_CONFIG", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
+	"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY",
+	"DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER"}
 
 // Compose returns the Compose file (JSON) for the project.
 func (p Project) Compose() ([]byte, error) {
@@ -220,6 +223,16 @@ func (p Project) Compose() ([]byte, error) {
 		"OPENCODE_DISABLE_FREE_MODELS":    "1",
 		"OPENCODE_DISABLE_CLAUDE_CODE":    "1",
 		"OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+		// The sandbox's Claude Code (the Claude Agent provider): the model
+		// call only, through the vendor face; no telemetry, error
+		// reports, update checks or account lookups.
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+		"DISABLE_TELEMETRY":                        "1",
+		"DISABLE_ERROR_REPORTING":                  "1",
+		"DISABLE_AUTOUPDATER":                      "1",
+	}
+	if p.ClaudeToken != "" {
+		env["CLAUDE_CODE_OAUTH_TOKEN"] = p.ClaudeToken
 	}
 	for _, kv := range p.SandboxEnv {
 		k, v, _ := strings.Cut(kv, "=")
