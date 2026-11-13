@@ -68,6 +68,10 @@ type Face struct {
 	cfg  Config
 	echo *echoTable
 	re   []*compiled
+	// alarmed: the values a blank already raised an alarm for. One guess
+	// is one alarm, however often the message holding it is fetched.
+	mu      sync.Mutex
+	alarmed map[string]bool
 }
 
 type compiled struct {
@@ -90,7 +94,7 @@ func New(cfg Config) *Face {
 	if cfg.MaxBody <= 0 {
 		cfg.MaxBody = 64 << 20
 	}
-	f := &Face{cfg: cfg, echo: newEcho(1 << 16)}
+	f := &Face{cfg: cfg, echo: newEcho(1 << 16), alarmed: map[string]bool{}}
 	for _, r := range routes {
 		pat := regexp.QuoteMeta(r.path)
 		pat = regexp.MustCompile(`\\\{[A-Za-z]+\\\}`).ReplaceAllString(pat, `[^/]+`)
@@ -158,7 +162,7 @@ func (f *Face) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	up := *f.cfg.Sandbox
-	up.Path = r.URL.Path
+	up.Path = f.path(r.URL.Path)
 	up.RawQuery = f.query(r.URL.Query()).Encode()
 	out, err := http.NewRequestWithContext(r.Context(), r.Method, up.String(), bytes.NewReader(body))
 	if err != nil {
@@ -199,6 +203,29 @@ func (f *Face) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Write(b)
 }
 
+// path redacts the file path in a route that ends in one (/api/fs/read/*):
+// the TUI builds it from names it was shown in real form.
+func (f *Face) path(p string) string {
+	for _, prefix := range []string{"/api/fs/read/", "/api/experimental/artifacts/"} {
+		if rest, ok := strings.CutPrefix(p, prefix); ok {
+			return prefix + f.redactPath(rest)
+		}
+	}
+	return p
+}
+
+// redactPath redacts each component of a relative path, as the projection
+// redacted the names.
+func (f *Face) redactPath(rest string) string {
+	parts := strings.Split(rest, "/")
+	for i, c := range parts {
+		if c != "" {
+			parts[i] = f.redactLeaf(c)
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
 // query maps the TUI's location to the sandbox's and redacts the rest.
 func (f *Face) query(q url.Values) url.Values {
 	out := url.Values{}
@@ -225,7 +252,7 @@ func (f *Face) mapDir(d string) (string, bool) {
 	case f.cfg.HostWorkspace != "" && d == f.cfg.HostWorkspace:
 		return sandboxDir, true
 	case f.cfg.HostWorkspace != "" && strings.HasPrefix(d, f.cfg.HostWorkspace+"/"):
-		return sandboxDir + d[len(f.cfg.HostWorkspace):], true
+		return sandboxDir + "/" + f.redactPath(d[len(f.cfg.HostWorkspace)+1:]), true
 	}
 	return "", false
 }
@@ -252,6 +279,7 @@ func (f *Face) upstreamBody(r *http.Request, pol policy, body []byte) ([]byte, e
 			if d, ok := f.mapDir(s); ok {
 				return d
 			}
+			return sandboxDir // a host path outside the workspace never goes
 		}
 		if strings.HasPrefix(s, "data:") && strings.Contains(s[:min(len(s), 80)], ";base64,") {
 			walkErr = errBinary
@@ -308,13 +336,9 @@ func (f *Face) bindKey(integration, key string) (string, error) {
 	if strings.HasPrefix(key, markerHead) {
 		return key, nil
 	}
-	mk, err := f.cfg.Store.Register(key, marker.APIKey, vendor.KeyOrigin(integration))
+	mk, err := vendor.BindKey(f.cfg.Store, integration, key)
 	if err != nil {
 		return "", err
-	}
-	e, _ := f.cfg.Store.Lookup(marker.FindAll(mk)[0].ID)
-	if e.Ref != vendor.KeyOrigin(integration).Ref {
-		return "", errors.New("this key is known from elsewhere and isn't bound to the vendor")
 	}
 	f.cfg.Store.Flush()
 	f.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "ui", Kind: "a provider key was kept in the proxy; the sandbox has its marker", Dest: integration})
@@ -439,6 +463,13 @@ func (f *Face) resolve(s string) string {
 }
 
 func (f *Face) blocked(id, t string) {
+	f.mu.Lock()
+	seen := f.alarmed[id]
+	f.alarmed[id] = true
+	f.mu.Unlock()
+	if seen {
+		return
+	}
 	f.cfg.Alarms.Raise(alarm.Event{Face: "ui", Kind: "known value in clear in what the sandbox showed", MarkerID: id, Type: t,
 		Detail: "blanked before the TUI"})
 }
@@ -564,6 +595,20 @@ func (f *Face) event(st *streams, raw []byte) ([]byte, bool) {
 	typ := obj.String("type")
 	switch eventPolicy(typ) {
 	case evDrop:
+		// A value the dictionary knows, in what the sandbox tried to put
+		// in the TUI: a guess, alarmed as on any other path.
+		walk(obj, "", func(_, s string) string {
+			b := []byte(s)
+			for _, m := range marker.FindAll(s) {
+				for i := m.Start; i < m.End; i++ {
+					b[i] = 0
+				}
+			}
+			for _, h := range f.cfg.Engine.KnownHits(string(b)) {
+				f.blocked(h.ID, string(h.Type))
+			}
+			return s
+		})
 		if strings.HasPrefix(typ, "tui.") {
 			f.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "ui", Kind: "a TUI control event from the sandbox was dropped", Detail: typ})
 		}

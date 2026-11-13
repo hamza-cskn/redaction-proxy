@@ -676,8 +676,8 @@ curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $K" -H 'content-type: appl
 				t.Errorf("%s succeeded: %q", cmd, out)
 			}
 		}
-		out := e.must(e.sandbox("grep -rI -l -e '" + token + "' -e '" + password + "' / 2>/dev/null; true"))
-		testkit.AssertNoLeak(t, out, "files holding a planted secret", token, password)
+		out := e.must(e.sandbox("grep -rI -l -e '" + token + "' -e '" + password + "' -e '" + svcPassword + "' -e '" + vendorKey + "' / 2>/dev/null; true"))
+		testkit.AssertNoLeak(t, out, "files holding a planted secret", token, password, svcPassword, vendorKey)
 		if strings.TrimSpace(out) != "" {
 			t.Errorf("files hold a planted secret: %s", out)
 		}

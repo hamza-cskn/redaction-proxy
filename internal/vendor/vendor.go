@@ -64,6 +64,21 @@ func ByID(id string) (Vendor, bool) {
 // that leaves is the one the proxy sets.
 var credentialHeaders = []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key", "Cookie", "Proxy-Authorization"}
 
+// BindHost is the binding a vendor's key carries: it may go to that vendor
+// only (invariant 4). A binding, not the entry's first origin, so a key
+// first seen in a project's .env still works once given for its vendor.
+func BindHost(id string) string { return "vendor:" + id }
+
+// BindKey registers key as vendor id's and binds it there.
+func BindKey(st *store.Store, id, key string) (string, error) {
+	mk, err := st.Register(key, marker.APIKey, KeyOrigin(id))
+	if err != nil {
+		return "", err
+	}
+	st.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: BindHost(id), Position: "auth", Ref: "vendor key"})
+	return mk, nil
+}
+
 // KeyOrigin is how a vendor's key is registered: the marker the sandbox
 // holds for it is the store's marker for this value.
 func KeyOrigin(id string) store.Origin {
@@ -123,7 +138,7 @@ func New(cfg Config) (*Handler, error) {
 		}
 		b := &bound{v: v, upstream: u}
 		if key := cfg.Keys[v.ID]; key != "" {
-			mk, err := cfg.Store.Register(key, marker.APIKey, KeyOrigin(v.ID))
+			mk, err := BindKey(cfg.Store, v.ID, key)
 			if err != nil {
 				return nil, err
 			}
@@ -261,8 +276,7 @@ func (h *Handler) keyFor(id, cred string) (string, bool) {
 		return "", false
 	}
 	e, ok := h.cfg.Store.InScope(ms[0].ID)
-	want := KeyOrigin(id)
-	if !ok || e.Type != marker.APIKey || e.Ref != want.Ref || e.Rule != want.Rule {
+	if !ok || e.Type != marker.APIKey || !h.cfg.Store.Bound(e.ID, BindHost(id), "auth") {
 		return "", false
 	}
 	return e.Value, true

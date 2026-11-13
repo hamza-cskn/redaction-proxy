@@ -425,3 +425,61 @@ func TestHoldFrom(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+// A path the TUI builds from a name it was shown goes to the sandbox in
+// marker form; a directory outside the workspace in a body is dropped.
+func TestPathsRedactedUpstream(t *testing.T) {
+	r := newRig(t, nil)
+	host := "db7-prod.internal"
+	mk := r.register(host, marker.Hostname)
+	r.do("GET", "/api/fs/read/hosts/"+host+".yaml", "")
+	if last := r.srv.last(); strings.Contains(last, host) || !strings.Contains(last, mk) {
+		t.Fatalf("sandbox got %s", last)
+	}
+	r.do("GET", "/api/fs/list?location%5Bdirectory%5D="+url.QueryEscape("/home/u/proj/"+host), "")
+	if last := r.srv.last(); strings.Contains(last, host) {
+		t.Fatalf("sandbox got %s", last)
+	}
+	r.do("POST", "/api/session", `{"location":{"directory":"/home/u/other"}}`)
+	if last := r.srv.last(); strings.Contains(last, "/home/u") {
+		t.Fatalf("sandbox got %s", last)
+	}
+}
+
+// A control event the sandbox sends with a known value in clear is a
+// guess on the TUI path: dropped, and an alarm (§9 test 2).
+func TestControlEventWithKnownValueAlarms(t *testing.T) {
+	r := newRig(t, nil)
+	val := testkit.GitHub(36)
+	r.register(val, marker.Token)
+	r.events(ev("tui.prompt.append", map[string]any{"text": "is it " + val}))
+	n := 0
+	for _, e := range r.bus.Recent(0) {
+		if e.Severity == alarm.Alarm {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d alarms", n)
+	}
+}
+
+// One guess alarms once, however often the message holding it is fetched.
+func TestBlankAlarmsOnce(t *testing.T) {
+	r := newRig(t, nil)
+	val := testkit.GitHub(37)
+	r.register(val, marker.Token)
+	r.srv.json = `{"text":"guess ` + val + `"}`
+	for range 4 {
+		r.do("GET", "/api/session/s1/message", "")
+	}
+	n := 0
+	for _, e := range r.bus.Recent(0) {
+		if e.Severity == alarm.Alarm {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d alarms", n)
+	}
+}

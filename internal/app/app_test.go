@@ -165,7 +165,7 @@ func TestRunEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		keyMarker, _ = mine.Register("real-key", marker.APIKey, vendor.KeyOrigin("anthropic"))
+		keyMarker, _ = vendor.BindKey(mine, "anthropic", "real-key")
 		ipMarker, _ = mine.Register("10.20.30.40", marker.IP, store.Origin{Source: store.SourceFile})
 		mine.Flush()
 	})

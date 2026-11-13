@@ -25,7 +25,6 @@ import (
 	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
-	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/store"
@@ -425,7 +424,7 @@ func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log
 		if k == "" {
 			continue
 		}
-		mk, err := st.Register(k, marker.APIKey, vendor.KeyOrigin(v.ID))
+		mk, err := vendor.BindKey(st, v.ID, k)
 		if err != nil {
 			return sc, err
 		}
