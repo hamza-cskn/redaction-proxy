@@ -48,6 +48,7 @@ type fakeDocker struct {
 	proxyLog   string            // "" → a log showing the canary's redaction
 	ca         string            // the CA the agent image was built with
 	dockerfile string            // the agent layer
+	command    string            // the agent image's CommandLabel
 }
 
 func (f *fakeDocker) run(_ context.Context, _ io.Reader, env []string, name string, args ...string) ([]byte, error) {
@@ -59,6 +60,11 @@ func (f *fakeDocker) run(_ context.Context, _ io.Reader, env []string, name stri
 			return []byte("3f2a\n"), nil
 		}
 		return nil, nil
+	case strings.HasPrefix(cmd, "docker image inspect") && strings.Contains(cmd, CommandLabel):
+		if f.command == "" {
+			return []byte("<no value>\n"), nil
+		}
+		return []byte(f.command + "\n"), nil
 	case strings.HasPrefix(cmd, "docker image inspect"):
 		return []byte("node\n"), nil
 	case strings.HasPrefix(cmd, "docker build"):
@@ -198,6 +204,28 @@ func TestLaunch(t *testing.T) {
 	}
 	if !strings.Contains(w.out.String(), "exec agent") {
 		t.Fatalf("output doesn't say how to use the sandbox:\n%s", w.out.String())
+	}
+}
+
+// The ready message runs the command the agent image names, whatever the
+// agent.
+func TestLaunchReadyCommand(t *testing.T) {
+	for _, tc := range []struct{ label, want string }{
+		{"opencode", "exec agent opencode\n"},
+		{"claude", "exec agent claude\n"},
+		{"", "exec agent <the agent's command>\n"},
+	} {
+		w := newLaunchWorld(t)
+		w.docker.command = tc.label
+		if _, err := w.launch(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(w.out.String(), tc.want) {
+			t.Errorf("label %q: the launcher ends with:\n%s", tc.label, w.out.String())
+		}
+		if !w.called("docker image inspect --format {{index .Config.Labels \"redactproxy.agent.command\"}} redactproxy-agent:") {
+			t.Errorf("label %q: the label was not read from the agent image: %q", tc.label, w.docker.calls)
+		}
 	}
 }
 

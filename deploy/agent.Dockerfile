@@ -7,3 +7,4 @@ RUN apt-get update \
 RUN npm install -g @anthropic-ai/claude-code@2.1.311
 USER node
 WORKDIR /workspace
+LABEL redactproxy.agent.command="claude"

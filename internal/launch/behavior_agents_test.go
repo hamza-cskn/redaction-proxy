@@ -174,6 +174,6 @@ func TestBehaviorAgentsLoginAndCredentials(t *testing.T) {
 		}
 		out := w.out.String()
 		ready := out[strings.LastIndex(out, "ready."):]
-		testkit.Check(t, testkit.Wrong, !strings.Contains(ready, "claude"), "the launcher ends with: %s", strings.TrimSpace(ready))
+		testkit.Check(t, testkit.Works, !strings.Contains(ready, "claude"), "the launcher ends with: %s", strings.TrimSpace(ready))
 	})
 }

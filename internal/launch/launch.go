@@ -174,7 +174,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if len(policy.Passthrough) > 0 { // §12: no de-redaction, no response scanning
 		fmt.Fprintf(d.Log, "not inspected (passed through): %s\n", strings.Join(policy.Passthrough, ", "))
 	}
-	fmt.Fprintf(d.Log, "ready. Use it with: docker compose -p %s -f %s exec agent claude\n", project, file)
+	fmt.Fprintf(d.Log, "ready. Use it with: docker compose -p %s -f %s exec agent %s\n", project, file, agentCommand(ctx, d.Run, agentImage))
 	return &Running{Project: project, ComposeFile: file, Results: results}, nil
 }
 
