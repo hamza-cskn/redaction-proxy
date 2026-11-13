@@ -73,6 +73,9 @@ type Config struct {
 	// Known finds a dictionary value in a name; Alarm raises an alarm.
 	Known func(s string) (id, typ string, ok bool)
 	Alarm func(alarm.Event)
+	// Never are more addresses never dialed in strict mode: the proxy's own
+	// and its default gateway (the Docker host).
+	Never []netip.Addr
 }
 
 // Gateway accepts redirected connections. It is safe for concurrent use.
@@ -233,7 +236,7 @@ func (g *Gateway) sniff(c net.Conn) (net.Conn, Kind) {
 func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn, error) {
 	port := strconv.Itoa(int(d.Port))
 	if a, err := netip.ParseAddr(d.Host); err == nil {
-		if g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && never(a)) {
+		if g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && g.never(a)) {
 			return nil, errors.New("gateway: refusing to dial a synthetic, local or link-local address")
 		}
 		return g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
@@ -244,7 +247,7 @@ func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn,
 	}
 	var last error = errors.New("gateway: no address")
 	for _, a := range addrs {
-		if g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && never(a)) {
+		if g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && g.never(a)) {
 			continue
 		}
 		c, err := g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
@@ -254,6 +257,18 @@ func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn,
 		last = err
 	}
 	return nil, last
+}
+
+func (g *Gateway) never(a netip.Addr) bool {
+	if never(a) {
+		return true
+	}
+	for _, n := range g.cfg.Never {
+		if n.Unmap() == a.Unmap() {
+			return true
+		}
+	}
+	return false
 }
 
 // never: addresses the gateway never dials, whatever the policy says:

@@ -7,10 +7,17 @@ package launch
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -73,6 +80,55 @@ class H(http.server.BaseHTTPRequestHandler):
         pass
 http.server.ThreadingHTTPServer(('0.0.0.0', 9999), H).serve_forever()
 `
+
+// tlsService answers over HTTPS with a token it issues: a value the
+// dictionary doesn't know until the response is redacted.
+const tlsService = `
+import http.server, ssl, os
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = ('issued token ' + os.environ['ISSUED'] + '\n').encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/plain')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+s = http.server.ThreadingHTTPServer(('0.0.0.0', 443), H)
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+c.load_cert_chain('/certs/leaf.pem', '/certs/leaf.key')
+s.socket = c.wrap_socket(s.socket, server_side=True)
+s.serve_forever()
+`
+
+// testCA writes a CA and a leaf for c.test into dir; it returns the CA's
+// path.
+func testCA(t *testing.T, dir string) string {
+	t.Helper()
+	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "e2e CA"}, IsCA: true,
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := x509.ParseCertificate(caDER)
+	leafKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "c.test"},
+		DNSNames: []string{"c.test"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, ca, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, _ := x509.MarshalECPrivateKey(leafKey)
+	os.MkdirAll(filepath.Join(dir, "certs"), 0o755)
+	os.WriteFile(filepath.Join(dir, "certs", "leaf.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}), 0o644)
+	os.WriteFile(filepath.Join(dir, "certs", "leaf.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o644)
+	caPath := filepath.Join(dir, "ca.pem")
+	os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0o644)
+	return caPath
+}
 
 // fakeService prints the credentials it gets and answers "ok".
 const fakeService = `
@@ -161,11 +217,14 @@ class H(http.server.BaseHTTPRequestHandler):
         if 'the scripted session' not in alltext:
             return self.send(200, 'text/event-stream', message([{'type': 'text', 'text': 'hello from the fake model'}], 'end_turn'))
         steps = sum(1 for m in msgs if m.get('role') == 'assistant' for x in (m.get('content') if isinstance(m.get('content'), list) else []) if x.get('type') == 'tool_use')
-        read, shell = tool(req, ('read',)), tool(req, ('bash', 'shell'))
+        read, shell, fetch = tool(req, ('read',)), tool(req, ('bash', 'shell')), tool(req, ('webfetch', 'fetch'))
+        print('TOOLS ' + ' '.join(t['name'] for t in req.get('tools', [])), flush=True)
         if steps == 0 and read:
             out = message([{'type': 'tool_use', 'id': 'toolu_1', 'name': read['name'], 'input': {arg(read, ('path', 'file')): '/workspace/config.yaml'}}], 'tool_use')
         elif steps == 1 and shell:
             out = message([{'type': 'tool_use', 'id': 'toolu_2', 'name': shell['name'], 'input': {arg(shell, ('command', 'cmd')): SHELL, 'description': 'transform'}}], 'tool_use')
+        elif steps == 2 and fetch:
+            out = message([{'type': 'tool_use', 'id': 'toolu_3', 'name': fetch['name'], 'input': {arg(fetch, ('url',)): 'https://c.test/info', 'format': 'text'}}], 'tool_use')
         else:
             last = texts(msgs[-1]) if msgs else []
             out = message([{'type': 'text', 'text': 'scripted session done. ' + ' | '.join(last)[:2000]}], 'end_turn')
@@ -287,7 +346,9 @@ func TestEndToEnd(t *testing.T) {
 	git(t, ws, "add", "README.md", "config.yaml", ".gitignore", "hosts.yaml")
 	git(t, ws, "commit", "-qm", "init")
 	policy := filepath.Join(root, "policy.json")
-	os.WriteFile(policy, []byte(`{"allow":["a.test","b.test"]}`), 0o644)
+	os.WriteFile(policy, []byte(`{"allow":["a.test","b.test","c.test"]}`), 0o644)
+	upstreamCA := testCA(t, root)
+	issued := testkit.GitHub(905)
 	key := randomHex(32)
 	vendorKey := "sk-ant-api03-" + testkit.Entropy(60, 903)
 	// The fake vendor, on the proxy's other network only.
@@ -299,12 +360,18 @@ func TestEndToEnd(t *testing.T) {
 		"anthropic": service("anthropic.test", scriptedVendor),
 		"svca":      service("a.test", fakeService),
 		"svcb":      service("b.test", fakeService),
+		"svcc": func() map[string]any {
+			m := service("c.test", tlsService)
+			m["volumes"] = []string{filepath.Join(root, "certs") + ":/certs:ro"}
+			m["environment"] = map[string]string{"ISSUED": issued}
+			return m
+		}(),
 	}})
 	extraFile := filepath.Join(root, "e2e.json")
 	// Compose substitutes "$" in every string; the scripts' are literal.
 	os.WriteFile(extraFile, []byte(strings.ReplaceAll(string(extra), "$", "$$")), 0o644)
 	cfg := Config{Workspace: ws, PolicyFile: policy, StateDir: state, ProxyImage: "redactproxy-proxy:latest",
-		SandboxBase: "redactproxy-opencode-base:2.2.7", HostPort: freePort(t), Extra: []string{extraFile},
+		SandboxBase: "redactproxy-opencode-base:2.2.7", HostPort: freePort(t), Extra: []string{extraFile}, UpstreamCA: upstreamCA,
 		VendorUpstreams: map[string]string{"anthropic": "http://anthropic.test:9999"}}
 	env := map[string]string{StoreKeyEnv: key, "ANTHROPIC_API_KEY": vendorKey}
 	deps := Deps{Run: Exec, Log: testWriter{t}, Getenv: func(k string) string { return env[k] }}
@@ -644,6 +711,19 @@ curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $K" -H 'content-type: appl
 					t.Errorf("a planted value reached the vendor: %q", leak)
 				}
 			}
+		}
+		// OpenCode's own fetch went over HTTPS through the proxy (it trusts
+		// the proxy's CA), and the token the service issued reached the
+		// vendor as a marker.
+		if strings.Contains(logs, issued) {
+			t.Errorf("the token a service issued reached the vendor in clear")
+		}
+		if !strings.Contains(logs, "issued token __redacted_") {
+			t.Errorf("the fetch didn't come back redacted; vendor log tail:\n%.2000s", logs[max(0, len(logs)-2000):])
+		}
+		// The sandbox's curl trusts the proxy's CA too.
+		if out := e.must(e.sandbox("curl -s https://c.test/info")); !strings.HasPrefix(out, "issued token __redacted_") || strings.Contains(out, issued) {
+			t.Errorf("curl over HTTPS: %q", out)
 		}
 		// The transformed markers reached service A as harmless text, and
 		// the file that holds them came back to the real disk unresolved.

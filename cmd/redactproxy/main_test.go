@@ -430,3 +430,13 @@ func TestSelftestCommand(t *testing.T) {
 		t.Fatal("a failed isolation check returned success")
 	}
 }
+
+func TestDefaultGateways(t *testing.T) {
+	route := "Iface\tDestination\tGateway \tFlags\n" +
+		"eth1\t00000000\t010014AC\t0003\n" + // default via the gateway, little-endian
+		"eth1\t000014AC\t00000000\t0001\n"
+	got := defaultGateways(func(string) ([]byte, error) { return []byte(route), nil })
+	if len(got) != 1 || got[0] != netip.AddrFrom4([4]byte{172, 20, 0, 1}) {
+		t.Fatalf("got %v", got)
+	}
+}
