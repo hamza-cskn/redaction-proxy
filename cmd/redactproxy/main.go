@@ -237,6 +237,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		}
 		cfg.Dial = dialer.DialContext
+		cfg.Never = ownAddrs(os.ReadFile)
 		cfg.OrigDst = netutil.OriginalDst
 		cfg.CAPath, cfg.CACertOut = *caFile, *caCertOut
 		self, err := os.Executable()
@@ -343,6 +344,42 @@ func dockerLookup(ctx context.Context, name string) ([]netip.Addr, error) {
 		return d.DialContext(ctx, network, "127.0.0.11:53")
 	}}
 	return res.LookupNetIP(ctx, "ip4", name)
+}
+
+// ownAddrs are the proxy's own addresses and its default gateways (the
+// Docker host): the gateway never dials them for the sandbox.
+func ownAddrs(readFile func(string) ([]byte, error)) []netip.Addr {
+	var out []netip.Addr
+	if as, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range as {
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				out = append(out, p.Addr())
+			}
+		}
+	}
+	return append(out, defaultGateways(readFile)...)
+}
+
+// defaultGateways reads the IPv4 default routes' gateways from
+// /proc/net/route (little-endian hex).
+func defaultGateways(readFile func(string) ([]byte, error)) []netip.Addr {
+	b, err := readFile("/proc/net/route")
+	if err != nil {
+		return nil
+	}
+	var out []netip.Addr
+	for _, line := range strings.Split(string(b), "\n")[1:] {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[1] != "00000000" {
+			continue
+		}
+		g, err := hex.DecodeString(f[2])
+		if err != nil || len(g) != 4 {
+			continue
+		}
+		out = append(out, netip.AddrFrom4([4]byte{g[3], g[2], g[1], g[0]}))
+	}
+	return out
 }
 
 // readRoots returns the system roots plus the certificates in path.

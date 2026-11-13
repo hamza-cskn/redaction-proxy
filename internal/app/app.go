@@ -53,7 +53,8 @@ type Config struct {
 	OrigDst func(net.Conn) (netip.AddrPort, error)                       // SO_ORIGINAL_DST in the container
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error) // real DNS, not the sinkhole
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
-	CAPath  string // the proxy CA, encrypted with a key derived from StoreKey (§12)
+	Never   []netip.Addr // addresses never dialed: the proxy's own, its gateway
+	CAPath  string       // the proxy CA, encrypted with a key derived from StoreKey (§12)
 	// CACertOut, if set, receives the CA certificate (PEM) for the agent
 	// container's trust stores.
 	CACertOut     string
@@ -243,7 +244,8 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack, Strict: true, Alarms: bus,
 		Dial: func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
-		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise})
+		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
+		Never: cfg.Never})
 	return gw, nil
 }
 

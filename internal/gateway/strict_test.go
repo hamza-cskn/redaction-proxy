@@ -22,3 +22,10 @@ func TestNeverDialed(t *testing.T) {
 		}
 	}
 }
+
+func TestNeverExtra(t *testing.T) {
+	g := New(Config{Strict: true, Never: []netip.Addr{v4(172, 20, 0, 1)}})
+	if !g.never(v4(172, 20, 0, 1)) || g.never(v4(172, 20, 0, 9)) {
+		t.Fatal("the extra never-dial list is wrong")
+	}
+}
