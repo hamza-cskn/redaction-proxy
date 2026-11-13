@@ -483,3 +483,50 @@ func TestBlankAlarmsOnce(t *testing.T) {
 		t.Fatalf("%d alarms", n)
 	}
 }
+
+// A frozen session shows nothing from the sandbox: reads and the event
+// stream stop too.
+func TestFrozenStopsEverything(t *testing.T) {
+	r := newRig(t, nil)
+	for range 100 {
+		r.bus.Raise(alarm.Event{Kind: "x"})
+	}
+	if code, _ := r.do("GET", "/api/session", ""); code != http.StatusServiceUnavailable {
+		t.Fatalf("read while frozen: %d", code)
+	}
+	if code, _ := r.do("GET", "/api/event", ""); code != http.StatusServiceUnavailable {
+		t.Fatalf("event stream while frozen: %d", code)
+	}
+	r.bus.Resume()
+	if code, _ := r.do("GET", "/api/session", ""); code != 200 {
+		t.Fatalf("after resume: %d", code)
+	}
+}
+
+// A detector's false positive, marked on the console, passes in clear from
+// then on.
+func TestFalsePositiveExempted(t *testing.T) {
+	r := newRig(t, nil)
+	fp := testkit.Entropy(30, 38) // high entropy: a detector takes it
+	r.do("POST", "/api/session/s1/prompt", `{"text":"api_key=`+fp+`"}`)
+	ms := marker.FindAll(r.srv.last())
+	if len(ms) != 1 {
+		t.Fatalf("not redacted: %s", r.srv.last())
+	}
+	var note alarm.Event
+	for _, e := range r.bus.Recent(0) {
+		if e.MarkerID == ms[0].ID {
+			note = e
+		}
+	}
+	if note.Severity != alarm.Notice {
+		t.Fatalf("no notice naming the marker: %+v", r.bus.Recent(0))
+	}
+	if err := r.st.Exempt(ms[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	r.do("POST", "/api/session/s1/prompt", `{"text":"api_key=`+fp+`"}`)
+	if last := r.srv.last(); !strings.Contains(last, fp) {
+		t.Fatalf("an exempted value was redacted: %s", last)
+	}
+}
