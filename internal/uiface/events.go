@@ -4,7 +4,7 @@ type evPolicy int
 
 const (
 	evDrop    evPolicy = iota // never reaches the TUI
-	evResolve                 // markers resolved, values in clear blanked
+	evResolve                 // markers resolved, values in clear alarmed
 	evPass                    // no content: as is
 )
 

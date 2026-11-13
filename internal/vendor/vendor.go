@@ -4,8 +4,8 @@
 // header: the auth header carries the marker of this vendor's key, and only
 // there, toward that vendor, is it swapped for the real key. Any value the
 // dictionary knows, found in clear in the URL, a header or the body, in any
-// form the dictionary recognises, blocks the request and raises an alarm
-// (invariant 3); nothing is rewritten. Responses pass through untouched.
+// form the dictionary recognises, goes out as its marker and raises an alarm
+// (invariant 3). Responses pass through untouched.
 package vendor
 
 import (
@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -38,6 +39,10 @@ type Vendor struct {
 	// BasePath is what OpenCode's provider expects after the base URL's
 	// host, e.g. "/v1".
 	BasePath string
+	// Paths, if set, are the only paths (after /v/<id>/) a request may
+	// take, POST only: a credential broader than an API key may reach the
+	// model and nothing else of the account.
+	Paths []string
 }
 
 // Vendors are the vendors the launcher knows. Adding one is a line here.
@@ -48,6 +53,11 @@ var Vendors = []Vendor{
 	{ID: "deepseek", Upstream: "https://api.deepseek.com", Header: "Authorization", Scheme: "Bearer ", Env: "DEEPSEEK_API_KEY", BasePath: "/v1"},
 	{ID: "xai", Upstream: "https://api.x.ai", Header: "Authorization", Scheme: "Bearer ", Env: "XAI_API_KEY", BasePath: "/v1"},
 	{ID: "openrouter", Upstream: "https://openrouter.ai/api", Header: "Authorization", Scheme: "Bearer ", Env: "OPENROUTER_API_KEY", BasePath: "/v1"},
+	// A Claude subscription, through the sandbox's Claude Code (OpenCode's
+	// Claude Agent provider): the token from `claude setup-token`. Claude
+	// Code appends /v1/... to its base URL itself.
+	{ID: "claude-agent", Upstream: "https://api.anthropic.com", Header: "Authorization", Scheme: "Bearer ", Env: "CLAUDE_CODE_OAUTH_TOKEN",
+		Paths: []string{"v1/messages", "v1/messages/count_tokens"}},
 }
 
 // ByID returns the vendor with id.
@@ -186,6 +196,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusNotImplemented, "upgrades are not supported", id)
 		return
 	}
+	if b.v.Paths != nil && (r.Method != http.MethodPost || !slices.Contains(b.v.Paths, sub)) {
+		h.refuse(w, http.StatusForbidden, "this vendor's credential reaches the model only", id)
+		return
+	}
 	body, err := readBody(r, h.cfg.MaxBody)
 	if err != nil {
 		h.refuse(w, http.StatusBadRequest, err.Error(), id)
@@ -200,37 +214,40 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusUnauthorized, "the request doesn't carry a key of this vendor's", id)
 		return
 	}
-	// Everything the sandbox wrote, but the credential: no known value in
-	// clear (invariant 3).
-	var parts []string
-	parts = append(parts, r.URL.EscapedPath(), r.URL.RawQuery)
-	for k, vs := range r.Header {
-		if strings.EqualFold(k, b.v.Header) {
-			continue
+	// Everything the sandbox wrote, but the credential: a known value in
+	// clear (a guess, or a leak) goes as its marker (invariant 3), and the
+	// console is told.
+	seen := map[string]bool{}
+	mask := func(s string) string {
+		out, hits := h.cfg.Engine.MaskKnown(s)
+		for _, hit := range hits {
+			if !seen[hit.ID] {
+				seen[hit.ID] = true
+				h.cfg.Alarms.Raise(alarm.Event{Face: "vendor", Kind: "known value in a request to an LLM vendor", MarkerID: hit.ID,
+					Type: string(hit.Type), Dest: id, Detail: "sent as its marker"})
+			}
 		}
-		parts = append(parts, k)
-		parts = append(parts, vs...)
-	}
-	parts = append(parts, string(body))
-	for _, p := range parts {
-		if hit := h.known(p); hit != nil {
-			h.cfg.Alarms.Raise(alarm.Event{Face: "vendor", Kind: "known value in a request to an LLM vendor", MarkerID: hit.ID,
-				Type: string(hit.Type), Dest: id, Detail: "the request was not sent"})
-			h.refuse(w, http.StatusForbidden, "the request holds a value the sandbox must not have", id)
-			return
-		}
+		return out
 	}
 	up := *b.upstream
-	up.Path = strings.TrimRight(up.Path, "/") + "/" + sub
+	up.Path = strings.TrimRight(up.Path, "/") + "/" + mask(sub)
 	up.RawPath = ""
-	up.RawQuery = r.URL.RawQuery
+	up.RawQuery = mask(r.URL.RawQuery)
+	body = []byte(mask(string(body)))
 	out, err := http.NewRequestWithContext(r.Context(), r.Method, up.String(), bytes.NewReader(body))
 	if err != nil {
 		h.refuse(w, http.StatusBadRequest, "invalid request", id)
 		return
 	}
 	for k, vs := range r.Header {
-		out.Header[k] = vs
+		if strings.EqualFold(k, b.v.Header) {
+			continue
+		}
+		mk := make([]string, len(vs))
+		for i, v := range vs {
+			mk[i] = mask(v)
+		}
+		out.Header[mask(k)] = mk
 	}
 	for _, k := range append(credentialHeaders, "Content-Encoding", "Content-Length", "Connection", "Te", "Trailer",
 		"Transfer-Encoding", "Upgrade", "Keep-Alive", "Proxy-Connection", "Host") {
@@ -280,24 +297,6 @@ func (h *Handler) keyFor(id, cred string) (string, bool) {
 		return "", false
 	}
 	return e.Value, true
-}
-
-// known finds a dictionary value in s; markers are masked first, so a
-// marker never counts as the value it stands for.
-func (h *Handler) known(s string) *detect.KnownHit {
-	if s == "" {
-		return nil
-	}
-	b := []byte(s)
-	for _, m := range marker.FindAll(s) {
-		for i := m.Start; i < m.End; i++ {
-			b[i] = 0
-		}
-	}
-	if hits := h.cfg.Engine.KnownHits(string(b)); len(hits) > 0 {
-		return &hits[0]
-	}
-	return nil
 }
 
 func readBody(r *http.Request, limit int64) ([]byte, error) {

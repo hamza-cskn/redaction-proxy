@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/store"
 )
 
@@ -19,9 +20,8 @@ var (
 	netrcRE = regexp.MustCompile(`(?m)\bmachine\s+(\S+)(?:\s+login\s+\S+)?\s+password\s+(\S+)`)
 	// .npmrc: //registry.host/:_authToken=secret
 	npmrcRE = regexp.MustCompile(`(?m)^//([^/:\s]+)[^\s]*:_(?:authToken|password|auth)\s*=\s*(\S+)`)
-	// kubeconfig: server URLs and the credentials beside them.
-	kubeServerRE = regexp.MustCompile(`(?m)^\s*server:\s*["']?(https?://[^\s"']+)`)
-	kubeCredRE   = regexp.MustCompile(`(?m)^\s*(?:token|client-key-data|password):\s*["']?([^\s"']+)`)
+	// kubeconfig: a user's credentials (see kubeBindings).
+	kubeCredRE = regexp.MustCompile(`(?m)^\s*(?:token|client-key-data|password):\s*["']?([^\s"']+)`)
 	// docker config.json: "host": {"auth": "secret"}
 	dockerRE = regexp.MustCompile(`"([^"]+)"\s*:\s*\{\s*"auth"\s*:\s*"([^"]+)"`)
 )
@@ -48,17 +48,7 @@ func inferBindings(real, text string) []binding {
 		}
 	}
 	if strings.Contains(text, "clusters:") && strings.Contains(text, "server:") {
-		var hosts []string
-		for _, m := range kubeServerRE.FindAllStringSubmatch(text, -1) {
-			if u, err := url.Parse(m[1]); err == nil && u.Hostname() != "" {
-				hosts = append(hosts, strings.ToLower(u.Hostname()))
-			}
-		}
-		for _, m := range kubeCredRE.FindAllStringSubmatch(text, -1) {
-			for _, h := range hosts {
-				out = append(out, binding{m[1], h})
-			}
-		}
+		out = append(out, kubeBindings(text)...)
 	}
 	if base == "config.json" && strings.Contains(text, `"auths"`) {
 		for _, m := range dockerRE.FindAllStringSubmatch(text, -1) {
@@ -72,17 +62,102 @@ func inferBindings(real, text string) []binding {
 	return out
 }
 
+// kubeBindings binds a kubeconfig user's credentials to the servers of the
+// clusters a context pairs with that user, and to no other: in a file with
+// two clusters, A's token never resolves toward B.
+func kubeBindings(text string) []binding {
+	servers := map[string]string{}
+	for _, b := range kubeItems(text, "clusters") {
+		if u, err := url.Parse(kubeField(b, "server")); err == nil && u.Hostname() != "" {
+			servers[kubeField(b, "name")] = strings.ToLower(u.Hostname())
+		}
+	}
+	creds := map[string][]string{}
+	for _, b := range kubeItems(text, "users") {
+		for _, m := range kubeCredRE.FindAllStringSubmatch(b, -1) {
+			creds[kubeField(b, "name")] = append(creds[kubeField(b, "name")], m[1])
+		}
+	}
+	var out []binding
+	contexts := kubeItems(text, "contexts")
+	if len(contexts) == 0 && len(servers) == 1 {
+		// No contexts: one cluster, so whatever credentials there are go
+		// with it.
+		for _, host := range servers {
+			for _, vs := range creds {
+				for _, v := range vs {
+					out = append(out, binding{v, host})
+				}
+			}
+		}
+	}
+	for _, b := range contexts {
+		host := servers[kubeField(b, "cluster")]
+		if host == "" {
+			continue
+		}
+		for _, v := range creds[kubeField(b, "user")] {
+			out = append(out, binding{v, host})
+		}
+	}
+	return out
+}
+
+var kubeTopRE = regexp.MustCompile(`^[A-Za-z]`)
+
+// kubeItems returns the list items under a top-level key of a kubeconfig,
+// one text block each.
+func kubeItems(text, key string) []string {
+	var items []string
+	in, indent := false, -1
+	for _, line := range strings.Split(text, "\n") {
+		if kubeTopRE.MatchString(line) {
+			in = strings.HasPrefix(line, key+":")
+			continue
+		}
+		if !in {
+			continue
+		}
+		trimmed := strings.TrimLeft(line, " ")
+		if d := len(line) - len(trimmed); strings.HasPrefix(trimmed, "- ") && (indent < 0 || d == indent) {
+			indent = d
+			items = append(items, "")
+		}
+		if len(items) > 0 {
+			items[len(items)-1] += line + "\n"
+		}
+	}
+	return items
+}
+
+// kubeField is the scalar value of key in a kubeconfig item, block or flow
+// style ("cluster: a" or "{cluster: a, user: b}").
+func kubeField(block, key string) string {
+	m := regexp.MustCompile(`(?m)(?:^|[\s{,])` + regexp.QuoteMeta(key) + `:[ \t]*["']?([^\s,}"']+)`).FindStringSubmatch(block)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
 // bind binds each credential to its destination, after the file was
 // redacted: only a value the detectors took for a secret is bound, so a
 // placeholder ("postgres", "password") never becomes a dictionary value.
 func (p *Projector) bind(real, text string) {
-	for _, b := range inferBindings(real, text) {
+	BindCredentials(p.cfg.Store, p.cfg.Engine, real, text)
+}
+
+// BindCredentials binds the credentials in a credential file (name is its
+// path, text its real content, already redacted once) to their
+// destinations. The launcher uses it for the files it mounts.
+func BindCredentials(st *store.Store, eng *detect.Engine, name, text string) {
+	for _, b := range inferBindings(name, text) {
 		if b.host == "" {
 			continue
 		}
-		for _, h := range p.cfg.Engine.KnownHits(b.value) {
+		for _, h := range eng.KnownHits(b.value) {
 			if h.Start == 0 && h.End == len(b.value) {
-				p.cfg.Store.Bind(h.ID, store.Binding{Host: b.host, Position: "auth", Ref: real})
+				st.Bind(h.ID, store.Binding{Host: b.host, Position: "auth", Ref: name})
 			}
 		}
 	}

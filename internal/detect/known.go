@@ -383,6 +383,40 @@ func (e *Engine) KnownHits(text string) []KnownHit {
 	return merged
 }
 
+// MaskKnown replaces every known value in text, in any of its forms, with
+// its marker, and returns what it replaced. Markers already in text are
+// left alone: a marker never counts as the value it stands for.
+func (e *Engine) MaskKnown(text string) (string, []KnownHit) {
+	if text == "" {
+		return text, nil
+	}
+	masked := []byte(text)
+	ms := marker.FindAll(text)
+	for _, m := range ms {
+		for i := m.Start; i < m.End; i++ {
+			masked[i] = 0
+		}
+	}
+	hits := e.KnownHits(string(masked))
+	if len(hits) == 0 {
+		return text, nil
+	}
+	var b strings.Builder
+	var done []KnownHit
+	last := 0
+	for _, h := range hits {
+		if h.Start < last {
+			continue // overlaps the one replaced before
+		}
+		b.WriteString(text[last:h.Start])
+		b.WriteString(marker.Format(h.Type, h.ID))
+		last = h.End
+		done = append(done, h)
+	}
+	b.WriteString(text[last:])
+	return b.String(), done
+}
+
 // KnownScanner finds known values in a byte stream, such as a binary
 // response, without buffering it. It is not safe for concurrent use.
 type KnownScanner struct {

@@ -194,16 +194,21 @@ func TestCredentialMarkerStaysInOtherFile(t *testing.T) {
 }
 
 // Invariant 3: a value in clear in a file the sandbox wrote is a leak or a
-// guess. The write doesn't reach the disk, and an alarm is raised.
-func TestClearValueWriteBlocked(t *testing.T) {
+// guess. It is taken as its marker, with an alarm: in a file that doesn't
+// hold the value it stays a marker on disk, in one that does it is the value.
+func TestClearValueWrittenAsMarker(t *testing.T) {
 	tok := testkit.GitHub(6)
 	r := newRig(t, false, map[string]string{"a.txt": "token " + tok + "\n", "b.txt": "hello\n"})
 	r.sandboxWrite("b.txt", "hello\nguess "+tok+"\n")
-	if got := r.readReal("b.txt"); got != "hello\n" {
+	if got := r.readReal("b.txt"); got != "hello\nguess "+r.marker(tok)+"\n" {
 		t.Fatalf("b.txt on disk: %q", got)
 	}
 	if as := r.events(alarm.Alarm); len(as) != 1 || as[0].Path != "b.txt" {
 		t.Fatalf("alarms: %+v", as)
+	}
+	r.sandboxWrite("a.txt", r.readProj("a.txt")+"again "+tok+"\n")
+	if got := r.readReal("a.txt"); got != "token "+tok+"\nagain "+tok+"\n" {
+		t.Fatalf("a.txt on disk: %q", got)
 	}
 	// So is a transformed marker: it resolves to nothing and stays text.
 	mk := r.marker(tok)
@@ -231,6 +236,47 @@ func TestNewFilesAndIgnoredPaths(t *testing.T) {
 	r.sandboxWrite(".git/config", "[core]\n")
 	if b, _ := os.ReadFile(filepath.Join(r.real, ".git/config")); strings.Contains(string(b), "[core]\n") && len(b) == len("[core]\n") {
 		t.Fatal("the sandbox's .git reached the real one")
+	}
+}
+
+// Dependency and cache directories are neither scanned nor projected, with
+// or without git, and what the sandbox puts there stays in the sandbox.
+func TestDependencyDirsSkipped(t *testing.T) {
+	tok := testkit.GitHub(7)
+	deps := map[string]string{
+		"node_modules/lib/index.js":    "const k = \"" + tok + "\"\n",
+		"web/.cache/x.json":            "{\"token\": \"" + tok + "\"}\n",
+		"py/__pycache__/m.cpython.pyc": "token=" + tok + "\n",
+	}
+	for _, git := range []bool{false, true} {
+		r := newRig(t, git, map[string]string{"main.js": "console.log(1)\n"})
+		for f, c := range deps { // untracked, and no .gitignore names them
+			r.writeReal(f, c)
+		}
+		r.writeReal("src/new.js", "export {}\n") // the control: this one is projected
+		r.sync()
+		if got := r.readProj("src/new.js"); got != "export {}\n" {
+			t.Fatalf("git=%v: src/new.js: %q", git, got)
+		}
+		for f := range deps {
+			if _, err := os.Stat(filepath.Join(r.proj, f)); err == nil {
+				t.Fatalf("git=%v: %s was projected", git, f)
+			}
+		}
+		for _, e := range r.st.Entries() {
+			if e.Value == tok {
+				t.Fatalf("git=%v: a value in a dependency directory entered the dictionary", git)
+			}
+		}
+		r.sandboxWrite("node_modules/pkg/new.js", "module.exports = 1\n")
+		if _, err := os.Stat(filepath.Join(r.real, "node_modules/pkg/new.js")); err == nil {
+			t.Fatalf("git=%v: the sandbox's node_modules was written back", git)
+		}
+	}
+	// A file git tracks is projected wherever it lies.
+	r := newRig(t, true, map[string]string{"vendor/node_modules/patched.js": "module.exports = 2\n"})
+	if got := r.readProj("vendor/node_modules/patched.js"); got != "module.exports = 2\n" {
+		t.Fatalf("tracked file: %q", got)
 	}
 }
 
@@ -270,9 +316,9 @@ func TestRealChangeReprojected(t *testing.T) {
 	}
 }
 
-// A value the sandbox wrote that only later becomes known must not come back
-// as a marker: that would confirm a guess.
-func TestLaterKnownValueQuarantines(t *testing.T) {
+// A value the sandbox wrote that only later becomes known is redacted in
+// the projection, with an alarm; the real file keeps it.
+func TestLaterKnownValueRedacted(t *testing.T) {
 	r := newRig(t, false, map[string]string{"a.txt": "x\n"})
 	guess := testkit.Entropy(30, 8)
 	r.sandboxWrite("a.txt", "x\nvalue "+guess+"\n")
@@ -281,8 +327,11 @@ func TestLaterKnownValueQuarantines(t *testing.T) {
 	}
 	r.st.Register(guess, marker.Password, store.Origin{Source: store.SourceResponse, Ref: "elsewhere"})
 	r.sync()
-	if got := r.readProj("a.txt"); !strings.Contains(got, guess) {
-		t.Fatalf("the sandbox's own bytes were rewritten: %q", got)
+	if got := r.readProj("a.txt"); strings.Contains(got, guess) || !strings.Contains(got, r.marker(guess)) {
+		t.Fatalf("projection: %q", got)
+	}
+	if got := r.readReal("a.txt"); !strings.Contains(got, guess) {
+		t.Fatalf("the real file lost the value: %q", got)
 	}
 	if as := r.events(alarm.Alarm); len(as) != 1 {
 		t.Fatalf("alarms: %+v", as)
@@ -365,6 +414,47 @@ func TestBindingsInferred(t *testing.T) {
 	}
 	for _, f := range []string{".env", "deploy/kubeconfig", ".npmrc"} {
 		testkit.AssertNoLeak(t, r.readProj(f), f, pw, tok, npm)
+	}
+}
+
+// Two clusters in one kubeconfig: each token is bound to the server its
+// context pairs it with, never to the other (§9 test 3).
+func TestKubeconfigTokensBoundPerContext(t *testing.T) {
+	ta, tb := testkit.Entropy(40, 43), testkit.Entropy(40, 44)
+	kc := `apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://a.k8s.example:6443
+    tls-server-name: decoy.example
+  name: a
+- name: b
+  cluster: {server: "https://b.k8s.example"}
+users:
+- name: ua
+  user:
+    token: ` + ta + `
+- name: ub
+  user:
+    token: ` + tb + `
+contexts:
+- context: {cluster: a, user: ua}
+  name: ctx-a
+- name: ctx-b
+  context:
+    cluster: b
+    user: ub
+current-context: ctx-a
+`
+	r := newRig(t, false, map[string]string{"kubeconfig": kc})
+	for _, c := range []struct{ value, host, other string }{{ta, "a.k8s.example", "b.k8s.example"}, {tb, "b.k8s.example", "a.k8s.example"}} {
+		id := marker.FindAll(r.marker(c.value))[0].ID
+		if !r.st.Bound(id, c.host, "auth") {
+			t.Errorf("not bound to %s", c.host)
+		}
+		if r.st.Bound(id, c.other, "auth") || r.st.Bound(id, "decoy.example", "auth") {
+			t.Errorf("a token for %s is bound elsewhere", c.host)
+		}
 	}
 }
 

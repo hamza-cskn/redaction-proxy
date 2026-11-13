@@ -8,8 +8,9 @@
 // TUI control events are dropped: through them the sandbox could type and
 // submit a prompt as the user, and the upstream redaction would then answer
 // its guesses. A value the dictionary knows, in clear in anything from the
-// sandbox, is blanked and raises an alarm. Every leaf resolved is kept in
-// the echo table.
+// sandbox (a guess, or a leak), is shown as it is, since the user may see
+// real values, and raises an alarm once. Every leaf resolved is kept in the
+// echo table; what the TUI sends back that isn't in it is redacted.
 //
 // Upstream, toward the server, a leaf the TUI got from us goes back in its
 // marker form by table lookup; any other leaf is the user's, redacted
@@ -68,7 +69,7 @@ type Face struct {
 	cfg  Config
 	echo *echoTable
 	re   []*compiled
-	// alarmed: the values a blank already raised an alarm for. One guess
+	// alarmed: the values already alarmed as shown in clear. One guess
 	// is one alarm, however often the message holding it is fetched.
 	mu      sync.Mutex
 	alarmed map[string]bool
@@ -113,6 +114,13 @@ func (f *Face) policy(method, path string) policy {
 	return polDeny
 }
 
+// integrationID is the {integrationID} segment of /api/integration/{id}/...
+func integrationID(path string) string {
+	rest, _ := strings.CutPrefix(path, "/api/integration/")
+	id, _, _ := strings.Cut(rest, "/")
+	return id
+}
+
 // authorized checks the TUI's Basic auth, and refuses the server's side
 // doors: tokens in the query, pairing cookies, tickets.
 func (f *Face) authorized(r *http.Request) bool {
@@ -145,6 +153,9 @@ func (f *Face) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case pol == polRPC && !rpcAllowed[strings.TrimPrefix(r.URL.Path, "/api/rpc/")]:
 		f.refuse(w, http.StatusForbidden, "this plugin call doesn't pass the redaction proxy", r)
+		return
+	case pol == polExternal && !externalAllowed[integrationID(r.URL.Path)]:
+		f.refuse(w, http.StatusForbidden, "this login doesn't pass the redaction proxy", r)
 		return
 	case f.cfg.Alarms.Frozen():
 		f.refuse(w, http.StatusServiceUnavailable, "the session is frozen; resume it on the proxy's console", r)
@@ -384,13 +395,10 @@ func (f *Face) downstreamBody(ct string, b []byte) []byte {
 		return []byte(f.resolveLeaf(string(b)))
 	}
 	if hit := f.cfg.Engine.NewKnownScanner().Write(b); hit != nil {
-		f.blocked(hit.ID, string(hit.Type))
-		return []byte("[blocked by redaction proxy]")
+		f.inClear(hit.ID, string(hit.Type))
 	}
 	return b
 }
-
-const blank = "[blocked by redaction proxy]"
 
 // resolveLeaf is one string from the sandbox, made ready for the user.
 func (f *Face) resolveLeaf(s string) string {
@@ -401,7 +409,8 @@ func (f *Face) resolveLeaf(s string) string {
 	return out
 }
 
-// resolve blanks known values in clear and replaces markers with values.
+// resolve replaces markers with values; a known value in clear is left as
+// it is, and alarmed.
 func (f *Face) resolve(s string) string {
 	if s == "" {
 		return s
@@ -413,21 +422,8 @@ func (f *Face) resolve(s string) string {
 			masked[i] = 0
 		}
 	}
-	if hits := f.cfg.Engine.KnownHits(string(masked)); len(hits) > 0 {
-		var b strings.Builder
-		last := 0
-		for _, h := range hits {
-			if h.Start < last {
-				continue
-			}
-			b.WriteString(s[last:h.Start])
-			b.WriteString(blank)
-			last = h.End
-			f.blocked(h.ID, string(h.Type))
-		}
-		b.WriteString(s[last:])
-		s = b.String()
-		ms = marker.FindAll(s)
+	for _, h := range f.cfg.Engine.KnownHits(string(masked)) {
+		f.inClear(h.ID, string(h.Type))
 	}
 	if len(ms) == 0 {
 		return s
@@ -459,7 +455,8 @@ func (f *Face) resolve(s string) string {
 	return b.String()
 }
 
-func (f *Face) blocked(id, t string) {
+// inClear alarms, once per value, a known value in clear from the sandbox.
+func (f *Face) inClear(id, t string) {
 	f.mu.Lock()
 	seen := f.alarmed[id]
 	f.alarmed[id] = true
@@ -468,7 +465,7 @@ func (f *Face) blocked(id, t string) {
 		return
 	}
 	f.cfg.Alarms.Raise(alarm.Event{Face: "ui", Kind: "known value in clear in what the sandbox showed", MarkerID: id, Type: t,
-		Detail: "blanked before the TUI"})
+		Detail: "shown in the TUI as it is"})
 }
 
 // urlSpan is a URL in a text and where its host is.
@@ -605,7 +602,7 @@ func (f *Face) event(st *streams, raw []byte) ([]byte, bool) {
 				}
 			}
 			for _, h := range f.cfg.Engine.KnownHits(string(b)) {
-				f.blocked(h.ID, string(h.Type))
+				f.inClear(h.ID, string(h.Type))
 			}
 			return s
 		})
@@ -663,9 +660,7 @@ func (f *Face) scanStream(st *streams, key, chunk string) string {
 	}
 	for _, h := range f.cfg.Engine.KnownHits(string(masked)) {
 		if h.End > len(ctx) {
-			f.blocked(h.ID, string(h.Type))
-			st.sent[key] = prev + chunk
-			return blank
+			f.inClear(h.ID, string(h.Type))
 		}
 	}
 	st.sent[key] = prev + chunk

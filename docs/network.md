@@ -130,7 +130,9 @@ sinkhole; the check fails then, and the launcher stops the sandbox.
 ## Strict mode
 
 The sandbox holds markers only, so the gateway is strict: a destination
-named in clear by a value the dictionary knows is refused with an alarm,
+named in clear by a value the dictionary knows is refused with an alarm
+(a value in clear in a request is turned into its marker instead; see
+`docs/opencode.md`),
 raw TCP and passthrough TLS go only to hosts the policy lists under
 `uninspected`, and loopback, link-local (the cloud metadata endpoint) and
 unspecified addresses are never dialed, whatever the policy says.

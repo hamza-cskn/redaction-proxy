@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"redactproxy/internal/alarm"
 	"redactproxy/internal/marker"
 )
 
@@ -52,6 +53,9 @@ type blocked struct {
 // and its body) and de-redacts its markers in place (§6). It returns the
 // body to send, or why the request is blocked.
 func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
+	if h.e.cfg.Strict {
+		jsonOnly(out.Header)
+	}
 	var parts []*part
 	parts = append(parts,
 		&part{pos: PosURL, text: out.URL.EscapedPath(), esc: escPath, set: func(s string) error {
@@ -98,8 +102,26 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	parts = append(parts, &part{pos: PosBody, text: string(body), esc: bodyEscaping(out.Header.Get("Content-Type"), body),
 		set: func(s string) error { body = []byte(s); return nil }})
 
-	// Real values first, on the request as the client wrote it.
+	// Real values first, on the request as the client wrote it. Strict: the
+	// sandbox holds no real value, so one in clear is a guess or a leak; it
+	// goes on as its marker, which then resolves only where it is bound.
+	// What can't be rewritten (a binary body, a header name) is refused.
 	for _, p := range parts {
+		if h.e.cfg.Strict && p.esc != escNone {
+			s, hits := h.e.cfg.Engine.MaskKnown(p.text)
+			if len(hits) == 0 {
+				continue
+			}
+			for _, hit := range hits {
+				h.e.cfg.Alarms.Raise(alarm.Event{Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: hit.ID,
+					Type: string(hit.Type), Dest: h.d.Host, Detail: "sent as its marker"})
+			}
+			if err := p.set(s); err != nil {
+				return nil, &blocked{reason: "the request could not be rewritten"}
+			}
+			p.text = s
+			continue
+		}
 		if b := h.checkReal(p); b != nil {
 			return nil, b
 		}
@@ -116,6 +138,28 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 		}
 	}
 	return body, nil
+}
+
+// jsonOnly takes binary encodings out of what the client accepts: a
+// protobuf response can't be redacted, and a server that speaks both
+// (Kubernetes) then answers in JSON.
+func jsonOnly(hdr http.Header) {
+	accept := hdr.Values("Accept")
+	if len(accept) == 0 {
+		return
+	}
+	var kept []string
+	for _, v := range accept {
+		for _, r := range strings.Split(v, ",") {
+			if !strings.Contains(strings.ToLower(r), "protobuf") {
+				kept = append(kept, strings.TrimSpace(r))
+			}
+		}
+	}
+	if len(kept) == 0 {
+		kept = []string{"application/json"}
+	}
+	hdr.Set("Accept", strings.Join(kept, ", "))
 }
 
 func basicCredentials(k, v string) (string, bool) {

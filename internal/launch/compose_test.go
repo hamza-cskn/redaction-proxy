@@ -140,3 +140,21 @@ func TestDollarsAreLiteral(t *testing.T) {
 		t.Fatal("a $ is left for Compose to substitute")
 	}
 }
+
+// The sandbox's Claude Code gets the subscription token's marker, never
+// the token, and its calls other than the model's are switched off.
+func TestClaudeTokenIsAMarker(t *testing.T) {
+	p := project()
+	if env := svc(composeOf(t, p), "sandbox")["environment"].(map[string]any); env["CLAUDE_CODE_OAUTH_TOKEN"] != nil {
+		t.Fatalf("a token without one given: %v", env["CLAUDE_CODE_OAUTH_TOKEN"])
+	}
+	p.ClaudeToken = "__redacted_apikey_0123456789abcdef0123456789abcdef__"
+	env := svc(composeOf(t, p), "sandbox")["environment"].(map[string]any)
+	if env["CLAUDE_CODE_OAUTH_TOKEN"] != p.ClaudeToken || env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] != "1" {
+		t.Fatalf("sandbox env %v", env)
+	}
+	p.SandboxEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x"}
+	if _, err := p.Compose(); err == nil {
+		t.Fatal("the user's environment set the token")
+	}
+}

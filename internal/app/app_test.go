@@ -173,12 +173,15 @@ func TestRunEndToEnd(t *testing.T) {
 	if code := r.ask(t, keyMarker, "database at "+ipMarker); code != 200 {
 		t.Fatalf("status %d", code)
 	}
-	// The declared value in clear: blocked, nothing sent (invariant 3).
-	if code := r.ask(t, keyMarker, "codename "+declared); code != 403 {
+	// The declared value in clear: sent as its marker (invariant 3).
+	if code := r.ask(t, keyMarker, "codename "+declared); code != 200 {
 		t.Fatalf("a declared value in clear: status %d", code)
 	}
 	sent := r.bodies()
 	testkit.AssertNoLeak(t, sent, "upstream", declared)
+	if !strings.Contains(sent, "codename __redacted_") {
+		t.Fatalf("the declared value isn't a marker upstream: %s", sent)
+	}
 	if !strings.Contains(sent, ipMarker) {
 		t.Fatalf("the marker is missing upstream: %s", sent)
 	}

@@ -36,6 +36,7 @@ type rig struct {
 	up      *seen
 	face    *httptest.Server
 	realKey string
+	token   string // the Claude subscription token
 }
 
 func newRig(t *testing.T) *rig {
@@ -59,16 +60,16 @@ func newRig(t *testing.T) *rig {
 	}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	bus := alarm.New(alarm.Config{FreezeAfter: 100, Log: quiet})
-	realKey := "sk-ant-api03-" + testkit.Entropy(80, 11)
-	h, err := New(Config{Keys: map[string]string{"anthropic": realKey, "openai": "sk-proj-" + testkit.Entropy(48, 12)},
-		Upstreams: map[string]string{"anthropic": upstream.URL, "openai": upstream.URL},
+	realKey, token := "sk-ant-api03-"+testkit.Entropy(80, 11), "sk-ant-oat01-"+testkit.Entropy(80, 13)
+	h, err := New(Config{Keys: map[string]string{"anthropic": realKey, "openai": "sk-proj-" + testkit.Entropy(48, 12), "claude-agent": token},
+		Upstreams: map[string]string{"anthropic": upstream.URL, "openai": upstream.URL, "claude-agent": upstream.URL},
 		Engine:    detect.New(st, detect.Config{}), Store: st, Alarms: bus, Log: quiet})
 	if err != nil {
 		t.Fatal(err)
 	}
 	face := httptest.NewServer(h)
 	t.Cleanup(face.Close)
-	return &rig{h: h, st: st, bus: bus, up: up, face: face, realKey: realKey}
+	return &rig{h: h, st: st, bus: bus, up: up, face: face, realKey: realKey, token: token}
 }
 
 func (r *rig) post(t *testing.T, path, key, body string, hdr ...string) *http.Response {
@@ -102,6 +103,45 @@ func TestKeySwappedInAuthHeaderOnly(t *testing.T) {
 	}
 }
 
+// The Claude subscription token goes as a Bearer token to the messages
+// endpoints only: it reaches more of the account than an API key does.
+func TestClaudeTokenModelOnly(t *testing.T) {
+	r := newRig(t)
+	mk := r.h.Marker("claude-agent")
+	send := func(method, path, auth string) int {
+		req, _ := http.NewRequest(method, r.face.URL+path, strings.NewReader(`{"messages":[]}`))
+		req.Header.Set("Authorization", "Bearer "+auth)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := send("POST", "/v/claude-agent/v1/messages?beta=true", mk); code != 200 {
+		t.Fatalf("messages: %d", code)
+	}
+	req := r.up.reqs[0]
+	if req.URL.Path != "/v1/messages" || req.Header.Get("Authorization") != "Bearer "+r.token || req.Header.Get("X-Api-Key") != "" {
+		t.Fatalf("upstream got %s, token swapped: %v", req.URL.Path, req.Header.Get("Authorization") == "Bearer "+r.token)
+	}
+	for _, c := range []struct{ method, path, auth string }{
+		{"GET", "/v/claude-agent/v1/models", mk},
+		{"POST", "/v/claude-agent/api/oauth/profile", mk},
+		{"POST", "/v/claude-agent/v1/messages/batches", mk},
+		{"GET", "/v/claude-agent/v1/messages", mk},
+		{"POST", "/v/claude-agent/v1/messages", r.h.Marker("anthropic")}, // an API key's marker is no token here
+	} {
+		if code := send(c.method, c.path, c.auth); code < 400 {
+			t.Errorf("%s %s: %d", c.method, c.path, code)
+		}
+	}
+	if len(r.up.reqs) != 1 {
+		t.Fatalf("%d requests reached the vendor", len(r.up.reqs))
+	}
+}
+
 // A marker is a capability: another vendor's key, or a missing key, is no
 // key here.
 func TestOtherKeyRefused(t *testing.T) {
@@ -117,8 +157,8 @@ func TestOtherKeyRefused(t *testing.T) {
 }
 
 // §9 test 2, vendor path: a known value in clear, in any form and any
-// place, blocks the request and alarms.
-func TestKnownValueBlocked(t *testing.T) {
+// place, goes out as its marker and alarms; the session goes on.
+func TestKnownValueRedacted(t *testing.T) {
 	r := newRig(t)
 	secret := testkit.GitHub(13)
 	r.st.Register(secret, marker.Token, store.Origin{Source: store.SourceFile, Ref: "config.yaml"})
@@ -139,17 +179,33 @@ func TestKnownValueBlocked(t *testing.T) {
 		},
 		"the real key": func() *http.Response { return r.post(t, "/v/anthropic/v1/messages", mk, `{"k":"`+r.realKey+`"}`) },
 	}
+	b64 := base64.StdEncoding.EncodeToString([]byte(secret))
 	for name, send := range cases {
-		before := len(r.bus.Recent(0))
-		if resp := send(); resp.StatusCode != http.StatusForbidden {
+		before, sent := len(r.bus.Recent(0)), len(r.up.reqs)
+		if resp := send(); resp.StatusCode != http.StatusOK {
 			t.Errorf("%s: %d", name, resp.StatusCode)
 		}
 		if len(r.bus.Recent(0)) != before+1 {
 			t.Errorf("%s: no alarm", name)
 		}
-	}
-	if len(r.up.reqs) != 0 {
-		t.Fatalf("%d requests reached the vendor", len(r.up.reqs))
+		if len(r.up.reqs) != sent+1 {
+			t.Fatalf("%s: the request didn't reach the vendor", name)
+		}
+		req := r.up.reqs[sent]
+		got := req.URL.String() + " " + r.up.body[sent]
+		for k, vs := range req.Header {
+			if k != "X-Api-Key" {
+				got += " " + k + ":" + strings.Join(vs, ",")
+			}
+		}
+		for _, v := range []string{secret, b64, r.realKey} {
+			if strings.Contains(got, v) {
+				t.Errorf("%s: the vendor got a value in clear: %s", name, got)
+			}
+		}
+		if !strings.Contains(got, "__redacted_") {
+			t.Errorf("%s: no marker in its place: %s", name, got)
+		}
 	}
 }
 

@@ -22,17 +22,82 @@ proxy ── UI face ───────────────► sandbox: o
 make images                      # the proxy and OpenCode's pinned image
 export REDACTPROXY_STORE_KEY=…   # 64 hex characters (openssl rand -hex 32); keep them
 export ANTHROPIC_API_KEY=…       # and/or OPENAI_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY,
-                                 # XAI_API_KEY, OPENROUTER_API_KEY
+                                 # XAI_API_KEY, OPENROUTER_API_KEY, CLAUDE_CODE_OAUTH_TOKEN
 redactproxy launch -workspace . -policy-file policy.json
 ```
+
+### With a Claude subscription (Pro, Max)
+
+OpenCode's **Claude Agent** provider runs Claude Code, which uses the
+subscription. Claude Code runs in the sandbox (pinned, 2.1.323) and holds
+the token's marker; the proxy holds the token.
+
+```
+claude setup-token                       # on the host; prints a long-lived token
+export CLAUDE_CODE_OAUTH_TOKEN=…         # the token it printed
+redactproxy launch -workspace . -policy-file policy.json
+```
+
+In the TUI: `/connect`, **Claude Agent**, then a model under Claude Agent in
+`/models`.
+
+- **The token goes to the model only.** The vendor face sends it as a
+  Bearer token to `api.anthropic.com`, to `POST /v1/messages` and
+  `/v1/messages/count_tokens`. Any other path is refused: the token reaches
+  more of your account than an API key does.
+- **Claude Code makes no other call.** Telemetry, error reports, update
+  checks and account lookups are switched off; the gateway refuses
+  anything else it dials.
+- **No login in the sandbox.** `claude auth login` there isn't needed and
+  wouldn't work; `/connect` only tells OpenCode to use the token.
+- **Terms:** Anthropic allows a subscription in the unmodified Claude Code
+  binary only. The binary is unmodified, but the proxy sets its auth header
+  in transit. Whether that is within the terms is not settled; the risk is
+  your account's.
 
 The launcher prints the TUI command for a second terminal and then stays in
 the foreground as the console: alarms and notices appear there, never in the
 TUI. You type `list`, `approve N`, `deny N`, `fp MARKER-ID` (a value you
-typed that is no secret) or `resume` there; Ctrl-C stops the sandbox. Keys come from the environment only; nothing is written to
+typed that is no secret) there; Ctrl-C stops the sandbox. Keys come from the environment only; nothing is written to
 disk. With a different store key the store can't be opened:
 `redactproxy reset -workspace .` removes the sandbox, its volumes and its
 state.
+
+**What the sandbox has:** OpenCode 2.2.7, Claude Code 2.1.323, kubectl
+1.37.2, Node.js 24.22.3 LTS with npm, Python 3.11 with pip and venv, gcc and make
+(build-essential), git, ripgrep, curl, wget, jq, zip, unzip and xz. pnpm and
+yarn come through corepack and need their registries in `allow`
+(`registry.npmjs.org`, `repo.yarnpkg.com`). Installs need the registry in
+`allow`: `registry.npmjs.org` for npm, `pypi.org` and
+`files.pythonhosted.org` for pip.
+
+### kubectl
+
+```
+redactproxy launch -workspace . -policy-file policy.json \
+  -mount ~/.kube/ro-config:/home/sandbox/.kube/config
+```
+
+with the API server in `allow`, port included: `"k8s.example.com:6443"`.
+
+- **The token:** the sandbox's copy of the kubeconfig holds its marker. It
+  is bound to the server of the cluster its context names, and to no other
+  (two clusters in one file don't share tokens); toward that server, in
+  the `Authorization` header, the gateway puts the real token.
+- **TLS:** the sandbox's copy has no `certificate-authority-data`; kubectl
+  trusts the proxy's CA from the system roots. The proxy checks the real
+  server against the cluster's CA from the real kubeconfig.
+- **JSON only:** the gateway takes protobuf out of kubectl's `Accept`
+  header, so every answer is JSON and is redacted. Secrets come back with
+  their values as markers, base64 layers included (two levels: a
+  `dockerconfigjson` is redacted).
+- **Works:** `get`, `describe`, `logs`, `auth can-i`, `api-resources`.
+- **Doesn't:** `exec`, `attach`, `port-forward` (connection upgrades
+  aren't passed); client-certificate users (mutual TLS isn't brokered:
+  their certificate and key are left out of the copy); exec plugins (EKS,
+  GKE, kubelogin).
+- **Use a read-only account.** There is no Kubernetes request policy: the
+  agent can do whatever the token allows.
 
 `policy.json` lists the hosts the sandbox may reach (`allow`), and those it
 may reach uninspected (`uninspected`: raw TCP, passthrough TLS, binary
@@ -45,9 +110,28 @@ responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
   - **Going in:** files and names are redacted. The real `.git`, ignored
     paths (except secret files), archives, SQLite and binaries that hold a
     known value stay out.
+  - **Dependency and cache directories are skipped, git or not:**
+    `node_modules`, `bower_components`, `.npm`, `.pnpm-store`, `.yarn`,
+    `.cache`, `.parcel-cache`, `.turbo`, `.next`, `.nuxt`, `.svelte-kit`,
+    `.astro`, `.angular`, `.gradle`, `.terraform`, `__pycache__`, `.venv`,
+    `venv`, `.tox`, `.nox`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, at
+    any depth.
+    - **Not scanned:** a value in them never enters the dictionary.
+      Third-party code is full of key- and IP-shaped strings; taken for
+      secrets, they make OpenCode's own copies of them raise alarms on
+      every path.
+    - **Not projected:** the sandbox doesn't see them. It installs its own
+      dependencies (the registry must be in `allow`), and its copies are
+      never written back.
+    - **Exception:** a file git tracks is projected wherever it lies.
+    - **Build output** (`dist`, `build`, `target`) isn't in the list. Without
+      git (next item) it is scanned and projected.
+  - **Without git** there is no `.gitignore` to go by: every file outside
+    the skipped directories is scanned and projected. Run `git init` and
+    list build output in `.gitignore` to keep it out.
   - **Coming back:** a changed file returns by a line merge. Untouched lines
-    are copied from the real file byte for byte. Written lines holding a
-    known value in clear are refused, with an alarm. A marker in them
+    are copied from the real file byte for byte. A known value in clear in
+    a written line becomes its marker, with an alarm. A marker in them
     becomes its value only in a file that holds that value; a credential's
     marker written elsewhere stays a marker.
   - **Deletes and conflicts:** deletes go to `state/trash`; on a conflict
@@ -56,8 +140,9 @@ responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
     and push on the host.
 - **Vendor face** (`internal/vendor`). OpenCode's providers point at it. The
   key's marker, in the auth header only, becomes the real key, toward that
-  vendor only. A known value anywhere else in the request blocks it with an
-  alarm. Responses pass through untouched.
+  vendor only. A Claude subscription token reaches the messages endpoints
+  only. A known value in clear anywhere else in the request goes as its
+  marker, with an alarm. Responses pass through untouched.
 - **UI face** (`internal/uiface`).
   - **Downstream (to the TUI):** markers become values for display, even
     split across streamed deltas. Inside a URL whose host isn't bound to
@@ -66,21 +151,50 @@ responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
     echo table; what you type is redacted. A key you give `/connect` becomes
     a marker bound to its vendor.
   - **Refused:** WebSockets (the TUI's terminal pane), pairing, OAuth
-    logins and binary attachments. Every route and event of the pinned
+    logins, external logins but Claude Agent's, and binary attachments. Every route and event of the pinned
     server is classified, and an unknown one is refused.
 - **Gateway** (`internal/gateway`, `internal/egress`, `internal/sinkhole`).
   - **Markers:** a marker resolves only where its value is bound. A
     credential that came with its destination (URL userinfo, kubeconfig,
     `.netrc`, `.npmrc`, docker config) is bound to it; anything else waits
     for your approval on the console.
-  - **Values in clear:** a known value in clear in a request, a DNS name or
-    a destination is refused with an alarm.
+  - **Values in clear:** a known value in clear in a request goes as its
+    marker, with an alarm, and the marker then follows the rule above. A
+    DNS name or a destination in clear can't be rewritten: refused, with
+    an alarm.
   - **Responses:** they are redacted after decoding.
   - **Never dialed:** loopback, link-local (the metadata endpoint), the
     proxy's own addresses and its default gateway (the Docker host).
-- **Alarms** (`internal/alarm`). Three alarms in ten minutes freeze the
-  session: the vendor face and the UI face, reads and the event stream
-  included, until you `resume` or stop.
+- **Alarms** (`internal/alarm`). Alarms and notices go to the console only.
+  **The session never freezes on its own**; you stop it with Ctrl-C if
+  something looks wrong.
+
+## A known value in clear
+
+The sandbox holds markers only, so a value from the dictionary in clear in
+what it writes or sends is the model's guess (low-entropy values like
+hostnames can be guessed from context) or a leak. The proxy can't tell
+them apart. Wherever it can, it **redacts** the value, turning it into its
+marker, raises an alarm on the console (once per value on the UI face),
+and the session goes on.
+
+| Path | What happens |
+|---|---|
+| Vendor face (requests to the LLM) | the value goes as its marker; the request is sent |
+| UI face (what the TUI shows) | shown as it is, since you may see real values; what you send back is redacted |
+| Gateway (other HTTP from the sandbox) | the value becomes its marker, which then resolves only where it is bound; elsewhere the request waits for your approval |
+| Gateway, binary body or header name | can't be rewritten: refused |
+| Gateway, destination address in clear | can't be rewritten: refused |
+| DNS name in clear | can't be rewritten: answered as nonexistent |
+| A file the sandbox writes | the line goes back with the value as its marker; in a file that holds the value the marker becomes the value |
+| A file name the sandbox creates | the name's value becomes its marker; such a file stays in the sandbox |
+| A value the sandbox wrote that becomes known later | redacted in the projection; the real file keeps it |
+
+**Why no freeze:** it used to freeze after three alarms in ten minutes.
+False positives (a placeholder like `db.internal`) and harmless guesses
+tripped it, and a guess kept in the conversation history blocked every
+later request. Redacting removes the second problem; `fp MARKER-ID` on the
+console removes a false positive from the dictionary for good.
 
 ## The acceptance tests (brief §9)
 
@@ -90,7 +204,7 @@ and two fake services; the unit tests cover the same rules in isolation.
 | # | Test | Where |
 |---|---|---|
 | 1 | transformed markers resolve to nothing | e2e "a scripted coding session", vendor `TestTransformedMarkersPass`, fsproj `TestClearValueWriteBlocked` |
-| 2 | guess-and-check alarms on every path | e2e vendor, file, DNS, destination; egress `TestStrictClearValueAlarms`; uiface `TestControlEventsDroppedAndClearValuesBlanked` |
+| 2 | guess-and-check alarms on every path, and is redacted where it can be | e2e vendor, file, DNS, destination; egress `TestStrictClearValueAlarms`; uiface `TestControlEventsDroppedAndClearValuesAlarm` |
 | 3 | A's marker isn't resolved toward B | e2e "a marker resolves only toward its service", egress `TestStrictMarkerOnlyWhereBound` |
 | 4 | a credential's marker stays a marker in a tracked file | e2e, fsproj `TestCredentialMarkerStaysInOtherFile` |
 | 5 | a marker in a URL to an unbound host is shown unresolved | uiface `TestURLHolderRule` |
@@ -108,7 +222,7 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **No credential brokers.** SSH keys, AWS SigV4, SCRAM, JWT signing and
   TLS client certificates don't work. There are no request policies for
   Kubernetes or SQL, no MCP adapters, and no vendor OAuth or token refresh:
-  vendors work with API keys only.
+  vendors work with API keys, and Claude with a `claude setup-token` token.
 - **Providers:** only vendors with a key at launch are configured. A key
   given in the TUI works for those vendors.
 - **The TUI's terminal pane** doesn't work: WebSockets are refused.
@@ -126,3 +240,7 @@ and two fake services; the unit tests cover the same rules in isolation.
   the host side may only be seen by the ten-second poll.
 - **The projection is rebuilt at every launch.** The sandbox's ignored
   paths (`node_modules`, build output) don't survive a restart.
+- **A secret inside a skipped directory** (a key in `node_modules/.env`) is
+  never scanned, so it isn't in the dictionary. It doesn't reach the
+  sandbox either, since the directory isn't projected. A file git tracks
+  there is scanned like any other.

@@ -9,6 +9,7 @@ const (
 	polContent                  // the body is the user's: redacted (echo table first)
 	polCredential               // a provider key: becomes a marker bound to its vendor
 	polRPC                      // a plugin call: only the methods in rpcAllowed
+	polExternal                 // an external login: only the integrations in externalAllowed
 )
 
 type route struct {
@@ -101,7 +102,7 @@ var routes = []route{
 	{"POST", "/api/integration/{integrationID}/connect/command", polDeny},
 	{"DELETE", "/api/integration/{integrationID}/connect/command/{attemptID}", polDeny},
 	{"GET", "/api/integration/{integrationID}/connect/command/{attemptID}", polDeny},
-	{"POST", "/api/integration/{integrationID}/connect/external", polDeny},
+	{"POST", "/api/integration/{integrationID}/connect/external", polExternal},
 	{"POST", "/api/integration/{integrationID}/connect/key", polCredential},
 	{"POST", "/api/integration/{integrationID}/connect/oauth", polDeny},
 	{"DELETE", "/api/integration/{integrationID}/connect/oauth/{attemptID}", polDeny},
@@ -194,6 +195,11 @@ var routes = []route{
 	{"POST", "/api/worktree/refresh", polDeny},
 	{"GET", "/auth/connect/{code}", polDeny},
 }
+
+// externalAllowed are the external logins that pass: Claude Agent runs the
+// sandbox's Claude Code, whose token is the marker of the one the launcher
+// was given (internal/vendor); no login happens in the sandbox.
+var externalAllowed = map[string]bool{"claude-agent": true}
 
 // rpcAllowed are the plugin calls the TUI makes.
 var rpcAllowed = map[string]bool{"opencode.goal/get": true}
