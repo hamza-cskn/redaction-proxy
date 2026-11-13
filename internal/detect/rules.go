@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -358,8 +359,10 @@ func secretHeavy(text string) []Finding {
 			continue
 		}
 		t, ok := keyType(key)
+		// A URL is high-entropy by its shape; the URL and host rules redact
+		// what it holds, and its host stays usable as an address (§3.4).
 		if !ok && (secretish.MatchString(key) ||
-			(len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5)) {
+			(len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5 && !isURL(v))) {
 			t, ok = marker.Token, true
 		}
 		if ok {
@@ -373,6 +376,12 @@ func secretHeavy(text string) []Finding {
 		}
 	}
 	return out
+}
+
+// isURL reports whether v is an absolute URL with a host.
+func isURL(v string) bool {
+	u, err := url.Parse(v)
+	return err == nil && u.Scheme != "" && u.Host != ""
 }
 
 func trimQuotes(text string, s, e int) (int, int) {

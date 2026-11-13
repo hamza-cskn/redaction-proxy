@@ -2,12 +2,21 @@ package scrub
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
@@ -189,5 +198,86 @@ func TestWriteOverlay(t *testing.T) {
 	}
 	if _, err := os.Stat(outside); err == nil {
 		t.Fatal("a file escaped the overlay")
+	}
+}
+
+// pemPair returns a certificate and its private key as PEM.
+func pemPair(t *testing.T, cn string) (cert, key string) {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn}, NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kd, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kd}))
+}
+
+// A kubeconfig stays a kubeconfig: base64 values stay base64 and decode to
+// one marker each, and the server stays a URL whose host is a marker the
+// sinkhole resolves.
+func TestFileKubeconfig(t *testing.T) {
+	eng, st := engine(t)
+	ca, _ := pemPair(t, "kubernetes")
+	cert, key := pemPair(t, "docker-for-desktop")
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	in := "apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data: " + b64(ca) +
+		"\n    server: https://kubernetes.docker.internal:6443\n  name: docker-desktop\n" +
+		"users:\n- name: docker-desktop\n  user:\n    client-certificate-data: " + b64(cert) +
+		"\n    client-key-data: " + b64(key) + "\n"
+	out, err := File("kubeconfig", []byte(in), eng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	testkit.AssertNoLeak(t, s, "scrubbed kubeconfig", ca, cert, key, b64(ca), b64(cert), b64(key))
+	field := func(name string) string {
+		i := strings.Index(s, name+": ")
+		if i < 0 {
+			t.Fatalf("%s missing:\n%s", name, s)
+		}
+		v := s[i+len(name)+2:]
+		return v[:strings.IndexByte(v, '\n')]
+	}
+	for name, want := range map[string]struct {
+		typ  marker.Type
+		real string
+	}{
+		"certificate-authority-data": {marker.Certificate, ca},
+		"client-certificate-data":    {marker.Certificate, cert},
+		"client-key-data":            {marker.PrivateKey, key},
+	} {
+		dec, err := base64.StdEncoding.DecodeString(field(name))
+		if err != nil {
+			t.Errorf("%s is not base64 any more: %v", name, err)
+			continue
+		}
+		m := marker.FindAll(string(dec))
+		if len(m) != 1 || marker.Format(m[0].Type, m[0].ID) != strings.TrimSpace(string(dec)) || m[0].Type != want.typ {
+			t.Errorf("%s decodes to %q, want one %s marker", name, dec, want.typ)
+			continue
+		}
+		// The store holds the value itself, not its base64.
+		if e, ok := st.Lookup(m[0].ID); !ok || strings.TrimSpace(e.Value) != strings.TrimSpace(want.real) {
+			t.Errorf("%s: the store doesn't hold the decoded value", name)
+		}
+	}
+	server := field("server")
+	m := marker.FindAll(server)
+	if len(m) != 1 || m[0].Type != marker.Hostname || server != "https://"+marker.Format(m[0].Type, m[0].ID)+":6443" {
+		t.Errorf("server: %q, want https://<hostname marker>:6443", server)
+	}
+	// Scrubbing the copy again changes nothing: no marker inside a marker.
+	again, err := File("kubeconfig", out, eng)
+	if err != nil || string(again) != s {
+		t.Errorf("scrubbed twice:\n%s\nwant:\n%s", again, s)
 	}
 }
