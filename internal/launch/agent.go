@@ -90,6 +90,22 @@ func AgentDockerfile(base, proxyImage, user string, gitHosts []string) string {
 		`RUN cd 2>/dev/null && { test -e .claude.json || printf '{"hasCompletedOnboarding":true}\n' > .claude.json; } || true` + "\n"
 }
 
+// CommandLabel is the image label that names the command which starts the
+// agent (LABEL redactproxy.agent.command=claude). The launcher prints it in
+// its ready message; it names no agent of its own.
+const CommandLabel = "redactproxy.agent.command"
+
+// agentCommand returns the command image names with CommandLabel, or a
+// placeholder when it names none.
+func agentCommand(ctx context.Context, run Runner, image string) string {
+	out, err := run(ctx, nil, nil, "docker", "image", "inspect", "--format", `{{index .Config.Labels "`+CommandLabel+`"}}`, image)
+	s := strings.TrimSpace(string(out))
+	if err != nil || s == "" || s == "<no value>" {
+		return "<the agent's command>"
+	}
+	return s
+}
+
 var hostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // gitHosts are the allowlist's plain host names. A wildcard names no host,
