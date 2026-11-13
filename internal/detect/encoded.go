@@ -40,6 +40,17 @@ func (e *Engine) registeredB64(text string) [][2]int {
 	return spans
 }
 
+// B64Like returns the encoding to write a new value in where run, a base64
+// run, stood. A run whose length is a multiple of four is standard padded
+// base64, even when it needed no padding; decoders of that form reject an
+// unpadded value.
+func B64Like(run string) *base64.Encoding {
+	if len(run)%4 == 0 {
+		return base64.StdEncoding
+	}
+	return base64.RawStdEncoding
+}
+
 // RedactEncoded is Redact for files that programs read (the pre-session
 // scrub). A base64 run that decodes to text holding sensitive values is
 // decoded, redacted and encoded again: the file stays readable, and the
@@ -62,12 +73,8 @@ func (e *Engine) RedactEncoded(text string, p Profile, o store.Origin) (Result, 
 		if r.Text == string(dec) {
 			continue
 		}
-		enc := base64.RawStdEncoding
-		if strings.HasSuffix(run, "=") {
-			enc = base64.StdEncoding
-		}
 		b.WriteString(text[last:m[0]])
-		b.WriteString(enc.EncodeToString([]byte(r.Text)))
+		b.WriteString(B64Like(run).EncodeToString([]byte(r.Text)))
 		last = m[1]
 		res.Findings = append(res.Findings, r.Findings...)
 		res.Personal += r.Personal
