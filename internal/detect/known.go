@@ -60,6 +60,15 @@ func (e *Engine) knownValues() *knownSet {
 }
 
 func buildKnown(entries []store.Entry, version uint64) *knownSet {
+	// The store's order is a map's. A piece two values share goes to the
+	// first: longer values first, then by value, so the matcher is the same
+	// on every build.
+	sort.Slice(entries, func(i, j int) bool {
+		if len(entries[i].Value) != len(entries[j].Value) {
+			return len(entries[i].Value) > len(entries[j].Value)
+		}
+		return entries[i].Value < entries[j].Value
+	})
 	k := &knownSet{version: version, entries: entries}
 	seen := map[string]bool{}
 	var strs []string

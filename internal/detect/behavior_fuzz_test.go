@@ -495,7 +495,7 @@ func TestFuzzFoundCases(t *testing.T) {
 			}
 			seen[res.Text]++
 		}
-		testkit.Check(t, testkit.Wrong, len(seen) == 1, "%d different outputs for one input: %s", len(seen), fmt.Sprintf("%q", fmt.Sprint(seen)))
+		testkit.Check(t, testkit.Works, len(seen) == 1, "%d different outputs for one input: %s", len(seen), fmt.Sprintf("%q", fmt.Sprint(seen)))
 		fuzzFieldOnce(t, dir, "0", value, ProfileSecretHeavy)
 	})
 

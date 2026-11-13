@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
@@ -385,4 +386,24 @@ func TestPlaceholderCredentialsNotBound(t *testing.T) {
 	if got := r.readProj("main.go"); !strings.HasPrefix(got, "// connects to postgres with") {
 		t.Fatalf("main.go projected as %q", got)
 	}
+}
+
+// Run picks a change up through inotify well before the slow poll.
+func TestRunWatches(t *testing.T) {
+	r := newRig(t, false, map[string]string{"a.txt": "a\n"})
+	r.p.cfg.Every = 30 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go r.p.Run(ctx)
+	time.Sleep(200 * time.Millisecond)
+	os.WriteFile(filepath.Join(r.proj, "a.txt"), []byte("a\nb\n"), 0o644)
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		r.p.mu.Lock()
+		b, _ := os.ReadFile(filepath.Join(r.real, "a.txt"))
+		r.p.mu.Unlock()
+		if string(b) == "a\nb\n" {
+			return
+		}
+	}
+	t.Fatal("the change wasn't picked up through inotify")
 }
