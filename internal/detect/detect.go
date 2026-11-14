@@ -148,6 +148,9 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 		case nextNonSpace(text, m[1]) == ':': // an object key
 			key = s
 			r, err = e.Redact(s, p, o)
+		case prevNonSpace(text, m[0]) == ':' && p == ProfileSecretHeavy && secretHeavyB64(s) && !e.holdsRegisteredMarker(s):
+			// A secret's data, as kubectl get secret -o json prints it.
+			r, err = e.whole(s, marker.Token, "secret-heavy-json", o)
 		case prevNonSpace(text, m[0]) == ':': // the value of key
 			r, err = e.RedactField(key, s, p, o)
 		default: // an array element or the whole document
