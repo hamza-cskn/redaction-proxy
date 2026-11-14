@@ -18,13 +18,17 @@ import (
 
 // Standins gives scrubbed files working stand-ins for certificates and keys
 // (store.Standin): a program parses them, so a marker can't take their
-// place. A CA certificate becomes the proxy CA, which the proxy trusts the
-// real one in place of; a client certificate and its key, found in the same
-// file, become a dummy pair the proxy swaps for the real one. A key without
-// its certificate stays a marker.
+// place. A CA certificate becomes the proxy CA; a client certificate and its
+// key, found in the same file, become a dummy pair the proxy swaps for the
+// real one. A key without its certificate stays a marker.
 type Standins struct {
 	CA    *ca.CA
 	Store *store.Store
+	// TrustCAs: the proxy trusts a CA certificate found for its own
+	// connections, in the proxy CA's place. Only for credential files the
+	// user mounts: a workspace file can come from a cloned repository, which
+	// must not add trust anchors.
+	TrustCAs bool
 }
 
 var b64Run = regexp.MustCompile(`[A-Za-z0-9+/]{20,}={0,2}`)
@@ -166,7 +170,9 @@ func (sd *Standins) replacements(placeable map[string]bool) (map[string]string, 
 		}
 		if c.IsCA {
 			repl[id] = pemText(sd.CA.CertPEM())
-			sd.Store.TrustUpstream(id)
+			if sd.TrustCAs {
+				sd.Store.TrustUpstream(id)
+			}
 			continue
 		}
 		kid := matchingKey(c, keys, ids)

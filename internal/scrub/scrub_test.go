@@ -324,7 +324,7 @@ func TestFileStandins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sd := &Standins{CA: authority, Store: st}
+	sd := &Standins{CA: authority, Store: st, TrustCAs: true}
 	caPEM, certPEM, keyPEM := clusterPKI(t)
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	kubeconfig := func(ca, cert, key string) string {
