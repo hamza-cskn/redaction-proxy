@@ -4,13 +4,16 @@ import (
 	"encoding/base64"
 	"strings"
 
+	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 )
 
 // Base64 that holds markers. A file a program reads keeps its encoding when
 // it is scrubbed: a base64 value is decoded, redacted inside and encoded
-// again (RedactEncoded). Such a run is a registered marker in another form,
-// so it is exempt from detection like the marker itself.
+// again (RedactEncoded). A run that holds nothing but registered markers is
+// a marker in another form, so it is exempt from detection like the marker
+// itself. A run that holds anything else besides is scanned as usual: a
+// marker must not carry a value next to it past detection.
 
 // markerB64 are the base64 forms of "__redacted_" at each of the three byte
 // offsets modulo 3: only the characters that depend on those bytes alone.
@@ -26,18 +29,35 @@ var markerB64 = func() [3]string {
 }()
 
 // registeredB64 returns the spans of base64 runs in text whose decoded text
-// holds a registered marker.
+// is registered markers and nothing else but whitespace.
 func (e *Engine) registeredB64(text string) [][2]int {
 	if !strings.Contains(text, markerB64[0]) && !strings.Contains(text, markerB64[1]) && !strings.Contains(text, markerB64[2]) {
 		return nil
 	}
 	var spans [][2]int
 	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
-		if dec, ok := decodeB64(text[m[0]:m[1]], base64.RawStdEncoding); ok && e.plainRegisteredMarker(string(dec)) {
+		if dec, ok := decodeB64(text[m[0]:m[1]], base64.RawStdEncoding); ok && e.onlyRegisteredMarkers(string(dec)) {
 			spans = append(spans, [2]int{m[0], m[1]})
 		}
 	}
 	return spans
+}
+
+// onlyRegisteredMarkers reports whether s is one or more registered
+// markers, separated and surrounded by whitespace only.
+func (e *Engine) onlyRegisteredMarkers(s string) bool {
+	ms := marker.FindAll(s)
+	if len(ms) == 0 {
+		return false
+	}
+	last := 0
+	for _, m := range ms {
+		if strings.TrimSpace(s[last:m.Start]) != "" || !e.store.Registered(m.ID) {
+			return false
+		}
+		last = m.End
+	}
+	return strings.TrimSpace(s[last:]) == ""
 }
 
 // B64Like returns the encoding to write a new value in where run, a base64
@@ -52,15 +72,20 @@ func B64Like(run string) *base64.Encoding {
 }
 
 // RedactEncoded is Redact for files that programs read (the pre-session
-// scrub). A base64 run that decodes to text holding sensitive values is
-// decoded, redacted and encoded again: the file stays readable, and the
-// store holds the real value, not its encoding. Everything else is redacted
-// as by Redact. Findings' spans are relative to the text each was found in.
+// scrub). A base64 value whose decoded text is sensitive values and nothing
+// else (a PEM certificate or key, a token) is decoded, redacted and encoded
+// again: the file stays readable, and the store holds the real value, not
+// its encoding. Every other base64 run, a piece of a JWT or of base64url or
+// text with values in it, is redacted whole as by Redact, as is everything
+// else. Findings' spans are relative to the text each was found in.
 func (e *Engine) RedactEncoded(text string, p Profile, o store.Origin) (Result, error) {
 	var res Result
 	var b strings.Builder
 	last := 0
 	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
+		if !wholeValue(text, m[0], m[1]) {
+			continue
+		}
 		run := text[m[0]:m[1]]
 		dec, ok := decodeB64(run, base64.RawStdEncoding)
 		if !ok || !printable(dec) {
@@ -70,7 +95,9 @@ func (e *Engine) RedactEncoded(text string, p Profile, o store.Origin) (Result, 
 		if err != nil {
 			return Result{}, err
 		}
-		if r.Text == string(dec) {
+		// Only markers left: the encoded form of a marker, exempt from
+		// detection (registeredB64). Anything else would be redacted again.
+		if r.Text == string(dec) || !e.onlyRegisteredMarkers(r.Text) {
 			continue
 		}
 		b.WriteString(text[last:m[0]])
@@ -88,4 +115,12 @@ func (e *Engine) RedactEncoded(text string, p Profile, o store.Origin) (Result, 
 	res.Findings = append(res.Findings, r.Findings...)
 	res.Personal += r.Personal
 	return res, nil
+}
+
+// wholeValue reports whether text[s:e], a base64 run, is a value of its own,
+// not a piece of a JWT or of base64url, whose parts are joined by '.', '-'
+// or '_'.
+func wholeValue(text string, s, e int) bool {
+	joined := func(i int) bool { return i >= 0 && i < len(text) && strings.IndexByte(".-_", text[i]) >= 0 }
+	return !joined(s-1) && !joined(e)
 }
