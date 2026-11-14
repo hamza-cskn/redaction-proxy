@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,7 +30,8 @@ func TestKubeStreamsGoOnAsTheyCome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t, allowAll, nil)
 			done := make(chan struct{})
-			defer close(done)
+			var end sync.Once
+			defer end.Do(func() { close(done) })
 			up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
 				rw.Header().Set("Content-Type", tc.contentType)
 				io.WriteString(rw, tc.first)
@@ -41,9 +43,10 @@ func TestKubeStreamsGoOnAsTheyCome(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer resp.Body.Close()
+			br := bufio.NewReader(resp.Body)
 			got := make(chan string, 1)
 			go func() {
-				line, _ := bufio.NewReader(resp.Body).ReadString('\n')
+				line, _ := br.ReadString('\n')
 				got <- line
 			}()
 			select {
@@ -54,6 +57,10 @@ func TestKubeStreamsGoOnAsTheyCome(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("the first event didn't arrive while the stream stayed open")
 			}
+			// End the stream and read to its end: the proxy is done with
+			// the store before the test's directory goes.
+			end.Do(func() { close(done) })
+			io.Copy(io.Discard, br)
 		})
 	}
 }
