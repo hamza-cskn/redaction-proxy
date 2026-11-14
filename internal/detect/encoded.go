@@ -35,12 +35,31 @@ func (e *Engine) registeredB64(text string) [][2]int {
 		return nil
 	}
 	var spans [][2]int
-	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
-		if dec, ok := decodeB64(text[m[0]:m[1]], base64.RawStdEncoding); ok && e.onlyRegisteredMarkers(string(dec)) {
-			spans = append(spans, [2]int{m[0], m[1]})
+	for _, r := range B64Runs(text) {
+		if e.onlyRegisteredMarkers(string(r.Decoded)) {
+			spans = append(spans, [2]int{r.Start, r.End})
 		}
 	}
 	return spans
+}
+
+// B64Run is a run of standard base64 in a text, and what it decodes to.
+type B64Run struct {
+	Start, End int
+	Decoded    []byte
+}
+
+// B64Runs returns the runs of standard base64 in text that decode, within
+// the bounds detection decodes in: no run longer than 64 KiB, and a long
+// one only if its start decodes to text.
+func B64Runs(text string) []B64Run {
+	var out []B64Run
+	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
+		if dec, ok := decodeB64(text[m[0]:m[1]], base64.RawStdEncoding); ok {
+			out = append(out, B64Run{Start: m[0], End: m[1], Decoded: dec})
+		}
+	}
+	return out
 }
 
 // onlyRegisteredMarkers reports whether s is one or more registered
@@ -82,13 +101,9 @@ func (e *Engine) RedactEncoded(text string, p Profile, o store.Origin) (Result, 
 	var res Result
 	var b strings.Builder
 	last := 0
-	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
-		if !wholeValue(text, m[0], m[1]) {
-			continue
-		}
-		run := text[m[0]:m[1]]
-		dec, ok := decodeB64(run, base64.RawStdEncoding)
-		if !ok || !printable(dec) {
+	for _, run := range B64Runs(text) {
+		dec := run.Decoded
+		if !wholeValue(text, run.Start, run.End) || !printable(dec) {
 			continue
 		}
 		r, err := e.Redact(string(dec), p, o)
@@ -100,9 +115,9 @@ func (e *Engine) RedactEncoded(text string, p Profile, o store.Origin) (Result, 
 		if r.Text == string(dec) || !e.onlyRegisteredMarkers(r.Text) {
 			continue
 		}
-		b.WriteString(text[last:m[0]])
-		b.WriteString(B64Like(run).EncodeToString([]byte(r.Text)))
-		last = m[1]
+		b.WriteString(text[last:run.Start])
+		b.WriteString(B64Like(text[run.Start:run.End]).EncodeToString([]byte(r.Text)))
+		last = run.End
 		res.Findings = append(res.Findings, r.Findings...)
 		res.Personal += r.Personal
 	}

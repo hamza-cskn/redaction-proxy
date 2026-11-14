@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -30,8 +29,6 @@ type Standins struct {
 	// must not add trust anchors.
 	TrustCAs bool
 }
-
-var b64Run = regexp.MustCompile(`[A-Za-z0-9+/]{20,}={0,2}`)
 
 // markerSpot is a place in a scrubbed file that holds markers: a marker
 // itself, or a base64 run whose decoded text holds some.
@@ -57,17 +54,13 @@ func (sd *Standins) apply(text string) (string, error) {
 			placeable[m.ID] = true
 		}
 	}
-	for _, r := range b64Run.FindAllStringIndex(text, -1) {
-		run := text[r[0]:r[1]]
-		dec, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(run, "="))
-		if err != nil {
-			continue
-		}
+	for _, r := range detect.B64Runs(text) {
+		dec := r.Decoded
 		ms := marker.FindAll(string(dec))
 		if len(ms) == 0 {
 			continue
 		}
-		spots = append(spots, markerSpot{start: r[0], end: r[1], text: string(dec), enc: detect.B64Like(run)})
+		spots = append(spots, markerSpot{start: r.Start, end: r.End, text: string(dec), enc: detect.B64Like(text[r.Start:r.End])})
 		for _, m := range ms {
 			if lineAlone(string(dec), m.Start, m.End) {
 				placeable[m.ID] = true
