@@ -221,3 +221,19 @@ func TestStandinsPersist(t *testing.T) {
 		t.Errorf("upstream CAs after reload: %q", cas)
 	}
 }
+
+// Resetting forgets the trusted CAs, and the store remembers that.
+func TestResetUpstream(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s, _ := Open(path, key(1), "c1")
+	s.TrustUpstream("ca")
+	s.Flush()
+	s.ResetUpstream()
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	s2, _ := Open(path, key(1), "c1")
+	if cas := s2.UpstreamCAs(); len(cas) != 0 {
+		t.Errorf("upstream CAs after a reset: %q", cas)
+	}
+}

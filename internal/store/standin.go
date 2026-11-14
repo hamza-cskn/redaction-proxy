@@ -59,6 +59,18 @@ func (s *Store) TrustUpstream(id string) {
 	}
 }
 
+// ResetUpstream forgets every CA certificate trusted upstream. The launcher
+// does it before each scrub, so only the CAs of this launch's credential
+// files are trusted.
+func (s *Store) ResetUpstream() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.upstreamCAs) > 0 {
+		s.upstreamCAs = nil
+		s.dirty = true
+	}
+}
+
 // UpstreamCAs returns the marker IDs of the CA certificates the proxy
 // trusts for its own connections.
 func (s *Store) UpstreamCAs() []string {

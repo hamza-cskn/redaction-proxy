@@ -283,6 +283,8 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, log io.Writer
 		return sc, err
 	}
 	eng := detect.New(st, detect.Config{})
+	// Only this launch's credential files add CAs the proxy trusts.
+	st.ResetUpstream()
 	sd := &scrub.Standins{CA: authority, Store: st}
 	untracked, err := scrub.Files(cfg.Workspace)
 	if err != nil {
@@ -317,7 +319,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, log io.Writer
 		if err != nil {
 			return sc, err
 		}
-		if b, err = scrub.File(target, b, eng, sd); err != nil {
+		if b, err = scrub.File(target, b, eng, &scrub.Standins{CA: authority, Store: st, TrustCAs: true}); err != nil {
 			return sc, err
 		}
 		name := fmt.Sprintf("%d-%s", i, path.Base(target))
