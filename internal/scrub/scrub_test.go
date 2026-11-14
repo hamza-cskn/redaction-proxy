@@ -483,3 +483,36 @@ func TestFileStandinContext(t *testing.T) {
 		}
 	})
 }
+
+// Two certificates on one key (a renewed certificate next to the old one):
+// one of them gets the dummy pair, the other stays a marker, and the dummy
+// certificate and key in the file match.
+func TestFileStandinSharedKey(t *testing.T) {
+	eng, st := engine(t)
+	authority, _ := ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca.bin"), bytes.Repeat([]byte{7}, 32))
+	k, _ := rsa.GenerateKey(rand.Reader, 2048)
+	cert := func(serial int64) string {
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "deployer"},
+			NotAfter: time.Now().Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	}
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}))
+	out, err := File("client.pem", []byte(cert(1)+cert(2)+keyPEM), eng, &Standins{CA: authority, Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	if n := strings.Count(s, "BEGIN CERTIFICATE"); n != 1 || len(marker.FindAll(s)) != 1 {
+		t.Fatalf("want one stand-in certificate and one marker:\n%s", s)
+	}
+	if _, err := tls.X509KeyPair(out, out); err != nil {
+		t.Errorf("the dummy certificate and key don't match: %v", err)
+	}
+	if n := len(st.Standins()); n != 1 {
+		t.Errorf("%d stand-ins recorded, want 1", n)
+	}
+}
