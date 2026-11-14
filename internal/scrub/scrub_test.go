@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"math/big"
 	"os"
@@ -421,4 +422,64 @@ func markerID(t *testing.T, st *store.Store, value string) string {
 	}
 	t.Fatalf("no entry holds the value")
 	return ""
+}
+
+// A stand-in takes a marker's place in the form its context needs: escaped
+// inside a JSON string, as is where the marker is a line of its own (a PEM
+// file). Anywhere else, where a multi-line block would break the file (an
+// indented YAML block), the marker stays, and nothing is recorded for it.
+func TestFileStandinContext(t *testing.T) {
+	caPEM, certPEM, keyPEM := clusterPKI(t)
+	setup := func(t *testing.T) (*detect.Engine, *store.Store, *Standins, *ca.CA) {
+		eng, st := engine(t)
+		authority, err := ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca.bin"), bytes.Repeat([]byte{7}, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return eng, st, &Standins{CA: authority, Store: st}, authority
+	}
+
+	t.Run("json", func(t *testing.T) {
+		eng, _, sd, authority := setup(t)
+		in, _ := json.Marshal(map[string]string{"ca": caPEM, "cert": certPEM, "key": keyPEM})
+		out, err := File("credentials.json", in, eng, sd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]string
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatalf("not JSON any more: %v\n%s", err, out)
+		}
+		if strings.TrimSpace(got["ca"]) != strings.TrimSpace(string(authority.CertPEM())) {
+			t.Errorf("ca: %q, want the proxy CA", got["ca"])
+		}
+		if _, err := tls.X509KeyPair([]byte(got["cert"]), []byte(got["key"])); err != nil {
+			t.Errorf("cert and key don't load as a pair: %v", err)
+		}
+	})
+	t.Run("pem file", func(t *testing.T) {
+		eng, _, sd, _ := setup(t)
+		out, err := File("client.pem", []byte(certPEM+keyPEM), eng, sd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tls.X509KeyPair(out, out); err != nil {
+			t.Errorf("stand-in pair doesn't load: %v\n%s", err, out)
+		}
+	})
+	t.Run("indented yaml", func(t *testing.T) {
+		eng, st, sd, _ := setup(t)
+		indent := func(s string) string { return "  " + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n  ") }
+		in := "ca: |\n" + indent(caPEM) + "\nname: x\n"
+		out, err := File("secrets.yaml", []byte(in), eng, sd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(out), "BEGIN") || len(marker.FindAll(string(out))) != 1 || !strings.HasSuffix(string(out), "\nname: x\n") {
+			t.Errorf("indented block: %q", out)
+		}
+		if len(st.UpstreamCAs()) != 0 {
+			t.Errorf("a CA that kept its marker is trusted upstream: %q", st.UpstreamCAs())
+		}
+	})
 }
