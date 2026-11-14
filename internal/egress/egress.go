@@ -273,6 +273,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out.Header.Del(k)
 	}
 	out.Header.Del("Content-Encoding") // the body is sent on decoded
+	if a := scannableAccept(out.Header.Get("Accept")); a != "" {
+		out.Header.Set("Accept", a)
+	}
 	if body, err = func() ([]byte, error) {
 		var blk *blocked
 		if isPush(r) {
@@ -315,6 +318,23 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	h.relay(w, resp)
+}
+
+// scannableAccept returns accept without Kubernetes protobuf, when it names
+// another type to fall back on (kubectl describe asks for protobuf, then
+// JSON): protobuf is binary, and a binary response is scanned only for known
+// values. It returns "" when accept is to stay as it is.
+func scannableAccept(accept string) string {
+	if !strings.Contains(accept, "application/vnd.kubernetes.protobuf") {
+		return ""
+	}
+	var kept []string
+	for _, t := range strings.Split(accept, ",") {
+		if t = strings.TrimSpace(t); t != "" && !strings.HasPrefix(t, "application/vnd.kubernetes.protobuf") {
+			kept = append(kept, t)
+		}
+	}
+	return strings.Join(kept, ",")
 }
 
 // refuse answers with an error the agent can read. The reason names a
