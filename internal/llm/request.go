@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 
 	"redactproxy/internal/detect"
@@ -321,7 +322,7 @@ func withSystemNote(req jsontree.Object) jsontree.Object {
 // Provenance (D-72): each tool_result is linked to the tool_use that
 // produced it, and the tool call decides the detection profile.
 var (
-	secretCmd     = regexp.MustCompile(`(?i)(?:^|[\s;&|(])(?:printenv|env|set)(?:\s|$)|\bcat\s+[^|;&]*(?:\.env|credentials|secret|\.pem|\.key|\.netrc|\.pgpass|\.npmrc|\.pypirc|id_rsa|id_ed25519)|\bkubectl\s+(?:get|describe)\s+secrets?\b|\bdocker\s+inspect\b|\baws\s+configure\s+(?:get|export-credentials)\b|\bgcloud\s+auth\s+print-|\bgh\s+auth\s+token\b|\bvault\s+(?:read|kv\s+get)\b`)
+	secretCmd     = regexp.MustCompile(`(?i)(?:^|[\s;&|(])(?:printenv|env|set)(?:\s|$)|\bcat\s+[^|;&]*(?:\.env|credentials|secret|\.pem|\.key|\.netrc|\.pgpass|\.npmrc|\.pypirc|id_rsa|id_ed25519)|\b(?:kubectl|oc)\b[^|;&\n]*\b(?:get|describe|edit|create)\b[^|;&\n]*\bsecrets?\b|\bhelm\s+(?:get\s+(?:values|manifest|all)|template)\b|\bdocker\s+inspect\b|\baws\s+configure\s+(?:get|export-credentials)\b|\bgcloud\s+auth\s+print-|\bgh\s+auth\s+token\b|\bvault\s+(?:read|kv\s+get)\b`)
 	authorshipCmd = regexp.MustCompile(`(?i)\bgit\s+(?:log|blame|show|shortlog|annotate)\b`)
 	secretFile    = regexp.MustCompile(`(?i)(?:^|/)(?:\.env(?:\.[\w.-]+)?|[^/]*credentials[^/]*|[^/]*secrets?[^/]*|\.netrc|\.pgpass|\.npmrc|\.pypirc|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.(?:pem|key|p12|pfx|jks|keystore))$`)
 )
@@ -347,22 +348,50 @@ func toolProfiles(req jsontree.Object) map[string]detect.Profile {
 	return out
 }
 
+// classifyTool decides by what a tool call asks for, not by the tool's name,
+// which differs between agents (Claude Code's Bash, opencode's
+// mcp__opencode__shell, Codex's shell, ...): a command that prints secrets,
+// or a path to a secret file. Taking another tool's call for one of these
+// costs only the stricter profile.
 func classifyTool(name string, input jsontree.Object) detect.Profile {
-	switch name {
-	case "Bash":
-		cmd := input.String("command")
+	if cmd := commandOf(input); cmd != "" {
 		if secretCmd.MatchString(cmd) {
 			return detect.ProfileSecretHeavy
 		}
 		if authorshipCmd.MatchString(cmd) {
 			return detect.ProfileAuthorship
 		}
-	case "Read":
-		if secretFile.MatchString(input.String("file_path")) {
+	}
+	for _, k := range []string{"file_path", "path", "filePath", "absolute_path"} {
+		if p := input.String(k); p != "" && secretFile.MatchString(p) {
 			return detect.ProfileSecretHeavy
 		}
 	}
 	return detect.ProfileDefault
+}
+
+// commandOf returns the command a tool call runs, from the input fields
+// agents name it in: a string, or an argument list.
+func commandOf(input jsontree.Object) string {
+	for _, k := range []string{"command", "cmd", "code", "script"} {
+		v, ok := input.Get(k)
+		if !ok {
+			continue
+		}
+		switch x := v.(type) {
+		case string:
+			return x
+		case jsontree.Array:
+			var args []string
+			for _, a := range x {
+				if s, ok := a.(string); ok {
+					args = append(args, s)
+				}
+			}
+			return strings.Join(args, " ")
+		}
+	}
+	return ""
 }
 
 // cached runs f unless an earlier run on the same block and profile, against

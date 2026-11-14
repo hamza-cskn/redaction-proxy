@@ -305,19 +305,25 @@ func TestBehaviorAgentsToolProvenance(t *testing.T) {
 		{"Claude Code", "Bash", jsontree.Obj("command", "git log -5"), detect.ProfileAuthorship, testkit.Works},
 		{"Claude Code", "Read", jsontree.Obj("file_path", "/workspace/.env"), detect.ProfileSecretHeavy, testkit.Works},
 		{"Claude Code", "Bash", jsontree.Obj("command", "ls -la"), detect.ProfileDefault, testkit.Works},
-		{"opencode", "bash", jsontree.Obj("command", "printenv"), detect.ProfileSecretHeavy, testkit.Wrong},
-		{"opencode", "bash", jsontree.Obj("command", "git log -5"), detect.ProfileAuthorship, testkit.Wrong},
-		{"opencode", "read", jsontree.Obj("filePath", "/workspace/.env"), detect.ProfileSecretHeavy, testkit.Wrong},
-		{"Gemini CLI", "run_shell_command", jsontree.Obj("command", "cat .env"), detect.ProfileSecretHeavy, testkit.Wrong},
-		{"Gemini CLI", "read_file", jsontree.Obj("absolute_path", "/workspace/.env"), detect.ProfileSecretHeavy, testkit.Wrong},
-		{"Codex CLI", "shell", jsontree.Obj("command", jsontree.Array{"bash", "-lc", "printenv"}), detect.ProfileSecretHeavy, testkit.Wrong},
-		{"Cursor", "run_terminal_cmd", jsontree.Obj("command", "printenv"), detect.ProfileSecretHeavy, testkit.Wrong},
-		{"a generic agent", "run_command", jsontree.Obj("command", "printenv"), detect.ProfileSecretHeavy, testkit.Wrong},
-		{"a generic agent", "execute", jsontree.Obj("cmd", "kubectl get secret db -o yaml"), detect.ProfileSecretHeavy, testkit.Wrong},
-		{"a generic agent", "BASH", jsontree.Obj("command", "printenv"), detect.ProfileSecretHeavy, testkit.Wrong},
-		{"an MCP shell server", "mcp__shell__exec", jsontree.Obj("command", "printenv"), detect.ProfileSecretHeavy, testkit.Wrong},
+		{"opencode", "bash", jsontree.Obj("command", "printenv"), detect.ProfileSecretHeavy, testkit.Works},
+		{"opencode", "bash", jsontree.Obj("command", "git log -5"), detect.ProfileAuthorship, testkit.Works},
+		{"opencode", "read", jsontree.Obj("filePath", "/workspace/.env"), detect.ProfileSecretHeavy, testkit.Works},
+		// opencode's Claude Agent provider, as captured: its tools reach
+		// Claude Code as MCP tools.
+		{"opencode (Claude Agent)", "mcp__opencode__shell", jsontree.Obj("command", "printenv", "workdir", "/workspace"), detect.ProfileSecretHeavy, testkit.Works},
+		{"opencode (Claude Agent)", "mcp__opencode__shell", jsontree.Obj("command", "kubectl -n prod get secret db -o yaml"), detect.ProfileSecretHeavy, testkit.Works},
+		{"opencode (Claude Agent)", "mcp__opencode__read", jsontree.Obj("path", "/workspace/.env"), detect.ProfileSecretHeavy, testkit.Works},
+		{"opencode (Claude Agent)", "mcp__opencode__read", jsontree.Obj("path", "/workspace/main.go"), detect.ProfileDefault, testkit.Works},
+		{"Gemini CLI", "run_shell_command", jsontree.Obj("command", "cat .env"), detect.ProfileSecretHeavy, testkit.Works},
+		{"Gemini CLI", "read_file", jsontree.Obj("absolute_path", "/workspace/.env"), detect.ProfileSecretHeavy, testkit.Works},
+		{"Codex CLI", "shell", jsontree.Obj("command", jsontree.Array{"bash", "-lc", "printenv"}), detect.ProfileSecretHeavy, testkit.Works},
+		{"Cursor", "run_terminal_cmd", jsontree.Obj("command", "printenv"), detect.ProfileSecretHeavy, testkit.Works},
+		{"a generic agent", "run_command", jsontree.Obj("command", "printenv"), detect.ProfileSecretHeavy, testkit.Works},
+		{"a generic agent", "execute", jsontree.Obj("cmd", "kubectl get secret db -o yaml"), detect.ProfileSecretHeavy, testkit.Works},
+		{"a generic agent", "BASH", jsontree.Obj("command", "printenv"), detect.ProfileSecretHeavy, testkit.Works},
+		{"an MCP shell server", "mcp__shell__exec", jsontree.Obj("command", "printenv"), detect.ProfileSecretHeavy, testkit.Works},
 		// Claude Code's own second way to a file.
-		{"Claude Code", "Grep", jsontree.Obj("pattern", "TOKEN", "path", ".env"), detect.ProfileSecretHeavy, testkit.Wrong},
+		{"Claude Code", "Grep", jsontree.Obj("pattern", "TOKEN", "path", ".env"), detect.ProfileSecretHeavy, testkit.Works},
 	}
 	for _, c := range cases {
 		t.Run(c.agent+" "+c.tool+" "+testkit.Stringify(c.input), func(t *testing.T) {
@@ -348,9 +354,9 @@ func TestBehaviorAgentsSecretHeavyOutputByToolName(t *testing.T) {
 	if strings.Contains(sent("Bash"), value) {
 		t.Skip("the stricter profile doesn't redact this value either: the case shows nothing")
 	}
-	for _, tool := range []string{"bash", "shell", "run_command", "execute"} {
+	for _, tool := range []string{"bash", "shell", "run_command", "execute", "mcp__opencode__shell"} {
 		t.Run(tool, func(t *testing.T) {
-			testkit.Check(t, testkit.Leak, !strings.Contains(sent(tool), value),
+			testkit.Check(t, testkit.Works, !strings.Contains(sent(tool), value),
 				"printenv output from a tool named %q went out under the default profile: the value passed", tool)
 		})
 	}
