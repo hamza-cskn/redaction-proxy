@@ -36,14 +36,23 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		}
 	}
 	br := bufio.NewReaderSize(resp.Body, 4096)
-	head, _ := br.Peek(512)
 	ct := resp.Header.Get("Content-Type")
+	lines := kubeStream(ct, resp.Request)
+	var head []byte
+	if lines {
+		// A stream that never ends may never fill 512 bytes: what came first
+		// is enough to tell text.
+		br.Peek(1)
+		head, _ = br.Peek(min(br.Buffered(), 512))
+	} else {
+		head, _ = br.Peek(512)
+	}
 	var err error
 	switch {
 	case isText(ct, head):
 		w.Header().Del("Content-Length") // redacting may change the length
 		w.WriteHeader(resp.StatusCode)
-		err = h.relayText(w, br, o, ct)
+		err = h.relayText(w, br, o, ct, lines)
 	case isArchive(ct, head) && !e.cfg.Policy.Registry(h.d.Host):
 		err = h.relayArchive(w, resp, br)
 	default:
@@ -153,11 +162,32 @@ func trimPartialRune(b []byte) []byte {
 	return b
 }
 
+// kubeStream reports whether a response is a Kubernetes stream that never
+// ends: a watch (kubectl get -w, rollout status, wait), by its type or by
+// the request, or a followed log (kubectl logs -f). Each line goes on as it
+// comes.
+func kubeStream(contentType string, req *http.Request) bool {
+	if _, params, err := mime.ParseMediaType(contentType); err == nil && params["stream"] == "watch" {
+		return true
+	}
+	if req == nil {
+		return false
+	}
+	q := req.URL.Query()
+	for _, k := range []string{"watch", "follow"} {
+		if v := q.Get(k); v == "1" || v == "true" {
+			return true
+		}
+	}
+	return false
+}
+
 // relayText redacts a text body: as a whole when it fits the buffer, so
-// JSON keys give context (D-59), otherwise as a stream.
-func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, contentType string) error {
+// JSON keys give context (D-59), otherwise as a stream. lines: a stream of
+// lines that go on as they come (kubeStream).
+func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, contentType string, lines bool) error {
 	e := h.e
-	streaming := strings.HasPrefix(contentType, "text/event-stream")
+	streaming := strings.HasPrefix(contentType, "text/event-stream") || lines
 	buf := make([]byte, 0, 32<<10)
 	if !streaming {
 		var err error
@@ -175,6 +205,9 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 		}
 	}
 	s := e.cfg.Engine.NewTextStream(detect.ProfileDefault, o)
+	if lines {
+		s = e.cfg.Engine.NewLineStream(detect.ProfileDefault, o)
+	}
 	flusher, _ := w.(http.Flusher)
 	emit := func(t string) error {
 		if t == "" {

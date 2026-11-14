@@ -21,6 +21,7 @@ type TextStream struct {
 	e       *Engine
 	p       Profile
 	o       store.Origin
+	lines   bool   // complete lines go on at once (NewLineStream)
 	pending string // text not yet passed on
 	sent    string // tail of the original text already passed on
 }
@@ -29,6 +30,14 @@ type TextStream struct {
 // values with origin o.
 func (e *Engine) NewTextStream(p Profile, o store.Origin) *TextStream {
 	return &TextStream{e: e, p: p, o: o}
+}
+
+// NewLineStream is NewTextStream for text made of lines that each mean
+// something on their own, such as a Kubernetes watch's events or a followed
+// log: a complete line goes on at once instead of waiting for more text,
+// since no value but a PEM block runs past the end of a line.
+func (e *Engine) NewLineStream(p Profile, o store.Origin) *TextStream {
+	return &TextStream{e: e, p: p, o: o, lines: true}
 }
 
 // Write adds text and returns the redacted text that can be passed on now.
@@ -46,7 +55,7 @@ func (s *TextStream) drain(final bool) (string, error) {
 	p := s.pending
 	cut := len(p)
 	if !final {
-		if cut = safeCut(p); cut > 0 {
+		if cut = safeCut(p, s.lines); cut > 0 {
 			for _, f := range s.e.Scan(s.sent+p, s.p) {
 				fs, fe := f.Start-len(s.sent), f.End-len(s.sent)
 				if fs < cut && fe > cut {
@@ -70,15 +79,21 @@ func (s *TextStream) drain(final bool) (string, error) {
 
 // safeCut returns how much pending text may be passed on: all but the last
 // streamHoldBack bytes, never inside a word (values are runs of non-space
-// characters) and never inside an unfinished PEM block.
-func safeCut(p string) int {
+// characters) and never inside an unfinished PEM block. With lines, all
+// complete lines may go too.
+func safeCut(p string, lines bool) int {
 	cut := len(p) - streamHoldBack
-	if cut <= 0 {
-		return 0
-	}
-	if i := strings.LastIndexAny(p[:cut], " \t\r\n"); i >= 0 {
+	switch i := strings.LastIndexAny(p[:max(cut, 0)], " \t\r\n"); {
+	case cut > 0 && i >= 0:
 		cut = i + 1
-	} else if len(p) < streamMaxPending {
+	case cut > 0 && len(p) >= streamMaxPending:
+	default:
+		cut = 0
+	}
+	if i := strings.LastIndexByte(p, '\n'); lines && i+1 > cut {
+		cut = i + 1
+	}
+	if cut <= 0 {
 		return 0
 	}
 	if i := strings.LastIndex(p, "-----BEGIN"); i >= 0 && i < cut && !strings.Contains(p[i:], "-----END") && len(p) < streamMaxPending {

@@ -120,3 +120,28 @@ func TestB64RunsBound(t *testing.T) {
 		t.Errorf("runs: %d", len(got))
 	}
 }
+
+// A line stream passes complete lines on at once, and still never cuts a
+// value in two however the text is split.
+func TestLineStream(t *testing.T) {
+	eng, _ := newEngine(t, Config{})
+	s := eng.NewLineStream(ProfileDefault, store.Origin{Source: store.SourceResponse})
+	out, err := s.Write(`{"type":"ADDED","object":{"name":"web-1"}}` + "\n")
+	if err != nil || out != `{"type":"ADDED","object":{"name":"web-1"}}`+"\n" {
+		t.Fatalf("a complete line was held back: %q %v", out, err)
+	}
+	token := testkit.GitHub(6)
+	line := "log: token " + token + " ready\n"
+	for cut := 1; cut < len(line); cut++ {
+		eng, _ := newEngine(t, Config{})
+		s := eng.NewLineStream(ProfileDefault, store.Origin{Source: store.SourceResponse})
+		a, err1 := s.Write(line[:cut])
+		b, err2 := s.Write(line[cut:])
+		c, err3 := s.Close()
+		got := a + b + c
+		if err1 != nil || err2 != nil || err3 != nil || strings.Contains(got, token) || !strings.HasSuffix(b+c, "ready\n") {
+			t.Fatalf("split at %d: %q", cut, got)
+		}
+		testkit.AssertNoLeak(t, got, "line stream", token)
+	}
+}
