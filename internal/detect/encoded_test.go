@@ -110,3 +110,13 @@ func TestRedactEncodedPEM(t *testing.T) {
 		t.Errorf("decodes to %q, want the key's marker", dec)
 	}
 }
+
+// B64Runs decodes within detection's bounds: a run over 64 KiB is left
+// alone, so a large blob in a scrubbed file isn't decoded again whole.
+func TestB64RunsBound(t *testing.T) {
+	small := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("text ", 100)))
+	large := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("text ", 20000)))
+	if got := B64Runs("a: " + small + "\nb: " + large + "\n"); len(got) != 1 || got[0].Start != 3 || string(got[0].Decoded) != strings.Repeat("text ", 100) {
+		t.Errorf("runs: %d", len(got))
+	}
+}
