@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"encoding/base64"
 	"net/url"
 	"regexp"
 	"slices"
@@ -379,12 +380,29 @@ func secretHeavy(text string) []Finding {
 		}
 	}
 	for _, m := range yamlDataRE.FindAllStringSubmatchIndex(text, -1) {
-		v := text[m[2]:m[3]]
-		if strings.HasSuffix(v, "=") || entropy(v) >= 3.5 {
+		if secretHeavyB64(text[m[2]:m[3]]) {
 			out = append(out, Finding{Start: m[2], End: m[3], Type: marker.Token, Rule: "secret-heavy-yaml", prio: 65})
 		}
 	}
 	return out
+}
+
+var b64ValueRE = re(`^[A-Za-z0-9+/]{8,}={0,2}$`)
+
+// secretHeavyB64 reports whether v, a whole value from a secret-heavy source,
+// is base64 that looks like data: padded, random-looking, or standard base64
+// of text, however plain the text (a password). The data of a Kubernetes
+// secret, in YAML or JSON. A plain word of base64 letters decodes to
+// binary, so it isn't taken.
+func secretHeavyB64(v string) bool {
+	if !b64ValueRE.MatchString(v) {
+		return false
+	}
+	if strings.HasSuffix(v, "=") || entropy(v) >= 3.5 {
+		return true
+	}
+	dec, err := base64.StdEncoding.DecodeString(v)
+	return err == nil && printable(dec)
 }
 
 // isURL reports whether v is an absolute URL with a host.
