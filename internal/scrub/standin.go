@@ -4,6 +4,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"regexp"
 	"slices"
@@ -34,19 +35,26 @@ type markerSpot struct {
 	start, end int
 	text       string           // the marker, or the decoded text
 	enc        *base64.Encoding // nil for a plain marker
-	ids        []string
 }
 
 // apply puts stand-ins where text, a scrubbed file, holds markers of
-// certificates and keys.
+// certificates and keys. A stand-in is a multi-line PEM block, so it takes
+// a marker's place only where the file stays valid: escaped in a JSON
+// document, and elsewhere only where the marker is a line of its own (a PEM
+// file, or the decoded text of a base64 value). Anywhere else the marker
+// stays.
 func (sd *Standins) apply(text string) (string, error) {
+	inJSON := json.Valid([]byte(text))
 	var spots []markerSpot
+	placeable := map[string]bool{}
 	for _, m := range marker.FindAll(text) {
-		spots = append(spots, markerSpot{start: m.Start, end: m.End, text: text[m.Start:m.End], ids: []string{m.ID}})
+		spots = append(spots, markerSpot{start: m.Start, end: m.End, text: text[m.Start:m.End]})
+		if inJSON || lineAlone(text, m.Start, m.End) {
+			placeable[m.ID] = true
+		}
 	}
 	for _, r := range b64Run.FindAllStringIndex(text, -1) {
 		run := text[r[0]:r[1]]
-		enc := detect.B64Like(run)
 		dec, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(run, "="))
 		if err != nil {
 			continue
@@ -55,13 +63,14 @@ func (sd *Standins) apply(text string) (string, error) {
 		if len(ms) == 0 {
 			continue
 		}
-		s := markerSpot{start: r[0], end: r[1], text: string(dec), enc: enc}
+		spots = append(spots, markerSpot{start: r[0], end: r[1], text: string(dec), enc: detect.B64Like(run)})
 		for _, m := range ms {
-			s.ids = append(s.ids, m.ID)
+			if lineAlone(string(dec), m.Start, m.End) {
+				placeable[m.ID] = true
+			}
 		}
-		spots = append(spots, s)
 	}
-	repl, err := sd.replacements(spots)
+	repl, err := sd.replacements(placeable)
 	if err != nil || len(repl) == 0 {
 		return text, err
 	}
@@ -69,16 +78,25 @@ func (sd *Standins) apply(text string) (string, error) {
 	var b strings.Builder
 	last := 0
 	for _, s := range spots {
-		out := s.text
-		for _, m := range marker.FindAll(s.text) {
-			if r, ok := repl[m.ID]; ok {
-				out = strings.ReplaceAll(out, s.text[m.Start:m.End], r)
+		var out string
+		if s.enc == nil {
+			r, ok := repl[marker.FindAll(s.text)[0].ID]
+			switch {
+			case !ok:
+				continue
+			case inJSON:
+				q, _ := json.Marshal(r)
+				out = string(q[1 : len(q)-1])
+			case lineAlone(text, s.start, s.end):
+				out = r
+			default:
+				continue
 			}
-		}
-		if out == s.text {
-			continue
-		}
-		if s.enc != nil {
+		} else {
+			out = replaceLines(s.text, repl)
+			if out == s.text {
+				continue
+			}
 			out = s.enc.EncodeToString([]byte(out))
 		}
 		b.WriteString(text[last:s.start])
@@ -89,30 +107,53 @@ func (sd *Standins) apply(text string) (string, error) {
 	return b.String(), nil
 }
 
+// lineAlone reports whether text[s:e] is a line of its own.
+func lineAlone(text string, s, e int) bool {
+	return (s == 0 || text[s-1] == '\n') && (e == len(text) || text[e] == '\n' || text[e] == '\r')
+}
+
+// replaceLines replaces, in text, each marker with a replacement that is a
+// line of its own.
+func replaceLines(text string, repl map[string]string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range marker.FindAll(text) {
+		r, ok := repl[m.ID]
+		if !ok || !lineAlone(text, m.Start, m.End) {
+			continue
+		}
+		b.WriteString(text[last:m.Start])
+		b.WriteString(r)
+		last = m.End
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
 // replacements returns the stand-in, by marker ID, for each certificate and
-// key among the markers of spots.
-func (sd *Standins) replacements(spots []markerSpot) (map[string]string, error) {
+// key among the markers that can take one, and records what the proxy needs
+// for them: the real CA to trust, the dummy pair for the real one. A
+// certificate pairs with a key only when both can take a stand-in.
+func (sd *Standins) replacements(placeable map[string]bool) (map[string]string, error) {
 	certs, keys := map[string]*x509.Certificate{}, map[string]crypto.Signer{}
 	var ids []string
-	for _, s := range spots {
-		for _, id := range s.ids {
-			if slices.Contains(ids, id) {
-				continue
+	for id := range placeable {
+		ids = append(ids, id)
+		e, ok := sd.Store.InScope(id)
+		if !ok {
+			continue
+		}
+		switch e.Type {
+		case marker.Certificate:
+			if c := parseCert(e.Value); c != nil {
+				certs[id] = c
 			}
-			ids = append(ids, id)
-			e, ok := sd.Store.InScope(id)
-			if !ok {
-				continue
-			}
-			switch e.Type {
-			case marker.Certificate:
-				if c := parseCert(e.Value); c != nil {
-					certs[id] = c
-				}
-			case marker.PrivateKey:
-				if k := parseKey(e.Value); k != nil {
-					keys[id] = k
-				}
+		case marker.PrivateKey:
+			if k := parseKey(e.Value); k != nil {
+				keys[id] = k
 			}
 		}
 	}
