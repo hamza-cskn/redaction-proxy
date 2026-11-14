@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -62,5 +64,25 @@ func TestKubeStreamsGoOnAsTheyCome(t *testing.T) {
 			end.Do(func() { close(done) })
 			io.Copy(io.Discard, br)
 		})
+	}
+}
+
+// A kubeconfig's ServiceAccount token is one JWT marker in the sandbox
+// (detect.RedactEncoded); kubectl sends it as a bearer token and the API
+// server gets the real one.
+func TestKubeBearerToken(t *testing.T) {
+	w := newWorld(t, allowAll, nil)
+	jwt := testkit.B64URL(`{"alg":"RS256"}`) + "." + testkit.B64URL(`{"sub":"system:serviceaccount:default:deployer"}`) + "." + testkit.B64URL(testkit.Entropy(64, 3))
+	mk, err := w.store.Register(jwt, marker.JWT, store.Origin{Source: store.SourceFile, Ref: "kubeconfig"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := w.serve(true, jsonHandler(`{"kind":"PodList","items":[]}`))
+	resp, _, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/pods"), map[string]string{"Authorization": "Bearer " + mk})
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	if r, _ := up.last(t); r.Header.Get("Authorization") != "Bearer "+jwt {
+		t.Errorf("the API server got %q", r.Header.Get("Authorization"))
 	}
 }

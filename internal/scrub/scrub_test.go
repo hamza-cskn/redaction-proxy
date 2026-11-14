@@ -516,3 +516,24 @@ func TestFileStandinSharedKey(t *testing.T) {
 		t.Errorf("%d stand-ins recorded, want 1", n)
 	}
 }
+
+// A kubeconfig's server keeps its scheme and port whatever its host: an
+// address becomes an ip marker, which the sinkhole resolves like a
+// hostname marker.
+func TestFileKubeconfigServer(t *testing.T) {
+	for _, tc := range []struct{ server, typ string }{
+		{"https://10.20.30.40:6443", "ip"},
+		{"https://kubernetes.docker.internal:6443", "hostname"},
+	} {
+		eng, _ := engine(t)
+		out, err := File("kubeconfig", []byte("clusters:\n- cluster:\n    server: "+tc.server+"\n  name: c\n"), eng, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := strings.Split(string(out), "\n")[2]
+		m := marker.FindAll(line)
+		if len(m) != 1 || string(m[0].Type) != tc.typ || line != "    server: https://"+marker.Format(m[0].Type, m[0].ID)+":6443" {
+			t.Errorf("%s -> %q", tc.server, line)
+		}
+	}
+}
