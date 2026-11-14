@@ -359,10 +359,19 @@ func secretHeavy(text string) []Finding {
 			continue
 		}
 		t, ok := keyType(key)
-		// A URL is high-entropy by its shape; the URL and host rules redact
-		// what it holds, and its host stays usable as an address (§3.4).
+		// A URL is high-entropy by its shape. Its host stays usable as an
+		// address (§3.4), and so does its scheme and port; a random-looking
+		// part that can carry a secret is redacted on its own.
+		if !ok && !secretish.MatchString(key) && isURL(v) {
+			for _, sp := range urlParts(v) {
+				if part := v[sp[0]:sp[1]]; len(part) >= 16 && entropy(part) >= 3.5 {
+					out = append(out, Finding{Start: s + sp[0], End: s + sp[1], Type: marker.Token, Rule: "secret-heavy-url", prio: 65})
+				}
+			}
+			continue
+		}
 		if !ok && (secretish.MatchString(key) ||
-			(len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5 && !isURL(v))) {
+			(len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5)) {
 			t, ok = marker.Token, true
 		}
 		if ok {
@@ -382,6 +391,63 @@ func secretHeavy(text string) []Finding {
 func isURL(v string) bool {
 	u, err := url.Parse(v)
 	return err == nil && u.Scheme != "" && u.Host != ""
+}
+
+// urlParts returns the spans, relative to v, of the parts of the URL v that
+// can carry a value: the user name, each path segment, each query value (or
+// parameter without one) and the fragment. The scheme, host and port are
+// none of them.
+func urlParts(v string) [][2]int {
+	i := strings.Index(v, "://")
+	if i < 0 {
+		return nil
+	}
+	start := i + 3
+	authEnd := len(v)
+	if j := strings.IndexAny(v[start:], "/?#"); j >= 0 {
+		authEnd = start + j
+	}
+	var parts [][2]int
+	if at := strings.LastIndexByte(v[start:authEnd], '@'); at >= 0 {
+		user := v[start : start+at]
+		if c := strings.IndexByte(user, ':'); c >= 0 {
+			user = user[:c]
+		}
+		parts = append(parts, [2]int{start, start + len(user)})
+	}
+	// pieces adds the non-empty pieces of v[from:to] split at sep.
+	pieces := func(from, to int, sep byte, value bool) {
+		for from < to {
+			end := to
+			if j := strings.IndexByte(v[from:to], sep); j >= 0 {
+				end = from + j
+			}
+			ps := from
+			if eq := strings.IndexByte(v[from:end], '='); value && eq >= 0 {
+				ps = from + eq + 1
+			}
+			if ps < end {
+				parts = append(parts, [2]int{ps, end})
+			}
+			from = end + 1
+		}
+	}
+	pathEnd := len(v)
+	if j := strings.IndexAny(v[authEnd:], "?#"); j >= 0 {
+		pathEnd = authEnd + j
+	}
+	pieces(authEnd, pathEnd, '/', false)
+	fragment := len(v)
+	if j := strings.IndexByte(v[pathEnd:], '#'); j >= 0 {
+		fragment = pathEnd + j
+	}
+	if pathEnd < fragment && v[pathEnd] == '?' {
+		pieces(pathEnd+1, fragment, '&', true)
+	}
+	if fragment+1 < len(v) {
+		parts = append(parts, [2]int{fragment + 1, len(v)})
+	}
+	return parts
 }
 
 func trimQuotes(text string, s, e int) (int, int) {
