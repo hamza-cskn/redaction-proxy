@@ -399,3 +399,33 @@ func TestRunReadsRefs(t *testing.T) {
 		t.Errorf("show-ref of a missing ref: %+v", r)
 	}
 }
+
+// A Git LFS repository: the index holds pointers, and the working tree the
+// files git-lfs put there on the host. The host's git turns a file back
+// into its pointer with the clean filter from the user's configuration;
+// the proxy's git has neither git-lfs nor that configuration, so every
+// such file is modified for it, and commit -a would replace the pointers
+// with the files themselves.
+func TestRunLFSRepository(t *testing.T) {
+	s, root, _ := repo(t)
+	pointer := "version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat("ab", 32) + "\nsize 11\n"
+	host := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=Host", "-c", "user.email=host@example.com"}, args...)...)
+		cmd.Dir = root
+		// The pointer goes in as it is, whatever this machine's git-lfs setup.
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	os.WriteFile(filepath.Join(root, ".gitattributes"), []byte("*.psd filter=lfs diff=lfs merge=lfs -text\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "art.psd"), []byte(pointer), 0o644)
+	host("add", ".gitattributes", "art.psd")
+	host("commit", "-q", "-m", "lfs")
+	// What git-lfs's smudge filter leaves in the working tree.
+	os.WriteFile(filepath.Join(root, "art.psd"), []byte("binary data"), 0o644)
+	r := s.git(t, root, "status", "--porcelain")
+	testkit.Check(t, testkit.Wrong, r.Code == 0 && strings.TrimSpace(r.Stdout) == "",
+		"an LFS file the host sees unchanged is modified for the proxy's git: %q", r.Stdout)
+}
