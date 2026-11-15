@@ -51,6 +51,19 @@ The code is in `internal/gitexec`; the allowlist is `policy.go`.
 - **Every email in git's output is redacted**, authors' included.
 - **Only the workspace's own `.git` is hidden**, not those of repositories
   nested in it.
+- **None of the user's own git configuration applies**, only the
+  repository's `.git/config`: the proxy's git runs with no global or system
+  configuration. So:
+  - **Git LFS repositories break.** The proxy has no git-lfs and no
+    `filter.lfs` settings, so every file git-lfs checked out on the host is
+    modified for the proxy's git, and `add -A` or `commit -a` would commit
+    the file itself in place of its pointer.
+  - **The global ignore file** (`core.excludesFile`, often
+    `~/.config/git/ignore`) is not read: files only it ignores
+    (`.DS_Store`, editor files) are untracked in the sandbox, and `add -A`
+    adds them.
+- **The proxy's git can be older than the host's** (2.49 in the proxy
+  image): a repository that uses a newer format extension is refused.
 - Output over 16 MiB and binary output are refused.
 
 A refused command exits with 128 and says why; the proxy logs it as
