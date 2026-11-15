@@ -89,12 +89,18 @@ pairs), `internal/store/standin.go` and `internal/egress/clientcert.go`.
 
 ## What the agent sees
 
-- **Secrets.** A Secret from the API server is redacted under the
-  stricter profile, so its data never reaches the sandbox, however plain
-  the value. kubectl's output of `get`, `describe`, `create` or `edit` of
-  secrets, and of `helm get values|manifest|all` and `helm template`, is
-  redacted under the same profile on its way to the model, whatever the
-  agent calls its shell tool.
+- **Secrets.** A Secret from the API server never brings its data into
+  the sandbox, however plain the value: each data value becomes base64 of
+  a marker, so kubectl and other clients still decode it, and the last
+  applied configuration kubectl keeps in an annotation stays JSON with
+  its data and stringData redacted (`internal/egress/kubesecret.go`).
+  kubectl's output of `get`, `describe`, `create` or `edit` of secrets,
+  and of `helm get values|manifest|all` and `helm template`, is redacted
+  under the stricter profile on its way to the model, whatever the agent
+  calls its shell tool.
+- **Environment values.** In a pod or deployment spec, a value whose name
+  is a secret's (`DB_PASSWORD`, `API_TOKEN`) is redacted, in the API's
+  JSON and in kubectl's YAML.
 - **Addresses and names** in the cluster's answers (node addresses,
   `*.svc.cluster.local`) become markers like everywhere else. Short
   object names don't.
@@ -140,6 +146,11 @@ pairs), `internal/store/standin.go` and `internal/egress/clientcert.go`.
   cluster and queued for approval (§9).
 - **A client that asks for protobuf alone** gets it, scanned only for
   known values.
+- **Helm's releases** are Secrets helm must read back, so their data, the
+  chart's values included, reaches the sandbox; `helm get values` and the
+  like are redacted on their way to the model.
+- **A watch of Secrets** (`kubectl get secret -w -o yaml`) is redacted
+  line by line as text, not by the Secret's structure.
 - **Paranoid mode** doesn't bind a kubeconfig's token to the API server:
   its first use waits for approval.
 - **A value keeps the type of its first registration.** A store from
