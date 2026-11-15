@@ -45,6 +45,13 @@ func discoverCmd(args []string, out io.Writer, run discover.Runner) error {
 		values = append(values, f.Value)
 	}
 	fmt.Fprintf(out, "%d values\n", len(found))
+	names, err := discover.Names(*workspace)
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		fmt.Fprintf(out, "warning: the agent sees this file name as it is, and the model can't name it back once redacted: %s\n", n)
+	}
 	if *outFile == "" || len(values) == 0 {
 		return nil
 	}

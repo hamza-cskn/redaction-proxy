@@ -233,3 +233,29 @@ func Kube(ctx context.Context, run Runner, kubeContext string) ([]Finding, error
 	}
 	return fs, nil
 }
+
+// sensitiveName matches a file name that holds an email address, an IPv4
+// address or a long number (an ID, a card, a phone).
+var sensitiveName = regexp.MustCompile(`[^@/\s]+@[^@/\s]+\.[A-Za-z]{2,}|(^|[^0-9.])[0-9]{1,3}(\.[0-9]{1,3}){3}(\.?[^0-9.]|$)|[0-9]{11,19}`)
+
+// Names returns the workspace-relative paths whose names look like they
+// hold personal data or addresses. The agent sees file names as they are,
+// and a name the model gets as a marker can't be named back, so the user
+// is told, nothing more.
+func Names(root string) ([]string, error) {
+	var out []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && path != root && slices.Contains(skipped, d.Name()) {
+			return filepath.SkipDir
+		}
+		if path != root && sensitiveName.MatchString(d.Name()) {
+			rel, _ := filepath.Rel(root, path)
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	return out, err
+}
