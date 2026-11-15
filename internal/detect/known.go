@@ -31,6 +31,9 @@ const (
 	partialMin   = 24 // values at least this long are also matched in part
 	partialChunk = 16
 	partialStep  = 8
+	// A piece must hold partialStep bytes outside any run v repeats: its
+	// first and last partialEdge bytes occur once in v.
+	partialEdge = partialChunk - partialStep + 1
 )
 
 type knownPat struct {
@@ -91,8 +94,14 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 			lo, hi := unarmored(v)
 			for off := lo; off+partialChunk <= hi; off += partialStep {
 				piece := v[off : off+partialChunk]
-				if strings.Index(v, piece) != strings.LastIndex(v, piece) {
+				if repeated(v, piece) {
 					continue // its place in v is ambiguous, so a match can't be extended
+				}
+				// Mostly a run v repeats (a prefix on every line of a
+				// key printed by grep -n): it would match that run in
+				// other text, after any character it happens to follow.
+				if repeated(v, piece[:partialEdge]) || repeated(v, piece[partialChunk-partialEdge:]) {
+					continue
 				}
 				add(piece, knownPat{entry: i, kind: kindPartial, off: off})
 			}
@@ -101,6 +110,9 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 	k.ac = newAutomaton(strs)
 	return k
 }
+
+// repeated reports whether s occurs more than once in v.
+func repeated(v, s string) bool { return strings.Index(v, s) != strings.LastIndex(v, s) }
 
 // unarmored returns the part of v that is secret material: a PEM block's
 // BEGIN and END lines are the same in every key, so pieces of them say

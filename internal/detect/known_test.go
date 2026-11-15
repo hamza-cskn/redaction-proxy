@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -74,6 +75,48 @@ func TestPartialMatchesSkipRepeatedPieces(t *testing.T) {
 	}
 	if !strings.HasPrefix(res.Text, "say ") || !strings.HasSuffix(res.Text, "__\nkeep") || strings.Contains(res.Text, r[:12]) {
 		t.Fatalf("got %q", res.Text)
+	}
+}
+
+// A key printed with a prefix on every line (grep -n, cat -n) is known with
+// those prefixes. A piece that is mostly prefix, with a character of the key
+// before it, matched the same prefix after any line ending in that
+// character: "the line before" lost its last letter. (This failed one run
+// in twenty of TestBehaviorCertBrokenSyntax, whose keys are random.)
+func TestPartialMatchesSkipRepeatedRuns(t *testing.T) {
+	e := engines(t)()
+	const prefix = "deploy/tls/server.pem:"
+	// As the public-key rule registers it: from BEGIN, after its line's
+	// prefix. Pieces start every 8 bytes after the BEGIN line, and the
+	// first body line's last letter is where one starts.
+	var lines []string
+	for i := range 4 {
+		lines = append(lines, testkit.Entropy(63, uint64(20+i))+"A")
+	}
+	lines[0] = lines[0][:63] + "e"
+	var v strings.Builder
+	v.WriteString(begin("PUBLIC KEY"))
+	for i, l := range append(lines, end("PUBLIC KEY")) {
+		v.WriteString("\n" + prefix + strconv.Itoa(i+3) + ":" + l)
+	}
+	if off := strings.Index(v.String(), "e\n"+prefix); (off-len(begin("PUBLIC KEY")))%8 != 0 {
+		t.Fatalf("the piece the case is about doesn't start at %d", off)
+	}
+	if _, err := e.store.Register(v.String(), marker.PublicKey, store.Origin{Source: store.SourceFile}); err != nil {
+		t.Fatal(err)
+	}
+	text := prefix + "1:the line before\n" + prefix + "2:the line after\n"
+	res, err := e.Redact(text, ProfileDefault, store.Origin{Source: store.SourceSandbox})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != text {
+		t.Fatalf("got %q; findings %s", res.Text, describe(res.Findings))
+	}
+	// The key itself, printed in part, is still caught.
+	part := lines[1][5:45]
+	if res, _ := e.Redact("leaked: "+part, ProfileDefault, store.Origin{Source: store.SourceSandbox}); strings.Contains(res.Text, part[:16]) {
+		t.Fatalf("partial print: got %q", res.Text)
 	}
 }
 
