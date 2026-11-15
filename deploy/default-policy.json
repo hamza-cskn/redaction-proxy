@@ -1,0 +1,25 @@
+{
+  "mode": "default",
+  "allow": [
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "proxy.golang.org",
+    "sum.golang.org",
+    "crates.io",
+    "index.crates.io",
+    "static.crates.io",
+    "rubygems.org",
+    "index.rubygems.org",
+    "repo.maven.apache.org",
+    "repo1.maven.org",
+    "plugins.gradle.org",
+    "services.gradle.org",
+    "api.nuget.org",
+    "repo.packagist.org"
+  ],
+  "passthrough": [],
+  "registries": ["services.gradle.org"],
+  "data_hosts": []
+}
