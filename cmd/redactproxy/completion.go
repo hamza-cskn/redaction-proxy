@@ -14,6 +14,7 @@ var completionFlags = map[string]string{
 		"-upstream -upstream-ca-file -allowed-url",
 	"login":     "-agent-base",
 	"approvals": "-store -store-key-file -container-id",
+	"discover":  "-workspace -kube-context -out",
 }
 
 // completionCmd prints a completion script: redactproxy completion bash|zsh.
@@ -29,6 +30,7 @@ func completionCmd(args []string, out io.Writer) error {
 		"@LAUNCH@", completionFlags["launch"],
 		"@LOGIN@", completionFlags["login"],
 		"@APPROVALS@", completionFlags["approvals"],
+		"@DISCOVER@", completionFlags["discover"],
 	).Replace(bashCompletion))
 	return err
 }
@@ -38,20 +40,21 @@ _redactproxy() {
 	local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} flags=""
 	COMPREPLY=()
 	if [ "$COMP_CWORD" -eq 1 ]; then
-		COMPREPLY=($(compgen -W "launch login approvals completion" -- "$cur"))
+		COMPREPLY=($(compgen -W "launch login approvals discover completion" -- "$cur"))
 		return
 	fi
 	case $prev in
 	-workspace|-state-dir)
 		COMPREPLY=($(compgen -d -- "$cur"))
 		return ;;
-	-policy-file|-env-file|-ssh-key|-mount|-upstream-ca-file|-store|-store-key-file)
+	-policy-file|-env-file|-ssh-key|-mount|-upstream-ca-file|-store|-store-key-file|-out)
 		COMPREPLY=($(compgen -f -- "$cur"))
 		return ;;
 	esac
 	case ${COMP_WORDS[1]} in
 	launch) flags="@LAUNCH@" ;;
 	login) flags="@LOGIN@" ;;
+	discover) flags="@DISCOVER@" ;;
 	approvals)
 		flags="@APPROVALS@"
 		if [[ $cur != -* ]]; then
