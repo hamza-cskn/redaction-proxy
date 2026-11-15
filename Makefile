@@ -24,7 +24,7 @@ e2e:
 	REDACTPROXY_E2E=1 go test -count=1 -timeout 25m -run TestEndToEnd -v ./internal/launch/
 
 # Services the agent reaches with credentials it holds as markers: a
-# Grafana-like API, Meilisearch, PostgreSQL and MongoDB. Uses local images
+# Grafana, Meilisearch, PostgreSQL, MongoDB and SQL Server. Uses local images
 # only and skips when one is missing.
 e2e-services:
 	REDACTPROXY_E2E=1 go test -count=1 -timeout 20m -run TestServices -v ./internal/launch/
