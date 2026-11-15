@@ -102,7 +102,7 @@ func TestCheckRefuses(t *testing.T) {
 		"init", "gc", "update-ref HEAD abc", "symbolic-ref HEAD refs/heads/x", "symbolic-ref -d HEAD",
 		"branch -u origin/main", "branch --edit-description", "notes add", "replace a b", "fsck", "",
 		// Not needed, so not there.
-		"cat-file -p HEAD", "ls-tree HEAD", "rev-list HEAD", "describe", "show-ref", "for-each-ref", "symbolic-ref HEAD",
+		"cat-file -p HEAD", "ls-tree HEAD", "for-each-ref",
 		"config --get-regexp .", "restore --staged --source=HEAD~1 a.go", "commit --author=x -m y", "merge-base --fork-point a",
 	} {
 		if req, err := Check(strings.Fields(line)); err == nil {
@@ -370,5 +370,32 @@ func TestRunCancelledLeavesNoLock(t *testing.T) {
 	}
 	if r := s.git(t, root, "add", "README.md"); r.Code != 0 {
 		t.Fatalf("git add after the cancelled one: %+v", r)
+	}
+}
+
+// The read-only plumbing builds and agents call, run for real.
+func TestRunReadsRefs(t *testing.T) {
+	s, root, _ := repo(t)
+	for _, c := range []struct {
+		args []string
+		want string // a line of the output
+	}{
+		{[]string{"symbolic-ref", "--short", "HEAD"}, "main"},
+		{[]string{"rev-list", "--count", "HEAD"}, "1"},
+		{[]string{"rev-parse", "--is-shallow-repository"}, "false"},
+		{[]string{"-c", "log.showsignature=false", "log", "-1", "--format=%s"}, "init"},
+	} {
+		if r := s.git(t, root, c.args...); r.Code != 0 || strings.TrimSpace(r.Stdout) != c.want {
+			t.Errorf("git %v: %+v", c.args, r)
+		}
+	}
+	if r := s.git(t, root, "describe", "--always", "--dirty"); r.Code != 0 || len(strings.TrimSpace(r.Stdout)) < 7 {
+		t.Errorf("describe: %+v", r)
+	}
+	if r := s.git(t, root, "show-ref", "--verify", "--quiet", "refs/heads/main"); r.Code != 0 {
+		t.Errorf("show-ref: %+v", r)
+	}
+	if r := s.git(t, root, "show-ref", "--verify", "--quiet", "refs/heads/none"); r.Code == 0 {
+		t.Errorf("show-ref of a missing ref: %+v", r)
 	}
 }

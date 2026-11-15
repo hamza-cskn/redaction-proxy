@@ -80,7 +80,19 @@ var (
 		"reset":   {opts: []map[string]kind{set(flag, "--soft", "--mixed", "-q", "--quiet")}},
 		"restore": {opts: []map[string]kind{set(flag, "--staged", "-S", "-q", "--quiet")}, check: stagedOnly},
 		"rev-parse": {opts: []map[string]kind{set(flag, "--abbrev-ref", "--short", "--show-toplevel",
-			"--is-inside-work-tree", "--show-prefix", "--verify", "-q", "--quiet")}},
+			"--is-inside-work-tree", "--show-prefix", "--verify", "-q", "--quiet", "--show-cdup", "--symbolic-full-name",
+			"--symbolic", "--is-bare-repository", "--is-shallow-repository", "--show-object-format")}},
+		// Names and hashes of refs and commits: build scripts' version
+		// strings and counts, Claude Code's branch checks.
+		"describe": {opts: []map[string]kind{set(flag, "--tags", "--all", "--always", "--dirty", "--long", "--abbrev",
+			"--match", "--exclude", "--exact-match", "--first-parent", "--candidates")}},
+		"rev-list": {opts: []map[string]kind{set(flag, "--count", "--left-right", "--left-only", "--right-only",
+			"--cherry-pick", "--all", "--branches", "--tags", "--max-parents", "--min-parents", "--first-parent",
+			"--no-merges", "--merges", "--max-count", "-n", "--reverse", "--since", "--until", "--ancestry-path")}},
+		"show-ref": {opts: []map[string]kind{set(flag, "--verify", "--quiet", "-q", "--hash", "-s", "--exists",
+			"--heads", "--tags", "--branches", "--head", "--abbrev", "-d", "--dereference")}},
+		// One argument reads; a second would point the ref elsewhere.
+		"symbolic-ref": {opts: []map[string]kind{set(flag, "-q", "--quiet", "--short", "--no-recurse")}, check: oneRef},
 		"ls-files": {opts: []map[string]kind{set(flag, "-c", "--cached", "-m", "--modified", "-o", "--others",
 			"-d", "--deleted", "--exclude-standard", "-z", "--error-unmatch")}},
 		"merge-base": {},
@@ -100,6 +112,13 @@ var (
 func newBranchOnly(opts, rest []string) error {
 	if len(opts) != 1 || len(rest) != 1 {
 		return fmt.Errorf("only a new branch at HEAD: other revisions would change the working tree")
+	}
+	return nil
+}
+
+func oneRef(_, rest []string) error {
+	if len(rest) != 1 {
+		return fmt.Errorf("only reading one ref")
 	}
 	return nil
 }
