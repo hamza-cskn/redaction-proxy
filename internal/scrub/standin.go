@@ -134,8 +134,8 @@ func replaceLines(text string, repl map[string]string) string {
 // key among the markers that can take one, and records what the proxy needs
 // for them: the real CA to trust, the dummy pair for the real one. A
 // certificate pairs with a key only when both can take a stand-in, and a
-// key with one certificate only: a second certificate on the same key
-// (renewed next to the old one) keeps its marker.
+// key with one certificate only, the one valid longest: another on the same
+// key (an expired one next to its renewal) keeps its marker.
 func (sd *Standins) replacements(placeable map[string]bool) (map[string]string, error) {
 	certs, keys := map[string]*x509.Certificate{}, map[string]crypto.Signer{}
 	var ids []string
@@ -157,8 +157,19 @@ func (sd *Standins) replacements(placeable map[string]bool) (map[string]string, 
 		}
 	}
 	slices.Sort(ids)
+	best := map[string]string{} // key ID → the certificate it pairs with
+	for _, id := range ids {
+		c, ok := certs[id]
+		if !ok || c.IsCA {
+			continue
+		}
+		if kid := matchingKey(c, keys, ids); kid != "" {
+			if cur, ok := best[kid]; !ok || c.NotAfter.After(certs[cur].NotAfter) {
+				best[kid] = id
+			}
+		}
+	}
 	repl := map[string]string{}
-	paired := map[string]bool{}
 	for _, id := range ids {
 		c, ok := certs[id]
 		if !ok {
@@ -172,10 +183,9 @@ func (sd *Standins) replacements(placeable map[string]bool) (map[string]string, 
 			continue
 		}
 		kid := matchingKey(c, keys, ids)
-		if kid == "" || paired[kid] {
+		if kid == "" || best[kid] != id {
 			continue
 		}
-		paired[kid] = true
 		st, ok := sd.Store.Standin(id)
 		if !ok || st.Key != kid {
 			certPEM, keyPEM, err := sd.CA.ClientStandin(marker.Format(marker.Certificate, id))
