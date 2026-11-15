@@ -120,3 +120,29 @@ func TestB64RunsBound(t *testing.T) {
 		t.Errorf("runs: %d", len(got))
 	}
 }
+
+// The user name allowed before a marker in base64 (deploy:<marker>) is
+// scanned too: a secret can't pass as the user name.
+func TestRegisteredB64UserName(t *testing.T) {
+	eng, _ := newEngine(t, Config{})
+	o := store.Origin{Source: store.SourceSandbox, InSandbox: true}
+	r, _ := eng.Redact("token: "+testkit.GitHub(2), ProfileDefault, o)
+	mk := strings.TrimPrefix(r.Text, "token: ")
+	for _, tc := range []struct {
+		decoded string
+		exempt  bool
+	}{
+		{"deploy:" + mk, true},
+		{testkit.GitHub(4) + ":" + mk, false},
+		{"deploy:" + mk + " " + testkit.GitHub(5), false},
+	} {
+		run := base64.StdEncoding.EncodeToString([]byte(tc.decoded))
+		res, err := eng.Redact("auth: "+run, ProfileDefault, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kept := strings.Contains(res.Text, run); kept != tc.exempt {
+			t.Errorf("%q: kept %v, want %v (%s)", tc.decoded, kept, tc.exempt, res.Text)
+		}
+	}
+}

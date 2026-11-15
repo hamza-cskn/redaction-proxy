@@ -62,14 +62,24 @@ func B64Runs(text string) []B64Run {
 	return out
 }
 
+// basicUserRE is the user name of a Basic credential, user:password, as
+// docker's config and npm's _auth keep it in base64.
+var basicUserRE = re(`^[A-Za-z0-9._@+\-]{1,64}:`)
+
 // onlyRegisteredMarkers reports whether s is one or more registered
-// markers, separated and surrounded by whitespace only.
+// markers, separated and surrounded by whitespace only. The first may
+// follow a user name, as in a Basic credential (deploy:<marker>), when the
+// user name holds nothing detection takes for a secret; anything else next
+// to a marker is scanned.
 func (e *Engine) onlyRegisteredMarkers(s string) bool {
 	ms := marker.FindAll(s)
 	if len(ms) == 0 {
 		return false
 	}
 	last := 0
+	if u := basicUserRE.FindString(s); u != "" && ms[0].Start == len(u) && len(e.Scan(u[:len(u)-1], ProfileSecretHeavy)) == 0 {
+		last = len(u)
+	}
 	for _, m := range ms {
 		if strings.TrimSpace(s[last:m.Start]) != "" || !e.store.Registered(m.ID) {
 			return false

@@ -541,3 +541,36 @@ func TestFileKubeconfigServer(t *testing.T) {
 		}
 	}
 }
+
+// A docker config's auth is base64 of user:token: it stays base64, the
+// token a marker, so docker still loads the file and sends Basic auth,
+// which the proxy de-redacts. Scrubbing the copy again changes nothing.
+func TestFileDockerConfigAuth(t *testing.T) {
+	eng, _ := engine(t)
+	token := testkit.GitHub(51)
+	auth := base64.StdEncoding.EncodeToString([]byte("deploy:" + token))
+	in := `{"auths":{"registry.example.com":{"auth":"` + auth + `"}}}`
+	out, err := File(".docker/config.json", []byte(in), eng, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Auths map[string]struct {
+			Auth string `json:"auth"`
+		} `json:"auths"`
+	}
+	if err := json.Unmarshal(out, &cfg); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	dec, err := base64.StdEncoding.DecodeString(cfg.Auths["registry.example.com"].Auth)
+	if err != nil {
+		t.Fatalf("auth is not base64 any more: %s", out)
+	}
+	m := marker.FindAll(string(dec))
+	if len(m) != 1 || string(dec) != "deploy:"+marker.Format(m[0].Type, m[0].ID) {
+		t.Errorf("auth decodes to %q, want deploy:<marker>", dec)
+	}
+	if again, _ := File(".docker/config.json", out, eng, nil); string(again) != string(out) {
+		t.Errorf("scrubbed twice:\n%s\nwant:\n%s", again, out)
+	}
+}
