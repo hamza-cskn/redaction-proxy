@@ -263,7 +263,7 @@ var behaviorEveryday = []struct {
 		broken("-c user.name=Agent -c user.email=agent@example.com commit -m x", "debatable: the proxy sets the identity"),
 		broken("-c core.quotepath=false status", "accidental: how editors and tools get UTF-8 paths"),
 		broken("-c color.ui=false diff", "accidental: the proxy sets it so anyway"),
-		broken("-c log.showsignature=false log -1 --format=%H:%ct", "accidental: Go's build stamping; only the spelling log.showSignature is accepted"),
+		works("-c log.showsignature=false log -1 --format=%H:%ct"), works("-c CORE.FSMONITOR=false status"),
 		broken("-c advice.detachedHead=false status", "accidental"),
 		broken("--literal-pathspecs ls-files", "accidental"),
 	}},
@@ -297,7 +297,7 @@ var behaviorEveryday = []struct {
 	{"tools", []behaviorCase{
 		// go build stamps the binary with the revision (-buildvcs).
 		works("status --porcelain"),
-		broken("-c log.showsignature=false log -1 --format=%H:%ct", "accidental: go build of a main package fails without -buildvcs=false"),
+		works("-c log.showsignature=false log -1 --format=%H:%ct"),
 		// npm version
 		works("status --porcelain=v1 -uno"), works("add package.json package-lock.json"), works("commit -m 1.0.1"),
 		works("tag -m 1.0.1 v1.0.1"),
