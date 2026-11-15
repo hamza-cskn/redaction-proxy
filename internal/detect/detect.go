@@ -129,6 +129,10 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 	var res Result
 	last := 0
 	key := ""
+	// A name/value pair ({"name": "DB_PASSWORD", "value": "…"}, a
+	// Kubernetes container's environment): the name member's value is the
+	// key context of the value member right after it.
+	pairName, valueName := "", ""
 	// Members whose type follows from their object, not from the string alone.
 	byObject := map[int]Finding{}
 	for _, f := range jwkMembers(text) {
@@ -147,12 +151,24 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 			r, err = e.whole(s, f.Type, f.Rule, o)
 		case nextNonSpace(text, m[1]) == ':': // an object key
 			key = s
+			valueName = ""
+			if s == "value" {
+				valueName = pairName
+			}
+			pairName = ""
 			r, err = e.Redact(s, p, o)
 		case prevNonSpace(text, m[0]) == ':' && p == ProfileSecretHeavy && secretHeavyB64(s) && !e.holdsRegisteredMarker(s):
 			// A secret's data, as kubectl get secret -o json prints it.
 			r, err = e.whole(s, marker.Token, "secret-heavy-json", o)
 		case prevNonSpace(text, m[0]) == ':': // the value of key
-			r, err = e.RedactField(key, s, p, o)
+			k := key
+			if key == "value" && valueName != "" {
+				k = valueName
+			}
+			if key == "name" {
+				pairName = s
+			}
+			r, err = e.RedactField(k, s, p, o)
 		default: // an array element or the whole document
 			r, err = e.Redact(s, p, o)
 		}
@@ -329,6 +345,7 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 	out = append(out, privateKeys(text)...)
 	out = append(out, urlPasswords(text)...)
 	out = append(out, jwkMembers(text)...)
+	out = append(out, envPairs(text)...)
 	lower := strings.ToLower(text)
 	for i := range e.rules {
 		out = e.rules[i].apply(text, lower, p, out)

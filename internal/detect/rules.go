@@ -389,6 +389,28 @@ func secretHeavy(text string) []Finding {
 
 var b64ValueRE = re(`^[A-Za-z0-9+/]{8,}={0,2}$`)
 
+// envPairRE is an environment entry as a name/value pair on two lines, as
+// in a Kubernetes container spec: "- name: DB_PASSWORD" then "value: ...".
+var envPairRE = re(`(?m)^[ \t]*-?[ \t]*name:[ \t]*["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*\r?\n[ \t]*value:[ \t]*([^\r\n]*)`)
+
+// envPairs finds the value of a name/value pair whose name is a secret's:
+// the name is the value's key context, as a key is in "NAME=value".
+func envPairs(text string) []Finding {
+	if !strings.Contains(text, "value:") {
+		return nil
+	}
+	var out []Finding
+	for _, m := range envPairRE.FindAllStringSubmatchIndex(text, -1) {
+		name := text[m[2]:m[3]]
+		s, e := trimQuotes(text, m[4], m[5])
+		t, ok := keyType(name)
+		if ok && keyedValueOK(name, text[s:e], s > m[4], t) {
+			out = append(out, Finding{Start: s, End: e, Type: t, Rule: "env-pair", prio: 70})
+		}
+	}
+	return out
+}
+
 // secretHeavyB64 reports whether v, a whole value from a secret-heavy source,
 // is base64 that looks like data: padded, random-looking, or standard base64
 // of text, however plain the text (a password). The data of a Kubernetes
