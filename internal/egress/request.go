@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 )
 
@@ -147,9 +148,13 @@ func (h *handler) checkReal(p *part) *blocked {
 // deRedact replaces the registered markers in p with their values, where the
 // rules allow it.
 func (h *handler) deRedact(p *part) (string, *blocked) {
-	ms := marker.FindAll(p.text)
+	text, blk := h.deRedactB64(p)
+	if blk != nil {
+		return "", blk
+	}
+	ms := marker.FindAll(text)
 	if len(ms) == 0 {
-		return p.text, nil
+		return text, nil
 	}
 	var b strings.Builder
 	last := 0
@@ -171,9 +176,60 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		if !ok {
 			return "", &blocked{reason: "the value can't be placed in this field safely"}
 		}
-		b.WriteString(p.text[last:m.Start])
+		b.WriteString(text[last:m.Start])
 		b.WriteString(val)
 		last = m.End
+	}
+	b.WriteString(text[last:])
+	return b.String(), nil
+}
+
+// deRedactB64 puts real values back into the base64 runs of p whose
+// decoded text holds markers, such as a Kubernetes Secret's data as the
+// sandbox has it: decoded, each marker replaced under the same rules as a
+// marker in clear, and encoded again as the run was.
+func (h *handler) deRedactB64(p *part) (string, *blocked) {
+	if p.esc == escNone {
+		return p.text, nil
+	}
+	var b strings.Builder
+	last := 0
+	for _, r := range detect.B64Runs(p.text) {
+		dec := string(r.Decoded)
+		var db strings.Builder
+		dl, n := 0, 0
+		for _, m := range marker.FindAll(dec) {
+			if !h.e.cfg.Store.Registered(m.ID) {
+				continue
+			}
+			e, ok := h.e.cfg.Store.InScope(m.ID)
+			if !ok || e.Type != m.Type {
+				h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
+				return "", &blocked{reason: "marker not issued in this container"}
+			}
+			v := h.rules.marker(e, h.d.Host, p.pos)
+			h.logDecision("marker in request (base64)", m.ID, e.Type, p.pos, v)
+			if !v.allow {
+				return "", &blocked{reason: v.reason, queue: v.queue, id: m.ID, pos: p.pos}
+			}
+			db.WriteString(dec[dl:m.Start])
+			db.WriteString(e.Value)
+			dl, n = m.End, n+1
+		}
+		if n == 0 {
+			continue
+		}
+		db.WriteString(dec[dl:])
+		val, ok := escape(detect.B64Like(p.text[r.Start:r.End]).EncodeToString([]byte(db.String())), p.esc)
+		if !ok {
+			return "", &blocked{reason: "the value can't be placed in this field safely"}
+		}
+		b.WriteString(p.text[last:r.Start])
+		b.WriteString(val)
+		last = r.End
+	}
+	if last == 0 {
+		return p.text, nil
 	}
 	b.WriteString(p.text[last:])
 	return b.String(), nil
