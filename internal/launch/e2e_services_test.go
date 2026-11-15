@@ -26,42 +26,13 @@ import (
 // REDACTPROXY_E2E_PROXY_IMAGE and REDACTPROXY_E2E_AGENT_BASE name images
 // built beforehand, in place of building them.
 
-// fakeGrafana answers like Grafana's HTTP API for a service account token
-// and a key without a known prefix, and lists a data source whose password
-// is a value the store knows.
-const fakeGrafana = `
-import http.server, json, os
-TOKENS = {os.environ['GRAFANA_TOKEN'], os.environ['GRAFANA_API_KEY']}
-class H(http.server.BaseHTTPRequestHandler):
-    protocol_version = 'HTTP/1.1'
-    def do_GET(self):
-        auth = self.headers.get('Authorization', '')
-        print('AUTH ' + auth, flush=True)
-        if auth[len('Bearer '):] not in TOKENS:
-            return self.send(401, {'message': 'Unauthorized'})
-        if self.path == '/api/search':
-            return self.send(200, [{'uid': 'abc', 'title': 'Payments', 'type': 'dash-db'}])
-        if self.path == '/api/datasources':
-            return self.send(200, [{'name': 'payments-db', 'type': 'postgres', 'url': 'db.test:5432', 'user': 'app',
-                'basicAuthPassword': os.environ['DB_PASSWORD']}])
-        return self.send(404, {'message': 'Not found'})
-    def send(self, code, obj):
-        out = json.dumps(obj).encode()
-        self.send_response(code)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(out)))
-        self.end_headers()
-        self.wfile.write(out)
-    def log_message(self, *a):
-        pass
-http.server.ThreadingHTTPServer(('0.0.0.0', 3000), H).serve_forever()
-`
-
 const (
 	imgPostgres = "pgvector/pgvector:0.8.0-pg15-trixie"
 	imgMongo    = "mongo:7.0"
 	imgMeili    = "getmeili/meilisearch:v1.35.1"
 	imgPython   = "python:3.13-slim"
+	imgGrafana  = "grafana/grafana:12.0.0"
+	imgMSSQL    = "mcr.microsoft.com/mssql/server:2022-latest" // amd64 only: emulated on Apple silicon
 )
 
 func TestServices(t *testing.T) {
@@ -73,7 +44,7 @@ func TestServices(t *testing.T) {
 	_, here, _, _ := runtime.Caller(0)
 	root := filepath.Join(filepath.Dir(here), "..", "..")
 	e := &e2e{t: t, ctx: ctx, dir: t.TempDir()}
-	for _, img := range []string{imgPostgres, imgMongo, imgMeili, imgPython} {
+	for _, img := range []string{imgPostgres, imgMongo, imgMeili, imgPython, imgGrafana, imgMSSQL} {
 		if _, err := e.run(nil, "docker", "image", "inspect", img); err != nil {
 			t.Skipf("image %s is not on this machine; the test pulls nothing", img)
 		}
@@ -91,27 +62,27 @@ func TestServices(t *testing.T) {
 	}
 
 	var (
-		grafanaToken = "glsa_" + testkit.Entropy(32, 5101) + "_" + fmt.Sprintf("%08x", 0x5eed1234)
-		grafanaKey   = testkit.Entropy(40, 5102) // no prefix: only its name says what it is
-		meiliKey     = testkit.Entropy(32, 5103)
-		dbPassword   = "Pg-" + testkit.Entropy(20, 5104)
-		mongoPass    = "Mo-" + testkit.Entropy(20, 5105)
+		grafanaPass = "Gf-" + testkit.Entropy(20, 5101)
+		meiliKey    = testkit.Entropy(32, 5103) // no prefix: only its name says what it is
+		mssqlPass   = "Ms-Aa1" + testkit.Entropy(20, 5106)
+		dbPassword  = "Pg-" + testkit.Entropy(20, 5104)
+		mongoPass   = "Mo-" + testkit.Entropy(20, 5105)
 	)
 	ws := filepath.Join(e.dir, "workspace")
 	os.MkdirAll(ws, 0o755)
 	env := strings.Join([]string{
 		"GRAFANA_URL=http://grafana.test:3000",
-		"GRAFANA_TOKEN=" + grafanaToken,
-		"GRAFANA_API_KEY=" + grafanaKey,
+		"GRAFANA_ADMIN_PASSWORD=" + grafanaPass,
 		"MEILI_URL=http://meili.test:7700",
 		"MEILI_MASTER_KEY=" + meiliKey,
 		"DATABASE_URL=postgres://app:" + dbPassword + "@db.test:5432/app",
 		"MONGO_URL=mongodb://root:" + mongoPass + "@mongo.test:27017/admin",
+		`MSSQL_CONNECTION="Server=mssql.test,1433;Database=master;User Id=sa;Password=` + mssqlPass + `;TrustServerCertificate=True"`,
 	}, "\n") + "\n"
 	os.WriteFile(filepath.Join(ws, ".env"), []byte(env), 0o644)
 	policy := filepath.Join(e.dir, "policy.json")
 	os.WriteFile(policy, []byte(`{"allow":["grafana.test:3000","meili.test:7700","db.test:5432","dbtrust.test:5432",
-		"mongo.test:27017","mongoopen.test:27017"]}`), 0o644)
+		"mongo.test:27017","mongoopen.test:27017","mssql.test:1433"]}`), 0o644)
 
 	stateDir := filepath.Join(e.dir, "state")
 	resolv := filepath.Join(stateDir, resolvFile)
@@ -126,8 +97,11 @@ func TestServices(t *testing.T) {
 	}
 	extra, _ := json.Marshal(map[string]any{"services": map[string]any{
 		"anthropic": map[string]any{"image": imgPython, "command": []string{"python3", "-u", "-c", fakeAnthropic}, "networks": alias("anthropic.test")},
-		"grafana": map[string]any{"image": imgPython, "command": []string{"python3", "-u", "-c", fakeGrafana}, "networks": alias("grafana.test"),
-			"environment": map[string]string{"GRAFANA_TOKEN": grafanaToken, "GRAFANA_API_KEY": grafanaKey, "DB_PASSWORD": dbPassword}},
+		"grafana": map[string]any{"image": imgGrafana, "networks": alias("grafana.test"),
+			"environment": map[string]string{"GF_SECURITY_ADMIN_PASSWORD": grafanaPass, "GF_ANALYTICS_REPORTING_ENABLED": "false",
+				"GF_ANALYTICS_CHECK_FOR_UPDATES": "false", "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES": "false", "GF_PLUGINS_PREINSTALL_DISABLED": "true"}},
+		"mssql": map[string]any{"image": imgMSSQL, "platform": "linux/amd64", "networks": alias("mssql.test"),
+			"environment": map[string]string{"ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": mssqlPass}},
 		"meili": map[string]any{"image": imgMeili, "networks": alias("meili.test"),
 			"environment": map[string]string{"MEILI_MASTER_KEY": meiliKey, "MEILI_NO_ANALYTICS": "true", "MEILI_ENV": "development"}},
 		"db": map[string]any{"image": imgPostgres, "networks": alias("db.test"),
@@ -139,6 +113,7 @@ func TestServices(t *testing.T) {
 		"mongoopen": map[string]any{"image": imgMongo, "networks": alias("mongoopen.test")},
 		"psql":      sidecar(imgPostgres),
 		"mongosh":   sidecar(imgMongo),
+		"sqlcmd":    withPlatform(sidecar(imgMSSQL), "linux/amd64"),
 	}})
 	extraFile := filepath.Join(e.dir, "services.json")
 	os.WriteFile(extraFile, extra, 0o644)
@@ -166,7 +141,7 @@ func TestServices(t *testing.T) {
 	if _, err := Launch(ctx, cfg, Deps{Keychain: keys, Run: Exec, Log: os.Stderr}); err != nil {
 		t.Fatalf("launch: %v", err)
 	}
-	secrets := []string{grafanaToken, grafanaKey, meiliKey, dbPassword, mongoPass}
+	secrets := []string{grafanaPass, meiliKey, dbPassword, mongoPass, mssqlPass}
 
 	// What the agent holds: .env as a marker copy.
 	view, err := e.agent("cat", "/workspace/.env")
@@ -196,26 +171,34 @@ func TestServices(t *testing.T) {
 	}
 
 	t.Run("grafana", func(t *testing.T) {
-		for name, envName := range map[string]string{"service account token": "GRAFANA_TOKEN", "key without a prefix": "GRAFANA_API_KEY"} {
-			out, err := sh(`curl -sS -w '\n%{http_code}' -H "Authorization: Bearer $`+envName+`" "$GRAFANA_URL/api/search"`,
-				func(o string) bool { return strings.HasSuffix(strings.TrimSpace(o), "200") })
-			testkit.Check(t, testkit.Works, err == nil && strings.Contains(out, "Payments") && strings.HasSuffix(strings.TrimSpace(out), "200"),
-				"%s: the API refused the agent's call: %v\n%s\nthe agent holds %s=%q", name, err, out, envName, agentEnv[envName])
-			testkit.AssertNoLeak(t, out, "Grafana's answer", secrets...)
+		// The admin password, as a marker inside Basic auth's base64.
+		basic := `-u "admin:$GRAFANA_ADMIN_PASSWORD" -H 'Content-Type: application/json'`
+		out, err := sh(`curl -sS -w '\n%{http_code}' `+basic+` "$GRAFANA_URL/api/org"`,
+			func(o string) bool { return strings.HasSuffix(strings.TrimSpace(o), "200") })
+		if err != nil || !strings.HasSuffix(strings.TrimSpace(out), "200") {
+			t.Fatalf("Basic auth with the admin password: %v\n%s\nthe agent holds %q", err, out, agentEnv["GRAFANA_ADMIN_PASSWORD"])
 		}
-		// A value the store knows comes back as its marker.
-		out, err := sh(`curl -sS -H "Authorization: Bearer $GRAFANA_TOKEN" "$GRAFANA_URL/api/datasources"`,
-			func(o string) bool { return strings.Contains(o, "payments-db") })
-		if err != nil || !strings.Contains(out, "payments-db") {
-			t.Fatalf("datasources: %v\n%s", err, out)
+		// A service account and its token, made by the agent: the token
+		// comes back as a marker, and the marker works.
+		out, err = sh(`curl -sS `+basic+` -X POST "$GRAFANA_URL/api/serviceaccounts" --data '{"name":"agent","role":"Viewer"}'`,
+			func(o string) bool { return strings.Contains(o, `"id"`) })
+		var account struct{ ID int }
+		if err != nil || json.Unmarshal([]byte(out), &account) != nil || account.ID == 0 {
+			t.Fatalf("service account: %v\n%s", err, out)
 		}
-		testkit.AssertNoLeak(t, out, "the data source list", secrets...)
-		if !marker.Pattern.MatchString(out) {
-			t.Errorf("the password in the data source list is no marker: %s", out)
+		out, err = sh(fmt.Sprintf(`curl -sS `+basic+` -X POST "$GRAFANA_URL/api/serviceaccounts/%d/tokens" --data '{"name":"agent"}'`, account.ID),
+			func(o string) bool { return strings.Contains(o, `"key"`) })
+		var token struct{ Key string }
+		if err != nil || json.Unmarshal([]byte(out), &token) != nil || token.Key == "" {
+			t.Fatalf("token: %v\n%s", err, out)
 		}
-		if seen := e.logs("grafana"); !strings.Contains(seen, "AUTH Bearer "+grafanaToken) || !strings.Contains(seen, "AUTH Bearer "+grafanaKey) {
-			t.Errorf("Grafana didn't get the real credentials")
+		if !marker.Pattern.MatchString(token.Key) {
+			t.Fatalf("the new token reached the agent in clear (%d characters)", len(token.Key))
 		}
+		out, err = sh(`curl -sS -w '\n%{http_code}' -H "Authorization: Bearer `+token.Key+`" "$GRAFANA_URL/api/search"`,
+			func(o string) bool { return strings.HasSuffix(strings.TrimSpace(o), "200") })
+		testkit.Check(t, testkit.Works, err == nil && strings.HasSuffix(strings.TrimSpace(out), "200"),
+			"the token's marker: %v\n%s", err, out)
 	})
 
 	t.Run("meilisearch", func(t *testing.T) {
@@ -245,9 +228,10 @@ func TestServices(t *testing.T) {
 	client := func(service string, args ...string) (string, error) {
 		var out string
 		var err error
-		for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(3 * time.Second) {
+		for deadline := time.Now().Add(4 * time.Minute); time.Now().Before(deadline); time.Sleep(3 * time.Second) {
 			out, err = e.compose(append([]string{"--profile", "clients", "run", "--rm", "--no-deps", "-T", service}, args...)...)
-			if err == nil || strings.Contains(out, "authentication failed") || strings.Contains(out, "Authentication failed") {
+			if err == nil || strings.Contains(out, "authentication failed") || strings.Contains(out, "Authentication failed") ||
+				strings.Contains(out, "Login failed") {
 				break
 			}
 		}
@@ -284,9 +268,30 @@ func TestServices(t *testing.T) {
 			"mongosh with the agent's MONGO_URL: %v: %s", err, strings.TrimSpace(out))
 	})
 
+	t.Run("mssql with the password from .env", func(t *testing.T) {
+		m := regexp.MustCompile(`Password=([^;]+)`).FindStringSubmatch(agentEnv["MSSQL_CONNECTION"])
+		if m == nil || !marker.Pattern.MatchString(m[1]) {
+			t.Fatalf("the agent's connection string: %q", agentEnv["MSSQL_CONNECTION"])
+		}
+		out, err := client("sqlcmd", "/opt/mssql-tools18/bin/sqlcmd", "-S", "mssql.test,1433", "-U", "sa", "-P", m[1], "-C",
+			"-h", "-1", "-Q", "SET NOCOUNT ON; SELECT 'reached ' + SUSER_NAME()")
+		testkit.AssertNoLeak(t, out, "sqlcmd", secrets...)
+		// The server answered: the way there works, the login doesn't.
+		if err != nil && !strings.Contains(out, "Login failed") {
+			t.Fatalf("sqlcmd didn't reach the server: %v\n%s", err, out)
+		}
+		testkit.Check(t, testkit.Wrong, err == nil && strings.Contains(out, "reached sa"),
+			"sqlcmd with the agent's password: %v: %s", err, strings.TrimSpace(lastLine(out)))
+	})
+
 	t.Run("logs hold no values", func(t *testing.T) {
 		testkit.AssertNoLeak(t, e.logs("proxy"), "proxy log", secrets...)
 	})
+}
+
+func withPlatform(svc map[string]any, platform string) map[string]any {
+	svc["platform"] = platform
+	return svc
 }
 
 var hexKey = regexp.MustCompile(`"key":"[0-9a-f]{64}"`)
