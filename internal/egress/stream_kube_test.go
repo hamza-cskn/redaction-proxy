@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bufio"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"strings"
@@ -84,5 +85,28 @@ func TestKubeBearerToken(t *testing.T) {
 	}
 	if r, _ := up.last(t); r.Header.Get("Authorization") != "Bearer "+jwt {
 		t.Errorf("the API server got %q", r.Header.Get("Authorization"))
+	}
+}
+
+// A Secret from the API server is redacted under the secret-heavy profile,
+// as its kubectl output is on the LLM path: its data, base64 under any key,
+// never reaches the sandbox, however plain the value. Other objects keep
+// the default profile.
+func TestKubeSecretResponse(t *testing.T) {
+	weak := base64.StdEncoding.EncodeToString([]byte("letmein-2024"))
+	for _, tc := range []struct {
+		kind   string
+		redact bool
+	}{{"Secret", true}, {"SecretList", true}, {"ConfigMap", false}} {
+		w := newWorld(t, allowAll, nil)
+		body := `{"apiVersion":"v1","kind":"` + tc.kind + `","metadata":{"name":"db"},"data":{"conn":"` + weak + `"}}`
+		up := w.serve(true, jsonHandler(body))
+		resp, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), nil)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%v %v", resp, err)
+		}
+		if strings.Contains(got, weak) == tc.redact {
+			t.Errorf("%s: %s", tc.kind, got)
+		}
 	}
 }
