@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -170,6 +171,11 @@ func (s *Server) command(ctx context.Context, dir string, args []string) *exec.C
 		argv = append(argv, "-c", "user.email="+s.cfg.UserEmail)
 	}
 	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], args...)...)
+	// Cancelled (the shim gave up, or the timeout), git gets SIGTERM and
+	// removes its lock files; a kill would leave .git/index.lock behind,
+	// where the agent can't remove it.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 10 * time.Second
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "LC_ALL=C.UTF-8",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
