@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"math/rand"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/store"
@@ -334,5 +336,39 @@ func TestRunIgnoresEmbeddedRepositories(t *testing.T) {
 		if r := s.git(t, root, "status", "--short"); r.Code != 0 {
 			t.Fatalf("status after unstaging: %+v", r)
 		}
+	}
+}
+
+// An agent that gives up on a git command (its tool's timeout, Ctrl-C)
+// closes the shim's connection, and the command is cancelled. Git must get
+// the chance to remove its lock: the agent can't, .git is hidden from it,
+// and every later add or commit would fail on the stale index.lock.
+func TestRunCancelledLeavesNoLock(t *testing.T) {
+	s, root, _ := repo(t)
+	big := make([]byte, 96<<20)
+	rand.New(rand.NewSource(1)).Read(big)
+	if err := os.WriteFile(filepath.Join(root, "big.bin"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(root, ".git", "index.lock")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan Reply)
+	go func() { done <- s.Run(ctx, Call{Args: []string{"add", "big.bin"}, Dir: root}) }()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, err := os.Stat(lock); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("git add never took the index lock: %+v", <-done)
+		}
+	}
+	cancel()
+	<-done
+	if _, err := os.Stat(lock); err == nil {
+		t.Fatal("a cancelled git add left .git/index.lock behind")
+	}
+	if r := s.git(t, root, "add", "README.md"); r.Code != 0 {
+		t.Fatalf("git add after the cancelled one: %+v", r)
 	}
 }
