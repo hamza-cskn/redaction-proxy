@@ -24,9 +24,9 @@ var kubeSecretRE = regexp.MustCompile(`"kind"\s*:\s*"(?:Secret|SecretList|List)"
 
 const lastApplied = "kubectl.kubernetes.io/last-applied-configuration"
 
-// redactKubeSecrets redacts the Secrets in body, a JSON response, and
-// returns it encoded again; a body that holds none, or isn't JSON, comes
-// back as it is.
+// redactKubeSecrets redacts the Secrets in body, a JSON response or watch
+// event, and returns it encoded again; a body that holds none, or isn't
+// JSON, comes back as it is.
 func (h *handler) redactKubeSecrets(body []byte, o store.Origin) ([]byte, error) {
 	if !kubeSecretRE.Match(body) {
 		return body, nil
@@ -39,39 +39,84 @@ func (h *handler) redactKubeSecrets(body []byte, o store.Origin) ([]byte, error)
 	if !ok {
 		return body, nil
 	}
-	switch kind := obj.String("kind"); kind {
-	case "Secret":
-		if obj, err = h.secretObject(obj, o); err != nil {
-			return nil, err
-		}
-	case "SecretList", "List":
-		items, _ := obj.Get("items")
-		arr, ok := items.(jsontree.Array)
-		if !ok {
-			return body, nil
-		}
-		out := make(jsontree.Array, len(arr))
-		secrets := 0
-		for i, it := range arr {
-			out[i] = it
-			item, ok := it.(jsontree.Object)
-			// A SecretList's items carry no kind; a List's say what they are.
-			if !ok || (kind == "List" && item.String("kind") != "Secret") {
-				continue
-			}
-			if out[i], err = h.secretObject(item, o); err != nil {
-				return nil, err
-			}
-			secrets++
-		}
-		if secrets == 0 {
-			return body, nil
-		}
-		obj = obj.With("items", out)
-	default:
-		return body, nil
+	obj, changed, err := h.kubeObject(obj, o)
+	if err != nil || !changed {
+		return body, err
 	}
 	return jsontree.Encode(obj)
+}
+
+// kubeObject redacts the Secrets in obj: a Secret, a list of them (a
+// SecretList's items carry no kind, a List's say what they are), a Table
+// whose rows carry their objects (kubectl get --sort-by), or a watch
+// event's object. It reports whether it changed anything.
+func (h *handler) kubeObject(obj jsontree.Object, o store.Origin) (jsontree.Object, bool, error) {
+	kind := obj.String("kind")
+	switch kind {
+	case "Secret":
+		out, err := h.secretObject(obj, o)
+		return out, err == nil, err
+	case "SecretList", "List":
+		return h.kubeItems(obj, "items", "", func(item jsontree.Object) (jsontree.Object, bool, error) {
+			if kind == "SecretList" {
+				out, err := h.secretObject(item, o)
+				return out, err == nil, err
+			}
+			return h.kubeObject(item, o)
+		})
+	case "Table":
+		return h.kubeItems(obj, "rows", "object", func(row jsontree.Object) (jsontree.Object, bool, error) {
+			return h.kubeObject(row, o)
+		})
+	}
+	if inner := obj.Object("object"); inner != nil && obj.String("type") != "" {
+		inner, changed, err := h.kubeObject(inner, o)
+		if err != nil || !changed {
+			return obj, false, err
+		}
+		return obj.With("object", inner), true, nil
+	}
+	return obj, false, nil
+}
+
+// kubeItems applies f to each object in obj's array member key, or to the
+// member field of each, if field isn't empty.
+func (h *handler) kubeItems(obj jsontree.Object, key, field string, f func(jsontree.Object) (jsontree.Object, bool, error)) (jsontree.Object, bool, error) {
+	v, _ := obj.Get(key)
+	arr, ok := v.(jsontree.Array)
+	if !ok {
+		return obj, false, nil
+	}
+	out := make(jsontree.Array, len(arr))
+	changed := false
+	for i, it := range arr {
+		out[i] = it
+		item, ok := it.(jsontree.Object)
+		if !ok {
+			continue
+		}
+		target := item
+		if field != "" {
+			if target = item.Object(field); target == nil {
+				continue
+			}
+		}
+		res, c, err := f(target)
+		if err != nil {
+			return nil, false, err
+		}
+		if !c {
+			continue
+		}
+		if field != "" {
+			res = item.With(field, res)
+		}
+		out[i], changed = res, true
+	}
+	if !changed {
+		return obj, false, nil
+	}
+	return obj.With(key, out), true, nil
 }
 
 // secretObject redacts one Secret's data and its last applied configuration.
