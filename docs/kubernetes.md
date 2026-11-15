@@ -113,9 +113,12 @@ pairs), `internal/store/standin.go` and `internal/egress/clientcert.go`.
 - **Against a live cluster** (Docker Desktop, client certificate auth):
   `get nodes`, `get pods -A`, `auth whoami`.
 - **Through the proxy in tests:** watches (`get -w`, `rollout status`,
-  `wait`) and followed logs (`logs -f`), which go on as they come, one
-  line at a time; Secret reads; `describe`'s protobuf fallback; token
-  kubeconfigs; server-side apply bodies (`application/apply-patch+yaml`).
+  `wait`) and followed logs (`logs -f`), which go on as they come, each
+  line redacted like a whole response (Secret structure, JSON keys) with
+  headers sent at once; Secret reads, Tables carrying objects, large
+  Secret lists and a Secret read and applied back; `describe`'s protobuf
+  fallback; token kubeconfigs; server-side apply bodies
+  (`application/apply-patch+yaml`).
 - **Not yet run against a live cluster:** writes (`apply`, `create`,
   `patch`, `delete`, `scale`). They go through the same inspected path,
   request bodies included.
@@ -137,10 +140,11 @@ pairs), `internal/store/standin.go` and `internal/egress/clientcert.go`.
   tell them apart.
 - **`tls-server-name`** in a kubeconfig is refused: the name kubectl
   sends must be the one it resolved.
-- **Markers inside base64** in a request (a Secret's `data`, built by
-  `kubectl create secret --from-literal=<marker>`) are not put back: the
-  cluster stores the marker. A marker in `stringData` is put back, as in
-  any request body.
+- **A Secret's data in the sandbox is base64 of a marker**, and a marker
+  inside base64 in a request is put back like one in clear, so `kubectl
+  apply` of a scrubbed manifest, or `get -o yaml | apply`, stores the real
+  data. A value that decodes to binary stays a marker in clear in the
+  sandbox, and a typed client can't decode that key.
 - **A manifest holding a value the store knows** in real form (a
   repository secret, an internal hostname) is blocked on its way to the
   cluster and queued for approval (§9).
@@ -149,8 +153,8 @@ pairs), `internal/store/standin.go` and `internal/egress/clientcert.go`.
 - **Helm's releases** are Secrets helm must read back, so their data, the
   chart's values included, reaches the sandbox; `helm get values` and the
   like are redacted on their way to the model.
-- **A watch of Secrets** (`kubectl get secret -w -o yaml`) is redacted
-  line by line as text, not by the Secret's structure.
+- **A Secret or SecretList over 64 MiB** is cut off rather than passed
+  through unredacted; ask for it in smaller pages (`--chunk-size`).
 - **Paranoid mode** doesn't bind a kubeconfig's token to the API server:
   its first use waits for approval.
 - **A value keeps the type of its first registration.** A store from
