@@ -198,8 +198,12 @@ func TestEndToEnd(t *testing.T) {
 	root := filepath.Join(filepath.Dir(here), "..", "..")
 	e := &e2e{t: t, ctx: ctx, dir: t.TempDir()}
 
-	const proxyImage = "redactproxy-proxy:e2e"
-	e.must("docker", "build", "-q", "-t", proxyImage, root)
+	// An image built beforehand (offline, for example) skips the build.
+	proxyImage := os.Getenv("REDACTPROXY_E2E_PROXY_IMAGE")
+	if proxyImage == "" {
+		proxyImage = "redactproxy-proxy:e2e"
+		e.must("docker", "build", "-q", "-t", proxyImage, root)
+	}
 	// The agent's base image: a small one, or the Claude Code image from
 	// make images (REDACTPROXY_E2E_AGENT_BASE=redactproxy-agent-base:latest).
 	agentBase := os.Getenv("REDACTPROXY_E2E_AGENT_BASE")
