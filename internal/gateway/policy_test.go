@@ -142,3 +142,25 @@ func TestLoadPolicy(t *testing.T) {
 		}
 	}
 }
+
+// deploy/default-policy.json, the policy to start from: package
+// registries only, so installs work and nothing else is reachable.
+func TestDefaultPolicyFile(t *testing.T) {
+	p, err := LoadPolicy("../../deploy/default-policy.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "index.crates.io", "services.gradle.org"} {
+		if !p.Allowed(host, 443) {
+			t.Errorf("%s is not allowed", host)
+		}
+		if !p.Registry(host) {
+			t.Errorf("%s is no public registry for the gateway", host)
+		}
+	}
+	for _, host := range []string{"github.com", "example.com", "api.anthropic.com"} {
+		if p.Allowed(host, 443) {
+			t.Errorf("%s is allowed", host)
+		}
+	}
+}
