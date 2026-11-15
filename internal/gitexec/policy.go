@@ -148,7 +148,11 @@ func Check(argv []string) (Request, error) {
 			// The proxy sets its own, so those are dropped; no setting of
 			// the agent's reaches git.
 			i++
-			if key, _, _ := strings.Cut(argv[i], "="); !slices.Contains(dropped, key) && !strings.HasPrefix(key, "hook.") {
+			// Git reads a key's section and name in any case: Go's build
+			// spells it log.showsignature.
+			key, _, _ := strings.Cut(argv[i], "=")
+			if !slices.ContainsFunc(dropped, func(d string) bool { return strings.EqualFold(d, key) }) &&
+				!strings.HasPrefix(strings.ToLower(key), "hook.") {
 				return req, fmt.Errorf("option -c %s is not available in this sandbox", key)
 			}
 		case a == "-C" && i+1 < len(argv):
