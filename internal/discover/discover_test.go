@@ -82,3 +82,22 @@ func TestKube(t *testing.T) {
 		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// File names reach the agent as they are: only a warning can help.
+func TestNames(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{"invoices/ahmet.yilmaz@example.com.pdf", "backups/db-10.0.3.7.sql", "kyc/12345678901.png",
+		"src/main.go", "docs/v1.2.3-notes.md", "node_modules/x/a@b.co.js"} {
+		p := filepath.Join(root, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, nil, 0o600)
+	}
+	got, err := Names(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"backups/db-10.0.3.7.sql", "invoices/ahmet.yilmaz@example.com.pdf", "kyc/12345678901.png"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
