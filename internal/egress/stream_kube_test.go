@@ -110,3 +110,25 @@ func TestKubeSecretResponse(t *testing.T) {
 		}
 	}
 }
+
+// kubectl apply --server-side sends YAML as application/apply-patch+yaml:
+// a body the proxy reads as text, so a marker in stringData is put back
+// like in any other text body.
+func TestKubeServerSideApplyBody(t *testing.T) {
+	w := newWorld(t, allowAll, nil)
+	token := testkit.GitHub(91)
+	mk, err := w.store.Register(token, marker.Token, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := w.serve(true, jsonHandler(`{"kind":"Secret"}`))
+	body := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: api\nstringData:\n  token: " + mk + "\n"
+	resp, reply, err := w.do(http.MethodPatch, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/api?fieldManager=kubectl"),
+		map[string]string{"Content-Type": "application/apply-patch+yaml"}, body)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %s %v", resp.StatusCode, reply, err)
+	}
+	if _, got := up.last(t); !strings.Contains(got, "token: "+token+"\n") {
+		t.Errorf("the API server got:\n%s", got)
+	}
+}
