@@ -322,8 +322,10 @@ func withSystemNote(req jsontree.Object) jsontree.Object {
 // Provenance (D-72): each tool_result is linked to the tool_use that
 // produced it, and the tool call decides the detection profile.
 var (
-	secretCmd     = regexp.MustCompile(`(?i)(?:^|[\s;&|(])(?:printenv|env|set)(?:\s|$)|\bcat\s+[^|;&]*(?:\.env|credentials|secret|\.pem|\.key|\.netrc|\.pgpass|\.npmrc|\.pypirc|id_rsa|id_ed25519)|\b(?:kubectl|oc)\b[^|;&\n]*\b(?:get|describe|edit|create)\b[^|;&\n]*\bsecrets?\b|\bhelm\s+(?:get\s+(?:values|manifest|all)|template)\b|\bdocker\s+inspect\b|\baws\s+configure\s+(?:get|export-credentials)\b|\bgcloud\s+auth\s+print-|\bgh\s+auth\s+token\b|\bvault\s+(?:read|kv\s+get)\b`)
-	authorshipCmd = regexp.MustCompile(`(?i)\bgit\s+(?:log|blame|show|shortlog|annotate)\b`)
+	secretCmd = regexp.MustCompile(`(?i)(?:^|[\s;&|(])(?:printenv|env|set)(?:\s|$)|\bcat\s+[^|;&]*(?:\.env|credentials|secret|\.pem|\.key|\.netrc|\.pgpass|\.npmrc|\.pypirc|id_rsa|id_ed25519)|\b(?:kubectl|oc)\b[^|;&\n]*\b(?:get|describe|edit|create)\b[^|;&\n]*\bsecrets?\b|\bhelm\b[^|;&\n]*\b(?:get\s+(?:values|manifest|all|hooks|notes)|template)\b|\bhelm\b[^|;&\n]*\b(?:install|upgrade)\b[^|;&\n]*--dry-run|\bdocker\s+inspect\b|\baws\s+configure\s+(?:get|export-credentials)\b|\bgcloud\s+auth\s+print-|\bgh\s+auth\s+token\b|\bvault\s+(?:read|kv\s+get)\b`)
+	// The authorship profile leaves every email as it is: only for a git
+	// command on its own, never one chained to or piped into another.
+	authorshipCmd = regexp.MustCompile(`(?i)^\s*git\s+(?:-C\s+\S+\s+)?(?:log|blame|show|shortlog|annotate)\b[^;&|\n]*$`)
 	secretFile    = regexp.MustCompile(`(?i)(?:^|/)(?:\.env(?:\.[\w.-]+)?|[^/]*credentials[^/]*|[^/]*secrets?[^/]*|\.netrc|\.pgpass|\.npmrc|\.pypirc|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.(?:pem|key|p12|pfx|jks|keystore))$`)
 )
 
