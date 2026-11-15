@@ -222,8 +222,11 @@ func TestEndToEnd(t *testing.T) {
 	tracked := testkit.GitHub(4345)
 	os.MkdirAll(filepath.Join(ws, "config"), 0o755)
 	os.WriteFile(filepath.Join(ws, "config", "secrets.yaml"), []byte("token: "+tracked+"\n"), 0o644)
+	// A Go program: go build stamps it with the revision, through git.
+	os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module e2e\n\ngo 1.22\n"), 0o644)
+	os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644)
 	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"config", "user.name", "E2E Host"}, {"config", "user.email", "host@example.com"},
-		{"add", "README.md", "config"}, {"commit", "-q", "-m", "init"}} {
+		{"add", "README.md", "config", "go.mod", "main.go"}, {"commit", "-q", "-m", "init"}} {
 		e.must("git", append([]string{"-C", ws}, args...)...)
 	}
 	_, sshKey, _ := ed25519.GenerateKey(rand.Reader)
@@ -372,6 +375,15 @@ func TestEndToEnd(t *testing.T) {
 		// For git the file is unchanged: it runs on the real one.
 		if out, err := e.agent("git", "status", "--porcelain", "--untracked-files=no"); err != nil || out != "" {
 			t.Fatalf("git status: %q (%v)", out, err)
+		}
+		// go build asks git for the revision (VCS stamping), in the
+		// spelling git -c log.showsignature=false log -1.
+		if _, err := e.agent("sh", "-c", "command -v go"); err == nil {
+			head := strings.TrimSpace(e.must("git", "-C", ws, "rev-parse", "HEAD"))
+			out, err := e.agent("sh", "-c", "cd /workspace && GOTOOLCHAIN=local GOFLAGS= go build -o /tmp/e2e . && go version -m /tmp/e2e")
+			if err != nil || !strings.Contains(out, "vcs.revision="+head) {
+				t.Fatalf("go build in the workspace: %v\n%s", err, out)
+			}
 		}
 		if out, err := e.agent("sh", "-c", "echo more >> README.md && git add README.md && git commit -q -m 'from the agent' && git log -1 --format='%an|%s'"); err != nil || strings.TrimSpace(out) != "E2E Host|from the agent" {
 			t.Fatalf("commit: %q (%v)", out, err)
