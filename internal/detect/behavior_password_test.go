@@ -91,8 +91,8 @@ func TestBehaviorPwSyntax(t *testing.T) {
 		r("kubernetes stringData", "kind: Secret\nstringData:\n  password: "+v),
 		tokRedact("kubernetes data in base64", "kind: Secret\ndata:\n  password: "+b64v, b64v, marker.Password).gapped(testkit.Wrong),
 		// The name and the value are on two lines.
-		r("kubernetes env name and value", "env:\n  - name: DB_PASSWORD\n    value: "+v).gapped(testkit.Leak),
-		r("kubernetes env name and quoted value", "env:\n  - name: DB_PASSWORD\n    value: \""+v+"\"").gapped(testkit.Leak),
+		r("kubernetes env name and value", "env:\n  - name: DB_PASSWORD\n    value: "+v),
+		r("kubernetes env name and quoted value", "env:\n  - name: DB_PASSWORD\n    value: \""+v+"\""),
 		r("helm --set", "helm install db chart --set auth.password="+v),
 		r("terraform attribute", `  password = "`+v+`"`),
 		r("terraform tfvars", `db_password = "`+v+`"`),
@@ -545,7 +545,7 @@ func TestBehaviorPwJSON(t *testing.T) {
 		r("array under a plural key", `{"passwords":["`+v+`","`+v2+`"]}`).gapped(testkit.Leak),
 		r("array under the singular key", `{"password":["`+v+`"]}`).gapped(testkit.Leak),
 		r("object under a secret key", `{"secrets":{"database":"`+v+`"}}`).gapped(testkit.Leak),
-		r("name and value members", `{"name":"DB_PASSWORD","value":"`+v+`"}`).gapped(testkit.Leak),
+		r("name and value members", `{"name":"DB_PASSWORD","value":"`+v+`"}`),
 		r("key and value members", `[{"key":"password","value":"`+v+`"}]`).gapped(testkit.Leak),
 		r("pair in an array", `[["password","`+v+`"]]`).gapped(testkit.Leak),
 		// A JSON number is not a string, so no rule sees it with its key.
