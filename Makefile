@@ -1,4 +1,4 @@
-.PHONY: build test test-linux e2e images secrets up up-real down logs try demo agent
+.PHONY: build test test-linux e2e e2e-services images secrets up up-real down logs try demo agent
 
 build:
 	go build -o bin/redactproxy ./cmd/redactproxy
@@ -22,6 +22,12 @@ test-linux:
 # Claude Code (make images first).
 e2e:
 	REDACTPROXY_E2E=1 go test -count=1 -timeout 25m -run TestEndToEnd -v ./internal/launch/
+
+# Services the agent reaches with credentials it holds as markers: a
+# Grafana-like API, Meilisearch, PostgreSQL and MongoDB. Uses local images
+# only and skips when one is missing.
+e2e-services:
+	REDACTPROXY_E2E=1 go test -count=1 -timeout 20m -run TestServices -v ./internal/launch/
 
 # The images "redactproxy launch" uses by default.
 images:
