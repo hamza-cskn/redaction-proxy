@@ -371,6 +371,14 @@ func secretHeavy(text string) []Finding {
 			}
 			continue
 		}
+		// A connection string (Server=…;Password=…) keeps where to
+		// connect; its password or key alone is redacted.
+		if spans := connSecrets(v); !ok && len(spans) > 0 {
+			for _, sp := range spans {
+				out = append(out, Finding{Start: s + sp.start, End: s + sp.end, Type: sp.typ, Rule: "secret-heavy-conn", prio: 65})
+			}
+			continue
+		}
 		if !ok && (secretish.MatchString(key) ||
 			(len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5)) {
 			t, ok = marker.Token, true
@@ -382,6 +390,50 @@ func secretHeavy(text string) []Finding {
 	for _, m := range yamlDataRE.FindAllStringSubmatchIndex(text, -1) {
 		if secretHeavyB64(text[m[2]:m[3]]) {
 			out = append(out, Finding{Start: m[2], End: m[3], Type: marker.Token, Rule: "secret-heavy-yaml", prio: 65})
+		}
+	}
+	return out
+}
+
+// connPairRE is one "name=value" of an ADO.NET or Azure connection
+// string; a value may be quoted.
+var connPairRE = re(`(?:^|;)\s*([A-Za-z][A-Za-z0-9 _]*?)\s*=\s*('[^']*'|"[^"]*"|[^;]*)`)
+
+type connSpan struct {
+	start, end int
+	typ        marker.Type
+}
+
+// connSecrets returns the spans of the password and key values of v when
+// v is a connection string: two or more name=value pairs separated by
+// semicolons, one of them a password or key. Otherwise it returns nil.
+func connSecrets(v string) []connSpan {
+	if strings.Count(v, ";") == 0 || strings.Contains(v, "\n") {
+		return nil
+	}
+	ms := connPairRE.FindAllStringSubmatchIndex(v, -1)
+	if len(ms) < 2 {
+		return nil
+	}
+	var out []connSpan
+	for _, m := range ms {
+		name := strings.ToLower(strings.ReplaceAll(v[m[2]:m[3]], " ", ""))
+		start, end := m[4], m[5]
+		if end-start >= 2 && (v[start] == '\'' || v[start] == '"') {
+			start, end = start+1, end-1
+		}
+		var t marker.Type
+		switch {
+		case strings.HasSuffix(name, "password") || name == "pwd" || name == "pass":
+			t = marker.Password
+		case strings.HasSuffix(name, "key") || strings.HasSuffix(name, "secret") || strings.HasSuffix(name, "token") ||
+			strings.HasSuffix(name, "signature"):
+			t = marker.APIKey
+		default:
+			continue
+		}
+		if end > start {
+			out = append(out, connSpan{start, end, t})
 		}
 	}
 	return out
