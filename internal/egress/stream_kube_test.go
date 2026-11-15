@@ -3,8 +3,10 @@ package egress
 import (
 	"bufio"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -88,26 +90,67 @@ func TestKubeBearerToken(t *testing.T) {
 	}
 }
 
-// A Secret from the API server is redacted under the secret-heavy profile,
-// as its kubectl output is on the LLM path: its data, base64 under any key,
-// never reaches the sandbox, however plain the value. Other objects keep
-// the default profile.
+// A Secret from the API server never brings its data into the sandbox:
+// each data value becomes base64 of a marker, so a typed client (kubectl
+// describe, a controller) still decodes it, and the last applied
+// configuration kubectl keeps in an annotation stays JSON with its data
+// and stringData redacted. Helm's releases, which helm must read back,
+// and other objects are redacted as any response.
 func TestKubeSecretResponse(t *testing.T) {
 	weak := base64.StdEncoding.EncodeToString([]byte("letmein-2024"))
+	applied := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"stringData":{"conn":"plain-conn-2024"}}` + "\n"
+	secret := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db","annotations":{"kubectl.kubernetes.io/last-applied-configuration":` +
+		strconv.Quote(applied) + `}},"type":"Opaque","data":{"conn":"` + weak + `"}}`
+	listItem := `{"metadata":{"name":"db"},"type":"Opaque","data":{"conn":"` + weak + `"}}`
+	release := base64.StdEncoding.EncodeToString([]byte(testkit.Entropy(600, 5)))
 	for _, tc := range []struct {
-		kind   string
-		redact bool
-	}{{"Secret", true}, {"SecretList", true}, {"ConfigMap", false}} {
-		w := newWorld(t, allowAll, nil)
-		body := `{"apiVersion":"v1","kind":"` + tc.kind + `","metadata":{"name":"db"},"data":{"conn":"` + weak + `"}}`
-		up := w.serve(true, jsonHandler(body))
-		resp, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), nil)
-		if err != nil || resp.StatusCode != 200 {
-			t.Fatalf("%v %v", resp, err)
-		}
-		if strings.Contains(got, weak) == tc.redact {
-			t.Errorf("%s: %s", tc.kind, got)
-		}
+		name, body string
+		check      func(t *testing.T, got string)
+	}{
+		{"secret", secret, func(t *testing.T, got string) {
+			var s struct {
+				Metadata struct {
+					Annotations map[string]string `json:"annotations"`
+				} `json:"metadata"`
+				Data map[string]string `json:"data"`
+			}
+			if err := json.Unmarshal([]byte(got), &s); err != nil {
+				t.Fatalf("not JSON: %v\n%s", err, got)
+			}
+			dec, err := base64.StdEncoding.DecodeString(s.Data["conn"])
+			if err != nil || len(marker.FindAll(string(dec))) != 1 {
+				t.Errorf("data value %q: want base64 of a marker", s.Data["conn"])
+			}
+			last := s.Metadata.Annotations["kubectl.kubernetes.io/last-applied-configuration"]
+			if !json.Valid([]byte(last)) || strings.Contains(last, "plain-conn-2024") || len(marker.FindAll(last)) != 1 {
+				t.Errorf("last applied configuration: %q", last)
+			}
+		}},
+		{"secret list", `{"apiVersion":"v1","kind":"SecretList","metadata":{},"items":[` + listItem + `]}`, func(t *testing.T, got string) {
+			if strings.Contains(got, weak) || !strings.Contains(got, `"data":{"conn":"X19y`) {
+				t.Errorf("list item: %s", got)
+			}
+		}},
+		{"helm release", `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"sh.helm.release.v1.web.v1"},"type":"helm.sh/release.v1","data":{"release":"` + release + `"}}`, func(t *testing.T, got string) {
+			if !strings.Contains(got, release) {
+				t.Errorf("helm's release data was changed: helm couldn't read it back")
+			}
+		}},
+		{"configmap", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"db"},"data":{"conn":"` + weak + `"}}`, func(t *testing.T, got string) {
+			if !strings.Contains(got, weak) {
+				t.Errorf("configmap: %s", got)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t, allowAll, nil)
+			up := w.serve(true, jsonHandler(tc.body))
+			resp, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), nil)
+			if err != nil || resp.StatusCode != 200 {
+				t.Fatalf("%v %v", resp, err)
+			}
+			tc.check(t, got)
+		})
 	}
 }
 

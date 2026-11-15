@@ -6,7 +6,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -163,16 +162,6 @@ func trimPartialRune(b []byte) []byte {
 	return b
 }
 
-// kubeSecretRE finds a Kubernetes Secret or SecretList as the API server
-// returns it in JSON.
-var kubeSecretRE = regexp.MustCompile(`"kind"\s*:\s*"Secret(?:List)?"`)
-
-// kubeSecret reports whether a body holds a Kubernetes Secret: its data is
-// redacted under the secret-heavy profile, as kubectl get secret's output is
-// on the LLM path (D-72), so a plain password under any key never reaches
-// the sandbox either.
-func kubeSecret(body []byte) bool { return kubeSecretRE.Match(body) }
-
 // kubeStream reports whether a response is a Kubernetes stream that never
 // ends: a watch (kubectl get -w, rollout status, wait), by its type or by
 // the request, or a followed log (kubectl logs -f). Each line goes on as it
@@ -207,11 +196,10 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return err
 		}
 		if len(buf) <= e.cfg.BufferLimit {
-			profile := detect.ProfileDefault
-			if kubeSecret(buf) {
-				profile = detect.ProfileSecretHeavy
+			if buf, err = h.redactKubeSecrets(buf, o); err != nil {
+				return err
 			}
-			res, err := e.cfg.Engine.Redact(string(buf), profile, o)
+			res, err := e.cfg.Engine.Redact(string(buf), detect.ProfileDefault, o)
 			if err != nil {
 				return err
 			}
