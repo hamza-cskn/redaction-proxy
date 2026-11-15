@@ -143,7 +143,7 @@ func isText(contentType string, head []byte) bool {
 	switch {
 	case strings.HasPrefix(mt, "text/"), mt == "application/json", strings.HasSuffix(mt, "+json"),
 		mt == "application/xml", strings.HasSuffix(mt, "+xml"), mt == "application/javascript",
-		mt == "application/x-www-form-urlencoded", mt == "application/yaml", mt == "application/x-yaml",
+		mt == "application/x-www-form-urlencoded", mt == "application/yaml", mt == "application/x-yaml", strings.HasSuffix(mt, "+yaml"),
 		mt == "application/x-ndjson", mt == "application/graphql-response+json":
 		return true
 	case mt == "" || mt == "application/octet-stream":
