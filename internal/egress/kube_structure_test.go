@@ -27,15 +27,35 @@ func openStream(t *testing.T, w *world, path, contentType string, lines ...strin
 		}
 		<-done
 	})
-	// Cleanups run last first: the stream ends before the server closes,
-	// which waits for its requests.
-	t.Cleanup(func() { close(done) })
 	resp, err := w.client.Get(endpoint("https", "k8s.test", up, path))
 	if err != nil {
+		close(done)
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { resp.Body.Close() })
-	return bufio.NewReader(resp.Body)
+	br := bufio.NewReader(resp.Body)
+	// Cleanups run last first: before the server closes, which waits for
+	// its requests, and before the test's directory goes, the stream ends
+	// and is read to its end, which comes after the proxy is done with the
+	// store.
+	t.Cleanup(func() {
+		close(done)
+		drain(br)
+		resp.Body.Close()
+	})
+	return br
+}
+
+// drain reads r to its end, for a few seconds at most.
+func drain(r io.Reader) {
+	ended := make(chan struct{})
+	go func() {
+		io.Copy(io.Discard, r)
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+	}
 }
 
 func readLine(t *testing.T, br *bufio.Reader) string {
@@ -97,7 +117,6 @@ func TestKubeFollowedLogPEM(t *testing.T) {
 func TestKubeStreamHeadersAtOnce(t *testing.T) {
 	w := newWorld(t, allowAll, nil)
 	done := make(chan struct{})
-	defer close(done)
 	up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
 		rw.Header().Set("Content-Type", "application/json;stream=watch")
 		rw.(http.Flusher).Flush()
@@ -119,8 +138,11 @@ func TestKubeStreamHeadersAtOnce(t *testing.T) {
 		if r.err != nil {
 			t.Fatal(r.err)
 		}
+		close(done)
+		drain(r.resp.Body)
 		r.resp.Body.Close()
 	case <-time.After(2 * time.Second):
+		close(done)
 		t.Fatal("no headers while the watch had no event yet")
 	}
 }
