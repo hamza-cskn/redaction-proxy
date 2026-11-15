@@ -2,11 +2,14 @@ package egress
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"redactproxy/internal/detect"
@@ -39,20 +42,21 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	ct := resp.Header.Get("Content-Type")
 	lines := kubeStream(ct, resp.Request)
 	var head []byte
-	if lines {
-		// A stream that never ends may never fill 512 bytes: what came first
-		// is enough to tell text.
-		br.Peek(1)
-		head, _ = br.Peek(min(br.Buffered(), 512))
-	} else {
+	if !lines {
 		head, _ = br.Peek(512)
 	}
 	var err error
 	switch {
+	case lines:
+		// A stream that never ends: its headers go out at once, its lines as
+		// they come.
+		w.Header().Del("Content-Length")
+		w.WriteHeader(resp.StatusCode)
+		err = h.relayLines(w, br, o)
 	case isText(ct, head):
 		w.Header().Del("Content-Length") // redacting may change the length
 		w.WriteHeader(resp.StatusCode)
-		err = h.relayText(w, br, o, ct, lines)
+		err = h.relayText(w, br, o, ct)
 	case isArchive(ct, head) && !e.cfg.Policy.Registry(h.d.Host):
 		err = h.relayArchive(w, resp, br)
 	default:
@@ -163,31 +167,110 @@ func trimPartialRune(b []byte) []byte {
 }
 
 // kubeStream reports whether a response is a Kubernetes stream that never
-// ends: a watch (kubectl get -w, rollout status, wait), by its type or by
-// the request, or a followed log (kubectl logs -f). Each line goes on as it
-// comes.
+// ends, by what the server answered as much as by what was asked: a watch
+// (kubectl get -w, rollout status, wait) is JSON marked stream=watch, or
+// JSON to a watch request; a followed log (kubectl logs -f) is plain text
+// to a follow request.
 func kubeStream(contentType string, req *http.Request) bool {
-	if _, params, err := mime.ParseMediaType(contentType); err == nil && params["stream"] == "watch" {
+	mt, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return false
+	}
+	if params["stream"] == "watch" {
 		return true
 	}
 	if req == nil {
 		return false
 	}
-	q := req.URL.Query()
-	for _, k := range []string{"watch", "follow"} {
-		if v := q.Get(k); v == "1" || v == "true" {
-			return true
-		}
+	asked := func(k string) bool { v := req.URL.Query().Get(k); return v == "1" || v == "true" }
+	switch {
+	case mt == "text/plain":
+		return asked("follow")
+	case mt == "application/json" || strings.HasSuffix(mt, "+json"):
+		return asked("watch")
 	}
 	return false
 }
 
-// relayText redacts a text body: as a whole when it fits the buffer, so
-// JSON keys give context (D-59), otherwise as a stream. lines: a stream of
-// lines that go on as they come (kubeStream).
-func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, contentType string, lines bool) error {
+// secretListRE finds a Secret or SecretList at the start of a JSON body:
+// the API server writes kind first.
+var secretListRE = regexp.MustCompile(`^\s*\{\s*"kind"\s*:\s*"Secret(?:List)?"`)
+
+// secretListLimit bounds a Kubernetes Secret or SecretList buffered whole
+// to be redacted by its structure, past the text buffer.
+const secretListLimit = 64 << 20
+
+// relayLines redacts a stream of lines, such as a Kubernetes watch's events
+// or a followed log, line by line as each line comes, the way a whole body
+// is redacted: a JSON event with its keys as context and a Secret by its
+// structure. A PEM block is held back until it ends.
+func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Origin) error {
 	e := h.e
-	streaming := strings.HasPrefix(contentType, "text/event-stream") || lines
+	flusher, _ := w.(http.Flusher)
+	if flusher != nil {
+		flusher.Flush()
+	}
+	var pending []byte
+	flushed := time.Now()
+	for {
+		chunk, rerr := r.ReadSlice('\n')
+		pending = append(pending, chunk...)
+		if len(pending) > e.cfg.BufferLimit {
+			return errors.New("egress: a line too long to redact")
+		}
+		if rerr == bufio.ErrBufferFull {
+			continue
+		}
+		if rerr != nil && rerr != io.EOF {
+			return rerr
+		}
+		end := rerr == io.EOF
+		if len(pending) > 0 && (end || !openPEM(pending)) {
+			text, err := h.redactKubeSecrets(bytes.TrimSuffix(pending, []byte("\n")), o)
+			if err != nil {
+				return err
+			}
+			if bytes.HasSuffix(pending, []byte("\n")) {
+				text = append(text, '\n')
+			}
+			res, err := e.cfg.Engine.Redact(string(text), detect.ProfileDefault, o)
+			if err != nil {
+				return err
+			}
+			if _, err := io.WriteString(w, res.Text); err != nil {
+				return err
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			pending = pending[:0]
+			// A stream can last for hours: what it taught the store is kept.
+			if time.Since(flushed) > 5*time.Second && e.cfg.Store != nil {
+				if err := e.cfg.Store.Flush(); err != nil {
+					e.cfg.Log.Error("marker store flush failed", "err", err)
+				}
+				flushed = time.Now()
+			}
+		}
+		if end {
+			return nil
+		}
+	}
+}
+
+// openPEM reports whether b ends inside a PEM block.
+func openPEM(b []byte) bool {
+	i := bytes.LastIndex(b, []byte("-----BEGIN"))
+	return i >= 0 && !bytes.Contains(b[i:], []byte("-----END"))
+}
+
+// relayText redacts a text body: as a whole when it fits the buffer, so
+// JSON keys give context (D-59), otherwise as a stream. A Kubernetes Secret
+// or SecretList is buffered whole up to secretListLimit, to be redacted by
+// its structure, and cut off past it, never streamed as text.
+func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, contentType string) error {
+	e := h.e
+	streaming := strings.HasPrefix(contentType, "text/event-stream")
 	buf := make([]byte, 0, 32<<10)
 	if !streaming {
 		var err error
@@ -195,7 +278,18 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 		if err != nil {
 			return err
 		}
-		if len(buf) <= e.cfg.BufferLimit {
+		fits := len(buf) <= e.cfg.BufferLimit
+		if !fits && secretListRE.Match(buf[:min(len(buf), 4096)]) {
+			more, err := io.ReadAll(io.LimitReader(r, int64(secretListLimit-len(buf))+1))
+			if err != nil {
+				return err
+			}
+			if buf = append(buf, more...); len(buf) > secretListLimit {
+				return errors.New("egress: Kubernetes secrets too large to redact by their structure")
+			}
+			fits = true
+		}
+		if fits {
 			if buf, err = h.redactKubeSecrets(buf, o); err != nil {
 				return err
 			}
@@ -208,9 +302,6 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 		}
 	}
 	s := e.cfg.Engine.NewTextStream(detect.ProfileDefault, o)
-	if lines {
-		s = e.cfg.Engine.NewLineStream(detect.ProfileDefault, o)
-	}
 	flusher, _ := w.(http.Flusher)
 	emit := func(t string) error {
 		if t == "" {
