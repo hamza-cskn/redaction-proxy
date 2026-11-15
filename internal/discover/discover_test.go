@@ -1,0 +1,84 @@
+package discover
+
+import (
+	"context"
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func found(fs []Finding) []string {
+	var out []string
+	for _, f := range fs {
+		out = append(out, f.Source+" "+f.Key+"="+f.Value)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestDir(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		".env": "# comment\nexport DB_PASSWORD=hunter22\nAPP_NAME=shop\nDATABASE_URL=postgres://app:Sup3rSecret@db:5432/app\n" +
+			"API_TOKEN=\"quoted-token-1\"\nEMPTY_SECRET=\nSECRET_PLACEHOLDER=${FROM_VAULT}\n",
+		".env.example":                     "DB_PASSWORD=changeme-not-real\n",
+		"svc/appsettings.json":             `{"ConnectionStrings":{"Main":"Server=db;Database=x;User Id=sa;Password=Mssql!Pass1;"},"Jwt":{"Secret":"jwt-signing-key"},"Logging":{"Level":"Info"}}`,
+		"svc/appsettings.Development.json": `{"Smtp":{"Host":"mail","Password":"smtp-pass-9"},"Feature":{"Enabled":true}}`,
+		"node_modules/x/.env":              "DB_PASSWORD=not-ours-dependency\n",
+		"README.md":                        "DB_PASSWORD=docs-only\n",
+	}
+	for rel, c := range files {
+		p := filepath.Join(root, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs, err := Dir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		".env API_TOKEN=quoted-token-1",
+		".env DATABASE_URL (password)=Sup3rSecret",
+		".env DB_PASSWORD=hunter22",
+		"svc/appsettings.Development.json Smtp:Password=smtp-pass-9",
+		"svc/appsettings.json ConnectionStrings:Main (password)=Mssql!Pass1",
+		"svc/appsettings.json Jwt:Secret=jwt-signing-key",
+	}
+	if got := found(fs); !slices.Equal(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestKube(t *testing.T) {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	answer := `{"items":[
+	 {"type":"Opaque","metadata":{"name":"db","namespace":"shop"},"data":{"password":"` + b64("kube-db-pass") + `","username":"` + b64("app") + `"}},
+	 {"type":"kubernetes.io/service-account-token","metadata":{"name":"sa","namespace":"kube-system"},"data":{"ca.crt":"` + b64("-----BEGIN CERTIFICATE-----") + `","namespace":"` + b64("kube-system") + `","token":"` + b64("eyJhbGciOi.sa-token") + `"}},
+	 {"type":"helm.sh/release.v1","metadata":{"name":"sh.helm.release.v1.x.v1","namespace":"shop"},"data":{"release":"` + b64("H4sIAAAA-compressed") + `"}},
+	 {"type":"Opaque","metadata":{"name":"bin","namespace":"shop"},"data":{"blob":"` + base64.StdEncoding.EncodeToString([]byte{0xff, 0xfe, 0x00, 0x01, 0x02}) + `"}}]}`
+	var called []string
+	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		called = append([]string{name}, args...)
+		return []byte(answer), nil
+	}
+	fs, err := Kube(context.Background(), run, "docker-desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(called, " ") != "kubectl --context docker-desktop get secrets --all-namespaces -o json" {
+		t.Fatalf("ran %q", called)
+	}
+	want := []string{
+		"kube:docker-desktop/kube-system/sa token=eyJhbGciOi.sa-token",
+		"kube:docker-desktop/shop/db password=kube-db-pass",
+	}
+	// "app" is too short to be anything but a name.
+	if got := found(fs); !slices.Equal(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

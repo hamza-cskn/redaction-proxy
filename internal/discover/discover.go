@@ -1,0 +1,235 @@
+// Package discover finds secret values where their place says what they
+// are: dotenv files, .NET settings, Kubernetes Secrets. A value found this
+// way can be declared (D-64), so it is matched exactly wherever it shows up
+// later, even where nothing around it looks secret (a password in a log
+// line, a row of a table).
+package discover
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+// Finding is one value and where it was found. Value is the secret: print
+// Source and Key only.
+type Finding struct {
+	Source string // a workspace-relative path, or kube:<context>/<namespace>/<name>
+	Key    string // the variable, JSON path or data key
+	Value  string
+}
+
+const maxFile = 1 << 20
+
+// skipped are directories that hold dependencies and build output, not
+// configuration.
+var skipped = []string{".git", "node_modules", "vendor", ".venv", "venv", "__pycache__", "bin", "obj", "dist", "build", "target", ".next"}
+
+// secretName matches names whose value is a secret.
+var secretName = regexp.MustCompile(`(?i)(pass(word|wd|phrase)?|pwd|secret|token|api_?key|apikey|private_?key|access_?key|credential|auth|conn(ection)?_?str(ing)?|dsn)`)
+
+// Dir finds secrets in the configuration files under root.
+func Dir(root string) ([]Finding, error) {
+	var out []Finding
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != root && slices.Contains(skipped, d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		kind := fileKind(d.Name())
+		if kind == "" || !d.Type().IsRegular() {
+			return nil
+		}
+		if fi, err := d.Info(); err != nil || fi.Size() > maxFile {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		switch kind {
+		case "dotenv":
+			out = append(out, dotenv(rel, string(b))...)
+		case "json":
+			out = append(out, settings(rel, b)...)
+		}
+		return nil
+	})
+	return out, err
+}
+
+func fileKind(name string) string {
+	switch {
+	case name == ".env" || strings.HasPrefix(name, ".env.") || strings.HasSuffix(name, ".env"):
+		if strings.HasSuffix(name, ".example") || strings.HasSuffix(name, ".sample") || strings.HasSuffix(name, ".template") {
+			return "" // placeholders
+		}
+		return "dotenv"
+	case strings.HasPrefix(name, "appsettings") && strings.HasSuffix(name, ".json"), name == "secrets.json":
+		return "json"
+	}
+	return ""
+}
+
+// dotenv reads NAME=value lines.
+func dotenv(src, text string) []Finding {
+	var out []Finding
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "export "))
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || strings.HasPrefix(k, "#") {
+			continue
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+			v = v[1 : len(v)-1]
+		}
+		out = append(out, value(src, k, v)...)
+	}
+	return out
+}
+
+// settings walks a JSON document (appsettings.json, secrets.json).
+func settings(src string, b []byte) []Finding {
+	var doc any
+	if json.Unmarshal(b, &doc) != nil {
+		return nil
+	}
+	var out []Finding
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, c := range v {
+				p := k
+				if path != "" {
+					p = path + ":" + k // .NET's configuration path
+				}
+				walk(p, c)
+			}
+		case []any:
+			for i, c := range v {
+				walk(fmt.Sprintf("%s:%d", path, i), c)
+			}
+		case string:
+			// Everything under ConnectionStrings is one, whatever its name.
+			if strings.HasPrefix(strings.ToLower(path), "connectionstrings:") {
+				out = append(out, connection(src, path, v)...)
+				return
+			}
+			out = append(out, value(src, path, v)...)
+		}
+	}
+	walk("", doc)
+	return out
+}
+
+// value is what a NAME=value pair holds: the value of a secret's name, and
+// the password in a connection string or URL whatever the name.
+func value(src, key, v string) []Finding {
+	if v == "" {
+		return nil
+	}
+	if parts := connection(src, key, v); len(parts) > 0 {
+		return parts
+	}
+	if secretName.MatchString(key) && !placeholder(v) {
+		return []Finding{{Source: src, Key: key, Value: v}}
+	}
+	return nil
+}
+
+var connPassword = regexp.MustCompile(`(?i)(?:^|;)\s*(?:password|pwd)\s*=\s*("[^"]*"|'[^']*'|[^;]*)`)
+
+// connection returns the password of a URL with user information
+// (postgres://user:pass@host) or of an ADO.NET connection string
+// (Server=…;Password=…).
+func connection(src, key, v string) []Finding {
+	if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.User != nil {
+		if p, ok := u.User.Password(); ok && !placeholder(p) {
+			return []Finding{{Source: src, Key: key + " (password)", Value: p}}
+		}
+		return nil
+	}
+	if m := connPassword.FindStringSubmatch(v); m != nil {
+		p := strings.Trim(strings.TrimSpace(m[1]), `"'`)
+		if !placeholder(p) {
+			return []Finding{{Source: src, Key: key + " (password)", Value: p}}
+		}
+	}
+	return nil
+}
+
+// placeholder: values that stand for a secret rather than being one.
+func placeholder(v string) bool {
+	l := strings.ToLower(v)
+	return len(v) < 4 || strings.HasPrefix(v, "${") || strings.HasPrefix(v, "$(") || strings.HasPrefix(v, "<") ||
+		strings.Contains(v, "__redacted_") || l == "true" || l == "false" || l == "null" || l == "none" ||
+		l == "changeme" || l == "change-me" || l == "password" || l == "secret" || l == "xxx" || l == "xxxx" ||
+		strings.Trim(l, "x*.") == ""
+}
+
+// Runner runs a command and returns its standard output.
+type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+// Kube reads the Secrets of every namespace the context can list, with
+// kubectl. Service account tokens are included: they are credentials.
+// Helm's release records are not: they hold the chart's values, compressed.
+func Kube(ctx context.Context, run Runner, kubeContext string) ([]Finding, error) {
+	out, err := run(ctx, "kubectl", "--context", kubeContext, "get", "secrets", "--all-namespaces", "-o", "json")
+	if err != nil {
+		return nil, fmt.Errorf("discover: kubectl get secrets: %w", err)
+	}
+	var list struct {
+		Items []struct {
+			Type     string `json:"type"`
+			Metadata struct {
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+			Data map[string]string `json:"data"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, fmt.Errorf("discover: kubectl's answer: %w", err)
+	}
+	var fs []Finding
+	for _, it := range list.Items {
+		if it.Type == "helm.sh/release.v1" {
+			continue
+		}
+		src := "kube:" + kubeContext + "/" + it.Metadata.Namespace + "/" + it.Metadata.Name
+		keys := make([]string, 0, len(it.Data))
+		for k := range it.Data {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			if k == "namespace" || strings.HasSuffix(k, "ca.crt") {
+				continue // public: a name, a CA certificate
+			}
+			b, err := base64.StdEncoding.DecodeString(it.Data[k])
+			if err != nil || !utf8.Valid(b) || placeholder(string(b)) || len(b) > 4096 {
+				continue // binary or too large to be matched as text
+			}
+			fs = append(fs, Finding{Source: src, Key: k, Value: strings.TrimSpace(string(b))})
+		}
+	}
+	return fs, nil
+}

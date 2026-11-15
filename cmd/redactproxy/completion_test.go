@@ -6,23 +6,32 @@ import (
 	"go/parser"
 	"go/token"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// flagNames returns the names of the flags a function of main.go defines
+// flagNames returns the names of the flags a function of this package defines
 // (fs.String, fs.StringVar, fs.Var, ...), read from the source so a new
 // flag can't be missing from the completion.
 func flagNames(t *testing.T, fn string) []string {
 	t.Helper()
-	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
+	srcs, _ := filepath.Glob("*.go")
+	var decls []ast.Decl
+	for _, src := range srcs {
+		if strings.HasSuffix(src, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), src, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decls = append(decls, f.Decls...)
 	}
 	var names []string
-	for _, d := range f.Decls {
+	for _, d := range decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok || fd.Name.Name != fn {
 			continue
@@ -57,7 +66,7 @@ func flagNames(t *testing.T, fn string) []string {
 }
 
 func TestCompletionCoversEveryFlag(t *testing.T) {
-	for cmd, fn := range map[string]string{"launch": "launchCmd", "approvals": "approvalsCmd", "login": "run"} {
+	for cmd, fn := range map[string]string{"launch": "launchCmd", "approvals": "approvalsCmd", "login": "run", "discover": "discoverCmd"} {
 		want := flagNames(t, fn)
 		if cmd == "login" {
 			want = []string{"-agent-base"} // run's only flag set is login's
@@ -98,7 +107,7 @@ func TestCompletionBash(t *testing.T) {
 		words []string
 		want  []string
 	}{
-		{[]string{"redactproxy", ""}, []string{"approvals", "completion", "launch", "login"}},
+		{[]string{"redactproxy", ""}, []string{"approvals", "completion", "discover", "launch", "login"}},
 		{[]string{"redactproxy", "la"}, []string{"launch"}},
 		{[]string{"redactproxy", "launch", "-pol"}, []string{"-policy-file"}},
 		{[]string{"redactproxy", "approvals", ""}, []string{"approve", "deny", "list"}},
