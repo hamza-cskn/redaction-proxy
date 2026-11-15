@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/marker"
@@ -96,9 +97,12 @@ func (h *handler) secretObject(obj jsontree.Object, o store.Origin) (jsontree.Ob
 	return obj, nil
 }
 
-// secretValues replaces every string value of m by its marker: base64 of
-// the marker where the value is base64 (data), the marker itself where it
-// is plain (stringData).
+// secretValues replaces every string value of m by its marker. Where the
+// value is base64 (data), the store holds the decoded value and the
+// marker goes in base64 too, so a client still decodes it and the proxy
+// puts the real value back in base64 (deRedact); a value that decodes to
+// binary, which the store can't hold as text, becomes its marker as is.
+// Where the value is plain (stringData), it becomes its marker.
 func (h *handler) secretValues(m jsontree.Object, b64 bool, o store.Origin) (jsontree.Object, error) {
 	out := make(jsontree.Object, len(m))
 	for i, mem := range m {
@@ -107,12 +111,18 @@ func (h *handler) secretValues(m jsontree.Object, b64 bool, o store.Origin) (jso
 		if !ok || s == "" {
 			continue
 		}
-		res, err := h.e.cfg.Engine.RedactAs(s, marker.Token, "kube-secret", o)
+		value, encode := s, false
+		if b64 {
+			if dec, err := base64.StdEncoding.DecodeString(s); err == nil && len(dec) > 0 && utf8.Valid(dec) {
+				value, encode = string(dec), true
+			}
+		}
+		res, err := h.e.cfg.Engine.RedactAs(value, marker.Token, "kube-secret", o)
 		if err != nil {
 			return nil, err
 		}
 		v := res.Text
-		if b64 {
+		if encode {
 			v = base64.StdEncoding.EncodeToString([]byte(v))
 		}
 		out[i] = jsontree.Member{Key: mem.Key, Value: v}

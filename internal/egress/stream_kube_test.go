@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
@@ -173,5 +174,70 @@ func TestKubeServerSideApplyBody(t *testing.T) {
 	}
 	if _, got := up.last(t); !strings.Contains(got, "token: "+token+"\n") {
 		t.Errorf("the API server got:\n%s", got)
+	}
+}
+
+// A marker inside base64 is put back too: a Secret's data, as the scrub
+// writes it in a workspace manifest and as the proxy returns it from the
+// API server, is base64 of a marker. Applying it must put the real value
+// back, never store the marker in the cluster.
+func TestKubeSecretDataRoundTrip(t *testing.T) {
+	pem := "-----BEGIN CERTIFICATE-----\nMIIBfake" + testkit.Entropy(40, 8) + "\n-----END CERTIFICATE-----\n"
+	real := base64.StdEncoding.EncodeToString([]byte(pem))
+	w := newWorld(t, allowAll, nil)
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		io.WriteString(rw, `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"tls"},"type":"kubernetes.io/tls","data":{"tls.crt":"`+real+`"}}`)
+	})
+	// Read the Secret: its data comes back as base64 of a marker.
+	_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/tls"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(got), &s); err != nil || s.Data["tls.crt"] == "" || s.Data["tls.crt"] == real {
+		t.Fatalf("read back: %s (%v)", got, err)
+	}
+	// Apply it again, as kubectl get -o yaml | kubectl apply -f - does.
+	body := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"tls"},"data":{"tls.crt":"` + s.Data["tls.crt"] + `"}}`
+	resp, reply, err := w.do(http.MethodPatch, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/tls"),
+		map[string]string{"Content-Type": "application/merge-patch+json"}, body)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %s %v", resp, reply, err)
+	}
+	if _, sent := up.last(t); !strings.Contains(sent, `"tls.crt":"`+real+`"`) {
+		t.Errorf("the API server got:\n%s\nwant the real data back", sent)
+	}
+}
+
+// A workspace manifest the scrub wrote holds base64 of a PEM block's
+// marker (the store has the block without its last newline); applied, the
+// cluster gets the original base64. The rules hold inside base64 too: a
+// public-surface host gets no value in a body.
+func TestBase64MarkerInRequest(t *testing.T) {
+	pem := "-----BEGIN CERTIFICATE-----\nMIIBfake" + testkit.Entropy(40, 9) + "\n-----END CERTIFICATE-----"
+	w := newWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*", "api.github.com:*"}}, nil)
+	mk, err := w.store.Register(pem, marker.Certificate, store.Origin{Source: store.SourceFile, Ref: "k8s/tls.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inSandbox := base64.StdEncoding.EncodeToString([]byte(mk + "\n"))
+	want := base64.StdEncoding.EncodeToString([]byte(pem + "\n"))
+	up := w.serve(true, jsonHandler(`{"kind":"Status"}`))
+	body := `{"kind":"Secret","data":{"tls.crt":"` + inSandbox + `"}}`
+	resp, reply, err := w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets"),
+		map[string]string{"Content-Type": "application/json"}, body)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %s %v", resp, reply, err)
+	}
+	if _, sent := up.last(t); !strings.Contains(sent, `"tls.crt":"`+want+`"`) {
+		t.Errorf("the API server got:\n%s", sent)
+	}
+	resp, _, err = w.do(http.MethodPost, endpoint("https", "api.github.com", up, "/gists"),
+		map[string]string{"Content-Type": "application/json"}, body)
+	if err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Errorf("a public-surface host got a value in a body: %v %v", resp, err)
 	}
 }
