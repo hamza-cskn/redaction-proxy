@@ -232,7 +232,7 @@ func TestBehaviorAuditKnownValueInRequest(t *testing.T) {
 					r.Body, r.ContentLength = io.NopCloser(strings.NewReader("body")), -1
 					r.Trailer = http.Header{"X-Checksum": {v}}
 				}}
-		}, testkit.Leak},
+		}, testkit.Works},
 		// Encoded forms. The check knows base64 (TestRequestWithKnownValueBlocked);
 		// what else it should know is debatable, since an agent can always
 		// invent one more encoding. These are the ones tools apply on their own.
@@ -281,8 +281,9 @@ func TestBehaviorAuditKnownValueInRequest(t *testing.T) {
 			got, n := seen.take()
 			leaked := auditArrived(got, s.wire)
 			outcome := fmt.Sprintf("status %d (err %v), %d requests upstream, value upstream: %v", status, err, n, leaked)
-			if c.name == "proxy authorization" {
-				// A hop header is the proxy's own: dropped, not forwarded.
+			if c.name == "proxy authorization" || c.name == "trailer" {
+				// A hop header is the proxy's own, and trailers aren't
+				// scanned: dropped, not forwarded.
 				testkit.Check(t, c.gap, !leaked, "%s", outcome)
 			} else {
 				testkit.Check(t, c.gap, status == http.StatusForbidden && !leaked, "%s; want 403 and nothing upstream", outcome)

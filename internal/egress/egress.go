@@ -278,6 +278,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	out := r.Clone(r.Context())
 	out.RequestURI = ""
+	// The body goes on buffered, with a length. Trailers are never
+	// scanned, so they don't go on: a known value in one would leave in
+	// clear.
+	out.Trailer, out.TransferEncoding = nil, nil
 	for _, k := range hopHeaders {
 		out.Header.Del(k)
 	}
