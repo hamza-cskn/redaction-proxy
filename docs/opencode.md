@@ -180,15 +180,17 @@ responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
   block or encrypted content the face passed on from Anthropic goes back
   as it came, since masking breaks its signature; the same block written
   or changed in the sandbox, or by the model inside a tool's input, is
-  masked. Toward Anthropic the face asks for gzip, an encoding it can
+  masked. Toward every vendor the face asks for gzip, an encoding it can
   read, whatever the client accepts; a gzip answer goes decoded to a client
   that doesn't accept gzip, and a gzip stream to every client. What it
-  relayed is written to the store at the end of each answer. Responses
-  pass through untouched, but for an error answer, a stream or not, and an
-  error event in a stream: a known value in it, the key or a piece of it
-  included, goes back as its marker; one that can't be scanned (too large,
-  an unknown encoding) is replaced, and a stream event too large to scan
-  cuts the stream.
+  relayed from Anthropic is written to the store at the end of each answer.
+  Responses pass through untouched, but for an error answer, a stream or
+  not, and an error event in a stream (an `event: error` line, or data
+  that is a JSON object with an `error` key): a known value in it, the key
+  or a piece of it included, goes back as its marker; one that can't be
+  scanned (too large, an unknown encoding) is replaced, a stream event too
+  large to scan cuts the stream, and a stream in an encoding the face
+  can't read is refused.
   - **Debugging:** `-debug-vendor` on the proxy logs what each request is
     made of: path, the names of query parameters, headers and body keys,
     the model, and whether the key is a bound marker, and the start of an

@@ -627,15 +627,14 @@ func TestErrorBodyLoggedOnlyWhenDebugging(t *testing.T) {
 	}
 }
 
-// Toward Anthropic the face asks for gzip, which the observer reads,
-// whatever the client accepts; toward another vendor the header goes as
-// the client set it.
-func TestAcceptEncodingTowardAnthropic(t *testing.T) {
+// Toward every vendor the face asks for gzip, which it reads, whatever the
+// client accepts.
+func TestAcceptEncodingGzip(t *testing.T) {
 	r := newRig(t)
 	for i, c := range []struct{ path, key, want string }{
 		{"/v/anthropic/v1/messages", "anthropic", "gzip"},
 		{"/v/claude-agent/v1/messages", "claude-agent", "gzip"},
-		{"/v/openai/v1/chat/completions", "openai", "br, zstd"},
+		{"/v/openai/v1/chat/completions", "openai", "gzip"},
 	} {
 		mk := r.h.Marker(c.key)
 		resp := r.post(t, c.path, mk, `{}`, "Authorization", "Bearer "+mk, "Accept-Encoding", "br, zstd")
@@ -816,5 +815,55 @@ func TestAcceptsGzip(t *testing.T) {
 		if got := acceptsGzip(c.h); got != c.want {
 			t.Errorf("%q: %v, want %v", c.h, got, c.want)
 		}
+	}
+}
+
+// OpenAI sends an error inside a successful stream as data with an error
+// key and no event line: it is masked, every other event byte for byte.
+func TestJSONErrorDataInStreamMasked(t *testing.T) {
+	r := newRig(t)
+	piece := r.realKey[3:27]
+	before := "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"an error\"}}]}\n\n"
+	errEvent := "data: {\"error\":{\"message\":\"key " + r.realKey + " " + piece + "\",\"type\":\"server_error\"}}\n\n"
+	after := "data: [DONE]\n\n"
+	r.respond = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, before+errEvent+after)
+	}
+	mk := r.h.Marker("openai")
+	resp := r.post(t, "/v/openai/v1/chat/completions", mk, `{}`, "Authorization", "Bearer "+mk)
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		t.Fatalf("%d %q", resp.StatusCode, got)
+	}
+	testkit.AssertNoLeak(t, string(got), "stream", r.realKey, piece)
+	mid, ok := strings.CutPrefix(string(got), before)
+	if !ok || !strings.HasSuffix(mid, after) {
+		t.Fatalf("the other events were changed: %q", got)
+	}
+	if mid = strings.TrimSuffix(mid, after); !strings.HasPrefix(mid, "data: {\"error\":") || !strings.Contains(mid, "key __redacted_") {
+		t.Fatalf("error event %q", mid)
+	}
+}
+
+// A successful stream in an encoding the face can't read isn't relayed:
+// its error events would go unscanned.
+func TestUnreadableStreamRefused(t *testing.T) {
+	r := newRig(t)
+	raw := "data: {\"error\":{\"message\":\"key " + r.realKey + "\"}}\n\n"
+	r.respond = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Encoding", "br")
+		io.WriteString(w, raw)
+	}
+	mk := r.h.Marker("openai")
+	resp := r.post(t, "/v/openai/v1/chat/completions", mk, `{}`, "Authorization", "Bearer "+mk, "Accept-Encoding", "br")
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusBadGateway || resp.Header.Get("Content-Encoding") != "" || !strings.Contains(string(got), "can't be scanned") {
+		t.Fatalf("%d %v %q", resp.StatusCode, resp.Header, got)
+	}
+	testkit.AssertNoLeak(t, string(got), "answer", r.realKey)
+	if !strings.Contains(r.logged.String(), "can't be scanned") {
+		t.Fatalf("not logged: %s", r.logged.String())
 	}
 }
