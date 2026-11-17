@@ -667,3 +667,154 @@ func TestRelayedSurvivesACrash(t *testing.T) {
 		}
 	}
 }
+
+func gzipped(s string) string {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	io.WriteString(zw, s)
+	zw.Close()
+	return gz.String()
+}
+
+// An error answer is masked whatever its content type: a vendor's error
+// as a stream may echo the key too.
+func TestStreamedErrorAnswerMasked(t *testing.T) {
+	r := newRig(t)
+	piece := r.realKey[3:27]
+	r.respond = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(500)
+		io.WriteString(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"bad key "+r.realKey+", ends "+piece+"\"}}\n\n")
+	}
+	resp := r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{}`)
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 500 || !strings.Contains(string(got), "bad key __redacted_") {
+		t.Fatalf("%d %q", resp.StatusCode, got)
+	}
+	testkit.AssertNoLeak(t, string(got), "error stream", r.realKey, piece)
+}
+
+// Anthropic sends an error inside a successful stream as an error event:
+// it is masked, and every other event goes byte for byte, gzip or not.
+func TestErrorEventInStreamMasked(t *testing.T) {
+	r := newRig(t)
+	piece := r.realKey[3:27]
+	before := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"content\":[]}}\n\n" +
+		"event: ping\r\ndata: {\"type\": \"ping\"}\r\n\r\n"
+	errEvent := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"key " + r.realKey + " " + piece + "\"}}\n\n"
+	after := "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	for name, gz := range map[string]bool{"identity": false, "gzip": true} {
+		t.Run(name, func(t *testing.T) {
+			r.respond = func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				s := before + errEvent + after
+				if gz {
+					w.Header().Set("Content-Encoding", "gzip")
+					s = gzipped(s)
+				}
+				io.WriteString(w, s)
+			}
+			resp := r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{}`, "Accept-Encoding", "gzip")
+			got, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != 200 || resp.Header.Get("Content-Encoding") != "" {
+				t.Fatalf("%d %v", resp.StatusCode, resp.Header)
+			}
+			testkit.AssertNoLeak(t, string(got), "stream", r.realKey, piece)
+			mid, ok := strings.CutPrefix(string(got), before)
+			if !ok || !strings.HasSuffix(mid, after) {
+				t.Fatalf("the other events were changed: %q", got)
+			}
+			if mid = strings.TrimSuffix(mid, after); !strings.HasPrefix(mid, "event: error\n") || !strings.Contains(mid, "key __redacted_") {
+				t.Fatalf("error event %q", mid)
+			}
+		})
+	}
+}
+
+// A client that doesn't accept gzip gets the answer decoded, a stream as
+// it comes; the face still reads what it relayed.
+func TestGzipDecodedForIdentityClient(t *testing.T) {
+	t.Run("json", func(t *testing.T) {
+		r := relayRig(t, "application/json", gzipped(message(signedBlock)))
+		inner := r.respond
+		r.respond = func(w http.ResponseWriter, req *http.Request) {
+			w.Header().Set("Content-Encoding", "gzip")
+			inner(w, req)
+		}
+		mk := r.h.Marker("anthropic")
+		resp := r.post(t, "/v/anthropic/v1/messages", mk, `{"messages":[]}`, "Accept-Encoding", "identity")
+		got, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.Header.Get("Content-Encoding") != "" || string(got) != message(signedBlock) ||
+			(resp.ContentLength != -1 && resp.ContentLength != int64(len(got))) {
+			t.Fatalf("%v %q", resp.Header, got)
+		}
+		r.respond = nil
+		r.turn(t, "/v/anthropic/v1/messages", mk, conversation(signedBlock))
+		if !strings.Contains(r.up.body[1], signedBlock) {
+			t.Fatalf("the signed block was changed:\n%s", r.up.body[1])
+		}
+	})
+	t.Run("stream", func(t *testing.T) {
+		first := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":" + signedBlock + "}\n\n"
+		second := "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+		r := newRig(t)
+		r.st.Register(guessed, marker.Hostname, store.Origin{Source: store.SourceFile, Ref: "config.yaml"})
+		read := make(chan struct{})
+		r.respond = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Content-Encoding", "gzip")
+			zw := gzip.NewWriter(w)
+			io.WriteString(zw, first)
+			zw.Flush()
+			w.(http.Flusher).Flush()
+			select {
+			case <-read:
+			case <-time.After(5 * time.Second):
+			}
+			io.WriteString(zw, second)
+			zw.Close()
+		}
+		mk := r.h.Marker("claude-agent")
+		resp := r.post(t, "/v/claude-agent/v1/messages", mk, `{"messages":[]}`, "Authorization", "Bearer "+mk, "Accept-Encoding", "identity")
+		if resp.Header.Get("Content-Encoding") != "" {
+			t.Fatalf("%v", resp.Header)
+		}
+		got := make([]byte, len(first))
+		done := make(chan error, 1)
+		go func() { _, err := io.ReadFull(resp.Body, got); done <- err }()
+		select {
+		case err := <-done:
+			if err != nil || string(got) != first {
+				t.Fatalf("%v %q", err, got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the first event didn't come before the stream's end")
+		}
+		close(read)
+		rest, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(rest) != second {
+			t.Fatalf("%q", rest)
+		}
+		r.respond = nil
+		r.turn(t, "/v/claude-agent/v1/messages", mk, conversation(signedBlock), "Authorization", "Bearer "+mk)
+		if !strings.Contains(r.up.body[1], signedBlock) {
+			t.Fatalf("the signed block was changed:\n%s", r.up.body[1])
+		}
+	})
+}
+
+func TestAcceptsGzip(t *testing.T) {
+	for _, c := range []struct {
+		h    []string
+		want bool
+	}{
+		{nil, false}, {[]string{"identity"}, false}, {[]string{"gzip"}, true}, {[]string{"br, GZIP;q=0.5"}, true},
+		{[]string{"gzip;q=0"}, false}, {[]string{"*"}, true}, {[]string{"*, gzip; q=0"}, false}, {[]string{"br", "x-gzip"}, true},
+	} {
+		if got := acceptsGzip(c.h); got != c.want {
+			t.Errorf("%q: %v, want %v", c.h, got, c.want)
+		}
+	}
+}

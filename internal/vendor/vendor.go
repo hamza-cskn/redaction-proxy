@@ -6,9 +6,9 @@
 // dictionary knows, found in clear in the URL, a header or the body, in any
 // form the dictionary recognises, goes out as its marker and raises an alarm
 // (invariant 3), but for signed content the face relayed from Anthropic
-// (provenance.go). Responses pass through untouched, but for error bodies:
-// a vendor may echo the request's credential in one, so a known value in
-// it goes back as its marker.
+// (provenance.go). Responses pass through untouched, but for error answers
+// and the error events of a stream: a vendor may echo the request's
+// credential in one, so a known value in it goes back as its marker.
 package vendor
 
 import (
@@ -296,32 +296,65 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header()[k] = vs
 	}
-	ct, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
-	if (resp.StatusCode < 200 || resp.StatusCode > 299) && !strings.EqualFold(strings.TrimSpace(ct), "text/event-stream") {
+	// An error answer, a stream or not, may quote the request.
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		h.errorBody(w, resp, id)
 		return
 	}
+	ct, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	sse := strings.EqualFold(strings.TrimSpace(ct), "text/event-stream")
+	// A gzip answer goes decoded to a client that doesn't accept gzip, and a
+	// gzip stream to every client: its error events are read.
+	var src io.Reader = resp.Body
+	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") && (sse || !acceptsGzip(r.Header.Values("Accept-Encoding"))) {
+		w.Header().Del("Content-Encoding")
+		w.Header().Del("Content-Length")
+		zr, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			h.refuse(w, http.StatusBadGateway, "unreadable gzip answer", id)
+			return
+		}
+		src = zr
+		resp.Header.Del("Content-Encoding")
+		resp.ContentLength = -1
+	}
 	var obs *observer
-	if relaysProvenance(id) && resp.StatusCode/100 == 2 {
+	if relaysProvenance(id) {
 		obs = newObserver(h.cfg.Store, resp, h.cfg.MaxBody)
+	}
+	var events *sseFilter
+	if enc := strings.ToLower(resp.Header.Get("Content-Encoding")); sse && (enc == "" || enc == "identity") {
+		events = &sseFilter{h: h, id: id, max: h.cfg.MaxBody}
+		w.Header().Del("Content-Length") // a masked error event changes it
 	}
 	w.WriteHeader(resp.StatusCode)
 	fl, _ := w.(http.Flusher)
+	relay := func(p []byte) {
+		w.Write(p)
+		if fl != nil {
+			fl.Flush()
+		}
+	}
 	buf := make([]byte, 32<<10)
 	for {
-		n, err := resp.Body.Read(buf)
+		n, err := src.Read(buf)
 		if n > 0 {
 			if obs != nil {
 				obs.write(buf[:n])
 			}
-			w.Write(buf[:n])
-			if fl != nil {
-				fl.Flush()
+			if events == nil {
+				relay(buf[:n])
+			} else if !events.write(buf[:n], relay) {
+				h.cfg.Log.Warn("vendor stream cut: an event too large to scan", "vendor", id)
+				break
 			}
 		}
 		if err != nil {
 			if obs != nil && err == io.EOF {
 				obs.finish()
+			}
+			if events != nil {
+				events.end(relay)
 			}
 			break
 		}
@@ -359,6 +392,87 @@ func (h *Handler) errorBody(w http.ResponseWriter, resp *http.Response, id strin
 		args = append(args, "body", logged)
 	}
 	h.cfg.Log.Warn("vendor error", args...)
+}
+
+// sseFilter relays a stream event by event: an error event (Anthropic sends
+// one inside a successful stream) may quote the request, so a known value
+// in it goes as its marker. Every other event goes byte for byte, once its
+// end is in. An event larger than max cuts the stream: it can't be scanned.
+type sseFilter struct {
+	h    *Handler
+	id   string
+	max  int64
+	buf  []byte // the current event
+	scan int    // where the next line of buf starts
+}
+
+// write takes the next bytes of the stream and passes each whole event to
+// out. It reports false once an event is too large.
+func (f *sseFilter) write(p []byte, out func([]byte)) bool {
+	f.buf = append(f.buf, p...)
+	for {
+		i := bytes.IndexByte(f.buf[f.scan:], '\n')
+		if i < 0 {
+			return int64(len(f.buf)) <= f.max
+		}
+		line := bytes.TrimSuffix(f.buf[f.scan:f.scan+i], []byte("\r"))
+		f.scan += i + 1
+		if len(line) == 0 {
+			f.emit(f.buf[:f.scan], out)
+			f.buf, f.scan = f.buf[f.scan:], 0
+		}
+	}
+}
+
+// end passes what is left of the stream.
+func (f *sseFilter) end(out func([]byte)) {
+	if len(f.buf) > 0 {
+		f.emit(f.buf, out)
+	}
+	f.buf, f.scan = nil, 0
+}
+
+func (f *sseFilter) emit(ev []byte, out func([]byte)) {
+	isError := false
+	for _, line := range strings.Split(string(ev), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "event:"); ok && strings.TrimPrefix(v, " ") == "error" {
+			isError = true
+		}
+	}
+	if !isError {
+		out(ev)
+		return
+	}
+	masked, hits := f.h.cfg.Engine.MaskKnown(string(ev))
+	out([]byte(masked))
+	f.h.cfg.Log.Warn("vendor error event", "vendor", f.id, "bytes", len(masked), "masked", len(hits))
+}
+
+// acceptsGzip reports whether an Accept-Encoding header takes gzip. A
+// client that sends none gets the answer decoded.
+func acceptsGzip(values []string) bool {
+	gz, star := -1.0, -1.0
+	for _, v := range values {
+		for _, part := range strings.Split(v, ",") {
+			name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+			q := 1.0
+			if qv, ok := strings.CutPrefix(strings.ReplaceAll(strings.TrimSpace(params), " ", ""), "q="); ok {
+				if _, err := fmt.Sscanf(qv, "%g", &q); err != nil {
+					q = 0
+				}
+			}
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case "gzip", "x-gzip":
+				gz = q
+			case "*":
+				star = q
+			}
+		}
+	}
+	if gz >= 0 {
+		return gz > 0
+	}
+	return star > 0
 }
 
 // debugRequest logs what a request is made of, never a value but the
