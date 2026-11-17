@@ -28,6 +28,7 @@ import (
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
+	"redactproxy/internal/sshagent"
 	"redactproxy/internal/store"
 	"redactproxy/internal/uiface"
 	"redactproxy/internal/unpack"
@@ -40,6 +41,7 @@ type Config struct {
 	// face (brief §5.2) serves on Listeners.LLM.
 	VendorKeys      map[string]string
 	VendorUpstreams map[string]string // vendor ID → base URL, overriding the table (tests)
+	DebugVendor     bool              // log what the sandbox sends the vendor face, never a secret value
 	Client          *http.Client      // for upstream requests
 	StorePath       string
 	StoreKey        []byte // 32 bytes, from the host keychain via the launcher
@@ -62,6 +64,9 @@ type Config struct {
 	// Unpack decodes git packs and archives, in a separate process in the
 	// binary (D-48); nil decodes in this process.
 	Unpack func(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error
+
+	// SSHKeys are served on Listeners.SSHAgent (§3.3, D-38).
+	SSHKeys []sshagent.File
 
 	// Files, if set, is the filesystem face: the projection of the real
 	// workspace the sandbox mounts (brief §5.3). Its Engine, Store, Alarms
@@ -89,11 +94,12 @@ type UIConfig struct {
 
 // Listeners are the sockets the proxy serves. All but LLM are optional.
 type Listeners struct {
-	LLM     net.Listener
-	DNSUDP  net.PacketConn
-	DNSTCP  net.Listener
-	Gateway net.Listener
-	Host    net.Listener // published on the host's loopback: console and UI face
+	LLM      net.Listener
+	DNSUDP   net.PacketConn
+	DNSTCP   net.Listener
+	Gateway  net.Listener
+	SSHAgent net.Listener // a socket file shared with the sandbox
+	Host     net.Listener // published on the host's loopback: console and UI face
 }
 
 // Run serves until ctx is done, then shuts down and writes the store.
@@ -103,6 +109,13 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	if ls.Gateway != nil && (cfg.Policy == nil || cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil || cfg.CAPath == "") {
 		return errors.New("app: the gateway needs a policy, a CA path, OrigDst, Resolve and Dial")
+	}
+	var keys *sshagent.Agent
+	if ls.SSHAgent != nil {
+		var err error
+		if keys, err = sshagent.New(cfg.SSHKeys); err != nil {
+			return err
+		}
 	}
 	bus := cfg.Alarms
 	if bus == nil {
@@ -131,7 +144,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		}
 	}
 	h, err := vendor.New(vendor.Config{Keys: cfg.VendorKeys, Upstreams: cfg.VendorUpstreams, Engine: eng, Store: st,
-		Alarms: bus, Client: cfg.Client, Log: cfg.Log})
+		Alarms: bus, Client: cfg.Client, Log: cfg.Log, Debug: cfg.DebugVendor})
 	if err != nil {
 		return err
 	}
@@ -170,6 +183,10 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		}
 		go func() { errc <- gw.Serve(ls.Gateway) }()
 		cfg.Log.Info("gateway listening", "addr", ls.Gateway.Addr().String(), "mode", string(cfg.Policy.Mode))
+	}
+	if keys != nil {
+		go func() { errc <- keys.Serve(ls.SSHAgent) }()
+		cfg.Log.Info("ssh-agent socket listening", "path", ls.SSHAgent.Addr().String(), "keys", len(cfg.SSHKeys))
 	}
 	if files != nil {
 		go files.Run(ctx)
@@ -214,6 +231,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	if ls.Gateway != nil {
 		ls.Gateway.Close()
+	}
+	if ls.SSHAgent != nil {
+		ls.SSHAgent.Close()
 	}
 	if host != nil {
 		host.Close() // event streams never go idle

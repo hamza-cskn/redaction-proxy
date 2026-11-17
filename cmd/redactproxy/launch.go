@@ -23,15 +23,17 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var c launch.Config
-	var mounts stringList
+	var mounts, sshKeys stringList
 	fs.StringVar(&c.Workspace, "workspace", ".", "the workspace OpenCode works in; the sandbox sees a projection of it")
-	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, registries, data_hosts")
+	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, uninspected, registries, data_hosts")
 	fs.StringVar(&c.StateDir, "state-dir", "", "where the store, the CA and the compose file live (default ~/.redactproxy/<project>)")
 	fs.StringVar(&c.ProxyImage, "proxy-image", "redactproxy-proxy:latest", "the proxy image (make images)")
 	fs.StringVar(&c.SandboxBase, "sandbox-base", "redactproxy-opencode-base:2.2.7", "OpenCode's image (make images); the CA is added on top")
 	fs.StringVar(&c.EnvFile, "env-file", "", "the sandbox's environment (NAME=value lines), scrubbed before use")
 	fs.IntVar(&c.HostPort, "port", 7100, "the host loopback port for the TUI and the console")
 	fs.Var(&mounts, "mount", "host-path:sandbox-path: a credential file the sandbox gets as a scrubbed copy (repeatable)")
+	fs.Var(&sshKeys, "ssh-key", "an unencrypted SSH private key for the sandbox's ssh-agent socket (repeatable)")
+	fs.StringVar(&c.SSHKnownHosts, "ssh-known-hosts", "", "a known_hosts file for the sandbox's ssh: host keys go as they are, names scrubbed")
 	fs.StringVar(&c.UpstreamCA, "upstream-ca-file", "", "PEM certificates of private CAs for allowlisted hosts")
 	fs.StringVar(&c.AllowedURL, "allowed-url", "", "an allowlisted HTTPS URL; the self-test checks which tools trust the CA with it")
 	if err := fs.Parse(args); err != nil {
@@ -40,7 +42,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	if c.PolicyFile == "" {
 		return c, errors.New("launch: -policy-file is required")
 	}
-	for _, p := range []*string{&c.Workspace, &c.PolicyFile, &c.StateDir, &c.EnvFile, &c.UpstreamCA} {
+	for _, p := range []*string{&c.Workspace, &c.PolicyFile, &c.StateDir, &c.EnvFile, &c.UpstreamCA, &c.SSHKnownHosts} {
 		if *p != "" {
 			abs, err := filepath.Abs(*p)
 			if err != nil {
@@ -48,6 +50,13 @@ func launchFlags(args []string) (launch.Config, error) {
 			}
 			*p = abs
 		}
+	}
+	for _, k := range sshKeys {
+		abs, err := filepath.Abs(k)
+		if err != nil {
+			return c, err
+		}
+		c.SSHKeys = append(c.SSHKeys, abs)
 	}
 	for _, m := range mounts {
 		i := strings.LastIndexByte(m, ':')

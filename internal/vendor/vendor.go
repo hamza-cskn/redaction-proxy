@@ -5,7 +5,10 @@
 // there, toward that vendor, is it swapped for the real key. Any value the
 // dictionary knows, found in clear in the URL, a header or the body, in any
 // form the dictionary recognises, goes out as its marker and raises an alarm
-// (invariant 3). Responses pass through untouched.
+// (invariant 3), but for signed content the face relayed from Anthropic
+// (provenance.go). Responses pass through untouched, but for error bodies:
+// a vendor may echo the request's credential in one, so a known value in
+// it goes back as its marker.
 package vendor
 
 import (
@@ -13,6 +16,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -105,6 +109,12 @@ type Config struct {
 	Client    *http.Client
 	Log       *slog.Logger
 	MaxBody   int64
+	// Debug logs what each request is made of: its path, the names of its
+	// query parameters, headers and body keys, the model, and whether its
+	// credential is a bound marker. Values are logged masked, and only a
+	// few that say how the client is set up. It also logs the start of an
+	// error answer's body, masked.
+	Debug bool
 }
 
 type bound struct {
@@ -210,6 +220,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// capability, invariant 4).
 	cred := strings.TrimPrefix(r.Header.Get(b.v.Header), b.v.Scheme)
 	key, ok := h.keyFor(id, cred)
+	if h.cfg.Debug {
+		h.debugRequest(r, id, sub, body, ok)
+	}
 	if !ok {
 		h.refuse(w, http.StatusUnauthorized, "the request doesn't carry a key of this vendor's", id)
 		return
@@ -233,7 +246,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	up.Path = strings.TrimRight(up.Path, "/") + "/" + mask(sub)
 	up.RawPath = ""
 	up.RawQuery = mask(r.URL.RawQuery)
-	body = []byte(mask(string(body)))
+	// Toward Anthropic, signed and opaque content the face relayed goes
+	// back as it came (provenance.go).
+	relayed, ok := []byte(nil), false
+	if relaysProvenance(id) {
+		relayed, ok = maskRelayed(body, h.cfg.Store, mask)
+	}
+	if !ok {
+		relayed = []byte(mask(string(body)))
+	}
+	body = relayed
 	out, err := http.NewRequestWithContext(r.Context(), r.Method, up.String(), bytes.NewReader(body))
 	if err != nil {
 		h.refuse(w, http.StatusBadRequest, "invalid request", id)
@@ -254,6 +276,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out.Header.Del(k)
 	}
 	out.Header.Set(b.v.Header, b.v.Scheme+key)
+	if relaysProvenance(id) {
+		// The observer reads gzip and identity only: an answer in another
+		// encoding would record nothing, and its blocks would come back
+		// masked.
+		out.Header.Set("Accept-Encoding", "gzip")
+	}
 	out.ContentLength = int64(len(body))
 	resp, err := h.cfg.Client.Do(out)
 	if err != nil {
@@ -268,22 +296,104 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header()[k] = vs
 	}
+	ct, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	if (resp.StatusCode < 200 || resp.StatusCode > 299) && !strings.EqualFold(strings.TrimSpace(ct), "text/event-stream") {
+		h.errorBody(w, resp, id)
+		return
+	}
+	var obs *observer
+	if relaysProvenance(id) && resp.StatusCode/100 == 2 {
+		obs = newObserver(h.cfg.Store, resp, h.cfg.MaxBody)
+	}
 	w.WriteHeader(resp.StatusCode)
 	fl, _ := w.(http.Flusher)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
+			if obs != nil {
+				obs.write(buf[:n])
+			}
 			w.Write(buf[:n])
 			if fl != nil {
 				fl.Flush()
 			}
 		}
 		if err != nil {
+			if obs != nil && err == io.EOF {
+				obs.finish()
+			}
 			break
 		}
 	}
+	if obs != nil {
+		// What was relayed survives a crash: one write per answer.
+		if err := h.cfg.Store.Flush(); err != nil {
+			h.cfg.Log.Warn("vendor: store flush failed", "err", err)
+		}
+	}
 	h.cfg.Log.Info("vendor request", "vendor", id, "status", resp.StatusCode)
+}
+
+// errorBody forwards a vendor's error answer with every known value in its
+// body as its marker: an error may quote the request, its credential
+// included. A body that can't be read whole is replaced.
+func (h *Handler) errorBody(w http.ResponseWriter, resp *http.Response, id string) {
+	body, err := readLimited(resp.Body, resp.Header.Get("Content-Encoding"), h.cfg.MaxBody)
+	if err != nil {
+		body = []byte(fmt.Sprintf(`{"error":{"type":"redaction_proxy","message":%q}}`,
+			"redaction proxy: the vendor's error answer can't be scanned ("+err.Error()+")"))
+		w.Header().Set("Content-Type", "application/json")
+	}
+	masked, hits := h.cfg.Engine.MaskKnown(string(body))
+	w.Header().Del("Content-Encoding")
+	w.Header().Set("Content-Length", fmt.Sprint(len(masked)))
+	w.WriteHeader(resp.StatusCode)
+	io.WriteString(w, masked)
+	args := []any{"vendor", id, "status", resp.StatusCode, "bytes", len(masked), "masked", len(hits)}
+	if h.cfg.Debug {
+		logged := masked
+		if len(logged) > 1000 {
+			logged = logged[:1000]
+		}
+		args = append(args, "body", logged)
+	}
+	h.cfg.Log.Warn("vendor error", args...)
+}
+
+// debugRequest logs what a request is made of, never a value but the
+// model's and a few headers', and those masked.
+func (h *Handler) debugRequest(r *http.Request, id, sub string, body []byte, bound bool) {
+	mask := func(s string) string { out, _ := h.cfg.Engine.MaskKnown(s); return out }
+	var query, headers, keys []string
+	for k := range r.URL.Query() {
+		query = append(query, mask(k))
+	}
+	safe := map[string]string{}
+	for k := range r.Header {
+		headers = append(headers, mask(k))
+		switch lk := strings.ToLower(k); lk {
+		case "content-type", "anthropic-version", "anthropic-beta", "user-agent", "content-encoding", "accept":
+			safe[lk] = mask(r.Header.Get(k))
+		}
+	}
+	model := ""
+	var top map[string]json.RawMessage
+	if json.Unmarshal(body, &top) == nil {
+		for k := range top {
+			keys = append(keys, mask(k))
+		}
+		var m string
+		if json.Unmarshal(top["model"], &m) == nil {
+			model = mask(m)
+		}
+	}
+	sort.Strings(query)
+	sort.Strings(headers)
+	sort.Strings(keys)
+	h.cfg.Log.Info("vendor request debug", "vendor", id, "method", r.Method, "path", mask(sub), "query_keys", query,
+		"headers", headers, "header_values", safe, "credential_bound_marker", bound, "body_bytes", len(body),
+		"body_keys", keys, "model", model)
 }
 
 // keyFor returns the key whose marker is cred, if it is bound to vendor id.
@@ -300,8 +410,13 @@ func (h *Handler) keyFor(id, cred string) (string, bool) {
 }
 
 func readBody(r *http.Request, limit int64) ([]byte, error) {
-	var rd io.Reader = io.LimitReader(r.Body, limit+1)
-	switch enc := strings.ToLower(r.Header.Get("Content-Encoding")); enc {
+	return readLimited(r.Body, r.Header.Get("Content-Encoding"), limit)
+}
+
+// readLimited reads a body of at most limit bytes, decoded.
+func readLimited(body io.Reader, encoding string, limit int64) ([]byte, error) {
+	var rd io.Reader = io.LimitReader(body, limit+1)
+	switch enc := strings.ToLower(encoding); enc {
 	case "", "identity":
 	case "gzip":
 		zr, err := gzip.NewReader(rd)

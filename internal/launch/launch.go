@@ -28,6 +28,7 @@ import (
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/selftest"
+	"redactproxy/internal/sshagent"
 	"redactproxy/internal/store"
 	"redactproxy/internal/vendor"
 )
@@ -43,6 +44,10 @@ type Config struct {
 	Mounts      map[string]string // credential files: sandbox path → host path; the sandbox gets scrubbed copies
 	HostPort    int               // the host's loopback port for the console and the UI face; default 7100
 	UpstreamCA  string
+	SSHKeys     []string // host paths of unencrypted SSH private keys for the ssh-agent socket
+	// SSHKnownHosts is a host path of a known_hosts file: the sandbox's ssh
+	// checks host keys against it (optional).
+	SSHKnownHosts string
 	// VendorUpstreams: vendor ID → base URL in place of the built-in one
 	// (tests).
 	VendorUpstreams map[string]string
@@ -123,7 +128,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	sandboxImage := "redactproxy-sandbox:" + id
 	fmt.Fprintf(d.Log, "building %s\n", sandboxImage)
 	uid, gid := os.Getuid(), os.Getgid()
-	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, authority.CertPEM(), uid, gid); err != nil {
+	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, authority.CertPEM(), uid, gid, gitHosts(policy.Allow)); err != nil {
 		return nil, err
 	}
 	// The vendors with a key go through the vendor face, the key as its
@@ -173,6 +178,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
+		SSHKeys: cfg.SSHKeys,
 	}.Compose()
 	if err != nil {
 		return nil, err
@@ -381,6 +387,24 @@ func (c Config) check() (gateway.PolicyConfig, error) {
 	if c.SandboxBase == "" || c.ProxyImage == "" {
 		return gateway.PolicyConfig{}, errors.New("launch: the proxy image and the sandbox's base image are required")
 	}
+	for _, k := range c.SSHKeys {
+		if !filepath.IsAbs(k) {
+			return gateway.PolicyConfig{}, fmt.Errorf("launch: SSH key %s must be an absolute path", k)
+		}
+		// Stat first: opening a FIFO would block.
+		if fi, err := os.Stat(k); err != nil || !fi.Mode().IsRegular() {
+			return gateway.PolicyConfig{}, fmt.Errorf("launch: SSH key %s is not a regular file", k)
+		}
+		b, err := os.ReadFile(k)
+		if err != nil {
+			return gateway.PolicyConfig{}, fmt.Errorf("launch: SSH key: %w", err)
+		}
+		// Parsed here as the proxy will: an encrypted or invalid key fails
+		// before any container starts.
+		if _, err := sshagent.New([]sshagent.File{{Name: k, PEM: b}}); err != nil {
+			return gateway.PolicyConfig{}, fmt.Errorf("launch: SSH key: %w", err)
+		}
+	}
 	pc, err := gateway.ReadPolicyConfig(c.PolicyFile)
 	if err == nil {
 		_, err = gateway.ParsePolicy(pc)
@@ -498,6 +522,19 @@ func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log
 		}
 		name := strconv.Itoa(i) + "-" + path.Base(target)
 		copies[name], sc.files[target] = b, filepath.Join(mounts, name)
+	}
+	if cfg.SSHKnownHosts != "" {
+		if _, ok := cfg.Mounts[knownHostsFile]; ok {
+			return sc, fmt.Errorf("launch: -mount on %s and -ssh-known-hosts", knownHostsFile)
+		}
+		b, err := os.ReadFile(cfg.SSHKnownHosts)
+		if err != nil {
+			return sc, err
+		}
+		if b, err = knownHostsCopy(b, eng); err != nil {
+			return sc, err
+		}
+		copies["ssh_known_hosts"], sc.files[knownHostsFile] = b, filepath.Join(mounts, "ssh_known_hosts")
 	}
 	if err := scrub.WriteOverlay(mounts, copies); err != nil {
 		return sc, err

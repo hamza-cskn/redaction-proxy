@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -36,41 +39,78 @@ const (
 	openCodePort = 4096
 )
 
-// sandboxEntrypoint gives the sandbox a repository of its own: a snapshot
-// of the projection, markers only (brief §5.3). Its commits stay in the
-// sandbox; the real repository is never projected. Then OpenCode's server.
+// sandboxEntrypoint starts OpenCode's server in the projection. The sandbox
+// has no repository: the real one is never projected (brief §5.3).
 var sandboxEntrypoint = `#!/bin/sh
 set -e
 cd /workspace
-if [ ! -e .git ]; then
-	git init -q -b main
-	git add -A
-	git -c user.name=sandbox -c user.email=sandbox@sandbox.invalid commit -q --allow-empty -m "the workspace as the sandbox sees it"
-fi
 exec opencode serve --hostname 0.0.0.0 --port ` + fmt.Sprint(openCodePort) + "\n"
 
 // SandboxDockerfile is the layer the launcher puts on the sandbox's base
 // image: the proxy CA in the trust stores (§12), the proxy binary for the
 // self-test, the entrypoint, and a home owned by the user the sandbox runs
-// as, so the home volume starts writable.
-func SandboxDockerfile(base, proxyImage string, uid, gid int) string {
+// as, so the home volume starts writable, and a passwd entry for that user
+// if the image has none. Settings for tools that aren't
+// installed do nothing. Where the image has git, git over SSH to gitHosts
+// goes over HTTPS instead, where the gateway can inspect it.
+func SandboxDockerfile(base, proxyImage string, uid, gid int, gitHosts []string) string {
+	var git []string
+	for _, h := range gitHosts {
+		for _, from := range []string{"git@" + h + ":", "ssh://git@" + h + "/"} {
+			git = append(git, `git config --system --add url."https://`+h+`/".insteadOf "`+from+`"`)
+		}
+	}
+	gitRun := ""
+	if len(git) > 0 {
+		gitRun = "RUN if command -v git >/dev/null 2>&1; then " + strings.Join(git, " && ") + "; fi\n"
+	}
 	return fmt.Sprintf(`FROM %[2]s AS proxy
 FROM %[1]s
 USER root
 COPY redactproxy-ca.crt %[3]s
 RUN update-ca-certificates
-COPY --from=proxy /usr/local/bin/redactproxy /usr/local/bin/redactproxy-selftest
+# Java keeps its own store.
+RUN if command -v keytool >/dev/null 2>&1; then keytool -importcert -noprompt -cacerts -storepass changeit -alias redactproxy -file %[3]s; fi
+%[8]sCOPY --from=proxy /usr/local/bin/redactproxy /usr/local/bin/redactproxy-selftest
 COPY entrypoint.sh /usr/local/bin/redactproxy-sandbox
-RUN chmod 755 /usr/local/bin/redactproxy-sandbox && mkdir -p %[6]s && chown %[4]d:%[5]d %[6]s \
-    && git config --system safe.directory /workspace
+RUN chmod 755 /usr/local/bin/redactproxy-sandbox && mkdir -p %[6]s && chown %[4]d:%[5]d %[6]s
+# OpenSSH's client refuses a user without a passwd entry. Here, at build
+# time: the sandbox runs without root and can't write /etc/passwd.
+RUN (grep -q '^[^:]*:[^:]*:%[4]d:' /etc/passwd || echo 'sandbox:x:%[4]d:%[5]d::%[6]s:/bin/sh' >> /etc/passwd) \
+    && (grep -q '^[^:]*:[^:]*:%[5]d:' /etc/group || echo 'sandbox:x:%[5]d:' >> /etc/group)
 ENV NODE_EXTRA_CA_CERTS=%[7]s SSL_CERT_FILE=%[7]s REQUESTS_CA_BUNDLE=%[7]s CURL_CA_BUNDLE=%[7]s GIT_SSL_CAINFO=%[7]s \
+    PIP_CERT=%[7]s AWS_CA_BUNDLE=%[7]s DENO_CERT=%[7]s CARGO_HTTP_CAINFO=%[7]s \
+    CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=%[7]s UV_NATIVE_TLS=1 \
     HOME=%[6]s
 USER %[4]d:%[5]d
-`, base, proxyImage, caFile, uid, gid, sandboxHome, bundle)
+`, base, proxyImage, caFile, uid, gid, sandboxHome, bundle, gitRun)
+}
+
+var hostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// gitHosts are the allowlist's plain host names. A wildcard names no host,
+// an entry with a port allows SSH on purpose, and an address is no git host.
+// A host also listed with port 22 is left out: that entry asks for SSH.
+func gitHosts(allow []string) []string {
+	ssh := map[string]bool{}
+	for _, e := range allow {
+		if h, ok := strings.CutSuffix(strings.ToLower(e), ":22"); ok {
+			ssh[h] = true
+		}
+	}
+	var out []string
+	for _, e := range allow {
+		h := strings.ToLower(e)
+		if _, err := netip.ParseAddr(h); err == nil || !hostRE.MatchString(h) || slices.Contains(out, h) || ssh[h] {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 // BuildSandbox builds the sandbox image tag from base.
-func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage string, caPEM []byte, uid, gid int) error {
+func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage string, caPEM []byte, uid, gid int, gitHosts []string) error {
 	if b, _ := pem.Decode(caPEM); b == nil || b.Type != "CERTIFICATE" {
 		return errors.New("launch: the CA is not a PEM certificate")
 	}
@@ -80,7 +120,7 @@ func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage string,
 	}
 	defer os.RemoveAll(dir)
 	files := map[string]string{
-		"Dockerfile":         SandboxDockerfile(base, proxyImage, uid, gid),
+		"Dockerfile":         SandboxDockerfile(base, proxyImage, uid, gid, gitHosts),
 		"redactproxy-ca.crt": string(caPEM),
 		"entrypoint.sh":      sandboxEntrypoint,
 	}

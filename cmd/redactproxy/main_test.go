@@ -440,3 +440,37 @@ func TestDefaultGateways(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestParseSSHAgent(t *testing.T) {
+	dir := t.TempDir()
+	key := write(t, dir, "store.key", strings.Repeat("ab", 32))
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	k1 := write(t, dir, "id_ed25519", "-----BEGIN OPENSSH PRIVATE KEY-----\nk1\n")
+	k2 := write(t, dir, "deploy_key", "-----BEGIN OPENSSH PRIVATE KEY-----\nk2\n")
+	cfg, at, err := parse(quiet, []string{"-store-key-file", key, "-ssh-agent-socket", "/run/redactproxy/ssh-agent.sock",
+		"-ssh-key-file", k1, "-ssh-key-file", k2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at.sshAgent != "/run/redactproxy/ssh-agent.sock" || len(cfg.SSHKeys) != 2 ||
+		cfg.SSHKeys[0].Name != "id_ed25519" || !strings.Contains(string(cfg.SSHKeys[1].PEM), "k2") {
+		t.Fatalf("ssh-agent config wrong: %+v %+v", at, cfg.SSHKeys)
+	}
+	for name, args := range map[string][]string{
+		"socket without keys": {"-ssh-agent-socket", "/run/a.sock"},
+		"keys without socket": {"-ssh-key-file", k1},
+		"absent key file":     {"-ssh-agent-socket", "/run/a.sock", "-ssh-key-file", filepath.Join(dir, "absent")},
+	} {
+		if _, _, err := parse(quiet, append([]string{"-store-key-file", key}, args...)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestParseDebugVendor(t *testing.T) {
+	key := write(t, t.TempDir(), "store.key", strings.Repeat("ab", 32))
+	cfg, _, err := parse(slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"-store-key-file", key, "-debug-vendor"})
+	if err != nil || !cfg.DebugVendor {
+		t.Fatalf("debug-vendor: %v %v", cfg.DebugVendor, err)
+	}
+}

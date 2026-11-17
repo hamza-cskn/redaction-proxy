@@ -485,7 +485,7 @@ func TestEndToEnd(t *testing.T) {
 	tokenMarker := ""
 
 	t.Run("projection holds markers only", func(t *testing.T) {
-		out := e.must(e.sandbox("cat /workspace/config.yaml /workspace/.env; git -C /workspace log --format=%an%n%ae%n%s"))
+		out := e.must(e.sandbox("cat /workspace/config.yaml /workspace/.env"))
 		testkit.AssertNoLeak(t, out, "the sandbox's view", token, password)
 		ms := marker.FindAll(out)
 		if len(ms) < 2 {
@@ -499,9 +499,9 @@ func TestEndToEnd(t *testing.T) {
 		if tokenMarker == "" {
 			t.Fatalf("no token marker: %q", out)
 		}
-		// The sandbox's own repository: a snapshot of the projection.
-		if out := e.must(e.sandbox("git -C /workspace rev-list --count HEAD")); strings.TrimSpace(out) != "1" {
-			t.Fatalf("sandbox repository: %q", out)
+		// No git and no repository in the sandbox.
+		if out := e.must(e.sandbox("command -v git && echo has-git; test -e /workspace/.git && echo has-repo; true")); strings.Contains(out, "has-") {
+			t.Fatalf("git in the sandbox: %q", out)
 		}
 	})
 

@@ -12,7 +12,7 @@ the console (docs/opencode.md).
  ┌──────────────────┐   sandbox     ┌───────────────────────────┐   default
  │ routes:          │   network     │ firewall rules            │   network
  │  proxy on link   ├───────────────┤  DNS        → sinkhole    ├────────────► internet
- │  default → proxy │  (internal,   │  192.0.2.1  → LLM, git    │
+ │  default → proxy │  (internal,   │  192.0.2.1  → vendor face │
  │ resolv.conf:     │   macvlan)    │  other TCP  → gateway     │
  │  192.0.2.1       │               │  the rest   → dropped     │
  └──────────────────┘               └───────────────────────────┘
