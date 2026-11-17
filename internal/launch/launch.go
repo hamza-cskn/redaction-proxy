@@ -125,7 +125,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	sandboxImage := "redactproxy-sandbox:" + id
+	sandboxImage := sandboxTag(id)
 	fmt.Fprintf(d.Log, "building %s\n", sandboxImage)
 	uid, gid := os.Getuid(), os.Getgid()
 	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, authority.CertPEM(), uid, gid, gitHosts(policy.Allow)); err != nil {
@@ -234,8 +234,8 @@ func (r *Running) Down() error {
 	return err
 }
 
-// Reset removes a sandbox's containers, volumes and state directory: what
-// was kept in marker form under a store key that is gone.
+// Reset removes a sandbox's containers, volumes, image and state directory:
+// what was kept in marker form under a store key that is gone.
 func Reset(ctx context.Context, workspace, stateDir string, d Deps) error {
 	project := projectName(workspace)
 	if stateDir == "" {
@@ -248,6 +248,15 @@ func Reset(ctx context.Context, workspace, stateDir string, d Deps) error {
 	dc := docker{run: d.Run, project: project}
 	if out, err := dc.compose(ctx, nil, "down", "-v", "-t", "5"); err != nil {
 		return fmt.Errorf("launch: docker compose down: %v: %s", err, out)
+	}
+	// The image the launcher built is named after the state's container ID.
+	if b, err := os.ReadFile(filepath.Join(stateDir, "container-id")); err == nil {
+		if id := strings.TrimSpace(string(b)); idRE.MatchString(id) {
+			out, err := d.Run(ctx, nil, nil, "docker", "image", "rm", sandboxTag(id))
+			if err != nil && !strings.Contains(strings.ToLower(string(out)), "no such image") {
+				return fmt.Errorf("launch: docker image rm: %v: %s", err, out)
+			}
+		}
 	}
 	return os.RemoveAll(stateDir)
 }
@@ -447,6 +456,9 @@ func randomHex(n int) string {
 	}
 	return hex.EncodeToString(b)
 }
+
+// sandboxTag is the image the launcher builds for container ID id.
+func sandboxTag(id string) string { return "redactproxy-sandbox:" + id }
 
 // containerID is assigned once per state directory and kept (D-57, D-76).
 func containerID(stateDir string) (string, error) {
