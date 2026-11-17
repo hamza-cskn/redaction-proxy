@@ -36,6 +36,7 @@ import (
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/selftest"
+	"redactproxy/internal/sshagent"
 	"redactproxy/internal/store"
 	"redactproxy/internal/unpack"
 )
@@ -51,6 +52,7 @@ func main() {
 // addrs are the addresses to listen on.
 type addrs struct {
 	llm, dns, gateway string
+	sshAgent          string // a socket file path
 	host              string // published on the host's loopback: console and UI face
 	ready             string // file written once the proxy serves
 }
@@ -104,6 +106,11 @@ func run(log *slog.Logger, args []string) error {
 			return err
 		}
 	}
+	if at.sshAgent != "" {
+		if ls.SSHAgent, err = sshagent.Listen(at.sshAgent); err != nil {
+			return err
+		}
+	}
 	if at.host != "" {
 		if ls.Host, err = net.Listen("tcp", at.host); err != nil {
 			return err
@@ -140,6 +147,9 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		containerID  = fs.String("container-id", "", "launcher-assigned ID of the agent container")
 		declaredFile = fs.String("declared-file", "", "optional JSON array of declared secrets (exact strings)")
 		domains      = fs.String("declared-domains", "", "comma-separated domains whose names are secrets")
+		sshSocket    = fs.String("ssh-agent-socket", "", "path of the ssh-agent socket file shared with the sandbox; empty disables it")
+		sshKeyFiles  stringList
+		debugVendor  = fs.Bool("debug-vendor", false, "log what the sandbox sends the vendor face: paths, header and body key names, the model, the credential's kind, and the start of a vendor's error answer, masked; no secret value (testing only)")
 		readyFile    = fs.String("ready-file", "", "file written once the proxy serves; the container's health check looks for it")
 		upstreamCA   = fs.String("upstream-ca-file", "", "PEM certificates trusted for allowlisted hosts besides the system roots (private CAs)")
 	)
@@ -152,11 +162,12 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	realDir := fs.String("workspace-real", "", "the real workspace; with -projection, the filesystem face projects it")
 	projDir := fs.String("projection", "", "the projection the sandbox mounts")
 	fs.Var(&vendorUps, "vendor-upstream", "id=URL: a vendor's base URL in place of the built-in one (repeatable; tests)")
+	fs.Var(&sshKeyFiles, "ssh-key-file", "an unencrypted SSH private key the ssh-agent socket signs with (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return app.Config{}, addrs{}, err
 	}
 	cfg := app.Config{StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: splitList(*domains), Log: log,
-		VendorKeys: map[string]string{}, VendorUpstreams: map[string]string{}}
+		VendorKeys: map[string]string{}, VendorUpstreams: map[string]string{}, DebugVendor: *debugVendor}
 	if *vendorFile != "" {
 		s, err := readSecret(*vendorFile, "vendor-keys-file")
 		if err != nil {
@@ -193,6 +204,16 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			log.Warn("short declared secret matches widely", "entry", i)
 		}
 		cfg.Declared = values
+	}
+	if (*sshSocket == "") != (len(sshKeyFiles) == 0) {
+		return app.Config{}, addrs{}, errors.New("-ssh-agent-socket and -ssh-key-file go together")
+	}
+	for _, f := range sshKeyFiles {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return app.Config{}, addrs{}, fmt.Errorf("-ssh-key-file: %w", err)
+		}
+		cfg.SSHKeys = append(cfg.SSHKeys, sshagent.File{Name: filepath.Base(f), PEM: b})
 	}
 	if *hostListen != "" {
 		if cfg.ConsoleToken, err = readSecret(*consoleFile, "console-token-file"); err != nil {
@@ -251,7 +272,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			}
 		}
 	}
-	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, host: *hostListen, ready: *readyFile}
+	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, host: *hostListen, ready: *readyFile}
 	cfg.Client = &http.Client{Transport: &http.Transport{
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,

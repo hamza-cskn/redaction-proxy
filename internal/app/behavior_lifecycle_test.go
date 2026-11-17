@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/sshagent"
 	"redactproxy/internal/testkit"
 )
 
@@ -85,6 +86,10 @@ func TestBehaviorRunRefusesAndServesNothing(t *testing.T) {
 		{"no container ID", func(t *testing.T, cfg *Config, ls *Listeners) { cfg.ContainerID = "" }, testkit.Works},
 		{"a store file that is no store", func(t *testing.T, cfg *Config, ls *Listeners) {
 			os.WriteFile(cfg.StorePath, []byte(junk), 0o600)
+		}, testkit.Works},
+		{"an SSH key that is no key", func(t *testing.T, cfg *Config, ls *Listeners) {
+			ls.SSHAgent = listen(t)
+			cfg.SSHKeys = []sshagent.File{{Name: "id_bad", PEM: []byte(junk)}}
 		}, testkit.Works},
 		{"a gateway without OrigDst", func(t *testing.T, cfg *Config, ls *Listeners) {
 			ls.Gateway, cfg.Policy, cfg.CAPath = listen(t), policy, filepath.Join(t.TempDir(), "ca.bin")

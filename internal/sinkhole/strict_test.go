@@ -18,16 +18,16 @@ func TestKnownNameAlarms(t *testing.T) {
 		Alarm: func(e alarm.Event) { raised = append(raised, e) },
 	})
 	r := h.resolver("udp")
-	if _, err := lookup(t, r, "ip4", "db7.corp.example"); !notFound(err) {
+	if _, err := lookup(t, r, "ip4", "db7.corp.example."); !notFound(err) {
 		t.Fatalf("a known name resolved: %v", err)
 	}
-	if _, err := lookup(t, r, "ip4", "x.db7.corp.example"); !notFound(err) {
+	if _, err := lookup(t, r, "ip4", "x.db7.corp.example."); !notFound(err) {
 		t.Fatalf("a name holding a known one resolved: %v", err)
 	}
 	if len(raised) != 2 || raised[0].Face != "dns" {
 		t.Fatalf("alarms %+v", raised)
 	}
-	if _, err := lookup(t, r, "ip4", "example.org"); err != nil {
+	if _, err := lookup(t, r, "ip4", "example.org."); err != nil {
 		t.Fatalf("an unknown name: %v", err)
 	}
 }

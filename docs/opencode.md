@@ -65,7 +65,8 @@ state.
 
 **What the sandbox has:** OpenCode 2.2.7, Claude Code 2.1.323, kubectl
 1.37.2, Node.js 24.22.3 LTS with npm, Python 3.11 with pip and venv, gcc and make
-(build-essential), git, ripgrep, curl, wget, jq, zip, unzip and xz. pnpm and
+(build-essential), ssh, ripgrep, curl, wget, jq, zip, unzip and xz. No git,
+and no repository: you commit and push on the host. pnpm and
 yarn come through corepack and need their registries in `allow`
 (`registry.npmjs.org`, `repo.yarnpkg.com`). Installs need the registry in
 `allow`: `registry.npmjs.org` for npm, `pypi.org` and
@@ -98,6 +99,39 @@ with the API server in `allow`, port included: `"k8s.example.com:6443"`.
   GKE, kubelogin).
 - **Use a read-only account.** There is no Kubernetes request policy: the
   agent can do whatever the token allows.
+
+### SSH keys
+
+```
+redactproxy launch -workspace . -policy-file policy.json -ssh-key ~/.ssh/deploy_key \
+  -ssh-known-hosts known_hosts
+```
+
+with the server in `allow` with its port and in `uninspected`:
+`{"allow": ["git.example.com:22"], "uninspected": ["git.example.com"]}`.
+
+- **The key stays in the proxy.** The sandbox gets `SSH_AUTH_SOCK`, the
+  proxy's ssh-agent: it lists the keys and has data signed, and can't
+  read, add or remove one. The key must be unencrypted.
+- **SSH is raw TCP:** nothing in it is inspected or redacted, and
+  `uninspected` covers every port of the host, its HTTPS too.
+- **Host keys:** the sandbox's ssh checks them against
+  `/etc/ssh/ssh_known_hosts`, the copy of `-ssh-known-hosts`. Give it the
+  lines of the hosts you use only (`ssh-keygen -F git.example.com`): the
+  keys go as they are; host names and addresses are scrubbed like a
+  credential file, so one the detectors flag (an address, as a rule)
+  becomes its marker, enters the dictionary and no longer matches; hashed
+  names stay; comments are left out; a line that isn't a host key refuses
+  the launch. Without the file, every host is unknown and ssh refuses it:
+  there is no terminal to confirm one, and first-use trust (`accept-new`)
+  isn't set up, since the connection goes uninspected. The check is the
+  sandbox's own: the agent can still turn it off with `ssh -o`.
+- **The sandbox's user:** the layer the launcher builds adds a passwd
+  entry for the launcher's user ID, which ssh needs.
+- **Git over SSH to a host in `allow` without a port** goes over HTTPS
+  instead (`git@host:` and `ssh://git@host/`), where the gateway inspects
+  it, unless `allow` also lists the host with `:22`. This is set up where
+  the sandbox's image has git, i.e. a custom `-sandbox-base`.
 
 `policy.json` lists the hosts the sandbox may reach (`allow`), and those it
 may reach uninspected (`uninspected`: raw TCP, passthrough TLS, binary
@@ -136,13 +170,28 @@ responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
     marker written elsewhere stays a marker.
   - **Deletes and conflicts:** deletes go to `state/trash`; on a conflict
     the real side wins.
-  - **Git:** the sandbox has a repository of its own, a snapshot. You commit
-    and push on the host.
+  - **Git:** the sandbox has no git and no repository. You commit and push
+    on the host.
 - **Vendor face** (`internal/vendor`). OpenCode's providers point at it. The
   key's marker, in the auth header only, becomes the real key, toward that
   vendor only. A Claude subscription token reaches the messages endpoints
   only. A known value in clear anywhere else in the request goes as its
-  marker, with an alarm. Responses pass through untouched.
+  marker, with an alarm. The exception, toward Anthropic: a thinking
+  block or encrypted content the face passed on from Anthropic goes back
+  as it came, since masking breaks its signature; the same block written
+  or changed in the sandbox, or by the model inside a tool's input, is
+  masked. Toward Anthropic the face asks for gzip, an encoding it can
+  read, whatever the client accepts; what it relayed is written to the
+  store at the end of each answer. Responses pass through untouched, but
+  for an error answer that isn't a stream: a known value in it, the key or
+  a piece of it included, goes back as its marker; one that can't be
+  scanned (too large, an unknown encoding) is replaced.
+  - **Debugging:** `-debug-vendor` on the proxy logs what each request is
+    made of: path, the names of query parameters, headers and body keys,
+    the model, and whether the key is a bound marker, and the start of an
+    error answer's body, masked. No secret value. Without it, an error
+    answer is logged as its status, length and count of masked values. The
+    launcher doesn't set it.
 - **UI face** (`internal/uiface`).
   - **Downstream (to the TUI):** markers become values for display, even
     split across streamed deltas. Inside a URL whose host isn't bound to
@@ -219,18 +268,21 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **What the dictionary doesn't know crosses.** A secret no detector
   recognises, typed by you or present in a file, reaches the sandbox and the
   vendor.
-- **No credential brokers.** SSH keys, AWS SigV4, SCRAM, JWT signing and
-  TLS client certificates don't work. There are no request policies for
+- **No credential brokers** but SSH keys. AWS SigV4, SCRAM, JWT signing
+  and TLS client certificates don't work. There are no request policies for
   Kubernetes or SQL, no MCP adapters, and no vendor OAuth or token refresh:
   vendors work with API keys, and Claude with a `claude setup-token` token.
 - **Providers:** only vendors with a key at launch are configured. A key
   given in the TUI works for those vendors.
 - **The TUI's terminal pane** doesn't work: WebSockets are refused.
+- **No snapshots.** The sandbox has no git, so OpenCode's snapshots are
+  off: `/undo` rolls back the conversation but restores no files, and
+  session diffs and the VCS views are empty. Sessions recorded before
+  snapshots were turned off may fail on undo or diff.
 - **Values in header names** are matched as sent, but HTTP changes their
   case. A secret-shaped header name is refused, but a short value hidden in
   one may pass.
 - **Real-world hashes** (ETags, image digests) reach the sandbox unmapped.
-  Git object IDs don't: the sandbox's repository is its own.
 - **Programs that parse a value** (an IP, a hostname) may break on a
   marker; the markers are not format-preserving.
 - **The word "password" as a URL's password** is still taken as a secret,

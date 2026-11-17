@@ -62,6 +62,11 @@ func TestBehaviorStartFailsClosed(t *testing.T) {
 		{"a gateway without a policy", base("-gateway-listen=127.0.0.1:0"), "policy-file"},
 		{"a gateway whose policy allows everything", base("-gateway-listen=127.0.0.1:0", "-policy-file="+write(t, dir, "star.json", `{"allow":["*"]}`)), "policy-file"},
 		{"an upstream CA file without certificates", base("-gateway-listen=127.0.0.1:0", "-policy-file="+policy, "-upstream-ca-file="+write(t, dir, "ca.pem", token)), "no PEM certificate"},
+		{"an ssh-agent socket without keys", base("-ssh-agent-socket=" + filepath.Join(dir, "a.sock")), "go together"},
+		{"SSH keys without a socket", base("-ssh-key-file=" + key), "go together"},
+		{"an SSH key file that is missing", base("-ssh-agent-socket="+filepath.Join(dir, "a.sock"), "-ssh-key-file="+filepath.Join(dir, "absent")), "ssh-key-file"},
+		{"an SSH key file that is no key", base("-ssh-agent-socket="+filepath.Join(dir, "s"), "-ssh-key-file="+write(t, dir, "id_bad", token)), "not a private key"},
+		{"an ssh-agent socket in a missing directory", base("-ssh-agent-socket="+filepath.Join(dir, "absent", "a.sock"), "-ssh-key-file="+key), ""},
 		{"declared secrets that are no list", base("-declared-file=" + write(t, dir, "d.json", `{"k":"`+token+`"}`)), "declared"},
 		{"health without a file", []string{"health"}, "usage"},
 		{"health with a missing file", []string{"health", filepath.Join(dir, "absent")}, "no such file"},
@@ -99,10 +104,10 @@ func TestBehaviorParseDefaults(t *testing.T) {
 	}
 	// On its own the proxy listens on loopback only, with no sinkhole, no
 	// gateway, no host listener, no projection and no debug logging.
-	if at.llm != "127.0.0.1:8080" || at.dns != "" || at.gateway != "" || at.host != "" || at.ready != "" {
+	if at.llm != "127.0.0.1:8080" || at.dns != "" || at.gateway != "" || at.host != "" || at.ready != "" || at.sshAgent != "" {
 		t.Errorf("addresses %+v", at)
 	}
-	if cfg.Policy != nil || cfg.Files != nil || len(cfg.VendorUpstreams) != 0 {
+	if cfg.Policy != nil || cfg.Files != nil || len(cfg.VendorUpstreams) != 0 || len(cfg.SSHKeys) != 0 || cfg.DebugVendor {
 		t.Errorf("config %+v", cfg)
 	}
 	if cfg.VendorKeys["anthropic"] != apiKey || len(cfg.StoreKey) != 32 {
@@ -131,6 +136,8 @@ func TestBehaviorLaunchFlags(t *testing.T) {
 	}{
 		{"a workspace and a policy", []string{"-workspace", dir, "-policy-file", "p.json"}, true, testkit.Works},
 		{"no policy", []string{"-workspace", dir}, false, testkit.Works},
+		{"SSH keys", []string{"-policy-file", "p.json", "-ssh-key", "id_ed25519", "-ssh-key", "/k/id_rsa"}, true, testkit.Works},
+		{"a known_hosts file", []string{"-policy-file", "p.json", "-ssh-known-hosts", "known_hosts"}, true, testkit.Works},
 		{"an unknown flag", []string{"-workspace", dir, "-policy-file", "p.json", "-privileged"}, false, testkit.Works},
 		{"a mount without a colon", []string{"-policy-file", "p.json", "-mount", "/a/b"}, false, testkit.Works},
 		{"a mount without a host path", []string{"-policy-file", "p.json", "-mount", ":/home/node/.netrc"}, false, testkit.Works},
@@ -145,9 +152,14 @@ func TestBehaviorLaunchFlags(t *testing.T) {
 			cfg, err := launchFlags(c.args)
 			started := err == nil
 			if started {
-				for name, p := range map[string]string{"workspace": cfg.Workspace, "policy": cfg.PolicyFile} {
-					if !filepath.IsAbs(p) {
+				for name, p := range map[string]string{"workspace": cfg.Workspace, "policy": cfg.PolicyFile, "known_hosts": cfg.SSHKnownHosts} {
+					if p != "" && !filepath.IsAbs(p) {
 						t.Errorf("the %s path %q is relative", name, p)
+					}
+				}
+				for _, k := range cfg.SSHKeys {
+					if !filepath.IsAbs(k) {
+						t.Errorf("SSH key %q is relative", k)
 					}
 				}
 				for target, host := range cfg.Mounts {

@@ -3,7 +3,8 @@
 // container running OpenCode's server on a projection of the workspace,
 // whose only network leads to the proxy (docs/network.md). Compose is given
 // a generated file; keys reach the proxy through the launcher's environment
-// as Compose secrets, never through a file on the host.
+// as Compose secrets, never through a file on the host. SSH private keys
+// are the exception: they are file secrets, read from where they lie.
 package launch
 
 import (
@@ -40,6 +41,9 @@ type Project struct {
 	// (tests).
 	VendorUpstreams map[string]string
 	UpstreamCA      string // optional host path: private CAs of allowlisted hosts
+	// SSHKeys are host paths of private keys for the ssh-agent socket
+	// (§3.3): the proxy signs with them, the sandbox sees the socket only.
+	SSHKeys []string
 }
 
 // Fixed in-container layout.
@@ -57,6 +61,8 @@ const (
 	dnsPort      = 5353
 	gatewayPort  = 15001
 	readyFile    = "/run/redactproxy/ready"
+	sshDir       = "/run/redactproxy-ssh" // the proxy image makes it writable for the launcher's user
+	sshSocket    = sshDir + "/agent.sock"
 	stateMount   = "/var/lib/redactproxy"
 	policyMount  = "/etc/redactproxy/policy.json"
 	upCAMount    = "/etc/redactproxy/upstream-ca.pem"
@@ -150,7 +156,7 @@ var reservedEnv = []string{"HOME", "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWOR
 	"OPENCODE_CONFIG_DIR", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_DISABLE_FREE_MODELS",
 	"OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_PROJECT_CONFIG", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
 	"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY",
-	"DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER"}
+	"DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER", "SSH_AUTH_SOCK"}
 
 // Compose returns the Compose file (JSON) for the project.
 func (p Project) Compose() ([]byte, error) {
@@ -238,6 +244,24 @@ func (p Project) Compose() ([]byte, error) {
 		k, v, _ := strings.Cut(kv, "=")
 		env[k] = v
 	}
+	volumes := map[string]struct{}{"projection": {}, "home": {}}
+	var sandboxSSH []mount
+	if len(p.SSHKeys) > 0 {
+		volumes["ssh-agent"] = struct{}{}
+		proxy.Command = append(proxy.Command, "-ssh-agent-socket="+sshSocket)
+		proxy.Volumes = append(proxy.Volumes, mount{Type: "volume", Source: "ssh-agent", Target: sshDir})
+		sandboxSSH = []mount{{Type: "volume", Source: "ssh-agent", Target: sshDir, ReadOnly: true}}
+		env["SSH_AUTH_SOCK"] = sshSocket
+		// A key's secret is numbered, never named after its file: the name
+		// says nothing of the host, and a key file named store_key can't
+		// take the store key's place.
+		for i, k := range p.SSHKeys {
+			name := fmt.Sprintf("ssh_key_%d", i+1)
+			secrets[name] = secret{File: k}
+			proxy.Secrets = append(proxy.Secrets, secretRef{name, name})
+			proxy.Command = append(proxy.Command, "-ssh-key-file=/run/secrets/"+name)
+		}
+	}
 	sandbox := service{
 		Image:       p.SandboxImage,
 		Entrypoint:  []string{"/usr/local/bin/redactproxy-sandbox"},
@@ -248,12 +272,13 @@ func (p Project) Compose() ([]byte, error) {
 		SecurityOpt: []string{"no-new-privileges:true"},
 		Environment: env,
 		// Volumes only, and one read-only file: no path of the host's
-		// workspace, no socket, no secret (invariant 1).
-		Volumes: []mount{
+		// workspace, no host socket, no secret (invariant 1). With SSH keys,
+		// the proxy's ssh-agent socket, read-only.
+		Volumes: append([]mount{
 			{Type: "volume", Source: "projection", Target: workspaceDir},
 			{Type: "volume", Source: "home", Target: sandboxHome},
 			{Type: "bind", Source: filepath.Join(p.StateDir, resolvFile), Target: "/etc/resolv.conf", ReadOnly: true},
-		},
+		}, sandboxSSH...),
 		Labels:     label,
 		WorkingDir: workspaceDir,
 		Init:       true,
@@ -290,7 +315,7 @@ func (p Project) Compose() ([]byte, error) {
 		// for addresses outside the network before they reach the proxy.
 		Networks: map[string]network{"sandbox": {Driver: "macvlan", Internal: true}},
 		Secrets:  secrets,
-		Volumes:  map[string]struct{}{"projection": {}, "home": {}},
+		Volumes:  volumes,
 	}, "", "  ")
 	if err != nil {
 		return nil, err
@@ -326,8 +351,13 @@ func (p Project) check() error {
 	}
 	for target, src := range p.Files {
 		inside := func(dir string) bool { return target == dir || strings.HasPrefix(target, dir+"/") }
-		if !path.IsAbs(target) || path.Clean(target) != target || !filepath.IsAbs(src) || inside(workspaceDir) || target == sandboxHome {
+		if !path.IsAbs(target) || path.Clean(target) != target || !filepath.IsAbs(src) || inside(workspaceDir) || inside(sshDir) || target == sandboxHome {
 			return fmt.Errorf("launch: credential file %q", target)
+		}
+	}
+	for _, k := range p.SSHKeys {
+		if !filepath.IsAbs(k) {
+			return fmt.Errorf("launch: SSH key %q must be an absolute path", k)
 		}
 	}
 	for _, kv := range p.SandboxEnv {
@@ -343,9 +373,11 @@ func (p Project) check() error {
 }
 
 // OpenCodeConfig is the sandbox's OpenCode configuration: no updates, no
-// sharing. The vendor face fills in the providers (§5.2).
+// sharing, no snapshots (the sandbox has no git). The vendor face fills in
+// the providers (§5.2).
 func OpenCodeConfig(providers map[string]any) (string, error) {
-	cfg := map[string]any{"$schema": "https://opencode.ai/config.json", "update": "disable", "share": "disabled"}
+	cfg := map[string]any{"$schema": "https://opencode.ai/config.json", "update": "disable", "share": "disabled",
+		"snapshots": false}
 	if len(providers) > 0 {
 		cfg["providers"] = providers
 	}

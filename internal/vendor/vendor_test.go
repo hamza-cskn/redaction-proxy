@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
@@ -30,6 +32,8 @@ type seen struct {
 }
 
 type rig struct {
+	respond http.HandlerFunc // if set, the vendor's answer
+	logged  *syncBuf
 	h       *Handler
 	st      *store.Store
 	bus     *alarm.Bus
@@ -37,15 +41,40 @@ type rig struct {
 	face    *httptest.Server
 	realKey string
 	token   string // the Claude subscription token
+	stPath  string // the store's file and master key, to reopen it
+	stKey   []byte
+}
+
+// syncBuf is a log sink for concurrent writers.
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 func newRig(t *testing.T) *rig {
 	up := &seen{}
+	rg := &rig{logged: &syncBuf{}}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		up.mu.Lock()
 		up.reqs, up.body = append(up.reqs, r), append(up.body, string(b))
 		up.mu.Unlock()
+		if rg.respond != nil {
+			rg.respond(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, "data: one\n\n")
 		w.(http.Flusher).Flush()
@@ -54,22 +83,25 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(upstream.Close)
 	key := make([]byte, 32)
 	rand.Read(key)
-	st, err := store.Open(filepath.Join(t.TempDir(), "s"), key, "rp-test")
+	rg.stPath, rg.stKey = filepath.Join(t.TempDir(), "s"), key
+	st, err := store.Open(rg.stPath, key, "rp-test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logged := slog.New(slog.NewTextHandler(rg.logged, nil))
 	bus := alarm.New(alarm.Config{FreezeAfter: 100, Log: quiet})
 	realKey, token := "sk-ant-api03-"+testkit.Entropy(80, 11), "sk-ant-oat01-"+testkit.Entropy(80, 13)
 	h, err := New(Config{Keys: map[string]string{"anthropic": realKey, "openai": "sk-proj-" + testkit.Entropy(48, 12), "claude-agent": token},
 		Upstreams: map[string]string{"anthropic": upstream.URL, "openai": upstream.URL, "claude-agent": upstream.URL},
-		Engine:    detect.New(st, detect.Config{}), Store: st, Alarms: bus, Log: quiet})
+		Engine:    detect.New(st, detect.Config{}), Store: st, Alarms: bus, Log: logged})
 	if err != nil {
 		t.Fatal(err)
 	}
 	face := httptest.NewServer(h)
 	t.Cleanup(face.Close)
-	return &rig{h: h, st: st, bus: bus, up: up, face: face, realKey: realKey, token: token}
+	rg.h, rg.st, rg.bus, rg.up, rg.face, rg.realKey, rg.token = h, st, bus, up, face, realKey, token
+	return rg
 }
 
 func (r *rig) post(t *testing.T, path, key, body string, hdr ...string) *http.Response {
@@ -287,5 +319,351 @@ func TestKeyFirstSeenElsewhere(t *testing.T) {
 	mk, _ := BindKey(r.st, "anthropic", k)
 	if resp := r.post(t, "/v/anthropic/v1/messages", mk, `{}`); resp.StatusCode != 200 {
 		t.Fatalf("%d", resp.StatusCode)
+	}
+}
+
+// Debug logging says what a request is made of, never a value the
+// dictionary knows nor the real key, whatever the sandbox puts where.
+func TestDebugLogsNoValue(t *testing.T) {
+	r := newRig(t)
+	r.h.cfg.Debug = true
+	secret := testkit.GitHub(15)
+	r.st.Register(secret, marker.Token, store.Origin{Source: store.SourceFile, Ref: "config.yaml"})
+	mk := r.h.Marker("anthropic")
+	body := `{"model":"` + secret + `","` + secret + `":1,"messages":[{"content":"` + r.realKey + `"}]}`
+	r.post(t, "/v/anthropic/v1/messages?"+secret+"="+secret, mk, body, "User-Agent", "ai-sdk "+secret, "X-"+secret[:20], secret)
+	r.post(t, "/v/anthropic/v1/messages", r.realKey, `{"model":"claude-x"}`, "Anthropic-Version", "2023-06-01")
+	logged := r.logged.String()
+	for _, want := range []string{"vendor request debug", "credential_bound_marker=true", "credential_bound_marker=false",
+		"model=claude-x", "anthropic-version:2023-06-01", "messages", "path=v1/messages"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("log lacks %q:\n%s", want, logged)
+		}
+	}
+	testkit.AssertNoLeak(t, logged, "debug log", secret, r.realKey, r.realKey[3:27], base64.StdEncoding.EncodeToString([]byte(secret)))
+}
+
+// An error answer may quote the request's credential: what reaches the
+// sandbox has the key, and pieces of it, as markers. A success answer
+// passes through untouched, by design.
+func TestErrorBodyMasked(t *testing.T) {
+	r := newRig(t)
+	mk := r.h.Marker("anthropic")
+	piece := r.realKey[3:27]
+	echo := `{"error":{"message":"invalid x-api-key ` + r.realKey + `, ends ` + piece + `"}}`
+	for name, c := range map[string]struct {
+		status int
+		gzip   bool
+	}{"plain 401": {401, false}, "gzip 400": {400, true}} {
+		t.Run(name, func(t *testing.T) {
+			r.respond = func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "7")
+				b := []byte(echo)
+				if c.gzip {
+					var gz bytes.Buffer
+					zw := gzip.NewWriter(&gz)
+					zw.Write(b)
+					zw.Close()
+					b = gz.Bytes()
+					w.Header().Set("Content-Encoding", "gzip")
+				}
+				w.Header().Set("Content-Length", fmt.Sprint(len(b)))
+				w.WriteHeader(c.status)
+				w.Write(b)
+			}
+			resp := r.post(t, "/v/anthropic/v1/messages", mk, `{}`, "Accept-Encoding", "gzip")
+			got, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != c.status || resp.Header.Get("Retry-After") != "7" || resp.Header.Get("Content-Encoding") != "" ||
+				resp.ContentLength != int64(len(got)) {
+				t.Fatalf("%d %v %q", resp.StatusCode, resp.Header, got)
+			}
+			testkit.AssertNoLeak(t, string(got), "error body", r.realKey, piece)
+			testkit.AssertNoLeak(t, r.logged.String(), "log", r.realKey, piece)
+			if !strings.Contains(string(got), "invalid x-api-key __redacted_") {
+				t.Fatalf("body %q", got)
+			}
+		})
+	}
+	t.Run("an encoding that can't be scanned", func(t *testing.T) {
+		r.respond = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Encoding", "br")
+			w.WriteHeader(500)
+			io.WriteString(w, echo)
+		}
+		resp := r.post(t, "/v/anthropic/v1/messages", mk, `{}`, "Accept-Encoding", "br")
+		got, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 500 || !strings.Contains(string(got), "redaction proxy") {
+			t.Fatalf("%d %q", resp.StatusCode, got)
+		}
+		testkit.AssertNoLeak(t, string(got), "error body", r.realKey, piece)
+	})
+	t.Run("a success answer, untouched", func(t *testing.T) {
+		r.respond = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, echo)
+		}
+		resp := r.post(t, "/v/anthropic/v1/messages", mk, `{}`)
+		got, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 || string(got) != echo {
+			t.Fatalf("%d %q", resp.StatusCode, got)
+		}
+	})
+}
+
+// B4: a thinking block the model signed comes back in the conversation as
+// it was sent. If it holds a known value in clear (the model guessed it),
+// masking it breaks the signature and the vendor refuses the request. The
+// face passed the block on from Anthropic, so it goes back byte for byte.
+const guessed = "db7.corp.example.internal"
+
+var signedBlock = `{"type":"thinking","thinking":"The host is probably ` + guessed + `.","signature":"EqQBCkgIARABGAIiQL3bZ0tG8sZfQx"}`
+
+// relayRig answers the first request with answer, and every later one
+// with an empty message.
+func relayRig(t *testing.T, contentType, answer string) *rig {
+	r := newRig(t)
+	r.st.Register(guessed, marker.Hostname, store.Origin{Source: store.SourceFile, Ref: "config.yaml"})
+	n := 0
+	r.respond = func(w http.ResponseWriter, _ *http.Request) {
+		n++
+		if n > 1 {
+			contentType, answer = "application/json", `{"type":"message","content":[]}`
+		}
+		w.Header().Set("Content-Type", contentType)
+		io.WriteString(w, answer)
+	}
+	return r
+}
+
+func message(blocks ...string) string {
+	return `{"id":"msg_1","type":"message","role":"assistant","content":[` + strings.Join(blocks, ",") + `]}`
+}
+
+func conversation(blocks ...string) string {
+	return `{"model":"claude-x","messages":[{"role":"user","content":"where is the db?"},` +
+		`{"role":"assistant","content":[` + strings.Join(blocks, ",") + `]},{"role":"user","content":"go on"}]}`
+}
+
+// turn sends a request and reads the answer whole, as a client does.
+func (r *rig) turn(t *testing.T, path, key, body string, hdr ...string) string {
+	t.Helper()
+	resp := r.post(t, path, key, body, hdr...)
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	return string(b)
+}
+
+var searchResult = `{"type":"web_search_tool_result","tool_use_id":"srvtoolu_01","content":[{"type":"web_search_result","url":"https://example.com/a","encrypted_content":"Eo8B` + guessed + `"}]}`
+
+func TestSignedThinkingBlockUnchanged(t *testing.T) {
+	r := relayRig(t, "application/json", message(signedBlock, searchResult, `{"type":"text","text":"Let me check."}`))
+	mk := r.h.Marker("anthropic")
+	if got := r.turn(t, "/v/anthropic/v1/messages", mk, `{"model":"claude-x","messages":[{"role":"user","content":"where is the db?"}]}`); !strings.Contains(got, signedBlock) {
+		t.Fatalf("the answer was changed on the way to the client: %s", got)
+	}
+	r.turn(t, "/v/anthropic/v1/messages", mk, conversation(signedBlock, searchResult, `{"type":"text","text":"Let me check."}`))
+	if !strings.Contains(r.up.body[1], signedBlock) || !strings.Contains(r.up.body[1], searchResult) {
+		t.Fatalf("the signed block was changed:\n%s", r.up.body[1])
+	}
+}
+
+// Streamed, the block's text and signature come in deltas; through Claude
+// Code (the claude-agent vendor) as through an API key.
+func TestStreamedThinkingIsRelayed(t *testing.T) {
+	stream := strings.Join([]string{
+		`event: message_start` + "\n" + `data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[]}}`,
+		`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+		`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"The host is probably db7.corp"}}`,
+		`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":".example.internal."}}`,
+		`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCkgIARABGAIiQL3bZ0tG8sZfQx"}}`,
+		`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":0}`,
+		`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"EmwKAhgB` + guessed + `"}}`,
+		`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":1}`,
+		`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}`,
+		`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://example.com/a","encrypted_index":"Eo8B` + guessed + `"}}}`,
+		`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":2}`,
+		`event: message_stop` + "\n" + `data: {"type":"message_stop"}`,
+	}, "\n\n") + "\n\n"
+	redacted := `{"type":"redacted_thinking","data":"EmwKAhgB` + guessed + `"}`
+	cited := `{"type":"text","text":"It is there.","citations":[{"type":"web_search_result_location","url":"https://example.com/a","encrypted_index":"Eo8B` + guessed + `"}]}`
+	for _, c := range []struct{ path, key string }{{"/v/anthropic/v1/messages", "anthropic"}, {"/v/claude-agent/v1/messages", "claude-agent"}} {
+		r := relayRig(t, "text/event-stream", stream)
+		mk := r.h.Marker(c.key)
+		if got := r.turn(t, c.path, mk, `{"model":"claude-x","messages":[]}`, "Authorization", "Bearer "+mk); got != stream {
+			t.Fatalf("%s: the stream was changed: %s", c.key, got)
+		}
+		r.turn(t, c.path, mk, conversation(signedBlock, redacted, cited), "Authorization", "Bearer "+mk)
+		if !strings.Contains(r.up.body[1], signedBlock) || !strings.Contains(r.up.body[1], redacted) || !strings.Contains(r.up.body[1], cited) {
+			t.Fatalf("%s: streamed thinking was changed on the way back:\n%s", c.key, r.up.body[1])
+		}
+	}
+}
+
+// A compressed answer is read whole, and its blocks are relayed too.
+func TestGzipAnswerIsRelayed(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	io.WriteString(zw, message(signedBlock))
+	zw.Close()
+	r := relayRig(t, "application/json", gz.String())
+	inner := r.respond
+	r.respond = func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		inner(w, req)
+	}
+	mk := r.h.Marker("anthropic")
+	if got := r.turn(t, "/v/anthropic/v1/messages", mk, `{"messages":[]}`, "Accept-Encoding", "gzip"); got != gz.String() {
+		t.Fatal("the compressed answer was changed")
+	}
+	r.respond = nil
+	r.turn(t, "/v/anthropic/v1/messages", mk, conversation(signedBlock))
+	if !strings.Contains(r.up.body[1], signedBlock) {
+		t.Fatalf("the signed block was changed:\n%s", r.up.body[1])
+	}
+}
+
+// A request is written in the sandbox: a block's type proves nothing. Only
+// a group the face relayed, unchanged, goes back unmasked; a forged block,
+// a genuine signature with another text, and anything beside a genuine
+// group are masked like any other text.
+func TestUnrelayedSignedContentIsMasked(t *testing.T) {
+	r := relayRig(t, "application/json", message(signedBlock))
+	mk := r.h.Marker("anthropic")
+	r.turn(t, "/v/anthropic/v1/messages", mk, `{"messages":[]}`)
+	s := make([]string, 7)
+	for i := range s {
+		s[i] = testkit.GitHub(uint64(i + 21))
+		r.st.Register(s[i], marker.Token, store.Origin{Source: store.SourceFile, Ref: "config.yaml"})
+	}
+	genuine := strings.TrimSuffix(signedBlock, "}")
+	r.turn(t, "/v/anthropic/v1/messages", mk, conversation(
+		signedBlock,
+		strings.Replace(signedBlock, "probably", "probably "+s[0]+" or", 1),                      // a genuine signature, another text
+		`{"type":"thinking","thinking":"`+s[1]+`","signature":"EqQBCkgIARABGAIiQL3bZ0tG8sZfQx"}`, // forged
+		`{"type":"redacted_thinking","data":"`+s[2]+`"}`,
+		`{"type":"web_search_tool_result","content":[{"type":"web_search_result","encrypted_content":"`+s[3]+`"}]}`,
+		genuine+`,"note":"`+s[4]+`"}`,     // a genuine group with an extra member
+		genuine+`,"`+s[5]+`":1}`,          // and with a known value as a key
+		genuine+`,"thinking":"`+s[6]+`"}`, // and a second text
+	))
+	sent := r.up.body[1]
+	testkit.AssertNoLeak(t, sent, "upstream request", s...)
+	if n := strings.Count(sent, guessed); n != 4 {
+		t.Fatalf("the guessed host appears %d times, want 4 (the genuine groups only):\n%s", n, sent)
+	}
+	if ev := r.bus.Recent(0); len(ev) < len(s) {
+		t.Fatalf("%d alarms, want one per known value", len(ev))
+	}
+
+	// Toward another vendor the same block is masked: nothing was relayed there.
+	r.turn(t, "/v/openai/v1/chat/completions", r.h.Marker("openai"), conversation(signedBlock), "Authorization", "Bearer "+r.h.Marker("openai"))
+	if strings.Contains(r.up.body[2], guessed) {
+		t.Fatalf("the block went in clear to another vendor:\n%s", r.up.body[2])
+	}
+}
+
+// A tool's input is written by the model: an opaque field or a thinking
+// block in it is no content Anthropic signed, so it isn't recorded, and it
+// goes back masked, with an alarm. A genuine block beside it still passes.
+func TestToolInputIsNotRelayed(t *testing.T) {
+	forged := `{"type":"tool_use","id":"toolu_01","name":"bash","input":{"encrypted_content":"Eo8B` + guessed + `",` +
+		`"nested":{"type":"thinking","thinking":"The host is ` + guessed + `","signature":"EqQBCkgIARABGAIiQL3bZ0tG8sZfQx"},` +
+		`"list":[{"type":"redacted_thinking","data":"EmwK` + guessed + `"},{"encrypted_index":"Eo8C` + guessed + `"}]}}`
+	stream := strings.Join([]string{
+		`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":0,"content_block":` + signedBlock + `}`,
+		`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":0}`,
+		`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":1,"content_block":` + forged + `}`,
+		`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":1}`,
+		`event: message_stop` + "\n" + `data: {"type":"message_stop"}`,
+	}, "\n\n") + "\n\n"
+	for name, c := range map[string]struct{ ct, answer string }{
+		"json":   {"application/json", message(signedBlock, forged)},
+		"stream": {"text/event-stream", stream},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := relayRig(t, c.ct, c.answer)
+			mk := r.h.Marker("anthropic")
+			r.turn(t, "/v/anthropic/v1/messages", mk, `{"messages":[]}`)
+			r.turn(t, "/v/anthropic/v1/messages", mk, conversation(signedBlock, forged))
+			sent := r.up.body[1]
+			if !strings.Contains(sent, signedBlock) {
+				t.Fatalf("the genuine block was changed:\n%s", sent)
+			}
+			if n := strings.Count(sent, guessed); n != 1 {
+				t.Fatalf("the guessed host appears %d times, want 1 (the genuine block only):\n%s", n, sent)
+			}
+			if len(r.bus.Recent(0)) == 0 {
+				t.Fatal("no alarm for the known value in the tool's input")
+			}
+		})
+	}
+}
+
+// Without -debug-vendor an error answer is logged as its status, length
+// and count of masked values; with it, the start of its body too, masked.
+func TestErrorBodyLoggedOnlyWhenDebugging(t *testing.T) {
+	for _, debug := range []bool{false, true} {
+		r := newRig(t)
+		r.h.cfg.Debug = debug
+		echo := `{"error":{"message":"invalid x-api-key ` + r.realKey + `"}}`
+		r.respond = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(401)
+			io.WriteString(w, echo)
+		}
+		resp := r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{}`)
+		io.ReadAll(resp.Body)
+		logged := r.logged.String()
+		testkit.AssertNoLeak(t, logged, "log", r.realKey)
+		if !strings.Contains(logged, "vendor error") || !strings.Contains(logged, "status=401") || !strings.Contains(logged, "masked=1") {
+			t.Fatalf("debug %v: %s", debug, logged)
+		}
+		if strings.Contains(logged, "invalid x-api-key") != debug {
+			t.Fatalf("debug %v: body logged %v: %s", debug, !debug, logged)
+		}
+	}
+}
+
+// Toward Anthropic the face asks for gzip, which the observer reads,
+// whatever the client accepts; toward another vendor the header goes as
+// the client set it.
+func TestAcceptEncodingTowardAnthropic(t *testing.T) {
+	r := newRig(t)
+	for i, c := range []struct{ path, key, want string }{
+		{"/v/anthropic/v1/messages", "anthropic", "gzip"},
+		{"/v/claude-agent/v1/messages", "claude-agent", "gzip"},
+		{"/v/openai/v1/chat/completions", "openai", "br, zstd"},
+	} {
+		mk := r.h.Marker(c.key)
+		resp := r.post(t, c.path, mk, `{}`, "Authorization", "Bearer "+mk, "Accept-Encoding", "br, zstd")
+		io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if got := r.up.reqs[i].Header.Values("Accept-Encoding"); len(got) != 1 || got[0] != c.want {
+			t.Errorf("%s: upstream Accept-Encoding %q, want %q", c.key, got, c.want)
+		}
+	}
+}
+
+// What the face relayed is on disk once the answer is through: a crash
+// later doesn't turn the block back into masked text.
+func TestRelayedSurvivesACrash(t *testing.T) {
+	r := relayRig(t, "application/json", message(signedBlock))
+	r.turn(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{"messages":[]}`)
+	h := relayHash("thinking", "The host is probably "+guessed+".", "EqQBCkgIARABGAIiQL3bZ0tG8sZfQx")
+	// The client has the whole answer a moment before the handler returns.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		st, err := store.Open(r.stPath, r.stKey, "rp-test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Relayed(h) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the relayed block isn't in the store on disk")
+		}
 	}
 }

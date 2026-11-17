@@ -1,9 +1,17 @@
 package launch
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func project() Project {
@@ -11,6 +19,13 @@ func project() Project {
 		StateDir: "/home/u/.redactproxy/rp-ws", UID: 1000, GID: 1000, PolicyFile: "/home/u/policy.json",
 		Workspace: "/home/u/ws", HostPort: 7100, OpenCode: `{}`, SandboxPassword: strings.Repeat("p", 48),
 		Files: map[string]string{"/home/sandbox/.kube/config": "/home/u/.redactproxy/rp-ws/mounts/0-config"}}
+}
+
+// withKeys is project() with two SSH keys of one name.
+func withKeys() Project {
+	p := project()
+	p.SSHKeys = []string{"/home/u/.ssh/id_ed25519", "/home/u/keys/deploy/id_ed25519"}
+	return p
 }
 
 func composeOf(t *testing.T, p Project) map[string]any {
@@ -31,29 +46,40 @@ func svc(m map[string]any, name string) map[string]any {
 }
 
 // Invariant 1: the proxy is a vertex cut. The sandbox has no path of the
-// host's workspace, no socket, no capability, and one network that leads
-// only to the proxy.
+// host's workspace, no host socket, no capability, and one network that
+// leads only to the proxy. Its one socket is the proxy's ssh-agent, and
+// only with SSH keys.
 func TestSandboxHasNoEdgeAroundTheProxy(t *testing.T) {
+	for _, p := range []Project{project(), withKeys()} {
+		m := composeOf(t, p)
+		sawAgent := false
+		for _, v := range svc(m, "sandbox")["volumes"].([]any) {
+			mt := v.(map[string]any)
+			src, target, typ := mt["source"].(string), mt["target"].(string), mt["type"].(string)
+			switch {
+			case typ == "volume" && src == "projection" && target == workspaceDir:
+			case typ == "volume" && src == "home" && target == sandboxHome:
+			case typ == "volume" && src == "ssh-agent" && target == sshDir && mt["read_only"] == true && len(p.SSHKeys) > 0:
+				sawAgent = true
+			case typ == "bind" && target == "/etc/resolv.conf" && mt["read_only"] == true:
+			case typ == "bind" && strings.HasPrefix(src, p.StateDir+"/mounts/") && mt["read_only"] == true:
+			default:
+				t.Errorf("sandbox mount %v", mt)
+			}
+			if strings.HasPrefix(src, p.Workspace) {
+				t.Errorf("the sandbox mounts the workspace: %v", mt)
+			}
+			if typ == "bind" && (strings.Contains(src, "docker.sock") || strings.HasSuffix(src, ".sock")) {
+				t.Errorf("the sandbox mounts a host socket: %v", mt)
+			}
+		}
+		if sawAgent != (len(p.SSHKeys) > 0) {
+			t.Errorf("ssh-agent socket mounted: %v, with %d keys", sawAgent, len(p.SSHKeys))
+		}
+	}
 	p := project()
 	m := composeOf(t, p)
 	sb := svc(m, "sandbox")
-	for _, v := range sb["volumes"].([]any) {
-		mt := v.(map[string]any)
-		src, target, typ := mt["source"].(string), mt["target"].(string), mt["type"].(string)
-		switch {
-		case typ == "volume":
-		case typ == "bind" && target == "/etc/resolv.conf" && mt["read_only"] == true:
-		case typ == "bind" && strings.HasPrefix(src, p.StateDir+"/mounts/") && mt["read_only"] == true:
-		default:
-			t.Errorf("sandbox mount %v", mt)
-		}
-		if strings.HasPrefix(src, p.Workspace) {
-			t.Errorf("the sandbox mounts the workspace: %v", mt)
-		}
-		if strings.Contains(src, "docker.sock") || strings.Contains(src, "ssh") {
-			t.Errorf("the sandbox mounts a socket: %v", mt)
-		}
-	}
 	if nets := sb["networks"].([]any); len(nets) != 1 || nets[0] != "sandbox" {
 		t.Errorf("sandbox networks %v", nets)
 	}
@@ -98,19 +124,174 @@ func TestHostPortLoopbackOnly(t *testing.T) {
 }
 
 // Keys reach the proxy as secrets from the launcher's environment, never as
-// values in the file.
+// values in the file. SSH keys are file secrets, each one the proxy reads
+// with -ssh-key-file.
 func TestKeysAreSecrets(t *testing.T) {
-	b, _ := project().Compose()
+	b, _ := withKeys().Compose()
 	for _, name := range []string{"store_key", "console_token"} {
 		if !strings.Contains(string(b), `"`+name+`"`) {
 			t.Errorf("secret %s missing", name)
 		}
 	}
-	m := composeOf(t, project())
+	m := composeOf(t, withKeys())
+	cmd := strs(svc(m, "proxy")["command"])
 	sec := m["secrets"].(map[string]any)
+	files := 0
 	for name, v := range sec {
-		if v.(map[string]any)["environment"] == nil {
+		s := v.(map[string]any)
+		if s["file"] != nil && s["environment"] == nil && slices.Contains(cmd, "-ssh-key-file=/run/secrets/"+name) {
+			files++
+			continue
+		}
+		if s["environment"] == nil || s["file"] != nil {
 			t.Errorf("secret %s doesn't come from the environment", name)
+		}
+	}
+	if files != 2 {
+		t.Errorf("%d SSH key secrets, want 2", files)
+	}
+}
+
+func strs(v any) []string {
+	var out []string
+	for _, s := range v.([]any) {
+		out = append(out, s.(string))
+	}
+	return out
+}
+
+func mountsOf(s map[string]any) map[string]string {
+	out := map[string]string{}
+	for _, v := range s["volumes"].([]any) {
+		mt := v.(map[string]any)
+		mode := "rw"
+		if mt["read_only"] == true {
+			mode = "ro"
+		}
+		out[mt["target"].(string)] = mt["type"].(string) + ":" + mt["source"].(string) + ":" + mode
+	}
+	return out
+}
+
+// With SSH keys the proxy serves the ssh-agent socket in a volume the
+// sandbox mounts read-only, and reads each key as a file secret.
+func TestComposeSSHAgent(t *testing.T) {
+	m := composeOf(t, withKeys())
+	px, sb := svc(m, "proxy"), svc(m, "sandbox")
+	cmd := strs(px["command"])
+	for _, want := range []string{"-ssh-agent-socket=/run/redactproxy-ssh/agent.sock",
+		"-ssh-key-file=/run/secrets/ssh_key_1", "-ssh-key-file=/run/secrets/ssh_key_2"} {
+		if !slices.Contains(cmd, want) {
+			t.Errorf("proxy command lacks %s: %q", want, cmd)
+		}
+	}
+	sec := m["secrets"].(map[string]any)
+	if sec["ssh_key_1"].(map[string]any)["file"] != "/home/u/.ssh/id_ed25519" ||
+		sec["ssh_key_2"].(map[string]any)["file"] != "/home/u/keys/deploy/id_ed25519" {
+		t.Fatalf("secrets %v", sec)
+	}
+	if got := mountsOf(px)["/run/redactproxy-ssh"]; got != "volume:ssh-agent:rw" {
+		t.Errorf("proxy mount %q", got)
+	}
+	if got := mountsOf(sb)["/run/redactproxy-ssh"]; got != "volume:ssh-agent:ro" {
+		t.Errorf("sandbox mount %q", got)
+	}
+	if env := sb["environment"].(map[string]any); env["SSH_AUTH_SOCK"] != "/run/redactproxy-ssh/agent.sock" {
+		t.Errorf("SSH_AUTH_SOCK %v", env["SSH_AUTH_SOCK"])
+	}
+	if _, ok := m["volumes"].(map[string]any)["ssh-agent"]; !ok {
+		t.Error("no ssh-agent volume")
+	}
+	if sb["secrets"] != nil {
+		t.Error("the sandbox gets a secret")
+	}
+}
+
+func TestComposeWithoutSSHKeys(t *testing.T) {
+	b, err := project().Compose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := composeOf(t, project())
+	if strings.Contains(string(b), "ssh") || svc(m, "sandbox")["environment"].(map[string]any)["SSH_AUTH_SOCK"] != nil {
+		t.Fatalf("ssh-agent wired without keys: %s", b)
+	}
+}
+
+// An SSH key's secret is numbered, never named after its file, so a key
+// file named like one of the proxy's own secrets doesn't take its place.
+func TestComposeSSHKeyNames(t *testing.T) {
+	for _, name := range []string{"store_key", "console_token", "vendor_keys", "ui_password", "sandbox_password"} {
+		p := project()
+		p.SSHKeys = []string{"/home/u/keys/" + name}
+		m := composeOf(t, p)
+		sec := m["secrets"].(map[string]any)
+		own := sec[name].(map[string]any)
+		if own["environment"] == nil || own["file"] != nil {
+			t.Errorf("%s: the key file replaced the proxy's secret: %v", name, own)
+		}
+		if sec["ssh_key_1"].(map[string]any)["file"] != "/home/u/keys/"+name {
+			t.Errorf("%s: the key's secret %v", name, sec)
+		}
+		targets := map[string]bool{}
+		for _, r := range svc(m, "proxy")["secrets"].([]any) {
+			tg := r.(map[string]any)["target"].(string)
+			if targets[tg] {
+				t.Errorf("%s: two secrets at %s", name, tg)
+			}
+			targets[tg] = true
+		}
+	}
+	p := project()
+	p.SSHKeys = []string{"/a/id", "/b/id", "/c/id"}
+	b, _ := p.Compose()
+	sec := composeOf(t, p)["secrets"].(map[string]any)
+	for name, file := range map[string]string{"ssh_key_1": "/a/id", "ssh_key_2": "/b/id", "ssh_key_3": "/c/id"} {
+		if sec[name].(map[string]any)["file"] != file {
+			t.Errorf("secret %s: %v", name, sec[name])
+		}
+	}
+	if strings.Contains(string(b), `"id"`) || strings.Contains(string(b), "secrets/id") {
+		t.Errorf("a secret is named after its file:\n%s", b)
+	}
+}
+
+// The launcher takes SSH keys that are absolute paths of readable regular
+// files holding an unencrypted private key; any other fails before a
+// container starts, saying why.
+func TestConfigSSHKeys(t *testing.T) {
+	dir := t.TempDir()
+	policy := filepath.Join(dir, "policy.json")
+	os.WriteFile(policy, []byte(`{"allow":["github.com"]}`), 0o600)
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	write := func(name string, blk *pem.Block, err error) string {
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, pem.EncodeToMemory(blk), 0o600)
+		return p
+	}
+	blk, err := ssh.MarshalPrivateKey(priv, "")
+	key := write("id_ed25519", blk, err)
+	blk, err = ssh.MarshalPrivateKeyWithPassphrase(priv, "", []byte("pw"))
+	enc := write("id_enc", blk, err)
+	notKey := filepath.Join(dir, "id_bad")
+	os.WriteFile(notKey, []byte("key"), 0o600)
+	c := Config{Workspace: dir, PolicyFile: policy, ProxyImage: "p", SandboxBase: "s", SSHKeys: []string{key}}
+	if _, err := c.check(); err != nil {
+		t.Fatal(err)
+	}
+	for name, k := range map[string]string{"relative": "id_ed25519", "missing": filepath.Join(dir, "absent"), "a directory": dir} {
+		c.SSHKeys = []string{k}
+		if _, err := c.check(); err == nil {
+			t.Errorf("%s key accepted", name)
+		}
+	}
+	for k, want := range map[string]string{enc: "is encrypted", notKey: "is not a private key"} {
+		c.SSHKeys = []string{k}
+		if _, err := c.check(); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), k) {
+			t.Errorf("%s: %v, want %q", k, err, want)
 		}
 	}
 }
@@ -123,6 +304,10 @@ func TestComposeRefuses(t *testing.T) {
 		"a relative workspace":          func(p *Project) { p.Workspace = "ws" },
 		"no sandbox password":           func(p *Project) { p.SandboxPassword = "" },
 		"a bad port":                    func(p *Project) { p.HostPort = 0 },
+		"a relative SSH key":            func(p *Project) { p.SSHKeys = []string{"id_rsa"} },
+		"a file over the agent socket":  func(p *Project) { p.Files = map[string]string{sshSocket: "/x"} },
+		"a file in the agent's dir":     func(p *Project) { p.Files = map[string]string{sshDir: "/x"} },
+		"env setting SSH_AUTH_SOCK":     func(p *Project) { p.SandboxEnv = []string{"SSH_AUTH_SOCK=/tmp/evil.sock"} },
 	} {
 		p := project()
 		f(&p)
@@ -156,5 +341,20 @@ func TestClaudeTokenIsAMarker(t *testing.T) {
 	p.SandboxEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x"}
 	if _, err := p.Compose(); err == nil {
 		t.Fatal("the user's environment set the token")
+	}
+}
+
+// The sandbox has no git, so OpenCode's snapshots are off by configuration.
+func TestOpenCodeConfigDisablesSnapshots(t *testing.T) {
+	oc, err := OpenCodeConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(oc), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := cfg["snapshots"].(bool); !ok || v {
+		t.Fatalf("snapshots = %v, want false", cfg["snapshots"])
 	}
 }

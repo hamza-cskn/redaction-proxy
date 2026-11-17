@@ -42,7 +42,7 @@ RUN set -e; \
     echo "$sum  kubectl" | sha256sum -c -; chmod 755 kubectl
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl wget git ripgrep \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl wget openssh-client ripgrep \
       build-essential python3 python3-pip python3-venv jq unzip zip xz-utils file less procps \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=fetch /fetch/node/ /usr/local/
