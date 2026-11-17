@@ -276,12 +276,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out.Header.Del(k)
 	}
 	out.Header.Set(b.v.Header, b.v.Scheme+key)
-	if relaysProvenance(id) {
-		// The observer reads gzip and identity only: an answer in another
-		// encoding would record nothing, and its blocks would come back
-		// masked.
-		out.Header.Set("Accept-Encoding", "gzip")
-	}
+	// The face reads gzip and identity only: a stream in another encoding
+	// couldn't be scanned, and toward Anthropic the observer would record
+	// nothing, so the relayed blocks would come back masked.
+	out.Header.Set("Accept-Encoding", "gzip")
 	out.ContentLength = int64(len(body))
 	resp, err := h.cfg.Client.Do(out)
 	if err != nil {
@@ -323,7 +321,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		obs = newObserver(h.cfg.Store, resp, h.cfg.MaxBody)
 	}
 	var events *sseFilter
-	if enc := strings.ToLower(resp.Header.Get("Content-Encoding")); sse && (enc == "" || enc == "identity") {
+	if sse {
+		// A stream the face can't read isn't relayed: its error events
+		// would go unscanned.
+		if enc := strings.ToLower(resp.Header.Get("Content-Encoding")); enc != "" && enc != "identity" {
+			w.Header().Del("Content-Encoding")
+			w.Header().Del("Content-Length")
+			h.refuse(w, http.StatusBadGateway, "a stream in an encoding that can't be scanned", id)
+			return
+		}
 		events = &sseFilter{h: h, id: id, max: h.cfg.MaxBody}
 		w.Header().Del("Content-Length") // a masked error event changes it
 	}
@@ -394,9 +400,11 @@ func (h *Handler) errorBody(w http.ResponseWriter, resp *http.Response, id strin
 	h.cfg.Log.Warn("vendor error", args...)
 }
 
-// sseFilter relays a stream event by event: an error event (Anthropic sends
-// one inside a successful stream) may quote the request, so a known value
-// in it goes as its marker. Every other event goes byte for byte, once its
+// sseFilter relays a stream event by event: an error event may quote the
+// request, so a known value in it goes as its marker. An error event is one
+// with an "event: error" line (Anthropic's, inside a successful stream) or
+// whose data is a JSON object with a top-level "error" key (OpenAI's and
+// others', which name no event). Every other event goes byte for byte, once its
 // end is in. An event larger than max cuts the stream: it can't be scanned.
 type sseFilter struct {
 	h    *Handler
@@ -434,10 +442,18 @@ func (f *sseFilter) end(out func([]byte)) {
 
 func (f *sseFilter) emit(ev []byte, out func([]byte)) {
 	isError := false
+	var data []string
 	for _, line := range strings.Split(string(ev), "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "event:"); ok && strings.TrimPrefix(v, " ") == "error" {
+		line = strings.TrimSuffix(line, "\r")
+		if v, ok := strings.CutPrefix(line, "event:"); ok && strings.TrimPrefix(v, " ") == "error" {
 			isError = true
 		}
+		if v, ok := strings.CutPrefix(line, "data:"); ok {
+			data = append(data, strings.TrimPrefix(v, " "))
+		}
+	}
+	if !isError && len(data) > 0 {
+		isError = errorData(strings.Join(data, "\n"))
 	}
 	if !isError {
 		out(ev)
@@ -446,6 +462,20 @@ func (f *sseFilter) emit(ev []byte, out func([]byte)) {
 	masked, hits := f.h.cfg.Engine.MaskKnown(string(ev))
 	out([]byte(masked))
 	f.h.cfg.Log.Warn("vendor error event", "vendor", f.id, "bytes", len(masked), "masked", len(hits))
+}
+
+// errorData reports whether an event's data is a JSON object with a
+// top-level "error" key.
+func errorData(data string) bool {
+	if !strings.Contains(data, `"error"`) {
+		return false
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal([]byte(data), &top) != nil {
+		return false
+	}
+	_, ok := top["error"]
+	return ok
 }
 
 // acceptsGzip reports whether an Accept-Encoding header takes gzip. A
