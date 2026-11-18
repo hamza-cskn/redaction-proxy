@@ -1,0 +1,151 @@
+package detect
+
+import (
+	"encoding/base64"
+	"strings"
+
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
+)
+
+// Base64 that holds markers. A file a program reads keeps its encoding when
+// it is scrubbed: a base64 value is decoded, redacted inside and encoded
+// again (RedactEncoded). A run that holds nothing but registered markers is
+// a marker in another form, so it is exempt from detection like the marker
+// itself. A run that holds anything else besides is scanned as usual: a
+// marker must not carry a value next to it past detection.
+
+// markerB64 are the base64 forms of "__redacted_" at each of the three byte
+// offsets modulo 3: only the characters that depend on those bytes alone.
+// A run holds a marker only if it contains one of them.
+var markerB64 = func() [3]string {
+	const prefix = "__redacted_"
+	var out [3]string
+	for k := range out {
+		enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + prefix))
+		out[k] = enc[(8*k+5)/6 : 8*(k+len(prefix))/6]
+	}
+	return out
+}()
+
+// registeredB64 returns the spans of base64 runs in text whose decoded text
+// is registered markers and nothing else but whitespace.
+func (e *Engine) registeredB64(text string) [][2]int {
+	if !strings.Contains(text, markerB64[0]) && !strings.Contains(text, markerB64[1]) && !strings.Contains(text, markerB64[2]) {
+		return nil
+	}
+	var spans [][2]int
+	for _, r := range B64Runs(text) {
+		if e.onlyRegisteredMarkers(string(r.Decoded)) {
+			spans = append(spans, [2]int{r.Start, r.End})
+		}
+	}
+	return spans
+}
+
+// B64Run is a run of standard base64 in a text, and what it decodes to.
+type B64Run struct {
+	Start, End int
+	Decoded    []byte
+}
+
+// B64Runs returns the runs of standard base64 in text that decode, within
+// the bounds detection decodes in: no run longer than 64 KiB, and a long
+// one only if its start decodes to text.
+func B64Runs(text string) []B64Run {
+	var out []B64Run
+	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
+		if dec, ok := decodeB64(text[m[0]:m[1]], base64.RawStdEncoding); ok {
+			out = append(out, B64Run{Start: m[0], End: m[1], Decoded: dec})
+		}
+	}
+	return out
+}
+
+// basicUserRE is the user name of a Basic credential, user:password, as
+// docker's config and npm's _auth keep it in base64.
+var basicUserRE = re(`^[A-Za-z0-9._@+\-]{1,64}:`)
+
+// onlyRegisteredMarkers reports whether s is one or more registered
+// markers, separated and surrounded by whitespace only. The first may
+// follow a user name, as in a Basic credential (deploy:<marker>), when the
+// user name holds nothing detection takes for a secret; anything else next
+// to a marker is scanned.
+func (e *Engine) onlyRegisteredMarkers(s string) bool {
+	ms := marker.FindAll(s)
+	if len(ms) == 0 {
+		return false
+	}
+	last := 0
+	if u := basicUserRE.FindString(s); u != "" && ms[0].Start == len(u) && len(e.Scan(u[:len(u)-1], ProfileSecretHeavy)) == 0 {
+		last = len(u)
+	}
+	for _, m := range ms {
+		if strings.TrimSpace(s[last:m.Start]) != "" || !e.store.Registered(m.ID) {
+			return false
+		}
+		last = m.End
+	}
+	return strings.TrimSpace(s[last:]) == ""
+}
+
+// B64Like returns the encoding to write a new value in where run, a base64
+// run, stood. A run whose length is a multiple of four is standard padded
+// base64, even when it needed no padding; decoders of that form reject an
+// unpadded value.
+func B64Like(run string) *base64.Encoding {
+	if len(run)%4 == 0 {
+		return base64.StdEncoding
+	}
+	return base64.RawStdEncoding
+}
+
+// RedactEncoded is Redact for files that programs read (the pre-session
+// scrub). A base64 value whose decoded text is sensitive values and nothing
+// else (a PEM certificate or key, a token) is decoded, redacted and encoded
+// again: the file stays readable, and the store holds the real value, not
+// its encoding. Every other base64 run, a piece of a JWT or of base64url or
+// text with values in it, is redacted whole as by Redact, as is everything
+// else. Findings' spans are relative to the text each was found in.
+func (e *Engine) RedactEncoded(text string, p Profile, o store.Origin) (Result, error) {
+	var res Result
+	var b strings.Builder
+	last := 0
+	for _, run := range B64Runs(text) {
+		dec := run.Decoded
+		if !wholeValue(text, run.Start, run.End) || !printable(dec) {
+			continue
+		}
+		r, err := e.Redact(string(dec), p, o)
+		if err != nil {
+			return Result{}, err
+		}
+		// Only markers left: the encoded form of a marker, exempt from
+		// detection (registeredB64). Anything else would be redacted again.
+		if r.Text == string(dec) || !e.onlyRegisteredMarkers(r.Text) {
+			continue
+		}
+		b.WriteString(text[last:run.Start])
+		b.WriteString(B64Like(text[run.Start:run.End]).EncodeToString([]byte(r.Text)))
+		last = run.End
+		res.Findings = append(res.Findings, r.Findings...)
+		res.Personal += r.Personal
+	}
+	b.WriteString(text[last:])
+	r, err := e.Redact(b.String(), p, o)
+	if err != nil {
+		return Result{}, err
+	}
+	res.Text = r.Text
+	res.Findings = append(res.Findings, r.Findings...)
+	res.Personal += r.Personal
+	return res, nil
+}
+
+// wholeValue reports whether text[s:e], a base64 run, is a value of its own,
+// not a piece of a JWT or of base64url, whose parts are joined by '.', '-'
+// or '_'.
+func wholeValue(text string, s, e int) bool {
+	joined := func(i int) bool { return i >= 0 && i < len(text) && strings.IndexByte(".-_", text[i]) >= 0 }
+	return !joined(s-1) && !joined(e)
+}

@@ -1,6 +1,8 @@
 package detect
 
 import (
+	"encoding/base64"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -358,12 +360,29 @@ func secretHeavy(text string) []Finding {
 			continue
 		}
 		t, ok := keyType(key)
-		// A URL under a key that names no secret is no secret itself: the
-		// url-password rule takes a credential in it, and the URL keeps its
-		// shape (brief §7: a program parses it).
-		isURL := strings.Contains(v, "://")
+		// A URL is high-entropy by its shape. Its host stays usable as an
+		// address (§3.4), and so does its scheme and port; a random-looking
+		// part that can carry a secret is redacted on its own, and the
+		// url-password rule takes a credential in it. A URL that doesn't
+		// parse (jdbc:postgresql://…) is judged as a whole below.
+		if !ok && !secretish.MatchString(key) && isURL(v) {
+			for _, sp := range urlParts(v) {
+				if part := v[sp[0]:sp[1]]; len(part) >= 16 && entropy(part) >= 3.5 {
+					out = append(out, Finding{Start: s + sp[0], End: s + sp[1], Type: marker.Token, Rule: "secret-heavy-url", prio: 65})
+				}
+			}
+			continue
+		}
+		// A connection string (Server=…;Password=…) keeps where to
+		// connect; its password or key alone is redacted.
+		if spans := connSecrets(v); !ok && len(spans) > 0 {
+			for _, sp := range spans {
+				out = append(out, Finding{Start: s + sp.start, End: s + sp.end, Type: sp.typ, Rule: "secret-heavy-conn", prio: 65})
+			}
+			continue
+		}
 		if !ok && (secretish.MatchString(key) ||
-			(!isURL && len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5)) {
+			(len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5)) {
 			t, ok = marker.Token, true
 		}
 		if ok {
@@ -371,12 +390,158 @@ func secretHeavy(text string) []Finding {
 		}
 	}
 	for _, m := range yamlDataRE.FindAllStringSubmatchIndex(text, -1) {
-		v := text[m[2]:m[3]]
-		if strings.HasSuffix(v, "=") || entropy(v) >= 3.5 {
+		if secretHeavyB64(text[m[2]:m[3]]) {
 			out = append(out, Finding{Start: m[2], End: m[3], Type: marker.Token, Rule: "secret-heavy-yaml", prio: 65})
 		}
 	}
 	return out
+}
+
+// connPairRE is one "name=value" of an ADO.NET or Azure connection
+// string; a value may be quoted.
+var connPairRE = re(`(?:^|;)\s*([A-Za-z][A-Za-z0-9 _]*?)\s*=\s*('[^']*'|"[^"]*"|[^;]*)`)
+
+type connSpan struct {
+	start, end int
+	typ        marker.Type
+}
+
+// connSecrets returns the spans of the password and key values of v when
+// v is a connection string: two or more name=value pairs separated by
+// semicolons, one of them a password or key. Otherwise it returns nil.
+func connSecrets(v string) []connSpan {
+	if strings.Count(v, ";") == 0 || strings.Contains(v, "\n") {
+		return nil
+	}
+	ms := connPairRE.FindAllStringSubmatchIndex(v, -1)
+	if len(ms) < 2 {
+		return nil
+	}
+	var out []connSpan
+	for _, m := range ms {
+		name := strings.ToLower(strings.ReplaceAll(v[m[2]:m[3]], " ", ""))
+		start, end := m[4], m[5]
+		if end-start >= 2 && (v[start] == '\'' || v[start] == '"') {
+			start, end = start+1, end-1
+		}
+		var t marker.Type
+		switch {
+		case strings.HasSuffix(name, "password") || name == "pwd" || name == "pass":
+			t = marker.Password
+		case strings.HasSuffix(name, "key") || strings.HasSuffix(name, "secret") || strings.HasSuffix(name, "token") ||
+			strings.HasSuffix(name, "signature"):
+			t = marker.APIKey
+		default:
+			continue
+		}
+		if end > start {
+			out = append(out, connSpan{start, end, t})
+		}
+	}
+	return out
+}
+
+var b64ValueRE = re(`^[A-Za-z0-9+/]{8,}={0,2}$`)
+
+// envPairRE is an environment entry as a name/value pair on two lines, as
+// in a Kubernetes container spec: "- name: DB_PASSWORD" then "value: ...".
+var envPairRE = re(`(?m)^[ \t]*-?[ \t]*name:[ \t]*["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*\r?\n[ \t]*value:[ \t]*([^\r\n]*)`)
+
+// envPairs finds the value of a name/value pair whose name is a secret's:
+// the name is the value's key context, as a key is in "NAME=value".
+func envPairs(text string) []Finding {
+	if !strings.Contains(text, "value:") {
+		return nil
+	}
+	var out []Finding
+	for _, m := range envPairRE.FindAllStringSubmatchIndex(text, -1) {
+		name := text[m[2]:m[3]]
+		s, e := trimQuotes(text, m[4], m[5])
+		t, ok := keyType(name)
+		if ok && keyedValueOK(name, text[s:e], s > m[4], t) {
+			out = append(out, Finding{Start: s, End: e, Type: t, Rule: "env-pair", prio: 70})
+		}
+	}
+	return out
+}
+
+// secretHeavyB64 reports whether v, a whole value from a secret-heavy source,
+// is base64 that looks like data: padded, random-looking, or standard base64
+// of text, however plain the text (a password). The data of a Kubernetes
+// secret, in YAML or JSON. A plain word of base64 letters decodes to
+// binary, so it isn't taken.
+func secretHeavyB64(v string) bool {
+	if !b64ValueRE.MatchString(v) {
+		return false
+	}
+	if strings.HasSuffix(v, "=") || entropy(v) >= 3.5 {
+		return true
+	}
+	dec, err := base64.StdEncoding.DecodeString(v)
+	return err == nil && printable(dec)
+}
+
+// isURL reports whether v is an absolute URL with a host.
+func isURL(v string) bool {
+	u, err := url.Parse(v)
+	return err == nil && u.Scheme != "" && u.Host != ""
+}
+
+// urlParts returns the spans, relative to v, of the parts of the URL v that
+// can carry a value: the user name, each path segment, each query value (or
+// parameter without one) and the fragment. The scheme, host and port are
+// none of them.
+func urlParts(v string) [][2]int {
+	i := strings.Index(v, "://")
+	if i < 0 {
+		return nil
+	}
+	start := i + 3
+	authEnd := len(v)
+	if j := strings.IndexAny(v[start:], "/?#"); j >= 0 {
+		authEnd = start + j
+	}
+	var parts [][2]int
+	if at := strings.LastIndexByte(v[start:authEnd], '@'); at >= 0 {
+		user := v[start : start+at]
+		if c := strings.IndexByte(user, ':'); c >= 0 {
+			user = user[:c]
+		}
+		parts = append(parts, [2]int{start, start + len(user)})
+	}
+	// pieces adds the non-empty pieces of v[from:to] split at sep.
+	pieces := func(from, to int, sep byte, value bool) {
+		for from < to {
+			end := to
+			if j := strings.IndexByte(v[from:to], sep); j >= 0 {
+				end = from + j
+			}
+			ps := from
+			if eq := strings.IndexByte(v[from:end], '='); value && eq >= 0 {
+				ps = from + eq + 1
+			}
+			if ps < end {
+				parts = append(parts, [2]int{ps, end})
+			}
+			from = end + 1
+		}
+	}
+	pathEnd := len(v)
+	if j := strings.IndexAny(v[authEnd:], "?#"); j >= 0 {
+		pathEnd = authEnd + j
+	}
+	pieces(authEnd, pathEnd, '/', false)
+	fragment := len(v)
+	if j := strings.IndexByte(v[pathEnd:], '#'); j >= 0 {
+		fragment = pathEnd + j
+	}
+	if pathEnd < fragment && v[pathEnd] == '?' {
+		pieces(pathEnd+1, fragment, '&', true)
+	}
+	if fragment+1 < len(v) {
+		parts = append(parts, [2]int{fragment + 1, len(v)})
+	}
+	return parts
 }
 
 func trimQuotes(text string, s, e int) (int, int) {
