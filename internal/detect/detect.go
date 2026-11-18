@@ -129,6 +129,10 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 	var res Result
 	last := 0
 	key := ""
+	// A name/value pair ({"name": "DB_PASSWORD", "value": "…"}, a
+	// Kubernetes container's environment): the name member's value is the
+	// key context of the value member right after it.
+	pairName, valueName := "", ""
 	// Members whose type follows from their object, not from the string alone.
 	byObject := map[int]Finding{}
 	for _, f := range jwkMembers(text) {
@@ -147,9 +151,24 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 			r, err = e.whole(s, f.Type, f.Rule, o)
 		case nextNonSpace(text, m[1]) == ':': // an object key
 			key = s
+			valueName = ""
+			if s == "value" {
+				valueName = pairName
+			}
+			pairName = ""
 			r, err = e.Redact(s, p, o)
+		case prevNonSpace(text, m[0]) == ':' && p == ProfileSecretHeavy && secretHeavyB64(s) && !e.holdsRegisteredMarker(s):
+			// A secret's data, as kubectl get secret -o json prints it.
+			r, err = e.whole(s, marker.Token, "secret-heavy-json", o)
 		case prevNonSpace(text, m[0]) == ':': // the value of key
-			r, err = e.RedactField(key, s, p, o)
+			k := key
+			if key == "value" && valueName != "" {
+				k = valueName
+			}
+			if key == "name" {
+				pairName = s
+			}
+			r, err = e.RedactField(k, s, p, o)
 		default: // an array element or the whole document
 			r, err = e.Redact(s, p, o)
 		}
@@ -218,6 +237,9 @@ func (e *Engine) RedactAs(value string, t marker.Type, rule string, o store.Orig
 
 // whole redacts value as one secret of type t.
 func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin) (Result, error) {
+	if e.store.Exempted(value) {
+		return Result{Text: value}, nil
+	}
 	oo := o
 	oo.Rule = rule
 	mk, err := e.store.Register(value, t, oo)
@@ -229,6 +251,10 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 }
 
 func (e *Engine) holdsRegisteredMarker(s string) bool {
+	return e.plainRegisteredMarker(s) || len(e.registeredB64(s)) > 0
+}
+
+func (e *Engine) plainRegisteredMarker(s string) bool {
 	for _, m := range marker.FindAll(s) {
 		if e.store.Registered(m.ID) {
 			return true
@@ -296,23 +322,26 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 	return Result{Text: b.String(), Findings: fs, Personal: personal}, nil
 }
 
-// maskRegistered replaces registered markers with NUL bytes so no detector
-// sees them, and returns their spans. Marker-shaped strings that aren't
-// registered are scanned like any other text (D-80).
+// maskRegistered replaces registered markers, and base64 runs that hold
+// one, with NUL bytes so no detector sees them, and returns their spans.
+// Marker-shaped strings that aren't registered are scanned like any other
+// text (D-80).
 func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 	var spans [][2]int
-	var b []byte
 	for _, m := range marker.FindAll(text) {
-		if !e.store.Registered(m.ID) {
-			continue
+		if e.store.Registered(m.ID) {
+			spans = append(spans, [2]int{m.Start, m.End})
 		}
+	}
+	spans = append(spans, e.registeredB64(text)...)
+	var b []byte
+	for _, sp := range spans {
 		if b == nil {
 			b = []byte(text)
 		}
-		for i := m.Start; i < m.End; i++ {
+		for i := sp[0]; i < sp[1]; i++ {
 			b[i] = 0
 		}
-		spans = append(spans, [2]int{m.Start, m.End})
 	}
 	if b == nil {
 		return text, nil
@@ -326,6 +355,7 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 	out = append(out, privateKeys(text)...)
 	out = append(out, urlPasswords(text)...)
 	out = append(out, jwkMembers(text)...)
+	out = append(out, envPairs(text)...)
 	lower := strings.ToLower(text)
 	for i := range e.rules {
 		out = e.rules[i].apply(text, lower, p, out)

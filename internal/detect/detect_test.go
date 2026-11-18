@@ -208,6 +208,35 @@ func TestRegisteredMarkersExempt(t *testing.T) {
 	spanCovered(t, e, "send "+fake, secret)
 }
 
+// A value the user exempted (fp) stays in clear wherever a rule takes it
+// whole, under a key or by its position, and isn't registered again.
+func TestExemptedValueTakenWhole(t *testing.T) {
+	e, st := newEngine(t, Config{})
+	v := "plain-but-keyed-value"
+	o := store.Origin{Source: store.SourceFile}
+	res, err := e.RedactField("password", v, ProfileDefault, o)
+	ms := marker.FindAll(res.Text)
+	if err != nil || len(ms) != 1 {
+		t.Fatalf("not taken under its key: %q %v", res.Text, err)
+	}
+	if err := st.Exempt(ms[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	for name, redact := range map[string]func() (Result, error){
+		"key context": func() (Result, error) { return e.RedactField("password", v, ProfileDefault, o) },
+		"by position": func() (Result, error) { return e.RedactAs(v, marker.Token, "set-cookie", o) },
+		"JSON member": func() (Result, error) { return e.Redact(`{"password":"`+v+`"}`, ProfileDefault, o) },
+	} {
+		res, err := redact()
+		if err != nil || !strings.Contains(res.Text, v) || len(res.Findings) != 0 {
+			t.Errorf("%s: %q %v", name, res.Text, err)
+		}
+		if st.Registered(ms[0].ID) {
+			t.Fatalf("%s: the exempted value was registered again", name)
+		}
+	}
+}
+
 func TestRedactSweepsNewValues(t *testing.T) {
 	e, st := newEngine(t, Config{})
 	text := "DB_PASSWORD=hunter2! and later: echo hunter2!"
