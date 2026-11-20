@@ -32,6 +32,20 @@ var kubeYAMLSecretRE = regexp.MustCompile(`(?m)^[ \t-]*kind:[ \t]*["']?Secret(?:
 
 var errKubeSecretYAML = errors.New("egress: a Kubernetes Secret in YAML")
 
+// plainSecretKeys are the keys of a Secret's data that, by their name alone,
+// hold no secret: where a service account's token Secret says its
+// namespace, where a database Secret says whom and where to connect. Their
+// values are hidden in the Secret like any other, but registered Unmatched,
+// so "default" or "postgres" isn't refused or redacted everywhere else. The
+// value itself is never looked at: a key not on this list is matched, and
+// the list is kept short on purpose.
+var plainSecretKeys = map[string]bool{
+	"namespace": true, "ca.crt": true, "service-ca.crt": true,
+	"username": true, "user": true,
+	"host": true, "hostname": true, "port": true,
+	"database": true, "dbname": true,
+}
+
 const lastApplied = "kubectl.kubernetes.io/last-applied-configuration"
 
 var errKubeSecret = errors.New("egress: a Kubernetes Secret that can't be read as JSON")
@@ -202,13 +216,17 @@ func (h *handler) secretValues(m jsontree.Object, b64 bool, o store.Origin) (jso
 		if s == "" {
 			continue
 		}
+		oo := o
+		// A key that names no secret: its value is hidden here, but not
+		// matched elsewhere, where it is an ordinary word.
+		oo.Unmatched = plainSecretKeys[strings.ToLower(mem.Key)]
 		value, encode := s, false
 		if b64 {
 			if dec, err := base64.StdEncoding.DecodeString(s); err == nil && len(dec) > 0 && utf8.Valid(dec) {
 				value, encode = string(dec), true
 			}
 		}
-		res, err := h.e.cfg.Engine.RedactAs(value, marker.Token, "kube-secret", o)
+		res, err := h.e.cfg.Engine.RedactAs(value, marker.Token, "kube-secret", oo)
 		if err != nil {
 			return nil, err
 		}
