@@ -191,3 +191,27 @@ func TestKubeSecretYAML(t *testing.T) {
 		})
 	}
 }
+
+// kubectl get secrets asks for a Table whose rows carry only metadata:
+// the last applied configuration kubectl keeps in an annotation still
+// holds the Secret's data, in a JSON string. It is redacted the same way,
+// in a whole body and in a watch event.
+func TestKubeSecretMetadataOnly(t *testing.T) {
+	weak := "letmein-2024"
+	applied := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"data":{"conn":"` + base64.StdEncoding.EncodeToString([]byte(weak)) + `"},"stringData":{"pw":"plain-pass-2024"}}` + "\n"
+	meta := `{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"db","annotations":{"kubectl.kubernetes.io/last-applied-configuration":` + strconv.Quote(applied) + `}}}`
+	t.Run("table", func(t *testing.T) {
+		w, _ := strictWorld(t, kubePolicy)
+		up := w.serve(true, jsonHandler(`{"kind":"Table","apiVersion":"meta.k8s.io/v1","rows":[{"cells":["db"],"object":`+meta+`}]}`))
+		_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		noKubeLeak(t, got, "table", weak, "plain-pass-2024")
+	})
+	t.Run("watch", func(t *testing.T) {
+		w, _ := strictWorld(t, kubePolicy)
+		br := openStream(t, w, "/api/v1/namespaces/default/secrets?watch=1", "application/json;stream=watch", `{"type":"ADDED","object":`+meta+`}`+"\n")
+		noKubeLeak(t, mustLine(t, br), "watch", weak, "plain-pass-2024")
+	})
+}
