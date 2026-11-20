@@ -76,6 +76,12 @@ func run(log *slog.Logger, args []string) error {
 	if len(args) > 0 && args[0] == "reset" {
 		return resetCmd(args[1:])
 	}
+	if len(args) > 0 && args[0] == "discover" {
+		return discoverCmd(args[1:], os.Stdout, kubectl)
+	}
+	if len(args) > 0 && args[0] == "completion" {
+		return completionCmd(args[1:], os.Stdout)
+	}
 	if len(args) > 0 && args[0] == "selftest" {
 		return selftestCmd(args[1:], os.Getenv, os.Stdout, selftest.Run)
 	}

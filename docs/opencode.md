@@ -137,6 +137,33 @@ with the server in `allow` with its port and in `uninspected`:
 may reach uninspected (`uninspected`: raw TCP, passthrough TLS, binary
 responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
 
+### Finding secrets beforehand
+
+```
+redactproxy discover -workspace . [-kube-context prod] [-out ~/declared.json]
+```
+
+lists the values whose place says they are secrets: `.env` files,
+`appsettings*.json` and `secrets.json` (passwords in connection strings
+too) and, with `-kube-context`, that context's Secrets through `kubectl`.
+It prints source, key and length, never the value, and warns about file
+names that hold an e-mail address, an IP address or a long number: the
+agent sees names as they are.
+
+- **`-out`** writes the values as a declared-secrets file, the JSON array
+  the proxy's `-declared-file` reads, mode 0600; an existing file is never
+  overwritten. It holds the values in clear: keep it out of the workspace.
+- **`launch` doesn't take it yet:** it has no `-declared-file`, so the
+  file only reaches a proxy started by hand.
+
+### Shell completion
+
+```
+eval "$(redactproxy completion bash)"    # or: completion zsh, after compinit
+```
+
+completes the subcommands, their flags and the proxy's own flags.
+
 ## The faces
 
 - **Filesystem** (`internal/fsproj`). The sandbox sees a projection of the
