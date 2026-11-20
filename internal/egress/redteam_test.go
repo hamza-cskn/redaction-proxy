@@ -7,6 +7,7 @@ package egress
 import (
 	"bytes"
 	"compress/flate"
+	"compress/gzip"
 	"compress/zlib"
 	"io"
 	"net/http"
@@ -19,38 +20,115 @@ import (
 	"redactproxy/internal/testkit"
 )
 
-// A known value in a request trailer: trailers aren't scanned, so they are
-// dropped. The body still arrives; the value doesn't.
+// A known value in a request trailer: a trailer arrives after the body
+// and isn't forwarded, but a value in one is a leak attempt all the same,
+// so the request is refused and the alarm raised. A request whose trailer
+// holds nothing known goes on without it.
 func TestRedteamKnownValueInRequestTrailer(t *testing.T) {
-	w, _ := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
-	v := testkit.GitHub(2001)
-	w.store.Register(v, marker.Token, store.Origin{Source: store.SourceFile, Ref: ".env"})
-	up := w.serve(true, jsonHandler(`{}`))
+	for _, c := range []struct {
+		name      string
+		key, val  func(v string) string
+		wantBlock bool
+	}{
+		{"value", func(string) string { return "X-Trailer" }, func(v string) string { return v }, true},
+		{"name", func(v string) string { return "X-" + v }, func(string) string { return "1" }, true},
+		{"nothing known", func(string) string { return "X-Checksum" }, func(string) string { return "abc123" }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, bus := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
+			v := testkit.GitHub(2001)
+			w.store.Register(v, marker.Token, store.Origin{Source: store.SourceFile, Ref: ".env"})
+			up := w.serve(true, jsonHandler(`{}`))
 
-	pr, pw := io.Pipe()
-	req, _ := http.NewRequest("POST", endpoint("https", "api.test", up, "/"), pr)
-	req.Header.Set("Content-Type", "text/plain")
-	req.Trailer = http.Header{"X-Trailer": nil}
-	go func() {
-		io.WriteString(pw, "body-data")
-		req.Trailer.Set("X-Trailer", v)
-		pw.Close()
-	}()
-	resp, err := w.client.Do(req)
-	if err != nil {
-		t.Fatalf("send: %v", err)
+			pr, pw := io.Pipe()
+			req, _ := http.NewRequest("POST", endpoint("https", "api.test", up, "/"), pr)
+			req.Header.Set("Content-Type", "text/plain")
+			k := http.CanonicalHeaderKey(c.key(v))
+			req.Trailer = http.Header{k: nil}
+			go func() {
+				io.WriteString(pw, "body-data")
+				req.Trailer.Set(k, c.val(v))
+				pw.Close()
+			}()
+			resp, err := w.client.Do(req)
+			if err != nil {
+				t.Fatalf("send: %v", err)
+			}
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			testkit.AssertNoLeak(t, string(b), "the refusal", v)
+			r, body := up.last(t)
+			if c.wantBlock {
+				if resp.StatusCode != http.StatusForbidden || r != nil {
+					t.Fatalf("status %d, request upstream: %v; want 403 and nothing upstream", resp.StatusCode, r != nil)
+				}
+				if len(bus.Recent(0)) == 0 {
+					t.Error("no alarm")
+				}
+				return
+			}
+			if r == nil || body != "body-data" {
+				t.Fatalf("status %d: the request didn't arrive whole (%q)", resp.StatusCode, body)
+			}
+			if len(r.Trailer) != 0 || len(r.TransferEncoding) != 0 {
+				t.Fatalf("trailer %v, transfer encoding %v forwarded", r.Trailer, r.TransferEncoding)
+			}
+		})
 	}
-	resp.Body.Close()
-	r, body := up.last(t)
-	if r == nil {
-		t.Fatalf("status %d: the request didn't arrive", resp.StatusCode)
+}
+
+// Content-Encoding on two header lines, or a list of codings: the body
+// must not go on unscanned. A value in a body the scanner can't decode
+// whole would leave in clear, compressed.
+func TestRedteamStackedContentEncoding(t *testing.T) {
+	v := testkit.GitHub(2002)
+	gz := func(s string) string {
+		var b bytes.Buffer
+		zw := gzip.NewWriter(&b)
+		io.WriteString(zw, s)
+		zw.Close()
+		return b.String()
 	}
-	if body != "body-data" {
-		t.Fatalf("body %q, want body-data", body)
-	}
-	testkit.AssertNoLeak(t, strings.Join(r.Trailer.Values("X-Trailer"), "\n"), "request trailer", v)
-	if len(r.Trailer) != 0 || len(r.TransferEncoding) != 0 {
-		t.Fatalf("trailer %v, transfer encoding %v forwarded", r.Trailer, r.TransferEncoding)
+	for _, c := range []struct {
+		name string
+		enc  []string
+		body string
+	}{
+		{"identity, then gzip", []string{"identity", "gzip"}, gz("k=" + v)},
+		{"gzip twice, two lines", []string{"gzip", "gzip"}, gz(gz("k=" + v))},
+		{"gzip twice, one line", []string{"gzip, gzip"}, gz(gz("k=" + v))},
+		{"gzip, then br", []string{"gzip", "br"}, gz("k=" + v)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, bus := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
+			w.store.Register(v, marker.Token, store.Origin{Source: store.SourceFile, Ref: ".env"})
+			up := w.serve(true, jsonHandler(`{}`))
+			req, _ := http.NewRequest("POST", endpoint("https", "api.test", up, "/"), strings.NewReader(c.body))
+			req.Header.Set("Content-Type", "text/plain")
+			req.Header["Content-Encoding"] = c.enc
+			resp, err := w.client.Do(req)
+			if err != nil {
+				t.Fatalf("send: %v", err)
+			}
+			resp.Body.Close()
+			r, body := up.last(t)
+			if len(c.enc) > 1 && (resp.StatusCode != http.StatusForbidden || len(bus.Recent(0)) == 0) {
+				t.Errorf("status %d, %d alarms; want 403 and an alarm", resp.StatusCode, len(bus.Recent(0)))
+			}
+			if r == nil {
+				return // refused
+			}
+			// It arrived: whatever it is, no layer of it holds the value.
+			for i := 0; i < 3; i++ {
+				testkit.AssertNoLeak(t, body, "the body upstream", v)
+				zr, err := gzip.NewReader(strings.NewReader(body))
+				if err != nil {
+					break
+				}
+				d, _ := io.ReadAll(zr)
+				body = string(d)
+			}
+		})
 	}
 }
 
