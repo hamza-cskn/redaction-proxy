@@ -24,6 +24,13 @@ import (
 // server writes it in JSON.
 var kubeSecretRE = regexp.MustCompile(`"kind"\s*:\s*"Secret(?:List)?"`)
 
+// kubeYAMLSecretRE finds a Kubernetes Secret, or a list of them, in YAML,
+// as the API server writes it when asked: it isn't redacted by structure,
+// so a YAML body that holds one is cut off.
+var kubeYAMLSecretRE = regexp.MustCompile(`(?m)^[ \t-]*kind:[ \t]*["']?Secret(?:List)?["']?[ \t]*(?:#.*)?\r?$`)
+
+var errKubeSecretYAML = errors.New("egress: a Kubernetes Secret in YAML")
+
 const lastApplied = "kubectl.kubernetes.io/last-applied-configuration"
 
 var errKubeSecret = errors.New("egress: a Kubernetes Secret that can't be read as JSON")

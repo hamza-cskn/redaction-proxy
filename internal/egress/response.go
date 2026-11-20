@@ -153,6 +153,12 @@ func isJSON(contentType string) bool {
 	return mt == "application/json" || strings.HasSuffix(mt, "+json")
 }
 
+// isYAML reports whether a body's type says it is YAML.
+func isYAML(contentType string) bool {
+	mt, _, _ := mime.ParseMediaType(contentType)
+	return mt == "application/yaml" || mt == "application/x-yaml" || mt == "text/yaml" || mt == "text/x-yaml" || strings.HasSuffix(mt, "+yaml")
+}
+
 // trimPartialRune drops a rune cut off at the end of a peeked prefix.
 func trimPartialRune(b []byte) []byte {
 	for i := 0; i < utf8.UTFMax && len(b) > 0; i++ {
@@ -169,6 +175,7 @@ func trimPartialRune(b []byte) []byte {
 func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, contentType string) error {
 	e := h.e
 	streaming := strings.HasPrefix(contentType, "text/event-stream")
+	yaml := isYAML(contentType)
 	buf := make([]byte, 0, 32<<10)
 	if !streaming {
 		var err error
@@ -188,6 +195,9 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 				return errors.New("egress: Kubernetes Secrets too large to redact by their structure")
 			}
 			fits = true
+		}
+		if fits && yaml && kubeYAMLSecretRE.Match(buf) {
+			return errKubeSecretYAML
 		}
 		if fits {
 			if buf, err = h.redactKubeSecrets(buf, isJSON(contentType), o); err != nil {
@@ -220,7 +230,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 	var seen []byte
 	secret := func(b []byte) bool {
 		seen = append(seen, b...)
-		hit := kubeSecretRE.Match(seen)
+		hit := kubeSecretRE.Match(seen) || yaml && kubeYAMLSecretRE.Match(seen)
 		seen = append([]byte(nil), seen[max(0, len(seen)-128):]...)
 		return hit
 	}

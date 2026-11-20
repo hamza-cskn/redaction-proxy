@@ -169,3 +169,25 @@ func TestKubeLargeSecrets(t *testing.T) {
 		})
 	}
 }
+
+// The API server answers in YAML when asked. A Secret in YAML can't be
+// redacted by its structure here, so a body that holds one is cut off.
+func TestKubeSecretYAML(t *testing.T) {
+	weak := "letmein-2024"
+	weakB64 := base64.StdEncoding.EncodeToString([]byte(weak))
+	for name, body := range map[string]string{
+		"secret": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ntype: Opaque\ndata:\n  conn: " + weakB64 + "\n",
+		"list":   "apiVersion: v1\nitems:\n- apiVersion: v1\n  data:\n    conn: " + weakB64 + "\n  kind: Secret\n  metadata:\n    name: db\nkind: SecretList\n",
+		"quoted": "apiVersion: v1\nkind: \"Secret\"\nstringData:\n  conn: '" + weak + "'\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, _ := strictWorld(t, kubePolicy)
+			up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+				rw.Header().Set("Content-Type", "application/yaml")
+				io.WriteString(rw, body)
+			})
+			_, got, _ := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), map[string]string{"Accept": "application/yaml"})
+			noKubeLeak(t, got, name, weak)
+		})
+	}
+}
