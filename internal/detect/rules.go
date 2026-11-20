@@ -478,7 +478,7 @@ func connSecrets(v string) (spans []connSpan, broken bool) {
 				spans = append(spans, connSpan{f.Start, f.End, f.Type})
 			}
 			continue
-		case connWhere[name] || strings.HasSuffix(name, "endpoint"):
+		case (connWhere[name] || strings.HasSuffix(name, "endpoint")) && hostLike(val):
 			continue
 		case len(val) >= 16 && entropy(val) >= 3.5:
 			t = marker.Token
@@ -490,6 +490,16 @@ func connSecrets(v string) (spans []connSpan, broken bool) {
 		}
 	}
 	return spans, false
+}
+
+var hostPortRE = re(`^(?:tcp:)?([^,:\\]+)(?:[,:]\d{1,5})?(?:\\[A-Za-z0-9_$\-]+)?$`)
+
+// hostLike reports whether v, where a connection string connects, reads
+// as a host (tcp:db.example.com,1433, db-01.internal, SQLEXPRESS
+// instances): words and numbers, not a random value.
+func hostLike(v string) bool {
+	m := hostPortRE.FindStringSubmatch(v)
+	return m != nil && (len(m[1]) < 16 || slug(m[1]))
 }
 
 func connPasswordName(name string) bool {

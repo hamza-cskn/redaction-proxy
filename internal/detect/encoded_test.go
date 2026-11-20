@@ -213,3 +213,24 @@ func TestMarkerNeighboursRedacted(t *testing.T) {
 		}
 	}
 }
+
+// A part next to a marker is registered and then matched everywhere, so
+// one that doesn't look like a secret alone isn't taken: a word, a URL's
+// rest.
+func TestMarkerNeighboursNotPoison(t *testing.T) {
+	eng, st := newEngine(t, Config{})
+	mk, err := st.Register(testkit.GitHub(303), marker.Token, store.Origin{Source: store.SourceFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"AUTH_HEADER=Bearer " + mk, "SESSION_URL=redis://:" + mk + "@cache:6379/0", "API_TOKEN=Bearer " + mk} {
+		if _, err := eng.Redact(line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range []string{"Authorization: Bearer abc", "redis://cache:6379/0", "@cache:6379/0"} {
+		if hits := eng.KnownHits(s); len(hits) > 0 {
+			t.Errorf("%q is a known value now", s)
+		}
+	}
+}
