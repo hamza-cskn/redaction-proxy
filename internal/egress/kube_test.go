@@ -286,3 +286,41 @@ func TestKubeSecretPlainKeysHiddenNotMatched(t *testing.T) {
 		}
 	}
 }
+
+// Over the text buffer, a Secret named only late, after its data (a last
+// applied configuration puts kind after data; YAML can put a list's kind
+// last), still never passes: the body is read whole, up to its limit,
+// before any of it goes out.
+func TestKubeLateSecretOverBuffer(t *testing.T) {
+	pw := "plain value"
+	var keys, items []string
+	for i := 0; i < 2000; i++ {
+		v := base64.StdEncoding.EncodeToString([]byte(pw + "-" + strconv.Itoa(1000+i)))
+		keys = append(keys, `"k`+strconv.Itoa(i)+`":"`+v+`"`)
+		items = append(items, "- data:\n    pw: "+v+"\n  metadata:\n    name: s"+strconv.Itoa(i)+"\n")
+	}
+	applied, _ := json.Marshal(`{"apiVersion":"v1","data":{` + strings.Join(keys, ",") + `},"kind":"Secret","metadata":{"name":"db"}}`)
+	var rows []string
+	for i := 0; i < 200; i++ {
+		rows = append(rows, `{"cells":["s`+strconv.Itoa(i)+`"],"object":{"kind":"PartialObjectMetadata","metadata":{"name":"s`+strconv.Itoa(i)+`"}}}`)
+	}
+	rows = append(rows, `{"cells":["db"],"object":{"kind":"PartialObjectMetadata","metadata":{"name":"db","annotations":{"kubectl.kubernetes.io/last-applied-configuration":`+string(applied)+`}}}}`)
+	for _, tc := range []struct{ name, ct, body string }{
+		{"json table, applied late", "application/json", `{"kind":"Table","apiVersion":"meta.k8s.io/v1","rows":[` + strings.Join(rows, ",") + `]}`},
+		{"yaml list, kind last", "application/yaml", "apiVersion: v1\nitems:\n" + strings.Join(items, "") + "kind: SecretList\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := strictKubeWorld(t, func(c *Config) { c.BufferLimit = 4096 })
+			up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+				rw.Header().Set("Content-Type", tc.ct)
+				io.WriteString(rw, tc.body)
+			})
+			_, got, _ := w.get(endpoint("https", "k8s.test", up, "/api/v1/secrets"), nil)
+			for i := 0; i < 2000; i++ {
+				if strings.Contains(got, base64.StdEncoding.EncodeToString([]byte(pw+"-"+strconv.Itoa(1000+i)))) {
+					t.Fatalf("value %d passed (%d bytes out)", i, len(got))
+				}
+			}
+		})
+	}
+}

@@ -200,17 +200,22 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return err
 		}
 		fits := len(buf) <= e.cfg.BufferLimit
-		if !fits && kubeIndicated(buf, false) {
-			// Secrets are redacted by their structure, which needs the
-			// whole body: past the text buffer, up to kubeSecretLimit.
+		if !fits {
+			// Past the text buffer, the body is read whole, up to
+			// kubeSecretLimit, before any of it goes out: a Secret can name
+			// itself after its data (a last applied configuration, a YAML
+			// list's kind last), so only the whole body tells.
 			more, err := io.ReadAll(io.LimitReader(r, int64(kubeSecretLimit-len(buf))+1))
 			if err != nil {
 				return err
 			}
-			if buf = append(buf, more...); len(buf) > kubeSecretLimit {
+			buf = append(buf, more...)
+			switch {
+			case kubeIndicated(buf, yaml) && len(buf) > kubeSecretLimit:
 				return errors.New("egress: Kubernetes Secrets too large to redact by their structure")
+			case kubeIndicated(buf, yaml):
+				fits = true // redacted whole, by structure
 			}
-			fits = true
 		}
 		if fits && yaml && kubeIndicated(buf, true) {
 			return errKubeSecretYAML
@@ -288,8 +293,10 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 	return emit(t)
 }
 
-// kubeSecretLimit bounds a body holding Kubernetes Secrets, buffered
-// whole past the text buffer to be redacted by its structure.
+// kubeSecretLimit bounds a text body over the text buffer, read whole
+// before any of it goes out, so a Secret anywhere in it is found first;
+// one that holds a Secret is redacted whole, by its structure. Past it,
+// the rest streams, cut off where a Secret shows.
 const kubeSecretLimit = 64 << 20
 
 var errKubeSecretStream = errors.New("egress: a Kubernetes Secret in a streamed body")
