@@ -3,7 +3,6 @@ package detect
 import (
 	"encoding/base64"
 	"encoding/hex"
-	"slices"
 
 	"strconv"
 	"strings"
@@ -33,9 +32,7 @@ var (
 func (e *Engine) decoded(text string, p Profile, depth int) []Finding {
 	budget := maxDecodedBytes
 	var out []Finding
-	// try scans dec, the decoded text[s:end]. pos, if not nil, maps an
-	// offset in dec to one in text[s:end].
-	try := func(s, end int, dec []byte, pos []int) {
+	try := func(s, end int, dec []byte) {
 		if len(dec) < 8 || budget <= 0 || !printable(dec) {
 			return
 		}
@@ -56,18 +53,6 @@ func (e *Engine) decoded(text string, p Profile, depth int) []Finding {
 		if len(fs) == 0 {
 			return
 		}
-		// A random part of a percent-encoded URL is redacted alone, as it
-		// is when it isn't encoded, and so is a known value (the same part,
-		// on the next pass of the taint sweep): each spans all of its value.
-		// Whatever else is found takes the whole run, so an escape can't
-		// split a value from its rest (the assignment rule stops at "&").
-		narrow := func(f Finding) bool { return f.Rule == "secret-heavy-url" || strings.HasPrefix(f.Rule, "known-value") }
-		if pos != nil && !slices.ContainsFunc(fs, func(f Finding) bool { return !narrow(f) }) {
-			for _, f := range fs {
-				out = append(out, Finding{Start: s + pos[f.Start], End: s + pos[f.End], Type: f.Type, Rule: "decoded/" + f.Rule, prio: f.prio})
-			}
-			return
-		}
 		best := fs[0]
 		for _, f := range fs[1:] {
 			if f.prio > best.prio {
@@ -78,7 +63,7 @@ func (e *Engine) decoded(text string, p Profile, depth int) []Finding {
 	}
 	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
 		if dec, ok := decodeB64(text[m[0]:m[1]], base64.RawStdEncoding); ok {
-			try(m[0], m[1], dec, nil)
+			try(m[0], m[1], dec)
 		}
 	}
 	for _, m := range b64URLCand.FindAllStringIndex(text, -1) {
@@ -87,7 +72,7 @@ func (e *Engine) decoded(text string, p Profile, depth int) []Finding {
 			continue // already tried as standard base64
 		}
 		if dec, ok := decodeB64(c, base64.RawURLEncoding); ok {
-			try(m[0], m[1], dec, nil)
+			try(m[0], m[1], dec)
 		}
 	}
 	for _, m := range hexCand.FindAllStringIndex(text, -1) {
@@ -95,7 +80,7 @@ func (e *Engine) decoded(text string, p Profile, depth int) []Finding {
 			continue
 		}
 		if dec, err := hex.DecodeString(text[m[0]:m[1]]); err == nil {
-			try(m[0], m[1], dec, nil)
+			try(m[0], m[1], dec)
 		}
 	}
 	for _, m := range pctCand.FindAllStringIndex(text, -1) {
@@ -103,13 +88,13 @@ func (e *Engine) decoded(text string, p Profile, depth int) []Finding {
 		// value. The legacy proxy rejected such requests instead, which locks
 		// the conversation if the text stays in the history.
 		c := text[m[0]:m[1]]
-		if dec, pos := lenientUnescape(c); dec != c {
-			try(m[0], m[1], []byte(dec), pos)
+		if dec := lenientUnescape(c); dec != c {
+			try(m[0], m[1], []byte(dec))
 		}
 	}
 	for _, m := range escCand.FindAllStringIndex(text, -1) {
 		if dec, ok := unescape(text[m[0]:m[1]]); ok {
-			try(m[0], m[1], []byte(dec), nil)
+			try(m[0], m[1], []byte(dec))
 		}
 	}
 	return out
@@ -150,13 +135,10 @@ func printable(b []byte) bool {
 	return total > 0 && ok*10 >= total*9
 }
 
-// lenientUnescape decodes valid %XX escapes and keeps everything else. pos
-// maps each offset in the decoded text, and its length, to the offset in s.
-func lenientUnescape(s string) (string, []int) {
+// lenientUnescape decodes valid %XX escapes and keeps everything else.
+func lenientUnescape(s string) string {
 	var b strings.Builder
-	pos := make([]int, 0, len(s)+1)
 	for i := 0; i < len(s); i++ {
-		pos = append(pos, i)
 		if s[i] == '%' && i+2 < len(s) {
 			if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
 				b.WriteByte(byte(v))
@@ -166,7 +148,7 @@ func lenientUnescape(s string) (string, []int) {
 		}
 		b.WriteByte(s[i])
 	}
-	return b.String(), append(pos, len(s))
+	return b.String()
 }
 
 // unescape decodes a run of \uXXXX and \xXX escapes.
