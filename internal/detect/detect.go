@@ -47,6 +47,9 @@ type Finding struct {
 	Rule       string
 	Value      string
 	prio       int
+	// unmatched registers the value as a plain word that is not matched
+	// as a known value elsewhere (store.Origin.Unmatched).
+	unmatched bool
 }
 
 // Config holds detection settings.
@@ -360,6 +363,7 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 		f := &fs[i]
 		oo := o
 		oo.Rule = f.Rule
+		oo.Unmatched = f.unmatched
 		mk, err := e.store.Register(f.Value, f.Type, oo)
 		if err != nil {
 			return Result{}, err
@@ -548,6 +552,7 @@ func merge(text string, fs []Finding) []Finding {
 			if f.End > last.End {
 				last.End = f.End
 			}
+			last.unmatched = last.unmatched && f.unmatched
 			if f.prio > last.prio {
 				last.Type, last.Rule, last.prio = f.Type, f.Rule, f.prio
 			}

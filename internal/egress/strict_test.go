@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
@@ -175,5 +176,38 @@ func TestStrictAcceptsJSONOnly(t *testing.T) {
 		if req, _ := up.last(t); req.Header.Get("Accept") != want {
 			t.Errorf("Accept %q became %q, want %q", accept, req.Header.Get("Accept"), want)
 		}
+	}
+}
+
+// A plain word hidden in a connection string (postgres, public) is no
+// known value: strict egress forwards ordinary text holding it, without
+// an alarm. A random value from the same string is still refused.
+func TestStrictPlainConnWordsForwarded(t *testing.T) {
+	w, bus := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
+	t15 := testkit.Entropy(15, 64)
+	if _, err := w.engine.Redact("DB_CONN=Server=db.example.com;User Id=postgres;Search Path=public;ApplicationId="+t15+"\n",
+		detect.ProfileSecretHeavy, store.Origin{Source: store.SourceFile, Ref: ".env"}); err != nil {
+		t.Fatal(err)
+	}
+	up := w.serve(true, echoHandler)
+	for _, body := range []string{"jdbc:postgresql://h/db", "public class Foo", "psql -U postgres"} {
+		before := alarms(bus, alarm.Alarm)
+		resp, _, err := w.do("POST", endpoint("https", "a.test", up, "/"), map[string]string{"Content-Type": "text/plain"}, body)
+		if err != nil || resp.StatusCode != 200 {
+			t.Errorf("%q: %v %v", body, resp, err)
+		}
+		if alarms(bus, alarm.Alarm) != before {
+			t.Errorf("%q: alarm", body)
+		}
+		if req, got := up.last(t); req == nil || got != body {
+			t.Errorf("%q: forwarded as %q", body, got)
+		}
+	}
+	before := alarms(bus, alarm.Alarm)
+	if resp, _, _ := w.do("POST", endpoint("https", "a.test", up, "/"), map[string]string{"Content-Type": "text/plain"}, "id "+t15); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("random value: %d", resp.StatusCode)
+	}
+	if alarms(bus, alarm.Alarm) != before+1 {
+		t.Error("random value: no alarm")
 	}
 }

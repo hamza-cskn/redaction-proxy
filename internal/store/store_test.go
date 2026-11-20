@@ -193,3 +193,41 @@ func TestApprovalQueue(t *testing.T) {
 		t.Fatal("a request denied once is never asked about again")
 	}
 }
+
+// A value registered as unmatched (a plain word hidden in place) keeps that
+// flag across a reload; a later registration that wants it matched wins,
+// and the version changes so matchers rebuild.
+func TestUnmatchedFlag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s, err := Open(path, key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk, err := s.Register("postgres", marker.Token, Origin{Source: SourceFile, Unmatched: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path, key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, ok := s2.InScope(marker.FindAll(mk)[0].ID)
+	if !ok || e.Value != "postgres" || !e.Unmatched {
+		t.Fatalf("after reload: %+v %v", e, ok)
+	}
+	v := s2.Version()
+	if _, err := s2.Register("postgres", marker.Password, Origin{Source: SourceFile}); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := s2.Lookup(e.ID); e.Unmatched || s2.Version() == v {
+		t.Fatalf("a matched registration didn't win: %+v", e)
+	}
+	v = s2.Version()
+	s2.Register("postgres", marker.Token, Origin{Source: SourceFile, Unmatched: true})
+	if e, _ := s2.Lookup(e.ID); e.Unmatched || s2.Version() != v {
+		t.Fatalf("an unmatched registration took a matched value back: %+v", e)
+	}
+}

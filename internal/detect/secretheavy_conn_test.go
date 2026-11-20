@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -183,6 +185,51 @@ func TestSecretHeavyConnAllowlist(t *testing.T) {
 			if strings.Contains(res.Text, v) {
 				t.Errorf("%q: the value is left: %q", line, res.Text)
 			}
+		}
+	}
+}
+
+// A plain word redacted in a connection string (postgres, public,
+// ReadWrite) is hidden there but not matched as a known value: elsewhere
+// it is an ordinary word. Its marker still restores. A random value in the
+// same string is matched everywhere as before.
+func TestSecretHeavyConnPlainWordsUnmatched(t *testing.T) {
+	t15 := testkit.Entropy(15, 341)
+	eng, st := newEngine(t, Config{})
+	line := "DB_CONN=Server=db.example.com;User Id=postgres;Search Path=public;ApplicationIntent=ReadWrite;ApplicationId=" + t15 + ";Password=hunter2xyz\n"
+	res, err := eng.Redact(line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"postgres", "public", "ReadWrite", t15, "hunter2xyz"} {
+		if strings.Contains(res.Text, w) {
+			t.Errorf("%q is left: %q", w, res.Text)
+		}
+	}
+	restored := map[string]bool{}
+	for _, m := range marker.FindAll(res.Text) {
+		if e, ok := st.InScope(m.ID); ok {
+			restored[e.Value] = true
+		}
+	}
+	for _, w := range []string{"postgres", "public", "ReadWrite"} {
+		if !restored[w] {
+			t.Errorf("no marker restores %q: %q", w, res.Text)
+		}
+	}
+	for _, s := range []string{"jdbc:postgresql://h/db", "public class Foo", "psql -U postgres", "mode ReadWrite"} {
+		if hits := eng.KnownHits(s); len(hits) > 0 {
+			t.Errorf("%q is a known hit", s)
+		}
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			if r, _ := eng.Redact(s, p, store.Origin{}); r.Text != s {
+				t.Errorf("%v %q changed: %q", p, s, r.Text)
+			}
+		}
+	}
+	for _, s := range []string{"id " + t15 + " here", "pw hunter2xyz"} {
+		if len(eng.KnownHits(s)) == 0 {
+			t.Errorf("%q: the value isn't matched elsewhere", s)
 		}
 	}
 }

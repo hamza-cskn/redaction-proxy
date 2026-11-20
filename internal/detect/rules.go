@@ -372,7 +372,7 @@ func secretHeavy(text string) []Finding {
 				continue
 			}
 			for _, sp := range spans {
-				out = append(out, Finding{Start: s + sp.start, End: s + sp.end, Type: sp.typ, Rule: "secret-heavy-conn", prio: 65})
+				out = append(out, Finding{Start: s + sp.start, End: s + sp.end, Type: sp.typ, Rule: "secret-heavy-conn", prio: 65, unmatched: sp.plain})
 			}
 			continue
 		}
@@ -426,6 +426,7 @@ var connPairRE = re(`(?:^|;)\s*([A-Za-z][A-Za-z0-9 _]*?)\s*=`)
 type connSpan struct {
 	start, end int
 	typ        marker.Type
+	plain      bool // a plain word under a name that isn't a secret's: hidden, not matched (plainConnWord)
 }
 
 // connPair is one name=value of a connection string. The value is
@@ -478,16 +479,40 @@ func connSecrets(v string) (spans []connSpan, broken, ok bool) {
 		if p.ve == p.vs || connKeep(p.name, v[p.vs:p.ve]) {
 			continue
 		}
-		t := marker.Token
+		t, plain := marker.Token, false
 		switch {
 		case connPasswordName(p.name):
 			t = marker.Password
 		case connSecretName(p.name):
 			t = marker.APIKey
+		default:
+			plain = plainConnWord(v[p.vs:p.ve])
 		}
-		spans = append(spans, connSpan{p.vs, p.ve, t})
+		spans = append(spans, connSpan{p.vs, p.ve, t, plain})
 	}
 	return spans, false, true
+}
+
+// connWordRE is one piece of a plain word: letters only, in one case or
+// as capitalized words (ReadWrite, myDatabase).
+var connWordRE = re(`^(?:[a-z]+|[A-Z]+|(?:[A-Z][a-z]{2,})+|[a-z]{2,}(?:[A-Z][a-z]{2,})+)$`)
+
+// plainConnWord reports whether v, a value redacted in a connection string
+// under a name that isn't a secret's, is a plain word or name (postgres,
+// public, ReadWrite, app_user): letters only, pieces that read as words
+// (wordLike), not a passphrase, 32 characters at most. Such a value is
+// hidden where it stands but not matched elsewhere, where it is an
+// ordinary word. A digit, a symbol or anything random keeps it matched.
+func plainConnWord(v string) bool {
+	if v == "" || len(v) > 32 || passphrase(v) {
+		return false
+	}
+	for _, p := range strings.FieldsFunc(v, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
+		if !connWordRE.MatchString(p) || !wordLike(p) {
+			return false
+		}
+	}
+	return !strings.ContainsAny(v[:1]+v[len(v)-1:], "-_.")
 }
 
 // parseConn splits v into its name=value pairs. A value is bare up to the
