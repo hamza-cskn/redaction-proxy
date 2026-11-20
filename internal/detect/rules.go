@@ -493,8 +493,9 @@ func connSecrets(v string) (spans []connSpan, broken, ok bool) {
 // parseConn splits v into its name=value pairs. A value is bare up to the
 // next ";", or quoted ('…' or "…", a doubled quote standing for one), or
 // in braces ({…}, ODBC; "}}" stands for "}"). clean is false on anything
-// else: a part without "=", a quote or brace inside a bare value, an
-// unclosed quote or brace, or text after a closing one.
+// else: a part without "=", a name that isn't words (plainWords), a quote
+// or brace inside a bare value, an unclosed quote or brace, or text after
+// a closing one.
 func parseConn(v string) (pairs []connPair, clean bool) {
 	space := func(i int) int {
 		for i < len(v) && (v[i] == ' ' || v[i] == '\t') {
@@ -515,7 +516,11 @@ func parseConn(v string) (pairs []connPair, clean bool) {
 		if m == nil {
 			return nil, false
 		}
-		p := connPair{name: connName(v[i+m[2] : i+m[3]])}
+		raw := v[i+m[2] : i+m[3]]
+		if len(raw) > 40 || len(raw) > 2 && !plainWords(raw) {
+			return nil, false // a name that reads as no words may be a secret itself
+		}
+		p := connPair{name: connName(raw)}
 		i = space(i + m[1])
 		switch c := byte(0); {
 		case i < len(v) && (v[i] == '\'' || v[i] == '"' || v[i] == '{'):
@@ -565,7 +570,7 @@ func connKeep(name, value string) bool {
 	case "server", "host", "hostname", "datasource", "address", "addr", "networkaddress":
 		return connHost(value)
 	case "database", "initialcatalog", "dbname", "accountname":
-		return len(value) <= 64 && plainName(value, "-_.")
+		return len(value) <= 64 && plainName(value, "-_.") && !passphrase(value)
 	case "port":
 		return digits(value, 5)
 	case "sslmode":
@@ -720,11 +725,27 @@ func hostname(h string) bool {
 		if l == "" || len(l) > 63 || !plainName(l, "-") || strings.Trim(l, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != "" {
 			return false
 		}
+		if passphrase(l) {
+			return false
+		}
 		if strings.ContainsAny(l, "0123456789") && strings.ContainsAny(l, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") {
 			mixed++
 		}
 	}
 	return mixed <= 1
+}
+
+// passphrase reports whether v holds four words or more joined by "-"
+// (correct-horse-battery-staple): it reads as a passphrase more than as a
+// host or database name.
+func passphrase(v string) bool {
+	words := 0
+	for _, p := range strings.Split(v, "-") {
+		if strings.Trim(p, "0123456789") != "" {
+			words++
+		}
+	}
+	return words >= 4
 }
 
 // connHost reports whether v, where a connection string connects, reads
