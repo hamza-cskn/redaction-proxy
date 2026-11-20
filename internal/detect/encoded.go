@@ -69,16 +69,16 @@ var basicUserRE = re(`^[A-Za-z0-9._@+\-]{1,64}:`)
 // onlyRegisteredMarkers reports whether s is one or more registered
 // markers, separated and surrounded by whitespace only. The first may
 // follow a user name, as in a Basic credential (deploy:<marker>), when the
-// user name holds nothing detection takes for a secret and isn't random
-// as the secret-heavy profile judges a whole value; anything else next to
-// a marker is scanned.
+// user name is plain words (plainUser) that detection finds nothing in;
+// anything else next to a marker is scanned, and the run is redacted
+// whole where its position says it is a secret.
 func (e *Engine) onlyRegisteredMarkers(s string) bool {
 	ms := marker.FindAll(s)
 	if len(ms) == 0 {
 		return false
 	}
 	last := 0
-	if u := basicUserRE.FindString(s); u != "" && ms[0].Start == len(u) && !randomValue(u[:len(u)-1]) &&
+	if u := basicUserRE.FindString(s); u != "" && ms[0].Start == len(u) && plainUser(u[:len(u)-1]) &&
 		len(e.Scan(u[:len(u)-1], ProfileSecretHeavy)) == 0 {
 		last = len(u)
 	}
@@ -90,6 +90,24 @@ func (e *Engine) onlyRegisteredMarkers(s string) bool {
 	}
 	return strings.TrimSpace(s[last:]) == ""
 }
+
+// plainUser reports whether u, the user name of a Basic credential, is
+// words of letters only (deploy, ci-bot, _json_key, x-access-token), each
+// one that reads as a word (wordLike). A digit, a random value or letters
+// that read as no word may be a password, so they don't pass: hunter2xyz,
+// changeme1, 1234.
+func plainUser(u string) bool {
+	n := 0
+	for _, p := range strings.FieldsFunc(u, func(r rune) bool { return strings.ContainsRune("-_.@", r) }) {
+		n++
+		if !userPieceRE.MatchString(p) || !wordLike(p) {
+			return false
+		}
+	}
+	return n > 0
+}
+
+var userPieceRE = re(`^(?:[a-z]+|[A-Z]+|[A-Z][a-z]+)$`)
 
 // B64Like returns the encoding to write a new value in where run, a base64
 // run, stood. A run whose length is a multiple of four is standard padded

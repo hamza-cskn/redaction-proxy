@@ -234,3 +234,38 @@ func TestMarkerNeighboursNotPoison(t *testing.T) {
 		}
 	}
 }
+
+// base64(user:<marker>) stays as it is only for a plain user name (deploy,
+// _json_key, x-access-token): a user part that could be a secret, or is
+// random, makes the run a value like any other, redacted whole as on main.
+func TestRegisteredB64UserPart(t *testing.T) {
+	sec := testkit.GitHub(321)
+	for _, user := range []string{"hunter2xyz", testkit.Entropy(15, 322), "changeme1", "1234", "s3cr3t", "aaaabbbbccccddddeeee", "deploy", "x-access-token"} {
+		plain := user == "deploy" || user == "x-access-token"
+		for _, pre := range []string{"Authorization: Basic ", "curl -H 'Authorization: Basic ", "AUTH=", "auth: ", "_auth=",
+			`{"auths":{"registry.example.com":{"auth":"`, `{"password":"`, "password: ", "DB_PASSWORD="} {
+			for _, p := range []Profile{ProfileSecretHeavy, ProfileDefault} {
+				eng, st := newEngine(t, Config{})
+				mk, err := st.Register(sec, marker.Token, store.Origin{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				b := base64.StdEncoding.EncodeToString([]byte(user + ":" + mk))
+				text := pre + b
+				if strings.HasPrefix(pre, "{") {
+					text += `"}`
+					if strings.Contains(pre, "auths") {
+						text += "}}"
+					}
+				}
+				res, err := eng.Redact(text, p, store.Origin{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if clear := strings.Contains(res.Text, b); clear != plain {
+					t.Errorf("%v %q user %q: left as it is = %v: %q", p, pre, user, clear, res.Text)
+				}
+			}
+		}
+	}
+}
