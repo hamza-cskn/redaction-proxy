@@ -335,7 +335,8 @@ func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader) error {
 // ends, from the API server's paths only, by what the server answered as
 // much as by what was asked: a watch (kubectl get -w, rollout status,
 // wait) is JSON marked stream=watch, or JSON to a watch request; a
-// followed log (kubectl logs -f) is plain text to a follow request.
+// followed log (kubectl logs -f) is plain text to a follow request for a
+// pod's log.
 func kubeStream(contentType string, req *http.Request) bool {
 	if req == nil || (!strings.HasPrefix(req.URL.Path, "/api/") && !strings.HasPrefix(req.URL.Path, "/apis/")) {
 		return false
@@ -347,7 +348,7 @@ func kubeStream(contentType string, req *http.Request) bool {
 	asked := func(k string) bool { v := req.URL.Query().Get(k); return v == "1" || v == "true" }
 	switch {
 	case mt == "text/plain":
-		return asked("follow")
+		return asked("follow") && strings.HasSuffix(req.URL.Path, "/log")
 	case mt == "application/json" || strings.HasSuffix(mt, "+json"):
 		return params["stream"] == "watch" || asked("watch")
 	}

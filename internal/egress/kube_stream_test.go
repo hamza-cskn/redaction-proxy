@@ -112,6 +112,12 @@ func TestKubeStreamsGoOnAsTheyCome(t *testing.T) {
 // Only the API server's paths stream line by line: elsewhere a follow or
 // watch query doesn't turn whole-body redaction off.
 func TestKubeStreamOnlyOnAPIPaths(t *testing.T) {
+	for _, path := range []string{"/download?follow=true&watch=1", "/api/v1/export?follow=true"} {
+		t.Run(path, func(t *testing.T) { wholeUntilEnd(t, path) })
+	}
+}
+
+func wholeUntilEnd(t *testing.T, path string) {
 	w, _ := strictWorld(t, kubePolicy)
 	done := make(chan struct{})
 	up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
@@ -122,20 +128,21 @@ func TestKubeStreamOnlyOnAPIPaths(t *testing.T) {
 	})
 	got := make(chan *http.Response, 1)
 	go func() {
-		req, _ := http.NewRequest(http.MethodGet, endpoint("https", "k8s.test", up, "/download?follow=true&watch=1"), nil)
+		req, _ := http.NewRequest(http.MethodGet, endpoint("https", "k8s.test", up, path), nil)
 		resp, _ := w.client.Transport.RoundTrip(req)
 		got <- resp
 	}()
+	var resp *http.Response
 	select {
-	case resp := <-got:
-		if resp != nil {
-			resp.Body.Close()
-		}
+	case resp = <-got:
 		t.Error("the response went on before its body ended")
 	case <-time.After(500 * time.Millisecond):
 	}
 	close(done)
-	if resp := <-got; resp != nil {
+	if resp == nil {
+		resp = <-got
+	}
+	if resp != nil {
 		drain(resp.Body)
 		resp.Body.Close()
 	}
