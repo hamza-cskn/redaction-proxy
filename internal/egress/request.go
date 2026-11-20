@@ -279,6 +279,7 @@ func (h *handler) deRedactB64(p *part) (string, *blocked) {
 				// The approval asked for is the host's, not this marker's.
 				return "", &blocked{reason: v.reason, queue: v.queue, pos: PosBodyB64}
 			}
+			h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: e.Marker()})
 			db.WriteString(dec[dl:m.Start])
 			db.WriteString(e.Value)
 			dl, n = m.End, n+1

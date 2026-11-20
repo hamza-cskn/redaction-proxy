@@ -272,6 +272,10 @@ type handler struct {
 	scheme string
 	tr     *http.Transport
 	rules  *rules
+	// resolved are the values put back from base64 markers for the request
+	// being served (one at a time on a connection); its response is
+	// redacted against them (scrubResolved).
+	resolved []resolvedValue
 }
 
 // reject refuses a blocked request with 403: an alarm for a real value
@@ -322,6 +326,7 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Connection", "Proxy
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e, d := h.e, h.d
+	h.resolved = nil
 	host := r.Host
 	if hh, _, err := net.SplitHostPort(host); err == nil {
 		host = hh

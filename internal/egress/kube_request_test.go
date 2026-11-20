@@ -3,6 +3,8 @@ package egress
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -163,5 +165,57 @@ func TestKubeBase64MarkerNeedsApprovalNotBinding(t *testing.T) {
 		map[string]string{"Content-Type": "application/json"}, body)
 	if err != nil || resp.StatusCode != http.StatusForbidden || up.count() != 0 {
 		t.Fatalf("bound, not approved: %v %v, %d upstream", resp.StatusCode, err, up.count())
+	}
+}
+
+// A value put back into base64 in a request may come straight back: an
+// API server echoes the object it stored, dry runs included. The response
+// to that request is redacted against exactly the values resolved for it,
+// however short, in clear and in base64 at any byte offset, so the sandbox
+// gets markers back, never the values.
+func TestKubeResolvedValuesNotEchoed(t *testing.T) {
+	for n := 6; n <= 9; n++ {
+		for pad := 0; pad < 3; pad++ {
+			for _, suffix := range []string{"", "\n", "-and-more"} {
+				val := "Zq" + testkit.Entropy(n-2, uint64(100*n+pad))
+				w := strictKubeWorld(t, nil)
+				mk, err := w.store.Register(val, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "k8s.test", Rule: "kube-secret"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.store.Queue(store.Approval{Host: "k8s.test", Position: "body-base64"})
+				approve(t, w, "k8s.test")
+				up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+					b, _ := io.ReadAll(r.Body)
+					var cm struct {
+						Data map[string]string `json:"data"`
+					}
+					json.Unmarshal(b, &cm)
+					dec, _ := base64.StdEncoding.DecodeString(cm.Data["k"])
+					rw.Header().Set("Content-Type", "application/json")
+					// the object back, and the value as the server saw it
+					fmt.Fprintf(rw, `{"object":%s,"note":%q}`, b, "stored "+string(dec))
+				})
+				prefix := strings.Repeat("x", pad)
+				body := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"},"data":{"k":"` + base64.StdEncoding.EncodeToString([]byte(prefix+mk+suffix)) + `"}}`
+				resp, got, err := w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/configmaps?dryRun=All"),
+					map[string]string{"Content-Type": "application/json"}, body)
+				if err != nil || resp.StatusCode != 200 {
+					t.Fatalf("n=%d pad=%d: %v %v %s", n, pad, resp, err, got)
+				}
+				if _, sent := up.last(t); !strings.Contains(sent, base64.StdEncoding.EncodeToString([]byte(prefix+val+suffix))) {
+					t.Fatalf("n=%d pad=%d: the value wasn't resolved: %s", n, pad, sent)
+				}
+				if strings.Contains(got, val) {
+					t.Errorf("n=%d pad=%d suffix=%q: the value came back in clear: %s", n, pad, suffix, got)
+				}
+				for k := 0; k < 3; k++ {
+					enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + val))
+					if core := enc[(8*k+5)/6 : 8*(k+len(val))/6]; strings.Contains(got, core) {
+						t.Errorf("n=%d pad=%d suffix=%q: the value came back in base64 (offset %d): %s", n, pad, suffix, k, got)
+					}
+				}
+			}
+		}
 	}
 }
