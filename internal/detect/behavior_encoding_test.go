@@ -537,3 +537,43 @@ func TestBehaviorEncCompression(t *testing.T) {
 		{name: "tar, raw bytes", text: "blob: " + tarball.String() + "\n", gone: []string{tok}},
 	})
 }
+
+// A percent-encoded run with a known value or any other finding in it is
+// redacted whole, as on main: narrowing it to its parts left the rest of
+// the run, a password or PIN next to the known value, in clear.
+func TestBehaviorEncPercentRunWhole(t *testing.T) {
+	sec := "Zq8!" + testkit.Entropy(20, 311)
+	enc := strings.ReplaceAll(sec, "!", "%21")
+	key := testkit.PrivateKey("RSA", testkit.Entropy(64, 312)+"\n"+testkit.Entropy(64, 313)+"\n"+testkit.Entropy(64, 314))
+	lines := strings.Split(key, "\n")
+	frag := url.QueryEscape(lines[1] + "\n" + lines[2][:20])
+	for _, c := range []struct {
+		text    string
+		secrets []string
+	}{
+		{"GET /cb?next=%2Fhome&pw=hunter2xyz&k=" + enc + "&pin=4921 HTTP/1.1", []string{"hunter2xyz", "4921"}},
+		{"note: hello%20" + sec + "%20hunter2xyz%21 end", []string{"hunter2xyz"}},
+		{"note: hello%20" + enc + "%20hunter2xyz%21 end", []string{"hunter2xyz"}},
+		{"redirect=https%3A%2F%2Fhost.example.com%2Fcb%3Fk%3D" + enc + "%26pin%3Dhunter2xyz", []string{"hunter2xyz"}},
+		{"x=" + frag + "%26pin%3Dhunter2xyz", []string{"hunter2xyz", lines[2][:20]}},
+	} {
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			e, st := newEngine(t, Config{})
+			if _, err := st.Register(sec, marker.Token, store.Origin{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Register(key, marker.PrivateKey, store.Origin{}); err != nil {
+				t.Fatal(err)
+			}
+			res, err := e.Redact(c.text, p, store.Origin{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range c.secrets {
+				if strings.Contains(res.Text, s) {
+					t.Errorf("%v %q: %q is left: %q", p, c.text, s, res.Text)
+				}
+			}
+		}
+	}
+}

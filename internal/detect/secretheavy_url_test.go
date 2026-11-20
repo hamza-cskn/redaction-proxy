@@ -123,16 +123,15 @@ func TestSecretHeavyURLSlugs(t *testing.T) {
 	}
 }
 
-// A percent-encoded random part of a URL is redacted alone: the key and
-// the rest of the URL stay. A value found in percent-encoded text by any
-// other rule still takes the whole encoded run, so an escape can't split
-// it (the assignment rule stops at "&").
+// A value found in percent-encoded text takes the whole encoded run, a
+// random part of a URL too, so an escape can't split a value from its
+// rest (the assignment rule stops at "&").
 func TestSecretHeavyURLPercentEncodedPart(t *testing.T) {
 	tok := testkit.Entropy(32, 36)
 	line := "U=https://host.example.com/a?x=" + tok + "%3D%3D"
 	eng, _ := newEngine(t, Config{})
 	res, _ := eng.Redact(line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
-	if strings.Contains(res.Text, tok) || !strings.HasPrefix(res.Text, "U=https://host.example.com/a?x=") {
+	if strings.Contains(res.Text, tok) {
 		t.Errorf("%s\n  got %s", line, res.Text)
 	}
 	for _, p := range []Profile{ProfileSecretHeavy, ProfileDefault} {
