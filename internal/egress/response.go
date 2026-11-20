@@ -39,7 +39,7 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	}
 	br := bufio.NewReaderSize(resp.Body, 4096)
 	ct := resp.Header.Get("Content-Type")
-	lines := kubeStream(ct, resp.Request)
+	lines := e.cfg.KubeAPI != nil && e.cfg.KubeAPI(h.d.Host) && kubeStream(ct, resp.Request)
 	var head []byte
 	if !lines {
 		// A stream that never ends may never fill the peek.

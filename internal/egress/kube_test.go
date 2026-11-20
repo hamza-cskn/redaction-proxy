@@ -20,12 +20,16 @@ import (
 
 var kubePolicy = gateway.PolicyConfig{Allow: []string{"*.test:*"}}
 
-// strictKubeWorld is strictWorld with tweak applied too.
+// strictKubeWorld is strictWorld where k8s.test is a Kubernetes API
+// server, with tweak, if any, applied too.
 func strictKubeWorld(t *testing.T, tweak func(*Config)) *world {
 	bus := alarm.New(alarm.Config{FreezeAfter: 100, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	return newWorld(t, kubePolicy, func(c *Config) {
 		c.Strict, c.Alarms = true, bus
-		tweak(c)
+		c.KubeAPI = func(host string) bool { return host == "k8s.test" }
+		if tweak != nil {
+			tweak(c)
+		}
 	})
 }
 
@@ -102,7 +106,7 @@ func TestKubeSecretResponse(t *testing.T) {
 			[]string{helmPW, inner, outer}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, _ := strictWorld(t, kubePolicy)
+			w := strictKubeWorld(t, nil)
 			up := w.serve(true, jsonHandler(tc.body))
 			resp, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), nil)
 			if err != nil || resp.StatusCode != 200 {
@@ -123,7 +127,7 @@ func TestKubeSecretResponse(t *testing.T) {
 // data can't be found by structure.
 func TestKubeSecretBrokenJSON(t *testing.T) {
 	weak := base64.StdEncoding.EncodeToString([]byte("letmein-2024"))
-	w, _ := strictWorld(t, kubePolicy)
+	w := strictKubeWorld(t, nil)
 	up := w.serve(true, jsonHandler(`{"kind":"Secret","apiVersion":"v1","data":{"conn":"`+weak+`"}`))
 	_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), nil)
 	if err == nil && strings.Contains(got, weak) {
@@ -181,7 +185,7 @@ func TestKubeSecretYAML(t *testing.T) {
 		"quoted": "apiVersion: v1\nkind: \"Secret\"\nstringData:\n  conn: '" + weak + "'\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			w, _ := strictWorld(t, kubePolicy)
+			w := strictKubeWorld(t, nil)
 			up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
 				rw.Header().Set("Content-Type", "application/yaml")
 				io.WriteString(rw, body)
@@ -201,7 +205,7 @@ func TestKubeSecretMetadataOnly(t *testing.T) {
 	applied := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"data":{"conn":"` + base64.StdEncoding.EncodeToString([]byte(weak)) + `"},"stringData":{"pw":"plain-pass-2024"}}` + "\n"
 	meta := `{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"db","annotations":{"kubectl.kubernetes.io/last-applied-configuration":` + strconv.Quote(applied) + `}}}`
 	t.Run("table", func(t *testing.T) {
-		w, _ := strictWorld(t, kubePolicy)
+		w := strictKubeWorld(t, nil)
 		up := w.serve(true, jsonHandler(`{"kind":"Table","apiVersion":"meta.k8s.io/v1","rows":[{"cells":["db"],"object":`+meta+`}]}`))
 		_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets"), nil)
 		if err != nil {
@@ -210,7 +214,7 @@ func TestKubeSecretMetadataOnly(t *testing.T) {
 		noKubeLeak(t, got, "table", weak, "plain-pass-2024")
 	})
 	t.Run("watch", func(t *testing.T) {
-		w, _ := strictWorld(t, kubePolicy)
+		w := strictKubeWorld(t, nil)
 		br := openStream(t, w, "/api/v1/namespaces/default/secrets?watch=1", "application/json;stream=watch", `{"type":"ADDED","object":`+meta+`}`+"\n")
 		noKubeLeak(t, mustLine(t, br), "watch", weak, "plain-pass-2024")
 	})
