@@ -381,3 +381,20 @@ func TestKubeSecretsInJSONStreamReadWhole(t *testing.T) {
 		t.Errorf("resource list changed: %q %v", got, err)
 	}
 }
+
+// A known gap: a Secret as JSON inside a string other than the last
+// applied configuration (a ConfigMap value, another annotation) is found
+// by the check but not redacted by structure; only default redaction sees
+// its data.
+func TestKubeSecretInOtherStringGap(t *testing.T) {
+	weak := "letmein-2024"
+	inner, _ := json.Marshal(`{"kind":"Secret","apiVersion":"v1","data":{"conn":"` + base64.StdEncoding.EncodeToString([]byte(weak)) + `"}}`)
+	w := strictKubeWorld(t, nil)
+	up := w.serve(true, jsonHandler(`{"kind":"ConfigMap","apiVersion":"v1","metadata":{"name":"c"},"data":{"backup.json":`+string(inner)+`}}`))
+	_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/configmaps/c"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, leaked := testkit.FindLeak(got, base64.StdEncoding.EncodeToString([]byte(weak)))
+	testkit.Check(t, testkit.Leak, !leaked, "a Secret inside a ConfigMap value passed: %s", got)
+}
