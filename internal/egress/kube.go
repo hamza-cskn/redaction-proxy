@@ -3,6 +3,7 @@ package egress
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strconv"
@@ -89,13 +90,66 @@ func (h *handler) redactKubeSecrets(body []byte, json bool, o store.Origin) ([]b
 		if json {
 			return nil, errKubeSecret
 		}
-		return body, nil
+		return h.redactKubeInText(body, o)
 	}
 	v, changed, err := h.kubeValue(v, o)
 	if err != nil || !changed {
 		return body, err
 	}
 	return jsontree.Encode(v)
+}
+
+// embeddedWindow bounds how far before a Secret's kind its object may
+// start in text, and embeddedTries how many starts are tried there.
+const (
+	embeddedWindow = 1 << 20
+	embeddedTries  = 4096
+)
+
+// redactKubeInText redacts the Secrets in text that isn't JSON as a whole,
+// such as a log printing an object, pretty or on one line, among other
+// lines. For each place that names a Secret, the JSON object around it is
+// the outermost one that starts in the window before it, ends after it and
+// parses; it is redacted by its structure in place. A place no such object
+// covers is an error: the text is cut off rather than passed with a
+// Secret's data in it.
+func (h *handler) redactKubeInText(text []byte, o store.Origin) ([]byte, error) {
+	var out []byte
+	last := 0
+	for _, m := range kubeSecretRE.FindAllIndex(text, -1) {
+		if m[0] < last {
+			continue // inside an object already redacted
+		}
+		start, end := -1, -1
+		tries := 0
+		for i := m[0]; i >= max(last, m[0]-embeddedWindow) && tries < embeddedTries; i-- {
+			if text[i] != '{' {
+				continue
+			}
+			tries++
+			dec := json.NewDecoder(bytes.NewReader(text[i:]))
+			var raw json.RawMessage
+			if dec.Decode(&raw) == nil && i+int(dec.InputOffset()) > m[1] {
+				start, end = i, i+int(dec.InputOffset())
+			}
+		}
+		if start < 0 {
+			return nil, errKubeSecret
+		}
+		red, err := h.redactKubeSecrets(text[start:end], true, o)
+		if err != nil {
+			return nil, err
+		}
+		out = append(append(out, text[last:start]...), red...)
+		last = end
+	}
+	if last == 0 && out == nil {
+		if kubeIndicated(text, false) {
+			return nil, errKubeSecret // named only through escapes
+		}
+		return text, nil
+	}
+	return append(out, text[last:]...), nil
 }
 
 // hasKind reports whether obj says it is of kind k. A client takes the last
