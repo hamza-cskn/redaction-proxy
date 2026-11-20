@@ -39,7 +39,7 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	}
 	br := bufio.NewReaderSize(resp.Body, 4096)
 	ct := resp.Header.Get("Content-Type")
-	lines := e.cfg.KubeAPI != nil && e.cfg.KubeAPI(h.d.Host) && kubeStream(ct, resp.Request)
+	lines := h.kubeAPI() && kubeStream(ct, resp.Request)
 	var head []byte
 	if !lines {
 		// A stream that never ends may never fill the peek.
@@ -163,12 +163,6 @@ func isText(contentType string, head []byte) bool {
 	return false
 }
 
-// isJSON reports whether a body's type says it is JSON.
-func isJSON(contentType string) bool {
-	mt, _, _ := mime.ParseMediaType(contentType)
-	return mt == "application/json" || strings.HasSuffix(mt, "+json")
-}
-
 // isYAML reports whether a body's type says it is YAML.
 func isYAML(contentType string) bool {
 	mt, _, _ := mime.ParseMediaType(contentType)
@@ -192,6 +186,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 	e := h.e
 	streaming := strings.HasPrefix(contentType, "text/event-stream")
 	yaml := isYAML(contentType)
+	kube := h.kubeAPI()
 	buf := make([]byte, 0, 32<<10)
 	if !streaming {
 		var err error
@@ -200,8 +195,9 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return err
 		}
 		fits := len(buf) <= e.cfg.BufferLimit
-		if !fits {
-			// Past the text buffer, the body is read whole, up to
+		if !fits && kube {
+			// Past the text buffer, a Kubernetes API host's body is read
+			// whole, up to
 			// kubeSecretLimit, before any of it goes out: a Secret can name
 			// itself after its data (a last applied configuration, a YAML
 			// list's kind last), so only the whole body tells.
@@ -221,7 +217,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return errKubeSecretYAML
 		}
 		if fits {
-			if buf, err = h.redactKubeSecrets(buf, isJSON(contentType), o); err != nil {
+			if buf, err = h.redactKubeSecrets(buf, kube, o); err != nil {
 				return err
 			}
 			res, err := e.cfg.Engine.Redact(string(buf), detect.ProfileDefault, o)
@@ -250,6 +246,9 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 	// buffer, or in a stream, cuts the response off before its data.
 	var seen []byte
 	secret := func(b []byte) bool {
+		if !kube {
+			return false // as on main: other hosts' streams go through
+		}
 		seen = append(seen, b...)
 		hit := kubeIndicated(seen, yaml)
 		seen = append([]byte(nil), seen[max(0, len(seen)-128):]...)
@@ -340,6 +339,9 @@ func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader) error {
 		}
 	}
 }
+
+// kubeAPI reports whether the destination is a Kubernetes API server.
+func (h *handler) kubeAPI() bool { return h.e.cfg.KubeAPI != nil && h.e.cfg.KubeAPI(h.d.Host) }
 
 // kubeStream reports whether a response is a Kubernetes watch, which never
 // ends (kubectl get -w, rollout status, wait): from the API server's paths

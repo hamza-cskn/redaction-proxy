@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/gateway"
@@ -360,8 +361,7 @@ func TestKubeSecretInLogText(t *testing.T) {
 	}
 }
 
-// A watch read whole (from a host not named as an API server) is several
-// JSON events, no one JSON document: its Secrets are still redacted by
+// A watch read whole is several JSON events, no one JSON document: its Secrets are still redacted by
 // structure, event by event, and the rest passes. An object that merely
 // names the Secret kind (the API's resource list) comes back byte for byte.
 func TestKubeSecretsInJSONStreamReadWhole(t *testing.T) {
@@ -369,7 +369,7 @@ func TestKubeSecretsInJSONStreamReadWhole(t *testing.T) {
 	ev := `{"type":"ADDED","object":{"kind":"Secret","apiVersion":"v1","metadata":{"name":"a"},"data":{"pw":"` + base64.StdEncoding.EncodeToString([]byte(weak)) + `"}}}` + "\n"
 	w := strictKubeWorld(t, nil)
 	up := w.serve(true, jsonHandler(ev+ev))
-	_, got, err := w.get(endpoint("https", "other.test", up, "/api/v1/secrets?watch=1"), nil)
+	_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/secrets"), nil)
 	if err != nil || strings.Count(got, "\n") != 2 {
 		t.Fatalf("whole watch: %q %v", got, err)
 	}
@@ -397,4 +397,47 @@ func TestKubeSecretInOtherStringGap(t *testing.T) {
 	}
 	_, leaked := testkit.FindLeak(got, base64.StdEncoding.EncodeToString([]byte(weak)))
 	testkit.Check(t, testkit.Leak, !leaked, "a Secret inside a ConfigMap value passed: %s", got)
+}
+
+// Past the text buffer, only a Kubernetes API host's body waits to be read
+// whole: any other host's streams through as on main, with no wait.
+func TestLargeBodyWaitsOnlyFromKubeAPI(t *testing.T) {
+	for _, tc := range []struct {
+		host string
+		wait bool
+	}{{"other.test", false}, {"k8s.test", true}} {
+		t.Run(tc.host, func(t *testing.T) {
+			w := strictKubeWorld(t, func(c *Config) { c.BufferLimit = 4096 })
+			done := make(chan struct{})
+			up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+				rw.Header().Set("Content-Type", "text/plain")
+				io.WriteString(rw, strings.Repeat("an ordinary line of text\n", 1000))
+				rw.(http.Flusher).Flush()
+				<-done
+			})
+			got := make(chan bool, 1)
+			go func() {
+				req, _ := http.NewRequest(http.MethodGet, endpoint("https", tc.host, up, "/data"), nil)
+				resp, err := w.client.Transport.RoundTrip(req)
+				if err != nil {
+					got <- false
+					return
+				}
+				defer resp.Body.Close()
+				n, _ := resp.Body.Read(make([]byte, 64))
+				got <- n > 0
+			}()
+			select {
+			case ok := <-got:
+				if tc.wait || !ok {
+					t.Errorf("data arrived: %v, want a wait: %v", ok, tc.wait)
+				}
+			case <-time.After(time.Second):
+				if !tc.wait {
+					t.Error("nothing arrived before the body ended")
+				}
+			}
+			close(done)
+		})
+	}
 }
