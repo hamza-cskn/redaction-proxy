@@ -28,6 +28,17 @@ var markerB64 = func() [3]string {
 	return out
 }()
 
+// MayHoldB64Marker reports whether text may hold base64 of a marker: a
+// cheap test before B64Runs.
+func MayHoldB64Marker(text string) bool {
+	for _, m := range markerB64 {
+		if strings.Contains(text, m) {
+			return true
+		}
+	}
+	return false
+}
+
 // registeredB64 returns the spans of base64 runs in text whose decoded text
 // is registered markers and nothing else but whitespace.
 func (e *Engine) registeredB64(text string) [][2]int {
