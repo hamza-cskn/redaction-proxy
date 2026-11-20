@@ -70,6 +70,8 @@ func TestSecretHeavyConnectionStringsWholeOtherwise(t *testing.T) {
 		"SIGNING_SALT=x=" + tok + ";key=v",
 		"SAML_CERT=x=" + tok + ";key=ab",
 		"COOKIE=sessionid=8f3a9c2b7e1d4f6a9b0c5d2e7f1a3b4c; csrftoken=" + tok,
+		"SETTINGS=host=" + tok + ";key=abcd",
+		"DB=Server=" + tok + ".example.com;Password=x",
 	} {
 		res, _ := redactFresh(t, Config{}, line+"\n", ProfileSecretHeavy)
 		if strings.Contains(res.Text, tok) || strings.Contains(res.Text, tok2) {
@@ -86,6 +88,16 @@ func TestSecretHeavyConnectionStringsWholeOtherwise(t *testing.T) {
 	} {
 		res, _ := redactFresh(t, Config{}, c.line+"\n", ProfileSecretHeavy)
 		if strings.Contains(res.Text, tok) || !strings.Contains(res.Text, c.keep) {
+			t.Errorf("%q: %q", c.line, res.Text)
+		}
+	}
+	// Hosts stay.
+	for _, c := range []struct{ line, host string }{
+		{"DB=Server=tcp:myserver.database.windows.net,1433;Database=app;Password=x", "Server=tcp:myserver.database.windows.net,1433;"},
+		{"DB=Data Source=db-prod-01.example.com\\SQLEXPRESS;Password=x", "Data Source=db-prod-01.example.com\\SQLEXPRESS;"},
+	} {
+		res, _ := redactFresh(t, Config{}, c.line+"\n", ProfileSecretHeavy)
+		if !strings.Contains(res.Text, c.host) || strings.Contains(res.Text, "Password=x") {
 			t.Errorf("%q: %q", c.line, res.Text)
 		}
 	}

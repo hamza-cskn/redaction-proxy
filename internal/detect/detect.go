@@ -434,14 +434,23 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 // clipExempt cuts the exempt spans (registered markers) out of findings:
 // a finding keeps the parts of it outside them, without the separators at
 // their ends, so a value next to a marker is still redacted, with the type
-// it was found with.
+// it was found with. A part is registered like any value and then matched
+// everywhere, so a secret's part must look like one alone: a password
+// plausible, any other secret random (randomValue); "Bearer" or
+// "@cache:6379" next to a marker isn't taken.
 func clipExempt(text string, fs []Finding, spans [][2]int) []Finding {
 	if len(spans) == 0 {
 		return fs
 	}
 	var out []Finding
 	for _, f := range fs {
-		for _, sp := range clipSpan(text, f.Start, f.End, spans) {
+		parts := clipSpan(text, f.Start, f.End, spans)
+		cut := len(parts) != 1 || parts[0] != [2]int{f.Start, f.End}
+		for _, sp := range parts {
+			part := text[sp[0]:sp[1]]
+			if cut && secretType(f.Type) && !(f.Type == marker.Password && plausibleValue(part, true, f.Type)) && !randomValue(part) {
+				continue
+			}
 			g := f
 			g.Start, g.End = sp[0], sp[1]
 			out = append(out, g)
