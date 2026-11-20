@@ -109,6 +109,12 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 				// Mostly a run v repeats (a prefix on every line of a
 				// key printed by grep -n): it would match that run in
 				// other text, after any character it happens to follow.
+				// What this costs: pieces across a line break of an
+				// indented or prefixed key are skipped. Every 40-byte
+				// window of a key line still holds a piece, so it
+				// matches; a fragment around a line break can go
+				// unmatched up to about 46 bytes (measured on RSA PEM,
+				// plain, indented and grep-prefixed).
 				if repeated(v, piece[:partialEdge]) || repeated(v, piece[partialChunk-partialEdge:]) {
 					continue
 				}
