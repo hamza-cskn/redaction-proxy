@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/app"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/fsproj"
@@ -48,6 +49,9 @@ type Config struct {
 	// SSHKnownHosts is a host path of a known_hosts file: the sandbox's ssh
 	// checks host keys against it (optional).
 	SSHKnownHosts string
+	// DeclaredFile is a host path of a declared-secrets file, the JSON
+	// array the proxy's -declared-file reads (optional).
+	DeclaredFile string
 	// VendorUpstreams: vendor ID → base URL in place of the built-in one
 	// (tests).
 	VendorUpstreams map[string]string
@@ -178,7 +182,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
-		SSHKeys: cfg.SSHKeys,
+		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile,
 	}.Compose()
 	if err != nil {
 		return nil, err
@@ -414,6 +418,11 @@ func (c Config) check() (gateway.PolicyConfig, error) {
 			return gateway.PolicyConfig{}, fmt.Errorf("launch: SSH key: %w", err)
 		}
 	}
+	if c.DeclaredFile != "" {
+		if err := checkDeclared(c.DeclaredFile); err != nil {
+			return gateway.PolicyConfig{}, err
+		}
+	}
 	pc, err := gateway.ReadPolicyConfig(c.PolicyFile)
 	if err == nil {
 		_, err = gateway.ParsePolicy(pc)
@@ -616,4 +625,25 @@ func (d docker) selftest(ctx context.Context, allowedURL string) ([]selftest.Res
 		return results, fmt.Errorf("launch: self-test failed, containers stopped: %s", strings.Join(failed, ", "))
 	}
 	return results, nil
+}
+
+// checkDeclared reads a declared-secrets file as the proxy will
+// (app.ParseDeclared), so a bad one fails before any container starts.
+// An error never quotes the file's content.
+func checkDeclared(f string) error {
+	if !filepath.IsAbs(f) {
+		return fmt.Errorf("launch: the declared-secrets file %s must be an absolute path", f)
+	}
+	// Stat first: opening a FIFO would block.
+	if fi, err := os.Stat(f); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("launch: the declared-secrets file %s is not a regular file", f)
+	}
+	b, err := os.ReadFile(f)
+	if err != nil {
+		return fmt.Errorf("launch: the declared-secrets file: %w", err)
+	}
+	if _, _, err := app.ParseDeclared(b); err != nil {
+		return fmt.Errorf("launch: the declared-secrets file %s: %w", f, err)
+	}
+	return nil
 }

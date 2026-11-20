@@ -153,8 +153,9 @@ agent sees names as they are.
 - **`-out`** writes the values as a declared-secrets file, the JSON array
   the proxy's `-declared-file` reads, mode 0600; an existing file is never
   overwritten. It holds the values in clear: keep it out of the workspace.
-- **`launch` doesn't take it yet:** it has no `-declared-file`, so the
-  file only reaches a proxy started by hand.
+- **`launch -declared-file ~/declared.json`** passes it to the proxy as a
+  file secret, after checking it as the proxy will; the sandbox gets
+  neither the file nor its path.
 
 ### Shell completion
 

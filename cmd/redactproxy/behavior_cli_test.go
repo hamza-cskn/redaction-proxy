@@ -138,6 +138,7 @@ func TestBehaviorLaunchFlags(t *testing.T) {
 		{"no policy", []string{"-workspace", dir}, false, testkit.Works},
 		{"SSH keys", []string{"-policy-file", "p.json", "-ssh-key", "id_ed25519", "-ssh-key", "/k/id_rsa"}, true, testkit.Works},
 		{"a known_hosts file", []string{"-policy-file", "p.json", "-ssh-known-hosts", "known_hosts"}, true, testkit.Works},
+		{"a declared-secrets file", []string{"-policy-file", "p.json", "-declared-file", "declared.json"}, true, testkit.Works},
 		{"an unknown flag", []string{"-workspace", dir, "-policy-file", "p.json", "-privileged"}, false, testkit.Works},
 		{"a mount without a colon", []string{"-policy-file", "p.json", "-mount", "/a/b"}, false, testkit.Works},
 		{"a mount without a host path", []string{"-policy-file", "p.json", "-mount", ":/home/node/.netrc"}, false, testkit.Works},
@@ -152,7 +153,7 @@ func TestBehaviorLaunchFlags(t *testing.T) {
 			cfg, err := launchFlags(c.args)
 			started := err == nil
 			if started {
-				for name, p := range map[string]string{"workspace": cfg.Workspace, "policy": cfg.PolicyFile, "known_hosts": cfg.SSHKnownHosts} {
+				for name, p := range map[string]string{"workspace": cfg.Workspace, "policy": cfg.PolicyFile, "known_hosts": cfg.SSHKnownHosts, "declared": cfg.DeclaredFile} {
 					if p != "" && !filepath.IsAbs(p) {
 						t.Errorf("the %s path %q is relative", name, p)
 					}

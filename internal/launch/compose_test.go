@@ -358,3 +358,78 @@ func TestOpenCodeConfigDisablesSnapshots(t *testing.T) {
 		t.Fatalf("snapshots = %v, want false", cfg["snapshots"])
 	}
 }
+
+// A declared-secrets file goes to the proxy as a file secret, read with
+// -declared-file; the sandbox gets neither the file nor its path.
+func TestComposeDeclaredFile(t *testing.T) {
+	p := project()
+	p.DeclaredFile = "/home/u/declared.json"
+	b, err := p.Compose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := composeOf(t, p)
+	px, sb := svc(m, "proxy"), svc(m, "sandbox")
+	if !slices.Contains(strs(px["command"]), "-declared-file=/run/secrets/declared_secrets") {
+		t.Errorf("proxy command %q", strs(px["command"]))
+	}
+	if f := m["secrets"].(map[string]any)["declared_secrets"].(map[string]any)["file"]; f != "/home/u/declared.json" {
+		t.Errorf("secret file %v", f)
+	}
+	found := false
+	for _, r := range px["secrets"].([]any) {
+		found = found || r.(map[string]any)["source"] == "declared_secrets"
+	}
+	if !found {
+		t.Error("the proxy doesn't get the secret")
+	}
+	sbJSON, _ := json.Marshal(sb)
+	if sb["secrets"] != nil || strings.Contains(string(sbJSON), "declared") {
+		t.Errorf("the sandbox sees the declared file: %s", sbJSON)
+	}
+	if bytesNo, _ := project().Compose(); strings.Contains(string(bytesNo), "declared") {
+		t.Error("declared file wired without one")
+	}
+	_ = b
+	p.DeclaredFile = "declared.json"
+	if _, err := p.Compose(); err == nil {
+		t.Error("a relative declared file accepted")
+	}
+}
+
+// The launcher reads the declared file as the proxy will: a JSON array of
+// valid entries, in a readable regular file at an absolute path.
+func TestConfigDeclaredFile(t *testing.T) {
+	dir := t.TempDir()
+	policy := filepath.Join(dir, "policy.json")
+	os.WriteFile(policy, []byte(`{"allow":["github.com"]}`), 0o600)
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte(body), 0o600)
+		return p
+	}
+	good := write("declared.json", `["s3cr3t-value-1", "another-secret"]`)
+	c := Config{Workspace: dir, PolicyFile: policy, ProxyImage: "p", SandboxBase: "s", DeclaredFile: good}
+	if _, err := c.check(); err != nil {
+		t.Fatal(err)
+	}
+	for name, f := range map[string]string{
+		"relative":    "declared.json",
+		"missing":     filepath.Join(dir, "absent.json"),
+		"a directory": dir,
+		"not JSON":    write("bad.json", "s3cr3t"),
+		"an object":   write("obj.json", `{"a":"b"}`),
+		"a marker":    write("mk.json", `["__redacted_token_0123456789abcdef0123456789abcdef__"]`),
+		"empty entry": write("empty.json", `["ok-value", " "]`),
+	} {
+		c.DeclaredFile = f
+		_, err := c.check()
+		if err == nil {
+			t.Errorf("%s declared file accepted", name)
+			continue
+		}
+		if strings.Contains(err.Error(), "s3cr3t") {
+			t.Errorf("%s: the error shows the file's content: %v", name, err)
+		}
+	}
+}
