@@ -16,10 +16,12 @@
     "repo1.maven.org",
     "plugins.gradle.org",
     "services.gradle.org",
+    "downloads.gradle.org",
+    "plugins-artifacts.gradle.org",
     "api.nuget.org",
     "repo.packagist.org"
   ],
   "passthrough": [],
-  "registries": ["services.gradle.org"],
+  "registries": ["services.gradle.org", "downloads.gradle.org", "plugins-artifacts.gradle.org"],
   "data_hosts": []
 }
