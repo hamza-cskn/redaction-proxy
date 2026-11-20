@@ -5,16 +5,29 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 
+	"redactproxy/internal/alarm"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/testkit"
 )
 
 var kubePolicy = gateway.PolicyConfig{Allow: []string{"*.test:*"}}
+
+// strictKubeWorld is strictWorld with tweak applied too.
+func strictKubeWorld(t *testing.T, tweak func(*Config)) *world {
+	bus := alarm.New(alarm.Config{FreezeAfter: 100, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	return newWorld(t, kubePolicy, func(c *Config) {
+		c.Strict, c.Alarms = true, bus
+		tweak(c)
+	})
+}
 
 // noKubeLeak fails when got holds secret in clear or in base64.
 func noKubeLeak(t *testing.T, got, where string, secrets ...string) {
@@ -115,5 +128,44 @@ func TestKubeSecretBrokenJSON(t *testing.T) {
 	_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), nil)
 	if err == nil && strings.Contains(got, weak) {
 		t.Errorf("a Secret that isn't valid JSON passed: %s", got)
+	}
+}
+
+// A body over the text buffer that holds Secrets is still redacted by
+// their structure, whatever wraps them, never streamed through as text;
+// one that shows a Secret only past the buffer, or in a stream, is cut off.
+func TestKubeLargeSecrets(t *testing.T) {
+	weak := "letmein-2024"
+	weakB64 := base64.StdEncoding.EncodeToString([]byte(weak))
+	item := func(i int, kind string) string {
+		return `{` + kind + `"metadata":{"name":"s` + strconv.Itoa(i) + `"},"type":"Opaque","data":{"conn":"` + weakB64 + `","pad":"` + strings.Repeat("A", 64) + `"}}`
+	}
+	var list, rows []string
+	for i := 0; i < 40; i++ {
+		list = append(list, item(i, ""))
+		rows = append(rows, `{"cells":["s`+strconv.Itoa(i)+`"],"object":`+item(i, `"kind":"Secret","apiVersion":"v1",`)+`}`)
+	}
+	pad := `{"kind":"ConfigMap","metadata":{"name":"pad"},"data":{"x":"` + strings.Repeat("word ", 1000) + `"}}`
+	for _, tc := range []struct {
+		name, contentType, body string
+		whole                   bool // redacted by structure, not cut off
+	}{
+		{"secret list", "application/json", `{"kind":"SecretList","apiVersion":"v1","metadata":{},"items":[` + strings.Join(list, ",") + `]}`, true},
+		{"table", "application/json", `{"kind":"Table","apiVersion":"meta.k8s.io/v1","rows":[` + strings.Join(rows, ",") + `]}`, true},
+		{"secret past the buffer", "application/json", `{"kind":"List","apiVersion":"v1","items":[` + pad + `,` + item(0, `"kind":"Secret","apiVersion":"v1",`) + `]}`, false},
+		{"event stream", "text/event-stream", "data: " + item(0, `"kind":"Secret","apiVersion":"v1",`) + "\n\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := strictKubeWorld(t, func(c *Config) { c.BufferLimit = 2048 })
+			up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+				rw.Header().Set("Content-Type", tc.contentType)
+				io.WriteString(rw, tc.body)
+			})
+			_, got, _ := w.get(endpoint("https", "k8s.test", up, "/api/v1/secrets"), nil)
+			noKubeLeak(t, got, tc.name, weak)
+			if tc.whole && !strings.Contains(got, `"conn":"X19y`) {
+				t.Errorf("not redacted by structure: %.300s", got)
+			}
+		})
 	}
 }
