@@ -200,7 +200,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return err
 		}
 		fits := len(buf) <= e.cfg.BufferLimit
-		if !fits && kubeSecretRE.Match(buf) {
+		if !fits && kubeIndicated(buf, false) {
 			// Secrets are redacted by their structure, which needs the
 			// whole body: past the text buffer, up to kubeSecretLimit.
 			more, err := io.ReadAll(io.LimitReader(r, int64(kubeSecretLimit-len(buf))+1))
@@ -212,7 +212,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			}
 			fits = true
 		}
-		if fits && yaml && kubeYAMLSecretRE.Match(buf) {
+		if fits && yaml && kubeIndicated(buf, true) {
 			return errKubeSecretYAML
 		}
 		if fits {
@@ -246,7 +246,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 	var seen []byte
 	secret := func(b []byte) bool {
 		seen = append(seen, b...)
-		hit := kubeSecretRE.Match(seen) || yaml && kubeYAMLSecretRE.Match(seen)
+		hit := kubeIndicated(seen, yaml)
 		seen = append([]byte(nil), seen[max(0, len(seen)-128):]...)
 		return hit
 	}

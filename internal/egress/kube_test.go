@@ -102,6 +102,12 @@ func TestKubeSecretResponse(t *testing.T) {
 			[]string{weak}, nil},
 		{"table rows with objects", `{"kind":"Table","apiVersion":"meta.k8s.io/v1","columnDefinitions":[{"name":"Name","type":"string"}],"rows":[{"cells":["db"],"object":{"kind":"Secret","apiVersion":"v1","metadata":{"name":"db"},"data":{"conn":"` + weakB64 + `"}}}]}`,
 			[]string{weak}, nil},
+		{"kind in unicode escapes", `{"kin\u0064":"Secr\u0065t","apiVersion":"v1","metadata":{"name":"db"},"data":{"conn":"` + weakB64 + `"}}`,
+			[]string{weak}, nil},
+		{"data twice", `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"db"},"data":{"a":"QUFBQUFBQUE="},"data":{"conn":"` + weakB64 + `"}}`,
+			[]string{weak}, nil},
+		{"kind twice", `{"kind":"ConfigMap","kind":"Secret","apiVersion":"v1","metadata":{"name":"db"},"data":{"conn":"` + weakB64 + `"}}`,
+			[]string{weak}, nil},
 		{"helm release", `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"sh.helm.release.v1.web.v1"},"type":"helm.sh/release.v1","data":{"release":"` + outer + `"}}`,
 			[]string{helmPW, inner, outer}, nil},
 	} {
@@ -180,9 +186,14 @@ func TestKubeSecretYAML(t *testing.T) {
 	weak := "letmein-2024"
 	weakB64 := base64.StdEncoding.EncodeToString([]byte(weak))
 	for name, body := range map[string]string{
-		"secret": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ntype: Opaque\ndata:\n  conn: " + weakB64 + "\n",
-		"list":   "apiVersion: v1\nitems:\n- apiVersion: v1\n  data:\n    conn: " + weakB64 + "\n  kind: Secret\n  metadata:\n    name: db\nkind: SecretList\n",
-		"quoted": "apiVersion: v1\nkind: \"Secret\"\nstringData:\n  conn: '" + weak + "'\n",
+		"secret":                             "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ntype: Opaque\ndata:\n  conn: " + weakB64 + "\n",
+		"list":                               "apiVersion: v1\nitems:\n- apiVersion: v1\n  data:\n    conn: " + weakB64 + "\n  kind: Secret\n  metadata:\n    name: db\nkind: SecretList\n",
+		"quoted":                             "apiVersion: v1\nkind: \"Secret\"\nstringData:\n  conn: '" + weak + "'\n",
+		"flow":                               "{apiVersion: v1, kind: Secret, stringData: {conn: " + weak + "}}\n",
+		"tagged":                             "apiVersion: v1\nkind: !!str Secret\nstringData:\n  conn: " + weak + "\n",
+		"escaped":                            "apiVersion: v1\nkind: \"Secr\\u0065t\"\nstringData:\n  conn: " + weak + "\n",
+		"table, last applied as a block":     "apiVersion: meta.k8s.io/v1\nkind: Table\nrows:\n- cells:\n  - db\n  object:\n    kind: PartialObjectMetadata\n    metadata:\n      annotations:\n        kubectl.kubernetes.io/last-applied-configuration: |\n          {\"apiVersion\":\"v1\",\"data\":{\"conn\":\"" + weakB64 + "\"},\"kind\":\"Secret\",\"metadata\":{\"name\":\"db\"}}\n      name: db\n",
+		"metadata list, last applied quoted": "apiVersion: meta.k8s.io/v1\nitems:\n- metadata:\n    annotations:\n      kubectl.kubernetes.io/last-applied-configuration: \"{\\\"apiVersion\\\":\\\"v1\\\",\\\"stringData\\\":{\\\"conn\\\":\\\"" + weak + "\\\"},\\\"kind\\\":\\\"Secret\\\"}\\n\"\n    name: db\nkind: PartialObjectMetadataList\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := strictKubeWorld(t, nil)

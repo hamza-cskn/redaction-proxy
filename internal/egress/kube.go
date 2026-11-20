@@ -1,9 +1,11 @@
 package egress
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -26,9 +28,11 @@ import (
 var kubeSecretRE = regexp.MustCompile(`\\?"kind\\?"\s*:\s*\\?"Secret(?:List)?\\?"`)
 
 // kubeYAMLSecretRE finds a Kubernetes Secret, or a list of them, in YAML,
-// as the API server writes it when asked: it isn't redacted by structure,
-// so a YAML body that holds one is cut off.
-var kubeYAMLSecretRE = regexp.MustCompile(`(?m)^[ \t-]*kind:[ \t]*["']?Secret(?:List)?["']?[ \t]*(?:#.*)?\r?$`)
+// block or flow style, plain, quoted or tagged: YAML isn't redacted by
+// structure, so a YAML body that holds one is cut off. So is one whose last
+// applied configuration, a JSON string, names a Secret (kubeSecretRE): a
+// Table or metadata list as YAML.
+var kubeYAMLSecretRE = regexp.MustCompile(`(?m)(?:^|[\s{,\[-])["']?kind["']?[ \t]*:[ \t]*(?:!!str[ \t]+)?["']?Secret(?:List)?["']?[ \t]*(?:$|[,}\]#\r])`)
 
 var errKubeSecretYAML = errors.New("egress: a Kubernetes Secret in YAML")
 
@@ -50,12 +54,34 @@ const lastApplied = "kubectl.kubernetes.io/last-applied-configuration"
 
 var errKubeSecret = errors.New("egress: a Kubernetes Secret that can't be read as JSON")
 
+// escapeRE finds a \uXXXX or \xXX escape of a printable ASCII character,
+// which JSON and YAML read as the character itself.
+var escapeRE = regexp.MustCompile(`\\(?:u00([2-7][0-9a-fA-F])|x([2-7][0-9a-fA-F]))`)
+
+// kubeIndicated reports whether b names a Kubernetes Secret: in JSON, in a
+// JSON string, or, if yaml, in YAML, its escapes read as the characters
+// they stand for, so "Secr\u0065t" names one too.
+func kubeIndicated(b []byte, yaml bool) bool {
+	if bytes.Contains(b, []byte(`\u00`)) || bytes.Contains(b, []byte(`\x`)) {
+		b = escapeRE.ReplaceAllFunc(b, func(m []byte) []byte {
+			h := escapeRE.FindSubmatch(m)
+			x := h[1]
+			if len(x) == 0 {
+				x = h[2]
+			}
+			c, _ := strconv.ParseUint(string(x), 16, 8)
+			return []byte{byte(c)}
+		})
+	}
+	return kubeSecretRE.Match(b) || yaml && kubeYAMLSecretRE.Match(b)
+}
+
 // redactKubeSecrets redacts the Secrets in body, a JSON response or watch
 // event, and returns it encoded again; a body that holds none comes back as
 // it is. A body that names a Secret but isn't JSON is an error when json
 // says it should be; otherwise (a log line) it comes back as it is.
 func (h *handler) redactKubeSecrets(body []byte, json bool, o store.Origin) ([]byte, error) {
-	if !kubeSecretRE.Match(body) {
+	if !kubeIndicated(body, false) {
 		return body, nil
 	}
 	v, err := jsontree.Parse(body)
@@ -72,51 +98,83 @@ func (h *handler) redactKubeSecrets(body []byte, json bool, o store.Origin) ([]b
 	return jsontree.Encode(v)
 }
 
+// hasKind reports whether obj says it is of kind k. A client takes the last
+// of members with the same name, a tree the first: any of them counts.
+func hasKind(obj jsontree.Object, k string) bool {
+	for _, m := range obj {
+		if s, ok := m.Value.(string); ok && m.Key == "kind" && s == k {
+			return true
+		}
+	}
+	return false
+}
+
+// eachMember replaces the value of every member of obj named key, however
+// many there are, by f's result, and reports whether f changed any.
+func eachMember(obj jsontree.Object, key string, f func(any) (any, bool, error)) (jsontree.Object, bool, error) {
+	var out jsontree.Object
+	for i, m := range obj {
+		if m.Key != key {
+			continue
+		}
+		v, c, err := f(m.Value)
+		if err != nil {
+			return nil, false, err
+		}
+		if c {
+			if out == nil {
+				out = append(jsontree.Object(nil), obj...)
+			}
+			out[i] = jsontree.Member{Key: key, Value: v}
+		}
+	}
+	if out == nil {
+		return obj, false, nil
+	}
+	return out, true, nil
+}
+
 // kubeValue redacts every Secret in v, wherever it sits: alone, in a
 // SecretList (whose items carry no kind), a List, a Table's rows, a watch
-// event. It reports whether it changed anything.
+// event; and the last applied configuration of an object that carries only
+// a Secret's metadata (a Table row of kubectl get secrets). It reports
+// whether it changed anything.
 func (h *handler) kubeValue(v any, o store.Origin) (any, bool, error) {
 	switch v := v.(type) {
 	case jsontree.Object:
-		switch v.String("kind") {
-		case "Secret":
+		if hasKind(v, "Secret") {
 			out, err := h.secretObject(v, o)
 			return out, err == nil, err
-		case "SecretList":
-			if items, ok := v.Get("items"); ok {
-				if arr, ok := items.(jsontree.Array); ok {
-					out := make(jsontree.Array, len(arr))
-					for i, it := range arr {
-						out[i] = it
-						if item, ok := it.(jsontree.Object); ok {
-							s, err := h.secretObject(item, o)
-							if err != nil {
-								return nil, false, err
-							}
-							out[i] = s
-						}
-					}
-					return v.With("items", out), true, nil
-				}
-			}
 		}
-		// An object that carries only a Secret's metadata (a Table row of
-		// kubectl get secrets) still holds its data in the last applied
-		// configuration.
-		applied := false
-		if md := v.Object("metadata"); md != nil {
-			if ann := md.Object("annotations"); kubeSecretRE.MatchString(ann.String(lastApplied)) {
-				s, err := h.lastApplied(ann.String(lastApplied), o)
-				if err != nil {
-					return nil, false, err
+		if hasKind(v, "SecretList") {
+			out, _, err := eachMember(v, "items", func(items any) (any, bool, error) {
+				arr, ok := items.(jsontree.Array)
+				if !ok {
+					return h.kubeValue(items, o)
 				}
-				v, applied = v.With("metadata", md.With("annotations", ann.With(lastApplied, s))), true
-			}
+				out := make(jsontree.Array, len(arr))
+				for i, it := range arr {
+					out[i] = it
+					if item, ok := it.(jsontree.Object); ok {
+						s, err := h.secretObject(item, o)
+						if err != nil {
+							return nil, false, err
+						}
+						out[i] = s
+					}
+				}
+				return out, true, nil
+			})
+			return out, err == nil, err
+		}
+		v, applied, err := h.appliedIn(v, true, o)
+		if err != nil {
+			return nil, false, err
 		}
 		var out jsontree.Object
 		for i, m := range v {
-			if applied && m.Key == "metadata" {
-				continue // done above
+			if m.Key == "metadata" {
+				continue // appliedIn
 			}
 			nv, c, err := h.kubeValue(m.Value, o)
 			if err != nil {
@@ -155,39 +213,55 @@ func (h *handler) kubeValue(v any, o store.Origin) (any, bool, error) {
 	return v, false, nil
 }
 
+// appliedIn redacts the last applied configuration in obj's metadata, every
+// metadata and annotations member of it, as a Secret's; if onlySecrets,
+// only a configuration that names a Secret.
+func (h *handler) appliedIn(obj jsontree.Object, onlySecrets bool, o store.Origin) (jsontree.Object, bool, error) {
+	return eachMember(obj, "metadata", func(md any) (any, bool, error) {
+		m, ok := md.(jsontree.Object)
+		if !ok {
+			return md, false, nil
+		}
+		return eachMember(m, "annotations", func(ann any) (any, bool, error) {
+			a, ok := ann.(jsontree.Object)
+			if !ok {
+				return ann, false, nil
+			}
+			return eachMember(a, lastApplied, func(v any) (any, bool, error) {
+				s, ok := v.(string)
+				if !ok || s == "" || onlySecrets && !kubeIndicated([]byte(s), false) {
+					return v, false, nil
+				}
+				r, err := h.lastApplied(s, o)
+				return r, err == nil, err
+			})
+		})
+	})
+}
+
 // secretObject redacts one Secret's data, stringData and last applied
-// configuration.
+// configuration, every member of each.
 func (h *handler) secretObject(obj jsontree.Object, o store.Origin) (jsontree.Object, error) {
 	for _, k := range []string{"data", "stringData"} {
-		v, ok := obj.Get(k)
-		if !ok || v == nil {
-			continue
-		}
-		m, ok := v.(jsontree.Object)
-		if !ok {
-			s, err := h.kubeWhole(v, o)
-			if err != nil {
-				return nil, err
+		var err error
+		obj, _, err = eachMember(obj, k, func(v any) (any, bool, error) {
+			if v == nil {
+				return v, false, nil
 			}
-			obj = obj.With(k, s)
-			continue
-		}
-		m, err := h.secretValues(m, k == "data", o)
+			m, ok := v.(jsontree.Object)
+			if !ok {
+				s, err := h.kubeWhole(v, o)
+				return s, err == nil, err
+			}
+			m, err := h.secretValues(m, k == "data", o)
+			return m, err == nil, err
+		})
 		if err != nil {
 			return nil, err
 		}
-		obj = obj.With(k, m)
 	}
-	md := obj.Object("metadata")
-	ann := md.Object("annotations")
-	if s := ann.String(lastApplied); s != "" {
-		s, err := h.lastApplied(s, o)
-		if err != nil {
-			return nil, err
-		}
-		obj = obj.With("metadata", md.With("annotations", ann.With(lastApplied, s)))
-	}
-	return obj, nil
+	obj, _, err := h.appliedIn(obj, false, o)
+	return obj, err
 }
 
 // secretValues replaces every value of m by its marker. Where the value is
