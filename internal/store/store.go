@@ -39,6 +39,12 @@ type Origin struct {
 	Ref       string // file path or host
 	InSandbox bool   // the sandbox holds the real value (D-77)
 	Rule      string // the detection rule that found it
+	// Unmatched registers a plain word that is hidden where it was found
+	// but is no known value: detection doesn't match it elsewhere, and
+	// egress doesn't refuse it (the value of a Kubernetes Secret's key
+	// that names no secret, such as namespace). A registration without it
+	// makes the value matched for good.
+	Unmatched bool
 }
 
 // Entry is one marker↔value mapping.
@@ -52,6 +58,7 @@ type Entry struct {
 	InSandbox  bool        `json:"in_sandbox"`
 	Containers []string    `json:"containers"`
 	Created    time.Time   `json:"created"`
+	Unmatched  bool        `json:"unmatched,omitempty"` // see Origin.Unmatched
 }
 
 // Marker returns the entry's marker.
@@ -351,6 +358,11 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 			e.InSandbox = true
 			s.dirty = true
 		}
+		if e.Unmatched && !o.Unmatched {
+			e.Unmatched = false
+			s.version++ // matchers of known values rebuild with it
+			s.dirty = true
+		}
 		if !slices.Contains(e.Containers, s.container) {
 			e.Containers = append(e.Containers, s.container)
 			s.dirty = true
@@ -360,7 +372,7 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 	e := &Entry{
 		ID: id, Type: t, Value: value,
 		Source: o.Source, Ref: o.Ref, Rule: o.Rule, InSandbox: o.InSandbox,
-		Containers: []string{s.container}, Created: time.Now().UTC(),
+		Containers: []string{s.container}, Created: time.Now().UTC(), Unmatched: o.Unmatched,
 	}
 	s.byID[id] = e
 	s.version++
