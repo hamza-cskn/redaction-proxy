@@ -474,3 +474,18 @@ func TestParseDebugVendor(t *testing.T) {
 		t.Fatalf("debug-vendor: %v %v", cfg.DebugVendor, err)
 	}
 }
+
+// -kube-api-host names a Kubernetes API server, repeatable.
+func TestParseKubeAPIHosts(t *testing.T) {
+	dir := t.TempDir()
+	key := write(t, dir, "store.key", strings.Repeat("ab", 32)+"\n")
+	api := write(t, dir, "vendors.json", `{"anthropic":"k"}`)
+	cfg, _, err := parse(slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"-store-key-file", key, "-vendor-keys-file", api,
+		"-container-id", "c1", "-kube-api-host", "a.example", "-kube-api-host", "b.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.KubeAPIHosts, []string{"a.example", "b.example"}) {
+		t.Errorf("hosts %q", cfg.KubeAPIHosts)
+	}
+}

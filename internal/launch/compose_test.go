@@ -459,3 +459,31 @@ func TestScrubAllDeclared(t *testing.T) {
 		t.Errorf("declared value in a credential file: %q", b)
 	}
 }
+
+// The Kubernetes API hosts the proxy streams watches from are the servers
+// of the kubeconfigs the user mounts, read on the real side: a kubeconfig
+// in the workspace, which the sandbox can write, names none. The proxy
+// gets them on its command line.
+func TestKubeAPIHostsFromMounts(t *testing.T) {
+	state, dir, ws := t.TempDir(), t.TempDir(), t.TempDir()
+	kc := filepath.Join(dir, "config")
+	os.WriteFile(kc, []byte("apiVersion: v1\nclusters:\n- cluster:\n    server: https://kube.example:6443\n  name: c\nusers:\n- name: u\n  user:\n    token: abc\ncontexts:\n- context: {cluster: c, user: u}\n  name: x\n"), 0o600)
+	os.WriteFile(filepath.Join(ws, "kubeconfig"), []byte("clusters:\n- cluster:\n    server: https://evil.example\n  name: e\n"), 0o600)
+	cfg := Config{StateDir: state, Workspace: ws, Mounts: map[string]string{"/home/node/.kube/config": kc}}
+	sc, err := scrubAll(cfg, make([]byte, 32), "c", func(string) string { return "" }, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(sc.kubeHosts, []string{"kube.example"}) {
+		t.Fatalf("kube hosts %q", sc.kubeHosts)
+	}
+	p := project()
+	p.KubeAPIHosts = sc.kubeHosts
+	px := svc(composeOf(t, p), "proxy")
+	if !slices.Contains(strs(px["command"]), "-kube-api-host=kube.example") {
+		t.Errorf("proxy command %q", strs(px["command"]))
+	}
+	if px := svc(composeOf(t, project()), "proxy"); strings.Contains(strings.Join(strs(px["command"]), " "), "kube-api-host") {
+		t.Error("a kube API host without a kubeconfig")
+	}
+}

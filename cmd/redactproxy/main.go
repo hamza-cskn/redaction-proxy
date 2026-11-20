@@ -155,6 +155,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		domains      = fs.String("declared-domains", "", "comma-separated domains whose names are secrets")
 		sshSocket    = fs.String("ssh-agent-socket", "", "path of the ssh-agent socket file shared with the sandbox; empty disables it")
 		sshKeyFiles  stringList
+		kubeHosts    stringList
 		debugVendor  = fs.Bool("debug-vendor", false, "log what the sandbox sends the vendor face: paths, header and body key names, the model, the credential's kind, and the start of a vendor's error answer, masked; no secret value (testing only)")
 		readyFile    = fs.String("ready-file", "", "file written once the proxy serves; the container's health check looks for it")
 		upstreamCA   = fs.String("upstream-ca-file", "", "PEM certificates trusted for allowlisted hosts besides the system roots (private CAs)")
@@ -168,11 +169,12 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	realDir := fs.String("workspace-real", "", "the real workspace; with -projection, the filesystem face projects it")
 	projDir := fs.String("projection", "", "the projection the sandbox mounts")
 	fs.Var(&vendorUps, "vendor-upstream", "id=URL: a vendor's base URL in place of the built-in one (repeatable; tests)")
+	fs.Var(&kubeHosts, "kube-api-host", "a Kubernetes API server of a mounted kubeconfig, whose watches stream event by event (repeatable; the launcher sets it)")
 	fs.Var(&sshKeyFiles, "ssh-key-file", "an unencrypted SSH private key the ssh-agent socket signs with (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return app.Config{}, addrs{}, err
 	}
-	cfg := app.Config{StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: splitList(*domains), Log: log,
+	cfg := app.Config{KubeAPIHosts: kubeHosts, StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: splitList(*domains), Log: log,
 		VendorKeys: map[string]string{}, VendorUpstreams: map[string]string{}, DebugVendor: *debugVendor}
 	if *vendorFile != "" {
 		s, err := readSecret(*vendorFile, "vendor-keys-file")

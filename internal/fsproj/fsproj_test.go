@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -496,4 +497,14 @@ func TestRunWatches(t *testing.T) {
 		}
 	}
 	t.Fatal("the change wasn't picked up through inotify")
+}
+
+// A kubeconfig's servers are its clusters' hosts, from any style of YAML
+// the bindings read; a tls-server-name is no server.
+func TestKubeServers(t *testing.T) {
+	kc := "clusters:\n- cluster:\n    server: https://A.k8s.example:6443\n    tls-server-name: decoy.example\n  name: a\n- name: b\n  cluster: {server: \"https://b.k8s.example\"}\nusers: []\n"
+	got := KubeServers(kc)
+	if !slices.Equal(got, []string{"a.k8s.example", "b.k8s.example"}) {
+		t.Errorf("servers %q", got)
+	}
 }

@@ -183,7 +183,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
-		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile,
+		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, KubeAPIHosts: sc.kubeHosts,
 	}.Compose()
 	if err != nil {
 		return nil, err
@@ -499,6 +499,7 @@ type scrubbed struct {
 	vendorKeys    map[string]string // vendor ID → real key, for the proxy
 	vendorMarkers map[string]string // vendor ID → its key's marker, for the sandbox
 	upstreamCAs   []string          // PEM: the CAs of the clusters in mounted kubeconfigs
+	kubeHosts     []string          // the servers of mounted kubeconfigs: Kubernetes API hosts
 }
 
 // scrubAll scrubs what the sandbox gets besides the projection (§9):
@@ -567,6 +568,11 @@ func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log
 			var dropped int
 			b, cas, dropped = kubeSandboxCopy(b, real)
 			sc.upstreamCAs = append(sc.upstreamCAs, cas...)
+			for _, h := range fsproj.KubeServers(string(real)) {
+				if !slices.Contains(sc.kubeHosts, h) {
+					sc.kubeHosts = append(sc.kubeHosts, h)
+				}
+			}
 			fmt.Fprintf(log, "%s: the sandbox's copy goes without %d CA and client-certificate fields; the proxy checks the clusters' CAs\n", target, dropped)
 		}
 		name := strconv.Itoa(i) + "-" + path.Base(target)
