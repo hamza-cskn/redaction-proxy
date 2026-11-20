@@ -34,7 +34,7 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 				h.refuse(w, http.StatusBadGateway, "response could not be scanned")
 				return
 			}
-			w.Header().Add(k, rv)
+			w.Header().Add(k, h.scrubResolved(rv))
 		}
 	}
 	br := bufio.NewReaderSize(resp.Body, 4096)
@@ -56,6 +56,10 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		w.Header().Del("Content-Length") // redacting may change the length
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayText(w, br, o, ct)
+	case len(h.resolved) > 0:
+		// Values just put back could come back in it unseen.
+		h.refuse(w, http.StatusBadGateway, "a binary response to a request with values put back can't be checked")
+		return
 	case e.cfg.Strict && !e.cfg.Policy.Registry(h.d.Host) && !e.cfg.Policy.Uninspected(h.d.Host):
 		// Binary and archives can't be redacted: what they hold that the
 		// dictionary doesn't know would reach the sandbox in clear.
@@ -219,7 +223,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			if err != nil {
 				return err
 			}
-			_, err = io.WriteString(w, res.Text)
+			_, err = io.WriteString(w, h.scrubResolved(res.Text))
 			return err
 		}
 	}
@@ -229,7 +233,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 		if t == "" {
 			return nil
 		}
-		if _, err := io.WriteString(w, t); err != nil {
+		if _, err := io.WriteString(w, h.scrubResolved(t)); err != nil {
 			return err
 		}
 		if flusher != nil {
@@ -382,7 +386,7 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 			if len(line) < len(pending) {
 				out += "\n"
 			}
-			if _, err := io.WriteString(w, out); err != nil {
+			if _, err := io.WriteString(w, h.scrubResolved(out)); err != nil {
 				return err
 			}
 			if flusher != nil {
