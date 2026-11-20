@@ -107,16 +107,16 @@ func TestBehaviorRunRefusesAndServesNothing(t *testing.T) {
 		{"a gateway without OrigDst", func(t *testing.T, cfg *Config, ls *Listeners) {
 			ls.Gateway, cfg.Policy, cfg.CAPath = listen(t), policy, filepath.Join(t.TempDir(), "ca.bin")
 		}, testkit.Works},
-		// These two are found after the LLM endpoint and the sinkhole began
-		// to serve. The binary exits on the error; Run itself leaves them up.
+		// A bad CA is found after the LLM endpoint and the sinkhole began to
+		// serve: Run shuts them down before it returns the error.
 		{"a CA file that is no CA", func(t *testing.T, cfg *Config, ls *Listeners) {
 			ls.Gateway, cfg.Policy, cfg.CAPath = listen(t), policy, filepath.Join(t.TempDir(), "ca.bin")
 			os.WriteFile(cfg.CAPath, []byte(junk), 0o600)
 			cfg.OrigDst = func(net.Conn) (a netip.AddrPort, err error) { return a, io.EOF }
 			cfg.Resolve = func(context.Context, string) ([]netip.Addr, error) { return nil, io.EOF }
 			cfg.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, io.EOF }
-		}, testkit.Wrong},
-		{"a host listener without a console token", func(t *testing.T, cfg *Config, ls *Listeners) { ls.Host = listen(t) }, testkit.Wrong},
+		}, testkit.Works},
+		{"a host listener without a console token", func(t *testing.T, cfg *Config, ls *Listeners) { ls.Host = listen(t) }, testkit.Works},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var logged bytes.Buffer
