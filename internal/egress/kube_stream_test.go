@@ -271,3 +271,29 @@ func TestKubeFollowedLogHidesWhatWholeHides(t *testing.T) {
 		}
 	}
 }
+
+// A known gap of streaming: a value shown bare before a later line teaches
+// it (DB_PASSWORD=…) has already gone out. Read whole, the taint sweep
+// redacts both; followed, the first line went before the value was known.
+func TestKubeFollowedLogLearnsTooLate(t *testing.T) {
+	pw := testkit.Entropy(20, 9530)
+	body := "retrying with " + pw + "\nmore\nDB_PASSWORD=" + pw + "\n"
+	get := func(path string) string {
+		w, _ := strictWorld(t, kubePolicy)
+		up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+			rw.Header().Set("Content-Type", "text/plain")
+			io.WriteString(rw, body)
+		})
+		_, got, err := w.get(endpoint("https", "k8s.test", up, path), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if _, leaked := testkit.FindLeak(get("/api/v1/namespaces/default/pods/web/log"), pw); leaked {
+		t.Fatal("the whole log leaks too: the case tests nothing")
+	}
+	got := get("/api/v1/namespaces/default/pods/web/log?follow=true")
+	_, leaked := testkit.FindLeak(got, pw)
+	testkit.Check(t, testkit.Leak, !leaked, "the followed log shows a value learned only later: %q", got)
+}
