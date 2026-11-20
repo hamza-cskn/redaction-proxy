@@ -219,3 +219,59 @@ func TestKubeSecretMetadataOnly(t *testing.T) {
 		noKubeLeak(t, mustLine(t, br), "watch", weak, "plain-pass-2024")
 	})
 }
+
+// A Secret's keys that name no secret (namespace, username, host, ...)
+// have their values replaced in the Secret like any other, but the
+// values aren't matched elsewhere: "default" and "postgres" stay ordinary
+// words in paths, bodies and other responses. A secret value from the same
+// Secret is matched and refused as before.
+func TestKubeSecretPlainKeysHiddenNotMatched(t *testing.T) {
+	bus := alarm.New(alarm.Config{FreezeAfter: 100, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	w := newWorld(t, kubePolicy, func(c *Config) { c.Strict, c.Alarms = true, bus })
+	token := testkit.Entropy(40, 501)
+	pw := testkit.Entropy(20, 502)
+	sa := `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"default-token-abcde","namespace":"default"},"type":"kubernetes.io/service-account-token","data":{"namespace":"` +
+		base64.StdEncoding.EncodeToString([]byte("default")) + `","token":"` + base64.StdEncoding.EncodeToString([]byte(token)) + `"}}`
+	db := `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"db","namespace":"default"},"type":"Opaque","data":{"username":"` +
+		base64.StdEncoding.EncodeToString([]byte("postgres")) + `","host":"` + base64.StdEncoding.EncodeToString([]byte("db.default.svc")) + `","password":"` + base64.StdEncoding.EncodeToString([]byte(pw)) + `"}}`
+	for _, body := range []string{sa, db} {
+		up := w.serve(true, jsonHandler(body))
+		_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/x"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		noKubeLeak(t, got, "secret", "postgres", token, pw)
+		if !strings.Contains(got, `"name":"default-token-abcde"`) && !strings.Contains(got, `"name":"db"`) {
+			t.Errorf("metadata.name changed: %s", got)
+		}
+	}
+	before := len(bus.Recent(0))
+	pods := `{"kind":"PodList","apiVersion":"v1","items":[{"metadata":{"name":"web","namespace":"default"},"spec":{"containers":[{"name":"db","image":"postgres:16"}]}}]}`
+	up := w.serve(true, jsonHandler(pods))
+	resp, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/pods"), nil)
+	if err != nil || resp.StatusCode != 200 || !strings.Contains(got, `"namespace":"default"`) || !strings.Contains(got, `"image":"postgres:16"`) {
+		t.Fatalf("pods: %v %v %s", resp, err, got)
+	}
+	if r, _ := up.last(t); r.URL.Path != "/api/v1/namespaces/default/pods" {
+		t.Errorf("upstream path %q", r.URL.Path)
+	}
+	resp, _, err = w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/pods"),
+		map[string]string{"Content-Type": "application/json"}, `{"kind":"Pod","spec":{"containers":[{"image":"postgres:16"}]}}`)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("post: %v %v", resp, err)
+	}
+	if _, sent := up.last(t); !strings.Contains(sent, `"image":"postgres:16"`) {
+		t.Errorf("upstream got %s", sent)
+	}
+	if n := len(bus.Recent(0)); n != before {
+		t.Errorf("%d alarms for ordinary words", n-before)
+	}
+	// The secrets of the same Secrets are still matched and refused.
+	for _, v := range []string{pw, token} {
+		resp, _, _ = w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/configmaps"),
+			map[string]string{"Content-Type": "text/plain"}, "v "+v)
+		if _, sent := up.last(t); strings.Contains(sent, v) {
+			t.Errorf("a secret value left in clear (status %d)", resp.StatusCode)
+		}
+	}
+}
