@@ -16,9 +16,9 @@ const (
 	PosHeader                 // any other header
 	PosURL                    // path and query
 	PosBody
-	// PosBodyB64 is no place a value sits but what one approval covers:
-	// base64 markers resolved in request bodies to a host, every marker at
-	// once (deRedactB64).
+	// PosBodyB64 is no place a value sits but what an approval covers:
+	// base64 markers resolved in request bodies to a host (deRedactB64),
+	// the host's own values at once or another value by itself.
 	PosBodyB64
 )
 
@@ -141,18 +141,23 @@ func (r *rules) real(e store.Entry, host string, pos Position) verdict {
 }
 
 // b64 decides whether the marker for e, found inside base64 in a request
-// body, may resolve toward host. The user approves that per host, for every
-// marker at once (PosBodyB64); neither a binding nor the mode stands in for
-// the approval. Personal data never resolves, and a public-surface host
+// body, may resolve toward host. own says the value is host's own: learned
+// from host's responses, or bound to host (a kubeconfig's credential for
+// that server). The user approves host's own values per host, all at once
+// (marker ID "", PosBodyB64); any other value only by its own approval
+// (its marker ID, PosBodyB64). Neither a binding nor the mode stands in
+// for an approval. Personal data never resolves, and a public-surface host
 // takes no value in a body.
-func (r *rules) b64(e store.Entry, host string) verdict {
+func (r *rules) b64(e store.Entry, host string, own bool) verdict {
 	switch {
 	case e.Type.Personal():
 		return verdict{reason: "personal data is never de-redacted"}
 	case r.policy.PublicSurface(host):
 		return verdict{reason: "public-surface host: markers are de-redacted in auth headers only"}
-	case !r.approved("", host, PosBodyB64):
+	case r.approved(e.ID, host, PosBodyB64), own && r.approved("", host, PosBodyB64):
+		return verdict{allow: true, warn: true}
+	case own:
 		return verdict{queue: true, reason: "base64 markers in request bodies resolve only toward a host the user approved"}
 	}
-	return verdict{allow: true, warn: true}
+	return verdict{queue: true, reason: "a value that isn't this host's own resolves in base64 only with its own approval"}
 }
