@@ -45,19 +45,102 @@ func TestSecretHeavyURLParts(t *testing.T) {
 	}
 }
 
-// A URL that doesn't parse with a host is judged as a whole value, so a
-// random-looking one is taken whole even with nothing secret in it; main's
-// rule kept every value with "://" out of the entropy rule.
+// A value with "://" that net/url can't take as a URL with a host (a
+// socket path, a file, several hosts, a JDBC URL) is still a URL: its
+// scheme, hosts, ports and plain path stay, as on main, where nothing with
+// "://" went to the entropy rule.
 func TestSecretHeavyUnparsedURL(t *testing.T) {
 	for _, line := range []string{
 		"JDBC_URL=jdbc:postgresql://db.example.com:5432/app",
 		"CONFIG=file:///home/user/projects/app/config.yaml",
+		"DOCKER_HOST=unix:///var/run/docker.sock",
+		"DB=sqlite:///var/lib/app/data.db",
+		"F=file:///home/u/project/config.yaml",
+		"MONGO=mongodb://h1.example.com:27017,h2.example.com:27017/db?replicaSet=rs0",
+		"JDBC2=jdbc:postgresql://db.example.com:5432/application_database?sslmode=require",
 	} {
 		eng, _ := newEngine(t, Config{})
 		res, err := eng.Redact(line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
 		if err != nil {
 			t.Fatal(err)
 		}
-		testkit.Check(t, testkit.FalsePositive, res.Text == line, "%s redacted: %s", line, res.Text)
+		testkit.Check(t, testkit.Works, res.Text == line, "%s redacted: %s", line, res.Text)
+	}
+	// An internal host name is still a host name.
+	eng, _ := newEngine(t, Config{})
+	res, _ := eng.Redact("JDBC=jdbc:mysql://db.internal:3306/app", ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
+	if !strings.HasPrefix(res.Text, "JDBC=jdbc:mysql://") || !strings.HasSuffix(res.Text, ":3306/app") || strings.Contains(res.Text, "db.internal") {
+		t.Errorf("jdbc with an internal host: %s", res.Text)
+	}
+	// A secret in such a URL is still redacted.
+	tok, pw := testkit.Entropy(32, 22), "Mg-"+testkit.Entropy(21, 23)
+	for _, tc := range []struct{ line, secret, keep string }{
+		{"MONGO=mongodb://app:" + pw + "@h1.example.com,h2.example.com/db", pw, "MONGO=mongodb://app:"},
+		{"JDBC=jdbc:mysql://db.example.com:3306/app?user=app&password=" + tok, tok, "JDBC=jdbc:mysql://db.example.com:3306/app?user=app&password="},
+		{"F=file:///home/u/" + tok + "/config.yaml", tok, "F=file:///home/u/"},
+		{"U=https://host.example.com/%zz/" + tok, tok, "U=https://host.example.com/%zz/"},
+		{"MONGO=mongodb://h1.example.com:27017,h2.example.com:27017/db?replicaSet=rs0&token=" + tok, tok, "h2.example.com:27017/db?replicaSet=rs0&token="},
+	} {
+		eng, _ := newEngine(t, Config{})
+		res, _ := eng.Redact(tc.line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
+		if strings.Contains(res.Text, tc.secret) || !strings.Contains(res.Text, tc.keep) {
+			t.Errorf("%s\n  got  %s\n  want %q kept, the secret gone", tc.line, res.Text, tc.keep)
+		}
+	}
+}
+
+// A path segment of words (a slug, a file name) isn't random however long:
+// it stays. A token with hyphens or underscores in it is still one.
+func TestSecretHeavyURLSlugs(t *testing.T) {
+	for _, line := range []string{
+		"DOC=https://example.com/docs/getting-started-with-kubernetes",
+		"IMG=https://cdn.example.com/assets/application-bundle.min.js",
+		"REGISTRY=https://registry.example.com/v2/library/postgresql-client/manifests/latest",
+		"S3=s3://my-bucket-name/path/to/some-object-key-2024.tar.gz",
+		"REPO=https://github.com/kubernetes-sigs/controller-runtime",
+		"DL=https://example.com/releases/download/v1.2.3/Release_Notes_For_Version-2024.pdf",
+	} {
+		eng, _ := newEngine(t, Config{})
+		res, _ := eng.Redact(line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
+		if res.Text != line {
+			t.Errorf("%s redacted: %s", line, res.Text)
+		}
+	}
+	for _, tok := range []string{
+		testkit.Entropy(12, 31) + "-" + testkit.Entropy(10, 32) + "_" + testkit.Entropy(12, 33),
+		testkit.B64URL("\xfb\xef\xbe" + testkit.Entropy(24, 34) + "\xff\xfe"),
+		"0f8fad5b-d9cb-469f-a165-70867728950e",
+		testkit.GitHub(35),
+		"xkqzvbn-plmrtws-qhzkvwx-mbvncxz",
+		"KQZXwPbMvRtL-nHgSdFjKaPq",
+	} {
+		line := "CALLBACK=https://example.com/hook/" + tok + "/run"
+		eng, _ := newEngine(t, Config{})
+		res, _ := eng.Redact(line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
+		if strings.Contains(res.Text, tok) || !strings.Contains(res.Text, "CALLBACK=https://example.com/hook/") {
+			t.Errorf("%s\n  got %s", line, res.Text)
+		}
+	}
+}
+
+// A percent-encoded random part of a URL is redacted alone: the key and
+// the rest of the URL stay. A value found in percent-encoded text by any
+// other rule still takes the whole encoded run, so an escape can't split
+// it (the assignment rule stops at "&").
+func TestSecretHeavyURLPercentEncodedPart(t *testing.T) {
+	tok := testkit.Entropy(32, 36)
+	line := "U=https://host.example.com/a?x=" + tok + "%3D%3D"
+	eng, _ := newEngine(t, Config{})
+	res, _ := eng.Redact(line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
+	if strings.Contains(res.Text, tok) || !strings.HasPrefix(res.Text, "U=https://host.example.com/a?x=") {
+		t.Errorf("%s\n  got %s", line, res.Text)
+	}
+	for _, p := range []Profile{ProfileSecretHeavy, ProfileDefault} {
+		line := "X=password%3DTr0ub4dor%263xyz"
+		eng, _ := newEngine(t, Config{})
+		res, _ := eng.Redact(line, p, store.Origin{Source: store.SourceFile})
+		if strings.Contains(res.Text, "Tr0ub4dor") || strings.Contains(res.Text, "3xyz") {
+			t.Errorf("%s: %s", p, res.Text)
+		}
 	}
 }

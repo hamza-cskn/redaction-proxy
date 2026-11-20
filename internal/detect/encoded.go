@@ -69,15 +69,17 @@ var basicUserRE = re(`^[A-Za-z0-9._@+\-]{1,64}:`)
 // onlyRegisteredMarkers reports whether s is one or more registered
 // markers, separated and surrounded by whitespace only. The first may
 // follow a user name, as in a Basic credential (deploy:<marker>), when the
-// user name holds nothing detection takes for a secret; anything else next
-// to a marker is scanned.
+// user name holds nothing detection takes for a secret and isn't random
+// as the secret-heavy profile judges a whole value; anything else next to
+// a marker is scanned.
 func (e *Engine) onlyRegisteredMarkers(s string) bool {
 	ms := marker.FindAll(s)
 	if len(ms) == 0 {
 		return false
 	}
 	last := 0
-	if u := basicUserRE.FindString(s); u != "" && ms[0].Start == len(u) && len(e.Scan(u[:len(u)-1], ProfileSecretHeavy)) == 0 {
+	if u := basicUserRE.FindString(s); u != "" && ms[0].Start == len(u) && !randomValue(u[:len(u)-1]) &&
+		len(e.Scan(u[:len(u)-1], ProfileSecretHeavy)) == 0 {
 		last = len(u)
 	}
 	for _, m := range ms {
