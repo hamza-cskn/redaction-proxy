@@ -56,6 +56,10 @@ type Config struct {
 	// let go uninspected are refused, as they can't be redacted.
 	Strict bool
 	Alarms *alarm.Bus
+	// KubeAPI reports whether a host is a Kubernetes API server, whose
+	// watches go on event by event; nil names none, so every watch is read
+	// whole like any response.
+	KubeAPI func(host string) bool
 }
 
 // Egress inspects connections. It is safe for concurrent use.

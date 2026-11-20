@@ -32,7 +32,7 @@ func approve(t *testing.T, w *world, host string) {
 func TestKubeBase64MarkerInRequestBody(t *testing.T) {
 	pw := "Pl41n-" + testkit.Entropy(16, 81)
 	real := base64.StdEncoding.EncodeToString([]byte(pw))
-	w, _ := strictWorld(t, kubePolicy)
+	w := strictKubeWorld(t, nil)
 	up := w.serve(true, jsonHandler(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"type":"Opaque","data":{"pw":"`+real+`"}}`))
 	_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), nil)
 	if err != nil {
@@ -109,7 +109,7 @@ func TestKubeBase64MarkerInRequestBody(t *testing.T) {
 // a text body, so an approved marker in it, in clear or in base64, is put
 // back like in any other text body.
 func TestKubeServerSideApplyBody(t *testing.T) {
-	w, _ := strictWorld(t, kubePolicy)
+	w := strictKubeWorld(t, nil)
 	tok := testkit.GitHub(91)
 	pw := "Pl41n-" + testkit.Entropy(16, 92)
 	mk, _ := w.store.Register(tok, marker.Token, store.Origin{Source: store.SourceFile, Ref: ".env"})
@@ -134,7 +134,7 @@ func TestKubeServerSideApplyBody(t *testing.T) {
 // A +yaml response is still binary to the strict proxy: refused, as main
 // refuses it, not redacted as text.
 func TestKubeYAMLSuffixResponseStillRefused(t *testing.T) {
-	w, _ := strictWorld(t, kubePolicy)
+	w := strictKubeWorld(t, nil)
 	up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
 		rw.Header().Set("Content-Type", "application/apply-patch+yaml")
 		rw.Write([]byte("a: b\n"))
@@ -147,7 +147,7 @@ func TestKubeYAMLSuffixResponseStillRefused(t *testing.T) {
 // A binding to the body is not an approval: base64 of a marker resolves
 // only once the user approved it.
 func TestKubeBase64MarkerNeedsApprovalNotBinding(t *testing.T) {
-	w, _ := strictWorld(t, kubePolicy)
+	w := strictKubeWorld(t, nil)
 	pw := "Pl41n-" + testkit.Entropy(16, 93)
 	mk, _ := w.store.Register(pw, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "k8s.test"})
 	w.store.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: "k8s.test", Position: "body", Ref: "test"})

@@ -94,7 +94,7 @@ func TestKubeStreamsGoOnAsTheyCome(t *testing.T) {
 			`{"type":"MODIFIED","object":{"kind":"Deployment","metadata":{"name":"web","annotations":{"token":"` + token + `"}}}}` + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, _ := strictWorld(t, kubePolicy)
+			w := strictKubeWorld(t, nil)
 			br := openStream(t, w, tc.path, tc.contentType, tc.first)
 			l := mustLine(t, br)
 			if !strings.HasSuffix(l, "\n") || !strings.Contains(l, "__redacted_") {
@@ -116,7 +116,7 @@ func TestKubeStreamOnlyOnAPIPaths(t *testing.T) {
 }
 
 func wholeUntilEnd(t *testing.T, path string) {
-	w, _ := strictWorld(t, kubePolicy)
+	w := strictKubeWorld(t, nil)
 	done := make(chan struct{})
 	up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
 		rw.Header().Set("Content-Type", "text/plain")
@@ -151,7 +151,7 @@ func wholeUntilEnd(t *testing.T, path string) {
 // event that names a Secret but isn't JSON cuts the watch off.
 func TestKubeWatchEventsByStructure(t *testing.T) {
 	weak := base64.StdEncoding.EncodeToString([]byte("letmein-2024"))
-	w, _ := strictWorld(t, kubePolicy)
+	w := strictKubeWorld(t, nil)
 	br := openStream(t, w, "/api/v1/namespaces/default/secrets?watch=1", "application/json;stream=watch",
 		`{"type":"ADDED","object":{"kind":"Secret","apiVersion":"v1","metadata":{"name":"db"},"data":{"conn":"`+weak+`"}}}`+"\n",
 		`{"type":"MODIFIED","object":{"kind":"Deployment","spec":{"template":{"spec":{"containers":[{"env":[{"name":"DB_PASSWORD","value":"hunter2hunter"}]}]}}}}}`+"\n",
@@ -170,7 +170,7 @@ func TestKubeWatchEventsByStructure(t *testing.T) {
 // The headers of a stream go out at once, before any event: a quiet watch
 // or log mustn't trip the client's response-header timeout.
 func TestKubeStreamHeadersAtOnce(t *testing.T) {
-	w, _ := strictWorld(t, kubePolicy)
+	w := strictKubeWorld(t, nil)
 	done := make(chan struct{})
 	up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
 		rw.Header().Set("Content-Type", "application/json;stream=watch")
@@ -199,4 +199,53 @@ func TestKubeStreamHeadersAtOnce(t *testing.T) {
 		close(done)
 		t.Fatal("no headers while the watch had no event yet")
 	}
+}
+
+// A watch goes line by line only from a host the configuration names as a
+// Kubernetes API server: any other host's watch query is a whole body.
+func TestKubeStreamOnlyFromKubeAPIHosts(t *testing.T) {
+	w := strictKubeWorld(t, nil)
+	done := make(chan struct{})
+	up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+		rw.Header().Set("Content-Type", "application/json;stream=watch")
+		io.WriteString(rw, `{"type":"ADDED","object":{"kind":"Pod"}}`+"\n")
+		rw.(http.Flusher).Flush()
+		<-done
+	})
+	got := make(chan *http.Response, 1)
+	go func() {
+		req, _ := http.NewRequest(http.MethodGet, endpoint("https", "other.test", up, "/api/v1/pods?watch=1"), nil)
+		resp, _ := w.client.Transport.RoundTrip(req)
+		got <- resp
+	}()
+	var resp *http.Response
+	select {
+	case resp = <-got:
+		t.Error("another host's watch went on before its body ended")
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(done)
+	if resp == nil {
+		resp = <-got
+	}
+	if resp != nil {
+		drain(resp.Body)
+		resp.Body.Close()
+	}
+}
+
+// A known gap of watching: an event goes out before a later event can teach
+// the store a value it shows bare. Read whole, the taint sweep would hide
+// both. Watches carry structured objects, Secrets redacted by structure,
+// so what remains is a value repeated outside a Secret.
+func TestKubeWatchLearnsTooLate(t *testing.T) {
+	pw := testkit.Entropy(20, 9531)
+	w := strictKubeWorld(t, nil)
+	br := openStream(t, w, "/api/v1/namespaces/default/events?watch=1", "application/json;stream=watch",
+		`{"type":"ADDED","object":{"kind":"Event","message":"retrying with `+pw+`"}}`+"\n",
+		`{"type":"ADDED","object":{"kind":"Event","message":"DB_PASSWORD=`+pw+`"}}`+"\n")
+	first := mustLine(t, br)
+	mustLine(t, br)
+	_, leaked := testkit.FindLeak(first, pw)
+	testkit.Check(t, testkit.Leak, !leaked, "an event shows a value a later event taught: %q", first)
 }
