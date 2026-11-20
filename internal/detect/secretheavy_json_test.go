@@ -54,3 +54,29 @@ func TestSecretHeavyJSONSecretData(t *testing.T) {
 		t.Errorf("default profile redacted a base64 value: %s", res.Text)
 	}
 }
+
+// A secret-named key gives its base64 value its own type, as on main, and
+// a CamelCase name isn't base64 data however its letters fall.
+func TestSecretHeavyJSONKeyContextFirst(t *testing.T) {
+	b := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	doc := `{"kind":"Secret","metadata":{"labels":{"app":"DeploymentConfig","component":"ApplicationServer","tier":"KubernetesCluster"}},` +
+		`"data":{"password":"` + b("hunter2pass") + `","blob":"` + b("abcdef") + `","api":"` + b("letmein-2024") + `"}}`
+	eng, _ := newEngine(t, Config{})
+	res, err := eng.Redact(doc, ProfileSecretHeavy, store.Origin{Source: store.SourceSandbox})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, keep := range []string{`"app":"DeploymentConfig"`, `"component":"ApplicationServer"`, `"tier":"KubernetesCluster"`} {
+		if !strings.Contains(res.Text, keep) {
+			t.Errorf("%s redacted: %s", keep, res.Text)
+		}
+	}
+	if !strings.Contains(res.Text, `"password":"__redacted_password_`) {
+		t.Errorf("password not redacted as a password: %s", res.Text)
+	}
+	for _, v := range []string{"hunter2pass", "abcdef", "letmein-2024"} {
+		if strings.Contains(res.Text, b(v)) {
+			t.Errorf("%q left: %s", v, res.Text)
+		}
+	}
+}

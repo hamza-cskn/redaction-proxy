@@ -3,6 +3,7 @@
 package detect
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -76,12 +77,17 @@ func New(st *store.Store, cfg Config) *Engine {
 // Scan returns the sensitive spans of text, merged so they don't overlap,
 // in order. Registered markers are never findings (D-80).
 func (e *Engine) Scan(text string, p Profile) []Finding {
+	return e.scanWith(text, p)
+}
+
+// scanWith is Scan with extra findings besides the detectors' own.
+func (e *Engine) scanWith(text string, p Profile, extra ...Finding) []Finding {
 	if text == "" {
 		return nil
 	}
 	masked, exempt := e.maskRegistered(text)
-	fs := e.scan(masked, p, 0)
-	fs = dropOverlapping(fs, exempt)
+	fs := append(e.scan(masked, p, 0), extra...)
+	fs = clipExempt(text, fs, exempt)
 	return merge(text, fs)
 }
 
@@ -157,9 +163,6 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 			}
 			pairName = ""
 			r, err = e.Redact(s, p, o)
-		case prevNonSpace(text, m[0]) == ':' && p == ProfileSecretHeavy && secretHeavyB64(s) && !e.holdsRegisteredMarker(s):
-			// A secret's data, as kubectl get secret -o json prints it.
-			r, err = e.whole(s, marker.Token, "secret-heavy-json", o)
 		case prevNonSpace(text, m[0]) == ':': // the value of key
 			k := key
 			if key == "value" && valueName != "" {
@@ -167,6 +170,12 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 			}
 			if key == "name" {
 				pairName = s
+			}
+			if p == ProfileSecretHeavy && !keyedSecret(k, s) && jsonB64(s) && !e.holdsRegisteredMarker(s) {
+				// A secret's data, as kubectl get secret -o json prints
+				// it. A secret-named key gives the value its own type.
+				r, err = e.whole(s, marker.Token, "secret-heavy-json", o)
+				break
 			}
 			r, err = e.RedactField(k, s, p, o)
 		default: // an array element or the whole document
@@ -193,6 +202,31 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 	return res, true, nil
 }
 
+// keyedSecret reports whether value, stored under key, is a secret by
+// its key alone (RedactField).
+func keyedSecret(key, value string) bool {
+	t, ok := keyType(key)
+	return ok && keyedValueOK(key, value, true, t)
+}
+
+var camelWords = regexp.MustCompile(`^(?:[A-Z]?[a-z]+)+$|^[A-Z]+$`)
+
+// jsonB64 reports whether v, a JSON string under the secret-heavy profile,
+// is base64 data (secretHeavyB64) that is plausibly base64 at all: it
+// decodes as its padding says, and it isn't letters that read as words
+// (DeploymentConfig).
+func jsonB64(v string) bool {
+	if !secretHeavyB64(v) || camelWords.MatchString(v) {
+		return false
+	}
+	enc := base64.RawStdEncoding
+	if strings.Contains(v, "=") || len(v)%4 == 0 {
+		enc = base64.StdEncoding
+	}
+	_, err := enc.DecodeString(v)
+	return err == nil
+}
+
 func nextNonSpace(text string, i int) byte {
 	for ; i < len(text); i++ {
 		if c := text[i]; c != ' ' && c != '\t' && c != '\r' && c != '\n' {
@@ -216,7 +250,26 @@ func prevNonSpace(text string, i int) byte {
 // plausible value is a secret as a whole, even without a recognizable shape.
 func (e *Engine) RedactField(key, value string, p Profile, o store.Origin) (Result, error) {
 	t, ok := keyType(key)
-	if !ok || !keyedValueOK(key, value, true, t) || e.holdsRegisteredMarker(value) {
+	if ok && e.holdsRegisteredMarker(value) {
+		// The markers stay; what is left besides them is the value.
+		_, exempt := e.maskRegistered(value)
+		var rest strings.Builder
+		for _, sp := range clipSpan(value, 0, len(value), exempt) {
+			rest.WriteString(value[sp[0]:sp[1]])
+		}
+		if !keyedValueOK(key, rest.String(), true, t) {
+			return e.Redact(value, p, o)
+		}
+		f := Finding{Start: 0, End: len(value), Type: t, Rule: "key-context", prio: 60}
+		for i := 0; ; i++ {
+			v := e.store.Version()
+			res, err := e.apply(value, e.scanWith(value, p, f), o)
+			if err != nil || e.store.Version() == v || i == 2 {
+				return res, err
+			}
+		}
+	}
+	if !ok || !keyedValueOK(key, value, true, t) {
 		return e.Redact(value, p, o)
 	}
 	// A recognizable value keeps its own, more specific type.
@@ -378,21 +431,62 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 	return out
 }
 
-func dropOverlapping(fs []Finding, spans [][2]int) []Finding {
+// clipExempt cuts the exempt spans (registered markers) out of findings:
+// a finding keeps the parts of it outside them, without the separators at
+// their ends, so a value next to a marker is still redacted, with the type
+// it was found with.
+func clipExempt(text string, fs []Finding, spans [][2]int) []Finding {
 	if len(spans) == 0 {
 		return fs
 	}
-	kept := fs[:0]
+	var out []Finding
 	for _, f := range fs {
-		ok := true
-		for _, s := range spans {
-			if f.Start < s[1] && s[0] < f.End {
-				ok = false
-				break
+		for _, sp := range clipSpan(text, f.Start, f.End, spans) {
+			g := f
+			g.Start, g.End = sp[0], sp[1]
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// clipSpan returns the parts of text[start:end] outside spans. When spans
+// cut it, each part is trimmed of whitespace and separators, and a part
+// left empty is dropped.
+func clipSpan(text string, start, end int, spans [][2]int) [][2]int {
+	parts := [][2]int{{start, end}}
+	cut := false
+	for _, s := range spans {
+		var next [][2]int
+		for _, p := range parts {
+			if s[1] <= p[0] || p[1] <= s[0] {
+				next = append(next, p)
+				continue
+			}
+			cut = true
+			if p[0] < s[0] {
+				next = append(next, [2]int{p[0], s[0]})
+			}
+			if s[1] < p[1] {
+				next = append(next, [2]int{s[1], p[1]})
 			}
 		}
-		if ok {
-			kept = append(kept, f)
+		parts = next
+	}
+	if !cut {
+		return parts
+	}
+	const sep = " \t\r\n:;,=&|\"'"
+	kept := parts[:0]
+	for _, p := range parts {
+		for p[0] < p[1] && strings.IndexByte(sep, text[p[0]]) >= 0 {
+			p[0]++
+		}
+		for p[1] > p[0] && strings.IndexByte(sep, text[p[1]-1]) >= 0 {
+			p[1]--
+		}
+		if p[0] < p[1] {
+			kept = append(kept, p)
 		}
 	}
 	return kept

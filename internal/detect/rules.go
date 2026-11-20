@@ -2,7 +2,6 @@ package detect
 
 import (
 	"encoding/base64"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -212,7 +211,7 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 		s, e = m[8], m[9]
 		quoted = false
 	}
-	if !keyedValueOK(text[m[2]:m[3]], text[s:e], quoted, t) {
+	if !keyedValueOK(text[m[2]:m[3]], unmasked(text[s:e]), quoted, t) {
 		return 0, 0, "", false
 	}
 	return s, e, t, true
@@ -356,33 +355,36 @@ func secretHeavy(text string) []Finding {
 		key := text[m[2]:m[3]]
 		s, e := trimQuotes(text, m[4], m[5])
 		v := text[s:e]
-		if e-s < 4 || isPlaceholder(v) || benignEnv[strings.ToUpper(key)] {
+		// A registered marker is masked with NUL bytes: the value is
+		// judged without it, and the finding is cut around it.
+		bare := unmasked(v)
+		if len(bare) < 4 || isPlaceholder(bare) || benignEnv[strings.ToUpper(key)] {
 			continue
 		}
 		t, ok := keyType(key)
-		// A URL is high-entropy by its shape. Its host stays usable as an
-		// address (§3.4), and so does its scheme and port; a random-looking
-		// part that can carry a secret is redacted on its own, and the
-		// url-password rule takes a credential in it. A URL that doesn't
-		// parse (jdbc:postgresql://…) is judged as a whole below.
-		if !ok && !secretish.MatchString(key) && isURL(v) {
-			for _, sp := range urlParts(v) {
-				if part := v[sp[0]:sp[1]]; len(part) >= 16 && entropy(part) >= 3.5 {
-					out = append(out, Finding{Start: s + sp[0], End: s + sp[1], Type: marker.Token, Rule: "secret-heavy-url", prio: 65})
-				}
-			}
-			continue
-		}
 		// A connection string (Server=…;Password=…) keeps where to
-		// connect; its password or key alone is redacted.
-		if spans := connSecrets(v); !ok && len(spans) > 0 {
+		// connect; its password, key or random value alone is redacted.
+		if spans, broken := connSecrets(v); !ok && (broken || len(spans) > 0) {
+			if broken {
+				out = append(out, Finding{Start: s, End: e, Type: marker.Token, Rule: "secret-heavy-conn", prio: 65})
+				continue
+			}
 			for _, sp := range spans {
 				out = append(out, Finding{Start: s + sp.start, End: s + sp.end, Type: sp.typ, Rule: "secret-heavy-conn", prio: 65})
 			}
 			continue
 		}
-		if !ok && (secretish.MatchString(key) ||
-			(len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5)) {
+		// A URL is high-entropy by its shape. Its hosts stay usable as an
+		// address (§3.4), and so do its scheme and ports; a random-looking
+		// part that can carry a secret is redacted on its own, and the
+		// url-password rule takes a credential in it. This holds for what
+		// net/url can't parse too (jdbc:mysql://…, unix:///…, several
+		// hosts): the parts are split by hand.
+		if !ok && !secretish.MatchString(key) && urlValueRE.MatchString(v) {
+			out = append(out, randomURLParts(v, s)...)
+			continue
+		}
+		if !ok && (secretish.MatchString(key) || randomValue(bare)) {
 			t, ok = marker.Token, true
 		}
 		if ok {
@@ -397,6 +399,21 @@ func secretHeavy(text string) []Finding {
 	return out
 }
 
+// unmasked returns v without the NUL bytes that mask registered markers
+// in scanned text (maskRegistered).
+func unmasked(v string) string {
+	if strings.IndexByte(v, 0) < 0 {
+		return v
+	}
+	return strings.ReplaceAll(v, "\x00", "")
+}
+
+// randomValue reports whether v, a whole value, looks random: long, one
+// word, high entropy.
+func randomValue(v string) bool {
+	return len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5
+}
+
 // connPairRE is one "name=value" of an ADO.NET or Azure connection
 // string; a value may be quoted.
 var connPairRE = re(`(?:^|;)\s*([A-Za-z][A-Za-z0-9 _]*?)\s*=\s*('[^']*'|"[^"]*"|[^;]*)`)
@@ -406,39 +423,85 @@ type connSpan struct {
 	typ        marker.Type
 }
 
-// connSecrets returns the spans of the password and key values of v when
-// v is a connection string: two or more name=value pairs separated by
-// semicolons, one of them a password or key. Otherwise it returns nil.
-func connSecrets(v string) []connSpan {
-	if strings.Count(v, ";") == 0 || strings.Contains(v, "\n") {
-		return nil
+// connWhere are the names of connection string pairs that say where to
+// connect.
+var connWhere = map[string]bool{"server": true, "datasource": true, "host": true, "hostname": true,
+	"address": true, "addr": true, "networkaddress": true, "accountname": true, "endpoint": true}
+
+// connSecrets returns the spans of the secret values of v when v is a
+// connection string: name=value pairs separated by semicolons and nothing
+// else, one of them saying where to connect. A secret value is one under a
+// password or key name, or a random-looking one under any other name but
+// where to connect. Otherwise it returns nil, and v is judged as a whole.
+// broken reports a value that starts as a connection string with a secret
+// in it but goes on with a part that isn't a pair: the rest of a password
+// with an unquoted ";" in it, maybe, so the value is a secret as a whole.
+func connSecrets(v string) (spans []connSpan, broken bool) {
+	if !strings.Contains(v, ";") || strings.Contains(v, "\n") {
+		return nil, false
 	}
 	ms := connPairRE.FindAllStringSubmatchIndex(v, -1)
-	if len(ms) < 2 {
-		return nil
+	if len(ms) < 2 && !(len(ms) == 1 && connSecretName(v[ms[0][2]:ms[0][3]])) {
+		return nil, false
 	}
-	var out []connSpan
+	last, where, secret := 0, false, false
+	for _, m := range ms {
+		if m[0] != last {
+			return nil, secret
+		}
+		last = m[1]
+		name := strings.ToLower(strings.ReplaceAll(v[m[2]:m[3]], " ", ""))
+		where = where || connWhere[name] || strings.HasSuffix(name, "endpoint")
+		secret = secret || connSecretName(name)
+	}
+	if strings.Trim(v[last:], "; \t") != "" {
+		return nil, secret
+	}
+	if !where || len(ms) < 2 {
+		return nil, false
+	}
 	for _, m := range ms {
 		name := strings.ToLower(strings.ReplaceAll(v[m[2]:m[3]], " ", ""))
 		start, end := m[4], m[5]
 		if end-start >= 2 && (v[start] == '\'' || v[start] == '"') {
 			start, end = start+1, end-1
 		}
+		val := v[start:end]
 		var t marker.Type
 		switch {
-		case strings.HasSuffix(name, "password") || name == "pwd" || name == "pass":
+		case connPasswordName(name):
 			t = marker.Password
-		case strings.HasSuffix(name, "key") || strings.HasSuffix(name, "secret") || strings.HasSuffix(name, "token") ||
-			strings.HasSuffix(name, "signature"):
+		case connSecretName(name):
 			t = marker.APIKey
+		case urlValueRE.MatchString(val):
+			for _, f := range randomURLParts(val, start) {
+				spans = append(spans, connSpan{f.Start, f.End, f.Type})
+			}
+			continue
+		case connWhere[name] || strings.HasSuffix(name, "endpoint"):
+			continue
+		case len(val) >= 16 && entropy(val) >= 3.5:
+			t = marker.Token
 		default:
 			continue
 		}
 		if end > start {
-			out = append(out, connSpan{start, end, t})
+			spans = append(spans, connSpan{start, end, t})
 		}
 	}
-	return out
+	return spans, false
+}
+
+func connPasswordName(name string) bool {
+	return strings.HasSuffix(name, "password") || name == "pwd" || name == "pass"
+}
+
+// connSecretName reports whether name, lower case without spaces, is a
+// password's or key's.
+func connSecretName(name string) bool {
+	name = strings.ToLower(strings.ReplaceAll(name, " ", ""))
+	return connPasswordName(name) || strings.HasSuffix(name, "key") || strings.HasSuffix(name, "secret") ||
+		strings.HasSuffix(name, "token") || strings.HasSuffix(name, "signature")
 }
 
 var b64ValueRE = re(`^[A-Za-z0-9+/]{8,}={0,2}$`)
@@ -458,7 +521,7 @@ func envPairs(text string) []Finding {
 		name := text[m[2]:m[3]]
 		s, e := trimQuotes(text, m[4], m[5])
 		t, ok := keyType(name)
-		if ok && keyedValueOK(name, text[s:e], s > m[4], t) {
+		if ok && keyedValueOK(name, unmasked(text[s:e]), s > m[4], t) {
 			out = append(out, Finding{Start: s, End: e, Type: t, Rule: "env-pair", prio: 70})
 		}
 	}
@@ -481,10 +544,60 @@ func secretHeavyB64(v string) bool {
 	return err == nil && printable(dec)
 }
 
-// isURL reports whether v is an absolute URL with a host.
-func isURL(v string) bool {
-	u, err := url.Parse(v)
-	return err == nil && u.Scheme != "" && u.Host != ""
+// urlValueRE matches a value that starts as a URL with an authority:
+// a scheme, or schemes as in jdbc:mysql://, then "//".
+var urlValueRE = re(`^[A-Za-z][A-Za-z0-9+.\-]*:(?:[A-Za-z][A-Za-z0-9+.\-]*:)*//`)
+
+// randomURLParts returns findings, offset by off, for the random-looking
+// parts of the URL v, and for its password. The url-password rule finds a
+// password too, but not in a mongodb URL with several hosts.
+func randomURLParts(v string, off int) []Finding {
+	var out []Finding
+	if i := strings.Index(v, "://"); i >= 0 {
+		auth := v[i+3:]
+		if j := strings.IndexAny(auth, "/?#"); j >= 0 {
+			auth = auth[:j]
+		}
+		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+			if c := strings.IndexByte(auth[:at], ':'); c >= 0 && c+1 < at {
+				out = append(out, Finding{Start: off + i + 3 + c + 1, End: off + i + 3 + at, Type: marker.Password, Rule: "secret-heavy-url", prio: 65})
+			}
+		}
+	}
+	for _, sp := range urlParts(v) {
+		if part := v[sp[0]:sp[1]]; len(part) >= 16 && entropy(part) >= 3.5 && !slug(part) {
+			out = append(out, Finding{Start: off + sp[0], End: off + sp[1], Type: marker.Token, Rule: "secret-heavy-url", prio: 65})
+		}
+	}
+	return out
+}
+
+var (
+	slugSep  = re(`[-_.]+`)
+	slugWord = re(`^(?:(?:[a-z]+|[A-Z][a-z]+|[A-Z]{1,5})[0-9]{0,4}|[0-9]{1,4})$`)
+)
+
+// slug reports whether part, a piece of a URL, is words joined by "-", "_"
+// or ".", as a page's slug or a file name is (getting-started-with-go,
+// app-bundle.min.js, backup-2024.tar.gz): each a word in lower case,
+// capitalized or a short acronym, maybe with a short number after it, or a
+// short number. A word of four letters or more has a vowel. A random value
+// with separators in it (base64url, a UUID) has a piece that is none of
+// these.
+func slug(part string) bool {
+	words := slugSep.Split(strings.Trim(part, "-_."), -1)
+	if len(words) < 2 {
+		return false
+	}
+	for _, w := range words {
+		if !slugWord.MatchString(w) {
+			return false
+		}
+		if l := strings.TrimRight(w, "0123456789"); len(l) >= 4 && !strings.ContainsAny(strings.ToLower(l), "aeiouy") {
+			return false
+		}
+	}
+	return true
 }
 
 // urlParts returns the spans, relative to v, of the parts of the URL v that

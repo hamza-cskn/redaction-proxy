@@ -146,3 +146,70 @@ func TestRegisteredB64UserName(t *testing.T) {
 		}
 	}
 }
+
+// A marker, or base64 of one, is exempt from detection, but what stands
+// next to it isn't: a value found around it is redacted without the
+// marker, with the type its key gives it. Main dropped such a finding
+// whole, and so left a secret next to a plain marker in clear.
+func TestMarkerNeighboursRedacted(t *testing.T) {
+	sec := testkit.GitHub(301)
+	rnd := testkit.Entropy(40, 302)
+	pw := "Tr0ub4dor&3xyz"
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	setup := func() (*Engine, string) {
+		eng, st := newEngine(t, Config{})
+		mk, err := st.Register(sec, marker.Token, store.Origin{Source: store.SourceFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return eng, mk
+	}
+	cases := func(mk string) []struct{ text, secret, keep string } {
+		return []struct{ text, secret, keep string }{
+			{"auth: " + b64(rnd+":"+mk), b64(rnd + ":" + mk), "auth: "},
+			{"AUTH=" + b64(rnd+":"+mk), b64(rnd + ":" + mk), "AUTH="},
+			{`{"auth":"` + b64(rnd+":"+mk) + `"}`, b64(rnd + ":" + mk), `{"auth":"`},
+			{"API_KEY=" + rnd + ":" + b64(mk), rnd, b64(mk)},
+			{"API_KEY=" + rnd + ":" + mk, rnd, mk},
+			{`{"password":"` + pw + ` ` + b64(mk) + `"}`, pw, b64(mk)},
+			{`{"password":"` + pw + ` ` + mk + `"}`, pw, mk},
+		}
+	}
+	for i := range cases("") {
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			eng, mk := setup()
+			c := cases(mk)[i]
+			res, err := eng.Redact(c.text, p, store.Origin{Source: store.SourceFile})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(res.Text, c.secret) || !strings.Contains(res.Text, c.keep) {
+				t.Errorf("%v: %q\n  got %q", p, c.text, res.Text)
+			}
+		}
+	}
+	// Under the secret-heavy profile the whole value is the secret, so its
+	// tail after the assignment rule's end goes too.
+	eng, mk := setup()
+	res, _ := eng.Redact("password="+pw+","+b64(mk), ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
+	if strings.Contains(res.Text, "3xyz") || !strings.Contains(res.Text, b64(mk)) {
+		t.Errorf("tail of a password next to a marker: %q", res.Text)
+	}
+	// A key's value with a marker in it: the rest is the secret.
+	for i := range 3 {
+		eng, mk := setup()
+		v := []string{b64(rnd + ":" + mk), rnd + " " + b64(mk), rnd + " " + mk}[i]
+		res, _ := eng.RedactField("auth", v, ProfileDefault, store.Origin{Source: store.SourceFile})
+		if strings.Contains(res.Text, rnd) || strings.Contains(res.Text, b64(rnd+":"+mk)) {
+			t.Errorf("RedactField(auth, %q) = %q", v, res.Text)
+		}
+	}
+	// A plain marker as a key's whole value stays, as does base64 of one.
+	for i := range 3 {
+		eng, mk := setup()
+		v := []string{mk, b64(mk), b64("deploy:" + mk)}[i]
+		if res, _ := eng.RedactField("auth", v, ProfileDefault, store.Origin{Source: store.SourceFile}); res.Text != v {
+			t.Errorf("RedactField(auth, %q) = %q", v, res.Text)
+		}
+	}
+}
