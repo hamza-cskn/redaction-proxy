@@ -4,25 +4,77 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/url"
+	"sort"
 	"strings"
+
+	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
 )
 
 // Values resolved from base64 markers go back into the response of the
 // request that carried them: a server echoes what it stored (an API
 // server returns the object, dry runs included). A value too short to be
 // a known value would come back in clear, so the response to that request
-// is redacted against exactly those values, however short, in clear, as
-// JSON or URL text, and in base64 at any byte offset.
+// is redacted against exactly those values: in clear, as JSON or URL text,
+// and in base64 at any byte offset; one shorter than shortResolved only
+// where it stands whole.
 
 // resolvedValue is a value put back for this request, and its marker.
 type resolvedValue struct{ value, marker string }
 
 var b64Encodings = []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding}
 
+// shortResolved is the length under which a resolved value is taken out
+// only where it stands whole: shorter values ("1", "true", "5432") are
+// pieces of ordinary text everywhere (the dictionary's own floor).
+const shortResolved = 6
+
 // scrubResolved replaces the values resolved for this request in text by
-// their markers.
+// their markers. Markers already in the text, and base64 that holds them,
+// are left alone.
 func (h *handler) scrubResolved(text string) string {
+	if len(h.resolved) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, sp := range markerSpans(text) {
+		if sp[0] < last {
+			continue
+		}
+		b.WriteString(h.scrubPlain(text[last:sp[0]]))
+		b.WriteString(text[sp[0]:sp[1]])
+		last = sp[1]
+	}
+	b.WriteString(h.scrubPlain(text[last:]))
+	return b.String()
+}
+
+// markerSpans are the spans of markers in text and of base64 runs whose
+// decoded text holds one, in order.
+func markerSpans(text string) [][2]int {
+	var spans [][2]int
+	for _, m := range marker.FindAll(text) {
+		spans = append(spans, [2]int{m.Start, m.End})
+	}
+	if detect.MayHoldB64Marker(text) {
+		for _, r := range detect.B64Runs(text) {
+			if len(marker.FindAll(string(r.Decoded))) > 0 {
+				spans = append(spans, [2]int{r.Start, r.End})
+			}
+		}
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+	return spans
+}
+
+// scrubPlain replaces the resolved values in text that holds no marker.
+func (h *handler) scrubPlain(text string) string {
 	for _, r := range h.resolved {
+		if len(r.value) < shortResolved {
+			text = scrubWhole(text, r)
+			continue
+		}
 		forms := []string{r.value, url.QueryEscape(r.value)}
 		if b, err := json.Marshal(r.value); err == nil {
 			forms = append(forms, string(b[1:len(b)-1]))
@@ -42,6 +94,41 @@ func (h *handler) scrubResolved(text string) string {
 		}
 	}
 	return text
+}
+
+// scrubWhole replaces a short value where it stands whole: as a JSON
+// string, or as the whole payload of a base64 run, encoded again as it was.
+func scrubWhole(text string, r resolvedValue) string {
+	if b, err := json.Marshal(r.value); err == nil {
+		m, _ := json.Marshal(r.marker)
+		text = strings.ReplaceAll(text, string(b), string(m))
+	}
+	var out strings.Builder
+	last := 0
+	for i := 0; i < len(text); {
+		if !isB64Byte(text[i]) || (i > 0 && isB64Byte(text[i-1])) {
+			i++
+			continue
+		}
+		e := i
+		for e < len(text) && isB64Byte(text[e]) {
+			e++
+		}
+		for _, enc := range b64Encodings {
+			if dec, err := enc.DecodeString(text[i:e]); err == nil && string(dec) == r.value {
+				out.WriteString(text[last:i])
+				out.WriteString(enc.EncodeToString([]byte(r.marker)))
+				last = e
+				break
+			}
+		}
+		i = e
+	}
+	if last == 0 {
+		return text
+	}
+	out.WriteString(text[last:])
+	return out.String()
 }
 
 // scrubB64 replaces each base64 run of text that holds core, the part of an

@@ -219,3 +219,69 @@ func TestKubeResolvedValuesNotEchoed(t *testing.T) {
 		}
 	}
 }
+
+// Short Secret values (a flag, a port) put back from base64 are taken out
+// of the response only where they stand whole, as a JSON string or as a
+// base64 payload: the rest of the response, markers in it included, stays
+// as the server sent it. A value under a key that names no secret isn't
+// taken out at all.
+func TestKubeShortResolvedValues(t *testing.T) {
+	w := strictKubeWorld(t, nil)
+	sec := map[string]string{"flag": "1", "on": "true", "port": "5432", "namespace": "default"}
+	data := map[string]string{}
+	for k, v := range sec {
+		data[k] = base64.StdEncoding.EncodeToString([]byte(v))
+	}
+	raw, _ := json.Marshal(map[string]any{"kind": "Secret", "apiVersion": "v1", "metadata": map[string]string{"name": "s"}, "data": data})
+	up := w.serve(true, jsonHandler(string(raw)))
+	_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/s"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Data map[string]string `json:"data"`
+	}
+	json.Unmarshal([]byte(got), &s)
+	w.store.Queue(store.Approval{Host: "k8s.test", Position: "body-base64"})
+	approve(t, w, "k8s.test")
+	tok := testkit.GitHub(611)
+	mk, _ := w.store.Register(tok, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "k8s.test"})
+	echo := `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"s","namespace":"default","resourceVersion":"15432","generation":1},"data":%s,"enabled":true,"note":"` + mk + `"}`
+	up2 := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Data map[string]string `json:"data"`
+		}
+		b, _ := io.ReadAll(r.Body)
+		json.Unmarshal(b, &in)
+		d, _ := json.Marshal(in.Data)
+		rw.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(rw, echo, d)
+	})
+	body, _ := json.Marshal(map[string]any{"kind": "Secret", "apiVersion": "v1", "metadata": map[string]string{"name": "s"}, "data": s.Data})
+	resp, got, err := w.do(http.MethodPut, endpoint("https", "k8s.test", up2, "/api/v1/namespaces/default/secrets/s"),
+		map[string]string{"Content-Type": "application/json"}, string(body))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v %s", resp, err, got)
+	}
+	var out struct {
+		APIVersion string            `json:"apiVersion"`
+		Enabled    bool              `json:"enabled"`
+		Note       string            `json:"note"`
+		Data       map[string]string `json:"data"`
+		Metadata   map[string]any    `json:"metadata"`
+	}
+	if err := json.Unmarshal([]byte(got), &out); err != nil {
+		t.Fatalf("not JSON: %v %s", err, got)
+	}
+	if out.APIVersion != "v1" || !out.Enabled || out.Note != mk || out.Metadata["resourceVersion"] != "15432" || out.Metadata["namespace"] != "default" {
+		t.Errorf("the response was changed around the values: %s", got)
+	}
+	for k, v := range sec {
+		if k == "namespace" {
+			continue
+		}
+		if out.Data[k] == base64.StdEncoding.EncodeToString([]byte(v)) {
+			t.Errorf("%s came back: %s", k, got)
+		}
+	}
+}
