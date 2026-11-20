@@ -1,0 +1,106 @@
+package egress
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
+)
+
+// approve approves every pending request to host.
+func approve(t *testing.T, w *world, host string) {
+	t.Helper()
+	for i := len(w.store.Pending()) - 1; i >= 0; i-- {
+		if w.store.Pending()[i].Host == host {
+			if err := w.store.Decide(i, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// A Secret read from the API server holds base64 of a marker; applied
+// back (kubectl get -o yaml | kubectl apply), the cluster must get the
+// real value, never the marker. The real value goes in a request body
+// only, only once the user approved that marker toward that host, and
+// base64 of a marker anywhere else in a request is sent as it is.
+func TestKubeBase64MarkerInRequestBody(t *testing.T) {
+	pw := "Pl41n-" + testkit.Entropy(16, 81)
+	real := base64.StdEncoding.EncodeToString([]byte(pw))
+	w, _ := strictWorld(t, kubePolicy)
+	up := w.serve(true, jsonHandler(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"type":"Opaque","data":{"pw":"`+real+`"}}`))
+	_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(got), &s); err != nil || s.Data["pw"] == "" || s.Data["pw"] == real {
+		t.Fatalf("read: %s (%v)", got, err)
+	}
+	inSandbox := s.Data["pw"]
+	dec, _ := base64.StdEncoding.DecodeString(inSandbox)
+	id := marker.FindAll(string(dec))[0].ID
+
+	body := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"data":{"pw":"` + inSandbox + `"}}`
+	apply := func() (*http.Response, string) {
+		t.Helper()
+		resp, reply, err := w.do(http.MethodPatch, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"),
+			map[string]string{"Content-Type": "application/merge-patch+json"}, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp, reply
+	}
+
+	// Not approved: refused, and queued for the user.
+	before := up.count()
+	if resp, reply := apply(); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unapproved: %d %s", resp.StatusCode, reply)
+	}
+	if up.count() != before {
+		t.Fatal("an unapproved base64 marker reached the cluster")
+	}
+	queued := false
+	for _, p := range w.store.Pending() {
+		queued = queued || (p.ID == id && p.Host == "k8s.test" && p.Position == "body")
+	}
+	if !queued {
+		t.Fatalf("no approval queued: %+v", w.store.Pending())
+	}
+
+	// Approved: the cluster gets the real value, in base64.
+	approve(t, w, "k8s.test")
+	if resp, reply := apply(); resp.StatusCode != 200 {
+		t.Fatalf("approved: %d %s", resp.StatusCode, reply)
+	}
+	if _, sent := up.last(t); !strings.Contains(sent, `"pw":"`+real+`"`) {
+		t.Errorf("the cluster got:\n%s\nwant the real data back", sent)
+	}
+	// Approved for the body to this host only.
+	before = up.count()
+	resp, _, _ := w.do(http.MethodPost, endpoint("https", "other.test", up, "/"), map[string]string{"Content-Type": "application/json"}, body)
+	if resp.StatusCode != http.StatusForbidden || up.count() != before {
+		t.Errorf("another host: %d", resp.StatusCode)
+	}
+
+	// Never in the URL, the query or a header, approved or not.
+	for _, pos := range []string{"url", "header", "auth"} {
+		w.store.Queue(store.Approval{ID: id, Host: "k8s.test", Position: pos})
+	}
+	approve(t, w, "k8s.test")
+	resp, _, err = w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/"+inSandbox+"?v="+inSandbox),
+		map[string]string{"X-Data": inSandbox, "Authorization": "Bearer " + inSandbox})
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	r, _ := up.last(t)
+	sent := r.URL.String() + " " + r.Header.Get("X-Data") + " " + r.Header.Get("Authorization")
+	testkit.AssertNoLeak(t, sent, "the URL and headers", pw, real)
+}
