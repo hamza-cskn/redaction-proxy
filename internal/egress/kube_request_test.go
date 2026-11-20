@@ -104,3 +104,42 @@ func TestKubeBase64MarkerInRequestBody(t *testing.T) {
 	sent := r.URL.String() + " " + r.Header.Get("X-Data") + " " + r.Header.Get("Authorization")
 	testkit.AssertNoLeak(t, sent, "the URL and headers", pw, real)
 }
+
+// kubectl apply --server-side sends YAML as application/apply-patch+yaml:
+// a text body, so an approved marker in it, in clear or in base64, is put
+// back like in any other text body.
+func TestKubeServerSideApplyBody(t *testing.T) {
+	w, _ := strictWorld(t, kubePolicy)
+	tok := testkit.GitHub(91)
+	pw := "Pl41n-" + testkit.Entropy(16, 92)
+	mk, _ := w.store.Register(tok, marker.Token, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	mk2, _ := w.store.Register(pw, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "k8s.test"})
+	for _, m := range []string{mk, mk2} {
+		w.store.Queue(store.Approval{ID: marker.FindAll(m)[0].ID, Host: "k8s.test", Position: "body"})
+	}
+	approve(t, w, "k8s.test")
+	up := w.serve(true, jsonHandler(`{"kind":"Status"}`))
+	b64 := base64.StdEncoding.EncodeToString([]byte(mk2))
+	body := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: api\nstringData:\n  token: " + mk + "\ndata:\n  pw: " + b64 + "\n"
+	resp, reply, err := w.do(http.MethodPatch, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/api?fieldManager=kubectl"),
+		map[string]string{"Content-Type": "application/apply-patch+yaml"}, body)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %s %v", resp.StatusCode, reply, err)
+	}
+	if _, got := up.last(t); !strings.Contains(got, "token: "+tok+"\n") || !strings.Contains(got, "pw: "+base64.StdEncoding.EncodeToString([]byte(pw))+"\n") {
+		t.Errorf("the API server got:\n%s", got)
+	}
+}
+
+// A +yaml response is still binary to the strict proxy: refused, as main
+// refuses it, not redacted as text.
+func TestKubeYAMLSuffixResponseStillRefused(t *testing.T) {
+	w, _ := strictWorld(t, kubePolicy)
+	up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+		rw.Header().Set("Content-Type", "application/apply-patch+yaml")
+		rw.Write([]byte("a: b\n"))
+	})
+	if resp, _, _ := w.get(endpoint("https", "k8s.test", up, "/x"), nil); resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("status %d, want the refusal", resp.StatusCode)
+	}
+}
