@@ -79,14 +79,18 @@ func kubeIndicated(b []byte, yaml bool) bool {
 
 // redactKubeSecrets redacts the Secrets in body, a JSON response or watch
 // event, and returns it encoded again; a body that holds none comes back as
-// it is. A body that names a Secret but isn't JSON is an error when json
-// says it should be; otherwise (a log line) it comes back as it is.
-func (h *handler) redactKubeSecrets(body []byte, json bool, o store.Origin) ([]byte, error) {
+// it is. A body that names a Secret but isn't one JSON document is searched
+// for the objects around its Secrets if it comes from a Kubernetes API host
+// (kube), and comes back as it is otherwise.
+func (h *handler) redactKubeSecrets(body []byte, kube bool, o store.Origin) ([]byte, error) {
 	if !kubeIndicated(body, false) {
 		return body, nil
 	}
 	v, err := jsontree.Parse(body)
 	if err != nil {
+		if !kube {
+			return body, nil // as on main: only an API server's text is searched
+		}
 		// Several JSON documents (a watch read whole) or text around one:
 		// each Secret by the object around it, or cut off.
 		return h.redactKubeInText(body, o)
