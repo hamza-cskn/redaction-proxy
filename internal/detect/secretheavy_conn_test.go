@@ -9,7 +9,7 @@ import (
 
 // A connection string in a secret file (.env) keeps its server, database
 // and options: a .NET program in the sandbox still reads where to connect,
-// and only the password or key is a marker. The whole value as one marker
+// and the password, key and user name are markers. The whole value as one marker
 // left nothing usable.
 func TestSecretHeavyConnectionStrings(t *testing.T) {
 	pw, key := "Ms-Aa1"+testkit.Entropy(20, 61), testkit.Entropy(40, 62)+"=="
@@ -19,7 +19,7 @@ func TestSecretHeavyConnectionStrings(t *testing.T) {
 		keep   []string
 	}{
 		{"MSSQL_CONNECTION=Server=mssql.test,1433;Database=master;User Id=sa;Password=" + pw + ";TrustServerCertificate=True\n",
-			pw, []string{"MSSQL_CONNECTION=Server=", ";Database=master;User Id=sa;Password=", ";TrustServerCertificate=True\n"}},
+			pw, []string{"MSSQL_CONNECTION=Server=", ";Database=master;User Id=", ";TrustServerCertificate=True\n"}},
 		{"ConnectionStrings__Main=\"Data Source=db;Initial Catalog=shop;Pwd='" + pw + "';\"\n",
 			pw, []string{"Data Source=db;Initial Catalog=shop;Pwd='", "';\"\n"}},
 		{"AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=" + key + ";EndpointSuffix=core.windows.net\n",
@@ -82,7 +82,7 @@ func TestSecretHeavyConnectionStringsWholeOtherwise(t *testing.T) {
 	// stays, the key goes.
 	for _, c := range []struct{ line, keep string }{
 		{"SERVICEBUS=Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=" + tok,
-			"Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey="},
+			"Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName="},
 		{"AZURE_STORAGE=BlobEndpoint=https://acct.blob.core.windows.net/;SharedAccessSignature=sv=2020-08-04&ss=b&sig=" + tok,
 			"BlobEndpoint=https://acct.blob.core.windows.net/;SharedAccessSignature="},
 	} {
@@ -106,5 +106,81 @@ func TestSecretHeavyConnectionStringsWholeOtherwise(t *testing.T) {
 	res, _ := redactFresh(t, Config{}, "DB=Server=db;Database=x;ApiClientId="+tok+"\n", ProfileSecretHeavy)
 	if strings.Contains(res.Text, tok) || !strings.Contains(res.Text, "Server=db;Database=x;ApiClientId=") {
 		t.Errorf("random value in a connection string: %q", res.Text)
+	}
+}
+
+// Inside a connection string only the values of location and option names
+// stay (connKeep), and only when they read strictly as what they claim:
+// every other value is redacted whatever its length, and a string that
+// doesn't parse cleanly is redacted whole, as main redacted every one.
+func TestSecretHeavyConnAllowlist(t *testing.T) {
+	tok, t15, t12 := testkit.Entropy(32, 71), testkit.Entropy(15, 72), testkit.Entropy(12, 73)
+	pw := "Pw-" + testkit.Entropy(9, 74)
+	slugPath := "jnr32-jfp51-hpr07-wrq47-kmg28"
+	for _, c := range []struct {
+		line string
+		gone []string // none of these may be left
+		keep []string
+	}{
+		{"DB_CONN=Server=db.example.com;Uid=sa;Password=ab;cd=efghij;Database=x",
+			[]string{"efghij", "Uid=sa", "Password=ab"}, []string{"Server=db.example.com;", ";Database=x"}},
+		{"ODBC_CONN=Driver={ODBC Driver 18 for SQL Server};Server=db.example.com;UID=sa;PWD={Sup3r;x=" + pw + "}",
+			[]string{"Sup3r", pw, "UID=sa"}, nil},
+		{"CONNECTION_STRING=Server=db.example.com;User Id=sa;Password=" + pw + ";Authorization=hunter2xyz",
+			[]string{"hunter2xyz", pw}, []string{"Server=db.example.com;"}},
+		{"CONNECTION_STRING=Server=db.example.com;User Id=sa;Password=" + pw + ";Pin=4921", []string{"4921", pw}, nil},
+		{"DB_DSN=host=db.example.com;user=app;password=" + pw + ";sslcert=" + t15, []string{t15, pw}, nil},
+		{"AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=" + tok + ";Sas=" + t15,
+			[]string{t15, tok}, []string{"DefaultEndpointsProtocol=https;AccountName=acct;AccountKey="}},
+		{"SESSION_STORE=host=cache;sid=" + t15 + ";csrf=" + tok, []string{t15, tok}, []string{"host=cache;"}},
+		{`DSN=Server=db\` + tok + ";Password=" + pw, []string{tok, pw}, nil},
+		{"DSN=Server=" + t15 + ";Password=" + pw, []string{t15, pw}, nil},
+		{"DSN=Server=tcp:" + t15 + ",1433;Password=" + pw, []string{t15, pw}, nil},
+		{"SERVICEBUS_CONN=Endpoint=sb://ns.servicebus.windows.net/" + slugPath + ";SharedAccessKey=" + tok,
+			[]string{slugPath, tok}, nil},
+		{"MY_SECRETS=host=db;a=hunter2xyz;apikey=x1", []string{"hunter2xyz", "apikey=x1"}, []string{"host=db;"}},
+		{"ODBC=Driver={ODBCDriver18forSQLServer};Server=db.example.com;UID=sa;XYZ={" + t12 + "}",
+			[]string{t12}, []string{"Driver={ODBCDriver18forSQLServer};Server=db.example.com;"}},
+		{"X=Server=db.example.com;Uid=sa;Pin=hunter2xyz;Password=zz9", []string{"hunter2xyz", "zz9"}, nil},
+		{"APPINSIGHTS_CONNECTION_STRING=InstrumentationKey=0f8fad5b-d9cb-469f-a165-70867728950e;IngestionEndpoint=https://westeurope-5.in.applicationinsights.azure.com/;ApplicationId=" + t15,
+			[]string{t15, "0f8fad5b"}, []string{"IngestionEndpoint=https://westeurope-5.in.applicationinsights.azure.com/;"}},
+		// Parse irregularities: the whole value goes.
+		{`DB_CONN=Server=db.example.com;Uid=sa;Password="ab;cd"ef;Database=x`, []string{"db.example.com", "ab;cd", "ef;"}, nil},
+		{"DB_CONN=Server=db.example.com;Uid=sa;Password='ab'cdefgh12;Database=x", []string{"db.example.com", "cdefgh12"}, nil},
+		{"DB_CONN=Server=db.example.com;PWD={ab;cd", []string{"db.example.com", "ab;cd"}, nil},
+		{"DB_CONN=Server=db.example.com;x=1;;" + tok, []string{"db.example.com", tok}, nil},
+		{"DB_CONN=Data Source=sa/hunter2xyz@db.example.com:1521/ORCL;Pooling=true", []string{"hunter2xyz"}, []string{";Pooling=true"}},
+		// What says where to connect stays when it reads as that.
+		{"DB_CONN=Data Source=db.example.com:1521/ORCL;Password=" + pw, []string{pw}, []string{"Data Source=db.example.com:1521/ORCL;"}},
+		{"DB=Server=tcp:myserver.database.windows.net,1433;Initial Catalog=app_db;Encrypt=True;Connection Timeout=30;Password=" + pw,
+			[]string{pw}, []string{"Server=tcp:myserver.database.windows.net,1433;Initial Catalog=app_db;Encrypt=True;Connection Timeout=30;"}},
+		{`DB=Data Source=db-prod-01.example.com\SQLEXPRESS;Password=` + pw, []string{pw}, []string{`Data Source=db-prod-01.example.com\SQLEXPRESS;`}},
+	} {
+		res, _ := redactFresh(t, Config{}, c.line+"\n", ProfileSecretHeavy)
+		for _, g := range c.gone {
+			if strings.Contains(res.Text, g) {
+				t.Errorf("%q: %q is left: %q", c.line, g, res.Text)
+			}
+		}
+		for _, k := range c.keep {
+			if !strings.Contains(res.Text, k) {
+				t.Errorf("%q: %q was redacted: %q", c.line, k, res.Text)
+			}
+		}
+	}
+	// A kept name holding a value that doesn't read as what it claims is redacted.
+	for _, w := range []string{"Server", "Data Source", "Host", "Address", "AccountName", "Database", "Initial Catalog", "Endpoint", "BlobEndpoint"} {
+		for _, v := range []string{t15, tok, "hunter2xyz", "8f3a9c2b7e1d4f6", "aaaabbbbccccddddeeee", "kx7-qz9-mw3-pv8-rt2",
+			"QW12-ER34-TY56-UI78", "abc123-def456-ghi789", "tcp:" + tok, tok + ",1433", `db\` + tok, "https://x.example.com/" + tok,
+			"https://u:hunter2xyz@x.example.com/", "https://x.example.com/a?sig=" + t12} {
+			line := "CONN=" + w + "=" + v + ";Uid=sa;Database=app\n"
+			if w == "Database" || w == "Initial Catalog" {
+				line = "CONN=Server=db;" + w + "=" + v + "\n"
+			}
+			res, _ := redactFresh(t, Config{}, line, ProfileSecretHeavy)
+			if strings.Contains(res.Text, v) {
+				t.Errorf("%q: the value is left: %q", line, res.Text)
+			}
+		}
 	}
 }
