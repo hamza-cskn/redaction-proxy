@@ -181,6 +181,8 @@ func bodyEscaping(contentType string, body []byte) escaping {
 		return escJSON
 	case mt == "application/x-www-form-urlencoded":
 		return escQuery
+	case strings.HasSuffix(mt, "+yaml"): // server-side apply's application/apply-patch+yaml
+		return escText
 	case isText(contentType, body[:min(len(body), 512)]):
 		return escText
 	}
