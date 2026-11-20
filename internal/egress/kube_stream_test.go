@@ -82,9 +82,9 @@ func mustLine(t *testing.T, br *bufio.Reader) string {
 	return l
 }
 
-// A Kubernetes watch (kubectl get -w, rollout status, wait) and a followed
-// log (kubectl logs -f) never end: each event or line goes on as it comes,
-// redacted, instead of waiting for the body to end.
+// A Kubernetes watch (kubectl get -w, rollout status, wait) never ends:
+// each event goes on as it comes, redacted, instead of waiting for the
+// body to end.
 func TestKubeStreamsGoOnAsTheyCome(t *testing.T) {
 	token := testkit.GitHub(77)
 	for _, tc := range []struct{ name, path, contentType, first string }{
@@ -92,10 +92,6 @@ func TestKubeStreamsGoOnAsTheyCome(t *testing.T) {
 			`{"type":"ADDED","object":{"kind":"Pod","metadata":{"name":"web-1","annotations":{"token":"` + token + `"}}}}` + "\n"},
 		{"watch by type alone", "/apis/apps/v1/deployments", "application/json;stream=watch",
 			`{"type":"MODIFIED","object":{"kind":"Deployment","metadata":{"name":"web","annotations":{"token":"` + token + `"}}}}` + "\n"},
-		{"followed log", "/api/v1/namespaces/default/pods/web-1/log?follow=true", "text/plain",
-			"2026-11-15T01:00:00Z starting with token " + token + "\n"},
-		{"followed log, bracketed", "/api/v1/namespaces/default/pods/web-1/log?follow=true", "text/plain",
-			"[INFO] {starting} with token " + token + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, _ := strictWorld(t, kubePolicy)
@@ -109,10 +105,12 @@ func TestKubeStreamsGoOnAsTheyCome(t *testing.T) {
 	}
 }
 
-// Only the API server's paths stream line by line: elsewhere a follow or
-// watch query doesn't turn whole-body redaction off.
+// Only the API server's watches stream line by line: elsewhere a follow or
+// watch query doesn't turn whole-body redaction off, and a followed pod log
+// is read whole and redacted whole, like any response.
 func TestKubeStreamOnlyOnAPIPaths(t *testing.T) {
-	for _, path := range []string{"/download?follow=true&watch=1", "/api/v1/export?follow=true"} {
+	for _, path := range []string{"/download?follow=true&watch=1", "/api/v1/export?follow=true",
+		"/api/v1/namespaces/default/pods/web/log?follow=true"} {
 		t.Run(path, func(t *testing.T) { wholeUntilEnd(t, path) })
 	}
 }
@@ -169,28 +167,6 @@ func TestKubeWatchEventsByStructure(t *testing.T) {
 	}
 }
 
-// A followed log holds a PEM block's lines back until the block ends, so a
-// key printed in a log never goes out a line at a time.
-func TestKubeFollowedLogPEM(t *testing.T) {
-	key := testkit.PrivateKey("", testkit.Entropy(64, 31)+"\n"+testkit.Entropy(64, 32))
-	w, _ := strictWorld(t, kubePolicy)
-	lines := []string{"starting\n"}
-	for _, l := range strings.Split(key, "\n") {
-		lines = append(lines, l+"\n")
-	}
-	lines = append(lines, "ready\n")
-	br := openStream(t, w, "/api/v1/namespaces/default/pods/web/log?follow=true", "text/plain", lines...)
-	var got strings.Builder
-	for {
-		l := mustLine(t, br)
-		got.WriteString(l)
-		if l == "ready\n" {
-			break
-		}
-	}
-	testkit.AssertNoLeak(t, got.String(), "followed log", testkit.Entropy(64, 31), testkit.Entropy(64, 32))
-}
-
 // The headers of a stream go out at once, before any event: a quiet watch
 // or log mustn't trip the client's response-header timeout.
 func TestKubeStreamHeadersAtOnce(t *testing.T) {
@@ -223,77 +199,4 @@ func TestKubeStreamHeadersAtOnce(t *testing.T) {
 		close(done)
 		t.Fatal("no headers while the watch had no event yet")
 	}
-}
-
-// A followed log is redacted line by line, with the lines before as
-// context: it hides whatever the same log hides when read whole.
-func TestKubeFollowedLogHidesWhatWholeHides(t *testing.T) {
-	sec := func(i uint64) string { return testkit.Entropy(24, 9500+i) }
-	tok := testkit.GitHub(9520)
-	wrapped := base64.StdEncoding.EncodeToString([]byte("token=" + tok + " and more text to wrap the line"))
-	bodies := []string{
-		"export GITHUB_TOKEN=" + tok + "\n",
-		"DB_PASSWORD=" + sec(1) + "\nnext\n",
-		"password:\n  " + sec(2) + "\n",
-		"{\n  \"password\":\n    \"" + sec(3) + "\"\n}\n",
-		"{\n  \"name\": \"DB_PASSWORD\",\n  \"value\": \"" + sec(4) + "\"\n}\n",
-		`{"level":"info","msg":"conn","dsn":"postgres://app:` + sec(5) + `@db.internal:5432/app"}` + "\n",
-		"Authorization: Bearer " + sec(6) + "\n",
-		testkit.PrivateKey("RSA", sec(7)+"\n"+sec(8)) + "\n",
-		wrapped[:40] + "\n" + wrapped[40:] + "\n",
-		"connecting with\napi_key = " + sec(9) + "\n",
-	}
-	for i, body := range bodies {
-		w, _ := strictWorld(t, kubePolicy)
-		up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
-			rw.Header().Set("Content-Type", "text/plain")
-			io.WriteString(rw, body)
-		})
-		_, whole, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/pods/web/log"), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w2, _ := strictWorld(t, kubePolicy)
-		up2 := w2.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
-			rw.Header().Set("Content-Type", "text/plain")
-			io.WriteString(rw, body)
-		})
-		_, lines, err := w2.get(endpoint("https", "k8s.test", up2, "/api/v1/namespaces/default/pods/web/log?follow=true"), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, s := range []string{tok, sec(1), sec(2), sec(3), sec(4), sec(5), sec(6), sec(7), sec(8), sec(9)} {
-			_, inWhole := testkit.FindLeak(whole, s)
-			_, inLines := testkit.FindLeak(lines, s)
-			if inLines && !inWhole {
-				t.Errorf("body %d: the followed log shows what the whole one hides:\nwhole: %q\nlines: %q", i, whole, lines)
-			}
-		}
-	}
-}
-
-// A known gap of streaming: a value shown bare before a later line teaches
-// it (DB_PASSWORD=…) has already gone out. Read whole, the taint sweep
-// redacts both; followed, the first line went before the value was known.
-func TestKubeFollowedLogLearnsTooLate(t *testing.T) {
-	pw := testkit.Entropy(20, 9530)
-	body := "retrying with " + pw + "\nmore\nDB_PASSWORD=" + pw + "\n"
-	get := func(path string) string {
-		w, _ := strictWorld(t, kubePolicy)
-		up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
-			rw.Header().Set("Content-Type", "text/plain")
-			io.WriteString(rw, body)
-		})
-		_, got, err := w.get(endpoint("https", "k8s.test", up, path), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got
-	}
-	if _, leaked := testkit.FindLeak(get("/api/v1/namespaces/default/pods/web/log"), pw); leaked {
-		t.Fatal("the whole log leaks too: the case tests nothing")
-	}
-	got := get("/api/v1/namespaces/default/pods/web/log?follow=true")
-	_, leaked := testkit.FindLeak(got, pw)
-	testkit.Check(t, testkit.Leak, !leaked, "the followed log shows a value learned only later: %q", got)
 }
