@@ -86,9 +86,6 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 	}
 	for i, en := range entries {
 		v := en.Value
-		if en.Unmatched {
-			continue // hidden where it was found, an ordinary word elsewhere
-		}
 		if len(v) < minKnownLen && !(en.Type == marker.Declared && len(v) >= 2) {
 			continue // declared entries are matched however short (D-64)
 		}
