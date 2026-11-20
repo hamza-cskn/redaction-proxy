@@ -47,6 +47,10 @@ type Project struct {
 	// DeclaredFile is the host path of a declared-secrets file (optional):
 	// the proxy reads it as a file secret, the sandbox never sees it.
 	DeclaredFile string
+	// KubeAPIHosts are the servers of the kubeconfigs the user mounts,
+	// read on the real side: the proxy streams their watches event by
+	// event. The sandbox can't add one.
+	KubeAPIHosts []string
 }
 
 // Fixed in-container layout.
@@ -222,6 +226,9 @@ func (p Project) Compose() ([]byte, error) {
 		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.UpstreamCA, Target: upCAMount, ReadOnly: true})
 	}
 
+	for _, h := range p.KubeAPIHosts {
+		proxy.Command = append(proxy.Command, "-kube-api-host="+h)
+	}
 	if p.DeclaredFile != "" {
 		secrets["declared_secrets"] = secret{File: p.DeclaredFile}
 		proxy.Secrets = append(proxy.Secrets, secretRef{"declared_secrets", "declared_secrets"})

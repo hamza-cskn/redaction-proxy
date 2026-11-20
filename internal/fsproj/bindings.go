@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/detect"
@@ -57,6 +58,20 @@ func inferBindings(real, text string) []binding {
 				h = u.Host
 			}
 			out = append(out, binding{m[2], strings.ToLower(h)})
+		}
+	}
+	return out
+}
+
+// KubeServers returns the hosts of a kubeconfig's clusters' servers, in
+// lower case and in order, each once.
+func KubeServers(text string) []string {
+	var out []string
+	for _, b := range kubeItems(text, "clusters") {
+		if u, err := url.Parse(kubeField(b, "server")); err == nil && u.Hostname() != "" {
+			if h := strings.ToLower(u.Hostname()); !slices.Contains(out, h) {
+				out = append(out, h)
+			}
 		}
 	}
 	return out

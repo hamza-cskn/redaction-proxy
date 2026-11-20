@@ -17,6 +17,8 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"redactproxy/internal/alarm"
@@ -61,6 +63,10 @@ type Config struct {
 	// container's trust stores.
 	CACertOut     string
 	UpstreamRoots *x509.CertPool // nil: the system roots
+	// KubeAPIHosts are the Kubernetes API servers of the kubeconfigs the
+	// user mounted, read on the real side by the launcher: their watches
+	// go on event by event, their large bodies are read whole.
+	KubeAPIHosts []string
 	// Unpack decodes git packs and archives, in a separate process in the
 	// binary (D-48); nil decodes in this process.
 	Unpack func(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error
@@ -271,7 +277,8 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 	var gw *gateway.Gateway
 	eg := egress.New(egress.Config{Policy: cfg.Policy, CA: authority, Engine: eng, Store: st,
 		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack, Strict: true, Alarms: bus,
-		Dial: func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
+		KubeAPI: func(host string) bool { return slices.Contains(cfg.KubeAPIHosts, strings.ToLower(host)) },
+		Dial:    func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
 		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
 		Never: cfg.Never})
