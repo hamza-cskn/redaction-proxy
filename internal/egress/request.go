@@ -12,6 +12,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 )
 
 // authHeaders carry credentials: markers there are in the auth position,
@@ -251,9 +252,9 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 // deRedactB64 puts real values back into the base64 runs of a request body
 // whose decoded text holds markers, such as a Kubernetes Secret's data as
 // the sandbox has it: decoded, each marker replaced, and encoded again as
-// the run was. Values go back only once the user approved base64 markers
-// in request bodies toward this host (rules.b64); otherwise the request is
-// refused and that approval queued.
+// the run was. Values go back only as approved (rules.b64): the host's own
+// values by the host's approval, any other by its own; otherwise the
+// request is refused and the approval queued.
 func (h *handler) deRedactB64(p *part) (string, *blocked) {
 	if p.esc == escNone || !detect.MayHoldB64Marker(p.text) {
 		return p.text, nil
@@ -273,11 +274,20 @@ func (h *handler) deRedactB64(p *part) (string, *blocked) {
 				h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
 				return "", &blocked{reason: "marker not issued in this container"}
 			}
-			v := h.rules.b64(e, h.d.Host)
+			// The host's own value: first learned from its responses (a
+			// value seen there only later keeps its first origin), or bound
+			// to it.
+			own := e.Source == store.SourceResponse && e.Ref == h.d.Host || h.e.cfg.Store.BoundHost(e.ID, h.d.Host)
+			v := h.rules.b64(e, h.d.Host, own)
 			h.logDecision("marker in request (base64)", m.ID, e.Type, PosBody, v)
 			if !v.allow {
-				// The approval asked for is the host's, not this marker's.
-				return "", &blocked{reason: v.reason, queue: v.queue, pos: PosBodyB64}
+				// The approval asked for is the host's for its own values,
+				// the marker's for any other.
+				id := m.ID
+				if own {
+					id = ""
+				}
+				return "", &blocked{reason: v.reason, queue: v.queue, id: id, pos: PosBodyB64}
 			}
 			if !e.Unmatched { // an ordinary word stays one in the response
 				h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: e.Marker()})

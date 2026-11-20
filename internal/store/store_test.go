@@ -231,3 +231,19 @@ func TestUnmatchedFlag(t *testing.T) {
 		t.Fatalf("an unmatched registration took a matched value back: %+v", e)
 	}
 }
+
+// A value's origin is that of its first registration: seen again in
+// another host's response, it doesn't become that host's value (an
+// approval scoped to a host's own values must not cover a value the
+// sandbox passed through it).
+func TestOriginKeptAcrossRegistrations(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.bin"), key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk, _ := s.Register("tok-value-1234567", marker.Token, Origin{Source: SourceFile, Ref: ".env"})
+	s.Register("tok-value-1234567", marker.Token, Origin{Source: SourceResponse, Ref: "k8s.example"})
+	if e, _ := s.Lookup(marker.FindAll(mk)[0].ID); e.Source != SourceFile || e.Ref != ".env" {
+		t.Errorf("origin changed: %+v", e)
+	}
+}

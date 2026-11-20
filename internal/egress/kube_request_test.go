@@ -285,3 +285,61 @@ func TestKubeShortResolvedValues(t *testing.T) {
 		}
 	}
 }
+
+// The host-wide approval covers only the host's own values: those learned
+// from its responses and those bound to it (a kubeconfig's credential).
+// Any other marker needs its own approval, even one the sandbox passed
+// through the host to make it look learned there.
+func TestKubeBase64ApprovalOnlyHostsOwn(t *testing.T) {
+	w := strictKubeWorld(t, nil)
+	env := "Pl41n-" + testkit.Entropy(16, 701)   // from .env
+	bound := "Pl41n-" + testkit.Entropy(16, 702) // a kubeconfig token for k8s.test
+	other := "Pl41n-" + testkit.Entropy(16, 703) // bound to another host
+	mkEnv, _ := w.store.Register(env, marker.Token, store.Origin{Source: store.SourceFile, Ref: ".env", InSandbox: false})
+	mkBound, _ := w.store.Register(bound, marker.Token, store.Origin{Source: store.SourceFile, Ref: "kubeconfig"})
+	w.store.Bind(marker.FindAll(mkBound)[0].ID, store.Binding{Host: "k8s.test", Position: "auth", Ref: "kubeconfig"})
+	mkOther, _ := w.store.Register(other, marker.Token, store.Origin{Source: store.SourceFile, Ref: "kubeconfig"})
+	w.store.Bind(marker.FindAll(mkOther)[0].ID, store.Binding{Host: "elsewhere.test", Position: "auth", Ref: "kubeconfig"})
+	w.store.Queue(store.Approval{Host: "k8s.test", Position: "body-base64"})
+	approve(t, w, "k8s.test")
+
+	// The laundering attempt: the .env token comes back in the host's own
+	// Secret, as if learned from it.
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		io.WriteString(rw, `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"x"},"data":{"t":"`+base64.StdEncoding.EncodeToString([]byte(env))+`"}}`)
+	})
+	if _, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/x"), nil); err != nil || strings.Contains(got, base64.StdEncoding.EncodeToString([]byte(env))) {
+		t.Fatalf("read: %v %s", err, got)
+	}
+	send := func(mk string) int {
+		body := `{"kind":"Secret","data":{"t":"` + base64.StdEncoding.EncodeToString([]byte(mk)) + `"}}`
+		resp, _, err := w.do(http.MethodPut, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/x"),
+			map[string]string{"Content-Type": "application/json"}, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	if st := send(mkBound); st != 200 {
+		t.Errorf("a credential bound to the host: %d", st)
+	}
+	for name, mk := range map[string]string{".env token passed through the host": mkEnv, "another host's credential": mkOther} {
+		if st := send(mk); st != http.StatusForbidden {
+			t.Errorf("%s resolved under the host's approval: %d", name, st)
+		}
+		id := marker.FindAll(mk)[0].ID
+		queued := false
+		for _, p := range w.store.Pending() {
+			queued = queued || (p.ID == id && p.Host == "k8s.test" && p.Position == "body-base64")
+		}
+		if !queued {
+			t.Errorf("%s: no approval of its own queued: %+v", name, w.store.Pending())
+		}
+	}
+	// Approved on its own, the .env token goes.
+	approve(t, w, "k8s.test")
+	if st := send(mkEnv); st != 200 {
+		t.Errorf("after its own approval: %d", st)
+	}
+}
