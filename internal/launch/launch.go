@@ -331,8 +331,7 @@ func (r *Running) Command(line string) string {
 		}
 		var b strings.Builder
 		for i, p := range ps {
-			fmt.Fprintf(&b, "%d: a %s value (from %s %s) to %s in the %s field, %d time(s): %s\n",
-				i, p.Type, p.Source, p.Rule, p.Host, p.Position, p.Count, p.Reason)
+			b.WriteString(describeApproval(i, p) + "\n")
 		}
 		return strings.TrimSpace(b.String())
 	case (f[0] == "approve" || f[0] == "deny") && len(f) == 2:
@@ -363,6 +362,17 @@ func (r *Running) Command(line string) string {
 		return "resumed"
 	}
 	return "commands: list, approve N, deny N, fp MARKER-ID, resume (Ctrl-C stops the sandbox)"
+}
+
+// describeApproval is the console line of pending request i. A host-wide
+// approval names no value: approving it lets base64 markers in request
+// bodies resolve toward the host.
+func describeApproval(i int, p store.Approval) string {
+	if p.ID == "" && p.Position == "body-base64" {
+		return fmt.Sprintf("%d: resolve base64 markers in request bodies to %s, %d time(s): %s", i, p.Host, p.Count, p.Reason)
+	}
+	return fmt.Sprintf("%d: a %s value (from %s %s) to %s in the %s field, %d time(s): %s",
+		i, p.Type, p.Source, p.Rule, p.Host, p.Position, p.Count, p.Reason)
 }
 
 // Describe is one line for the console.

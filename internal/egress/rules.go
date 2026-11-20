@@ -16,10 +16,14 @@ const (
 	PosHeader                 // any other header
 	PosURL                    // path and query
 	PosBody
+	// PosBodyB64 is no place a value sits but what one approval covers:
+	// base64 markers resolved in request bodies to a host, every marker at
+	// once (deRedactB64).
+	PosBodyB64
 )
 
 func (p Position) String() string {
-	return [...]string{"auth", "header", "url", "body"}[p]
+	return [...]string{"auth", "header", "url", "body", "body-base64"}[p]
 }
 
 // verdict is a rule's decision about one value in one position.
@@ -134,4 +138,21 @@ func (r *rules) real(e store.Entry, host string, pos Position) verdict {
 		return verdict{allow: true}
 	}
 	return verdict{queue: true, reason: "a repository secret may leave only to its own host and field"}
+}
+
+// b64 decides whether the marker for e, found inside base64 in a request
+// body, may resolve toward host. The user approves that per host, for every
+// marker at once (PosBodyB64); neither a binding nor the mode stands in for
+// the approval. Personal data never resolves, and a public-surface host
+// takes no value in a body.
+func (r *rules) b64(e store.Entry, host string) verdict {
+	switch {
+	case e.Type.Personal():
+		return verdict{reason: "personal data is never de-redacted"}
+	case r.policy.PublicSurface(host):
+		return verdict{reason: "public-surface host: markers are de-redacted in auth headers only"}
+	case !r.approved("", host, PosBodyB64):
+		return verdict{queue: true, reason: "base64 markers in request bodies resolve only toward a host the user approved"}
+	}
+	return verdict{allow: true, warn: true}
 }

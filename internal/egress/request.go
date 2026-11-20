@@ -251,9 +251,9 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 // deRedactB64 puts real values back into the base64 runs of a request body
 // whose decoded text holds markers, such as a Kubernetes Secret's data as
 // the sandbox has it: decoded, each marker replaced, and encoded again as
-// the run was. A value goes back only where the rules allow its marker and
-// the user approved it toward this host in a body; otherwise the request
-// is refused and the approval queued.
+// the run was. Values go back only once the user approved base64 markers
+// in request bodies toward this host (rules.b64); otherwise the request is
+// refused and that approval queued.
 func (h *handler) deRedactB64(p *part) (string, *blocked) {
 	if p.esc == escNone || !detect.MayHoldB64Marker(p.text) {
 		return p.text, nil
@@ -273,13 +273,11 @@ func (h *handler) deRedactB64(p *part) (string, *blocked) {
 				h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
 				return "", &blocked{reason: "marker not issued in this container"}
 			}
-			v := h.rules.marker(e, h.d.Host, PosBody)
-			if v.allow && !h.rules.approved(e.ID, h.d.Host, PosBody) {
-				v = verdict{queue: true, reason: "a marker in base64 resolves only where the user approved it"}
-			}
+			v := h.rules.b64(e, h.d.Host)
 			h.logDecision("marker in request (base64)", m.ID, e.Type, PosBody, v)
 			if !v.allow {
-				return "", &blocked{reason: v.reason, queue: v.queue, id: m.ID, pos: PosBody}
+				// The approval asked for is the host's, not this marker's.
+				return "", &blocked{reason: v.reason, queue: v.queue, pos: PosBodyB64}
 			}
 			db.WriteString(dec[dl:m.Start])
 			db.WriteString(e.Value)
