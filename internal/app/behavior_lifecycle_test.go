@@ -29,6 +29,16 @@ func served(addr string) bool {
 	return true
 }
 
+// closed reports whether a socket (a TCP listener or a packet conn) is
+// closed: only a closed one refuses a deadline.
+func closed(t *testing.T, s any) bool {
+	d, ok := s.(interface{ SetDeadline(time.Time) error })
+	if !ok {
+		t.Fatalf("%T has no deadline", s)
+	}
+	return d.SetDeadline(time.Now().Add(time.Hour)) != nil
+}
+
 // The proxy is one unit: when a part of it stops serving, all of it stops,
 // so the agent is never left with an LLM endpoint but no sinkhole or
 // gateway in front of the rest.
@@ -54,7 +64,10 @@ func TestBehaviorOneListenerDownStopsAll(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("the proxy went on without it")
 			}
-			if served(ls.LLM.Addr().String()) || served(ls.DNSTCP.Addr().String()) {
+			// The proxy's own sockets are closed. A dial to their
+			// addresses can't tell: another test may take a port as soon
+			// as it is free, and accept the dial.
+			if !closed(t, ls.LLM) || !closed(t, ls.DNSTCP) || !closed(t, ls.DNSUDP) {
 				t.Fatal("part of the proxy is still served")
 			}
 		})

@@ -223,6 +223,10 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	srv.Shutdown(shutdown)
+	// Shutdown closes only the listener Serve has begun with: when a
+	// part stops right away, Serve may not have, and Run would return
+	// with the LLM endpoint still open.
+	ls.LLM.Close()
 	if ls.DNSUDP != nil {
 		ls.DNSUDP.Close()
 	}
