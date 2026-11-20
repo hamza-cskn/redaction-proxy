@@ -333,7 +333,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := readBody(w, r, e.cfg.BodyLimit)
 	switch {
 	case errors.Is(err, errStacked):
-		h.reject(w, &blocked{reason: "request body in stacked encodings can't be scanned", real: true})
+		if e.cfg.Strict {
+			e.cfg.Alarms.Raise(alarm.Event{Face: "egress", Kind: "a request body in encodings that can't be scanned",
+				Dest: d.Host, Detail: "the request was not sent"})
+		}
+		h.refuse(w, http.StatusForbidden, "request body in stacked encodings can't be scanned")
 		return
 	case errors.Is(err, errEncoding):
 		h.refuse(w, http.StatusUnsupportedMediaType, "request body encoding can't be scanned")
