@@ -35,6 +35,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.Var(&sshKeys, "ssh-key", "an unencrypted SSH private key for the sandbox's ssh-agent socket (repeatable)")
 	fs.StringVar(&c.SSHKnownHosts, "ssh-known-hosts", "", "a known_hosts file for the sandbox's ssh: host keys go as they are, names scrubbed")
 	fs.StringVar(&c.UpstreamCA, "upstream-ca-file", "", "PEM certificates of private CAs for allowlisted hosts")
+	fs.StringVar(&c.DeclaredFile, "declared-file", "", "declared secrets (a JSON array of exact strings, as discover -out writes) for the proxy; the sandbox never sees the file")
 	fs.StringVar(&c.AllowedURL, "allowed-url", "", "an allowlisted HTTPS URL; the self-test checks which tools trust the CA with it")
 	if err := fs.Parse(args); err != nil {
 		return c, err
@@ -42,7 +43,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	if c.PolicyFile == "" {
 		return c, errors.New("launch: -policy-file is required")
 	}
-	for _, p := range []*string{&c.Workspace, &c.PolicyFile, &c.StateDir, &c.EnvFile, &c.UpstreamCA, &c.SSHKnownHosts} {
+	for _, p := range []*string{&c.Workspace, &c.PolicyFile, &c.StateDir, &c.EnvFile, &c.UpstreamCA, &c.SSHKnownHosts, &c.DeclaredFile} {
 		if *p != "" {
 			abs, err := filepath.Abs(*p)
 			if err != nil {

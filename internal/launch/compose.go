@@ -44,6 +44,9 @@ type Project struct {
 	// SSHKeys are host paths of private keys for the ssh-agent socket
 	// (§3.3): the proxy signs with them, the sandbox sees the socket only.
 	SSHKeys []string
+	// DeclaredFile is the host path of a declared-secrets file (optional):
+	// the proxy reads it as a file secret, the sandbox never sees it.
+	DeclaredFile string
 }
 
 // Fixed in-container layout.
@@ -219,6 +222,12 @@ func (p Project) Compose() ([]byte, error) {
 		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.UpstreamCA, Target: upCAMount, ReadOnly: true})
 	}
 
+	if p.DeclaredFile != "" {
+		secrets["declared_secrets"] = secret{File: p.DeclaredFile}
+		proxy.Secrets = append(proxy.Secrets, secretRef{"declared_secrets", "declared_secrets"})
+		proxy.Command = append(proxy.Command, "-declared-file=/run/secrets/declared_secrets")
+	}
+
 	env := map[string]string{
 		"HOME":                    sandboxHome,
 		"OPENCODE_CONFIG_CONTENT": p.OpenCode,
@@ -348,6 +357,9 @@ func (p Project) check() error {
 	}
 	if p.UpstreamCA != "" && !filepath.IsAbs(p.UpstreamCA) {
 		return errors.New("launch: the upstream CA must be an absolute path")
+	}
+	if p.DeclaredFile != "" && !filepath.IsAbs(p.DeclaredFile) {
+		return errors.New("launch: the declared-secrets file must be an absolute path")
 	}
 	for target, src := range p.Files {
 		inside := func(dir string) bool { return target == dir || strings.HasPrefix(target, dir+"/") }

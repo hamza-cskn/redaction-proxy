@@ -17,7 +17,7 @@ var completionFlags = map[string]string{
 		"-debug-vendor -ready-file -upstream-ca-file -host-listen -console-token-file -ui-password-file " +
 		"-sandbox-url -sandbox-password-file -host-workspace -workspace-real -projection",
 	"launch": "-workspace -policy-file -state-dir -proxy-image -sandbox-base -env-file -port -mount -ssh-key " +
-		"-ssh-known-hosts -upstream-ca-file -allowed-url",
+		"-ssh-known-hosts -upstream-ca-file -declared-file -allowed-url",
 	"reset":      "-workspace -state-dir",
 	"approvals":  "-store -store-key-file -container-id",
 	"discover":   "-workspace -kube-context -out",
