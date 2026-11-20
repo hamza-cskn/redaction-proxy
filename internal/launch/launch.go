@@ -27,6 +27,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/sshagent"
@@ -510,6 +511,23 @@ func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log
 			return sc, err
 		}
 		sc.vendorKeys[v.ID], sc.vendorMarkers[v.ID] = k, mk
+	}
+	// Declared values are secrets in the sandbox's copies too, as the
+	// proxy registers them when it starts (app.ParseDeclared, checked).
+	if cfg.DeclaredFile != "" {
+		b, err := os.ReadFile(cfg.DeclaredFile)
+		if err != nil {
+			return sc, err
+		}
+		values, _, err := app.ParseDeclared(b)
+		if err != nil {
+			return sc, fmt.Errorf("launch: the declared-secrets file: %w", err)
+		}
+		for _, v := range values {
+			if _, err := st.Register(v, marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"}); err != nil {
+				return sc, err
+			}
+		}
 	}
 	eng := detect.New(st, detect.Config{})
 	mounts := filepath.Join(cfg.StateDir, "mounts")
