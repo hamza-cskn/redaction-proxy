@@ -579,8 +579,10 @@ func connKeep(name, value string) bool {
 		return oneOf(value, "true", "false", "yes", "no", "mandatory", "optional", "strict")
 	case "trustservercertificate", "pooling", "multipleactiveresultsets", "integratedsecurity", "persistsecurityinfo":
 		return oneOf(value, "true", "false", "yes", "no", "sspi")
-	case "driver", "provider", "applicationname", "appname":
-		return len(value) <= 64 && plainWords(value)
+	case "driver":
+		return len(value) <= 64 && plainWords(value) && driverWordRE.MatchString(value)
+	case "provider", "applicationname", "appname":
+		return len(value) <= 64 && plainName(value, " -_.") && !passphrase(value)
 	case "defaultendpointsprotocol":
 		return oneOf(value, "http", "https")
 	case "endpointsuffix":
@@ -659,12 +661,14 @@ func wordLike(letters string) bool {
 	return true
 }
 
-// plainWords reports whether v, a driver's, provider's or application's
-// name, is words and version numbers: split at spaces, dots, "-" and "_",
-// and between words in camel case ({ODBC Driver 18 for SQL Server},
-// ODBCDriver18forSQLServer, Microsoft.ACE.OLEDB.12.0). Every word has two
-// letters or more and reads as one (wordLike); a number has up to four
-// digits.
+// driverWordRE is a word every ODBC driver's name has.
+var driverWordRE = re(`(?i)driver|odbc|sql|oledb|client|server|unicode|ansi`)
+
+// plainWords reports whether v, a driver's or a pair's name, is words and
+// version numbers: split at spaces, dots, "-" and "_", and between words
+// in camel case ({ODBC Driver 18 for SQL Server}, ODBCDriver18forSQLServer,
+// SharedAccessKeyName). Every word has two letters or more and reads as
+// one (wordLike); a number has up to four digits.
 func plainWords(v string) bool {
 	if v == "" {
 		return false
@@ -717,8 +721,8 @@ func hostname(h string) bool {
 	if h == "" || len(h) > 253 {
 		return false
 	}
-	if _, err := netip.ParseAddr(h); err == nil {
-		return true
+	if a, err := netip.ParseAddr(h); err == nil {
+		return a.Zone() == "" // a zone can be any text
 	}
 	mixed := 0
 	for _, l := range strings.Split(h, ".") {

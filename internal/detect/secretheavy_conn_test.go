@@ -170,10 +170,11 @@ func TestSecretHeavyConnAllowlist(t *testing.T) {
 		}
 	}
 	// A kept name holding a value that doesn't read as what it claims is redacted.
-	for _, w := range []string{"Server", "Data Source", "Host", "Address", "AccountName", "Database", "Initial Catalog", "Endpoint", "BlobEndpoint"} {
+	for _, w := range []string{"Server", "Data Source", "Host", "Address", "AccountName", "Database", "Initial Catalog", "Endpoint", "BlobEndpoint",
+		"Application Name", "AppName", "Provider", "Driver"} {
 		for _, v := range []string{t15, tok, "hunter2xyz", "8f3a9c2b7e1d4f6", "aaaabbbbccccddddeeee", "kx7-qz9-mw3-pv8-rt2",
 			"QW12-ER34-TY56-UI78", "abc123-def456-ghi789", "correct-horse-battery-staple", "tqoa-meix-ubzy-kaej-pofu", "tcp:" + tok, tok + ",1433", `db\` + tok, "https://x.example.com/" + tok,
-			"https://u:hunter2xyz@x.example.com/", "https://x.example.com/a?sig=" + t12} {
+			"https://u:hunter2xyz@x.example.com/", "https://x.example.com/a?sig=" + t12, "Tr0ub4dor", "Passw0rd", "Welcome123x", "::1%" + t12} {
 			line := "CONN=" + w + "=" + v + ";Uid=sa;Database=app\n"
 			if w == "Database" || w == "Initial Catalog" {
 				line = "CONN=Server=db;" + w + "=" + v + "\n"
