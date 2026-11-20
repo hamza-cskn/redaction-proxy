@@ -435,9 +435,12 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 // a finding keeps the parts of it outside them, without the separators at
 // their ends, so a value next to a marker is still redacted, with the type
 // it was found with. A part is registered like any value and then matched
-// everywhere, so a secret's part must look like one alone: a password
-// plausible, any other secret random (randomValue); "Bearer" or
-// "@cache:6379" next to a marker isn't taken.
+// everywhere, so of a secret's part only the words that look like a secret
+// alone are taken: random ones (randomValue), and of a password's part
+// strong ones (strongPassword). "production", "Bearer", "changeme1",
+// "# rotate monthly" or a command next to a marker would make egress
+// matching find them in ordinary traffic. Main dropped every finding that
+// touched a marker.
 func clipExempt(text string, fs []Finding, spans [][2]int) []Finding {
 	if len(spans) == 0 {
 		return fs
@@ -447,17 +450,41 @@ func clipExempt(text string, fs []Finding, spans [][2]int) []Finding {
 		parts := clipSpan(text, f.Start, f.End, spans)
 		cut := len(parts) != 1 || parts[0] != [2]int{f.Start, f.End}
 		for _, sp := range parts {
-			part := text[sp[0]:sp[1]]
-			if cut && secretType(f.Type) && !(f.Type == marker.Password && plausibleValue(part, true, f.Type)) && !randomValue(part) {
+			if !cut || !secretType(f.Type) {
+				g := f
+				g.Start, g.End = sp[0], sp[1]
+				out = append(out, g)
 				continue
 			}
-			g := f
-			g.Start, g.End = sp[0], sp[1]
-			out = append(out, g)
+			for i := sp[0]; i < sp[1]; {
+				for i < sp[1] && isSpace(text[i]) {
+					i++
+				}
+				j := i
+				for j < sp[1] && !isSpace(text[j]) {
+					j++
+				}
+				if w := text[i:j]; j > i && (randomValue(w) || f.Type == marker.Password && strongPassword(w)) {
+					g := f
+					g.Start, g.End = i, j
+					out = append(out, g)
+				}
+				i = j
+			}
 		}
 	}
 	return out
 }
+
+// strongPassword reports whether w reads as a chosen password on its own:
+// eight characters or more with lower and upper case letters and digits,
+// and no "/" (a path or URL). Plain words, hunter2xyz or changeme1 don't.
+func strongPassword(w string) bool {
+	return len(w) >= 8 && !strings.Contains(w, "/") && strings.ContainsAny(w, "abcdefghijklmnopqrstuvwxyz") &&
+		strings.ContainsAny(w, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") && strings.ContainsAny(w, "0123456789")
+}
+
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 
 // clipSpan returns the parts of text[start:end] outside spans. When spans
 // cut it, each part is trimmed of whitespace and separators, and a part

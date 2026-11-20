@@ -338,3 +338,61 @@ func TestKeyType(t *testing.T) {
 		}
 	}
 }
+
+// A part of a finding cut off by a marker is registered only when it looks
+// random on its own, word by word: an ordinary word, command or comment
+// next to a marker must not become a known value that egress matching
+// then finds in ordinary traffic. A random neighbour is still redacted.
+func TestClipExemptNeighbours(t *testing.T) {
+	sec, tok := testkit.GitHub(331), testkit.Entropy(24, 332)
+	for _, c := range []struct {
+		text  func(mk string) string
+		field string
+		keep  []string
+		gone  []string
+		heavy bool // gone only under the secret-heavy profile: main finds no value there by default either
+	}{
+		{text: func(mk string) string { return `{"password":"production ` + mk + `"}` }, keep: []string{"production"}},
+		{text: func(mk string) string { return "passwd: " + mk + " production" }, keep: []string{"production"}},
+		{text: func(mk string) string { return "PGPASSWORD=" + mk + " psql -h localhost -U admin production" }, keep: []string{"psql -h localhost -U admin production"}},
+		{text: func(mk string) string { return "DB_PASSWORD=" + mk + " # rotate monthly" }, keep: []string{"# rotate monthly"}},
+		{text: func(mk string) string { return "password=Bearer" + mk }, keep: []string{"Bearer"}},
+		{text: func(mk string) string { return mk + " production" }, field: "password", keep: []string{"production"}},
+		{text: func(mk string) string { return "password=" + mk + " " + tok }, gone: []string{tok}, heavy: true},
+		{text: func(mk string) string { return `{"password":"production ` + mk + " " + tok + `"}` }, keep: []string{"production"}, gone: []string{tok}},
+		{text: func(mk string) string { return mk + " " + tok }, field: "password", gone: []string{tok}},
+	} {
+		for _, p := range []Profile{ProfileSecretHeavy, ProfileDefault} {
+			eng, st := newEngine(t, Config{})
+			mk, err := st.Register(sec, marker.Token, store.Origin{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := c.text(mk)
+			var res Result
+			if c.field != "" {
+				res, err = eng.RedactField(c.field, text, p, store.Origin{})
+			} else {
+				res, err = eng.Redact(text, p, store.Origin{})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, k := range c.keep {
+				if !strings.Contains(res.Text, k) {
+					t.Errorf("%v %q: %q was redacted: %q", p, text, k, res.Text)
+				}
+			}
+			for _, g := range c.gone {
+				if strings.Contains(res.Text, g) && (!c.heavy || p == ProfileSecretHeavy) {
+					t.Errorf("%v %q: %q is left: %q", p, text, g, res.Text)
+				}
+			}
+			for _, w := range []string{"production", "localhost", "admin", "Bearer", "rotate monthly", "psql -h"} {
+				if hits := eng.KnownHits("the " + w + " thing"); len(hits) > 0 {
+					t.Errorf("%v %q: %q is a known value now", p, text, w)
+				}
+			}
+		}
+	}
+}
