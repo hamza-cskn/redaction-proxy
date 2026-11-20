@@ -3,7 +3,6 @@ package egress
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -52,7 +51,7 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		// Its headers go out at once, its lines as they come.
 		w.Header().Del("Content-Length")
 		w.WriteHeader(resp.StatusCode)
-		err = h.relayLines(w, br, o, isJSON(ct))
+		err = h.relayLines(w, br, o)
 	case isText(ct, head):
 		w.Header().Del("Content-Length") // redacting may change the length
 		w.WriteHeader(resp.StatusCode)
@@ -331,49 +330,31 @@ func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader) error {
 	}
 }
 
-// kubeStream reports whether a response is a Kubernetes stream that never
-// ends, from the API server's paths only, by what the server answered as
-// much as by what was asked: a watch (kubectl get -w, rollout status,
-// wait) is JSON marked stream=watch, or JSON to a watch request; a
-// followed log (kubectl logs -f) is plain text to a follow request for a
-// pod's log.
+// kubeStream reports whether a response is a Kubernetes watch, which never
+// ends (kubectl get -w, rollout status, wait): from the API server's paths
+// only, JSON marked stream=watch or JSON to a watch request.
 func kubeStream(contentType string, req *http.Request) bool {
 	if req == nil || (!strings.HasPrefix(req.URL.Path, "/api/") && !strings.HasPrefix(req.URL.Path, "/apis/")) {
 		return false
 	}
 	mt, params, err := mime.ParseMediaType(contentType)
-	if err != nil {
+	if err != nil || (mt != "application/json" && !strings.HasSuffix(mt, "+json")) {
 		return false
 	}
-	asked := func(k string) bool { v := req.URL.Query().Get(k); return v == "1" || v == "true" }
-	switch {
-	case mt == "text/plain":
-		return asked("follow") && strings.HasSuffix(req.URL.Path, "/log")
-	case mt == "application/json" || strings.HasSuffix(mt, "+json"):
-		return params["stream"] == "watch" || asked("watch")
-	}
-	return false
+	v := req.URL.Query().Get("watch")
+	return params["stream"] == "watch" || v == "1" || v == "true"
 }
 
-// lineContext is how much of the lines already passed on is kept as
-// context for the next.
-const lineContext = 256
-
-// relayLines redacts a stream of lines, such as a Kubernetes watch's events
-// or a followed log, line by line as each comes: a JSON line the way a
-// whole JSON body is, its keys as context and a Secret by its structure;
-// any other line with the lines before it as context. A PEM block is held
-// back until it ends. json: the stream says it is JSON, so a line that
-// names a Secret but isn't JSON cuts it off.
-func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Origin, isJSON bool) error {
+// relayLines redacts a watch's events as each comes, one per line, the way
+// a whole JSON body is redacted: its keys as context and a Secret by its
+// structure. A line that names a Secret but isn't JSON cuts the watch off.
+func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Origin) error {
 	e := h.e
 	flusher, _ := w.(http.Flusher)
 	if flusher != nil {
 		flusher.Flush()
 	}
 	var pending []byte
-	var before string // the raw lines already passed on, as context
-	checked := 0      // the size of pending when holdBack last parsed it
 	flushed := time.Now()
 	for {
 		chunk, rerr := r.ReadSlice('\n')
@@ -387,20 +368,13 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 		if rerr != nil && rerr != io.EOF {
 			return rerr
 		}
-		end := rerr == io.EOF
-		if len(pending) > 0 && (end || !holdBack(pending, &checked)) {
-			checked = 0
+		if len(pending) > 0 {
 			line := bytes.TrimSuffix(pending, []byte("\n"))
-			text, err := h.redactKubeSecrets(line, isJSON, o)
+			text, err := h.redactKubeSecrets(line, true, o)
 			if err != nil {
 				return err
 			}
-			var res detect.Result
-			if json.Valid(text) {
-				res, err = e.cfg.Engine.Redact(string(text), detect.ProfileDefault, o)
-			} else {
-				res, err = e.cfg.Engine.RedactAfter(before, string(text), detect.ProfileDefault, o)
-			}
+			res, err := e.cfg.Engine.Redact(string(text), detect.ProfileDefault, o)
 			if err != nil {
 				return err
 			}
@@ -414,9 +388,8 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 			if flusher != nil {
 				flusher.Flush()
 			}
-			before = lastBytes(before+string(pending), lineContext)
 			pending = pending[:0]
-			// A stream can last for hours: what it taught the store is kept.
+			// A watch can last for hours: what it taught the store is kept.
 			if time.Since(flushed) > 5*time.Second && e.cfg.Store != nil {
 				if err := e.cfg.Store.Flush(); err != nil {
 					e.cfg.Log.Error("marker store flush failed", "err", err)
@@ -424,48 +397,8 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 				flushed = time.Now()
 			}
 		}
-		if end {
+		if rerr == io.EOF {
 			return nil
 		}
 	}
-}
-
-// holdBack reports whether a block of lines must wait for more: inside a
-// PEM block, or inside a JSON document that has begun but not ended (one
-// pretty-printed in a log), which then goes whole, its keys as context, as
-// a body that is one JSON document does. A block that turns out not to be
-// JSON goes as text. checked keeps the cost of parsing a growing block in
-// bounds: past 16 KiB it is parsed again only once it has doubled.
-func holdBack(b []byte, checked *int) bool {
-	if openPEM(b) {
-		return true
-	}
-	t := bytes.TrimLeft(b, " \t\r\n")
-	if len(t) == 0 || (t[0] != '{' && t[0] != '[') {
-		return false
-	}
-	if len(b) > 16<<10 && len(b) < 2**checked {
-		return true
-	}
-	*checked = len(b)
-	var se *json.SyntaxError
-	return errors.As(json.Unmarshal(b, &json.RawMessage{}), &se) && se.Error() == "unexpected end of JSON input"
-}
-
-// openPEM reports whether b ends inside a PEM block.
-func openPEM(b []byte) bool {
-	i := bytes.LastIndex(b, []byte("-----BEGIN"))
-	return i >= 0 && !bytes.Contains(b[i:], []byte("-----END"))
-}
-
-// lastBytes is the end of s, at most n bytes, starting on a rune.
-func lastBytes(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	s = s[len(s)-n:]
-	for len(s) > 0 && !utf8.RuneStart(s[0]) {
-		s = s[1:]
-	}
-	return s
 }
