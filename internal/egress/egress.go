@@ -5,6 +5,7 @@
 package egress
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -156,23 +157,44 @@ var (
 	errMisdirected = errors.New("egress: server name differs from the name the client resolved")
 	errBlocked     = errors.New("egress: request blocked")
 	errEncoding    = errors.New("egress: unsupported content encoding")
+	errStacked     = errors.New("egress: stacked content encodings")
 )
 
-// readBody reads a request body, decoding gzip, up to limit bytes.
+// readBody reads a request body, decoding gzip, up to limit bytes. The
+// body is read to its end, so its trailer, if any, is in r.Trailer.
+// Codings are taken from every Content-Encoding line: a body in more than
+// one (after identity) isn't decoded whole, so it is refused, not sent on
+// with a layer unscanned. Spread over several lines, where only the first
+// used to be read, that is errStacked; a list on one line is errEncoding,
+// as any coding the scanner doesn't know.
 func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
-	var rd io.Reader = http.MaxBytesReader(w, r.Body, limit)
-	switch enc := strings.ToLower(r.Header.Get("Content-Encoding")); enc {
-	case "", "identity":
-	case "gzip", "x-gzip":
-		zr, err := gzip.NewReader(rd)
-		if err != nil {
-			return nil, err
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		return nil, err
+	}
+	var codings []string
+	for _, line := range r.Header.Values("Content-Encoding") {
+		for _, c := range strings.Split(line, ",") {
+			if c = strings.ToLower(strings.TrimSpace(c)); c != "" && c != "identity" {
+				codings = append(codings, c)
+			}
 		}
-		rd = zr
-	default:
+	}
+	switch {
+	case len(codings) == 0:
+		return raw, nil
+	case len(codings) > 1 && len(r.Header.Values("Content-Encoding")) > 1:
+		return nil, errStacked
+	case len(codings) > 1:
+		return nil, errEncoding
+	case codings[0] != "gzip" && codings[0] != "x-gzip":
 		return nil, errEncoding
 	}
-	b, err := io.ReadAll(io.LimitReader(rd, limit+1))
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(io.LimitReader(zr, limit+1))
 	if err == nil && int64(len(b)) > limit {
 		err = errors.New("egress: body too large")
 	}
@@ -248,6 +270,48 @@ type handler struct {
 	rules  *rules
 }
 
+// reject refuses a blocked request with 403: an alarm for a real value
+// (strict), a notice and an approval to queue for a marker.
+func (h *handler) reject(w http.ResponseWriter, blk *blocked) {
+	e, d := h.e, h.d
+	if e.cfg.Strict && blk.real {
+		e.cfg.Alarms.Raise(alarm.Event{Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: blk.id,
+			Dest: d.Host, Detail: "the request was not sent"})
+	} else if e.cfg.Strict && blk.queue {
+		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "egress", Kind: "a marker toward a destination it isn't bound to; approve it on the console to allow",
+			MarkerID: blk.id, Dest: d.Host, Detail: "field " + blk.pos.String()})
+	}
+	if blk.queue {
+		// The user decides on the console (§8); the agent doesn't wait.
+		e.cfg.Store.Queue(store.Approval{ID: blk.id, Host: d.Host, Position: blk.pos.String(), Reason: blk.reason})
+		if err := e.cfg.Store.Flush(); err != nil {
+			e.cfg.Log.Error("marker store flush failed", "err", err)
+		}
+	}
+	h.refuse(w, http.StatusForbidden, blk.reason)
+}
+
+// checkTrailer refuses a known value in a request trailer's names or
+// values. Strict: a secret-shaped name too, as in a header (prepare): HTTP
+// changes a name's case, so a value in one isn't matched as it was sent.
+func (h *handler) checkTrailer(r *http.Request) *blocked {
+	for k, vs := range r.Trailer {
+		if h.e.cfg.Strict {
+			for _, seg := range strings.Split(k, "-") {
+				if len(seg) > 20 {
+					return &blocked{reason: "a trailer name shaped like a secret", real: true, pos: PosHeader}
+				}
+			}
+		}
+		for _, s := range append([]string{k}, vs...) {
+			if hits := h.e.cfg.Engine.KnownHits(s); len(hits) > 0 {
+				return &blocked{reason: "a known value in a request trailer", real: true, id: hits[0].ID, pos: PosHeader}
+			}
+		}
+	}
+	return nil
+}
+
 // hopHeaders apply to one connection and are never forwarded.
 var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Connection", "Proxy-Authenticate",
 	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
@@ -268,6 +332,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := readBody(w, r, e.cfg.BodyLimit)
 	switch {
+	case errors.Is(err, errStacked):
+		h.reject(w, &blocked{reason: "request body in stacked encodings can't be scanned", real: true})
+		return
 	case errors.Is(err, errEncoding):
 		h.refuse(w, http.StatusUnsupportedMediaType, "request body encoding can't be scanned")
 		return
@@ -276,11 +343,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The trailer came with the body. It doesn't go on, but a known value
+	// in it is refused as one in a header is.
+	if blk := h.checkTrailer(r); blk != nil {
+		h.reject(w, blk)
+		return
+	}
+
 	out := r.Clone(r.Context())
 	out.RequestURI = ""
-	// The body goes on buffered, with a length. Trailers are never
-	// scanned, so they don't go on: a known value in one would leave in
-	// clear.
+	// The body goes on buffered, with a length, and without the trailer.
 	out.Trailer, out.TransferEncoding = nil, nil
 	for _, k := range hopHeaders {
 		out.Header.Del(k)
@@ -296,21 +368,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			b, blk = h.prepare(out, body)
 		}
 		if blk != nil {
-			if e.cfg.Strict && blk.real {
-				e.cfg.Alarms.Raise(alarm.Event{Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: blk.id,
-					Dest: d.Host, Detail: "the request was not sent"})
-			} else if e.cfg.Strict && blk.queue {
-				e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "egress", Kind: "a marker toward a destination it isn't bound to; approve it on the console to allow",
-					MarkerID: blk.id, Dest: d.Host, Detail: "field " + blk.pos.String()})
-			}
-			if blk.queue {
-				// The user decides on the console (§8); the agent doesn't wait.
-				e.cfg.Store.Queue(store.Approval{ID: blk.id, Host: d.Host, Position: blk.pos.String(), Reason: blk.reason})
-				if err := e.cfg.Store.Flush(); err != nil {
-					e.cfg.Log.Error("marker store flush failed", "err", err)
-				}
-			}
-			h.refuse(w, http.StatusForbidden, blk.reason)
+			h.reject(w, blk)
 			return nil, errBlocked
 		}
 		return b, nil
