@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -431,5 +432,30 @@ func TestConfigDeclaredFile(t *testing.T) {
 		if strings.Contains(err.Error(), "s3cr3t") {
 			t.Errorf("%s: the error shows the file's content: %v", name, err)
 		}
+	}
+}
+
+// A declared value is a secret from the start: the launcher's scrub of the
+// sandbox's environment and credential files knows it, not only the proxy
+// that starts after it.
+func TestScrubAllDeclared(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	declared := filepath.Join(dir, "declared.json")
+	os.WriteFile(declared, []byte(`["plainword-zebra"]`), 0o600)
+	env := filepath.Join(dir, "env")
+	os.WriteFile(env, []byte("GREETING=plainword-zebra\n"), 0o600)
+	netrc := filepath.Join(dir, "netrc")
+	os.WriteFile(netrc, []byte("note plainword-zebra\n"), 0o600)
+	cfg := Config{StateDir: state, EnvFile: env, DeclaredFile: declared, Mounts: map[string]string{"/home/sandbox/.note": netrc}}
+	sc, err := scrubAll(cfg, make([]byte, 32), "c", func(string) string { return "" }, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(sc.env, "\n"), "plainword-zebra") {
+		t.Errorf("declared value in the sandbox's environment: %q", sc.env)
+	}
+	b, _ := os.ReadFile(sc.files["/home/sandbox/.note"])
+	if strings.Contains(string(b), "plainword-zebra") {
+		t.Errorf("declared value in a credential file: %q", b)
 	}
 }
