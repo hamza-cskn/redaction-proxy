@@ -176,7 +176,20 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 		if err != nil {
 			return err
 		}
-		if len(buf) <= e.cfg.BufferLimit {
+		fits := len(buf) <= e.cfg.BufferLimit
+		if !fits && kubeSecretRE.Match(buf) {
+			// Secrets are redacted by their structure, which needs the
+			// whole body: past the text buffer, up to kubeSecretLimit.
+			more, err := io.ReadAll(io.LimitReader(r, int64(kubeSecretLimit-len(buf))+1))
+			if err != nil {
+				return err
+			}
+			if buf = append(buf, more...); len(buf) > kubeSecretLimit {
+				return errors.New("egress: Kubernetes Secrets too large to redact by their structure")
+			}
+			fits = true
+		}
+		if fits {
 			if buf, err = h.redactKubeSecrets(buf, isJSON(contentType), o); err != nil {
 				return err
 			}
@@ -202,6 +215,18 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 		}
 		return nil
 	}
+	// A Secret is never streamed as text: one that shows only past the
+	// buffer, or in a stream, cuts the response off before its data.
+	var seen []byte
+	secret := func(b []byte) bool {
+		seen = append(seen, b...)
+		hit := kubeSecretRE.Match(seen)
+		seen = append([]byte(nil), seen[max(0, len(seen)-128):]...)
+		return hit
+	}
+	if secret(buf) {
+		return errKubeSecretStream
+	}
 	if len(buf) > 0 {
 		t, err := s.Write(string(buf))
 		if err != nil || emit(t) != nil {
@@ -212,6 +237,9 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 	for {
 		n, rerr := r.Read(chunk)
 		if n > 0 {
+			if secret(chunk[:n]) {
+				return errKubeSecretStream
+			}
 			t, err := s.Write(string(chunk[:n]))
 			if err != nil {
 				return err
@@ -233,6 +261,12 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 	}
 	return emit(t)
 }
+
+// kubeSecretLimit bounds a body holding Kubernetes Secrets, buffered
+// whole past the text buffer to be redacted by its structure.
+const kubeSecretLimit = 64 << 20
+
+var errKubeSecretStream = errors.New("egress: a Kubernetes Secret in a streamed body")
 
 var errKnownValue = errors.New("egress: known value in response")
 
