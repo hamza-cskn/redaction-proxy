@@ -21,8 +21,9 @@ import (
 // in the sandbox can't read a release back.
 
 // kubeSecretRE finds a Kubernetes Secret, or a list of them, as the API
-// server writes it in JSON.
-var kubeSecretRE = regexp.MustCompile(`"kind"\s*:\s*"Secret(?:List)?"`)
+// server writes it in JSON, or inside a JSON string (the last applied
+// configuration of an object that carries only metadata).
+var kubeSecretRE = regexp.MustCompile(`\\?"kind\\?"\s*:\s*\\?"Secret(?:List)?\\?"`)
 
 // kubeYAMLSecretRE finds a Kubernetes Secret, or a list of them, in YAML,
 // as the API server writes it when asked: it isn't redacted by structure,
@@ -85,8 +86,24 @@ func (h *handler) kubeValue(v any, o store.Origin) (any, bool, error) {
 				}
 			}
 		}
+		// An object that carries only a Secret's metadata (a Table row of
+		// kubectl get secrets) still holds its data in the last applied
+		// configuration.
+		applied := false
+		if md := v.Object("metadata"); md != nil {
+			if ann := md.Object("annotations"); kubeSecretRE.MatchString(ann.String(lastApplied)) {
+				s, err := h.lastApplied(ann.String(lastApplied), o)
+				if err != nil {
+					return nil, false, err
+				}
+				v, applied = v.With("metadata", md.With("annotations", ann.With(lastApplied, s))), true
+			}
+		}
 		var out jsontree.Object
 		for i, m := range v {
+			if applied && m.Key == "metadata" {
+				continue // done above
+			}
 			nv, c, err := h.kubeValue(m.Value, o)
 			if err != nil {
 				return nil, false, err
@@ -99,7 +116,7 @@ func (h *handler) kubeValue(v any, o store.Origin) (any, bool, error) {
 			}
 		}
 		if out == nil {
-			return v, false, nil
+			return v, applied, nil
 		}
 		return out, true, nil
 	case jsontree.Array:

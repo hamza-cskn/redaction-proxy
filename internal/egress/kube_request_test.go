@@ -143,3 +143,19 @@ func TestKubeYAMLSuffixResponseStillRefused(t *testing.T) {
 		t.Errorf("status %d, want the refusal", resp.StatusCode)
 	}
 }
+
+// A binding to the body is not an approval: base64 of a marker resolves
+// only once the user approved it.
+func TestKubeBase64MarkerNeedsApprovalNotBinding(t *testing.T) {
+	w, _ := strictWorld(t, kubePolicy)
+	pw := "Pl41n-" + testkit.Entropy(16, 93)
+	mk, _ := w.store.Register(pw, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "k8s.test"})
+	w.store.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: "k8s.test", Position: "body", Ref: "test"})
+	up := w.serve(true, jsonHandler(`{"kind":"Status"}`))
+	body := `{"kind":"Secret","data":{"pw":"` + base64.StdEncoding.EncodeToString([]byte(mk)) + `"}}`
+	resp, _, err := w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets"),
+		map[string]string{"Content-Type": "application/json"}, body)
+	if err != nil || resp.StatusCode != http.StatusForbidden || up.count() != 0 {
+		t.Fatalf("bound, not approved: %v %v, %d upstream", resp.StatusCode, err, up.count())
+	}
+}
