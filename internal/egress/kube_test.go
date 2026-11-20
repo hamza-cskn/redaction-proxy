@@ -324,3 +324,38 @@ func TestKubeLateSecretOverBuffer(t *testing.T) {
 		})
 	}
 }
+
+// A Secret printed in a log, pretty or on one line, with lines around it,
+// is found in the text and redacted by its structure, its data or its last
+// applied configuration; a mention that names a Secret but isn't one keeps
+// the log as it is. One that can't be read as JSON cuts the log off.
+func TestKubeSecretInLogText(t *testing.T) {
+	weak := "letmein-2024"
+	weakB64 := base64.StdEncoding.EncodeToString([]byte(weak))
+	applied, _ := json.Marshal(`{"apiVersion":"v1","data":{"conn":"` + weakB64 + `"},"kind":"Secret"}`)
+	for _, tc := range []struct{ name, body string }{
+		{"pretty, lines after", "starting\n{\n  \"kind\": \"Secret\",\n  \"data\": {\n    \"conn\": \"" + weakB64 + "\"\n  }\n}\nnext line\nmore\n"},
+		{"one line in a log line", `2026-01-01 INFO got {"kind":"Secret","apiVersion":"v1","data":{"conn":"` + weakB64 + `"}} from cache` + "\n"},
+		{"metadata in a log line", `dump {"kind":"PartialObjectMetadata","metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":` + string(applied) + `}}} end` + "\n"},
+		{"broken", "got {\"kind\":\"Secret\",\"data\":{\"conn\":\"" + weakB64 + "\"\nnext\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := strictKubeWorld(t, nil)
+			up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+				rw.Header().Set("Content-Type", "text/plain")
+				io.WriteString(rw, tc.body)
+			})
+			_, got, _ := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/pods/web/log"), nil)
+			noKubeLeak(t, got, tc.name, weak)
+		})
+	}
+	w := strictKubeWorld(t, nil)
+	mention := `audit: {"kind":"Secret","name":"x"} and more` + "\n"
+	up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+		rw.Header().Set("Content-Type", "text/plain")
+		io.WriteString(rw, mention)
+	})
+	if _, got, err := w.get(endpoint("https", "k8s.test", up, "/log"), nil); err != nil || !strings.Contains(got, "and more") {
+		t.Errorf("a mention: %q %v", got, err)
+	}
+}
