@@ -359,3 +359,25 @@ func TestKubeSecretInLogText(t *testing.T) {
 		t.Errorf("a mention: %q %v", got, err)
 	}
 }
+
+// A watch read whole (from a host not named as an API server) is several
+// JSON events, no one JSON document: its Secrets are still redacted by
+// structure, event by event, and the rest passes. An object that merely
+// names the Secret kind (the API's resource list) comes back byte for byte.
+func TestKubeSecretsInJSONStreamReadWhole(t *testing.T) {
+	weak := "letmein-2024"
+	ev := `{"type":"ADDED","object":{"kind":"Secret","apiVersion":"v1","metadata":{"name":"a"},"data":{"pw":"` + base64.StdEncoding.EncodeToString([]byte(weak)) + `"}}}` + "\n"
+	w := strictKubeWorld(t, nil)
+	up := w.serve(true, jsonHandler(ev+ev))
+	_, got, err := w.get(endpoint("https", "other.test", up, "/api/v1/secrets?watch=1"), nil)
+	if err != nil || strings.Count(got, "\n") != 2 {
+		t.Fatalf("whole watch: %q %v", got, err)
+	}
+	noKubeLeak(t, got, "whole watch", weak)
+
+	list := "{\n  \"kind\": \"APIResourceList\",\n  \"resources\": [ {\"name\":\"secrets\",\"kind\":\"Secret\",\"verbs\":[\"get\"],\"u\":\"\\/\"} ]\n}\n"
+	up = w.serve(true, jsonHandler(list))
+	if _, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1"), nil); err != nil || got != list {
+		t.Errorf("resource list changed: %q %v", got, err)
+	}
+}
