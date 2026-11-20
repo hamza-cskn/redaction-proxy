@@ -149,6 +149,7 @@ func TestSecretHeavyConnAllowlist(t *testing.T) {
 		{"DB_CONN=Server=db.example.com;Uid=sa;Password='ab'cdefgh12;Database=x", []string{"db.example.com", "cdefgh12"}, nil},
 		{"DB_CONN=Server=db.example.com;PWD={ab;cd", []string{"db.example.com", "ab;cd"}, nil},
 		{"DB_CONN=Server=db.example.com;x=1;;" + tok, []string{"db.example.com", tok}, nil},
+		{"DB_CONN=Server=db.example.com;" + tok + "=1", []string{"db.example.com", tok}, nil},
 		{"DB_CONN=Data Source=sa/hunter2xyz@db.example.com:1521/ORCL;Pooling=true", []string{"hunter2xyz"}, []string{";Pooling=true"}},
 		// What says where to connect stays when it reads as that.
 		{"DB_CONN=Data Source=db.example.com:1521/ORCL;Password=" + pw, []string{pw}, []string{"Data Source=db.example.com:1521/ORCL;"}},
@@ -171,7 +172,7 @@ func TestSecretHeavyConnAllowlist(t *testing.T) {
 	// A kept name holding a value that doesn't read as what it claims is redacted.
 	for _, w := range []string{"Server", "Data Source", "Host", "Address", "AccountName", "Database", "Initial Catalog", "Endpoint", "BlobEndpoint"} {
 		for _, v := range []string{t15, tok, "hunter2xyz", "8f3a9c2b7e1d4f6", "aaaabbbbccccddddeeee", "kx7-qz9-mw3-pv8-rt2",
-			"QW12-ER34-TY56-UI78", "abc123-def456-ghi789", "tcp:" + tok, tok + ",1433", `db\` + tok, "https://x.example.com/" + tok,
+			"QW12-ER34-TY56-UI78", "abc123-def456-ghi789", "correct-horse-battery-staple", "tqoa-meix-ubzy-kaej-pofu", "tcp:" + tok, tok + ",1433", `db\` + tok, "https://x.example.com/" + tok,
 			"https://u:hunter2xyz@x.example.com/", "https://x.example.com/a?sig=" + t12} {
 			line := "CONN=" + w + "=" + v + ";Uid=sa;Database=app\n"
 			if w == "Database" || w == "Initial Catalog" {
