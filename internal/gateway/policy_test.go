@@ -150,7 +150,9 @@ func TestDefaultPolicyFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, host := range []string{"registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "index.crates.io", "services.gradle.org"} {
+	for _, host := range []string{"registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "index.crates.io", "services.gradle.org",
+		// Gradle's hosts redirect here: distributions and plugin artifacts.
+		"downloads.gradle.org", "plugins-artifacts.gradle.org"} {
 		if !p.Allowed(host, 443) {
 			t.Errorf("%s is not allowed", host)
 		}
