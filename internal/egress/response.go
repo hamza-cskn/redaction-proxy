@@ -147,6 +147,12 @@ func isText(contentType string, head []byte) bool {
 	return false
 }
 
+// isJSON reports whether a body's type says it is JSON.
+func isJSON(contentType string) bool {
+	mt, _, _ := mime.ParseMediaType(contentType)
+	return mt == "application/json" || strings.HasSuffix(mt, "+json")
+}
+
 // trimPartialRune drops a rune cut off at the end of a peeked prefix.
 func trimPartialRune(b []byte) []byte {
 	for i := 0; i < utf8.UTFMax && len(b) > 0; i++ {
@@ -171,6 +177,9 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return err
 		}
 		if len(buf) <= e.cfg.BufferLimit {
+			if buf, err = h.redactKubeSecrets(buf, isJSON(contentType), o); err != nil {
+				return err
+			}
 			res, err := e.cfg.Engine.Redact(string(buf), detect.ProfileDefault, o)
 			if err != nil {
 				return err
