@@ -110,6 +110,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if ls.Gateway != nil && (cfg.Policy == nil || cfg.OrigDst == nil || cfg.Resolve == nil || cfg.Dial == nil || cfg.CAPath == "") {
 		return errors.New("app: the gateway needs a policy, a CA path, OrigDst, Resolve and Dial")
 	}
+	if ls.Host != nil && cfg.ConsoleToken == "" {
+		return errors.New("app: the host listener needs a console token")
+	}
 	var keys *sshagent.Agent
 	if ls.SSHAgent != nil {
 		var err error
@@ -176,49 +179,51 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if ls.DNSTCP != nil {
 		go func() { errc <- names.ServeTCP(ls.DNSTCP) }()
 	}
-	if ls.Gateway != nil {
-		gw, err := startGateway(cfg, st, eng, names, bus, known)
-		if err != nil {
-			return err
-		}
-		go func() { errc <- gw.Serve(ls.Gateway) }()
-		cfg.Log.Info("gateway listening", "addr", ls.Gateway.Addr().String(), "mode", string(cfg.Policy.Mode))
-	}
-	if keys != nil {
-		go func() { errc <- keys.Serve(ls.SSHAgent) }()
-		cfg.Log.Info("ssh-agent socket listening", "path", ls.SSHAgent.Addr().String(), "keys", len(cfg.SSHKeys))
-	}
-	if files != nil {
-		go files.Run(ctx)
-	}
 	var host *http.Server
-	if ls.Host != nil {
-		if cfg.ConsoleToken == "" {
-			return errors.New("app: the host listener needs a console token")
+	var gerr error
+	if ls.Gateway != nil {
+		var gw *gateway.Gateway
+		if gw, gerr = startGateway(cfg, st, eng, names, bus, known); gerr == nil {
+			go func() { errc <- gw.Serve(ls.Gateway) }()
+			cfg.Log.Info("gateway listening", "addr", ls.Gateway.Addr().String(), "mode", string(cfg.Policy.Mode))
 		}
-		cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st}
-		mux := http.NewServeMux()
-		mux.Handle(console.Prefix, cons)
-		if cfg.UI != nil {
-			mux.Handle("/", uiface.New(uiface.Config{Sandbox: cfg.UI.Sandbox, SandboxPassword: cfg.UI.SandboxPassword,
-				Password: cfg.UI.Password, HostWorkspace: cfg.UI.HostWorkspace, Engine: eng, Store: st, Alarms: bus,
-				Log: cfg.Log, Client: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Minute}}}))
-		} else {
-			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-				http.Error(w, "redaction proxy: the UI face is not available", http.StatusServiceUnavailable)
-			})
+	}
+	if gerr != nil {
+		// The LLM endpoint and the sinkhole serve already: they are shut
+		// down below, as when a part stops.
+		err = gerr
+	} else {
+		if keys != nil {
+			go func() { errc <- keys.Serve(ls.SSHAgent) }()
+			cfg.Log.Info("ssh-agent socket listening", "path", ls.SSHAgent.Addr().String(), "keys", len(cfg.SSHKeys))
 		}
-		host = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-		go func() { errc <- host.Serve(ls.Host) }()
-		cfg.Log.Info("host listener serving", "addr", ls.Host.Addr().String())
-	}
-	if cfg.Ready != nil {
-		cfg.Ready()
-	}
-
-	select {
-	case err = <-errc:
-	case <-ctx.Done():
+		if files != nil {
+			go files.Run(ctx)
+		}
+		if ls.Host != nil {
+			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st}
+			mux := http.NewServeMux()
+			mux.Handle(console.Prefix, cons)
+			if cfg.UI != nil {
+				mux.Handle("/", uiface.New(uiface.Config{Sandbox: cfg.UI.Sandbox, SandboxPassword: cfg.UI.SandboxPassword,
+					Password: cfg.UI.Password, HostWorkspace: cfg.UI.HostWorkspace, Engine: eng, Store: st, Alarms: bus,
+					Log: cfg.Log, Client: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Minute}}}))
+			} else {
+				mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+					http.Error(w, "redaction proxy: the UI face is not available", http.StatusServiceUnavailable)
+				})
+			}
+			host = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+			go func() { errc <- host.Serve(ls.Host) }()
+			cfg.Log.Info("host listener serving", "addr", ls.Host.Addr().String())
+		}
+		if cfg.Ready != nil {
+			cfg.Ready()
+		}
+		select {
+		case err = <-errc:
+		case <-ctx.Done():
+		}
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
