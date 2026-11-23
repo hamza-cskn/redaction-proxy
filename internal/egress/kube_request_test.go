@@ -469,3 +469,48 @@ func TestKubePutBackResponseNotStreamed(t *testing.T) {
 		}
 	}
 }
+
+// A plain marker put back into a body leaves nothing for the response
+// sweep to look for, so an event stream answering it streams as on main.
+func TestPlainPutBackStillStreams(t *testing.T) {
+	w := strictKubeWorld(t, nil)
+	W := "Zq" + testkit.Entropy(10, 3)
+	mW, _ := w.store.Register(W, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "k8s.test"})
+	w.store.Queue(store.Approval{ID: marker.FindAll(mW)[0].ID, Host: "k8s.test", Position: "body"})
+	approve(t, w, "k8s.test")
+	done := make(chan struct{})
+	up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+		rw.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(rw, "data: "+strings.Repeat("hello ", 120)+"\n\n") // past the peek and the hold
+		rw.(http.Flusher).Flush()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	})
+	req, _ := http.NewRequest(http.MethodPost, endpoint("https", "k8s.test", up, "/v1/stream"), strings.NewReader(`{"q":"`+mW+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	got := make(chan int, 1)
+	go func() {
+		resp, err := w.client.Do(req)
+		if err != nil {
+			got <- 0
+			return
+		}
+		defer resp.Body.Close()
+		n, _ := resp.Body.Read(make([]byte, 64))
+		got <- n
+	}()
+	select {
+	case n := <-got:
+		if n == 0 {
+			t.Error("no event")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the event stream was held until it ended")
+	}
+	close(done)
+	if _, sent := up.last(t); !strings.Contains(sent, W) {
+		t.Errorf("not put back: %s", sent)
+	}
+}

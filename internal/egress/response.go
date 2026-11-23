@@ -40,7 +40,7 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	}
 	br := bufio.NewReaderSize(resp.Body, 4096)
 	ct := resp.Header.Get("Content-Type")
-	lines := h.kubeAPI() && kubeStream(ct, resp.Request) && !h.putBack
+	lines := h.kubeAPI() && kubeStream(ct, resp.Request) && len(h.resolved) == 0
 	var head []byte
 	if !lines {
 		// A stream that never ends may never fill the peek.
@@ -185,10 +185,11 @@ func trimPartialRune(b []byte) []byte {
 // JSON keys give context (D-59), otherwise as a stream.
 func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, contentType string) error {
 	e := h.e
-	// A response to a request that had values put back isn't streamed,
-	// event streams included: it is read whole, up to kubeSecretLimit, and
-	// swept for them whole; past the limit it is cut off.
-	streaming := strings.HasPrefix(contentType, "text/event-stream") && !h.putBack
+	// A response the sweep looks for values in (h.resolved) isn't
+	// streamed, event streams included: it is read whole, up to
+	// kubeSecretLimit, and swept whole; past the limit it is cut off.
+	sweep := len(h.resolved) > 0
+	streaming := strings.HasPrefix(contentType, "text/event-stream") && !sweep
 	yaml := isYAML(contentType)
 	kube := h.kubeAPI()
 	buf := make([]byte, 0, 32<<10)
@@ -199,7 +200,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return err
 		}
 		fits := len(buf) <= e.cfg.BufferLimit
-		if !fits && h.putBack {
+		if !fits && sweep {
 			more, err := io.ReadAll(io.LimitReader(r, int64(kubeSecretLimit-len(buf))+1))
 			if err != nil {
 				return err
