@@ -583,6 +583,16 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		}
 		// A credential that names its destination is bound to it (§6).
 		fsproj.BindCredentials(st, eng, target, string(real))
+		// A stand-in goes unasked only where this file binds the real key.
+		for _, sd := range placed {
+			sd.Hosts = nil
+			for _, bd := range st.Bindings(sd.Key) {
+				if bd.Ref == target && bd.Position == "auth" && !slices.Contains(sd.Hosts, bd.Host) {
+					sd.Hosts = append(sd.Hosts, bd.Host)
+				}
+			}
+			st.AddStandin(sd)
+		}
 		if isKubeconfig(real) {
 			var cas []string
 			var dropped int

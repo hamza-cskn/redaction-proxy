@@ -71,6 +71,17 @@ func standinWorld(t *testing.T, real pki, tweak func(*Config)) (*world, string, 
 	return w, keyID, pair
 }
 
+// bindStandin binds the stand-in for the key with marker ID keyID to host,
+// as the launcher does from the mounted file's own context.
+func bindStandin(w *world, keyID, host string) {
+	for _, sd := range w.store.Standins() {
+		if sd.Key == keyID {
+			sd.Hosts = append(sd.Hosts, host)
+			w.store.AddStandin(sd)
+		}
+	}
+}
+
 // mtlsServer requires a client certificate from one of clientCAs and
 // answers with the name in the one it got.
 func (w *world) mtlsServer(clientCAs *x509.CertPool) *upstream {
@@ -122,7 +133,7 @@ const realUser = `"user":"cluster-admin"`
 func TestClientCertificateBound(t *testing.T) {
 	real := newPKI(t, "kubernetes", "cluster-admin")
 	w, keyID, standin := standinWorld(t, real, nil)
-	w.store.Bind(keyID, store.Binding{Host: "k8s.test", Position: "auth", Ref: "/home/sandbox/.kube/config"})
+	bindStandin(w, keyID, "k8s.test")
 	up := w.mtlsServer(real.pool)
 	code, body := status(t, w.as(&standin), endpoint("https", "k8s.test", up, "/api"))
 	if code != 200 || !strings.Contains(body, realUser) {
@@ -142,7 +153,10 @@ func TestClientCertificateApproval(t *testing.T) {
 	real := newPKI(t, "kubernetes", "cluster-admin")
 	bus := alarm.New(alarm.Config{})
 	w, keyID, standin := standinWorld(t, real, func(c *Config) { c.Strict, c.Alarms = true, bus })
-	w.store.Bind(keyID, store.Binding{Host: "k8s.test", Position: "auth"})
+	bindStandin(w, keyID, "k8s.test")
+	// A binding of the key elsewhere, as a kubeconfig the sandbox wrote in
+	// the workspace would make, is no binding of the stand-in.
+	w.store.Bind(keyID, store.Binding{Host: "other.test", Position: "auth", Ref: "/workspace/kubeconfig"})
 	up := w.mtlsServer(real.pool)
 	url := endpoint("https", "other.test", up, "/api")
 
@@ -190,7 +204,7 @@ func TestClientCertificateWithheld(t *testing.T) {
 	real := newPKI(t, "kubernetes", "cluster-admin")
 	bound := func(t *testing.T) (*world, tls.Certificate) {
 		w, keyID, standin := standinWorld(t, real, nil)
-		w.store.Bind(keyID, store.Binding{Host: "k8s.test", Position: "auth"})
+		bindStandin(w, keyID, "k8s.test")
 		return w, standin
 	}
 	presented := func(t *testing.T, w *world, c *tls.Certificate, up *upstream) {
