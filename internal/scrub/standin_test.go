@@ -140,7 +140,7 @@ func TestFileStandins(t *testing.T) {
 	if !ok || sdn.Key != keyID || sdn.CertPEM != string(gotCert) || sdn.KeyPEM != string(gotKey) {
 		t.Errorf("stand-in not recorded: %+v %v", sdn, ok)
 	}
-	if len(placed) != 1 || placed[0] != sdn {
+	if len(placed) != 1 || placed[0].Cert != sdn.Cert || placed[0].KeyPEM != sdn.KeyPEM {
 		t.Errorf("placed %+v, want the one recorded", placed)
 	}
 	if standin.Subject.CommonName != marker.Format(marker.Certificate, certID) {

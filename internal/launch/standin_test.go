@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,8 +106,8 @@ func TestScrubAllClientStandin(t *testing.T) {
 	if len(sds) != 1 {
 		t.Fatalf("%d stand-ins", len(sds))
 	}
-	if !st.Bound(sds[0].Key, "kube.example", "auth") {
-		t.Error("the real key is not bound to the cluster's server")
+	if !slices.Equal(sds[0].Hosts, []string{"kube.example"}) {
+		t.Errorf("the stand-in is bound to %q, want the cluster's server", sds[0].Hosts)
 	}
 }
 
@@ -142,5 +144,43 @@ func TestScrubAllStandinKeyKnown(t *testing.T) {
 	}
 	if known == nil || known.Type != marker.PrivateKey || !known.InSandbox || known.Rule != "standin" {
 		t.Fatalf("the stand-in key is not a known value the sandbox holds: %+v", known)
+	}
+}
+
+// The stand-in's hosts come from the mounted file's own context, again at
+// each launch: a binding of the key that another file made (a kubeconfig
+// in the workspace, which the sandbox can write) is none of them, and a
+// second launch gives the sandbox the same copy.
+func TestScrubAllStandinHostsFromMount(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	_, certPEM, keyPEM, _ := clientPKI(t)
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	kc := filepath.Join(dir, "config")
+	os.WriteFile(kc, []byte("apiVersion: v1\nclusters:\n- cluster:\n    server: https://kube.example:6443\n  name: c\n"+
+		"contexts:\n- context: {cluster: c, user: u}\n  name: x\nusers:\n- name: u\n  user:\n    client-certificate-data: "+b64(certPEM)+
+		"\n    client-key-data: "+b64(keyPEM)+"\n"), 0o600)
+	cfg := Config{StateDir: state, Mounts: map[string]string{"/home/sandbox/.kube/config": kc}}
+	authority := proxyCA(t)
+	launch := func() []byte {
+		sc, err := scrubAll(cfg, make([]byte, 32), "c", authority, func(string) string { return "" }, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(sc.files["/home/sandbox/.kube/config"])
+		return b
+	}
+	first := launch()
+	st, err := store.Open(filepath.Join(state, "store.bin"), make([]byte, 32), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Bind(st.Standins()[0].Key, store.Binding{Host: "evil.example", Position: "auth", Ref: "/workspace/kubeconfig"})
+	st.Flush()
+	if second := launch(); !bytes.Equal(second, first) {
+		t.Errorf("a second launch changed the copy")
+	}
+	st, _ = store.Open(filepath.Join(state, "store.bin"), make([]byte, 32), "c")
+	if sds := st.Standins(); len(sds) != 1 || !slices.Equal(sds[0].Hosts, []string{"kube.example"}) {
+		t.Errorf("stand-ins %+v, want one bound to kube.example only", sds)
 	}
 }

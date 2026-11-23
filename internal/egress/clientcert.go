@@ -16,10 +16,10 @@ import (
 // place of a real client certificate and its key from a credential file
 // the user mounted. A client presents the stand-in to the proxy, which
 // presents the real pair upstream, when the server asks for a certificate
-// from the real one's issuer, and only toward the host the real key is
-// bound to (the server of its kubeconfig context) or one the user approved
-// for it on the console. The real key signs inside the proxy's own
-// handshake, which a server can't replay elsewhere.
+// from the real one's issuer, and only toward a host the mounted file binds
+// the real key to (the server of its kubeconfig context; Standin.Hosts) or
+// one the user approved for it on the console. The real key signs inside
+// the proxy's own handshake, which a server can't replay elsewhere.
 
 // PosClientCert is the position of an approval to present a client
 // certificate: an approval of the key in any other field doesn't count.
@@ -67,7 +67,7 @@ func (e *Egress) clientCert(sd *store.Standin, d gateway.Destination) func(*tls.
 		if sd == nil {
 			return none, nil
 		}
-		if !e.cfg.Store.Bound(sd.Key, d.Host, "auth") && !e.cfg.Store.Approved(sd.Key, d.Host, PosClientCert) {
+		if !slices.Contains(sd.Hosts, d.Host) && !e.cfg.Store.Approved(sd.Key, d.Host, PosClientCert) {
 			const reason = "a client certificate goes only to the host its key is bound to"
 			e.cfg.Log.Warn("client certificate withheld", "reason", reason, "host_sha256", hashed(d.Host))
 			if e.cfg.Strict {

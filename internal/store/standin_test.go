@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/base64"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -18,7 +19,7 @@ func TestStandinPersists(t *testing.T) {
 		t.Fatal("a stand-in in an empty store")
 	}
 	s.AddStandin(Standin{Cert: "cert1", Key: "key1", CertPEM: "c-old", KeyPEM: "k-old"})
-	s.AddStandin(Standin{Cert: "cert1", Key: "key1", CertPEM: "c", KeyPEM: "k"})
+	s.AddStandin(Standin{Cert: "cert1", Key: "key1", CertPEM: "c", KeyPEM: "k", Hosts: []string{"h"}})
 	s.AddStandin(Standin{Cert: "cert2", Key: "key2", CertPEM: "c2", KeyPEM: "k2"})
 	if err := s.Flush(); err != nil {
 		t.Fatal(err)
@@ -28,7 +29,7 @@ func TestStandinPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, ok := r.Standin("cert1")
-	if want := (Standin{Cert: "cert1", Key: "key1", CertPEM: "c", KeyPEM: "k"}); !ok || got != want {
+	if want := (Standin{Cert: "cert1", Key: "key1", CertPEM: "c", KeyPEM: "k", Hosts: []string{"h"}}); !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("after a reload: %+v %v, want %+v", got, ok, want)
 	}
 	if n := len(r.Standins()); n != 2 {
