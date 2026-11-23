@@ -365,11 +365,13 @@ func (r *Running) Command(line string) string {
 }
 
 // describeApproval is the console line of pending request i. A host-wide
-// approval names no value: approving it lets base64 markers in request
-// bodies resolve toward the host.
+// approval names no value: approving it lets base64 markers of the host's
+// own values (learned from it or bound to it) resolve toward it in request
+// bodies.
 func describeApproval(i int, p store.Approval) string {
 	if p.ID == "" && p.Position == "body-base64" {
-		return fmt.Sprintf("%d: resolve base64 markers in request bodies to %s, %d time(s): %s", i, p.Host, p.Count, p.Reason)
+		return fmt.Sprintf("%d: resolve base64 markers in request bodies to %s, only %s's own values (learned from it or bound to it), %d time(s): %s",
+			i, p.Host, p.Host, p.Count, p.Reason)
 	}
 	return fmt.Sprintf("%d: a %s value (from %s %s) to %s in the %s field, %d time(s): %s",
 		i, p.Type, p.Source, p.Rule, p.Host, p.Position, p.Count, p.Reason)
