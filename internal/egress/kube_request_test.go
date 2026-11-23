@@ -343,3 +343,89 @@ func TestKubeBase64ApprovalOnlyHostsOwn(t *testing.T) {
 		t.Errorf("after its own approval: %d", st)
 	}
 }
+
+// A value wrapping a known one is never registered Unmatched, even under a
+// key that names no secret, so the known value inside can't come back
+// through it. The sequence: the host's own value W; a Secret with
+// user = base64("x"+marker(W)) is applied and echoed, so "x"+W is learned
+// under user; then a ConfigMap carries base64 of that wrapper's marker and
+// is echoed back. W must not come back, in clear or in base64.
+func TestKubeUnmatchedWrapperDoesNotHideKnownValue(t *testing.T) {
+	for _, W := range []string{"Zq" + testkit.Entropy(6, 1), "Zq" + testkit.Entropy(18, 2)} {
+		w := strictKubeWorld(t, nil)
+		mW, _ := w.store.Register(W, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "k8s.test", Rule: "kube-secret"})
+		w.store.Queue(store.Approval{Host: "k8s.test", Position: "body-base64"})
+		approve(t, w, "k8s.test")
+		up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			rw.Header().Set("Content-Type", "application/json")
+			rw.Write(b)
+		})
+		post := func(path, body string) string {
+			resp, got, err := w.do(http.MethodPost, endpoint("https", "k8s.test", up, path), map[string]string{"Content-Type": "application/json"}, body)
+			if err != nil || resp.StatusCode != 200 {
+				t.Fatalf("%v %v %s", resp, err, got)
+			}
+			return got
+		}
+		got := post("/api/v1/namespaces/default/secrets?dryRun=All",
+			`{"apiVersion":"v1","kind":"Secret","metadata":{"name":"s"},"data":{"user":"`+base64.StdEncoding.EncodeToString([]byte("x"+mW))+`"}}`)
+		var s struct {
+			Data map[string]string `json:"data"`
+		}
+		json.Unmarshal([]byte(got), &s)
+		dec, _ := base64.StdEncoding.DecodeString(s.Data["user"])
+		m2 := string(dec)
+		if len(marker.FindAll(m2)) != 1 {
+			t.Fatalf("no wrapper marker: %s", got)
+		}
+		e, _ := w.store.Lookup(marker.FindAll(m2)[0].ID)
+		if e.Unmatched {
+			t.Errorf("a wrapper of a known value was registered Unmatched")
+		}
+		got = post("/api/v1/namespaces/default/configmaps?dryRun=All",
+			`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"},"binaryData":{"k":"`+base64.StdEncoding.EncodeToString([]byte(m2))+`"}}`)
+		if _, sent := up.last(t); !strings.Contains(sent, base64.StdEncoding.EncodeToString([]byte("x"+W))) {
+			t.Fatalf("not resolved: %s", sent)
+		}
+		if strings.Contains(got, W) {
+			t.Errorf("W came back in clear: %s", got)
+		}
+		for k := 0; k < 3; k++ {
+			enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + W))
+			if core := enc[(8*k+5)/6 : 8*(k+len(W))/6]; strings.Contains(got, core) {
+				t.Errorf("W came back in base64 (offset %d): %s", k, got)
+			}
+		}
+	}
+}
+
+// An Unmatched value that came to hold a known value (learned after it)
+// isn't swept itself when put back, but the known value inside it is.
+func TestKubeUnmatchedValueSweepsKnownInside(t *testing.T) {
+	W := "Zq" + testkit.Entropy(6, 3)
+	w := strictKubeWorld(t, nil)
+	mWrap, _ := w.store.Register("app-"+W, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "k8s.test", Unmatched: true})
+	w.store.Register(W, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "k8s.test"})
+	w.store.Queue(store.Approval{Host: "k8s.test", Position: "body-base64"})
+	approve(t, w, "k8s.test")
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		rw.Header().Set("Content-Type", "application/json")
+		rw.Write(b)
+	})
+	resp, got, err := w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/configmaps?dryRun=All"),
+		map[string]string{"Content-Type": "application/json"}, `{"kind":"ConfigMap","binaryData":{"k":"`+base64.StdEncoding.EncodeToString([]byte(mWrap))+`"}}`)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	if _, sent := up.last(t); !strings.Contains(sent, base64.StdEncoding.EncodeToString([]byte("app-"+W))) {
+		t.Fatalf("not resolved: %s", sent)
+	}
+	for k := 0; k < 3; k++ {
+		enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + W))
+		if core := enc[(8*k+5)/6 : 8*(k+len(W))/6]; strings.Contains(got, core) {
+			t.Errorf("the known value inside came back (offset %d): %s", k, got)
+		}
+	}
+}
