@@ -89,7 +89,7 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 		if en.Unmatched {
 			continue // hidden where it was found, an ordinary word elsewhere
 		}
-		if len(v) < minKnownLen && !(en.Type == marker.Declared && len(v) >= 2) {
+		if len(v) < minKnownLen && !((en.Type == marker.Declared || en.Declared) && len(v) >= 2) {
 			continue // declared entries are matched however short (D-64)
 		}
 		add(v, knownPat{entry: i, kind: kindRaw})
