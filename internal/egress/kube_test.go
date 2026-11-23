@@ -441,3 +441,43 @@ func TestLargeBodyWaitsOnlyFromKubeAPI(t *testing.T) {
 		})
 	}
 }
+
+// A Secret's value is hidden whole, and what the engine finds inside it is
+// learned too, so the inner secret is hidden when it shows bare later: a
+// password inside a connection string or a key=value text, under any key,
+// allowlisted ones included, in data, stringData or the last applied
+// configuration. (A value the engine finds nothing in, alone, isn't
+// learned here either, as on main.)
+func TestKubeSecretInnerValuesLearned(t *testing.T) {
+	pw := "Sup3rS3cretPw99x"
+	for _, c := range []struct{ name, key, val, inner string }{
+		{"url under host", "host", "postgres://app:" + pw + "@db.internal:5432/app", pw},
+		{"ado under database", "database", "Server=db;User Id=sa;Password=" + pw + ";", pw},
+		{"key=value under hostname", "hostname", "password=" + pw, pw},
+		{"url under dsn", "dsn", "postgres://app:" + pw + "@db.internal:5432/app", pw},
+	} {
+		jv, _ := json.Marshal(c.val)
+		la, _ := json.Marshal(`{"apiVersion":"v1","kind":"Secret","stringData":{"` + c.key + `":` + string(jv) + `}}`)
+		for form, sec := range map[string]string{
+			"data":         `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"db"},"data":{"` + c.key + `":"` + base64.StdEncoding.EncodeToString([]byte(c.val)) + `"}}`,
+			"stringData":   `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"db"},"stringData":{"` + c.key + `":` + string(jv) + `}}`,
+			"last-applied": `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"db","annotations":{"kubectl.kubernetes.io/last-applied-configuration":` + string(la) + `}}}`,
+		} {
+			for _, host := range []string{"other.test", "k8s.test"} {
+				w := strictKubeWorld(t, nil)
+				up := w.serve(true, jsonHandler(sec))
+				if _, _, err := w.get(endpoint("https", host, up, "/api/v1/namespaces/default/secrets/db"), nil); err != nil {
+					t.Fatal(err)
+				}
+				up2 := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+					rw.Header().Set("Content-Type", "text/plain")
+					io.WriteString(rw, "2024-01-01 12:00:00 worker started, seen "+c.inner+" in cfg; done\n")
+				})
+				_, got, _ := w.get(endpoint("https", host, up2, "/api/v1/namespaces/default/pods/web/log"), nil)
+				if _, leaked := testkit.FindLeak(got, c.inner); leaked {
+					t.Errorf("%s, %s, %s: the inner value shows bare later: %s", c.name, form, host, got)
+				}
+			}
+		}
+	}
+}
