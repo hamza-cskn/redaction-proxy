@@ -7,6 +7,8 @@ package testkit
 
 import (
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
 	"regexp"
 	"strings"
 	"testing"
@@ -121,4 +123,42 @@ func Stringify(v any) string {
 // arguments field is itself JSON.
 func NestedArgs(text string) string {
 	return Stringify(jsontree.Obj("arguments", Stringify(jsontree.Obj("content", text))))
+}
+
+var b64RunRE = regexp.MustCompile(`[A-Za-z0-9+/]{16,}={0,2}`)
+
+// AssertNoKeyMaterial fails when text, decoded every way a program could
+// read it (base64 runs and PEM blocks, nested), shares random material
+// with any of ders, a key's encodings (PKCS#1, PKCS#8, its private
+// scalar): raw, in base64 or in hex. Every PEM block and its base64 start
+// alike, so the comparison is on material from the middle.
+func AssertNoKeyMaterial(t testing.TB, text, where string, ders ...[]byte) {
+	t.Helper()
+	views := []string{text}
+	for i := 0; i < len(views) && len(views) < 256; i++ {
+		for _, run := range b64RunRE.FindAllString(views[i], -1) {
+			for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+				if b, err := enc.DecodeString(run); err == nil {
+					views = append(views, string(b))
+					break
+				}
+			}
+		}
+		for rest := []byte(views[i]); ; {
+			var b *pem.Block
+			if b, rest = pem.Decode(rest); b == nil {
+				break
+			}
+			views = append(views, string(b.Bytes))
+		}
+	}
+	all := strings.Join(views, "\n")
+	for _, d := range ders {
+		mid := func(b []byte) string { return string(b[len(b)/2 : len(b)/2+16]) }
+		for _, s := range []string{mid(d), mid([]byte(base64.StdEncoding.EncodeToString(d))), mid([]byte(hex.EncodeToString(d)))} {
+			if strings.Contains(all, s) {
+				t.Fatalf("%s holds material of a real key", where)
+			}
+		}
+	}
 }
