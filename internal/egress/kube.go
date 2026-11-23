@@ -96,11 +96,38 @@ func (h *handler) redactKubeSecrets(body []byte, kube bool, o store.Origin) ([]b
 		// each Secret by the object around it, or cut off.
 		return h.redactKubeInText(body, o)
 	}
+	h.plainValues = h.plainValues[:0]
+	if err := h.learnInner(v, o); err != nil {
+		return nil, err
+	}
 	v, changed, err := h.kubeValue(v, o)
+	if err == nil {
+		err = h.matchWrappers(o)
+	}
 	if err != nil || !changed {
 		return body, err
 	}
 	return jsontree.Encode(v)
+}
+
+// matchWrappers registers matched the values registered Unmatched in this
+// body that hold a known value: all are checked against one build of the
+// known values, then changed, so a list of Secrets costs one build, not
+// one per value.
+func (h *handler) matchWrappers(o store.Origin) error {
+	var wrap []string
+	for _, v := range h.plainValues {
+		if len(h.e.cfg.Engine.KnownHits(v)) > 0 {
+			wrap = append(wrap, v)
+		}
+	}
+	for _, v := range wrap {
+		if _, err := h.e.cfg.Engine.RedactAs(v, marker.Token, "kube-secret", o); err != nil {
+			return err
+		}
+	}
+	h.plainValues = h.plainValues[:0]
+	return nil
 }
 
 // embeddedWindow bounds how far before a Secret's kind its object may
@@ -364,12 +391,12 @@ func (h *handler) secretValues(m jsontree.Object, b64 bool, o store.Origin) (jso
 		oo := o
 		// A key that names no secret: its value is hidden here, but not
 		// matched elsewhere, where it is an ordinary word. Not a value that
-		// holds a known value or a marker: unmatched, it would carry what
-		// it holds past the matching.
-		oo.Unmatched = plainSecretKeys[strings.ToLower(mem.Key)] && len(h.e.cfg.Engine.KnownHits(value)) == 0 &&
-			len(marker.FindAll(value)) == 0 && !detect.MayHoldB64Marker(value)
-		if err := h.learnInner(value, o); err != nil {
-			return nil, false, err
+		// holds a marker, nor one that holds a known value (checked for the
+		// whole body at once, redactKubeSecrets): unmatched, it would carry
+		// what it holds past the matching.
+		oo.Unmatched = plainSecretKeys[strings.ToLower(mem.Key)] && len(marker.FindAll(value)) == 0 && !detect.MayHoldB64Marker(value)
+		if oo.Unmatched {
+			h.plainValues = append(h.plainValues, value)
 		}
 		res, err := h.e.cfg.Engine.RedactAs(value, marker.Token, "kube-secret", oo)
 		if err != nil {
@@ -391,20 +418,107 @@ func (h *handler) kubeWhole(v any, o store.Origin) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := h.learnInner(string(enc), o); err != nil {
-		return "", err
-	}
 	res, err := h.e.cfg.Engine.RedactAs(string(enc), marker.Token, "kube-secret", o)
 	return res.Text, err
 }
 
-// learnInner runs the engine over a Secret's value, which is then hidden
-// whole, so what it finds inside (the password of a connection string, a
-// key=value pair) is learned as well, matched elsewhere, as default
-// redaction would have learned it, whatever the key's own value becomes.
-func (h *handler) learnInner(value string, o store.Origin) error {
-	_, err := h.e.cfg.Engine.Redact(value, detect.ProfileDefault, o)
-	return err
+// learnInner learns what the values of the Secrets in v hold strictly
+// inside (the password of a connection string, a key=value pair), matched
+// elsewhere, as default redaction would have learned it; the values are
+// then hidden whole by the Secret path. It runs before any of them is
+// registered, so a value known whole doesn't swallow what it holds, and
+// over all of them at once, so a list of Secrets costs one scan. A finding
+// that is a whole value changes nothing: the value keeps the type and the
+// Unmatched flag the Secret path gives it. Values that can't hold an inner
+// finding aren't scanned.
+func (h *handler) learnInner(v any, o store.Origin) error {
+	var vals []string
+	collectSecretValues(v, false, &vals)
+	var b strings.Builder
+	var spans [][2]int
+	for _, s := range vals {
+		if !mayHoldInner(s) {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		spans = append(spans, [2]int{b.Len(), b.Len() + len(s)})
+		b.WriteString(s)
+	}
+	if len(spans) == 0 {
+		return nil
+	}
+	text := b.String()
+	for _, f := range h.e.cfg.Engine.Scan(text, detect.ProfileDefault) {
+		for _, sp := range spans {
+			if f.Start >= sp[0] && f.End <= sp[1] && (f.Start > sp[0] || f.End < sp[1]) {
+				if _, err := h.e.cfg.Engine.RedactAs(text[f.Start:f.End], f.Type, f.Rule, o); err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// collectSecretValues appends the values of every data and stringData map
+// in v (data decoded from base64), every value that isn't a string as its
+// JSON, and those of every last applied configuration.
+func collectSecretValues(v any, b64 bool, out *[]string) {
+	switch v := v.(type) {
+	case jsontree.Object:
+		for _, m := range v {
+			switch {
+			case m.Key == "data" || m.Key == "stringData":
+				if mm, ok := m.Value.(jsontree.Object); ok {
+					for _, e := range mm {
+						appendSecretValue(e.Value, m.Key == "data", out)
+					}
+					continue
+				}
+				appendSecretValue(m.Value, false, out)
+			case m.Key == lastApplied:
+				if s, ok := m.Value.(string); ok {
+					if t, err := jsontree.Parse([]byte(s)); err == nil {
+						collectSecretValues(t, false, out)
+					} else {
+						*out = append(*out, s)
+					}
+				}
+			default:
+				collectSecretValues(m.Value, b64, out)
+			}
+		}
+	case jsontree.Array:
+		for _, it := range v {
+			collectSecretValues(it, b64, out)
+		}
+	}
+}
+
+func appendSecretValue(v any, b64 bool, out *[]string) {
+	switch s := v.(type) {
+	case nil:
+	case string:
+		if b64 {
+			if dec, err := base64.StdEncoding.DecodeString(s); err == nil && utf8.Valid(dec) {
+				s = string(dec)
+			}
+		}
+		*out = append(*out, s)
+	default:
+		if enc, err := jsontree.Encode(v); err == nil {
+			*out = append(*out, string(enc))
+		}
+	}
+}
+
+// mayHoldInner reports whether a value can hold a finding strictly inside
+// it: one long enough with a separator (=, :, ;, @, /, & , ? or space).
+func mayHoldInner(v string) bool {
+	return len(v) > 6 && strings.ContainsAny(v, "=:;@/&,? \t\r\n")
 }
 
 // lastApplied redacts the data and stringData of the configuration kubectl
@@ -414,9 +528,6 @@ func (h *handler) lastApplied(s string, o store.Origin) (string, error) {
 	v, err := jsontree.Parse([]byte(s))
 	obj, ok := v.(jsontree.Object)
 	if err != nil || !ok {
-		if err := h.learnInner(s, o); err != nil {
-			return "", err
-		}
 		res, err := h.e.cfg.Engine.RedactAs(s, marker.Token, "kube-secret", o)
 		return res.Text, err
 	}
