@@ -59,6 +59,11 @@ type Entry struct {
 	Containers []string    `json:"containers"`
 	Created    time.Time   `json:"created"`
 	Unmatched  bool        `json:"unmatched,omitempty"` // see Origin.Unmatched
+	// Declared: the user declared the value after it was registered with
+	// another type. It is matched as a declared value (however short) and
+	// its origin is the declaration's, but its type, and so its marker,
+	// stay as they were, so markers already issued stay valid.
+	Declared bool `json:"declared,omitempty"`
 }
 
 // Marker returns the entry's marker.
@@ -361,6 +366,14 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 		if e.Unmatched && !o.Unmatched {
 			e.Unmatched = false
 			s.version++ // matchers of known values rebuild with it
+			s.dirty = true
+		}
+		if t == marker.Declared && e.Type != marker.Declared && !e.Declared {
+			// A declaration wins over an earlier rule's or response's
+			// registration, as a matched one does over an unmatched one.
+			e.Declared, e.Unmatched = true, false
+			e.Source, e.Ref, e.Rule = o.Source, o.Ref, o.Rule
+			s.version++
 			s.dirty = true
 		}
 		if !slices.Contains(e.Containers, s.container) {

@@ -247,3 +247,29 @@ func TestOriginKeptAcrossRegistrations(t *testing.T) {
 		t.Errorf("origin changed: %+v", e)
 	}
 }
+
+// Declaring a value the store already holds (from a Secret, as a token)
+// makes it declared: matched however short, from the declared file, not
+// the host's, and still Unmatched no more; the marker keeps its type so
+// markers already issued stay valid. It holds across a reload.
+func TestDeclaredWins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s, _ := Open(path, key(1), "c1")
+	mk, _ := s.Register("7Q4z", marker.Token, Origin{Source: SourceResponse, Ref: "k8s.example", Unmatched: true})
+	v := s.Version()
+	mk2, _ := s.Register("7Q4z", marker.Declared, Origin{Source: SourceFile, Ref: "declared"})
+	if mk2 != mk || s.Version() == v {
+		t.Fatalf("marker %q→%q, version %d→%d", mk, mk2, v, s.Version())
+	}
+	s.Flush()
+	s2, _ := Open(path, key(1), "c1")
+	e, _ := s2.Lookup(marker.FindAll(mk)[0].ID)
+	if !e.Declared || e.Unmatched || e.Source != SourceFile || e.Ref != "declared" || e.Type != marker.Token {
+		t.Errorf("after declaring: %+v", e)
+	}
+	// A later registration from a response doesn't undo it.
+	s2.Register("7Q4z", marker.Token, Origin{Source: SourceResponse, Ref: "k8s.example", Unmatched: true})
+	if e, _ := s2.Lookup(e.ID); !e.Declared || e.Unmatched || e.Ref != "declared" {
+		t.Errorf("undone: %+v", e)
+	}
+}

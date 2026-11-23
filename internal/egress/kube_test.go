@@ -16,6 +16,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -478,6 +479,25 @@ func TestKubeSecretInnerValuesLearned(t *testing.T) {
 					t.Errorf("%s, %s, %s: the inner value shows bare later: %s", c.name, form, host, got)
 				}
 			}
+		}
+	}
+}
+
+// A short value first seen in a Secret, then declared, is matched as a
+// declared value: hidden however short when it shows later.
+func TestKubeSecretValueDeclaredLater(t *testing.T) {
+	for _, key := range []string{"port", "pin"} {
+		w := strictKubeWorld(t, nil)
+		v := "7Q4z"
+		up := w.serve(true, jsonHandler(`{"kind":"Secret","apiVersion":"v1","data":{"`+key+`":"`+base64.StdEncoding.EncodeToString([]byte(v))+`"}}`))
+		w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/a"), nil)
+		w.store.Register(v, marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"})
+		up2 := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+			rw.Header().Set("Content-Type", "text/plain")
+			io.WriteString(rw, "line with "+v+" inside\n")
+		})
+		if _, got, _ := w.get(endpoint("https", "k8s.test", up2, "/log"), nil); strings.Contains(got, v) {
+			t.Errorf("%s: a declared value shows: %s", key, got)
 		}
 	}
 }
