@@ -214,6 +214,9 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 				fits = true // redacted whole, by structure
 			}
 		}
+		// On every host, not only Kubernetes API hosts: stricter than main,
+		// which passes a YAML Secret through default redaction, and kept
+		// so on purpose, as YAML isn't redacted by structure here.
 		if fits && yaml && kubeIndicated(buf, true) {
 			return errKubeSecretYAML
 		}
