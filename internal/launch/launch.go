@@ -563,6 +563,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	slices.Sort(targets)
 	copies := map[string][]byte{}
 	sc.files = map[string]string{}
+	standinKeys := map[string]string{} // stand-in key PEM → the mount it went to
 	for i, target := range targets {
 		b, err := os.ReadFile(cfg.Mounts[target])
 		if err != nil {
@@ -577,6 +578,9 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 			return sc, err
 		}
 		b = []byte(text)
+		for _, p := range placed {
+			standinKeys[strings.TrimSuffix(p.KeyPEM, "\n")] = target
+		}
 		// A credential that names its destination is bound to it (§6).
 		fsproj.BindCredentials(st, eng, target, string(real))
 		if isKubeconfig(real) {
@@ -609,6 +613,14 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	}
 	if err := scrub.WriteOverlay(mounts, copies); err != nil {
 		return sc, err
+	}
+	// A stand-in key is useless outside, but a key the sandbox holds: what
+	// the agent shows of it is redacted as any key. Registered once the
+	// copies are written, so they keep it.
+	for k, target := range standinKeys {
+		if _, err := st.Register(k, marker.PrivateKey, store.Origin{Source: store.SourceFile, Ref: target, Rule: "standin", InSandbox: true}); err != nil {
+			return sc, err
+		}
 	}
 	if cfg.EnvFile != "" {
 		b, err := os.ReadFile(cfg.EnvFile)
