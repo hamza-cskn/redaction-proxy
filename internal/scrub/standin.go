@@ -161,17 +161,27 @@ func sortedKeys(m map[string]string) []string {
 	return out
 }
 
-// parseCert returns the certificate in p, PEM, if its only block is one.
+// parseCert returns the first certificate in p, PEM, when every block in p
+// is a certificate: a leaf, perhaps followed by its issuers.
 func parseCert(p []byte) *x509.Certificate {
-	b, rest := pem.Decode(p)
-	if b == nil || b.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" {
-		return nil
+	var leaf *x509.Certificate
+	for rest := p; ; {
+		b, r := pem.Decode(rest)
+		if b == nil {
+			if leaf == nil || strings.TrimSpace(string(rest)) != "" {
+				return nil
+			}
+			return leaf
+		}
+		rest = r
+		c, err := x509.ParseCertificate(b.Bytes)
+		if b.Type != "CERTIFICATE" || err != nil {
+			return nil
+		}
+		if leaf == nil {
+			leaf = c
+		}
 	}
-	c, err := x509.ParseCertificate(b.Bytes)
-	if err != nil {
-		return nil
-	}
-	return c
 }
 
 // parseKey returns the unencrypted key in p, PEM, in a form TLS presents
