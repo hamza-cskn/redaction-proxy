@@ -3,6 +3,7 @@ package egress
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -51,7 +52,7 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		// Its headers go out at once, its lines as they come.
 		w.Header().Del("Content-Length")
 		w.WriteHeader(resp.StatusCode)
-		err = h.relayLines(w, br, o)
+		err = h.relayLines(w, br, o, ct)
 	case isText(ct, head):
 		w.Header().Del("Content-Length") // redacting may change the length
 		w.WriteHeader(resp.StatusCode)
@@ -360,14 +361,17 @@ func kubeStream(contentType string, req *http.Request) bool {
 
 // relayLines redacts a watch's events as each comes, one per line, the way
 // a whole JSON body is redacted: its keys as context and a Secret by its
-// structure. A line that names a Secret but isn't JSON cuts the watch off.
-func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Origin) error {
+// structure. Each line must be a whole JSON value: a body whose first line
+// isn't goes to relayText whole, and a later line that isn't cuts the
+// watch off, so no line of a document goes out alone.
+func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Origin, contentType string) error {
 	e := h.e
 	flusher, _ := w.(http.Flusher)
 	if flusher != nil {
 		flusher.Flush()
 	}
 	var pending []byte
+	first := true
 	flushed := time.Now()
 	for {
 		chunk, rerr := r.ReadSlice('\n')
@@ -383,6 +387,16 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 		}
 		if len(pending) > 0 {
 			line := bytes.TrimSuffix(pending, []byte("\n"))
+			if t := bytes.TrimSpace(line); len(t) > 0 && !json.Valid(t) {
+				// Not a watch event: a pretty document answering a watch
+				// query is read and redacted whole; a watch whose later
+				// line isn't a whole event is cut off there.
+				if first {
+					return h.relayText(w, io.MultiReader(bytes.NewReader(pending), r), o, contentType)
+				}
+				return errors.New("egress: a watch line that isn't a whole JSON event")
+			}
+			first = false
 			text, err := h.redactKubeSecrets(line, true, o)
 			if err != nil {
 				return err

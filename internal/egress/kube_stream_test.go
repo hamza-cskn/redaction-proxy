@@ -249,3 +249,38 @@ func TestKubeWatchLearnsTooLate(t *testing.T) {
 	_, leaked := testkit.FindLeak(first, pw)
 	testkit.Check(t, testkit.Leak, !leaked, "an event shows a value a later event taught: %q", first)
 }
+
+// Line by line is only for a real watch, each line a whole JSON event. A
+// body to a watch query that isn't (pretty JSON from an API server) is
+// read and redacted whole, its keys giving context across lines, so it
+// hides what the same body without the watch query hides; a watch whose
+// later line isn't a whole event is cut off there.
+func TestKubeWatchOnlyForWholeEvents(t *testing.T) {
+	pw := testkit.Entropy(20, 801)
+	big := "{\n  \"kind\": \"ConfigMap\",\n  \"data\": {\n" + strings.Repeat("    \"k\": \"some ordinary text here\",\n", 400) + "    \"password\":\n      \"" + pw + "\"\n  }\n}\n"
+	for name, body := range map[string]string{
+		"key and value on lines of their own": "{\n  \"kind\": \"Pod\",\n  \"password\":\n    \"" + pw + "\"\n}\n",
+		"array under a secret-named key":      "{\n  \"passwords\": [\n    \"" + pw + "\",\n    \"x\"\n  ]\n}\n",
+		"env name and value":                  "{\n  \"env\": [\n    {\n      \"name\": \"DB_PASSWORD\",\n      \"value\": \"" + pw + "\"\n    }\n  ]\n}\n",
+		"secret, data before kind":            "{\n  \"data\": {\n    \"tls.key\": \"" + base64.StdEncoding.EncodeToString([]byte(pw)) + "\"\n  },\n  \"kind\": \"Secret\"\n}\n",
+		"a large pretty document":             big,
+		"an event, then pretty JSON":          `{"type":"ADDED","object":{"kind":"Pod"}}` + "\n{\n  \"password\":\n    \"" + pw + "\"\n}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			get := func(path string) string {
+				w := strictKubeWorld(t, nil)
+				up := w.serve(true, jsonHandler(body))
+				_, got, _ := w.get(endpoint("https", "k8s.test", up, path), nil)
+				return got
+			}
+			whole, watch := get("/api/v1/namespaces/default/pods/web"), get("/api/v1/namespaces/default/pods/web?watch=1")
+			for _, v := range []string{pw, base64.StdEncoding.EncodeToString([]byte(pw))} {
+				_, inWhole := testkit.FindLeak(whole, v)
+				_, inWatch := testkit.FindLeak(watch, v)
+				if inWatch && !inWhole {
+					t.Errorf("the watch query shows what the whole body hides:\nwhole: %q\nwatch: %q", whole, watch)
+				}
+			}
+		})
+	}
+}
