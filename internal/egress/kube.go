@@ -355,16 +355,19 @@ func (h *handler) secretValues(m jsontree.Object, b64 bool, o store.Origin) (jso
 		if s == "" {
 			continue
 		}
-		oo := o
-		// A key that names no secret: its value is hidden here, but not
-		// matched elsewhere, where it is an ordinary word.
-		oo.Unmatched = plainSecretKeys[strings.ToLower(mem.Key)]
 		value, encode := s, false
 		if b64 {
 			if dec, err := base64.StdEncoding.DecodeString(s); err == nil && len(dec) > 0 && utf8.Valid(dec) {
 				value, encode = string(dec), true
 			}
 		}
+		oo := o
+		// A key that names no secret: its value is hidden here, but not
+		// matched elsewhere, where it is an ordinary word. Not a value that
+		// holds a known value or a marker: unmatched, it would carry what
+		// it holds past the matching.
+		oo.Unmatched = plainSecretKeys[strings.ToLower(mem.Key)] && len(h.e.cfg.Engine.KnownHits(value)) == 0 &&
+			len(marker.FindAll(value)) == 0 && !detect.MayHoldB64Marker(value)
 		if err := h.learnInner(value, o); err != nil {
 			return nil, false, err
 		}

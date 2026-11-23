@@ -289,9 +289,7 @@ func (h *handler) deRedactB64(p *part) (string, *blocked) {
 				}
 				return "", &blocked{reason: v.reason, queue: v.queue, id: id, pos: PosBodyB64}
 			}
-			if !e.Unmatched { // an ordinary word stays one in the response
-				h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: e.Marker()})
-			}
+			h.resolveSwept(e)
 			db.WriteString(dec[dl:m.Start])
 			db.WriteString(e.Value)
 			dl, n = m.End, n+1
@@ -351,5 +349,20 @@ func (h *handler) logDecision(what, id string, t marker.Type, pos Position, v ve
 		h.e.cfg.Log.Warn("marker de-redacted", append(attrs, "note", "into a request body")...)
 	case what == "marker in request":
 		h.e.cfg.Log.Info("marker de-redacted", attrs...)
+	}
+}
+
+// resolveSwept adds a value put back to those its response is swept for.
+// An Unmatched value is an ordinary word and stays one in the response,
+// but a known value inside it is swept as itself.
+func (h *handler) resolveSwept(e store.Entry) {
+	if !e.Unmatched {
+		h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: e.Marker()})
+		return
+	}
+	for _, hit := range h.e.cfg.Engine.KnownHits(e.Value) {
+		if in, ok := h.e.cfg.Store.Lookup(hit.ID); ok && !in.Unmatched {
+			h.resolved = append(h.resolved, resolvedValue{value: in.Value, marker: in.Marker()})
+		}
 	}
 }
