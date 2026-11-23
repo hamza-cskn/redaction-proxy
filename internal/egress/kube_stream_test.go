@@ -265,6 +265,8 @@ func TestKubeWatchOnlyForWholeEvents(t *testing.T) {
 		"secret, data before kind":            "{\n  \"data\": {\n    \"tls.key\": \"" + base64.StdEncoding.EncodeToString([]byte(pw)) + "\"\n  },\n  \"kind\": \"Secret\"\n}\n",
 		"a large pretty document":             big,
 		"an event, then pretty JSON":          `{"type":"ADDED","object":{"kind":"Pod"}}` + "\n{\n  \"password\":\n    \"" + pw + "\"\n}\n",
+		"a blank line, then pretty JSON":      "\n{\n  \"kind\": \"Pod\",\n  \"password\":\n    \"" + pw + "\"\n}\n",
+		"spaces, then pretty JSON":            "   \n{\n  \"kind\": \"Pod\",\n  \"password\":\n    \"" + pw + "\"\n}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			get := func(path string) string {
@@ -274,6 +276,9 @@ func TestKubeWatchOnlyForWholeEvents(t *testing.T) {
 				return got
 			}
 			whole, watch := get("/api/v1/namespaces/default/pods/web"), get("/api/v1/namespaces/default/pods/web?watch=1")
+			if strings.Contains(name, "then pretty JSON") && !strings.HasPrefix(name, "an event") && !strings.HasSuffix(strings.TrimSpace(watch), "}") {
+				t.Errorf("a document after blank lines was cut off: %q", watch)
+			}
 			for _, v := range []string{pw, base64.StdEncoding.EncodeToString([]byte(pw))} {
 				_, inWhole := testkit.FindLeak(whole, v)
 				_, inWatch := testkit.FindLeak(watch, v)
