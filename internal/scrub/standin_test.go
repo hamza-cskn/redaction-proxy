@@ -11,7 +11,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
@@ -86,37 +85,11 @@ func scrubMount(t *testing.T, eng *detect.Engine, sd *Standins, name, in string)
 	return out, placed
 }
 
-// assertNoKeyMaterial fails when text, decoded every way a program could
-// read it (base64 runs, PEM blocks, both nested), shares random material
-// with k: its DER in PKCS#1 and PKCS#8, raw, in base64 and in hex, and its
-// private exponent. Every PEM block and its base64 start alike, so the
-// comparison is on material from the middle.
+// assertNoKeyMaterial fails when text holds material of k in any encoding.
 func assertNoKeyMaterial(t *testing.T, text string, k *rsa.PrivateKey) {
 	t.Helper()
-	views := []string{text}
-	for i := 0; i < len(views) && i < 64; i++ {
-		for _, r := range detect.B64Runs(views[i]) {
-			views = append(views, string(r.Decoded))
-		}
-		rest := []byte(views[i])
-		for {
-			var b *pem.Block
-			if b, rest = pem.Decode(rest); b == nil {
-				break
-			}
-			views = append(views, string(b.Bytes))
-		}
-	}
-	all := strings.Join(views, "\n")
-	p1 := x509.MarshalPKCS1PrivateKey(k)
 	p8, _ := x509.MarshalPKCS8PrivateKey(k)
-	d := k.D.Bytes()
-	mid := func(b []byte) string { return string(b[len(b)/2 : len(b)/2+24]) }
-	for _, s := range []string{mid(p1), mid(p8), mid(d), mid([]byte(b64(string(p1)))), mid([]byte(hex.EncodeToString(p1))), mid([]byte(hex.EncodeToString(d)))} {
-		if strings.Contains(all, s) {
-			t.Fatalf("the sandbox's copy holds material of the real key")
-		}
-	}
+	testkit.AssertNoKeyMaterial(t, text, "the sandbox's copy", x509.MarshalPKCS1PrivateKey(k), p8, k.D.Bytes())
 }
 
 // A mounted kubeconfig's client certificate and key become a stand-in pair
