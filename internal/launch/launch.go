@@ -593,7 +593,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 					sc.kubeHosts = append(sc.kubeHosts, h)
 				}
 			}
-			fmt.Fprintf(log, "%s: the sandbox's copy goes without %d CA and credential-file fields; the proxy checks the clusters' CAs\n", target, dropped)
+			fmt.Fprintf(log, "%s: the sandbox's copy goes without %d CA and client-certificate fields (stand-ins stay); the proxy checks the clusters' CAs\n", target, dropped)
 		}
 		name := strconv.Itoa(i) + "-" + path.Base(target)
 		copies[name], sc.files[target] = b, filepath.Join(mounts, name)
