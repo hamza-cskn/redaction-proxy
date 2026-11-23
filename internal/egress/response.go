@@ -402,6 +402,9 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 		if rerr != nil && rerr != io.EOF {
 			return rerr
 		}
+		if first && rerr == nil && len(bytes.TrimSpace(pending)) == 0 {
+			continue // leading blank lines wait for the first line that says something
+		}
 		if len(pending) > 0 {
 			line := bytes.TrimSuffix(pending, []byte("\n"))
 			if t := bytes.TrimSpace(line); len(t) > 0 && !json.Valid(t) {
