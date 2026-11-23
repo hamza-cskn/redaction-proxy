@@ -501,3 +501,80 @@ func TestKubeSecretValueDeclaredLater(t *testing.T) {
 		}
 	}
 }
+
+// A SecretList of a thousand Secrets is redacted in well under two seconds:
+// the engine's inner pass scans all values at once, and only those that
+// can hold an inner finding.
+func TestKubeSecretListTime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing")
+	}
+	var items []string
+	for i := 0; i < secretListN; i++ {
+		items = append(items, `{"metadata":{"name":"s`+strconv.Itoa(i)+`","namespace":"default"},"data":{"username":"`+
+			base64.StdEncoding.EncodeToString([]byte("postgres"))+`","password":"`+base64.StdEncoding.EncodeToString([]byte(testkit.Entropy(20, uint64(1000+i))))+
+			`","token":"`+base64.StdEncoding.EncodeToString([]byte(testkit.Entropy(40, uint64(900000+i))))+
+			`","url":"`+base64.StdEncoding.EncodeToString([]byte("postgres://app:"+testkit.Entropy(16, uint64(i))+"@db:5432/app"))+`"},"type":"Opaque"}`)
+	}
+	body := `{"kind":"SecretList","apiVersion":"v1","items":[` + strings.Join(items, ",") + `]}`
+	w := strictKubeWorld(t, nil)
+	w.client.Timeout = 2 * time.Minute
+	up := w.serve(true, jsonHandler(body))
+	start := time.Now()
+	if _, _, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/secrets"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("a SecretList of 1000 took %v", d)
+	} else {
+		t.Logf("a SecretList of 1000 took %v", d)
+	}
+}
+
+var secretListN = 1000
+
+// The inner pass changes nothing about a value it finds whole: a personal
+// value (an email, an IBAN) keeps the Secret path's type, so it goes back
+// to its own approved host; under a key that names no secret, a hostname
+// or an email stays Unmatched, an ordinary word in later requests.
+func TestKubeInnerPassLeavesWholeValues(t *testing.T) {
+	for _, c := range []struct{ key, val string }{{"iban", "DE89370400440532013000"}, {"smtp-user", "admin@corp.example"}} {
+		w := strictKubeWorld(t, nil)
+		up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet {
+				io.WriteString(rw, `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"db"},"data":{"`+c.key+`":"`+base64.StdEncoding.EncodeToString([]byte(c.val))+`"}}`)
+				return
+			}
+			b, _ := io.ReadAll(r.Body)
+			rw.Write(b)
+		})
+		_, got, _ := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), nil)
+		w.store.Queue(store.Approval{Host: "k8s.test", Position: "body-base64"})
+		for i := len(w.store.Pending()) - 1; i >= 0; i-- {
+			w.store.Decide(i, true)
+		}
+		resp, _, err := w.do(http.MethodPut, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), map[string]string{"Content-Type": "application/json"}, got)
+		if err != nil || resp.StatusCode != 200 {
+			t.Errorf("%s: put back to its own host: %v %v", c.key, resp, err)
+			continue
+		}
+		if _, sent := up.last(t); !strings.Contains(sent, base64.StdEncoding.EncodeToString([]byte(c.val))) {
+			t.Errorf("%s: not put back: %s", c.key, sent)
+		}
+	}
+	w := strictKubeWorld(t, nil)
+	up := w.serve(true, jsonHandler(`{"kind":"Secret","apiVersion":"v1","metadata":{"name":"db"},"data":{"host":"`+
+		base64.StdEncoding.EncodeToString([]byte("db.default.svc.cluster.local"))+`","username":"`+base64.StdEncoding.EncodeToString([]byte("admin@corp.example"))+`"}}`))
+	w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/db"), nil)
+	for _, e := range w.store.Entries() {
+		if (e.Value == "db.default.svc.cluster.local" || e.Value == "admin@corp.example") && !e.Unmatched {
+			t.Errorf("%q under a key that names no secret was made matched", e.Value)
+		}
+	}
+	resp, _, err := w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/pods"), map[string]string{"Content-Type": "application/json"},
+		`{"kind":"Pod","spec":{"containers":[{"env":[{"name":"H","value":"db.default.svc.cluster.local"},{"name":"U","value":"admin@corp.example"}]}]}}`)
+	if err != nil || resp.StatusCode != 200 {
+		t.Errorf("a later request with the plain words: %v %v", resp, err)
+	}
+}

@@ -280,6 +280,9 @@ type handler struct {
 	// body, in clear or in base64; its response is never streamed, so the
 	// sweep sees it whole.
 	putBack bool
+	// plainValues are the values registered Unmatched in the body being
+	// redacted, checked for known values inside once it is done.
+	plainValues []string
 }
 
 // reject refuses a blocked request with 403: an alarm for a real value
