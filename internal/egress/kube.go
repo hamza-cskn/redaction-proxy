@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
@@ -364,6 +365,9 @@ func (h *handler) secretValues(m jsontree.Object, b64 bool, o store.Origin) (jso
 				value, encode = string(dec), true
 			}
 		}
+		if err := h.learnInner(value, o); err != nil {
+			return nil, false, err
+		}
 		res, err := h.e.cfg.Engine.RedactAs(value, marker.Token, "kube-secret", oo)
 		if err != nil {
 			return nil, false, err
@@ -384,8 +388,20 @@ func (h *handler) kubeWhole(v any, o store.Origin) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := h.learnInner(string(enc), o); err != nil {
+		return "", err
+	}
 	res, err := h.e.cfg.Engine.RedactAs(string(enc), marker.Token, "kube-secret", o)
 	return res.Text, err
+}
+
+// learnInner runs the engine over a Secret's value, which is then hidden
+// whole, so what it finds inside (the password of a connection string, a
+// key=value pair) is learned as well, matched elsewhere, as default
+// redaction would have learned it, whatever the key's own value becomes.
+func (h *handler) learnInner(value string, o store.Origin) error {
+	_, err := h.e.cfg.Engine.Redact(value, detect.ProfileDefault, o)
+	return err
 }
 
 // lastApplied redacts the data and stringData of the configuration kubectl
@@ -395,6 +411,9 @@ func (h *handler) lastApplied(s string, o store.Origin) (string, error) {
 	v, err := jsontree.Parse([]byte(s))
 	obj, ok := v.(jsontree.Object)
 	if err != nil || !ok {
+		if err := h.learnInner(s, o); err != nil {
+			return "", err
+		}
 		res, err := h.e.cfg.Engine.RedactAs(s, marker.Token, "kube-secret", o)
 		return res.Text, err
 	}
