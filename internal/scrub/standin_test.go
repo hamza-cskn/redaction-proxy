@@ -322,3 +322,16 @@ func TestFileStandinOtherForms(t *testing.T) {
 		})
 	}
 }
+
+// A client certificate followed by its issuers (k3s writes its admin
+// kubeconfig so) takes a stand-in too: the leaf pairs with the key.
+func TestFileStandinChain(t *testing.T) {
+	eng, st, sd, _ := standinSetup(t)
+	caPEM, certPEM, keyPEM, k := clusterPKI(t)
+	in := "users:\n- name: u\n  user:\n    client-certificate-data: " + b64(certPEM+caPEM) + "\n    client-key-data: " + b64(keyPEM) + "\n"
+	out, placed := scrubMount(t, eng, sd, "kubeconfig", in)
+	if len(placed) != 1 || len(st.Standins()) != 1 || len(marker.FindAll(out)) != 0 {
+		t.Fatalf("no stand-in for a chained certificate:\n%s", out)
+	}
+	assertNoKeyMaterial(t, out, k)
+}
