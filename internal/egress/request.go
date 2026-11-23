@@ -244,6 +244,9 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		b.WriteString(text[last:m.Start])
 		b.WriteString(val)
 		last = m.End
+		if p.pos == PosBody {
+			h.putBack = true
+		}
 	}
 	b.WriteString(text[last:])
 	return b.String(), nil
@@ -290,6 +293,7 @@ func (h *handler) deRedactB64(p *part) (string, *blocked) {
 				return "", &blocked{reason: v.reason, queue: v.queue, id: id, pos: PosBodyB64}
 			}
 			h.resolveSwept(e)
+			h.putBack = true
 			db.WriteString(dec[dl:m.Start])
 			db.WriteString(e.Value)
 			dl, n = m.End, n+1

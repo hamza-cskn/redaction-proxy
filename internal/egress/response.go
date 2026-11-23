@@ -40,7 +40,7 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	}
 	br := bufio.NewReaderSize(resp.Body, 4096)
 	ct := resp.Header.Get("Content-Type")
-	lines := h.kubeAPI() && kubeStream(ct, resp.Request)
+	lines := h.kubeAPI() && kubeStream(ct, resp.Request) && !h.putBack
 	var head []byte
 	if !lines {
 		// A stream that never ends may never fill the peek.
@@ -185,7 +185,10 @@ func trimPartialRune(b []byte) []byte {
 // JSON keys give context (D-59), otherwise as a stream.
 func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, contentType string) error {
 	e := h.e
-	streaming := strings.HasPrefix(contentType, "text/event-stream")
+	// A response to a request that had values put back isn't streamed,
+	// event streams included: it is read whole, up to kubeSecretLimit, and
+	// swept for them whole; past the limit it is cut off.
+	streaming := strings.HasPrefix(contentType, "text/event-stream") && !h.putBack
 	yaml := isYAML(contentType)
 	kube := h.kubeAPI()
 	buf := make([]byte, 0, 32<<10)
@@ -196,6 +199,16 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return err
 		}
 		fits := len(buf) <= e.cfg.BufferLimit
+		if !fits && h.putBack {
+			more, err := io.ReadAll(io.LimitReader(r, int64(kubeSecretLimit-len(buf))+1))
+			if err != nil {
+				return err
+			}
+			if buf = append(buf, more...); len(buf) > kubeSecretLimit {
+				return errors.New("egress: a response to a request with values put back is too large to sweep whole")
+			}
+			fits = true
+		}
 		if !fits && kube {
 			// Past the text buffer, a Kubernetes API host's body is read
 			// whole, up to
