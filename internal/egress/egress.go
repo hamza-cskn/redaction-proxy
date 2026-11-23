@@ -115,9 +115,13 @@ func hashed(s string) string {
 func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 	defer c.Close()
 	scheme := "http"
+	var standin *store.Standin // the stand-in client certificate the client presented
 	if k == gateway.KindTLS {
 		tc := tls.Server(c, &tls.Config{
 			NextProtos: []string{"http/1.1"},
+			// A client may present a stand-in client certificate
+			// (store.Standin): it is matched, not verified.
+			ClientAuth: tls.RequestClientCert,
 			GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
 				name := h.ServerName
 				if name == "" {
@@ -139,8 +143,9 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 		}
 		tc.SetDeadline(time.Time{})
 		c, scheme = tc, "https"
+		standin = e.standinOf(tc.ConnectionState().PeerCertificates)
 	}
-	tr := e.transport(d)
+	tr := e.transport(d, standin)
 	defer tr.CloseIdleConnections()
 	l := &oneConn{c: c, closed: make(chan struct{})}
 	srv := &http.Server{
@@ -217,8 +222,10 @@ func sameName(name string, d gateway.Destination) bool {
 }
 
 // transport is the upstream side: one per client connection, dialing the
-// connection's destination and verifying its certificate.
-func (e *Egress) transport(d gateway.Destination) *http.Transport {
+// connection's destination and verifying its certificate. standin, if not
+// nil, is the stand-in client certificate the client presented, whose
+// real pair goes upstream when the destination asks for one (clientCert).
+func (e *Egress) transport(d gateway.Destination, standin *store.Standin) *http.Transport {
 	return &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return e.cfg.Dial(ctx, d) },
 		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -226,7 +233,8 @@ func (e *Egress) transport(d gateway.Destination) *http.Transport {
 			if err != nil {
 				return nil, err
 			}
-			tc := tls.Client(c, &tls.Config{ServerName: d.Host, RootCAs: e.cfg.UpstreamRoots, NextProtos: []string{"http/1.1"}})
+			tc := tls.Client(c, &tls.Config{ServerName: d.Host, RootCAs: e.cfg.UpstreamRoots, NextProtos: []string{"http/1.1"},
+				GetClientCertificate: e.clientCert(standin, d)})
 			if err := tc.HandshakeContext(ctx); err != nil {
 				c.Close()
 				return nil, err
