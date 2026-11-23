@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
@@ -426,6 +427,45 @@ func TestKubeUnmatchedValueSweepsKnownInside(t *testing.T) {
 		enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + W))
 		if core := enc[(8*k+5)/6 : 8*(k+len(W))/6]; strings.Contains(got, core) {
 			t.Errorf("the known value inside came back (offset %d): %s", k, got)
+		}
+	}
+}
+
+// A response to a request that had values put back is never streamed: a
+// stream cuts a long base64 run at its hold, and the sweep for those
+// values would miss the halves. It is read whole and swept, event streams
+// included. The reviewer's cases: an 8-character value echoed inside a
+// whitespace-free run past the 64 KiB hold, at several cut points.
+func TestKubePutBackResponseNotStreamed(t *testing.T) {
+	W := "Zq" + testkit.Entropy(6, 1)
+	for _, total := range []int{65600, 65700, 66000} {
+		for _, shift := range []int{0, 3, 6} {
+			w := strictKubeWorld(t, nil)
+			mW, _ := w.store.Register(W, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "k8s.test", Rule: "kube-secret"})
+			w.store.Queue(store.Approval{Host: "k8s.test", Position: "body-base64"})
+			approve(t, w, "k8s.test")
+			cutAt := total - 64
+			padLen := ((cutAt - 6 - shift) / 4) * 3
+			body := "data: " + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", padLen)+W+strings.Repeat("z", 3000))) + "\n\n"
+			up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+				rw.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(rw, body[:total])
+				rw.(http.Flusher).Flush()
+				time.Sleep(150 * time.Millisecond)
+				io.WriteString(rw, body[total:])
+			})
+			resp, got, err := w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/configmaps?dryRun=All"),
+				map[string]string{"Content-Type": "application/json"},
+				`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"},"binaryData":{"k":"`+base64.StdEncoding.EncodeToString([]byte("x"+mW))+`"}}`)
+			if err != nil || resp.StatusCode != 200 {
+				t.Fatalf("total=%d shift=%d: %v %v", total, shift, resp, err)
+			}
+			for k := 0; k < 3; k++ {
+				enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + W))
+				if core := enc[(8*k+5)/6 : 8*(k+len(W))/6]; strings.Contains(got, core) {
+					t.Errorf("total=%d shift=%d: the value came back in base64 (offset %d)", total, shift, k)
+				}
+			}
 		}
 	}
 }
