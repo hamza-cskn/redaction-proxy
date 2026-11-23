@@ -274,12 +274,9 @@ type handler struct {
 	rules  *rules
 	// resolved are the values put back from base64 markers for the request
 	// being served (one at a time on a connection); its response is
-	// redacted against them (scrubResolved).
-	resolved []resolvedValue
-	// putBack: the request being served had values put back into its
-	// body, in clear or in base64; its response is never streamed, so the
+	// redacted against them (scrubResolved), and never streamed, so the
 	// sweep sees it whole.
-	putBack bool
+	resolved []resolvedValue
 	// plainValues are the values registered Unmatched in the body being
 	// redacted, checked for known values inside once it is done.
 	plainValues []string
@@ -333,7 +330,7 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Connection", "Proxy
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e, d := h.e, h.d
-	h.resolved, h.putBack = nil, false
+	h.resolved = nil
 	host := r.Host
 	if hh, _, err := net.SplitHostPort(host); err == nil {
 		host = hh
