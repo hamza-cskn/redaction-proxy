@@ -121,12 +121,12 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Before the proxy starts, the launcher is the store's only user.
-	sc, err := scrubAll(cfg, key, id, d.Getenv, d.Log)
+	authority, err := ca.LoadOrCreate(filepath.Join(cfg.StateDir, "ca.bin"), key)
 	if err != nil {
 		return nil, err
 	}
-	authority, err := ca.LoadOrCreate(filepath.Join(cfg.StateDir, "ca.bin"), key)
+	// Before the proxy starts, the launcher is the store's only user.
+	sc, err := scrubAll(cfg, key, id, authority, d.Getenv, d.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -506,8 +506,10 @@ type scrubbed struct {
 
 // scrubAll scrubs what the sandbox gets besides the projection (§9):
 // credential files become fresh copies, and its environment is scrubbed.
-// The workspace itself is the proxy's to project.
-func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log io.Writer) (scrubbed, error) {
+// A client certificate and its key in a credential file become a stand-in
+// pair authority signs (scrub.Standins); the workspace gets none. The
+// workspace itself is the proxy's to project.
+func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(string) string, log io.Writer) (scrubbed, error) {
 	sc := scrubbed{vendorKeys: map[string]string{}, vendorMarkers: map[string]string{}}
 	st, err := store.Open(filepath.Join(cfg.StateDir, "store.bin"), key, id)
 	if err != nil {
@@ -543,6 +545,7 @@ func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log
 		}
 	}
 	eng := detect.New(st, detect.Config{})
+	standins := &scrub.Standins{CA: authority, Store: st}
 	mounts := filepath.Join(cfg.StateDir, "mounts")
 	if err := os.RemoveAll(mounts); err != nil { // copies from an earlier launch
 		return sc, err
@@ -563,19 +566,24 @@ func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log
 		if b, err = scrub.File(target, b, eng); err != nil {
 			return sc, err
 		}
+		text, placed, err := standins.Apply(string(b))
+		if err != nil {
+			return sc, err
+		}
+		b = []byte(text)
 		// A credential that names its destination is bound to it (§6).
 		fsproj.BindCredentials(st, eng, target, string(real))
 		if isKubeconfig(real) {
 			var cas []string
 			var dropped int
-			b, cas, dropped = kubeSandboxCopy(b, real)
+			b, cas, dropped = kubeSandboxCopy(b, real, placed)
 			sc.upstreamCAs = append(sc.upstreamCAs, cas...)
 			for _, h := range fsproj.KubeServers(string(real)) {
 				if !slices.Contains(sc.kubeHosts, h) {
 					sc.kubeHosts = append(sc.kubeHosts, h)
 				}
 			}
-			fmt.Fprintf(log, "%s: the sandbox's copy goes without %d CA and client-certificate fields; the proxy checks the clusters' CAs\n", target, dropped)
+			fmt.Fprintf(log, "%s: the sandbox's copy goes without %d CA and credential-file fields; the proxy checks the clusters' CAs\n", target, dropped)
 		}
 		name := strconv.Itoa(i) + "-" + path.Base(target)
 		copies[name], sc.files[target] = b, filepath.Join(mounts, name)

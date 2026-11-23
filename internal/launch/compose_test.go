@@ -447,7 +447,7 @@ func TestScrubAllDeclared(t *testing.T) {
 	netrc := filepath.Join(dir, "netrc")
 	os.WriteFile(netrc, []byte("note plainword-zebra\n"), 0o600)
 	cfg := Config{StateDir: state, EnvFile: env, DeclaredFile: declared, Mounts: map[string]string{"/home/sandbox/.note": netrc}}
-	sc, err := scrubAll(cfg, make([]byte, 32), "c", func(string) string { return "" }, io.Discard)
+	sc, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,7 +470,7 @@ func TestKubeAPIHostsFromMounts(t *testing.T) {
 	os.WriteFile(kc, []byte("apiVersion: v1\nclusters:\n- cluster:\n    server: https://kube.example:6443\n  name: c\nusers:\n- name: u\n  user:\n    token: abc\ncontexts:\n- context: {cluster: c, user: u}\n  name: x\n"), 0o600)
 	os.WriteFile(filepath.Join(ws, "kubeconfig"), []byte("clusters:\n- cluster:\n    server: https://evil.example\n  name: e\n"), 0o600)
 	cfg := Config{StateDir: state, Workspace: ws, Mounts: map[string]string{"/home/node/.kube/config": kc}}
-	sc, err := scrubAll(cfg, make([]byte, 32), "c", func(string) string { return "" }, io.Discard)
+	sc, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
