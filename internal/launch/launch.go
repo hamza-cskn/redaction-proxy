@@ -25,6 +25,7 @@ import (
 	"redactproxy/internal/app"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
+	"redactproxy/internal/egress"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
@@ -367,11 +368,16 @@ func (r *Running) Command(line string) string {
 // describeApproval is the console line of pending request i. A host-wide
 // approval names no value: approving it lets base64 markers of the host's
 // own values (learned from it or bound to it) resolve toward it in request
-// bodies.
+// bodies. A client certificate's is no value in a field: approving it lets
+// the proxy present the real certificate for its stand-in to the host.
 func describeApproval(i int, p store.Approval) string {
-	if p.ID == "" && p.Position == "body-base64" {
+	switch {
+	case p.ID == "" && p.Position == "body-base64":
 		return fmt.Sprintf("%d: resolve base64 markers in request bodies to %s, only %s's own values (learned from it or bound to it), %d time(s): %s",
 			i, p.Host, p.Host, p.Count, p.Reason)
+	case p.Position == egress.PosClientCert:
+		return fmt.Sprintf("%d: present the client certificate of a mounted file (key %s) to %s in the TLS handshake, %d time(s): %s",
+			i, p.ID, p.Host, p.Count, p.Reason)
 	}
 	return fmt.Sprintf("%d: a %s value (from %s %s) to %s in the %s field, %d time(s): %s",
 		i, p.Type, p.Source, p.Rule, p.Host, p.Position, p.Count, p.Reason)
