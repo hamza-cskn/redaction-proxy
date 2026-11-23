@@ -108,3 +108,39 @@ func TestScrubAllClientStandin(t *testing.T) {
 		t.Error("the real key is not bound to the cluster's server")
 	}
 }
+
+// The stand-in key is useless outside, but still a key: once the copies
+// are written, it is a known value the sandbox holds, so what the agent
+// shows of it is redacted like any key. The copy keeps the stand-in.
+func TestScrubAllStandinKeyKnown(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	_, certPEM, keyPEM, _ := clientPKI(t)
+	f := filepath.Join(dir, "client.pem")
+	os.WriteFile(f, []byte(certPEM+keyPEM), 0o600)
+	cfg := Config{StateDir: state, Mounts: map[string]string{"/home/sandbox/client.pem": f}}
+	sc, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(state, "store.bin"), make([]byte, 32), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sds := st.Standins()
+	if len(sds) != 1 {
+		t.Fatalf("%d stand-ins", len(sds))
+	}
+	b, _ := os.ReadFile(sc.files["/home/sandbox/client.pem"])
+	if !strings.Contains(string(b), strings.TrimSuffix(sds[0].KeyPEM, "\n")) || len(marker.FindAll(string(b))) != 0 {
+		t.Fatalf("the copy doesn't hold the stand-in:\n%s", b)
+	}
+	var known *store.Entry
+	for _, e := range st.Entries() {
+		if e.Value == strings.TrimSuffix(sds[0].KeyPEM, "\n") {
+			known = &e
+		}
+	}
+	if known == nil || known.Type != marker.PrivateKey || !known.InSandbox || known.Rule != "standin" {
+		t.Fatalf("the stand-in key is not a known value the sandbox holds: %+v", known)
+	}
+}
