@@ -167,9 +167,27 @@ func (h *handler) redactKubeInText(text []byte, o store.Origin) ([]byte, error) 
 		if start < 0 {
 			return nil, errKubeSecret
 		}
-		red, err := h.redactKubeSecrets(text[start:end], true, o)
+		// The object parsed for the decoder, which reads deeper than the
+		// tree: one the tree refuses is cut off, not searched again.
+		doc, err := jsontree.Parse(text[start:end])
+		if err != nil {
+			return nil, errKubeSecret
+		}
+		if err := h.learnInner(doc, o); err != nil {
+			return nil, err
+		}
+		doc, changed, err := h.kubeValue(doc, o)
+		if err == nil {
+			err = h.matchWrappers(o)
+		}
 		if err != nil {
 			return nil, err
+		}
+		red := text[start:end]
+		if changed {
+			if red, err = jsontree.Encode(doc); err != nil {
+				return nil, err
+			}
 		}
 		out = append(append(out, text[last:start]...), red...)
 		last = end

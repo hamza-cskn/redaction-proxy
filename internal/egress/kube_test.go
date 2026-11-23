@@ -578,3 +578,36 @@ func TestKubeInnerPassLeavesWholeValues(t *testing.T) {
 		t.Errorf("a later request with the plain words: %v %v", resp, err)
 	}
 }
+
+// A Secret nested deeper than the JSON tree reads is cut off, never passed
+// and never redacted without end.
+func TestKubeSecretTooDeep(t *testing.T) {
+	weak := base64.StdEncoding.EncodeToString([]byte("letmein-2024"))
+	inner := `{"kind":"Secret","data":{"password":"` + weak + `"}}`
+	for _, depth := range []int{520, 600} {
+		for _, kind := range []string{"object", "array"} {
+			for _, path := range []string{"/api/v1/secrets", "/api/v1/secrets?watch=1"} {
+				body := strings.Repeat(`{"a":`, depth) + inner + strings.Repeat(`}`, depth) + "\n"
+				if kind == "array" {
+					body = strings.Repeat(`[`, depth) + inner + strings.Repeat(`]`, depth) + "\n"
+				}
+				w := strictKubeWorld(t, nil)
+				w.client.Timeout = 10 * time.Second
+				up := w.serve(true, jsonHandler(body))
+				done := make(chan string, 1)
+				go func() {
+					_, got, _ := w.get(endpoint("https", "k8s.test", up, path), nil)
+					done <- got
+				}()
+				select {
+				case got := <-done:
+					if strings.Contains(got, weak) {
+						t.Errorf("depth %d %s %s: the Secret passed", depth, kind, path)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatalf("depth %d %s %s: no end", depth, kind, path)
+				}
+			}
+		}
+	}
+}
