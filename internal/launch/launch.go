@@ -180,11 +180,18 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 			return nil, err
 		}
 	}
+	// A repository's git runs in the proxy, as the host's committer.
+	git, gitName, gitEmail := false, "", ""
+	if fi, err := os.Stat(filepath.Join(cfg.Workspace, ".git")); err == nil && fi.IsDir() {
+		git = true
+		gitName, gitEmail = gitConfig(ctx, d.Run, cfg.Workspace, "user.name"), gitConfig(ctx, d.Run, cfg.Workspace, "user.email")
+	}
 	compose, err := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
 		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, KubeAPIHosts: sc.kubeHosts,
+		Git: git, GitUserName: gitName, GitUserEmail: gitEmail,
 	}.Compose()
 	if err != nil {
 		return nil, err
