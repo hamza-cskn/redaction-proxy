@@ -489,3 +489,31 @@ func TestParseKubeAPIHosts(t *testing.T) {
 		t.Errorf("hosts %q", cfg.KubeAPIHosts)
 	}
 }
+
+// The git endpoint runs git on the real workspace and names it as the
+// sandbox does.
+func TestParseGit(t *testing.T) {
+	dir := t.TempDir()
+	key := write(t, dir, "store.key", strings.Repeat("ab", 32))
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg, at, err := parse(quiet, []string{"-store-key-file", key, "-workspace-real", dir, "-projection", dir,
+		"-git-listen", ":8081", "-git-worktree", "/workspace", "-git-user-name", "Ada Lovelace", "-git-user-email", "ada@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at.git != ":8081" || cfg.Git == nil || cfg.Git.WorkTree != dir || cfg.Git.Sandbox != "/workspace" ||
+		cfg.Git.UserName != "Ada Lovelace" || cfg.Git.UserEmail != "ada@example.com" {
+		t.Fatalf("git config wrong: %+v %+v", at, cfg.Git)
+	}
+	if cfg, at, err := parse(quiet, []string{"-store-key-file", key}); err != nil || cfg.Git != nil || at.git != "" {
+		t.Fatalf("git without -git-listen: %+v %+v %v", at, cfg.Git, err)
+	}
+	for name, args := range map[string][]string{
+		"no workspace":      {"-git-listen", ":8081", "-git-worktree", "/workspace"},
+		"no sandbox's path": {"-git-listen", ":8081", "-workspace-real", dir, "-projection", dir},
+	} {
+		if _, _, err := parse(quiet, append([]string{"-store-key-file", key}, args...)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
