@@ -28,6 +28,11 @@ var gitleaksExcluded = map[string]string{
 	// such as Password = "password" for a secret, and a registered value is
 	// then redacted everywhere; the assignment rule covers real ones.
 	"hashicorp-tf-password": "bound to Terraform files; on other text it takes code constants for passwords",
+	// The built-in webhook rules take the secret end of the path, so the
+	// URL keeps its scheme and host; these take the URL, or a piece of a
+	// GUID in it.
+	"slack-webhook-url":       "the slack-webhook rule takes the secret part of the URL",
+	"microsoft-teams-webhook": "the teams-webhook rule takes the secret part of the URL",
 }
 
 type glAllowlist struct {
