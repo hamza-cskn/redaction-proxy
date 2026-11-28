@@ -502,8 +502,10 @@ func TestEndToEnd(t *testing.T) {
 		if tokenMarker == "" {
 			t.Fatalf("no token marker: %q", out)
 		}
-		// No git and no repository in the sandbox.
-		if out := e.must(e.sandbox("command -v git && echo has-git; test -e /workspace/.git && echo has-repo; true")); strings.Contains(out, "has-") {
+		// No repository in the sandbox: git there is the proxy's, on the
+		// real one, and shows what the projection shows.
+		out = e.must(e.sandbox("test -e /workspace/.git && echo has-repo; git show HEAD:config.yaml"))
+		if strings.Contains(out, "has-repo") || !strings.Contains(out, "token: "+tokenMarker) || strings.Contains(out, token) {
 			t.Fatalf("git in the sandbox: %q", out)
 		}
 	})

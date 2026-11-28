@@ -67,13 +67,18 @@ func TestGitHostsExplicitSSH(t *testing.T) {
 	}
 }
 
-// The sandbox has no git and no repository: the entrypoint makes none, and
-// the layer calls git only where an image brings it.
+// The sandbox needs no git of its own and has no repository: the entrypoint
+// makes none, and the layer calls git only where an image brings it. Git in
+// the workspace is the shim, in front of the image's on PATH.
 func TestSandboxNeedsNoGit(t *testing.T) {
 	if strings.Contains(sandboxEntrypoint, "git") {
 		t.Fatalf("the entrypoint uses git:\n%s", sandboxEntrypoint)
 	}
-	for _, line := range strings.Split(SandboxDockerfile("base:1", "proxy:1", 1000, 1000, []string{"github.com"}), "\n") {
+	df := SandboxDockerfile("base:1", "proxy:1", 1000, 1000, []string{"github.com"})
+	if !strings.Contains(df, "\nRUN ln -sf redactproxy-selftest /usr/local/bin/git\n") {
+		t.Errorf("no git shim:\n%s", df)
+	}
+	for _, line := range strings.Split(df, "\n") {
 		if strings.Contains(line, "git ") && !strings.HasPrefix(line, "RUN if command -v git >/dev/null 2>&1; then ") {
 			t.Errorf("git without a guard: %s", line)
 		}
