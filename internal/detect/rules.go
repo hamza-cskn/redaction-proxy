@@ -84,8 +84,14 @@ func builtinRules() []rule {
 			re: re(`gl(?:pat|oas|dt|rt|rtr|cbt|ptt|ft|imt|agent|wt|soat|ffct)-[A-Za-z0-9_\-]{8,}`)},
 		{name: "slack-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"xox", "xapp-"},
 			re: re(`xox[abposr]-[A-Za-z0-9_\-]{10,}|xapp-[A-Za-z0-9_\-]{10,}`)},
-		{name: "slack-webhook", typ: marker.Token, prio: 90, keywords: []string{"hooks.slack.com"},
-			re: re(`https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_\-]+`)},
+		// A webhook URL: the secret is the end of its path. The scheme and
+		// the host stay, so the URL is still one with the marker in it.
+		{name: "slack-webhook", typ: marker.Token, prio: 90, keywords: []string{"hooks.slack.com"}, group: 1, check: notBeforeMarker,
+			re: re(`https://hooks\.slack\.com/(?:services|workflows|triggers)/(?:[A-Za-z0-9_\-]+/)*([A-Za-z0-9_\-]+)`)},
+		{name: "teams-webhook", typ: marker.Token, prio: 90, keywords: []string{"webhook.office.com"}, group: 1,
+			re: re(`https://[A-Za-z0-9\-]+\.webhook\.office\.com/webhookb2/[0-9A-Za-z\-]+@[0-9A-Za-z\-]+/IncomingWebhook/([A-Za-z0-9/_\-]+)`)},
+		{name: "discord-webhook", typ: marker.Token, prio: 90, keywords: []string{"/webhooks/"}, group: 1,
+			re: re(`https://(?:[a-z]+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/([A-Za-z0-9_\-]+)`)},
 		{name: "stripe-key", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"_live_", "_test_", "whsec_"},
 			re: re(`(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9_\-]{8,}|whsec_[A-Za-z0-9_\-]{8,}`)},
 		{name: "anthropic-key", typ: marker.APIKey, prio: 91, check: tokenOK, keywords: []string{"sk-ant-"},
@@ -157,6 +163,13 @@ func builtinRules() []rule {
 		{name: "ipv6", typ: marker.IP, prio: 41, keywords: []string{":"}, check: ipv6OK,
 			re: re(`(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%[0-9a-z]+)?(?:/\d{1,3})?`)},
 	}
+}
+
+// notBeforeMarker: a path segment isn't the secret when a registered marker
+// (masked as NUL bytes) is the segment after it: the marker stands where
+// the secret was.
+func notBeforeMarker(text string, s, e int) bool {
+	return !(e+1 < len(text) && text[e] == '/' && text[e+1] == 0)
 }
 
 var builtinSuffixes = []string{`svc\.cluster\.local`, `home\.arpa`, `internal`, `local`, `lan`, `corp`}
@@ -403,9 +416,13 @@ func secretHeavy(text string) []Finding {
 		// url-password rule takes a credential in it. This holds for what
 		// net/url can't parse too (jdbc:mysql://…, unix:///…, several
 		// hosts): the parts are split by hand.
-		if !ok && !secretish.MatchString(key) && urlValueRE.MatchString(v) {
-			out = append(out, randomURLParts(v, s)...)
-			continue
+		// Under a secret-like name (a webhook, a DSN) too, when it has
+		// such a part; with none, the name makes the whole value a secret.
+		if !ok && urlValueRE.MatchString(v) {
+			if fs := randomURLParts(v, s); len(fs) > 0 || !secretish.MatchString(key) {
+				out = append(out, fs...)
+				continue
+			}
 		}
 		// A connection string (Server=…;Password=…) keeps where to
 		// connect; its passwords and keys alone are redacted. A value
