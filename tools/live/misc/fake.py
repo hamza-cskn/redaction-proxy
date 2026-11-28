@@ -1,0 +1,95 @@
+# Fake upstreams for the rpst-misc live test: one HTTPS server, routed by Host.
+# Every request is logged with what it carried: REAL:<name> (a planted fake
+# secret arrived in clear), MARKER (a proxy marker arrived), or none.
+import http.server, ssl, json, base64, re
+S = json.load(open('/up/secrets.json'))
+MARK = re.compile(r'__redacted_[a-z]+_[0-9a-f]{32}__')
+def cls(text):
+    k = ['REAL:' + n for n, v in S.items() if v in text]
+    if MARK.search(text): k.append('MARKER')
+    return ','.join(k) or 'none'
+def b64(s): return base64.b64encode(s.encode()).decode()
+KUBECONFIG = '''apiVersion: v1
+kind: Config
+clusters:
+- name: rpst-aks
+  cluster:
+    server: https://rpst-aks-dns-1a2b3c4d.hcp.westeurope.azmk8s.io:443
+users:
+- name: clusterUser_rg_rpst-aks
+  user:
+    token: %s
+contexts:
+- name: rpst-aks
+  context:
+    cluster: rpst-aks
+    user: clusterUser_rg_rpst-aks
+current-context: rpst-aks
+''' % S['aks_token']
+TFSTATE = {"version": 4, "terraform_version": "1.9.8", "serial": 12, "lineage": "5f0c9a1e-0b1d-4e2f-9a3b-7c8d9e0f1a2b",
+  "outputs": {"db_password": {"value": S['tf_db_password'], "type": "string", "sensitive": True},
+              "db_endpoint": {"value": "appdb.internal:5432", "type": "string"}},
+  "resources": [{"mode": "managed", "type": "random_password", "name": "db", "provider": "provider[\"registry.terraform.io/hashicorp/random\"]",
+     "instances": [{"schema_version": 3, "attributes": {"id": "none", "length": 28, "result": S['tf_db_password'], "special": False}}]}]}
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def handle_any(self):
+        host = (self.headers.get('Host') or '').split(':')[0].lower()
+        body = self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode(errors='replace')
+        auth = self.headers.get('Authorization') or ''
+        dec = auth
+        if auth.lower().startswith('basic '):
+            try: dec = 'Basic ' + base64.b64decode(auth[6:]).decode()
+            except Exception: pass
+        print('REQ %s %s %s | path=%s auth=%s body=%s' % (host, self.command, self.path[:160], cls(self.path), cls(dec), cls(body)), flush=True)
+        print('    RAW auth=%r body=%r' % (dec[:120], body[:300]), flush=True)
+        code, ctype, out = self.route(host, auth, dec, body)
+        print('    -> %d' % code, flush=True)
+        out = out if isinstance(out, bytes) else (json.dumps(out) if not isinstance(out, str) else out).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+    do_GET = do_POST = do_PUT = handle_any
+    def route(self, host, auth, dec, body):
+        J = 'application/json'
+        bearer = auth.split(' ', 1)[1] if ' ' in auth else ''
+        if host == 'hooks.slack.com':
+            return (200, 'text/plain', 'ok') if self.path == S['slack_path'] else (404, 'text/plain', 'no_service')
+        if host == 'hooks.corp.test':
+            return (200, 'text/plain', 'ok') if self.path == S['ops_path'] else (404, 'text/plain', 'no_service')
+        if host == 'evil.test':
+            return 200, 'text/plain', 'evil got it'
+        if host == 'api.github.com':
+            if bearer != S['gh_token']:
+                return 401, J, {"message": "Bad credentials", "status": "401"}
+            if self.command == 'POST' and self.path == '/repos/acme/app/pulls':
+                return 201, J, {"number": 7, "html_url": "https://github.com/acme/app/pull/7", "title": json.loads(body).get('title')}
+            if self.path.startswith('/repos/acme/app/pulls'):
+                return 200, J, [{"number": 6, "title": "fix login", "state": "open", "html_url": "https://github.com/acme/app/pull/6"}]
+            return 200, J, {"login": "rpst-bot"}
+        if host == 'login.microsoftonline.com':
+            if 'client_secret=' + S['az_secret'].replace('~', '%7E') in body or 'client_secret=' + S['az_secret'] in body:
+                return 200, J, {"token_type": "Bearer", "expires_in": 3599, "ext_expires_in": 3599, "access_token": S['az_token']}
+            return 401, J, {"error": "invalid_client", "error_description": "AADSTS7000215: Invalid client secret provided."}
+        if host == 'management.azure.com':
+            if bearer != S['az_token']:
+                return 401, J, {"error": {"code": "InvalidAuthenticationToken"}}
+            return 200, J, {"kubeconfigs": [{"name": "clusterUser", "value": b64(KUBECONFIG)}]}
+        if host == 'rpstvault.vault.azure.net':
+            if bearer != S['az_token']:
+                return 401, J, {"error": {"code": "Unauthorized"}}
+            return 200, J, {"value": S['kv_value'], "id": "https://rpstvault.vault.azure.net/secrets/db-password/0f3a9c2b7d1e4f60", "attributes": {"enabled": True}}
+        if host == 'tfstate.corp.test':
+            if dec != 'Basic tf:' + S['tf_http_password']:
+                return 401, J, {"error": "unauthorized"}
+            return 200, J, json.dumps(TFSTATE, indent=2)
+        return 404, 'text/plain', 'unknown host'
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(('0.0.0.0', 443), H)
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+c.load_cert_chain('/up/leaf.pem', '/up/leaf.key')
+s.socket = c.wrap_socket(s.socket, server_side=True)
+print('fake upstream ready', flush=True)
+s.serve_forever()
