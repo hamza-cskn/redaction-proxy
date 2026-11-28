@@ -3,6 +3,7 @@ package detect
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"sort"
@@ -84,13 +85,11 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 		k.pats = append(k.pats, p)
 		strs = append(strs, s)
 	}
+	wrappers := wrapperDocs(entries)
 	for i, en := range entries {
 		v := en.Value
-		if en.Unmatched {
-			continue // hidden where it was found, an ordinary word elsewhere
-		}
-		if len(v) < minKnownLen && !((en.Type == marker.Declared || en.Declared) && len(v) >= 2) {
-			continue // declared entries are matched however short (D-64)
+		if !matched(en) {
+			continue
 		}
 		add(v, knownPat{entry: i, kind: kindRaw})
 		for _, f := range encodedForms(v) {
@@ -102,12 +101,20 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 				add(strings.NewReplacer("+", "-", "/", "_").Replace(s), knownPat{entry: i, kind: kindB64})
 			}
 		}
-		if len(v) >= partialMin && secretType(en.Type) {
+		if len(v) >= partialMin && secretType(en.Type) && !wrappers[i] {
 			lo, hi := unarmored(v)
+			if en.Type == marker.JWT {
+				// The header and payload are base64 of JSON that other
+				// JSON shares; the signature alone is this token's.
+				lo = max(lo, strings.LastIndexByte(v, '.')+1)
+			}
 			for off := lo; off+partialChunk <= hi; off += partialStep {
 				piece := v[off : off+partialChunk]
 				if repeated(v, piece) {
 					continue // its place in v is ambiguous, so a match can't be extended
+				}
+				if b64OfText(piece) {
+					continue // any base64 of the same words holds it
 				}
 				// Mostly a run v repeats (a prefix on every line of a
 				// key printed by grep -n): it would match that run in
@@ -127,6 +134,80 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 	}
 	k.ac = newAutomaton(strs)
 	return k
+}
+
+// matched reports whether en is matched wherever it occurs.
+func matched(en store.Entry) bool {
+	if en.Unmatched {
+		return false // hidden where it was found, an ordinary word elsewhere
+	}
+	// Declared entries are matched however short (D-64); other short
+	// values would match everywhere.
+	return len(en.Value) >= minKnownLen || (en.Type == marker.Declared || en.Declared) && len(en.Value) >= 2
+}
+
+// wrapperDocs returns the entries that are a JSON document holding
+// another known value (a pull secret's config, known with its password):
+// what is secret in it is matched on its own, and the rest, its keys and
+// its registry's name, is in every document of its kind. Such an entry is
+// matched whole, not in pieces.
+func wrapperDocs(entries []store.Entry) map[int]bool {
+	var docs []int
+	for i, en := range entries {
+		if v := en.Value; len(v) >= partialMin && (v[0] == '{' || v[0] == '[') && matched(en) && json.Valid([]byte(v)) {
+			docs = append(docs, i)
+		}
+	}
+	if len(docs) == 0 {
+		return nil
+	}
+	var strs []string
+	var owner []int
+	for i, en := range entries {
+		if !matched(en) {
+			continue
+		}
+		strs, owner = append(strs, en.Value), append(owner, i)
+		if esc := jsonEscape(en.Value, false); esc != en.Value {
+			strs, owner = append(strs, esc), append(owner, i)
+		}
+	}
+	ac := newAutomaton(strs)
+	out := map[int]bool{}
+	for _, d := range docs {
+		ac.match(entries[d].Value, func(pi, _ int) {
+			if owner[pi] != d {
+				out[d] = true
+			}
+		})
+	}
+	return out
+}
+
+// b64OfText reports whether piece is base64, at any of its four
+// alignments, of plain ASCII text with punctuation or a space in it: a
+// piece of encoded JSON, of a URL, of "user:password". A piece of a random
+// value almost never is.
+func b64OfText(piece string) bool {
+	for off := 0; off < 4; off++ {
+		s := piece[off:]
+		dec, err := base64.RawStdEncoding.DecodeString(strings.NewReplacer("-", "+", "_", "/").Replace(s[:len(s)/4*4]))
+		if err != nil {
+			return false // not base64 at all
+		}
+		text, punct := len(dec) > 0, false
+		for _, c := range dec {
+			if c < 0x20 || c > 0x7e {
+				text = false
+				break
+			}
+			punct = punct || !isAlnum(c) && strings.IndexByte("+/=-_", c) < 0
+		}
+		if text && punct {
+			return true
+		}
+	}
+	return false
 }
 
 // repeated reports whether s occurs more than once in v.
