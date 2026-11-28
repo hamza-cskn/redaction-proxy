@@ -64,6 +64,7 @@ The sandbox reaches the proxy's own endpoints at `192.0.2.1`:
 | Endpoint | Address | Set in the sandbox as |
 |---|---|---|
 | Vendor face | `192.0.2.1:8080/v/<vendor>` | each provider's `baseURL` in OpenCode's configuration |
+| Git endpoint, when the workspace is a repository ([git.md](git.md)) | `192.0.2.1:8081` | the git shim's `REDACTPROXY_GIT_URL` |
 | DNS sinkhole | `192.0.2.1:53` | `/etc/resolv.conf` |
 
 The host-facing port (UI face and console) is published on

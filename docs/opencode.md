@@ -65,8 +65,9 @@ state.
 
 **What the sandbox has:** OpenCode 2.2.7, Claude Code 2.1.323, kubectl
 1.37.2, Node.js 24.22.3 LTS with npm, Python 3.11 with pip and venv, gcc and make
-(build-essential), ssh, ripgrep, curl, wget, jq, zip, unzip and xz. No git,
-and no repository: you commit and push on the host. pnpm and
+(build-essential), git, ssh, ripgrep, curl, wget, jq, zip, unzip and xz. Git
+in the workspace runs in the proxy on the real repository, local commands
+only ([git.md](git.md)): you push on the host. pnpm and
 yarn come through corepack and need their registries in `allow`
 (`registry.npmjs.org`, `repo.yarnpkg.com`). Installs need the registry in
 `allow`: `registry.npmjs.org` for npm, `pypi.org` and
@@ -209,8 +210,9 @@ completes the subcommands, their flags and the proxy's own flags.
     marker written elsewhere stays a marker.
   - **Deletes and conflicts:** deletes go to `state/trash`; on a conflict
     the real side wins.
-  - **Git:** the sandbox has no git and no repository. You commit and push
-    on the host.
+  - **Git:** the sandbox has no `.git`. Its git commands run in the proxy
+    on the real repository, their output redacted, the projection in step
+    before and after ([git.md](git.md)). No remotes: you push on the host.
 - **Vendor face** (`internal/vendor`). OpenCode's providers point at it. The
   key's marker, in the auth header only, becomes the real key, toward that
   vendor only. A Claude subscription token reaches the messages endpoints
@@ -319,7 +321,8 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Providers:** only vendors with a key at launch are configured. A key
   given in the TUI works for those vendors.
 - **The TUI's terminal pane** doesn't work: WebSockets are refused.
-- **No snapshots.** The sandbox has no git, so OpenCode's snapshots are
+- **No snapshots.** OpenCode keeps them in a git directory of its own for
+  the workspace, which the sandbox's git doesn't serve, so they are
   off: `/undo` rolls back the conversation but restores no files, and
   session diffs and the VCS views are empty. Sessions recorded before
   snapshots were turned off may fail on undo or diff.
