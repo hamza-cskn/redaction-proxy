@@ -99,9 +99,21 @@ type statKey struct {
 	size  int64
 	mtime time.Time
 	mode  fs.FileMode
+	// racy: the file was written just before this stat. A second write of
+	// the same size within the file system's timestamp step would leave
+	// the same stat, so this key vouches for nothing.
+	racy bool
 }
 
-func keyOf(fi fs.FileInfo) statKey { return statKey{fi.Size(), fi.ModTime(), fi.Mode()} }
+// racyWindow is longer than any file system's timestamp step (FAT: 2s).
+const racyWindow = 3 * time.Second
+
+func keyOf(fi fs.FileInfo) statKey {
+	return statKey{fi.Size(), fi.ModTime(), fi.Mode(), fi.Mode().IsRegular() && time.Since(fi.ModTime()) < racyWindow}
+}
+
+// is reports whether fi is surely the file k was taken from, unchanged.
+func (k statKey) is(fi fs.FileInfo) bool { return !k.racy && k == keyOf(fi) }
 
 // New opens both trees. The projection is emptied: it is rebuilt from the
 // workspace at every start.
@@ -555,7 +567,7 @@ func (p *Projector) syncEntry(e *entry) error {
 		return nil
 	}
 	pfi, perr := p.proj.Lstat(e.proj)
-	realChanged := keyOf(rfi) != e.rKey
+	realChanged := !e.rKey.is(rfi)
 	if realChanged && rfi.Mode().IsRegular() && e.kind != kindLink {
 		if b, err := p.real.ReadFile(e.real); err == nil && bytes.Equal(b, e.r0) && rfi.Mode().Perm() == e.mode {
 			e.rKey, realChanged = keyOf(rfi), false
@@ -567,7 +579,7 @@ func (p *Projector) syncEntry(e *entry) error {
 		}
 		return p.trash(e)
 	}
-	projChanged := keyOf(pfi) != e.pKey
+	projChanged := !e.pKey.is(pfi)
 	var p1 []byte
 	if projChanged {
 		if e.kind == kindLink || pfi.Mode()&fs.ModeSymlink != 0 {
@@ -802,8 +814,13 @@ func (p *Projector) rescrub(e *entry) {
 		return
 	}
 	pfi, err := p.proj.Lstat(e.proj)
-	if err != nil || keyOf(pfi) != e.pKey {
-		return // the sandbox changed it meanwhile: the next pass merges
+	if err != nil {
+		return
+	}
+	if !e.pKey.is(pfi) {
+		if b, err := p.proj.ReadFile(e.proj); err != nil || !bytes.Equal(b, e.p0) {
+			return // the sandbox changed it meanwhile: the next pass merges
+		}
 	}
 	p.reproject(e)
 }
@@ -843,8 +860,8 @@ func (p *Projector) trash(e *entry) error {
 
 // realGone: the real file was deleted. Its projection goes too.
 func (p *Projector) realGone(e *entry) {
-	if pfi, err := p.proj.Lstat(e.proj); err == nil && keyOf(pfi) != e.pKey {
-		if b, err := p.proj.ReadFile(e.proj); err == nil {
+	if pfi, err := p.proj.Lstat(e.proj); err == nil && !e.pKey.is(pfi) {
+		if b, err := p.proj.ReadFile(e.proj); err == nil && !bytes.Equal(b, e.p0) {
 			p.conflict(e, b)
 		}
 	}
