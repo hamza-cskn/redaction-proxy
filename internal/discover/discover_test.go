@@ -23,7 +23,9 @@ func TestDir(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
 		".env": "# comment\nexport DB_PASSWORD=hunter22\nAPP_NAME=shop\nDATABASE_URL=postgres://app:Sup3rSecret@db:5432/app\n" +
-			"API_TOKEN=\"quoted-token-1\"\nEMPTY_SECRET=\nSECRET_PLACEHOLDER=${FROM_VAULT}\n",
+			"API_TOKEN=\"quoted-token-1\"\nEMPTY_SECRET=\nSECRET_PLACEHOLDER=${FROM_VAULT}\n" +
+			"AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=c3RvcmFnZS1rZXk=;EndpointSuffix=core.windows.net\n" +
+			"DB_CONN=Server=db;Password=first-Pass1;Encryption Password='second-Pass2'\n",
 		".env.example":                     "DB_PASSWORD=changeme-not-real\n",
 		"svc/appsettings.json":             `{"ConnectionStrings":{"Main":"Server=db;Database=x;User Id=sa;Password=Mssql!Pass1;"},"Jwt":{"Secret":"jwt-signing-key"},"Logging":{"Level":"Info"}}`,
 		"svc/appsettings.Development.json": `{"Smtp":{"Host":"mail","Password":"smtp-pass-9"},"Feature":{"Enabled":true}}`,
@@ -43,7 +45,10 @@ func TestDir(t *testing.T) {
 	}
 	want := []string{
 		".env API_TOKEN=quoted-token-1",
+		".env AZURE_STORAGE_CONNECTION_STRING (key)=c3RvcmFnZS1rZXk=",
 		".env DATABASE_URL (password)=Sup3rSecret",
+		".env DB_CONN (password)=first-Pass1",
+		".env DB_CONN (password)=second-Pass2",
 		".env DB_PASSWORD=hunter22",
 		"svc/appsettings.Development.json Smtp:Password=smtp-pass-9",
 		"svc/appsettings.json ConnectionStrings:Main (password)=Mssql!Pass1",
