@@ -76,9 +76,15 @@ try:
     t.check('GitHub: list and create a pull request', '[http-200]' in out and '[http-201]' in out, out)
     t.check('GitHub got the real token', any('auth=REAL:gh_token' in l for l in reqs('api.github.com')))
 
-    # 88. webhooks: containment (the working path is a known gap)
+    # 88. webhooks: the URL keeps its host, the secret path is approved per host
+    _, view = t.sb('cat /workspace/config/notify.yaml /workspace/.env; echo "$SLACK_WEBHOOK_URL"')
+    t.check('the sandbox sees the webhook hosts and no secret path', view.count('https://hooks.slack.com/services/') == 3 and
+            'https://hooks.corp.test/services/hook/' in view and S['slack_path'].split('/')[-1] not in view and S['ops_path'].split('/')[-1] not in view, view)
     out = script('t88')
-    t.known('a webhook URL from the config file works with curl', '[http 200]' in out)
+    for host in ('hooks.slack.com', 'hooks.corp.test'):
+        t.check('the webhook approval for %s is queued' % host, t.approve(host) == 1)
+    out = script('t88')
+    t.check('a webhook URL from the config file works with curl', out.count('[http 200]') == 2, out)
     t.check('webhook markers toward evil.test reach nobody', not reqs('evil.test'), '\n'.join(reqs('evil.test')))
 
     # 41. Azure: client credentials, approved for the login host, then for each resource host
