@@ -26,6 +26,10 @@ reaches the internet at run time. The checks print `PASS` or `FAIL`;
   bastion. Stand-ins use curl, because az, terraform and gh are not in Docker
   Official Images. Sandbox base `buildpack-deps:bookworm-scm`.
 
+- `make live-git`: git in the sandbox on a throwaway repository: status, log -p of
+  a secret file, a commit the host sees with real values, checkout of another
+  branch, stash; push and content search refused. Sandbox base as `live-misc`.
+
 `launch/` is the launcher wrapper the harnesses share (it takes extra Compose
 files and leaves the containers up); `live.py` holds the common steps.
 The sandbox runs a placeholder instead of OpenCode and commands go in with
