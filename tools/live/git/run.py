@@ -52,6 +52,12 @@ try:
     t.check('a content search is refused', code == 128, out)
     code, out = t.sb('cd /tmp && git init -q scratch && cd scratch && git status --short && echo own-git')
     t.check('outside the workspace the image\'s own git runs', code == 0 and 'own-git' in out, out)
+
+    # Last: from here on git is refused in the workspace.
+    host('config', 'include.path', '../.gitconfig')
+    code, out = t.sb('printf "[diff]\\n\\texternal = touch ran;\\n" > .gitconfig && echo more >> README.md && git diff; echo code=$?')
+    t.check('a configuration that includes a workspace file: git is refused, nothing of the agent\'s runs',
+            'includes .gitconfig' in out and 'code=128' in out and not os.path.exists(t.ws + '/ran'), out)
     sys.exit(t.finish())
 finally:
     t.down()
