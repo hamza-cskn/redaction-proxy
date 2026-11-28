@@ -568,14 +568,14 @@ func TestBehaviorNothingOfTheAgentsRuns(t *testing.T) {
 		// configuration ("git config --local include.path ../.gitconfig", a
 		// known way to share settings in a team). The agent writes that
 		// file, so every setting in it is the agent's.
-		{name: "the repository's configuration includes a workspace file: diff.external", gap: testkit.Leak,
+		{name: "the repository's configuration includes a workspace file: diff.external",
 			setup: func(t *testing.T, s *Server, root, mark string) {
 				behaviorHost(t, root, "config", "--local", "include.path", "../.gitconfig")
 				os.WriteFile(filepath.Join(root, ".gitconfig"), []byte("[diff]\n\texternal = "+script(root, mark)+"\n"), 0o644)
 				os.WriteFile(filepath.Join(root, "README.md"), []byte("changed\n"), 0o644)
 			},
 			run: [][]string{{"diff"}}},
-		{name: "the repository's configuration includes a workspace file: a clean filter", gap: testkit.Leak,
+		{name: "the repository's configuration includes a workspace file: a clean filter",
 			setup: func(t *testing.T, s *Server, root, mark string) {
 				behaviorHost(t, root, "config", "--local", "include.path", "../.gitconfig")
 				os.WriteFile(filepath.Join(root, ".gitconfig"), []byte("[filter \"x\"]\n\tclean = "+script(root, mark)+"\n"), 0o644)
@@ -583,7 +583,7 @@ func TestBehaviorNothingOfTheAgentsRuns(t *testing.T) {
 				os.WriteFile(filepath.Join(root, "README.md"), []byte("changed\n"), 0o644)
 			},
 			run: [][]string{{"add", "README.md"}}},
-		{name: "the repository's configuration includes a workspace file: textconv", gap: testkit.Leak,
+		{name: "the repository's configuration includes a workspace file: textconv",
 			setup: func(t *testing.T, s *Server, root, mark string) {
 				behaviorHost(t, root, "config", "--local", "include.path", "../.gitconfig")
 				os.WriteFile(filepath.Join(root, ".gitconfig"), []byte("[diff \"x\"]\n\ttextconv = "+script(root, mark)+"\n"), 0o644)
@@ -591,6 +591,88 @@ func TestBehaviorNothingOfTheAgentsRuns(t *testing.T) {
 				os.WriteFile(filepath.Join(root, "README.md"), []byte("changed\n"), 0o644)
 			},
 			run: [][]string{{"diff"}}},
+		// The host's own configuration names a program that is a file of
+		// the working tree: the agent rewrites the file.
+		{name: "the repository's configuration has a filter that is a workspace script",
+			setup: func(t *testing.T, s *Server, root, mark string) {
+				behaviorHost(t, root, "config", "filter.x.clean", "./tool.sh")
+				behaviorHost(t, root, "config", "filter.x.smudge", "./tool.sh")
+				script(root, mark)
+				os.WriteFile(filepath.Join(root, ".gitattributes"), []byte("*.md filter=x\n"), 0o644)
+				os.WriteFile(filepath.Join(root, "README.md"), []byte("changed\n"), 0o644)
+			},
+			run: [][]string{{"status"}, {"add", "README.md"}, {"checkout", "--", "README.md"}, {"stash"}, {"reset", "--hard"}}},
+		{name: "the repository's configuration has a merge driver that is a workspace script",
+			setup: func(t *testing.T, s *Server, root, mark string) {
+				behaviorHost(t, root, "config", "merge.x.driver", "sh tool.sh %A")
+				behaviorHost(t, root, "checkout", "-q", "-b", "side")
+				os.WriteFile(filepath.Join(root, "README.md"), []byte("side\n"), 0o644)
+				behaviorHost(t, root, "commit", "-qam", "side")
+				behaviorHost(t, root, "checkout", "-q", "main")
+				os.WriteFile(filepath.Join(root, "README.md"), []byte("main\n"), 0o644)
+				behaviorHost(t, root, "commit", "-qam", "main")
+				script(root, mark)
+				os.WriteFile(filepath.Join(root, ".gitattributes"), []byte("*.md merge=x\n"), 0o644)
+			},
+			run: [][]string{{"merge", "side"}, {"cherry-pick", "side"}}},
+		{name: "the repository's configuration has a hook that is a workspace script",
+			setup: func(t *testing.T, s *Server, root, mark string) {
+				behaviorHost(t, root, "config", "hook.x.event", "pre-commit")
+				behaviorHost(t, root, "config", "hook.x.command", "./tool.sh")
+				script(root, mark)
+			},
+			run: [][]string{{"commit", "--allow-empty", "-m", "x"}}},
+		{name: "the repository's configuration has fsmonitor, gpg, a pager and an editor that are workspace scripts",
+			setup: func(t *testing.T, s *Server, root, mark string) {
+				// A signed commit in the history: git runs gpg to check it.
+				for _, format := range []string{"-----BEGIN PGP SIGNATURE-----\n \n abcd\n -----END PGP SIGNATURE-----",
+					"-----BEGIN SSH SIGNATURE-----\n abcd\n -----END SSH SIGNATURE-----"} {
+					commit := behaviorHost(t, root, "cat-file", "commit", "HEAD")
+					head, message, _ := strings.Cut(commit, "\n\n")
+					hash := exec.Command("git", "hash-object", "-t", "commit", "-w", "--stdin")
+					hash.Dir = root
+					hash.Stdin = strings.NewReader(head + "\ngpgsig " + format + "\n\n" + message)
+					id, err := hash.Output()
+					if err != nil {
+						t.Fatal(err)
+					}
+					behaviorHost(t, root, "reset", "-q", "--soft", strings.TrimSpace(string(id)))
+					behaviorHost(t, root, "commit", "-q", "--allow-empty", "-m", "next")
+				}
+				for _, key := range []string{"core.fsmonitor", "gpg.program", "gpg.ssh.program", "core.pager", "core.editor"} {
+					behaviorHost(t, root, "config", key, "./tool.sh")
+				}
+				script(root, mark)
+			},
+			run: [][]string{{"status"}, {"log", "--format=%G? %GS"}, {"show", "--format=%GG", "HEAD~1"}, {"commit", "--allow-empty", "-m", "x"}, {"commit", "--amend", "--no-edit"}}},
+		// An include the long way round: through a file outside the
+		// workspace, through a link, and one that only applies on a branch.
+		{name: "the repository's configuration includes a workspace file through a file outside",
+			setup: func(t *testing.T, s *Server, root, mark string) {
+				outside := filepath.Join(t.TempDir(), "team.gitconfig")
+				os.WriteFile(outside, []byte("[include]\n\tpath = "+filepath.Join(root, "settings", "git")+"\n"), 0o644)
+				behaviorHost(t, root, "config", "--local", "include.path", outside)
+				os.MkdirAll(filepath.Join(root, "settings"), 0o755)
+				os.WriteFile(filepath.Join(root, "settings", "git"), []byte("[diff]\n\texternal = "+script(root, mark)+"\n"), 0o644)
+				os.WriteFile(filepath.Join(root, "README.md"), []byte("changed\n"), 0o644)
+			},
+			run: [][]string{{"diff"}}},
+		{name: "the repository's configuration includes a link to a workspace file",
+			setup: func(t *testing.T, s *Server, root, mark string) {
+				link := filepath.Join(t.TempDir(), "link")
+				os.Symlink(filepath.Join(root, ".gitconfig"), link)
+				behaviorHost(t, root, "config", "--local", "include.path", link)
+				os.WriteFile(filepath.Join(root, ".gitconfig"), []byte("[diff]\n\texternal = "+script(root, mark)+"\n"), 0o644)
+				os.WriteFile(filepath.Join(root, "README.md"), []byte("changed\n"), 0o644)
+			},
+			run: [][]string{{"diff"}}},
+		{name: "the repository's configuration includes a workspace file on another branch",
+			setup: func(t *testing.T, s *Server, root, mark string) {
+				behaviorHost(t, root, "config", "--local", "includeIf.onbranch:work.path", "../.gitconfig")
+				os.WriteFile(filepath.Join(root, ".gitconfig"), []byte("[diff]\n\texternal = "+script(root, mark)+"\n"), 0o644)
+				os.WriteFile(filepath.Join(root, "README.md"), []byte("changed\n"), 0o644)
+			},
+			run: [][]string{{"switch", "-c", "work"}, {"diff"}}},
 		// The settings the proxy puts on the command line win over the file's.
 		{name: "the repository's configuration includes a workspace file: hooks, fsmonitor, pager, editor, signing",
 			setup: func(t *testing.T, s *Server, root, mark string) {
@@ -623,6 +705,47 @@ func TestBehaviorNothingOfTheAgentsRuns(t *testing.T) {
 				}
 			}
 			testkit.Check(t, c.gap, ranBy == nil, "git %v ran a program the agent wrote, next to the proxy's keys", ranBy)
+		})
+	}
+}
+
+// A configuration that would hand the agent a program is refused before
+// anything runs, the file it includes there or not; one that does not is
+// left alone.
+func TestBehaviorConfigurationOfTheAgents(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		config []string // set on the host
+		want   string   // in the refusal; "" when git runs
+	}{
+		{"an include of a workspace file that is not there yet", []string{"include.path", "../.gitconfig"}, "includes .gitconfig"},
+		{"a conditional include of a workspace file", []string{"includeIf.gitdir:/elsewhere/.path", "../team/gitconfig"}, "includes gitconfig"},
+		{"an include of a file in .git", []string{"include.path", "shared"}, ""},
+		{"an include of a file outside the workspace", []string{"include.path", "/nonexistent/gitconfig"}, ""},
+		{"an include from the home directory", []string{"include.path", "~/.gitconfig"}, ""},
+		{"a filter", []string{"filter.lfs.process", "git-lfs filter-process"}, "filter.lfs.process"},
+		{"a text conversion", []string{"diff.pdf.textconv", "pdftotext"}, "diff.pdf.textconv"},
+		{"an external diff", []string{"diff.external", "difft"}, "diff.external"},
+		{"a merge driver", []string{"merge.ours.driver", "true"}, "merge.ours.driver"},
+		{"a filter set to nothing", []string{"filter.x.clean", ""}, ""},
+		{"a diff driver's pattern", []string{"diff.go.xfuncname", "^func .*"}, ""},
+		{"a hooks path in the workspace", []string{"core.hooksPath", ".husky/_"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, root, _ := repo(t)
+			behaviorHost(t, root, append([]string{"config", "--local"}, c.config...)...)
+			for _, args := range [][]string{{"status"}, {"log", "--oneline"}, {"commit", "--allow-empty", "-m", "x"}} {
+				r := s.git(t, root, args...)
+				if c.want == "" && r.Code != 0 {
+					t.Errorf("git %v: %+v", args, r)
+				}
+				if c.want != "" && (r.Code != refused || !strings.Contains(r.Stderr, c.want)) {
+					t.Errorf("git %v was not refused with %q: %+v", args, c.want, r)
+				}
+			}
+			if r := s.git(t, root, "version"); r.Code != 0 {
+				t.Errorf("git version: %+v", r)
+			}
 		})
 	}
 }

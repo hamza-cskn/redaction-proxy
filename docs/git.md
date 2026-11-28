@@ -70,7 +70,20 @@ and `--continue`.
   (`hook.*`, `core.hooksPath`, `core.fsmonitor` and a few more): those are
   accepted and dropped, because the proxy sets its own. No setting of the
   agent's reaches git.
-- **Hooks don't run**, and commits are not signed.
+- **Hooks don't run**, commits are not signed and signatures are not
+  checked. The file system monitor, pager and editor of the repository's
+  configuration are not used.
+- **A repository whose configuration includes a file of the workspace**
+  (`include.path = ../.gitconfig`, `includeIf` too, whether its condition
+  holds or not) has no git in the sandbox: the agent writes that file, and
+  with it could name a program for the proxy to run. Every command is
+  refused and says which file. The same when `.git/config` itself sets a
+  filter (`filter.<name>.clean`, `smudge`, `process`), a diff program
+  (`diff.external`, `diff.<name>.command`, `textconv`), a merge driver
+  (`merge.<name>.driver`) or a configured hook (`hook.<name>.command`):
+  `.gitattributes` picks the files, the program runs in the workspace, and
+  what it reads there is the agent's. This holds wherever the program is,
+  so also for `git lfs install --local`.
 - **No submodules.** While the index holds a submodule entry, every command
   except unstaging is refused. A repository that uses submodules can't use
   git in the sandbox.
@@ -87,7 +100,8 @@ and `--continue`.
   repository's `.git/config`: the proxy's git runs with no global or system
   configuration. So:
   - **Git LFS repositories break.** The proxy has no git-lfs and no
-    `filter.lfs` settings, so every file git-lfs checked out on the host is
+    `filter.lfs` settings (set in `.git/config`, git is refused: see
+    above), so every file git-lfs checked out on the host is
     modified for the proxy's git, and `add -A` or `commit -a` would commit
     the file itself in place of its pointer. A checkout writes the pointer
     where the host has the file.

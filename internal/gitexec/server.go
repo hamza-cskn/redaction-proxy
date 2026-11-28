@@ -129,6 +129,13 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 			return refuse(fmt.Errorf("%s is a secret file the repository ignores; it is not added by force in this sandbox", path))
 		}
 	}
+	if req.Args[0] != "version" {
+		if why, err := s.agentConfig(ctx); err != nil {
+			return failed("git not run", err)
+		} else if why != "" {
+			return refuse(fmt.Errorf("%s; git is not available in this sandbox for this repository", why))
+		}
+	}
 	if sub := req.Args[0]; sub != "reset" && sub != "restore" && sub != "version" {
 		if path, err := s.submodule(ctx, dir); err != nil {
 			s.cfg.Log.Error("git not run", "err", err)
@@ -233,6 +240,8 @@ func (s *Server) command(ctx context.Context, dir string, args []string) *exec.C
 		"--git-dir=" + filepath.Join(s.cfg.WorkTree, ".git"), "--work-tree=" + s.cfg.WorkTree, "--no-pager",
 		// Nothing of the agent's runs: hooks live in files it can write.
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+		// Nor to check a signature that a commit in the history carries.
+		"-c", "gpg.program=false", "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
 		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "color.ui=never",
 		// Nor does git run in a repository the agent put in the workspace.
 		"-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false"}
