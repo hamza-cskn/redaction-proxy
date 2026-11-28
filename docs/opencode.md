@@ -92,11 +92,22 @@ with the API server in `allow`, port included: `"k8s.example.com:6443"`.
   header, so every answer is JSON and is redacted. Secrets come back with
   their values as markers, base64 layers included (two levels: a
   `dockerconfigjson` is redacted).
+- **Client certificates:** a user's `client-certificate-data` and
+  `client-key-data` become a stand-in pair in the copy, signed by the
+  proxy's CA and useless outside. When kubectl presents it, the proxy
+  presents the real certificate upstream, only to the server of the
+  cluster the user's context names, and only if that server asks for the
+  real certificate's issuer. Toward any other host nothing is presented
+  and the use waits on the console (`list`, `approve N`), per host. The
+  same goes for a client certificate and its key in one mounted PEM or
+  JSON file, which names no server: every host needs an approval.
+  Stand-ins are made only for mounted files, never in the workspace.
 - **Works:** `get`, `describe`, `logs`, `auth can-i`, `api-resources`.
 - **Doesn't:** `exec`, `attach`, `port-forward` (connection upgrades
-  aren't passed); client-certificate users (mutual TLS isn't brokered:
-  their certificate and key are left out of the copy); exec plugins (EKS,
-  GKE, kubelogin).
+  aren't passed); a client certificate given by path
+  (`client-certificate:`), encrypted, or in a form other than PEM PKCS#8,
+  PKCS#1 or SEC 1 (it stays a marker and the line is left out); exec
+  plugins (EKS, GKE, kubelogin).
 - **Use a read-only account.** There is no Kubernetes request policy: the
   agent can do whatever the token allows.
 
@@ -301,8 +312,8 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **What the dictionary doesn't know crosses.** A secret no detector
   recognises, typed by you or present in a file, reaches the sandbox and the
   vendor.
-- **No credential brokers** but SSH keys. AWS SigV4, SCRAM, JWT signing
-  and TLS client certificates don't work. There are no request policies for
+- **No credential brokers** but SSH keys and TLS client certificates
+  from mounted files. AWS SigV4, SCRAM and JWT signing don't work. There are no request policies for
   Kubernetes or SQL, no MCP adapters, and no vendor OAuth or token refresh:
   vendors work with API keys, and Claude with a `claude setup-token` token.
 - **Providers:** only vendors with a key at launch are configured. A key

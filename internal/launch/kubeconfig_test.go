@@ -4,6 +4,9 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 // The sandbox's copy of a kubeconfig has no CA or client-certificate
@@ -16,7 +19,7 @@ func TestKubeSandboxCopy(t *testing.T) {
 		"users:\n- name: tok\n  user:\n    token: secret-token\n- name: cert\n  user:\n    client-certificate-data: QUJD\n    client-key-data: REVG\n"
 	scrubbed := strings.NewReplacer("secret-token", "__redacted_token_0123456789abcdef0123456789abcdef__",
 		"REVG", "__redacted_privatekey_0123456789abcdef0123456789abcdef__").Replace(real)
-	copy, cas, dropped := kubeSandboxCopy([]byte(scrubbed), []byte(real))
+	copy, cas, dropped := kubeSandboxCopy([]byte(scrubbed), []byte(real), nil)
 	got := string(copy)
 	for _, f := range []string{"certificate-authority", "client-certificate", "client-key", "privatekey"} {
 		if strings.Contains(got, f) {
@@ -28,5 +31,26 @@ func TestKubeSandboxCopy(t *testing.T) {
 	}
 	if dropped != 3 || len(cas) != 1 || cas[0] != ca {
 		t.Fatalf("dropped %d, cas %q", dropped, cas)
+	}
+}
+
+// A client-certificate or client-key line stays only when it holds a
+// placed stand-in's half, quoted or not: any other value, such as a key
+// detection missed, goes, as on main.
+func TestKubeSandboxCopyKeepsStandins(t *testing.T) {
+	sd := store.Standin{Cert: "c", Key: "k", CertPEM: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+		KeyPEM: testkit.PrivateKey("", "BBBB") + "\n"}
+	other := testkit.PrivateKey("", "CCCC") + "\n"
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	scrubbed := "clusters:\n- cluster:\n    server: https://k8s.test:6443\n  name: c\nusers:\n" +
+		"- name: a\n  user:\n    client-certificate-data: " + b64(sd.CertPEM) + "\n    client-key-data: \"" + b64(sd.KeyPEM) + "\"\n" +
+		"- name: b\n  user:\n    client-key-data: " + b64(other) + "\n    client-certificate: /etc/cert.pem\n"
+	copy, _, dropped := kubeSandboxCopy([]byte(scrubbed), []byte(scrubbed), []store.Standin{sd})
+	got := string(copy)
+	if !strings.Contains(got, "client-certificate-data: "+b64(sd.CertPEM)+"\n") || !strings.Contains(got, "client-key-data: \""+b64(sd.KeyPEM)+"\"\n") {
+		t.Errorf("the stand-in lines are gone:\n%s", got)
+	}
+	if strings.Contains(got, b64(other)) || strings.Contains(got, "/etc/cert.pem") || dropped != 2 {
+		t.Errorf("dropped %d; the copy keeps what is no stand-in:\n%s", dropped, got)
 	}
 }

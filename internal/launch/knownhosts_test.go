@@ -113,7 +113,7 @@ func TestScrubAllKnownHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := Config{StateDir: state, SSHKnownHosts: src}
-	sc, err := scrubAll(cfg, make([]byte, 32), "c", func(string) string { return "" }, io.Discard)
+	sc, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestScrubAllKnownHosts(t *testing.T) {
 		t.Fatalf("the copy holds %q (%v)", b, err)
 	}
 	cfg.Mounts = map[string]string{knownHostsFile: src}
-	if _, err := scrubAll(cfg, make([]byte, 32), "c", func(string) string { return "" }, io.Discard); err == nil {
+	if _, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard); err == nil {
 		t.Fatal("a -mount on the known_hosts file was accepted")
 	}
 }
