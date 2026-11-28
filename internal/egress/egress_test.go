@@ -554,6 +554,32 @@ func TestMarkersDeRedacted(t *testing.T) {
 	}
 }
 
+// A value learned as part of a URL's path (a webhook's) goes back into a
+// path as the path it is: each segment escaped, the "/" between them
+// kept, so the request reaches the path the URL named. Any other value
+// stays one segment (TestMarkersDeRedacted).
+func TestPathValuePutBackAsPath(t *testing.T) {
+	w := newWorld(t, allowAll, nil)
+	hook := "T0" + testkit.Entropy(8, 61) + "/B0" + testkit.Entropy(8, 62) + "/" + testkit.Entropy(24, 63) + " x"
+	hookMk, _ := w.store.Register(hook, marker.Token, store.Origin{Source: store.SourceFile, Rule: "slack-webhook"})
+	up := w.serve(true, echoHandler)
+	resp, _, err := w.do("POST", endpoint("https", "hooks.test", up, "/services/"+hookMk), map[string]string{"Content-Type": "application/json"}, `{"text":"done"}`)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	r, _ := up.last(t)
+	if want := "/services/" + strings.ReplaceAll(hook, " ", "%20"); r.URL.EscapedPath() != want {
+		t.Fatalf("path %q, want %q", r.URL.EscapedPath(), want)
+	}
+	// In a query it is one value, escaped whole.
+	if resp, _, err = w.get(endpoint("https", "hooks.test", up, "/?q="+hookMk), nil); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	if r, _ = up.last(t); r.URL.Query().Get("q") != hook || !strings.Contains(r.URL.RawQuery, "%2F") {
+		t.Fatalf("query %q", r.URL.RawQuery)
+	}
+}
+
 func TestMarkersRefused(t *testing.T) {
 	w := newWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*", "api.github.com:*"}}, nil)
 	token := testkit.GitHub(50)
