@@ -1,0 +1,4 @@
+# Sandbox base with curl, ssh and python3, from an official image.
+FROM buildpack-deps:bookworm-scm
+COPY opencode /usr/local/bin/opencode
+RUN chmod 755 /usr/local/bin/opencode

@@ -1,0 +1,9 @@
+# Sandbox base for the Kubernetes live test: kubectl from the image the repo
+# builds (deploy/opencode.Dockerfile, "make images"), nothing downloaded here.
+ARG KUBECTL_IMAGE=redactproxy-opencode-base:2.2.7
+FROM ${KUBECTL_IMAGE} AS tools
+FROM python:3.13-slim
+COPY --from=tools /usr/local/bin/kubectl /usr/local/bin/kubectl
+COPY opencode /usr/local/bin/opencode
+RUN chmod 755 /usr/local/bin/opencode && kubectl version --client
+WORKDIR /workspace

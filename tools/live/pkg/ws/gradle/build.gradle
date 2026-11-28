@@ -1,0 +1,14 @@
+repositories {
+    maven {
+        url = uri('https://gradle.test/repo')
+        credentials {
+            username = repoUser
+            password = repoPassword
+        }
+    }
+}
+configurations { deps }
+dependencies { deps 'com.rpst:lib:1.0' }
+tasks.register('resolve') {
+    doLast { configurations.deps.files.each { println "RESOLVED ${it.name} ${it.length()} bytes" } }
+}
