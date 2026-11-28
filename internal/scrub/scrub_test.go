@@ -145,6 +145,28 @@ func TestSecretFileNames(t *testing.T) {
 	}
 }
 
+// A mounted Maven settings.xml: the password is an XML element's text.
+func TestFileXMLElement(t *testing.T) {
+	eng, st := engine(t)
+	pw := "Mvn-" + testkit.Entropy(14, 97)
+	in := "<settings>\n  <servers>\n    <server>\n      <id>corp</id>\n      <username>mvnuser</username>\n      <password>" + pw + "</password>\n    </server>\n  </servers>\n</settings>\n"
+	out, err := File("mount:/home/u/.m2/settings.xml", []byte(in), eng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.AssertNoLeak(t, string(out), "the sandbox's copy", pw)
+	ms := marker.FindAll(string(out))
+	if len(ms) != 1 || ms[0].Type != marker.Password {
+		t.Fatalf("markers in %q: %v", out, ms)
+	}
+	if rec, ok := st.Lookup(ms[0].ID); !ok || rec.Value != pw {
+		t.Fatalf("the marker doesn't resolve to the password")
+	}
+	if want := strings.Replace(in, pw, string(out[ms[0].Start:ms[0].End]), 1); string(out) != want {
+		t.Fatalf("the rest of the file changed:\n%s", out)
+	}
+}
+
 // The container's environment is scrubbed too (D-78).
 func TestEnv(t *testing.T) {
 	eng, st := engine(t)
