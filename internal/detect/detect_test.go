@@ -130,7 +130,8 @@ func TestNegatives(t *testing.T) {
 		"cp .env.local .env", "edit settings.local.py", "http://localhost:3000",
 		"git@github.com:org/repo.git", "logo@2x.png", "Co-Authored-By: Claude <noreply@anthropic.com>",
 		"mail user@example.com", "x+12345678901", "ts 1699999999999", "cookie: string",
-		"id 123e4567-e89b-12d3-a456-426614174000", "commit 9fceb02d0ae598e95dc970b74767f19372d61af8",
+		"id 123e4567-e89b-12d3-a456-426614174000", "tenant 11111111-2222-3333-4444-555555555555",
+		"AZURE_TENANT_ID=11111111-2222-3333-4444-555555555555", "commit 9fceb02d0ae598e95dc970b74767f19372d61af8",
 		"The quick brown fox jumps over the lazy dog.",
 		"func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {}",
 	}
