@@ -241,12 +241,32 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		if !ok {
 			return "", &blocked{reason: "the value can't be placed in this field safely"}
 		}
+		if p.esc == escPath && learnedInURL(e) {
+			val = escapePath(e.Value)
+		}
 		b.WriteString(text[last:m.Start])
 		b.WriteString(val)
 		last = m.End
 	}
 	b.WriteString(text[last:])
 	return b.String(), nil
+}
+
+// learnedInURL reports whether e's value was taken out of a URL by a rule
+// that reads URLs (slack-webhook, secret-heavy-url): a "/" in it is then
+// the path's own, not a character of a token.
+func learnedInURL(e store.Entry) bool {
+	return strings.HasSuffix(e.Rule, "-webhook") || strings.HasSuffix(e.Rule, "-url")
+}
+
+// escapePath escapes v as the part of a URL path it is: each segment
+// escaped, the "/" between them kept.
+func escapePath(v string) string {
+	segs := strings.Split(v, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return strings.Join(segs, "/")
 }
 
 // deRedactB64 puts real values back into the base64 runs of a request body
