@@ -28,6 +28,7 @@ import (
 	"redactproxy/internal/egress"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/gitexec"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/sshagent"
@@ -79,6 +80,10 @@ type Config struct {
 	// and Log are filled in here.
 	Files *fsproj.Config
 
+	// Git runs the sandbox's git commands on the real repository, served
+	// on Listeners.Git. It needs Files: its Sync and Log are filled in here.
+	Git *gitexec.Config
+
 	// UI, if set, is the UI face on Listeners.Host (brief §5.1).
 	UI *UIConfig
 	// ConsoleToken guards the console on Listeners.Host.
@@ -105,6 +110,7 @@ type Listeners struct {
 	DNSTCP   net.Listener
 	Gateway  net.Listener
 	SSHAgent net.Listener // a socket file shared with the sandbox
+	Git      net.Listener // the git shim's endpoint
 	Host     net.Listener // published on the host's loopback: console and UI face
 }
 
@@ -118,6 +124,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	if ls.Host != nil && cfg.ConsoleToken == "" {
 		return errors.New("app: the host listener needs a console token")
+	}
+	if ls.Git != nil && (cfg.Git == nil || cfg.Files == nil) {
+		return errors.New("app: the git endpoint needs its configuration and the filesystem face")
 	}
 	var keys *sshagent.Agent
 	if ls.SSHAgent != nil {
@@ -185,7 +194,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if ls.DNSTCP != nil {
 		go func() { errc <- names.ServeTCP(ls.DNSTCP) }()
 	}
-	var host *http.Server
+	var host, git *http.Server
 	var gerr error
 	if ls.Gateway != nil {
 		var gw *gateway.Gateway
@@ -205,6 +214,13 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		}
 		if files != nil {
 			go files.Run(ctx)
+		}
+		if ls.Git != nil {
+			gc := *cfg.Git
+			gc.Sync, gc.Log = files.Sync, cfg.Log
+			git = &http.Server{Handler: gitexec.New(gc, eng), ReadHeaderTimeout: 10 * time.Second}
+			go func() { errc <- git.Serve(ls.Git) }()
+			cfg.Log.Info("git endpoint listening", "addr", ls.Git.Addr().String())
 		}
 		if ls.Host != nil {
 			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st}
@@ -252,6 +268,12 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	if host != nil {
 		host.Close() // event streams never go idle
+	}
+	if git != nil {
+		git.Shutdown(shutdown) // a running git ends first, and removes its locks
+	}
+	if ls.Git != nil {
+		ls.Git.Close()
 	}
 	if ferr := st.Flush(); err == nil {
 		err = ferr

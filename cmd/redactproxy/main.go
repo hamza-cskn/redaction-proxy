@@ -33,6 +33,7 @@ import (
 	"redactproxy/internal/firewall"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/gitexec"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/selftest"
@@ -42,6 +43,9 @@ import (
 )
 
 func main() {
+	if filepath.Base(os.Args[0]) == "git" { // the sandbox's git (gitexec.Shim)
+		os.Exit(gitexec.Shim(os.Args[1:], os.Stdout, os.Stderr))
+	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(log, os.Args[1:]); err != nil {
 		log.Error("redactproxy failed", "err", err)
@@ -54,6 +58,7 @@ type addrs struct {
 	llm, dns, gateway string
 	sshAgent          string // a socket file path
 	host              string // published on the host's loopback: console and UI face
+	git               string // the git shim's endpoint
 	ready             string // file written once the proxy serves
 }
 
@@ -122,6 +127,11 @@ func run(log *slog.Logger, args []string) error {
 			return err
 		}
 	}
+	if at.git != "" {
+		if ls.Git, err = net.Listen("tcp", at.git); err != nil {
+			return err
+		}
+	}
 	if at.ready != "" {
 		cfg.Ready = func() {
 			if err := os.WriteFile(at.ready, nil, 0o644); err != nil {
@@ -168,6 +178,10 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	hostWS := fs.String("host-workspace", "", "the workspace's path on the host, as the TUI names it")
 	realDir := fs.String("workspace-real", "", "the real workspace; with -projection, the filesystem face projects it")
 	projDir := fs.String("projection", "", "the projection the sandbox mounts")
+	gitListen := fs.String("git-listen", "", "address of the git endpoint for the sandbox's git shim; empty disables it (needs -workspace-real)")
+	gitWorkTree := fs.String("git-worktree", "", "the path the sandbox knows the workspace by")
+	gitName := fs.String("git-user-name", "", "committer name for the sandbox's commits")
+	gitEmail := fs.String("git-user-email", "", "committer email for the sandbox's commits")
 	fs.Var(&vendorUps, "vendor-upstream", "id=URL: a vendor's base URL in place of the built-in one (repeatable; tests)")
 	fs.Var(&kubeHosts, "kube-api-host", "a Kubernetes API server of a mounted kubeconfig, whose watches stream event by event (repeatable; the launcher sets it)")
 	fs.Var(&sshKeyFiles, "ssh-key-file", "an unencrypted SSH private key the ssh-agent socket signs with (repeatable)")
@@ -255,6 +269,12 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			}
 		}
 	}
+	if *gitListen != "" {
+		if *realDir == "" || *gitWorkTree == "" {
+			return app.Config{}, addrs{}, errors.New("-git-listen needs -workspace-real and -git-worktree")
+		}
+		cfg.Git = &gitexec.Config{WorkTree: *realDir, Sandbox: *gitWorkTree, UserName: *gitName, UserEmail: *gitEmail}
+	}
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	if *gwListen != "" {
 		if cfg.Policy, err = readPolicy(*policyFile); err != nil {
@@ -280,7 +300,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			}
 		}
 	}
-	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, host: *hostListen, ready: *readyFile}
+	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, host: *hostListen, git: *gitListen, ready: *readyFile}
 	cfg.Client = &http.Client{Transport: &http.Transport{
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
