@@ -171,6 +171,36 @@ func TestUntouchedRoundTrip(t *testing.T) {
 	}
 }
 
+// A second write of the same size within the file system's timestamp step
+// leaves the stat as it was: the change is still seen, on either side.
+func TestSameStatChangeSeen(t *testing.T) {
+	r := newRig(t, false, map[string]string{"a.txt": "one\n"})
+	rewrite := func(p, c string) {
+		t.Helper()
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, fi.ModTime(), fi.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.sandboxWrite("a.txt", "two\n")
+	rewrite(filepath.Join(r.proj, "a.txt"), "six\n")
+	r.sync()
+	if got := r.readReal("a.txt"); got != "six\n" {
+		t.Fatalf("real: %q", got)
+	}
+	rewrite(filepath.Join(r.real, "a.txt"), "ten\n")
+	r.sync()
+	if got := r.readProj("a.txt"); got != "ten\n" {
+		t.Fatalf("projection: %q", got)
+	}
+}
+
 // §9 test 4: a credential's marker written to a tracked file that never held
 // it stays a marker on the real disk, with a notice.
 func TestCredentialMarkerStaysInOtherFile(t *testing.T) {
