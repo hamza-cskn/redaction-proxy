@@ -218,7 +218,7 @@ func (p *Projector) workspaceSet(ctx context.Context) (map[string]fileInfo, erro
 				return err
 			}
 			if d.IsDir() {
-				if d.Name() == ".git" || skipDirs[d.Name()] {
+				if gitName(d.Name()) || skipDirs[d.Name()] {
 					return fs.SkipDir
 				}
 				return nil
@@ -275,8 +275,52 @@ func (p *Projector) workspaceSet(ctx context.Context) (map[string]fileInfo, erro
 	return set, nil
 }
 
+// hasGitDir reports whether a component of f names .git.
 func hasGitDir(f string) bool {
-	return f == ".git" || strings.HasPrefix(f, ".git/") || strings.Contains(f, "/.git/") || strings.HasSuffix(f, "/.git")
+	return slices.ContainsFunc(strings.Split(f, "/"), gitName)
+}
+
+// gitName reports whether a path component is .git on some filesystem: in
+// any case, with the code points HFS+ ignores, or in one of NTFS's spellings
+// (trailing dots and spaces, a stream name, the short name git~1). These are
+// the names git itself refuses to check out (core.protectHFS, protectNTFS).
+func gitName(c string) bool {
+	c = strings.Map(func(r rune) rune {
+		if r >= 0x200c && r <= 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x206a && r <= 0x206f || r == 0xfeff {
+			return -1
+		}
+		return r
+	}, c)
+	if i := strings.IndexByte(c, ':'); i >= 0 {
+		c = c[:i]
+	}
+	c = strings.TrimRight(c, ". ")
+	return strings.EqualFold(c, ".git") || strings.EqualFold(c, "git~1")
+}
+
+// inGit reports whether writing the real path would write into a .git: by
+// its name, or because the filesystem takes a directory on the way for the
+// .git beside it (case folding, normalisation), or because the way leads
+// through a link, which could point there.
+func (p *Projector) inGit(real string) bool {
+	if hasGitDir(real) {
+		return true
+	}
+	parts := strings.Split(real, "/")
+	for i := range parts {
+		dir := path.Join(parts[:i+1]...)
+		fi, err := p.real.Lstat(dir)
+		if err != nil {
+			return false // the rest doesn't exist yet
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 && i < len(parts)-1 {
+			return true
+		}
+		if git, err := p.real.Lstat(path.Join(path.Dir(dir), ".git")); err == nil && os.SameFile(fi, git) {
+			return true
+		}
+	}
+	return false
 }
 
 // skipDirs are dependency and cache directories, never scanned or projected
@@ -818,7 +862,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 			return nil
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" || skipDirs[d.Name()] || p.local[f+"/"] {
+			if gitName(d.Name()) || skipDirs[d.Name()] || p.local[f+"/"] {
 				return fs.SkipDir
 			}
 			return nil
@@ -839,6 +883,11 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 		}
 		if p.byReal[real] != nil {
 			continue // projected under another name meanwhile
+		}
+		if p.inGit(real) {
+			p.local[f] = true
+			p.notice("a file the sandbox created would land in .git or behind a link; not written", real)
+			continue
 		}
 		if ignored, err := p.ignored(ctx, real); err != nil {
 			return err
@@ -914,6 +963,9 @@ func (p *Projector) ignored(ctx context.Context, real string) (bool, error) {
 
 // writeReal writes a real file atomically, inside the workspace.
 func (p *Projector) writeReal(real string, b []byte, mode fs.FileMode) error {
+	if p.inGit(real) {
+		return fmt.Errorf("fsproj: %q is in .git or behind a link: not written", real)
+	}
 	if dir := path.Dir(real); dir != "." {
 		if err := p.real.MkdirAll(dir, 0o755); err != nil {
 			return err
