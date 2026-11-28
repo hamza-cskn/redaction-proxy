@@ -1,0 +1,32 @@
+# Live harnesses
+
+End-to-end checks against the real launcher (`redactproxy launch`), the proxy
+image built from this repo's Dockerfile and fake upstreams, with the real
+client tools in the sandbox. They need Docker, Go, Python 3 and openssl on the
+host, and they are not part of `make test`.
+
+Each run generates its own fake secrets, certificates and keys in a temporary
+directory, starts everything under the name prefix `rplive-` (the launcher
+names its Compose project `rp-rplive-...`), asserts, and removes it all. The
+fake upstreams sit on the Compose network under their host names, so nothing
+reaches the internet at run time. The checks print `PASS` or `FAIL`;
+`KNOWN GAP` is a behavior that is not supported yet and does not fail a run.
+`make live-clean` removes the images the runs leave behind (`rplive-*`).
+
+- `make live-k8s`: kubectl against a fake Kubernetes API. The kubeconfig token is a
+  marker in the sandbox; apply, scale, set image, delete, Secret manifests
+  (refused until approved), a chart repository with basic auth. kubectl is copied
+  from the image `KUBECTL_IMAGE` (default `redactproxy-opencode-base:2.2.7`, which
+  `make images` builds from `deploy/opencode.Dockerfile`).
+- `make live-pkg`: npm publish, pip, Gradle and Maven against fake registries. Tokens
+  and passwords reach only their own hosts; Gradle and Maven need a console approval.
+  Sandbox base from `gradle`, `python`, `node` and `maven` official images.
+- `make live-misc`: a GitHub token in a mounted `hosts.yml`, Azure client credentials
+  and issued tokens, a Terraform HTTP backend, webhooks, and SSH through a
+  bastion. Stand-ins use curl, because az, terraform and gh are not in Docker
+  Official Images. Sandbox base `buildpack-deps:bookworm-scm`.
+
+`launch/` is the launcher wrapper the harnesses share (it takes extra Compose
+files and leaves the containers up); `live.py` holds the common steps.
+The sandbox runs a placeholder instead of OpenCode and commands go in with
+`docker exec`.

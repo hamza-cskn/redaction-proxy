@@ -1,0 +1,5 @@
+O="-o BatchMode=yes -o ConnectTimeout=8"
+echo "# a) bastion alone"; ssh $O bastion 'uname -a' 2>&1; echo "[exit $?]"
+echo "# b) ~/.ssh/config alias with ProxyJump (HostName is a marker in the sandbox's copy)"; ssh $O internal-db 'hostname' 2>&1; echo "[exit $?]"
+echo "# c) ssh -J with the internal name typed in clear"; ssh $O -J tester@bastion.corp.test tester@db7.internal 'hostname' 2>&1; echo "[exit $?]"
+echo "# d) the internal host directly (not allowlisted)"; ssh $O tester@db7.internal 'hostname' 2>&1; echo "[exit $?]"
