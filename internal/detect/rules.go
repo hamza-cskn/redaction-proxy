@@ -134,6 +134,8 @@ func builtinRules() []rule {
 		{name: "assignment", prio: 60, match: matchAssignment,
 			keywords: []string{"pass", "pwd", "secret", "token", "key", "credential", "auth", "session"},
 			re:       assignRE},
+		{name: "xml-element", prio: 60, match: matchXMLElement, keywords: []string{"</"},
+			re: xmlElementRE},
 
 		// Personal data (D-05).
 		{name: "email", typ: marker.Email, prio: 50, keywords: []string{"@"}, check: emailOK,
@@ -189,7 +191,35 @@ func hostnameRules(declared []string) []rule {
 // assignRE finds key/value pairs whose key ends in a secret-like word.
 // Group 1 is the key; groups 2, 3 and 4 hold a double-quoted, single-quoted
 // or bare value.
-var assignRE = re(`(?i)([A-Za-z0-9_.\-]*(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|credentials?|auth|sessionid|session_id|session-id))["']?[ \t]*(?:=>|:=|=|:)[ \t]*(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s"'#;,&]{1,512}))`)
+var assignRE = re(`(?i)([A-Za-z0-9_.\-]*` + secretKeyWord + `)["']?[ \t]*(?:=>|:=|=|:)[ \t]*(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s"'#;,&]{1,512}))`)
+
+// secretKeyWord is the secret-like word a key name ends in.
+const secretKeyWord = `(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|credentials?|auth|sessionid|session_id|session-id)`
+
+// xmlElementRE finds an XML element whose name ends in a secret-like word
+// and whose content is text, maybe in a CDATA section: Maven's settings.xml
+// (<password>…</password>), Tomcat and .NET configs. Group 1 is the name,
+// group 2 the text, group 3 the name in the closing tag.
+var xmlElementRE = re(`(?i)<([A-Za-z0-9_.:\-]*` + secretKeyWord + `)(?:\s[^<>]*)?>\s*(?:<!\[CDATA\[)?([^<>\r\n]{1,512}?)(?:\]\]>)?\s*</([A-Za-z0-9_.:\-]+)\s*>`)
+
+func matchXMLElement(text string, m []int) (int, int, marker.Type, bool) {
+	name := text[m[2]:m[3]]
+	if text[m[6]:m[7]] != name {
+		return 0, 0, "", false
+	}
+	s, e := m[4], m[5]
+	for s < e && isSpace(text[s]) {
+		s++
+	}
+	for e > s && isSpace(text[e-1]) {
+		e--
+	}
+	t, ok := keyType(name)
+	if !ok || !keyedValueOK(name, unmasked(text[s:e]), true, t) {
+		return 0, 0, "", false
+	}
+	return s, e, t, true
+}
 
 var (
 	dottedIdent = re(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)

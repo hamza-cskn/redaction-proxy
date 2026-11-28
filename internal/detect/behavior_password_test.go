@@ -46,7 +46,11 @@ func TestBehaviorPwSyntax(t *testing.T) {
 		r("toml", "[database]\npassword = \""+v+"\"\n"),
 		r("xml attribute", `<dataSource user="app" password="`+v+`"/>`).keeping(`user="app"`),
 		// Maven settings.xml, Tomcat, .NET configs.
-		r("xml element", "<server>\n  <username>app</username>\n  <password>"+v+"</password>\n</server>").gapped(testkit.Leak),
+		r("xml element", "<server>\n  <username>app</username>\n  <password>"+v+"</password>\n</server>").keeping("<username>app</username>"),
+		r("xml element with CDATA", "<password><![CDATA["+v+"]]></password>"),
+		r("xml element with an attribute and a namespace", `<m:password encrypted="false">`+v+`</m:password>`),
+		tokKeep("xml element with a placeholder", "<password>${env.REPO_PASSWORD}</password>"),
+		tokKeep("xml element that is no secret", "<key>NSAppTransportSecurity</key><description>the password policy</description>"),
 		r("java properties", "spring.datasource.password="+v),
 		r("java properties with a colon", "db.password: "+v),
 		// Legal .properties syntax, rare in practice.
