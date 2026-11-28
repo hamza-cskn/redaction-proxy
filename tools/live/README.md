@@ -15,7 +15,7 @@ reaches the internet at run time. The checks print `PASS` or `FAIL`;
 
 - `make live-k8s`: kubectl against a fake Kubernetes API. The kubeconfig token is a
   marker in the sandbox; apply, scale, set image, delete, Secret manifests
-  (refused until approved), a chart repository with basic auth. kubectl is copied
+  (refused until approved), a chart repository with basic auth, `kubectl create secret` with a marker. kubectl is copied
   from the image `KUBECTL_IMAGE` (default `redactproxy-opencode-base:2.2.7`, which
   `make images` builds from `deploy/opencode.Dockerfile`).
 - `make live-pkg`: npm publish, pip, Gradle and Maven against fake registries. Tokens

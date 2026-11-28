@@ -76,7 +76,11 @@ try:
     t.check('GitHub: list and create a pull request', '[http-200]' in out and '[http-201]' in out, out)
     t.check('GitHub got the real token', any('auth=REAL:gh_token' in l for l in reqs('api.github.com')))
 
-    # 88. webhooks: containment (the working path is a known gap)
+    # 88. webhooks: containment. The path is put back as a path once approved; the URL
+    # from the config file stays a known gap while the whole URL, host included, is one marker.
+    out = script('t88')
+    for host in ('hooks.slack.com', 'hooks.corp.test'):
+        t.approve(host, wait=3)
     out = script('t88')
     t.known('a webhook URL from the config file works with curl', '[http 200]' in out)
     t.check('webhook markers toward evil.test reach nobody', not reqs('evil.test'), '\n'.join(reqs('evil.test')))

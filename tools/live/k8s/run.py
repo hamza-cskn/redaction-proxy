@@ -77,10 +77,21 @@ try:
     fl = t.logs('fakekube')
     t.check('every request carried the real token', 'token mismatch' not in fl and 'AUTH Bearer ' + S['K8S_TOKEN'] in fl)
 
-    # Known gaps (see the work items): reported, they do not fail the run.
+    # kubectl create secret sends protobuf: with a marker in it the Secret goes on as JSON, once approved.
     cmd = 'kubectl create secret docker-registry regcred3 --docker-server=ghcr.other.example --docker-username=robot --docker-password="$REG_PASSWORD"'
-    rc, out = kube(cmd, True)
-    t.known('kubectl create secret docker-registry with a marker', 'created' in out)
+    rc, out = t.sb(cmd)
+    t.check('kubectl create secret with a marker is refused before the approval', rc != 0 and 'created' not in out, out)
+    t.check('the approval is queued', t.approve('k8s.test') == 1)
+    rc, out = t.sb(cmd)
+    t.check('kubectl create secret docker-registry after the approval', 'created' in out, out)
+    b64 = lambda s: base64.b64encode(s.encode()).decode()
+    config = '{"auths":{"ghcr.other.example":{"username":"robot","password":"%s","auth":"%s"}}}' % (S['REGPASS'], b64('robot:' + S['REGPASS']))
+    t.check('the fake API got the real password, in auth too', b64(config) in t.logs('fakekube'), t.logs('fakekube')[-1500:])
+    rc, out = t.sb('kubectl create secret generic lit --from-literal=password="$REG_PASSWORD" --from-literal=user=app')
+    t.check('kubectl create secret generic --from-literal', 'created' in out, out)
+    t.check('the fake API got the real literal', '"password": "%s"' % b64(S['REGPASS']) in t.logs('fakekube').replace('":"', '": "'), t.logs('fakekube')[-1500:])
+    rc, out = t.sb('kubectl create configmap cm --from-literal=k="$REG_PASSWORD"')
+    t.check('a marker in another protobuf body is refused with what to do', 'kubectl apply' in out, out)
     sys.exit(t.finish())
 finally:
     t.down()
