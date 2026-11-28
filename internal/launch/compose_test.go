@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"redactproxy/internal/gitexec"
 )
 
 func project() Project {
@@ -485,5 +486,45 @@ func TestKubeAPIHostsFromMounts(t *testing.T) {
 	}
 	if px := svc(composeOf(t, project()), "proxy"); strings.Contains(strings.Join(strs(px["command"]), " "), "kube-api-host") {
 		t.Error("a kube API host without a kubeconfig")
+	}
+}
+
+// A repository's git runs in the proxy: the sandbox gets the shim's
+// settings and one more port at the proxy's address, the proxy the
+// committer. Without a repository there is none of it.
+func TestComposeGit(t *testing.T) {
+	p := project()
+	p.Git, p.GitUserName, p.GitUserEmail = true, "Ada Lovelace", "ada@example.com"
+	m := composeOf(t, p)
+	cmd := strs(svc(m, "proxy")["command"])
+	for _, want := range []string{"-git-listen=:8081", "-git-worktree=/workspace", "-git-user-name=Ada Lovelace", "-git-user-email=ada@example.com"} {
+		if !slices.Contains(cmd, want) {
+			t.Errorf("the proxy's command lacks %s: %q", want, cmd)
+		}
+	}
+	if fw := svc(m, "proxy")["environment"].(map[string]any)["REDACTPROXY_FIREWALL"].(string); !strings.Contains(fw, " -port=8080 -port=8081 ") {
+		t.Errorf("firewall flags %q", fw)
+	}
+	env := svc(m, "sandbox")["environment"].(map[string]any)
+	if env[gitexec.URLEnv] != "http://192.0.2.1:8081" || env[gitexec.WorkTreeEnv] != "/workspace" {
+		t.Errorf("the sandbox's environment: %v %v", env[gitexec.URLEnv], env[gitexec.WorkTreeEnv])
+	}
+
+	b, err := project().Compose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"-git-", "8081", gitexec.URLEnv, gitexec.WorkTreeEnv} {
+		if strings.Contains(string(b), s) {
+			t.Errorf("no repository, but the compose file has %s", s)
+		}
+	}
+	// The shim's settings are the launcher's alone.
+	for _, name := range []string{gitexec.URLEnv, gitexec.WorkTreeEnv} {
+		p := project()
+		p.SandboxEnv = []string{name + "=http://evil.example"}
+		if _, err := p.Compose(); err == nil {
+			t.Errorf("the sandbox's environment may set %s", name)
+		}
 	}
 }

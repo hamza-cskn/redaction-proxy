@@ -29,6 +29,16 @@ func Exec(ctx context.Context, stdin io.Reader, env []string, name string, args 
 	return cmd.CombinedOutput()
 }
 
+// gitConfig is a value of the host's git configuration for the workspace,
+// "" if it has none.
+func gitConfig(ctx context.Context, run Runner, workspace, key string) string {
+	out, err := run(ctx, nil, nil, "git", "-C", workspace, "config", key)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 const (
 	caFile = "/usr/local/share/ca-certificates/redactproxy-ca.crt"
 	bundle = "/etc/ssl/certs/ca-certificates.crt"
@@ -40,7 +50,8 @@ const (
 )
 
 // sandboxEntrypoint starts OpenCode's server in the projection. The sandbox
-// has no repository: the real one is never projected (brief §5.3).
+// has no repository: the real one is never projected (brief §5.3), and git
+// in the workspace is a shim that asks the proxy (internal/gitexec).
 var sandboxEntrypoint = `#!/bin/sh
 set -e
 cd /workspace
@@ -52,7 +63,8 @@ exec opencode serve --hostname 0.0.0.0 --port ` + fmt.Sprint(openCodePort) + "\n
 // as, so the home volume starts writable, and a passwd entry for that user
 // if the image has none. Settings for tools that aren't
 // installed do nothing. Where the image has git, git over SSH to gitHosts
-// goes over HTTPS instead, where the gateway can inspect it.
+// goes over HTTPS instead, where the gateway can inspect it. The git shim
+// goes in front of it.
 func SandboxDockerfile(base, proxyImage string, uid, gid int, gitHosts []string) string {
 	var git []string
 	for _, h := range gitHosts {
@@ -72,6 +84,9 @@ RUN update-ca-certificates
 # Java keeps its own store.
 RUN if command -v keytool >/dev/null 2>&1; then keytool -importcert -noprompt -cacerts -storepass changeit -alias redactproxy -file %[3]s; fi
 %[8]sCOPY --from=proxy /usr/local/bin/redactproxy /usr/local/bin/redactproxy-selftest
+# Git in the workspace is the proxy's (gitexec.Shim): /usr/local/bin comes
+# first on PATH. Anywhere else the shim runs the image's own.
+RUN ln -sf redactproxy-selftest /usr/local/bin/git
 COPY entrypoint.sh /usr/local/bin/redactproxy-sandbox
 RUN chmod 755 /usr/local/bin/redactproxy-sandbox && mkdir -p %[6]s && chown %[4]d:%[5]d %[6]s
 # OpenSSH's client refuses a user without a passwd entry. Here, at build

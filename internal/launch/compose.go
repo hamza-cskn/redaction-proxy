@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"redactproxy/internal/gitexec"
 )
 
 // Project describes one sandbox.
@@ -51,6 +53,11 @@ type Project struct {
 	// read on the real side: the proxy streams their watches event by
 	// event. The sandbox can't add one.
 	KubeAPIHosts []string
+	// Git: the workspace is a repository. The sandbox has no .git; its git
+	// commands run in the proxy on the real one (internal/gitexec), and
+	// commit as GitUserName.
+	Git                       bool
+	GitUserName, GitUserEmail string
 }
 
 // Fixed in-container layout.
@@ -64,6 +71,7 @@ const (
 	ResolvConf   = "nameserver " + ServiceAddr + "\n"
 	resolvFile   = "resolv.conf" // in the state directory
 	llmPort      = 8080
+	gitPort      = 8081
 	hostPort     = 7100 // inside the proxy container
 	dnsPort      = 5353
 	gatewayPort  = 15001
@@ -163,7 +171,7 @@ var reservedEnv = []string{"HOME", "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWOR
 	"OPENCODE_CONFIG_DIR", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_DISABLE_FREE_MODELS",
 	"OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_PROJECT_CONFIG", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
 	"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY",
-	"DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER", "SSH_AUTH_SOCK"}
+	"DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER", "SSH_AUTH_SOCK", gitexec.URLEnv, gitexec.WorkTreeEnv}
 
 // Compose returns the Compose file (JSON) for the project.
 func (p Project) Compose() ([]byte, error) {
@@ -171,8 +179,13 @@ func (p Project) Compose() ([]byte, error) {
 		return nil, err
 	}
 	label := map[string]string{"redactproxy.container-id": p.ContainerID}
-	firewall := fmt.Sprintf("-service=%s -port=%d -dns-port=%d -gateway-port=%d -host-port=%d",
-		ServiceAddr, llmPort, dnsPort, gatewayPort, hostPort)
+	// The proxy's endpoints the sandbox reaches at ServiceAddr.
+	ports := fmt.Sprintf("-port=%d", llmPort)
+	if p.Git {
+		ports += fmt.Sprintf(" -port=%d", gitPort)
+	}
+	firewall := fmt.Sprintf("-service=%s %s -dns-port=%d -gateway-port=%d -host-port=%d",
+		ServiceAddr, ports, dnsPort, gatewayPort, hostPort)
 	proxy := service{
 		Image: p.ProxyImage,
 		// On every address: the firewall rules say who reaches a listener.
@@ -259,6 +272,11 @@ func (p Project) Compose() ([]byte, error) {
 	for _, kv := range p.SandboxEnv {
 		k, v, _ := strings.Cut(kv, "=")
 		env[k] = v
+	}
+	if p.Git {
+		proxy.Command = append(proxy.Command, fmt.Sprintf("-git-listen=:%d", gitPort), "-git-worktree="+workspaceDir,
+			"-git-user-name="+p.GitUserName, "-git-user-email="+p.GitUserEmail)
+		env[gitexec.URLEnv], env[gitexec.WorkTreeEnv] = fmt.Sprintf("http://%s:%d", ServiceAddr, gitPort), workspaceDir
 	}
 	volumes := map[string]struct{}{"projection": {}, "home": {}}
 	var sandboxSSH []mount
@@ -392,7 +410,8 @@ func (p Project) check() error {
 }
 
 // OpenCodeConfig is the sandbox's OpenCode configuration: no updates, no
-// sharing, no snapshots (the sandbox has no git). The vendor face fills in
+// sharing, no snapshots (they need a git directory of OpenCode's own for
+// the workspace, and the sandbox's git there is the proxy's). The vendor face fills in
 // the providers (§5.2).
 func OpenCodeConfig(providers map[string]any) (string, error) {
 	cfg := map[string]any{"$schema": "https://opencode.ai/config.json", "update": "disable", "share": "disabled",
