@@ -58,6 +58,10 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	if h.e.cfg.Strict {
 		jsonOnly(out.Header)
 	}
+	body, blk := h.kubeProtobuf(out, body)
+	if blk != nil {
+		return nil, blk
+	}
 	var parts []*part
 	parts = append(parts,
 		&part{pos: PosURL, text: out.URL.EscapedPath(), esc: escPath, set: func(s string) error {
