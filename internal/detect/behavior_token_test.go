@@ -686,6 +686,19 @@ func TestBehaviorTokNotSecrets(t *testing.T) {
 	})
 }
 
+// A kubeconfig in YAML flow style, plain and as AKS hands it out
+// (listClusterUserCredential): base64 in a JSON string.
+func TestBehaviorTokFlowKubeconfig(t *testing.T) {
+	tok := testkit.Entropy(48, 9601)
+	flow := "apiVersion: v1\nkind: Config\nclusters: [{name: aks, cluster: {server: \"https://aks.example.com:443\"}}]\n" +
+		"users: [{name: clusterUser, user: {token: " + tok + "}}]\n"
+	enc := base64.StdEncoding.EncodeToString([]byte(flow))
+	tokRun(t, []tokCase{
+		tokRedact("plain", flow, tok, marker.Token).keeping("users: [{name: clusterUser, user: {token: ", "}}]\n"),
+		tokRedact("base64 in JSON", `{"kubeconfigs":[{"name":"clusterUser","value":"`+enc+`"}]}`, enc, "").keeping(`"name":"clusterUser"`),
+	})
+}
+
 func TestBehaviorTokHeaders(t *testing.T) {
 	opaque := testkit.Entropy(40, 501)
 	sig := tokHex("sigv4", 64)

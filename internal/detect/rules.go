@@ -240,6 +240,11 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	default:
 		s, e = m[8], m[9]
 		quoted = false
+		// A bare value that ends a YAML flow mapping or sequence
+		// ({user: {token: X}}]) stops before the brackets that close it.
+		for e > s && (text[e-1] == '}' || text[e-1] == ']') {
+			e--
+		}
 	}
 	if !keyedValueOK(text[m[2]:m[3]], unmasked(text[s:e]), quoted, t) {
 		return 0, 0, "", false
