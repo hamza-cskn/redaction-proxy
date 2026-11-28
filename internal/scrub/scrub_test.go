@@ -193,6 +193,29 @@ func TestEnv(t *testing.T) {
 	}
 }
 
+// A connection string keeps where to connect, in a secret file and in the
+// environment alike: the password alone is a marker.
+func TestConnectionString(t *testing.T) {
+	eng, st := engine(t)
+	b, err := File(".env", []byte("X_CONN=Server=h;Database=d;Password=p\n"), eng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := Env([]string{"X_CONN=Server=h;Database=d;Password=p"}, eng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []string{strings.TrimSuffix(string(b), "\n"), env[0]} {
+		ms := marker.FindAll(got)
+		if len(ms) != 1 || ms[0].Type != marker.Password || got != "X_CONN=Server=h;Database=d;Password="+got[ms[0].Start:ms[0].End] {
+			t.Fatalf("scrubbed: %q", got)
+		}
+		if e, ok := st.InScope(ms[0].ID); !ok || e.Value != "p" {
+			t.Errorf("the marker holds %q", e.Value)
+		}
+	}
+}
+
 func TestWriteOverlay(t *testing.T) {
 	dir := t.TempDir()
 	if err := WriteOverlay(dir, map[string][]byte{".env": []byte("A=__m__\n"), "svc/api/.env": []byte("B=1\n")}); err != nil {
