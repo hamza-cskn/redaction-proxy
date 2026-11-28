@@ -184,3 +184,67 @@ func TestScrubAllStandinHostsFromMount(t *testing.T) {
 		t.Errorf("stand-ins %+v, want one bound to kube.example only", sds)
 	}
 }
+
+// A kubeconfig whose certificate and key fields are folded over several
+// lines (a block scalar, or a plain value continued on deeper lines) works
+// as one written on single lines: the sandbox gets the stand-in pair, the
+// proxy the cluster's CA, and the stand-in goes with the cluster's server.
+func TestScrubAllClientStandinFolded(t *testing.T) {
+	caPEM, certPEM, keyPEM, k := clientPKI(t)
+	fold := func(s, first, indent string) string {
+		enc := base64.StdEncoding.EncodeToString([]byte(s))
+		var lines []string
+		for ; len(enc) > 60; enc = enc[60:] {
+			lines = append(lines, enc[:60])
+		}
+		return first + strings.Join(append(lines, enc), "\n"+indent) + "\n"
+	}
+	for name, style := range map[string][3]string{
+		"folded block":  {" >-\n      ", " >-\n      ", " >-\n      "},
+		"literal block": {" |\n      ", " |-\n      ", " |\n      "},
+		"plain wrapped": {" ", " ", " "},
+	} {
+		state, dir := t.TempDir(), t.TempDir()
+		kc := filepath.Join(dir, "config")
+		os.WriteFile(kc, []byte("apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data:"+fold(caPEM, style[0], "      ")+
+			"    server: https://kube.example:6443\n  name: c\ncontexts:\n- context: {cluster: c, user: u}\n  name: x\n"+
+			"users:\n- name: u\n  user:\n    client-certificate-data:"+fold(certPEM, style[1], "      ")+
+			"    client-key-data:"+fold(keyPEM, style[2], "      ")), 0o600)
+		cfg := Config{StateDir: state, Mounts: map[string]string{"/home/sandbox/.kube/config": kc}}
+		sc, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(sc.files["/home/sandbox/.kube/config"])
+		s := string(b)
+		p8, _ := x509.MarshalPKCS8PrivateKey(k)
+		testkit.AssertNoKeyMaterial(t, s, "the sandbox's kubeconfig", x509.MarshalPKCS1PrivateKey(k), p8, k.D.Bytes())
+		field := func(f string) []byte {
+			m := regexp.MustCompile(`(?m)^    ` + f + `:(?: [|>]-?\n| )\s*(\S+)\n(?:    \S|\z)`).FindStringSubmatch(s)
+			if m == nil {
+				t.Fatalf("%s: %s missing, or not on one line:\n%s", name, f, s)
+			}
+			d, err := base64.StdEncoding.DecodeString(m[1])
+			if err != nil {
+				t.Fatalf("%s: %s is not base64: %v", name, f, err)
+			}
+			return d
+		}
+		if _, err := tls.X509KeyPair(field("client-certificate-data"), field("client-key-data")); err != nil {
+			t.Fatalf("%s: the stand-in pair doesn't load: %v", name, err)
+		}
+		if strings.Contains(s, "certificate-authority") || len(marker.FindAll(s)) != 0 {
+			t.Errorf("%s: the copy keeps the CA or a marker:\n%s", name, s)
+		}
+		if len(sc.upstreamCAs) != 1 || sc.upstreamCAs[0] != caPEM {
+			t.Errorf("%s: the proxy doesn't get the cluster's CA: %q", name, sc.upstreamCAs)
+		}
+		st, err := store.Open(filepath.Join(state, "store.bin"), make([]byte, 32), "c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sds := st.Standins(); len(sds) != 1 || !slices.Equal(sds[0].Hosts, []string{"kube.example"}) {
+			t.Errorf("%s: stand-ins %d, bound to other than the cluster's server", name, len(sds))
+		}
+	}
+}

@@ -11,7 +11,9 @@ import (
 )
 
 var (
-	kubeCARE = regexp.MustCompile(`(?m)^[ \t]*certificate-authority-data:[ \t]*["']?([A-Za-z0-9+/=]+)`)
+	kubeCARE = regexp.MustCompile(`(?m)^[ \t]*(certificate-authority-data):[ \t]*(.*)(?:\n|$)`)
+	// A block scalar's header: the value is on the lines below.
+	kubeBlockRE = regexp.MustCompile(`^[|>][+\-0-9]*$`)
 	// Fields the sandbox's copy of a kubeconfig goes without, whole lines:
 	//   - the cluster's CA: the gateway presents the proxy's certificate,
 	//     which the sandbox's system roots trust; the proxy checks the real
@@ -33,11 +35,13 @@ func isKubeconfig(b []byte) bool {
 // kubeSandboxCopy returns the sandbox's copy of a kubeconfig (scrubbed is
 // the redacted file, with the stand-ins placed) and the clusters' CAs from
 // the real one (PEM). A client-certificate-data or client-key-data line
-// stays only when its value is exactly the base64 of a placed stand-in's
-// half; anything else, which detection may have missed, goes.
+// stays only when its value, on its line or folded over the lines below,
+// is exactly the base64 of a placed stand-in's half; anything else, which
+// detection may have missed, goes.
 func kubeSandboxCopy(scrubbed, real []byte, placed []store.Standin) (copy []byte, cas []string, dropped int) {
-	for _, m := range kubeCARE.FindAllSubmatch(real, -1) {
-		if pem, err := base64.StdEncoding.DecodeString(string(m[1])); err == nil && strings.Contains(string(pem), "BEGIN CERTIFICATE") {
+	for _, m := range kubeCARE.FindAllSubmatchIndex(real, -1) {
+		v := kubeFieldValue(real, string(real[m[4]:m[5]]), m[1], m[2]-m[0])
+		if pem, err := base64.StdEncoding.DecodeString(v); err == nil && strings.Contains(string(pem), "BEGIN CERTIFICATE") {
 			cas = append(cas, string(pem))
 		}
 	}
@@ -47,7 +51,7 @@ func kubeSandboxCopy(scrubbed, real []byte, placed []store.Standin) (copy []byte
 			continue // a line already dropped as another's continuation
 		}
 		if string(scrubbed[m[2]:m[3]]) != "certificate-authority" && m[5] > m[4] {
-			v := string(store.PEMValue(strings.Trim(strings.TrimSpace(string(scrubbed[m[6]:m[7]])), `"'`)))
+			v := string(store.PEMValue(kubeFieldValue(scrubbed, string(scrubbed[m[6]:m[7]]), m[1], m[2]-m[0])))
 			if v != "" && slices.ContainsFunc(placed, func(sd store.Standin) bool { return v == sd.CertPEM || v == sd.KeyPEM }) {
 				continue
 			}
@@ -58,6 +62,19 @@ func kubeSandboxCopy(scrubbed, real []byte, placed []store.Standin) (copy []byte
 	}
 	copy = append(copy, scrubbed[last:]...)
 	return copy, cas, dropped
+}
+
+// kubeFieldValue returns the value of a field whose own line holds first
+// and ends at end, indented by indent, as one run: without quotes, and
+// joined with the lines that continue it (kubeValueEnd), a block
+// scalar's or a wrapped plain value's. Base64 has no white space of its
+// own, so none is kept.
+func kubeFieldValue(b []byte, first string, end, indent int) string {
+	first = strings.Trim(strings.TrimSpace(first), `"'`)
+	if kubeBlockRE.MatchString(first) {
+		first = ""
+	}
+	return first + strings.Join(strings.Fields(string(b[end:kubeValueEnd(b, end, indent)])), "")
 }
 
 // kubeValueEnd returns where the value of a field ends whose own line ends
