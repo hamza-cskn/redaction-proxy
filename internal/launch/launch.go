@@ -25,6 +25,7 @@ import (
 	"redactproxy/internal/app"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
+	"redactproxy/internal/egress"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
@@ -121,12 +122,12 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Before the proxy starts, the launcher is the store's only user.
-	sc, err := scrubAll(cfg, key, id, d.Getenv, d.Log)
+	authority, err := ca.LoadOrCreate(filepath.Join(cfg.StateDir, "ca.bin"), key)
 	if err != nil {
 		return nil, err
 	}
-	authority, err := ca.LoadOrCreate(filepath.Join(cfg.StateDir, "ca.bin"), key)
+	// Before the proxy starts, the launcher is the store's only user.
+	sc, err := scrubAll(cfg, key, id, authority, d.Getenv, d.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -367,11 +368,16 @@ func (r *Running) Command(line string) string {
 // describeApproval is the console line of pending request i. A host-wide
 // approval names no value: approving it lets base64 markers of the host's
 // own values (learned from it or bound to it) resolve toward it in request
-// bodies.
+// bodies. A client certificate's is no value in a field: approving it lets
+// the proxy present the real certificate for its stand-in to the host.
 func describeApproval(i int, p store.Approval) string {
-	if p.ID == "" && p.Position == "body-base64" {
+	switch {
+	case p.ID == "" && p.Position == "body-base64":
 		return fmt.Sprintf("%d: resolve base64 markers in request bodies to %s, only %s's own values (learned from it or bound to it), %d time(s): %s",
 			i, p.Host, p.Host, p.Count, p.Reason)
+	case p.Position == egress.PosClientCert:
+		return fmt.Sprintf("%d: present the client certificate of a mounted file (key %s) to %s in the TLS handshake, %d time(s): %s",
+			i, p.ID, p.Host, p.Count, p.Reason)
 	}
 	return fmt.Sprintf("%d: a %s value (from %s %s) to %s in the %s field, %d time(s): %s",
 		i, p.Type, p.Source, p.Rule, p.Host, p.Position, p.Count, p.Reason)
@@ -506,8 +512,10 @@ type scrubbed struct {
 
 // scrubAll scrubs what the sandbox gets besides the projection (§9):
 // credential files become fresh copies, and its environment is scrubbed.
-// The workspace itself is the proxy's to project.
-func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log io.Writer) (scrubbed, error) {
+// A client certificate and its key in a credential file become a stand-in
+// pair authority signs (scrub.Standins); the workspace gets none. The
+// workspace itself is the proxy's to project.
+func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(string) string, log io.Writer) (scrubbed, error) {
 	sc := scrubbed{vendorKeys: map[string]string{}, vendorMarkers: map[string]string{}}
 	st, err := store.Open(filepath.Join(cfg.StateDir, "store.bin"), key, id)
 	if err != nil {
@@ -543,6 +551,7 @@ func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log
 		}
 	}
 	eng := detect.New(st, detect.Config{})
+	standins := &scrub.Standins{CA: authority, Store: st}
 	mounts := filepath.Join(cfg.StateDir, "mounts")
 	if err := os.RemoveAll(mounts); err != nil { // copies from an earlier launch
 		return sc, err
@@ -554,6 +563,7 @@ func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log
 	slices.Sort(targets)
 	copies := map[string][]byte{}
 	sc.files = map[string]string{}
+	standinKeys := map[string]string{} // stand-in key PEM → the mount it went to
 	for i, target := range targets {
 		b, err := os.ReadFile(cfg.Mounts[target])
 		if err != nil {
@@ -563,19 +573,37 @@ func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log
 		if b, err = scrub.File(target, b, eng); err != nil {
 			return sc, err
 		}
+		text, placed, err := standins.Apply(string(b))
+		if err != nil {
+			return sc, err
+		}
+		b = []byte(text)
+		for _, p := range placed {
+			standinKeys[strings.TrimSuffix(p.KeyPEM, "\n")] = target
+		}
 		// A credential that names its destination is bound to it (§6).
 		fsproj.BindCredentials(st, eng, target, string(real))
+		// A stand-in goes unasked only where this file binds the real key.
+		for _, sd := range placed {
+			sd.Hosts = nil
+			for _, bd := range st.Bindings(sd.Key) {
+				if bd.Ref == target && bd.Position == "auth" && !slices.Contains(sd.Hosts, bd.Host) {
+					sd.Hosts = append(sd.Hosts, bd.Host)
+				}
+			}
+			st.AddStandin(sd)
+		}
 		if isKubeconfig(real) {
 			var cas []string
 			var dropped int
-			b, cas, dropped = kubeSandboxCopy(b, real)
+			b, cas, dropped = kubeSandboxCopy(b, real, placed)
 			sc.upstreamCAs = append(sc.upstreamCAs, cas...)
 			for _, h := range fsproj.KubeServers(string(real)) {
 				if !slices.Contains(sc.kubeHosts, h) {
 					sc.kubeHosts = append(sc.kubeHosts, h)
 				}
 			}
-			fmt.Fprintf(log, "%s: the sandbox's copy goes without %d CA and client-certificate fields; the proxy checks the clusters' CAs\n", target, dropped)
+			fmt.Fprintf(log, "%s: the sandbox's copy goes without %d CA and client-certificate fields (stand-ins stay); the proxy checks the clusters' CAs\n", target, dropped)
 		}
 		name := strconv.Itoa(i) + "-" + path.Base(target)
 		copies[name], sc.files[target] = b, filepath.Join(mounts, name)
@@ -595,6 +623,14 @@ func scrubAll(cfg Config, key []byte, id string, getenv func(string) string, log
 	}
 	if err := scrub.WriteOverlay(mounts, copies); err != nil {
 		return sc, err
+	}
+	// A stand-in key is useless outside, but a key the sandbox holds: what
+	// the agent shows of it is redacted as any key. Registered once the
+	// copies are written, so they keep it.
+	for k, target := range standinKeys {
+		if _, err := st.Register(k, marker.PrivateKey, store.Origin{Source: store.SourceFile, Ref: target, Rule: "standin", InSandbox: true}); err != nil {
+			return sc, err
+		}
 	}
 	if cfg.EnvFile != "" {
 		b, err := os.ReadFile(cfg.EnvFile)
