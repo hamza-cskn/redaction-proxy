@@ -33,7 +33,7 @@ func watch(ctx context.Context, roots []string, changed chan<- struct{}) bool {
 			if skipDirs[d.Name()] && p != root {
 				return fs.SkipDir
 			}
-			if d.Name() == ".git" && p != root {
+			if gitName(d.Name()) && p != root {
 				// The real repository changes on commits: its index and
 				// HEAD matter (tracked files), its objects don't.
 				if wd, err := unix.InotifyAddWatch(fd, p, unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO); err == nil {

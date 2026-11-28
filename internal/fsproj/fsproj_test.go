@@ -508,3 +508,133 @@ func TestKubeServers(t *testing.T) {
 		t.Errorf("servers %q", got)
 	}
 }
+
+// caseInsensitive reports whether dir's filesystem folds case.
+func caseInsensitive(t *testing.T, dir string) bool {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(filepath.Join(dir, "probe"))
+	_, err := os.Stat(filepath.Join(dir, "PROBE"))
+	return err == nil
+}
+
+// gitDirFiles lists what the real .git holds, to see that nothing was added.
+func gitDirFiles(t *testing.T, real string) []string {
+	t.Helper()
+	var fs []string
+	root := filepath.Join(real, ".git")
+	filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if rel, _ := filepath.Rel(root, p); err == nil && !d.IsDir() && rel != "index" && !strings.HasPrefix(rel, "objects/") {
+			fs = append(fs, rel)
+		}
+		return nil
+	})
+	slices.Sort(fs)
+	return fs
+}
+
+func TestGitName(t *testing.T) {
+	for _, n := range []string{".git", ".GIT", ".Git", ".gIt", ".g\u200cit", ".git\u200d", "\ufeff.git", ".git.", ".git ", ".git . .",
+		"git~1", "GIT~1", ".git::$INDEX_ALLOCATION", ".git:stream", ".g\u206ait", ".gi\u202at"} {
+		if !gitName(n) {
+			t.Errorf("%q is not taken for .git", n)
+		}
+	}
+	for _, n := range []string{".gitignore", ".gitattributes", ".github", "git", ".git2", "a.git", ".gi", "git~2", ".gitx.", ""} {
+		if gitName(n) {
+			t.Errorf("%q is taken for .git", n)
+		}
+	}
+	for _, f := range []string{".GIT/config", "a/.Git/hooks/x", "a/.git", ".git", "sub/GIT~1/config"} {
+		if !hasGitDir(f) {
+			t.Errorf("%q is not seen as inside .git", f)
+		}
+	}
+	for _, f := range []string{".gitignore", "a/.github/workflows/x.yml", "git/config", "a.git/config"} {
+		if hasGitDir(f) {
+			t.Errorf("%q is seen as inside .git", f)
+		}
+	}
+}
+
+// A name that only differs from .git in case is the real .git where the
+// filesystem folds case: a hook written there would run on the host.
+func TestGitDirOtherCaseNotWritten(t *testing.T) {
+	for _, git := range []bool{true, false} {
+		r := newRig(t, git, map[string]string{"main.go": "package main\n"})
+		if !git {
+			os.MkdirAll(filepath.Join(r.real, ".git/hooks"), 0o755)
+		}
+		before := gitDirFiles(t, r.real)
+		for _, f := range []string{".GIT/hooks/pre-commit", ".Git/config.worktree", ".GIT/refs/heads/evil", ".gIt/info/attributes"} {
+			p := filepath.Join(r.proj, f)
+			os.MkdirAll(filepath.Dir(p), 0o755)
+			os.WriteFile(p, []byte("#!/bin/sh\necho owned\n"), 0o755)
+		}
+		r.p.Sync(context.Background())
+		if got := gitDirFiles(t, r.real); !slices.Equal(got, before) {
+			t.Errorf("git=%v: the sandbox wrote into the real .git: %v, was %v", git, got, before)
+		}
+		if !caseInsensitive(t, r.real) {
+			// The names are other directories here; they still don't go back.
+			if _, err := os.Stat(filepath.Join(r.real, ".GIT")); err == nil {
+				t.Fatalf("git=%v: a .GIT directory was written back", git)
+			}
+		}
+		// The rest of the workspace still syncs.
+		r.sandboxWrite("util.go", "package main\n")
+		if got := r.readReal("util.go"); got != "package main\n" {
+			t.Fatalf("git=%v: util.go: %q", git, got)
+		}
+	}
+}
+
+// A real link into .git is projected as a link; the sandbox replacing it by
+// a directory must not have its files follow the real link.
+func TestGitDirThroughRealLinkNotWritten(t *testing.T) {
+	for _, git := range []bool{true, false} {
+		r := newRig(t, git, map[string]string{"main.go": "package main\n"})
+		os.MkdirAll(filepath.Join(r.real, ".git/hooks"), 0o755)
+		os.Symlink(".git/hooks", filepath.Join(r.real, "tools"))
+		os.Symlink(".git", filepath.Join(r.real, "meta"))
+		r.sync()
+		before := gitDirFiles(t, r.real)
+		for _, f := range []string{"tools/pre-commit", "meta/config.worktree", "meta/hooks/post-checkout"} {
+			os.Remove(filepath.Join(r.proj, strings.SplitN(f, "/", 2)[0]))
+			p := filepath.Join(r.proj, f)
+			os.MkdirAll(filepath.Dir(p), 0o755)
+			os.WriteFile(p, []byte("#!/bin/sh\necho owned\n"), 0o755)
+		}
+		r.p.Sync(context.Background())
+		if got := gitDirFiles(t, r.real); !slices.Equal(got, before) {
+			t.Errorf("git=%v: the sandbox wrote into the real .git through a link: %v, was %v", git, got, before)
+		}
+		if err := r.p.writeReal("tools/x", []byte("x"), 0o755); err == nil {
+			t.Errorf("git=%v: a write through a link into .git succeeded", git)
+		}
+		r.sandboxWrite("util.go", "package main\n")
+		if got := r.readReal("util.go"); got != "package main\n" {
+			t.Errorf("git=%v: util.go: %q", git, got)
+		}
+	}
+}
+
+// A link the sandbox makes never becomes a real link.
+func TestSandboxLinkNotWritten(t *testing.T) {
+	r := newRig(t, true, map[string]string{"main.go": "package main\n", "a.txt": "a\n"})
+	os.Symlink(".git/hooks", filepath.Join(r.proj, "hooks"))
+	os.Symlink("/etc", filepath.Join(r.proj, "etc"))
+	os.Remove(filepath.Join(r.proj, "a.txt"))
+	os.Symlink(".git/config", filepath.Join(r.proj, "a.txt"))
+	r.sync()
+	for _, f := range []string{"hooks", "etc"} {
+		if _, err := os.Lstat(filepath.Join(r.real, f)); err == nil {
+			t.Fatalf("the sandbox's link %s reached the real workspace", f)
+		}
+	}
+	if fi, err := os.Lstat(filepath.Join(r.real, "a.txt")); err != nil || !fi.Mode().IsRegular() || r.readReal("a.txt") != "a\n" {
+		t.Fatal("a file the sandbox replaced by a link changed on the real side")
+	}
+}
