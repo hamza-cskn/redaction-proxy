@@ -252,19 +252,76 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 // deRedactB64 puts real values back into the base64 runs of a request body
 // whose decoded text holds markers, such as a Kubernetes Secret's data as
 // the sandbox has it: decoded, each marker replaced, and encoded again as
-// the run was. Values go back only as approved (rules.b64): the host's own
-// values by the host's approval, any other by its own; otherwise the
-// request is refused and the approval queued.
+// the run was. A run inside a run is resolved too, one level down and no
+// further: a pull secret's .dockerconfigjson holds "auth", base64 of
+// user:password again. Values go back only as approved (rules.b64): the
+// host's own values by the host's approval, any other by its own;
+// otherwise the request is refused and the approval queued.
 func (h *handler) deRedactB64(p *part) (string, *blocked) {
-	if p.esc == escNone || !detect.MayHoldB64Marker(p.text) {
+	if p.esc == escNone {
 		return p.text, nil
+	}
+	return h.putBackB64(p.text, p.esc, b64Depth)
+}
+
+// b64Depth is how many levels of base64 a marker in a request body is
+// looked for under.
+const b64Depth = 2
+
+// nestedMarkerB64 are the pieces every base64 of base64 of a marker holds:
+// detect's test (MayHoldB64Marker) one level up.
+var nestedMarkerB64 = func() []string {
+	core := func(s string, k int) string {
+		enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + s))
+		return enc[(8*k+5)/6 : 8*(k+len(s))/6]
+	}
+	var out []string
+	for k := 0; k < 3; k++ {
+		for j := 0; j < 3; j++ {
+			out = append(out, core(core("__redacted_", k), j))
+		}
+	}
+	return out
+}()
+
+// mayHoldB64Marker reports whether text may hold a marker under base64, up
+// to depth levels of it.
+func mayHoldB64Marker(text string, depth int) bool {
+	if detect.MayHoldB64Marker(text) {
+		return true
+	}
+	if depth > 1 {
+		for _, m := range nestedMarkerB64 {
+			if strings.Contains(text, m) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// putBackB64 is deRedactB64 for text, written back as esc, to depth levels
+// of base64.
+func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blocked) {
+	if !mayHoldB64Marker(text, depth) {
+		return text, nil
 	}
 	var b strings.Builder
 	last := 0
-	for _, r := range detect.B64Runs(p.text) {
+	for _, r := range detect.B64Runs(text) {
 		dec := string(r.Decoded)
+		changed := false
+		if depth > 1 {
+			// The runs inside first: base64 holds no "_", so what is put
+			// back there is never read as a marker below.
+			in, blk := h.putBackB64(dec, escText, depth-1)
+			if blk != nil {
+				return "", blk
+			}
+			dec, changed = in, in != dec
+		}
 		var db strings.Builder
-		dl, n := 0, 0
+		dl := 0
 		for _, m := range marker.FindAll(dec) {
 			if !h.e.cfg.Store.Registered(m.ID) {
 				continue
@@ -292,24 +349,24 @@ func (h *handler) deRedactB64(p *part) (string, *blocked) {
 			h.resolveSwept(e)
 			db.WriteString(dec[dl:m.Start])
 			db.WriteString(e.Value)
-			dl, n = m.End, n+1
+			dl, changed = m.End, true
 		}
-		if n == 0 {
+		if !changed {
 			continue
 		}
 		db.WriteString(dec[dl:])
-		val, ok := escape(detect.B64Like(p.text[r.Start:r.End]).EncodeToString([]byte(db.String())), p.esc)
+		val, ok := escape(detect.B64Like(text[r.Start:r.End]).EncodeToString([]byte(db.String())), esc)
 		if !ok {
 			return "", &blocked{reason: "the value can't be placed in this field safely"}
 		}
-		b.WriteString(p.text[last:r.Start])
+		b.WriteString(text[last:r.Start])
 		b.WriteString(val)
 		last = r.End
 	}
 	if last == 0 {
-		return p.text, nil
+		return text, nil
 	}
-	b.WriteString(p.text[last:])
+	b.WriteString(text[last:])
 	return b.String(), nil
 }
 

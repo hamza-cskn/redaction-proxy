@@ -514,3 +514,88 @@ func TestPlainPutBackStillStreams(t *testing.T) {
 		t.Errorf("not put back: %s", sent)
 	}
 }
+
+// A pull secret's .dockerconfigjson is base64 of JSON whose "auth" is
+// base64 of user:password again. A marker two levels deep is put back
+// under the same approval as one level deep, so the cluster gets a
+// working "auth"; a third level is sent as it is.
+func TestKubeNestedBase64MarkerInRequestBody(t *testing.T) {
+	w := strictKubeWorld(t, nil)
+	pw := "Pl41n-" + testkit.Entropy(16, 901)
+	mk, _ := w.store.Register(pw, marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	id := marker.FindAll(mk)[0].ID
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	up := w.serve(true, jsonHandler(`{"kind":"Status","apiVersion":"v1","status":"Success"}`))
+	send := func(config string) (*http.Response, string) {
+		t.Helper()
+		body := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"regcred"},"type":"kubernetes.io/dockerconfigjson","data":{".dockerconfigjson":"` + b64(config) + `"}}`
+		resp, reply, err := w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets"),
+			map[string]string{"Content-Type": "application/json"}, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp, reply
+	}
+	sent := func() string {
+		t.Helper()
+		_, body := up.last(t)
+		var s struct {
+			Data map[string][]byte `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(body), &s); err != nil {
+			t.Fatalf("the cluster got %s (%v)", body, err)
+		}
+		return string(s.Data[".dockerconfigjson"])
+	}
+	config := func(password, auth string) string {
+		return `{"auths":{"ghcr.other.example":{"username":"robot","password":"` + password + `","auth":"` + auth + `"}}}`
+	}
+
+	// The marker only two levels deep: refused until its own approval.
+	nested := config("", b64("robot:"+mk))
+	if resp, reply := send(nested); resp.StatusCode != http.StatusForbidden || up.count() != 0 {
+		t.Fatalf("unapproved: %d %s", resp.StatusCode, reply)
+	}
+	if ps := w.store.Pending(); len(ps) != 1 || ps[0].ID != id || ps[0].Position != "body-base64" {
+		t.Fatalf("want the marker's approval queued: %+v", ps)
+	}
+	approve(t, w, "k8s.test")
+	if resp, reply := send(nested); resp.StatusCode != 200 {
+		t.Fatalf("approved: %d %s", resp.StatusCode, reply)
+	}
+	if got, want := sent(), config("", b64("robot:"+pw)); got != want {
+		t.Errorf("the cluster got\n%s\nwant\n%s", got, want)
+	}
+
+	// As kubectl writes it: the password one level deep, auth two.
+	if resp, reply := send(config(mk, b64("robot:"+mk))); resp.StatusCode != 200 {
+		t.Fatalf("both levels: %d %s", resp.StatusCode, reply)
+	}
+	if got, want := sent(), config(pw, b64("robot:"+pw)); got != want {
+		t.Errorf("the cluster got\n%s\nwant\n%s", got, want)
+	}
+
+	// Three levels deep: not looked at.
+	deep := config("", b64(b64("robot:"+mk)))
+	if resp, reply := send(deep); resp.StatusCode != 200 {
+		t.Fatalf("three levels: %d %s", resp.StatusCode, reply)
+	}
+	if got := sent(); got != deep {
+		t.Errorf("three levels deep was rewritten:\n%s", got)
+	}
+}
+
+// Base64 of base64 of a marker is seen wherever the marker and its base64
+// start in their runs.
+func TestNestedBase64MarkerSeenAtEveryOffset(t *testing.T) {
+	mk := marker.Format(marker.Token, strings.Repeat("0", marker.IDLen))
+	for i := 0; i < 6; i++ {
+		for j := 0; j < 6; j++ {
+			inner := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", i) + mk))
+			outer := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("b", j) + inner))
+			if mayHoldB64Marker(outer, 1) || !mayHoldB64Marker(outer, 2) {
+				t.Errorf("offsets %d, %d: depth 1 %v, depth 2 %v", i, j, mayHoldB64Marker(outer, 1), mayHoldB64Marker(outer, 2))
+			}
+		}
+	}
+}
