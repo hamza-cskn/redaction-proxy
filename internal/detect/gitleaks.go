@@ -163,6 +163,11 @@ func compileGitleaks(data []byte) []rule {
 					return 0, 0, "", false
 				}
 			}
+			if g.ID == "kubernetes-secret-yaml" {
+				// The group starts at the value's key ("tls.key: >-"),
+				// which is no part of the secret: the manifest keeps it.
+				s += len(kubeYAMLKeyRE.FindString(text[s:e]))
+			}
 			// A secret group that includes its quotes ("…") is redacted
 			// without them.
 			if e-s >= 2 && (text[s] == '"' || text[s] == '\'') && text[e-1] == text[s] {
@@ -174,6 +179,8 @@ func compileGitleaks(data []byte) []rule {
 	}
 	return out
 }
+
+var kubeYAMLKeyRE = regexp.MustCompile(`^[\w.-]+:(?:[ \t]*(?:\||>[-+]?)\s+)?[ \t]*`)
 
 // gitleaksSecret returns the span gitleaks reports as the secret: the
 // secret group if the rule names one, else the first non-empty group, else

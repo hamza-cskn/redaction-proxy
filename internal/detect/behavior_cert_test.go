@@ -565,12 +565,12 @@ func TestBehaviorCertNoArmor(t *testing.T) {
 		{name: "OpenSSH private key body without armor", text: "id: " + openssh + "\n", secrets: []string{openssh}, leak: testkit.Leak},
 
 		// The PEM text itself in base64, as Kubernetes stores it.
-		// In a Secret manifest the field names before the values are redacted
-		// too ("tls.crt: "), so the model can't tell the fields apart.
+		// In a Secret manifest the field names before the values stay
+		// ("tls.crt: "), so the model can tell the fields apart.
 		{name: "Kubernetes TLS Secret (tls.crt, tls.key, ca.crt)", text: k8s(b64Cert, b64Key, b64CA), secrets: []string{b64Cert, b64Key, b64CA},
-			want: k8s("[certificate]", "[privatekey]", "[certificate]"), span: testkit.Wrong},
+			want: k8s("[certificate]", "[privatekey]", "[certificate]")},
 		{name: "Kubernetes TLS Secret, secret-heavy profile", profile: ProfileSecretHeavy, text: k8s(b64Cert, b64Key, b64CA), secrets: []string{b64Cert, b64Key, b64CA},
-			keep: []string{"tls.crt: ", "tls.key: ", "ca.crt: ", "kind: Secret"}, fp: testkit.FalsePositive},
+			keep: []string{"tls.crt: ", "tls.key: ", "ca.crt: ", "kind: Secret"}},
 		{name: "kubeconfig (certificate-authority-data, client-certificate-data, client-key-data)", text: kubeconfig(b64CA, b64Cert, b64Key),
 			secrets: []string{b64Cert, b64Key, b64CA}, want: kubeconfig("[certificate]", "[certificate]", "[privatekey]")},
 		{name: "PEM in base64 twice", text: "value: " + twice + "\n", secrets: []string{twice}, want: "value: [privatekey]\n"},
