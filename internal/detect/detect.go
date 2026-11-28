@@ -144,6 +144,7 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 	for _, f := range jwkMembers(text) {
 		byObject[f.Start] = f
 	}
+	declared := declaredSecrets(text)
 	for _, m := range jsonStringRE.FindAllStringIndex(text, -1) {
 		var s string
 		if json.Unmarshal([]byte(text[m[0]:m[1]]), &s) != nil {
@@ -155,6 +156,8 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 		switch {
 		case inObject && f.End == m[1]-1 && !e.holdsRegisteredMarker(s):
 			r, err = e.whole(s, f.Type, f.Rule, o)
+		case declared[m[1]]: // a secret by its object's word: as under a secret's key
+			r, err = e.RedactField("password", s, p, o)
 		case nextNonSpace(text, m[1]) == ':': // an object key
 			key = s
 			valueName = ""

@@ -104,6 +104,40 @@ func TestBehaviorAuditResponseBodies(t *testing.T) {
 	}
 }
 
+// A secret no store knows, under the key "value": the JSON object around
+// it says that it is one (a Key Vault secret bundle, a Terraform state's
+// sensitive output), and nothing else in the body does.
+func TestBehaviorAuditResponseDeclaredSecret(t *testing.T) {
+	w := newWorld(t, allowAll, nil)
+	var body atomic.Value
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		io.WriteString(rw, body.Load().(string))
+	})
+	for i, c := range []struct {
+		name string
+		body func(v string) string
+		keep string
+	}{
+		{"Key Vault secret bundle", func(v string) string {
+			return `{"value": "` + v + `", "id": "https://myvault.vault.azure.net/secrets/db-password/0f3a9c2b7d1e4f60", "attributes": {"enabled": true}}`
+		}, `"attributes": {"enabled": true}`},
+		{"Terraform state", func(v string) string {
+			return `{"version": 4, "outputs": {"db_password": {"value": "` + v + `", "type": "string", "sensitive": true}, "region": {"value": "eu-west-1", "type": "string"}},
+  "resources": [{"type": "random_password", "instances": [{"attributes": {"length": 28, "result": "` + v + `"}}]}]}`
+		}, `"eu-west-1"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := testkit.Entropy(28, uint64(9350+i))
+			body.Store(c.body(v))
+			_, got, err := w.get(endpoint("https", "api.test", up, "/"), nil)
+			_, leaked := testkit.FindLeak(got, v)
+			testkit.Check(t, testkit.Works, !leaked && strings.Contains(got, c.keep), "the secret reached the sandbox, or %q didn't (err %v): %q", c.keep, err, got)
+			testkit.AssertNoLeak(t, w.logs.String(), "the log", v)
+		})
+	}
+}
+
 // Everything of a response besides its body.
 func TestBehaviorAuditResponseEnvelope(t *testing.T) {
 	w := newWorld(t, allowAll, nil)

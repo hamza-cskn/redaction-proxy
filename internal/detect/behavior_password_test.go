@@ -578,6 +578,44 @@ func TestBehaviorPwJSON(t *testing.T) {
 	})
 }
 
+// JSON documents: a string under a neutral key ("value") is a secret when
+// its object says so: a "sensitive": true or a secret "type" beside it, an
+// "id" under /secrets/, or Terraform's sensitive_attributes.
+func TestBehaviorPwJSONDeclaredSensitive(t *testing.T) {
+	v, v2 := testkit.Entropy(28, 9701), testkit.Entropy(28, 9702)
+	r := func(name, text string) tokCase { return tokRedact(name, text, v, marker.Password) }
+	tfstate := func(result, rest string) string {
+		return `{"version": 4, "outputs": {"db_password": {"value": "` + v + `", "type": "string", "sensitive": true},
+  "db_endpoint": {"value": "appdb.example.com:5432", "type": "string"}},
+  "resources": [{"mode": "managed", "type": "random_password", "name": "db",
+    "instances": [{"schema_version": 3, "attributes": {"id": "none", "length": 28, "result": "` + result + `", "special": false}` + rest + `}]}]}`
+	}
+	tokRun(t, []tokCase{
+		r("Key Vault secret bundle", `{"value": "`+v+`", "id": "https://myvault.vault.azure.net/secrets/db-password/0f3a9c2b7d1e4f60", "attributes": {"enabled": true}}`).
+			keeping(`/secrets/db-password/`, `"attributes": {"enabled": true}`),
+		r("Key Vault bundle, id first", `{"id":"https://myvault.vault.azure.net/secrets/db-password","value":"`+v+`"}`),
+		r("Terraform output", tfstate("none", "")).keeping(`"appdb.example.com:5432"`, `"type": "string"`, `"id": "none"`),
+		tokRedact("Terraform output, the same value in a resource", tfstate(v, ""), v, "").keeping(`"appdb.example.com:5432"`),
+		tokRedact("Terraform sensitive attribute", tfstate(v2, `, "sensitive_attributes": [[{"type": "get_attr", "value": "result"}]]`), v2, marker.Password).
+			keeping(`"id": "none"`, `"value": "result"`),
+		r("sensitive false first, then true", `[{"value":"plain-text","sensitive":false},{"sensitive":true,"value":"`+v+`"}]`).keeping("plain-text"),
+		r("sensitive list", `{"sensitive":true,"type":["list","string"],"value":["`+v+`"]}`),
+		r("sensitive object", `{"sensitive":true,"value":{"primary":"`+v+`"}}`),
+		r("type secret", `{"key":"db","value":"`+v+`","type":"secret"}`).keeping(`"key":"db"`),
+		r("type SecureString", `{"Parameter":{"Name":"/prod/db","Type":"SecureString","Value":"`+v+`","Version":3}}`).keeping(`"/prod/db"`),
+		r("JSON inside a string", testkit.Stringify(jsontree.Obj("stdout", `{"sensitive":true,"value":"`+v+`"}`))),
+
+		tokKeep("value under no declaration", `{"name":"build","value":"`+v+`"}`),
+		tokKeep("sensitive false", `{"value":"`+v+`","type":"string","sensitive":false}`),
+		tokKeep("sensitive as a string", `{"value":"`+v+`","sensitive":"no"}`),
+		tokKeep("sensitive in another object", `{"a":{"sensitive":true},"b":{"value":"`+v+`"}}`),
+		tokKeep("id that is no secret's", `{"value":"`+v+`","id":"https://example.com/items/42"}`),
+		tokKeep("type that is no secret", `{"value":"`+v+`","type":"string"}`),
+		tokKeep("a name under a sensitive declaration", `{"sensitive":true,"value":"db_password_secret"}`),
+		tokKeep("placeholder under a sensitive declaration", `{"sensitive":true,"value":"<sensitive>"}`),
+	})
+}
+
 // The taint sweep: a value redacted once is known, and found again without
 // its key. The first text teaches the value, the second is the case.
 func TestBehaviorPwSweep(t *testing.T) {
