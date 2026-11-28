@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"bytes"
 	"encoding/base64"
 	"regexp"
 	"slices"
@@ -40,16 +41,45 @@ func kubeSandboxCopy(scrubbed, real []byte, placed []store.Standin) (copy []byte
 			cas = append(cas, string(pem))
 		}
 	}
-	copy = kubeDropRE.ReplaceAllFunc(scrubbed, func(line []byte) []byte {
-		m := kubeDropRE.FindSubmatch(line)
-		if string(m[1]) != "certificate-authority" && string(m[2]) == "-data" {
-			v := string(store.PEMValue(strings.Trim(strings.TrimSpace(string(m[3])), `"'`)))
+	last := 0
+	for _, m := range kubeDropRE.FindAllSubmatchIndex(scrubbed, -1) {
+		if m[0] < last {
+			continue // a line already dropped as another's continuation
+		}
+		if string(scrubbed[m[2]:m[3]]) != "certificate-authority" && m[5] > m[4] {
+			v := string(store.PEMValue(strings.Trim(strings.TrimSpace(string(scrubbed[m[6]:m[7]])), `"'`)))
 			if v != "" && slices.ContainsFunc(placed, func(sd store.Standin) bool { return v == sd.CertPEM || v == sd.KeyPEM }) {
-				return line
+				continue
 			}
 		}
+		copy = append(copy, scrubbed[last:m[0]]...)
+		last = kubeValueEnd(scrubbed, m[1], m[2]-m[0])
 		dropped++
-		return nil
-	})
+	}
+	copy = append(copy, scrubbed[last:]...)
 	return copy, cas, dropped
+}
+
+// kubeValueEnd returns where the value of a field ends whose own line ends
+// at end and is indented by indent: after the lines right below that are
+// indented deeper, which continue it (a block scalar's, a wrapped plain
+// value's), and the blank lines between them.
+func kubeValueEnd(b []byte, end, indent int) int {
+	for i := end; i < len(b); {
+		nl := bytes.IndexByte(b[i:], '\n')
+		line := b[i:]
+		if nl >= 0 {
+			line = b[i : i+nl+1]
+		}
+		text := bytes.TrimLeft(line, " \t")
+		switch {
+		case len(bytes.TrimSpace(text)) == 0: // part of the value only if a deeper line follows
+		case len(line)-len(text) > indent:
+			end = i + len(line)
+		default:
+			return end
+		}
+		i += len(line)
+	}
+	return end
 }

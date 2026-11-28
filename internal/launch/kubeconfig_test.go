@@ -54,3 +54,18 @@ func TestKubeSandboxCopyKeepsStandins(t *testing.T) {
 		t.Errorf("dropped %d; the copy keeps what is no stand-in:\n%s", dropped, got)
 	}
 }
+
+// A dropped field goes with the lines its value continues on: a folded or
+// literal block (client-key-data: >-), or a plain value wrapped over
+// deeper lines. Detection takes such a value in pieces, if at all.
+func TestKubeSandboxCopyDropsContinuationLines(t *testing.T) {
+	key := testkit.Entropy(180, 7)
+	in := "clusters:\n- cluster:\n    certificate-authority-data: |\n      " + key[:60] + "\n\n      " + key[60:120] + "\n    server: https://k:6443\n  name: c\n" +
+		"users:\n- name: u\n  user:\n    client-certificate-data: " + key[:60] + "\n      " + key[60:120] + "\n" +
+		"    client-key-data: >-\n      " + key[:60] + "\n      " + key[60:120] + "\n      " + key[120:] + "\n\n    token: t\n"
+	copy, _, dropped := kubeSandboxCopy([]byte(in), []byte(in), nil)
+	want := "clusters:\n- cluster:\n    server: https://k:6443\n  name: c\nusers:\n- name: u\n  user:\n\n    token: t\n"
+	if string(copy) != want || dropped != 3 {
+		t.Fatalf("dropped %d:\n%s", dropped, copy)
+	}
+}
