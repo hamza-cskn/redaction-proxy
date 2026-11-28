@@ -95,7 +95,25 @@ func phoneOK(text string, s, e int) bool {
 	return n >= 8 && n <= 15
 }
 
+var guidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// inGUID reports whether text[s:e] lies in a GUID (8-4-4-4-12 hex digits):
+// one made of digits alone reads as a card number in part.
+func inGUID(text string, s, e int) bool {
+	hexOrDash := func(c byte) bool { return isDigit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' || c == '-' }
+	for s > 0 && hexOrDash(text[s-1]) {
+		s--
+	}
+	for e < len(text) && hexOrDash(text[e]) {
+		e++
+	}
+	return guidRE.MatchString(text[s:e])
+}
+
 func cardOK(text string, s, e int) bool {
+	if inGUID(text, s, e) {
+		return false
+	}
 	d := digitsOnly(text[s:e])
 	if len(d) < 13 || len(d) > 19 || allSame(d) || !luhn(d) {
 		return false

@@ -65,11 +65,12 @@ func (s *Store) AddStandin(sd Standin) {
 
 // PEMValue returns the PEM text of a certificate or key value as detection
 // registered it: PEM itself, or base64 of PEM (a kubeconfig's *-data
-// field). Anything else gives nil.
+// field), maybe wrapped over indented lines. Anything else gives nil.
 func PEMValue(v string) []byte {
 	if strings.HasPrefix(v, "-----BEGIN ") {
 		return []byte(v)
 	}
+	v = strings.Join(strings.Fields(v), "")
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
 		if b, err := enc.DecodeString(v); err == nil && strings.HasPrefix(string(b), "-----BEGIN ") {
 			return b
