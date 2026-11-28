@@ -61,7 +61,25 @@ func (e *Engine) decoded(text string, p Profile, depth int) []Finding {
 		}
 		out = append(out, Finding{Start: s, End: end, Type: best.Type, Rule: "decoded/" + best.Rule, prio: best.prio})
 	}
+	wrappedEnd := 0
 	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
+		// A run wrapped over lines is tried as one value too, once: not
+		// again from each of its lines.
+		if m[0] >= wrappedEnd {
+			ends, joined := wrappedB64(text, m[0], m[1])
+			// Without its last line as well: a word that ends the text
+			// around it (a here-document's EOF) reads as one more line.
+			for i := len(ends) - 1; i >= 0 && i >= len(ends)-2; i-- {
+				wrappedEnd = max(wrappedEnd, ends[i].end)
+				n := len(out)
+				if dec, ok := decodeB64(joined[:ends[i].n], base64.RawStdEncoding); ok {
+					try(m[0], ends[i].end, dec)
+				}
+				if len(out) > n {
+					break
+				}
+			}
+		}
 		if dec, ok := decodeB64(text[m[0]:m[1]], base64.RawStdEncoding); ok {
 			try(m[0], m[1], dec)
 		}
@@ -98,6 +116,65 @@ func (e *Engine) decoded(text string, p Profile, depth int) []Finding {
 		}
 	}
 	return out
+}
+
+// wrapEnd is where a wrapped base64 run ends after one of its
+// continuation lines: end in the text, n in the joined run.
+type wrapEnd struct{ end, n int }
+
+// wrappedB64 returns the base64 run that starts at text[s:e] and goes on
+// over the lines below, joined, when text[s:e] ends its line and each
+// line below is base64 and nothing else, indented or not: a YAML block
+// or wrapped plain value, the output of base64. ends has an entry for
+// each continuation line. The lines are wrapped at one width: none is
+// longer than the first (than the second, when the first starts after
+// its key), and a shorter one below the first, or a padded one, is the
+// last. Values of their own, one per line, rarely
+// read so.
+func wrappedB64(text string, s, e int) (ends []wrapEnd, joined string) {
+	var b strings.Builder
+	b.WriteString(text[s:e])
+	width, last := e-s, false
+	for i := e; !last && !strings.HasSuffix(b.String(), "=") && b.Len() <= maxCandidateLen; {
+		// The rest of this line is blank, and the next line is base64.
+		for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r') {
+			i++
+		}
+		if i >= len(text) || text[i] != '\n' {
+			break
+		}
+		i++
+		for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
+			i++
+		}
+		j := i
+		for j < len(text) && (isAlnum(text[j]) || text[j] == '+' || text[j] == '/') {
+			j++
+		}
+		k := j
+		for k < len(text) && k < j+2 && text[k] == '=' {
+			k++
+		}
+		if rest := strings.TrimLeft(text[k:], " \t\r"); j == i || rest != "" && rest[0] != '\n' {
+			break
+		}
+		if len(ends) == 0 && k-i > width {
+			// Only a first line that starts after other text (its key)
+			// is shorter than the rest.
+			if strings.TrimLeft(text[strings.LastIndexByte(text[:s], '\n')+1:s], " \t") == "" {
+				break
+			}
+			width = k - i
+		}
+		if k-i > width {
+			break
+		}
+		last = k-i < width
+		b.WriteString(text[i:k])
+		ends = append(ends, wrapEnd{k, b.Len()})
+		i = k
+	}
+	return ends, b.String()
 }
 
 // decodeB64 decodes a base64 candidate, checking a prefix first so large

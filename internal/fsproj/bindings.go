@@ -22,7 +22,9 @@ var (
 	// .npmrc: //registry.host/:_authToken=secret
 	npmrcRE = regexp.MustCompile(`(?m)^//([^/:\s]+)[^\s]*:_(?:authToken|password|auth)\s*=\s*(\S+)`)
 	// kubeconfig: a user's credentials (see kubeBindings).
-	kubeCredRE = regexp.MustCompile(`(?m)^\s*(?:token|client-key-data|password):\s*["']?([^\s"']+)`)
+	// A value folded over lines (a block scalar, a wrapped plain value) is
+	// taken with the lines of base64 below it, as detection registers it.
+	kubeCredRE = regexp.MustCompile(`(?m)^\s*(?:token|client-key-data|password):[ \t]*(?:[|>][+\-0-9]*[ \t]*\n)?\s*["']?([^\s"']+(?:[ \t]*\n[ \t]+[A-Za-z0-9+/]+={0,2}[ \t]*$)*)`)
 	// docker config.json: "host": {"auth": "secret"}
 	dockerRE = regexp.MustCompile(`"([^"]+)"\s*:\s*\{\s*"auth"\s*:\s*"([^"]+)"`)
 )

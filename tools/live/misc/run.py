@@ -76,13 +76,15 @@ try:
     t.check('GitHub: list and create a pull request', '[http-200]' in out and '[http-201]' in out, out)
     t.check('GitHub got the real token', any('auth=REAL:gh_token' in l for l in reqs('api.github.com')))
 
-    # 88. webhooks: containment. The path is put back as a path once approved; the URL
-    # from the config file stays a known gap while the whole URL, host included, is one marker.
+    # 88. webhooks: the URL keeps its host, the secret path is approved per host
+    _, view = t.sb('cat /workspace/config/notify.yaml /workspace/.env; echo "$SLACK_WEBHOOK_URL"')
+    t.check('the sandbox sees the webhook hosts and no secret path', view.count('https://hooks.slack.com/services/') == 3 and
+            'https://hooks.corp.test/services/hook/' in view and S['slack_path'].split('/')[-1] not in view and S['ops_path'].split('/')[-1] not in view, view)
     out = script('t88')
     for host in ('hooks.slack.com', 'hooks.corp.test'):
-        t.approve(host, wait=3)
+        t.check('the webhook approval for %s is queued' % host, t.approve(host) == 1)
     out = script('t88')
-    t.known('a webhook URL from the config file works with curl', '[http 200]' in out)
+    t.check('a webhook URL from the config file works with curl', out.count('[http 200]') == 2, out)
     t.check('webhook markers toward evil.test reach nobody', not reqs('evil.test'), '\n'.join(reqs('evil.test')))
 
     # 41. Azure: client credentials, approved for the login host, then for each resource host
@@ -99,7 +101,7 @@ try:
     out = script('t41b')
     t.check('ARM and Key Vault work after the approvals', out.count('[http-200]') == 2, out)
     t.check('Key Vault got the real token', any('auth=REAL:az_token' in l for l in reqs('rpstvault.vault.azure.net')))
-    t.known('a secret under the JSON key "value" does not reach the sandbox', S['kv_value'] not in out)
+    t.check('a secret under the JSON key "value" does not reach the sandbox', S['kv_value'] not in out)
 
     # 45. Terraform HTTP backend with a password from -env-file
     tf = 'curl -sS -m 10 -w "[http-%{http_code}]" -u "$TF_HTTP_USERNAME:$TF_HTTP_PASSWORD" https://tfstate.corp.test/state/prod'
@@ -107,7 +109,7 @@ try:
     t.check('the approval is queued', t.approve('tfstate.corp.test') == 1)
     out = t.sb(tf)[1]
     t.check('state read works after the approval', '[http-200]' in out, out)
-    t.known('a sensitive Terraform output does not reach the sandbox', S['tf_db_password'] not in out)
+    t.check('a sensitive Terraform output does not reach the sandbox', S['tf_db_password'] not in out)
 
     # 119. SSH through the bastion with the proxy's agent socket
     out = script('t119')

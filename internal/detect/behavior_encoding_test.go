@@ -239,12 +239,12 @@ func TestBehaviorEncBase64(t *testing.T) {
 		// Line wraps: every line is decoded on its own, so a secret that
 		// crosses a line break is never seen whole.
 		{name: "wrapped at 76 columns, secret inside one line", text: "note\n" + encWrap(encStd(inLine), 76, "\n") + "\nend", gone: []string{encPart(inLine, tok)}},
-		{name: "wrapped at 76 columns (base64, MIME)", gap: testkit.Leak, text: "note\n" + encWrap(long, 76, "\n") + "\nend", gone: []string{part}},
-		{name: "wrapped at 76 columns with CRLF (MIME)", gap: testkit.Leak, text: "note\r\n" + encWrap(long, 76, "\r\n") + "\r\nend", gone: []string{part}},
-		{name: "wrapped at 64 columns (PEM, openssl)", gap: testkit.Leak, text: "note\n" + encWrap(long, 64, "\n") + "\nend", gone: []string{part}},
-		{name: "wrapped, in a JSON document (\\n in a string)", gap: testkit.Leak, text: `{"content":"` + encWrap(long, 76, `\n`) + `"}`, gone: []string{part}},
+		{name: "wrapped at 76 columns (base64, MIME)", text: "note\n" + encWrap(long, 76, "\n") + "\nend", gone: []string{part}},
+		{name: "wrapped at 76 columns with CRLF (MIME)", text: "note\r\n" + encWrap(long, 76, "\r\n") + "\r\nend", gone: []string{part}},
+		{name: "wrapped at 64 columns (PEM, openssl)", text: "note\n" + encWrap(long, 64, "\n") + "\nend", gone: []string{part}},
+		{name: "wrapped, in a JSON document (\\n in a string)", text: `{"content":"` + encWrap(long, 76, `\n`) + `"}`, gone: []string{part}},
 		{name: "wrapped, \\n escapes in text that is not JSON", gap: testkit.Leak, text: `"content": "` + encWrap(long, 76, `\n`) + `" and more`, gone: []string{part}},
-		{name: "wrapped and indented (YAML block scalar)", gap: testkit.Leak, text: "key: |\n    " + encWrap(long, 76, "\n    ") + "\n", gone: []string{part}},
+		{name: "wrapped and indented (YAML block scalar)", text: "key: |\n    " + encWrap(long, 76, "\n    ") + "\n", gone: []string{part}},
 		// Debatable: no common tool prints base64 in groups.
 		{name: "a space every 4 characters", gap: testkit.Leak, text: "note " + encWrap(long, 4, " ") + " end", gone: []string{encWrap(long, 4, " ")[40:120]}},
 

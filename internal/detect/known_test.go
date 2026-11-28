@@ -197,3 +197,86 @@ func TestKnownHits(t *testing.T) {
 		t.Fatalf("got %+v", hits)
 	}
 }
+
+// A learned JWT's header and payload are base64 of JSON any other JSON
+// shares: a piece of them (": \"https://") matched inside unrelated base64
+// and broke it. Only its signature is matched in pieces.
+func TestPartialSkipsJWTHeaderAndPayload(t *testing.T) {
+	e := engines(t)()
+	payload := `{"aud": "https://management.azure.com/", "iss": "https://sts.windows.net/7c1d2e3f/", "exp": 1900000000}`
+	sig := testkit.Entropy(86, 41)
+	jwt := testkit.JWT(`{"typ": "JWT", "alg": "RS256"}`, payload, sig)
+	if _, err := e.store.Register(jwt, marker.JWT, store.Origin{Source: store.SourceResponse}); err != nil {
+		t.Fatal(err)
+	}
+	o := store.Origin{Source: store.SourceSandbox}
+	other := "data: " + b64(`{"note": "see the docs", "url": "https://example.com/a", "aud": "https://management.azure.com/"}`)
+	if res, _ := e.Redact(other, ProfileDefault, o); res.Text != other {
+		t.Fatalf("unrelated base64 changed: %q; findings %s", res.Text, describe(res.Findings))
+	}
+	if res, _ := e.Redact("sig "+sig[20:60]+" end", ProfileDefault, o); strings.Contains(res.Text, sig[28:44]) {
+		t.Fatalf("a piece of the signature passes: %q", res.Text)
+	}
+	if res, _ := e.Redact("tok "+jwt, ProfileDefault, o); strings.Contains(res.Text, sig[:16]) || strings.Contains(res.Text, "eyJ") {
+		t.Fatalf("the whole JWT passes: %q", res.Text)
+	}
+}
+
+// A piece that is base64 of plain text with punctuation in it (JSON, a
+// URL, "user:") says nothing about the value it came from: other base64
+// of such text holds it too.
+func TestPartialSkipsBase64OfPlainText(t *testing.T) {
+	e := engines(t)()
+	secret := testkit.Entropy(30, 42)
+	prefix := `{"server": "https://registry.example.com/v2/", "user": "deploy", "key": "`
+	v := b64(prefix + secret + `"}`)
+	if _, err := e.store.Register(v, marker.Token, store.Origin{Source: store.SourceFile}); err != nil {
+		t.Fatal(err)
+	}
+	o := store.Origin{Source: store.SourceSandbox}
+	other := "cfg " + b64(prefix + `none"}`)[:80]
+	if res, _ := e.Redact(other, ProfileDefault, o); res.Text != other {
+		t.Fatalf("unrelated base64 changed: %q; findings %s", res.Text, describe(res.Findings))
+	}
+	// The random part of it is still matched in pieces.
+	i := (len(prefix) + 2) / 3 * 4 // the first base64 character that encodes the secret alone
+	if res, _ := e.Redact("leaked "+v[i:i+32]+" end", ProfileDefault, o); strings.Contains(res.Text, v[i+8:i+24]) {
+		t.Fatalf("a piece of the secret passes: %q", res.Text)
+	}
+}
+
+// A JSON document whose inner values are known on their own (a pull
+// secret's config, learned with its password) is not matched in pieces:
+// another document of the same shape, for the same registry, shares them.
+func TestPartialSkipsDocumentWithKnownInner(t *testing.T) {
+	e := engines(t)()
+	pw, pw2 := testkit.Entropy(24, 43), testkit.Entropy(24, 44)
+	doc := func(user, pw string) string {
+		return `{"auths":{"registry.example.com":{"username":"` + user + `","password":"` + pw + `","auth":"` + b64(user+":"+pw) + `"}}}`
+	}
+	o := store.Origin{Source: store.SourceResponse}
+	for _, v := range []string{pw, b64("deploy:" + pw)} {
+		if _, err := e.store.Register(v, marker.Password, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.store.Register(doc("deploy", pw), marker.Token, o); err != nil {
+		t.Fatal(err)
+	}
+	second := doc("deploy", pw2)
+	for _, h := range e.KnownHits(second) {
+		t.Errorf("another pull secret for the same registry holds a known value: %q", second[h.Start:h.End])
+	}
+	// The document itself, and what it holds, are still matched.
+	if hits := e.KnownHits("x " + doc("deploy", pw)); len(hits) == 0 || hits[0].End-hits[0].Start != len(doc("deploy", pw)) {
+		t.Fatalf("the document: %+v", hits)
+	}
+	// A document nothing inside of which is known keeps its pieces.
+	lone := `{"client_id":"` + testkit.Entropy(20, 45) + `","blob":"` + testkit.Entropy(60, 46) + `"}`
+	if _, err := e.store.Register(lone, marker.Token, o); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.KnownHits("part "+lone[30:70])) == 0 {
+		t.Fatal("a piece of a document without known inner values passes")
+	}
+}
