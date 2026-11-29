@@ -494,10 +494,14 @@ func TestKubeAPIHostsFromMounts(t *testing.T) {
 // committer. Without a repository there is none of it.
 func TestComposeGit(t *testing.T) {
 	p := project()
-	p.Git, p.GitUserName, p.GitUserEmail = true, "Ada Lovelace", "ada@example.com"
+	p.Git, p.GitUserName, p.GitUserEmail, p.GitKnownHosts = true, "Ada Lovelace", "ada@example.com", "/home/ada/.ssh/known_hosts"
 	m := composeOf(t, p)
 	cmd := strs(svc(m, "proxy")["command"])
-	for _, want := range []string{"-git-listen=:8081", "-git-worktree=/workspace", "-git-user-name=Ada Lovelace", "-git-user-email=ada@example.com"} {
+	if f := m["secrets"].(map[string]any)["git_known_hosts"].(map[string]any)["file"]; f != p.GitKnownHosts {
+		t.Errorf("the known_hosts secret: %v", f)
+	}
+	for _, want := range []string{"-git-listen=:8081", "-git-worktree=/workspace", "-git-user-name=Ada Lovelace", "-git-user-email=ada@example.com",
+		"-git-known-hosts=/run/secrets/git_known_hosts"} {
 		if !slices.Contains(cmd, want) {
 			t.Errorf("the proxy's command lacks %s: %q", want, cmd)
 		}
