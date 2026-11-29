@@ -2,6 +2,7 @@ package egress
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -69,6 +70,27 @@ func TestStandinInRequestBody(t *testing.T) {
 	}
 	if string(s.Data["tls.crt"]) != certPEM || string(s.Data["tls.key"]) != keyPEM {
 		t.Errorf("the cluster got\n%s\n%s\nwant the real pair", s.Data["tls.crt"], s.Data["tls.key"])
+	}
+
+	// As kubectl sends it, protobuf with the files' bytes as they are: the
+	// Secret goes on as JSON, as one with a marker does.
+	f := func(n int, b string) string {
+		return string(binary.AppendUvarint([]byte{byte(n<<3 | 2)}, uint64(len(b)))) + b
+	}
+	entry := func(k, v string) string { return f(1, k) + f(2, v) }
+	proto := "k8s\x00" + f(1, f(1, "v1")+f(2, "Secret")) + f(2, f(1, f(1, "web"))+f(2, entry("tls.crt", crt))+f(2, entry("tls.key", key))+f(3, "kubernetes.io/tls")) + f(3, "") + f(4, "")
+	resp, reply, err := w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets"),
+		map[string]string{"Content-Type": "application/vnd.kubernetes.protobuf"}, proto)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("protobuf: %v %v %s", resp, err, reply)
+	}
+	r, body := up.last(t)
+	s.Data = nil
+	if err := json.Unmarshal([]byte(body), &s); err != nil || r.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("protobuf: the cluster got %q %q (%v)", r.Header.Get("Content-Type"), body, err)
+	}
+	if string(s.Data["tls.crt"]) != certPEM || string(s.Data["tls.key"]) != keyPEM {
+		t.Errorf("protobuf: the cluster got\n%s\n%s\nwant the real pair", s.Data["tls.crt"], s.Data["tls.key"])
 	}
 
 	// As PEM in a JSON string: a marker in a body, with its own approval.
