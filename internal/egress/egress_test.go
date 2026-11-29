@@ -112,8 +112,19 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 	}
 	w.limited = cfg
 	eg := New(cfg)
+	// The proxy writes its store after the client has its answer: the
+	// test's directory is removed only once each connection is done.
+	var open sync.WaitGroup
+	var conns sync.Map
 	gw = gateway.New(gateway.Config{
-		Policy: pol, Names: w.names, Store: st, Log: log, Inspect: eg.Inspect,
+		Policy: pol, Names: w.names, Store: st, Log: log,
+		Inspect: func(c net.Conn, d gateway.Destination, k gateway.Kind) {
+			open.Add(1)
+			defer open.Done()
+			conns.Store(c, nil)
+			defer conns.Delete(c)
+			eg.Inspect(c, d, k)
+		},
 		OrigDst: func(c net.Conn) (netip.AddrPort, error) {
 			for range 2000 {
 				w.mu.Lock()
@@ -138,7 +149,16 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 		t.Fatal(err)
 	}
 	go gw.Serve(l)
-	t.Cleanup(func() { l.Close() })
+	t.Cleanup(func() {
+		l.Close()
+		conns.Range(func(c, _ any) bool { c.(net.Conn).Close(); return true })
+		done := make(chan struct{})
+		go func() { open.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	})
 	w.gwAddr = l.Addr().String()
 
 	pool := x509.NewCertPool()
