@@ -12,6 +12,7 @@ import (
 
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -265,7 +266,7 @@ func TestRestoredToolCallGoesBackAsMarkers(t *testing.T) {
 	resp.Body.Close()
 	sent := fa.last(t).body
 	testkit.AssertNoLeak(t, string(sent), "request to Anthropic", heldIP, "word-7Qx")
-	if got := canon(at(decode(t, sent), "messages", 1, "content", 0)); got != canon(model) {
+	if got := canon(at(decode(t, []byte(standin.Markers(w.st, string(sent)))), "messages", 1, "content", 0)); got != canon(model) {
 		t.Fatalf("tool call sent back\n got %s\nwant %s", got, canon(model))
 	}
 }

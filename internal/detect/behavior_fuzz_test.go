@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -62,7 +63,7 @@ func newFuzzWorld(tb testing.TB, dir string) *fuzzWorld {
 
 // fuzzRestore replaces every registered marker in s with its stored value.
 func fuzzRestore(st *store.Store, s string) string {
-	return marker.Pattern.ReplaceAllStringFunc(s, func(mk string) string {
+	return marker.Pattern.ReplaceAllStringFunc(standin.Markers(st, s), func(mk string) string {
 		m := marker.FindAll(mk)[0]
 		if en, ok := st.Lookup(m.ID); ok && en.Type == m.Type {
 			return en.Value

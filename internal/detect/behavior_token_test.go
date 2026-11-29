@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -77,6 +78,7 @@ func tokCheck(t *testing.T, c tokCase) {
 	if err != nil {
 		t.Fatalf("Redact: %v", err)
 	}
+	res.Text = standin.Markers(e.store, res.Text)
 	kind, msg := testkit.Works, ""
 	if c.secret != "" {
 		if w, leaked := testkit.FindLeak(res.Text, c.secret); leaked {

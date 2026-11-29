@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -34,7 +35,7 @@ func TestTextStreamAnySplit(t *testing.T) {
 		}
 		out.WriteString(o)
 		testkit.AssertNoLeak(t, out.String(), "stream output", secrets...)
-		restored := marker.Pattern.ReplaceAllStringFunc(out.String(), func(mk string) string {
+		restored := marker.Pattern.ReplaceAllStringFunc(standin.Markers(e.store, out.String()), func(mk string) string {
 			en, _ := e.store.Lookup(marker.FindAll(mk)[0].ID)
 			return en.Value
 		})
