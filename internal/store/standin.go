@@ -25,6 +25,9 @@ type Standin struct {
 	// again at each launch. A binding of the key another file made, such
 	// as one in the workspace, is none of them.
 	Hosts []string `json:"hosts,omitempty"`
+	// Data marks a stand-in for a workspace file (standin_data.go): never
+	// presented, so not among Standins.
+	Data bool `json:"data,omitempty"`
 }
 
 // Standin returns the stand-in for the real certificate with marker ID cert.
@@ -47,11 +50,11 @@ func (s *Store) Bindings(id string) []Binding {
 	return slices.Clone(s.bindings[id])
 }
 
-// Standins returns every stand-in.
+// Standins returns every stand-in the proxy presents the real pair for.
 func (s *Store) Standins() []Standin {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return slices.Clone(s.standins)
+	return slices.DeleteFunc(slices.Clone(s.standins), func(x Standin) bool { return x.Data })
 }
 
 // AddStandin records a stand-in, replacing one for the same certificate.
