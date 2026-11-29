@@ -390,6 +390,9 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	case isWebSocket(r):
 		h.upgrade(w, r)
 		return
+	case r.Header.Get("Upgrade") != "" && h.unredactable(r) != "":
+		h.refuse(w, http.StatusBadGateway, h.unredactable(r))
+		return
 	case r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "":
 		h.refuse(w, http.StatusNotImplemented, "CONNECT and upgrades other than WebSocket are not supported")
 		return
