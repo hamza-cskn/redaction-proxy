@@ -248,3 +248,33 @@ func TestScrubAllClientStandinFolded(t *testing.T) {
 		}
 	}
 }
+
+// A client certificate and its key mounted as files of their own (curl
+// --cert client.crt --key client.key) reach the sandbox as one stand-in
+// pair, bound to no host: its use waits for the user's approval.
+func TestScrubAllSplitClientPair(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	_, certPEM, keyPEM, k := clientPKI(t)
+	crt, key := filepath.Join(dir, "client.crt"), filepath.Join(dir, "client.key")
+	os.WriteFile(crt, []byte(certPEM), 0o600)
+	os.WriteFile(key, []byte(keyPEM), 0o600)
+	cfg := Config{StateDir: state, Mounts: map[string]string{"/home/sandbox/client.crt": crt, "/home/sandbox/client.key": key}}
+	sc, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCert, _ := os.ReadFile(sc.files["/home/sandbox/client.crt"])
+	gotKey, _ := os.ReadFile(sc.files["/home/sandbox/client.key"])
+	p8, _ := x509.MarshalPKCS8PrivateKey(k)
+	testkit.AssertNoKeyMaterial(t, string(gotCert)+string(gotKey), "the sandbox's copies", x509.MarshalPKCS1PrivateKey(k), p8, k.D.Bytes())
+	if _, err := tls.X509KeyPair(gotCert, gotKey); err != nil {
+		t.Fatalf("the copies don't load as a pair: %v\n%s\n%s", err, gotCert, gotKey)
+	}
+	st, err := store.Open(filepath.Join(state, "store.bin"), make([]byte, 32), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sds := st.Standins(); len(sds) != 1 || len(sds[0].Hosts) != 0 || sds[0].CertPEM != string(gotCert) {
+		t.Errorf("want one unbound stand-in for the pair: %+v", sds)
+	}
+}
