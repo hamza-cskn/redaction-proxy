@@ -63,7 +63,7 @@ class Live:
         run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', d + '/ca.key', '-out', d + '/ca.pem', '-days', '2',
             '-subj', '/CN=rplive test CA', '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign')
         run('openssl', 'req', '-newkey', 'rsa:2048', '-nodes', '-keyout', d + '/leaf.key', '-out', d + '/leaf.csr', '-subj', '/CN=rplive fake upstream')
-        write(d + '/ext.cnf', 'subjectAltName=' + ','.join('DNS:' + h for h in hosts) + '\nextendedKeyUsage=serverAuth\n')
+        write(d + '/ext.cnf', 'subjectAltName=' + ','.join(('IP:' if h[0].isdigit() else 'DNS:') + h for h in hosts) + '\nextendedKeyUsage=serverAuth\n')
         run('openssl', 'x509', '-req', '-in', d + '/leaf.csr', '-CA', d + '/ca.pem', '-CAkey', d + '/ca.key', '-CAcreateserial',
             '-out', d + '/leaf.pem', '-days', '2', '-extfile', d + '/ext.cnf')
         os.chmod(d + '/leaf.key', 0o644)  # the fake's container user must read it

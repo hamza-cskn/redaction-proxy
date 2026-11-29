@@ -18,6 +18,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -211,7 +212,7 @@ func TestLegacySSESplitBoundaries(t *testing.T) {
 				}
 			}
 			testkit.AssertNoLeak(t, got.String(), "client text", frag)
-			restored := marker.Pattern.ReplaceAllStringFunc(got.String(), func(mk string) string {
+			restored := marker.Pattern.ReplaceAllStringFunc(standin.Markers(h.store, got.String()), func(mk string) string {
 				e, _ := h.store.Lookup(marker.FindAll(mk)[0].ID)
 				return e.Value
 			})

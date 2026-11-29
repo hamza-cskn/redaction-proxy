@@ -107,6 +107,11 @@ try:
     out = script('t41')
     t.check('Azure token request works after the approval', '[http-200]' in out, out)
     t.check('the login host got the real client secret', any('body=REAL:az_secret' in l for l in reqs('login.microsoftonline.com')))
+    # 87. the issued token is a JWT: the sandbox holds a stand-in a program decodes, with the claims it reads
+    rc, out = t.sb("python3 -c \"import json;print(json.load(open('/tmp/tok.json'))['access_token'])\" > /tmp/at; cut -d. -f2 /tmp/at | tr '_-' '/+' | base64 -d 2>/dev/null; echo; cat /tmp/at")
+    claims = out.split('\n')[0]
+    t.check('the JWT in the sandbox decodes: its payload is JSON with exp and aud', '"exp": 1900000000' in claims and '"aud"' in claims and claims.lstrip().startswith('{'), out)
+    t.check('the JWT in the sandbox has the real header and not the real signature', S['az_token'].split('.')[0] + '.' in out and S['az_token'].split('.')[2] not in out, out)
     for host in ('management.azure.com', 'rpstvault.vault.azure.net'):
         out = script('t41b')
         t.check('the issued token is refused toward %s before the approval' % host, '[http-403]' in out, out)
