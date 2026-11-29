@@ -36,6 +36,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -434,7 +435,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 		p0 = []byte(res.Text)
 		p.bind(real, string(r0))
 	}
-	for _, m := range marker.FindAll(string(p0)) {
+	for _, m := range standin.FindAll(p.cfg.Store, string(p0)) {
 		if ent, ok := p.cfg.Store.InScope(m.ID); ok && ent.Type == m.Type {
 			e.holders[m.ID] = true
 			if identifier(m.Type) {
@@ -466,7 +467,7 @@ func (p *Projector) projectName(real string) (string, error) {
 			return "", fmt.Errorf("fsproj: a name in %q can't be projected", real)
 		}
 		if res.Text != c {
-			for _, m := range marker.FindAll(res.Text) {
+			for _, m := range standin.FindAll(p.cfg.Store, res.Text) {
 				if identifier(m.Type) {
 					p.held[m.ID] = true
 				}
@@ -728,10 +729,11 @@ func (p *Projector) mask(e *entry, line string) string {
 	return out
 }
 
-// resolve replaces the markers in a line the sandbox wrote with their
-// values, where the file holds them. It returns the IDs it resolved.
+// resolve replaces the markers in a line the sandbox wrote, and their
+// stand-ins, with their values, where the file holds them. It returns the
+// IDs it resolved.
 func (p *Projector) resolve(e *entry, line string) (string, map[string]bool) {
-	ms := marker.FindAll(line)
+	ms := standin.FindAll(p.cfg.Store, line)
 	if len(ms) == 0 {
 		return line, nil
 	}
@@ -746,6 +748,11 @@ func (p *Projector) resolve(e *entry, line string) (string, map[string]bool) {
 		if !(e.holders[m.ID] || e.secret || (identifier(m.Type) && p.held[m.ID])) {
 			if !identifier(m.Type) {
 				p.notice("a credential's marker written to a file that doesn't hold it stays a marker", e.real,
+					func(ev *alarm.Event) { ev.MarkerID, ev.Type = m.ID, string(m.Type) })
+			} else if !strings.HasPrefix(line[m.Start:], "__redacted_") {
+				// A marker left in a file shows; a stand-in reads as a real
+				// address or name, so the user is told.
+				p.notice("a stand-in written to a file that doesn't hold its value stays a stand-in: the file has no real value there", e.real,
 					func(ev *alarm.Event) { ev.MarkerID, ev.Type = m.ID, string(m.Type) })
 			}
 			continue
@@ -923,7 +930,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 // marker stays in the sandbox.
 func (p *Projector) realName(proj string) (string, bool) {
 	proj = p.mask(&entry{real: proj}, proj) // a value in clear: as its marker
-	ms := marker.FindAll(proj)
+	ms := standin.FindAll(p.cfg.Store, proj)
 	var b strings.Builder
 	last := 0
 	for _, m := range ms {

@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"redactproxy/internal/jsontree"
-	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 )
 
 // restoreInput puts real values back into a client tool call's input
@@ -38,7 +38,7 @@ func (h *Handler) restoreInput(v any) (any, int) {
 func (h *Handler) restoreText(s string) (string, int) {
 	var b strings.Builder
 	last, n := 0, 0
-	for _, m := range marker.FindAll(s) {
+	for _, m := range standin.FindAll(h.store, s) {
 		e, ok := h.store.InScope(m.ID)
 		if !ok || !e.InSandbox || e.Type != m.Type || e.Type.Personal() {
 			continue
