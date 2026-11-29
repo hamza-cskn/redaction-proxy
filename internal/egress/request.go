@@ -57,10 +57,16 @@ type blocked struct {
 // and its body) and de-redacts its markers in place (§6). It returns the
 // body to send, or why the request is blocked.
 func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
+	// A request signed with a key's marker is checked as it came, before
+	// anything of it changes, and signed with the key as it leaves.
+	signed, blk := h.sigV4Open(out, body)
+	if blk != nil {
+		return nil, blk
+	}
 	if h.e.cfg.Strict {
 		jsonOnly(out.Header)
 	}
-	body, blk := h.kubeProtobuf(out, body)
+	body, blk = h.kubeProtobuf(out, body)
 	if blk != nil {
 		return nil, blk
 	}
@@ -146,6 +152,11 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 			}
 		}
 	}
+	if signed != nil {
+		if blk := h.sigV4Close(out, body, signed); blk != nil {
+			return nil, blk
+		}
+	}
 	return body, nil
 }
 
@@ -185,7 +196,7 @@ func basicCredentials(k, v string) (string, bool) {
 func bodyEscaping(contentType string, body []byte) escaping {
 	mt, _, _ := mime.ParseMediaType(contentType)
 	switch {
-	case mt == "application/json" || strings.HasSuffix(mt, "+json"):
+	case mt == "application/json" || strings.HasSuffix(mt, "+json") || strings.HasPrefix(mt, "application/x-amz-json-"):
 		return escJSON
 	case mt == "application/x-www-form-urlencoded":
 		return escQuery
