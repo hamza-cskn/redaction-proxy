@@ -174,7 +174,8 @@ func isText(contentType string, head []byte) bool {
 	case strings.HasPrefix(mt, "text/"), mt == "application/json", strings.HasSuffix(mt, "+json"),
 		mt == "application/xml", strings.HasSuffix(mt, "+xml"), mt == "application/javascript",
 		mt == "application/x-www-form-urlencoded", mt == "application/yaml", mt == "application/x-yaml",
-		mt == "application/x-ndjson", mt == "application/graphql-response+json":
+		mt == "application/x-ndjson", mt == "application/graphql-response+json",
+		strings.HasPrefix(mt, "application/x-amz-json-"): // AWS's JSON protocols, 1.0 and 1.1
 		return true
 	case mt == "" || mt == "application/octet-stream":
 		return len(head) > 0 && utf8.Valid(trimPartialRune(head)) && !strings.ContainsRune(string(head), 0)
@@ -260,6 +261,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			if err != nil {
 				return err
 			}
+			h.learnKeyPairs(string(buf))
 			_, err = io.WriteString(w, h.scrubResolved(res.Text))
 			return err
 		}
