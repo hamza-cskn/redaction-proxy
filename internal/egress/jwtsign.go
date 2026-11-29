@@ -26,19 +26,21 @@ import (
 // signs is worth nothing; the proxy signs it again with the real key. It
 // does so only for a JWT the stand-in key did sign, so that no other
 // key's signature is made, and only toward a host the key is bound to for
-// signing: the launcher binds the key of a credential file the user
-// mounted to the provider's host (SigningHosts). Toward any other host,
-// and for a key from a workspace file, the user is asked. The header and
+// signing: the launcher binds the key of a service account's file the user
+// mounted to the host the file names (SigningKey). Toward any other host,
+// and for any other key (a key file of its own, a workspace file's), the
+// user is asked. The header and
 // the claims go as the sandbox wrote them, but for the markers in them.
 
 // assertionFields are the form fields that carry an assertion (RFC 7521).
 var assertionFields = map[string]bool{"assertion": true, "client_assertion": true}
 
-// SigningHosts returns the hosts a credential file's key signs assertions
-// for, when the file is one whose key does that: a service account's JSON
-// names its token endpoint (token_uri); a file that is one RSA key in PEM
-// and nothing else is taken for a GitHub App's.
-func SigningHosts(file []byte) []string {
+// SigningKey reports whether file, a credential file, holds a key that
+// signs assertions, and the hosts it signs for unasked. A service
+// account's JSON names its token endpoint (token_uri). A file that is one
+// RSA key in PEM and nothing else (a GitHub App's) names no host: its key
+// signs only by the user's approval.
+func SigningKey(file []byte) (hosts []string, ok bool) {
 	var sa struct {
 		Type     string `json:"type"`
 		Key      string `json:"private_key"`
@@ -47,14 +49,12 @@ func SigningHosts(file []byte) []string {
 	if json.Unmarshal(file, &sa) == nil {
 		u, err := url.Parse(sa.TokenURI)
 		if sa.Type != "service_account" || sa.Key == "" || err != nil || u.Scheme != "https" || u.Hostname() == "" {
-			return nil
+			return nil, false
 		}
-		return []string{strings.ToLower(u.Hostname())}
+		return []string{strings.ToLower(u.Hostname())}, true
 	}
-	if b, rest := pem.Decode(file); b != nil && strings.TrimSpace(string(rest)) == "" && rsaKey(file) != nil {
-		return []string{"api.github.com"}
-	}
-	return nil
+	b, rest := pem.Decode(file)
+	return nil, b != nil && strings.TrimSpace(string(rest)) == "" && rsaKey(file) != nil
 }
 
 // rsaKey returns the RSA key in p, PEM, unencrypted.

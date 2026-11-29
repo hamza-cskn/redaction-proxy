@@ -695,9 +695,11 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		}
 		// A key that signs assertions (a service account's, a GitHub App's)
 		// goes as a stand-in the sandbox signs with; the proxy signs again
-		// with the real key, unasked toward the hosts this file is for, and
-		// puts the file's other values back in what it signs.
-		if hosts := egress.SigningHosts(real); len(hosts) > 0 && len(placed) == 0 {
+		// with the real key. A file that names its host (a service
+		// account's) binds its values to it: there the key signs unasked,
+		// and the file's other values go back in what it signs. Any other
+		// key signs by the user's approval.
+		if hosts, ok := egress.SigningKey(real); ok && len(placed) == 0 {
 			for _, m := range marker.FindAll(string(b)) {
 				for _, h := range hosts {
 					st.Bind(m.ID, store.Binding{Host: h, Position: egress.PosSign.String(), Ref: target})
