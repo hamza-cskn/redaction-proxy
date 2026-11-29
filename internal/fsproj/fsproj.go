@@ -489,6 +489,27 @@ func (p *Projector) projectName(real string) (string, error) {
 	return strings.Join(parts, "/"), nil
 }
 
+// standins returns e's projected content as the sandbox gets it: a
+// certificate or key the proxy can parse as a stand-in, data only, in place
+// of its marker (scrub.Standins.Data). p0 keeps the markers; what the
+// sandbox writes is read back through unstandin.
+func (p *Projector) standins(e *entry) ([]byte, error) {
+	if e.kind != kindText {
+		return e.p0, nil
+	}
+	s, err := (&scrub.Standins{Store: p.cfg.Store}).Data(string(e.p0))
+	return []byte(s), err
+}
+
+// unstandin returns b, a file the sandbox wrote, with the stand-ins in it
+// as the markers of the values they stand for.
+func (p *Projector) unstandin(b []byte) []byte {
+	if !isText(b) {
+		return b
+	}
+	return []byte(scrub.StandinMarkers(p.cfg.Store, string(b)))
+}
+
 // writeProj writes e's projected content and records its stat.
 func (p *Projector) writeProj(e *entry) error {
 	if dir := path.Dir(e.proj); dir != "." {
@@ -501,7 +522,9 @@ func (p *Projector) writeProj(e *entry) error {
 		if err := p.proj.Symlink(string(e.p0), e.proj); err != nil {
 			return fmt.Errorf("fsproj: projection: %w", err)
 		}
-	} else if err := p.proj.WriteFile(e.proj, e.p0, e.mode|0o200); err != nil {
+	} else if b, err := p.standins(e); err != nil {
+		return err
+	} else if err := p.proj.WriteFile(e.proj, b, e.mode|0o200); err != nil {
 		return fmt.Errorf("fsproj: projection: %w", err)
 	} else if err := p.proj.Chmod(e.proj, e.mode|0o200); err != nil {
 		return err
@@ -593,6 +616,7 @@ func (p *Projector) syncEntry(e *entry) error {
 		if p1, err = p.proj.ReadFile(e.proj); err != nil {
 			return nil
 		}
+		p1 = p.unstandin(p1)
 		if bytes.Equal(p1, e.p0) && pfi.Mode().Perm()&^0o200 == e.mode&^0o200 {
 			e.pKey, projChanged = keyOf(pfi), false
 		}
@@ -924,7 +948,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 		e := &entry{real: real, proj: f, kind: kindText, mode: pfi.Mode().Perm(), secret: scrub.SecretFile(real),
 			holders: map[string]bool{}, written: map[string]map[string]bool{}}
 		p.byReal[real], p.byProj[f] = e, e
-		if err := p.writeBack(e, mustRead(p.proj, f), pfi); err != nil {
+		if err := p.writeBack(e, p.unstandin(mustRead(p.proj, f)), pfi); err != nil {
 			return err
 		}
 		if e.r0 == nil { // refused: try again when it changes

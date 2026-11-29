@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOSTS = ['hooks.slack.com', 'hooks.corp.test', 'evil.test', 'api.github.com', 'login.microsoftonline.com', 'management.azure.com',
          'rpstvault.vault.azure.net', 'tfstate.corp.test']
 NET, UP = '10.213.77.0/24', '10.213.77.10'
+MTLS = 'mtls.corp.test'
 b64u = lambda b: base64.urlsafe_b64encode(b).rstrip(b'=').decode()
 
 t = Live('misc', 7391)
@@ -24,7 +25,14 @@ try:
          'tf_http_password': rnd(24), 'tf_db_password': rnd(28)}
     t.build_proxy()
     t.build_sandbox(HERE)
-    certs = t.certs(HOSTS)
+    certs = t.certs(HOSTS + [MTLS])
+    os.makedirs(t.path('mounts'))
+    # A client certificate and its key, files of their own, for a server that asks for one (114).
+    cc = lambda *a: run('openssl', *a)
+    cc('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', t.path('mounts/client.key'), '-out', t.path('client.csr'), '-subj', '/CN=rplive mtls client')
+    write(t.path('client.cnf'), 'extendedKeyUsage=clientAuth\n')
+    cc('x509', '-req', '-in', t.path('client.csr'), '-CA', certs + '/ca.pem', '-CAkey', certs + '/ca.key', '-CAcreateserial',
+       '-out', t.path('mounts/client.crt'), '-days', '2', '-extfile', t.path('client.cnf'))
     up = t.path('upstream')
     write(up + '/secrets.json', json.dumps(S))
     for f in ('leaf.pem', 'leaf.key'):
@@ -56,11 +64,16 @@ try:
         'proxy': {'extra_hosts': ['%s:%s' % (h, UP) for h in HOSTS]},
         'upstream': {'image': 'python:3.13-slim', 'command': ['python3', '-u', '/up/fake.py'], 'volumes': [up + ':/up:ro'],
                      'networks': {'default': {'aliases': HOSTS, 'ipv4_address': UP}}},
+        # openssl s_server names its CA when it asks for a client certificate, as a real server does.
+        'mtls': {'image': 'python:3.13-slim', 'command': ['openssl', 's_server', '-accept', '8443', '-cert', '/c/leaf.pem', '-key', '/c/leaf.key',
+                                                          '-CAfile', '/c/ca.pem', '-Verify', '1', '-www'],
+                 'volumes': [certs + ':/c:ro'], 'networks': {'default': {'aliases': [MTLS]}}},
         'bastion': ssh('bastion', 'bastion.corp.test'), 'internal': ssh('internal', 'db7.internal')},
         'networks': {'default': {'ipam': {'config': [{'subnet': NET}]}}}}
-    t.up({'allow': HOSTS + ['bastion.corp.test:22'], 'uninspected': ['bastion.corp.test']}, extra, env_file=t.path('sandbox.env'),
+    t.up({'allow': HOSTS + ['bastion.corp.test:22', MTLS + ':8443'], 'uninspected': ['bastion.corp.test']}, extra, env_file=t.path('sandbox.env'),
          upstream_ca=certs + '/ca.pem', ssh_keys=[t.path('sshd/client')], ssh_known_hosts=t.path('known_hosts'),
-         mounts=[(t.path('mounts/hosts.yml'), '/home/sandbox/.config/gh/hosts.yml'), (t.path('mounts/ssh_config'), '/home/sandbox/.ssh/config')])
+         mounts=[(t.path('mounts/hosts.yml'), '/home/sandbox/.config/gh/hosts.yml'), (t.path('mounts/ssh_config'), '/home/sandbox/.ssh/config'),
+                 (t.path('mounts/client.crt'), '/home/sandbox/client.crt'), (t.path('mounts/client.key'), '/home/sandbox/client.key')])
 
     def script(name):
         run('docker', 'cp', '%s/tests/%s.sh' % (HERE, name), '%s:/tmp/%s.sh' % (t.container('sandbox'), name))
@@ -115,6 +128,18 @@ try:
     out = script('t119')
     t.check('ssh to the bastion works', 'EXEC' in t.logs('bastion'), out)
     t.known('ssh to the internal host through ProxyJump with the stock config', 'hello from internal' in out)
+
+    # 114. curl --cert --key with a mounted pair in two files: stand-ins in the sandbox, the real pair upstream once approved
+    rc, out = t.sb('openssl x509 -noout -modulus -in ~/client.crt; openssl rsa -noout -modulus -in ~/client.key')
+    mods = [l for l in out.splitlines() if l.startswith('Modulus=')]
+    real = run('openssl', 'x509', '-noout', '-modulus', '-in', t.path('mounts/client.crt')).stdout.strip()
+    t.check('the mounted certificate and key are a matching stand-in pair', len(mods) == 2 and mods[0] == mods[1] and real not in mods, out)
+    mtls = 'curl -sS -m 15 --cert ~/client.crt --key ~/client.key https://%s:8443/' % MTLS
+    out = t.sb(mtls)[1]
+    t.check('no client certificate goes upstream before the approval', 'rplive mtls client' not in out, out)
+    t.check('the approval is queued', t.approve(MTLS) == 1)
+    out = t.sb(mtls)[1]
+    t.check('curl --cert --key gets through after the approval', 'rplive mtls client' in out and 'no client certificate available' not in out, out)
 
     t.check('nothing reached evil.test', not reqs('evil.test'))
     sys.exit(t.finish())

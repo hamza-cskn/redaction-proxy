@@ -25,10 +25,16 @@ import (
 type Standins struct {
 	CA    *ca.CA
 	Store *store.Store
+	// Peers are the other scrubbed credential files of the launch: a
+	// certificate pairs with its key, by public key, though each is in a
+	// file of its own (client.crt and client.key).
+	Peers []string
 }
 
 // Apply returns text, a scrubbed file, with stand-ins in place of the
 // markers of each client certificate and its key, and the pairs it placed.
+// The key of a certificate may be in another file (Peers); either gets its
+// half.
 // A value kept as base64 (a kubeconfig's *-data field) takes the stand-in
 // in base64, a token that fits wherever the marker stood. A PEM value
 // takes a multi-line block, so only where the file stays valid: escaped in
@@ -40,27 +46,34 @@ func (sd *Standins) Apply(text string) (string, []store.Standin, error) {
 	certs, keys := map[string]*x509.Certificate{}, map[string]crypto.Signer{}
 	entries := map[string]store.Entry{}
 	var ids []string
-	for _, m := range ms {
-		e, ok := sd.Store.InScope(m.ID)
-		if !ok || e.Type != m.Type || slices.Contains(ids, m.ID) {
-			continue
-		}
-		p := store.PEMValue(e.Value)
-		if p == nil || !b64Value(e.Value) && !inJSON && !lineAlone(text, m.Start, m.End) {
-			continue
-		}
-		switch e.Type {
-		case marker.Certificate:
-			if c := parseCert(p); c != nil && !c.IsCA {
-				certs[m.ID] = c
+	here := map[string]bool{} // IDs with a marker in text
+	for i, t := range append([]string{text}, sd.Peers...) {
+		inJSON := json.Valid([]byte(t))
+		for _, m := range marker.FindAll(t) {
+			if i == 0 {
+				here[m.ID] = true
 			}
-		case marker.PrivateKey:
-			if k := parseKey(p); k != nil {
-				keys[m.ID] = k
+			e, ok := sd.Store.InScope(m.ID)
+			if !ok || e.Type != m.Type || slices.Contains(ids, m.ID) {
+				continue
 			}
+			p := store.PEMValue(e.Value)
+			if p == nil || !b64Value(e.Value) && !inJSON && !lineAlone(t, m.Start, m.End) {
+				continue
+			}
+			switch e.Type {
+			case marker.Certificate:
+				if c := parseCert(p); c != nil && !c.IsCA {
+					certs[m.ID] = c
+				}
+			case marker.PrivateKey:
+				if k := parseKey(p); k != nil {
+					keys[m.ID] = k
+				}
+			}
+			entries[m.ID] = e
+			ids = append(ids, m.ID)
 		}
-		entries[m.ID] = e
-		ids = append(ids, m.ID)
 	}
 	slices.Sort(ids)
 	// A key pairs with one certificate only, the one valid longest: another
@@ -81,6 +94,9 @@ func (sd *Standins) Apply(text string) (string, []store.Standin, error) {
 	var placed []store.Standin
 	for _, kid := range sortedKeys(best) {
 		id := best[kid]
+		if !here[id] && !here[kid] {
+			continue // a pair of the other files
+		}
 		st, ok := sd.Store.Standin(id)
 		if !ok || st.Key != kid {
 			certPEM, keyPEM, err := sd.CA.ClientStandin(marker.Format(marker.Certificate, id))

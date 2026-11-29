@@ -571,6 +571,14 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	copies := map[string][]byte{}
 	sc.files = map[string]string{}
 	standinKeys := map[string]string{} // stand-in key PEM → the mount it went to
+	// A certificate and its key in files of their own pair up too.
+	for _, target := range targets {
+		if b, err := os.ReadFile(cfg.Mounts[target]); err == nil {
+			if b, err = scrub.File(target, b, eng); err == nil {
+				standins.Peers = append(standins.Peers, string(b))
+			}
+		}
+	}
 	for i, target := range targets {
 		b, err := os.ReadFile(cfg.Mounts[target])
 		if err != nil {
