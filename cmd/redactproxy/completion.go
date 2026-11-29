@@ -16,7 +16,7 @@ var completionFlags = map[string]string{
 		"-store -store-key-file -container-id -declared-file -declared-domains -ssh-agent-socket -ssh-key-file " +
 		"-debug-vendor -ready-file -upstream-ca-file -host-listen -console-token-file -ui-password-file " +
 		"-sandbox-url -sandbox-password-file -host-workspace -workspace-real -projection -kube-api-host " +
-		"-git-listen -git-worktree -git-user-name -git-user-email",
+		"-git-listen -git-worktree -git-user-name -git-user-email -git-known-hosts",
 	"launch": "-workspace -policy-file -state-dir -proxy-image -sandbox-base -env-file -port -mount -ssh-key " +
 		"-ssh-known-hosts -upstream-ca-file -declared-file -allowed-url -env -declared-domains -kube-context " +
 		"-sandbox-dockerfile -forget",

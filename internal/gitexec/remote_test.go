@@ -1,0 +1,440 @@
+package gitexec
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
+
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
+)
+
+// remoteHost is the name of the test's git server: the one the certificate
+// of an httptest server is for.
+const remoteHost = "example.com"
+
+// origin is a repository with a remote: a bare copy of it behind an HTTPS
+// server that asks for a token, or behind an SSH server.
+type origin struct {
+	*projected
+	bare    string
+	token   string // what the HTTPS server asks for
+	mu      sync.Mutex
+	auths   []string // the passwords the HTTPS server was sent
+	dialed  []string
+	allowed bool
+}
+
+// newOrigin makes the repository, its remote "origin" at url, and the
+// server. launch changes the configuration the server starts with.
+func newOrigin(t *testing.T, url string, launch func(o *origin, cfg *Config)) *origin {
+	t.Helper()
+	backend := ""
+	if out, err := exec.Command("git", "--exec-path").Output(); err == nil {
+		backend = filepath.Join(strings.TrimSpace(string(out)), "git-http-backend")
+	}
+	if _, err := os.Stat(backend); err != nil {
+		t.Skip("git http-backend not installed")
+	}
+	o := &origin{token: testkit.GitHub(8101), allowed: true}
+	secret := testkit.GitHub(8102)
+	o.projected = newProjected(t, map[string]string{"deploy/app.env": "MODE=a\nGITHUB_TOKEN=" + secret + "\n", "README.md": "hello\n"},
+		func(p *projected) {
+			o.bare = filepath.Join(filepath.Dir(p.real), "srv", "repo.git")
+			p.host("clone", "-q", "--bare", p.real, o.bare)
+			p.host("remote", "add", "origin", url)
+			p.host("update-ref", "refs/remotes/origin/main", "HEAD")
+			p.host("-C", o.bare, "config", "http.receivepack", "true")
+		})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pass, _ := r.BasicAuth()
+		o.mu.Lock()
+		o.auths = append(o.auths, pass)
+		o.mu.Unlock()
+		if pass != o.token {
+			w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		(&cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(o.bare), "GIT_HTTP_EXPORT_ALL=1",
+			"PATH=" + os.Getenv("PATH")}}).ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	cfg := o.s.cfg
+	cfg.Store, cfg.Roots = o.st, roots
+	cfg.Allowed = func(host string, port uint16) bool { return o.allowed && host == remoteHost }
+	cfg.Dial = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+		o.mu.Lock()
+		o.dialed = append(o.dialed, host)
+		o.mu.Unlock()
+		return net.Dial("tcp", srv.Listener.Addr().String())
+	}
+	id := o.register(o.token)
+	o.st.Bind(id, store.Binding{Host: remoteHost, Position: "auth", Ref: ".git-credentials"})
+	if launch != nil {
+		launch(o, &cfg)
+	}
+	o.s = New(cfg, o.s.engine)
+	t.Cleanup(o.s.Close)
+	return o
+}
+
+func (o *origin) register(value string) string {
+	o.t.Helper()
+	mk, err := o.st.Register(value, marker.Token, store.Origin{Source: store.SourceFile, Ref: "test"})
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	return marker.FindAll(mk)[0].ID
+}
+
+// remoteGit runs git on the server's bare repository.
+func (o *origin) remoteGit(args ...string) string {
+	o.t.Helper()
+	return o.host(append([]string{"-C", o.bare}, args...)...)
+}
+
+// run is the sandbox's git; the command may fail.
+func (o *origin) run(args ...string) Reply { return o.s.git(o.t, o.proj, args...) }
+
+const httpsRemote = "https://" + remoteHost + "/repo.git"
+
+// A remote the repository had at the start is fetched from and pushed to,
+// with the token the store has bound to its host; git never holds it.
+func TestRemotePinnedPushAndFetch(t *testing.T) {
+	o := newOrigin(t, httpsRemote, nil)
+	o.write(o.proj, "README.md", "hello from the sandbox\n")
+	o.git("commit", "-am", "greeting")
+	r := o.git("push", "origin", "main")
+	if !strings.Contains(r.Stderr, "To "+httpsRemote) || strings.Contains(r.Stderr, "127.0.0.1") {
+		t.Errorf("push names the remote by another URL: %q", r.Stderr)
+	}
+	testkit.AssertNoLeak(t, r.Stdout+r.Stderr, "push output", o.token)
+	if got, want := o.remoteGit("rev-parse", "main"), o.host("rev-parse", "HEAD"); got != want {
+		t.Fatalf("the remote's main is %s, the commit is %s", got, want)
+	}
+	if o.auths[0] != "" || o.auths[len(o.auths)-1] != o.token {
+		t.Errorf("the token goes after the server asked: %q", o.auths)
+	}
+	if o.dialed[0] != remoteHost {
+		t.Errorf("dialed %q", o.dialed)
+	}
+	if r := o.git("fetch"); r.Stdout != "" {
+		t.Errorf("fetch: %+v", r)
+	}
+	o.git("ls-remote", "--heads", "origin")
+	if r := o.git("status", "-sb"); !strings.Contains(r.Stdout, "## main") {
+		t.Errorf("status: %+v", r)
+	}
+}
+
+// What a pull brings into the working tree reaches the sandbox redacted.
+func TestRemotePullReprojects(t *testing.T) {
+	o := newOrigin(t, httpsRemote, nil)
+	theirs := testkit.GitHub(8103)
+	other := filepath.Join(filepath.Dir(o.real), "other")
+	o.host("clone", "-q", o.bare, other)
+	o.write(other, "deploy/prod.env", "GITHUB_TOKEN="+theirs+"\n")
+	o.host("-C", other, "add", "-A")
+	o.host("-C", other, "commit", "-q", "-m", "prod")
+	o.host("-C", other, "push", "-q", "origin", "main")
+
+	r := o.git("pull", "--ff-only", "origin", "main")
+	testkit.AssertNoLeak(t, r.Stdout+r.Stderr, "pull output", theirs)
+	if got := o.read(o.real, "deploy/prod.env"); got != "GITHUB_TOKEN="+theirs+"\n" {
+		t.Fatalf("the real file: %q", got)
+	}
+	seen := o.read(o.proj, "deploy/prod.env")
+	testkit.AssertNoLeak(t, seen, "the projection", theirs)
+	if !strings.HasPrefix(seen, "GITHUB_TOKEN=__redacted_") {
+		t.Fatalf("the projection: %q", seen)
+	}
+}
+
+// Only the remotes of the start: none is added from the sandbox, a URL is
+// no remote, and once the host's configuration has another, none is reached.
+func TestRemoteNewRemoteRefused(t *testing.T) {
+	o := newOrigin(t, httpsRemote, nil)
+	for _, args := range [][]string{
+		{"remote", "add", "evil", httpsRemote}, {"remote", "set-url", "origin", "https://evil.example/x.git"},
+		{"fetch", "evil"}, {"push", "upstream", "main"}, {"fetch", "https://evil.example/x.git"}, {"pull", o.bare},
+	} {
+		if r := o.run(args...); r.Code != refused {
+			t.Errorf("git %v: %+v", args, r)
+		}
+	}
+	o.git("fetch", "origin")
+	n := len(o.dialed)
+	o.host("remote", "add", "evil", "https://"+remoteHost+"/evil.git")
+	for _, args := range [][]string{{"fetch", "evil"}, {"fetch", "origin"}, {"fetch", "--all"}, {"push", "origin", "main"}, {"pull"}} {
+		if r := o.run(args...); r.Code != refused || !strings.Contains(r.Stderr, "changed since the sandbox started") {
+			t.Errorf("git %v after a remote was added: %+v", args, r)
+		}
+	}
+	o.host("remote", "remove", "evil")
+	o.host("remote", "set-url", "origin", "https://"+remoteHost+"/other.git")
+	if r := o.run("fetch", "origin"); r.Code != refused {
+		t.Errorf("fetch after the remote's URL changed: %+v", r)
+	}
+	if len(o.dialed) != n {
+		t.Errorf("a connection was made: %q", o.dialed[n:])
+	}
+	// Local commands go on.
+	o.git("status", "--short")
+}
+
+// A host outside the allowlist is not reached.
+func TestRemoteHostNotAllowed(t *testing.T) {
+	o := newOrigin(t, httpsRemote, nil)
+	o.allowed = false
+	r := o.run("fetch", "origin")
+	if r.Code == 0 || !strings.Contains(r.Stderr, "not in the policy's allowlist") || len(o.dialed) != 0 {
+		t.Fatalf("fetch: %+v, dialed %q", r, o.dialed)
+	}
+}
+
+// A push that adds a secret the remote does not hold waits for the user; a
+// value the remote holds already goes without a question.
+func TestRemotePushSecretNeedsApproval(t *testing.T) {
+	o := newOrigin(t, httpsRemote, nil)
+	// The token the remote has, in one more file: the sandbox writes its marker.
+	mark := strings.TrimPrefix(strings.Split(o.read(o.proj, "deploy/app.env"), "\n")[1], "GITHUB_TOKEN=")
+	o.write(o.proj, "deploy/mirror.env", "MIRROR_TOKEN="+mark+"\n")
+	o.git("add", "-A")
+	o.git("commit", "-m", "mirror")
+	o.git("push", "origin", "main")
+	if len(o.st.Pending()) != 0 {
+		t.Fatalf("a value the remote holds was held: %+v", o.st.Pending())
+	}
+	// A new one.
+	fresh := testkit.GitHub(8104)
+	o.write(o.proj, ".env", "API_TOKEN="+fresh+"\n")
+	o.git("add", ".env")
+	o.git("commit", "-m", "settings")
+	// A later commit that takes it out again doesn't take it out of the history.
+	o.write(o.proj, ".env", "API_TOKEN=\n")
+	o.git("commit", "-am", "empty")
+	before := o.remoteGit("rev-parse", "main")
+	if r := o.run("push", "-q", "origin", "main"); r.Code != refused {
+		t.Fatalf("a quiet push of a new secret: %+v", r)
+	}
+	r := o.run("push", "origin", "main")
+	if r.Code != refused || !strings.Contains(r.Stderr, "approval") || !strings.Contains(r.Stderr, ".env") {
+		t.Fatalf("push of a new secret: %+v", r)
+	}
+	testkit.AssertNoLeak(t, r.Stdout+r.Stderr, "push output", fresh)
+	if got := o.remoteGit("rev-parse", "main"); got != before {
+		t.Fatalf("the remote moved to %s", got)
+	}
+	pend := o.st.Pending()
+	if len(pend) != 1 || pend[0].Host != remoteHost || pend[0].Position != pushPosition || pend[0].ID != o.register(fresh) {
+		t.Fatalf("pending: %+v", pend)
+	}
+	if r := o.run("push", "origin", "main"); r.Code != refused || len(o.st.Pending()) != 1 {
+		t.Fatalf("pushed before the approval: %+v", r)
+	}
+	if err := o.st.Decide(0, true); err != nil {
+		t.Fatal(err)
+	}
+	o.git("push", "origin", "main")
+	if got, want := o.remoteGit("rev-parse", "main"), o.host("rev-parse", "HEAD"); got != want {
+		t.Fatalf("the remote's main is %s, the commit is %s", got, want)
+	}
+}
+
+// A commit that holds a marker in place of its value is not pushed.
+func TestRemotePushMarkerRefused(t *testing.T) {
+	o := newOrigin(t, httpsRemote, nil)
+	mark := strings.TrimPrefix(strings.Split(o.read(o.proj, "deploy/app.env"), "\n")[1], "GITHUB_TOKEN=")
+	// As the host would have committed it: the real file holds the marker.
+	o.write(o.real, "notes.txt", "use "+mark+" here\n")
+	o.host("add", "notes.txt")
+	o.host("commit", "-q", "-m", "notes")
+	if r := o.run("push", "origin", "main"); r.Code != refused || !strings.Contains(r.Stderr, "marker") {
+		t.Fatalf("push: %+v", r)
+	}
+}
+
+// Nothing the repository's configuration names runs on the way to a remote.
+func TestRemoteRunsNoConfiguredProgram(t *testing.T) {
+	var ran string
+	o := newOrigin(t, httpsRemote, func(o *origin, cfg *Config) {
+		ran = filepath.Join(filepath.Dir(o.real), "ran")
+		o.host("config", "credential.helper", "!touch "+ran+"; echo password=x; :")
+		o.host("config", "credential.https://"+remoteHost+".helper", "!touch "+ran+"; :")
+		o.host("config", "core.askPass", ran+".sh")
+		o.host("config", "core.sshCommand", "touch "+ran+";")
+		o.host("config", "core.gitProxy", "touch "+ran+";")
+		os.WriteFile(ran+".sh", []byte("#!/bin/sh\ntouch "+ran+"\n"), 0o755)
+		o.token = "another" // the server refuses the one the proxy has
+	})
+	r := o.run("fetch", "origin")
+	if r.Code == 0 || !strings.Contains(r.Stderr, "asks for a credential") {
+		t.Fatalf("fetch: %+v", r)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("a program of the configuration ran")
+	}
+}
+
+// A clone into the workspace: the files arrive redacted, its .git stays
+// on the real side.
+func TestRemoteClone(t *testing.T) {
+	o := newOrigin(t, httpsRemote, nil)
+	secret := strings.TrimPrefix(strings.Split(o.read(o.real, "deploy/app.env"), "\n")[1], "GITHUB_TOKEN=")
+	r := o.git("clone", "-q", "https://"+remoteHost+"/repo.git", "vendor/lib")
+	testkit.AssertNoLeak(t, r.Stdout+r.Stderr, "clone output", secret, o.token)
+	if got := o.read(o.real, "vendor/lib/deploy/app.env"); !strings.Contains(got, secret) {
+		t.Fatalf("the real clone: %q", got)
+	}
+	seen := o.read(o.proj, "vendor/lib/deploy/app.env")
+	testkit.AssertNoLeak(t, seen, "the projection", secret)
+	if _, err := os.Stat(filepath.Join(o.proj, "vendor/lib/.git")); err == nil {
+		t.Fatal("the clone's .git is in the projection")
+	}
+	if got := strings.TrimSpace(o.host("-C", "vendor/lib", "config", "remote.origin.url")); got != httpsRemote {
+		t.Fatalf("the clone's remote: %q", got)
+	}
+	if hooks, _ := os.ReadDir(filepath.Join(o.real, "vendor/lib/.git/hooks")); len(hooks) != 0 {
+		t.Fatalf("the clone has hooks: %v", hooks)
+	}
+	os.Symlink(".git", filepath.Join(o.real, "link"))
+	for _, args := range [][]string{{"clone", "https://evil.example/x.git"}, {"clone", o.bare, "x"}, {"clone", "file://" + o.bare, "x"},
+		// Never into a .git: a file there can be a hook of the host's git.
+		{"clone", httpsRemote, ".git/hooks/x"}, {"clone", httpsRemote, ".GIT/x"}, {"clone", httpsRemote, "link/x"},
+		{"clone", httpsRemote, "vendor/lib/.git/x"}, {"-C", ".git", "clone", httpsRemote, "x"}, {"-C", ".git", "clone", httpsRemote}} {
+		if r := o.run(args...); r.Code == 0 {
+			t.Errorf("git %v: %+v", args, r)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(o.real, ".git", "x")); err == nil {
+		t.Error("a clone went into .git")
+	}
+}
+
+// sshServer serves git over SSH for the repositories under root: one host
+// key, one authorized key.
+func sshServer(t *testing.T, root string, authorized ssh.PublicKey) (net.Listener, ssh.Signer) {
+	t.Helper()
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	hostKey, _ := ssh.NewSignerFromKey(key)
+	cfg := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+		if string(k.Marshal()) != string(authorized.Marshal()) {
+			return nil, io.EOF
+		}
+		return nil, nil
+	}}
+	cfg.AddHostKey(hostKey)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	serve := func(c net.Conn) {
+		defer c.Close()
+		_, chans, reqs, err := ssh.NewServerConn(c, cfg)
+		if err != nil {
+			return
+		}
+		go ssh.DiscardRequests(reqs)
+		for nc := range chans {
+			ch, rq, err := nc.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer ch.Close()
+				for r := range rq {
+					if r.Type != "exec" {
+						r.Reply(r.Type == "env", nil)
+						continue
+					}
+					var e struct{ Cmd string }
+					ssh.Unmarshal(r.Payload, &e)
+					service, path, _ := strings.Cut(e.Cmd, " ")
+					cmd := exec.Command("git", strings.TrimPrefix(service, "git-"), filepath.Join(root, strings.Trim(path, "'")))
+					in, _ := cmd.StdinPipe()
+					cmd.Stdout, cmd.Stderr = ch, ch.Stderr()
+					r.Reply(true, nil)
+					go io.Copy(in, ch)
+					code := 0
+					if cmd.Run() != nil {
+						code = 1
+					}
+					ch.SendRequest("exit-status", false, ssh.Marshal(struct{ S uint32 }{uint32(code)}))
+					return
+				}
+			}()
+		}
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go serve(c)
+		}
+	}()
+	return l, hostKey
+}
+
+// An SSH remote: the proxy's key signs, the host's key is checked against
+// the known_hosts file, and git runs no ssh.
+func TestRemoteSSH(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	client, _ := ssh.NewSignerFromKey(key)
+	var other ssh.Signer
+	known := ""
+	o := newOrigin(t, "git@"+remoteHost+":repo.git", func(o *origin, cfg *Config) {
+		l, hostKey := sshServer(t, filepath.Dir(o.bare), client.PublicKey())
+		_, other = sshServer(t, filepath.Dir(o.bare), client.PublicKey())
+		known = filepath.Join(filepath.Dir(o.real), "known_hosts")
+		os.WriteFile(known, []byte(knownhosts.Line([]string{remoteHost}, hostKey.PublicKey())+"\n"), 0o644)
+		cfg.SSHKeys, cfg.KnownHosts = []ssh.Signer{client}, known
+		cfg.Dial = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+			if host != remoteHost || port != 22 {
+				t.Errorf("dialed %s:%d", host, port)
+			}
+			return net.Dial("tcp", l.Addr().String())
+		}
+	})
+	o.write(o.proj, "README.md", "over ssh\n")
+	o.git("commit", "-am", "ssh")
+	r := o.git("push", "origin", "main")
+	if strings.Contains(r.Stderr, "127.0.0.1") {
+		t.Errorf("push: %q", r.Stderr)
+	}
+	if got, want := o.remoteGit("rev-parse", "main"), o.host("rev-parse", "HEAD"); got != want {
+		t.Fatalf("the remote's main is %s, the commit is %s", got, want)
+	}
+	o.git("fetch", "origin")
+	o.git("pull", "--rebase", "origin", "main")
+	// Another key for the host: not this host.
+	os.WriteFile(known, []byte(knownhosts.Line([]string{remoteHost}, other.PublicKey())+"\n"), 0o644)
+	if r := o.run("fetch", "origin"); r.Code == 0 || !strings.Contains(r.Stderr, "known_hosts") {
+		t.Fatalf("fetch from a host with another key: %+v", r)
+	}
+	os.WriteFile(known, []byte(knownhosts.Line([]string{"elsewhere.example"}, other.PublicKey())+"\n"), 0o644)
+	if r := o.run("fetch", "origin"); r.Code == 0 || !strings.Contains(r.Stderr, "no key for this host") {
+		t.Fatalf("fetch from a host the file doesn't know: %+v", r)
+	}
+}
