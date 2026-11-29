@@ -131,3 +131,41 @@ func TestKeyPairPersists(t *testing.T) {
 		t.Fatalf("signed name after a reload: %q %v", n, ok)
 	}
 }
+
+// A key issued under a mounted key signs unasked as long as its chain ends
+// at one; nothing an unrelated answer says takes its place. A new launch
+// starts with no key mounted and no chain.
+func TestKeyPairChain(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.bin"), key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.AddKeyPair(KeyPair{KeyID: "root", Secret: "s0", Mounted: true})
+	s.AddKeyPair(KeyPair{KeyID: "role", Secret: "s1", Under: "root"})
+	s.AddKeyPair(KeyPair{KeyID: "role2", Secret: "s2", Under: "role"})
+	s.AddKeyPair(KeyPair{KeyID: "loose", Secret: "s3"})
+	s.AddKeyPair(KeyPair{KeyID: "orphan", Secret: "s4", Under: "loose"})
+	s.AddKeyPair(KeyPair{KeyID: "loop", Secret: "s5", Under: "loop"})
+	s.AddKeyPair(KeyPair{KeyID: "role", Secret: "other"}) // an answer from anywhere
+	s.SetSignedName("eks.test", "prod")
+	for id, want := range map[string]bool{"root": true, "role": true, "role2": true, "loose": false, "orphan": false, "loop": false, "none": false} {
+		if got := s.KeySignsUnasked(id); got != want {
+			t.Errorf("%s signs unasked: %v, want %v", id, got, want)
+		}
+	}
+	if p, _ := s.KeyPair("role"); p.Secret != "s1" {
+		t.Fatalf("an issued key was replaced: %+v", p)
+	}
+	s.ResetMounted()
+	for _, id := range []string{"root", "role", "role2"} {
+		if s.KeySignsUnasked(id) {
+			t.Errorf("%s signs unasked after a new launch", id)
+		}
+	}
+	if p, ok := s.KeyPair("role"); !ok || p.Secret != "s1" || p.Under != "" {
+		t.Fatalf("after a new launch the pair stays, without its chain: %+v %v", p, ok)
+	}
+	if _, ok := s.SignedName("eks.test"); ok {
+		t.Fatal("a signed name outlived the launch")
+	}
+}

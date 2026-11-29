@@ -321,6 +321,10 @@ type handler struct {
 	// redacted against them (scrubResolved), and never streamed, so the
 	// sweep sees it whole.
 	resolved []resolvedValue
+	// signedBy is the key ID (store.KeyPair.KeyID) of the key the request
+	// being served was signed again with, unasked, toward its provider
+	// (sigv4.go): a key the answer issues is issued under it.
+	signedBy string
 	// plainValues are the values registered Unmatched in the body being
 	// redacted, checked for known values inside once it is done.
 	plainValues []string

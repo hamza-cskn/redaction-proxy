@@ -412,48 +412,95 @@ func TestSigV4EKSToken(t *testing.T) {
 }
 
 // A key AWS issues in a response (STS, as XML or JSON) reaches the sandbox
-// as markers, and the proxy pairs its parts: a request signed with them is
-// signed again once the user approved the key for the host.
+// as markers, and the proxy pairs its parts. Issued in answer to a request
+// a mounted key signed, it signs unasked as that key does, and so does a
+// key issued under it. Issued any other way (to a key that had to be
+// approved, by a host that isn't AWS's) it signs once the user approved it.
 func TestSigV4IssuedKey(t *testing.T) {
-	for _, format := range []string{"xml", "json"} {
-		w, _ := strictWorld(t, awsPolicy)
-		k := newAWSKey(w, 70, false, true)
-		id, secret, token := "ASIAQ7XPLMNB4TR2WZ6M", testkit.Entropy(40, 71), testkit.Entropy(300, 72)
-		issued := `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>` + id + `</AccessKeyId><SecretAccessKey>` + secret +
-			`</SecretAccessKey><SessionToken>` + token + `</SessionToken><Expiration>2026-11-29T12:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`
+	type issue struct{ id, secret, token string }
+	answer := func(format string, k issue) string {
 		if format == "json" {
-			issued = `{"roleCredentials":{"accessKeyId":"` + id + `","secretAccessKey":"` + secret + `","sessionToken":"` + token + `","expiration":1795953600000}}`
+			return `{"roleCredentials":{"accessKeyId":"` + k.id + `","secretAccessKey":"` + k.secret + `","sessionToken":"` + k.token + `","expiration":1795953600000}}`
 		}
+		return `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>` + k.id + `</AccessKeyId><SecretAccessKey>` + k.secret +
+			`</SecretAccessKey><SessionToken>` + k.token + `</SessionToken><Expiration>2026-11-29T12:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`
+	}
+	for _, c := range []struct {
+		name, format, host string
+		mounted, asks      bool
+	}{
+		{"under a mounted key, XML", "xml", "sts.us-east-1.amazonaws.com", true, false},
+		{"under a mounted key, JSON", "json", "sts.us-east-1.amazonaws.com", true, false},
+		{"under a key that was approved", "xml", "sts.us-east-1.amazonaws.com", false, true},
+		{"by a host that isn't AWS's", "xml", "sts.corp.test", true, true},
+	} {
+		w, _ := strictWorld(t, awsPolicy)
+		k := newAWSKey(w, 70, false, c.mounted)
+		first, second := issue{"ASIAQ7XPLMNB4TR2WZ6M", testkit.Entropy(40, 75), testkit.Entropy(300, 76)}, issue{"ASIAQ7XPLMNB4TR2WZ7N", testkit.Entropy(40, 77), testkit.Entropy(300, 78)}
 		up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
-			if strings.Contains(r.Header.Get("Authorization"), k.id) {
-				fakeAWS(k.id, k.secret, "", issued)(rw, r)
-				if format == "json" {
-					rw.Header().Set("Content-Type", "application/x-amz-json-1.1")
-				}
-				return
+			auth := r.Header.Get("Authorization")
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(strings.NewReader(string(body)))
+			if c.format == "json" {
+				rw.Header().Set("Content-Type", "application/x-amz-json-1.1")
 			}
-			fakeAWS(id, secret, token, callerIdentity)(rw, r)
+			switch {
+			case strings.Contains(auth, k.id):
+				fakeAWS(k.id, k.secret, "", answer(c.format, first))(rw, r)
+			case strings.Contains(auth, first.id) && string(body) == "Action=AssumeRole":
+				fakeAWS(first.id, first.secret, first.token, answer(c.format, second))(rw, r)
+			case strings.Contains(auth, first.id):
+				fakeAWS(first.id, first.secret, first.token, callerIdentity)(rw, r)
+			default:
+				fakeAWS(second.id, second.secret, second.token, callerIdentity)(rw, r)
+			}
 		})
-		sts := endpoint("https", "sts.us-east-1.amazonaws.com", up, "/")
-		resp, body := awsCall(w, "POST", sts, "Action=AssumeRole", k.idMk, k.secretMk, "", stsScope, nil)
-		testkit.AssertNoLeak(t, body, "the sandbox's view", id, secret, token)
-		ms := marker.FindAll(body)
-		if resp.StatusCode != 200 || len(ms) != 3 {
-			t.Fatalf("%s: status %d, %d markers: %s", format, resp.StatusCode, len(ms), body)
+		sts := endpoint("https", c.host, up, "/")
+		// issued asks for a key with the markers given and returns the
+		// markers of the key it got.
+		issued := func(idMk, secretMk, tokenMk string, k issue) [3]string {
+			resp, body := awsCall(w, "POST", sts, "Action=AssumeRole", idMk, secretMk, tokenMk, stsScope, nil)
+			if resp.StatusCode == http.StatusForbidden && len(w.store.Pending()) == 1 {
+				if err := w.store.Decide(0, true); err != nil {
+					t.Fatal(err)
+				}
+				resp, body = awsCall(w, "POST", sts, "Action=AssumeRole", idMk, secretMk, tokenMk, stsScope, nil)
+			}
+			testkit.AssertNoLeak(t, body, "the sandbox's view", k.id, k.secret, k.token)
+			ms := marker.FindAll(body)
+			if resp.StatusCode != 200 || len(ms) != 3 {
+				t.Fatalf("%s: status %d, %d markers: %s\n%s", c.name, resp.StatusCode, len(ms), body, w.logs)
+			}
+			return [3]string{body[ms[0].Start:ms[0].End], body[ms[1].Start:ms[1].End], body[ms[2].Start:ms[2].End]}
 		}
-		mk := func(i int) string { return body[ms[i].Start:ms[i].End] }
-		call := func() int {
-			resp, _ := awsCall(w, "POST", sts, "Action=GetCallerIdentity", mk(0), mk(1), mk(2), stsScope, nil)
+		m1 := issued(k.idMk, k.secretMk, "", first)
+		call := func(m [3]string) int {
+			resp, _ := awsCall(w, "POST", sts, "Action=GetCallerIdentity", m[0], m[1], m[2], stsScope, nil)
 			return resp.StatusCode
 		}
-		if code := call(); code != http.StatusForbidden || len(w.store.Pending()) != 1 {
-			t.Fatalf("%s: an issued key signed unasked: status %d, queue %+v", format, code, w.store.Pending())
+		if c.asks {
+			if code := call(m1); code != http.StatusForbidden || len(w.store.Pending()) != 1 {
+				t.Fatalf("%s: the issued key signed unasked: status %d, queue %+v\n%s", c.name, code, w.store.Pending(), w.logs)
+			}
+			if err := w.store.Decide(0, true); err != nil {
+				t.Fatal(err)
+			}
+			if code := call(m1); code != 200 {
+				t.Fatalf("%s: approved, status %d\n%s", c.name, code, w.logs)
+			}
+			continue
 		}
-		if err := w.store.Decide(0, true); err != nil {
-			t.Fatal(err)
+		if code := call(m1); code != 200 || len(w.store.Pending()) != 0 {
+			t.Fatalf("%s: status %d, queue %+v\n%s", c.name, code, w.store.Pending(), w.logs)
 		}
-		if code := call(); code != 200 {
-			t.Fatalf("%s: approved, status %d\n%s", format, code, w.logs)
+		// A role taken with the role's key: one more step on the chain.
+		if code := call(issued(m1[0], m1[1], m1[2], second)); code != 200 || len(w.store.Pending()) != 0 {
+			t.Fatalf("%s: a key issued under an issued key: status %d, queue %+v", c.name, code, w.store.Pending())
+		}
+		// At the next launch the file is mounted no more: the chain is gone.
+		w.store.ResetMounted()
+		if code := call(m1); code != http.StatusForbidden {
+			t.Fatalf("%s: after a launch without the mounted file: status %d", c.name, code)
 		}
 	}
 }
