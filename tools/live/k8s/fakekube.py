@@ -1,6 +1,6 @@
 # A small fake Kubernetes API server for the live tests: only what the
 # kubectl commands of the scenarios call. Every request is printed.
-import base64, copy, http.server, json, os, ssl, sys, time, urllib.parse
+import base64, copy, hashlib, http.server, io, json, os, ssl, struct, sys, tarfile, time, urllib.parse
 
 TOKEN = os.environ['K8S_TOKEN']
 PLANTED = os.environ['PLANTED']
@@ -100,6 +100,34 @@ def pb_secret(body):
         elif fn == 3:
             obj['type'] = v.decode()
     return obj
+
+# WebSocket, as much as kubectl exec needs (v5.channel.k8s.io: the first byte
+# of a binary message is its channel).
+def ws_send(w, payload, op=2):
+    n = len(payload)
+    size = bytes([n]) if n < 126 else b'\x7e' + struct.pack('>H', n) if n < 65536 else b'\x7f' + struct.pack('>Q', n)
+    w.write(bytes([0x80 | op]) + size + payload)
+    w.flush()
+
+def ws_recv(r):
+    h = r.read(2)
+    if len(h) < 2:
+        return 8, b''
+    op, n = h[0] & 0x0f, h[1] & 0x7f
+    if n == 126: n = struct.unpack('>H', r.read(2))[0]
+    elif n == 127: n = struct.unpack('>Q', r.read(8))[0]
+    key = r.read(4) if h[1] & 0x80 else b'\0\0\0\0'
+    return op, bytes(b ^ key[i % 4] for i, b in enumerate(r.read(n)))
+
+LOGO = bytes(range(256)) * 3  # a binary file in the pod
+
+def pod_archive():
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w') as tf:
+        for name, data in (('app/config.yaml', ('name: web\npassword: %s\n' % PLANTED).encode()), ('app/logo.bin', LOGO)):
+            i = tarfile.TarInfo(name); i.size = len(data); i.mode = 0o644
+            tf.addfile(i, io.BytesIO(data))
+    return buf.getvalue()
 
 def status(code, reason, msg, **details):
     return code, {'kind': 'Status', 'apiVersion': 'v1', 'metadata': {}, 'status': 'Success' if code < 300 else 'Failure', 'message': msg,
@@ -220,6 +248,61 @@ class H(http.server.BaseHTTPRequestHandler):
         obj = STORE.get(key)
         if obj is None:
             return self.send(*status(404, 'NotFound', '%s "%s" not found' % (plural, name), name=name, kind=plural))
+        if sub == 'log':
+            lines = ['starting\n', 'connecting with password=%s\n' % PLANTED, 'ready\n']
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain')
+            if 'follow' not in q:
+                out = ''.join(lines).encode()
+                self.send_header('Content-Length', str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            for i, l in enumerate(lines):  # a line every 1.5 s
+                if i: time.sleep(1.5)
+                self.wfile.write(b'%x\r\n%s\r\n' % (len(l), l.encode()))
+                self.wfile.flush()
+            self.wfile.write(b'0\r\n\r\n')
+            return
+        if sub == 'exec':
+            if (self.headers.get('Upgrade') or '').lower() != 'websocket':
+                print('  -> upgrade to %s refused: WebSocket only' % self.headers.get('Upgrade'), flush=True)
+                return self.send(*status(400, 'BadRequest', 'the fake API upgrades to WebSocket only'))
+            protos = [x.strip() for x in (self.headers.get('Sec-WebSocket-Protocol') or '').split(',')]
+            proto = 'v5.channel.k8s.io' if 'v5.channel.k8s.io' in protos else protos[0]
+            accept = hashlib.sha1((self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()
+            self.send_response(101)
+            for k, val in (('Upgrade', 'websocket'), ('Connection', 'Upgrade'), ('Sec-WebSocket-Accept', base64.b64encode(accept).decode()), ('Sec-WebSocket-Protocol', proto)):
+                self.send_header(k, val)
+            self.end_headers()
+            self.close_connection = True
+            cmd = q.get('command') or []
+            print('  EXEC %s over %s' % (' '.join(cmd), proto), flush=True)
+            w, r = self.wfile, self.rfile
+            if cmd[:1] == ['env']:
+                # The value comes cut in two messages.
+                ws_send(w, b'\x01PATH=/usr/bin\nDB_PASSWORD=' + PLANTED[:10].encode())
+                time.sleep(0.3)
+                ws_send(w, b'\x01' + PLANTED[10:].encode() + b'\nHOME=/root\n')
+            elif cmd[:2] == ['tar', 'cf']:
+                a = pod_archive()
+                for i in range(0, len(a), 1000):
+                    ws_send(w, b'\x01' + a[i:i + 1000])
+            elif cmd[:1] == ['cat']:
+                while True:
+                    op, m = ws_recv(r)
+                    if op == 8 or (op == 2 and m[:1] == b'\xff'):
+                        break
+                    if op == 2 and m[:1] == b'\x00' and len(m) > 1:
+                        print('  STDIN %s' % m[1:].decode(errors='replace').replace('\n', '\\n'), flush=True)
+                        ws_send(w, b'\x01' + m[1:])
+            ws_send(w, b'\x03' + json.dumps({'metadata': {}, 'status': 'Success'}).encode())
+            ws_send(w, struct.pack('>H', 1000), op=8)
+            while ws_recv(r)[0] != 8:
+                pass
+            return
         if sub == 'scale':
             if method in ('PUT', 'PATCH'):
                 obj['spec']['replicas'] = json.loads(body)['spec']['replicas']

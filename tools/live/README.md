@@ -15,14 +15,15 @@ reaches the internet at run time. The checks print `PASS` or `FAIL`;
 
 - `make live-k8s`: kubectl against a fake Kubernetes API. The kubeconfig token is a
   marker in the sandbox; apply, scale, set image, delete, Secret manifests
-  (refused until approved), a chart repository with basic auth, `kubectl create secret` with a marker. kubectl is copied
+  (refused until approved), a chart repository with basic auth, `kubectl create secret` with a marker,
+  `kubectl logs -f` line by line, `kubectl exec` over WebSocket, `kubectl cp` (refused, then from a host the policy lets go uninspected). kubectl is copied
   from the image `KUBECTL_IMAGE` (default `redactproxy-opencode-base:2.2.7`, which
   `make images` builds from `deploy/opencode.Dockerfile`).
 - `make live-pkg`: npm publish, pip, Gradle and Maven against fake registries. Tokens
   and passwords reach only their own hosts; Gradle and Maven need a console approval.
   Sandbox base from `gradle`, `python`, `node` and `maven` official images.
 - `make live-misc`: a GitHub token in a mounted `hosts.yml`, Azure client credentials
-  and issued tokens, a Terraform HTTP backend, webhooks, and SSH through a
+  and issued tokens, a Terraform HTTP backend, webhooks, a WebSocket echo with a bearer token, and SSH through a
   bastion. Stand-ins use curl, because az, terraform and gh are not in Docker
   Official Images. Sandbox base `buildpack-deps:bookworm-scm`.
 
