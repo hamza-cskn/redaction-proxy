@@ -99,7 +99,9 @@ try:
     t.check('the repository got the real password', 'AUTH-DECODED helm:' + S['CHARTPASS'] in t.logs('charts'))
 
     fl = t.logs('fakekube')
-    t.check('every request carried the real token', 'token mismatch' not in fl and 'AUTH Bearer ' + S['K8S_TOKEN'] in fl)
+    # But for the one request above that was sent without a token, to the stand-in address.
+    bad = [r.splitlines()[0] for r in fl.split('REQ ')[1:] if 'token mismatch' in r and not r.startswith('GET /reached-by-stand-in')]
+    t.check('every request carried the real token', not bad and 'AUTH Bearer ' + S['K8S_TOKEN'] in fl, '\n'.join(bad))
 
     # kubectl create secret sends protobuf: with a marker in it the Secret goes on as JSON, once approved.
     cmd = 'kubectl create secret docker-registry regcred3 --docker-server=ghcr.other.example --docker-username=robot --docker-password="$REG_PASSWORD"'
