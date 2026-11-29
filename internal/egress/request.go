@@ -66,6 +66,10 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 		return nil, blk
 	}
 	body = h.standinMarkers(out, body)
+	body, signed, blk := h.signAssertions(out, body)
+	if blk != nil {
+		return nil, blk
+	}
 	var parts []*part
 	parts = append(parts,
 		&part{pos: PosURL, text: out.URL.EscapedPath(), esc: escPath, set: func(s string) error {
@@ -147,7 +151,7 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 			}
 		}
 	}
-	return body, nil
+	return placeAssertions(out, body, signed), nil
 }
 
 // jsonOnly takes binary encodings out of what the client accepts: a

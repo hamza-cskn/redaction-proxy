@@ -24,10 +24,14 @@ const (
 	// base64 markers resolved in request bodies to a host (deRedactB64),
 	// the host's own values at once or another value by itself.
 	PosBodyB64
+	// PosSign is no place a value sits either: it is what a key is bound
+	// to a host for, or approved for, when the proxy signs an assertion
+	// with it (jwtsign.go).
+	PosSign
 )
 
 func (p Position) String() string {
-	return [...]string{"auth", "header", "url", "body", "body-base64"}[p]
+	return [...]string{"auth", "header", "url", "body", "body-base64", "jwt-sign"}[p]
 }
 
 // verdict is a rule's decision about one value in one position.
@@ -159,6 +163,40 @@ func (r *rules) oauth(e store.Entry, host string) verdict {
 		return verdict{allow: true}
 	}
 	return r.marker(e, host, PosBody)
+}
+
+// signerHosts are the hosts of one provider each: a key that a mounted
+// credential file binds to one of them signs assertions for all of them
+// (a service account's key, bound to its token_uri, signs the tokens the
+// provider's APIs take directly).
+var signerHosts = [][]*regexp.Regexp{{regexp.MustCompile(`^(?:[a-z0-9_\-]+\.)+googleapis\.com$`)}}
+
+// signsFor reports whether bs, a value's bindings, bind it to host for
+// signing assertions (PosSign): a binding only the launcher makes, for a
+// credential file the user mounted.
+func signsFor(bs []store.Binding, host string) bool {
+	match := func(res []*regexp.Regexp, h string) bool {
+		for _, re := range res {
+			if re.MatchString(h) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, b := range bs {
+		if b.Position != PosSign.String() {
+			continue
+		}
+		if b.Host == host {
+			return true
+		}
+		for _, group := range signerHosts {
+			if match(group, b.Host) && match(group, host) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // marker decides whether the marker for e may be de-redacted at pos in a
