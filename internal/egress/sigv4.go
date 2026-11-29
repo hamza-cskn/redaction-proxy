@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -174,9 +173,10 @@ func sigV4Value(ps []sigV4Param, k string) string {
 }
 
 // sigV4Query is the canonical form of a query: each name and value encoded
-// the one way, sorted. The signature itself is no part of it.
+// the one way, sorted by name, then value. The signature itself is no part
+// of it.
 func sigV4Query(ps []sigV4Param) string {
-	var out []string
+	var out []sigV4Param
 	for _, p := range ps {
 		if p.k == "X-Amz-Signature" {
 			continue
@@ -188,10 +188,15 @@ func sigV4Query(ps []sigV4Param) string {
 		if d, err := url.PathUnescape(v); err == nil {
 			v = d
 		}
-		out = append(out, awsEscape(k, false)+"="+awsEscape(v, false))
+		out = append(out, sigV4Param{awsEscape(k, false), awsEscape(v, false)})
 	}
-	sort.Strings(out)
-	return strings.Join(out, "&")
+	slices.SortFunc(out, func(a, b sigV4Param) int {
+		if c := strings.Compare(a.k, b.k); c != 0 {
+			return c
+		}
+		return strings.Compare(a.v, b.v)
+	})
+	return sigV4RawQuery(out)
 }
 
 // sigV4Canonical is the canonical request a signature is made over. header

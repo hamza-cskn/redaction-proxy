@@ -53,6 +53,11 @@ func TestSigV4PublishedSignatures(t *testing.T) {
 			sigV4Scope{"20130524", "us-east-1", "s3"}, "20130524T000000Z",
 			map[string]string{"host": "examplebucket.s3.amazonaws.com"}, sigV4Unsigned,
 			"aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"},
+		// A name that begins another's sorts first, whatever follows it.
+		{"query names, one the start of another", suite, "GET", "/", "Tag.1=b&Tag=a&Tag-2=c", sigV4Scope{"20150830", "us-east-1", "service"}, "20150830T123600Z",
+			map[string]string{"host": "example.amazonaws.com", "x-amz-date": "20150830T123600Z"}, empty,
+			refSignature(suite, "20150830/us-east-1/service", "20150830T123600Z",
+				"GET\n/\nTag=a&Tag-2=c&Tag.1=b\nhost:example.amazonaws.com\nx-amz-date:20150830T123600Z\n\nhost;x-amz-date\n"+empty)},
 	} {
 		var signed []string
 		for k := range c.headers {
@@ -101,11 +106,16 @@ func refSign(secret, scope, time, method, path, query string, headers map[string
 	}
 	signed = strings.Join(names, ";")
 	c += "\n" + signed + "\n" + payload
+	return refSignature(secret, scope, time, c), signed
+}
+
+// refSignature signs a canonical request.
+func refSignature(secret, scope, time, canonical string) string {
 	k := []byte("AWS4" + secret)
 	for _, part := range append(strings.Split(scope, "/"), "aws4_request") {
 		k = refHMAC(k, part)
 	}
-	return hex.EncodeToString(refHMAC(k, "AWS4-HMAC-SHA256\n"+time+"\n"+scope+"/aws4_request\n"+refHash(c))), signed
+	return hex.EncodeToString(refHMAC(k, "AWS4-HMAC-SHA256\n"+time+"\n"+scope+"/aws4_request\n"+refHash(canonical)))
 }
 
 const awsTime = "20261129T101500Z"
