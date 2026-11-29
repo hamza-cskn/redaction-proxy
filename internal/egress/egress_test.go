@@ -27,6 +27,7 @@ import (
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -89,7 +90,7 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 	w.names = sinkhole.New(sinkhole.Config{Log: log, MarkerKnown: func(m marker.Match) bool {
 		e, ok := st.InScope(m.ID)
 		return ok && e.Type == m.Type
-	}})
+	}, Find: func(s string) []marker.Match { return standin.FindAll(st, s) }})
 	proxyCA, err := ca.LoadOrCreate(filepath.Join(dir, "proxy-ca.bin"), bytes.Repeat([]byte{1}, 32))
 	if err != nil {
 		t.Fatal(err)
@@ -227,6 +228,15 @@ func (w *world) serve(tlsOn bool, h http.HandlerFunc) *upstream {
 	if tlsOn {
 		srv.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return w.upCA.Leaf(hello.ServerName)
+		}, GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if hello.ServerName != "" {
+				return nil, nil
+			}
+			leaf, err := w.upCA.Leaf("127.0.0.1") // reached by its address
+			if err != nil {
+				return nil, err
+			}
+			return &tls.Config{Certificates: []tls.Certificate{*leaf}}, nil
 		}}
 		srv.StartTLS()
 	} else {
@@ -373,7 +383,7 @@ func TestLargeTextStreamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.AssertNoLeak(t, body, "streamed response", secrets...)
-	restored := marker.Pattern.ReplaceAllStringFunc(body, func(mk string) string {
+	restored := marker.Pattern.ReplaceAllStringFunc(standin.Markers(w.store, body), func(mk string) string {
 		e, _ := w.store.Lookup(marker.FindAll(mk)[0].ID)
 		return e.Value
 	})

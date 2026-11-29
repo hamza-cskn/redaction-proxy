@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -217,7 +218,7 @@ func TestPartialSkipsJWTHeaderAndPayload(t *testing.T) {
 	if res, _ := e.Redact("sig "+sig[20:60]+" end", ProfileDefault, o); strings.Contains(res.Text, sig[28:44]) {
 		t.Fatalf("a piece of the signature passes: %q", res.Text)
 	}
-	if res, _ := e.Redact("tok "+jwt, ProfileDefault, o); strings.Contains(res.Text, sig[:16]) || strings.Contains(res.Text, "eyJ") {
+	if res, _ := e.Redact("tok "+jwt, ProfileDefault, o); strings.Contains(res.Text, sig[:16]) || strings.Contains(standin.Markers(e.store, res.Text), "eyJ") {
 		t.Fatalf("the whole JWT passes: %q", res.Text)
 	}
 }
