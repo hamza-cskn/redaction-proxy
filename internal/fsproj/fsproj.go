@@ -241,43 +241,65 @@ func (p *Projector) workspaceSet(ctx context.Context) (map[string]fileInfo, erro
 		})
 		return set, err
 	}
-	list := func(args ...string) ([]string, error) {
-		out, err := p.cfg.Git(ctx, append([]string{"ls-files", "-z"}, args...)...)
+	// dir is "" for the workspace's repository, or the path (with its
+	// slash) of a repository inside it: git lists that one as a directory,
+	// and its own git lists its files (a clone the agent asked the proxy
+	// for, internal/gitexec).
+	list := func(dir string, args ...string) ([]string, error) {
+		if dir != "" {
+			args = append([]string{"-C", dir, "ls-files", "-z"}, args...)
+		} else {
+			args = append([]string{"ls-files", "-z"}, args...)
+		}
+		out, err := p.cfg.Git(ctx, args...)
 		if err != nil {
 			return nil, err
 		}
 		var fs []string
 		for _, f := range strings.Split(string(out), "\x00") {
-			if f != "" && !hasGitDir(f) {
-				fs = append(fs, f)
+			if f != "" && !hasGitDir(dir+f) {
+				fs = append(fs, dir+f)
 			}
 		}
 		return fs, nil
 	}
-	tracked, err := list("--cached")
-	if err != nil {
-		return nil, fmt.Errorf("fsproj: git ls-files: %w", err)
-	}
-	for _, f := range tracked {
-		set[f] = fileInfo{tracked: true}
-	}
-	untracked, err := list("--others", "--exclude-standard")
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range untracked {
-		if !skipped(f) {
-			set[f] = fileInfo{secret: scrub.SecretFile(f)}
+	var add func(dir string, depth int) error
+	add = func(dir string, depth int) error {
+		tracked, err := list(dir, "--cached")
+		if err != nil {
+			return fmt.Errorf("fsproj: git ls-files: %w", err)
 		}
-	}
-	ignored, err := list("--others", "--ignored", "--exclude-standard")
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range ignored {
-		if scrub.SecretFile(f) && !skipped(f) {
-			set[f] = fileInfo{secret: true}
+		for _, f := range tracked {
+			set[f] = fileInfo{tracked: true}
 		}
+		untracked, err := list(dir, "--others", "--exclude-standard")
+		if err != nil {
+			return err
+		}
+		for _, f := range untracked {
+			if strings.HasSuffix(f, "/") {
+				if !skipped(f) && depth < 8 {
+					if err := add(f, depth+1); err != nil {
+						p.cfg.Log.Warn("a repository inside the workspace is not projected", "err", err)
+					}
+				}
+			} else if !skipped(f) {
+				set[f] = fileInfo{secret: scrub.SecretFile(f)}
+			}
+		}
+		ignored, err := list(dir, "--others", "--ignored", "--exclude-standard")
+		if err != nil {
+			return err
+		}
+		for _, f := range ignored {
+			if scrub.SecretFile(f) && !skipped(f) && !strings.HasSuffix(f, "/") {
+				set[f] = fileInfo{secret: true}
+			}
+		}
+		return nil
+	}
+	if err := add("", 0); err != nil {
+		return nil, err
 	}
 	// git lists deleted tracked files until the change is staged.
 	for f := range set {
