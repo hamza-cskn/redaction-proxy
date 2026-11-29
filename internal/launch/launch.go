@@ -266,12 +266,18 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		git = true
 		gitName, gitEmail = gitConfig(ctx, d.Run, cfg.Workspace, "user.name"), gitConfig(ctx, d.Run, cfg.Workspace, "user.email")
 	}
+	gitKnownHosts := ""
+	if git && cfg.SSHKnownHosts != "" {
+		if gitKnownHosts, err = filepath.Abs(cfg.SSHKnownHosts); err != nil {
+			return nil, err
+		}
+	}
 	compose, err := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
 		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, KubeAPIHosts: sc.kubeHosts,
-		Git: git, GitUserName: gitName, GitUserEmail: gitEmail,
+		Git: git, GitUserName: gitName, GitUserEmail: gitEmail, GitKnownHosts: gitKnownHosts,
 	}.Compose()
 	if err != nil {
 		return nil, err
@@ -462,6 +468,9 @@ func describeApproval(i int, p store.Approval) string {
 	case p.ID == "" && p.Position == "body-base64":
 		return fmt.Sprintf("%d: resolve base64 markers in request bodies to %s, only %s's own values (learned from it or bound to it), %d time(s): %s",
 			i, p.Host, p.Host, p.Count, p.Reason)
+	case p.Position == egress.PosSigV4:
+		return fmt.Sprintf("%d: sign requests to %s with the AWS key whose secret has marker %s (from %s; the secret itself is not sent), %d time(s): %s",
+			i, p.Host, p.ID, p.Source, p.Count, p.Reason)
 	case p.Position == egress.PosClientCert:
 		return fmt.Sprintf("%d: present the client certificate of a mounted file (key %s) to %s in the TLS handshake, %d time(s): %s",
 			i, p.ID, p.Host, p.Count, p.Reason)
@@ -600,6 +609,9 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	if err != nil {
 		return sc, err
 	}
+	// What an earlier launch mounted says nothing about this one: a signing
+	// key is a mounted file's only by the files below.
+	st.ResetMounted()
 	// The vendors' keys: the proxy gets them, the sandbox their markers.
 	for _, v := range vendor.Vendors {
 		k := strings.TrimSpace(getenv(v.Env))
@@ -692,6 +704,23 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 				}
 			}
 			st.AddStandin(sd)
+		}
+		// A key that signs assertions (a service account's, a GitHub App's)
+		// goes as a stand-in the sandbox signs with; the proxy signs again
+		// with the real key. A file that names its host (a service
+		// account's) binds its values to it: there the key signs unasked,
+		// and the file's other values go back in what it signs. Any other
+		// key signs by the user's approval.
+		if hosts, ok := egress.SigningKey(real); ok && len(placed) == 0 {
+			for _, m := range marker.FindAll(string(b)) {
+				for _, h := range hosts {
+					st.Bind(m.ID, store.Binding{Host: h, Position: egress.PosSign.String(), Ref: target})
+				}
+			}
+			if text, err = standins.Data(string(b)); err != nil {
+				return sc, err
+			}
+			b = []byte(text)
 		}
 		if isKubeconfig(real) {
 			var cas []string

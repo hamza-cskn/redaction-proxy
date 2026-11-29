@@ -1,0 +1,749 @@
+package gitexec
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
+
+	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
+	"redactproxy/internal/scrub"
+	"redactproxy/internal/store"
+)
+
+// Remotes. fetch, pull, push and clone run in the proxy like every other
+// command, and git itself never reaches a remote: each remote's URL is
+// rewritten ("url.<local>.insteadOf") to an endpoint of this server on the
+// loopback, for the one command, and the server makes the connection.
+//
+//   - The remotes are the ones the repository's configuration had when the
+//     proxy started. When that changed since, no command reaches a remote.
+//   - The host must be in the policy's allowlist, and the connection is the
+//     gateway's (Config.Dial): its resolver, the addresses it never dials.
+//   - HTTPS: the server sends the request itself and adds the credential the
+//     store has bound to the host. Git holds no credential and runs no
+//     helper.
+//   - SSH: the server opens the session with the proxy's keys and checks the
+//     host's key against the known_hosts file. Git runs no ssh.
+//   - Before a push, the lines it adds are scanned (pushCheck).
+
+const (
+	remoteTimeout = 10 * time.Minute
+	pushPosition  = "push" // an approval's position: the value may be pushed to the host
+)
+
+var remoteCommands = []string{"fetch", "pull", "push", "ls-remote", "clone"}
+
+type target struct {
+	name, url   string // the remote's name ("" for a clone) and its URL as configured
+	ssh         bool
+	base        string // HTTP: the URL without credentials
+	host        string
+	port        uint16
+	user, pass  string
+	path        string // SSH: the repository's path on the host
+	unsupported string // why it can't be reached; "" if it can
+}
+
+var scpLike = regexp.MustCompile(`^(?:([A-Za-z0-9._-]+)@)?([A-Za-z0-9][A-Za-z0-9.-]*):([^:].*)$`)
+
+// parseTarget reads a remote's URL: https (http too) or ssh.
+func parseTarget(name, raw string) target {
+	t := target{name: name, url: raw, unsupported: "only https and ssh remotes are reached from this sandbox"}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || !strings.Contains(raw, "://") {
+		if m := scpLike.FindStringSubmatch(raw); m != nil && !strings.Contains(raw, "://") {
+			t.ssh, t.user, t.host, t.port, t.path, t.unsupported = true, m[1], strings.ToLower(m[2]), 22, m[3], ""
+		}
+		return t
+	}
+	t.host, t.user = strings.ToLower(u.Hostname()), u.User.Username()
+	t.pass, _ = u.User.Password()
+	port := map[string]uint16{"https": 443, "http": 80, "ssh": 22}[u.Scheme]
+	if port == 0 || t.host == "" {
+		return t
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil {
+			return t
+		}
+		port = uint16(n)
+	}
+	t.port, t.unsupported = port, ""
+	if u.Scheme == "ssh" {
+		t.ssh, t.path = true, u.Path
+		return t
+	}
+	u.User = nil
+	t.base = strings.TrimSuffix(u.String(), "/")
+	return t
+}
+
+// session is one command's way to its remotes.
+type session struct {
+	token   string
+	targets []target
+	args    []string // git's settings: the rewrites
+
+	mu    sync.Mutex
+	notes []string    // why a remote was not reached, for the agent
+	cred  map[int]int // target → the credential that worked (1-based)
+}
+
+func (se *session) note(format string, a ...any) string {
+	msg := fmt.Sprintf(format, a...)
+	se.mu.Lock()
+	defer se.mu.Unlock()
+	if !slices.Contains(se.notes, msg) {
+		se.notes = append(se.notes, msg)
+	}
+	return msg
+}
+
+func (se *session) local(scheme, addr string, i int) string {
+	return fmt.Sprintf("%s://%s/%s/%d", scheme, addr, se.token, i)
+}
+
+type sessionKey struct{}
+
+func sessionOf(ctx context.Context) *session {
+	se, _ := ctx.Value(sessionKey{}).(*session)
+	return se
+}
+
+// remotes is the server's side of the remotes.
+type remotes struct {
+	pinned   string // the configuration's remotes at the start (agentConfig)
+	ok       bool   // pinned was read
+	targets  []target
+	http     net.Listener
+	git      net.Listener
+	client   *http.Transport
+	mu       sync.Mutex
+	sessions map[string]*session
+}
+
+// remoteKey is a setting that says where a remote is.
+var remoteKey = regexp.MustCompile(`^(remote\..+\.(url|pushurl)|url\..+\.(insteadof|pushinsteadof))$`)
+
+// startRemotes pins the repository's remotes and opens the two loopback
+// endpoints git is pointed at.
+func (s *Server) startRemotes() {
+	if s.cfg.Dial == nil || s.cfg.Allowed == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, pinned, err := s.agentConfig(ctx)
+	if err != nil {
+		s.cfg.Log.Error("git remotes are off: the repository's configuration was not read", "err", err)
+		return
+	}
+	r := &s.remotes
+	for _, line := range strings.Split(pinned, "\x00") {
+		key, val, _ := strings.Cut(line, "\n")
+		if p := strings.Split(key, "."); len(p) >= 3 && p[0] == "remote" {
+			r.targets = append(r.targets, parseTarget(strings.Join(p[1:len(p)-1], "."), val))
+		} else if key != "" {
+			// Git would rewrite a remote's URL before this server does.
+			s.cfg.Log.Warn("git remotes are off: the repository's configuration rewrites URLs (url.*.insteadOf)")
+			return
+		}
+	}
+	if r.http, err = net.Listen("tcp", "127.0.0.1:0"); err == nil {
+		r.git, err = net.Listen("tcp", "127.0.0.1:0")
+	}
+	if err != nil {
+		s.cfg.Log.Error("git remotes are off", "err", err)
+		return
+	}
+	r.client = &http.Transport{
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			host, port, _ := net.SplitHostPort(addr)
+			n, _ := strconv.ParseUint(port, 10, 16)
+			return s.dial(ctx, host, uint16(n))
+		},
+		TLSClientConfig: &tls.Config{RootCAs: s.cfg.Roots}, DisableCompression: true,
+		TLSHandshakeTimeout: 30 * time.Second, ResponseHeaderTimeout: 2 * time.Minute, IdleConnTimeout: time.Minute,
+	}
+	r.pinned, r.ok, r.sessions = pinned, true, map[string]*session{}
+	go (&http.Server{Handler: http.HandlerFunc(s.forwardHTTP), ReadHeaderTimeout: 10 * time.Second}).Serve(r.http)
+	go func() {
+		for {
+			c, err := r.git.Accept()
+			if err != nil {
+				return
+			}
+			go s.forwardSSH(c)
+		}
+	}()
+	s.cfg.Log.Info("git remotes pinned", "count", len(r.targets))
+}
+
+// Close ends the endpoints of the remotes.
+func (s *Server) Close() {
+	if s.remotes.ok {
+		s.remotes.http.Close()
+		s.remotes.git.Close()
+	}
+}
+
+var errNotAllowed = errors.New("the host is not in the policy's allowlist")
+
+func (s *Server) dial(ctx context.Context, host string, port uint16) (net.Conn, error) {
+	if !s.cfg.Allowed(host, port) {
+		return nil, errNotAllowed
+	}
+	return s.cfg.Dial(ctx, host, port)
+}
+
+// open starts a session to the pinned remotes, and to extra (a clone's).
+func (s *Server) open(extra ...target) (*session, error) {
+	tok := make([]byte, 16)
+	if _, err := rand.Read(tok); err != nil {
+		return nil, err
+	}
+	r := &s.remotes
+	se := &session{token: hex.EncodeToString(tok), targets: append(slices.Clone(r.targets), extra...), cred: map[int]int{}}
+	// Only the two endpoints: no URL of the configuration is left as it is,
+	// and no other transport runs (ssh, a local path, ext).
+	se.args = []string{"-c", "protocol.allow=never", "-c", "protocol.http.allow=always", "-c", "protocol.git.allow=always",
+		"-c", "http.proxy=", "-c", "http.followRedirects=false"}
+	for i, t := range se.targets {
+		local := se.local("http", r.http.Addr().String(), i)
+		if t.ssh {
+			local = se.local("git", r.git.Addr().String(), i)
+		}
+		se.args = append(se.args, "-c", "url."+local+".insteadOf="+t.url)
+	}
+	r.mu.Lock()
+	r.sessions[se.token] = se
+	r.mu.Unlock()
+	return se, nil
+}
+
+func (s *Server) close(se *session) {
+	s.remotes.mu.Lock()
+	delete(s.remotes.sessions, se.token)
+	s.remotes.mu.Unlock()
+}
+
+// lookup finds the session and target of a local path, "/token/n/rest".
+func (s *Server) lookup(path string) (*session, int, string, bool) {
+	p := strings.SplitN(strings.TrimPrefix(path, "/"), "/", 3)
+	if len(p) < 2 {
+		return nil, 0, "", false
+	}
+	s.remotes.mu.Lock()
+	se := s.remotes.sessions[p[0]]
+	s.remotes.mu.Unlock()
+	i, err := strconv.Atoi(p[1])
+	if se == nil || err != nil || i < 0 || i >= len(se.targets) {
+		return nil, 0, "", false
+	}
+	rest := ""
+	if len(p) == 3 {
+		rest = "/" + p[2]
+	}
+	return se, i, rest, true
+}
+
+// plain gives git's output the remotes' own URLs back.
+func (se *session) plain(s *Server, out []byte) []byte {
+	for i := len(se.targets) - 1; i >= 0; i-- { // "…/10" before "…/1"
+		t := se.targets[i]
+		for _, local := range []string{se.local("http", s.remotes.http.Addr().String(), i), se.local("git", s.remotes.git.Addr().String(), i)} {
+			out = bytes.ReplaceAll(out, []byte(local), []byte(t.url))
+		}
+	}
+	return out
+}
+
+// credentials are what may be sent to the target's host: the ones of the
+// remote's own URL, then the values the store has bound to the host.
+func (s *Server) credentials(t target) [][2]string {
+	var out [][2]string
+	if t.pass != "" {
+		out = append(out, [2]string{t.user, t.pass})
+	}
+	if s.cfg.Store == nil {
+		return out
+	}
+	user := t.user
+	if user == "" {
+		user = "git" // a token's user name is free on GitHub, GitLab, Azure DevOps, Gitea
+	}
+	for _, e := range s.cfg.Store.Entries() {
+		if s.cfg.Store.Bound(e.ID, t.host, "auth") {
+			out = append(out, [2]string{user, e.Value})
+		}
+	}
+	return out
+}
+
+var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+	"Te", "Trailer", "Transfer-Encoding", "Upgrade"}
+
+// forwardHTTP sends git's request to the remote it stands for. Without a
+// credential first; on a 401 with each one the host may get, and the one
+// that works stays for the session.
+func (s *Server) forwardHTTP(w http.ResponseWriter, r *http.Request) {
+	se, i, rest, ok := s.lookup(r.URL.Path)
+	if !ok {
+		http.Error(w, "no such remote", http.StatusNotFound)
+		return
+	}
+	t := se.targets[i]
+	if t.unsupported != "" || t.ssh {
+		http.Error(w, se.note("%s: %s", t.url, cmp(t.unsupported, "not an https remote")), http.StatusForbidden)
+		return
+	}
+	if !s.cfg.Allowed(t.host, t.port) {
+		http.Error(w, se.note("%s is not in the policy's allowlist: the remote is not reached", net.JoinHostPort(t.host, strconv.Itoa(int(t.port)))),
+			http.StatusForbidden)
+		return
+	}
+	up := t.base + rest
+	if r.URL.RawQuery != "" {
+		up += "?" + r.URL.RawQuery
+	}
+	creds := s.credentials(t)
+	se.mu.Lock()
+	n := se.cred[i]
+	se.mu.Unlock()
+	for {
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, up, r.Body)
+		if err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		req.ContentLength = r.ContentLength
+		req.Header = r.Header.Clone()
+		for _, h := range hopHeaders {
+			req.Header.Del(h)
+		}
+		if n > 0 {
+			req.SetBasicAuth(creds[n-1][0], creds[n-1][1])
+		}
+		resp, err := s.remotes.client.RoundTrip(req)
+		if err != nil {
+			why := "the remote was not reached"
+			if errors.Is(err, errNotAllowed) {
+				why = errNotAllowed.Error()
+			}
+			s.cfg.Log.Warn("git remote not reached", "err", err)
+			http.Error(w, se.note("%s", why), http.StatusBadGateway)
+			return
+		}
+		// Only a request without a body is sent again, and git begins each
+		// exchange with one.
+		if resp.StatusCode == http.StatusUnauthorized && r.ContentLength == 0 && n < len(creds) {
+			resp.Body.Close()
+			n++
+			continue
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			se.note("%s asks for a credential, and the proxy holds none that it accepts: a token bound to the host comes from a "+
+				"credential file given at launch (.git-credentials, .netrc)", t.host)
+		} else {
+			se.mu.Lock()
+			se.cred[i] = n
+			se.mu.Unlock()
+		}
+		defer resp.Body.Close()
+		for k, v := range resp.Header {
+			if !slices.Contains(hopHeaders, k) {
+				w.Header()[k] = v
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		io.Copy(flushed{w}, resp.Body)
+		return
+	}
+}
+
+func cmp(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+type flushed struct{ w http.ResponseWriter }
+
+func (f flushed) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	if fl, ok := f.w.(http.Flusher); ok {
+		fl.Flush()
+	}
+	return n, err
+}
+
+// forwardSSH answers git's own protocol ("git://") on the loopback and
+// carries it over an SSH session to the remote: what git's ssh would do,
+// with the proxy's keys and its known hosts.
+func (s *Server) forwardSSH(c net.Conn) {
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	br := bufio.NewReader(c)
+	head := make([]byte, 4)
+	if _, err := io.ReadFull(br, head); err != nil {
+		return
+	}
+	n, err := strconv.ParseUint(string(head), 16, 16)
+	if err != nil || n < 5 || n > 4096 {
+		return
+	}
+	line := make([]byte, n-4)
+	if _, err := io.ReadFull(br, line); err != nil {
+		return
+	}
+	c.SetReadDeadline(time.Time{})
+	fail := func(msg string) {
+		fmt.Fprintf(c, "%04xERR %s", len(msg)+8, msg)
+	}
+	// "git-upload-pack /token/n\0host=…\0\0version=2\0"
+	parts := strings.Split(string(line), "\x00")
+	service, path, _ := strings.Cut(parts[0], " ")
+	se, i, rest, ok := s.lookup(path)
+	if !ok || rest != "" || (service != "git-upload-pack" && service != "git-receive-pack") {
+		fail("no such remote")
+		return
+	}
+	t := se.targets[i]
+	if !t.ssh {
+		fail(se.note("%s: not an ssh remote", t.url))
+		return
+	}
+	addr := net.JoinHostPort(t.host, strconv.Itoa(int(t.port)))
+	if len(s.cfg.SSHKeys) == 0 || s.cfg.KnownHosts == "" {
+		fail(se.note("%s is an ssh remote: the proxy needs a key (-ssh-key) and the host's key (-ssh-known-hosts) from the launch", t.url))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
+	defer cancel()
+	conn, err := s.dial(ctx, t.host, t.port)
+	if err != nil {
+		if errors.Is(err, errNotAllowed) {
+			fail(se.note("%s is not in the policy's allowlist: the remote is not reached", addr))
+		} else {
+			s.cfg.Log.Warn("git remote not reached", "err", err)
+			fail(se.note("the remote was not reached"))
+		}
+		return
+	}
+	defer conn.Close()
+	check, algos, err := hostKeys(s.cfg.KnownHosts, addr, conn.RemoteAddr())
+	if err != nil {
+		fail(se.note("%s: %v", t.host, err))
+		return
+	}
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	cc, chans, reqs, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{User: cmp(t.user, "git"),
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(s.cfg.SSHKeys...)}, HostKeyCallback: check, HostKeyAlgorithms: algos})
+	if err != nil {
+		s.cfg.Log.Warn("git remote: ssh failed", "err", err)
+		var ke *knownhosts.KeyError
+		if errors.As(err, &ke) {
+			fail(se.note("%s: the host's key is not the one in the known_hosts file", t.host))
+		} else {
+			fail(se.note("%s: the ssh connection failed (the proxy's keys were not accepted, or the host did not answer)", t.host))
+		}
+		return
+	}
+	conn.SetDeadline(time.Time{})
+	client := ssh.NewClient(cc, chans, reqs)
+	defer client.Close()
+	sess, err := client.NewSession()
+	if err != nil {
+		fail(se.note("%s: no ssh session", t.host))
+		return
+	}
+	defer sess.Close()
+	for _, p := range parts[1:] {
+		if strings.HasPrefix(p, "version=") {
+			sess.Setenv("GIT_PROTOCOL", p) // a server may refuse it: then it speaks the older protocol
+		}
+	}
+	stdin, _ := sess.StdinPipe()
+	stdout, _ := sess.StdoutPipe()
+	var stderr capped
+	sess.Stderr = &stderr
+	if err := sess.Start(service + " '" + strings.ReplaceAll(t.path, "'", `'\''`) + "'"); err != nil {
+		fail(se.note("%s: the command was not started", t.host))
+		return
+	}
+	go func() {
+		io.Copy(stdin, br)
+		stdin.Close()
+	}()
+	io.Copy(c, stdout)
+	sess.Wait()
+	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		se.note("remote: %s", msg)
+	}
+}
+
+// hostKeys returns the check of the host's key against the known_hosts
+// file, and the key types the file has for the host: the server is asked
+// for one of those, or a host known by one key would fail with another.
+func hostKeys(file, addr string, remote net.Addr) (ssh.HostKeyCallback, []string, error) {
+	check, err := knownhosts.New(file)
+	if err != nil {
+		return nil, nil, errors.New("the known_hosts file can't be read")
+	}
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	probe, _ := ssh.NewPublicKey(pub)
+	var ke *knownhosts.KeyError
+	if err := check(addr, remote, probe); !errors.As(err, &ke) || len(ke.Want) == 0 {
+		return nil, nil, errors.New("the known_hosts file has no key for this host")
+	}
+	var algos []string
+	for _, k := range ke.Want {
+		switch t := k.Key.Type(); t {
+		case ssh.KeyAlgoRSA:
+			algos = append(algos, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, t)
+		default:
+			algos = append(algos, t)
+		}
+	}
+	return check, algos, nil
+}
+
+// remote checks a command that talks to a remote before it runs: the
+// remotes are the pinned ones, and a remote named is one of them.
+func (s *Server) remote(req Request, se *session) error {
+	if !s.remotes.ok {
+		return errors.New("remotes are not available in this sandbox")
+	}
+	if se == nil {
+		return errors.New("the repository's remotes changed since the sandbox started; they are fixed at the start: start again to use them")
+	}
+	if req.Args[0] == "clone" || len(req.Paths) == 0 {
+		return nil
+	}
+	if !slices.ContainsFunc(s.remotes.targets, func(t target) bool { return t.name == req.Paths[0] }) {
+		return fmt.Errorf("%q is not a remote this repository had when the sandbox started; only those are reached, by name", req.Paths[0])
+	}
+	return nil
+}
+
+// cloneInto checks where a clone would write: inside the workspace, and
+// never in a .git, the workspace's own included, whatever the name's case
+// or the link it goes through. The clone's files are the remote's, and a
+// file in .git/hooks runs on the host.
+func (s *Server) cloneInto(dir string, req Request) error {
+	root, err := filepath.EvalSymlinks(s.cfg.WorkTree)
+	if err != nil {
+		return errors.New("the workspace is not there")
+	}
+	dest := dir
+	if len(req.Paths) == 2 {
+		dest = physical(filepath.Join(dir, req.Paths[1]), 0)
+	}
+	rel, err := filepath.Rel(root, dest)
+	if err != nil || !filepath.IsLocal(rel) && rel != "." {
+		return errors.New("a clone goes inside the workspace only")
+	}
+	for _, c := range strings.Split(filepath.ToSlash(rel), "/") {
+		ascii := strings.IndexFunc(c, func(r rune) bool { return r < 0x20 || r > 0x7e || r == ':' }) < 0
+		c = strings.ToLower(strings.TrimRight(c, ". "))
+		if !ascii || c == ".git" || strings.HasPrefix(c, "git~") {
+			return errors.New("a clone goes into a directory of plain ASCII names, and never into a .git")
+		}
+	}
+	return nil
+}
+
+// secretTypes are the findings that hold a push back.
+var secretTypes = []marker.Type{marker.Password, marker.PasswordHash, marker.PrivateKey, marker.APIKey, marker.Token,
+	marker.JWT, marker.Declared}
+
+var pushLine = regexp.MustCompile(`^([ +*=!-])\t([^\t]*):([^\t]*)\t`)
+
+// pushCheck scans what a push would add to the remote: the added lines of
+// the commits the remote does not have. A value of a secret type that the
+// remote's tree (as last fetched) does not hold stops the push and waits for
+// the user's approval in the console; approved for the host, it passes. A
+// marker stops it for good: the remote would get the marker, not the value.
+// It returns why the push is refused; a Reply when git itself refuses it.
+func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *session) (*Reply, error) {
+	var stdout, stderr capped
+	// Quiet, git would not say what it pushes.
+	args := slices.DeleteFunc(slices.Clone(req.Args[1:]), func(a string) bool { return a == "-q" || a == "--quiet" })
+	dry := s.command(ctx, dir, slices.Concat([]string{"push", "--dry-run", "--porcelain"}, args))
+	dry.Stdout, dry.Stderr = &stdout, &stderr
+	if err := dry.Run(); err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			return nil, errors.New("the proxy could not run git")
+		}
+		// Git refuses the push as it would the real one.
+		return &Reply{Stdout: stdout.String(), Stderr: stderr.String(), Code: exit.ExitCode()}, nil
+	}
+	var t *target
+	var srcs, dsts []string
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if to, ok := strings.CutPrefix(line, "To "); ok {
+			if u, err := url.Parse(to); err == nil {
+				if _, i, _, ok := s.lookup(u.Path); ok {
+					t = &se.targets[i]
+				}
+			}
+		}
+		if m := pushLine.FindStringSubmatch(line); m != nil && strings.ContainsAny(m[1], " +*") && m[2] != "" {
+			srcs, dsts = append(srcs, m[2]), append(dsts, m[3])
+		}
+	}
+	if len(srcs) == 0 {
+		return nil, nil
+	}
+	if t == nil || t.name == "" {
+		return nil, errors.New("the proxy could not tell which remote the push goes to")
+	}
+	// The remote's tree, as last fetched: the branches pushed to, and its
+	// default branch.
+	var trees []string
+	for _, d := range append(dsts, "refs/heads/HEAD") {
+		ref := "refs/remotes/" + t.name + "/" + strings.TrimPrefix(d, "refs/heads/")
+		if strings.HasPrefix(d, "refs/heads/") && !slices.Contains(trees, ref) &&
+			s.command(ctx, dir, []string{"rev-parse", "-q", "--verify", ref + "^{commit}"}).Run() == nil {
+			trees = append(trees, ref)
+		}
+	}
+	log := s.command(ctx, dir, slices.Concat([]string{"log", "-p", "-m", "--no-color", "--no-ext-diff", "--no-textconv",
+		"--format=", "-U0", "--not", "--remotes=" + t.name, "--not"}, srcs))
+	out, err := log.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := log.Start(); err != nil {
+		return nil, errors.New("the proxy could not run git")
+	}
+	defer log.Wait()
+	defer out.Close()
+	type found struct {
+		f    detect.Finding
+		file string
+	}
+	var all []found
+	file, marked := "", ""
+	var added strings.Builder
+	scan := func() {
+		text := added.String()
+		added.Reset()
+		if text == "" {
+			return
+		}
+		for _, m := range marker.FindAll(text) {
+			if s.cfg.Store != nil && s.cfg.Store.Registered(m.ID) && marked == "" {
+				marked = file
+			}
+		}
+		p := detect.ProfileDefault
+		if scrub.SecretFile(file) {
+			p = detect.ProfileSecretHeavy
+		}
+		for _, f := range s.engine.Scan(text, p) {
+			if slices.Contains(secretTypes, f.Type) && !slices.ContainsFunc(all, func(x found) bool { return x.f.Value == f.Value }) {
+				all = append(all, found{f, file})
+			}
+		}
+	}
+	lines := bufio.NewReader(out)
+	for {
+		line, err := lines.ReadString('\n')
+		switch {
+		case strings.HasPrefix(line, "+++ "):
+			scan()
+			file = strings.TrimPrefix(strings.TrimSpace(line[4:]), "b/")
+		case strings.HasPrefix(line, "diff --git "):
+			scan()
+		case strings.HasPrefix(line, "+"):
+			added.WriteString(line[1:])
+			if added.Len() > 4<<20 {
+				scan()
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	scan()
+	if marked != "" {
+		return nil, fmt.Errorf("the push would send a marker in place of a value (%s): the commit holds the marker itself. "+
+			"Write the file again and commit, or take it out of the commits", marked)
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+	if s.cfg.Store == nil {
+		return nil, errors.New("the push adds a secret, and there is no console to approve it")
+	}
+	// Which of them the remote already holds: one search of its trees for
+	// every line of every value.
+	var held []byte
+	if len(trees) > 0 {
+		var patterns strings.Builder
+		for _, x := range all {
+			patterns.WriteString(strings.TrimSpace(x.f.Value) + "\n")
+		}
+		grep := s.command(ctx, dir, slices.Concat([]string{"grep", "-h", "-o", "-I", "-F", "-f", "-"}, trees))
+		grep.Stdin = strings.NewReader(patterns.String())
+		held, _ = grep.Output() // exit 1: none
+	}
+	has := func(v string) bool {
+		for _, l := range strings.Split(strings.TrimSpace(v), "\n") {
+			if l = strings.TrimSpace(l); l != "" && !bytes.Contains(held, []byte(l)) {
+				return false
+			}
+		}
+		return true
+	}
+	var files []string
+	for _, x := range all {
+		if has(x.f.Value) {
+			continue
+		}
+		mk, err := s.cfg.Store.Register(x.f.Value, x.f.Type, store.Origin{Source: store.SourceFile, Ref: "git push", Rule: x.f.Rule})
+		ms := marker.FindAll(mk)
+		if err != nil || len(ms) != 1 {
+			return nil, errors.New("the proxy could not register a value of the push")
+		}
+		if s.cfg.Store.Approved(ms[0].ID, t.host, pushPosition) {
+			continue
+		}
+		s.cfg.Store.Queue(store.Approval{ID: ms[0].ID, Host: t.host, Position: pushPosition, Reason: "a secret the remote does not hold yet, in a git push"})
+		s.cfg.Log.Warn("git push held", "marker_id", ms[0].ID, "type", string(x.f.Type), "rule", x.f.Rule)
+		if !slices.Contains(files, x.file) {
+			files = append(files, x.file)
+		}
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("the push adds secrets the remote does not hold yet (in %s). It waits for the user's approval in the "+
+		"proxy's console; push again once it is given, or take the values out of the commits", strings.Join(files, ", "))
+}

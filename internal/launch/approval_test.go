@@ -27,4 +27,9 @@ func TestDescribeApproval(t *testing.T) {
 	if got != "1: present the client certificate of a mounted file (key abc) to h in the TLS handshake, 2 time(s): r" {
 		t.Errorf("client certificate: %q", got)
 	}
+	// Signing: the key signs requests, its secret goes nowhere.
+	got = describeApproval(2, store.Approval{ID: "abc", Type: "apikey", Source: "response", Host: "h", Position: "sigv4", Count: 1, Reason: "r"})
+	if got != "2: sign requests to h with the AWS key whose secret has marker abc (from response; the secret itself is not sent), 1 time(s): r" {
+		t.Errorf("signing: %q", got)
+	}
 }

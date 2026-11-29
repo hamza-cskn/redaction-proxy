@@ -41,7 +41,7 @@ var standardFiles = []struct {
 	{".npmrc", sandboxHome + "/.npmrc", npmrcHosts},
 	{".netrc", sandboxHome + "/.netrc", netrcHosts},
 	{".docker/config.json", sandboxHome + "/.docker/config.json", dockerHosts},
-	{".aws/credentials", sandboxHome + "/.aws/credentials", urlHosts},
+	{".aws/credentials", sandboxHome + "/.aws/credentials", awsHosts},
 	{".aws/config", sandboxHome + "/.aws/config", urlHosts},
 	{".config/gh/hosts.yml", sandboxHome + "/.config/gh/hosts.yml", ghHosts},
 	{".m2/settings.xml", sandboxHome + "/.m2/settings.xml", mavenHosts},
@@ -164,6 +164,13 @@ var (
 func npmrcHosts(text string) []string { return matchHosts(urlHosts(text), npmrcAuthRE, text) }
 func netrcHosts(text string) []string { return matchHosts(nil, netrcRE, text) }
 func pipHosts(text string) []string   { return matchHosts(urlHosts(text), pipTrustedRE, text) }
+
+// awsHosts: a key in the shared credentials file is for AWS's services,
+// whose hosts the file doesn't name. Requests there are signed with it
+// (egress, sigv4.go).
+func awsHosts(text string) []string {
+	return addHost(urlHosts(text), allowEntry("*.amazonaws.com", ""))
+}
 
 // ghHosts: gh talks to github.com's API on another name.
 func ghHosts(text string) []string {

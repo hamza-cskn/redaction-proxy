@@ -1,10 +1,14 @@
 package egress
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"net/url"
 	"regexp"
 	"strings"
 
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 )
 
@@ -20,10 +24,14 @@ const (
 	// base64 markers resolved in request bodies to a host (deRedactB64),
 	// the host's own values at once or another value by itself.
 	PosBodyB64
+	// PosSign is no place a value sits either: it is what a key is bound
+	// to a host for, or approved for, when the proxy signs an assertion
+	// with it (jwtsign.go).
+	PosSign
 )
 
 func (p Position) String() string {
-	return [...]string{"auth", "header", "url", "body", "body-base64"}[p]
+	return [...]string{"auth", "header", "url", "body", "body-base64", "jwt-sign"}[p]
 }
 
 // verdict is a rule's decision about one value in one position.
@@ -70,6 +78,7 @@ func init() {
 		"google-oauth-token": {"*.googleapis.com"},
 		"huggingface-token":  {"huggingface.co", "*.huggingface.co"},
 		"aws-access-key-id":  {"*.amazonaws.com"},
+		"aws-sigv4":          {"*.amazonaws.com", "*.amazonaws.com.cn"}, // no detection rule: where a mounted key signs unasked (sigv4.go)
 		"npm-token":          {"registry.npmjs.org"},
 		"pypi-token":         {"upload.pypi.org", "pypi.org", "test.pypi.org"},
 		"sendgrid-key":       {"api.sendgrid.com"},
@@ -82,17 +91,106 @@ func init() {
 }
 
 // bound reports whether e belongs to host at pos: an issued secret to its
-// issuer, a provider's secret to the provider, in the auth field only.
+// issuer, an issued JWT to the very host its audience names, a provider's
+// secret to the provider, in the auth field only.
 func bound(e store.Entry, host string, pos Position) bool {
 	if pos != PosAuth {
 		return false
 	}
 	if e.Source == store.SourceResponse {
-		return e.Ref == host
+		return e.Ref == host || e.Type == marker.JWT && audNames(e.Value, host)
 	}
 	for _, re := range providerHosts[e.Rule] {
 		if re.MatchString(host) {
 			return true
+		}
+	}
+	return false
+}
+
+// audNames reports whether the audience of jwt, its "aud" claim, names
+// host: a URL on host or the name itself, and no host under it (a Key
+// Vault token's audience, https://vault.azure.net, is good at anyone's
+// vault). An audience that is no host name (a client ID, api://...) names
+// none.
+func audNames(jwt, host string) bool {
+	parts := strings.Split(jwt, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return false
+	}
+	var claims struct {
+		Aud any `json:"aud"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return false
+	}
+	auds, _ := claims.Aud.([]any)
+	if s, ok := claims.Aud.(string); ok {
+		auds = []any{s}
+	}
+	for _, a := range auds {
+		name, _ := a.(string)
+		if u, err := url.Parse(name); err == nil && u.Scheme == "https" && u.Hostname() != "" {
+			name = u.Hostname()
+		}
+		if host == strings.ToLower(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// oauthFields are the fields of an OAuth request's form (RFC 6749, 7009,
+// 7521, 8628, 8693) that carry what the authorization server issued: there
+// a value goes back to the host it came from unasked.
+var oauthFields = map[string]bool{
+	"refresh_token": true, "code": true, "client_secret": true, "assertion": true, "client_assertion": true,
+	"device_code": true, "subject_token": true, "actor_token": true, "token": true,
+}
+
+// oauth decides whether the marker for e may be de-redacted in an OAuth
+// form field of a request to host: unasked when host issued the value,
+// otherwise as anywhere in a body.
+func (r *rules) oauth(e store.Entry, host string) verdict {
+	if !e.Type.Personal() && e.Source == store.SourceResponse && e.Ref == host {
+		return verdict{allow: true}
+	}
+	return r.marker(e, host, PosBody)
+}
+
+// signerHosts are the hosts of one provider each: a key that a mounted
+// credential file binds to one of them signs assertions for all of them
+// (a service account's key, bound to its token_uri, signs the tokens the
+// provider's APIs take directly).
+var signerHosts = [][]*regexp.Regexp{{regexp.MustCompile(`^(?:[a-z0-9_\-]+\.)+googleapis\.com$`)}}
+
+// signsFor reports whether bs, a value's bindings, bind it to host for
+// signing assertions (PosSign): a binding only the launcher makes, for a
+// credential file the user mounted.
+func signsFor(bs []store.Binding, host string) bool {
+	match := func(res []*regexp.Regexp, h string) bool {
+		for _, re := range res {
+			if re.MatchString(h) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, b := range bs {
+		if b.Position != PosSign.String() {
+			continue
+		}
+		if b.Host == host {
+			return true
+		}
+		for _, group := range signerHosts {
+			if match(group, b.Host) && match(group, host) {
+				return true
+			}
 		}
 	}
 	return false

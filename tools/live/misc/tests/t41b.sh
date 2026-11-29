@@ -10,4 +10,5 @@ try:
 except Exception as e: print('cannot decode kubeconfig:', repr(e))
 PY
 echo "# 3. az keyvault secret show"
-$C -H "Authorization: Bearer $AT" "https://rpstvault.vault.azure.net/secrets/db-password?api-version=7.4"
+KT=$(python3 -c "import json;print(json.load(open('/tmp/kvtok.json'))['access_token'])")
+$C -H "Authorization: Bearer $KT" "https://rpstvault.vault.azure.net/secrets/db-password?api-version=7.4"

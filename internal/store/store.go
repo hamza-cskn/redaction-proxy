@@ -85,6 +85,8 @@ type Store struct {
 	standins  []Standin         // stand-ins for client certificates in mounted files
 	aliases   map[string]string // marker ID → alias (standin.go)
 	byAlias   map[string]string // alias → marker ID
+	keyPairs  []KeyPair         // signing keys (keypair.go)
+	signed    map[string]string // host → the name a signature for it covers
 	version   uint64
 	dirty     bool
 }
@@ -154,6 +156,7 @@ func (s *Store) load() error {
 		s.byID[e.ID] = e
 	}
 	s.pending, s.approved, s.bindings, s.standins = c.Pending, c.Approved, c.Bindings, c.Standins
+	s.keyPairs, s.signed = c.KeyPairs, c.Signed
 	for id, a := range c.Aliases {
 		if s.aliases == nil {
 			s.aliases, s.byAlias = map[string]string{}, map[string]string{}
@@ -190,6 +193,8 @@ type contents struct {
 	Exempt   []string             `json:"exempt,omitempty"` // hex SHA-256 of values
 	Standins []Standin            `json:"standins,omitempty"`
 	Aliases  map[string]string    `json:"aliases,omitempty"` // marker ID → alias
+	KeyPairs []KeyPair            `json:"key_pairs,omitempty"`
+	Signed   map[string]string    `json:"signed_names,omitempty"` // host → name
 }
 
 // Exempt removes a value the user said is no secret (a detector's false
@@ -503,7 +508,8 @@ func (s *Store) Flush() error {
 		exempt = append(exempt, hex.EncodeToString(h[:]))
 	}
 	sort.Strings(exempt)
-	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases})
+	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases,
+		KeyPairs: s.keyPairs, Signed: s.signed})
 	if err != nil {
 		return err
 	}

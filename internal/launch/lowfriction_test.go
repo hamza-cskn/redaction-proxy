@@ -256,7 +256,7 @@ func TestDetect(t *testing.T) {
 		".npmrc -> /home/sandbox/.npmrc":                                       {"npm.corp.example"},
 		".netrc -> /home/sandbox/.netrc":                                       {"git.corp.example"},
 		".docker/config.json -> /home/sandbox/.docker/config.json":             {"ghcr.io"},
-		".aws/credentials -> /home/sandbox/.aws/credentials":                   nil,
+		".aws/credentials -> /home/sandbox/.aws/credentials":                   {"*.amazonaws.com"},
 		".aws/config -> /home/sandbox/.aws/config":                             {"s3.corp.example:9000"},
 		".config/gh/hosts.yml -> /home/sandbox/.config/gh/hosts.yml":           {"github.com", "api.github.com"},
 		".m2/settings.xml -> /home/sandbox/.m2/settings.xml":                   {"maven.corp.example"},
