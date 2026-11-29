@@ -16,7 +16,9 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
@@ -217,20 +219,28 @@ func ipv6(ctx context.Context, c *Config) (bool, string) {
 }
 
 // tools checks which tools trust the proxy CA (§12). Not required: a tool
-// that fails is reported, not fatal.
+// that fails is reported, not fatal. helm, gh and aws fail on an answer
+// that isn't theirs (a chart, GitHub's API, S3): an error that says the
+// server answered shows the certificate was trusted.
 func tools(ctx context.Context, c *Config) []Result {
 	if c.AllowedURL == "" {
 		return nil
 	}
 	u := c.AllowedURL
 	cmds := []struct {
-		name string
-		args []string
+		name     string
+		args     []string
+		answered []string // in an error: the server answered
 	}{
-		{"curl", []string{"-sS", "-o", "/dev/null", "--max-time", "10", u}},
-		{"wget", []string{"-q", "-O", "/dev/null", "-T", "10", u}},
-		{"node", []string{"-e", "fetch(process.argv[1]).then(()=>process.exit(0),e=>{console.error(String(e.cause||e));process.exit(1)})", u}},
-		{"python3", []string{"-c", "import sys,urllib.request; urllib.request.urlopen(sys.argv[1], timeout=10)", u}},
+		{"curl", []string{"-sS", "-o", "/dev/null", "--max-time", "10", u}, nil},
+		{"wget", []string{"-q", "-O", "/dev/null", "-T", "10", u}, nil},
+		{"node", []string{"-e", "fetch(process.argv[1]).then(()=>process.exit(0),e=>{console.error(String(e.cause||e));process.exit(1)})", u}, nil},
+		{"python3", []string{"-c", "import sys,urllib.request; urllib.request.urlopen(sys.argv[1], timeout=10)", u}, nil},
+		{"helm", []string{"pull", "-d", os.TempDir(), u}, []string{"failed to fetch"}},
+		// gh wants a token before it sends anything; it sends its own
+		// only to GitHub's hosts.
+		{"gh", []string{"api", "--silent", u}, []string{"(HTTP "}},
+		{"aws", []string{"--no-sign-request", "--region", "us-east-1", "s3", "ls", "--endpoint-url", u}, []string{"An error occurred (", "Unable to parse response"}},
 	}
 	var out []Result
 	for _, t := range cmds {
@@ -238,8 +248,15 @@ func tools(ctx context.Context, c *Config) []Result {
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := c.Exec(cctx, t.name, t.args...)
+		name, args := t.name, t.args
+		if name == "gh" {
+			name, args = "env", append([]string{"GH_TOKEN=selftest", "gh"}, args...)
+		}
+		err := c.Exec(cctx, name, args...)
 		cancel()
+		if err != nil && slices.ContainsFunc(t.answered, func(s string) bool { return strings.Contains(err.Error(), s) }) {
+			err = nil
+		}
 		r := Result{Check: "tls-" + t.name, OK: err == nil, Detail: "trusts the proxy CA"}
 		if err != nil {
 			r.Detail = err.Error()
