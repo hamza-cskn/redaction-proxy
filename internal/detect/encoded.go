@@ -161,7 +161,7 @@ func (e *Engine) redactEncoded(text string, p Profile, o store.Origin, depth int
 			continue
 		}
 		if run.Start < wrapped || budget <= 0 || !wholeValue(text, run.Start, run.End) || !printable(dec) ||
-			e.knownRun(text[run.Start:run.End]) {
+			e.onlyRegisteredMarkers(string(dec)) || e.knownRun(text[run.Start:run.End]) {
 			continue
 		}
 		budget -= len(dec)
