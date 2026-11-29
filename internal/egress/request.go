@@ -62,6 +62,7 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	if blk != nil {
 		return nil, blk
 	}
+	body = h.standinMarkers(out, body)
 	var parts []*part
 	parts = append(parts,
 		&part{pos: PosURL, text: out.URL.EscapedPath(), esc: escPath, set: func(s string) error {
