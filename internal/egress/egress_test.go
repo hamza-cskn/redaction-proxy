@@ -678,7 +678,7 @@ func TestMarkerScope(t *testing.T) {
 func TestUnsupportedRequests(t *testing.T) {
 	w := newWorld(t, allowAll, nil)
 	up := w.serve(true, jsonHandler(`{}`))
-	resp, _, err := w.get(endpoint("https", "api.test", up, "/ws"), map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"})
+	resp, _, err := w.get(endpoint("https", "api.test", up, "/ws"), map[string]string{"Connection": "Upgrade", "Upgrade": "SPDY/3.1"})
 	if err != nil || resp.StatusCode != http.StatusNotImplemented {
 		t.Fatalf("upgrade: %v %v", resp, err)
 	}

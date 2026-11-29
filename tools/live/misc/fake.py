@@ -1,7 +1,7 @@
 # Fake upstreams for the rpst-misc live test: one HTTPS server, routed by Host.
 # Every request is logged with what it carried: REAL:<name> (a planted fake
 # secret arrived in clear), MARKER (a proxy marker arrived), or none.
-import http.server, ssl, json, base64, re
+import http.server, ssl, json, base64, re, hashlib, struct
 S = json.load(open('/up/secrets.json'))
 MARK = re.compile(r'__redacted_[a-z]+_[0-9a-f]{32}__')
 def cls(text):
@@ -31,8 +31,36 @@ TFSTATE = {"version": 4, "terraform_version": "1.9.8", "serial": 12, "lineage": 
               "db_endpoint": {"value": "appdb.internal:5432", "type": "string"}},
   "resources": [{"mode": "managed", "type": "random_password", "name": "db", "provider": "provider[\"registry.terraform.io/hashicorp/random\"]",
      "instances": [{"schema_version": 3, "attributes": {"id": "none", "length": 28, "result": S['tf_db_password'], "special": False}}]}]}
+def ws_send(w, payload, op=1):
+    n = len(payload)
+    w.write(bytes([0x80 | op]) + (bytes([n]) if n < 126 else b'\x7e' + struct.pack('>H', n)) + payload)
+    w.flush()
+def ws_recv(r):
+    h = r.read(2)
+    if len(h) < 2: return 8, b''
+    op, n = h[0] & 0x0f, h[1] & 0x7f
+    if n == 126: n = struct.unpack('>H', r.read(2))[0]
+    key = r.read(4) if h[1] & 0x80 else b'\0\0\0\0'
+    return op, bytes(b ^ key[i % 4] for i, b in enumerate(r.read(n)))
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    def ws(self):
+        # An echo over WebSocket that greets with a secret.
+        accept = hashlib.sha1((self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()
+        self.send_response(101)
+        for k, v in (('Upgrade', 'websocket'), ('Connection', 'Upgrade'), ('Sec-WebSocket-Accept', base64.b64encode(accept).decode())):
+            self.send_header(k, v)
+        self.end_headers()
+        self.close_connection = True
+        ws_send(self.wfile, json.dumps({"event": "hello", "session_secret": S['kv_value']}).encode())
+        while True:
+            op, m = ws_recv(self.rfile)
+            if op == 8:
+                ws_send(self.wfile, m[:2], op=8)
+                return
+            if op == 1:
+                print('    WS-MSG %s' % cls(m.decode(errors='replace')), flush=True)
+                ws_send(self.wfile, b'echo: ' + m)
     def handle_any(self):
         host = (self.headers.get('Host') or '').split(':')[0].lower()
         body = self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode(errors='replace')
@@ -43,6 +71,9 @@ class H(http.server.BaseHTTPRequestHandler):
             except Exception: pass
         print('REQ %s %s %s | path=%s auth=%s body=%s' % (host, self.command, self.path[:160], cls(self.path), cls(dec), cls(body)), flush=True)
         print('    RAW auth=%r body=%r' % (dec[:120], body[:300]), flush=True)
+        if host == 'ws.corp.test' and auth == 'Bearer ' + S['ws_token'] and (self.headers.get('Upgrade') or '').lower() == 'websocket':
+            print('    -> 101', flush=True)
+            return self.ws()
         code, ctype, out = self.route(host, auth, dec, body)
         print('    -> %d' % code, flush=True)
         out = out if isinstance(out, bytes) else (json.dumps(out) if not isinstance(out, str) else out).encode()
@@ -59,6 +90,8 @@ class H(http.server.BaseHTTPRequestHandler):
             return (200, 'text/plain', 'ok') if self.path == S['slack_path'] else (404, 'text/plain', 'no_service')
         if host == 'hooks.corp.test':
             return (200, 'text/plain', 'ok') if self.path == S['ops_path'] else (404, 'text/plain', 'no_service')
+        if host == 'ws.corp.test':
+            return 401, J, {"error": "a bearer token and a WebSocket handshake, please"}
         if host == 'evil.test':
             return 200, 'text/plain', 'evil got it'
         if host == 'api.github.com':
