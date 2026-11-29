@@ -19,12 +19,57 @@ proxy ── UI face ───────────────► sandbox: o
 ## Running it
 
 ```
-make images                      # the proxy and OpenCode's pinned image
-export REDACTPROXY_STORE_KEY=…   # 64 hex characters (openssl rand -hex 32); keep them
+make images                      # once: the proxy and OpenCode's pinned image
 export ANTHROPIC_API_KEY=…       # and/or OPENAI_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY,
                                  # XAI_API_KEY, OPENROUTER_API_KEY, CLAUDE_CODE_OAUTH_TOKEN
-redactproxy launch -workspace . -policy-file policy.json
+cd your-project && redactproxy launch
 ```
+
+`launch` needs no flags:
+
+- **The store key** is made on the first launch and kept in the macOS login
+  keychain, in the Linux secret service where `secret-tool` is installed,
+  and otherwise in `~/.redactproxy/store-key` (mode 0600). One key serves
+  all your projects. `REDACTPROXY_STORE_KEY` (64 hex characters) in the
+  environment goes first, if you'd rather keep it yourself.
+- **The policy** is the public package registries
+  ([default-policy.json](../deploy/default-policy.json)) until you give
+  your own with `-policy-file`.
+- **The workspace's secrets** (what `discover` finds, below) go into the
+  encrypted store as declared values before the sandbox starts. No file
+  holds them in clear.
+- **Your credential files** are looked for at their standard places:
+  `~/.kube/config`, `~/.npmrc`, `~/.netrc`, `~/.docker/config.json` (when it
+  holds a login itself), `~/.aws/credentials`, `~/.aws/config`,
+  `~/.config/gh/hosts.yml`, `~/.m2/settings.xml`, pip's `pip.conf`,
+  `NuGet.Config` and `~/.ssh/known_hosts`. The launcher lists the ones it
+  found with the hosts each names, and asks once. After a yes the sandbox
+  gets scrubbed copies at the same places in its home, and those hosts are
+  added to this project's `allow`; after a no, nothing. The answer is
+  remembered; a file that later names a new host is asked about again.
+  Without a terminal nothing is asked and nothing is used. Of
+  `~/.kube/config` only the current context goes, with its cluster and
+  user: the other clusters never leave the host. A kubeconfig the launcher
+  can't split with certainty (JSON, flow style) is not offered. Hosts the
+  files don't name (AWS's endpoints) still need your `allow`.
+- **What you set once is remembered** per project, in `launch.json` of the
+  state directory (`~/.redactproxy/<project>`): the policy file, mounts,
+  `-env` names, SSH keys, images, port. Paths and names only. A flag given
+  again replaces its saved value; `-forget` starts anew.
+
+More flags:
+
+- **`-env NAME`** (repeatable) gives the sandbox a variable of your shell,
+  scrubbed like the lines of `-env-file`.
+- **`-declared-domains corp.example,…`**: every name under these domains
+  is a secret, in the launcher's scrub and in the proxy.
+- **`-kube-context NAME`** also reads that context's Secrets into the store
+  as declared values, with your `kubectl`, for this launch.
+- **`-sandbox-dockerfile FILE`** adds your Dockerfile lines (`RUN`, `ENV`)
+  to the image the launcher builds, as root, after the proxy's CA is
+  installed: terraform, az, gcloud, dotnet. `FROM` is refused. The lines
+  run at build time with Docker's own network and stay in the image:
+  no secrets in them.
 
 ### With a Claude subscription (Pro, Max)
 
@@ -58,14 +103,17 @@ In the TUI: `/connect`, **Claude Agent**, then a model under Claude Agent in
 The launcher prints the TUI command for a second terminal and then stays in
 the foreground as the console: alarms and notices appear there, never in the
 TUI. You type `list`, `approve N`, `deny N`, `fp MARKER-ID` (a value you
-typed that is no secret) there; Ctrl-C stops the sandbox. Keys come from the environment only; nothing is written to
-disk. With a different store key the store can't be opened:
+typed that is no secret) there; Ctrl-C stops the sandbox. Vendor keys come from the environment only; nothing of
+them is written to disk. With a different store key the store can't be opened:
 `redactproxy reset -workspace .` removes the sandbox, its volumes and its
 state.
 
 **What the sandbox has:** OpenCode 2.2.7, Claude Code 2.1.323, kubectl
 1.37.2, Node.js 24.22.3 LTS with npm, Python 3.11 with pip and venv, gcc and make
-(build-essential), git, ssh, ripgrep, curl, wget, jq, zip, unzip and xz. Git
+(build-essential), git, ssh, ripgrep, curl, wget, jq, zip, unzip and xz;
+helm 4.2.2, gh 2.95.0 and the AWS CLI v2 once their hashes are pinned in
+[opencode.Dockerfile](../deploy/opencode.Dockerfile) (an unpinned one is
+left out). Git
 in the workspace runs in the proxy on the real repository, local commands
 only ([git.md](git.md)): you push on the host. pnpm and
 yarn come through corepack and need their registries in `allow`
@@ -75,12 +123,19 @@ yarn come through corepack and need their registries in `allow`
 
 ### kubectl
 
+Say yes to `~/.kube/config` when the launcher asks: the sandbox gets the
+current context, and the cluster's server goes into `allow`. Or give a
+kubeconfig yourself, whole, with the API server in your policy's `allow`,
+port included (`"k8s.example.com:6443"`):
+
 ```
-redactproxy launch -workspace . -policy-file policy.json \
-  -mount ~/.kube/ro-config:/home/sandbox/.kube/config
+redactproxy launch -mount ~/.kube/ro-config:/home/sandbox/.kube/config
 ```
 
-with the API server in `allow`, port included: `"k8s.example.com:6443"`.
+- **The copy is the sandbox's own.** A credential file for the sandbox's
+  home is copied in when the sandbox starts, so kubectl can write it
+  (`kubectl config set-context --current --namespace=…`) and its cache.
+  The next launch writes it afresh.
 
 - **The token:** the sandbox's copy of the kubeconfig holds its marker. It
   is bound to the server of the cluster its context names, and to no other
@@ -168,6 +223,10 @@ agent sees names as they are.
 - **`launch -declared-file ~/declared.json`** passes it to the proxy as a
   file secret, after checking it as the proxy will; the sandbox gets
   neither the file nor its path.
+- **`launch` does the workspace part itself**, straight into the store, and
+  the Kubernetes part with `-kube-context`; values under five characters
+  are left to the detectors, since they would match widely. `discover` is
+  for a look at what would be found.
 
 ### Shell completion
 

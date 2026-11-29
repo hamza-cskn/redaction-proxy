@@ -20,11 +20,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/app"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
+	"redactproxy/internal/discover"
 	"redactproxy/internal/egress"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
@@ -59,6 +61,29 @@ type Config struct {
 	VendorUpstreams map[string]string
 	AllowedURL      string   // an allowlisted HTTPS URL for the self-test's tool checks
 	Extra           []string // more Compose files, merged over the generated one
+	// Env are names of variables of the launcher's environment the sandbox
+	// gets too, scrubbed.
+	Env []string
+	// DeclaredDomains: comma-separated domains whose names are secrets,
+	// for the launcher's scrub and the proxy's -declared-domains.
+	DeclaredDomains string
+	// KubeContext is a kubectl context whose Secrets are read into the
+	// store as declared values (discover.Kube); optional, never saved.
+	KubeContext string
+	// SandboxDockerfile is a host path of Dockerfile lines for the sandbox
+	// image, after the launcher's own (SandboxDockerfile): more tools.
+	SandboxDockerfile string
+	// Given names the flags the command line set: the settings it left
+	// out come from the project's saved launch (Saved). Forget drops that
+	// first.
+	Given  map[string]bool
+	Forget bool
+	// currentContext are the mounts that are the user's own kubeconfig,
+	// found in the home directory: the sandbox gets its current context
+	// only.
+	currentContext []string
+	// discovered are the values discover found, for the store.
+	discovered []string
 }
 
 // Deps are the launcher's ways out: commands, progress, the environment
@@ -67,6 +92,18 @@ type Deps struct {
 	Run    Runner
 	Log    io.Writer
 	Getenv func(string) string
+	// Keys keeps the store key when the environment has none; nil: the
+	// environment must have it.
+	Keys Keystore
+	// Home is the user's home directory, where the launcher looks for
+	// credential files to offer (Detect); "": it doesn't look.
+	Home string
+	// Confirm asks the user a yes-or-no question in the terminal; nil:
+	// nothing that needs a yes is done.
+	Confirm func(question string) bool
+	// Kubectl runs kubectl for Config.KubeContext, its standard output
+	// only.
+	Kubectl discover.Runner
 }
 
 // Running describes a started sandbox.
@@ -81,41 +118,79 @@ type Running struct {
 }
 
 // ErrNoStoreKey: the launcher's environment holds no store key.
-var ErrNoStoreKey = errors.New("launch: " + StoreKeyEnv + " is not set: export 64 hex characters (openssl rand -hex 32) " +
-	"and keep them; the store can only be opened with the same key")
+var ErrNoStoreKey = errors.New("launch: " + StoreKeyEnv + " is not set and there is no keystore: export 64 hex characters " +
+	"(openssl rand -hex 32) and keep them; the store can only be opened with the same key")
 
-// Launch starts the sandbox (§3): the store key from the environment, the
+// StateDir is the default state directory of a workspace's sandbox.
+func StateDir(workspace string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".redactproxy", projectName(workspace)), nil
+}
+
+// Launch starts the sandbox (§3): the settings of the project's earlier
+// launches (Saved), the credential files the user lets it have
+// (credentialFiles), the store key from the environment or the keystore, the
 // scrub of the sandbox's environment and credential files (§9), the sandbox
 // image with the CA (§12), both containers, the sandbox's routes, and the
 // self-test. A failed self-test stops the containers again.
 func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
-	policy, err := cfg.check()
+	project := projectName(cfg.Workspace)
+	if cfg.StateDir == "" {
+		var err error
+		if cfg.StateDir, err = StateDir(cfg.Workspace); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		return nil, err
+	}
+	dc := docker{run: d.Run, project: project}
+	// The store has one writer: a running proxy owns it, and the files of
+	// the state directory it has mounted.
+	if out, err := dc.compose(ctx, nil, "ps", "-q"); err != nil {
+		return nil, fmt.Errorf("launch: docker compose: %v: %s", err, out)
+	} else if strings.TrimSpace(out) != "" {
+		return nil, fmt.Errorf("launch: %s is already running; stop it with: docker compose -p %s down", project, project)
+	}
+	saved, err := remember(&cfg)
 	if err != nil {
 		return nil, err
 	}
 	if cfg.HostPort == 0 {
 		cfg.HostPort = 7100
 	}
-	project := projectName(cfg.Workspace)
-	if cfg.StateDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		cfg.StateDir = filepath.Join(home, ".redactproxy", project)
-	}
-	key, err := storeKey(d.Getenv)
+	policy, err := cfg.check()
 	if err != nil {
 		return nil, err
 	}
-	dc := docker{run: d.Run, project: project}
-	// The store has one writer: a running proxy owns it.
-	if out, err := dc.compose(ctx, nil, "ps", "-q"); err != nil {
-		return nil, fmt.Errorf("launch: docker compose: %v: %s", err, out)
-	} else if strings.TrimSpace(out) != "" {
-		return nil, fmt.Errorf("launch: %s is already running; stop it with: docker compose -p %s down", project, project)
+	extra, err := sandboxExtra(cfg.SandboxDockerfile)
+	if err != nil {
+		return nil, err
 	}
-	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+	if err := saved.save(cfg.StateDir); err != nil {
+		return nil, err
+	}
+	// Nothing is added to the user's policy but what they said yes to.
+	allow, err := cfg.credentialFiles(d, policy, &saved)
+	if err != nil {
+		return nil, err
+	}
+	policy.Allow = append(policy.Allow, allow...)
+	if cfg.PolicyFile == "" || len(allow) > 0 {
+		b, err := json.MarshalIndent(policy, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		cfg.PolicyFile = filepath.Join(cfg.StateDir, "policy.json")
+		if err := os.WriteFile(cfg.PolicyFile, b, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	key, err := storeKey(d.Getenv, d.Keys)
+	if err != nil {
 		return nil, err
 	}
 	id, err := containerID(cfg.StateDir)
@@ -127,6 +202,11 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		return nil, err
 	}
 	// Before the proxy starts, the launcher is the store's only user.
+	found, err := cfg.discover(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	cfg.discovered = found
 	sc, err := scrubAll(cfg, key, id, authority, d.Getenv, d.Log)
 	if err != nil {
 		return nil, err
@@ -134,7 +214,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	sandboxImage := sandboxTag(id)
 	fmt.Fprintf(d.Log, "building %s\n", sandboxImage)
 	uid, gid := os.Getuid(), os.Getgid()
-	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, authority.CertPEM(), uid, gid, gitHosts(policy.Allow)); err != nil {
+	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, authority.CertPEM(), uid, gid, gitHosts(policy.Allow), extra); err != nil {
 		return nil, err
 	}
 	// The vendors with a key go through the vendor face, the key as its
@@ -190,7 +270,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
-		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, KubeAPIHosts: sc.kubeHosts,
+		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, KubeAPIHosts: sc.kubeHosts,
 		Git: git, GitUserName: gitName, GitUserEmail: gitEmail,
 	}.Compose()
 	if err != nil {
@@ -449,7 +529,12 @@ func (c Config) check() (gateway.PolicyConfig, error) {
 			return gateway.PolicyConfig{}, err
 		}
 	}
-	pc, err := gateway.ReadPolicyConfig(c.PolicyFile)
+	// Without a policy file: the public package registries.
+	var pc gateway.PolicyConfig
+	err := json.Unmarshal([]byte(DefaultPolicy), &pc)
+	if c.PolicyFile != "" {
+		pc, err = gateway.ReadPolicyConfig(c.PolicyFile)
+	}
 	if err == nil {
 		_, err = gateway.ParsePolicy(pc)
 	}
@@ -469,19 +554,6 @@ func projectName(workspace string) string {
 	}
 	sum := sha256.Sum256([]byte(workspace))
 	return "rp-" + base + "-" + hex.EncodeToString(sum[:3])
-}
-
-// storeKey reads the store key from the launcher's environment.
-func storeKey(getenv func(string) string) ([]byte, error) {
-	v := strings.TrimSpace(getenv(StoreKeyEnv))
-	if v == "" {
-		return nil, ErrNoStoreKey
-	}
-	key, err := hex.DecodeString(v)
-	if err != nil || len(key) != 32 {
-		return nil, errors.New("launch: " + StoreKeyEnv + " must be 64 hex characters")
-	}
-	return key, nil
 }
 
 func randomHex(n int) string {
@@ -557,7 +629,14 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 			}
 		}
 	}
-	eng := detect.New(st, detect.Config{})
+	// So are the values discover found where their place says what they
+	// are: they go into the store and nowhere else.
+	for _, v := range cfg.discovered {
+		if _, err := st.Register(v, marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"}); err != nil {
+			return sc, err
+		}
+	}
+	eng := detect.New(st, detect.Config{DeclaredDomains: splitDomains(cfg.DeclaredDomains)})
 	standins := &scrub.Standins{CA: authority, Store: st}
 	mounts := filepath.Join(cfg.StateDir, "mounts")
 	if err := os.RemoveAll(mounts); err != nil { // copies from an earlier launch
@@ -575,6 +654,12 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		b, err := os.ReadFile(cfg.Mounts[target])
 		if err != nil {
 			return sc, err
+		}
+		if slices.Contains(cfg.currentContext, target) {
+			var ok bool
+			if b, _, _, ok = kubeCurrentContext(b); !ok {
+				return sc, fmt.Errorf("launch: %s: the current context can't be told from the others", cfg.Mounts[target])
+			}
 		}
 		real := b
 		if b, err = scrub.File(target, b, eng); err != nil {
@@ -649,9 +734,17 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 				sc.env = append(sc.env, line)
 			}
 		}
-		if sc.env, err = scrub.Env(sc.env, eng); err != nil {
-			return sc, err
+	}
+	// The launcher's own variables the user named.
+	for _, name := range cfg.Env {
+		if v := getenv(name); v != "" {
+			sc.env = append(sc.env, name+"="+v)
+		} else {
+			fmt.Fprintf(log, "warning: -env %s: not set in the launcher's environment\n", name)
 		}
+	}
+	if sc.env, err = scrub.Env(sc.env, eng); err != nil {
+		return sc, err
 	}
 	fmt.Fprintf(log, "scrubbed %d credential files and %d environment entries\n", len(copies), len(sc.env))
 	return sc, st.Flush()
@@ -725,4 +818,91 @@ func checkDeclared(f string) error {
 		return fmt.Errorf("launch: the declared-secrets file %s: %w", f, err)
 	}
 	return nil
+}
+
+// DefaultPolicy is the policy of a launch without -policy-file: the public
+// package registries (deploy/default-policy.json).
+const DefaultPolicy = `{
+  "mode": "default",
+  "allow": [
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "proxy.golang.org",
+    "sum.golang.org",
+    "crates.io",
+    "index.crates.io",
+    "static.crates.io",
+    "rubygems.org",
+    "index.rubygems.org",
+    "repo.maven.apache.org",
+    "repo1.maven.org",
+    "plugins.gradle.org",
+    "services.gradle.org",
+    "downloads.gradle.org",
+    "plugins-artifacts.gradle.org",
+    "api.nuget.org",
+    "repo.packagist.org"
+  ],
+  "passthrough": [],
+  "registries": ["services.gradle.org", "downloads.gradle.org", "plugins-artifacts.gradle.org"],
+  "data_hosts": []
+}
+`
+
+func splitDomains(s string) []string {
+	var out []string
+	for _, d := range strings.Split(s, ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// discover finds the workspace's secrets where their place says what they
+// are (internal/discover), and a kubectl context's if the user named one.
+// They are declared values: matched exactly wherever they show up. Only
+// their count is printed, and the store is the only place they are kept.
+// A value under five characters would match widely and is left to the
+// detectors.
+func (cfg Config) discover(ctx context.Context, d Deps) ([]string, error) {
+	found, err := discover.Dir(cfg.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.KubeContext != "" {
+		if d.Kubectl == nil {
+			return nil, errors.New("launch: -kube-context needs kubectl")
+		}
+		k, err := discover.Kube(ctx, d.Kubectl, cfg.KubeContext)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, k...)
+	}
+	var values []string
+	short := 0
+	for _, f := range found {
+		if v, _, err := detect.ValidateDeclared([]string{f.Value}); err != nil {
+			continue
+		} else if utf8.RuneCountInString(f.Value) < 5 {
+			short++
+		} else if !slices.Contains(values, v[0]) {
+			values = append(values, v[0])
+		}
+	}
+	fmt.Fprintf(d.Log, "found %d secret values in the workspace's configuration; they are kept in the store only\n", len(values))
+	if short > 0 {
+		fmt.Fprintf(d.Log, "%d shorter than five characters are not declared: they would match widely\n", short)
+	}
+	names, err := discover.Names(cfg.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range names {
+		fmt.Fprintf(d.Log, "warning: the agent sees this file name as it is, and the model can't name it back once redacted: %s\n", n)
+	}
+	return values, nil
 }

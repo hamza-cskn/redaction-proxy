@@ -1,0 +1,205 @@
+package launch
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"redactproxy/internal/gateway"
+)
+
+// Saved is what a project's launches remember, in launch.json of the state
+// directory: the settings a command line gave once, and the user's answers
+// about the credential files found in the home directory. It holds paths,
+// names and hosts, never a value.
+type Saved struct {
+	PolicyFile        string            `json:"policy_file,omitempty"`
+	ProxyImage        string            `json:"proxy_image,omitempty"`
+	SandboxBase       string            `json:"sandbox_base,omitempty"`
+	SandboxDockerfile string            `json:"sandbox_dockerfile,omitempty"`
+	EnvFile           string            `json:"env_file,omitempty"`
+	Env               []string          `json:"env,omitempty"` // names
+	Mounts            map[string]string `json:"mounts,omitempty"`
+	HostPort          int               `json:"port,omitempty"`
+	SSHKeys           []string          `json:"ssh_keys,omitempty"`
+	SSHKnownHosts     string            `json:"ssh_known_hosts,omitempty"`
+	UpstreamCA        string            `json:"upstream_ca_file,omitempty"`
+	DeclaredFile      string            `json:"declared_file,omitempty"`
+	DeclaredDomains   string            `json:"declared_domains,omitempty"`
+	AllowedURL        string            `json:"allowed_url,omitempty"`
+	// Files: host path of a credential file → what the user answered when
+	// the launcher offered it.
+	Files map[string]Answer `json:"files,omitempty"`
+}
+
+// Answer is the user's answer about one credential file. Hosts are the
+// allow entries the question named: a file that names another host later
+// is asked about again.
+type Answer struct {
+	Accepted bool     `json:"accepted"`
+	Hosts    []string `json:"hosts"`
+}
+
+const savedFile = "launch.json"
+
+// remember fills the settings the command line left out (cfg.Given names
+// the flags it set) from the project's saved launch, and returns that with
+// the ones it set, for the caller to save once they are checked.
+func remember(cfg *Config) (Saved, error) {
+	var s Saved
+	p := filepath.Join(cfg.StateDir, savedFile)
+	if cfg.Forget {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return s, err
+		}
+	}
+	if b, err := os.ReadFile(p); err == nil {
+		if err := json.Unmarshal(b, &s); err != nil {
+			return s, fmt.Errorf("launch: %s: %w (-forget starts it anew)", p, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return s, err
+	}
+	for flag, v := range map[string][2]*string{
+		"policy-file": {&cfg.PolicyFile, &s.PolicyFile}, "proxy-image": {&cfg.ProxyImage, &s.ProxyImage},
+		"sandbox-base": {&cfg.SandboxBase, &s.SandboxBase}, "sandbox-dockerfile": {&cfg.SandboxDockerfile, &s.SandboxDockerfile},
+		"env-file": {&cfg.EnvFile, &s.EnvFile}, "ssh-known-hosts": {&cfg.SSHKnownHosts, &s.SSHKnownHosts},
+		"upstream-ca-file": {&cfg.UpstreamCA, &s.UpstreamCA}, "declared-file": {&cfg.DeclaredFile, &s.DeclaredFile},
+		"declared-domains": {&cfg.DeclaredDomains, &s.DeclaredDomains}, "allowed-url": {&cfg.AllowedURL, &s.AllowedURL},
+	} {
+		if cfg.Given[flag] {
+			*v[1] = *v[0]
+		} else if *v[1] != "" {
+			*v[0] = *v[1]
+		}
+	}
+	for flag, v := range map[string][2]*[]string{"env": {&cfg.Env, &s.Env}, "ssh-key": {&cfg.SSHKeys, &s.SSHKeys}} {
+		if cfg.Given[flag] {
+			*v[1] = *v[0]
+		} else if len(*v[1]) > 0 {
+			*v[0] = slices.Clone(*v[1])
+		}
+	}
+	if cfg.Given["mount"] {
+		s.Mounts = cfg.Mounts
+	} else if len(s.Mounts) > 0 {
+		cfg.Mounts = map[string]string{}
+		for t, h := range s.Mounts {
+			cfg.Mounts[t] = h
+		}
+	}
+	if cfg.Given["port"] {
+		s.HostPort = cfg.HostPort
+	} else if s.HostPort != 0 {
+		cfg.HostPort = s.HostPort
+	}
+	return s, nil
+}
+
+func (s Saved) save(stateDir string) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(stateDir, savedFile), append(b, '\n'), 0o600)
+}
+
+// credentialFiles adds the credential files of the user's home (Detect) to
+// cfg, and returns the hosts they name for the policy's allow list: only
+// the files the user said yes to. The files it has no answer about, and
+// the ones that name a host the answer didn't cover, are asked about in
+// one question, and the answer is saved. Without a way to ask, they are
+// left out. A -mount on a file's place stands in front of it.
+func (cfg *Config) credentialFiles(d Deps, pc gateway.PolicyConfig, s *Saved) ([]string, error) {
+	if d.Home == "" {
+		return nil, nil
+	}
+	policy, err := gateway.ParsePolicy(pc)
+	if err != nil {
+		return nil, err
+	}
+	var use, ask []Offer
+	for _, o := range Detect(d.Home, d.Log) {
+		if _, set := cfg.Mounts[o.Target]; set || o.Target == knownHostsFile && cfg.SSHKnownHosts != "" {
+			continue
+		}
+		o.Allow = slices.DeleteFunc(o.Allow, func(e string) bool { return allowed(policy, e) })
+		a, answered := s.Files[o.Host]
+		switch {
+		case !answered || slices.ContainsFunc(o.Allow, func(e string) bool { return !slices.Contains(a.Hosts, e) }):
+			ask = append(ask, o)
+		case a.Accepted:
+			use = append(use, o)
+		}
+	}
+	if len(ask) > 0 && d.Confirm == nil {
+		fmt.Fprintf(d.Log, "%d credential file(s) in your home are not given to the sandbox: there is no terminal to ask you at\n", len(ask))
+	} else if len(ask) > 0 {
+		q := "Credential files in your home. The sandbox would get scrubbed copies (secrets as markers, which the proxy\n" +
+			"puts back only toward the hosts a file names), and this project's policy would allow the hosts they name:\n"
+		for _, o := range ask {
+			q += "  " + o.describe(d.Home) + "\n"
+		}
+		yes := d.Confirm(q + "Use them in this project? The answer is remembered. [y/N] ")
+		if s.Files == nil {
+			s.Files = map[string]Answer{}
+		}
+		for _, o := range ask {
+			s.Files[o.Host] = Answer{Accepted: yes, Hosts: o.Allow}
+		}
+		if err := s.save(cfg.StateDir); err != nil {
+			return nil, err
+		}
+		if yes {
+			use = append(use, ask...)
+		}
+	}
+	var allow []string
+	for _, o := range use {
+		if o.Target == knownHostsFile {
+			cfg.SSHKnownHosts = o.Host
+			continue
+		}
+		if cfg.Mounts == nil {
+			cfg.Mounts = map[string]string{}
+		}
+		cfg.Mounts[o.Target] = o.Host
+		if o.currentContext {
+			cfg.currentContext = append(cfg.currentContext, o.Target)
+		}
+		for _, e := range o.Allow {
+			allow = addHost(allow, e)
+		}
+	}
+	return allow, nil
+}
+
+// describe is the offer's line in the question.
+func (o Offer) describe(home string) string {
+	line := "~" + strings.TrimPrefix(o.Host, home)
+	if o.Note != "" {
+		line += " (" + o.Note + ")"
+	}
+	if len(o.Allow) > 0 {
+		line += "  allow: " + strings.Join(o.Allow, ", ")
+	}
+	return line
+}
+
+// allowed reports whether the policy already allows an allow entry.
+func allowed(p *gateway.Policy, entry string) bool {
+	host, port := entry, ""
+	if i := strings.LastIndexByte(entry, ':'); i >= 0 {
+		host, port = entry[:i], entry[i+1:]
+	}
+	if port == "" {
+		return p.Allowed(host, 443) && p.Allowed(host, 80)
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && p.Allowed(host, uint16(n))
+}

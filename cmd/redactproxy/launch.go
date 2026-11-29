@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -11,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -23,9 +23,9 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var c launch.Config
-	var mounts, sshKeys stringList
+	var mounts, sshKeys, env stringList
 	fs.StringVar(&c.Workspace, "workspace", ".", "the workspace OpenCode works in; the sandbox sees a projection of it")
-	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, uninspected, registries, data_hosts")
+	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, uninspected, registries, data_hosts (default: the public package registries)")
 	fs.StringVar(&c.StateDir, "state-dir", "", "where the store, the CA and the compose file live (default ~/.redactproxy/<project>)")
 	fs.StringVar(&c.ProxyImage, "proxy-image", "redactproxy-proxy:latest", "the proxy image (make images)")
 	fs.StringVar(&c.SandboxBase, "sandbox-base", "redactproxy-opencode-base:2.2.7", "OpenCode's image (make images); the CA is added on top")
@@ -37,13 +37,20 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.StringVar(&c.UpstreamCA, "upstream-ca-file", "", "PEM certificates of private CAs for allowlisted hosts")
 	fs.StringVar(&c.DeclaredFile, "declared-file", "", "declared secrets (a JSON array of exact strings, as discover -out writes) for the proxy; the sandbox never sees the file")
 	fs.StringVar(&c.AllowedURL, "allowed-url", "", "an allowlisted HTTPS URL; the self-test checks which tools trust the CA with it")
+	fs.Var(&env, "env", "the name of a variable of this environment the sandbox gets too, scrubbed (repeatable)")
+	fs.StringVar(&c.DeclaredDomains, "declared-domains", "", "comma-separated domains whose names are secrets")
+	fs.StringVar(&c.KubeContext, "kube-context", "", "a kubectl context whose Secrets are read into the store as declared values (this launch only)")
+	fs.StringVar(&c.SandboxDockerfile, "sandbox-dockerfile", "", "Dockerfile lines (RUN, ENV) added to the sandbox's image: more tools; no secrets")
+	fs.BoolVar(&c.Forget, "forget", false, "forget the project's saved settings and answers before this launch")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
-	if c.PolicyFile == "" {
-		return c, errors.New("launch: -policy-file is required")
-	}
-	for _, p := range []*string{&c.Workspace, &c.PolicyFile, &c.StateDir, &c.EnvFile, &c.UpstreamCA, &c.SSHKnownHosts, &c.DeclaredFile} {
+	// What the command line leaves out, the project's earlier launches
+	// say (launch.Saved).
+	c.Given = map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { c.Given[f.Name] = true })
+	c.Env = env
+	for _, p := range []*string{&c.Workspace, &c.PolicyFile, &c.StateDir, &c.EnvFile, &c.UpstreamCA, &c.SSHKnownHosts, &c.DeclaredFile, &c.SandboxDockerfile} {
 		if *p != "" {
 			abs, err := filepath.Abs(*p)
 			if err != nil {
@@ -86,13 +93,27 @@ func launchCmd(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	r, err := launch.Launch(ctx, c, launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv})
+	d := launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv, Kubectl: kubectl}
+	// One reader for the questions before the start and the console after.
+	in := bufio.NewReader(os.Stdin)
+	if home, err := os.UserHomeDir(); err == nil {
+		d.Home = home
+		d.Keys = launch.HostKeystore(runtime.GOOS, launch.Exec, filepath.Join(home, ".redactproxy"))
+	}
+	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		d.Confirm = func(question string) bool {
+			fmt.Print(question)
+			line, _ := in.ReadString('\n')
+			return strings.EqualFold(strings.TrimSpace(line), "y") || strings.EqualFold(strings.TrimSpace(line), "yes")
+		}
+	}
+	r, err := launch.Launch(ctx, c, d)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("ready: %s. This terminal is the proxy's console: list, approve N, deny N, fp MARKER-ID; Ctrl-C stops the sandbox.\n", r.Project)
 	go func() {
-		sc := bufio.NewScanner(os.Stdin)
+		sc := bufio.NewScanner(in)
 		for sc.Scan() {
 			if out := r.Command(sc.Text()); out != "" {
 				fmt.Println(out)
