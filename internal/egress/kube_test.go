@@ -62,7 +62,8 @@ func helmRelease(t *testing.T, password string) (inner, outer string) {
 // a typed client still decodes it, stringData and any value that isn't a
 // string become markers, and the last applied configuration kubectl keeps
 // in an annotation stays JSON with its data and stringData redacted. So
-// it is in a SecretList, a List, a Table's rows and a helm release.
+// it is in a SecretList, a List and a Table's rows; a helm release is
+// redacted inside.
 func TestKubeSecretResponse(t *testing.T) {
 	weak := "letmein-2024"
 	weakB64 := base64.StdEncoding.EncodeToString([]byte(weak))
@@ -70,7 +71,7 @@ func TestKubeSecretResponse(t *testing.T) {
 	secret := `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"db","annotations":{"kubectl.kubernetes.io/last-applied-configuration":` +
 		strconv.Quote(applied) + `}},"type":"Opaque","data":{"conn":"` + weakB64 + `"}}`
 	helmPW := testkit.Entropy(20, 71)
-	inner, outer := helmRelease(t, helmPW)
+	_, outer := helmRelease(t, helmPW)
 	for _, tc := range []struct {
 		name, body string
 		secrets    []string
@@ -111,7 +112,7 @@ func TestKubeSecretResponse(t *testing.T) {
 		{"kind twice", `{"kind":"ConfigMap","kind":"Secret","apiVersion":"v1","metadata":{"name":"db"},"data":{"conn":"` + weakB64 + `"}}`,
 			[]string{weak}, nil},
 		{"helm release", `{"kind":"Secret","apiVersion":"v1","metadata":{"name":"sh.helm.release.v1.web.v1"},"type":"helm.sh/release.v1","data":{"release":"` + outer + `"}}`,
-			[]string{helmPW, inner, outer}, nil},
+			[]string{helmPW}, nil}, // redacted inside: kubehelm_test.go
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := strictKubeWorld(t, nil)

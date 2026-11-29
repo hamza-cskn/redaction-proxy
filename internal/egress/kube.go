@@ -21,8 +21,7 @@ import (
 // value becomes base64 of a marker, so a typed client (kubectl describe, a
 // controller) still decodes it, and the last configuration kubectl applied,
 // kept in an annotation, stays JSON with its data and stringData redacted.
-// Helm's releases are Secrets too: their data becomes one marker, so helm
-// in the sandbox can't read a release back.
+// Helm's releases are Secrets too: theirs is redacted inside (kubehelm.go).
 
 // kubeSecretRE finds a Kubernetes Secret, or a list of them, as the API
 // server writes it in JSON, or inside a JSON string (the last applied
@@ -360,7 +359,7 @@ func (h *handler) secretObject(obj jsontree.Object, o store.Origin) (jsontree.Ob
 				s, err := h.kubeWhole(v, o)
 				return s, err == nil, err
 			}
-			m, c, err := h.secretValues(m, k == "data", o)
+			m, c, err := h.secretValues(m, k == "data", k == "data" && helmSecret(obj), o)
 			return m, c, err
 		})
 		if err != nil {
@@ -379,8 +378,9 @@ func (h *handler) secretObject(obj jsontree.Object, o store.Origin) (jsontree.Ob
 // value back in base64 (deRedactB64); a value that decodes to binary, which
 // the store can't hold as text, becomes its marker as is. Where the value
 // is plain (stringData), it becomes its marker. A value that isn't a
-// string becomes the marker of its JSON.
-func (h *handler) secretValues(m jsontree.Object, b64 bool, o store.Origin) (jsontree.Object, bool, error) {
+// string becomes the marker of its JSON. A helm release (helm) is redacted
+// inside instead.
+func (h *handler) secretValues(m jsontree.Object, b64, helm bool, o store.Origin) (jsontree.Object, bool, error) {
 	changed := false
 	out := make(jsontree.Object, len(m))
 	for i, mem := range m {
@@ -406,27 +406,42 @@ func (h *handler) secretValues(m jsontree.Object, b64 bool, o store.Origin) (jso
 				value, encode = string(dec), true
 			}
 		}
-		oo := o
-		// A key that names no secret: its value is hidden here, but not
-		// matched elsewhere, where it is an ordinary word. Not a value that
-		// holds a marker, nor one that holds a known value (checked for the
-		// whole body at once, redactKubeSecrets): unmatched, it would carry
-		// what it holds past the matching.
-		oo.Unmatched = plainSecretKeys[strings.ToLower(mem.Key)] && len(marker.FindAll(value)) == 0 && !detect.MayHoldB64Marker(value)
-		if oo.Unmatched {
-			h.plainValues = append(h.plainValues, value)
+		if helm && encode && mem.Key == "release" {
+			v, ok, err := h.helmRelease(value, o)
+			if err != nil {
+				return nil, false, err
+			}
+			if ok {
+				out[i], changed = jsontree.Member{Key: mem.Key, Value: base64.StdEncoding.EncodeToString([]byte(v))}, changed || v != value
+				continue
+			}
 		}
-		res, err := h.e.cfg.Engine.RedactAs(value, marker.Token, "kube-secret", oo)
+		v, err := h.secretValue(mem.Key, value, o)
 		if err != nil {
 			return nil, false, err
 		}
-		v := res.Text
 		if encode {
 			v = base64.StdEncoding.EncodeToString([]byte(v))
 		}
 		out[i], changed = jsontree.Member{Key: mem.Key, Value: v}, changed || v != s
 	}
 	return out, changed, nil
+}
+
+// secretValue returns the marker of value, the value of key in a Secret's
+// data.
+func (h *handler) secretValue(key, value string, o store.Origin) (string, error) {
+	// A key that names no secret: its value is hidden here, but not
+	// matched elsewhere, where it is an ordinary word. Not a value that
+	// holds a marker, nor one that holds a known value (checked for the
+	// whole body at once, redactKubeSecrets): unmatched, it would carry
+	// what it holds past the matching.
+	o.Unmatched = plainSecretKeys[strings.ToLower(key)] && len(marker.FindAll(value)) == 0 && !detect.MayHoldB64Marker(value)
+	if o.Unmatched {
+		h.plainValues = append(h.plainValues, value)
+	}
+	res, err := h.e.cfg.Engine.RedactAs(value, marker.Token, "kube-secret", o)
+	return res.Text, err
 }
 
 // kubeWhole redacts a value that isn't a string as one secret: the marker
