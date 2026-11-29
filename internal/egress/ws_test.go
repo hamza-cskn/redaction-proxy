@@ -393,6 +393,16 @@ func TestKubeCopy(t *testing.T) {
 	if p, resp, body := w.wsDial("k8s.test", up, path, v5); p != nil || resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "uninspected") || up.count() != n {
 		t.Errorf("toward an inspected host: %v %q", resp, body)
 	}
+	// kubectl asks again for SPDY, and for a forwarded port: the same answer.
+	for _, u := range []string{path, "/api/v1/namespaces/default/pods/web/portforward"} {
+		resp, body, err := w.do("POST", endpoint("https", "k8s.test", up, u), map[string]string{"Connection": "Upgrade", "Upgrade": "SPDY/3.1"}, "")
+		if err != nil || resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "uninspected") || up.count() != n {
+			t.Errorf("SPDY for %s: %v %q", u, resp, body)
+		}
+	}
+	if p, resp, body := w.wsDial("k8s.test", up, "/api/v1/namespaces/default/pods/web/portforward", nil); p != nil || resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "forwarded port") {
+		t.Errorf("port-forward toward an inspected host: %v %q", resp, body)
+	}
 	p, resp, body := w.wsDial("open.test", up, path, v5)
 	if p == nil {
 		t.Fatalf("handshake: %v %s", resp, body)

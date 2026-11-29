@@ -56,17 +56,38 @@ func kubeChannels(lines ...string) bool {
 	return false
 }
 
+// execOfTar reports whether r asks to run tar in a pod, as kubectl cp does.
+func execOfTar(r *http.Request) bool {
+	cmd := r.URL.Query()["command"]
+	return strings.HasSuffix(r.URL.Path, "/exec") && len(cmd) > 0 && cmd[0] == "tar"
+}
+
+// unredactable is why a request to switch protocols is refused before it
+// is sent: its stream couldn't be redacted and the policy doesn't let the
+// host go uninspected. "" when it isn't. kubectl, refused a WebSocket,
+// asks again for SPDY: both get the same answer.
+func (h *handler) unredactable(r *http.Request) string {
+	switch {
+	case h.e.cfg.Policy.Uninspected(h.d.Host):
+	case execOfTar(r):
+		return "files copied through tar (kubectl cp) can't be redacted: they go only to hosts the policy lists as uninspected"
+	case strings.HasPrefix(r.URL.Path, "/api/") && strings.HasSuffix(r.URL.Path, "/portforward"):
+		return "a forwarded port can't be redacted: it goes only to hosts the policy lists as uninspected"
+	}
+	return ""
+}
+
 // upgrade serves a WebSocket handshake and, once the upstream accepts it,
 // the connection.
 func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 	e, d := h.e, h.d
 	uninspected := e.cfg.Policy.Uninspected(d.Host)
-	cmd := r.URL.Query()["command"]
-	archive := kubeChannels(r.Header.Values("Sec-Websocket-Protocol")...) && len(cmd) > 0 && cmd[0] == "tar"
-	if archive && !uninspected {
-		h.refuse(w, http.StatusBadGateway, "files copied through tar (kubectl cp) can't be redacted: they go only to hosts the policy lists as uninspected")
+	if reason := h.unredactable(r); reason != "" {
+		h.refuse(w, http.StatusBadGateway, reason)
 		return
 	}
+	cmd := r.URL.Query()["command"]
+	archive := execOfTar(r)
 	out := r.Clone(r.Context())
 	out.RequestURI = ""
 	out.Body, out.ContentLength = nil, 0
