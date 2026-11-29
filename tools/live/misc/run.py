@@ -113,7 +113,7 @@ try:
     t.check('a webhook URL from the config file works with curl', out.count('[http 200]') == 2, out)
     t.check('webhook markers toward evil.test reach nobody', not reqs('evil.test'), '\n'.join(reqs('evil.test')))
 
-    # 41. Azure: client credentials, approved once for the login host; each issued token then goes where its audience says
+    # 41. Azure: client credentials, approved once for the login host; an issued token then goes to the host its audience names
     out = script('t41')
     t.check('Azure token request is refused before the approval', '[http-403]' in out and '[http-200]' not in out, out)
     t.check('the approval is queued', t.approve('login.microsoftonline.com') == 1)
@@ -126,7 +126,10 @@ try:
     t.check('the JWT in the sandbox decodes: its payload is JSON with exp and aud', '"exp": 1900000000' in claims and '"aud"' in claims and claims.lstrip().startswith('{'), out)
     t.check('the JWT in the sandbox has the real header and not the real signature', S['az_token'].split('.')[0] + '.' in out and S['az_token'].split('.')[2] not in out, out)
     out = script('t41b')
-    t.check('ARM and Key Vault take the issued tokens with no approval', out.count('[http-200]') == 2 and not asked('management.azure.com', 'rpstvault.vault.azure.net'), out)
+    t.check('ARM takes its token with no approval: the audience names the host', out.count('[http-200]') == 1 and not asked('management.azure.com'), out)
+    t.check('the vault asks once: its token names vault.azure.net, good at any vault', '[http-403]' in out and t.approve('rpstvault.vault.azure.net') == 1, out)
+    out = script('t41b')
+    t.check('ARM and Key Vault work after the one approval', out.count('[http-200]') == 2 and not asked('management.azure.com', 'rpstvault.vault.azure.net'), out)
     t.check('ARM got the real token', any('auth=REAL:az_token' in l for l in reqs('management.azure.com')))
     t.check('Key Vault got the real token', any('auth=REAL:kv_token' in l for l in reqs('rpstvault.vault.azure.net')))
     t.check('a secret under the JSON key "value" does not reach the sandbox', S['kv_value'] not in out)

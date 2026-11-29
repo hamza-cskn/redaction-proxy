@@ -12,7 +12,7 @@ import (
 )
 
 // An issued JWT goes unasked, as a credential, to the host its audience
-// names and to hosts under it, and to no other.
+// names and to no other: not to a host under it either.
 func TestIssuedJWTBoundToAudience(t *testing.T) {
 	w := strictKubeWorld(t, nil)
 	sig := strings.Repeat("s1g-", 40)
@@ -43,8 +43,8 @@ func TestIssuedJWTBoundToAudience(t *testing.T) {
 		jwt, host string
 		ok        bool
 	}{
-		{"url", "api.test", true}, {"url", "eu.api.test", true}, {"url", "other.test", false}, {"url", "evilapi.test", false},
-		{"list", "kv1.vault.test", true}, {"list", "api.test", false},
+		{"url", "api.test", true}, {"url", "eu.api.test", false}, {"url", "other.test", false}, {"url", "evilapi.test", false},
+		{"list", "vault.test", true}, {"list", "kv1.vault.test", false}, {"list", "api.test", false},
 		{"id", "api.test", false}, {"word", "api.test", false},
 	} {
 		tok := issue(c.jwt)
