@@ -16,16 +16,18 @@ reaches the internet at run time. The checks print `PASS` or `FAIL`;
 - `make live-k8s`: kubectl against a fake Kubernetes API. The kubeconfig token is a
   marker in the sandbox; apply, scale, set image, delete, Secret manifests
   (refused until approved), a chart repository with basic auth, `kubectl create secret` with a marker, a workspace certificate and key as stand-ins (openssl, `kubectl create secret tls`),
-  `kubectl logs -f` line by line, `kubectl exec` over WebSocket, `kubectl cp` (refused, then from a host the policy lets go uninspected), and node addresses as stand-ins that parse and connect. kubectl is copied
+  `kubectl logs -f` line by line, `kubectl exec` over WebSocket, `kubectl cp` (refused, then from a host the policy lets go uninspected), node addresses as stand-ins that parse and connect, and helm:
+  `helm upgrade --install` of a small chart with a marker in its values, then `helm get values`, `get manifest`, `history` and a second upgrade,
+  and a release installed outside the sandbox read with markers for its real values. kubectl and helm are copied
   from the image `KUBECTL_IMAGE` (default `redactproxy-opencode-base:2.2.7`, which
   `make images` builds from `deploy/opencode.Dockerfile`).
 - `make live-pkg`: npm publish, pip, Gradle and Maven against fake registries. Tokens
   and passwords reach only their own hosts; Gradle and Maven need a console approval.
   Sandbox base from `gradle`, `python`, `node` and `maven` official images.
 - `make live-misc`: a GitHub token in a mounted `hosts.yml`, Azure client credentials
-  and issued tokens, a Terraform HTTP backend, webhooks, a WebSocket echo with a bearer token, SSH through a
+  and issued tokens, an AKS kubeconfig that comes in base64 and that kubectl then uses, a Terraform HTTP backend, webhooks, a WebSocket echo with a bearer token, SSH through a
   bastion, and `curl --cert --key` with a mounted pair against `openssl s_server`. Stand-ins use curl, because az, terraform and gh are not in Docker
-  Official Images. Sandbox base `buildpack-deps:bookworm-scm`.
+  Official Images. Sandbox base `buildpack-deps:bookworm-scm`, with kubectl from `KUBECTL_IMAGE`.
 
 - `make live-git`: git in the sandbox on a throwaway repository: status, log -p of
   a secret file, a commit the host sees with real values, checkout of another

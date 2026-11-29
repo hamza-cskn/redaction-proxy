@@ -110,6 +110,10 @@ class H(http.server.BaseHTTPRequestHandler):
             if bearer != S['az_token']:
                 return 401, J, {"error": {"code": "InvalidAuthenticationToken"}}
             return 200, J, {"kubeconfigs": [{"name": "clusterUser", "value": b64(KUBECONFIG)}]}
+        if host == 'rpst-aks-dns-1a2b3c4d.hcp.westeurope.azmk8s.io':
+            if bearer != S['aks_token']:
+                return 401, J, {"kind": "Status", "apiVersion": "v1", "status": "Failure", "message": "Unauthorized", "reason": "Unauthorized", "code": 401}
+            return 200, J, {"major": "1", "minor": "34", "gitVersion": "v1.34.1-fake-aks", "platform": "linux/arm64"}
         if host == 'rpstvault.vault.azure.net':
             if bearer != S['az_token']:
                 return 401, J, {"error": {"code": "Unauthorized"}}

@@ -8,8 +8,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from live import Live, ROOT, rnd, run, write
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+AKS = 'rpst-aks-dns-1a2b3c4d.hcp.westeurope.azmk8s.io'  # the server of the kubeconfig the fake ARM answers with
 HOSTS = ['hooks.slack.com', 'hooks.corp.test', 'evil.test', 'api.github.com', 'login.microsoftonline.com', 'management.azure.com',
-         'rpstvault.vault.azure.net', 'tfstate.corp.test', 'ws.corp.test']
+         'rpstvault.vault.azure.net', 'tfstate.corp.test', 'ws.corp.test', AKS]
 NET, UP = '10.213.77.0/24', '10.213.77.10'
 MTLS = 'mtls.corp.test'
 b64u = lambda b: base64.urlsafe_b64encode(b).rstrip(b'=').decode()
@@ -24,7 +25,7 @@ try:
          'gh_token': 'ghp_' + rnd(36), 'az_secret': rnd(3) + '8Q~' + rnd(34), 'az_token': jwt, 'aks_token': rnd(48), 'kv_value': 'Kv' + rnd(26),
          'tf_http_password': rnd(24), 'tf_db_password': rnd(28), 'ws_token': rnd(40)}
     t.build_proxy()
-    t.build_sandbox(HERE)
+    t.build_sandbox(HERE, '--build-arg', 'KUBECTL_IMAGE=' + os.environ.get('KUBECTL_IMAGE', 'redactproxy-opencode-base:2.2.7'))
     certs = t.certs(HOSTS + [MTLS])
     os.makedirs(t.path('mounts'))
     # A client certificate and its key, files of their own, for a server that asks for one (114).
@@ -120,6 +121,16 @@ try:
     t.check('ARM and Key Vault work after the approvals', out.count('[http-200]') == 2, out)
     t.check('Key Vault got the real token', any('auth=REAL:az_token' in l for l in reqs('rpstvault.vault.azure.net')))
     t.check('a secret under the JSON key "value" does not reach the sandbox', S['kv_value'] not in out)
+    # The AKS kubeconfig comes in base64 in a JSON answer: it stays base64, of the kubeconfig with its token as a marker,
+    # and kubectl uses the decoded file once the token is approved for the cluster's host.
+    t.check('the AKS kubeconfig decodes in the sandbox, its token a marker', 'server: https://%s:443' % AKS in out and 'token: __redacted_' in out and
+            'cannot decode kubeconfig' not in out and S['aks_token'] not in out, out)
+    out = script('t41c')
+    t.check('kubectl with the decoded kubeconfig is refused before the approval', 'v1.34.1-fake-aks' not in out, out)
+    t.check('the approval is queued', t.approve(AKS) == 1)
+    out = script('t41c')
+    t.check('kubectl uses the decoded kubeconfig after the approval', 'v1.34.1-fake-aks' in out, out)
+    t.check('the cluster got the real token', any('auth=REAL:aks_token' in l for l in reqs(AKS)))
 
     # 45. Terraform HTTP backend with a password from -env-file
     tf = 'curl -sS -m 10 -w "[http-%{http_code}]" -u "$TF_HTTP_USERNAME:$TF_HTTP_PASSWORD" https://tfstate.corp.test/state/prod'

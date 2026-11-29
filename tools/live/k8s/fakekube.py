@@ -1,6 +1,6 @@
 # A small fake Kubernetes API server for the live tests: only what the
 # kubectl commands of the scenarios call. Every request is printed.
-import base64, copy, hashlib, http.server, io, json, os, ssl, struct, sys, tarfile, time, urllib.parse
+import base64, copy, gzip, hashlib, http.server, io, json, os, ssl, struct, sys, tarfile, time, urllib.parse
 
 TOKEN = os.environ['K8S_TOKEN']
 PLANTED = os.environ['PLANTED']
@@ -34,6 +34,15 @@ def put(g, v, plural, obj, ns='default'):
 dockercfg = json.dumps({'auths': {'registry.corp.example': {'username': 'deploy', 'password': REGPASS, 'auth': b64('deploy:' + REGPASS)}}})
 put('', 'v1', 'secrets', {'metadata': {'name': 'planted'}, 'type': 'Opaque', 'data': {'password': b64(PLANTED), 'username': b64('appuser')}})
 put('', 'v1', 'secrets', {'metadata': {'name': 'regcred'}, 'type': 'kubernetes.io/dockerconfigjson', 'data': {'.dockerconfigjson': b64(dockercfg)}})
+# A release helm installed from outside the sandbox, with the real password in its values and its manifest.
+release = {'name': 'legacy', 'namespace': 'default', 'version': 1, 'info': {'status': 'deployed', 'description': 'Install complete',
+                                                                         'first_deployed': '2026-11-27T10:00:00Z', 'last_deployed': '2026-11-27T10:00:00Z'},
+           'chart': {'metadata': {'name': 'legacy', 'version': '0.1.0', 'apiVersion': 'v2'}, 'templates': [], 'values': {}, 'files': []},
+           'config': {'mode': 'slow', 'db': {'password': PLANTED}},
+           'manifest': '---\n# Source: legacy/templates/secret.yaml\napiVersion: v1\nkind: Secret\nmetadata:\n  name: legacy-db\ntype: Opaque\nstringData:\n  password: "%s"\n'
+                       '---\n# Source: legacy/templates/config.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: legacy-config\ndata:\n  mode: "slow"\n' % PLANTED}
+put('', 'v1', 'secrets', {'metadata': {'name': 'sh.helm.release.v1.legacy.v1', 'labels': {'name': 'legacy', 'owner': 'helm', 'status': 'deployed', 'version': '1'}},
+                          'type': 'helm.sh/release.v1', 'data': {'release': b64(base64.b64encode(gzip.compress(json.dumps(release).encode())).decode())}})
 put('', 'v1', 'pods', {'metadata': {'name': 'web-5d9c7-abcde', 'labels': {'app': 'web'}}, 'spec': {'containers': [{'name': 'app', 'image': 'registry.example.com/app:1.0.0'}]},
                        'status': {'phase': 'Running'}})
 put('', 'v1', 'nodes', {'metadata': {'name': 'node-1'}, 'status': {'addresses': [{'type': 'InternalIP', 'address': NODE_IP}, {'type': 'Hostname', 'address': 'node-1'}],
@@ -97,7 +106,10 @@ def pb_secret(body):
         if fn == 1:
             for f2, v2 in pb_fields(v):
                 if f2 == 1: obj['metadata']['name'] = v2.decode()
-                if f2 == 3: obj['metadata']['namespace'] = v2.decode()
+                if f2 == 3 and v2: obj['metadata']['namespace'] = v2.decode()
+                if f2 == 11:  # a label, as helm sets them on its releases
+                    kv = dict(pb_fields(v2))
+                    obj['metadata'].setdefault('labels', {})[kv[1].decode()] = kv.get(2, b'').decode()
         elif fn == 2:
             kv = dict(pb_fields(v))
             obj['data'][kv[1].decode()] = base64.b64encode(kv.get(2, b'')).decode()
@@ -247,7 +259,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 return
             sel = (q.get('fieldSelector') or [''])[0]
             want = sel.split('metadata.name=')[1].split(',')[0] if 'metadata.name=' in sel else None
-            items = [view(o) for k, o in sorted(STORE.items()) if k[:2] == (g, v) and k[3] == plural and (ns is None or k[2] == ns) and (want is None or k[4] == want)]
+            labels = dict(t.split('=', 1) for t in (q.get('labelSelector') or [''])[0].split(',') if '=' in t)
+            items = [view(o) for k, o in sorted(STORE.items()) if k[:2] == (g, v) and k[3] == plural and (ns is None or k[2] == ns) and (want is None or k[4] == want)
+                     and all((o['metadata'].get('labels') or {}).get(a) == b for a, b in labels.items())]
             if plural == 'nodes' and 'as=Table' in (self.headers.get('Accept') or ''):
                 # What "kubectl get nodes -o wide" prints comes from the server, as a table.
                 cols = [('Name', 0), ('Status', 0), ('Roles', 0), ('Age', 0), ('Version', 0), ('Internal-IP', 1), ('External-IP', 1), ('OS-Image', 1),
@@ -260,6 +274,11 @@ class H(http.server.BaseHTTPRequestHandler):
                                        'rows': rows})
             return self.send(200, {'kind': kind + 'List', 'apiVersion': (g + '/' if g else '') + v, 'metadata': {'resourceVersion': str(RV[0])}, 'items': items})
         obj = STORE.get(key)
+        if obj is None and method == 'PATCH' and 'apply-patch' in (self.headers.get('Content-Type') or ''):
+            # Server-side apply (helm 4) creates what isn't there.
+            obj = json.loads(body)
+            put(g, v, plural, obj, ns or 'default')
+            return self.send(201, view(obj))
         if obj is None:
             return self.send(*status(404, 'NotFound', '%s "%s" not found' % (plural, name), name=name, kind=plural))
         if sub == 'log':
@@ -332,7 +351,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if method in ('PATCH', 'PUT'):
             new = copy.deepcopy(obj)
             if method == 'PUT':
-                new = json.loads(body)
+                new = pb_secret(body) if 'protobuf' in (self.headers.get('Content-Type') or '') else json.loads(body)
             else:
                 merge(new, json.loads(body))
             new['metadata']['generation'] = obj['metadata']['generation'] + (1 if new.get('spec') != obj.get('spec') else 0)
