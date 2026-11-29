@@ -29,7 +29,10 @@ reaches the internet at run time. The checks print `PASS` or `FAIL`;
 
 - `make live-git`: git in the sandbox on a throwaway repository: status, log -p of
   a secret file, a commit the host sees with real values, checkout of another
-  branch, stash; push and content search refused. Sandbox base as `live-misc`.
+  branch, stash; content search refused. Against a git host (HTTPS behind a
+  token, SSH with a key; `buildpack-deps:bookworm-scm`): fetch, push, pull, a
+  push held for a new secret until approved, clone into the workspace.
+  Sandbox base as `live-misc`.
 - `make live-setup`: a launch that is given no policy, no mounts and no store key, in a
   project with a `.env` file and a (temporary) home directory with a kubeconfig of two
   clusters: one question, kubectl works against the fake API of `live-k8s`, the other
