@@ -90,7 +90,7 @@ func init() {
 }
 
 // bound reports whether e belongs to host at pos: an issued secret to its
-// issuer, an issued JWT to the host its audience names, a provider's
+// issuer, an issued JWT to the very host its audience names, a provider's
 // secret to the provider, in the auth field only.
 func bound(e store.Entry, host string, pos Position) bool {
 	if pos != PosAuth {
@@ -108,10 +108,10 @@ func bound(e store.Entry, host string, pos Position) bool {
 }
 
 // audNames reports whether the audience of jwt, its "aud" claim, names
-// host: a URL on host or the name itself, or those of a domain host is
-// under (a Key Vault token's audience is https://vault.azure.net, the
-// vault <name>.vault.azure.net). An audience that is no host name
-// (a client ID, api://...) names none.
+// host: a URL on host or the name itself, and no host under it (a Key
+// Vault token's audience, https://vault.azure.net, is good at anyone's
+// vault). An audience that is no host name (a client ID, api://...) names
+// none.
 func audNames(jwt, host string) bool {
 	parts := strings.Split(jwt, ".")
 	if len(parts) != 3 {
@@ -136,11 +136,7 @@ func audNames(jwt, host string) bool {
 		if u, err := url.Parse(name); err == nil && u.Scheme == "https" && u.Hostname() != "" {
 			name = u.Hostname()
 		}
-		name = strings.ToLower(name)
-		if !strings.Contains(name, ".") || strings.ContainsAny(name, ":/ ") {
-			continue
-		}
-		if host == name || strings.HasSuffix(host, "."+name) {
+		if host == strings.ToLower(name) {
 			return true
 		}
 	}
