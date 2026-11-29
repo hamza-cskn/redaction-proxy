@@ -20,11 +20,16 @@ type KeyPair struct {
 	// Mounted: the key came from a credential file the user mounted. Only
 	// such a key signs unasked, toward its provider's hosts.
 	Mounted bool `json:"mounted,omitempty"`
+	// Under: the provider issued the key in answer to a request this other
+	// key (its KeyID) signed. Such a key is the same identity one step on:
+	// it signs unasked while the chain it hangs on ends at a mounted key.
+	Under string `json:"under,omitempty"`
 }
 
 // AddKeyPair records a signing key, in place of one with the same key ID.
-// A key from a mounted file stays: what the sandbox can write (a workspace
-// file) or a host can answer never takes its place.
+// A key from a mounted file stays, and one issued under another stays
+// against one that wasn't: what the sandbox can write (a workspace file)
+// or any host can answer never takes its place.
 func (s *Store) AddKeyPair(p KeyPair) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -32,7 +37,7 @@ func (s *Store) AddKeyPair(p KeyPair) {
 		if x.KeyID != p.KeyID {
 			continue
 		}
-		if x == p || x.Mounted && !p.Mounted {
+		if x == p || x.Mounted && !p.Mounted || x.Under != "" && !p.Mounted && p.Under == "" {
 			return
 		}
 		s.keyPairs[i] = p
@@ -53,6 +58,45 @@ func (s *Store) KeyPair(keyID string) (KeyPair, bool) {
 		return KeyPair{}, false
 	}
 	return s.keyPairs[i], true
+}
+
+// KeySignsUnasked reports whether the signing key with the given key ID
+// signs toward its provider without the user's approval: a key of a file
+// mounted at this launch, or one issued under such a key, however many
+// steps on.
+func (s *Store) KeySignsUnasked(keyID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for range 8 { // a chain of roles is short
+		i := slices.IndexFunc(s.keyPairs, func(p KeyPair) bool { return p.KeyID == keyID })
+		switch {
+		case i < 0:
+			return false
+		case s.keyPairs[i].Mounted:
+			return true
+		}
+		if keyID = s.keyPairs[i].Under; keyID == "" {
+			return false
+		}
+	}
+	return false
+}
+
+// ResetMounted forgets what earlier launches mounted: no key is a mounted
+// file's or issued under one, and no host has a signed name, until this
+// launch's files say so again. The pairs themselves stay, and ask.
+func (s *Store) ResetMounted() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.keyPairs {
+		if s.keyPairs[i].Mounted || s.keyPairs[i].Under != "" {
+			s.keyPairs[i].Mounted, s.keyPairs[i].Under = false, ""
+			s.dirty = true
+		}
+	}
+	if len(s.signed) > 0 {
+		s.signed, s.dirty = nil, true
+	}
 }
 
 // SetSignedName records the name a mounted credential file gives the

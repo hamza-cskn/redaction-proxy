@@ -29,7 +29,9 @@ import (
 // leaves: after its markers were put back.
 //
 // Unasked, that happens only for a key from a credential file the user
-// mounted, toward the provider's own hosts (sigV4Host). Any other key or
+// mounted, toward the provider's own hosts (sigV4Host), and for a key the
+// provider issued in answer to a request such a key signed (a role's
+// temporary key): the same identity, one step on. Any other key or
 // host asks the user (an approval to sign, PosSigV4: it never lets the
 // secret itself go anywhere).
 //
@@ -304,14 +306,19 @@ func (h *handler) sigV4Token(p store.KeyPair, written string) (string, bool) {
 const PosSigV4 = "sigv4"
 
 // sigV4Allowed decides whether p signs a request to this host: unasked a
-// mounted file's key toward its provider, anything else by approval.
-func (h *handler) sigV4Allowed(p store.KeyPair, secret store.Entry, unasked bool) *blocked {
+// mounted file's key, or one issued under it, toward its provider (the
+// caller says whether the host is that); anything else by approval.
+func (h *handler) sigV4Allowed(p store.KeyPair, secret store.Entry, provider bool) *blocked {
 	e, d := h.e, h.d
-	if unasked && p.Mounted || e.cfg.Store.Approved(secret.ID, d.Host, PosSigV4) {
+	unasked := provider && e.cfg.Store.KeySignsUnasked(p.KeyID)
+	if unasked && sigV4Host(d.Host) {
+		h.signedBy = p.KeyID
+	}
+	if unasked || e.cfg.Store.Approved(secret.ID, d.Host, PosSigV4) {
 		e.cfg.Log.Info("request signed with its key", "marker_id", secret.ID, "host_sha256", hashed(d.Host))
 		return nil
 	}
-	const reason = "a signing key signs unasked only from a mounted credential file toward its provider's hosts"
+	const reason = "a signing key signs unasked only from a mounted credential file, or issued under such a key, toward its provider's hosts"
 	if e.cfg.Strict {
 		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "egress", Kind: "a request signed with a key's marker toward a host the key doesn't sign for unasked; approve it on the console to allow",
 			MarkerID: secret.ID, Dest: d.Host, Detail: "field " + PosSigV4})
@@ -719,8 +726,9 @@ var (
 
 // learnKeyPairs pairs the parts of the signing keys a response issued
 // (text, before it was redacted), so that a request the sandbox signs with
-// one's marker can be signed with the key. Such a key is no mounted file's:
-// it signs once the user approved it.
+// one's marker can be signed with the key. A key AWS issued in answer to a
+// request a mounted file's key signed is issued under that key and signs
+// as it does; any other signs once the user approved it.
 func (h *handler) learnKeyPairs(text string) {
 	if !strings.Contains(strings.ToLower(text), "accesskeyid") {
 		return
@@ -738,7 +746,7 @@ func (h *handler) learnKeyPairs(text string) {
 		return "", false
 	}
 	for i := range ids {
-		p := store.KeyPair{KeyID: ids[i][1], Ref: h.d.Host}
+		p := store.KeyPair{KeyID: ids[i][1], Ref: h.d.Host, Under: h.signedBy}
 		var ok bool
 		if p.Secret, ok = known(secrets[i][1]); !ok {
 			continue
