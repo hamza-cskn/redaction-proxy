@@ -49,6 +49,8 @@ type Project struct {
 	// DeclaredFile is the host path of a declared-secrets file (optional):
 	// the proxy reads it as a file secret, the sandbox never sees it.
 	DeclaredFile string
+	// DeclaredDomains: comma-separated domains whose names are secrets.
+	DeclaredDomains string
 	// KubeAPIHosts are the servers of the kubeconfigs the user mounts,
 	// read on the real side: the proxy streams their watches event by
 	// event. The sandbox can't add one.
@@ -247,6 +249,9 @@ func (p Project) Compose() ([]byte, error) {
 		proxy.Secrets = append(proxy.Secrets, secretRef{"declared_secrets", "declared_secrets"})
 		proxy.Command = append(proxy.Command, "-declared-file=/run/secrets/declared_secrets")
 	}
+	if p.DeclaredDomains != "" {
+		proxy.Command = append(proxy.Command, "-declared-domains="+p.DeclaredDomains)
+	}
 
 	env := map[string]string{
 		"HOME":                    sandboxHome,
@@ -323,7 +328,14 @@ func (p Project) Compose() ([]byte, error) {
 	}
 	slices.Sort(targets)
 	for _, t := range targets {
-		sandbox.Volumes = append(sandbox.Volumes, mount{Type: "bind", Source: p.Files[t], Target: t, ReadOnly: true})
+		// A file of the home directory goes beside it: the entrypoint
+		// copies it in (homeFiles). Mounted in place, its directory would
+		// be root's, and the file read-only.
+		at := t
+		if rel, ok := strings.CutPrefix(t, sandboxHome+"/"); ok {
+			at = homeFiles + "/" + rel
+		}
+		sandbox.Volumes = append(sandbox.Volumes, mount{Type: "bind", Source: p.Files[t], Target: at, ReadOnly: true})
 	}
 
 	// The route helper: once, in the sandbox's network namespace, it sends
@@ -388,7 +400,7 @@ func (p Project) check() error {
 	}
 	for target, src := range p.Files {
 		inside := func(dir string) bool { return target == dir || strings.HasPrefix(target, dir+"/") }
-		if !path.IsAbs(target) || path.Clean(target) != target || !filepath.IsAbs(src) || inside(workspaceDir) || inside(sshDir) || target == sandboxHome {
+		if !path.IsAbs(target) || path.Clean(target) != target || !filepath.IsAbs(src) || inside(workspaceDir) || inside(sshDir) || inside(homeFiles) || target == sandboxHome {
 			return fmt.Errorf("launch: credential file %q", target)
 		}
 	}
