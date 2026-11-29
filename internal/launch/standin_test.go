@@ -278,3 +278,35 @@ func TestScrubAllSplitClientPair(t *testing.T) {
 		t.Errorf("want one unbound stand-in for the pair: %+v", sds)
 	}
 }
+
+// A signing key is a mounted file's for the launch that mounts the file:
+// at the next launch without it, the key signs unasked no more.
+func TestScrubAllMountedKeyPerLaunch(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	secret := testkit.Entropy(40, 5)
+	creds := filepath.Join(dir, "credentials")
+	os.WriteFile(creds, []byte("[default]\naws_access_key_id = AKIAQ7XPLMNB4TR2WZ5K\naws_secret_access_key = "+secret+"\n"), 0o600)
+	unasked := func(cfg Config) bool {
+		t.Helper()
+		if _, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		st, err := store.Open(filepath.Join(state, "store.bin"), make([]byte, 32), "c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range st.Entries() {
+			if e.Value == "AKIAQ7XPLMNB4TR2WZ5K" {
+				return st.KeySignsUnasked(e.ID)
+			}
+		}
+		t.Fatal("the key ID is not registered")
+		return false
+	}
+	if !unasked(Config{StateDir: state, Mounts: map[string]string{"/home/sandbox/.aws/credentials": creds}}) {
+		t.Fatal("the mounted file's key doesn't sign unasked")
+	}
+	if unasked(Config{StateDir: state}) {
+		t.Fatal("the key signs unasked at a launch that doesn't mount its file")
+	}
+}
