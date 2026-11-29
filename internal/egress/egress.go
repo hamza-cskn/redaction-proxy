@@ -118,7 +118,7 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 	var standin *store.Standin // the stand-in client certificate the client presented
 	if k == gateway.KindTLS {
 		tc := tls.Server(c, &tls.Config{
-			NextProtos: []string{"http/1.1"},
+			NextProtos: []string{"h2", "http/1.1"},
 			// A client may present a stand-in client certificate
 			// (store.Standin): it is matched, not verified.
 			ClientAuth: tls.RequestClientCert,
@@ -145,20 +145,34 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 		c, scheme = tc, "https"
 		standin = e.standinOf(tc.ConnectionState().PeerCertificates)
 	}
-	tr := e.transport(d, standin)
+	tr := e.transport(d, standin, false)
 	defer tr.CloseIdleConnections()
 	l := &oneConn{c: c, closed: make(chan struct{})}
+	h := &handler{e: e, d: d, scheme: scheme, tr: tr, rules: e.rules(), standin: standin}
 	srv := &http.Server{
-		Handler:           &handler{e: e, d: d, scheme: scheme, tr: tr, rules: e.rules()},
+		Handler:           h,
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          log.New(io.Discard, "", 0),
 		ConnState: func(_ net.Conn, s http.ConnState) {
-			if s == http.StateClosed || s == http.StateHijacked {
+			if s == http.StateClosed {
 				l.Close()
 			}
 		},
 	}
+	if k == gateway.KindHTTP {
+		// A client that speaks HTTP/2 in clear, by prior knowledge (gRPC
+		// without TLS), is read as one that speaks HTTP/1.1 is; its
+		// requests go on in HTTP/2 in clear, as it chose.
+		srv.Protocols = new(http.Protocols)
+		srv.Protocols.SetHTTP1(true)
+		srv.Protocols.SetUnencryptedHTTP2(true)
+		h.tr2 = e.transport(d, nil, true)
+		defer h.tr2.CloseIdleConnections()
+	}
+	// A connection taken over (a WebSocket) is done when its handler says
+	// so, not when the server lets go of it.
+	h.release = func() { l.Close() }
 	srv.Serve(l)
 }
 
@@ -225,26 +239,39 @@ func sameName(name string, d gateway.Destination) bool {
 // connection's destination and verifying its certificate. standin, if not
 // nil, is the stand-in client certificate the client presented, whose
 // real pair goes upstream when the destination asks for one (clientCert).
-func (e *Egress) transport(d gateway.Destination, standin *store.Standin) *http.Transport {
-	return &http.Transport{
+// HTTP/2 is spoken upstream where the server offers it; clearH2 makes a
+// transport that speaks only HTTP/2 in clear, for a client that did.
+func (e *Egress) transport(d gateway.Destination, standin *store.Standin, clearH2 bool) *http.Transport {
+	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return e.cfg.Dial(ctx, d) },
 		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			c, err := e.cfg.Dial(ctx, d)
-			if err != nil {
-				return nil, err
-			}
-			tc := tls.Client(c, &tls.Config{ServerName: d.Host, RootCAs: e.cfg.UpstreamRoots, NextProtos: []string{"http/1.1"},
-				GetClientCertificate: e.clientCert(standin, d)})
-			if err := tc.HandshakeContext(ctx); err != nil {
-				c.Close()
-				return nil, err
-			}
-			return tc, nil
+			return e.dialTLS(ctx, d, standin, "h2", "http/1.1")
 		},
+		ForceAttemptHTTP2:     true, // the dialer is the transport's own, so it must be told
 		MaxIdleConnsPerHost:   2,
 		IdleConnTimeout:       time.Minute,
 		ResponseHeaderTimeout: 5 * time.Minute,
 	}
+	if clearH2 {
+		tr.Protocols = new(http.Protocols)
+		tr.Protocols.SetUnencryptedHTTP2(true)
+	}
+	return tr
+}
+
+// dialTLS connects to d over TLS, verified, offering protos.
+func (e *Egress) dialTLS(ctx context.Context, d gateway.Destination, standin *store.Standin, protos ...string) (*tls.Conn, error) {
+	c, err := e.cfg.Dial(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	tc := tls.Client(c, &tls.Config{ServerName: d.Host, RootCAs: e.cfg.UpstreamRoots, NextProtos: protos,
+		GetClientCertificate: e.clientCert(standin, d)})
+	if err := tc.HandshakeContext(ctx); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return tc, nil
 }
 
 // oneConn is a listener that yields a single connection.
@@ -279,9 +306,16 @@ type handler struct {
 	d      gateway.Destination
 	scheme string
 	tr     *http.Transport
+	tr2    *http.Transport // for a client that speaks HTTP/2 in clear; nil over TLS
 	rules  *rules
+	// standin is the stand-in client certificate the client presented.
+	standin *store.Standin
+	// release ends the connection's inspection once a handler that took
+	// the connection over is done with it.
+	release func()
 	// resolved are the values put back from base64 markers for the request
-	// being served (one at a time on a connection); its response is
+	// being served (ServeHTTP works on its own copy of the handler, as
+	// HTTP/2 serves several at a time on a connection); its response is
 	// redacted against them (scrubResolved), and never streamed, so the
 	// sweep sees it whole.
 	resolved []resolvedValue
@@ -337,8 +371,14 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Connection", "Proxy
 	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// One handler per request: HTTP/2 serves several at a time.
+	one := *h
+	one.resolved, one.plainValues = nil, nil
+	one.serve(w, r)
+}
+
+func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	e, d := h.e, h.d
-	h.resolved = nil
 	host := r.Host
 	if hh, _, err := net.SplitHostPort(host); err == nil {
 		host = hh
@@ -349,6 +389,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "":
 		h.refuse(w, http.StatusNotImplemented, "upgrades and CONNECT are not supported")
+		return
+	case isGRPC(r):
+		h.grpc(w, r)
 		return
 	}
 	body, err := readBody(w, r, e.cfg.BodyLimit)
@@ -410,7 +453,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out.Header.Del("Accept-Encoding")
 	out.Body = io.NopCloser(strings.NewReader(string(body)))
 	out.ContentLength = int64(len(body))
-	resp, err := h.tr.RoundTrip(out)
+	resp, err := h.transportFor(r).RoundTrip(out)
 	if err != nil {
 		e.cfg.Log.Warn("upstream request failed", "host_sha256", hashed(d.Host))
 		h.refuse(w, http.StatusBadGateway, "upstream request failed")
@@ -418,6 +461,130 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	h.relay(w, resp)
+}
+
+// transportFor is the upstream side for r: HTTP/2 in clear for a client
+// that spoke it.
+func (h *handler) transportFor(r *http.Request) *http.Transport {
+	if h.tr2 != nil && r.ProtoMajor == 2 {
+		return h.tr2
+	}
+	return h.tr
+}
+
+// isGRPC reports whether r is a gRPC call: a stream both ways of binary
+// messages, which can't be read whole before it goes on.
+func isGRPC(r *http.Request) bool {
+	mt, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	return mt == "application/grpc" || strings.HasPrefix(mt, "application/grpc+")
+}
+
+// grpc passes a gRPC call on, only toward a host the policy lets go
+// uninspected: its messages can't be redacted. Its metadata is checked and
+// its markers put back as any request's headers; its messages are scanned
+// for known values both ways, and one cuts the call off; the response's
+// headers and trailers are redacted as any response's headers.
+func (h *handler) grpc(w http.ResponseWriter, r *http.Request) {
+	e, d := h.e, h.d
+	if r.ProtoMajor != 2 || !e.cfg.Policy.Uninspected(d.Host) {
+		h.refuse(w, http.StatusBadGateway, "gRPC can't be redacted: it goes only to hosts the policy lists as uninspected")
+		return
+	}
+	out := r.Clone(r.Context())
+	out.RequestURI = ""
+	out.Trailer, out.TransferEncoding = nil, nil
+	for _, k := range hopHeaders {
+		out.Header.Del(k)
+	}
+	out.Header.Set("Te", "trailers") // a gRPC server wants it said
+	if _, blk := h.prepare(out, nil); blk != nil {
+		h.reject(w, blk)
+		return
+	}
+	out.URL.Scheme = h.scheme
+	out.URL.Host = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
+	out.Host = out.URL.Host
+	out.Body = io.NopCloser(&knownReader{h: h, r: r.Body, s: e.cfg.Engine.NewKnownScanner()})
+	out.ContentLength = -1
+	resp, err := h.transportFor(r).RoundTrip(out)
+	if err != nil {
+		e.cfg.Log.Warn("upstream request failed", "host_sha256", hashed(d.Host))
+		h.refuse(w, http.StatusBadGateway, "upstream request failed")
+		return
+	}
+	defer resp.Body.Close()
+	o := store.Origin{Source: store.SourceResponse, Ref: d.Host}
+	if !h.relayHeader(w, resp.Header, "", o) {
+		return
+	}
+	w.WriteHeader(resp.StatusCode)
+	if resp.Body == http.NoBody {
+		return // status in the headers and nothing more
+	}
+	flusher, _ := w.(http.Flusher)
+	if flusher != nil {
+		flusher.Flush()
+	}
+	s := e.cfg.Engine.NewKnownScanner()
+	chunk := make([]byte, 32<<10)
+	for {
+		n, rerr := resp.Body.Read(chunk)
+		if n > 0 {
+			if hit := s.Write(chunk[:n]); hit != nil {
+				e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(d.Host))
+				panic(http.ErrAbortHandler)
+			}
+			if _, err := w.Write(chunk[:n]); err != nil {
+				panic(http.ErrAbortHandler)
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
+	if !h.relayHeader(w, resp.Trailer, http.TrailerPrefix, o) {
+		panic(http.ErrAbortHandler)
+	}
+	if e.cfg.Store != nil {
+		if err := e.cfg.Store.Flush(); err != nil {
+			e.cfg.Log.Error("marker store flush failed", "err", err)
+		}
+	}
+}
+
+// knownReader reads a body that goes on as it comes, scanned for known
+// values: a piece that holds one, or the end of one, is not read on and
+// ends the body in an error.
+type knownReader struct {
+	h *handler
+	r io.Reader
+	s *detect.KnownScanner
+}
+
+func (k *knownReader) Read(p []byte) (int, error) {
+	n, err := k.r.Read(p)
+	if hit := k.s.Write(p[:n]); hit != nil {
+		k.h.knownOut(hit)
+		return 0, errKnownValue
+	}
+	return n, err
+}
+
+// knownOut records a known value found in a stream on its way out.
+func (h *handler) knownOut(hit *detect.KnownHit) {
+	e := h.e
+	e.cfg.Log.Warn("known value in a stream to a service", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(h.d.Host))
+	if e.cfg.Strict {
+		e.cfg.Alarms.Raise(alarm.Event{Face: "egress", Kind: "known value in clear in a stream to a service", MarkerID: hit.ID,
+			Type: string(hit.Type), Dest: h.d.Host, Detail: "the stream was cut off"})
+	}
 }
 
 // refuse answers with an error the agent can read. The reason names a
