@@ -22,6 +22,7 @@ import (
 type projected struct {
 	t          *testing.T
 	s          *Server
+	st         *store.Store
 	real, proj string
 }
 
@@ -55,6 +56,7 @@ func newProjected(t *testing.T, tree map[string]string, prepare func(p *projecte
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.st = st
 	eng := detect.New(st, detect.Config{})
 	quiet := slog.New(slog.DiscardHandler)
 	files, err := fsproj.New(fsproj.Config{Real: p.real, Proj: p.proj, State: filepath.Join(dir, "state"), Engine: eng, Store: st,

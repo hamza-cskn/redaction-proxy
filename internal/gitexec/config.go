@@ -24,19 +24,22 @@ import (
 // ("filter.x.clean = ./tools/clean.sh", git-lfs and its .lfsconfig).
 //
 // Programs that git finds under a fixed name (hooks path, fsmonitor, pager,
-// editor, ssh, gpg, credential helper) are turned off for every command
-// instead (Server.command): no setting of a file gets past those.
+// editor, ssh, gpg, credential helper, askpass, the git protocol's proxy)
+// are turned off for every command instead (Server.command): no setting of
+// a file gets past those.
 
 // programKey is a setting that names a program under a name of the
 // configuration's own choosing, so no "-c" can turn it off beforehand.
 var programKey = regexp.MustCompile(`^(diff\.external|diff\..+\.(command|textconv)|filter\..+\.(clean|smudge|process)|merge\..+\.driver|hook\..+\.command)$`)
 
 // agentConfig says why the repository's configuration would let the agent
-// run a program in the proxy; "" if it does not.
-func (s *Server) agentConfig(ctx context.Context) (string, error) {
-	out, err := s.command(ctx, s.cfg.WorkTree, []string{"config", "--list", "--includes", "--show-origin", "-z"}).Output()
+// run a program in the proxy; "" if it does not. With it, the settings that
+// say where the remotes are (remoteKey), as "key LF value" joined by NUL.
+func (s *Server) agentConfig(ctx context.Context) (why, remotes string, err error) {
+	// Without the session: its rewrites are settings too.
+	out, err := s.command(context.WithValue(ctx, sessionKey{}, nil), s.cfg.WorkTree, []string{"config", "--list", "--includes", "--show-origin", "-z"}).Output()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	// origin NUL key LF value NUL, and no LF for a key without a value.
 	fields := strings.Split(string(out), "\x00")
@@ -49,10 +52,13 @@ func (s *Server) agentConfig(ctx context.Context) (string, error) {
 			file = s.cfg.WorkTree + "/" + file
 		}
 		key, val, _ := strings.Cut(fields[i+1], "\n")
+		if remoteKey.MatchString(key) {
+			remotes += fields[i+1] + "\x00"
+		}
 		include := key == "include.path" || strings.HasPrefix(key, "includeif.") && strings.HasSuffix(key, ".path")
 		switch {
 		case s.agentWrites(file):
-			return fmt.Sprintf("the repository's configuration includes %s, a file of the workspace", filepath.Base(file)), nil
+			return fmt.Sprintf("the repository's configuration includes %s, a file of the workspace", filepath.Base(file)), "", nil
 		case include && !strings.HasPrefix(val, "~"): // "~" is a home directory, and the proxy's git has none
 			if !filepath.IsAbs(val) {
 				// As git does: from the including file's directory, and
@@ -60,13 +66,13 @@ func (s *Server) agentConfig(ctx context.Context) (string, error) {
 				val = filepath.Dir(file) + "/" + val
 			}
 			if s.agentWrites(val) {
-				return fmt.Sprintf("the repository's configuration includes %s, a file of the workspace", filepath.Base(val)), nil
+				return fmt.Sprintf("the repository's configuration includes %s, a file of the workspace", filepath.Base(val)), "", nil
 			}
 		case programKey.MatchString(key) && val != "":
-			return fmt.Sprintf("the repository's configuration has git run a program on the workspace's files (%s)", key), nil
+			return fmt.Sprintf("the repository's configuration has git run a program on the workspace's files (%s)", key), "", nil
 		}
 	}
-	return "", nil
+	return "", remotes, nil
 }
 
 // agentWrites reports whether path is, or would be, a file the agent can
