@@ -353,6 +353,10 @@ func TestRedactEncodedText(t *testing.T) {
 		t.Errorf("inner value %q (%v), want the env file with its password as a marker", inner, err)
 	}
 	testkit.AssertNoLeak(t, res.Text+string(dec)+string(inner), "answer", token, pw)
+	// The same answer once more, its values known by now, reads the same.
+	if second, err := eng.RedactEncoded(body, ProfileDefault, o); err != nil || second.Text != res.Text {
+		t.Errorf("the same answer again: %q", second.Text)
+	}
 	again, err := eng.RedactEncoded(res.Text, ProfileDefault, o)
 	if err != nil || again.Text != res.Text {
 		t.Errorf("redacted again: %q", again.Text)
