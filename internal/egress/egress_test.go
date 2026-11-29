@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -328,6 +329,35 @@ func TestResponsesRedacted(t *testing.T) {
 		if r, _ := up.last(t); r.Host != "api.test:"+strconv.Itoa(up.port) || r.URL.Path != "/v1/x" {
 			t.Fatalf("%s: upstream saw host %q path %q", scheme, r.Host, r.URL.Path)
 		}
+	}
+}
+
+// A base64 value that holds text, such as the kubeconfig a cloud API
+// answers with, reaches the sandbox as base64 of the redacted text: the
+// client decodes it and finds the server, and the token as a marker.
+func TestResponseBase64TextStaysBase64(t *testing.T) {
+	token := testkit.Entropy(48, 43)
+	kubeconfig := "apiVersion: v1\nkind: Config\nclusters:\n- name: aks\n  cluster:\n    server: https://aks-1a2b.hcp.westeurope.azmk8s.io:443\n" +
+		"users:\n- name: clusterUser\n  user:\n    token: " + token + "\n"
+	w := newWorld(t, allowAll, nil)
+	up := w.serve(true, jsonHandler(`{"kubeconfigs":[{"name":"clusterUser","value":"`+base64.StdEncoding.EncodeToString([]byte(kubeconfig))+`"}]}`))
+	resp, body, err := w.get(endpoint("https", "api.test", up, "/credential"), nil)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	var out struct {
+		Kubeconfigs []struct{ Value string }
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil || len(out.Kubeconfigs) != 1 {
+		t.Fatalf("body %s (%v)", body, err)
+	}
+	dec, err := base64.StdEncoding.DecodeString(out.Kubeconfigs[0].Value)
+	if err != nil {
+		t.Fatalf("the value is not base64: %s", body)
+	}
+	testkit.AssertNoLeak(t, body+string(dec), "response", token)
+	if !strings.Contains(string(dec), "server: https://aks-1a2b.hcp.westeurope.azmk8s.io:443\n") || !strings.Contains(string(dec), "    token: __redacted_") {
+		t.Errorf("decoded value:\n%s", dec)
 	}
 }
 
