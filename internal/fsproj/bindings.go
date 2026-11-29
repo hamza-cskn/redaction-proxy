@@ -27,6 +27,14 @@ var (
 	kubeCredRE = regexp.MustCompile(`(?m)^\s*(?:token|client-key-data|password):[ \t]*(?:[|>][+\-0-9]*[ \t]*\n)?\s*["']?([^\s"']+(?:[ \t]*\n[ \t]+[A-Za-z0-9+/]+={0,2}[ \t]*$)*)`)
 	// docker config.json: "host": {"auth": "secret"}
 	dockerRE = regexp.MustCompile(`"([^"]+)"\s*:\s*\{\s*"auth"\s*:\s*"([^"]+)"`)
+	// AWS shared credentials, or the same names in an env file: a signing
+	// key's parts, one key per [profile] (see awsKeys).
+	awsSectionRE = regexp.MustCompile(`(?m)^[ \t]*\[[^\]\n]*\]`)
+	awsKeyRE     = regexp.MustCompile(`(?im)^[ \t]*(?:export[ \t]+)?(aws_access_key_id|aws_secret_access_key|aws_session_token)[ \t]*[=:][ \t]*["']?([^\s"'#;]+)`)
+	// kubeconfig: the cluster an exec plugin asks a token for ("aws eks
+	// get-token --cluster-name", "aws-iam-authenticator token -i"), in
+	// block or flow style.
+	eksClusterRE = regexp.MustCompile(`["']?(?:--cluster-name|--cluster-id|-i)["']?[ \t]*(?:,|\n[ \t]*-)[ \t]*["']?([^\s"',\]]+)`)
 )
 
 type binding struct{ value, host string }
@@ -120,6 +128,61 @@ func kubeBindings(text string) []binding {
 	return out
 }
 
+// awsKey is a signing key as a credential file holds it.
+type awsKey struct{ id, secret, token string }
+
+// awsKeys returns the signing keys in text, one per profile that holds a
+// key ID and a secret.
+func awsKeys(text string) []awsKey {
+	var out []awsKey
+	cuts := []int{0}
+	for _, m := range awsSectionRE.FindAllStringIndex(text, -1) {
+		cuts = append(cuts, m[0])
+	}
+	cuts = append(cuts, len(text))
+	for i := 0; i+1 < len(cuts); i++ {
+		var k awsKey
+		for _, m := range awsKeyRE.FindAllStringSubmatch(text[cuts[i]:cuts[i+1]], -1) {
+			switch strings.ToLower(m[1]) {
+			case "aws_access_key_id":
+				k.id = m[2]
+			case "aws_secret_access_key":
+				k.secret = m[2]
+			default:
+				k.token = m[2]
+			}
+		}
+		if k.id != "" && k.secret != "" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// eksClusters returns, by the host of a kubeconfig cluster's server, the
+// name of the EKS cluster its context's user asks a token for.
+func eksClusters(text string) map[string]string {
+	servers, names := map[string]string{}, map[string]string{}
+	for _, b := range kubeItems(text, "clusters") {
+		if u, err := url.Parse(kubeField(b, "server")); err == nil && u.Hostname() != "" {
+			servers[kubeField(b, "name")] = strings.ToLower(u.Hostname())
+		}
+	}
+	for _, b := range kubeItems(text, "users") {
+		if m := eksClusterRE.FindStringSubmatch(b); m != nil && strings.Contains(b, "exec:") {
+			names[kubeField(b, "name")] = m[1]
+		}
+	}
+	out := map[string]string{}
+	for _, b := range kubeItems(text, "contexts") {
+		host, name := servers[kubeField(b, "cluster")], names[kubeField(b, "user")]
+		if host != "" && name != "" {
+			out[host] = name
+		}
+	}
+	return out
+}
+
 var kubeTopRE = regexp.MustCompile(`^[A-Za-z]`)
 
 // kubeItems returns the list items under a top-level key of a kubeconfig,
@@ -161,21 +224,54 @@ func kubeField(block, key string) string {
 // redacted: only a value the detectors took for a secret is bound, so a
 // placeholder ("postgres", "password") never becomes a dictionary value.
 func (p *Projector) bind(real, text string) {
-	BindCredentials(p.cfg.Store, p.cfg.Engine, real, text)
+	bindCredentials(p.cfg.Store, p.cfg.Engine, real, text, false)
 }
 
 // BindCredentials binds the credentials in a credential file (name is its
 // path, text its real content, already redacted once) to their
 // destinations. The launcher uses it for the files it mounts.
 func BindCredentials(st *store.Store, eng *detect.Engine, name, text string) {
+	bindCredentials(st, eng, name, text, true)
+}
+
+// bindCredentials is BindCredentials for a file the user mounted or, in
+// the workspace, one the sandbox can write: that one's signing keys are
+// paired but sign only when asked, and it names no cluster.
+func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, mounted bool) {
+	// known is the marker ID of v, a known value from end to end.
+	known := func(v string) (string, bool) {
+		for _, h := range eng.KnownHits(v) {
+			if h.Start == 0 && h.End == len(v) {
+				return h.ID, true
+			}
+		}
+		return "", false
+	}
 	for _, b := range inferBindings(name, text) {
 		if b.host == "" {
 			continue
 		}
-		for _, h := range eng.KnownHits(b.value) {
-			if h.Start == 0 && h.End == len(b.value) {
-				st.Bind(h.ID, store.Binding{Host: b.host, Position: "auth", Ref: name})
+		if id, ok := known(b.value); ok {
+			st.Bind(id, store.Binding{Host: b.host, Position: "auth", Ref: name})
+		}
+	}
+	if strings.Contains(strings.ToLower(text), "aws_secret_access_key") {
+		for _, k := range awsKeys(text) {
+			p := store.KeyPair{KeyID: k.id, Ref: name, Mounted: mounted}
+			var ok bool
+			if p.Secret, ok = known(k.secret); !ok {
+				continue
 			}
+			if id, ok := known(k.id); ok {
+				p.KeyID = id
+			}
+			p.Token, _ = known(k.token)
+			st.AddKeyPair(p)
+		}
+	}
+	if mounted && strings.Contains(text, "clusters:") && strings.Contains(text, "exec:") {
+		for host, cluster := range eksClusters(text) {
+			st.SetSignedName(host, cluster)
 		}
 	}
 }
