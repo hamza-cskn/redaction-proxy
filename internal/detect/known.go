@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -493,7 +494,7 @@ func (e *Engine) MaskKnown(text string) (string, []KnownHit) {
 		return text, nil
 	}
 	masked := []byte(text)
-	ms := marker.FindAll(text)
+	ms := standin.FindAll(e.store, text)
 	for _, m := range ms {
 		for i := m.Start; i < m.End; i++ {
 			masked[i] = 0

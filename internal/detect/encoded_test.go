@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -86,8 +87,8 @@ func TestRedactEncodedLeavesTokensWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := strings.TrimSuffix(strings.TrimPrefix(res.Text, "users:\n- user:\n    token: "), "\n")
-		if m := marker.FindAll(got); len(m) != 1 || marker.Format(m[0].Type, m[0].ID) != got {
-			t.Errorf("%s: token field %q, want one marker for the whole value", name, got)
+		if m := standin.FindAll(eng.store, got); len(m) != 1 || m[0].Start != 0 || m[0].End != len(got) {
+			t.Errorf("%s: token field %q, want one marker or stand-in for the whole value", name, got)
 		}
 	}
 }

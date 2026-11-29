@@ -20,6 +20,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -450,7 +451,7 @@ func TestPathsRedactedUpstream(t *testing.T) {
 	host := "db7-prod.internal"
 	mk := r.register(host, marker.Hostname)
 	r.do("GET", "/api/fs/read/hosts/"+host+".yaml", "")
-	if last := r.srv.last(); strings.Contains(last, host) || !strings.Contains(last, mk) {
+	if last := standin.Markers(r.st, r.srv.last()); strings.Contains(last, host) || !strings.Contains(last, mk) {
 		t.Fatalf("sandbox got %s", last)
 	}
 	r.do("GET", "/api/fs/list?location%5Bdirectory%5D="+url.QueryEscape("/home/u/proj/"+host), "")

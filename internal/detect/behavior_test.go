@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -20,6 +21,7 @@ func redactFresh(t *testing.T, cfg Config, text string, p Profile) (Result, *sto
 	if err != nil {
 		t.Fatalf("Redact: %v", err)
 	}
+	res.Text = standin.Markers(st, res.Text)
 	return res, st
 }
 

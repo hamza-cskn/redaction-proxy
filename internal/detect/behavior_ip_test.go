@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -71,7 +72,7 @@ func ipProblems(t *testing.T, e *Engine, c ipCase) []string {
 	if err != nil {
 		t.Fatalf("Redact: %v", err)
 	}
-	out := ipShow(res.Text)
+	out := ipShow(standin.Markers(e.store, res.Text))
 	if c.want != nil && len(c.want) == 0 && res.Text != c.text {
 		problems = append(problems, "the text changed")
 	}

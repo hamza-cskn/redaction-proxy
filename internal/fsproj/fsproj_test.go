@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -666,5 +667,38 @@ func TestSandboxLinkNotWritten(t *testing.T) {
 	}
 	if fi, err := os.Lstat(filepath.Join(r.real, "a.txt")); err != nil || !fi.Mode().IsRegular() || r.readReal("a.txt") != "a\n" {
 		t.Fatal("a file the sandbox replaced by a link changed on the real side")
+	}
+}
+
+// An address the workspace holds is projected as its stand-in, which a
+// program parses, and comes back as the address wherever the sandbox writes
+// it. A stand-in the workspace doesn't hold (an address from a response)
+// stays a stand-in on the real disk, where it reads as a real address: the
+// user gets a notice.
+func TestStandinRoundTripAndNotice(t *testing.T) {
+	r := newRig(t, false, map[string]string{"config.yaml": "host: 10.1.2.3\nport: 5432\n", "notes.txt": "x\n"})
+	alias := strings.TrimSuffix(strings.TrimPrefix(r.readProj("config.yaml"), "host: "), "\nport: 5432\n")
+	if net.ParseIP(alias) == nil || alias == "10.1.2.3" {
+		t.Fatalf("the projection holds %q: want an address standing in", r.readProj("config.yaml"))
+	}
+	r.sandboxWrite("config.yaml", "host: "+alias+"\nport: 5433\n")
+	r.sandboxWrite("notes.txt", "db at "+alias+"\n")
+	if got := r.readReal("config.yaml") + r.readReal("notes.txt"); got != "host: 10.1.2.3\nport: 5433\ndb at 10.1.2.3\n" {
+		t.Fatalf("on disk: %q", got)
+	}
+	if n := r.events(alarm.Notice); len(n) != 0 {
+		t.Fatalf("notices for a stand-in the workspace holds: %+v", n)
+	}
+	res, err := r.eng.Redact("node 10.7.7.7 Ready", detect.ProfileDefault, store.Origin{Source: store.SourceResponse, Ref: "kube.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sandboxWrite("notes.txt", res.Text+"\n")
+	if got := r.readReal("notes.txt"); got != res.Text+"\n" {
+		t.Fatalf("notes.txt on disk: %q, want the stand-in kept", got)
+	}
+	n := r.events(alarm.Notice)
+	if len(n) != 1 || !strings.Contains(n[0].Kind, "stand-in") || n[0].Path != "notes.txt" || n[0].Type != "ip" {
+		t.Fatalf("notices: %+v", n)
 	}
 }

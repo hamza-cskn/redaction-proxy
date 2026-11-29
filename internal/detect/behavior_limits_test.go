@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -29,13 +30,14 @@ func limProse(n int) string {
 // time it took.
 func limRedact(t *testing.T, text string) (string, time.Duration) {
 	t.Helper()
-	e, _ := newEngine(t, Config{})
+	e, st := newEngine(t, Config{})
 	start := time.Now()
 	res, err := e.Redact(text, ProfileDefault, store.Origin{})
 	if err != nil {
 		t.Fatalf("Redact: %v", err)
 	}
-	return res.Text, time.Since(start)
+	took := time.Since(start)
+	return standin.Markers(st, res.Text), took
 }
 
 // limGone wants no piece of secret left after redacting text. Unlike
@@ -378,7 +380,7 @@ func limStream(t *testing.T, pieces []string) (out, restored string) {
 		t.Fatal(err)
 	}
 	b.WriteString(o)
-	restored = marker.Pattern.ReplaceAllStringFunc(b.String(), func(mk string) string {
+	restored = marker.Pattern.ReplaceAllStringFunc(standin.Markers(e.store, b.String()), func(mk string) string {
 		en, _ := e.store.Lookup(marker.FindAll(mk)[0].ID)
 		return en.Value
 	})
@@ -404,6 +406,7 @@ func TestBehaviorLimStreamSplits(t *testing.T) {
 	uni := encEach(tok, `\u%04x`)
 	inLine := limProse(60) + tok + " ok"
 	jwt := testkit.JWT(`{"alg":"HS256","typ":"JWT"}`, `{"sub":"1234567890","name":"Some Person","iat":1516239022,"scope":"read write admin"}`, testkit.Entropy(43, 9209))
+	jwtSig := jwt[strings.LastIndexByte(jwt, '.')+1:]
 	cases := []struct {
 		name string
 		text string
@@ -412,7 +415,8 @@ func TestBehaviorLimStreamSplits(t *testing.T) {
 		{"base64, hex, percent-encoding and \\u escapes", "start " + b + " mid " + hx + " and /?q=" + pct + ` s="` + uni + `" end ` + limProse(150), []string{b, hx, pct, uni}},
 		{"wrapped base64, secret inside one line", "start\n" + encWrap(encStd(inLine), 76, "\n") + "\nend " + limProse(150), []string{encPart(inLine, tok)}},
 		{"base64 × 2", "start " + limNest(tok, 2) + " end " + limProse(150), []string{limNest(tok, 2)}},
-		{"JWT between words", limProse(100) + " " + jwt + " end " + limProse(150), []string{jwt}},
+		// Of a JWT the signature goes: its stand-in keeps the header and the claims.
+		{"JWT between words", limProse(100) + " " + jwt + " end " + limProse(150), []string{jwtSig}},
 	}
 	check := func(t *testing.T, gap testkit.Gap, text string, gone []string, splits [][]string) {
 		t.Helper()

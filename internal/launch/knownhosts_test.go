@@ -15,6 +15,7 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -60,7 +61,7 @@ func TestKnownHostsCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(out)
+	got := standin.Markers(st, string(out))
 	for _, want := range []string{"git.example.com " + line1 + "\n", hashed + " " + line2 + "\n", mk + " " + line2 + "\n",
 		"@cert-authority *.example.com " + line1 + "\n"} {
 		if !strings.Contains(got, want) {

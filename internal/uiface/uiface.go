@@ -40,7 +40,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
-	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/vendor"
 )
@@ -366,8 +366,8 @@ func (f *Face) redactLeaf(s string) string {
 	if err != nil {
 		return "[redaction proxy: not sent]"
 	}
-	for _, m := range marker.FindAll(res.Text) {
-		if strings.Contains(s, marker.Format(m.Type, m.ID)) {
+	for _, m := range standin.FindAll(f.cfg.Store, res.Text) {
+		if strings.Contains(s, res.Text[m.Start:m.End]) {
 			continue // the user typed the marker itself
 		}
 		f.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "ui", Kind: "a value you typed was redacted before the sandbox",
@@ -415,7 +415,7 @@ func (f *Face) resolve(s string) string {
 	if s == "" {
 		return s
 	}
-	ms := marker.FindAll(s)
+	ms := standin.FindAll(f.cfg.Store, s)
 	masked := []byte(s)
 	for _, m := range ms {
 		for i := m.Start; i < m.End; i++ {
@@ -438,7 +438,7 @@ func (f *Face) resolve(s string) string {
 		}
 		if u := within(urls, m.Start, m.End); u != nil && !(m.Start == u.hostStart && m.End == u.hostEnd) {
 			host := s[u.hostStart:u.hostEnd]
-			if hm := marker.FindAll(host); len(hm) == 1 && hm[0].Start == 0 && hm[0].End == len(host) {
+			if hm := standin.FindAll(f.cfg.Store, host); len(hm) == 1 && hm[0].Start == 0 && hm[0].End == len(host) {
 				if he, ok := f.cfg.Store.InScope(hm[0].ID); ok {
 					host = he.Value
 				}
@@ -596,7 +596,7 @@ func (f *Face) event(st *streams, raw []byte) ([]byte, bool) {
 		// in the TUI: a guess, alarmed as on any other path.
 		walk(obj, "", func(_, s string) string {
 			b := []byte(s)
-			for _, m := range marker.FindAll(s) {
+			for _, m := range standin.FindAll(f.cfg.Store, s) {
 				for i := m.Start; i < m.End; i++ {
 					b[i] = 0
 				}
@@ -653,7 +653,7 @@ func (f *Face) scanStream(st *streams, key, chunk string) string {
 		ctx = ctx[len(ctx)-256:]
 	}
 	masked := []byte(ctx + chunk)
-	for _, m := range marker.FindAll(ctx + chunk) {
+	for _, m := range standin.FindAll(f.cfg.Store, ctx+chunk) {
 		for i := m.Start; i < m.End; i++ {
 			masked[i] = 0
 		}

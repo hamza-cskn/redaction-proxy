@@ -1,0 +1,186 @@
+package standin
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
+)
+
+func open(t *testing.T, path string) *store.Store {
+	t.Helper()
+	st, err := store.Open(path, []byte(strings.Repeat("k", 32)), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// register registers value and returns its marker ID and its stand-in.
+func register(t *testing.T, st *store.Store, value string, typ marker.Type) (string, string) {
+	t.Helper()
+	mk, err := st.Register(value, typ, store.Origin{Source: store.SourceFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := marker.FindAll(mk)[0].ID
+	a, ok := For(st, id, typ, value, func(p string) (string, bool) {
+		return strings.ReplaceAll(p, "alice@corp.example", "__redacted_email_0123456789abcdef0123456789abcdef__"), true
+	})
+	if !ok {
+		t.Fatalf("no stand-in for a %s", typ)
+	}
+	return id, a
+}
+
+// An address's stand-in is an address of its family in the range kept for
+// stand-ins, and a prefix length or a zone stays.
+func TestAddressParses(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "s"))
+	for _, v := range []string{"10.1.2.3", "172.16.0.9/12", "10.4.0.0/16", "10.4.8.0/24", "fd00::17", "fe80::1%eth0", "fd00:1:2::/48"} {
+		_, a := register(t, st, v, marker.IP)
+		addr, suffix := a, ""
+		if i := strings.IndexAny(a, "%/"); i >= 0 {
+			addr, suffix = a[:i], a[i:]
+		}
+		ip := net.ParseIP(addr)
+		if ip == nil {
+			t.Fatalf("%s: stand-in %q is no address", v, a)
+		}
+		real := netip.MustParseAddr(strings.FieldsFunc(v, func(r rune) bool { return r == '%' || r == '/' })[0])
+		got := netip.MustParseAddr(addr)
+		if got.Is4() != real.Is4() || !IPv4.Contains(got) && !IPv6.Contains(got) {
+			t.Errorf("%s: stand-in %q is outside the stand-in ranges or of the other family", v, a)
+		}
+		if want := v[len(real.String()):]; suffix != want {
+			t.Errorf("%s: stand-in %q keeps %q, want %q", v, a, suffix, want)
+		}
+		if i := strings.IndexByte(a, '/'); i >= 0 {
+			if _, _, err := net.ParseCIDR(a[:strings.IndexAny(a, "%/")] + a[i:]); err != nil {
+				t.Errorf("%s: stand-in %q: %v", v, a, err)
+			}
+		}
+	}
+	// A network stays one: its host bits are zero.
+	for _, v := range []string{"10.4.8.0/24", "fd00:1:2::/48"} {
+		a, _ := st.Alias(markerID(t, st, v))
+		if p := netip.MustParsePrefix(a); p.Masked() != p {
+			t.Errorf("%s: stand-in %q is no network", v, a)
+		}
+	}
+}
+
+func markerID(t *testing.T, st *store.Store, value string) string {
+	t.Helper()
+	mk, err := st.Register(value, marker.IP, store.Origin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return marker.FindAll(mk)[0].ID
+}
+
+// The pattern java.net.URI and the JDK's host name checks accept: labels of
+// letters, digits and hyphens, the last one not starting with a digit.
+var javaHost = regexp.MustCompile(`^(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]*[a-zA-Z0-9])?\.)*[a-zA-Z](?:[a-zA-Z0-9\-]*[a-zA-Z0-9])?$`)
+
+func TestHostnameValidates(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "s"))
+	_, a := register(t, st, "db-1.prod.corp.internal", marker.Hostname)
+	if !javaHost.MatchString(a) || len(a) > 253 || !strings.HasSuffix(a, HostSuffix) || strings.Count(a, ".") != strings.Count(HostSuffix, ".") {
+		t.Fatalf("stand-in %q is not one label under %s that validates as a host name", a, HostSuffix)
+	}
+	if strings.Contains(a, "db-1") || strings.Contains(a, "corp") {
+		t.Fatalf("stand-in %q shows the name", a)
+	}
+	if _, ok := For(st, "0123456789abcdef0123456789abcdef", marker.Hostname, "not a host/name", nil); ok {
+		t.Error("a stand-in for a value that is no host name")
+	}
+}
+
+func b64(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+
+// A JWT's stand-in decodes as a JWT: the header as it was, a JSON payload
+// whose claims stay but for the values redacted in it, and a signature of
+// the same length that is not the real one.
+func TestJWTDecodes(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "s"))
+	sig := strings.Repeat("s", 43)
+	real := b64(`{"alg":"HS256","typ":"JWT"}`) + "." + b64(`{"sub":"alice@corp.example","aud":"api","exp":1900000000}`) + "." + sig
+	_, a := register(t, st, real, marker.JWT)
+	parts := strings.Split(a, ".")
+	if len(parts) != 3 || parts[0] != strings.Split(real, ".")[0] {
+		t.Fatalf("stand-in %q: want three parts and the real header", a)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatalf("payload %q: %v", payload, err)
+	}
+	if claims["aud"] != "api" || claims["exp"] != float64(1900000000) || strings.Contains(string(payload), "alice") {
+		t.Errorf("payload %q: want aud and exp kept and sub redacted", payload)
+	}
+	if got, err := base64.RawURLEncoding.DecodeString(parts[2]); err != nil || len(parts[2]) != len(sig) || parts[2] == sig {
+		t.Errorf("signature %q (%d bytes, %v): want the real one's length, not the real one", parts[2], len(got), err)
+	}
+	// What is no signed JWT with a JSON payload keeps its marker.
+	for _, v := range []string{"eyJhbGciOiJub25lIn0.e30.", b64(`{"alg":"dir"}`) + ".a.b.c.d", b64(`{"alg":"HS256"}`) + ".bm90IGpzb24." + sig} {
+		mk, _ := st.Register(v, marker.JWT, store.Origin{})
+		if _, ok := For(st, marker.FindAll(mk)[0].ID, marker.JWT, v, func(p string) (string, bool) { return p, true }); ok {
+			t.Errorf("a stand-in for %q", v)
+		}
+	}
+}
+
+// A stand-in is found as its marker wherever it is written, survives a
+// reload, and a password has none.
+func TestFindAll(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s")
+	st := open(t, path)
+	ipID, ip := register(t, st, "10.1.2.3", marker.IP)
+	netID, cidr := register(t, st, "10.9.0.0/24", marker.IP)
+	v6ID, v6 := register(t, st, "fd00::17", marker.IP)
+	hostID, host := register(t, st, "db.corp.internal", marker.Hostname)
+	jwtID, jwt := register(t, st, b64(`{"alg":"HS256"}`)+"."+b64(`{"aud":"api"}`)+"."+strings.Repeat("s", 43), marker.JWT)
+	mk, _ := st.Register("hunter2-Password", marker.Password, store.Origin{})
+	pwID := marker.FindAll(mk)[0].ID
+	if _, ok := For(st, pwID, marker.Password, "hunter2-Password", nil); ok {
+		t.Fatal("a stand-in for a password")
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	st = open(t, path)
+	text := "server: https://" + ip + ":6443 allow " + cidr + " and [" + v6 + "]:53, " + ip + "/16 jdbc://" + strings.ToUpper(host) +
+		"/x Bearer " + jwt + " " + mk + " 198.19.0.1 " + ip + "9 1." + ip + " " + ip + ".7 h0000000000000000" + HostSuffix
+	var got []string
+	for _, m := range FindAll(st, text) {
+		got = append(got, string(m.Type)+" "+m.ID+" "+text[m.Start:m.End])
+	}
+	want := []string{"ip " + ipID + " " + ip, "ip " + netID + " " + cidr, "ip " + v6ID + " " + v6, "ip " + ipID + " " + ip,
+		"hostname " + hostID + " " + strings.ToUpper(host), "jwt " + jwtID + " " + jwt, "password " + pwID + " " + mk}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("found:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// The same value keeps its stand-in; two values never share one.
+	if again, _ := For(st, ipID, marker.IP, "10.1.2.3", nil); again != ip {
+		t.Errorf("stand-in changed: %q, then %q", ip, again)
+	}
+	seen := map[string]bool{}
+	for i := 0; i < 2000; i++ {
+		_, a := register(t, st, netip.AddrFrom4([4]byte{10, 7, byte(i >> 8), byte(i)}).String(), marker.IP)
+		if seen[a] {
+			t.Fatalf("stand-in %q given twice", a)
+		}
+		seen[a] = true
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -70,7 +71,7 @@ func TestLegacyDeclaredTextsAndAllTypes(t *testing.T) {
 		}
 	}
 	for _, typ := range []string{"token", "jwt", "privatekey", "password", "ip", "declared"} {
-		if !strings.Contains(res.Text, "__redacted_"+typ+"_") {
+		if !strings.Contains(standin.Markers(e.store, res.Text), "__redacted_"+typ+"_") {
 			t.Errorf("no %s marker in %q", typ, res.Text)
 		}
 	}
