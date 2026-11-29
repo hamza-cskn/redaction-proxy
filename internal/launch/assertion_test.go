@@ -16,8 +16,9 @@ import (
 )
 
 // A mounted service account's JSON and a mounted key of its own (a GitHub
-// App's) reach the sandbox with a stand-in key a program signs with, and
-// their values are bound, for signing, to the host each file is for. The
+// App's) reach the sandbox with a stand-in key a program signs with. The
+// service account's values are bound, for signing, to the host its file
+// names; the key of its own is bound to none, so the user is asked. The
 // key of a client certificate's pair is no such key.
 func TestScrubAllSigningKeys(t *testing.T) {
 	state, dir := t.TempDir(), t.TempDir()
@@ -83,7 +84,7 @@ func TestScrubAllSigningKeys(t *testing.T) {
 	}
 	p8, _ = x509.MarshalPKCS8PrivateKey(app)
 	testkit.AssertNoKeyMaterial(t, copyOf("app.pem"), "the sandbox's app key", x509.MarshalPKCS1PrivateKey(app), p8, app.D.Bytes())
-	if h := signs(appPEM); !standinKey(copyOf("app.pem")) || len(h) != 1 || h[0] != "api.github.com" {
+	if h := signs(appPEM); !standinKey(copyOf("app.pem")) || len(h) != 0 {
 		t.Errorf("the app's key signs for %v; the sandbox has\n%s", h, copyOf("app.pem"))
 	}
 	if h := signs(keyPEM); len(h) != 0 {

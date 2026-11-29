@@ -164,9 +164,9 @@ func TestServiceAccountAssertion(t *testing.T) {
 	}
 }
 
-// A GitHub App's key, a PEM file of its own: the JWT goes as a bearer
-// token. A key no mounted file binds to the host (a workspace file's)
-// signs only once the user approved it for that host.
+// A JWT as a bearer token. A key bound to the host for signing signs
+// unasked; one no mounted file binds to the host (a GitHub App's key file,
+// a workspace file's) signs only once the user approved it for that host.
 func TestBearerAssertion(t *testing.T) {
 	w := strictKubeWorld(t, nil)
 	real, realPEM := rsaPEM(t)
@@ -211,22 +211,25 @@ func TestBearerAssertion(t *testing.T) {
 	}
 }
 
-func TestSigningHosts(t *testing.T) {
+func TestSigningKey(t *testing.T) {
 	_, keyPEM := rsaPEM(t)
 	sa := func(typ, uri string) string {
 		b, _ := json.Marshal(map[string]string{"type": typ, "private_key": keyPEM, "token_uri": uri})
 		return string(b)
 	}
-	for _, c := range []struct{ name, file, want string }{
-		{"service account", sa("service_account", "https://oauth2.googleapis.com/token"), "oauth2.googleapis.com"},
-		{"another kind of JSON", sa("authorized_user", "https://oauth2.googleapis.com/token"), ""},
-		{"token endpoint without TLS", sa("service_account", "http://oauth2.googleapis.com/token"), ""},
-		{"a key alone", keyPEM, "api.github.com"},
-		{"a key and more", keyPEM + keyPEM, ""},
-		{"no key", "token: abc\n", ""},
+	for _, c := range []struct {
+		name, file, hosts string
+		ok                bool
+	}{
+		{"service account", sa("service_account", "https://oauth2.googleapis.com/token"), "oauth2.googleapis.com", true},
+		{"another kind of JSON", sa("authorized_user", "https://oauth2.googleapis.com/token"), "", false},
+		{"token endpoint without TLS", sa("service_account", "http://oauth2.googleapis.com/token"), "", false},
+		{"a key alone: no host, whoever it is for", keyPEM, "", true},
+		{"a key and more", keyPEM + keyPEM, "", false},
+		{"no key", "token: abc\n", "", false},
 	} {
-		if got := strings.Join(SigningHosts([]byte(c.file)), ","); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		if hosts, ok := SigningKey([]byte(c.file)); strings.Join(hosts, ",") != c.hosts || ok != c.ok {
+			t.Errorf("%s: %q %v, want %q %v", c.name, hosts, ok, c.hosts, c.ok)
 		}
 	}
 	// A provider's hosts go together; no other host does.
