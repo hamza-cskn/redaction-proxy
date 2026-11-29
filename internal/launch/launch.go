@@ -693,6 +693,21 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 			}
 			st.AddStandin(sd)
 		}
+		// A key that signs assertions (a service account's, a GitHub App's)
+		// goes as a stand-in the sandbox signs with; the proxy signs again
+		// with the real key, unasked toward the hosts this file is for, and
+		// puts the file's other values back in what it signs.
+		if hosts := egress.SigningHosts(real); len(hosts) > 0 && len(placed) == 0 {
+			for _, m := range marker.FindAll(string(b)) {
+				for _, h := range hosts {
+					st.Bind(m.ID, store.Binding{Host: h, Position: egress.PosSign.String(), Ref: target})
+				}
+			}
+			if text, err = standins.Data(string(b)); err != nil {
+				return sc, err
+			}
+			b = []byte(text)
+		}
 		if isKubeconfig(real) {
 			var cas []string
 			var dropped int
