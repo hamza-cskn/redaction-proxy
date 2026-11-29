@@ -16,6 +16,10 @@ try:
     certs = t.certs(HOSTS)
     shutil.copytree(HERE + '/ws/k8s', t.ws + '/k8s')
     write(t.ws + '/k8s-secret/secret.yaml', 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: default\ntype: Opaque\nstringData:\n  password: %s\n' % S['DBPASS'])
+    # A certificate and its key in the workspace: the sandbox gets a stand-in pair, data only.
+    os.makedirs(t.ws + '/tls')
+    run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', t.ws + '/tls/tls.key', '-out', t.ws + '/tls/tls.crt', '-days', '2', '-subj', '/CN=web.corp.test')
+    os.chmod(t.ws + '/tls/tls.key', 0o644)
     ca = base64.b64encode(open(certs + '/ca.pem', 'rb').read()).decode()
     write(t.path('creds/kubeconfig'), 'apiVersion: v1\nkind: Config\nclusters:\n- name: fake\n  cluster:\n    server: https://k8s.test:6443\n    certificate-authority-data: %s\n'
           'users:\n- name: agent\n  user:\n    token: %s\ncontexts:\n- name: fake\n  context:\n    cluster: fake\n    user: agent\n    namespace: default\ncurrent-context: fake\n' % (ca, S['K8S_TOKEN']))
@@ -92,6 +96,28 @@ try:
     t.check('the fake API got the real literal', '"password": "%s"' % b64(S['REGPASS']) in t.logs('fakekube').replace('":"', '": "'), t.logs('fakekube')[-1500:])
     rc, out = t.sb('kubectl create configmap cm --from-literal=k="$REG_PASSWORD"')
     t.check('a marker in another protobuf body is refused with what to do', 'kubectl apply' in out, out)
+
+    # 104, 105: openssl reads the workspace pair, and certificate and key still match.
+    rc, out = t.sb('cd /workspace/tls && openssl x509 -noout -text -in tls.crt >/dev/null && openssl rsa -noout -check -in tls.key >/dev/null && '
+                   'openssl x509 -noout -modulus -in tls.crt && openssl rsa -noout -modulus -in tls.key')
+    mods = [l for l in out.splitlines() if l.startswith('Modulus=')]
+    t.check('openssl reads the workspace certificate and key, and their moduli match', rc == 0 and len(mods) == 2 and mods[0] == mods[1], out)
+    real = run('openssl', 'x509', '-noout', '-modulus', '-in', t.ws + '/tls/tls.crt').stdout.strip()
+    t.check('the sandbox holds a stand-in, not the real pair', len(mods) == 2 and real not in mods, out)
+    # 26: kubectl create secret tls sends the stand-ins; the cluster gets the real pair once each is approved.
+    cmd = 'cd /workspace/tls && kubectl create secret tls web --cert=tls.crt --key=tls.key'
+    rc, out = t.sb(cmd)
+    t.check('kubectl create secret tls is refused before the approval', rc != 0 and 'created' not in out, out)
+    n = 0
+    for _ in range(3):
+        n += t.approve('k8s.test', wait=5)
+        rc, out = t.sb(cmd)
+        if 'created' in out:
+            break
+    t.check('kubectl create secret tls after the approval of certificate and key', 'created' in out and n == 2, out)
+    fl = t.logs('fakekube')
+    t.check('the fake API got the real certificate and key', all(b64(open(t.ws + '/tls/' + f).read()) in fl for f in ('tls.crt', 'tls.key')), fl[-1500:])
+    t.check('the real files are as they were', run('openssl', 'x509', '-noout', '-modulus', '-in', t.ws + '/tls/tls.crt').stdout.strip() == real)
     sys.exit(t.finish())
 finally:
     t.down()
