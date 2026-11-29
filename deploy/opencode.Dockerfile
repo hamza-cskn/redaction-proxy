@@ -43,26 +43,23 @@ RUN set -e; \
     esac; \
     curl -fsSL --http1.1 --retry 5 --retry-all-errors -o kubectl "https://dl.k8s.io/release/v1.37.2/bin/linux/$arch/kubectl"; \
     echo "$sum  kubectl" | sha256sum -c -; chmod 755 kubectl
-# TODO(pin): the SHA-256 sums of helm, gh and the AWS CLI are not filled in:
-# they have to be read from the publishers (get.helm.sh/<file>.sha256sum;
-# gh's release checksums.txt; for the AWS CLI, which publishes a PGP
-# signature and no hash, the hash of a zip whose signature was verified, and
-# a version that exists). Until then the tool is skipped.
+# helm: get.helm.sh/<file>.sha256sum; gh: the release's checksums.txt.
+# TODO(pin): the AWS CLI publishes a PGP signature and no hash, so its hash
+# is that of a zip whose signature was verified, for a version that exists.
+# Until then it is skipped.
 RUN set -e; mkdir -p tools; \
     case "$TARGETARCH" in \
-      amd64|"") arch=amd64; sum=TODO ;; \
-      arm64) arch=arm64; sum=TODO ;; \
+      amd64|"") arch=amd64; sum=9adafecab4d406853bba163a70e9f104f47dbbf65ce24b7653bae7e36150bcb6 ;; \
+      arm64) arch=arm64; sum=78803142087a0069fa4b50d3f32a84d3ef25c14d1ee8a40fbccf86a6216d2f36 ;; \
     esac; \
-    if [ "$sum" = TODO ]; then echo "helm: NOT INSTALLED, its SHA-256 is not pinned yet"; exit 0; fi; \
     curl -fsSL --http1.1 --retry 5 --retry-all-errors -o helm.tgz "https://get.helm.sh/helm-v4.2.2-linux-$arch.tar.gz"; \
     echo "$sum  helm.tgz" | sha256sum -c -; \
     tar xzf helm.tgz; mv "linux-$arch/helm" tools/helm; chmod 755 tools/helm
 RUN set -e; \
     case "$TARGETARCH" in \
-      amd64|"") arch=amd64; sum=TODO ;; \
-      arm64) arch=arm64; sum=TODO ;; \
+      amd64|"") arch=amd64; sum=25d1e4729e8808c9ed3d613e96ebd3f3e44446f2d368c89d878a71a36ddb3d8c ;; \
+      arm64) arch=arm64; sum=d41e0b3b6218e5741c8bb4db39b16e53a59e0e06299a8489bd38f623ef7ebaae ;; \
     esac; \
-    if [ "$sum" = TODO ]; then echo "gh: NOT INSTALLED, its SHA-256 is not pinned yet"; exit 0; fi; \
     curl -fsSL --http1.1 --retry 5 --retry-all-errors -o gh.tgz "https://github.com/cli/cli/releases/download/v2.95.0/gh_2.95.0_linux_$arch.tar.gz"; \
     echo "$sum  gh.tgz" | sha256sum -c -; \
     tar xzf gh.tgz; mv "gh_2.95.0_linux_$arch/bin/gh" tools/gh; chmod 755 tools/gh
