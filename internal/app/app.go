@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/console"
@@ -197,8 +199,8 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	var host, git *http.Server
 	var gerr error
+	var gw *gateway.Gateway
 	if ls.Gateway != nil {
-		var gw *gateway.Gateway
 		if gw, gerr = startGateway(cfg, st, eng, names, bus, known); gerr == nil {
 			go func() { errc <- gw.Serve(ls.Gateway) }()
 			cfg.Log.Info("gateway listening", "addr", ls.Gateway.Addr().String(), "mode", string(cfg.Policy.Mode))
@@ -218,8 +220,23 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		}
 		if ls.Git != nil {
 			gc := *cfg.Git
-			gc.Sync, gc.Log = files.Sync, cfg.Log
-			git = &http.Server{Handler: gitexec.New(gc, eng), ReadHeaderTimeout: 10 * time.Second}
+			gc.Sync, gc.Log, gc.Store = files.Sync, cfg.Log, st
+			if gw != nil {
+				// Its remotes are reached as the sandbox's destinations are:
+				// hosts of the allowlist, through the gateway's connection.
+				gc.Allowed, gc.Roots = cfg.Policy.Allowed, cfg.UpstreamRoots
+				gc.Dial = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+					return gw.DialDestination(ctx, gateway.Destination{Host: host, Port: port})
+				}
+				for _, k := range cfg.SSHKeys { // the ssh-agent's keys; sshagent.New has parsed them
+					if signer, err := ssh.ParsePrivateKey(k.PEM); err == nil {
+						gc.SSHKeys = append(gc.SSHKeys, signer)
+					}
+				}
+			}
+			gitSrv := gitexec.New(gc, eng)
+			defer gitSrv.Close()
+			git = &http.Server{Handler: gitSrv, ReadHeaderTimeout: 10 * time.Second}
 			go func() { errc <- git.Serve(ls.Git) }()
 			cfg.Log.Info("git endpoint listening", "addr", ls.Git.Addr().String())
 		}

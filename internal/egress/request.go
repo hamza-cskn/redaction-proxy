@@ -41,6 +41,7 @@ type part struct {
 	pos  Position
 	text string
 	esc  escaping
+	form bool               // a form body: its OAuth fields take what the host issued (rules.oauth)
 	set  func(string) error // writes the rewritten text back
 }
 
@@ -57,14 +58,24 @@ type blocked struct {
 // and its body) and de-redacts its markers in place (§6). It returns the
 // body to send, or why the request is blocked.
 func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
+	// A request signed with a key's marker is checked as it came, before
+	// anything of it changes, and signed with the key as it leaves.
+	signed, body, blk := h.sigV4Open(out, body)
+	if blk != nil {
+		return nil, blk
+	}
 	if h.e.cfg.Strict {
 		jsonOnly(out.Header)
 	}
-	body, blk := h.kubeProtobuf(out, body)
+	body, blk = h.kubeProtobuf(out, body)
 	if blk != nil {
 		return nil, blk
 	}
 	body = h.standinMarkers(out, body)
+	body, assertions, blk := h.signAssertions(out, body)
+	if blk != nil {
+		return nil, blk
+	}
 	var parts []*part
 	parts = append(parts,
 		&part{pos: PosURL, text: out.URL.EscapedPath(), esc: escPath, set: func(s string) error {
@@ -108,7 +119,7 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 			parts = append(parts, &part{pos: PosHeader, text: k, esc: escNone, set: func(string) error { return errors.New("header name") }})
 		}
 	}
-	parts = append(parts, &part{pos: PosBody, text: string(body), esc: bodyEscaping(out.Header.Get("Content-Type"), body),
+	parts = append(parts, &part{pos: PosBody, text: string(body), esc: bodyEscaping(out.Header.Get("Content-Type"), body), form: isForm(out.Header),
 		set: func(s string) error { body = []byte(s); return nil }})
 
 	// Real values first, on the request as the client wrote it. Strict: the
@@ -144,6 +155,13 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 			if err := p.set(s); err != nil {
 				return nil, &blocked{reason: "the request could not be rewritten"}
 			}
+		}
+	}
+	// Assertions are placed first: a SigV4 signature covers the final body.
+	body = placeAssertions(out, body, assertions)
+	if signed != nil {
+		if blk := h.sigV4Close(out, body, signed); blk != nil {
+			return nil, blk
 		}
 	}
 	return body, nil
@@ -185,7 +203,7 @@ func basicCredentials(k, v string) (string, bool) {
 func bodyEscaping(contentType string, body []byte) escaping {
 	mt, _, _ := mime.ParseMediaType(contentType)
 	switch {
-	case mt == "application/json" || strings.HasSuffix(mt, "+json"):
+	case mt == "application/json" || strings.HasSuffix(mt, "+json") || strings.HasPrefix(mt, "application/x-amz-json-"):
 		return escJSON
 	case mt == "application/x-www-form-urlencoded":
 		return escQuery
@@ -228,6 +246,10 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 	if len(ms) == 0 {
 		return text, nil
 	}
+	var oauth [][2]int
+	if p.form {
+		oauth = formSpans(text, oauthFields)
+	}
 	var b strings.Builder
 	last := 0
 	for _, m := range ms {
@@ -240,6 +262,9 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 			return "", &blocked{reason: "marker not issued in this container"}
 		}
 		v := h.rules.marker(e, h.d.Host, p.pos)
+		if slices.ContainsFunc(oauth, func(s [2]int) bool { return s[0] <= m.Start && m.End <= s[1] }) {
+			v = h.rules.oauth(e, h.d.Host)
+		}
 		h.logDecision("marker in request", m.ID, e.Type, p.pos, v)
 		if !v.allow {
 			return "", &blocked{reason: v.reason, queue: v.queue, id: m.ID, pos: p.pos}
@@ -257,6 +282,28 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 	}
 	b.WriteString(text[last:])
 	return b.String(), nil
+}
+
+// isForm reports whether a request's body is a form (OAuth's requests are).
+func isForm(hdr http.Header) bool {
+	mt, _, _ := mime.ParseMediaType(hdr.Get("Content-Type"))
+	return mt == "application/x-www-form-urlencoded"
+}
+
+// formSpans returns where the values of the fields named in names stand in
+// form, a form body.
+func formSpans(form string, names map[string]bool) [][2]int {
+	var spans [][2]int
+	off := 0
+	for _, kv := range strings.Split(form, "&") {
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			if k, err := url.QueryUnescape(kv[:i]); err == nil && names[k] {
+				spans = append(spans, [2]int{off + i + 1, off + len(kv)})
+			}
+		}
+		off += len(kv) + 1
+	}
+	return spans
 }
 
 // learnedInURL reports whether e's value was taken out of a URL by a rule

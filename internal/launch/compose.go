@@ -60,6 +60,9 @@ type Project struct {
 	// commit as GitUserName.
 	Git                       bool
 	GitUserName, GitUserEmail string
+	// GitKnownHosts is the host path of the user's known_hosts file
+	// (optional): the proxy's git checks an SSH remote's key against it.
+	GitKnownHosts string
 }
 
 // Fixed in-container layout.
@@ -282,6 +285,11 @@ func (p Project) Compose() ([]byte, error) {
 		proxy.Command = append(proxy.Command, fmt.Sprintf("-git-listen=:%d", gitPort), "-git-worktree="+workspaceDir,
 			"-git-user-name="+p.GitUserName, "-git-user-email="+p.GitUserEmail)
 		env[gitexec.URLEnv], env[gitexec.WorkTreeEnv] = fmt.Sprintf("http://%s:%d", ServiceAddr, gitPort), workspaceDir
+		if p.GitKnownHosts != "" {
+			secrets["git_known_hosts"] = secret{File: p.GitKnownHosts}
+			proxy.Secrets = append(proxy.Secrets, secretRef{"git_known_hosts", "git_known_hosts"})
+			proxy.Command = append(proxy.Command, "-git-known-hosts=/run/secrets/git_known_hosts")
+		}
 	}
 	volumes := map[string]struct{}{"projection": {}, "home": {}}
 	var sandboxSSH []mount

@@ -44,6 +44,11 @@ func TestCheckAllows(t *testing.T) {
 		"rev-parse HEAD", "rev-parse --abbrev-ref HEAD", "rev-parse --show-toplevel", "rev-parse --is-inside-work-tree",
 		"ls-files", "ls-files --others --exclude-standard", "merge-base main HEAD",
 		"remote", "remote -v", "remote get-url origin",
+		"fetch", "fetch origin", "fetch --all --prune", "fetch origin main --depth 1", "fetch --depth=1 origin", "fetch --tags upstream",
+		"pull", "pull --rebase", "pull --ff-only origin main", "push", "push origin main", "push -u origin feature",
+		"push --force-with-lease origin feature", "push origin --delete old", "push origin HEAD:refs/heads/x", "push --tags",
+		"ls-remote --heads origin", "clone https://example.com/org/x.git", "clone https://example.com/org/x.git vendor/x",
+		"clone --depth 1 -b main git@example.com:org/x.git", "clone ssh://git@example.com:2222/org/x.git x",
 		"config --get user.name", "config user.email", "config --list", "version", "--version",
 	} {
 		if _, err := Check(strings.Fields(line)); err != nil {
@@ -108,7 +113,13 @@ func TestCheckRefuses(t *testing.T) {
 		// Formats that print a value in pieces.
 		"log --format=%<(21,trunc)%s", "log --pretty=format:%>(5,ltrunc)%an", "show --format=%<|(30)%b", "branch --format=%<(8)x",
 		// Remotes and other repositories.
-		"push", "push origin main", "fetch", "pull", "clone https://example.com/x", "ls-remote origin",
+		"push https://example.com/x main", "push ../x", "fetch file:///x", "pull git@example.com:x main", "ls-remote",
+		"ls-remote https://example.com/x", "clone", "clone file:///x", "clone ../x", "clone /x y", "clone ext::sh x",
+		"clone git://example.com/x", "clone -u sh https://example.com/x", "clone --upload-pack=sh https://example.com/x",
+		"clone --template=/x https://example.com/x", "clone -c core.x=y https://example.com/x", "clone https://example.com/x ../y",
+		"clone --recurse-submodules https://example.com/x", "fetch --upload-pack=sh origin", "push --receive-pack=sh origin",
+		"push --exec=sh origin", "push --repo=https://example.com/x", "push --mirror origin", "fetch --recurse-submodules origin",
+		"pull --recurse-submodules", "push --signed origin", "fetch --multiple a b --upload-pack sh",
 		"remote add x https://example.com", "remote set-url origin x", "remote show origin", "remote update",
 		"init", "gc", "update-ref HEAD abc", "symbolic-ref HEAD refs/heads/x", "symbolic-ref -d HEAD",
 		"branch -u origin/main", "branch --edit-description", "notes add", "replace a b", "fsck", "",

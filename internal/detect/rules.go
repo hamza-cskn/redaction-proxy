@@ -394,6 +394,10 @@ var benignEnv = map[string]bool{
 	"COLORTERM": true, "TERM_PROGRAM": true, "TMPDIR": true, "XDG_RUNTIME_DIR": true,
 }
 
+// kubeAPIVersionRE is a Kubernetes API version, "group/version": what a
+// kubeconfig's exec plugin is named with, which kubectl must read.
+var kubeAPIVersionRE = re(`^[a-z0-9]+(?:[.-][a-z0-9]+)*/v[0-9]+(?:(?:alpha|beta)[0-9]+)?$`)
+
 // secretHeavy is the stricter rule set for output of secret-heavy sources
 // (D-72): env-style lines with a secret-like key or a random-looking value,
 // and base64 values in YAML (kubectl get secret -o yaml).
@@ -406,7 +410,7 @@ func secretHeavy(text string) []Finding {
 		// A registered marker is masked with NUL bytes: the value is
 		// judged without it, and the finding is cut around it.
 		bare := unmasked(v)
-		if len(bare) < 4 || isPlaceholder(bare) || benignEnv[strings.ToUpper(key)] {
+		if len(bare) < 4 || isPlaceholder(bare) || benignEnv[strings.ToUpper(key)] || key == "apiVersion" && kubeAPIVersionRE.MatchString(v) {
 			continue
 		}
 		t, ok := keyType(key)

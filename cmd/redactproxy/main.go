@@ -182,6 +182,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	gitWorkTree := fs.String("git-worktree", "", "the path the sandbox knows the workspace by")
 	gitName := fs.String("git-user-name", "", "committer name for the sandbox's commits")
 	gitEmail := fs.String("git-user-email", "", "committer email for the sandbox's commits")
+	gitKnownHosts := fs.String("git-known-hosts", "", "a known_hosts file with the host keys of the repository's SSH remotes")
 	fs.Var(&vendorUps, "vendor-upstream", "id=URL: a vendor's base URL in place of the built-in one (repeatable; tests)")
 	fs.Var(&kubeHosts, "kube-api-host", "a Kubernetes API server of a mounted kubeconfig, whose watches stream event by event (repeatable; the launcher sets it)")
 	fs.Var(&sshKeyFiles, "ssh-key-file", "an unencrypted SSH private key the ssh-agent socket signs with (repeatable)")
@@ -273,7 +274,8 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		if *realDir == "" || *gitWorkTree == "" {
 			return app.Config{}, addrs{}, errors.New("-git-listen needs -workspace-real and -git-worktree")
 		}
-		cfg.Git = &gitexec.Config{WorkTree: *realDir, Sandbox: *gitWorkTree, UserName: *gitName, UserEmail: *gitEmail}
+		cfg.Git = &gitexec.Config{WorkTree: *realDir, Sandbox: *gitWorkTree, UserName: *gitName, UserEmail: *gitEmail,
+			KnownHosts: *gitKnownHosts}
 	}
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	if *gwListen != "" {

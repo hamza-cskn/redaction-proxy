@@ -198,7 +198,9 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, erro
 	var codings []string
 	for _, line := range r.Header.Values("Content-Encoding") {
 		for _, c := range strings.Split(line, ",") {
-			if c = strings.ToLower(strings.TrimSpace(c)); c != "" && c != "identity" {
+			// aws-chunked is S3's framing of a signed upload, taken off
+			// where the request is signed again (sigv4.go).
+			if c = strings.ToLower(strings.TrimSpace(c)); c != "" && c != "identity" && c != "aws-chunked" {
 				codings = append(codings, c)
 			}
 		}
@@ -319,6 +321,10 @@ type handler struct {
 	// redacted against them (scrubResolved), and never streamed, so the
 	// sweep sees it whole.
 	resolved []resolvedValue
+	// signedBy is the key ID (store.KeyPair.KeyID) of the key the request
+	// being served was signed again with, unasked, toward its provider
+	// (sigv4.go): a key the answer issues is issued under it.
+	signedBy string
 	// plainValues are the values registered Unmatched in the body being
 	// redacted, checked for known values inside once it is done.
 	plainValues []string

@@ -7,9 +7,10 @@
 //
 // Git runs next to the proxy's keys, so what the agent may ask for is an
 // allowlist: subcommands and, for each, the exact options. Nothing here
-// names a file or a program, searches content by a pattern of the agent's
-// choosing (a search tells what a hidden value is, one character at a
-// time), or talks to a remote.
+// names a file or a program, or searches content by a pattern of the
+// agent's choosing (a search tells what a hidden value is, one character at
+// a time). A remote is one the repository had when the sandbox started
+// (remote.go).
 package gitexec
 
 import (
@@ -121,6 +122,23 @@ var (
 		"symbolic-ref": {opts: []map[string]kind{set(flag, "-q", "--quiet", "--short", "--no-recurse")}, check: oneRef},
 		"ls-files": {opts: []map[string]kind{set(flag, "-c", "--cached", "-m", "--modified", "-o", "--others",
 			"-d", "--deleted", "--exclude-standard", "-z", "--error-unmatch")}},
+		// Remotes (remote.go): the server checks the remote's name against
+		// the ones the repository had at the start. No option names the
+		// program to run on the other side.
+		"fetch": {opts: []map[string]kind{set(flag, "--all", "--prune", "-p", "--prune-tags", "--tags", "-t", "--no-tags",
+			"-q", "--quiet", "-v", "--verbose", "--unshallow", "-f", "--force", "--dry-run"), set(value, "--depth")},
+			check: remoteName},
+		"pull": {opts: []map[string]kind{set(flag, "--rebase", "-r", "--no-rebase", "--ff-only", "--ff", "--no-ff",
+			"--no-edit", "--autostash", "--no-autostash", "--prune", "-p", "--tags", "--no-tags", "-q", "--quiet",
+			"--squash", "--no-commit", "--stat", "--no-stat", "--unshallow", "--allow-unrelated-histories"),
+			set(value, "--depth")}, check: remoteName},
+		"push": {opts: []map[string]kind{set(flag, "-u", "--set-upstream", "-f", "--force", "--force-with-lease",
+			"--force-if-includes", "--tags", "--follow-tags", "--all", "--branches", "-d", "--delete", "-n", "--dry-run",
+			"-q", "--quiet", "-v", "--verbose", "--no-verify", "--prune", "--atomic")}, check: remoteName},
+		"ls-remote": {opts: []map[string]kind{set(flag, "--heads", "--branches", "--tags", "-t", "--refs", "-q", "--quiet",
+			"--symref", "--exit-code")}, check: oneRemote},
+		"clone": {opts: []map[string]kind{set(flag, "-q", "--quiet", "--single-branch", "--no-single-branch", "--no-tags",
+			"-n", "--no-checkout"), set(value, "--depth", "-b", "--branch")}, check: cloneArgs},
 		"merge-base": {},
 		"remote":     {opts: []map[string]kind{set(flag, "-v", "--verbose")}, check: remoteRead},
 		"config":     {opts: []map[string]kind{set(flag, "--get", "-l", "--list", "--local")}, check: configRead},
@@ -162,7 +180,38 @@ func remoteRead(_, rest []string) error {
 	if len(rest) == 0 || (len(rest) == 2 && rest[0] == "get-url") {
 		return nil
 	}
-	return fmt.Errorf("only the list of remotes and get-url")
+	return fmt.Errorf("only the list of remotes and get-url: the remotes are the ones the repository had when the " +
+		"sandbox started; add or change one on the host and start again")
+}
+
+// remoteName: a remote is named, never given as a URL or a path. Which
+// names there are, the server knows (Server.remote).
+func remoteName(_, rest []string) error {
+	if len(rest) > 0 && !plainRemote.MatchString(rest[0]) {
+		return fmt.Errorf("the remote is given by its name (origin): one the repository had when the sandbox started")
+	}
+	return nil
+}
+
+var plainRemote = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+func oneRemote(opts, rest []string) error {
+	if len(rest) == 0 {
+		return fmt.Errorf("name the remote")
+	}
+	return remoteName(opts, rest)
+}
+
+// cloneArgs: the repository, over https or ssh, and the directory if it is
+// not the one git names after the repository.
+func cloneArgs(_, rest []string) error {
+	if len(rest) != 1 && len(rest) != 2 {
+		return fmt.Errorf("give the repository's URL, and a directory or none")
+	}
+	if t := parseTarget("", rest[0]); t.unsupported != "" {
+		return fmt.Errorf("%s", t.unsupported)
+	}
+	return nil
 }
 
 // configRead: the whole list, or one value by its name. A second argument
@@ -228,7 +277,7 @@ sub:
 	c, ok := commands[name]
 	if !ok {
 		return req, fmt.Errorf("git %s is not available in this sandbox: the proxy runs git, and only commands that "+
-			"work on the local repository and need no program, terminal or remote", name)
+			"need no program and no terminal", name)
 	}
 	var opts, rest []string
 	paths := false // after "--"
@@ -260,7 +309,7 @@ sub:
 				return req, err
 			}
 			opts = append(opts, opt)
-			if k == value {
+			if k == value && !attached {
 				if j++; j == len(argv) {
 					return req, fmt.Errorf("git %s: option %s needs a value", name, opt)
 				}
