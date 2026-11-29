@@ -98,6 +98,24 @@ func bound(e store.Entry, host string, pos Position) bool {
 	return false
 }
 
+// oauthFields are the fields of an OAuth request's form (RFC 6749, 7009,
+// 7521, 8628, 8693) that carry what the authorization server issued: there
+// a value goes back to the host it came from unasked.
+var oauthFields = map[string]bool{
+	"refresh_token": true, "code": true, "client_secret": true, "assertion": true, "client_assertion": true,
+	"device_code": true, "subject_token": true, "actor_token": true, "token": true,
+}
+
+// oauth decides whether the marker for e may be de-redacted in an OAuth
+// form field of a request to host: unasked when host issued the value,
+// otherwise as anywhere in a body.
+func (r *rules) oauth(e store.Entry, host string) verdict {
+	if !e.Type.Personal() && e.Source == store.SourceResponse && e.Ref == host {
+		return verdict{allow: true}
+	}
+	return r.marker(e, host, PosBody)
+}
+
 // marker decides whether the marker for e may be de-redacted at pos in a
 // request to host (an allowlisted destination).
 func (r *rules) marker(e store.Entry, host string, pos Position) verdict {
