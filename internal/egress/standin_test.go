@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/store"
 )
@@ -107,5 +108,47 @@ func TestStandinInRequestBody(t *testing.T) {
 	var got map[string]string
 	if err := json.Unmarshal([]byte(body), &got); err != nil || got["certificate"] != certPEM {
 		t.Errorf("the service got %s (%v)", body, err)
+	}
+}
+
+// A body with a certificate stand-in and an address's stand-in: each goes
+// back as its real value.
+func TestStandinAndAliasInRequestBody(t *testing.T) {
+	w := strictKubeWorld(t, nil)
+	certPEM := newPKI(t, "corp-ca", "web").cert
+	res, err := detect.New(w.store, detect.Config{}).Redact(certPEM, detect.ProfileSecretHeavy, store.Origin{Source: store.SourceFile, Ref: "tls.crt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crt, err := (&scrub.Standins{Store: w.store}).Data(res.Text)
+	if err != nil || strings.Contains(crt, "__redacted_") {
+		t.Fatalf("no stand-in: %v\n%s", err, crt)
+	}
+	addr := w.alias("10.9.9.9", marker.IP)
+	pem, _ := json.Marshal(crt)
+	body := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web"},"data":{"upstream":"` + addr + `","ca.crt":` + string(pem) + `}}`
+	up := w.serve(true, jsonHandler(`{"kind":"Status","apiVersion":"v1","status":"Success"}`))
+	var resp *http.Response
+	for i := 0; i < 3; i++ {
+		var reply string
+		if resp, reply, err = w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/configmaps"),
+			map[string]string{"Content-Type": "application/json"}, body); err != nil {
+			t.Fatal(err)
+		} else if resp.StatusCode != http.StatusForbidden {
+			break
+		} else if up.count() != 0 {
+			t.Fatalf("unapproved, yet sent: %s", reply)
+		}
+		approve(t, w, "k8s.test")
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("approved: %d", resp.StatusCode)
+	}
+	_, got := up.last(t)
+	var cm struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(got), &cm); err != nil || cm.Data["upstream"] != "10.9.9.9" || cm.Data["ca.crt"] != certPEM {
+		t.Errorf("the cluster got %s (%v)", got, err)
 	}
 }
