@@ -95,3 +95,39 @@ func TestAliasPersists(t *testing.T) {
 		t.Error("an exempted value's alias is still found")
 	}
 }
+
+// A signing key's parts and a signed name survive a reload. A key from a
+// mounted file is not replaced by one that isn't.
+func TestKeyPairPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s, err := Open(path, key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mounted := KeyPair{KeyID: "id1", Secret: "s1", Token: "t1", Ref: "/home/sandbox/.aws/credentials", Mounted: true}
+	s.AddKeyPair(KeyPair{KeyID: "id1", Secret: "old", Ref: ".env"})
+	s.AddKeyPair(mounted)
+	s.AddKeyPair(KeyPair{KeyID: "id1", Secret: "other", Ref: ".env"})
+	s.AddKeyPair(KeyPair{KeyID: "id2", Secret: "s2", Ref: "sts.test"})
+	s.AddKeyPair(KeyPair{KeyID: "id2", Secret: "s3", Ref: "sts.test"})
+	s.SetSignedName("eks.test", "prod")
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(path, key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := r.KeyPair("id1"); !ok || got != mounted {
+		t.Fatalf("after a reload: %+v %v, want %+v", got, ok, mounted)
+	}
+	if got, _ := r.KeyPair("id2"); got.Secret != "s3" {
+		t.Fatalf("a key that isn't mounted is replaced by the later one: %+v", got)
+	}
+	if _, ok := r.KeyPair("id3"); ok {
+		t.Fatal("a key nobody recorded")
+	}
+	if n, ok := r.SignedName("eks.test"); !ok || n != "prod" {
+		t.Fatalf("signed name after a reload: %q %v", n, ok)
+	}
+}
