@@ -21,7 +21,7 @@ key_id = lambda prefix: prefix + ''.join(secrets.choice(string.ascii_uppercase +
 t = Live('aws', 7747)
 try:
     S = {'key_id': key_id('AKIA'), 'secret': rnd(40), 't_key_id': key_id('ASIA'), 't_secret': rnd(40), 't_token': rnd(280),
-         'w_key_id': key_id('AKIA'), 'w_secret': rnd(40), 'sm_value': 'Sm' + rnd(26), 'sm_password': rnd(24), 'ssm_value': 'Ssm' + rnd(21),
+         'w_key_id': key_id('AKIA'), 'w_secret': rnd(40), 'd_key_id': key_id('ASIA'), 'd_secret': rnd(40), 'd_token': rnd(280), 'sm_value': 'Sm' + rnd(26), 'sm_password': rnd(24), 'ssm_value': 'Ssm' + rnd(21),
          'object': 'hello from the bucket\n', 'cluster': 'rplive-cluster', 'eks_api': EKS_API}
     t.build_proxy()
     t.build_sandbox(HERE, '--build-arg', 'TOOLS_IMAGE=' + os.environ.get('TOOLS_IMAGE', 'redactproxy-opencode-base:2.2.7'))
@@ -54,7 +54,7 @@ try:
                  (t.path('mounts/kubeconfig'), '/home/sandbox/.kube/config')])
 
     AWS = 'AWS_PAGER= AWS_MAX_ATTEMPTS=1 AWS_EC2_METADATA_DISABLED=true aws '
-    real = [S[k] for k in ('key_id', 'secret', 't_key_id', 't_secret', 't_token', 'w_key_id', 'w_secret', 'sm_value', 'sm_password', 'ssm_value')]
+    real = [S[k] for k in ('key_id', 'secret', 't_key_id', 't_secret', 't_token', 'w_key_id', 'w_secret', 'd_key_id', 'd_secret', 'd_token', 'sm_value', 'sm_password', 'ssm_value')]
     clean = lambda out: not any(v in out for v in real)
 
     def reqs(host=None, ok=True):
@@ -75,6 +75,16 @@ try:
     # 33. who am I
     aws('aws sts get-caller-identity', 'sts get-caller-identity', HOSTS[0], 'key', 'arn:aws:iam::123456789012:user/rplive')
     aws('the same with a temporary key and its session token', '--profile temp sts get-caller-identity', HOSTS[0], 't_key', 'arn:aws:iam::123456789012:user/rplive')
+
+    # A role's temporary key, issued under the mounted key, signs unasked as it does.
+    out = aws('aws sts assume-role gives the key as markers', 'sts assume-role --role-arn arn:aws:iam::123456789012:role/deploy --role-session-name rplive > /tmp/role.json; cat /tmp/role.json',
+              HOSTS[0], 'key', '"SecretAccessKey": "__redacted_')
+    role = 'eval $(python3 -c "import json; c = json.load(open(\'/tmp/role.json\'))[\'Credentials\']; ' \
+           'print(\'export AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s\' % (c[\'AccessKeyId\'], c[\'SecretAccessKey\'], c[\'SessionToken\']))") && '
+    before = len(reqs(HOSTS[0]))
+    rc, out = t.sb(role + AWS + 'sts get-caller-identity')
+    new = reqs(HOSTS[0])[before:]
+    t.check('the role\'s key signs without an approval', rc == 0 and clean(out) and new and all('key=d_key ' in l for l in new) and not t.pending(), out + str(t.pending()))
 
     # 38, 39. secrets come back as markers
     out = aws('aws secretsmanager get-secret-value', 'secretsmanager get-secret-value --secret-id prod/api-key', HOSTS[1], 'key', '"Name": "prod/api-key"')

@@ -4,7 +4,7 @@
 # what it found: sig=ok or why not, and which planted key signed.
 import base64, hashlib, hmac, http.server, json, re, ssl, urllib.parse
 S = json.load(open('/up/secrets.json'))
-KEYS = {S[k + 'key_id']: (k + 'key', S[k + 'secret'], S.get(k + 'token')) for k in ('', 't_', 'w_')}
+KEYS = {S[k + 'key_id']: (k + 'key', S[k + 'secret'], S.get(k + 'token')) for k in ('', 't_', 'w_', 'd_')}
 MARK = re.compile(r'__redacted_[a-z]+_[0-9a-f]{32}__')
 EMPTY = hashlib.sha256(b'').hexdigest()
 REGION, CLUSTER, EKS_API = 'us-east-1', S['cluster'], S['eks_api']
@@ -91,6 +91,10 @@ class H(http.server.BaseHTTPRequestHandler):
     def route(self, host, u, body):
         X, AJ = 'text/xml', 'application/x-amz-json-1.1'
         target = self.headers.get('X-Amz-Target') or ''
+        if host == 'sts.%s.amazonaws.com' % REGION and 'Action=AssumeRole' in body:
+            return 200, X, ('<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><AssumedRoleUser><AssumedRoleId>AROAQ7XPLMNB4TR2WZ5K:rplive</AssumedRoleId>'
+                            '<Arn>arn:aws:sts::123456789012:assumed-role/deploy/rplive</Arn></AssumedRoleUser><Credentials><AccessKeyId>%s</AccessKeyId><SecretAccessKey>%s</SecretAccessKey>'
+                            '<SessionToken>%s</SessionToken><Expiration>2026-11-30T12:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>' % (S['d_key_id'], S['d_secret'], S['d_token']))
         if host in ('sts.%s.amazonaws.com' % REGION, 'aws.corp.test'):
             return 200, X, ('<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult>'
                             '<Arn>arn:aws:iam::123456789012:user/rplive</Arn><UserId>AIDAQ7XPLMNB4TR2WZ5K</UserId><Account>123456789012</Account>'
