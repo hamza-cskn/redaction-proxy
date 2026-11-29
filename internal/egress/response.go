@@ -51,6 +51,9 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		err = h.relayLines(w, br, o, ct)
 	case isText(ct, head):
 		w.Header().Del("Content-Length") // redacting may change the length
+		if resp.Request != nil && resp.Request.Method == http.MethodHead {
+			setLength(w, resp) // no body to redact: the length is what the header says
+		}
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayText(w, br, o, ct)
 	case len(h.resolved) > 0:

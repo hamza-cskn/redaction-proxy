@@ -59,7 +59,7 @@ type blocked struct {
 func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	// A request signed with a key's marker is checked as it came, before
 	// anything of it changes, and signed with the key as it leaves.
-	signed, blk := h.sigV4Open(out, body)
+	signed, body, blk := h.sigV4Open(out, body)
 	if blk != nil {
 		return nil, blk
 	}

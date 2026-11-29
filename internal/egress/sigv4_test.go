@@ -291,7 +291,7 @@ func TestSigV4AsksOutsideItsProvider(t *testing.T) {
 			t.Fatalf("%s: status %d, %d requests went on", c.name, code, up.count())
 		}
 		p := w.store.Pending()
-		if len(p) != 1 || p[0].ID != c.k.secretID || p[0].Host != c.host || p[0].Position != "auth" {
+		if len(p) != 1 || p[0].ID != c.k.secretID || p[0].Host != c.host || p[0].Position != PosSigV4 {
 			t.Fatalf("%s: queue %+v", c.name, p)
 		}
 		if err := w.store.Decide(0, true); err != nil {
@@ -299,6 +299,13 @@ func TestSigV4AsksOutsideItsProvider(t *testing.T) {
 		}
 		if code := call(); code != 200 {
 			t.Fatalf("%s: approved, status %d\n%s", c.name, code, w.logs)
+		}
+		// The approval is to sign: the secret itself still goes nowhere.
+		if resp, _, _ := w.get(endpoint("https", c.host, up, "/"), map[string]string{"Authorization": "Bearer " + c.k.secretMk}); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s: the secret's marker in a header after the approval to sign: status %d", c.name, resp.StatusCode)
+		}
+		if err := w.store.Decide(0, false); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -465,4 +472,47 @@ func TestAmzJSONResponseRedacted(t *testing.T) {
 		t.Fatalf("status %v %v: %s", resp, err, body)
 	}
 	testkit.AssertNoLeak(t, body, "the sandbox's view", pw)
+}
+
+// The answer to a HEAD has no body to redact: its length is the header's,
+// which a client reads an object's size from (aws s3 cp).
+func TestHeadKeepsContentLength(t *testing.T) {
+	w, _ := strictWorld(t, awsPolicy)
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "text/plain")
+		rw.Header().Set("Content-Length", "22")
+		if r.Method != http.MethodHead {
+			io.WriteString(rw, "hello from the bucket\n")
+		}
+	})
+	resp, _, err := w.do(http.MethodHead, endpoint("https", "bucket.s3.eu-west-1.amazonaws.com", up, "/hello.txt"), nil, "")
+	if err != nil || resp.StatusCode != 200 || resp.ContentLength != 22 {
+		t.Fatalf("HEAD: %v, length %d, %v", resp.Status, resp.ContentLength, err)
+	}
+}
+
+// An upload the AWS CLI frames in chunks with a checksum trailer
+// (aws-chunked) leaves as a plain body, signed with its hash: the frame is
+// S3's own, nothing a body is scanned or rewritten through.
+func TestSigV4ChunkedUpload(t *testing.T) {
+	w, _ := strictWorld(t, awsPolicy)
+	k := newAWSKey(w, 90, false, true)
+	up := w.serve(true, fakeAWS(k.id, k.secret, "", ""))
+	const part1, part2 = "built at noon\n", "and again at one\n"
+	framed := "e\r\n" + part1 + "\r\n11\r\n" + part2 + "\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n"
+	put := func(body string) (*http.Response, string) {
+		return awsCall(w, "PUT", endpoint("https", "bucket.s3.eu-west-1.amazonaws.com", up, "/build.txt"), body, k.idMk, k.secretMk, "", "20261129/eu-west-1/s3", map[string]string{
+			"Content-Encoding": "aws-chunked", "X-Amz-Content-Sha256": "STREAMING-UNSIGNED-PAYLOAD-TRAILER", "X-Amz-Trailer": "x-amz-checksum-crc32",
+			"X-Amz-Decoded-Content-Length": strconv.Itoa(len(part1 + part2)), "X-Amz-Sdk-Checksum-Algorithm": "CRC32", "Content-Type": "text/plain"})
+	}
+	if resp, text := put(framed); resp.StatusCode != 200 {
+		t.Fatalf("status %d: %s\n%s", resp.StatusCode, text, w.logs)
+	}
+	r, got := up.last(t)
+	if got != part1+part2 || r.Header.Get("X-Amz-Content-Sha256") != refHash(part1+part2) || r.Header.Get("X-Amz-Trailer") != "" || r.Header.Get("Content-Encoding") != "" {
+		t.Fatalf("S3 got the body %q with %v", got, r.Header)
+	}
+	if resp, _ := put("e\r\n" + part1); resp.StatusCode != http.StatusForbidden || up.count() != 1 {
+		t.Fatalf("a broken frame: status %d, %d requests", resp.StatusCode, up.count())
+	}
 }

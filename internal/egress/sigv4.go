@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"redactproxy/internal/alarm"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -28,16 +30,19 @@ import (
 //
 // Unasked, that happens only for a key from a credential file the user
 // mounted, toward the provider's own hosts (sigV4Host). Any other key or
-// host asks the user (an approval of the secret, for the host, in the auth
-// position).
+// host asks the user (an approval to sign, PosSigV4: it never lets the
+// secret itself go anywhere).
 //
 // Three forms are signed again: the Authorization header, a presigned URL
 // (X-Amz-Signature in the query), and an EKS token, which is a presigned
 // STS URL in a bearer token.
 
 const (
-	sigV4Alg       = "AWS4-HMAC-SHA256"
-	sigV4Unsigned  = "UNSIGNED-PAYLOAD"
+	sigV4Alg      = "AWS4-HMAC-SHA256"
+	sigV4Unsigned = "UNSIGNED-PAYLOAD"
+	// sigV4Trailer is the payload of an upload S3 takes in chunks, unsigned,
+	// with a checksum after them (Content-Encoding: aws-chunked).
+	sigV4Trailer   = "STREAMING-UNSIGNED-PAYLOAD-TRAILER"
 	eksTokenPrefix = "k8s-aws-v1."
 	// eksClusterHeader is the header an EKS token's signature covers: the
 	// name of the cluster the token is for.
@@ -293,23 +298,34 @@ func (h *handler) sigV4Token(p store.KeyPair, written string) (string, bool) {
 	return e.Value, ok
 }
 
+// PosSigV4 is the position of an approval to sign requests with a key: it
+// lets the key sign toward the host, and its secret go nowhere. An approval
+// of the secret in a field doesn't count, nor this one for a field.
+const PosSigV4 = "sigv4"
+
 // sigV4Allowed decides whether p signs a request to this host: unasked a
 // mounted file's key toward its provider, anything else by approval.
 func (h *handler) sigV4Allowed(p store.KeyPair, secret store.Entry, unasked bool) *blocked {
-	v := verdict{queue: true, reason: "a signing key signs unasked only from a mounted credential file toward its provider's hosts"}
-	if unasked && p.Mounted || h.rules.approved(secret.ID, h.d.Host, PosAuth) {
-		v = verdict{allow: true}
+	e, d := h.e, h.d
+	if unasked && p.Mounted || e.cfg.Store.Approved(secret.ID, d.Host, PosSigV4) {
+		e.cfg.Log.Info("request signed with its key", "marker_id", secret.ID, "host_sha256", hashed(d.Host))
+		return nil
 	}
-	h.logDecision("signing key in request", secret.ID, secret.Type, PosAuth, v)
-	if !v.allow {
-		return &blocked{reason: v.reason, queue: true, id: secret.ID, pos: PosAuth}
+	const reason = "a signing key signs unasked only from a mounted credential file toward its provider's hosts"
+	if e.cfg.Strict {
+		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "egress", Kind: "a request signed with a key's marker toward a host the key doesn't sign for unasked; approve it on the console to allow",
+			MarkerID: secret.ID, Dest: d.Host, Detail: "field " + PosSigV4})
 	}
-	return nil
+	e.cfg.Store.Queue(store.Approval{ID: secret.ID, Host: d.Host, Position: PosSigV4, Reason: reason})
+	if err := e.cfg.Store.Flush(); err != nil {
+		e.cfg.Log.Error("marker store flush failed", "err", err)
+	}
+	return &blocked{reason: reason}
 }
 
 var (
 	errSigV4Forged  = &blocked{reason: "the request's AWS signature was not made with the marker of its key"}
-	errSigV4Chunked = &blocked{reason: "an upload signed chunk by chunk can't be signed again"}
+	errSigV4Chunked = &blocked{reason: "an upload whose chunks are signed one by one can't be signed again"}
 	errSigV4Rewrite = &blocked{reason: "the signed request could not be rewritten"}
 )
 
@@ -317,19 +333,42 @@ var (
 // marker of a key the proxy knows is checked, and what of the key it
 // carries is taken off, so the rules for markers see the rest of it only;
 // sigV4Close signs it. Any other request is none of this file's business:
-// nil, nil.
-func (h *handler) sigV4Open(out *http.Request, body []byte) (*sigV4, *blocked) {
+// nil and no block. The body comes back as it is to be checked and sent:
+// without S3's chunk framing, where it had one.
+func (h *handler) sigV4Open(out *http.Request, body []byte) (*sigV4, []byte, *blocked) {
 	auth := out.Header.Values("Authorization")
 	ps := sigV4Params(out.URL.RawQuery)
+	var s *sigV4
+	var blk *blocked
 	switch {
 	case len(auth) == 1 && strings.HasPrefix(auth[0], sigV4Alg+" "):
 		return h.sigV4OpenHeader(out, body, auth[0])
 	case len(auth) == 1 && strings.HasPrefix(auth[0], "Bearer "+eksTokenPrefix):
-		return h.sigV4OpenToken(out, auth[0])
+		s, blk = h.sigV4OpenToken(out, auth[0])
 	case len(auth) == 0 && sigV4Value(ps, "X-Amz-Algorithm") == sigV4Alg && sigV4Value(ps, "X-Amz-Signature") != "":
-		return h.sigV4OpenQuery(out, body, ps)
+		s, blk = h.sigV4OpenQuery(out, body, ps)
 	}
-	return nil, nil
+	return s, body, blk
+}
+
+// awsUnchunk takes S3's framing off a body: chunks of "size in hex, CRLF,
+// data, CRLF", the last of size 0, then trailer lines.
+func awsUnchunk(b []byte) ([]byte, bool) {
+	var out []byte
+	for {
+		line, rest, ok := bytes.Cut(b, []byte("\r\n"))
+		size, _, _ := strings.Cut(string(line), ";")
+		n, err := strconv.ParseUint(size, 16, 31)
+		switch {
+		case !ok || err != nil:
+			return nil, false
+		case n == 0:
+			return out, bytes.HasSuffix(rest, []byte("\r\n")) || len(rest) == 0
+		case uint64(len(rest)) < n+2 || string(rest[n:n+2]) != "\r\n":
+			return nil, false
+		}
+		out, b = append(out, rest[:n]...), rest[n+2:]
+	}
 }
 
 // sigV4Authorization splits an Authorization header's value.
@@ -372,24 +411,34 @@ func sigV4Check(sig string, sc sigV4Scope, time string, secrets, payloads []stri
 	return 0, 0, 0, false
 }
 
-func (h *handler) sigV4OpenHeader(out *http.Request, body []byte, auth string) (*sigV4, *blocked) {
+func (h *handler) sigV4OpenHeader(out *http.Request, body []byte, auth string) (*sigV4, []byte, *blocked) {
 	credential, signed, sig, ok := sigV4Authorization(auth)
 	written, sc, ok2 := sigV4Credential(credential)
 	if !ok || !ok2 {
-		return nil, nil
+		return nil, body, nil
 	}
 	p, secret, keyID, ok := h.sigV4Key(written)
 	if !ok {
-		return nil, nil
+		return nil, body, nil
 	}
 	payload := out.Header.Get("X-Amz-Content-Sha256")
-	if strings.HasPrefix(payload, "STREAMING-AWS4-") {
-		return nil, errSigV4Chunked
-	}
-	if payload == "" {
+	hdr := sigV4Headers(out, out.Host, len(body))
+	switch {
+	case payload == sigV4Trailer:
+		// The frame's own header didn't come along (the body is sent on
+		// decoded), and is one the client signed.
+		plain := hdr
+		hdr = func(name string) (string, bool) {
+			if v, ok := plain(name); ok || name != "content-encoding" {
+				return v, ok
+			}
+			return "aws-chunked", true
+		}
+	case strings.HasPrefix(payload, "STREAMING-"):
+		return nil, nil, errSigV4Chunked
+	case payload == "":
 		payload = sha256Hex(body)
 	}
-	hdr := sigV4Headers(out, out.Host, len(body))
 	ps := sigV4Params(out.URL.RawQuery)
 	which, path, _, ok := sigV4Check(sig, sc, out.Header.Get("X-Amz-Date"), []string{secret.Marker(), secret.Value}, []string{payload}, sc.service == "s3",
 		func(path int, payload string) (string, bool) {
@@ -397,12 +446,23 @@ func (h *handler) sigV4OpenHeader(out *http.Request, body []byte, auth string) (
 		})
 	switch {
 	case !ok:
-		return nil, errSigV4Forged
+		return nil, nil, errSigV4Forged
 	case which == 1:
-		return nil, nil // signed with the secret itself: nothing to sign again
+		return nil, body, nil // signed with the secret itself: nothing to sign again
 	}
 	if blk := h.sigV4Allowed(p, secret, sigV4Host(h.d.Host)); blk != nil {
-		return nil, blk
+		return nil, nil, blk
+	}
+	if payload == sigV4Trailer {
+		// The body goes on plain, signed with its hash, and without the
+		// checksum that came after it: S3 asks for none.
+		if body, ok = awsUnchunk(body); !ok {
+			return nil, nil, &blocked{reason: "an upload in chunks that can't be read"}
+		}
+		out.Header.Set("X-Amz-Content-Sha256", sha256Hex(body))
+		for _, k := range []string{"X-Amz-Trailer", "X-Amz-Decoded-Content-Length", "X-Amz-Sdk-Checksum-Algorithm"} {
+			out.Header.Del(k)
+		}
 	}
 	s := &sigV4{form: sigV4InHeader, pair: p, keyID: keyID, secret: secret.Value, path: path}
 	// The key ID's marker and the token's go off; the rest stays for the
@@ -412,7 +472,7 @@ func (h *handler) sigV4OpenHeader(out *http.Request, body []byte, auth string) (
 		s.token = t
 		out.Header.Del("X-Amz-Security-Token")
 	}
-	return s, nil
+	return s, body, nil
 }
 
 func (h *handler) sigV4OpenQuery(out *http.Request, body []byte, ps []sigV4Param) (*sigV4, *blocked) {

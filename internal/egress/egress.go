@@ -198,7 +198,9 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, erro
 	var codings []string
 	for _, line := range r.Header.Values("Content-Encoding") {
 		for _, c := range strings.Split(line, ",") {
-			if c = strings.ToLower(strings.TrimSpace(c)); c != "" && c != "identity" {
+			// aws-chunked is S3's framing of a signed upload, taken off
+			// where the request is signed again (sigv4.go).
+			if c = strings.ToLower(strings.TrimSpace(c)); c != "" && c != "identity" && c != "aws-chunked" {
 				codings = append(codings, c)
 			}
 		}
