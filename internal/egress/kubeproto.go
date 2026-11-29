@@ -34,7 +34,7 @@ func (h *handler) kubeProtobuf(out *http.Request, body []byte) ([]byte, *blocked
 	if mt, _, _ := mime.ParseMediaType(out.Header.Get("Content-Type")); mt != kubeProtobufType {
 		return body, nil
 	}
-	held := false
+	held := h.holdsStandin(body) // put back as a marker is (standinMarkers)
 	for _, m := range marker.FindAll(string(body)) {
 		held = held || h.e.cfg.Store.Registered(m.ID)
 	}
