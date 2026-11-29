@@ -161,7 +161,7 @@ func (e *Engine) redactEncoded(text string, p Profile, o store.Origin, depth int
 			continue
 		}
 		if run.Start < wrapped || budget <= 0 || !wholeValue(text, run.Start, run.End) || !printable(dec) ||
-			len(e.KnownHits(text[run.Start:run.End])) > 0 {
+			e.knownRun(text[run.Start:run.End]) {
 			continue
 		}
 		budget -= len(dec)
@@ -193,6 +193,18 @@ func (e *Engine) redactEncoded(text string, p Profile, o store.Origin, depth int
 	res.Findings = append(res.Findings, r.Findings...)
 	res.Personal += r.Personal
 	return res, nil
+}
+
+// knownRun reports whether run, a base64 run, is a known value itself or
+// holds one as it stands. A known value in the text it decodes to doesn't
+// count: that one is redacted in the text.
+func (e *Engine) knownRun(run string) bool {
+	for _, f := range e.knownValues().find(run) {
+		if f.Rule == "known-value" || f.Rule == "known-value-partial" {
+			return true
+		}
+	}
+	return false
 }
 
 // wholeValue reports whether text[s:e], a base64 run, is a value of its own,
