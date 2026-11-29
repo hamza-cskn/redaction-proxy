@@ -33,6 +33,13 @@ reaches the internet at run time. The checks print `PASS` or `FAIL`;
   token, SSH with a key; `buildpack-deps:bookworm-scm`): fetch, push, pull, a
   push held for a new secret until approved, clone into the workspace.
   Sandbox base as `live-misc`.
+- `make live-aws`: the AWS CLI against a fake AWS that checks each request's
+  Signature Version 4 with the real secret. A mounted `~/.aws/credentials` holds
+  markers in the sandbox; `sts get-caller-identity`, Secrets Manager and SSM values
+  as markers, S3 list, download and a presigned URL, and kubectl with an EKS token
+  from the kubeconfig's exec plugin. A key in a workspace file, or a host that is
+  not AWS's, needs a console approval. The AWS CLI and kubectl are copied from
+  `TOOLS_IMAGE` (default `redactproxy-opencode-base:2.2.7`).
 - `make live-setup`: a launch that is given no policy, no mounts and no store key, in a
   project with a `.env` file and a (temporary) home directory with a kubeconfig of two
   clusters: one question, kubectl works against the fake API of `live-k8s`, the other

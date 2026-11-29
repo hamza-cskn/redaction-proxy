@@ -186,7 +186,9 @@ func jwkMembers(text string) []Finding {
 // resource's attributes with sensitive_attributes, a parameter store gives
 // its "type" as a secret one, and a vault's secret bundle (Azure Key Vault)
 // carries the secret's "id", a URL under /secrets/. A "value" key alone
-// says nothing.
+// says nothing. AWS Secrets Manager names the key itself: "SecretString"
+// is the secret, unless it holds a JSON document, whose own keys then say
+// what in it is one.
 var (
 	secretTypes = map[string]bool{"secret": true, "securestring": true}
 	secretIDRE  = re(`(?i)^(?:https://[^/\s?#]+)?(?:/[^/\s?#]+)*/secrets/[^/\s?#]+(?:/[^/\s?#]+)*/?$`)
@@ -209,7 +211,7 @@ type (
 // object declares a secret, by the offset where the string's literal ends.
 func declaredSecrets(text string) map[int]bool {
 	lower := strings.ToLower(text)
-	if !containsAny(lower, []string{`"sensitive`, `"secret"`, `"securestring"`, "/secrets/"}) {
+	if !containsAny(lower, []string{`"sensitive`, `"secret"`, `"securestring"`, "/secrets/", `"secretstring"`}) {
 		return nil
 	}
 	root, err := jsonOffsets(json.NewDecoder(strings.NewReader(text)))
@@ -285,6 +287,10 @@ func markDeclared(v any, out map[int]bool) {
 				declared = declared || secretTypes[strings.ToLower(s.s)]
 			case "id":
 				bundle = bundle || secretIDRE.MatchString(s.s)
+			case "secretstring":
+				if t := strings.TrimSpace(s.s); !(strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) || !json.Valid([]byte(t)) {
+					markStrings(m.val, out)
+				}
 			case "attributes":
 				attrs = m.val
 			case "sensitive_attributes":

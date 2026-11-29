@@ -236,3 +236,18 @@ func TestWriteOverlay(t *testing.T) {
 		t.Fatal("a file escaped the overlay")
 	}
 }
+
+// A kubeconfig that gets its token from a plugin (aws eks get-token) names
+// the plugin's API version, which kubectl must read: no secret, though it
+// looks random to the rules for secret files.
+func TestKubeconfigExecAPIVersionKept(t *testing.T) {
+	eng, _ := engine(t)
+	secret := testkit.Entropy(32, 7)
+	in := "users:\n- name: dev\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n      command: aws\n" +
+		"      env:\n      - name: apiVersion\n        value: x\n    token: " + secret + "\n---\napiVersion: " + secret + "\n"
+	out, err := File("/home/sandbox/.kube/config", []byte(in), eng)
+	if err != nil || !strings.Contains(string(out), "apiVersion: client.authentication.k8s.io/v1beta1\n") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	testkit.AssertNoLeak(t, string(out), "scrubbed kubeconfig", secret)
+}

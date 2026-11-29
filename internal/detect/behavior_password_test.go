@@ -605,6 +605,12 @@ func TestBehaviorPwJSONDeclaredSensitive(t *testing.T) {
 		r("type SecureString", `{"Parameter":{"Name":"/prod/db","Type":"SecureString","Value":"`+v+`","Version":3}}`).keeping(`"/prod/db"`),
 		r("JSON inside a string", testkit.Stringify(jsontree.Obj("stdout", `{"sensitive":true,"value":"`+v+`"}`))),
 
+		r("Secrets Manager SecretString", `{"ARN":"arn:aws:secretsmanager:eu-west-1:123456789012:secret:db","Name":"db","SecretString":"`+v+`","VersionStages":["AWSCURRENT"]}`).
+			keeping(`"Name":"db"`, `"AWSCURRENT"`),
+		tokRedact("SecretString, a plain word", `{"Name":"db","SecretString":"plainvalue123"}`, "plainvalue123", marker.Password),
+		tokRedact("SecretString holding JSON keeps its shape", `{"Name":"db","SecretString":"{\"username\":\"admin\",\"password\":\"`+v+`\"}"}`, v, marker.Password).
+			keeping(`\"username\":\"admin\"`),
+
 		tokKeep("value under no declaration", `{"name":"build","value":"`+v+`"}`),
 		tokKeep("sensitive false", `{"value":"`+v+`","type":"string","sensitive":false}`),
 		tokKeep("sensitive as a string", `{"value":"`+v+`","sensitive":"no"}`),
