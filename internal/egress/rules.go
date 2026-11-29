@@ -1,10 +1,14 @@
 package egress
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"net/url"
 	"regexp"
 	"strings"
 
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 )
 
@@ -82,16 +86,57 @@ func init() {
 }
 
 // bound reports whether e belongs to host at pos: an issued secret to its
-// issuer, a provider's secret to the provider, in the auth field only.
+// issuer, an issued JWT to the host its audience names, a provider's
+// secret to the provider, in the auth field only.
 func bound(e store.Entry, host string, pos Position) bool {
 	if pos != PosAuth {
 		return false
 	}
 	if e.Source == store.SourceResponse {
-		return e.Ref == host
+		return e.Ref == host || e.Type == marker.JWT && audNames(e.Value, host)
 	}
 	for _, re := range providerHosts[e.Rule] {
 		if re.MatchString(host) {
+			return true
+		}
+	}
+	return false
+}
+
+// audNames reports whether the audience of jwt, its "aud" claim, names
+// host: a URL on host or the name itself, or those of a domain host is
+// under (a Key Vault token's audience is https://vault.azure.net, the
+// vault <name>.vault.azure.net). An audience that is no host name
+// (a client ID, api://...) names none.
+func audNames(jwt, host string) bool {
+	parts := strings.Split(jwt, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return false
+	}
+	var claims struct {
+		Aud any `json:"aud"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return false
+	}
+	auds, _ := claims.Aud.([]any)
+	if s, ok := claims.Aud.(string); ok {
+		auds = []any{s}
+	}
+	for _, a := range auds {
+		name, _ := a.(string)
+		if u, err := url.Parse(name); err == nil && u.Scheme == "https" && u.Hostname() != "" {
+			name = u.Hostname()
+		}
+		name = strings.ToLower(name)
+		if !strings.Contains(name, ".") || strings.ContainsAny(name, ":/ ") {
+			continue
+		}
+		if host == name || strings.HasSuffix(host, "."+name) {
 			return true
 		}
 	}
