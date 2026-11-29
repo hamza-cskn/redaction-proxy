@@ -9,7 +9,7 @@ from live import Live, ROOT, rnd, run, write
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOSTS = ['hooks.slack.com', 'hooks.corp.test', 'evil.test', 'api.github.com', 'login.microsoftonline.com', 'management.azure.com',
-         'rpstvault.vault.azure.net', 'tfstate.corp.test']
+         'rpstvault.vault.azure.net', 'tfstate.corp.test', 'ws.corp.test']
 NET, UP = '10.213.77.0/24', '10.213.77.10'
 MTLS = 'mtls.corp.test'
 b64u = lambda b: base64.urlsafe_b64encode(b).rstrip(b'=').decode()
@@ -22,7 +22,7 @@ try:
                     b64u(os.urandom(256))])
     S = {'slack_path': '/services/T04' + rnd(8).upper() + '/B07' + rnd(8).upper() + '/' + rnd(24), 'ops_path': '/services/hook/' + rnd(32),
          'gh_token': 'ghp_' + rnd(36), 'az_secret': rnd(3) + '8Q~' + rnd(34), 'az_token': jwt, 'aks_token': rnd(48), 'kv_value': 'Kv' + rnd(26),
-         'tf_http_password': rnd(24), 'tf_db_password': rnd(28)}
+         'tf_http_password': rnd(24), 'tf_db_password': rnd(28), 'ws_token': rnd(40)}
     t.build_proxy()
     t.build_sandbox(HERE)
     certs = t.certs(HOSTS + [MTLS])
@@ -54,7 +54,7 @@ try:
     write(t.ws + '/config/notify.yaml', 'notify:\n  slack_webhook: %s\n  ops_webhook: %s\n  channel: "#deploys"\n' % (slack, ops))
     write(t.ws + '/.env', 'SLACK_WEBHOOK_URL=%s\nOPS_WEBHOOK_URL=%s\n' % (slack, ops))
     write(t.path('sandbox.env'), 'AZURE_TENANT_ID=7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f\nAZURE_CLIENT_ID=a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d\n'
-          'AZURE_CLIENT_SECRET=%s\nTF_HTTP_USERNAME=tf\nTF_HTTP_PASSWORD=%s\nSLACK_WEBHOOK_URL=%s\n' % (S['az_secret'], S['tf_http_password'], slack))
+          'AZURE_CLIENT_SECRET=%s\nTF_HTTP_USERNAME=tf\nTF_HTTP_PASSWORD=%s\nSLACK_WEBHOOK_URL=%s\nWS_TOKEN=%s\n' % (S['az_secret'], S['tf_http_password'], slack, S['ws_token']))
     write(t.path('mounts/hosts.yml'), 'github.com:\n    user: rplive-bot\n    oauth_token: %s\n    git_protocol: https\n' % S['gh_token'])
     write(t.path('mounts/ssh_config'), 'Host bastion\n    HostName bastion.corp.test\n    User tester\nHost internal-db\n    HostName db7.internal\n    User tester\n    ProxyJump bastion\n')
 
@@ -123,6 +123,18 @@ try:
     out = t.sb(tf)[1]
     t.check('state read works after the approval', '[http-200]' in out, out)
     t.check('a sensitive Terraform output does not reach the sandbox', S['tf_db_password'] not in out)
+
+    # 91, 92. WebSocket with a bearer token from -env-file
+    run('docker', 'cp', HERE + '/tests/wsclient.py', t.container('sandbox') + ':/tmp/wsclient.py')
+    ws = 'python3 /tmp/wsclient.py ws.corp.test "ping with $WS_TOKEN"'
+    out = t.sb(ws)[1]
+    t.check('the WebSocket handshake is refused before the approval', '[http-403]' in out, out)
+    t.check('the approval is queued', t.approve('ws.corp.test') == 1)
+    out = t.sb(ws)[1]
+    t.check('WebSocket messages pass both ways after the approval', '[http-101]' in out and 'echo: ping with __redacted_' in out, out)
+    t.check('the WebSocket host got the real token in the handshake', any('auth=REAL:ws_token' in l for l in reqs('ws.corp.test')))
+    t.check('a marker in a message is not put back', 'WS-MSG MARKER' in t.logs('upstream'), t.logs('upstream')[-600:])
+    t.check('a secret in a WebSocket message does not reach the sandbox', S['kv_value'] not in out and '"session_secret"' in out, out)
 
     # 119. SSH through the bastion with the proxy's agent socket
     out = script('t119')

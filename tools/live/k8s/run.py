@@ -1,12 +1,14 @@
 """kubectl behind the proxy, against a fake Kubernetes API (k8s.test:6443) and a
 fake chart repository (charts.test). Needs kubectl in KUBECTL_IMAGE (default:
 the opencode image of "make images")."""
-import base64, io, os, shutil, sys, tarfile
+import base64, hashlib, io, os, shutil, sys, tarfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from live import Live, rnd, run, write
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HOSTS = ['k8s.test', 'charts.test']
+# k8s-open.test is the same fake API under a name the policy lets go
+# uninspected (kubectl cp).
+HOSTS = ['k8s.test', 'k8s-open.test', 'charts.test']
 
 t = Live('k8s', 7741)
 try:
@@ -31,10 +33,10 @@ try:
     env = {k: S[k] for k in ('K8S_TOKEN', 'PLANTED', 'REGPASS')}
     extra = {'services': {
         'fakekube': {'image': 'python:3.13-slim', 'command': ['python3', '-u', '/fake/fakekube.py'], 'environment': env,
-                     'volumes': [HERE + ':/fake:ro', certs + ':/certs:ro'], 'networks': {'default': {'aliases': ['k8s.test']}}},
+                     'volumes': [HERE + ':/fake:ro', certs + ':/certs:ro'], 'networks': {'default': {'aliases': ['k8s.test', 'k8s-open.test']}}},
         'charts': {'image': 'python:3.13-slim', 'command': ['python3', '-u', '/fake/chartrepo.py'], 'environment': {'CHARTPASS': S['CHARTPASS']},
                    'volumes': [HERE + ':/fake:ro', t.path('charts') + ':/charts:ro'], 'networks': {'default': {'aliases': ['charts.test']}}}}}
-    t.up({'allow': ['k8s.test:6443', 'charts.test'], 'registries': ['charts.test']}, extra, env_file=t.path('creds/sandbox.env'),
+    t.up({'allow': ['k8s.test:6443', 'k8s-open.test:6443', 'charts.test'], 'registries': ['charts.test'], 'uninspected': ['k8s-open.test']}, extra, env_file=t.path('creds/sandbox.env'),
          upstream_ca=certs + '/ca.pem', mounts=[(t.path('creds/kubeconfig'), '/home/sandbox/.kube/config')])
     run('docker', 'cp', HERE + '/fetch.py', t.container('sandbox') + ':/tmp/fetch.py')
 
@@ -118,6 +120,29 @@ try:
     fl = t.logs('fakekube')
     t.check('the fake API got the real certificate and key', all(b64(open(t.ws + '/tls/' + f).read()) in fl for f in ('tls.crt', 'tls.key')), fl[-1500:])
     t.check('the real files are as they were', run('openssl', 'x509', '-noout', '-modulus', '-in', t.ws + '/tls/tls.crt').stdout.strip() == real)
+    # Streams: a followed log line by line, exec over WebSocket, cp only toward an uninspected host.
+    pod = 'web-5d9c7-abcde'
+    rc, out = t.sb('kubectl logs -f %s | while IFS= read -r l; do echo "$(date +%%s) $l"; done' % pod)
+    ts = [int(l.split()[0]) for l in out.splitlines() if l[:1].isdigit()]
+    t.check('kubectl logs -f passes each line as it comes', len(ts) == 3 and ts[-1] - ts[0] >= 2, out)
+    t.check('a followed log is redacted', S['PLANTED'] not in out and 'password=__redacted_' in out, out)
+    rc, out = t.sb('kubectl exec %s -- env' % pod)
+    t.check('kubectl exec', rc == 0 and 'PATH=/usr/bin' in out and 'HOME=/root' in out, out)
+    t.check('the output of exec is redacted', S['PLANTED'][:10] not in out and S['PLANTED'][10:] not in out and 'DB_PASSWORD=__redacted_' in out, out)
+    t.check('exec went over WebSocket (v5.channel.k8s.io)', 'EXEC env over v5.channel.k8s.io' in t.logs('fakekube'), t.logs('fakekube')[-800:])
+    rc, out = t.sb('echo hello from the sandbox | kubectl exec -i %s -- cat' % pod)
+    t.check('kubectl exec -i passes input and output', rc == 0 and out.strip() == 'hello from the sandbox', out)
+    rc, out = t.sb('kubectl cp %s:/app /tmp/app' % pod)
+    t.check('kubectl cp is refused toward an inspected host', rc != 0 and 'EXEC tar' not in t.logs('fakekube'), out)
+    print('      kubectl says: ' + out.strip().replace('\n', ' | ')[:300])
+    cp = 'kubectl --server https://k8s-open.test:6443 cp %s:/app /tmp/app' % pod
+    rc, out = t.sb(cp)
+    if rc and t.approve('k8s-open.test', wait=5):
+        rc, out = t.sb(cp)
+    _, files = t.sb('cat /tmp/app/config.yaml; sha256sum /tmp/app/logo.bin')
+    t.check('kubectl cp from an uninspected host, once the token is approved for it', rc == 0 and 'name: web' in files, out + files)
+    t.check('a text file in the copy is redacted, a binary one whole', S['PLANTED'] not in files and 'password: __redacted_' in files and
+            hashlib.sha256(bytes(range(256)) * 3).hexdigest() in files, files)
     sys.exit(t.finish())
 finally:
     t.down()

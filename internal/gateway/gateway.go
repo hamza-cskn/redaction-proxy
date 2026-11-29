@@ -200,7 +200,8 @@ type prefixConn struct {
 func (p *prefixConn) Read(b []byte) (int, error) { return p.r.Read(b) }
 
 var httpMethods = [][]byte{[]byte("GET "), []byte("POST "), []byte("PUT "), []byte("HEAD "), []byte("DELETE "),
-	[]byte("PATCH "), []byte("OPTIONS "), []byte("CONNECT "), []byte("TRACE ")}
+	[]byte("PATCH "), []byte("OPTIONS "), []byte("CONNECT "), []byte("TRACE "),
+	[]byte("PRI ")} // HTTP/2 in clear, by prior knowledge
 
 // sniff reads the first bytes the client sends. A client that sends
 // nothing in time speaks second (SMTP, MySQL): its connection is raw.
