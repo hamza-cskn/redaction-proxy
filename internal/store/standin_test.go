@@ -54,3 +54,44 @@ func TestPEMValue(t *testing.T) {
 		}
 	}
 }
+
+// An alias is kept both ways and survives a reload; a marker has one
+// alias, an alias one marker, and exempting the value drops it.
+func TestAliasPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s, err := Open(path, key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := s.SetAlias("id1", "198.19.0.7"); !ok || a != "198.19.0.7" {
+		t.Fatalf("SetAlias = %q, %v", a, ok)
+	}
+	if a, ok := s.SetAlias("id1", "198.19.0.8"); !ok || a != "198.19.0.7" {
+		t.Errorf("a second alias for one marker: %q, %v", a, ok)
+	}
+	if _, ok := s.SetAlias("id2", "198.19.0.7"); ok {
+		t.Error("one alias given to two markers")
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(path, key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := r.Alias("id1"); !ok || a != "198.19.0.7" {
+		t.Errorf("after a reload: Alias = %q, %v", a, ok)
+	}
+	if id, ok := r.AliasID("198.19.0.7"); !ok || id != "id1" {
+		t.Errorf("after a reload: AliasID = %q, %v", id, ok)
+	}
+	mk, _ := r.Register("10.1.2.3", "ip", Origin{Source: SourceSandbox})
+	id := mk[len("__redacted_ip_") : len(mk)-2]
+	r.SetAlias(id, "198.19.0.9")
+	if err := r.Exempt(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.AliasID("198.19.0.9"); ok {
+		t.Error("an exempted value's alias is still found")
+	}
+}

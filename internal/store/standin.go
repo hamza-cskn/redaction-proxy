@@ -78,3 +78,44 @@ func PEMValue(v string) []byte {
 	}
 	return nil
 }
+
+// Aliases: a second spelling of a marker, for a value of a type programs
+// parse (an address, a host name, a JWT: package standin makes them). The
+// sandbox holds the alias where it would hold the marker, and the alias is
+// the marker wherever one is looked for.
+
+// Alias returns the alias of the marker with ID id.
+func (s *Store) Alias(id string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	a, ok := s.aliases[id]
+	return a, ok
+}
+
+// AliasID returns the ID of the marker that alias is a spelling of.
+func (s *Store) AliasID(alias string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	id, ok := s.byAlias[alias]
+	return id, ok
+}
+
+// SetAlias records alias as the alias of the marker with ID id and returns
+// the alias the marker has: the one it had already, if any. It fails when
+// alias is another marker's.
+func (s *Store) SetAlias(id, alias string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a, ok := s.aliases[id]; ok {
+		return a, true
+	}
+	if _, taken := s.byAlias[alias]; taken || alias == "" {
+		return "", false
+	}
+	if s.aliases == nil {
+		s.aliases, s.byAlias = map[string]string{}, map[string]string{}
+	}
+	s.aliases[id], s.byAlias[alias] = alias, id
+	s.dirty = true
+	return alias, true
+}
