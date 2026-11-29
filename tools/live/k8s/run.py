@@ -7,13 +7,14 @@ from live import Live, rnd, run, write
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOSTS = ['k8s.test', 'charts.test']
+NET, NODE_IP = '10.213.78.0/24', '10.213.78.10'  # the fake API's own address, which it reports as its node's
 
 t = Live('k8s', 7741)
 try:
     S = {'K8S_TOKEN': rnd(40), 'PLANTED': rnd(24), 'REGPASS': rnd(24), 'CHARTPASS': rnd(24), 'DBPASS': rnd(24)}
     t.build_proxy()
     t.build_sandbox(HERE, '--build-arg', 'KUBECTL_IMAGE=' + os.environ.get('KUBECTL_IMAGE', 'redactproxy-opencode-base:2.2.7'))
-    certs = t.certs(HOSTS)
+    certs = t.certs(HOSTS + [NODE_IP])
     shutil.copytree(HERE + '/ws/k8s', t.ws + '/k8s')
     write(t.ws + '/k8s-secret/secret.yaml', 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: default\ntype: Opaque\nstringData:\n  password: %s\n' % S['DBPASS'])
     ca = base64.b64encode(open(certs + '/ca.pem', 'rb').read()).decode()
@@ -24,13 +25,14 @@ try:
     with tarfile.open(t.path('charts/app-0.1.0.tgz'), 'w:gz') as tf:
         b = b'apiVersion: v2\nname: app\nversion: 0.1.0\n'
         i = tarfile.TarInfo('app/Chart.yaml'); i.size = len(b); tf.addfile(i, io.BytesIO(b))
-    env = {k: S[k] for k in ('K8S_TOKEN', 'PLANTED', 'REGPASS')}
+    env = dict({k: S[k] for k in ('K8S_TOKEN', 'PLANTED', 'REGPASS')}, NODE_IP=NODE_IP)
     extra = {'services': {
         'fakekube': {'image': 'python:3.13-slim', 'command': ['python3', '-u', '/fake/fakekube.py'], 'environment': env,
-                     'volumes': [HERE + ':/fake:ro', certs + ':/certs:ro'], 'networks': {'default': {'aliases': ['k8s.test']}}},
+                     'volumes': [HERE + ':/fake:ro', certs + ':/certs:ro'], 'networks': {'default': {'aliases': ['k8s.test'], 'ipv4_address': NODE_IP}}},
         'charts': {'image': 'python:3.13-slim', 'command': ['python3', '-u', '/fake/chartrepo.py'], 'environment': {'CHARTPASS': S['CHARTPASS']},
-                   'volumes': [HERE + ':/fake:ro', t.path('charts') + ':/charts:ro'], 'networks': {'default': {'aliases': ['charts.test']}}}}}
-    t.up({'allow': ['k8s.test:6443', 'charts.test'], 'registries': ['charts.test']}, extra, env_file=t.path('creds/sandbox.env'),
+                   'volumes': [HERE + ':/fake:ro', t.path('charts') + ':/charts:ro'], 'networks': {'default': {'aliases': ['charts.test']}}}},
+        'networks': {'default': {'ipam': {'config': [{'subnet': NET}]}}}}
+    t.up({'allow': ['k8s.test:6443', 'charts.test', NODE_IP + ':6443'], 'registries': ['charts.test']}, extra, env_file=t.path('creds/sandbox.env'),
          upstream_ca=certs + '/ca.pem', mounts=[(t.path('creds/kubeconfig'), '/home/sandbox/.kube/config')])
     run('docker', 'cp', HERE + '/fetch.py', t.container('sandbox') + ':/tmp/fetch.py')
 
@@ -48,6 +50,22 @@ try:
     t.check('kubectl apply -f k8s/', out.count('created') == 3, out)
     rc, out = t.sb('kubectl get secret planted -o jsonpath="{.data.password}" | base64 -d')
     t.check('a secret read through the proxy comes back as a marker', S['PLANTED'] not in out and '__redacted_' in out, out)
+
+    # An address in a response reaches the sandbox as a stand-in a program parses, and a
+    # connection to the stand-in reaches the real address, which the policy allows.
+    parse = ' | python3 -c "import ipaddress,sys; print(\'PARSED\', ipaddress.ip_address(sys.stdin.read().strip()))"'
+    rc, out = t.sb('kubectl get nodes -o wide')
+    t.check('kubectl get nodes -o wide shows no real address', 'node-1' in out and 'INTERNAL-IP' in out and NODE_IP not in out and '__redacted_' not in out, out)
+    rc, out = t.sb("kubectl get nodes -o wide --no-headers | awk '{print $6}'" + parse)
+    t.check('the INTERNAL-IP column parses as an address', 'PARSED 198.19.' in out, out)
+    node = "$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}')"
+    rc, out = t.sb('echo ' + node + parse)
+    t.check('the address in the node object is the same stand-in', 'PARSED 198.19.' in out, out)
+    # No curl in this sandbox: the same request with Python, which answers 401 without the token.
+    rc, out = t.sb('python3 -c "import ssl,sys,urllib.request,urllib.error\ntry: urllib.request.urlopen(\'https://\'+sys.argv[1]+\':6443/reached-by-stand-in\', timeout=10, context=ssl._create_unverified_context())\n'
+                   'except urllib.error.HTTPError as e: print(\'[http-%d]\' % e.code)" ' + node)
+    t.check('a connection to the stand-in address reaches the real host', '[http-401]' in out and 'REQ GET /reached-by-stand-in' in t.logs('fakekube'), out)
+
     rc, out = t.sb('kubectl scale deploy/api --replicas=3; kubectl get deploy/api -o jsonpath="{.spec.replicas}"')
     t.check('kubectl scale', 'scaled' in out and out.strip().endswith('3'), out)
     rc, out = t.sb('kubectl set image deploy/api app=registry.example.com/app:1.2.3')

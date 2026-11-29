@@ -5,12 +5,13 @@ import base64, copy, http.server, json, os, ssl, sys, time, urllib.parse
 TOKEN = os.environ['K8S_TOKEN']
 PLANTED = os.environ['PLANTED']
 REGPASS = os.environ['REGPASS']
+NODE_IP = os.environ.get('NODE_IP', '10.0.0.10')
 
 def b64(s):
     return base64.b64encode(s.encode()).decode()
 
 RES = {  # (group, version) -> plural -> (kind, namespaced)
-    ('', 'v1'): {'pods': 'Pod', 'secrets': 'Secret', 'configmaps': 'ConfigMap', 'services': 'Service', 'namespaces': 'Namespace', 'events': 'Event'},
+    ('', 'v1'): {'pods': 'Pod', 'secrets': 'Secret', 'configmaps': 'ConfigMap', 'services': 'Service', 'namespaces': 'Namespace', 'events': 'Event', 'nodes': 'Node'},
     ('apps', 'v1'): {'deployments': 'Deployment', 'replicasets': 'ReplicaSet'},
     ('batch', 'v1'): {'jobs': 'Job'},
     ('metrics.k8s.io', 'v1beta1'): {'pods': 'PodMetrics', 'nodes': 'NodeMetrics'},
@@ -35,6 +36,9 @@ put('', 'v1', 'secrets', {'metadata': {'name': 'planted'}, 'type': 'Opaque', 'da
 put('', 'v1', 'secrets', {'metadata': {'name': 'regcred'}, 'type': 'kubernetes.io/dockerconfigjson', 'data': {'.dockerconfigjson': b64(dockercfg)}})
 put('', 'v1', 'pods', {'metadata': {'name': 'web-5d9c7-abcde', 'labels': {'app': 'web'}}, 'spec': {'containers': [{'name': 'app', 'image': 'registry.example.com/app:1.0.0'}]},
                        'status': {'phase': 'Running'}})
+put('', 'v1', 'nodes', {'metadata': {'name': 'node-1'}, 'status': {'addresses': [{'type': 'InternalIP', 'address': NODE_IP}, {'type': 'Hostname', 'address': 'node-1'}],
+    'nodeInfo': {'kubeletVersion': 'v1.34.1', 'osImage': 'Debian GNU/Linux 12', 'kernelVersion': '6.1.0', 'containerRuntimeVersion': 'containerd://2.0.0'},
+    'conditions': [{'type': 'Ready', 'status': 'True'}]}}, ns='')
 put('apps', 'v1', 'deployments', {'metadata': {'name': 'web', 'labels': {'app': 'web'}}, 'spec': {'replicas': 1, 'selector': {'matchLabels': {'app': 'web'}},
     'template': {'metadata': {'labels': {'app': 'web'}}, 'spec': {'containers': [{'name': 'app', 'image': 'registry.example.com/app:1.0.0'}]}}}})
 
@@ -170,7 +174,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if not rest:
             rs = []
             for plural, kind in kinds.items():
-                rs.append({'name': plural, 'singularName': kind.lower(), 'namespaced': kind not in ('Namespace', 'NodeMetrics'), 'kind': kind,
+                rs.append({'name': plural, 'singularName': kind.lower(), 'namespaced': kind not in ('Namespace', 'NodeMetrics', 'Node'), 'kind': kind,
                            'verbs': ['create', 'delete', 'get', 'list', 'patch', 'update', 'watch'], **({'shortNames': ['deploy']} if plural == 'deployments' else {})})
                 if plural == 'deployments':
                     rs.append({'name': 'deployments/scale', 'singularName': '', 'namespaced': True, 'kind': 'Scale', 'group': 'autoscaling', 'version': 'v1', 'verbs': ['get', 'patch', 'update']})
@@ -216,6 +220,16 @@ class H(http.server.BaseHTTPRequestHandler):
             sel = (q.get('fieldSelector') or [''])[0]
             want = sel.split('metadata.name=')[1].split(',')[0] if 'metadata.name=' in sel else None
             items = [view(o) for k, o in sorted(STORE.items()) if k[:2] == (g, v) and k[3] == plural and (ns is None or k[2] == ns) and (want is None or k[4] == want)]
+            if plural == 'nodes' and 'as=Table' in (self.headers.get('Accept') or ''):
+                # What "kubectl get nodes -o wide" prints comes from the server, as a table.
+                cols = [('Name', 0), ('Status', 0), ('Roles', 0), ('Age', 0), ('Version', 0), ('Internal-IP', 1), ('External-IP', 1), ('OS-Image', 1),
+                        ('Kernel-Version', 1), ('Container-Runtime', 1)]
+                rows = [{'cells': [o['metadata']['name'], 'Ready', '<none>', '3d', o['status']['nodeInfo']['kubeletVersion'], o['status']['addresses'][0]['address'], '<none>',
+                                   o['status']['nodeInfo']['osImage'], o['status']['nodeInfo']['kernelVersion'], o['status']['nodeInfo']['containerRuntimeVersion']],
+                         'object': {'kind': 'PartialObjectMetadata', 'apiVersion': 'meta.k8s.io/v1', 'metadata': o['metadata']}} for o in items]
+                return self.send(200, {'kind': 'Table', 'apiVersion': 'meta.k8s.io/v1', 'metadata': {'resourceVersion': str(RV[0])},
+                                       'columnDefinitions': [{'name': n, 'type': 'string', 'format': 'name' if n == 'Name' else '', 'description': n, 'priority': pr} for n, pr in cols],
+                                       'rows': rows})
             return self.send(200, {'kind': kind + 'List', 'apiVersion': (g + '/' if g else '') + v, 'metadata': {'resourceVersion': str(RV[0])}, 'items': items})
         obj = STORE.get(key)
         if obj is None:
