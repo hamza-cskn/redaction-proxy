@@ -266,12 +266,18 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		git = true
 		gitName, gitEmail = gitConfig(ctx, d.Run, cfg.Workspace, "user.name"), gitConfig(ctx, d.Run, cfg.Workspace, "user.email")
 	}
+	gitKnownHosts := ""
+	if git && cfg.SSHKnownHosts != "" {
+		if gitKnownHosts, err = filepath.Abs(cfg.SSHKnownHosts); err != nil {
+			return nil, err
+		}
+	}
 	compose, err := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
 		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, KubeAPIHosts: sc.kubeHosts,
-		Git: git, GitUserName: gitName, GitUserEmail: gitEmail,
+		Git: git, GitUserName: gitName, GitUserEmail: gitEmail, GitKnownHosts: gitKnownHosts,
 	}.Compose()
 	if err != nil {
 		return nil, err
