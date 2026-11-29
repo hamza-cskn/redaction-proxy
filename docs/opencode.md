@@ -114,8 +114,8 @@ state.
 helm 4.2.2, gh 2.95.0 and the AWS CLI v2 once their hashes are pinned in
 [opencode.Dockerfile](../deploy/opencode.Dockerfile) (an unpinned one is
 left out). Git
-in the workspace runs in the proxy on the real repository, local commands
-only ([git.md](git.md)): you push on the host. pnpm and
+in the workspace runs in the proxy on the real repository; fetch, pull and
+push go to the remotes it had at the start ([git.md](git.md)). pnpm and
 yarn come through corepack and need their registries in `allow`
 (`registry.npmjs.org`, `repo.yarnpkg.com`). Installs need the registry in
 `allow`: `registry.npmjs.org` for npm, `pypi.org` and
@@ -271,7 +271,8 @@ completes the subcommands, their flags and the proxy's own flags.
     the real side wins.
   - **Git:** the sandbox has no `.git`. Its git commands run in the proxy
     on the real repository, their output redacted, the projection in step
-    before and after ([git.md](git.md)). No remotes: you push on the host.
+    before and after ([git.md](git.md)). Its remotes are the ones of the
+    start, reached by the proxy; a push that adds a secret waits for approval.
 - **Vendor face** (`internal/vendor`). OpenCode's providers point at it. The
   key's marker, in the auth header only, becomes the real key, toward that
   vendor only. A Claude subscription token reaches the messages endpoints

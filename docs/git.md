@@ -29,6 +29,8 @@ code is in `internal/gitexec`; the allowlist is `policy.go`.
   `config --list`.
 - Writing `.git`: `add`, `commit`, `branch`, `tag`, `reset`,
   `restore --staged`.
+- Remotes: `fetch`, `pull`, `push`, `ls-remote`, and `clone` into a
+  directory of the workspace (see below).
 - Writing the working tree: `checkout` and `switch` to any revision,
   `checkout -- file`, `restore`, `reset --hard`, `stash` (push, pop, apply,
   list, show, drop, clear), `merge`, `rebase`, `cherry-pick`, `revert`
@@ -38,6 +40,53 @@ A conflict is resolved as on the host: git writes its conflict markers into
 the real file, the sandbox sees them (redacted), edits, and runs `git add`
 and `--continue`.
 
+## Remotes
+
+`fetch`, `pull` and `push` run in the proxy too. Git itself never connects
+to a remote: for the one command each remote's URL leads to the proxy, which
+makes the connection.
+
+- **The remotes are the ones `.git/config` had when the sandbox started.**
+  They are named (`git push origin main`), never given as a URL.
+  `remote add` and `set-url` are refused: add the remote on the host and
+  start again. When the configuration's remotes changed on the host since
+  the start, no command reaches a remote until the next start.
+- **The remote's host must be in the policy's `allow` list** (with `:22`
+  for an SSH remote). The connection is the gateway's: its resolver, and
+  never a local or link-local address.
+- **HTTPS:** the proxy sends the token that a credential file given at
+  launch binds to the host (`~/.git-credentials`, `~/.netrc`), and only
+  after the host asked for one. The user name is the one in the remote's
+  URL, or `git`. Git holds no credential, and no credential helper, askpass
+  or proxy program of the configuration runs.
+- **SSH:** the proxy opens the session with the keys of `-ssh-key` and
+  checks the host's key against the `-ssh-known-hosts` file. Without both,
+  an SSH remote is refused. Git runs no `ssh`.
+- **Before a push, the proxy scans the lines it adds**: the commits the
+  remote does not have (by the remote-tracking branches, as last fetched).
+  A password, key or token in them that the remote's tree does not hold yet
+  stops the push; it waits for approval in the console (field `push`), and
+  the push goes when it is run again after that. Approval is for the value
+  and the host. Values the remote holds already, and everything else, go
+  without a question. A commit that holds a marker in place of its value is
+  never pushed.
+- **A pull** writes the working tree on the real side; what it brought
+  reaches the sandbox redacted.
+- **`git clone <url> [dir]`** inside the workspace runs in the proxy with
+  the same checks (https or ssh, host in `allow`, the bound token or the
+  proxy's key). The files arrive redacted; the clone's `.git` stays on the
+  real side. Git commands in that directory still address the workspace's
+  own repository, not the clone: it is a checkout to read and build, and
+  `git add` of it in the workspace's repository would add it as a submodule
+  (see below). A clone outside `/workspace` runs the image's own git
+  through the gateway.
+
+Not there: `--mirror`, `--recurse-submodules`, options that name the program
+on the other side (`--upload-pack`, `--receive-pack`), `git://` and local
+path remotes, redirects to another URL, a repository whose `.git/config`
+rewrites URLs (`url.*.insteadOf`). Files git calls binary are not scanned
+before a push. A remote command has ten minutes.
+
 ## Known limits
 
 - **Tools that read `.git` themselves break.** Anything built on libgit2 or
@@ -45,8 +94,6 @@ and `--continue`.
   `cargo package`), go-git and JGit based tools, IDE git integrations,
   build scripts that read `.git/HEAD`. Only programs that call the `git`
   command work.
-- **No remotes yet.** `push`, `fetch`, `pull`, `clone` into the workspace
-  and changing remotes are refused. You push on the host.
 - **Ignored files are out of git's reach.** `clean -x`, `clean -X` and
   `stash -a` are refused: git keeps no copy of what it deletes, and most
   ignored files are ones the sandbox never saw. `add -f` of an ignored
