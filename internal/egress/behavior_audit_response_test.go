@@ -428,7 +428,7 @@ func TestBehaviorAuditUpstreamTLS(t *testing.T) {
 }
 
 // The sandbox's side of TLS: the proxy's certificate is for the name the
-// client resolved, and only HTTP/1.1 is spoken, which the proxy can read.
+// client resolved, and HTTP/2 or HTTP/1.1 is spoken, which the proxy reads.
 func TestBehaviorAuditClientTLS(t *testing.T) {
 	w := newWorld(t, allowAll, nil)
 	up := w.serve(true, jsonHandler(`{}`))
@@ -441,7 +441,8 @@ func TestBehaviorAuditClientTLS(t *testing.T) {
 		alpn string
 	}{
 		{"the resolved name", &tls.Config{ServerName: "api.test"}, true, ""},
-		{"HTTP/2 offered", &tls.Config{ServerName: "api.test", NextProtos: []string{"h2", "http/1.1"}}, true, "http/1.1"},
+		{"HTTP/2 offered", &tls.Config{ServerName: "api.test", NextProtos: []string{"h2", "http/1.1"}}, true, "h2"},
+		{"HTTP/1.1 alone offered", &tls.Config{ServerName: "api.test", NextProtos: []string{"http/1.1"}}, true, "http/1.1"},
 		{"another name", &tls.Config{ServerName: "other.test"}, false, ""},
 		{"a subdomain", &tls.Config{ServerName: "a.api.test"}, false, ""},
 		{"the address the sinkhole gave", &tls.Config{ServerName: "198.18.0.1"}, false, ""},

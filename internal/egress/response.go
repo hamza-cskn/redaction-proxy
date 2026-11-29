@@ -25,29 +25,25 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		h.refuse(w, http.StatusBadGateway, "response encoding can't be scanned")
 		return
 	}
-	for k, vs := range resp.Header {
-		if isHop(k) || k == "Content-Length" {
-			continue
-		}
-		for _, v := range vs {
-			rv, err := h.redactHeader(k, v, o)
-			if err != nil {
-				h.refuse(w, http.StatusBadGateway, "response could not be scanned")
-				return
-			}
-			w.Header().Add(k, h.scrubResolved(rv))
-		}
+	if !h.relayHeader(w, resp.Header, "", o) {
+		return
 	}
 	br := bufio.NewReaderSize(resp.Body, 4096)
 	ct := resp.Header.Get("Content-Type")
 	lines := h.kubeAPI() && kubeStream(ct, resp.Request) && len(h.resolved) == 0
+	follow := h.kubeAPI() && kubeLogFollow(ct, resp.Request) && len(h.resolved) == 0
 	var head []byte
-	if !lines {
+	if !lines && !follow {
 		// A stream that never ends may never fill the peek.
 		head, _ = br.Peek(512)
 	}
 	var err error
 	switch {
+	case follow:
+		// A followed log never ends: its lines go out as they come.
+		w.Header().Del("Content-Length")
+		w.WriteHeader(resp.StatusCode)
+		err = h.relayFollow(w, br, o)
 	case lines:
 		// Its headers go out at once, its lines as they come.
 		w.Header().Del("Content-Length")
@@ -85,6 +81,28 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		// response rather than a complete one.
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// relayHeader redacts the header (or, with prefix http.TrailerPrefix, the
+// trailer) of a response into w's. It reports false, the response refused,
+// when a value can't be scanned.
+func (h *handler) relayHeader(w http.ResponseWriter, hdr http.Header, prefix string, o store.Origin) bool {
+	for k, vs := range hdr {
+		if isHop(k) || k == "Content-Length" {
+			continue
+		}
+		for _, v := range vs {
+			rv, err := h.redactHeader(k, v, o)
+			if err != nil {
+				if prefix == "" {
+					h.refuse(w, http.StatusBadGateway, "response could not be scanned")
+				}
+				return false
+			}
+			w.Header().Add(prefix+k, h.scrubResolved(rv))
+		}
+	}
+	return true
 }
 
 func setLength(w http.ResponseWriter, resp *http.Response) {
@@ -448,4 +466,118 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 			return nil
 		}
 	}
+}
+
+// kubeLogFollow reports whether a response is a pod's log being followed
+// (kubectl logs -f), which never ends: text from the log path of the API
+// server, asked for with follow.
+func kubeLogFollow(contentType string, req *http.Request) bool {
+	if req == nil || !strings.HasPrefix(req.URL.Path, "/api/") || !strings.HasSuffix(req.URL.Path, "/log") {
+		return false
+	}
+	if mt, _, _ := mime.ParseMediaType(contentType); mt != "text/plain" {
+		return false
+	}
+	v := req.URL.Query().Get("follow")
+	return v == "1" || v == "true"
+}
+
+// relayFollow redacts a followed log as its lines come.
+func (h *handler) relayFollow(w http.ResponseWriter, r io.Reader, o store.Origin) error {
+	flusher, _ := w.(http.Flusher)
+	if flusher != nil {
+		flusher.Flush()
+	}
+	s := &lineStream{h: h, o: o, kube: true}
+	emit := func(t string, err error) error {
+		if err != nil || t == "" {
+			return err
+		}
+		if _, err := io.WriteString(w, t); err != nil {
+			return err
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return nil
+	}
+	chunk := make([]byte, 32<<10)
+	for {
+		n, rerr := r.Read(chunk)
+		if n > 0 {
+			if err := emit(s.write(chunk[:n])); err != nil {
+				return err
+			}
+		}
+		if rerr == io.EOF {
+			return emit(s.flush())
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+}
+
+// lineStream redacts text that comes in pieces and must go on while it
+// still comes, such as a followed log or a command's output: whole lines
+// go on at once, each redacted with the lines before it as context, and a
+// private key block waits for its end. It is not safe for concurrent use.
+type lineStream struct {
+	h       *handler
+	o       store.Origin
+	kube    bool   // a Secret printed in the text is redacted by its structure
+	pending []byte // text not yet passed on
+	sent    string // tail of the text already passed on, as context
+}
+
+const (
+	lineContext = 256      // text already passed on, kept as detection context
+	lineMaxHold = 64 << 10 // longest text held back waiting for a line or a key block to end
+)
+
+// write adds b and returns the redacted lines that can be passed on now.
+func (s *lineStream) write(b []byte) (string, error) {
+	s.pending = append(s.pending, b...)
+	cut := bytes.LastIndexByte(s.pending, '\n') + 1
+	if cut == 0 && len(s.pending) >= lineMaxHold {
+		cut = len(s.pending)
+		for cut > 0 && !utf8.RuneStart(s.pending[cut-1]) {
+			cut--
+		}
+		cut = max(cut-1, 0)
+	}
+	if i := bytes.LastIndex(s.pending[:cut], []byte("-----BEGIN")); i >= 0 && !bytes.Contains(s.pending[i:], []byte("-----END")) && len(s.pending) < lineMaxHold {
+		cut = i
+	}
+	return s.emit(cut)
+}
+
+// flush returns the redacted rest of the text: a line that hasn't ended.
+func (s *lineStream) flush() (string, error) { return s.emit(len(s.pending)) }
+
+func (s *lineStream) emit(cut int) (string, error) {
+	if cut <= 0 {
+		return "", nil
+	}
+	text := s.pending[:cut]
+	if s.kube {
+		var err error
+		if text, err = s.h.redactKubeInText(text, s.o); err != nil {
+			return "", err
+		}
+	}
+	res, err := s.h.e.cfg.Engine.RedactAfter(s.sent, string(text), detect.ProfileDefault, s.o)
+	if err != nil {
+		return "", err
+	}
+	s.sent += string(s.pending[:cut])
+	if len(s.sent) > lineContext {
+		t := s.sent[len(s.sent)-lineContext:]
+		for len(t) > 0 && !utf8.RuneStart(t[0]) {
+			t = t[1:]
+		}
+		s.sent = t
+	}
+	s.pending = append(s.pending[:0], s.pending[cut:]...)
+	return res.Text, nil
 }
