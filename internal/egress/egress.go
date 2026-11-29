@@ -387,8 +387,11 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	case !sameName(host, d):
 		h.refuse(w, http.StatusMisdirectedRequest, "host header differs from the name the client resolved")
 		return
+	case isWebSocket(r):
+		h.upgrade(w, r)
+		return
 	case r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "":
-		h.refuse(w, http.StatusNotImplemented, "upgrades and CONNECT are not supported")
+		h.refuse(w, http.StatusNotImplemented, "CONNECT and upgrades other than WebSocket are not supported")
 		return
 	case isGRPC(r):
 		h.grpc(w, r)
@@ -571,19 +574,20 @@ type knownReader struct {
 func (k *knownReader) Read(p []byte) (int, error) {
 	n, err := k.r.Read(p)
 	if hit := k.s.Write(p[:n]); hit != nil {
-		k.h.knownOut(hit)
+		k.h.knownOut(hit, "the stream was cut off")
 		return 0, errKnownValue
 	}
 	return n, err
 }
 
-// knownOut records a known value found in a stream on its way out.
-func (h *handler) knownOut(hit *detect.KnownHit) {
+// knownOut records a known value found in a stream on its way out, and
+// what was done about it.
+func (h *handler) knownOut(hit *detect.KnownHit, done string) {
 	e := h.e
 	e.cfg.Log.Warn("known value in a stream to a service", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(h.d.Host))
 	if e.cfg.Strict {
 		e.cfg.Alarms.Raise(alarm.Event{Face: "egress", Kind: "known value in clear in a stream to a service", MarkerID: hit.ID,
-			Type: string(hit.Type), Dest: h.d.Host, Detail: "the stream was cut off"})
+			Type: string(hit.Type), Dest: h.d.Host, Detail: done})
 	}
 }
 

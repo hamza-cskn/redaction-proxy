@@ -538,18 +538,30 @@ const (
 // write adds b and returns the redacted lines that can be passed on now.
 func (s *lineStream) write(b []byte) (string, error) {
 	s.pending = append(s.pending, b...)
-	cut := bytes.LastIndexByte(s.pending, '\n') + 1
-	if cut == 0 && len(s.pending) >= lineMaxHold {
-		cut = len(s.pending)
-		for cut > 0 && !utf8.RuneStart(s.pending[cut-1]) {
-			cut--
+	return s.emit(s.hold(bytes.LastIndexByte(s.pending, '\n') + 1))
+}
+
+// words returns the redacted words of a line that hasn't ended: all of it
+// but its last word, which may still go on (values are runs of non-space
+// characters).
+func (s *lineStream) words() (string, error) {
+	return s.emit(s.hold(bytes.LastIndexAny(s.pending, " \t\r\n") + 1))
+}
+
+// hold moves a cut in the pending text before a key block that hasn't
+// ended, and makes one in text held too long.
+func (s *lineStream) hold(cut int) int {
+	if len(s.pending) >= lineMaxHold {
+		if cut == 0 {
+			for cut = len(s.pending) - 1; cut > 0 && !utf8.RuneStart(s.pending[cut]); cut-- {
+			}
 		}
-		cut = max(cut-1, 0)
+		return cut
 	}
-	if i := bytes.LastIndex(s.pending[:cut], []byte("-----BEGIN")); i >= 0 && !bytes.Contains(s.pending[i:], []byte("-----END")) && len(s.pending) < lineMaxHold {
+	if i := bytes.LastIndex(s.pending[:cut], []byte("-----BEGIN")); i >= 0 && !bytes.Contains(s.pending[i:], []byte("-----END")) {
 		cut = i
 	}
-	return s.emit(cut)
+	return cut
 }
 
 // flush returns the redacted rest of the text: a line that hasn't ended.
