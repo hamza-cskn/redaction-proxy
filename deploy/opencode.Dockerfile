@@ -2,9 +2,10 @@
 # Claude Agent provider, Node.js, kubectl and the common build tools the
 # agent runs. OpenCode and Claude Code are pinned with npm's integrity hash,
 # Node.js and kubectl with their publishers' SHA-256; the launcher adds the proxy's CA on top
-# (internal/launch). helm, gh and the AWS CLI are pinned the same way; one
-# whose hash is still TODO below is left out of the image, never installed
-# unchecked. More tools (terraform, az, gcloud, dotnet) go on top with
+# (internal/launch). helm, gh and the AWS CLI are pinned the same way; the
+# AWS CLI publishes only a PGP signature, so its hashes are those of zips whose
+# signature (key FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C, from the
+# AWS docs) was verified. More tools (terraform, az, gcloud, dotnet) go on top with
 # "redactproxy launch -sandbox-dockerfile".
 FROM debian:bookworm-slim AS fetch
 ARG TARGETARCH
@@ -44,9 +45,6 @@ RUN set -e; \
     curl -fsSL --http1.1 --retry 5 --retry-all-errors -o kubectl "https://dl.k8s.io/release/v1.37.2/bin/linux/$arch/kubectl"; \
     echo "$sum  kubectl" | sha256sum -c -; chmod 755 kubectl
 # helm: get.helm.sh/<file>.sha256sum; gh: the release's checksums.txt.
-# TODO(pin): the AWS CLI publishes a PGP signature and no hash, so its hash
-# is that of a zip whose signature was verified, for a version that exists.
-# Until then it is skipped.
 RUN set -e; mkdir -p tools; \
     case "$TARGETARCH" in \
       amd64|"") arch=amd64; sum=9adafecab4d406853bba163a70e9f104f47dbbf65ce24b7653bae7e36150bcb6 ;; \
@@ -64,12 +62,11 @@ RUN set -e; \
     echo "$sum  gh.tgz" | sha256sum -c -; \
     tar xzf gh.tgz; mv "gh_2.95.0_linux_$arch/bin/gh" tools/gh; chmod 755 tools/gh
 # The AWS CLI v2 is installed where the image has it, so its links hold.
-RUN set -e; mkdir -p /usr/local/aws-cli; ver=TODO; \
+RUN set -e; mkdir -p /usr/local/aws-cli; ver=2.42.5; \
     case "$TARGETARCH" in \
-      amd64|"") arch=x86_64; sum=TODO ;; \
-      arm64) arch=aarch64; sum=TODO ;; \
+      amd64|"") arch=x86_64; sum=7694a5b0bdd31ddccdbe9c103849cfe1a2aa4b4768e803a50ae94610aa970800 ;; \
+      arm64) arch=aarch64; sum=57cb17bdd0327a5685a12d3255b7a3b223f639f566e934ef3d2fa4557bd71675 ;; \
     esac; \
-    if [ "$sum" = TODO ] || [ "$ver" = TODO ]; then echo "aws: NOT INSTALLED, its version and SHA-256 are not pinned yet"; exit 0; fi; \
     curl -fsSL --http1.1 --retry 5 --retry-all-errors -o aws.zip "https://awscli.amazonaws.com/awscli-exe-linux-$arch-$ver.zip"; \
     echo "$sum  aws.zip" | sha256sum -c -; \
     unzip -q aws.zip; ./aws/install -i /usr/local/aws-cli -b /fetch/aws-bin
