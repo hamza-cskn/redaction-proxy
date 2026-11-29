@@ -7,11 +7,13 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -211,8 +213,8 @@ func (h *handler) checkReal(p *part) *blocked {
 	return nil
 }
 
-// deRedact replaces the registered markers in p with their values, where the
-// rules allow it.
+// deRedact replaces the registered markers in p, and their stand-ins, with
+// their values, where the rules allow it.
 func (h *handler) deRedact(p *part) (string, *blocked) {
 	text := p.text
 	if p.pos == PosBody {
@@ -221,7 +223,7 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 			return "", blk
 		}
 	}
-	ms := marker.FindAll(text)
+	ms := standin.FindAll(h.e.cfg.Store, text)
 	if len(ms) == 0 {
 		return text, nil
 	}
@@ -332,7 +334,11 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 	}
 	var b strings.Builder
 	last := 0
+	whole := standin.FindAll(h.e.cfg.Store, text)
 	for _, r := range detect.B64Runs(text) {
+		if slices.ContainsFunc(whole, func(m marker.Match) bool { return m.Start <= r.Start && r.End <= m.End }) {
+			continue // a part of a JWT's stand-in, which is put back whole
+		}
 		dec := string(r.Decoded)
 		changed := false
 		if depth > 1 {
@@ -346,7 +352,7 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 		}
 		var db strings.Builder
 		dl := 0
-		for _, m := range marker.FindAll(dec) {
+		for _, m := range standin.FindAll(h.e.cfg.Store, dec) {
 			if !h.e.cfg.Store.Registered(m.ID) {
 				continue
 			}
