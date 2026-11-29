@@ -1,0 +1,11 @@
+# Sandbox base for the AWS live test: the AWS CLI and kubectl from the image
+# the repo builds (deploy/opencode.Dockerfile, "make images"), nothing
+# downloaded here.
+ARG TOOLS_IMAGE=redactproxy-opencode-base:2.2.7
+FROM ${TOOLS_IMAGE} AS tools
+FROM buildpack-deps:bookworm-scm
+COPY --from=tools /usr/local/aws-cli/ /usr/local/aws-cli/
+COPY --from=tools /usr/local/bin/kubectl /usr/local/bin/kubectl
+COPY opencode /usr/local/bin/opencode
+RUN chmod 755 /usr/local/bin/opencode && ln -s /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws && aws --version && kubectl version --client
+WORKDIR /workspace

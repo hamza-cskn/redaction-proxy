@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -77,6 +78,7 @@ func tokCheck(t *testing.T, c tokCase) {
 	if err != nil {
 		t.Fatalf("Redact: %v", err)
 	}
+	res.Text = standin.Markers(e.store, res.Text)
 	kind, msg := testkit.Works, ""
 	if c.secret != "" {
 		if w, leaked := testkit.FindLeak(res.Text, c.secret); leaked {
@@ -532,8 +534,16 @@ func TestBehaviorTokMangled(t *testing.T) {
 	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
 		rev[i], rev[j] = rev[j], rev[i]
 	}
+	// A webhook URL's secret is the end of its path: the scheme and the
+	// host stay, so the URL still works as one with the marker in it.
+	hookKey := testkit.Entropy(24, 206)
 	hook := "https://hooks.slack.com/services/T" + strings.ToUpper(testkit.Entropy(10, 204)) + "/B" +
-		strings.ToUpper(testkit.Entropy(10, 205)) + "/" + testkit.Entropy(24, 206)
+		strings.ToUpper(testkit.Entropy(10, 205)) + "/" + hookKey
+	guid := "0f8fad5b-d9cb-469f-a165-70867728950e"
+	teamsKey := strings.ToLower(testkit.Entropy(32, 207)) + "/7c9e6679-7425-40de-944b-e07fc1f90ae7"
+	teams := "https://acme.webhook.office.com/webhookb2/" + guid + "@3f2504e0-4f89-41d3-9a0c-0305e82c3301/IncomingWebhook/" + teamsKey
+	discordKey := testkit.Entropy(68, 208)
+	discord := "https://discord.com/api/webhooks/123456789012345678/" + discordKey
 	tokRun(t, []tokCase{
 		// Debatable: a token in the wrong case isn't usable as it stands, but
 		// only one bit per letter is missing.
@@ -551,8 +561,11 @@ func TestBehaviorTokMangled(t *testing.T) {
 			base64.StdEncoding.EncodeToString([]byte(gh)), marker.Token),
 		tokRedact("hex of a token", "x = "+hex.EncodeToString([]byte(gh)), hex.EncodeToString([]byte(gh)), marker.Token),
 		tokRedact("JSON unicode escape in a document", `{"note":"ghp_`+gh[4:]+`"}`, gh[4:], ""),
-		tokRedact("slack webhook URL", "curl -X POST "+hook+" -d '{}'", hook, marker.Token).keeping(" -d '{}'"),
-		tokRedact("slack webhook URL in quotes", `url: "`+hook+`"`, hook, marker.Token),
+		tokRedact("slack webhook URL", "curl -X POST "+hook+" -d '{}'", hookKey, marker.Token).keeping("https://hooks.slack.com/services/", " -d '{}'"),
+		tokRedact("slack webhook URL in quotes", `url: "`+hook+`"`, hookKey, marker.Token).keeping(`url: "https://hooks.slack.com/services/`),
+		tokRedact("slack webhook URL with a slash after it", "see "+hook+"/ for alerts", hookKey, marker.Token).keeping("https://hooks.slack.com/services/"),
+		tokRedact("teams webhook URL", "notify "+teams+" now", teamsKey, marker.Token).keeping("https://acme.webhook.office.com/webhookb2/", " now"),
+		tokRedact("discord webhook URL", `hook = "`+discord+`"`, discordKey, marker.Token).keeping("https://discord.com/api/webhooks/123456789012345678/"),
 	})
 }
 
@@ -683,6 +696,19 @@ func TestBehaviorTokNotSecrets(t *testing.T) {
 		tokKeep("heavy: locale", "LC_CTYPE=en_US.UTF-8").heavy(),
 		tokKeep("heavy: yaml checksum", "metadata:\n  checksum: "+strings.TrimRight(b64("sum", 32), "=")+"\n").heavy().gapped(testkit.FalsePositive),
 		tokRedact("heavy: random value under an unknown name", "WIDGET_ID="+testkit.Entropy(40, 402), testkit.Entropy(40, 402), marker.Token).heavy(),
+	})
+}
+
+// A kubeconfig in YAML flow style, plain and as AKS hands it out
+// (listClusterUserCredential): base64 in a JSON string.
+func TestBehaviorTokFlowKubeconfig(t *testing.T) {
+	tok := testkit.Entropy(48, 9601)
+	flow := "apiVersion: v1\nkind: Config\nclusters: [{name: aks, cluster: {server: \"https://aks.example.com:443\"}}]\n" +
+		"users: [{name: clusterUser, user: {token: " + tok + "}}]\n"
+	enc := base64.StdEncoding.EncodeToString([]byte(flow))
+	tokRun(t, []tokCase{
+		tokRedact("plain", flow, tok, marker.Token).keeping("users: [{name: clusterUser, user: {token: ", "}}]\n"),
+		tokRedact("base64 in JSON", `{"kubeconfigs":[{"name":"clusterUser","value":"`+enc+`"}]}`, enc, "").keeping(`"name":"clusterUser"`),
 	})
 }
 

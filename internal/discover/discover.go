@@ -155,11 +155,12 @@ func value(src, key, v string) []Finding {
 	return nil
 }
 
-var connPassword = regexp.MustCompile(`(?i)(?:^|;)\s*(?:password|pwd)\s*=\s*("[^"]*"|'[^']*'|[^;]*)`)
+var connPair = regexp.MustCompile(`(?:^|;)\s*([A-Za-z][A-Za-z0-9 _]*?)\s*=\s*("[^"]*"|'[^']*'|[^;]*)`)
 
 // connection returns the password of a URL with user information
-// (postgres://user:pass@host) or of an ADO.NET connection string
-// (Server=…;Password=…).
+// (postgres://user:pass@host), or each password and key of an ADO.NET or
+// Azure connection string (Server=…;Password=…), the fields the scrub
+// redacts in one (detect's connSecrets).
 func connection(src, key, v string) []Finding {
 	if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.User != nil {
 		if p, ok := u.User.Password(); ok && !placeholder(p) {
@@ -167,13 +168,21 @@ func connection(src, key, v string) []Finding {
 		}
 		return nil
 	}
-	if m := connPassword.FindStringSubmatch(v); m != nil {
-		p := strings.Trim(strings.TrimSpace(m[1]), `"'`)
-		if !placeholder(p) {
-			return []Finding{{Source: src, Key: key + " (password)", Value: p}}
+	var out []Finding
+	for _, m := range connPair.FindAllStringSubmatch(v, -1) {
+		name, kind := strings.ToLower(strings.ReplaceAll(m[1], " ", "")), ""
+		switch {
+		case strings.HasSuffix(name, "password") || name == "pwd" || name == "pass":
+			kind = " (password)"
+		case strings.HasSuffix(name, "key") || strings.HasSuffix(name, "secret") || strings.HasSuffix(name, "token") ||
+			strings.HasSuffix(name, "signature"):
+			kind = " (key)"
+		}
+		if p := strings.Trim(strings.TrimSpace(m[2]), `"'`); kind != "" && !placeholder(p) {
+			out = append(out, Finding{Source: src, Key: key + kind, Value: p})
 		}
 	}
-	return nil
+	return out
 }
 
 // placeholder: values that stand for a secret rather than being one.

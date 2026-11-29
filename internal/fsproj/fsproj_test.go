@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -168,6 +169,36 @@ func TestUntouchedRoundTrip(t *testing.T) {
 	r.sandboxWrite("c.yaml", strings.Replace(r.readProj("c.yaml"), "z: 2", "z: 3", 1))
 	if got, want := r.readReal("c.yaml"), strings.Replace(orig, "z: 2", "z: 3", 1); got != want {
 		t.Fatalf("got\n%q\nwant\n%q", got, want)
+	}
+}
+
+// A second write of the same size within the file system's timestamp step
+// leaves the stat as it was: the change is still seen, on either side.
+func TestSameStatChangeSeen(t *testing.T) {
+	r := newRig(t, false, map[string]string{"a.txt": "one\n"})
+	rewrite := func(p, c string) {
+		t.Helper()
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, fi.ModTime(), fi.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.sandboxWrite("a.txt", "two\n")
+	rewrite(filepath.Join(r.proj, "a.txt"), "six\n")
+	r.sync()
+	if got := r.readReal("a.txt"); got != "six\n" {
+		t.Fatalf("real: %q", got)
+	}
+	rewrite(filepath.Join(r.real, "a.txt"), "ten\n")
+	r.sync()
+	if got := r.readProj("a.txt"); got != "ten\n" {
+		t.Fatalf("projection: %q", got)
 	}
 }
 
@@ -506,5 +537,205 @@ func TestKubeServers(t *testing.T) {
 	got := KubeServers(kc)
 	if !slices.Equal(got, []string{"a.k8s.example", "b.k8s.example"}) {
 		t.Errorf("servers %q", got)
+	}
+}
+
+// caseInsensitive reports whether dir's filesystem folds case.
+func caseInsensitive(t *testing.T, dir string) bool {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(filepath.Join(dir, "probe"))
+	_, err := os.Stat(filepath.Join(dir, "PROBE"))
+	return err == nil
+}
+
+// gitDirFiles lists what the real .git holds, to see that nothing was added.
+func gitDirFiles(t *testing.T, real string) []string {
+	t.Helper()
+	var fs []string
+	root := filepath.Join(real, ".git")
+	filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if rel, _ := filepath.Rel(root, p); err == nil && !d.IsDir() && rel != "index" && !strings.HasPrefix(rel, "objects/") {
+			fs = append(fs, rel)
+		}
+		return nil
+	})
+	slices.Sort(fs)
+	return fs
+}
+
+func TestGitName(t *testing.T) {
+	for _, n := range []string{".git", ".GIT", ".Git", ".gIt", ".g\u200cit", ".git\u200d", "\ufeff.git", ".git.", ".git ", ".git . .",
+		"git~1", "GIT~1", ".git::$INDEX_ALLOCATION", ".git:stream", ".g\u206ait", ".gi\u202at"} {
+		if !gitName(n) {
+			t.Errorf("%q is not taken for .git", n)
+		}
+	}
+	for _, n := range []string{".gitignore", ".gitattributes", ".github", "git", ".git2", "a.git", ".gi", "git~2", ".gitx.", ""} {
+		if gitName(n) {
+			t.Errorf("%q is taken for .git", n)
+		}
+	}
+	for _, f := range []string{".GIT/config", "a/.Git/hooks/x", "a/.git", ".git", "sub/GIT~1/config"} {
+		if !hasGitDir(f) {
+			t.Errorf("%q is not seen as inside .git", f)
+		}
+	}
+	for _, f := range []string{".gitignore", "a/.github/workflows/x.yml", "git/config", "a.git/config"} {
+		if hasGitDir(f) {
+			t.Errorf("%q is seen as inside .git", f)
+		}
+	}
+}
+
+// A name that only differs from .git in case is the real .git where the
+// filesystem folds case: a hook written there would run on the host.
+func TestGitDirOtherCaseNotWritten(t *testing.T) {
+	for _, git := range []bool{true, false} {
+		r := newRig(t, git, map[string]string{"main.go": "package main\n"})
+		if !git {
+			os.MkdirAll(filepath.Join(r.real, ".git/hooks"), 0o755)
+		}
+		before := gitDirFiles(t, r.real)
+		for _, f := range []string{".GIT/hooks/pre-commit", ".Git/config.worktree", ".GIT/refs/heads/evil", ".gIt/info/attributes"} {
+			p := filepath.Join(r.proj, f)
+			os.MkdirAll(filepath.Dir(p), 0o755)
+			os.WriteFile(p, []byte("#!/bin/sh\necho owned\n"), 0o755)
+		}
+		r.p.Sync(context.Background())
+		if got := gitDirFiles(t, r.real); !slices.Equal(got, before) {
+			t.Errorf("git=%v: the sandbox wrote into the real .git: %v, was %v", git, got, before)
+		}
+		if !caseInsensitive(t, r.real) {
+			// The names are other directories here; they still don't go back.
+			if _, err := os.Stat(filepath.Join(r.real, ".GIT")); err == nil {
+				t.Fatalf("git=%v: a .GIT directory was written back", git)
+			}
+		}
+		// The rest of the workspace still syncs.
+		r.sandboxWrite("util.go", "package main\n")
+		if got := r.readReal("util.go"); got != "package main\n" {
+			t.Fatalf("git=%v: util.go: %q", git, got)
+		}
+	}
+}
+
+// A real link into .git is projected as a link; the sandbox replacing it by
+// a directory must not have its files follow the real link.
+func TestGitDirThroughRealLinkNotWritten(t *testing.T) {
+	for _, git := range []bool{true, false} {
+		r := newRig(t, git, map[string]string{"main.go": "package main\n"})
+		os.MkdirAll(filepath.Join(r.real, ".git/hooks"), 0o755)
+		os.Symlink(".git/hooks", filepath.Join(r.real, "tools"))
+		os.Symlink(".git", filepath.Join(r.real, "meta"))
+		r.sync()
+		before := gitDirFiles(t, r.real)
+		for _, f := range []string{"tools/pre-commit", "meta/config.worktree", "meta/hooks/post-checkout"} {
+			os.Remove(filepath.Join(r.proj, strings.SplitN(f, "/", 2)[0]))
+			p := filepath.Join(r.proj, f)
+			os.MkdirAll(filepath.Dir(p), 0o755)
+			os.WriteFile(p, []byte("#!/bin/sh\necho owned\n"), 0o755)
+		}
+		r.p.Sync(context.Background())
+		if got := gitDirFiles(t, r.real); !slices.Equal(got, before) {
+			t.Errorf("git=%v: the sandbox wrote into the real .git through a link: %v, was %v", git, got, before)
+		}
+		if err := r.p.writeReal("tools/x", []byte("x"), 0o755); err == nil {
+			t.Errorf("git=%v: a write through a link into .git succeeded", git)
+		}
+		r.sandboxWrite("util.go", "package main\n")
+		if got := r.readReal("util.go"); got != "package main\n" {
+			t.Errorf("git=%v: util.go: %q", git, got)
+		}
+	}
+}
+
+// A link the sandbox makes never becomes a real link.
+func TestSandboxLinkNotWritten(t *testing.T) {
+	r := newRig(t, true, map[string]string{"main.go": "package main\n", "a.txt": "a\n"})
+	os.Symlink(".git/hooks", filepath.Join(r.proj, "hooks"))
+	os.Symlink("/etc", filepath.Join(r.proj, "etc"))
+	os.Remove(filepath.Join(r.proj, "a.txt"))
+	os.Symlink(".git/config", filepath.Join(r.proj, "a.txt"))
+	r.sync()
+	for _, f := range []string{"hooks", "etc"} {
+		if _, err := os.Lstat(filepath.Join(r.real, f)); err == nil {
+			t.Fatalf("the sandbox's link %s reached the real workspace", f)
+		}
+	}
+	if fi, err := os.Lstat(filepath.Join(r.real, "a.txt")); err != nil || !fi.Mode().IsRegular() || r.readReal("a.txt") != "a\n" {
+		t.Fatal("a file the sandbox replaced by a link changed on the real side")
+	}
+}
+
+// An address the workspace holds is projected as its stand-in, which a
+// program parses, and comes back as the address wherever the sandbox writes
+// it. A stand-in the workspace doesn't hold (an address from a response)
+// stays a stand-in on the real disk, where it reads as a real address: the
+// user gets a notice.
+func TestStandinRoundTripAndNotice(t *testing.T) {
+	r := newRig(t, false, map[string]string{"config.yaml": "host: 10.1.2.3\nport: 5432\n", "notes.txt": "x\n"})
+	alias := strings.TrimSuffix(strings.TrimPrefix(r.readProj("config.yaml"), "host: "), "\nport: 5432\n")
+	if net.ParseIP(alias) == nil || alias == "10.1.2.3" {
+		t.Fatalf("the projection holds %q: want an address standing in", r.readProj("config.yaml"))
+	}
+	r.sandboxWrite("config.yaml", "host: "+alias+"\nport: 5433\n")
+	r.sandboxWrite("notes.txt", "db at "+alias+"\n")
+	if got := r.readReal("config.yaml") + r.readReal("notes.txt"); got != "host: 10.1.2.3\nport: 5433\ndb at 10.1.2.3\n" {
+		t.Fatalf("on disk: %q", got)
+	}
+	if n := r.events(alarm.Notice); len(n) != 0 {
+		t.Fatalf("notices for a stand-in the workspace holds: %+v", n)
+	}
+	res, err := r.eng.Redact("node 10.7.7.7 Ready", detect.ProfileDefault, store.Origin{Source: store.SourceResponse, Ref: "kube.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sandboxWrite("notes.txt", res.Text+"\n")
+	if got := r.readReal("notes.txt"); got != res.Text+"\n" {
+		t.Fatalf("notes.txt on disk: %q, want the stand-in kept", got)
+	}
+	n := r.events(alarm.Notice)
+	if len(n) != 1 || !strings.Contains(n[0].Kind, "stand-in") || n[0].Path != "notes.txt" || n[0].Type != "ip" {
+		t.Fatalf("notices: %+v", n)
+	}
+}
+
+// A signing key's parts are paired per profile. Only a key of a file the
+// user mounted is marked so; a workspace file's is paired and no more. A
+// mounted kubeconfig that gets its token from "aws eks get-token" names
+// the cluster its server is.
+func TestSigningKeysPaired(t *testing.T) {
+	sec1, sec2, tok2 := testkit.Entropy(40, 50), testkit.Entropy(40, 51), testkit.Entropy(200, 52)
+	creds := "[default]\naws_access_key_id = AKIAQ7XPLMNB4TR2WZ5K\naws_secret_access_key = " + sec1 + "\n\n" +
+		"[profile-b]\naws_access_key_id=ASIAQ7XPLMNB4TR2WZ6M\naws_secret_access_key=" + sec2 + "\naws_session_token=" + tok2 + "\nregion = eu-west-1\n"
+	r := newRig(t, false, map[string]string{"infra/credentials": creds})
+	id := func(v string) string { return marker.FindAll(r.marker(v))[0].ID }
+	p, ok := r.st.KeyPair(id("AKIAQ7XPLMNB4TR2WZ5K"))
+	if !ok || p.Secret != id(sec1) || p.Token != "" || p.Mounted {
+		t.Fatalf("workspace file, first profile: %+v %v", p, ok)
+	}
+	p, ok = r.st.KeyPair(id("ASIAQ7XPLMNB4TR2WZ6M"))
+	if !ok || p.Secret != id(sec2) || p.Token != id(tok2) || p.Mounted {
+		t.Fatalf("workspace file, second profile: %+v %v", p, ok)
+	}
+	kc := "apiVersion: v1\nclusters:\n- cluster:\n    server: https://ABCD1234.gr7.eu-west-1.eks.amazonaws.com\n  name: prod\n" +
+		"contexts:\n- context:\n    cluster: prod\n    user: dev\n  name: prod\nusers:\n- name: dev\n  user:\n    exec:\n" +
+		"      apiVersion: client.authentication.k8s.io/v1beta1\n      args:\n      - --region\n      - eu-west-1\n      - eks\n      - get-token\n" +
+		"      - --cluster-name\n      - prod-cluster\n      command: aws\n"
+	// In the workspace it names nothing: the sandbox writes there.
+	bindCredentials(r.st, r.eng, "deploy/kubeconfig", kc, false)
+	if n, ok := r.st.SignedName("abcd1234.gr7.eu-west-1.eks.amazonaws.com"); ok {
+		t.Fatalf("a workspace kubeconfig named a cluster: %q", n)
+	}
+	BindCredentials(r.st, r.eng, "/home/sandbox/.aws/credentials", creds)
+	BindCredentials(r.st, r.eng, "/home/sandbox/.kube/config", kc)
+	if p, _ := r.st.KeyPair(id("AKIAQ7XPLMNB4TR2WZ5K")); !p.Mounted || p.Secret != id(sec1) {
+		t.Fatalf("mounted file: %+v", p)
+	}
+	if n, _ := r.st.SignedName("abcd1234.gr7.eu-west-1.eks.amazonaws.com"); n != "prod-cluster" {
+		t.Fatalf("the mounted kubeconfig's cluster: %q", n)
 	}
 }

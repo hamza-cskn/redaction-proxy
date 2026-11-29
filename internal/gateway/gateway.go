@@ -22,6 +22,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -38,8 +39,8 @@ const (
 type Destination struct {
 	Host   string // the real host name or IP literal: what the allowlist sees and the gateway dials
 	Port   uint16
-	Asked  string // the name the agent resolved (a hostname or a marker); "" for an IP literal
-	Marker bool   // Asked is an ip or hostname marker
+	Asked  string // the name the agent resolved (a hostname or a marker) or an address's stand-in; "" for an IP literal
+	Marker bool   // Asked is an ip or hostname marker, or a stand-in of one
 }
 
 // Inspector handles an HTTP or TLS connection to an allowed destination.
@@ -168,6 +169,19 @@ var (
 // destination.
 func (g *Gateway) destination(orig netip.AddrPort) (Destination, error) {
 	a := orig.Addr().Unmap()
+	if standin.IPv4.Contains(a) || standin.IPv6.Contains(a) {
+		// An address's stand-in: the connection goes to the real address,
+		// which the policy then judges like any other.
+		if g.cfg.Store == nil {
+			return Destination{}, errUnknownMarker
+		}
+		id, _ := g.cfg.Store.AliasID(a.String())
+		e, ok := g.cfg.Store.InScope(id)
+		if !ok || e.Type != marker.IP {
+			return Destination{}, errUnknownMarker
+		}
+		return Destination{Host: e.Value, Port: orig.Port(), Asked: a.String(), Marker: true}, nil
+	}
 	if !g.cfg.Pool.Contains(a) {
 		return Destination{Host: a.String(), Port: orig.Port()}, nil
 	}
@@ -177,7 +191,7 @@ func (g *Gateway) destination(orig netip.AddrPort) (Destination, error) {
 	}
 	d := Destination{Host: t.Name, Port: orig.Port(), Asked: t.Name, Marker: t.Marker}
 	if t.Marker {
-		ms := marker.FindAll(t.Name)
+		ms := standin.FindAll(g.cfg.Store, t.Name)
 		if len(ms) != 1 {
 			return Destination{}, errUnknownMarker
 		}
@@ -200,7 +214,8 @@ type prefixConn struct {
 func (p *prefixConn) Read(b []byte) (int, error) { return p.r.Read(b) }
 
 var httpMethods = [][]byte{[]byte("GET "), []byte("POST "), []byte("PUT "), []byte("HEAD "), []byte("DELETE "),
-	[]byte("PATCH "), []byte("OPTIONS "), []byte("CONNECT "), []byte("TRACE ")}
+	[]byte("PATCH "), []byte("OPTIONS "), []byte("CONNECT "), []byte("TRACE "),
+	[]byte("PRI ")} // HTTP/2 in clear, by prior knowledge
 
 // sniff reads the first bytes the client sends. A client that sends
 // nothing in time speaks second (SMTP, MySQL): its connection is raw.

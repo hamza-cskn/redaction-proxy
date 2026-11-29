@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -86,8 +87,8 @@ func TestRedactEncodedLeavesTokensWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := strings.TrimSuffix(strings.TrimPrefix(res.Text, "users:\n- user:\n    token: "), "\n")
-		if m := marker.FindAll(got); len(m) != 1 || marker.Format(m[0].Type, m[0].ID) != got {
-			t.Errorf("%s: token field %q, want one marker for the whole value", name, got)
+		if m := standin.FindAll(eng.store, got); len(m) != 1 || m[0].Start != 0 || m[0].End != len(got) {
+			t.Errorf("%s: token field %q, want one marker or stand-in for the whole value", name, got)
 		}
 	}
 }
@@ -267,5 +268,53 @@ func TestRegisteredB64UserPart(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Base64 wrapped over several lines (a Secret manifest's folded or literal
+// block, a plain value continued on indented lines, the output of base64
+// with its line breaks) is one value: decoded as one, and redacted from
+// its first line to its last. Only the first line once got a marker.
+func TestWrappedBase64IsOneValue(t *testing.T) {
+	key := testkit.PrivateKey("RSA", testkit.Entropy(64, 51)+"\n"+testkit.Entropy(64, 52)+"\n"+testkit.Entropy(64, 53)+"\n"+testkit.Entropy(40, 54)) + "\n"
+	enc := b64(key)
+	wrap := func(indent string, n int) string {
+		var lines []string
+		for s := enc; len(s) > 0; s = s[min(n, len(s)):] {
+			lines = append(lines, indent+s[:min(n, len(s))])
+		}
+		return strings.Join(lines, "\n")
+	}
+	head := "apiVersion: v1\nkind: Secret\ndata:\n"
+	for name, tc := range map[string]struct{ text, keep string }{
+		"folded block":   {head + "  tls.key: >-\n" + wrap("    ", 60) + "\n  other: x\n", head + "  tls.key: >-\n    __redacted_"},
+		"literal block":  {head + "  tls.key: |\n" + wrap("    ", 60) + "\n  other: x\n", head + "  tls.key: |\n    __redacted_"},
+		"plain, wrapped": {head + "  tls.key: " + strings.TrimLeft(wrap("    ", 60), " ") + "\n  other: x\n", head + "  tls.key: __redacted_"},
+		"CRLF":           {strings.ReplaceAll(head+"  tls.key: |\n"+wrap("    ", 60)+"\n  other: x\n", "\n", "\r\n"), "  tls.key: |\r\n    __redacted_"},
+		"base64 output":  {"$ base64 key.pem\n" + wrap("", 76) + "\n  other: x\n", "$ base64 key.pem\n__redacted_"},
+		"here-document":  {"base64 -d <<EOF\n" + wrap("", 76) + "\nEOF\n  other: x\n", "base64 -d <<EOF\n__redacted_"},
+	} {
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			eng, _ := newEngine(t, Config{})
+			res, err := eng.Redact(tc.text, p, store.Origin{Source: store.SourceFile})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leak := ""
+			for i := 0; i+20 <= len(enc); i += 20 {
+				if strings.Contains(res.Text, enc[i:i+20]) {
+					leak = enc[i : i+20]
+				}
+			}
+			if leak != "" || !strings.Contains(res.Text, tc.keep) || !strings.Contains(res.Text, "  other: x") || testkit.Markers(res.Text) != 1 {
+				t.Errorf("%s, %s: %q left, or the text around it gone:\n%s", name, p, leak, res.Text)
+			}
+		}
+	}
+	// Lines of words are no wrapped value, and nothing in them is hidden.
+	eng, _ := newEngine(t, Config{})
+	text := "func veryLongFunctionNameForTheHandler\n    return\n    done\n"
+	if res, _ := eng.Redact(text, ProfileDefault, store.Origin{}); res.Text != text {
+		t.Errorf("got %q", res.Text)
 	}
 }

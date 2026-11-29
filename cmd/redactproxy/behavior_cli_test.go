@@ -135,7 +135,10 @@ func TestBehaviorLaunchFlags(t *testing.T) {
 		gap    testkit.Gap
 	}{
 		{"a workspace and a policy", []string{"-workspace", dir, "-policy-file", "p.json"}, true, testkit.Works},
-		{"no policy", []string{"-workspace", dir}, false, testkit.Works},
+		// The default policy: the public package registries.
+		{"no policy", []string{"-workspace", dir}, true, testkit.Works},
+		{"no flags", nil, true, testkit.Works},
+		{"a variable's name", []string{"-env", "NPM_TOKEN", "-env", "PIP_INDEX_URL"}, true, testkit.Works},
 		{"SSH keys", []string{"-policy-file", "p.json", "-ssh-key", "id_ed25519", "-ssh-key", "/k/id_rsa"}, true, testkit.Works},
 		{"a known_hosts file", []string{"-policy-file", "p.json", "-ssh-known-hosts", "known_hosts"}, true, testkit.Works},
 		{"a declared-secrets file", []string{"-policy-file", "p.json", "-declared-file", "declared.json"}, true, testkit.Works},

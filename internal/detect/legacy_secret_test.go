@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/jsontree"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -57,7 +58,8 @@ func legacyRedact(t *testing.T, e *Engine, input string) (string, int) {
 	if err != nil || again.Text != res.Text {
 		t.Fatalf("redacting twice changed the output:\n%q\n%q", res.Text, again.Text)
 	}
-	return testkit.LegacyView(res.Text), testkit.Markers(res.Text)
+	text := standin.Markers(e.store, res.Text)
+	return testkit.LegacyView(text), testkit.Markers(text)
 }
 
 type legacyCase struct {

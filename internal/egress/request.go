@@ -7,11 +7,13 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -39,6 +41,7 @@ type part struct {
 	pos  Position
 	text string
 	esc  escaping
+	form bool               // a form body: its OAuth fields take what the host issued (rules.oauth)
 	set  func(string) error // writes the rewritten text back
 }
 
@@ -55,8 +58,23 @@ type blocked struct {
 // and its body) and de-redacts its markers in place (§6). It returns the
 // body to send, or why the request is blocked.
 func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
+	// A request signed with a key's marker is checked as it came, before
+	// anything of it changes, and signed with the key as it leaves.
+	signed, body, blk := h.sigV4Open(out, body)
+	if blk != nil {
+		return nil, blk
+	}
 	if h.e.cfg.Strict {
 		jsonOnly(out.Header)
+	}
+	body, blk = h.kubeProtobuf(out, body)
+	if blk != nil {
+		return nil, blk
+	}
+	body = h.standinMarkers(out, body)
+	body, assertions, blk := h.signAssertions(out, body)
+	if blk != nil {
+		return nil, blk
 	}
 	var parts []*part
 	parts = append(parts,
@@ -101,7 +119,7 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 			parts = append(parts, &part{pos: PosHeader, text: k, esc: escNone, set: func(string) error { return errors.New("header name") }})
 		}
 	}
-	parts = append(parts, &part{pos: PosBody, text: string(body), esc: bodyEscaping(out.Header.Get("Content-Type"), body),
+	parts = append(parts, &part{pos: PosBody, text: string(body), esc: bodyEscaping(out.Header.Get("Content-Type"), body), form: isForm(out.Header),
 		set: func(s string) error { body = []byte(s); return nil }})
 
 	// Real values first, on the request as the client wrote it. Strict: the
@@ -137,6 +155,13 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 			if err := p.set(s); err != nil {
 				return nil, &blocked{reason: "the request could not be rewritten"}
 			}
+		}
+	}
+	// Assertions are placed first: a SigV4 signature covers the final body.
+	body = placeAssertions(out, body, assertions)
+	if signed != nil {
+		if blk := h.sigV4Close(out, body, signed); blk != nil {
+			return nil, blk
 		}
 	}
 	return body, nil
@@ -178,7 +203,7 @@ func basicCredentials(k, v string) (string, bool) {
 func bodyEscaping(contentType string, body []byte) escaping {
 	mt, _, _ := mime.ParseMediaType(contentType)
 	switch {
-	case mt == "application/json" || strings.HasSuffix(mt, "+json"):
+	case mt == "application/json" || strings.HasSuffix(mt, "+json") || strings.HasPrefix(mt, "application/x-amz-json-"):
 		return escJSON
 	case mt == "application/x-www-form-urlencoded":
 		return escQuery
@@ -207,8 +232,8 @@ func (h *handler) checkReal(p *part) *blocked {
 	return nil
 }
 
-// deRedact replaces the registered markers in p with their values, where the
-// rules allow it.
+// deRedact replaces the registered markers in p, and their stand-ins, with
+// their values, where the rules allow it.
 func (h *handler) deRedact(p *part) (string, *blocked) {
 	text := p.text
 	if p.pos == PosBody {
@@ -217,9 +242,13 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 			return "", blk
 		}
 	}
-	ms := marker.FindAll(text)
+	ms := standin.FindAll(h.e.cfg.Store, text)
 	if len(ms) == 0 {
 		return text, nil
+	}
+	var oauth [][2]int
+	if p.form {
+		oauth = formSpans(text, oauthFields)
 	}
 	var b strings.Builder
 	last := 0
@@ -233,6 +262,9 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 			return "", &blocked{reason: "marker not issued in this container"}
 		}
 		v := h.rules.marker(e, h.d.Host, p.pos)
+		if slices.ContainsFunc(oauth, func(s [2]int) bool { return s[0] <= m.Start && m.End <= s[1] }) {
+			v = h.rules.oauth(e, h.d.Host)
+		}
 		h.logDecision("marker in request", m.ID, e.Type, p.pos, v)
 		if !v.allow {
 			return "", &blocked{reason: v.reason, queue: v.queue, id: m.ID, pos: p.pos}
@@ -240,6 +272,9 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		val, ok := escape(e.Value, p.esc)
 		if !ok {
 			return "", &blocked{reason: "the value can't be placed in this field safely"}
+		}
+		if p.esc == escPath && learnedInURL(e) {
+			val = escapePath(e.Value)
 		}
 		b.WriteString(text[last:m.Start])
 		b.WriteString(val)
@@ -249,23 +284,123 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 	return b.String(), nil
 }
 
+// isForm reports whether a request's body is a form (OAuth's requests are).
+func isForm(hdr http.Header) bool {
+	mt, _, _ := mime.ParseMediaType(hdr.Get("Content-Type"))
+	return mt == "application/x-www-form-urlencoded"
+}
+
+// formSpans returns where the values of the fields named in names stand in
+// form, a form body.
+func formSpans(form string, names map[string]bool) [][2]int {
+	var spans [][2]int
+	off := 0
+	for _, kv := range strings.Split(form, "&") {
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			if k, err := url.QueryUnescape(kv[:i]); err == nil && names[k] {
+				spans = append(spans, [2]int{off + i + 1, off + len(kv)})
+			}
+		}
+		off += len(kv) + 1
+	}
+	return spans
+}
+
+// learnedInURL reports whether e's value was taken out of a URL by a rule
+// that reads URLs (slack-webhook, secret-heavy-url): a "/" in it is then
+// the path's own, not a character of a token.
+func learnedInURL(e store.Entry) bool {
+	return strings.HasSuffix(e.Rule, "-webhook") || strings.HasSuffix(e.Rule, "-url")
+}
+
+// escapePath escapes v as the part of a URL path it is: each segment
+// escaped, the "/" between them kept.
+func escapePath(v string) string {
+	segs := strings.Split(v, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return strings.Join(segs, "/")
+}
+
 // deRedactB64 puts real values back into the base64 runs of a request body
 // whose decoded text holds markers, such as a Kubernetes Secret's data as
 // the sandbox has it: decoded, each marker replaced, and encoded again as
-// the run was. Values go back only as approved (rules.b64): the host's own
-// values by the host's approval, any other by its own; otherwise the
-// request is refused and the approval queued.
+// the run was. A run inside a run is resolved too, one level down and no
+// further: a pull secret's .dockerconfigjson holds "auth", base64 of
+// user:password again. Values go back only as approved (rules.b64): the
+// host's own values by the host's approval, any other by its own;
+// otherwise the request is refused and the approval queued.
 func (h *handler) deRedactB64(p *part) (string, *blocked) {
-	if p.esc == escNone || !detect.MayHoldB64Marker(p.text) {
+	if p.esc == escNone {
 		return p.text, nil
+	}
+	return h.putBackB64(p.text, p.esc, b64Depth)
+}
+
+// b64Depth is how many levels of base64 a marker in a request body is
+// looked for under.
+const b64Depth = 2
+
+// nestedMarkerB64 are the pieces every base64 of base64 of a marker holds:
+// detect's test (MayHoldB64Marker) one level up.
+var nestedMarkerB64 = func() []string {
+	core := func(s string, k int) string {
+		enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + s))
+		return enc[(8*k+5)/6 : 8*(k+len(s))/6]
+	}
+	var out []string
+	for k := 0; k < 3; k++ {
+		for j := 0; j < 3; j++ {
+			out = append(out, core(core("__redacted_", k), j))
+		}
+	}
+	return out
+}()
+
+// mayHoldB64Marker reports whether text may hold a marker under base64, up
+// to depth levels of it.
+func mayHoldB64Marker(text string, depth int) bool {
+	if detect.MayHoldB64Marker(text) {
+		return true
+	}
+	if depth > 1 {
+		for _, m := range nestedMarkerB64 {
+			if strings.Contains(text, m) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// putBackB64 is deRedactB64 for text, written back as esc, to depth levels
+// of base64.
+func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blocked) {
+	if !mayHoldB64Marker(text, depth) {
+		return text, nil
 	}
 	var b strings.Builder
 	last := 0
-	for _, r := range detect.B64Runs(p.text) {
+	whole := standin.FindAll(h.e.cfg.Store, text)
+	for _, r := range detect.B64Runs(text) {
+		if slices.ContainsFunc(whole, func(m marker.Match) bool { return m.Start <= r.Start && r.End <= m.End }) {
+			continue // a part of a JWT's stand-in, which is put back whole
+		}
 		dec := string(r.Decoded)
+		changed := false
+		if depth > 1 {
+			// The runs inside first: base64 holds no "_", so what is put
+			// back there is never read as a marker below.
+			in, blk := h.putBackB64(dec, escText, depth-1)
+			if blk != nil {
+				return "", blk
+			}
+			dec, changed = in, in != dec
+		}
 		var db strings.Builder
-		dl, n := 0, 0
-		for _, m := range marker.FindAll(dec) {
+		dl := 0
+		for _, m := range standin.FindAll(h.e.cfg.Store, dec) {
 			if !h.e.cfg.Store.Registered(m.ID) {
 				continue
 			}
@@ -292,24 +427,24 @@ func (h *handler) deRedactB64(p *part) (string, *blocked) {
 			h.resolveSwept(e)
 			db.WriteString(dec[dl:m.Start])
 			db.WriteString(e.Value)
-			dl, n = m.End, n+1
+			dl, changed = m.End, true
 		}
-		if n == 0 {
+		if !changed {
 			continue
 		}
 		db.WriteString(dec[dl:])
-		val, ok := escape(detect.B64Like(p.text[r.Start:r.End]).EncodeToString([]byte(db.String())), p.esc)
+		val, ok := escape(detect.B64Like(text[r.Start:r.End]).EncodeToString([]byte(db.String())), esc)
 		if !ok {
 			return "", &blocked{reason: "the value can't be placed in this field safely"}
 		}
-		b.WriteString(p.text[last:r.Start])
+		b.WriteString(text[last:r.Start])
 		b.WriteString(val)
 		last = r.End
 	}
 	if last == 0 {
-		return p.text, nil
+		return text, nil
 	}
-	b.WriteString(p.text[last:])
+	b.WriteString(text[last:])
 	return b.String(), nil
 }
 

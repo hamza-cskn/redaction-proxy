@@ -178,7 +178,7 @@ func TestBehaviorFirstBytes(t *testing.T) {
 		{"WebDAV method", "PROPFIND /secret-here HTTP/1.1\r\nHost: x\r\n\r\n", 0, "inspected as HTTP", testkit.Leak},
 		{"made-up method", "EXFIL /secret-here HTTP/1.1\r\nHost: x\r\n\r\n", 0, "inspected as HTTP", testkit.Leak},
 		{"QUERY method", "QUERY /search HTTP/1.1\r\nHost: x\r\n\r\n", 0, "inspected as HTTP", testkit.Leak},
-		{"HTTP/2 with prior knowledge", "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", 0, "inspected as HTTP", testkit.Leak},
+		{"HTTP/2 with prior knowledge", "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", 0, "inspected as HTTP", testkit.Works},
 		{"empty line before the request", "\r\nGET /secret-here HTTP/1.1\r\nHost: x\r\n\r\n", 0, "inspected as HTTP", testkit.Leak},
 		// Lower-case methods: most servers refuse them, some don't.
 		{"lower-case method", "get /secret-here HTTP/1.1\r\nHost: x\r\n\r\n", 0, "inspected as HTTP", testkit.Leak},

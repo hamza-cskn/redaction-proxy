@@ -143,3 +143,32 @@ func TestSecretHeavyURLPercentEncodedPart(t *testing.T) {
 		}
 	}
 }
+
+// A URL under a secret-like name (a webhook, a DSN) keeps its scheme and
+// host like any other, so curl can still use it: its random-looking parts
+// are the secret. One with no such part is a secret as a whole, as its
+// name says.
+func TestSecretHeavyURLUnderSecretName(t *testing.T) {
+	tok := testkit.Entropy(32, 37)
+	for _, tc := range []struct{ line, secret, keep string }{
+		{"SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T04ABCDEFGH/B07ABCDEFGH/" + tok[:24], tok[:24], "SLACK_WEBHOOK_URL=https://hooks.slack.com/services/"},
+		{"OPS_WEBHOOK_URL=https://hooks.corp.test/services/hook/" + tok, tok, "OPS_WEBHOOK_URL=https://hooks.corp.test/services/hook/"},
+		{"  ops_webhook: https://hooks.corp.test/services/hook/" + tok, tok, "ops_webhook: https://hooks.corp.test/services/hook/"},
+		{"SENTRY_DSN=https://" + tok + "@o1.ingest.example/42", tok, "@o1.ingest.example/42"},
+		{"AUTH_CALLBACK=https://example.com/cb?state=" + tok, tok, "AUTH_CALLBACK=https://example.com/cb?state="},
+	} {
+		eng, _ := newEngine(t, Config{})
+		res, err := eng.Redact(tc.line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(res.Text, tc.secret) || !strings.Contains(res.Text, tc.keep) {
+			t.Errorf("%s\n  got  %s\n  want %q kept, the secret gone", tc.line, res.Text, tc.keep)
+		}
+	}
+	eng, _ := newEngine(t, Config{})
+	line := "WEBHOOK_URL=https://example.com/hook/abc123"
+	if res, _ := eng.Redact(line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile}); strings.Contains(res.Text, "abc123") || strings.Contains(res.Text, "example.com") {
+		t.Errorf("%s: %s", line, res.Text)
+	}
+}

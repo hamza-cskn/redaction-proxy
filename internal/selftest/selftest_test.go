@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -181,8 +182,16 @@ func TestToolChecks(t *testing.T) {
 	c.LookPath = func(name string) bool { return name != "wget" }
 	c.Exec = func(_ context.Context, name string, args ...string) error {
 		ran = append(ran, name+" "+args[len(args)-1])
-		if name == "python3" {
+		switch {
+		case name == "python3":
 			return errors.New("CERTIFICATE_VERIFY_FAILED")
+		case name == "helm":
+			// An answer that is no chart: the certificate was trusted.
+			return errors.New("exit status 1: Error: failed to fetch https://github.com/ : 404 Not Found")
+		case name == "env" && slices.Contains(args, "gh") && slices.Contains(args, "GH_TOKEN=selftest"):
+			return errors.New(`exit status 1: Get "https://github.com/": tls: failed to verify certificate: x509: certificate signed by unknown authority`)
+		case name == "aws":
+			return errors.New("exit status 255: An error occurred (403) when calling the ListBuckets operation: Forbidden")
 		}
 		return nil
 	}
@@ -190,6 +199,9 @@ func TestToolChecks(t *testing.T) {
 	m := byName(rs)
 	if !m["tls-curl"].OK || !m["tls-node"].OK || m["tls-python3"].OK || m["tls-python3"].Required {
 		t.Fatalf("tool results: %+v", rs)
+	}
+	if !m["tls-helm"].OK || !m["tls-aws"].OK || m["tls-gh"].OK || m["tls-gh"].Required {
+		t.Fatalf("helm, gh, aws: %+v", rs)
 	}
 	if _, ok := m["tls-wget"]; ok {
 		t.Fatal("a missing tool was checked")

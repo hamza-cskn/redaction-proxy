@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"redactproxy/internal/gitpack"
-	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/unpack"
 )
 
@@ -62,7 +62,7 @@ func (h *handler) checkPush(r *http.Request, body []byte) *blocked {
 }
 
 func (h *handler) checkObject(text string) *blocked {
-	for _, m := range marker.FindAll(text) {
+	for _, m := range standin.FindAll(h.e.cfg.Store, text) {
 		if h.e.cfg.Store.Registered(m.ID) {
 			h.e.cfg.Log.Warn("push blocked", "reason", "marker in pushed content", "marker_id", m.ID,
 				"type", string(m.Type), "host_sha256", hashed(h.d.Host))

@@ -28,6 +28,11 @@ var gitleaksExcluded = map[string]string{
 	// such as Password = "password" for a secret, and a registered value is
 	// then redacted everywhere; the assignment rule covers real ones.
 	"hashicorp-tf-password": "bound to Terraform files; on other text it takes code constants for passwords",
+	// The built-in webhook rules take the secret end of the path, so the
+	// URL keeps its scheme and host; these take the URL, or a piece of a
+	// GUID in it.
+	"slack-webhook-url":       "the slack-webhook rule takes the secret part of the URL",
+	"microsoft-teams-webhook": "the teams-webhook rule takes the secret part of the URL",
 }
 
 type glAllowlist struct {
@@ -158,6 +163,11 @@ func compileGitleaks(data []byte) []rule {
 					return 0, 0, "", false
 				}
 			}
+			if g.ID == "kubernetes-secret-yaml" {
+				// The group starts at the value's key ("tls.key: >-"),
+				// which is no part of the secret: the manifest keeps it.
+				s += len(kubeYAMLKeyRE.FindString(text[s:e]))
+			}
 			// A secret group that includes its quotes ("…") is redacted
 			// without them.
 			if e-s >= 2 && (text[s] == '"' || text[s] == '\'') && text[e-1] == text[s] {
@@ -169,6 +179,8 @@ func compileGitleaks(data []byte) []rule {
 	}
 	return out
 }
+
+var kubeYAMLKeyRE = regexp.MustCompile(`^[\w.-]+:(?:[ \t]*(?:\||>[-+]?)\s+)?[ \t]*`)
 
 // gitleaksSecret returns the span gitleaks reports as the secret: the
 // secret group if the rule names one, else the first non-empty group, else

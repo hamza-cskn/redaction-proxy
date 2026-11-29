@@ -90,7 +90,7 @@ func notFound(err error) bool {
 	return errors.As(err, &de) && de.IsNotFound
 }
 
-var pool = netip.MustParsePrefix("198.18.0.0/15")
+var pool = netip.MustParsePrefix("198.18.0.0/16") // the other half is the address stand-ins
 
 func TestEveryNameGetsASyntheticAddress(t *testing.T) {
 	h := start(t, Config{})
@@ -287,5 +287,35 @@ func TestLogsHoldNoNames(t *testing.T) {
 	}
 	if !strings.Contains(h.logs.String(), "dns query") {
 		t.Fatalf("queries are not logged at all: %s", h.logs)
+	}
+}
+
+// A host name's stand-in resolves as the marker it is a spelling of, when
+// the finder knows stand-ins.
+func TestStandinNames(t *testing.T) {
+	const alias = "h0123456789abcdef.redacted.test"
+	m := marker.Match{Type: marker.Hostname, ID: strings.Repeat("cd", 16)}
+	h := start(t, Config{MarkerKnown: func(got marker.Match) bool { return got.ID == m.ID && got.Type == m.Type },
+		Find: func(s string) []marker.Match {
+			if i := strings.Index(s, alias); i >= 0 {
+				return []marker.Match{{Start: i, End: i + len(alias), Type: m.Type, ID: m.ID}}
+			}
+			return marker.FindAll(s)
+		}})
+	r := h.resolver("udp")
+	addrs, err := lookup(t, r, "ip4", alias+".")
+	if err != nil || len(addrs) != 1 || !pool.Contains(addrs[0]) {
+		t.Fatalf("got %v, %v", addrs, err)
+	}
+	if tg, _ := h.srv.Lookup(addrs[0]); tg != (Target{Name: alias, Marker: true}) {
+		t.Fatalf("Lookup = %+v", tg)
+	}
+	// A name under a stand-in is an ordinary name.
+	addrs, err = lookup(t, r, "ip4", "www."+alias+".")
+	if err != nil || len(addrs) != 1 {
+		t.Fatalf("got %v, %v", addrs, err)
+	}
+	if tg, _ := h.srv.Lookup(addrs[0]); tg.Marker {
+		t.Fatalf("Lookup = %+v", tg)
 	}
 }

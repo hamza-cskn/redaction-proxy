@@ -105,12 +105,13 @@ func TestKubeStreamsGoOnAsTheyCome(t *testing.T) {
 	}
 }
 
-// Only the API server's watches stream line by line: elsewhere a follow or
-// watch query doesn't turn whole-body redaction off, and a followed pod log
-// is read whole and redacted whole, like any response.
+// Only the API server's watches and followed logs stream line by line:
+// elsewhere a follow or watch query doesn't turn whole-body redaction off,
+// and a pod log that isn't followed is read whole and redacted whole, like
+// any response.
 func TestKubeStreamOnlyOnAPIPaths(t *testing.T) {
 	for _, path := range []string{"/download?follow=true&watch=1", "/api/v1/export?follow=true",
-		"/api/v1/namespaces/default/pods/web/log?follow=true"} {
+		"/api/v1/namespaces/default/pods/web/log", "/logs/web/log?follow=true"} {
 		t.Run(path, func(t *testing.T) { wholeUntilEnd(t, path) })
 	}
 }
@@ -288,4 +289,35 @@ func TestKubeWatchOnlyForWholeEvents(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A followed pod log (kubectl logs -f) never ends: each line goes on as it
+// comes, redacted as text, a Secret printed in it by its structure, and a
+// private key block only once it is whole.
+func TestKubeLogFollowGoesOnLineByLine(t *testing.T) {
+	token, data := testkit.GitHub(78), "c2VjcmV0LXZhbHVlLW9mLXRoZS1wb2Q="
+	key := testkit.PrivateKey("RSA", testkit.Entropy(64, 79)+"\n"+testkit.Entropy(64, 80))
+	w := strictKubeWorld(t, nil)
+	lines := []string{"starting with token " + token + "\n",
+		`applied {"kind":"Secret","apiVersion":"v1","metadata":{"name":"s"},"data":{"password":"` + data + `"}} ok` + "\n"}
+	for _, l := range strings.Split(key, "\n") {
+		lines = append(lines, l+"\n") // the key comes line by line
+	}
+	lines = append(lines, "after the key\n")
+	br := openStream(t, w, "/api/v1/namespaces/default/pods/web/log?follow=true", "text/plain", lines...)
+	l := mustLine(t, br)
+	if !strings.HasPrefix(l, "starting with token __redacted_") {
+		t.Errorf("first line %q: want it redacted", l)
+	}
+	noKubeLeak(t, l, "log line", token)
+	l = mustLine(t, br)
+	if !strings.HasPrefix(l, "applied {") || !strings.HasSuffix(l, " ok\n") {
+		t.Errorf("second line %q: want the text around the Secret kept", l)
+	}
+	noKubeLeak(t, l, "Secret in a log line", data)
+	var rest string
+	for !strings.Contains(rest, "after the key\n") {
+		rest += mustLine(t, br)
+	}
+	noKubeLeak(t, rest, "key in a log", strings.Split(key, "\n")[1:3]...)
 }

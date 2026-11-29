@@ -1,0 +1,428 @@
+package gitexec
+
+import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/crypto/ssh"
+
+	"redactproxy/internal/detect"
+	"redactproxy/internal/scrub"
+	"redactproxy/internal/store"
+)
+
+// Config says where git runs.
+type Config struct {
+	WorkTree string // the real workspace, where git runs
+	// Sandbox is the path the sandbox knows the workspace by; "" when it is
+	// WorkTree.
+	Sandbox   string
+	UserName  string // the committer, from the host's git configuration
+	UserEmail string
+	// Sync, if set, brings the sandbox's projection and the real working
+	// tree in step (fsproj.Projector.Sync). It runs before each command, so
+	// git sees what the sandbox wrote, and after it, so the sandbox sees
+	// what git wrote, redacted.
+	Sync func(ctx context.Context) error
+	Log  *slog.Logger
+
+	// The remotes (remote.go). Without Allowed and Dial no command reaches
+	// one.
+	Allowed func(host string, port uint16) bool                                   // the policy's allowlist
+	Dial    func(ctx context.Context, host string, port uint16) (net.Conn, error) // the gateway's connection to a real host
+	Roots   *x509.CertPool                                                        // for HTTPS remotes; nil: the system's
+	// Store has the credentials bound to a remote's host, and takes the
+	// approvals a push waits for.
+	Store      *store.Store
+	SSHKeys    []ssh.Signer // the proxy's keys, for SSH remotes
+	KnownHosts string       // a known_hosts file with the SSH remotes' keys
+}
+
+// Call is what the shim sends.
+type Call struct {
+	Args []string `json:"args"`
+	Dir  string   `json:"dir"` // the shim's working directory
+}
+
+// Reply is what it gets back.
+type Reply struct {
+	Stdout string `json:"stdout"`
+	Stderr string `json:"stderr"`
+	Code   int    `json:"code"`
+}
+
+const (
+	maxOutput = 16 << 20
+	timeout   = 2 * time.Minute
+	refused   = 128 // git's own exit code for a fatal error
+)
+
+// Server runs the agent's git commands.
+type Server struct {
+	cfg    Config
+	engine *detect.Engine
+	mu     sync.Mutex // one command at a time, between its two syncs
+	remotes
+}
+
+func New(cfg Config, eng *detect.Engine) *Server {
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+	if cfg.Sandbox == "" {
+		cfg.Sandbox = cfg.WorkTree
+	}
+	s := &Server{cfg: cfg, engine: eng}
+	s.startRemotes()
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var c Call
+	if r.Method != http.MethodPost || json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&c) != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	reply := s.Run(r.Context(), c)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(reply)
+}
+
+// Run checks a call against the policy, runs it and redacts its output.
+func (s *Server) Run(ctx context.Context, c Call) Reply {
+	refuse := func(err error) Reply {
+		s.cfg.Log.Info("git refused", "command", first(c.Args))
+		return Reply{Stderr: "fatal: " + err.Error() + "\n", Code: refused}
+	}
+	req, err := Check(c.Args)
+	if err != nil {
+		return refuse(err)
+	}
+	sub := req.Args[0]
+	far := slices.Contains(remoteCommands, sub)
+	limit := timeout
+	if far {
+		limit = remoteTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	failed := func(what string, err error) Reply {
+		s.cfg.Log.Error(what, "err", err)
+		return Reply{Stderr: "fatal: the proxy could not run git\n", Code: refused}
+	}
+	if s.cfg.Sync != nil && req.Args[0] != "version" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err := s.cfg.Sync(ctx); err != nil {
+			return failed("git not run: the workspace was not synced", err)
+		}
+		// Also when git failed or was cancelled half way: what it wrote
+		// until then is in the real working tree.
+		defer func() {
+			if err := s.cfg.Sync(context.WithoutCancel(ctx)); err != nil {
+				s.cfg.Log.Error("the workspace was not synced after git", "err", err)
+			}
+		}()
+	}
+	// After the sync: a directory the sandbox just made is there by now.
+	dir, err := s.dir(c.Dir, req.Dir)
+	if err != nil {
+		return refuse(err)
+	}
+	if req.Args[0] == "add" && (slices.Contains(req.Opts, "-f") || slices.Contains(req.Opts, "--force")) {
+		if path, err := s.ignoredSecret(ctx, dir, req.Paths); err != nil {
+			return failed("git not run", err)
+		} else if path != "" {
+			return refuse(fmt.Errorf("%s is a secret file the repository ignores; it is not added by force in this sandbox", path))
+		}
+	}
+	var se *session
+	if sub != "version" {
+		why, remotes, err := s.agentConfig(ctx)
+		if err != nil {
+			return failed("git not run", err)
+		} else if why != "" {
+			return refuse(fmt.Errorf("%s; git is not available in this sandbox for this repository", why))
+		}
+		// The remotes' URLs lead to this server for the one command. Not
+		// where git prints its settings: the agent reads the real ones.
+		if s.remotes.ok && remotes == s.remotes.pinned && sub != "config" && sub != "remote" {
+			var extra []target
+			if sub == "clone" {
+				extra = append(extra, parseTarget("", req.Paths[0]))
+			}
+			if se, err = s.open(extra...); err != nil {
+				return failed("git not run", err)
+			}
+			defer s.close(se)
+			ctx = context.WithValue(ctx, sessionKey{}, se)
+		}
+	}
+	if far {
+		if err := s.remote(req, se); err != nil {
+			return refuse(err)
+		}
+	}
+	if sub == "clone" {
+		if err := s.cloneInto(dir, req); err != nil {
+			return refuse(err)
+		}
+	}
+	if sub != "reset" && sub != "restore" && sub != "version" {
+		if path, err := s.submodule(ctx, dir); err != nil {
+			s.cfg.Log.Error("git not run", "err", err)
+			return Reply{Stderr: "fatal: the proxy could not run git\n", Code: refused}
+		} else if path != "" {
+			return refuse(fmt.Errorf("the index holds a repository inside the workspace (%s), and git would run that "+
+				"repository's own configuration; unstage it with: git reset -- %s", path, path))
+		}
+	}
+	if sub == "push" && !slices.Contains(req.Opts, "--dry-run") && !slices.Contains(req.Opts, "-n") {
+		if reply, err := s.pushCheck(ctx, dir, req, se); err != nil {
+			// The message names files.
+			res, rerr := s.engine.Redact(err.Error(), detect.ProfileDefault, store.Origin{Source: store.SourceSandbox, Ref: "git push"})
+			if rerr != nil {
+				return failed("git output not redacted", rerr)
+			}
+			return refuse(errors.New(res.Text))
+		} else if reply != nil {
+			return s.reply(req, se, []byte(reply.Stdout), []byte(reply.Stderr), reply.Code)
+		}
+	}
+	cmd := s.command(ctx, dir, req.Args)
+	if sub == "clone" {
+		cmd = s.gitCmd(ctx, dir, false, slices.Concat([]string{"clone", "--template=", "--no-recurse-submodules"}, req.Args[1:]))
+	}
+	var stdout, stderr capped
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	code := 0
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			s.cfg.Log.Error("git not run", "err", err)
+			return Reply{Stderr: "fatal: the proxy could not run git\n", Code: refused}
+		}
+		code = exit.ExitCode()
+	}
+	if stdout.over || stderr.over {
+		return refuse(fmt.Errorf("the output is larger than %d MiB; narrow the command", maxOutput>>20))
+	}
+	return s.reply(req, se, stdout.Bytes(), stderr.Bytes(), code)
+}
+
+// reply is git's output for the sandbox: redacted, and with the remotes'
+// own URLs where git named this server's endpoints.
+func (s *Server) reply(req Request, se *session, stdout, stderr []byte, code int) Reply {
+	refuse := func(err error) Reply {
+		s.cfg.Log.Info("git refused", "command", req.Args[0])
+		return Reply{Stderr: "fatal: " + err.Error() + "\n", Code: refused}
+	}
+	if se != nil {
+		stdout, stderr = se.plain(s, stdout), se.plain(s, stderr)
+		se.mu.Lock()
+		for _, n := range se.notes {
+			stderr = append(stderr, "redactproxy: "+n+"\n"...)
+		}
+		se.mu.Unlock()
+	}
+	var reply Reply
+	n := 0
+	for _, o := range []struct {
+		raw []byte
+		out *string
+	}{{stdout, &reply.Stdout}, {stderr, &reply.Stderr}} {
+		if !utf8.Valid(o.raw) {
+			return refuse(errors.New("the output is binary; it can't be redacted"))
+		}
+		// The default profile, for log and blame too: the authorship one
+		// leaves every email as it is, in file content and messages as well.
+		res, err := s.engine.Redact(string(o.raw), detect.ProfileDefault, store.Origin{Source: store.SourceSandbox, Ref: "git " + req.Args[0]})
+		if err != nil {
+			s.cfg.Log.Error("git output not redacted", "err", err)
+			return Reply{Stderr: "fatal: the proxy could not redact git's output\n", Code: refused}
+		}
+		*o.out = res.Text
+		n += len(res.Findings)
+	}
+	if req.Args[0] == "rev-parse" {
+		reply.Stdout = s.sandboxPaths(reply.Stdout)
+	}
+	reply.Code = code
+	s.cfg.Log.Info("git", "command", req.Args[0], "code", code, "redacted", n)
+	return reply
+}
+
+// submodule returns the path of a submodule entry in the index, "" if it
+// has none. With one, add and commit run git inside that directory, under
+// the configuration found there: programs of the agent's choosing, and no
+// setting turns that off. Only this git writes the index, so an entry gets
+// in through one add and is seen before the next command.
+func (s *Server) submodule(ctx context.Context, dir string) (string, error) {
+	out, err := s.command(ctx, dir, []string{"ls-files", "--stage", "-z"}).Output()
+	if err != nil {
+		return "", err
+	}
+	for _, e := range strings.Split(string(out), "\x00") {
+		if meta, path, ok := strings.Cut(e, "\t"); ok && strings.HasPrefix(meta, "160000 ") {
+			return path, nil
+		}
+	}
+	return "", nil
+}
+
+// sandboxPaths gives the lines that name the working tree ("rev-parse
+// --show-toplevel") the path the sandbox knows it by.
+func (s *Server) sandboxPaths(out string) string {
+	lines := strings.Split(out, "\n")
+	for i, l := range lines {
+		if l == s.cfg.WorkTree || strings.HasPrefix(l, s.cfg.WorkTree+"/") {
+			lines[i] = s.cfg.Sandbox + l[len(s.cfg.WorkTree):]
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// ignoredSecret returns an ignored secret file (.env, a key) among paths,
+// "" if there is none. Forced into a commit, its values would be in the
+// history, where the repository's own rules meant them never to be.
+func (s *Server) ignoredSecret(ctx context.Context, dir string, paths []string) (string, error) {
+	out, err := s.command(ctx, dir, append([]string{"ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--"}, paths...)).Output()
+	if err != nil {
+		return "", err
+	}
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" && scrub.SecretFile(f) {
+			return f, nil
+		}
+	}
+	return "", nil
+}
+
+// command is git with args, on the workspace's repository and nothing else.
+func (s *Server) command(ctx context.Context, dir string, args []string) *exec.Cmd {
+	return s.gitCmd(ctx, dir, true, args)
+}
+
+// gitCmd is git with args: on the workspace's repository, or on none (a clone
+// makes its own).
+func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []string) *exec.Cmd {
+	argv := []string{"git"}
+	if repo {
+		// The repository is this one, whatever the directory holds.
+		argv = append(argv, "--git-dir="+filepath.Join(s.cfg.WorkTree, ".git"), "--work-tree="+s.cfg.WorkTree)
+	}
+	argv = append(argv, "--no-pager",
+		// Nothing of the agent's runs: hooks live in files it can write.
+		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+		// Nor to check a signature that a commit in the history carries.
+		"-c", "gpg.program=false", "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
+		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "color.ui=never",
+		// Nor does git run in a repository the agent put in the workspace.
+		"-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false",
+		"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no",
+		// Nor on the way to a remote, which a command that only reads can
+		// take too (a partial clone fetches what it lacks): no helper and
+		// no program asks for a credential.
+		"-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.sshCommand=false")
+	if se := sessionOf(ctx); se != nil {
+		argv = append(argv, se.args...) // the remotes, through this server (remote.go)
+	} else {
+		argv = append(argv, "-c", "protocol.allow=never")
+	}
+	if s.cfg.UserName != "" {
+		argv = append(argv, "-c", "user.name="+s.cfg.UserName)
+	}
+	if s.cfg.UserEmail != "" {
+		argv = append(argv, "-c", "user.email="+s.cfg.UserEmail)
+	}
+	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], args...)...)
+	// Cancelled (the shim gave up, or the timeout), git gets SIGTERM and
+	// removes its lock files; a kill would leave .git/index.lock behind,
+	// where the agent can't remove it.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 10 * time.Second
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "LC_ALL=C.UTF-8",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+		"GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true", "GIT_PAGER=cat", "GIT_OPTIONAL_LOCKS=0",
+		// Before the configuration's core.sshCommand and core.gitProxy.
+		"GIT_SSH_COMMAND=false", "GIT_PROXY_COMMAND="}
+	return cmd
+}
+
+// dir is where git runs: the shim's directory, then "-C", both as the
+// sandbox names them, in the real workspace, and inside it even once
+// symbolic links are followed.
+func (s *Server) dir(from, change string) (string, error) {
+	root, err := filepath.EvalSymlinks(s.cfg.WorkTree)
+	if err != nil {
+		return "", errors.New("the workspace is not there")
+	}
+	dir := filepath.Join(from, change)
+	if filepath.IsAbs(change) {
+		dir = change
+	}
+	rel, err := filepath.Rel(s.cfg.Sandbox, dir)
+	if err != nil || !filepath.IsLocal(rel) && rel != "." {
+		return "", errors.New("git runs inside the workspace only")
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(s.cfg.WorkTree, rel))
+	if err != nil {
+		return "", fmt.Errorf("no directory %s", dir)
+	}
+	if rel, err := filepath.Rel(root, real); err != nil || !filepath.IsLocal(rel) && rel != "." {
+		return "", errors.New("git runs inside the workspace only")
+	}
+	return real, nil
+}
+
+// first names a command for the log: the subcommand, or the global option
+// that came before one. Names only: an argument can hold a value.
+func first(args []string) string {
+	for _, a := range args {
+		name, _, _ := strings.Cut(a, "=")
+		if !plainName.MatchString(name) {
+			break
+		}
+		if !strings.HasPrefix(name, "-") || name != "--no-pager" && name != "-C" {
+			return name
+		}
+		if name == "-C" {
+			break // its value follows
+		}
+	}
+	return "(other)"
+}
+
+var plainName = regexp.MustCompile(`^-{0,2}[A-Za-z][A-Za-z-]*$`)
+
+// capped keeps up to maxOutput bytes.
+type capped struct {
+	bytes.Buffer
+	over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if c.Len()+len(p) > maxOutput {
+		c.over = true
+		return len(p), nil
+	}
+	return c.Buffer.Write(p)
+}

@@ -29,6 +29,16 @@ func Exec(ctx context.Context, stdin io.Reader, env []string, name string, args 
 	return cmd.CombinedOutput()
 }
 
+// gitConfig is a value of the host's git configuration for the workspace,
+// "" if it has none.
+func gitConfig(ctx context.Context, run Runner, workspace, key string) string {
+	out, err := run(ctx, nil, nil, "git", "-C", workspace, "config", key)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 const (
 	caFile = "/usr/local/share/ca-certificates/redactproxy-ca.crt"
 	bundle = "/etc/ssl/certs/ca-certificates.crt"
@@ -37,12 +47,20 @@ const (
 	sandboxHome = "/home/sandbox"
 	// openCodePort is where the sandbox's OpenCode server listens.
 	openCodePort = 4096
+	// homeFiles is where the sandbox finds the scrubbed credential files
+	// of its home, read-only; its entrypoint copies them there.
+	homeFiles = "/run/redactproxy-home"
 )
 
 // sandboxEntrypoint starts OpenCode's server in the projection. The sandbox
-// has no repository: the real one is never projected (brief §5.3).
+// has no repository: the real one is never projected (brief §5.3), and git
+// in the workspace is a shim that asks the proxy (internal/gitexec).
 var sandboxEntrypoint = `#!/bin/sh
 set -e
+# Credential files for the home directory: copied, so the tools that own
+# them can write them (kubectl config use-context) and their directories
+# are the user's. The next launch writes them afresh.
+if [ -d ` + homeFiles + ` ]; then cp -R ` + homeFiles + `/. "$HOME"/; fi
 cd /workspace
 exec opencode serve --hostname 0.0.0.0 --port ` + fmt.Sprint(openCodePort) + "\n"
 
@@ -52,8 +70,10 @@ exec opencode serve --hostname 0.0.0.0 --port ` + fmt.Sprint(openCodePort) + "\n
 // as, so the home volume starts writable, and a passwd entry for that user
 // if the image has none. Settings for tools that aren't
 // installed do nothing. Where the image has git, git over SSH to gitHosts
-// goes over HTTPS instead, where the gateway can inspect it.
-func SandboxDockerfile(base, proxyImage string, uid, gid int, gitHosts []string) string {
+// goes over HTTPS instead, where the gateway can inspect it. The git shim
+// goes in front of it. extra are the user's own lines (sandboxExtra), run
+// as root before the launcher's environment and user are set.
+func SandboxDockerfile(base, proxyImage string, uid, gid int, gitHosts []string, extra string) string {
 	var git []string
 	for _, h := range gitHosts {
 		for _, from := range []string{"git@" + h + ":", "ssh://git@" + h + "/"} {
@@ -72,18 +92,21 @@ RUN update-ca-certificates
 # Java keeps its own store.
 RUN if command -v keytool >/dev/null 2>&1; then keytool -importcert -noprompt -cacerts -storepass changeit -alias redactproxy -file %[3]s; fi
 %[8]sCOPY --from=proxy /usr/local/bin/redactproxy /usr/local/bin/redactproxy-selftest
+# Git in the workspace is the proxy's (gitexec.Shim): /usr/local/bin comes
+# first on PATH. Anywhere else the shim runs the image's own.
+RUN ln -sf redactproxy-selftest /usr/local/bin/git
 COPY entrypoint.sh /usr/local/bin/redactproxy-sandbox
 RUN chmod 755 /usr/local/bin/redactproxy-sandbox && mkdir -p %[6]s && chown %[4]d:%[5]d %[6]s
 # OpenSSH's client refuses a user without a passwd entry. Here, at build
 # time: the sandbox runs without root and can't write /etc/passwd.
 RUN (grep -q '^[^:]*:[^:]*:%[4]d:' /etc/passwd || echo 'sandbox:x:%[4]d:%[5]d::%[6]s:/bin/sh' >> /etc/passwd) \
     && (grep -q '^[^:]*:[^:]*:%[5]d:' /etc/group || echo 'sandbox:x:%[5]d:' >> /etc/group)
-ENV NODE_EXTRA_CA_CERTS=%[7]s SSL_CERT_FILE=%[7]s REQUESTS_CA_BUNDLE=%[7]s CURL_CA_BUNDLE=%[7]s GIT_SSL_CAINFO=%[7]s \
+%[9]sENV NODE_EXTRA_CA_CERTS=%[7]s SSL_CERT_FILE=%[7]s REQUESTS_CA_BUNDLE=%[7]s CURL_CA_BUNDLE=%[7]s GIT_SSL_CAINFO=%[7]s \
     PIP_CERT=%[7]s AWS_CA_BUNDLE=%[7]s DENO_CERT=%[7]s CARGO_HTTP_CAINFO=%[7]s \
     CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=%[7]s UV_NATIVE_TLS=1 \
     HOME=%[6]s
 USER %[4]d:%[5]d
-`, base, proxyImage, caFile, uid, gid, sandboxHome, bundle, gitRun)
+`, base, proxyImage, caFile, uid, gid, sandboxHome, bundle, gitRun, extra)
 }
 
 var hostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
@@ -110,7 +133,7 @@ func gitHosts(allow []string) []string {
 }
 
 // BuildSandbox builds the sandbox image tag from base.
-func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage string, caPEM []byte, uid, gid int, gitHosts []string) error {
+func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage string, caPEM []byte, uid, gid int, gitHosts []string, extra string) error {
 	if b, _ := pem.Decode(caPEM); b == nil || b.Type != "CERTIFICATE" {
 		return errors.New("launch: the CA is not a PEM certificate")
 	}
@@ -120,7 +143,7 @@ func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage string,
 	}
 	defer os.RemoveAll(dir)
 	files := map[string]string{
-		"Dockerfile":         SandboxDockerfile(base, proxyImage, uid, gid, gitHosts),
+		"Dockerfile":         SandboxDockerfile(base, proxyImage, uid, gid, gitHosts, extra),
 		"redactproxy-ca.crt": string(caPEM),
 		"entrypoint.sh":      sandboxEntrypoint,
 	}
@@ -133,4 +156,24 @@ func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage string,
 		return fmt.Errorf("launch: building %s: %v: %s", tag, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// sandboxExtra reads the user's lines for the sandbox image
+// (-sandbox-dockerfile): RUN, ENV and the like, for more tools. They are
+// build instructions, in an image anyone with Docker can read: no secrets.
+// FROM is refused: it would start another image, without the proxy's CA.
+func sandboxExtra(file string) (string, error) {
+	if file == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("launch: the sandbox's Dockerfile lines: %w", err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) > 0 && strings.EqualFold(f[0], "FROM") {
+			return "", fmt.Errorf("launch: %s: FROM is not allowed; the lines are added to the sandbox's image", file)
+		}
+	}
+	return "# From -sandbox-dockerfile.\n" + strings.TrimRight(string(b), "\n") + "\n", nil
 }

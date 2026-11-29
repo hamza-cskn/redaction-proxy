@@ -84,8 +84,14 @@ func builtinRules() []rule {
 			re: re(`gl(?:pat|oas|dt|rt|rtr|cbt|ptt|ft|imt|agent|wt|soat|ffct)-[A-Za-z0-9_\-]{8,}`)},
 		{name: "slack-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"xox", "xapp-"},
 			re: re(`xox[abposr]-[A-Za-z0-9_\-]{10,}|xapp-[A-Za-z0-9_\-]{10,}`)},
-		{name: "slack-webhook", typ: marker.Token, prio: 90, keywords: []string{"hooks.slack.com"},
-			re: re(`https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_\-]+`)},
+		// A webhook URL: the secret is the end of its path. The scheme and
+		// the host stay, so the URL is still one with the marker in it.
+		{name: "slack-webhook", typ: marker.Token, prio: 90, keywords: []string{"hooks.slack.com"}, group: 1, check: notBeforeMarker,
+			re: re(`https://hooks\.slack\.com/(?:services|workflows|triggers)/(?:[A-Za-z0-9_\-]+/)*([A-Za-z0-9_\-]+)`)},
+		{name: "teams-webhook", typ: marker.Token, prio: 90, keywords: []string{"webhook.office.com"}, group: 1,
+			re: re(`https://[A-Za-z0-9\-]+\.webhook\.office\.com/webhookb2/[0-9A-Za-z\-]+@[0-9A-Za-z\-]+/IncomingWebhook/([A-Za-z0-9/_\-]+)`)},
+		{name: "discord-webhook", typ: marker.Token, prio: 90, keywords: []string{"/webhooks/"}, group: 1,
+			re: re(`https://(?:[a-z]+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/([A-Za-z0-9_\-]+)`)},
 		{name: "stripe-key", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"_live_", "_test_", "whsec_"},
 			re: re(`(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9_\-]{8,}|whsec_[A-Za-z0-9_\-]{8,}`)},
 		{name: "anthropic-key", typ: marker.APIKey, prio: 91, check: tokenOK, keywords: []string{"sk-ant-"},
@@ -134,6 +140,8 @@ func builtinRules() []rule {
 		{name: "assignment", prio: 60, match: matchAssignment,
 			keywords: []string{"pass", "pwd", "secret", "token", "key", "credential", "auth", "session"},
 			re:       assignRE},
+		{name: "xml-element", prio: 60, match: matchXMLElement, keywords: []string{"</"},
+			re: xmlElementRE},
 
 		// Personal data (D-05).
 		{name: "email", typ: marker.Email, prio: 50, keywords: []string{"@"}, check: emailOK,
@@ -155,6 +163,13 @@ func builtinRules() []rule {
 		{name: "ipv6", typ: marker.IP, prio: 41, keywords: []string{":"}, check: ipv6OK,
 			re: re(`(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%[0-9a-z]+)?(?:/\d{1,3})?`)},
 	}
+}
+
+// notBeforeMarker: a path segment isn't the secret when a registered marker
+// (masked as NUL bytes) is the segment after it: the marker stands where
+// the secret was.
+func notBeforeMarker(text string, s, e int) bool {
+	return !(e+1 < len(text) && text[e] == '/' && text[e+1] == 0)
 }
 
 var builtinSuffixes = []string{`svc\.cluster\.local`, `home\.arpa`, `internal`, `local`, `lan`, `corp`}
@@ -189,7 +204,35 @@ func hostnameRules(declared []string) []rule {
 // assignRE finds key/value pairs whose key ends in a secret-like word.
 // Group 1 is the key; groups 2, 3 and 4 hold a double-quoted, single-quoted
 // or bare value.
-var assignRE = re(`(?i)([A-Za-z0-9_.\-]*(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|credentials?|auth|sessionid|session_id|session-id))["']?[ \t]*(?:=>|:=|=|:)[ \t]*(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s"'#;,&]{1,512}))`)
+var assignRE = re(`(?i)([A-Za-z0-9_.\-]*` + secretKeyWord + `)["']?[ \t]*(?:=>|:=|=|:)[ \t]*(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s"'#;,&]{1,512}))`)
+
+// secretKeyWord is the secret-like word a key name ends in.
+const secretKeyWord = `(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|credentials?|auth|sessionid|session_id|session-id)`
+
+// xmlElementRE finds an XML element whose name ends in a secret-like word
+// and whose content is text, maybe in a CDATA section: Maven's settings.xml
+// (<password>…</password>), Tomcat and .NET configs. Group 1 is the name,
+// group 2 the text, group 3 the name in the closing tag.
+var xmlElementRE = re(`(?i)<([A-Za-z0-9_.:\-]*` + secretKeyWord + `)(?:\s[^<>]*)?>\s*(?:<!\[CDATA\[)?([^<>\r\n]{1,512}?)(?:\]\]>)?\s*</([A-Za-z0-9_.:\-]+)\s*>`)
+
+func matchXMLElement(text string, m []int) (int, int, marker.Type, bool) {
+	name := text[m[2]:m[3]]
+	if text[m[6]:m[7]] != name {
+		return 0, 0, "", false
+	}
+	s, e := m[4], m[5]
+	for s < e && isSpace(text[s]) {
+		s++
+	}
+	for e > s && isSpace(text[e-1]) {
+		e--
+	}
+	t, ok := keyType(name)
+	if !ok || !keyedValueOK(name, unmasked(text[s:e]), true, t) {
+		return 0, 0, "", false
+	}
+	return s, e, t, true
+}
 
 var (
 	dottedIdent = re(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
@@ -210,6 +253,11 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	default:
 		s, e = m[8], m[9]
 		quoted = false
+		// A bare value that ends a YAML flow mapping or sequence
+		// ({user: {token: X}}]) stops before the brackets that close it.
+		for e > s && (text[e-1] == '}' || text[e-1] == ']') {
+			e--
+		}
 	}
 	if !keyedValueOK(text[m[2]:m[3]], unmasked(text[s:e]), quoted, t) {
 		return 0, 0, "", false
@@ -346,6 +394,10 @@ var benignEnv = map[string]bool{
 	"COLORTERM": true, "TERM_PROGRAM": true, "TMPDIR": true, "XDG_RUNTIME_DIR": true,
 }
 
+// kubeAPIVersionRE is a Kubernetes API version, "group/version": what a
+// kubeconfig's exec plugin is named with, which kubectl must read.
+var kubeAPIVersionRE = re(`^[a-z0-9]+(?:[.-][a-z0-9]+)*/v[0-9]+(?:(?:alpha|beta)[0-9]+)?$`)
+
 // secretHeavy is the stricter rule set for output of secret-heavy sources
 // (D-72): env-style lines with a secret-like key or a random-looking value,
 // and base64 values in YAML (kubectl get secret -o yaml).
@@ -358,7 +410,7 @@ func secretHeavy(text string) []Finding {
 		// A registered marker is masked with NUL bytes: the value is
 		// judged without it, and the finding is cut around it.
 		bare := unmasked(v)
-		if len(bare) < 4 || isPlaceholder(bare) || benignEnv[strings.ToUpper(key)] {
+		if len(bare) < 4 || isPlaceholder(bare) || benignEnv[strings.ToUpper(key)] || key == "apiVersion" && kubeAPIVersionRE.MatchString(v) {
 			continue
 		}
 		t, ok := keyType(key)
@@ -368,8 +420,24 @@ func secretHeavy(text string) []Finding {
 		// url-password rule takes a credential in it. This holds for what
 		// net/url can't parse too (jdbc:mysql://…, unix:///…, several
 		// hosts): the parts are split by hand.
-		if !ok && !secretish.MatchString(key) && urlValueRE.MatchString(v) {
-			out = append(out, randomURLParts(v, s)...)
+		// Under a secret-like name (a webhook, a DSN) too, when it has
+		// such a part; with none, the name makes the whole value a secret.
+		if !ok && urlValueRE.MatchString(v) {
+			if fs := randomURLParts(v, s); len(fs) > 0 || !secretish.MatchString(key) {
+				out = append(out, fs...)
+				continue
+			}
+		}
+		// A connection string (Server=…;Password=…) keeps where to
+		// connect; its passwords and keys alone are redacted. A value
+		// scanned without its name (an environment variable's) is one
+		// from its first pair on, which reads here as the name.
+		fs := connSecrets(v, s)
+		if fs == nil {
+			fs = connSecrets(text[m[2]:e], m[2])
+		}
+		if !ok && fs != nil {
+			out = append(out, fs...)
 			continue
 		}
 		if !ok && (secretish.MatchString(key) || randomValue(bare)) {
@@ -383,6 +451,58 @@ func secretHeavy(text string) []Finding {
 		if secretHeavyB64(text[m[2]:m[3]]) {
 			out = append(out, Finding{Start: m[2], End: m[3], Type: marker.Token, Rule: "secret-heavy-yaml", prio: 65})
 		}
+	}
+	return out
+}
+
+// connPairRE is one "name=value;" of an ADO.NET or Azure connection
+// string; a value may be quoted.
+var connPairRE = re(`\s*([A-Za-z][A-Za-z0-9 _]*?)\s*=\s*('[^']*'|"[^"]*"|[^;]*?)\s*(?:;|$)`)
+
+// connSecrets returns findings, offset by off, for the secrets of v when
+// v is a connection string: name=value pairs separated by semicolons and
+// nothing else, one of them a place to connect to (Server, Host, Data
+// Source, …) and one a password or key. Each password and key is a
+// finding, and so is a random-looking value under another name; the
+// server, the database and the options stay. Otherwise it returns nil,
+// and the value is judged as a whole.
+func connSecrets(v string, off int) []Finding {
+	if strings.Contains(v, "\n") {
+		return nil
+	}
+	var out []Finding
+	pairs, place, secret, end := 0, false, false, 0
+	for _, m := range connPairRE.FindAllStringSubmatchIndex(v, -1) {
+		if m[0] != end {
+			return nil
+		}
+		end = m[1]
+		pairs++
+		name := strings.ToLower(strings.ReplaceAll(v[m[2]:m[3]], " ", ""))
+		vs, ve := trimQuotes(v, m[4], m[5])
+		val := unmasked(v[vs:ve])
+		var t marker.Type
+		switch {
+		case strings.HasSuffix(name, "password") || name == "pwd" || name == "pass":
+			t, secret = marker.Password, true
+		case hasSuffixAny(name, "key", "secret", "token", "signature"):
+			t, secret = marker.APIKey, true
+		case urlValueRE.MatchString(val):
+			out = append(out, randomURLParts(v[vs:ve], off+vs)...)
+		case slices.ContainsFunc(strings.FieldsFunc(val, func(r rune) bool { return strings.ContainsRune(`,:\/`, r) }),
+			func(p string) bool { return len(p) >= 16 && entropy(p) >= 3.5 && !slug(p) }):
+			t = marker.Token
+		}
+		switch name {
+		case "server", "host", "hostname", "datasource", "addr", "address", "networkaddress", "endpoint", "accountname":
+			place = true
+		}
+		if t != "" && val != "" {
+			out = append(out, Finding{Start: off + vs, End: off + ve, Type: t, Rule: "secret-heavy-conn", prio: 65})
+		}
+	}
+	if end != len(v) || pairs < 2 || !place || !secret {
+		return nil
 	}
 	return out
 }
