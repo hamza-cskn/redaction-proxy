@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 
 	"redactproxy/internal/marker"
@@ -178,4 +179,165 @@ func jwkMembers(text string) []Finding {
 		}
 	}
 	return out
+}
+
+// A JSON object can say that it holds a secret, under a key that names
+// none ("value"): Terraform marks an output with "sensitive": true and a
+// resource's attributes with sensitive_attributes, a parameter store gives
+// its "type" as a secret one, and a vault's secret bundle (Azure Key Vault)
+// carries the secret's "id", a URL under /secrets/. A "value" key alone
+// says nothing. AWS Secrets Manager names the key itself: "SecretString"
+// is the secret, unless it holds a JSON document, whose own keys then say
+// what in it is one.
+var (
+	secretTypes = map[string]bool{"secret": true, "securestring": true}
+	secretIDRE  = re(`(?i)^(?:https://[^/\s?#]+)?(?:/[^/\s?#]+)*/secrets/[^/\s?#]+(?:/[^/\s?#]+)*/?$`)
+)
+
+// jsonString is a string of a parsed JSON document, with the offset of
+// the end of its literal in the text. jsonMember is an object's member.
+type (
+	jsonString struct {
+		s   string
+		end int
+	}
+	jsonMember struct {
+		key string
+		val any
+	}
+)
+
+// declaredSecrets returns the strings of the JSON document text that their
+// object declares a secret, by the offset where the string's literal ends.
+func declaredSecrets(text string) map[int]bool {
+	lower := strings.ToLower(text)
+	if !containsAny(lower, []string{`"sensitive`, `"secret"`, `"securestring"`, "/secrets/", `"secretstring"`}) {
+		return nil
+	}
+	root, err := jsonOffsets(json.NewDecoder(strings.NewReader(text)))
+	if err != nil {
+		return nil
+	}
+	out := map[int]bool{}
+	markDeclared(root, out)
+	return out
+}
+
+// jsonOffsets reads one JSON value: an object as []jsonMember, an array as
+// []any, a string as a jsonString.
+func jsonOffsets(dec *json.Decoder) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch v := tok.(type) {
+	case string:
+		return jsonString{v, int(dec.InputOffset())}, nil
+	case json.Delim:
+		var obj []jsonMember
+		var arr []any
+		for dec.More() {
+			key := ""
+			if v == '{' {
+				k, err := dec.Token()
+				if err != nil {
+					return nil, err
+				}
+				key, _ = k.(string)
+			}
+			val, err := jsonOffsets(dec)
+			if err != nil {
+				return nil, err
+			}
+			if v == '{' {
+				obj = append(obj, jsonMember{key, val})
+			} else {
+				arr = append(arr, val)
+			}
+		}
+		if _, err := dec.Token(); err != nil { // the closing bracket
+			return nil, err
+		}
+		if v == '{' {
+			return obj, nil
+		}
+		return arr, nil
+	}
+	return tok, nil
+}
+
+func markDeclared(v any, out map[int]bool) {
+	switch v := v.(type) {
+	case []any:
+		for _, x := range v {
+			markDeclared(x, out)
+		}
+	case []jsonMember:
+		var value, attrs, paths any
+		declared, bundle := false, false
+		for _, m := range v {
+			s, _ := m.val.(jsonString)
+			switch strings.ToLower(m.key) {
+			case "value":
+				value = m.val
+			case "sensitive":
+				b, _ := m.val.(bool)
+				declared = declared || b
+			case "type":
+				declared = declared || secretTypes[strings.ToLower(s.s)]
+			case "id":
+				bundle = bundle || secretIDRE.MatchString(s.s)
+			case "secretstring":
+				if t := strings.TrimSpace(s.s); !(strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) || !json.Valid([]byte(t)) {
+					markStrings(m.val, out)
+				}
+			case "attributes":
+				attrs = m.val
+			case "sensitive_attributes":
+				paths = m.val
+			}
+			markDeclared(m.val, out)
+		}
+		if _, isString := value.(jsonString); declared || bundle && isString {
+			markStrings(value, out)
+		}
+		// Terraform state: each path starts at an attribute's name,
+		// [{"type": "get_attr", "value": "result"}, …].
+		as, _ := attrs.([]jsonMember)
+		ps, _ := paths.([]any)
+		for _, p := range ps {
+			steps, _ := p.([]any)
+			if len(steps) == 0 {
+				continue
+			}
+			step, _ := steps[0].([]jsonMember)
+			for _, m := range step {
+				name, _ := m.val.(jsonString)
+				if m.key != "value" {
+					continue
+				}
+				for _, a := range as {
+					if a.key == name.s {
+						markStrings(a.val, out)
+					}
+				}
+			}
+		}
+	}
+}
+
+// markStrings marks every string in v, an object's keys aside.
+func markStrings(v any, out map[int]bool) {
+	switch v := v.(type) {
+	case jsonString:
+		out[v.end] = true
+	case []any:
+		for _, x := range v {
+			markStrings(x, out)
+		}
+	case []jsonMember:
+		for _, m := range v {
+			markStrings(m.val, out)
+		}
+	}
 }

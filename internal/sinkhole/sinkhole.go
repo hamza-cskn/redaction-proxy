@@ -1,6 +1,6 @@
 // Package sinkhole is the agent container's DNS server (design §3.1, §3.4).
-// Every A query is answered with a synthetic address from 198.18.0.0/15
-// (D-61); AAAA queries get an empty answer (D-74). No query is ever
+// Every A query is answered with a synthetic address from 198.18.0.0/16
+// (D-61; the other half of the range is for the stand-ins of addresses); AAAA queries get an empty answer (D-74). No query is ever
 // forwarded, so DNS can't carry data out of the sandbox. The gateway maps a
 // connection to a synthetic address back to the name the agent asked for,
 // checks the allowlist and resolves the real address itself.
@@ -33,13 +33,16 @@ type Target struct {
 
 // Config configures a sinkhole.
 type Config struct {
-	Pool netip.Prefix // synthetic addresses; default 198.18.0.0/15 (D-61)
+	Pool netip.Prefix // synthetic addresses; default 198.18.0.0/16 (D-61)
 	TTL  uint32       // seconds; default 1, so stale answers expire fast
 	// MarkerKnown reports whether a marker may be resolved: registered in
 	// the store, within this container's scope (§4.1). Only ip and hostname
 	// markers are ever passed in.
 	MarkerKnown func(marker.Match) bool
-	Log         *slog.Logger
+	// Find finds the markers in a name; default marker.FindAll. One that
+	// finds stand-ins too makes a host name's stand-in resolve as its marker.
+	Find func(string) []marker.Match
+	Log  *slog.Logger
 	// Known, if set, finds a dictionary value in a queried name; such a
 	// query is answered as nonexistent and Alarm raised.
 	Known func(name string) (id, typ string, ok bool)
@@ -62,7 +65,7 @@ type entry struct {
 	target Target
 }
 
-var defaultPool = netip.MustParsePrefix("198.18.0.0/15")
+var defaultPool = netip.MustParsePrefix("198.18.0.0/16")
 
 // New returns a sinkhole.
 func New(cfg Config) *Server {
@@ -74,6 +77,9 @@ func New(cfg Config) *Server {
 	}
 	if cfg.MarkerKnown == nil {
 		cfg.MarkerKnown = func(marker.Match) bool { return false }
+	}
+	if cfg.Find == nil {
+		cfg.Find = marker.FindAll
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
@@ -179,9 +185,9 @@ func (s *Server) resolve(q dns.Query) (int, []netip.Addr) {
 			return dns.RcodeNameError, nil
 		}
 	}
-	if ms := marker.FindAll(t.Name); len(ms) == 1 && marker.Format(ms[0].Type, ms[0].ID) == t.Name {
-		// A marker name resolves only if it is a registered ip or hostname
-		// marker in scope.
+	if ms := s.cfg.Find(t.Name); len(ms) == 1 && ms[0].Start == 0 && ms[0].End == len(t.Name) {
+		// A marker name, or a stand-in, resolves only if it is a registered
+		// ip or hostname marker in scope.
 		m := ms[0]
 		if (m.Type != marker.IP && m.Type != marker.Hostname) || !s.cfg.MarkerKnown(m) {
 			return dns.RcodeNameError, nil

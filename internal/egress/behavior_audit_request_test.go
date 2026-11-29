@@ -377,7 +377,7 @@ func TestBehaviorAuditOddRequests(t *testing.T) {
 		}, "HTTP/1.1 501", 0, testkit.Works},
 		{"websocket upgrade", func(v string) string {
 			return "GET /ws?" + v + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: x\r\n\r\n"
-		}, "HTTP/1.1 501", 0, testkit.Works},
+		}, "HTTP/1.1 403", 0, testkit.Works},
 		{"HTTP/2 preface", func(v string) string { return "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + v }, "HTTP/1.1 4", 0, testkit.Works},
 		{"not HTTP", func(v string) string { return "\x00\x01\x02" + v + "\r\n\r\n" }, "HTTP/1.1 400", 0, testkit.Works},
 		{"a header line of 2 MiB", func(v string) string {

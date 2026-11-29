@@ -82,6 +82,11 @@ type Store struct {
 	bindings  map[string][]Binding  // marker ID → where the value may go (brief §6)
 	exempt    map[[32]byte]bool     // hashes of values the user said are no secrets
 	approved  []Approval
+	standins  []Standin         // stand-ins for client certificates in mounted files
+	aliases   map[string]string // marker ID → alias (standin.go)
+	byAlias   map[string]string // alias → marker ID
+	keyPairs  []KeyPair         // signing keys (keypair.go)
+	signed    map[string]string // host → the name a signature for it covers
 	version   uint64
 	dirty     bool
 }
@@ -150,7 +155,14 @@ func (s *Store) load() error {
 	for _, e := range c.Entries {
 		s.byID[e.ID] = e
 	}
-	s.pending, s.approved, s.bindings = c.Pending, c.Approved, c.Bindings
+	s.pending, s.approved, s.bindings, s.standins = c.Pending, c.Approved, c.Bindings, c.Standins
+	s.keyPairs, s.signed = c.KeyPairs, c.Signed
+	for id, a := range c.Aliases {
+		if s.aliases == nil {
+			s.aliases, s.byAlias = map[string]string{}, map[string]string{}
+		}
+		s.aliases[id], s.byAlias[a] = a, id
+	}
 	for _, h := range c.Exempt {
 		b, err := hex.DecodeString(h)
 		if err != nil || len(b) != 32 {
@@ -179,6 +191,10 @@ type contents struct {
 	Approved []Approval           `json:"approved,omitempty"`
 	Bindings map[string][]Binding `json:"bindings,omitempty"`
 	Exempt   []string             `json:"exempt,omitempty"` // hex SHA-256 of values
+	Standins []Standin            `json:"standins,omitempty"`
+	Aliases  map[string]string    `json:"aliases,omitempty"` // marker ID → alias
+	KeyPairs []KeyPair            `json:"key_pairs,omitempty"`
+	Signed   map[string]string    `json:"signed_names,omitempty"` // host → name
 }
 
 // Exempt removes a value the user said is no secret (a detector's false
@@ -200,6 +216,8 @@ func (s *Store) Exempt(id string) error {
 	s.exempt[sha256.Sum256([]byte(e.Value))] = true
 	delete(s.byID, id)
 	delete(s.bindings, id)
+	delete(s.byAlias, s.aliases[id])
+	delete(s.aliases, id)
 	s.version++
 	s.dirty = true
 	return nil
@@ -490,7 +508,8 @@ func (s *Store) Flush() error {
 		exempt = append(exempt, hex.EncodeToString(h[:]))
 	}
 	sort.Strings(exempt)
-	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt})
+	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases,
+		KeyPairs: s.keyPairs, Signed: s.signed})
 	if err != nil {
 		return err
 	}

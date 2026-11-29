@@ -145,6 +145,28 @@ func TestSecretFileNames(t *testing.T) {
 	}
 }
 
+// A mounted Maven settings.xml: the password is an XML element's text.
+func TestFileXMLElement(t *testing.T) {
+	eng, st := engine(t)
+	pw := "Mvn-" + testkit.Entropy(14, 97)
+	in := "<settings>\n  <servers>\n    <server>\n      <id>corp</id>\n      <username>mvnuser</username>\n      <password>" + pw + "</password>\n    </server>\n  </servers>\n</settings>\n"
+	out, err := File("mount:/home/u/.m2/settings.xml", []byte(in), eng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.AssertNoLeak(t, string(out), "the sandbox's copy", pw)
+	ms := marker.FindAll(string(out))
+	if len(ms) != 1 || ms[0].Type != marker.Password {
+		t.Fatalf("markers in %q: %v", out, ms)
+	}
+	if rec, ok := st.Lookup(ms[0].ID); !ok || rec.Value != pw {
+		t.Fatalf("the marker doesn't resolve to the password")
+	}
+	if want := strings.Replace(in, pw, string(out[ms[0].Start:ms[0].End]), 1); string(out) != want {
+		t.Fatalf("the rest of the file changed:\n%s", out)
+	}
+}
+
 // The container's environment is scrubbed too (D-78).
 func TestEnv(t *testing.T) {
 	eng, st := engine(t)
@@ -171,6 +193,29 @@ func TestEnv(t *testing.T) {
 	}
 }
 
+// A connection string keeps where to connect, in a secret file and in the
+// environment alike: the password alone is a marker.
+func TestConnectionString(t *testing.T) {
+	eng, st := engine(t)
+	b, err := File(".env", []byte("X_CONN=Server=h;Database=d;Password=p\n"), eng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := Env([]string{"X_CONN=Server=h;Database=d;Password=p"}, eng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []string{strings.TrimSuffix(string(b), "\n"), env[0]} {
+		ms := marker.FindAll(got)
+		if len(ms) != 1 || ms[0].Type != marker.Password || got != "X_CONN=Server=h;Database=d;Password="+got[ms[0].Start:ms[0].End] {
+			t.Fatalf("scrubbed: %q", got)
+		}
+		if e, ok := st.InScope(ms[0].ID); !ok || e.Value != "p" {
+			t.Errorf("the marker holds %q", e.Value)
+		}
+	}
+}
+
 func TestWriteOverlay(t *testing.T) {
 	dir := t.TempDir()
 	if err := WriteOverlay(dir, map[string][]byte{".env": []byte("A=__m__\n"), "svc/api/.env": []byte("B=1\n")}); err != nil {
@@ -190,4 +235,19 @@ func TestWriteOverlay(t *testing.T) {
 	if _, err := os.Stat(outside); err == nil {
 		t.Fatal("a file escaped the overlay")
 	}
+}
+
+// A kubeconfig that gets its token from a plugin (aws eks get-token) names
+// the plugin's API version, which kubectl must read: no secret, though it
+// looks random to the rules for secret files.
+func TestKubeconfigExecAPIVersionKept(t *testing.T) {
+	eng, _ := engine(t)
+	secret := testkit.Entropy(32, 7)
+	in := "users:\n- name: dev\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n      command: aws\n" +
+		"      env:\n      - name: apiVersion\n        value: x\n    token: " + secret + "\n---\napiVersion: " + secret + "\n"
+	out, err := File("/home/sandbox/.kube/config", []byte(in), eng)
+	if err != nil || !strings.Contains(string(out), "apiVersion: client.authentication.k8s.io/v1beta1\n") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	testkit.AssertNoLeak(t, string(out), "scrubbed kubeconfig", secret)
 }

@@ -36,6 +36,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -99,9 +100,21 @@ type statKey struct {
 	size  int64
 	mtime time.Time
 	mode  fs.FileMode
+	// racy: the file was written just before this stat. A second write of
+	// the same size within the file system's timestamp step would leave
+	// the same stat, so this key vouches for nothing.
+	racy bool
 }
 
-func keyOf(fi fs.FileInfo) statKey { return statKey{fi.Size(), fi.ModTime(), fi.Mode()} }
+// racyWindow is longer than any file system's timestamp step (FAT: 2s).
+const racyWindow = 3 * time.Second
+
+func keyOf(fi fs.FileInfo) statKey {
+	return statKey{fi.Size(), fi.ModTime(), fi.Mode(), fi.Mode().IsRegular() && time.Since(fi.ModTime()) < racyWindow}
+}
+
+// is reports whether fi is surely the file k was taken from, unchanged.
+func (k statKey) is(fi fs.FileInfo) bool { return !k.racy && k == keyOf(fi) }
 
 // New opens both trees. The projection is emptied: it is rebuilt from the
 // workspace at every start.
@@ -218,7 +231,7 @@ func (p *Projector) workspaceSet(ctx context.Context) (map[string]fileInfo, erro
 				return err
 			}
 			if d.IsDir() {
-				if d.Name() == ".git" || skipDirs[d.Name()] {
+				if gitName(d.Name()) || skipDirs[d.Name()] {
 					return fs.SkipDir
 				}
 				return nil
@@ -228,43 +241,65 @@ func (p *Projector) workspaceSet(ctx context.Context) (map[string]fileInfo, erro
 		})
 		return set, err
 	}
-	list := func(args ...string) ([]string, error) {
-		out, err := p.cfg.Git(ctx, append([]string{"ls-files", "-z"}, args...)...)
+	// dir is "" for the workspace's repository, or the path (with its
+	// slash) of a repository inside it: git lists that one as a directory,
+	// and its own git lists its files (a clone the agent asked the proxy
+	// for, internal/gitexec).
+	list := func(dir string, args ...string) ([]string, error) {
+		if dir != "" {
+			args = append([]string{"-C", dir, "ls-files", "-z"}, args...)
+		} else {
+			args = append([]string{"ls-files", "-z"}, args...)
+		}
+		out, err := p.cfg.Git(ctx, args...)
 		if err != nil {
 			return nil, err
 		}
 		var fs []string
 		for _, f := range strings.Split(string(out), "\x00") {
-			if f != "" && !hasGitDir(f) {
-				fs = append(fs, f)
+			if f != "" && !hasGitDir(dir+f) {
+				fs = append(fs, dir+f)
 			}
 		}
 		return fs, nil
 	}
-	tracked, err := list("--cached")
-	if err != nil {
-		return nil, fmt.Errorf("fsproj: git ls-files: %w", err)
-	}
-	for _, f := range tracked {
-		set[f] = fileInfo{tracked: true}
-	}
-	untracked, err := list("--others", "--exclude-standard")
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range untracked {
-		if !skipped(f) {
-			set[f] = fileInfo{secret: scrub.SecretFile(f)}
+	var add func(dir string, depth int) error
+	add = func(dir string, depth int) error {
+		tracked, err := list(dir, "--cached")
+		if err != nil {
+			return fmt.Errorf("fsproj: git ls-files: %w", err)
 		}
-	}
-	ignored, err := list("--others", "--ignored", "--exclude-standard")
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range ignored {
-		if scrub.SecretFile(f) && !skipped(f) {
-			set[f] = fileInfo{secret: true}
+		for _, f := range tracked {
+			set[f] = fileInfo{tracked: true}
 		}
+		untracked, err := list(dir, "--others", "--exclude-standard")
+		if err != nil {
+			return err
+		}
+		for _, f := range untracked {
+			if strings.HasSuffix(f, "/") {
+				if !skipped(f) && depth < 8 {
+					if err := add(f, depth+1); err != nil {
+						p.cfg.Log.Warn("a repository inside the workspace is not projected", "err", err)
+					}
+				}
+			} else if !skipped(f) {
+				set[f] = fileInfo{secret: scrub.SecretFile(f)}
+			}
+		}
+		ignored, err := list(dir, "--others", "--ignored", "--exclude-standard")
+		if err != nil {
+			return err
+		}
+		for _, f := range ignored {
+			if scrub.SecretFile(f) && !skipped(f) && !strings.HasSuffix(f, "/") {
+				set[f] = fileInfo{secret: true}
+			}
+		}
+		return nil
+	}
+	if err := add("", 0); err != nil {
+		return nil, err
 	}
 	// git lists deleted tracked files until the change is staged.
 	for f := range set {
@@ -275,8 +310,52 @@ func (p *Projector) workspaceSet(ctx context.Context) (map[string]fileInfo, erro
 	return set, nil
 }
 
+// hasGitDir reports whether a component of f names .git.
 func hasGitDir(f string) bool {
-	return f == ".git" || strings.HasPrefix(f, ".git/") || strings.Contains(f, "/.git/") || strings.HasSuffix(f, "/.git")
+	return slices.ContainsFunc(strings.Split(f, "/"), gitName)
+}
+
+// gitName reports whether a path component is .git on some filesystem: in
+// any case, with the code points HFS+ ignores, or in one of NTFS's spellings
+// (trailing dots and spaces, a stream name, the short name git~1). These are
+// the names git itself refuses to check out (core.protectHFS, protectNTFS).
+func gitName(c string) bool {
+	c = strings.Map(func(r rune) rune {
+		if r >= 0x200c && r <= 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x206a && r <= 0x206f || r == 0xfeff {
+			return -1
+		}
+		return r
+	}, c)
+	if i := strings.IndexByte(c, ':'); i >= 0 {
+		c = c[:i]
+	}
+	c = strings.TrimRight(c, ". ")
+	return strings.EqualFold(c, ".git") || strings.EqualFold(c, "git~1")
+}
+
+// inGit reports whether writing the real path would write into a .git: by
+// its name, or because the filesystem takes a directory on the way for the
+// .git beside it (case folding, normalisation), or because the way leads
+// through a link, which could point there.
+func (p *Projector) inGit(real string) bool {
+	if hasGitDir(real) {
+		return true
+	}
+	parts := strings.Split(real, "/")
+	for i := range parts {
+		dir := path.Join(parts[:i+1]...)
+		fi, err := p.real.Lstat(dir)
+		if err != nil {
+			return false // the rest doesn't exist yet
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 && i < len(parts)-1 {
+			return true
+		}
+		if git, err := p.real.Lstat(path.Join(path.Dir(dir), ".git")); err == nil && os.SameFile(fi, git) {
+			return true
+		}
+	}
+	return false
 }
 
 // skipDirs are dependency and cache directories, never scanned or projected
@@ -390,7 +469,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 		p0 = []byte(res.Text)
 		p.bind(real, string(r0))
 	}
-	for _, m := range marker.FindAll(string(p0)) {
+	for _, m := range standin.FindAll(p.cfg.Store, string(p0)) {
 		if ent, ok := p.cfg.Store.InScope(m.ID); ok && ent.Type == m.Type {
 			e.holders[m.ID] = true
 			if identifier(m.Type) {
@@ -422,7 +501,7 @@ func (p *Projector) projectName(real string) (string, error) {
 			return "", fmt.Errorf("fsproj: a name in %q can't be projected", real)
 		}
 		if res.Text != c {
-			for _, m := range marker.FindAll(res.Text) {
+			for _, m := range standin.FindAll(p.cfg.Store, res.Text) {
 				if identifier(m.Type) {
 					p.held[m.ID] = true
 				}
@@ -431,6 +510,27 @@ func (p *Projector) projectName(real string) (string, error) {
 		parts[i] = res.Text
 	}
 	return strings.Join(parts, "/"), nil
+}
+
+// standins returns e's projected content as the sandbox gets it: a
+// certificate or key the proxy can parse as a stand-in, data only, in place
+// of its marker (scrub.Standins.Data). p0 keeps the markers; what the
+// sandbox writes is read back through unstandin.
+func (p *Projector) standins(e *entry) ([]byte, error) {
+	if e.kind != kindText {
+		return e.p0, nil
+	}
+	s, err := (&scrub.Standins{Store: p.cfg.Store}).Data(string(e.p0))
+	return []byte(s), err
+}
+
+// unstandin returns b, a file the sandbox wrote, with the stand-ins in it
+// as the markers of the values they stand for.
+func (p *Projector) unstandin(b []byte) []byte {
+	if !isText(b) {
+		return b
+	}
+	return []byte(scrub.StandinMarkers(p.cfg.Store, string(b)))
 }
 
 // writeProj writes e's projected content and records its stat.
@@ -445,7 +545,9 @@ func (p *Projector) writeProj(e *entry) error {
 		if err := p.proj.Symlink(string(e.p0), e.proj); err != nil {
 			return fmt.Errorf("fsproj: projection: %w", err)
 		}
-	} else if err := p.proj.WriteFile(e.proj, e.p0, e.mode|0o200); err != nil {
+	} else if b, err := p.standins(e); err != nil {
+		return err
+	} else if err := p.proj.WriteFile(e.proj, b, e.mode|0o200); err != nil {
 		return fmt.Errorf("fsproj: projection: %w", err)
 	} else if err := p.proj.Chmod(e.proj, e.mode|0o200); err != nil {
 		return err
@@ -511,7 +613,7 @@ func (p *Projector) syncEntry(e *entry) error {
 		return nil
 	}
 	pfi, perr := p.proj.Lstat(e.proj)
-	realChanged := keyOf(rfi) != e.rKey
+	realChanged := !e.rKey.is(rfi)
 	if realChanged && rfi.Mode().IsRegular() && e.kind != kindLink {
 		if b, err := p.real.ReadFile(e.real); err == nil && bytes.Equal(b, e.r0) && rfi.Mode().Perm() == e.mode {
 			e.rKey, realChanged = keyOf(rfi), false
@@ -523,7 +625,7 @@ func (p *Projector) syncEntry(e *entry) error {
 		}
 		return p.trash(e)
 	}
-	projChanged := keyOf(pfi) != e.pKey
+	projChanged := !e.pKey.is(pfi)
 	var p1 []byte
 	if projChanged {
 		if e.kind == kindLink || pfi.Mode()&fs.ModeSymlink != 0 {
@@ -537,6 +639,7 @@ func (p *Projector) syncEntry(e *entry) error {
 		if p1, err = p.proj.ReadFile(e.proj); err != nil {
 			return nil
 		}
+		p1 = p.unstandin(p1)
 		if bytes.Equal(p1, e.p0) && pfi.Mode().Perm()&^0o200 == e.mode&^0o200 {
 			e.pKey, projChanged = keyOf(pfi), false
 		}
@@ -684,10 +787,11 @@ func (p *Projector) mask(e *entry, line string) string {
 	return out
 }
 
-// resolve replaces the markers in a line the sandbox wrote with their
-// values, where the file holds them. It returns the IDs it resolved.
+// resolve replaces the markers in a line the sandbox wrote, and their
+// stand-ins, with their values, where the file holds them. It returns the
+// IDs it resolved.
 func (p *Projector) resolve(e *entry, line string) (string, map[string]bool) {
-	ms := marker.FindAll(line)
+	ms := standin.FindAll(p.cfg.Store, line)
 	if len(ms) == 0 {
 		return line, nil
 	}
@@ -702,6 +806,11 @@ func (p *Projector) resolve(e *entry, line string) (string, map[string]bool) {
 		if !(e.holders[m.ID] || e.secret || (identifier(m.Type) && p.held[m.ID])) {
 			if !identifier(m.Type) {
 				p.notice("a credential's marker written to a file that doesn't hold it stays a marker", e.real,
+					func(ev *alarm.Event) { ev.MarkerID, ev.Type = m.ID, string(m.Type) })
+			} else if !strings.HasPrefix(line[m.Start:], "__redacted_") {
+				// A marker left in a file shows; a stand-in reads as a real
+				// address or name, so the user is told.
+				p.notice("a stand-in written to a file that doesn't hold its value stays a stand-in: the file has no real value there", e.real,
 					func(ev *alarm.Event) { ev.MarkerID, ev.Type = m.ID, string(m.Type) })
 			}
 			continue
@@ -758,8 +867,13 @@ func (p *Projector) rescrub(e *entry) {
 		return
 	}
 	pfi, err := p.proj.Lstat(e.proj)
-	if err != nil || keyOf(pfi) != e.pKey {
-		return // the sandbox changed it meanwhile: the next pass merges
+	if err != nil {
+		return
+	}
+	if !e.pKey.is(pfi) {
+		if b, err := p.proj.ReadFile(e.proj); err != nil || !bytes.Equal(b, e.p0) {
+			return // the sandbox changed it meanwhile: the next pass merges
+		}
 	}
 	p.reproject(e)
 }
@@ -799,8 +913,8 @@ func (p *Projector) trash(e *entry) error {
 
 // realGone: the real file was deleted. Its projection goes too.
 func (p *Projector) realGone(e *entry) {
-	if pfi, err := p.proj.Lstat(e.proj); err == nil && keyOf(pfi) != e.pKey {
-		if b, err := p.proj.ReadFile(e.proj); err == nil {
+	if pfi, err := p.proj.Lstat(e.proj); err == nil && !e.pKey.is(pfi) {
+		if b, err := p.proj.ReadFile(e.proj); err == nil && !bytes.Equal(b, e.p0) {
 			p.conflict(e, b)
 		}
 	}
@@ -818,7 +932,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 			return nil
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" || skipDirs[d.Name()] || p.local[f+"/"] {
+			if gitName(d.Name()) || skipDirs[d.Name()] || p.local[f+"/"] {
 				return fs.SkipDir
 			}
 			return nil
@@ -840,6 +954,11 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 		if p.byReal[real] != nil {
 			continue // projected under another name meanwhile
 		}
+		if p.inGit(real) {
+			p.local[f] = true
+			p.notice("a file the sandbox created would land in .git or behind a link; not written", real)
+			continue
+		}
 		if ignored, err := p.ignored(ctx, real); err != nil {
 			return err
 		} else if ignored && !scrub.SecretFile(real) {
@@ -858,7 +977,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 		e := &entry{real: real, proj: f, kind: kindText, mode: pfi.Mode().Perm(), secret: scrub.SecretFile(real),
 			holders: map[string]bool{}, written: map[string]map[string]bool{}}
 		p.byReal[real], p.byProj[f] = e, e
-		if err := p.writeBack(e, mustRead(p.proj, f), pfi); err != nil {
+		if err := p.writeBack(e, p.unstandin(mustRead(p.proj, f)), pfi); err != nil {
 			return err
 		}
 		if e.r0 == nil { // refused: try again when it changes
@@ -874,7 +993,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 // marker stays in the sandbox.
 func (p *Projector) realName(proj string) (string, bool) {
 	proj = p.mask(&entry{real: proj}, proj) // a value in clear: as its marker
-	ms := marker.FindAll(proj)
+	ms := standin.FindAll(p.cfg.Store, proj)
 	var b strings.Builder
 	last := 0
 	for _, m := range ms {
@@ -914,6 +1033,9 @@ func (p *Projector) ignored(ctx context.Context, real string) (bool, error) {
 
 // writeReal writes a real file atomically, inside the workspace.
 func (p *Projector) writeReal(real string, b []byte, mode fs.FileMode) error {
+	if p.inGit(real) {
+		return fmt.Errorf("fsproj: %q is in .git or behind a link: not written", real)
+	}
 	if dir := path.Dir(real); dir != "." {
 		if err := p.real.MkdirAll(dir, 0o755); err != nil {
 			return err

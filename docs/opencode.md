@@ -19,12 +19,57 @@ proxy ── UI face ───────────────► sandbox: o
 ## Running it
 
 ```
-make images                      # the proxy and OpenCode's pinned image
-export REDACTPROXY_STORE_KEY=…   # 64 hex characters (openssl rand -hex 32); keep them
+make images                      # once: the proxy and OpenCode's pinned image
 export ANTHROPIC_API_KEY=…       # and/or OPENAI_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY,
                                  # XAI_API_KEY, OPENROUTER_API_KEY, CLAUDE_CODE_OAUTH_TOKEN
-redactproxy launch -workspace . -policy-file policy.json
+cd your-project && redactproxy launch
 ```
+
+`launch` needs no flags:
+
+- **The store key** is made on the first launch and kept in the macOS login
+  keychain, in the Linux secret service where `secret-tool` is installed,
+  and otherwise in `~/.redactproxy/store-key` (mode 0600). One key serves
+  all your projects. `REDACTPROXY_STORE_KEY` (64 hex characters) in the
+  environment goes first, if you'd rather keep it yourself.
+- **The policy** is the public package registries
+  ([default-policy.json](../deploy/default-policy.json)) until you give
+  your own with `-policy-file`.
+- **The workspace's secrets** (what `discover` finds, below) go into the
+  encrypted store as declared values before the sandbox starts. No file
+  holds them in clear.
+- **Your credential files** are looked for at their standard places:
+  `~/.kube/config`, `~/.npmrc`, `~/.netrc`, `~/.docker/config.json` (when it
+  holds a login itself), `~/.aws/credentials`, `~/.aws/config`,
+  `~/.config/gh/hosts.yml`, `~/.m2/settings.xml`, pip's `pip.conf`,
+  `NuGet.Config` and `~/.ssh/known_hosts`. The launcher lists the ones it
+  found with the hosts each names, and asks once. After a yes the sandbox
+  gets scrubbed copies at the same places in its home, and those hosts are
+  added to this project's `allow`; after a no, nothing. The answer is
+  remembered; a file that later names a new host is asked about again.
+  Without a terminal nothing is asked and nothing is used. Of
+  `~/.kube/config` only the current context goes, with its cluster and
+  user: the other clusters never leave the host. A kubeconfig the launcher
+  can't split with certainty (JSON, flow style) is not offered. Hosts the
+  files don't name (AWS's endpoints) still need your `allow`.
+- **What you set once is remembered** per project, in `launch.json` of the
+  state directory (`~/.redactproxy/<project>`): the policy file, mounts,
+  `-env` names, SSH keys, images, port. Paths and names only. A flag given
+  again replaces its saved value; `-forget` starts anew.
+
+More flags:
+
+- **`-env NAME`** (repeatable) gives the sandbox a variable of your shell,
+  scrubbed like the lines of `-env-file`.
+- **`-declared-domains corp.example,…`**: every name under these domains
+  is a secret, in the launcher's scrub and in the proxy.
+- **`-kube-context NAME`** also reads that context's Secrets into the store
+  as declared values, with your `kubectl`, for this launch.
+- **`-sandbox-dockerfile FILE`** adds your Dockerfile lines (`RUN`, `ENV`)
+  to the image the launcher builds, as root, after the proxy's CA is
+  installed: terraform, az, gcloud, dotnet. `FROM` is refused. The lines
+  run at build time with Docker's own network and stay in the image:
+  no secrets in them.
 
 ### With a Claude subscription (Pro, Max)
 
@@ -58,15 +103,19 @@ In the TUI: `/connect`, **Claude Agent**, then a model under Claude Agent in
 The launcher prints the TUI command for a second terminal and then stays in
 the foreground as the console: alarms and notices appear there, never in the
 TUI. You type `list`, `approve N`, `deny N`, `fp MARKER-ID` (a value you
-typed that is no secret) there; Ctrl-C stops the sandbox. Keys come from the environment only; nothing is written to
-disk. With a different store key the store can't be opened:
+typed that is no secret) there; Ctrl-C stops the sandbox. Vendor keys come from the environment only; nothing of
+them is written to disk. With a different store key the store can't be opened:
 `redactproxy reset -workspace .` removes the sandbox, its volumes and its
 state.
 
 **What the sandbox has:** OpenCode 2.2.7, Claude Code 2.1.323, kubectl
 1.37.2, Node.js 24.22.3 LTS with npm, Python 3.11 with pip and venv, gcc and make
-(build-essential), ssh, ripgrep, curl, wget, jq, zip, unzip and xz. No git,
-and no repository: you commit and push on the host. pnpm and
+(build-essential), git, ssh, ripgrep, curl, wget, jq, zip, unzip and xz;
+helm 4.2.2, gh 2.95.0 and the AWS CLI v2 once their hashes are pinned in
+[opencode.Dockerfile](../deploy/opencode.Dockerfile) (an unpinned one is
+left out). Git
+in the workspace runs in the proxy on the real repository; fetch, pull and
+push go to the remotes it had at the start ([git.md](git.md)). pnpm and
 yarn come through corepack and need their registries in `allow`
 (`registry.npmjs.org`, `repo.yarnpkg.com`). Installs need the registry in
 `allow`: `registry.npmjs.org` for npm, `pypi.org` and
@@ -74,12 +123,19 @@ yarn come through corepack and need their registries in `allow`
 
 ### kubectl
 
+Say yes to `~/.kube/config` when the launcher asks: the sandbox gets the
+current context, and the cluster's server goes into `allow`. Or give a
+kubeconfig yourself, whole, with the API server in your policy's `allow`,
+port included (`"k8s.example.com:6443"`):
+
 ```
-redactproxy launch -workspace . -policy-file policy.json \
-  -mount ~/.kube/ro-config:/home/sandbox/.kube/config
+redactproxy launch -mount ~/.kube/ro-config:/home/sandbox/.kube/config
 ```
 
-with the API server in `allow`, port included: `"k8s.example.com:6443"`.
+- **The copy is the sandbox's own.** A credential file for the sandbox's
+  home is copied in when the sandbox starts, so kubectl can write it
+  (`kubectl config set-context --current --namespace=…`) and its cache.
+  The next launch writes it afresh.
 
 - **The token:** the sandbox's copy of the kubeconfig holds its marker. It
   is bound to the server of the cluster its context names, and to no other
@@ -92,11 +148,22 @@ with the API server in `allow`, port included: `"k8s.example.com:6443"`.
   header, so every answer is JSON and is redacted. Secrets come back with
   their values as markers, base64 layers included (two levels: a
   `dockerconfigjson` is redacted).
+- **Client certificates:** a user's `client-certificate-data` and
+  `client-key-data` become a stand-in pair in the copy, signed by the
+  proxy's CA and useless outside. When kubectl presents it, the proxy
+  presents the real certificate upstream, only to the server of the
+  cluster the user's context names, and only if that server asks for the
+  real certificate's issuer. Toward any other host nothing is presented
+  and the use waits on the console (`list`, `approve N`), per host. The
+  same goes for a client certificate and its key in one mounted PEM or
+  JSON file, which names no server: every host needs an approval.
+  Stand-ins are made only for mounted files, never in the workspace.
 - **Works:** `get`, `describe`, `logs`, `auth can-i`, `api-resources`.
 - **Doesn't:** `exec`, `attach`, `port-forward` (connection upgrades
-  aren't passed); client-certificate users (mutual TLS isn't brokered:
-  their certificate and key are left out of the copy); exec plugins (EKS,
-  GKE, kubelogin).
+  aren't passed); a client certificate given by path
+  (`client-certificate:`), encrypted, or in a form other than PEM PKCS#8,
+  PKCS#1 or SEC 1 (it stays a marker and the line is left out); exec
+  plugins (EKS, GKE, kubelogin).
 - **Use a read-only account.** There is no Kubernetes request policy: the
   agent can do whatever the token allows.
 
@@ -156,6 +223,10 @@ agent sees names as they are.
 - **`launch -declared-file ~/declared.json`** passes it to the proxy as a
   file secret, after checking it as the proxy will; the sandbox gets
   neither the file nor its path.
+- **`launch` does the workspace part itself**, straight into the store, and
+  the Kubernetes part with `-kube-context`; values under five characters
+  are left to the detectors, since they would match widely. `discover` is
+  for a look at what would be found.
 
 ### Shell completion
 
@@ -198,8 +269,10 @@ completes the subcommands, their flags and the proxy's own flags.
     marker written elsewhere stays a marker.
   - **Deletes and conflicts:** deletes go to `state/trash`; on a conflict
     the real side wins.
-  - **Git:** the sandbox has no git and no repository. You commit and push
-    on the host.
+  - **Git:** the sandbox has no `.git`. Its git commands run in the proxy
+    on the real repository, their output redacted, the projection in step
+    before and after ([git.md](git.md)). Its remotes are the ones of the
+    start, reached by the proxy; a push that adds a secret waits for approval.
 - **Vendor face** (`internal/vendor`). OpenCode's providers point at it. The
   key's marker, in the auth header only, becomes the real key, toward that
   vendor only. A Claude subscription token reaches the messages endpoints
@@ -301,14 +374,15 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **What the dictionary doesn't know crosses.** A secret no detector
   recognises, typed by you or present in a file, reaches the sandbox and the
   vendor.
-- **No credential brokers** but SSH keys. AWS SigV4, SCRAM, JWT signing
-  and TLS client certificates don't work. There are no request policies for
+- **No credential brokers** but SSH keys and TLS client certificates
+  from mounted files. AWS SigV4, SCRAM and JWT signing don't work. There are no request policies for
   Kubernetes or SQL, no MCP adapters, and no vendor OAuth or token refresh:
   vendors work with API keys, and Claude with a `claude setup-token` token.
 - **Providers:** only vendors with a key at launch are configured. A key
   given in the TUI works for those vendors.
 - **The TUI's terminal pane** doesn't work: WebSockets are refused.
-- **No snapshots.** The sandbox has no git, so OpenCode's snapshots are
+- **No snapshots.** OpenCode keeps them in a git directory of its own for
+  the workspace, which the sandbox's git doesn't serve, so they are
   off: `/undo` rolls back the conversation but restores no files, and
   session diffs and the VCS views are empty. Sessions recorded before
   snapshots were turned off may fail on undo or diff.

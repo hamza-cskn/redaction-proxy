@@ -13,6 +13,7 @@ import (
 
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -144,6 +145,7 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 	for _, f := range jwkMembers(text) {
 		byObject[f.Start] = f
 	}
+	declared := declaredSecrets(text)
 	for _, m := range jsonStringRE.FindAllStringIndex(text, -1) {
 		var s string
 		if json.Unmarshal([]byte(text[m[0]:m[1]]), &s) != nil {
@@ -155,6 +157,8 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 		switch {
 		case inObject && f.End == m[1]-1 && !e.holdsRegisteredMarker(s):
 			r, err = e.whole(s, f.Type, f.Rule, o)
+		case declared[m[1]]: // a secret by its object's word: as under a secret's key
+			r, err = e.RedactField("password", s, p, o)
 		case nextNonSpace(text, m[1]) == ':': // an object key
 			key = s
 			valueName = ""
@@ -300,7 +304,25 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 		return Result{}, err
 	}
 	f := Finding{Start: 0, End: len(value), Type: markerType(mk), Rule: rule, Value: value}
-	return Result{Text: mk, Findings: []Finding{f}}, nil
+	return Result{Text: e.shown(mk, value, o), Findings: []Finding{f}}, nil
+}
+
+// shown returns what the sandbox gets in place of value, whose marker is
+// mk: its stand-in when its type has one (an address, a host name, a JWT:
+// what programs parse), else the marker.
+func (e *Engine) shown(mk, value string, o store.Origin) string {
+	m := marker.Pattern.FindStringSubmatch(mk)
+	if m == nil {
+		return mk
+	}
+	a, ok := standin.For(e.store, m[2], marker.Type(m[1]), value, func(payload string) (string, bool) {
+		res, err := e.Redact(payload, ProfileDefault, o)
+		return res.Text, err == nil
+	})
+	if !ok {
+		return mk
+	}
+	return a
 }
 
 func (e *Engine) holdsRegisteredMarker(s string) bool {
@@ -308,7 +330,7 @@ func (e *Engine) holdsRegisteredMarker(s string) bool {
 }
 
 func (e *Engine) plainRegisteredMarker(s string) bool {
-	for _, m := range marker.FindAll(s) {
+	for _, m := range standin.FindAll(e.store, s) {
 		if e.store.Registered(m.ID) {
 			return true
 		}
@@ -368,20 +390,21 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 			personal++
 		}
 		b.WriteString(text[last:f.Start])
-		b.WriteString(mk)
+		b.WriteString(e.shown(mk, f.Value, o))
 		last = f.End
 	}
 	b.WriteString(text[last:])
 	return Result{Text: b.String(), Findings: fs, Personal: personal}, nil
 }
 
-// maskRegistered replaces registered markers, and base64 runs that hold
-// one, with NUL bytes so no detector sees them, and returns their spans.
+// maskRegistered replaces registered markers, their stand-ins, and base64
+// runs that hold a marker, with NUL bytes so no detector sees them, and
+// returns their spans.
 // Marker-shaped strings that aren't registered are scanned like any other
 // text (D-80).
 func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 	var spans [][2]int
-	for _, m := range marker.FindAll(text) {
+	for _, m := range standin.FindAll(e.store, text) {
 		if e.store.Registered(m.ID) {
 			spans = append(spans, [2]int{m.Start, m.End})
 		}

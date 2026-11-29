@@ -1,0 +1,9 @@
+# Sandbox base for the package-manager live tests: only Docker Official Images, nothing downloaded.
+FROM gradle:8-jdk21
+COPY --from=python:3.13-slim-bookworm /usr/local/ /usr/local/
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=maven:3-eclipse-temurin-21 /usr/share/maven /usr/share/maven
+COPY opencode /usr/local/bin/opencode
+RUN chmod 755 /usr/local/bin/opencode && ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ldconfig
+ENV PATH=/usr/share/maven/bin:$PATH

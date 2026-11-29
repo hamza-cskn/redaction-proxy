@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/console"
@@ -28,9 +30,11 @@ import (
 	"redactproxy/internal/egress"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/gitexec"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/sshagent"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/uiface"
 	"redactproxy/internal/unpack"
@@ -79,6 +83,10 @@ type Config struct {
 	// and Log are filled in here.
 	Files *fsproj.Config
 
+	// Git runs the sandbox's git commands on the real repository, served
+	// on Listeners.Git. It needs Files: its Sync and Log are filled in here.
+	Git *gitexec.Config
+
 	// UI, if set, is the UI face on Listeners.Host (brief §5.1).
 	UI *UIConfig
 	// ConsoleToken guards the console on Listeners.Host.
@@ -105,6 +113,7 @@ type Listeners struct {
 	DNSTCP   net.Listener
 	Gateway  net.Listener
 	SSHAgent net.Listener // a socket file shared with the sandbox
+	Git      net.Listener // the git shim's endpoint
 	Host     net.Listener // published on the host's loopback: console and UI face
 }
 
@@ -118,6 +127,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	if ls.Host != nil && cfg.ConsoleToken == "" {
 		return errors.New("app: the host listener needs a console token")
+	}
+	if ls.Git != nil && (cfg.Git == nil || cfg.Files == nil) {
+		return errors.New("app: the git endpoint needs its configuration and the filesystem face")
 	}
 	var keys *sshagent.Agent
 	if ls.SSHAgent != nil {
@@ -178,17 +190,17 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	names := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
 		e, ok := st.InScope(m.ID)
 		return ok && e.Type == m.Type
-	}, Known: known, Alarm: bus.Raise})
+	}, Find: func(s string) []marker.Match { return standin.FindAll(st, s) }, Known: known, Alarm: bus.Raise})
 	if ls.DNSUDP != nil {
 		go func() { errc <- names.ServeUDP(ls.DNSUDP) }()
 	}
 	if ls.DNSTCP != nil {
 		go func() { errc <- names.ServeTCP(ls.DNSTCP) }()
 	}
-	var host *http.Server
+	var host, git *http.Server
 	var gerr error
+	var gw *gateway.Gateway
 	if ls.Gateway != nil {
-		var gw *gateway.Gateway
 		if gw, gerr = startGateway(cfg, st, eng, names, bus, known); gerr == nil {
 			go func() { errc <- gw.Serve(ls.Gateway) }()
 			cfg.Log.Info("gateway listening", "addr", ls.Gateway.Addr().String(), "mode", string(cfg.Policy.Mode))
@@ -205,6 +217,28 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		}
 		if files != nil {
 			go files.Run(ctx)
+		}
+		if ls.Git != nil {
+			gc := *cfg.Git
+			gc.Sync, gc.Log, gc.Store = files.Sync, cfg.Log, st
+			if gw != nil {
+				// Its remotes are reached as the sandbox's destinations are:
+				// hosts of the allowlist, through the gateway's connection.
+				gc.Allowed, gc.Roots = cfg.Policy.Allowed, cfg.UpstreamRoots
+				gc.Dial = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+					return gw.DialDestination(ctx, gateway.Destination{Host: host, Port: port})
+				}
+				for _, k := range cfg.SSHKeys { // the ssh-agent's keys; sshagent.New has parsed them
+					if signer, err := ssh.ParsePrivateKey(k.PEM); err == nil {
+						gc.SSHKeys = append(gc.SSHKeys, signer)
+					}
+				}
+			}
+			gitSrv := gitexec.New(gc, eng)
+			defer gitSrv.Close()
+			git = &http.Server{Handler: gitSrv, ReadHeaderTimeout: 10 * time.Second}
+			go func() { errc <- git.Serve(ls.Git) }()
+			cfg.Log.Info("git endpoint listening", "addr", ls.Git.Addr().String())
 		}
 		if ls.Host != nil {
 			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st}
@@ -252,6 +286,12 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	if host != nil {
 		host.Close() // event streams never go idle
+	}
+	if git != nil {
+		git.Shutdown(shutdown) // a running git ends first, and removes its locks
+	}
+	if ls.Git != nil {
+		ls.Git.Close()
 	}
 	if ferr := st.Flush(); err == nil {
 		err = ferr

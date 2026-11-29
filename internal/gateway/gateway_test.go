@@ -22,6 +22,7 @@ import (
 
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -423,4 +424,41 @@ func TestNeverDialsSyntheticAddresses(t *testing.T) {
 	h.mu.Unlock()
 	c := h.connect(t, netip.AddrPortFrom(h.lookup(t, "loop.test"), 9))
 	closedWithoutData(t, c)
+}
+
+// A connection to an address's stand-in goes to the real address, when the
+// stand-in is one of this container's; a host name's stand-in leads to the
+// real name like its marker.
+func TestDestinationMapsStandins(t *testing.T) {
+	dir := t.TempDir()
+	key := bytes.Repeat([]byte{4}, 32)
+	alias := func(st *store.Store, value string, typ marker.Type) string {
+		mk, _ := st.Register(value, typ, store.Origin{Source: store.SourceSandbox})
+		a, ok := standin.For(st, marker.FindAll(mk)[0].ID, typ, value, nil)
+		if !ok {
+			t.Fatalf("no stand-in for %s", typ)
+		}
+		return a
+	}
+	other, _ := store.Open(filepath.Join(dir, "s"), key, "c0")
+	foreign := alias(other, "10.9.9.9", marker.IP)
+	other.Flush()
+	st, _ := store.Open(filepath.Join(dir, "s"), key, "c1")
+	own, network, name := alias(st, "10.1.1.1", marker.IP), alias(st, "10.2.0.0/24", marker.IP), alias(st, "db.corp.internal", marker.Hostname)
+	g := New(Config{Store: st, Names: fakeNames{netip.MustParseAddr("198.18.0.1"): {Name: name, Marker: true}}})
+	if d, err := g.destination(netip.MustParseAddrPort(own + ":5432")); err != nil || d != (Destination{Host: "10.1.1.1", Port: 5432, Asked: own, Marker: true}) {
+		t.Fatalf("own stand-in: %+v %v", d, err)
+	}
+	if d, err := g.destination(netip.MustParseAddrPort("198.18.0.1:443")); err != nil || d.Host != "db.corp.internal" || d.Asked != name || !d.Marker {
+		t.Fatalf("host name's stand-in: %+v %v", d, err)
+	}
+	unused := "198.19.0.1"
+	for unused == own {
+		unused = "198.19.0.2"
+	}
+	for _, addr := range []string{foreign, strings.TrimSuffix(network, "/24"), unused, "2001:db8::1"} {
+		if d, err := g.destination(netip.AddrPortFrom(netip.MustParseAddr(addr), 5432)); err == nil {
+			t.Errorf("%s: resolved to %+v", addr, d)
+		}
+	}
 }

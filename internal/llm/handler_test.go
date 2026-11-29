@@ -17,6 +17,7 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -131,7 +132,7 @@ const okMessage = `{"id":"msg_1","type":"message","role":"assistant","content":[
 func TestRequestRedaction(t *testing.T) {
 	thinking := `{"type":"thinking","thinking":"the token ` + ghToken + ` is in the prompt","signature":"sig123"}`
 	// Anthropic sends the thinking block first; only relayed blocks go back unscanned (D-81).
-	fa, _, proxy := setup(t, replies(`{"type":"message","role":"assistant","content":[`+thinking+`]}`, okMessage))
+	fa, st, proxy := setup(t, replies(`{"type":"message","role":"assistant","content":[`+thinking+`]}`, okMessage))
 	post(t, proxy, "/v1/messages", `{"model":"claude-x","messages":[{"role":"user","content":"hi"}]}`)
 	body := `{"model":"claude-x","max_tokens":1024,"system":"You are Claude Code.","messages":[
 		{"role":"user","content":"deploy with token ` + ghToken + ` to 10.0.0.12"},
@@ -163,7 +164,7 @@ func TestRequestRedaction(t *testing.T) {
 	}
 
 	req := decode(t, got.body)
-	user := at(req, "messages", 0, "content").(string)
+	user := standin.Markers(st, at(req, "messages", 0, "content").(string))
 	if strings.Contains(user, ghToken) || strings.Contains(user, "10.0.0.12") ||
 		!strings.Contains(user, "__redacted_token_") || !strings.Contains(user, "__redacted_ip_") {
 		t.Fatalf("user message not redacted: %q", user)
@@ -264,9 +265,10 @@ func TestDataDumpWithheld(t *testing.T) {
 }
 
 func TestJSONResponseRedacted(t *testing.T) {
-	_, _, proxy := setup(t, jsonReply(`{"type":"message","content":[{"type":"text","text":"connect to 10.20.30.40"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ssh 10.20.30.40"}}]}`))
+	_, st, proxy := setup(t, jsonReply(`{"type":"message","content":[{"type":"text","text":"connect to 10.20.30.40"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ssh 10.20.30.40"}}]}`))
 	resp := post(t, proxy, "/v1/messages", `{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
 	b, _ := io.ReadAll(resp.Body)
+	b = []byte(standin.Markers(st, string(b)))
 	if bytes.Contains(b, []byte("10.20.30.40")) || bytes.Count(b, []byte("__redacted_ip_")) != 2 {
 		t.Fatalf("response not redacted: %s", b)
 	}
@@ -389,7 +391,7 @@ func TestStreamRedaction(t *testing.T) {
 	}
 	// Restoring the markers from the store must give back the original text:
 	// nothing was lost or reordered by the hold-back window.
-	restored := marker.Pattern.ReplaceAllStringFunc(gotText.String(), func(mk string) string {
+	restored := marker.Pattern.ReplaceAllStringFunc(standin.Markers(st, gotText.String()), func(mk string) string {
 		e, ok := st.Lookup(marker.FindAll(mk)[0].ID)
 		if !ok {
 			t.Fatalf("marker %s not registered", mk)

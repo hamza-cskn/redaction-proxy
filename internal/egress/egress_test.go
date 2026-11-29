@@ -27,6 +27,7 @@ import (
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -89,7 +90,7 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 	w.names = sinkhole.New(sinkhole.Config{Log: log, MarkerKnown: func(m marker.Match) bool {
 		e, ok := st.InScope(m.ID)
 		return ok && e.Type == m.Type
-	}})
+	}, Find: func(s string) []marker.Match { return standin.FindAll(st, s) }})
 	proxyCA, err := ca.LoadOrCreate(filepath.Join(dir, "proxy-ca.bin"), bytes.Repeat([]byte{1}, 32))
 	if err != nil {
 		t.Fatal(err)
@@ -111,8 +112,19 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 	}
 	w.limited = cfg
 	eg := New(cfg)
+	// The proxy writes its store after the client has its answer: the
+	// test's directory is removed only once each connection is done.
+	var open sync.WaitGroup
+	var conns sync.Map
 	gw = gateway.New(gateway.Config{
-		Policy: pol, Names: w.names, Store: st, Log: log, Inspect: eg.Inspect,
+		Policy: pol, Names: w.names, Store: st, Log: log,
+		Inspect: func(c net.Conn, d gateway.Destination, k gateway.Kind) {
+			open.Add(1)
+			defer open.Done()
+			conns.Store(c, nil)
+			defer conns.Delete(c)
+			eg.Inspect(c, d, k)
+		},
 		OrigDst: func(c net.Conn) (netip.AddrPort, error) {
 			for range 2000 {
 				w.mu.Lock()
@@ -137,7 +149,16 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 		t.Fatal(err)
 	}
 	go gw.Serve(l)
-	t.Cleanup(func() { l.Close() })
+	t.Cleanup(func() {
+		l.Close()
+		conns.Range(func(c, _ any) bool { c.(net.Conn).Close(); return true })
+		done := make(chan struct{})
+		go func() { open.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	})
 	w.gwAddr = l.Addr().String()
 
 	pool := x509.NewCertPool()
@@ -227,6 +248,15 @@ func (w *world) serve(tlsOn bool, h http.HandlerFunc) *upstream {
 	if tlsOn {
 		srv.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return w.upCA.Leaf(hello.ServerName)
+		}, GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if hello.ServerName != "" {
+				return nil, nil
+			}
+			leaf, err := w.upCA.Leaf("127.0.0.1") // reached by its address
+			if err != nil {
+				return nil, err
+			}
+			return &tls.Config{Certificates: []tls.Certificate{*leaf}}, nil
 		}}
 		srv.StartTLS()
 	} else {
@@ -373,7 +403,7 @@ func TestLargeTextStreamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.AssertNoLeak(t, body, "streamed response", secrets...)
-	restored := marker.Pattern.ReplaceAllStringFunc(body, func(mk string) string {
+	restored := marker.Pattern.ReplaceAllStringFunc(standin.Markers(w.store, body), func(mk string) string {
 		e, _ := w.store.Lookup(marker.FindAll(mk)[0].ID)
 		return e.Value
 	})
@@ -554,6 +584,32 @@ func TestMarkersDeRedacted(t *testing.T) {
 	}
 }
 
+// A value learned as part of a URL's path (a webhook's) goes back into a
+// path as the path it is: each segment escaped, the "/" between them
+// kept, so the request reaches the path the URL named. Any other value
+// stays one segment (TestMarkersDeRedacted).
+func TestPathValuePutBackAsPath(t *testing.T) {
+	w := newWorld(t, allowAll, nil)
+	hook := "T0" + testkit.Entropy(8, 61) + "/B0" + testkit.Entropy(8, 62) + "/" + testkit.Entropy(24, 63) + " x"
+	hookMk, _ := w.store.Register(hook, marker.Token, store.Origin{Source: store.SourceFile, Rule: "slack-webhook"})
+	up := w.serve(true, echoHandler)
+	resp, _, err := w.do("POST", endpoint("https", "hooks.test", up, "/services/"+hookMk), map[string]string{"Content-Type": "application/json"}, `{"text":"done"}`)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	r, _ := up.last(t)
+	if want := "/services/" + strings.ReplaceAll(hook, " ", "%20"); r.URL.EscapedPath() != want {
+		t.Fatalf("path %q, want %q", r.URL.EscapedPath(), want)
+	}
+	// In a query it is one value, escaped whole.
+	if resp, _, err = w.get(endpoint("https", "hooks.test", up, "/?q="+hookMk), nil); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	if r, _ = up.last(t); r.URL.Query().Get("q") != hook || !strings.Contains(r.URL.RawQuery, "%2F") {
+		t.Fatalf("query %q", r.URL.RawQuery)
+	}
+}
+
 func TestMarkersRefused(t *testing.T) {
 	w := newWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*", "api.github.com:*"}}, nil)
 	token := testkit.GitHub(50)
@@ -652,7 +708,7 @@ func TestMarkerScope(t *testing.T) {
 func TestUnsupportedRequests(t *testing.T) {
 	w := newWorld(t, allowAll, nil)
 	up := w.serve(true, jsonHandler(`{}`))
-	resp, _, err := w.get(endpoint("https", "api.test", up, "/ws"), map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"})
+	resp, _, err := w.get(endpoint("https", "api.test", up, "/ws"), map[string]string{"Connection": "Upgrade", "Upgrade": "SPDY/3.1"})
 	if err != nil || resp.StatusCode != http.StatusNotImplemented {
 		t.Fatalf("upgrade: %v %v", resp, err)
 	}

@@ -1,4 +1,4 @@
-.PHONY: build test test-linux e2e images
+.PHONY: build test test-linux e2e images live-k8s live-pkg live-misc live-git live-setup live-aws live-clean
 
 build:
 	go build -o bin/redactproxy ./cmd/redactproxy
@@ -26,3 +26,12 @@ e2e: images
 images:
 	docker build -t redactproxy-proxy:latest .
 	docker build -t redactproxy-opencode-base:2.2.7 -f deploy/opencode.Dockerfile deploy
+
+# Live harnesses (tools/live/README.md): the real launcher, Docker, fake
+# upstreams. They need Docker, Go, Python 3 and openssl on the host.
+live-k8s live-pkg live-misc live-git live-setup live-aws:
+	PYTHONDONTWRITEBYTECODE=1 python3 tools/live/$(patsubst live-%,%,$@)/run.py
+
+# The images the live harnesses leave behind for the next run.
+live-clean:
+	-docker rmi rplive-proxy:latest rplive-k8s-sandbox-base:latest rplive-pkg-sandbox-base:latest rplive-misc-sandbox-base:latest rplive-git-sandbox-base:latest rplive-setup-sandbox-base:latest rplive-aws-sandbox-base:latest
