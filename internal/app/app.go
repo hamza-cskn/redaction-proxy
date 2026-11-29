@@ -32,6 +32,7 @@ import (
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/sshagent"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/uiface"
 	"redactproxy/internal/unpack"
@@ -187,7 +188,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	names := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
 		e, ok := st.InScope(m.ID)
 		return ok && e.Type == m.Type
-	}, Known: known, Alarm: bus.Raise})
+	}, Find: func(s string) []marker.Match { return standin.FindAll(st, s) }, Known: known, Alarm: bus.Raise})
 	if ls.DNSUDP != nil {
 		go func() { errc <- names.ServeUDP(ls.DNSUDP) }()
 	}
