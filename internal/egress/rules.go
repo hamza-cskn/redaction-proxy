@@ -78,6 +78,7 @@ func init() {
 		"google-oauth-token": {"*.googleapis.com"},
 		"huggingface-token":  {"huggingface.co", "*.huggingface.co"},
 		"aws-access-key-id":  {"*.amazonaws.com"},
+		"aws-sigv4":          {"*.amazonaws.com", "*.amazonaws.com.cn"}, // no detection rule: where a mounted key signs unasked (sigv4.go)
 		"npm-token":          {"registry.npmjs.org"},
 		"pypi-token":         {"upload.pypi.org", "pypi.org", "test.pypi.org"},
 		"sendgrid-key":       {"api.sendgrid.com"},

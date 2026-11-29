@@ -702,3 +702,40 @@ func TestStandinRoundTripAndNotice(t *testing.T) {
 		t.Fatalf("notices: %+v", n)
 	}
 }
+
+// A signing key's parts are paired per profile. Only a key of a file the
+// user mounted is marked so; a workspace file's is paired and no more. A
+// mounted kubeconfig that gets its token from "aws eks get-token" names
+// the cluster its server is.
+func TestSigningKeysPaired(t *testing.T) {
+	sec1, sec2, tok2 := testkit.Entropy(40, 50), testkit.Entropy(40, 51), testkit.Entropy(200, 52)
+	creds := "[default]\naws_access_key_id = AKIAQ7XPLMNB4TR2WZ5K\naws_secret_access_key = " + sec1 + "\n\n" +
+		"[profile-b]\naws_access_key_id=ASIAQ7XPLMNB4TR2WZ6M\naws_secret_access_key=" + sec2 + "\naws_session_token=" + tok2 + "\nregion = eu-west-1\n"
+	r := newRig(t, false, map[string]string{"infra/credentials": creds})
+	id := func(v string) string { return marker.FindAll(r.marker(v))[0].ID }
+	p, ok := r.st.KeyPair(id("AKIAQ7XPLMNB4TR2WZ5K"))
+	if !ok || p.Secret != id(sec1) || p.Token != "" || p.Mounted {
+		t.Fatalf("workspace file, first profile: %+v %v", p, ok)
+	}
+	p, ok = r.st.KeyPair(id("ASIAQ7XPLMNB4TR2WZ6M"))
+	if !ok || p.Secret != id(sec2) || p.Token != id(tok2) || p.Mounted {
+		t.Fatalf("workspace file, second profile: %+v %v", p, ok)
+	}
+	kc := "apiVersion: v1\nclusters:\n- cluster:\n    server: https://ABCD1234.gr7.eu-west-1.eks.amazonaws.com\n  name: prod\n" +
+		"contexts:\n- context:\n    cluster: prod\n    user: dev\n  name: prod\nusers:\n- name: dev\n  user:\n    exec:\n" +
+		"      apiVersion: client.authentication.k8s.io/v1beta1\n      args:\n      - --region\n      - eu-west-1\n      - eks\n      - get-token\n" +
+		"      - --cluster-name\n      - prod-cluster\n      command: aws\n"
+	// In the workspace it names nothing: the sandbox writes there.
+	bindCredentials(r.st, r.eng, "deploy/kubeconfig", kc, false)
+	if n, ok := r.st.SignedName("abcd1234.gr7.eu-west-1.eks.amazonaws.com"); ok {
+		t.Fatalf("a workspace kubeconfig named a cluster: %q", n)
+	}
+	BindCredentials(r.st, r.eng, "/home/sandbox/.aws/credentials", creds)
+	BindCredentials(r.st, r.eng, "/home/sandbox/.kube/config", kc)
+	if p, _ := r.st.KeyPair(id("AKIAQ7XPLMNB4TR2WZ5K")); !p.Mounted || p.Secret != id(sec1) {
+		t.Fatalf("mounted file: %+v", p)
+	}
+	if n, _ := r.st.SignedName("abcd1234.gr7.eu-west-1.eks.amazonaws.com"); n != "prod-cluster" {
+		t.Fatalf("the mounted kubeconfig's cluster: %q", n)
+	}
+}

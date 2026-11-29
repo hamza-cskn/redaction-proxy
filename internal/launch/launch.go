@@ -468,6 +468,9 @@ func describeApproval(i int, p store.Approval) string {
 	case p.ID == "" && p.Position == "body-base64":
 		return fmt.Sprintf("%d: resolve base64 markers in request bodies to %s, only %s's own values (learned from it or bound to it), %d time(s): %s",
 			i, p.Host, p.Host, p.Count, p.Reason)
+	case p.Position == egress.PosSigV4:
+		return fmt.Sprintf("%d: sign requests to %s with the AWS key whose secret has marker %s (from %s; the secret itself is not sent), %d time(s): %s",
+			i, p.Host, p.ID, p.Source, p.Count, p.Reason)
 	case p.Position == egress.PosClientCert:
 		return fmt.Sprintf("%d: present the client certificate of a mounted file (key %s) to %s in the TLS handshake, %d time(s): %s",
 			i, p.ID, p.Host, p.Count, p.Reason)
@@ -606,6 +609,9 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	if err != nil {
 		return sc, err
 	}
+	// What an earlier launch mounted says nothing about this one: a signing
+	// key is a mounted file's only by the files below.
+	st.ResetMounted()
 	// The vendors' keys: the proxy gets them, the sandbox their markers.
 	for _, v := range vendor.Vendors {
 		k := strings.TrimSpace(getenv(v.Env))
