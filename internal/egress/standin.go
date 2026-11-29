@@ -20,3 +20,9 @@ func (h *handler) standinMarkers(out *http.Request, body []byte) []byte {
 	}
 	return body
 }
+
+// holdsStandin reports whether body, text or not, holds a stand-in in PEM
+// that stands for a value.
+func (h *handler) holdsStandin(body []byte) bool {
+	return scrub.StandinMarkers(h.e.cfg.Store, string(body)) != string(body)
+}
