@@ -13,10 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -223,11 +225,38 @@ func (s *Store) Exempt(id string) error {
 	return nil
 }
 
-// Exempted reports whether the user said value is no secret.
+// Exempted reports whether value is no secret: by its nature (NonSecret),
+// or because the user said so.
 func (s *Store) Exempted(value string) bool {
+	if NonSecret(value) {
+		return true
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.exempt[sha256.Sum256([]byte(value))]
+}
+
+var dockerBridge = netip.MustParseAddr("172.17.0.1")
+
+// NonSecret reports whether value is no secret by its nature: a loopback
+// or unspecified address, the name localhost, or the gateway of Docker's
+// default bridge. Every machine has them, the sandbox too, so one found
+// there says nothing about the one that was registered. Such a value is
+// not detected, not registered and not matched.
+func NonSecret(value string) bool {
+	if strings.EqualFold(value, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(value)
+	if err != nil {
+		p, err := netip.ParsePrefix(value)
+		if err != nil {
+			return false
+		}
+		a = p.Addr()
+	}
+	a = a.WithZone("").Unmap()
+	return a.IsLoopback() || a.IsUnspecified() || a == dockerBridge
 }
 
 // Binding says a value may go to Host in Position: it came with its

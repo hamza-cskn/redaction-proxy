@@ -335,7 +335,7 @@ type handler struct {
 func (h *handler) reject(w http.ResponseWriter, blk *blocked) {
 	e, d := h.e, h.d
 	if e.cfg.Strict && blk.real {
-		e.cfg.Alarms.Raise(alarm.Event{Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: blk.id,
+		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(blk.typ), Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: blk.id,
 			Dest: d.Host, Detail: "the request was not sent"})
 	} else if e.cfg.Strict && blk.queue {
 		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "egress", Kind: "a marker toward a destination it isn't bound to; approve it on the console to allow",
@@ -365,7 +365,7 @@ func (h *handler) checkTrailer(r *http.Request) *blocked {
 		}
 		for _, s := range append([]string{k}, vs...) {
 			if hits := h.e.cfg.Engine.KnownHits(s); len(hits) > 0 {
-				return &blocked{reason: "a known value in a request trailer", real: true, id: hits[0].ID, pos: PosHeader}
+				return &blocked{reason: "a known value in a request trailer", real: true, id: hits[0].ID, typ: hits[0].Type, pos: PosHeader}
 			}
 		}
 	}
@@ -595,7 +595,7 @@ func (h *handler) knownOut(hit *detect.KnownHit, done string) {
 	e := h.e
 	e.cfg.Log.Warn("known value in a stream to a service", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(h.d.Host))
 	if e.cfg.Strict {
-		e.cfg.Alarms.Raise(alarm.Event{Face: "egress", Kind: "known value in clear in a stream to a service", MarkerID: hit.ID,
+		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(hit.Type), Face: "egress", Kind: "known value in clear in a stream to a service", MarkerID: hit.ID,
 			Type: string(hit.Type), Dest: h.d.Host, Detail: done})
 	}
 }

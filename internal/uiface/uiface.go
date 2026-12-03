@@ -40,6 +40,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/vendor"
@@ -464,7 +465,7 @@ func (f *Face) inClear(id, t string) {
 	if seen {
 		return
 	}
-	f.cfg.Alarms.Raise(alarm.Event{Face: "ui", Kind: "known value in clear in what the sandbox showed", MarkerID: id, Type: t,
+	f.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(marker.Type(t)), Face: "ui", Kind: "known value in clear in what the sandbox showed", MarkerID: id, Type: t,
 		Detail: "shown in the TUI as it is"})
 }
 

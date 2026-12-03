@@ -1,0 +1,56 @@
+# Usage context
+
+What an agent working in the sandbox should know. One short item per
+topic; the details are in the linked docs.
+
+## Git
+
+- **Inside `/workspace`, `git` is a shim.** The command runs in the proxy
+  on the user's real repository; you get its output redacted. There is no
+  `/workspace/.git`, so tools that read `.git` themselves (libgit2, go-git,
+  cargo git dependencies, `.git/HEAD` in build scripts) find no
+  repository. Only the `git` command works.
+- **No `.git` doesn't mean no repository.** Ask `git status`, don't look
+  for `.git`. Don't run `git init` in `/workspace`.
+- **Your commits are real.** They land in the user's repository, by the
+  user's name and email, with real values where the files hold them.
+- **Remotes are fixed at start.** Name them (`git push origin main`), never
+  give a URL. `remote add` and `set-url` are refused. A push with a new
+  secret in it waits for the user's approval in the console; run it again
+  after that.
+- **Some commands are refused** on purpose: `git grep`, `log -S`, `log -G`,
+  `log --grep`, `-L`, `clean -x`, `stash -a`, `add -f` of an ignored secret
+  file, `--git-dir`, `--work-tree`, `-c`, submodules. Don't work around
+  them.
+- **Outside `/workspace`, `git` is the image's own git.** A clone in
+  `/tmp` works through the gateway (host must be in the policy's `allow`
+  list). It has no access to the user's repository or credentials.
+- **Don't call `/usr/bin/git` in `/workspace`.** It bypasses the shim and
+  sees only the sandbox's copy: a `.git` it makes there stays in the
+  sandbox, never reaches the user's repository, and hides nothing from
+  `git`.
+
+Details: [git.md](git.md).
+
+## Redacted values and stand-ins
+
+- **Secrets you see are not the real values.** Passwords and tokens are
+  markers (`__redacted_<type>_<id>__`). IP addresses, host names, JWTs and
+  certificate keys get look-alike stand-ins, so programs parse them.
+- **Use them as they are.** Put a marker or stand-in where the real value
+  would go: a header, a config file, a command line. On its way out the
+  proxy puts the real value back, toward the host it belongs to. Toward
+  any other host the request waits for the user's approval in the console.
+- **What the stand-ins look like:**
+  - IPv4: `198.19.x.x`. Connecting to it reaches the real address.
+  - Host name: `h<16 hex>.redacted.test`. It resolves and reaches the real
+    host.
+  - IPv6: `2001:db8:...`. It parses, but you can't connect to it.
+  - JWT: claims readable, signature fake. Sent to its own host it works.
+  - Certificate and key: a pair signed by the proxy's CA, only in mounted
+    files (a kubeconfig's client certificate, for example).
+- **Don't fix or reshape them.** A stand-in in a test or documentation
+  range is intended, not a mistake. Copy it whole: split or reformatted
+  (dots to spaces), it no longer maps back.
+- **Don't report a stand-in as the real value.** The user's TUI shows the
+  real one; you only know the stand-in.

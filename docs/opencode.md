@@ -153,8 +153,9 @@ redactproxy launch -mount ~/.kube/ro-config:/home/sandbox/.kube/config
   proxy's CA and useless outside. When kubectl presents it, the proxy
   presents the real certificate upstream, only to the server of the
   cluster the user's context names, and only if that server asks for the
-  real certificate's issuer. Toward any other host nothing is presented
-  and the use waits on the console (`list`, `approve N`), per host. The
+  real certificate's issuer or names none (k3s names none).
+  Toward any other host nothing is presented and the use waits on the
+  console (`list`, `approve N`), per host. The
   same goes for a client certificate and its key in one mounted PEM or
   JSON file, which names no server: every host needs an approval.
   Stand-ins are made only for mounted files, never in the workspace.
@@ -344,6 +345,11 @@ them apart. Wherever it can, it **redacts** the value, turning it into its
 marker, raises an alarm on the console (once per value on the UI face),
 and the session goes on.
 
+An IP address or a host name has few forms, so the sandbox may hold the
+same one by chance. For these the handling is the same, but the console
+gets a **notice**, not an alarm (`alarm.InClear`). The exceptions are the
+DNS name and the destination address in clear: they still alarm.
+
 | Path | What happens |
 |---|---|
 | Vendor face (requests to the LLM) | the value goes as its marker; the request is sent |
@@ -424,7 +430,10 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Stand-ins:** IP addresses, host names, JWTs and certificate keys get
   look-alike stand-ins that programs parse. Passwords and tokens stay
   markers. An IPv6 stand-in parses but can't be connected to (the sandbox
-  drops IPv6), and a loopback address is replaced like any other.
+  drops IPv6). Loopback and unspecified addresses (`127.0.0.0/8`, `::1`,
+  `0.0.0.0`, `::`), `localhost` and Docker's default bridge gateway
+  (`172.17.0.1`) are no secrets: they are left as they are, also in a store
+  that already holds one.
 - **The word "password" as a URL's password** is still taken as a secret,
   so it is redacted elsewhere too; `fp` lifts it. A password equal to its
   user (`postgres:postgres`) is not taken.

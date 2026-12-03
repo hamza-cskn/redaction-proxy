@@ -131,9 +131,7 @@ var newDesign = map[string]struct{ want, why string }{
 	"http://[fe80::1%eth0]:8080/api":             {"http://[[REDACTED_IP]]:8080/api", "D-03: IPv6 addresses are secrets"},
 	"http://[fe80::1%25eth0]:8080/api":           {"http://[[REDACTED_IP]]:8080/api", "D-03: IPv6 addresses are secrets"},
 	"http://[fe80::1%en0]/api":                   {"http://[[REDACTED_IP]]/api", "D-03: IPv6 addresses are secrets"},
-	"mongodb://[::1]:27017,[::2]:27018/app":      {"mongodb://[[REDACTED_IP]]:27017,[[REDACTED_IP]]:27018/app", "D-03: loopback included"},
-	"http://[::1]:/path":                         {"http://[[REDACTED_IP]]:/path", "D-03: loopback included"},
-	"http://[::1]:$PORT/api":                     {"http://[[REDACTED_IP]]:$PORT/api", "D-03: loopback included"},
+	"mongodb://[::1]:27017,[::2]:27018/app":      {"mongodb://[::1]:27017,[[REDACTED_IP]]:27018/app", "D-03: IPv6 addresses are secrets, loopback is not"},
 	`{"password":"opaqueValue123"}`:              {`{"password":"REDACTED_PASSWORD"}`, "D-59: a password-named key marks its value"},
 	`{"token":"opaqueValue123"}`:                 {`{"token":"[REDACTED_API_KEY]"}`, "D-59: a token-named key marks a random-looking value"},
 	`{"secret":"opaqueValue123"}`:                {`{"secret":"[REDACTED_API_KEY]"}`, "D-59"},
@@ -238,7 +236,7 @@ func TestLegacyURIStabilityMatrix(t *testing.T) {
 	schemes := []string{"http", "https", "ws", "mongodb", "custom+db.v2", "jdbc:postgresql"}
 	hosts := map[string]string{ // host → how the new design shows it (D-03 masks IPs)
 		"localhost": "localhost", "example.com": "example.com", "service_name": "service_name",
-		"10.20.30.40": ipM, "[::1]": "[" + ipM + "]", "[fe80::1%25eth0]": "[" + ipM + "]",
+		"10.20.30.40": ipM, "[::1]": "[::1]", "[fe80::1%25eth0]": "[" + ipM + "]",
 	}
 	ports := []string{"8080", "0", "65535", "$PORT", "${PORT}", "{{ .Values.port }}", "$(PORT)", "#{port}", `\(port)`, "%(port)d", "{port:d}"}
 	paths := []string{"", "/api", "/users/@alice", "?q=word", "#fragment"}

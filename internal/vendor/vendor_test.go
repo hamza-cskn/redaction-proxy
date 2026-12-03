@@ -867,3 +867,31 @@ func TestUnreadableStreamRefused(t *testing.T) {
 		t.Fatalf("not logged: %s", r.logged.String())
 	}
 }
+
+// A known address or host name in clear goes out as its marker like any
+// known value, but the sandbox may hold the same one by chance: the
+// console gets a notice, not an alarm. A token stays an alarm.
+func TestKnownValueOfALowEntropyTypeIsANotice(t *testing.T) {
+	r := newRig(t)
+	tok := testkit.GitHub(15)
+	o := store.Origin{Source: store.SourceFile, Ref: "kubeconfig"}
+	r.st.Register("10.20.30.40", marker.IP, o)
+	r.st.Register("build.internal", marker.Hostname, o)
+	r.st.Register(tok, marker.Token, o)
+	if resp := r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{"x":"curl 10.20.30.40 build.internal `+tok+`"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("%d", resp.StatusCode)
+	}
+	got := r.up.body[len(r.up.body)-1]
+	for _, v := range []string{"10.20.30.40", "build.internal", tok} {
+		if strings.Contains(got, v) {
+			t.Errorf("the vendor got %q in clear: %s", v, got)
+		}
+	}
+	sev := map[string]alarm.Severity{}
+	for _, e := range r.bus.Recent(0) {
+		sev[e.Type] = e.Severity
+	}
+	if len(sev) != 3 || sev["ip"] != alarm.Notice || sev["hostname"] != alarm.Notice || sev["token"] != alarm.Alarm {
+		t.Errorf("severities: %v", sev)
+	}
+}

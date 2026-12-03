@@ -127,14 +127,14 @@ func ipSeq(t *testing.T, name string, domains []string, steps []ipCase) {
 }
 
 func TestBehaviorIPv4Ranges(t *testing.T) {
-	// D-03: private and public, loopback and documentation ranges alike.
+	// D-03: private and public and documentation ranges alike. Loopback and
+	// unspecified addresses are every machine's, and no secrets
+	// (store.NonSecret).
 	ranges := []struct{ name, addr string }{
 		{"private 10/8", "10.0.0.5"},
 		{"private 172.16/12", "172.16.254.3"},
 		{"private 192.168/16", "192.168.1.10"},
 		{"public", "8.8.8.8"},
-		{"loopback", "127.0.0.1"},
-		{"unspecified", "0.0.0.0"},
 		{"broadcast", "255.255.255.255"},
 		{"link-local metadata service", "169.254.169.254"},
 		{"CGNAT", "100.64.0.1"},
@@ -143,7 +143,10 @@ func TestBehaviorIPv4Ranges(t *testing.T) {
 		{"documentation TEST-NET-2", "198.51.100.2"},
 		{"documentation TEST-NET-3", "203.0.113.7"},
 	}
-	var cases []ipCase
+	cases := []ipCase{
+		{name: "loopback", text: "connect to 127.0.0.1 now", want: ipNone},
+		{name: "unspecified", text: "connect to 0.0.0.0 now", want: ipNone},
+	}
 	for _, r := range ranges {
 		cases = append(cases, ipCase{name: r.name, text: "connect to " + r.addr + " now",
 			want: []string{"ip=" + r.addr}, keep: []string{"connect to <ip> now"}})
@@ -182,7 +185,7 @@ func TestBehaviorIPv4Context(t *testing.T) {
 		{name: "ifconfig line", text: "inet 10.0.0.5 netmask 255.255.255.0 broadcast 10.0.0.255",
 			want: []string{"ip=10.0.0.5", "ip=255.255.255.0", "ip=10.0.0.255"}},
 		{name: "dns server with port sign", text: "10.0.0.5#53", want: []string{"ip=10.0.0.5"}, keep: []string{"<ip>#53"}},
-		{name: "docker port mapping", text: "-p 127.0.0.1:8080:80", want: []string{"ip=127.0.0.1"}, keep: []string{"<ip>:8080:80"}},
+		{name: "docker port mapping", text: "-p 10.0.0.5:8080:80", want: []string{"ip=10.0.0.5"}, keep: []string{"<ip>:8080:80"}},
 		{name: "two public resolvers", text: "dns 1.1.1.1 and 8.8.4.4", want: []string{"ip=1.1.1.1", "ip=8.8.4.4"}},
 		{name: "reverse lookup command", text: "dig -x 10.128.0.5", want: []string{"ip=10.128.0.5"}},
 		{name: "wildcard DNS suffix xip.io", text: "192.168.1.1.xip.io", want: []string{"ip=192.168.1.1"}, keep: []string{"<ip>.xip.io"}},
@@ -308,8 +311,8 @@ func TestBehaviorIPv6(t *testing.T) {
 		{name: "in a sentence", text: "server 2001:db8::1 ok", want: []string{"ip=2001:db8::1"}, keep: []string{"server <ip> ok"}},
 		{name: "upper case", text: "2001:DB8::1", want: []string{"ip=2001:DB8::1"}},
 		{name: "eight short groups", text: "2001:db8:0:0:0:0:0:1", want: []string{"ip=2001:db8:0:0:0:0:0:1"}},
-		{name: "loopback", text: "::1", want: []string{"ip=::1"}},
-		{name: "unspecified in brackets", text: "bind [::]:8080", want: []string{"ip=::"}, keep: []string{"bind [<ip>]:8080"}},
+		{name: "loopback", text: "::1", want: ipNone},
+		{name: "unspecified in brackets", text: "bind [::]:8080", want: ipNone},
 		{name: "unspecified bare", text: "listen ::", want: ipNone, note: "accepted: a bare :: is the scope operator in code and tells nothing"},
 		{name: "link-local", text: "fe80::1", want: []string{"ip=fe80::1"}},
 		{name: "unique local", text: "fd12:3456:789a::1", want: []string{"ip=fd12:3456:789a::1"}},
@@ -321,7 +324,7 @@ func TestBehaviorIPv6(t *testing.T) {
 		{name: "address with prefix length", text: "2001:db8::1/64", want: []string{"ip=2001:db8::1/64"}},
 		{name: "short network", text: "fd00::/8", want: []string{"ip=fd00::/8"}},
 		{name: "in a URL bracket", text: "http://[2001:db8::1]:8080/", want: []string{"ip=2001:db8::1"}, keep: []string{"http://[<ip>]:8080/"}},
-		{name: "loopback in a URL bracket", text: "http://[::1]/", want: []string{"ip=::1"}},
+		{name: "loopback in a URL bracket", text: "http://[::1]/", want: ipNone},
 		{name: "bracket with port", text: "[2001:db8::1]:443", want: []string{"ip=2001:db8::1"}, keep: []string{"[<ip>]:443"}},
 		{name: "IPv4-mapped", text: "::ffff:10.0.0.5", want: []string{"ip=::ffff:10.0.0.5"}},
 		{name: "IPv4-mapped in a URL", text: "http://[::ffff:10.0.0.5]/", want: []string{"ip=::ffff:10.0.0.5"}},
