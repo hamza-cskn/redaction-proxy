@@ -75,11 +75,15 @@ makes the connection.
 - **`git clone <url> [dir]`** inside the workspace runs in the proxy with
   the same checks (https or ssh, host in `allow`, the bound token or the
   proxy's key). The files arrive redacted; the clone's `.git` stays on the
-  real side. Git commands in that directory still address the workspace's
-  own repository, not the clone: it is a checkout to read and build, and
-  `git add` of it in the workspace's repository would add it as a submodule
-  (see below). A clone outside `/workspace` runs the image's own git
-  through the gateway.
+  real side. A clone outside `/workspace` runs the image's own git through
+  the gateway.
+- **Git inside a repository of the workspace** (such a clone, or one the
+  user keeps there: a directory with its own `.git` directory) runs on that
+  repository, under the same rules as the workspace's own. Its remotes are
+  the ones its configuration has at its first command after the proxy
+  started; for a clone, the URL it was cloned from. `git add` of such a
+  directory in the workspace's repository would add it as a submodule (see
+  below).
 
 Not there: `--mirror`, `--recurse-submodules`, options that name the program
 on the other side (`--upload-pack`, `--receive-pack`), `git://` and local
