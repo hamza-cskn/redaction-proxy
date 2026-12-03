@@ -463,7 +463,12 @@ func TestEndToEnd(t *testing.T) {
 	extraFile := filepath.Join(root, "e2e.json")
 	// Compose substitutes "$" in every string; the scripts' are literal.
 	os.WriteFile(extraFile, []byte(strings.ReplaceAll(string(extra), "$", "$$")), 0o644)
-	cfg := Config{Workspace: ws, PolicyFile: policy, StateDir: state, ProxyImage: "redactproxy-proxy:latest",
+	// The proxy image "make images" built: another tag with PROXY_IMAGE.
+	proxyImage := os.Getenv("REDACTPROXY_E2E_PROXY_IMAGE")
+	if proxyImage == "" {
+		proxyImage = "redactproxy-proxy:latest"
+	}
+	cfg := Config{Workspace: ws, PolicyFile: policy, StateDir: state, ProxyImage: proxyImage,
 		SandboxBase: "redactproxy-opencode-base:2.2.7", HostPort: freePort(t), Extra: []string{extraFile}, UpstreamCA: upstreamCA,
 		VendorUpstreams: map[string]string{"anthropic": "http://anthropic.test:9999", "claude-agent": "http://anthropic.test:9999"},
 		Mounts:          map[string]string{"/home/sandbox/.kube/config": kubeconfig}}
@@ -521,14 +526,22 @@ func TestEndToEnd(t *testing.T) {
 			RW                        bool
 		}
 		json.Unmarshal(out, &mounts)
+		// Docker Desktop names a host path as it was given, or by its real
+		// path under /host_mnt.
+		realState, _ := filepath.EvalSymlinks(state)
+		realWS, _ := filepath.EvalSymlinks(ws)
 		for _, m := range mounts {
+			src := strings.TrimPrefix(m.Source, "/host_mnt")
+			if real, err := filepath.EvalSymlinks(src); err == nil {
+				src = real
+			}
 			// Binds: resolv.conf, and the scrubbed copies of credential
 			// files (the kubeconfig), read-only.
-			copyOf := strings.HasPrefix(m.Source, filepath.Join(state, "mounts")+"/") && !m.RW
+			copyOf := strings.HasPrefix(src, filepath.Join(realState, "mounts")+"/") && !m.RW
 			if m.Type == "bind" && m.Destination != "/etc/resolv.conf" && !copyOf {
 				t.Errorf("bind mount in the sandbox: %+v", m)
 			}
-			if strings.HasPrefix(m.Source, ws) {
+			if strings.HasPrefix(src, realWS) {
 				t.Errorf("the workspace is mounted in the sandbox: %+v", m)
 			}
 		}

@@ -81,9 +81,10 @@ makes the connection.
   user keeps there: a directory with its own `.git` directory) runs on that
   repository, under the same rules as the workspace's own. Its remotes are
   the ones its configuration has at its first command after the proxy
-  started; for a clone, the URL it was cloned from. `git add` of such a
-  directory in the workspace's repository would add it as a submodule (see
-  below).
+  started; for a clone, the URL it was cloned from. A commit there is by
+  the `user.name` and `user.email` its own `.git/config` sets, and by the
+  host's where it sets none. `git add` of such a directory in the
+  workspace's repository would add it as a submodule (see below).
 
 Not there: `--mirror`, `--recurse-submodules`, options that name the program
 on the other side (`--upload-pack`, `--receive-pack`), `git://` and local

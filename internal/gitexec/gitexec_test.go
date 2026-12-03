@@ -503,3 +503,52 @@ func TestRunNestedRepositoryConfiguration(t *testing.T) {
 		t.Fatalf("status in the workspace: %+v", r)
 	}
 }
+
+// A commit in a repository of the workspace is by the name and e-mail that
+// repository's own configuration sets, and by the launch's where it sets
+// none.
+func TestRunNestedRepositoryIdentity(t *testing.T) {
+	s, root, _ := repo(t)
+	nested := filepath.Join(root, "nested")
+	plain := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = nested
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	os.MkdirAll(nested, 0o755)
+	plain("init", "-q", "-b", "main")
+	commit := func(name string) string {
+		t.Helper()
+		os.WriteFile(filepath.Join(nested, name), []byte(name+"\n"), 0o644)
+		if r := s.git(t, nested, "add", name); r.Code != 0 {
+			t.Fatalf("add: %+v", r)
+		}
+		if r := s.git(t, nested, "commit", "-m", name); r.Code != 0 {
+			t.Fatalf("commit: %+v", r)
+		}
+		return s.git(t, nested, "log", "-1", "--format=%an <%ae> %cn <%ce>").Stdout
+	}
+	if got := commit("a.txt"); got != "Agent Smith <smith@example.com> Agent Smith <smith@example.com>\n" {
+		t.Fatalf("no identity of its own: %q", got)
+	}
+	plain("config", "user.email", "other@example.org")
+	if got := commit("b.txt"); got != "Agent Smith <other@example.org> Agent Smith <other@example.org>\n" {
+		t.Fatalf("its own e-mail: %q", got)
+	}
+	plain("config", "user.name", "Other Name")
+	if got := commit("c.txt"); got != "Other Name <other@example.org> Other Name <other@example.org>\n" {
+		t.Fatalf("its own name and e-mail: %q", got)
+	}
+	// The workspace's own repository keeps the launch's.
+	os.WriteFile(filepath.Join(root, "w.txt"), []byte("w\n"), 0o644)
+	s.git(t, root, "add", "w.txt")
+	if r := s.git(t, root, "commit", "-m", "w"); r.Code != 0 {
+		t.Fatalf("commit: %+v", r)
+	}
+	if got := s.git(t, root, "log", "-1", "--format=%an <%ae>").Stdout; got != "Agent Smith <smith@example.com>\n" {
+		t.Fatalf("the workspace's commit: %q", got)
+	}
+}
