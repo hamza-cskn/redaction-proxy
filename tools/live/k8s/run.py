@@ -182,7 +182,7 @@ try:
             'password: "__redacted_' in out and S['HELMPASS'] not in out, out)
     rc, out = t.sb('helm get values legacy; helm get manifest legacy')
     t.check('a release installed outside the sandbox shows markers for its real values', 'mode: slow' in out and 'name: legacy-db' in out and 'mode: "slow"' in out and
-            out.count('password: __redacted_') == 2 and S['PLANTED'] not in out, out)
+            out.count('password: __redacted_') == 1 and out.count('password: "__redacted_') == 1 and S['PLANTED'] not in out, out)
     rc, out = kube('cd /workspace && helm upgrade web ./chart -f values.yaml --set mode=faster', retry_after_approval=True)
     t.check('helm upgrade reads the release back and upgrades it', rc == 0 and 'has been upgraded' in out, out)
     rc, out = t.sb('helm history web; helm get values web; helm list')
