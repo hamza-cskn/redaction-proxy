@@ -23,5 +23,32 @@ topic; the details are in the linked docs.
 - **Outside `/workspace`, `git` is the image's own git.** A clone in
   `/tmp` works through the gateway (host must be in the policy's `allow`
   list). It has no access to the user's repository or credentials.
+- **Don't call `/usr/bin/git` in `/workspace`.** It bypasses the shim and
+  sees only the sandbox's copy: a `.git` it makes there stays in the
+  sandbox, never reaches the user's repository, and hides nothing from
+  `git`.
 
 Details: [git.md](git.md).
+
+## Redacted values and stand-ins
+
+- **Secrets you see are not the real values.** Passwords and tokens are
+  markers (`__redacted_<type>_<id>__`). IP addresses, host names, JWTs and
+  certificate keys get look-alike stand-ins, so programs parse them.
+- **Use them as they are.** Put a marker or stand-in where the real value
+  would go: a header, a config file, a command line. On its way out the
+  proxy puts the real value back, toward the host it belongs to. Toward
+  any other host the request waits for the user's approval in the console.
+- **What the stand-ins look like:**
+  - IPv4: `198.19.x.x`. Connecting to it reaches the real address.
+  - Host name: `h<16 hex>.redacted.test`. It resolves and reaches the real
+    host.
+  - IPv6: `2001:db8:...`. It parses, but you can't connect to it.
+  - JWT: claims readable, signature fake. Sent to its own host it works.
+  - Certificate and key: a pair signed by the proxy's CA, only in mounted
+    files (a kubeconfig's client certificate, for example).
+- **Don't fix or reshape them.** A stand-in in a test or documentation
+  range is intended, not a mistake. Copy it whole: split or reformatted
+  (dots to spaces), it no longer maps back.
+- **Don't report a stand-in as the real value.** The user's TUI shows the
+  real one; you only know the stand-in.
