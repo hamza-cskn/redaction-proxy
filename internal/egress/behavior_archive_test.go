@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -170,7 +171,8 @@ func TestBehaviorArchiveResponses(t *testing.T) {
 }
 
 // Text responses go through the detector, which doesn't decompress: a
-// compressed copy of a known value inside text passes.
+// compressed copy of a known value inside text passes. Base64 of text that
+// holds the value comes as base64 of the text with its marker.
 func TestBehaviorArchiveInTextResponse(t *testing.T) {
 	w, value := behWorld(t)
 	file := behEnvFile(value)
@@ -198,8 +200,13 @@ func TestBehaviorArchiveInTextResponse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, left := testkit.FindLeak(body, c.blob)
-			testkit.Check(t, c.gap, !left, "the encoded blob reached the sandbox")
+			// Base64 of text stays base64, of the text redacted: the blob
+			// must not arrive as it was, nor the value in what arrives.
+			var got struct{ Content string }
+			json.Unmarshal([]byte(body), &got)
+			dec, _ := base64.StdEncoding.DecodeString(got.Content)
+			_, clear := testkit.FindLeak(body+string(dec), value)
+			testkit.Check(t, c.gap, !strings.Contains(body, c.blob) && !clear, "the encoded blob reached the sandbox")
 		})
 	}
 }

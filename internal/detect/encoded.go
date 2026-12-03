@@ -9,11 +9,12 @@ import (
 )
 
 // Base64 that holds markers. A file a program reads keeps its encoding when
-// it is scrubbed: a base64 value is decoded, redacted inside and encoded
-// again (RedactEncoded). A run that holds nothing but registered markers is
-// a marker in another form, so it is exempt from detection like the marker
-// itself. A run that holds anything else besides is scanned as usual: a
-// marker must not carry a value next to it past detection.
+// it is scrubbed, and so does a value in an answer: a base64 value is
+// decoded, redacted inside and encoded again (RedactEncoded). A run that
+// holds nothing but registered markers is a marker in another form, so it
+// is exempt from detection like the marker itself. A run that holds
+// anything else besides is scanned as usual: a marker must not carry a
+// value next to it past detection.
 
 // markerB64 are the base64 forms of "__redacted_" at each of the three byte
 // offsets modulo 3: only the characters that depend on those bytes alone.
@@ -131,29 +132,50 @@ func B64Like(run string) *base64.Encoding {
 	return base64.RawStdEncoding
 }
 
-// RedactEncoded is Redact for files that programs read (the pre-session
-// scrub). A base64 value whose decoded text is sensitive values and nothing
-// else (a PEM certificate or key, a token) is decoded, redacted and encoded
-// again: the file stays readable, and the store holds the real value, not
-// its encoding. Every other base64 run, a piece of a JWT or of base64url or
-// text with values in it, is redacted whole as by Redact, as is everything
-// else. Findings' spans are relative to the text each was found in.
+// RedactEncoded is Redact that keeps base64 a program decodes: a file a
+// program reads, a value in an API's answer (a kubeconfig, a JSON document,
+// YAML, an env file in base64). A base64 value whose decoded text is text
+// is decoded, redacted as text and encoded again, base64 inside it too, so
+// what decodes it reads the text with markers in it, and the store holds
+// the real values, not their encoding. Everything else is redacted as by
+// Redact, which sees the new run too: one whose text still holds what the
+// rules find becomes one marker, as every run did before. So does a run
+// that isn't a value of its own (a piece of a JWT or of base64url), one
+// that is a known value, one wrapped over lines, and one that decodes to
+// anything but text. Findings' spans are relative to the text each was
+// found in.
 func (e *Engine) RedactEncoded(text string, p Profile, o store.Origin) (Result, error) {
+	return e.redactEncoded(text, p, o, 1)
+}
+
+func (e *Engine) redactEncoded(text string, p Profile, o store.Origin, depth int) (Result, error) {
 	var res Result
 	var b strings.Builder
-	last := 0
+	last, wrapped, budget := 0, 0, maxDecodedBytes
 	for _, run := range B64Runs(text) {
 		dec := run.Decoded
-		if !wholeValue(text, run.Start, run.End) || !printable(dec) {
+		// A run wrapped over lines is one value, which Redact reads joined:
+		// no line of it is rewritten alone.
+		if ends, _ := wrappedB64(text, run.Start, run.End); len(ends) > 0 {
+			wrapped = max(wrapped, ends[len(ends)-1].end)
 			continue
 		}
-		r, err := e.Redact(string(dec), p, o)
+		if run.Start < wrapped || budget <= 0 || !wholeValue(text, run.Start, run.End) || !printable(dec) ||
+			e.onlyRegisteredMarkers(string(dec)) || e.knownRun(text[run.Start:run.End]) {
+			continue
+		}
+		budget -= len(dec)
+		var r Result
+		var err error
+		if depth < maxDecodeDepth {
+			r, err = e.redactEncoded(string(dec), p, o, depth+1)
+		} else {
+			r, err = e.Redact(string(dec), p, o)
+		}
 		if err != nil {
 			return Result{}, err
 		}
-		// Only markers left: the encoded form of a marker, exempt from
-		// detection (registeredB64). Anything else would be redacted again.
-		if r.Text == string(dec) || !e.onlyRegisteredMarkers(r.Text) {
+		if r.Text == string(dec) {
 			continue
 		}
 		b.WriteString(text[last:run.Start])
@@ -173,10 +195,22 @@ func (e *Engine) RedactEncoded(text string, p Profile, o store.Origin) (Result, 
 	return res, nil
 }
 
+// knownRun reports whether run, a base64 run, is a known value itself or
+// holds one as it stands. A known value in the text it decodes to doesn't
+// count: that one is redacted in the text.
+func (e *Engine) knownRun(run string) bool {
+	for _, f := range e.knownValues().find(run) {
+		if f.Rule == "known-value" || f.Rule == "known-value-partial" {
+			return true
+		}
+	}
+	return false
+}
+
 // wholeValue reports whether text[s:e], a base64 run, is a value of its own,
 // not a piece of a JWT or of base64url, whose parts are joined by '.', '-'
-// or '_'.
+// or '_', nor of a run with a JSON escape in it (\/).
 func wholeValue(text string, s, e int) bool {
-	joined := func(i int) bool { return i >= 0 && i < len(text) && strings.IndexByte(".-_", text[i]) >= 0 }
+	joined := func(i int) bool { return i >= 0 && i < len(text) && strings.IndexByte(".-_\\", text[i]) >= 0 }
 	return !joined(s-1) && !joined(e)
 }

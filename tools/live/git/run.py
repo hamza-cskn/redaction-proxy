@@ -102,6 +102,13 @@ try:
     code, out = t.sb('git clone -q https://%s/org/app.git libs/app && cat libs/app/deploy/app.env && ls -a libs/app' % GIT)
     t.check('clone into the workspace: files redacted, no .git in the sandbox', code == 0 and 'GITHUB_TOKEN=__redacted_' in out and main not in out
             and '.git\n' not in out and os.path.isdir(t.ws + '/libs/app/.git'), out)
+    # Git inside the clone is the clone's: its tree, its one remote, a commit of its own.
+    clone = lambda *a: run('git', '-C', t.ws + '/libs/app', *a).stdout
+    code, out = t.sb('cd libs/app && git rev-parse --show-toplevel && git status --short && git remote && echo cloned >> README.md && git status --short')
+    t.check('git inside the clone runs on the clone', code == 0 and out == '/workspace/libs/app\norigin\n M README.md\n', out)
+    code, out = t.sb('cd libs/app && git commit -q -am "in the clone" && git log -1 --format="%an %s" && git fetch origin && cd /workspace && git log -1 --format=%s && git status --short')
+    t.check('a commit inside the clone lands in the clone, not in the workspace\'s repository',
+            code == 0 and out == 'Live Tester in the clone\nsettings\n?? NOTES.md\n?? libs/\n' and clone('log', '-1', '--format=%s') == 'in the clone\n' and host('log', '-1', '--format=%s') == 'settings\n', out)
     code, out = t.sb('git remote add evil https://%s/org/app.git; git fetch https://%s/org/app.git; git push evil main; echo done' % (GIT, GIT))
     t.check('no remote is added, and a URL is no remote', out.count('fatal:') == 3 and 'evil' not in host('remote'), out)
     code, out = t.sb('cd /tmp && git -c credential.helper=store ls-remote --heads https://%s/org/app.git' % GIT)

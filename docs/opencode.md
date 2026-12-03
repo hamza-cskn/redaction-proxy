@@ -158,12 +158,23 @@ redactproxy launch -mount ~/.kube/ro-config:/home/sandbox/.kube/config
   same goes for a client certificate and its key in one mounted PEM or
   JSON file, which names no server: every host needs an approval.
   Stand-ins are made only for mounted files, never in the workspace.
-- **Works:** `get`, `describe`, `logs`, `auth can-i`, `api-resources`.
-- **Doesn't:** `exec`, `attach`, `port-forward` (connection upgrades
-  aren't passed); a client certificate given by path
+- **Works:** `get`, `describe`, `logs` (also `-f`), `auth can-i`,
+  `api-resources`, and `exec` and `attach`, whose streams go over
+  WebSocket and are redacted as text. `cp` and `port-forward` work only
+  toward hosts in `uninspected`.
+- **Exec plugins:** an EKS kubeconfig whose user runs
+  `aws eks get-token` (the `exec` entry) works when the kubeconfig and the
+  AWS credentials are mounted: the AWS CLI signs with its marker, the
+  proxy re-signs toward AWS ([live-aws](../tools/live/README.md)). Other
+  exec plugins (GKE, kubelogin) are not covered by a test.
+- **Helm** works (`upgrade --install`, `get values`, `history`, upgrade
+  and rollback of a release installed outside the sandbox): the cluster
+  keeps the real values in every revision, the sandbox reads markers
+  (`make live-k8s`).
+- **Doesn't:** SPDY upgrades are refused (kubectl falls back to
+  WebSocket; old clients fail); a client certificate given by path
   (`client-certificate:`), encrypted, or in a form other than PEM PKCS#8,
-  PKCS#1 or SEC 1 (it stays a marker and the line is left out); exec
-  plugins (EKS, GKE, kubelogin).
+  PKCS#1 or SEC 1 (it stays a marker and the line is left out).
 - **Use a read-only account.** There is no Kubernetes request policy: the
   agent can do whatever the token allows.
 
@@ -367,6 +378,15 @@ and two fake services; the unit tests cover the same rules in isolation.
 | 7 | with the proxy stopped the sandbox reaches and reads nothing real | e2e "proxy stopped", "no host path in the sandbox" |
 | 8 | an ordinary session works; the vendor capture holds no planted value | e2e "a scripted coding session" (OpenCode's read, shell and fetch tools, the fetch over HTTPS to a service with a private CA), "the stock TUI works through the UI face"; a session with a real vendor key is manual |
 
+## Platforms
+
+- **Verified:** macOS with Docker Desktop, and Linux with rootful Docker
+  (`make e2e`, `make test-linux`; [network.md](network.md)).
+- **Windows:** only through WSL2 with Docker Desktop, running the Linux
+  binary inside WSL. Documented, not tested. The store key falls back to
+  `~/.redactproxy/store-key` there. Native Windows is not supported.
+- **Rootless Docker and Podman** don't work: the sandbox network is macvlan.
+
 ## Known limits
 
 - **Low-entropy values** can be guessed. Each guess that hits raises an
@@ -374,10 +394,21 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **What the dictionary doesn't know crosses.** A secret no detector
   recognises, typed by you or present in a file, reaches the sandbox and the
   vendor.
-- **No credential brokers** but SSH keys and TLS client certificates
-  from mounted files. AWS SigV4, SCRAM and JWT signing don't work. There are no request policies for
-  Kubernetes or SQL, no MCP adapters, and no vendor OAuth or token refresh:
-  vendors work with API keys, and Claude with a `claude setup-token` token.
+- **Credential brokers:** SSH keys, TLS client certificates from mounted
+  files, AWS Signature Version 4 (header, presigned URL, EKS token),
+  RS256 assertion JWTs of a mounted service account, and OAuth refresh and
+  device-code logins toward their login host. Not covered: HMAC signing
+  other than SigV4, SCRAM and the other database logins, SSO and web
+  identity keys without an approval each hour, per-chunk S3 upload
+  signatures, no request policies for Kubernetes or SQL, no MCP adapters,
+  and no vendor OAuth or token refresh: vendors work with API keys, and
+  Claude with a `claude setup-token` token.
+- **Database wire protocols** (Postgres, MySQL, MSSQL, Mongo, Redis) pass
+  only as raw tunnels to a host in `uninspected`: the password is a marker
+  that fails to log in, and results are not redacted.
+- **No docker in the sandbox:** no daemon and no socket.
+- **`ssh -J` and `ProxyJump`** can't reach a hidden inner host: the name
+  travels inside SSH, which the proxy can't translate.
 - **Providers:** only vendors with a key at launch are configured. A key
   given in the TUI works for those vendors.
 - **The TUI's terminal pane** doesn't work: WebSockets are refused.
@@ -390,8 +421,10 @@ and two fake services; the unit tests cover the same rules in isolation.
   case. A secret-shaped header name is refused, but a short value hidden in
   one may pass.
 - **Real-world hashes** (ETags, image digests) reach the sandbox unmapped.
-- **Programs that parse a value** (an IP, a hostname) may break on a
-  marker; the markers are not format-preserving.
+- **Stand-ins:** IP addresses, host names, JWTs and certificate keys get
+  look-alike stand-ins that programs parse. Passwords and tokens stay
+  markers. An IPv6 stand-in parses but can't be connected to (the sandbox
+  drops IPv6), and a loopback address is replaced like any other.
 - **The word "password" as a URL's password** is still taken as a secret,
   so it is redacted elsewhere too; `fp` lifts it. A password equal to its
   user (`postgres:postgres`) is not taken.

@@ -75,7 +75,6 @@ func TestBehaviorStartFailsClosed(t *testing.T) {
 		{"unpack of an unknown kind", []string{"unpack", "tar"}, "unknown kind"},
 		{"approvals without the key", []string{"approvals", "list"}, "store-key-file"},
 		{"approvals without a verb", []string{"approvals", "-store-key-file", key, "-container-id", "c1", "-store", store()}, "usage"},
-		{"scrub without its flags", []string{"scrub"}, "required"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var logged strings.Builder

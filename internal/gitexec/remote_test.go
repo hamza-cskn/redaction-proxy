@@ -438,3 +438,52 @@ func TestRemoteSSH(t *testing.T) {
 		t.Fatalf("fetch from a host the file doesn't know: %+v", r)
 	}
 }
+
+// Git in a clone inside the workspace is that clone's git, not the
+// workspace's: its history, its index, its remotes as the clone made them.
+func TestRemoteNestedRepository(t *testing.T) {
+	o := newOrigin(t, httpsRemote, nil)
+	o.host("commit", "-q", "--allow-empty", "-m", "only in the workspace")
+	o.git("clone", "-q", httpsRemote, "vendor/lib")
+	lib := filepath.Join(o.proj, "vendor/lib")
+	in := func(args ...string) Reply { return o.s.git(t, lib, args...) }
+	if r := in("rev-parse", "--show-toplevel"); r.Stdout != lib+"\n" {
+		t.Fatalf("the top of the clone: %+v", r)
+	}
+	if r := in("log", "--format=%s"); r.Stdout != "init\n" {
+		t.Fatalf("the clone's log: %+v", r)
+	}
+	o.write(o.proj, "vendor/lib/README.md", "hello from the clone\n")
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "-m", "in the clone"}, {"push", "-q", "origin", "main"}, {"fetch", "origin"}} {
+		if r := in(args...); r.Code != 0 {
+			t.Fatalf("git %v in the clone: %+v", args, r)
+		}
+	}
+	if got := o.remoteGit("log", "-1", "--format=%an %s", "main"); got != "Agent Smith in the clone\n" {
+		t.Fatalf("the remote after the push from the clone: %q", got)
+	}
+	if got := o.host("log", "-1", "--format=%s"); got != "only in the workspace\n" {
+		t.Fatalf("the workspace's own history: %q", got)
+	}
+	// From a directory of the clone, and by -C from the workspace.
+	if r := o.s.git(t, filepath.Join(lib, "deploy"), "log", "-1", "--format=%s"); r.Stdout != "in the clone\n" {
+		t.Fatalf("in a directory of the clone: %+v", r)
+	}
+	if r := o.git("-C", "vendor/lib", "status", "--short"); r.Stdout != "" {
+		t.Fatalf("-C into the clone: %+v", r)
+	}
+	if r := o.git("status", "--short"); !strings.Contains(r.Stdout, "?? vendor/") {
+		t.Fatalf("the workspace's status: %+v", r)
+	}
+	// The clone's remotes are held to what its first command found.
+	if r := in("fetch", "upstream"); r.Code != refused {
+		t.Fatalf("a remote the clone does not have: %+v", r)
+	}
+	o.host("-C", "vendor/lib", "remote", "set-url", "origin", "https://"+remoteHost+"/other.git")
+	if r := in("fetch", "origin"); r.Code != refused || !strings.Contains(r.Stderr, "remotes changed") {
+		t.Fatalf("a fetch after the clone's remote changed: %+v", r)
+	}
+	if r := o.git("fetch", "origin"); r.Code != 0 {
+		t.Fatalf("the workspace's own remote: %+v", r)
+	}
+}
