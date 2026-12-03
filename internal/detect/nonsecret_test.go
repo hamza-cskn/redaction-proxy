@@ -1,7 +1,6 @@
 package detect
 
 import (
-	"strings"
 	"testing"
 
 	"redactproxy/internal/marker"
@@ -42,7 +41,7 @@ func TestNonSecretValuesAreNotDetected(t *testing.T) {
 
 // A store from before holds such a value: it is no longer matched, so the
 // sandbox's own 127.0.0.1 is not masked or alarmed. Its marker stays valid.
-// A value the user declared is matched whatever it is.
+// A declaration doesn't make one a secret either.
 func TestNonSecretValuesInAnOldStoreAreNotMatched(t *testing.T) {
 	e := engines(t)()
 	o := store.Origin{Source: store.SourceFile, Ref: "kubeconfig"}
@@ -72,7 +71,7 @@ func TestNonSecretValuesInAnOldStoreAreNotMatched(t *testing.T) {
 	if _, err := e.store.Register("localhost", marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := e.MaskKnown("ping localhost"); strings.Contains(got, "localhost") {
-		t.Errorf("a declared value is not matched: %q", got)
+	if got, hits := e.MaskKnown("ping localhost"); got != "ping localhost" || len(hits) != 0 {
+		t.Errorf("a declared localhost is matched: %q", got)
 	}
 }

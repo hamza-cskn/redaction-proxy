@@ -142,7 +142,7 @@ func matched(en store.Entry) bool {
 	if en.Unmatched {
 		return false // hidden where it was found, an ordinary word elsewhere
 	}
-	if store.NonSecret(en.Value) && en.Type != marker.Declared && !en.Declared {
+	if store.NonSecret(en.Value) {
 		return false // every machine's: a store from before may hold one
 	}
 	// Declared entries are matched however short (D-64); other short
