@@ -526,14 +526,18 @@ func TestEndToEnd(t *testing.T) {
 			RW                        bool
 		}
 		json.Unmarshal(out, &mounts)
+		// Docker Desktop names a host path by its real path under /host_mnt.
+		realState, _ := filepath.EvalSymlinks(state)
+		realWS, _ := filepath.EvalSymlinks(ws)
 		for _, m := range mounts {
+			src := strings.TrimPrefix(m.Source, "/host_mnt")
 			// Binds: resolv.conf, and the scrubbed copies of credential
 			// files (the kubeconfig), read-only.
-			copyOf := strings.HasPrefix(m.Source, filepath.Join(state, "mounts")+"/") && !m.RW
+			copyOf := strings.HasPrefix(src, filepath.Join(realState, "mounts")+"/") && !m.RW
 			if m.Type == "bind" && m.Destination != "/etc/resolv.conf" && !copyOf {
 				t.Errorf("bind mount in the sandbox: %+v", m)
 			}
-			if strings.HasPrefix(m.Source, ws) {
+			if strings.HasPrefix(src, realWS) {
 				t.Errorf("the workspace is mounted in the sandbox: %+v", m)
 			}
 		}
