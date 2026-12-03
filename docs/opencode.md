@@ -424,7 +424,10 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Stand-ins:** IP addresses, host names, JWTs and certificate keys get
   look-alike stand-ins that programs parse. Passwords and tokens stay
   markers. An IPv6 stand-in parses but can't be connected to (the sandbox
-  drops IPv6), and a loopback address is replaced like any other.
+  drops IPv6). Loopback and unspecified addresses (`127.0.0.0/8`, `::1`,
+  `0.0.0.0`, `::`), `localhost` and Docker's default bridge gateway
+  (`172.17.0.1`) are no secrets: they are left as they are, also in a store
+  that already holds one.
 - **The word "password" as a URL's password** is still taken as a secret,
   so it is redacted elsewhere too; `fp` lifts it. A password equal to its
   user (`postgres:postgres`) is not taken.

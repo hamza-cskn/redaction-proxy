@@ -69,7 +69,9 @@ func TestStandinAddressTarget(t *testing.T) {
 	}
 	up := w.serve(true, echoHandler)
 	resp, body, err := w.get(endpoint("https", addr, up, "/nodes?q="+addr), nil)
-	if err != nil || resp.StatusCode != 200 || !strings.Contains(body, "query="+addr+"\n") {
+	// The answer echoes the address: a loopback one is no secret, so it
+	// comes back as it is.
+	if err != nil || resp.StatusCode != 200 || !strings.Contains(body, "query=127.0.0.1\n") {
 		t.Fatalf("%v %q %v", resp, body, err)
 	}
 	if r, _ := up.last(t); r.Host != "127.0.0.1:"+strconv.Itoa(up.port) || r.URL.RawQuery != "q=127.0.0.1" {

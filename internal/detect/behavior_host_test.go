@@ -227,7 +227,7 @@ func TestBehaviorHostDotless(t *testing.T) {
 	ipRun(t, []ipCase{
 		// Not sensitive.
 		{name: "localhost URL", text: "http://localhost:3000", want: ipNone},
-		{name: "localhost in a hosts file", text: "127.0.0.1 localhost", want: []string{"ip=127.0.0.1"}, keep: []string{"<ip> localhost"}},
+		{name: "localhost in a hosts file", text: "127.0.0.1 localhost", want: ipNone},
 
 		// URL host position.
 		{name: "http URL host", text: "http://intranet/wiki", hide: []string{"intranet"}, keep: []string{"/wiki"}, gap: testkit.Leak, note: "catchable: URL host"},
