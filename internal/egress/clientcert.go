@@ -57,8 +57,8 @@ func (e *Egress) realPair(sd *store.Standin, d gateway.Destination) *tls.Certifi
 
 // clientCert answers an upstream server's request for a client
 // certificate on a connection whose client presented sd (nil: none): the
-// real pair when the key may go to d and the server accepts its issuer,
-// otherwise none. A use toward a host the key isn't bound to waits for
+// real pair when the key may go to d and the server accepts its issuer
+// (or names none), otherwise none. A use toward a host the key isn't bound to waits for
 // the user's approval; no binding of another host or approval of another
 // field stands in for it.
 func (e *Egress) clientCert(sd *store.Standin, d gateway.Destination) func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -84,7 +84,9 @@ func (e *Egress) clientCert(sd *store.Standin, d gateway.Destination) func(*tls.
 		if real == nil {
 			return none, nil
 		}
-		if !slices.ContainsFunc(cri.AcceptableCAs, func(dn []byte) bool { return bytes.Equal(dn, real.Leaf.RawIssuer) }) {
+		// A server that names no issuer takes any (k3s's front listener
+		// checks the certificate itself).
+		if len(cri.AcceptableCAs) > 0 && !slices.ContainsFunc(cri.AcceptableCAs, func(dn []byte) bool { return bytes.Equal(dn, real.Leaf.RawIssuer) }) {
 			e.cfg.Log.Warn("client certificate withheld", "reason", "the server doesn't ask for its issuer", "host_sha256", hashed(d.Host))
 			return none, nil
 		}

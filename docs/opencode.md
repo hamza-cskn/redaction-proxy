@@ -153,8 +153,9 @@ redactproxy launch -mount ~/.kube/ro-config:/home/sandbox/.kube/config
   proxy's CA and useless outside. When kubectl presents it, the proxy
   presents the real certificate upstream, only to the server of the
   cluster the user's context names, and only if that server asks for the
-  real certificate's issuer. Toward any other host nothing is presented
-  and the use waits on the console (`list`, `approve N`), per host. The
+  real certificate's issuer or names none (k3s names none).
+  Toward any other host nothing is presented and the use waits on the
+  console (`list`, `approve N`), per host. The
   same goes for a client certificate and its key in one mounted PEM or
   JSON file, which names no server: every host needs an approval.
   Stand-ins are made only for mounted files, never in the workspace.
