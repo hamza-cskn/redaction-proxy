@@ -109,12 +109,15 @@ func helmFixture() (rel map[string]any, manifest string, secrets []string, known
 		"stringData:\n  conn: " + conn + "\n  notes: |\n    first-line-2024\n    second-line-2024\n  empty: \"\"\n" +
 		"---\n# Source: web/templates/deploy.yaml\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
 	binary := append([]byte{0, 1, 2, 0xff, 0xfe, 0, 0x9c}, []byte(known+"\x00\xff")...)
+	// JSON in a string, its password with characters JSON escapes.
+	odd := `Qu"ote\back-` + testkit.Entropy(20, 94)
+	extra, _ := json.Marshal(map[string]any{"mode": "fast", "auth": map[string]any{"password": odd}})
 	rel = map[string]any{"name": "web", "version": 1, "namespace": "default",
 		"chart": map[string]any{"metadata": map[string]any{"name": "web", "version": "0.1.0"},
 			"templates": []helmFile{{"templates/cm.yaml", []byte("kind: ConfigMap\ndata:\n  mode: {{ .Values.mode }}\n  token: " + token + "\n")}},
 			"files":     []helmFile{{"logo.bin", binary}}},
-		"config": map[string]any{"mode": "fast", "db": map[string]any{"password": pw}}, "manifest": manifest}
-	return rel, manifest, []string{pw, token, known, weak, conn, "first-line-2024", "second-line-2024"}, known
+		"config": map[string]any{"mode": "fast", "db": map[string]any{"password": pw}, "extra": string(extra)}, "manifest": manifest}
+	return rel, manifest, []string{pw, token, known, weak, conn, "first-line-2024", "second-line-2024", odd}, known
 }
 
 // A helm release reaches the sandbox as a release helm reads: its values,
@@ -350,11 +353,23 @@ func TestHelmReleaseForeignMarker(t *testing.T) {
 		t.Errorf("the cluster got %s", js)
 	}
 
-	// A marker in a base64 run too long to be read can't be put back: such a release isn't written.
+	// A marker in a base64 run too long to be read, or under more base64 than is read, can't be put
+	// back: such a release isn't written. Nor is one whose base64 goes deeper than can be checked.
 	n := up.count()
-	long := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("some text ", 6000) + "token: " + mk + " and more"))
-	body = helmProtobuf(packRelease(t, map[string]any{"name": "web", "config": map[string]any{"blob": long}}))
-	if resp, reply := post(); resp.StatusCode != http.StatusForbidden || up.count() != n {
-		t.Errorf("a release with a marker left in it: %d %s", resp.StatusCode, reply)
+	b64 := func(s string, n int) string {
+		for ; n > 0; n-- {
+			s = base64.StdEncoding.EncodeToString([]byte(s))
+		}
+		return s
+	}
+	for name, blob := range map[string]string{
+		"long run":     b64(strings.Repeat("some text ", 6000)+"token: "+mk+" and more", 1),
+		"three levels": b64("token: "+mk+" and more", 3),
+		"too deep":     b64("nothing here but text, and enough of it to be a run", 9),
+	} {
+		body = helmProtobuf(packRelease(t, map[string]any{"name": "web", "config": map[string]any{"blob": blob}}))
+		if resp, reply := post(); resp.StatusCode != http.StatusForbidden || up.count() != n {
+			t.Errorf("%s: %d %s", name, resp.StatusCode, reply)
+		}
 	}
 }

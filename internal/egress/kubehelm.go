@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"mime"
 	"net/http"
@@ -553,14 +554,51 @@ func (h *handler) helmPutBackRelease(raw []byte) ([]byte, *blocked) {
 		return raw, nil
 	}
 	// What is left would be written to the cluster as a marker: one in a
-	// base64 run too long to read, or not at a place a run starts.
-	if mayHoldB64Marker(string(enc), b64Depth) {
-		return nil, &blocked{reason: "a helm release isn't written with a marker in it, and one in base64 couldn't be put back"}
+	// base64 run too long to read, or under more base64 than is read.
+	left := false
+	eachString(out, func(s string) string {
+		left = left || b64MarkerLeft(s, helmScanDepth)
+		return s
+	})
+	if left {
+		return nil, &blocked{reason: "a helm release isn't written with a marker in it, and one under base64 couldn't be put back (or base64 goes deeper than can be checked)"}
 	}
 	if bytes.Equal(enc, before) {
 		return raw, nil
 	}
 	return enc, nil
+}
+
+// helmScanDepth is how many levels of base64 a release about to be written
+// is searched for a marker that wasn't put back.
+const helmScanDepth = 6
+
+var (
+	b64RunRE     = regexp.MustCompile(`[A-Za-z0-9+/]{20,}={0,2}`)
+	jsonStringRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+)
+
+// b64MarkerLeft reports whether text may hold a marker under base64, down
+// to depth levels of it, runs of any length; and so it does when there is
+// base64 of text below the last level, where it can't be told.
+func b64MarkerLeft(text string, depth int) bool {
+	if detect.MayHoldB64Marker(text) {
+		return true
+	}
+	for _, run := range b64RunRE.FindAllString(text, -1) {
+		run = strings.TrimRight(run, "=")
+		if len(run)%4 == 1 {
+			continue
+		}
+		dec, err := base64.RawStdEncoding.DecodeString(run)
+		if err != nil || !utf8.Valid(dec) {
+			continue
+		}
+		if depth == 0 || b64MarkerLeft(string(dec), depth-1) {
+			return true
+		}
+	}
+	return false
 }
 
 // eachString replaces every string value in v by f's result, and reports
@@ -606,6 +644,29 @@ func eachString(v any, f func(string) string) (any, bool) {
 // hold a marker: a stand-in has no mark to look for.
 func (h *handler) helmPutBack(text string, esc escaping, depth int) (string, *blocked) {
 	st := h.e.cfg.Store
+	// A JSON document (a last applied configuration, a chart's JSON file)
+	// string by string, as it was redacted: a value goes back escaped as
+	// its string needs, and the bytes around the strings stay.
+	if t := strings.TrimLeft(text, " \t\r\n"); t != "" && strings.IndexByte(`{["`, t[0]) >= 0 && json.Valid([]byte(text)) {
+		var blk *blocked
+		out := jsonStringRE.ReplaceAllStringFunc(text, func(lit string) string {
+			var s string
+			if blk != nil || json.Unmarshal([]byte(lit), &s) != nil {
+				return lit
+			}
+			var back string
+			if back, blk = h.helmPutBack(s, escText, depth); blk != nil || back == s {
+				return lit
+			}
+			enc, err := json.Marshal(back)
+			if err != nil {
+				blk = &blocked{reason: "the value can't be placed in this field safely"}
+				return lit
+			}
+			return string(enc)
+		})
+		return out, blk
+	}
 	if depth > 0 {
 		var b strings.Builder
 		last := 0
