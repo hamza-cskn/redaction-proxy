@@ -34,7 +34,8 @@ reaches the internet at run time. The checks print `PASS` or `FAIL`;
   a secret file, a commit the host sees with real values, checkout of another
   branch, stash; content search refused. Against a git host (HTTPS behind a
   token, SSH with a key; `buildpack-deps:bookworm-scm`): fetch, push, pull, a
-  push held for a new secret until approved, clone into the workspace.
+  push held for a new secret until approved, clone into the workspace and
+  git inside that clone.
   Sandbox base as `live-misc`.
 - `make live-aws`: the AWS CLI against a fake AWS that checks each request's
   Signature Version 4 with the real secret. A mounted `~/.aws/credentials` holds
