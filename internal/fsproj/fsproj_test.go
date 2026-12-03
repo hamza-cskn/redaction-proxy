@@ -739,3 +739,28 @@ func TestSigningKeysPaired(t *testing.T) {
 		t.Fatalf("the mounted kubeconfig's cluster: %q", n)
 	}
 }
+
+// A known address in clear in a file the sandbox wrote is taken as its
+// marker like any known value, with a notice, not an alarm: the sandbox
+// may hold the same one by chance.
+func TestClearLowEntropyValueWrittenIsANotice(t *testing.T) {
+	r := newRig(t, false, map[string]string{"b.txt": "hello\n", "c.bin": "\x00\x01\n"})
+	mk, _ := r.st.Register("10.20.30.40", marker.IP, store.Origin{Source: store.SourceFile, Ref: "kubeconfig"})
+	r.sandboxWrite("b.txt", "hello\nping 10.20.30.40\n")
+	if got := r.readReal("b.txt"); got != "hello\nping "+mk+"\n" {
+		t.Fatalf("b.txt on disk: %q", got)
+	}
+	r.sandboxWrite("c.bin", "\x00\x0110.20.30.40\n")
+	if got := r.readReal("c.bin"); got != "\x00\x01\n" {
+		t.Fatalf("c.bin on disk: %q", got)
+	}
+	n := 0
+	for _, e := range r.events(alarm.Notice) {
+		if e.Kind == "known value written to a file" {
+			n++
+		}
+	}
+	if n != 2 || len(r.events(alarm.Alarm)) != 0 {
+		t.Fatalf("%d notices, alarms: %+v", n, r.events(alarm.Alarm))
+	}
+}

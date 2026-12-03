@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"redactproxy/internal/marker"
 )
 
 // Severity of an event.
@@ -23,6 +25,17 @@ const (
 	// conflict, a withheld file); it doesn't count toward the freeze.
 	Notice Severity = "notice"
 )
+
+// InClear returns the severity of a known value of type t found in clear.
+// An address or a host name has few forms, so the sandbox may hold the same
+// one by chance: a notice. A value of any other type is random or a
+// person's, and the sandbox doesn't come to it by chance: an alarm.
+func InClear(t marker.Type) Severity {
+	if t == marker.IP || t == marker.Hostname {
+		return Notice
+	}
+	return Alarm
+}
 
 // Event is one alarm or notice.
 type Event struct {

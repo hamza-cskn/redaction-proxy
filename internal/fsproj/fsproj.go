@@ -662,7 +662,7 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 	switch {
 	case e.kind == kindBinary || !isText(p1):
 		if hit := p.cfg.Engine.NewKnownScanner().Write(p1); hit != nil {
-			p.raise(alarm.Event{Kind: "known value written to a file", MarkerID: hit.ID, Type: string(hit.Type), Path: e.real,
+			p.raise(alarm.Event{Severity: alarm.InClear(hit.Type), Kind: "known value written to a file", MarkerID: hit.ID, Type: string(hit.Type), Path: e.real,
 				Detail: "the write was not taken to the real disk"})
 			e.pKey = keyOf(pfi) // not retried until it changes again
 			return nil
@@ -781,7 +781,7 @@ func (p *Projector) merge(e *entry, r0, p0, p1 string, written map[string]map[st
 func (p *Projector) mask(e *entry, line string) string {
 	out, hits := p.cfg.Engine.MaskKnown(line)
 	for _, h := range hits {
-		p.raise(alarm.Event{Kind: "known value written to a file", MarkerID: h.ID, Type: string(h.Type), Path: e.real,
+		p.raise(alarm.Event{Severity: alarm.InClear(h.Type), Kind: "known value written to a file", MarkerID: h.ID, Type: string(h.Type), Path: e.real,
 			Detail: "taken to the real disk as its marker"})
 	}
 	return out

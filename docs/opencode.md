@@ -344,6 +344,11 @@ them apart. Wherever it can, it **redacts** the value, turning it into its
 marker, raises an alarm on the console (once per value on the UI face),
 and the session goes on.
 
+An IP address or a host name has few forms, so the sandbox may hold the
+same one by chance. For these the handling is the same, but the console
+gets a **notice**, not an alarm (`alarm.InClear`). The exceptions are the
+DNS name and the destination address in clear: they still alarm.
+
 | Path | What happens |
 |---|---|
 | Vendor face (requests to the LLM) | the value goes as its marker; the request is sent |

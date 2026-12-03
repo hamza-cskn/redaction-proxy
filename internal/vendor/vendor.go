@@ -236,7 +236,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, hit := range hits {
 			if !seen[hit.ID] {
 				seen[hit.ID] = true
-				h.cfg.Alarms.Raise(alarm.Event{Face: "vendor", Kind: "known value in a request to an LLM vendor", MarkerID: hit.ID,
+				h.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(hit.Type), Face: "vendor", Kind: "known value in a request to an LLM vendor", MarkerID: hit.ID,
 					Type: string(hit.Type), Dest: id, Detail: "sent as its marker"})
 			}
 		}

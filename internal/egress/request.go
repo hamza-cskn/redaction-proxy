@@ -51,6 +51,7 @@ type blocked struct {
 	queue  bool // an approval could allow it (§8)
 	real   bool // a known value in clear
 	id     string
+	typ    marker.Type // of the known value in clear
 	pos    Position
 }
 
@@ -136,7 +137,7 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 				continue
 			}
 			for _, hit := range hits {
-				h.e.cfg.Alarms.Raise(alarm.Event{Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: hit.ID,
+				h.e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(hit.Type), Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: hit.ID,
 					Type: string(hit.Type), Dest: h.d.Host, Detail: "sent as its marker"})
 			}
 			if err := p.set(s); err != nil {
@@ -229,7 +230,7 @@ func (h *handler) checkReal(p *part) *blocked {
 		v := h.rules.real(e, h.d.Host, p.pos)
 		h.logDecision("real value in request", hit.ID, e.Type, p.pos, v)
 		if !v.allow {
-			return &blocked{reason: v.reason, queue: v.queue, real: true, id: hit.ID, pos: p.pos}
+			return &blocked{reason: v.reason, queue: v.queue, real: true, id: hit.ID, typ: e.Type, pos: p.pos}
 		}
 	}
 	return nil
