@@ -1,4 +1,8 @@
-# Sandbox base with curl, ssh and python3, from an official image.
+# Sandbox base with curl, ssh and python3, from an official image, and
+# kubectl from the image the repo builds ("make images").
+ARG KUBECTL_IMAGE=redactproxy-opencode-base:2.2.7
+FROM ${KUBECTL_IMAGE} AS tools
 FROM buildpack-deps:bookworm-scm
+COPY --from=tools /usr/local/bin/kubectl /usr/local/bin/kubectl
 COPY opencode /usr/local/bin/opencode
 RUN chmod 755 /usr/local/bin/opencode

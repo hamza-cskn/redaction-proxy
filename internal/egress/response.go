@@ -260,7 +260,9 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			if buf, err = h.redactKubeSecrets(buf, kube, o); err != nil {
 				return err
 			}
-			res, err := e.cfg.Engine.Redact(string(buf), detect.ProfileDefault, o)
+			// Base64 that holds text (a kubeconfig in an answer) stays
+			// base64, redacted inside, so the client still decodes it.
+			res, err := e.cfg.Engine.RedactEncoded(string(buf), detect.ProfileDefault, o)
 			if err != nil {
 				return err
 			}
@@ -444,7 +446,7 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 			if err != nil {
 				return err
 			}
-			res, err := e.cfg.Engine.Redact(string(text), detect.ProfileDefault, o)
+			res, err := e.cfg.Engine.RedactEncoded(string(text), detect.ProfileDefault, o)
 			if err != nil {
 				return err
 			}

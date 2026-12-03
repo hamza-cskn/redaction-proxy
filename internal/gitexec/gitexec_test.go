@@ -239,8 +239,9 @@ func TestRunRunsNothingOfTheAgents(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(nested, ".git", "config"), []byte("[core]\n\tfsmonitor = touch "+mark+"\n\tpager = touch "+mark+"\n"), 0o644)
 	os.WriteFile(filepath.Join(root, "README.md"), []byte("changed\n"), 0o644)
-	if r := s.git(t, nested, "status"); r.Code != 0 || !strings.Contains(r.Stdout, "README.md") {
-		t.Fatalf("status in the nested repository is not the workspace's: %+v", r)
+	// Its own repository, under the proxy's settings.
+	if r := s.git(t, nested, "status"); r.Code != 0 || strings.Contains(r.Stdout, "README.md") || !strings.Contains(r.Stdout, "No commits yet") {
+		t.Fatalf("status in the nested repository: %+v", r)
 	}
 	if r := s.git(t, root, "commit", "-am", "x"); r.Code != 0 {
 		t.Fatalf("commit: %+v", r)
@@ -450,4 +451,104 @@ func TestRunLFSRepository(t *testing.T) {
 	r := s.git(t, root, "status", "--porcelain")
 	testkit.Check(t, testkit.Wrong, r.Code == 0 && strings.TrimSpace(r.Stdout) == "",
 		"an LFS file the host sees unchanged is modified for the proxy's git: %q", r.Stdout)
+}
+
+// Git inside a repository of the workspace is under the same checks as the
+// workspace's own: a configuration that names a program, or includes a file
+// the agent writes, refuses every command there.
+func TestRunNestedRepositoryConfiguration(t *testing.T) {
+	s, root, _ := repo(t)
+	mark := filepath.Join(root, "ran")
+	nested := filepath.Join(root, "nested")
+	plain := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=A", "-c", "user.email=a@example.com"}, args...)...)
+		cmd.Dir = nested
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	os.MkdirAll(filepath.Join(nested, "sub"), 0o755)
+	os.WriteFile(filepath.Join(nested, "sub", "f.txt"), []byte("one\n"), 0o644)
+	plain("init", "-q", "-b", "main")
+	plain("add", "-A")
+	plain("commit", "-q", "-m", "nested")
+	if r := s.git(t, filepath.Join(nested, "sub"), "log", "--format=%s"); r.Stdout != "nested\n" {
+		t.Fatalf("log in the nested repository: %+v", r)
+	}
+	if r := s.git(t, root, "log", "--format=%s"); r.Stdout != "init\n" {
+		t.Fatalf("log in the workspace: %+v", r)
+	}
+	os.WriteFile(filepath.Join(nested, ".gitattributes"), []byte("* filter=x\n"), 0o644)
+	os.WriteFile(filepath.Join(nested, "sub", "f.txt"), []byte("two\n"), 0o644)
+	os.WriteFile(filepath.Join(nested, "settings"), []byte("[core]\n\tfsmonitor = touch "+mark+"\n"), 0o644)
+	for _, config := range []string{
+		"[core]\n\tfsmonitor = touch " + mark + "\n[filter \"x\"]\n\tclean = touch " + mark + "; cat\n",
+		"[diff]\n\texternal = touch " + mark + "\n",
+		"[include]\n\tpath = ../settings\n",
+	} {
+		os.WriteFile(filepath.Join(nested, ".git", "config"), []byte(config), 0o644)
+		for _, args := range [][]string{{"status"}, {"diff"}, {"add", "-A"}, {"log", "-p"}} {
+			r := s.git(t, filepath.Join(nested, "sub"), args...)
+			if _, err := os.Stat(mark); err == nil {
+				t.Fatalf("git %v ran a program of the agent's: %+v", args, r)
+			}
+			if r.Code != refused || !strings.Contains(r.Stderr, "git is not available") {
+				t.Fatalf("git %v under %q: %+v", args, config, r)
+			}
+		}
+	}
+	// The workspace's own repository is not the nested one's business.
+	if r := s.git(t, root, "status", "--short"); r.Code != 0 {
+		t.Fatalf("status in the workspace: %+v", r)
+	}
+}
+
+// A commit in a repository of the workspace is by the name and e-mail that
+// repository's own configuration sets, and by the launch's where it sets
+// none.
+func TestRunNestedRepositoryIdentity(t *testing.T) {
+	s, root, _ := repo(t)
+	nested := filepath.Join(root, "nested")
+	plain := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = nested
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	os.MkdirAll(nested, 0o755)
+	plain("init", "-q", "-b", "main")
+	commit := func(name string) string {
+		t.Helper()
+		os.WriteFile(filepath.Join(nested, name), []byte(name+"\n"), 0o644)
+		if r := s.git(t, nested, "add", name); r.Code != 0 {
+			t.Fatalf("add: %+v", r)
+		}
+		if r := s.git(t, nested, "commit", "-m", name); r.Code != 0 {
+			t.Fatalf("commit: %+v", r)
+		}
+		return s.git(t, nested, "log", "-1", "--format=%an <%ae> %cn <%ce>").Stdout
+	}
+	if got := commit("a.txt"); got != "Agent Smith <smith@example.com> Agent Smith <smith@example.com>\n" {
+		t.Fatalf("no identity of its own: %q", got)
+	}
+	plain("config", "user.email", "other@example.org")
+	if got := commit("b.txt"); got != "Agent Smith <other@example.org> Agent Smith <other@example.org>\n" {
+		t.Fatalf("its own e-mail: %q", got)
+	}
+	plain("config", "user.name", "Other Name")
+	if got := commit("c.txt"); got != "Other Name <other@example.org> Other Name <other@example.org>\n" {
+		t.Fatalf("its own name and e-mail: %q", got)
+	}
+	// The workspace's own repository keeps the launch's.
+	os.WriteFile(filepath.Join(root, "w.txt"), []byte("w\n"), 0o644)
+	s.git(t, root, "add", "w.txt")
+	if r := s.git(t, root, "commit", "-m", "w"); r.Code != 0 {
+		t.Fatalf("commit: %+v", r)
+	}
+	if got := s.git(t, root, "log", "-1", "--format=%an <%ae>").Stdout; got != "Agent Smith <smith@example.com>\n" {
+		t.Fatalf("the workspace's commit: %q", got)
+	}
 }

@@ -154,8 +154,10 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 		}
 	}
 	var se *session
+	var held *pin // the repository's remotes
 	if sub != "version" {
-		why, remotes, err := s.agentConfig(ctx)
+		repo := s.repoOf(dir)
+		why, remotes, err := s.agentConfig(ctx, repo)
 		if err != nil {
 			return failed("git not run", err)
 		} else if why != "" {
@@ -163,12 +165,12 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 		}
 		// The remotes' URLs lead to this server for the one command. Not
 		// where git prints its settings: the agent reads the real ones.
-		if s.remotes.ok && remotes == s.remotes.pinned && sub != "config" && sub != "remote" {
-			var extra []target
+		if held = s.pinOf(repo, remotes); held != nil && !held.rewrites && remotes == held.pinned && sub != "config" && sub != "remote" {
+			targets := held.targets
 			if sub == "clone" {
-				extra = append(extra, parseTarget("", req.Paths[0]))
+				targets = append(slices.Clone(targets), parseTarget("", req.Paths[0]))
 			}
-			if se, err = s.open(extra...); err != nil {
+			if se, err = s.open(targets); err != nil {
 				return failed("git not run", err)
 			}
 			defer s.close(se)
@@ -176,7 +178,7 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 		}
 	}
 	if far {
-		if err := s.remote(req, se); err != nil {
+		if err := s.remote(req, se, held); err != nil {
 			return refuse(err)
 		}
 	}
@@ -315,18 +317,43 @@ func (s *Server) ignoredSecret(ctx context.Context, dir string, paths []string) 
 	return "", nil
 }
 
-// command is git with args, on the workspace's repository and nothing else.
+// repoOf is the repository that dir, a real directory of the workspace, is
+// in: the nearest directory up to the workspace that has a .git directory
+// (a clone the proxy made, a repository the user keeps there), or else the
+// workspace. The sandbox can't make a .git: the projection refuses the name.
+func (s *Server) repoOf(dir string) string {
+	root, err := filepath.EvalSymlinks(s.cfg.WorkTree)
+	if err != nil {
+		return s.cfg.WorkTree
+	}
+	if d, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = d
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return s.cfg.WorkTree
+	}
+	for ; rel != "."; rel = filepath.Dir(rel) {
+		if fi, err := os.Lstat(filepath.Join(root, rel, ".git")); err == nil && fi.IsDir() {
+			return filepath.Join(s.cfg.WorkTree, rel)
+		}
+	}
+	return s.cfg.WorkTree
+}
+
+// command is git with args, on the repository dir is in and nothing else.
 func (s *Server) command(ctx context.Context, dir string, args []string) *exec.Cmd {
 	return s.gitCmd(ctx, dir, true, args)
 }
 
-// gitCmd is git with args: on the workspace's repository, or on none (a clone
-// makes its own).
+// gitCmd is git with args: on the repository dir is in (the workspace's, or
+// one inside it), or on none (a clone makes its own).
 func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []string) *exec.Cmd {
 	argv := []string{"git"}
 	if repo {
 		// The repository is this one, whatever the directory holds.
-		argv = append(argv, "--git-dir="+filepath.Join(s.cfg.WorkTree, ".git"), "--work-tree="+s.cfg.WorkTree)
+		root := s.repoOf(dir)
+		argv = append(argv, "--git-dir="+filepath.Join(root, ".git"), "--work-tree="+root)
 	}
 	argv = append(argv, "--no-pager",
 		// Nothing of the agent's runs: hooks live in files it can write.
@@ -346,10 +373,16 @@ func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []strin
 	} else {
 		argv = append(argv, "-c", "protocol.allow=never")
 	}
-	if s.cfg.UserName != "" {
+	// The committer is the launch's, except in a repository inside the
+	// workspace whose own configuration names one.
+	root := s.cfg.WorkTree
+	if repo {
+		root = s.repoOf(dir)
+	}
+	if s.cfg.UserName != "" && !s.setsOwn(ctx, root, "user.name") {
 		argv = append(argv, "-c", "user.name="+s.cfg.UserName)
 	}
-	if s.cfg.UserEmail != "" {
+	if s.cfg.UserEmail != "" && !s.setsOwn(ctx, root, "user.email") {
 		argv = append(argv, "-c", "user.email="+s.cfg.UserEmail)
 	}
 	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], args...)...)
@@ -365,6 +398,19 @@ func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []strin
 		// Before the configuration's core.sshCommand and core.gitProxy.
 		"GIT_SSH_COMMAND=false", "GIT_PROXY_COMMAND="}
 	return cmd
+}
+
+// setsOwn reports whether the configuration of root, a repository inside
+// the workspace, sets key itself. It reads .git/config and no other file:
+// the sandbox can't write there.
+func (s *Server) setsOwn(ctx context.Context, root, key string) bool {
+	if root == s.cfg.WorkTree {
+		return false
+	}
+	cmd := exec.CommandContext(ctx, "git", "--git-dir="+filepath.Join(root, ".git"), "config", "--local", "--get", key)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+	out, err := cmd.Output()
+	return err == nil && strings.TrimSpace(string(out)) != ""
 }
 
 // dir is where git runs: the shim's directory, then "-C", both as the

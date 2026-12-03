@@ -1,7 +1,7 @@
 """kubectl behind the proxy, against a fake Kubernetes API (k8s.test:6443) and a
-fake chart repository (charts.test). Needs kubectl in KUBECTL_IMAGE (default:
-the opencode image of "make images")."""
-import base64, hashlib, io, os, shutil, sys, tarfile
+fake chart repository (charts.test). Needs kubectl and helm in KUBECTL_IMAGE
+(default: the opencode image of "make images")."""
+import base64, hashlib, io, json, os, shutil, sys, tarfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from live import Live, rnd, run, write
 
@@ -13,11 +13,13 @@ NET, NODE_IP = '10.213.78.0/24', '10.213.78.10'  # the fake API's own address, w
 
 t = Live('k8s', 7741)
 try:
-    S = {'K8S_TOKEN': rnd(40), 'PLANTED': rnd(24), 'REGPASS': rnd(24), 'CHARTPASS': rnd(24), 'DBPASS': rnd(24)}
+    S = {'K8S_TOKEN': rnd(40), 'PLANTED': rnd(24), 'REGPASS': rnd(24), 'CHARTPASS': rnd(24), 'DBPASS': rnd(24), 'HELMPASS': rnd(24)}
     t.build_proxy()
     t.build_sandbox(HERE, '--build-arg', 'KUBECTL_IMAGE=' + os.environ.get('KUBECTL_IMAGE', 'redactproxy-opencode-base:2.2.7'))
     certs = t.certs(HOSTS + [NODE_IP])
     shutil.copytree(HERE + '/ws/k8s', t.ws + '/k8s')
+    shutil.copytree(HERE + '/ws/chart', t.ws + '/chart')
+    write(t.ws + '/values.yaml', 'mode: fast\ndb:\n  password: %s\n' % S['HELMPASS'])
     write(t.ws + '/k8s-secret/secret.yaml', 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: default\ntype: Opaque\nstringData:\n  password: %s\n' % S['DBPASS'])
     # A certificate and its key in the workspace: the sandbox gets a stand-in pair, data only.
     os.makedirs(t.ws + '/tls')
@@ -163,6 +165,59 @@ try:
     t.check('kubectl cp from an uninspected host, once the token is approved for it', rc == 0 and 'name: web' in files, out + files)
     t.check('a text file in the copy is redacted, a binary one whole', S['PLANTED'] not in files and 'password: __redacted_' in files and
             hashlib.sha256(bytes(range(256)) * 3).hexdigest() in files, files)
+
+    # 29, 31. helm: a release is a Secret that holds the chart, the values and the manifest, packed.
+    # The sandbox reads it with markers inside; what helm writes goes to the API as it is.
+    install = 'cd /workspace && helm upgrade --install web ./chart -f values.yaml'
+    rc, out = t.sb(install)
+    t.check('helm upgrade --install with a marker in a Secret is refused before the approval', rc != 0 and S['HELMPASS'] not in t.logs('fakekube'), out)
+    t.check('the approval is queued', t.approve('k8s.test') == 1)
+    rc, out = t.sb(install)
+    t.check('helm upgrade --install after the approval', rc == 0 and 'STATUS: deployed' in out, out)
+    t.check('the fake API got the real password in the Secret', '"stringData":{"password":"%s"}' % S['HELMPASS'] in t.logs('fakekube'), t.logs('fakekube')[-1500:])
+    rc, out = t.sb('helm get values web')
+    t.check('helm get values shows the values with a marker', rc == 0 and 'mode: fast' in out and 'password: __redacted_' in out and S['HELMPASS'] not in out, out)
+    rc, out = t.sb('helm get manifest web')
+    t.check('helm get manifest shows the manifest with a marker', rc == 0 and 'kind: ConfigMap' in out and 'mode: "fast"' in out and 'name: web-db' in out and
+            'password: "__redacted_' in out and S['HELMPASS'] not in out, out)
+    rc, out = t.sb('helm get values legacy; helm get manifest legacy')
+    t.check('a release installed outside the sandbox shows markers for its real values', 'mode: slow' in out and 'name: legacy-db' in out and 'mode: "slow"' in out and
+            out.count('password: __redacted_') == 1 and out.count('password: "__redacted_') == 1 and S['PLANTED'] not in out, out)
+    rc, out = kube('cd /workspace && helm upgrade web ./chart -f values.yaml --set mode=faster', retry_after_approval=True)
+    t.check('helm upgrade reads the release back and upgrades it', rc == 0 and 'has been upgraded' in out, out)
+    rc, out = t.sb('helm history web; helm get values web; helm list')
+    t.check('helm history, get values and list after the upgrade', rc == 0 and 'superseded' in out and 'mode: faster' in out and 'legacy' in out and S['HELMPASS'] not in out, out)
+
+    # A release installed outside the sandbox, upgraded and rolled back from inside it: helm reads its
+    # records with markers and writes them back, and the cluster's own records keep the real values.
+    def stored(path, release=True):
+        """An object as the fake API holds it (asked from inside its container); a release record unpacked."""
+        code = ('import base64,gzip,json,os,ssl,sys,urllib.request as u\n'
+                'r=u.Request("https://127.0.0.1:6443/api/v1/namespaces/default/"+sys.argv[1],headers={"Authorization":"Bearer "+os.environ["K8S_TOKEN"]})\n'
+                'o=json.load(u.urlopen(r,context=ssl._create_unverified_context()))\n'
+                'print(gzip.decompress(base64.b64decode(base64.b64decode(o["data"]["release"]))).decode() if sys.argv[2]=="1" else json.dumps(o))')
+        r = run('docker', 'exec', t.container('fakekube'), 'python3', '-c', code, path, '1' if release else '0', check=False)
+        return r.stdout + r.stderr
+
+    clean = lambda rel: S['PLANTED'] in rel and '__redacted_' not in rel
+    up = 'cd /workspace && helm upgrade legacy ./chart --reuse-values --set mode=medium'
+    rc, out = t.sb(up)
+    t.check('helm upgrade of the release installed outside the sandbox is refused before the approval of its Secret', rc != 0 and S['PLANTED'] not in out, out)
+    t.check('the approval is queued', t.approve('k8s.test') == 1)
+    v2 = stored('secrets/sh.helm.release.v1.legacy.v2')
+    t.check('the record of the failed attempt holds the real values', '"failed"' in v2 and clean(v2), v2)
+    rc, out = t.sb(up)
+    t.check('helm upgrade of the release installed outside the sandbox after the approval', rc == 0 and 'has been upgraded' in out and S['PLANTED'] not in out, out)
+    v1, v3 = stored('secrets/sh.helm.release.v1.legacy.v1'), stored('secrets/sh.helm.release.v1.legacy.v3')
+    t.check('its first revision, as the cluster holds it, still has the real values',
+            '"superseded"' in v1 and v1.count(S['PLANTED']) == 2 and '__redacted_' not in v1 and '"mode": "slow"' in v1.replace('":"', '": "'), v1)
+    t.check('the new revision holds the real values too', '"deployed"' in v3 and clean(v3) and 'medium' in v3, v3)
+    rc, out = t.sb('helm rollback legacy 1')
+    t.check('helm rollback to the revision installed outside the sandbox', rc == 0 and 'Rollback was a success' in out and S['PLANTED'] not in out, out)
+    v4, db = stored('secrets/sh.helm.release.v1.legacy.v4'), stored('secrets/legacy-db', False)
+    same = lambda k: k in v4 and json.loads(v4)[k] == json.loads(v1)[k]
+    t.check('the rolled-back revision holds the real values, as the first one did', clean(v4) and same('manifest') and same('config'), v4)
+    t.check('the Secret the rollback applied has the real password', S['PLANTED'] in db and '__redacted_' not in db, db)
     sys.exit(t.finish())
 finally:
     t.down()

@@ -71,6 +71,9 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	if blk != nil {
 		return nil, blk
 	}
+	if body, blk = h.helmWrite(out, body); blk != nil {
+		return nil, blk
+	}
 	body = h.standinMarkers(out, body)
 	body, assertions, blk := h.signAssertions(out, body)
 	if blk != nil {

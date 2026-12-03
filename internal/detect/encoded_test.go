@@ -318,3 +318,83 @@ func TestWrappedBase64IsOneValue(t *testing.T) {
 		t.Errorf("got %q", res.Text)
 	}
 }
+
+// A base64 value that holds text (a kubeconfig in an API's answer) stays
+// base64: what decodes it reads the text with the secret as a marker, and
+// redacting the result again changes nothing.
+func TestRedactEncodedText(t *testing.T) {
+	eng, _ := newEngine(t, Config{})
+	o := store.Origin{Source: store.SourceResponse}
+	token, pw := testkit.Entropy(48, 21), testkit.Entropy(30, 22)
+	env := base64.StdEncoding.EncodeToString([]byte("DB_NAME=shop\nDB_PASSWORD=" + pw + "\n"))
+	kubeconfig := "apiVersion: v1\nkind: Config\nclusters:\n- name: aks\n  cluster:\n    server: https://aks-1a2b.hcp.westeurope.azmk8s.io:443\n" +
+		"users:\n- name: clusterUser\n  user:\n    token: " + token + "\nenv: " + env + "\n"
+	run := base64.StdEncoding.EncodeToString([]byte(kubeconfig))
+	body := `{"kubeconfigs":[{"name":"clusterUser","value":"` + run + `"}]}`
+	res, err := eng.RedactEncoded(body, ProfileDefault, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.TrimSuffix(strings.TrimPrefix(res.Text, `{"kubeconfigs":[{"name":"clusterUser","value":"`), `"}]}`)
+	dec, err := base64.StdEncoding.DecodeString(got)
+	if err != nil {
+		t.Fatalf("the value is not base64: %q", res.Text)
+	}
+	if !strings.Contains(string(dec), "server: https://aks-1a2b.hcp.westeurope.azmk8s.io:443\n") || testkit.Markers(string(dec)) != 1 {
+		t.Errorf("decoded value, want the kubeconfig with its token as a marker:\n%s", dec)
+	}
+	// Base64 inside the text is kept the same way.
+	i := strings.Index(string(dec), "env: ")
+	if i < 0 {
+		t.Fatalf("no env line:\n%s", dec)
+	}
+	inner, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(dec)[i+5:]))
+	if err != nil || !strings.HasPrefix(string(inner), "DB_NAME=shop\nDB_PASSWORD=__redacted_") {
+		t.Errorf("inner value %q (%v), want the env file with its password as a marker", inner, err)
+	}
+	testkit.AssertNoLeak(t, res.Text+string(dec)+string(inner), "answer", token, pw)
+	// The same answer once more, its values known by now, reads the same.
+	if second, err := eng.RedactEncoded(body, ProfileDefault, o); err != nil || second.Text != res.Text {
+		t.Errorf("the same answer again: %q", second.Text)
+	}
+	again, err := eng.RedactEncoded(res.Text, ProfileDefault, o)
+	if err != nil || again.Text != res.Text {
+		t.Errorf("redacted again: %q", again.Text)
+	}
+	if plain, err := eng.Redact(res.Text, ProfileDefault, o); err != nil || plain.Text != res.Text {
+		t.Errorf("redacted again by Redact: %q", plain.Text)
+	}
+}
+
+// What can't be redacted as text stays one marker: base64 of anything but
+// text, a run that is a known value itself, and a value wrapped over lines,
+// which is one value only when its lines are joined.
+func TestRedactEncodedKeepsWhole(t *testing.T) {
+	eng, _ := newEngine(t, Config{})
+	o := store.Origin{Source: store.SourceResponse}
+	secret := testkit.GitHub(31)
+	if _, err := eng.Redact("token: "+secret, ProfileDefault, o); err != nil {
+		t.Fatal(err)
+	}
+	binary := base64.StdEncoding.EncodeToString([]byte("\x00\x01\x02\xff\xfe\x00\x00\x9c" + secret + "\x00\xff\x00\xfe\x00"))
+	known := base64.StdEncoding.EncodeToString([]byte("user=app password=" + testkit.Entropy(30, 32)))
+	if _, err := eng.RedactAs(known, marker.Token, "test", o); err != nil {
+		t.Fatal(err)
+	}
+	key := testkit.PrivateKey("RSA", testkit.Entropy(64, 33)+"\n"+testkit.Entropy(64, 34)+"\n"+testkit.Entropy(64, 35)) + "\n"
+	enc := base64.StdEncoding.EncodeToString([]byte("note: a key follows, with a token before it: " + testkit.GitHub(36) + "\n" + key))
+	var wrapped strings.Builder
+	for i := 0; i < len(enc); i += 64 {
+		wrapped.WriteString("    " + enc[i:min(i+64, len(enc))] + "\n")
+	}
+	for name, v := range map[string]string{"binary": binary, "known": known, "wrapped": "|\n" + wrapped.String()} {
+		res, err := eng.RedactEncoded("blob: "+v+"\n", ProfileDefault, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(res.Text, "blob: "), "|\n"))
+		if m := marker.FindAll(got); len(m) != 1 || m[0].Start != 0 || m[0].End != len(got) {
+			t.Errorf("%s: %q, want one marker for the whole value", name, got)
+		}
+	}
+}

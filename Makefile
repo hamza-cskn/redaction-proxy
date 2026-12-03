@@ -18,13 +18,16 @@ test-linux:
 
 # The Docker end-to-end test: real images, the launcher, the firewall,
 # OpenCode's server in the sandbox. REDACTPROXY_E2E_KEEP=1 leaves the
-# containers up.
+# containers up. PROXY_IMAGE=other:tag builds and tests the proxy under
+# another tag, and leaves redactproxy-proxy:latest as it is.
+PROXY_IMAGE ?= redactproxy-proxy:latest
+
 e2e: images
-	REDACTPROXY_E2E=1 go test -count=1 -timeout 30m -run TestEndToEnd -v ./internal/launch/
+	REDACTPROXY_E2E=1 REDACTPROXY_E2E_PROXY_IMAGE=$(PROXY_IMAGE) go test -count=1 -timeout 30m -run TestEndToEnd -v ./internal/launch/
 
 # The images "redactproxy launch" uses by default.
 images:
-	docker build -t redactproxy-proxy:latest .
+	docker build -t $(PROXY_IMAGE) .
 	docker build -t redactproxy-opencode-base:2.2.7 -f deploy/opencode.Dockerfile deploy
 
 # Live harnesses (tools/live/README.md): the real launcher, Docker, fake

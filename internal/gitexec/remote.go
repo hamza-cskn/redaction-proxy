@@ -39,6 +39,8 @@ import (
 //
 //   - The remotes are the ones the repository's configuration had when the
 //     proxy started. When that changed since, no command reaches a remote.
+//     A repository inside the workspace has the ones of its first command
+//     (pinOf): only the proxy's own git writes its configuration.
 //   - The host must be in the policy's allowlist, and the connection is the
 //     gateway's (Config.Dial): its resolver, the addresses it never dials.
 //   - HTTPS: the server sends the request itself and adds the credential the
@@ -135,14 +137,54 @@ func sessionOf(ctx context.Context) *session {
 
 // remotes is the server's side of the remotes.
 type remotes struct {
-	pinned   string // the configuration's remotes at the start (agentConfig)
-	ok       bool   // pinned was read
-	targets  []target
+	ok       bool            // the endpoints are open
+	pins     map[string]*pin // by repository (repoOf)
 	http     net.Listener
 	git      net.Listener
 	client   *http.Transport
 	mu       sync.Mutex
 	sessions map[string]*session
+}
+
+// pin is a repository's remotes as first read.
+type pin struct {
+	pinned   string // the configuration's remotes (agentConfig)
+	targets  []target
+	rewrites bool // the configuration rewrites URLs: git would, before this server does
+}
+
+func newPin(pinned string) *pin {
+	p := &pin{pinned: pinned}
+	for _, line := range strings.Split(pinned, "\x00") {
+		key, val, _ := strings.Cut(line, "\n")
+		if k := strings.Split(key, "."); len(k) >= 3 && k[0] == "remote" {
+			p.targets = append(p.targets, parseTarget(strings.Join(k[1:len(k)-1], "."), val))
+		} else if key != "" {
+			p.rewrites = true
+		}
+	}
+	return p
+}
+
+// pinOf returns the pinned remotes of the repository at repo; nil without
+// the endpoints. The workspace's are from the start. Those of a repository
+// inside it are pinned here, at its first command, from the remotes its
+// configuration has now: the agent had no way to write that file before,
+// the clone that made it was checked, and from here on it is held to them.
+func (s *Server) pinOf(repo, remotes string) *pin {
+	r := &s.remotes
+	if !r.ok {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.pins[repo]
+	if p == nil {
+		p = newPin(remotes)
+		r.pins[repo] = p
+		s.cfg.Log.Info("git remotes pinned for a repository inside the workspace", "count", len(p.targets))
+	}
+	return p
 }
 
 // remoteKey is a setting that says where a remote is.
@@ -156,21 +198,16 @@ func (s *Server) startRemotes() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, pinned, err := s.agentConfig(ctx)
+	_, pinned, err := s.agentConfig(ctx, s.cfg.WorkTree)
 	if err != nil {
 		s.cfg.Log.Error("git remotes are off: the repository's configuration was not read", "err", err)
 		return
 	}
 	r := &s.remotes
-	for _, line := range strings.Split(pinned, "\x00") {
-		key, val, _ := strings.Cut(line, "\n")
-		if p := strings.Split(key, "."); len(p) >= 3 && p[0] == "remote" {
-			r.targets = append(r.targets, parseTarget(strings.Join(p[1:len(p)-1], "."), val))
-		} else if key != "" {
-			// Git would rewrite a remote's URL before this server does.
-			s.cfg.Log.Warn("git remotes are off: the repository's configuration rewrites URLs (url.*.insteadOf)")
-			return
-		}
+	own := newPin(pinned)
+	if own.rewrites {
+		s.cfg.Log.Warn("git remotes are off: the repository's configuration rewrites URLs (url.*.insteadOf)")
+		return
 	}
 	if r.http, err = net.Listen("tcp", "127.0.0.1:0"); err == nil {
 		r.git, err = net.Listen("tcp", "127.0.0.1:0")
@@ -188,7 +225,7 @@ func (s *Server) startRemotes() {
 		TLSClientConfig: &tls.Config{RootCAs: s.cfg.Roots}, DisableCompression: true,
 		TLSHandshakeTimeout: 30 * time.Second, ResponseHeaderTimeout: 2 * time.Minute, IdleConnTimeout: time.Minute,
 	}
-	r.pinned, r.ok, r.sessions = pinned, true, map[string]*session{}
+	r.pins, r.ok, r.sessions = map[string]*pin{s.cfg.WorkTree: own}, true, map[string]*session{}
 	go (&http.Server{Handler: http.HandlerFunc(s.forwardHTTP), ReadHeaderTimeout: 10 * time.Second}).Serve(r.http)
 	go func() {
 		for {
@@ -199,7 +236,7 @@ func (s *Server) startRemotes() {
 			go s.forwardSSH(c)
 		}
 	}()
-	s.cfg.Log.Info("git remotes pinned", "count", len(r.targets))
+	s.cfg.Log.Info("git remotes pinned", "count", len(own.targets))
 }
 
 // Close ends the endpoints of the remotes.
@@ -219,14 +256,15 @@ func (s *Server) dial(ctx context.Context, host string, port uint16) (net.Conn, 
 	return s.cfg.Dial(ctx, host, port)
 }
 
-// open starts a session to the pinned remotes, and to extra (a clone's).
-func (s *Server) open(extra ...target) (*session, error) {
+// open starts a session to targets: a repository's pinned remotes, and a
+// clone's.
+func (s *Server) open(targets []target) (*session, error) {
 	tok := make([]byte, 16)
 	if _, err := rand.Read(tok); err != nil {
 		return nil, err
 	}
 	r := &s.remotes
-	se := &session{token: hex.EncodeToString(tok), targets: append(slices.Clone(r.targets), extra...), cred: map[int]int{}}
+	se := &session{token: hex.EncodeToString(tok), targets: targets, cred: map[int]int{}}
 	// Only the two endpoints: no URL of the configuration is left as it is,
 	// and no other transport runs (ssh, a local path, ext).
 	se.args = []string{"-c", "protocol.allow=never", "-c", "protocol.http.allow=always", "-c", "protocol.git.allow=always",
@@ -534,9 +572,12 @@ func hostKeys(file, addr string, remote net.Addr) (ssh.HostKeyCallback, []string
 
 // remote checks a command that talks to a remote before it runs: the
 // remotes are the pinned ones, and a remote named is one of them.
-func (s *Server) remote(req Request, se *session) error {
-	if !s.remotes.ok {
+func (s *Server) remote(req Request, se *session, held *pin) error {
+	if held == nil {
 		return errors.New("remotes are not available in this sandbox")
+	}
+	if held.rewrites {
+		return errors.New("this repository's configuration rewrites URLs (url.*.insteadOf); its remotes are not reached from this sandbox")
 	}
 	if se == nil {
 		return errors.New("the repository's remotes changed since the sandbox started; they are fixed at the start: start again to use them")
@@ -544,7 +585,7 @@ func (s *Server) remote(req Request, se *session) error {
 	if req.Args[0] == "clone" || len(req.Paths) == 0 {
 		return nil
 	}
-	if !slices.ContainsFunc(s.remotes.targets, func(t target) bool { return t.name == req.Paths[0] }) {
+	if !slices.ContainsFunc(held.targets, func(t target) bool { return t.name == req.Paths[0] }) {
 		return fmt.Errorf("%q is not a remote this repository had when the sandbox started; only those are reached, by name", req.Paths[0])
 	}
 	return nil

