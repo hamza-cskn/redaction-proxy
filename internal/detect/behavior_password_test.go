@@ -213,6 +213,7 @@ func TestBehaviorPwKeyNames(t *testing.T) {
 		{"refresh_token", marker.Token}, {"id_token", marker.Token}, {"authToken", marker.Token},
 		{"csrf_token", marker.Token}, {"auth", marker.Token}, {"NPM_AUTH", marker.Token},
 		{"session_id", marker.Token}, {"sessionId", marker.Token}, {"sessionid", marker.Token},
+		{"device_code", marker.Token}, {"deviceCode", marker.Token},
 		{"secret", marker.APIKey}, {"client_secret", marker.APIKey}, {"clientSecret", marker.APIKey},
 		{"jwt_secret", marker.APIKey}, {"webhook_secret", marker.APIKey},
 		{"api_key", marker.APIKey}, {"apiKey", marker.APIKey}, {"apikey", marker.APIKey},
