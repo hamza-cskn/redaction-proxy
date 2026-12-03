@@ -20,6 +20,9 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 - **Helm release'leri:** proxy yazma yolunda gerçek değerleri geri koyuyor, yalnızca geldiği cluster'a (`internal/egress/kubehelm.go`).
 - **Loopback ve herkesin adresleri:** loopback (`127.0.0.0/8`, `::1`), unspecified (`0.0.0.0`, `::`), `localhost` ve Docker'ın varsayılan bridge gateway'i (`172.17.0.1`) sır değil: tespit edilmiyor, store'a girmiyor, stand-in almıyor. Eski store'da kalmış olanı da eşleşmiyor (`store.NonSecret`). 6. başlığın A seçeneğiydi.
 - **Açıkta bilinen değer:** IP ve host adı not (`NOTICE`), diğer türler alarm (`alarm.InClear`). DNS sorgusunda ve gateway'de açıkça geçen bilinen ad yine alarm: model bir stand-in'i "düzeltip" gerçek adı tahmin etmiş olabilir (kullanıcı kararı).
+- **İç içe repoda commit kimliği:** commit o reponun kendi `.git/config`'indeki `user.name` / `user.email` ile, yoksa host'unkiyle atılıyor (`76fd0ef`, `docs/git.md`).
+- **`make e2e` ve k3s imajı:** `rancher/k3s:v1.37.2-k3s1` için tek seferlik izinle koşuldu, 18/18 geçti.
+- **k3s'e client sertifikası:** k3s'in 6443'teki listener'ı CA adı göndermiyor; proxy boş listeyi "her issuer" sayıyor, host bağlaması aynı (`ae87686`).
 - **`47be686` commit mesajı:** o commit `complete`'te yok, konu bu hat için geçersiz.
 
 ---
@@ -121,20 +124,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 
 ---
 
-## 8. İç içe repoda commit kimliği
-
-**Şu an:** Workspace içindeki klonda (kendi `.git` dizini olan alt dizin) git o repoda çalışıyor. Commit, proxy'nin açılışta workspace reposundan aldığı `user.name` / `user.email` ile atılıyor; klonun kendi yerel ayarı eziliyor (`live-git`: "Live Tester in the clone").
-
-**Sorun:** Kullanıcı bir alt repoda başka kimlik kullanıyorsa (iş ve kişisel) commit yanlış adla atılıyor ve push ediliyor.
-
-**Seçenekler:**
-- **A. Her repo için kimliği kendi `.git/config`'inden okumak**, yoksa workspace'inkine düşmek. Artısı: host'taki davranışla aynı. Eksisi: klonun config'i ilk komutta okunuyor; agent'ın yeni klonladığı repoda kimlik yok, yine workspace'inki kullanılır.
-- **B. Kimliği olmayan iç repoda commit'i reddetmek.** Artısı: yanlış kimlikle commit olmaz. Eksisi: agent'ın klonladığı her repoda commit durur.
-- **C. Olduğu gibi kalsın.** Tek kimlik; belgelenir.
-
----
-
-## 9. Git LFS ve kullanıcının git ayarları
+## 8. Git LFS ve kullanıcının git ayarları
 
 **Şu an:** Proxy'deki git global ve system config olmadan çalışıyor, imajda git-lfs yok. `.git/config` bir filter tanımlıyorsa git bütünüyle reddediliyor. LFS repolarında checkout pointer yazıyor, `add -A` dosyanın kendisini commit'liyor. Global `core.excludesFile` okunmuyor.
 
@@ -148,7 +138,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 
 ---
 
-## 10. Görseller, PDF ve binary ekler
+## 9. Görseller, PDF ve binary ekler
 
 **Şu an:** UI face binary ekleri reddediyor. Kopyala-yapıştır metin olarak geçiyor ve redakte ediliyor.
 
@@ -161,7 +151,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 
 ---
 
-## 11. Windows, rootless Docker ve macvlan
+## 10. Windows, rootless Docker ve macvlan
 
 **Şu an:** macOS (Docker Desktop) ve Linux'ta çalışıyor. Sandbox ağı macvlan; rootless Docker macvlan desteklemiyor, Linux host'ta `macvlan` çekirdek modülü gerekiyor. Windows için karar "yalnızca WSL2, belgelenir" (D7); belge henüz yazılmadı ve WSL2'de denenmedi.
 
@@ -175,7 +165,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 
 ---
 
-## 12. Hazır imaj yayınlamak
+## 11. Hazır imaj yayınlamak
 
 **Şu an:** Kullanıcı `make images` ile proxy ve sandbox imajını kendi derliyor. Yayın için ayrı bir onay gerekiyor (D6), verilmedi.
 
@@ -188,16 +178,16 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 
 ---
 
-## 13. `make e2e` ve k3s imajı
+## 12. MCP server'ları
 
-**Şu an:** `make e2e` gerçek bir cluster için `rancher/k3s` imajını çekiyor ve `make images` ile `redactproxy-proxy:latest` etiketinin üzerine yazıyor. "Yalnızca Docker Official Image" kuralı yüzünden `complete`'te koşulmadı. e2e'nin bir doğrulaması C1'de değişti ve hiç koşmadı.
+**Şu an:** Sandbox'taki araçlar (kubectl, psql, curl) proxy'den geçiyor; çıktıları redakte ediliyor. Kubernetes ve veritabanı için MCP server kullanma fikri var. OpenCode sandbox'ta çalıştığı için bağlandığı her MCP server'a da gateway'den gidiyor.
 
-**Sorun:** Brief'in kabul testleri (`docs/opencode.md` §9 tablosu) bu dalda doğrulanmış değil. Canlı hedefler sahte Kubernetes API'si kullanıyor, gerçek bir API sunucusu yok.
+**Sorun:** MCP server gerçek kimlik bilgilerini kendisi tutuyorsa (host'ta ya da başka bir makinede) agent'ın istediği her sorguyu gerçek yetkiyle çalıştırıyor. Proxy yalnızca yanıtı redakte edebiliyor; kimlik bilgisinin hangi işe kullanıldığını göremiyor, yazma işlemleri için onay yok. Agent harness'ı host'ta çalışırsa (sandbox'sız) yanıt proxy'den hiç geçmiyor.
 
 **Seçenekler:**
-- **A. k3s için tek seferlik izin vermek.** Artısı: e2e olduğu gibi koşar. Eksisi: kural bir kez esnetilir; `latest` etiketinin üzerine yazma ayrı bir konu.
-- **B. e2e'yi `live-k8s`'in sahte API'sine taşımak.** Artısı: kural bozulmaz. Eksisi: gerçek API sunucusuyla hiçbir test kalmaz.
-- **C. Official bir imajın üstüne Kubernetes kurmak** (k3s binary'sini checksum ile indirip). Artısı: kural harfiyen tutulur. Eksisi: aynı binary, daha dolambaçlı; build ağa çıkar.
+- **A. MCP server sandbox'ta çalışır,** kimlik bilgisi stand-in/marker olarak. Artısı: kubectl ile aynı yol, aynı geri koyma ve redaksiyon. Eksisi: server'ın bağımlılıkları sandbox imajına girer.
+- **B. MCP server dışarıda, sandbox ona gateway'den bağlanır.** Artısı: hazır server'lar olduğu gibi kullanılır, yanıt redakte edilir. Eksisi: gerçek yetki server'da; neyin çalıştırıldığını proxy denetlemiyor.
+- **C. MCP kullanılmaz,** sandbox'taki araçlarla devam edilir.
 
 ---
 
@@ -211,4 +201,5 @@ Karar gerektiriyor ama seçenekleri dar. Hiçbiri bir senaryoyu tek başına eng
 - **Sandbox'ta `aws eks update-kubeconfig`** (36): denenmedi. Host'ta üretilmiş kubeconfig mount edilince çalışıyor.
 - **Meilisearch hex key kaçağı:** `"key":"<64 hex>"` biçimi. `complete`'te yeniden denenmedi; yakalamak false positive'i artırır.
 - **Eskimiş doküman:** `docs/opencode.md` "Known limits" ve kubectl "Doesn't" maddeleri SigV4, JWT imzalama, exec plugin ve stand-in'ler için eski durumu anlatıyor.
+- **Önbellek dizinlerinde dosya adı uyarısı:** `.gocache` gibi skip listesinde olmayan önbellek dizinleri launch'ta her dosya için bir uyarı basıyor (canlı denemede yüzlerce satır).
 - **macOS'ta iki test:** `fsproj TestRunWatches` (inotify) geçmiyor, `gitexec TestRunCancelledLeavesNoLock` kararsız. Linux'ta ikisi de geçiyor.
