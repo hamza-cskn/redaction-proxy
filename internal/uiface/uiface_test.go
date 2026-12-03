@@ -548,3 +548,18 @@ func TestFalsePositiveExempted(t *testing.T) {
 		t.Fatalf("an exempted value was redacted: %s", last)
 	}
 }
+
+// A known address in clear in what the sandbox showed is a notice, not an
+// alarm: the sandbox may hold the same one by chance.
+func TestClearLowEntropyValueIsANotice(t *testing.T) {
+	r := newRig(t, nil)
+	r.register("10.20.30.40", marker.IP)
+	got := r.events(ev("session.renamed", map[string]any{"sessionID": "s", "title": "ping 10.20.30.40"}))
+	if len(got) != 1 || got[0]["data"].(map[string]any)["title"] != "ping 10.20.30.40" {
+		t.Fatalf("events: %v", got)
+	}
+	evs := r.bus.Recent(0)
+	if len(evs) != 1 || evs[0].Severity != alarm.Notice || evs[0].Kind != "known value in clear in what the sandbox showed" {
+		t.Fatalf("events on the console: %+v", evs)
+	}
+}

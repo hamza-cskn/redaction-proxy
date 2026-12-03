@@ -85,6 +85,10 @@ func bindStandin(w *world, keyID, host string) {
 // mtlsServer requires a client certificate from one of clientCAs and
 // answers with the name in the one it got.
 func (w *world) mtlsServer(clientCAs *x509.CertPool) *upstream {
+	return w.mtlsServerAuth(tls.RequireAndVerifyClientCert, clientCAs)
+}
+
+func (w *world) mtlsServerAuth(auth tls.ClientAuthType, clientCAs *x509.CertPool) *upstream {
 	u := &upstream{}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		u.mu.Lock()
@@ -95,7 +99,7 @@ func (w *world) mtlsServer(clientCAs *x509.CertPool) *upstream {
 	}))
 	srv.TLS = &tls.Config{
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return w.upCA.Leaf(hello.ServerName) },
-		ClientAuth:     tls.RequireAndVerifyClientCert,
+		ClientAuth:     auth,
 		ClientCAs:      clientCAs,
 	}
 	srv.StartTLS()
@@ -251,4 +255,18 @@ func TestClientCertificateWithheld(t *testing.T) {
 			t.Errorf("queued for a server that asked for no certificate: %+v", w.store.Pending())
 		}
 	})
+}
+
+// A server that names no issuer takes any (RFC 8446 4.3.2), as k3s's
+// front listener on 6443 does: it verifies the client certificate itself. Toward
+// the bound host the proxy presents the real certificate.
+func TestClientCertificateServerNamesNoIssuer(t *testing.T) {
+	real := newPKI(t, "kubernetes", "cluster-admin")
+	w, keyID, standin := standinWorld(t, real, nil)
+	bindStandin(w, keyID, "k8s.test")
+	up := w.mtlsServerAuth(tls.RequireAnyClientCert, nil)
+	code, body := status(t, w.as(&standin), endpoint("https", "k8s.test", up, "/api"))
+	if code != 200 || !strings.Contains(body, realUser) {
+		t.Fatalf("got %d %s; want the real certificate upstream", code, body)
+	}
 }

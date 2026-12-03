@@ -552,3 +552,12 @@ func TestRunNestedRepositoryIdentity(t *testing.T) {
 		t.Fatalf("the workspace's commit: %q", got)
 	}
 }
+
+// A command the shim doesn't serve says the directory is a repository all
+// the same, so the agent doesn't take the missing .git for no repository.
+func TestCheckUnknownCommandSaysRepository(t *testing.T) {
+	_, err := Check([]string{"init"})
+	if err == nil || !strings.Contains(err.Error(), "is a git repository") {
+		t.Fatalf("git init: got %v", err)
+	}
+}

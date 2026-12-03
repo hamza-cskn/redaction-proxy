@@ -273,3 +273,27 @@ func TestDeclaredWins(t *testing.T) {
 		t.Errorf("undone: %+v", e)
 	}
 }
+
+// Loopback and unspecified addresses, localhost and Docker's default bridge
+// gateway are no secrets by their nature: every machine has them.
+func TestNonSecret(t *testing.T) {
+	for _, v := range []string{"127.0.0.1", "127.0.0.53", "127.0.0.1/8", "::1", "::1/128", "::1%lo0", "::ffff:127.0.0.1",
+		"0.0.0.0", "0.0.0.0/0", "::", "localhost", "LOCALHOST", "172.17.0.1"} {
+		if !NonSecret(v) {
+			t.Errorf("%q is taken for a secret", v)
+		}
+	}
+	for _, v := range []string{"10.0.0.1", "172.17.0.2", "172.18.0.1", "192.168.1.1", "2001:db8::1", "fe80::1",
+		"localhost.corp", "db.internal", "127.0.0.1:6443", "S3cretPassw0rd!", ""} {
+		if NonSecret(v) {
+			t.Errorf("%q is taken for no secret", v)
+		}
+	}
+	s, err := Open(filepath.Join(t.TempDir(), "store.bin"), key(1), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Exempted("127.0.0.1") || s.Exempted("10.0.0.1") {
+		t.Error("Exempted doesn't follow NonSecret")
+	}
+}

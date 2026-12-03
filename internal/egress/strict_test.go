@@ -177,3 +177,59 @@ func TestStrictAcceptsJSONOnly(t *testing.T) {
 		}
 	}
 }
+
+// A known address or host name in clear is handled like any known value,
+// but the console gets a notice, not an alarm: the sandbox may hold the
+// same one by chance. In a body it goes as its marker, in a trailer the
+// request is refused, in a WebSocket message it goes as its marker.
+func TestStrictClearLowEntropyValueIsANotice(t *testing.T) {
+	w, bus := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
+	o := store.Origin{Source: store.SourceFile, Ref: "kubeconfig"}
+	w.store.Register("10.20.30.40", marker.IP, o)
+	w.store.Register("build.internal", marker.Hostname, o)
+	notices := func(kind string) int {
+		n := 0
+		for _, e := range bus.Recent(0) {
+			if e.Severity == alarm.Notice && e.Kind == kind {
+				n++
+			}
+		}
+		return n
+	}
+	up := w.serve(true, echoHandler)
+	if resp, _, err := w.do("POST", endpoint("https", "a.test", up, "/"), map[string]string{"Content-Type": "text/plain"}, "ping 10.20.30.40 build.internal"); err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Errorf("body: %v %v", resp, err)
+	}
+	if n := notices("known value in clear in a request to a service"); n != 2 {
+		t.Errorf("body: %d notices, want 2", n)
+	}
+
+	pr, pw := io.Pipe()
+	req, _ := http.NewRequest("POST", endpoint("https", "a.test", up, "/"), pr)
+	req.Header.Set("Content-Type", "text/plain")
+	req.Trailer = http.Header{"X-Trailer": nil}
+	go func() {
+		io.WriteString(pw, "body-data")
+		req.Trailer.Set("X-Trailer", "10.20.30.40")
+		pw.Close()
+	}()
+	resp, err := w.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || notices("known value in clear in a request to a service") != 3 {
+		t.Errorf("trailer: status %d, %d notices, want 403 and 3", resp.StatusCode, notices("known value in clear in a request to a service"))
+	}
+
+	ws := w.serveWS("", func(p *wsPeer, r *http.Request) { p.read() })
+	p, _, _ := w.wsDial("ws.test", ws, "/ws", nil)
+	p.send(wsText, "ping 10.20.30.40")
+	p.read()
+	if n := notices("known value in clear in a stream to a service"); n != 1 {
+		t.Errorf("stream: %d notices, want 1", n)
+	}
+	if n := alarms(bus, alarm.Alarm); n != 0 || up.count() != 0 {
+		t.Errorf("%d alarms, %d requests upstream", n, up.count())
+	}
+}

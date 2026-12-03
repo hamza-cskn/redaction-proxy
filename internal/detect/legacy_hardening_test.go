@@ -130,9 +130,9 @@ func TestLegacyHardeningSkipsUnparseableURLs(t *testing.T) {
 func TestLegacyIPv4Text(t *testing.T) {
 	cases := []legacyCase{
 		{name: "private address", input: "10.20.30.40", want: ipM, count: 1},
-		{name: "loopback", input: "127.0.0.1", want: ipM, count: 1},
+		{name: "loopback", input: "127.0.0.1", want: "127.0.0.1", count: 0},
 		{name: "public address", input: "8.8.8.8", want: ipM, count: 1},
-		{name: "zero octets", input: "0.0.0.0", want: ipM, count: 1},
+		{name: "zero octets", input: "0.0.0.0", want: "0.0.0.0", count: 0},
 		{name: "maximum octets", input: "255.255.255.255", want: ipM, count: 1},
 		{name: "octet digit boundaries", input: "9.10.99.100 199.200.249.250", want: ipM + " " + ipM, count: 2},
 		{name: "CIDR", input: "10.20.30.40/24", want: ipM, count: 1, why: "the prefix length is part of the value"},
@@ -247,9 +247,9 @@ func TestLegacyURLSchemesPreserved(t *testing.T) {
 			}
 		}
 	}
-	// D-03: the IPv6 hosts of this legacy sample are masked.
+	// D-03: the IPv6 host of this legacy sample is masked; loopback is not.
 	in := "mongodb://[::1]:${PORT},[::2]:27017/app"
-	if got, _ := legacyRedact(t, fresh(), in); got != "mongodb://["+ipM+"]:${PORT},["+ipM+"]:27017/app" {
+	if got, _ := legacyRedact(t, fresh(), in); got != "mongodb://[::1]:${PORT},["+ipM+"]:27017/app" {
 		t.Errorf("%q → %q", in, got)
 	}
 }

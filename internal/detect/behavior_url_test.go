@@ -436,7 +436,7 @@ func TestBehaviorURLHostPart(t *testing.T) {
 		urlRedact("ipv4 host", u("10.20.30.40"), pw, "10.20.30.40").span(pw, marker.Password).span("10.20.30.40", marker.IP).keeps("postgres://app:", ":5432/app"),
 		urlRedact("public ipv4 host", u("203.0.113.77"), pw, "203.0.113.77").span("203.0.113.77", marker.IP),
 		urlRedact("ipv6 host", u("[2001:db8:85a3::8a2e:370:7334]"), pw, "2001:db8:85a3::8a2e:370:7334").span(pw, marker.Password).span("2001:db8:85a3::8a2e:370:7334", marker.IP).keeps("@[", "]:5432/app"),
-		urlRedact("ipv6 loopback host with empty user", "redis://:"+pw+"@[::1]:6379/0", pw).span(pw, marker.Password).span("::1", marker.IP),
+		urlRedact("ipv6 loopback host with empty user", "redis://:"+pw+"@[::1]:6379/0", pw).span(pw, marker.Password).keeps("@[::1]:6379/0"),
 		urlRedact("internal host", u("db.internal"), pw, "db.internal").span(pw, marker.Password).span("db.internal", marker.Hostname),
 		urlRedact("cluster service host", u("pg.data.svc.cluster.local"), pw, "pg.data.svc.cluster.local").span("pg.data.svc.cluster.local", marker.Hostname),
 		urlRedact("corp host", u("pg01.eu.corp"), pw, "pg01.eu.corp").span("pg01.eu.corp", marker.Hostname),

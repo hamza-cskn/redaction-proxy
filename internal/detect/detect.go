@@ -451,7 +451,13 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 		}
 		out = kept
 	}
-	return out
+	kept := out[:0]
+	for _, f := range out {
+		if !store.NonSecret(text[f.Start:f.End]) {
+			kept = append(kept, f)
+		}
+	}
+	return kept
 }
 
 // clipExempt cuts the exempt spans (registered markers) out of findings:
