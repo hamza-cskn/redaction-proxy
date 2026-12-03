@@ -262,7 +262,7 @@ Olağan dışı kodlamalar ve sızdırma biçimindeki veri.
 - İstek gövdesinde base64 içindeki marker'ı geri koyma. **Yapılıyor**, her zaman onayla, 2 kata kadar.
 - Kubernetes Secret'ta iki kat base64 (`dockerconfigjson`). **Yapılıyor.**
 - DNS adı içinde değer taşıma. **Yapılıyor:** NXDOMAIN + alarm. Hiçbir sorgu dışarı iletilmiyor (`internal/sinkhole`).
-- Sandbox'tan açık gelen bilinen değer. **Yapılıyor:** marker'a çevriliyor + alarm. Binary gövdede ya da header adında ise istek reddediliyor.
+- Sandbox'tan açık gelen bilinen değer. **Yapılıyor:** marker'a çevriliyor + alarm (IP ve hostname için alarm değil notice). Binary gövdede ya da header adında ise istek reddediliyor.
 - Path / query içinde percent-encoded değer, header adı, özel HTTP metodu. **Kısmen:** kayıtlı kaçaklar var (`behavior_audit_request_test.go`).
 - Public'e dönüşebilen host'lar (github, slack, pastebin, s3...): marker yalnızca auth header'da çözülüyor. Webhook path'i onayla çözülüyor (88). **Yapılıyor** (`internal/gateway/policy.go`).
 - `git push` içeriği: push'un eklediği satırlar taranıyor, remote'ta olmayan secret onay bekliyor, marker içeren commit hiç gitmiyor. **Kısmen:** git'in binary saydığı dosyalar taranmıyor. Workspace dışındaki git'in pack'i açılıp taranıyor; repo içindeki gzip dosyası ve thin-pack delta kaçıyor.
