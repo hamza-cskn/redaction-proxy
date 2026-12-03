@@ -5,6 +5,8 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"io"
+	"mime"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -22,9 +25,11 @@ import (
 // way to the sandbox that JSON is redacted as any JSON answer is, a Secret
 // in its manifest as a Secret, and packed again, so helm in the sandbox
 // reads the release (helm get values, helm get manifest, helm upgrade) and
-// sees markers. What helm writes goes on as it is: the proxy doesn't open a
-// release on its way to the API server, so a marker helm packs into one
-// stays a marker there.
+// sees markers. Helm writes back what it read (an upgrade marks the
+// release before it superseded), so a release on its way to the API server
+// is opened too and its markers replaced by their values (helmWrite): the
+// record on the cluster keeps the real values, and a release whose markers
+// can't all be put back isn't written.
 
 const (
 	helmReleaseType = "helm.sh/release.v1"
@@ -48,23 +53,13 @@ func helmSecret(obj jsontree.Object) bool {
 // it is. It reports false for what isn't a release it can read, which is
 // then hidden whole like any Secret's value.
 func (h *handler) helmRelease(value string, o store.Origin) (string, bool, error) {
-	raw, err := base64.StdEncoding.DecodeString(value)
-	if err != nil {
+	raw, zipped, ok := helmUnpack(value)
+	if !ok {
 		return "", false, nil
 	}
-	zipped := len(raw) > 3 && raw[0] == 0x1f && raw[1] == 0x8b && raw[2] == 0x08
-	if zipped {
-		zr, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return "", false, nil
-		}
-		if raw, err = io.ReadAll(io.LimitReader(zr, helmReleaseLimit+1)); err != nil || len(raw) > helmReleaseLimit {
-			return "", false, nil
-		}
-	}
 	doc, err := jsontree.Parse(raw)
-	rel, ok := doc.(jsontree.Object)
-	if err != nil || !ok {
+	rel, isObj := doc.(jsontree.Object)
+	if err != nil || !isObj {
 		return "", false, nil
 	}
 	before, err := jsontree.Encode(rel)
@@ -119,7 +114,8 @@ func (h *handler) helmRelease(value string, o store.Origin) (string, bool, error
 		return value, true, nil
 	}
 	// Helm reads a chart's files as base64: one that became a marker (a
-	// binary file that holds a known value) is the marker in base64.
+	// binary file that holds a known value) is the marker in base64, after
+	// a NUL that tells it from a file whose text is the marker (helmWrite).
 	doc, err = jsontree.Parse([]byte(res.Text))
 	if rel, ok = doc.(jsontree.Object); err != nil || !ok {
 		return "", false, nil
@@ -129,7 +125,7 @@ func (h *handler) helmRelease(value string, o store.Origin) (string, bool, error
 		if _, err := base64.StdEncoding.DecodeString(s); !ok || err == nil {
 			return v, false, nil
 		}
-		return base64.StdEncoding.EncodeToString([]byte(s)), true, nil
+		return base64.StdEncoding.EncodeToString([]byte("\x00" + s)), true, nil
 	})
 	if err != nil {
 		return "", false, err
@@ -137,14 +133,7 @@ func (h *handler) helmRelease(value string, o store.Origin) (string, bool, error
 	if enc, err = jsontree.Encode(rel); err != nil {
 		return "", false, nil
 	}
-	if zipped {
-		var buf bytes.Buffer
-		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
-		zw.Write(enc)
-		zw.Close()
-		enc = buf.Bytes()
-	}
-	return base64.StdEncoding.EncodeToString(enc), true, nil
+	return helmPack(enc, zipped), true, nil
 }
 
 // eachItem replaces every object in v, an array, by f's result.
@@ -244,15 +233,20 @@ var (
 // comment that holds one marker for all of it.
 func (h *handler) helmSecretDoc(doc string, o store.Origin) (string, error) {
 	whole := func() (string, error) {
-		res, err := h.e.cfg.Engine.RedactAs(doc, marker.Token, "kube-secret", o)
+		// "#" and the marker, which stands for the document from the end
+		// of that line on: put back, the document follows a comment.
+		lead, trail, body := "", "", doc
+		if strings.HasPrefix(body, "\n") {
+			lead, body = "\n", body[1:]
+		}
+		if strings.HasSuffix(body, "\n") {
+			trail, body = "\n", body[:len(body)-1]
+		}
+		res, err := h.e.cfg.Engine.RedactAs("\n"+body, marker.Token, "kube-secret", o)
 		if err != nil {
 			return "", err
 		}
-		lead := ""
-		if strings.HasPrefix(doc, "\n") {
-			lead = "\n" // the end of the line that parts the documents
-		}
-		return lead + "# " + res.Text + "\n", nil
+		return lead + "#" + res.Text + trail, nil
 	}
 	lines := strings.SplitAfter(doc, "\n")
 	blank := func(l string) bool {
@@ -308,19 +302,20 @@ func (h *handler) helmSecretDoc(doc string, o store.Origin) (string, error) {
 			for j > i+1 && strings.TrimSpace(lines[j-1]) == "" {
 				j--
 			}
-			value, ok := yamlScalar(e[2], lines[i+1:j], m[1] == "data")
+			entry := strings.Join(lines[i:j], "")
+			vs, ve, ok := yamlValueSpan(entry, len(l), ind+len(e[1])+1, e[2], j > i+1)
 			if !ok {
 				return whole()
 			}
-			entry := strings.Join(lines[i:j], "")
 			i = j
+			value := entry[vs:ve]
 			if value == "" {
 				b.WriteString(entry)
 				continue
 			}
 			encode := false
 			if m[1] == "data" {
-				if dec, err := base64.StdEncoding.DecodeString(value); err == nil && len(dec) > 0 && utf8.Valid(dec) {
+				if dec, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(value), "")); err == nil && len(dec) > 0 && utf8.Valid(dec) {
 					value, encode = string(dec), true
 				}
 			}
@@ -339,10 +334,7 @@ func (h *handler) helmSecretDoc(doc string, o store.Origin) (string, error) {
 			if encode {
 				nv = base64.StdEncoding.EncodeToString([]byte(nv))
 			}
-			b.WriteString(l[:ind] + e[1] + ": " + nv)
-			if strings.HasSuffix(entry, "\n") {
-				b.WriteString("\n")
-			}
+			b.WriteString(entry[:vs] + nv + entry[ve:])
 		}
 	}
 	if kubeIndicated([]byte(rest.String()), true) {
@@ -351,73 +343,41 @@ func (h *handler) helmSecretDoc(doc string, o store.Origin) (string, error) {
 	return b.String(), nil
 }
 
-// yamlScalar returns the scalar that starts with first, what follows a key
-// on its line, and goes on over more, the deeper lines below it; joined,
-// if the value is base64. It reports false for what isn't a scalar it can
-// read (a flow collection, an anchor, an alias, a tag).
-func yamlScalar(first string, more []string, joined bool) (string, bool) {
-	sep := " "
-	if joined {
-		sep = ""
+// yamlValueSpan returns where the value of entry stands in it: entry is
+// the lines of one "key: value" of a block mapping, its first line first
+// long, the key and its colon keyEnd long, with rest after them on that
+// line; more says the value goes on over the lines below. The span is the
+// value as it is written, without the quotes around it or the comment
+// after it, so that the value put back where a marker took its place gives
+// the entry as it was. A value over several lines is all of them from its
+// first character on, indentation and all. It reports false for what isn't
+// a scalar read here (a flow collection, an anchor, an alias, a tag).
+func yamlValueSpan(entry string, first, keyEnd int, rest string, more bool) (int, int, bool) {
+	end := len(strings.TrimRight(entry, "\r\n"))
+	block := rest == "" || yamlBlockRE.MatchString(rest)
+	if !block && strings.ContainsRune("{[&*!|>%@`", rune(rest[0])) {
+		return 0, 0, false
 	}
-	var cont []string
-	for _, l := range more {
-		cont = append(cont, strings.TrimSpace(l))
+	if block {
+		if !more {
+			return end, end, true // nothing
+		}
+		return first + len(entry[first:]) - len(strings.TrimLeft(entry[first:], " ")), end, true
 	}
-	switch {
-	case first == "":
-		// A plain scalar that starts on the next line, or a collection:
-		// hidden as it reads.
-		if joined {
-			return strings.Join(cont, ""), true
-		}
-		return strings.Join(cont, "\n"), true
-	case yamlBlockRE.MatchString(first):
-		if joined {
-			return strings.Join(cont, ""), true
-		}
-		return strings.TrimRight(dedent(more), "\n"), true
-	case strings.ContainsRune("{[&*!|>%@`", rune(first[0])):
-		return "", false
+	start := keyEnd + strings.Index(entry[keyEnd:], rest)
+	if more {
+		return start, end, true
 	}
-	if len(cont) == 0 {
-		if m := yamlDoubleRE.FindStringSubmatch(first); m != nil {
-			if u, err := strconv.Unquote(m[1]); err == nil {
-				return u, true
-			}
-			return m[1][1 : len(m[1])-1], true
-		}
-		if m := yamlSingleRE.FindStringSubmatch(first); m != nil {
-			return strings.ReplaceAll(m[1], "''", "'"), true
-		}
-		if first[0] != '"' && first[0] != '\'' {
-			first = yamlCommentRE.ReplaceAllString(first, "")
-		}
-		return first, true
+	if m := yamlDoubleRE.FindStringSubmatch(rest); m != nil {
+		return start + 1, start + len(m[1]) - 1, true
 	}
-	// A scalar over several lines, plain or quoted: as it reads joined.
-	return strings.Trim(strings.Join(append([]string{first}, cont...), sep), `"'`), true
-}
-
-// dedent returns lines without the indentation they share.
-func dedent(lines []string) string {
-	n := -1
-	for _, l := range lines {
-		if strings.TrimSpace(l) == "" {
-			continue
-		}
-		if ind := len(l) - len(strings.TrimLeft(l, " ")); n < 0 || ind < n {
-			n = ind
-		}
+	if m := yamlSingleRE.FindStringSubmatch(rest); m != nil {
+		return start + 1, start + 1 + len(m[1]), true
 	}
-	var b strings.Builder
-	for _, l := range lines {
-		if len(l) >= n && n > 0 {
-			l = l[n:]
-		}
-		b.WriteString(l)
+	if rest[0] != '"' && rest[0] != '\'' {
+		rest = yamlCommentRE.ReplaceAllString(rest, "")
 	}
-	return b.String()
+	return start, start + len(rest), true
 }
 
 // onlyMarkers reports whether s is registered markers and nothing else but
@@ -435,4 +395,276 @@ func (h *handler) onlyMarkers(s string) bool {
 		last = m.End
 	}
 	return strings.TrimSpace(s[last:]) == ""
+}
+
+// helmUnpack returns the JSON of value, a release as helm encodes it, and
+// whether it was gzipped; false for what isn't a release read here.
+func helmUnpack(value string) (raw []byte, zipped, ok bool) {
+	raw, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		return nil, false, false
+	}
+	if zipped = len(raw) > 3 && raw[0] == 0x1f && raw[1] == 0x8b && raw[2] == 0x08; zipped {
+		zr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, false, false
+		}
+		if raw, err = io.ReadAll(io.LimitReader(zr, helmReleaseLimit+1)); err != nil || len(raw) > helmReleaseLimit {
+			return nil, false, false
+		}
+	}
+	return raw, zipped, true
+}
+
+// helmPack encodes a release's JSON as helm does.
+func helmPack(js []byte, zipped bool) string {
+	if zipped {
+		var buf bytes.Buffer
+		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+		zw.Write(js)
+		zw.Close()
+		js = buf.Bytes()
+	}
+	return base64.StdEncoding.EncodeToString(js)
+}
+
+// helmWrite puts the real values back into the helm release in body, a
+// Secret on its way to a Kubernetes API server, as JSON or as protobuf
+// (helm's own client); the protobuf Secret is then sent on as JSON, on
+// out's headers too. A body that is no release, or a release with nothing
+// to put back, comes back as it is. A value goes back unasked when it is
+// the API server's own (learned from its answers, or bound to it); any
+// other as a marker in a request body does, by the user's approval. A
+// release that would keep a marker isn't written: the request is refused.
+func (h *handler) helmWrite(out *http.Request, body []byte) ([]byte, *blocked) {
+	if !h.kubeAPI() || !bytes.Contains(body, []byte(helmReleaseType)) ||
+		(out.Method != http.MethodPost && out.Method != http.MethodPut && out.Method != http.MethodPatch) {
+		return body, nil
+	}
+	js := body
+	mt, _, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
+	if mt == kubeProtobufType {
+		var err error
+		if js, err = kubeProtoSecretJSON(body); err != nil {
+			return nil, &blocked{reason: "a helm release in a Kubernetes protobuf body this proxy can't read: its markers couldn't be put back"}
+		}
+	}
+	doc, err := jsontree.Parse(js)
+	secret, ok := doc.(jsontree.Object)
+	if err != nil || !ok || !helmSecret(secret) {
+		return body, nil
+	}
+	changed := false
+	var blk *blocked
+	secret, _, _ = eachMember(secret, "data", func(v any) (any, bool, error) {
+		data, ok := v.(jsontree.Object)
+		if !ok {
+			return v, false, nil
+		}
+		return eachMember(data, "release", func(v any) (any, bool, error) {
+			s, _ := v.(string)
+			value, err := base64.StdEncoding.DecodeString(s)
+			if err != nil || blk != nil {
+				return v, false, nil
+			}
+			raw, zipped, ok := helmUnpack(string(value))
+			if !ok {
+				return v, false, nil
+			}
+			var back []byte
+			if back, blk = h.helmPutBackRelease(raw); blk != nil || bytes.Equal(back, raw) {
+				return v, false, nil
+			}
+			changed = true
+			return base64.StdEncoding.EncodeToString([]byte(helmPack(back, zipped))), true, nil
+		})
+	})
+	if blk != nil {
+		return nil, blk
+	}
+	if !changed {
+		return body, nil
+	}
+	enc, err := jsontree.Encode(secret)
+	if err != nil {
+		return nil, &blocked{reason: "the request could not be rewritten"}
+	}
+	if mt == kubeProtobufType {
+		out.Header.Set("Content-Type", "application/json")
+		jsonOnly(out.Header)
+	}
+	return enc, nil
+}
+
+// helmPutBackRelease puts the real values back into raw, a release's JSON
+// as the sandbox has it: where helmRelease left markers, in base64 too. A
+// release with nothing to put back comes back as it is.
+func (h *handler) helmPutBackRelease(raw []byte) ([]byte, *blocked) {
+	doc, err := jsontree.Parse(raw)
+	rel, ok := doc.(jsontree.Object)
+	if err != nil || !ok {
+		return raw, nil
+	}
+	before, err := jsontree.Encode(rel)
+	if err != nil {
+		return raw, nil
+	}
+	// The chart's files as helmRelease read them: whole, whatever their
+	// size; one that was made a marker whole comes back as it was.
+	var blk *blocked
+	rel, _ = helmChartData(rel, func(v any) (any, bool, error) {
+		s, _ := v.(string)
+		dec, err := base64.StdEncoding.DecodeString(s)
+		if err != nil || len(dec) == 0 || blk != nil {
+			return v, false, nil
+		}
+		var back string
+		if dec[0] == 0 {
+			if back, blk = h.helmPutBack(string(dec[1:]), escText, 0); blk != nil || back == string(dec[1:]) {
+				return v, false, nil
+			}
+			back, blk = h.helmPutBack(back, escText, b64Depth)
+			return back, blk == nil, nil
+		}
+		if back, blk = h.helmPutBack(string(dec), escText, b64Depth); blk != nil || back == string(dec) {
+			return v, false, nil
+		}
+		return base64.StdEncoding.EncodeToString([]byte(back)), true, nil
+	})
+	if blk != nil {
+		return nil, blk
+	}
+	// Then every string of the release, as the text it is.
+	out, _ := eachString(rel, func(s string) string {
+		if blk != nil {
+			return s
+		}
+		var back string
+		if back, blk = h.helmPutBack(s, escText, b64Depth); blk != nil {
+			return s
+		}
+		return back
+	})
+	if blk != nil {
+		return nil, blk
+	}
+	enc, err := jsontree.Encode(out)
+	if err != nil {
+		return raw, nil
+	}
+	// What is left would be written to the cluster as a marker: one in a
+	// base64 run too long to read, or not at a place a run starts.
+	if mayHoldB64Marker(string(enc), b64Depth) {
+		return nil, &blocked{reason: "a helm release isn't written with a marker in it, and one in base64 couldn't be put back"}
+	}
+	if bytes.Equal(enc, before) {
+		return raw, nil
+	}
+	return enc, nil
+}
+
+// eachString replaces every string value in v by f's result, and reports
+// whether any changed.
+func eachString(v any, f func(string) string) (any, bool) {
+	switch v := v.(type) {
+	case string:
+		s := f(v)
+		return s, s != v
+	case jsontree.Object:
+		var out jsontree.Object
+		for i, m := range v {
+			if nv, c := eachString(m.Value, f); c {
+				if out == nil {
+					out = append(jsontree.Object(nil), v...)
+				}
+				out[i] = jsontree.Member{Key: m.Key, Value: nv}
+			}
+		}
+		if out != nil {
+			return out, true
+		}
+	case jsontree.Array:
+		var out jsontree.Array
+		for i, it := range v {
+			if nv, c := eachString(it, f); c {
+				if out == nil {
+					out = append(jsontree.Array(nil), v...)
+				}
+				out[i] = nv
+			}
+		}
+		if out != nil {
+			return out, true
+		}
+	}
+	return v, false
+}
+
+// helmPutBack replaces the registered markers and stand-ins in text, part
+// of a release, by their values, written as esc, and those under base64
+// to depth levels of it. Every run is decoded, not only those that may
+// hold a marker: a stand-in has no mark to look for.
+func (h *handler) helmPutBack(text string, esc escaping, depth int) (string, *blocked) {
+	st := h.e.cfg.Store
+	if depth > 0 {
+		var b strings.Builder
+		last := 0
+		whole := standin.FindAll(st, text)
+		for _, r := range detect.B64Runs(text) {
+			inside := false
+			for _, m := range whole {
+				inside = inside || m.Start <= r.Start && r.End <= m.End
+			}
+			if inside || !utf8.Valid(r.Decoded) {
+				continue // a part of a stand-in, put back whole; or no text
+			}
+			in, blk := h.helmPutBack(string(r.Decoded), escText, depth-1)
+			if blk != nil {
+				return "", blk
+			}
+			if in == string(r.Decoded) {
+				continue
+			}
+			b.WriteString(text[last:r.Start])
+			b.WriteString(detect.B64Like(text[r.Start:r.End]).EncodeToString([]byte(in))) // base64 needs no escaping
+			last = r.End
+		}
+		if last > 0 {
+			b.WriteString(text[last:])
+			text = b.String()
+		}
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range standin.FindAll(st, text) {
+		if !st.Registered(m.ID) {
+			continue // marker-shaped text, not a marker
+		}
+		e, ok := st.InScope(m.ID)
+		if !ok || e.Type != m.Type {
+			h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
+			return "", &blocked{reason: "a helm release with a marker not issued in this container"}
+		}
+		// The API server's own value goes back to it unasked.
+		if own := e.Source == store.SourceResponse && e.Ref == h.d.Host || st.BoundHost(e.ID, h.d.Host); !own {
+			v := h.rules.marker(e, h.d.Host, PosBody)
+			h.logDecision("marker in request (helm release)", m.ID, e.Type, PosBody, v)
+			if !v.allow {
+				return "", &blocked{reason: "a helm release isn't written with a marker in it: " + v.reason, queue: v.queue, id: m.ID, pos: PosBody}
+			}
+		}
+		val, ok := escape(e.Value, esc)
+		if !ok {
+			return "", &blocked{reason: "the value can't be placed in this field safely"}
+		}
+		h.resolveSwept(e)
+		b.WriteString(text[last:m.Start])
+		b.WriteString(val)
+		last = m.End
+	}
+	if last == 0 {
+		return text, nil
+	}
+	b.WriteString(text[last:])
+	return b.String(), nil
 }
