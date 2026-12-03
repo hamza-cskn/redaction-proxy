@@ -526,11 +526,15 @@ func TestEndToEnd(t *testing.T) {
 			RW                        bool
 		}
 		json.Unmarshal(out, &mounts)
-		// Docker Desktop names a host path by its real path under /host_mnt.
+		// Docker Desktop names a host path as it was given, or by its real
+		// path under /host_mnt.
 		realState, _ := filepath.EvalSymlinks(state)
 		realWS, _ := filepath.EvalSymlinks(ws)
 		for _, m := range mounts {
 			src := strings.TrimPrefix(m.Source, "/host_mnt")
+			if real, err := filepath.EvalSymlinks(src); err == nil {
+				src = real
+			}
 			// Binds: resolv.conf, and the scrubbed copies of credential
 			// files (the kubeconfig), read-only.
 			copyOf := strings.HasPrefix(src, filepath.Join(realState, "mounts")+"/") && !m.RW
