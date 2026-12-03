@@ -19,6 +19,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 - **Akışlar:** D5. exec ve log redakte; port-forward, gRPC, `kubectl cp` yalnızca `uninspected` host'a.
 - **Helm release'leri:** proxy yazma yolunda gerçek değerleri geri koyuyor, yalnızca geldiği cluster'a (`internal/egress/kubehelm.go`).
 - **Loopback ve herkesin adresleri:** loopback (`127.0.0.0/8`, `::1`), unspecified (`0.0.0.0`, `::`), `localhost` ve Docker'ın varsayılan bridge gateway'i (`172.17.0.1`) sır değil: tespit edilmiyor, store'a girmiyor, stand-in almıyor. Eski store'da kalmış olanı da eşleşmiyor (`store.NonSecret`). 6. başlığın A seçeneğiydi.
+- **Açıkta bilinen değer:** IP ve host adı not (`NOTICE`), diğer türler alarm (`alarm.InClear`). DNS sorgusunda ve gateway'de açıkça geçen bilinen ad yine alarm: model bir stand-in'i "düzeltip" gerçek adı tahmin etmiş olabilir (kullanıcı kararı).
 - **`47be686` commit mesajı:** o commit `complete`'te yok, konu bu hat için geçersiz.
 
 ---
