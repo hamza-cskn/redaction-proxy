@@ -10,6 +10,8 @@ topic; the details are in the linked docs.
   `/workspace/.git`, so tools that read `.git` themselves (libgit2, go-git,
   cargo git dependencies, `.git/HEAD` in build scripts) find no
   repository. Only the `git` command works.
+- **No `.git` doesn't mean no repository.** Ask `git status`, don't look
+  for `.git`. Don't run `git init` in `/workspace`.
 - **Your commits are real.** They land in the user's repository, by the
   user's name and email, with real values where the files hold them.
 - **Remotes are fixed at start.** Name them (`git push origin main`), never

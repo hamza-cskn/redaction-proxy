@@ -276,8 +276,9 @@ sub:
 	name := argv[i]
 	c, ok := commands[name]
 	if !ok {
-		return req, fmt.Errorf("git %s is not available in this sandbox: the proxy runs git, and only commands that "+
-			"need no program and no terminal", name)
+		return req, fmt.Errorf("git %s is not available in this sandbox: this directory is a git repository "+
+			"whose .git stays on the host, where the proxy runs git; only commands that need no program and "+
+			"no terminal are allowed", name)
 	}
 	var opts, rest []string
 	paths := false // after "--"
