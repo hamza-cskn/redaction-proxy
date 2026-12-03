@@ -373,10 +373,16 @@ func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []strin
 	} else {
 		argv = append(argv, "-c", "protocol.allow=never")
 	}
-	if s.cfg.UserName != "" {
+	// The committer is the launch's, except in a repository inside the
+	// workspace whose own configuration names one.
+	root := s.cfg.WorkTree
+	if repo {
+		root = s.repoOf(dir)
+	}
+	if s.cfg.UserName != "" && !s.setsOwn(ctx, root, "user.name") {
 		argv = append(argv, "-c", "user.name="+s.cfg.UserName)
 	}
-	if s.cfg.UserEmail != "" {
+	if s.cfg.UserEmail != "" && !s.setsOwn(ctx, root, "user.email") {
 		argv = append(argv, "-c", "user.email="+s.cfg.UserEmail)
 	}
 	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], args...)...)
@@ -392,6 +398,19 @@ func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []strin
 		// Before the configuration's core.sshCommand and core.gitProxy.
 		"GIT_SSH_COMMAND=false", "GIT_PROXY_COMMAND="}
 	return cmd
+}
+
+// setsOwn reports whether the configuration of root, a repository inside
+// the workspace, sets key itself. It reads .git/config and no other file:
+// the sandbox can't write there.
+func (s *Server) setsOwn(ctx context.Context, root, key string) bool {
+	if root == s.cfg.WorkTree {
+		return false
+	}
+	cmd := exec.CommandContext(ctx, "git", "--git-dir="+filepath.Join(root, ".git"), "config", "--local", "--get", key)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+	out, err := cmd.Output()
+	return err == nil && strings.TrimSpace(string(out)) != ""
 }
 
 // dir is where git runs: the shim's directory, then "-C", both as the
