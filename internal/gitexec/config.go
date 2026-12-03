@@ -32,12 +32,12 @@ import (
 // configuration's own choosing, so no "-c" can turn it off beforehand.
 var programKey = regexp.MustCompile(`^(diff\.external|diff\..+\.(command|textconv)|filter\..+\.(clean|smudge|process)|merge\..+\.driver|hook\..+\.command)$`)
 
-// agentConfig says why the repository's configuration would let the agent
-// run a program in the proxy; "" if it does not. With it, the settings that
+// agentConfig says why the configuration of the repository at repo (repoOf)
+// would let the agent run a program in the proxy; "" if it does not. With it, the settings that
 // say where the remotes are (remoteKey), as "key LF value" joined by NUL.
-func (s *Server) agentConfig(ctx context.Context) (why, remotes string, err error) {
+func (s *Server) agentConfig(ctx context.Context, repo string) (why, remotes string, err error) {
 	// Without the session: its rewrites are settings too.
-	out, err := s.command(context.WithValue(ctx, sessionKey{}, nil), s.cfg.WorkTree, []string{"config", "--list", "--includes", "--show-origin", "-z"}).Output()
+	out, err := s.command(context.WithValue(ctx, sessionKey{}, nil), repo, []string{"config", "--list", "--includes", "--show-origin", "-z"}).Output()
 	if err != nil {
 		return "", "", err
 	}
@@ -49,7 +49,7 @@ func (s *Server) agentConfig(ctx context.Context) (why, remotes string, err erro
 			continue // the proxy's own, from the command line
 		}
 		if !filepath.IsAbs(file) {
-			file = s.cfg.WorkTree + "/" + file
+			file = repo + "/" + file
 		}
 		key, val, _ := strings.Cut(fields[i+1], "\n")
 		if remoteKey.MatchString(key) {
@@ -57,7 +57,7 @@ func (s *Server) agentConfig(ctx context.Context) (why, remotes string, err erro
 		}
 		include := key == "include.path" || strings.HasPrefix(key, "includeif.") && strings.HasSuffix(key, ".path")
 		switch {
-		case s.agentWrites(file):
+		case s.agentWrites(file, repo):
 			return fmt.Sprintf("the repository's configuration includes %s, a file of the workspace", filepath.Base(file)), "", nil
 		case include && !strings.HasPrefix(val, "~"): // "~" is a home directory, and the proxy's git has none
 			if !filepath.IsAbs(val) {
@@ -65,7 +65,7 @@ func (s *Server) agentConfig(ctx context.Context) (why, remotes string, err erro
 				// ".." after symbolic links are followed.
 				val = filepath.Dir(file) + "/" + val
 			}
-			if s.agentWrites(val) {
+			if s.agentWrites(val, repo) {
 				return fmt.Sprintf("the repository's configuration includes %s, a file of the workspace", filepath.Base(val)), "", nil
 			}
 		case programKey.MatchString(key) && val != "":
@@ -76,17 +76,19 @@ func (s *Server) agentConfig(ctx context.Context) (why, remotes string, err erro
 }
 
 // agentWrites reports whether path is, or would be, a file the agent can
-// write: in the working tree and not in its .git. Directories are compared
+// write: in the workspace and not in its .git, nor in the .git of the
+// repository at repo. Directories are compared
 // as files, not by name: a name can differ in case or go through a link.
-func (s *Server) agentWrites(path string) bool {
+func (s *Server) agentWrites(path, repo string) bool {
 	root, err := os.Stat(s.cfg.WorkTree)
 	if err != nil {
 		return true
 	}
 	git, _ := os.Stat(filepath.Join(s.cfg.WorkTree, ".git"))
+	own, _ := os.Stat(filepath.Join(repo, ".git"))
 	for d := physical(path, 0); ; d = filepath.Dir(d) {
 		if fi, err := os.Stat(d); err == nil {
-			if os.SameFile(fi, git) {
+			if os.SameFile(fi, git) || os.SameFile(fi, own) {
 				return false
 			}
 			if os.SameFile(fi, root) {

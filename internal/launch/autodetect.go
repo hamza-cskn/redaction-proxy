@@ -40,6 +40,8 @@ var standardFiles = []struct {
 	{".kube/config", sandboxHome + "/.kube/config", nil},
 	{".npmrc", sandboxHome + "/.npmrc", npmrcHosts},
 	{".netrc", sandboxHome + "/.netrc", netrcHosts},
+	{".git-credentials", sandboxHome + "/.git-credentials", urlHosts}, // git's store helper: one URL a line
+	{".config/git/credentials", sandboxHome + "/.git-credentials", urlHosts},
 	{".docker/config.json", sandboxHome + "/.docker/config.json", dockerHosts},
 	{".aws/credentials", sandboxHome + "/.aws/credentials", awsHosts},
 	{".aws/config", sandboxHome + "/.aws/config", urlHosts},

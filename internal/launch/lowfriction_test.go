@@ -230,6 +230,8 @@ func fakeHome(t *testing.T) string {
 	write(t, home+"/.kube/config", twoClusters)
 	write(t, home+"/.npmrc", "registry=https://npm.corp.example/\n//npm.corp.example/:_authToken="+npmToken+"\n")
 	write(t, home+"/.netrc", "machine git.corp.example login me password hunter2hunter2\nmachine localhost login x password y\n")
+	write(t, home+"/.git-credentials", "https://me:ghp_fakefakefakefakefakefakefakefakefake@github.com\n"+
+		"https://bot:glpat-fakefakefakefakefake@gitlab.corp.example:8443/group\nhttp://x:y@localhost:3000\n")
 	write(t, home+"/.docker/config.json", `{"auths":{"ghcr.io":{"auth":"dXNlcjpwYXNzd29yZA=="},"https://index.docker.io/v1/":{}},"credsStore":"desktop"}`)
 	write(t, home+"/.aws/credentials", "[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\n")
 	write(t, home+"/.aws/config", "[default]\nregion = eu-west-1\nendpoint_url = https://s3.corp.example:9000\n")
@@ -255,6 +257,7 @@ func TestDetect(t *testing.T) {
 		".kube/config -> /home/sandbox/.kube/config":                           {"k8s.dev.example:6443"},
 		".npmrc -> /home/sandbox/.npmrc":                                       {"npm.corp.example"},
 		".netrc -> /home/sandbox/.netrc":                                       {"git.corp.example"},
+		".git-credentials -> /home/sandbox/.git-credentials":                   {"github.com", "gitlab.corp.example:8443"},
 		".docker/config.json -> /home/sandbox/.docker/config.json":             {"ghcr.io"},
 		".aws/credentials -> /home/sandbox/.aws/credentials":                   {"*.amazonaws.com"},
 		".aws/config -> /home/sandbox/.aws/config":                             {"s3.corp.example:9000"},
