@@ -68,3 +68,50 @@ func TestRefreshTokenRotation(t *testing.T) {
 		t.Errorf("want both asked: %+v", ps)
 	}
 }
+
+// A device authorization response (RFC 8628): the device code is the
+// secret the tokens are handed out for, and the sandbox gets a marker; the
+// user code is for the user to type, and stays. The sandbox polls the
+// token endpoint with the marker, and the host that issued the code gets
+// it back unasked; another host does not.
+func TestDeviceCode(t *testing.T) {
+	w := strictKubeWorld(t, nil)
+	code := "dc-" + testkit.Entropy(48, 301)
+	var mu sync.Mutex
+	got := ""
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		r.ParseForm()
+		rw.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/device" {
+			io.WriteString(rw, `{"user_code":"WDJB-MJHT","device_code":"`+code+`","verification_uri":"https://login.test/device","expires_in":900,"interval":5}`)
+			return
+		}
+		got = r.PostForm.Get("device_code")
+		io.WriteString(rw, `{"error":"authorization_pending"}`)
+	})
+	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+	_, body, err := w.do(http.MethodPost, endpoint("https", "login.test", up, "/device"), form, "client_id=app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.AssertNoLeak(t, body, "the device authorization response", code)
+	var dev struct {
+		User   string `json:"user_code"`
+		Device string `json:"device_code"`
+	}
+	if json.Unmarshal([]byte(body), &dev) != nil || dev.User != "WDJB-MJHT" || !strings.HasPrefix(dev.Device, "__redacted_") {
+		t.Fatalf("the sandbox got %s", body)
+	}
+	poll := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "client_id": {"app"}, "device_code": {dev.Device}}.Encode()
+	resp, body, err := w.do(http.MethodPost, endpoint("https", "login.test", up, "/token"), form, poll)
+	if err != nil || resp.StatusCode != 200 || got != code || len(w.store.Pending()) != 0 {
+		t.Fatalf("the poll: %v %s %v, the host got %q, pending %+v", resp, body, err, got, w.store.Pending())
+	}
+	before := up.count()
+	resp, _, err = w.do(http.MethodPost, endpoint("https", "other.test", up, "/token"), form, poll)
+	if err != nil || resp.StatusCode != http.StatusForbidden || up.count() != before || len(w.store.Pending()) != 1 {
+		t.Fatalf("another host: %v %v, pending %+v", resp, err, w.store.Pending())
+	}
+}

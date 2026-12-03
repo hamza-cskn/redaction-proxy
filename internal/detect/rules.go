@@ -138,7 +138,7 @@ func builtinRules() []rule {
 		{name: "sshpass-password", typ: marker.Password, prio: 72, keywords: []string{"sshpass"}, group: 1, check: notPlaceholder,
 			re: re(`\bsshpass\b[^\n|;&]*?\s-p\s*(\S+)`)},
 		{name: "assignment", prio: 60, match: matchAssignment,
-			keywords: []string{"pass", "pwd", "secret", "token", "key", "credential", "auth", "session"},
+			keywords: []string{"pass", "pwd", "secret", "token", "key", "credential", "auth", "session", "device"},
 			re:       assignRE},
 		{name: "xml-element", prio: 60, match: matchXMLElement, keywords: []string{"</"},
 			re: xmlElementRE},
@@ -207,7 +207,7 @@ func hostnameRules(declared []string) []rule {
 var assignRE = re(`(?i)([A-Za-z0-9_.\-]*` + secretKeyWord + `)["']?[ \t]*(?:=>|:=|=|:)[ \t]*(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s"'#;,&]{1,512}))`)
 
 // secretKeyWord is the secret-like word a key name ends in.
-const secretKeyWord = `(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|credentials?|auth|sessionid|session_id|session-id)`
+const secretKeyWord = `(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|credentials?|auth|sessionid|session_id|session-id|device_code|device-code|devicecode)`
 
 // xmlElementRE finds an XML element whose name ends in a secret-like word
 // and whose content is text, maybe in a CDATA section: Maven's settings.xml
@@ -358,6 +358,8 @@ func keyType(key string) (marker.Type, bool) {
 		return marker.Password, true // a lone PWD holding a path is the shell's directory: see keyedValueOK
 	case strings.HasSuffix(last, "token") || last == "auth" || last == "sessionid":
 		return marker.Token, true
+	case last == "devicecode" || last == "code" && prev == "device":
+		return marker.Token, true // OAuth's device code (RFC 8628): whoever polls with it gets the tokens
 	case strings.HasSuffix(last, "privatekey"):
 		return marker.PrivateKey, true
 	case strings.HasSuffix(last, "publickey"):
