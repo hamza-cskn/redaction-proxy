@@ -1,7 +1,7 @@
 """kubectl behind the proxy, against a fake Kubernetes API (k8s.test:6443) and a
 fake chart repository (charts.test). Needs kubectl and helm in KUBECTL_IMAGE
 (default: the opencode image of "make images")."""
-import base64, hashlib, io, os, shutil, sys, tarfile
+import base64, hashlib, io, json, os, shutil, sys, tarfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from live import Live, rnd, run, write
 
@@ -187,6 +187,37 @@ try:
     t.check('helm upgrade reads the release back and upgrades it', rc == 0 and 'has been upgraded' in out, out)
     rc, out = t.sb('helm history web; helm get values web; helm list')
     t.check('helm history, get values and list after the upgrade', rc == 0 and 'superseded' in out and 'mode: faster' in out and 'legacy' in out and S['HELMPASS'] not in out, out)
+
+    # A release installed outside the sandbox, upgraded and rolled back from inside it: helm reads its
+    # records with markers and writes them back, and the cluster's own records keep the real values.
+    def stored(path, release=True):
+        """An object as the fake API holds it (asked from inside its container); a release record unpacked."""
+        code = ('import base64,gzip,json,os,ssl,sys,urllib.request as u\n'
+                'r=u.Request("https://127.0.0.1:6443/api/v1/namespaces/default/"+sys.argv[1],headers={"Authorization":"Bearer "+os.environ["K8S_TOKEN"]})\n'
+                'o=json.load(u.urlopen(r,context=ssl._create_unverified_context()))\n'
+                'print(gzip.decompress(base64.b64decode(base64.b64decode(o["data"]["release"]))).decode() if sys.argv[2]=="1" else json.dumps(o))')
+        r = run('docker', 'exec', t.container('fakekube'), 'python3', '-c', code, path, '1' if release else '0', check=False)
+        return r.stdout + r.stderr
+
+    clean = lambda rel: S['PLANTED'] in rel and '__redacted_' not in rel
+    up = 'cd /workspace && helm upgrade legacy ./chart --reuse-values --set mode=medium'
+    rc, out = t.sb(up)
+    t.check('helm upgrade of the release installed outside the sandbox is refused before the approval of its Secret', rc != 0 and S['PLANTED'] not in out, out)
+    t.check('the approval is queued', t.approve('k8s.test') == 1)
+    v2 = stored('secrets/sh.helm.release.v1.legacy.v2')
+    t.check('the record of the failed attempt holds the real values', '"failed"' in v2 and clean(v2), v2)
+    rc, out = t.sb(up)
+    t.check('helm upgrade of the release installed outside the sandbox after the approval', rc == 0 and 'has been upgraded' in out and S['PLANTED'] not in out, out)
+    v1, v3 = stored('secrets/sh.helm.release.v1.legacy.v1'), stored('secrets/sh.helm.release.v1.legacy.v3')
+    t.check('its first revision, as the cluster holds it, still has the real values',
+            '"superseded"' in v1 and v1.count(S['PLANTED']) == 2 and '__redacted_' not in v1 and '"mode": "slow"' in v1.replace('":"', '": "'), v1)
+    t.check('the new revision holds the real values too', '"deployed"' in v3 and clean(v3) and 'medium' in v3, v3)
+    rc, out = t.sb('helm rollback legacy 1')
+    t.check('helm rollback to the revision installed outside the sandbox', rc == 0 and 'Rollback was a success' in out and S['PLANTED'] not in out, out)
+    v4, db = stored('secrets/sh.helm.release.v1.legacy.v4'), stored('secrets/legacy-db', False)
+    same = lambda k: k in v4 and json.loads(v4)[k] == json.loads(v1)[k]
+    t.check('the rolled-back revision holds the real values, as the first one did', clean(v4) and same('manifest') and same('config'), v4)
+    t.check('the Secret the rollback applied has the real password', S['PLANTED'] in db and '__redacted_' not in db, db)
     sys.exit(t.finish())
 finally:
     t.down()
