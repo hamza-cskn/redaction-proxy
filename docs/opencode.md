@@ -158,9 +158,12 @@ redactproxy launch -mount ~/.kube/ro-config:/home/sandbox/.kube/config
   same goes for a client certificate and its key in one mounted PEM or
   JSON file, which names no server: every host needs an approval.
   Stand-ins are made only for mounted files, never in the workspace.
-- **Works:** `get`, `describe`, `logs`, `auth can-i`, `api-resources`.
-- **Doesn't:** `exec`, `attach`, `port-forward` (connection upgrades
-  aren't passed); a client certificate given by path
+- **Works:** `get`, `describe`, `logs` (also `-f`), `auth can-i`,
+  `api-resources`, and `exec` and `attach`, whose streams go over
+  WebSocket and are redacted as text. `cp` and `port-forward` work only
+  toward hosts in `uninspected`.
+- **Doesn't:** SPDY upgrades are refused; a client
+  certificate given by path
   (`client-certificate:`), encrypted, or in a form other than PEM PKCS#8,
   PKCS#1 or SEC 1 (it stays a marker and the line is left out); exec
   plugins (EKS, GKE, kubelogin).
