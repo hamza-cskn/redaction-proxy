@@ -378,6 +378,15 @@ and two fake services; the unit tests cover the same rules in isolation.
 | 7 | with the proxy stopped the sandbox reaches and reads nothing real | e2e "proxy stopped", "no host path in the sandbox" |
 | 8 | an ordinary session works; the vendor capture holds no planted value | e2e "a scripted coding session" (OpenCode's read, shell and fetch tools, the fetch over HTTPS to a service with a private CA), "the stock TUI works through the UI face"; a session with a real vendor key is manual |
 
+## Platforms
+
+- **Verified:** macOS with Docker Desktop, and Linux with rootful Docker
+  (`make e2e`, `make test-linux`; [network.md](network.md)).
+- **Windows:** only through WSL2 with Docker Desktop, running the Linux
+  binary inside WSL. Documented, not tested. The store key falls back to
+  `~/.redactproxy/store-key` there. Native Windows is not supported.
+- **Rootless Docker and Podman** don't work: the sandbox network is macvlan.
+
 ## Known limits
 
 - **Low-entropy values** can be guessed. Each guess that hits raises an
