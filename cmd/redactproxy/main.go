@@ -22,20 +22,17 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"redactproxy/internal/app"
-	"redactproxy/internal/detect"
 	"redactproxy/internal/firewall"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/gitexec"
 	"redactproxy/internal/netutil"
-	"redactproxy/internal/scrub"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/sshagent"
 	"redactproxy/internal/store"
@@ -68,9 +65,6 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "unpack" {
 		return unpackCmd(args[1:], os.Stdin, os.Stdout)
-	}
-	if len(args) > 0 && args[0] == "scrub" {
-		return scrubCmd(args[1:])
 	}
 	if len(args) > 0 && args[0] == "health" {
 		return healthCmd(args[1:])
@@ -503,102 +497,6 @@ type stringList []string
 
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
-
-// scrubCmd is the pre-session scrub (§9), run by the launcher before the
-// containers start. It writes scrubbed copies under -overlay (workspace/
-// for secret files, mounts/ for credential files to be mounted)
-// and a manifest telling the launcher what to mount where; the values go
-// to the store. Nothing is changed in place (D-33).
-func scrubCmd(args []string) error {
-	fs := flag.NewFlagSet("scrub", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	storePath := fs.String("store", "/var/lib/redactproxy/store.bin", "marker store file")
-	storeKeyFile := fs.String("store-key-file", "", "file holding the store key as 64 hex characters")
-	containerID := fs.String("container-id", "", "launcher-assigned ID of the agent container")
-	workspace := fs.String("workspace", "", "the workspace the agent will see")
-	overlay := fs.String("overlay", "", "directory for the scrubbed copies")
-	envFile := fs.String("env-file", "", "the agent container's environment (NAME=value lines)")
-	envOut := fs.String("env-out", "", "where to write the scrubbed environment")
-	manifest := fs.String("manifest", "", "where to write the manifest (JSON)")
-	var mounts stringList
-	fs.Var(&mounts, "mount", "a credential file to be mounted into the agent container (repeatable)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if *workspace == "" || *overlay == "" || *manifest == "" || (*envFile == "") != (*envOut == "") {
-		return errors.New("scrub: -workspace, -overlay and -manifest are required; -env-file goes with -env-out")
-	}
-	keyHex, err := readSecret(*storeKeyFile, "store-key-file")
-	if err != nil {
-		return err
-	}
-	key, err := hex.DecodeString(keyHex)
-	if err != nil || len(key) != 32 {
-		return errors.New("-store-key-file must hold 64 hex characters")
-	}
-	st, err := store.Open(*storePath, key, *containerID)
-	if err != nil {
-		return err
-	}
-	eng := detect.New(st, detect.Config{})
-	m := struct {
-		Workspace []string          `json:"workspace"`
-		Mounts    map[string]string `json:"mounts"`
-	}{Workspace: []string{}, Mounts: map[string]string{}}
-
-	untracked, err := scrub.Files(*workspace)
-	if err != nil {
-		return err
-	}
-	files, err := scrub.Workspace(*workspace, untracked, eng)
-	if err != nil {
-		return err
-	}
-	if err := scrub.WriteOverlay(filepath.Join(*overlay, "workspace"), files); err != nil {
-		return err
-	}
-	for rel := range files {
-		m.Workspace = append(m.Workspace, rel)
-	}
-	slices.Sort(m.Workspace)
-	for i, src := range mounts {
-		b, err := os.ReadFile(src)
-		if err != nil {
-			return fmt.Errorf("scrub: -mount: %w", err)
-		}
-		s, err := scrub.File("mount:"+src, b, eng)
-		if err != nil {
-			return err
-		}
-		dst := filepath.Join(*overlay, "mounts", strconv.Itoa(i)+"-"+filepath.Base(src))
-		if err := scrub.WriteOverlay(filepath.Dir(dst), map[string][]byte{filepath.Base(dst): s}); err != nil {
-			return err
-		}
-		m.Mounts[src] = dst
-	}
-	if *envFile != "" {
-		b, err := os.ReadFile(*envFile)
-		if err != nil {
-			return fmt.Errorf("scrub: -env-file: %w", err)
-		}
-		lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
-		env, err := scrub.Env(lines, eng)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(*envOut, []byte(strings.Join(env, "\n")+"\n"), 0o600); err != nil {
-			return err
-		}
-	}
-	out, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(*manifest, out, 0o600); err != nil {
-		return err
-	}
-	return st.Flush()
-}
 
 // unpackProcess runs the decoders in a child process (D-48): this binary
 // again, as "redactproxy unpack <kind>", with nothing from this process's
