@@ -151,6 +151,7 @@ try:
     out = script('t86')
     t.check('the device-code login and five refreshes work unattended', out.count('[http-200]') == 7 and not asked('login.microsoftonline.com'), out)
     t.check('the login host got each refresh token in turn', 'REFRESH ok 5' in t.logs('upstream'))
+    t.check('the device code in the sandbox is a marker', 'device code in sandbox: __redacted_' in out, out)
     t.check('the sandbox holds no refresh token in clear', out.count('refresh token in sandbox: __redacted_') == 5, out)
 
     # 40. a mounted service account: the sandbox signs the assertion with a stand-in key, the token endpoint gets the real signature
