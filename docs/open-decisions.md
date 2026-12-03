@@ -18,6 +18,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 - **Kimlik broker'ları:** D4. OAuth form alanları, `aud`'a bağlı JWT, SigV4, service account assertion'ı (`internal/egress`).
 - **Akışlar:** D5. exec ve log redakte; port-forward, gRPC, `kubectl cp` yalnızca `uninspected` host'a.
 - **Helm release'leri:** proxy yazma yolunda gerçek değerleri geri koyuyor, yalnızca geldiği cluster'a (`internal/egress/kubehelm.go`).
+- **Loopback ve herkesin adresleri:** loopback (`127.0.0.0/8`, `::1`), unspecified (`0.0.0.0`, `::`), `localhost` ve Docker'ın varsayılan bridge gateway'i (`172.17.0.1`) sır değil: tespit edilmiyor, store'a girmiyor, stand-in almıyor. Eski store'da kalmış olanı da eşleşmiyor (`store.NonSecret`). 6. başlığın A seçeneğiydi.
 - **`47be686` commit mesajı:** o commit `complete`'te yok, konu bu hat için geçersiz.
 
 ---
@@ -94,12 +95,12 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 
 ## 6. IPv6 stand-in'leri ve loopback
 
-**Şu an:** IPv4 adresi `198.19.0.0/16` içinden stand-in alıyor; sandbox ona bağlanınca gateway gerçek adrese gidiyor. IPv6 adresi `2001:db8::/32` içinden stand-in alıyor ama sandbox'ta IPv6 düşürülüyor, bağlanılamıyor. Loopback (`127.0.0.1`) ve unspecified (`0.0.0.0`) adresleri de diğer adresler gibi tespit edilip stand-in alıyor.
+**Şu an:** IPv4 adresi `198.19.0.0/16` içinden stand-in alıyor; sandbox ona bağlanınca gateway gerçek adrese gidiyor. IPv6 adresi `2001:db8::/32` içinden stand-in alıyor ama sandbox'ta IPv6 düşürülüyor, bağlanılamıyor. Loopback kısmı karara bağlandı ve yapıldı (2026-12-03, yukarıdaki liste): loopback ve unspecified adresler gizlenmiyor. IPv6 kısmı açık.
 
-**Sorun:** IPv6 stand-in'i parse ediliyor ama kullanılamıyor. Loopback stand-in olunca config'teki `127.0.0.1` sandbox'ta başka bir adres gibi görünüyor: yerelde servis kaldırıp ona bağlanan iş (109) şaşıyor; gateway de loopback'i hiçbir zaman aramıyor.
+**Sorun:** IPv6 stand-in'i parse ediliyor ama kullanılamıyor.
 
 **Seçenekler:**
-- **A. Loopback ve unspecified adresleri gizlememek.** Artısı: yerel geliştirme çalışır, sır değil. Eksisi: detector'da bir istisna daha.
+- **A. Loopback ve unspecified adresleri gizlememek.** Yapıldı.
 - **B. IPv6 stand-in'ini IPv4'e yönlendirmek** (sandbox'a IPv6 route'u, gateway'de eşleme). Artısı: IPv6 literal'i kullanan config çalışır. Eksisi: ağ kurulumu ve firewall kuralları iki aileye çıkar; macvlan'da IPv6 Docker Desktop ile Linux arasında farklı.
 - **C. IPv6 adresini IPv4 stand-in'i ile değiştirmek.** Artısı: bağlanılır. Eksisi: adres ailesi değişir, IPv6 bekleyen program (köşeli parantezli URL, `AF_INET6` bind) kırılır.
 - **D. IPv6 olduğu gibi kalsın.** Parse ediliyor, bağlanılmıyor; iç ağda IPv6 literal'i nadir.

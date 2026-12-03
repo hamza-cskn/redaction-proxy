@@ -198,7 +198,7 @@ Proxy'nin işi bozmadan gizlemesi ve yeri gelince geri koyması gereken yüzeyle
 | Yüzey | Bugün ne yapılıyor | Sınır | Senaryolar |
 |---|---|---|---|
 | Domain / hostname | İç adlar (`svc.cluster.local`, `internal`, `corp`...), `-declared-domains` altındaki adlar ve öğrenilen adlar gizleniyor. Stand-in `h<hex>.redacted.test`: hostname gibi parse ediliyor, sinkhole çözüyor, gateway gerçek host'a bağlanıyor. | Public adlar secret sayılmıyor. Bulut adlarının çoğu (RDS, ELB) yakalanmıyor. Açık yazılan bilinen ad reddediliyor. Stand-in'i yalnızca proxy çözüyor: başka bir sunucuya (bastion) verilince çözülmüyor. | 2, 3, 79, 116, 119 |
-| IP | IPv4 stand-in'i `198.19.0.0/16`, IPv6 stand-in'i `2001:db8::/32`. IPv4 stand-in'i parse ediliyor ve bağlanınca gerçek adrese gidiyor. IP literal'leri CIDR kuralıyla allowlist'e giriyor. | IPv6 stand-in'ine bağlanılamıyor (sandbox'ta IPv6 düşürülüyor). Loopback adresi de stand-in alıyor. Açık yazılan bilinen IP reddediliyor. | 2, 3, 117 |
+| IP | IPv4 stand-in'i `198.19.0.0/16`, IPv6 stand-in'i `2001:db8::/32`. IPv4 stand-in'i parse ediliyor ve bağlanınca gerçek adrese gidiyor. IP literal'leri CIDR kuralıyla allowlist'e giriyor. | IPv6 stand-in'ine bağlanılamıyor (sandbox'ta IPv6 düşürülüyor). Loopback ve unspecified adresler, `localhost` ve `172.17.0.1` sır sayılmıyor. Açık yazılan bilinen IP reddediliyor. | 2, 3, 117 |
 | Sunucu CA güveni | Sandbox yalnızca proxy CA'sına güveniyor. Proxy gerçek sunucuyu sistem kökleri + `-upstream-ca-file` + mount'lu kubeconfig'lerin CA'ları ile doğruluyor. | Pin'li istemci `passthrough` + `uninspected` ister, o zaman denetim yok. | 1-14, 54, 79, 116 |
 | Sertifika / public key (veri olarak) | PEM sertifika ve anahtar için stand-in çifti: aynı tipte, parse edilen, birbiriyle eşleşen, proxy CA'sının imzaladığı bir çift. İstek gövdesinde stand-in, onayla gerçek değere dönüyor. | Workspace'teki çift yalnızca veri: güven ve client-cert sunumu yok. Şifreli anahtar, PKCS#12, binary keystore tek marker. Stand-in'in alanları gerçek sertifikanınki değil. | 26, 104, 105 |
 | Private key | Mount'lu dosyadaki anahtar stand-in, gerçeği proxy'de: client sertifikası sunuyor, SigV4 ve service account JWT'si imzalıyor. SSH key'leri ssh-agent üzerinden. Diğer PEM / OpenSSH / PGP blokları marker. | Şifreli SSH key kullanılamıyor. HMAC imzası yok. | 26, 40, 60, 62, 104, 114, 117-120 |
@@ -356,7 +356,7 @@ Senaryoları engelleyen boşluklar. Burada karar verilmiyor, sadece durum yazıy
 - Workspace dışında git ve strict'te binary yanıtlar: 73, 34 (S3 binary indirme).
 - S3 parça parça imzalanan yükleme: 34.
 - SSO `GetRoleCredentials` ve `AssumeRoleWithWebIdentity`: 33-39'un SSO'lu hali, her açılışta onay.
-- IPv6 stand-in'lerine bağlanılamıyor; loopback adresi stand-in alıyor: 2, 109.
+- IPv6 stand-in'lerine bağlanılamıyor: 2.
 - Modele stand-in'lerin ne olduğu söylenmiyor.
 - İç içe repoda commit kimliği: 59, 61.
 - Sandbox'ta docker: 37, 76-78, 112.
