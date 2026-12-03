@@ -27,7 +27,6 @@ var completionFlags = map[string]string{
 	"selftest":   "-allowed-url",
 	"firewall":   "-service -port -dns-port -gateway-port -host-port",
 	"routes":     "-proxy",
-	"scrub":      "-store -store-key-file -container-id -workspace -overlay -env-file -env-out -manifest -mount",
 	"unpack":     "",
 	"health":     "",
 }
