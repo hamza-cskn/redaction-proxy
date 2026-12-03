@@ -463,7 +463,12 @@ func TestEndToEnd(t *testing.T) {
 	extraFile := filepath.Join(root, "e2e.json")
 	// Compose substitutes "$" in every string; the scripts' are literal.
 	os.WriteFile(extraFile, []byte(strings.ReplaceAll(string(extra), "$", "$$")), 0o644)
-	cfg := Config{Workspace: ws, PolicyFile: policy, StateDir: state, ProxyImage: "redactproxy-proxy:latest",
+	// The proxy image "make images" built: another tag with PROXY_IMAGE.
+	proxyImage := os.Getenv("REDACTPROXY_E2E_PROXY_IMAGE")
+	if proxyImage == "" {
+		proxyImage = "redactproxy-proxy:latest"
+	}
+	cfg := Config{Workspace: ws, PolicyFile: policy, StateDir: state, ProxyImage: proxyImage,
 		SandboxBase: "redactproxy-opencode-base:2.2.7", HostPort: freePort(t), Extra: []string{extraFile}, UpstreamCA: upstreamCA,
 		VendorUpstreams: map[string]string{"anthropic": "http://anthropic.test:9999", "claude-agent": "http://anthropic.test:9999"},
 		Mounts:          map[string]string{"/home/sandbox/.kube/config": kubeconfig}}
