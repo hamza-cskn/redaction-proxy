@@ -3,8 +3,9 @@
 # from the Go proxy, all fetched here at build time.
 FROM golang:1.26-bookworm AS pgx
 WORKDIR /src
-COPY tests/pgx/main.go .
-RUN go mod init pgxcheck && go get github.com/jackc/pgx/v5@v5.7.2 && CGO_ENABLED=0 go build -o /pgxcheck .
+# A module of its own, so that the repo's module doesn't take pgx on.
+COPY tests/pgx/ .
+RUN go get github.com/jackc/pgx/v5@v5.7.2 && CGO_ENABLED=0 go build -o /pgxcheck .
 
 FROM python:3.13-slim-bookworm
 COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
