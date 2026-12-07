@@ -1,0 +1,19 @@
+# Sandbox base for the Postgres live test: Docker Official Images only, with
+# psycopg, SQLAlchemy and Alembic from PyPI, node-postgres from npm and pgx
+# from the Go proxy, all fetched here at build time.
+FROM golang:1.26-bookworm AS pgx
+WORKDIR /src
+COPY tests/pgx/main.go .
+RUN go mod init pgxcheck && go get github.com/jackc/pgx/v5@v5.7.2 && CGO_ENABLED=0 go build -o /pgxcheck .
+
+FROM python:3.13-slim-bookworm
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && pip install --no-cache-dir 'psycopg[binary]==3.2.*' 'SQLAlchemy==2.0.*' 'alembic==1.14.*' \
+    && mkdir -p /opt/pgtest && cd /opt/pgtest && npm install --no-audit --no-fund pg@8
+COPY --from=pgx /pgxcheck /usr/local/bin/pgxcheck
+COPY tests/ /opt/pgtest/
+COPY opencode /usr/local/bin/opencode
+RUN chmod 755 /usr/local/bin/opencode
+ENV PYTHONDONTWRITEBYTECODE=1
