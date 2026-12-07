@@ -23,7 +23,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 - **İç içe repoda commit kimliği:** commit o reponun kendi `.git/config`'indeki `user.name` / `user.email` ile, yoksa host'unkiyle atılıyor (`76fd0ef`, `docs/git.md`).
 - **`make e2e` ve k3s imajı:** `rancher/k3s:v1.37.2-k3s1` için tek seferlik izinle koşuldu, 18/18 geçti.
 - **k3s'e client sertifikası:** k3s'in 6443'teki listener'ı CA adı göndermiyor; proxy boş listeyi "her issuer" sayıyor, host bağlaması aynı (`ae87686`).
-- **Veritabanı desteğinin kapsamı:** yalnızca sandbox'taki uygulama için, yalnızca login, her veritabanına özel kod (`docs/database.md`). Henüz yazılmadı.
+- **Veritabanı desteğinin kapsamı:** yalnızca sandbox'taki uygulama için, yalnızca login, fazla soyutlama olmadan (`docs/database.md`). Henüz yazılmadı.
 - **MCP server'ları:** bizim işimiz değil. Veritabanına sorgu atmak isteyen kullanıcıya kendi MCP server'ı önerilir; yazmıyoruz, yönetmiyoruz.
 - **`47be686` commit mesajı:** o commit `complete`'te yok, konu bu hat için geçersiz.
 
