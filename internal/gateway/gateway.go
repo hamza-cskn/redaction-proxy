@@ -3,13 +3,15 @@
 // gateway learns the original destination, maps synthetic addresses back
 // to the name the agent resolved (§3.4), enforces the allowlist on the
 // real destination, and hands HTTP and TLS to the inspector. Other TCP
-// passes through uninspected, as does TLS to pinned hosts (D-44).
+// passes through uninspected, as does TLS to pinned hosts (D-44); a
+// Postgres connection has its login done by the proxy first.
 package gateway
 
 import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -33,6 +35,8 @@ const (
 	KindRaw Kind = iota
 	KindTLS
 	KindHTTP
+	// KindPostgres is raw TCP whose first packet is a Postgres client's.
+	KindPostgres
 )
 
 // Destination is where a connection goes.
@@ -60,9 +64,14 @@ type Config struct {
 	Store   *store.Store
 	// Resolve looks up a real name; Dial connects. Neither is redirected:
 	// the rules match the agent's traffic only (§3.1).
-	Resolve      func(ctx context.Context, host string) ([]netip.Addr, error)
-	Dial         func(ctx context.Context, network, addr string) (net.Conn, error)
-	Inspect      Inspector // nil: HTTP and TLS are refused (fail closed, N4)
+	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
+	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	Inspect Inspector // nil: HTTP and TLS are refused (fail closed, N4)
+	// Postgres handles a Postgres connection, and must close it: one to a
+	// host the policy lets go uninspected, to log in for the sandbox, or,
+	// with refused set, one strict mode refuses, to tell the client why.
+	// Nil: a Postgres connection is raw TCP like any other.
+	Postgres     func(c net.Conn, d Destination, refused string)
 	Pool         netip.Prefix
 	SniffTimeout time.Duration // how long to wait for a client that speaks first
 	Log          *slog.Logger
@@ -144,13 +153,23 @@ func (g *Gateway) handle(c net.Conn) {
 		return
 	}
 	pc, kind := g.sniff(c)
-	if g.cfg.Strict && (kind == KindRaw || g.cfg.Policy.Passthrough(d.Host)) && !g.cfg.Policy.Uninspected(d.Host) {
+	if kind == KindPostgres && g.cfg.Postgres == nil {
+		kind = KindRaw
+	}
+	raw := kind == KindRaw || kind == KindPostgres
+	if g.cfg.Strict && (raw || g.cfg.Policy.Passthrough(d.Host)) && !g.cfg.Policy.Uninspected(d.Host) {
 		g.cfg.Log.Warn("connection blocked", "reason", "uninspected traffic in strict mode", "host_sha256", hashed(d.Host), "port", d.Port)
+		if kind == KindPostgres {
+			g.cfg.Postgres(pc, d, `the policy does not list this host under "uninspected", which a database connection needs`)
+			return
+		}
 		pc.Close()
 		return
 	}
 	switch {
-	case kind == KindRaw, kind == KindTLS && g.cfg.Policy.Passthrough(d.Host):
+	case kind == KindPostgres && g.cfg.Policy.Uninspected(d.Host):
+		g.cfg.Postgres(pc, d, "")
+	case raw, kind == KindTLS && g.cfg.Policy.Passthrough(d.Host):
 		g.tunnel(pc, d)
 	case g.cfg.Inspect == nil:
 		g.cfg.Log.Warn("connection blocked", "reason", "inspection unavailable", "host_sha256", hashed(d.Host), "port", d.Port)
@@ -213,12 +232,36 @@ type prefixConn struct {
 
 func (p *prefixConn) Read(b []byte) (int, error) { return p.r.Read(b) }
 
+func (p *prefixConn) CloseWrite() error {
+	closeWrite(p.Conn)
+	return nil
+}
+
 var httpMethods = [][]byte{[]byte("GET "), []byte("POST "), []byte("PUT "), []byte("HEAD "), []byte("DELETE "),
 	[]byte("PATCH "), []byte("OPTIONS "), []byte("CONNECT "), []byte("TRACE "),
 	[]byte("PRI ")} // HTTP/2 in clear, by prior knowledge
 
+// postgres reports whether b, a connection's first eight bytes, begin a
+// Postgres client's first packet: its length, then the code of a request
+// for TLS or GSSAPI encryption, of a cancel request, or protocol version 3.
+func postgres(b []byte) bool {
+	if len(b) < 8 {
+		return false
+	}
+	n, code := binary.BigEndian.Uint32(b), binary.BigEndian.Uint32(b[4:])
+	switch {
+	case code == 80877103, code == 80877104:
+		return n == 8
+	case code == 80877102:
+		return n >= 16 && n <= 12+256
+	}
+	return code>>16 == 3 && n >= 8 && n <= 10000
+}
+
 // sniff reads the first bytes the client sends. A client that sends
 // nothing in time speaks second (SMTP, MySQL): its connection is raw.
+// Postgres' packets begin with a zero byte of their length, and may hold a
+// space in it: those are read to the eighth byte.
 func (g *Gateway) sniff(c net.Conn) (net.Conn, Kind) {
 	var buf [8]byte
 	n := 0
@@ -227,7 +270,7 @@ func (g *Gateway) sniff(c net.Conn) (net.Conn, Kind) {
 	for n < len(buf) {
 		m, err := c.Read(buf[n:])
 		n += m
-		if err != nil || (n > 0 && buf[0] == 0x16) || bytes.IndexByte(buf[:n], ' ') >= 0 {
+		if err != nil || (n > 0 && buf[0] == 0x16) || (n > 0 && buf[0] != 0 && bytes.IndexByte(buf[:n], ' ') >= 0) {
 			break
 		}
 	}
@@ -236,6 +279,8 @@ func (g *Gateway) sniff(c net.Conn) (net.Conn, Kind) {
 	switch {
 	case n > 0 && buf[0] == 0x16:
 		return pc, KindTLS
+	case postgres(buf[:n]):
+		return pc, KindPostgres
 	case n > 0:
 		for _, m := range httpMethods {
 			if bytes.HasPrefix(buf[:n], m) {
@@ -322,9 +367,5 @@ func (g *Gateway) tunnel(c net.Conn, d Destination) {
 func closeWrite(c net.Conn) {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
 		cw.CloseWrite()
-		return
-	}
-	if pc, ok := c.(*prefixConn); ok {
-		closeWrite(pc.Conn)
 	}
 }
