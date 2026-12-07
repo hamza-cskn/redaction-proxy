@@ -488,6 +488,14 @@ var benignEnv = map[string]bool{
 // kubeconfig's exec plugin is named with, which kubectl must read.
 var kubeAPIVersionRE = re(`^[a-z0-9]+(?:[.-][a-z0-9]+)*/v[0-9]+(?:(?:alpha|beta)[0-9]+)?$`)
 
+// kubeSecretTypes are the built-in types of a Kubernetes Secret: public
+// names under the key "type", which kubectl must read.
+var kubeSecretTypes = map[string]bool{
+	"kubernetes.io/service-account-token": true, "kubernetes.io/dockercfg": true, "kubernetes.io/dockerconfigjson": true,
+	"kubernetes.io/basic-auth": true, "kubernetes.io/ssh-auth": true, "kubernetes.io/tls": true,
+	"bootstrap.kubernetes.io/token": true,
+}
+
 // secretHeavy is the stricter rule set for output of secret-heavy sources
 // (D-72): env-style lines with a secret-like key or a random-looking value,
 // and base64 values in YAML (kubectl get secret -o yaml).
@@ -500,7 +508,8 @@ func secretHeavy(text string) []Finding {
 		// A registered marker is masked with NUL bytes: the value is
 		// judged without it, and the finding is cut around it.
 		bare := unmasked(v)
-		if len(bare) < 4 || isPlaceholder(bare) || benignEnv[strings.ToUpper(key)] || key == "apiVersion" && kubeAPIVersionRE.MatchString(v) {
+		if len(bare) < 4 || isPlaceholder(bare) || benignEnv[strings.ToUpper(key)] || key == "apiVersion" && kubeAPIVersionRE.MatchString(v) ||
+			key == "type" && kubeSecretTypes[v] {
 			continue
 		}
 		t, ok := keyType(key)
