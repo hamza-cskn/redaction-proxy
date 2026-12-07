@@ -482,6 +482,45 @@ func TestBindingsInferred(t *testing.T) {
 	}
 }
 
+// MySQL's forms: URLs as SQLAlchemy, Node and Go's tools write them, and
+// the semicolon string of its .NET and ODBC drivers, whose password may be
+// named Pwd.
+func TestMySQLBindings(t *testing.T) {
+	pw := func(seed uint64) string { return testkit.Entropy(24, seed) }
+	r := newRig(t, false, map[string]string{
+		".env": "DATABASE_URL=mysql://app:" + pw(90) + "@mysql.internal.example:3306/shop\n" +
+			"SQLALCHEMY_DATABASE_URI=mysql+pymysql://app:" + pw(91) + "@alchemy.internal.example/shop?charset=utf8mb4\n" +
+			"MARIA_URL=mariadb://app:" + pw(92) + "@maria.internal.example:3306/shop\n" +
+			"NET=Server=net.internal.example;Port=3306;Database=shop;Uid=app;Pwd=" + pw(93) + ";SslMode=Preferred\n" +
+			"ODBC=Server=odbc.internal.example;UID=app;PWD=" + pw(94) + "\n" +
+			"P1=Server=p1.internal.example;User=app;Pwd=" + pw(95) + "\n" +
+			"P2=server=p2.internal.example;user id=app;pwd=" + pw(97) + ";database=shop\n",
+		"appsettings.json": `{"ConnectionStrings": {"Default": "Server=json.internal.example;User ID=app;Password=` + pw(96) + `;Database=shop",
+   "Other": "Server=j2.internal.example;Uid=app;Pwd=` + pw(98) + `;Database=shop"}}` + "\n",
+	})
+	for _, c := range []struct{ value, host string }{
+		{pw(90), "mysql.internal.example"}, {pw(91), "alchemy.internal.example"}, {pw(92), "maria.internal.example"},
+		{pw(93), "net.internal.example"}, {pw(94), "odbc.internal.example"}, {pw(95), "p1.internal.example"}, {pw(97), "p2.internal.example"},
+		{pw(96), "json.internal.example"}, {pw(98), "j2.internal.example"},
+	} {
+		id := marker.FindAll(r.marker(c.value))[0].ID
+		if !r.st.Bound(id, c.host, "auth") {
+			t.Errorf("the password is not bound to %s", c.host)
+		}
+		if bs := r.st.Bindings(id); len(bs) != 1 {
+			t.Errorf("the password for %s is bound elsewhere too: %+v", c.host, bs)
+		}
+	}
+	// The strings are still ones a driver reads: only the password is a marker.
+	env := r.readProj(".env")
+	for _, want := range []string{";Database=shop;Uid=app;Pwd=__redacted_password_", "ODBC=Server=odbc.internal.example;UID=app;PWD=__redacted_password_"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("the projection lacks %q:\n%s", want, env)
+		}
+	}
+	testkit.AssertNoLeak(t, env+r.readProj("appsettings.json"), "the projection", pw(90), pw(91), pw(92), pw(93), pw(94), pw(95), pw(96), pw(97), pw(98))
+}
+
 // A line the sandbox wrote binds nothing: a value it may hold the marker of
 // is not bound to another host, whoever changes the file afterwards and
 // however often the workspace is projected.
