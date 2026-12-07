@@ -8,11 +8,11 @@ Her satırın sonunda bugünkü durum var. Yüzeyler, optimizasyonlar ve alınm�
 
 Durum 2026-12-03'te `complete` dalı için yeniden çıkarıldı: koddan, unit testlerden ve `tools/live` altındaki canlı kontrollerden. Tek hat var: `complete` = port-sandbox + linux-sandbox'tan ve `archive/mtls-standins`'ten taşınan parçalar (git shim, sertifika/anahtar stand-in'leri, mTLS, keyword connection string'te görünür host) + yeni broker'lar ve akışlar.
 
-[canlı test] işareti, senaryonun `tools/live/*/run.py` içinde bir kontrolü olduğunu gösteriyor. Altı hedefin hepsi 2026-12-03'te geçti (`make live-k8s`, `live-pkg`, `live-misc`, `live-git`, `live-setup`, `live-aws`; 2 KNOWN GAP). Canlı testler gerçek launcher'a, gerçek istemci araçlarına ve sahte (local fake) servislere karşı koşuyor: gerçek cluster ve gerçek bulut hesabı kullanılmıyor. İşaretsiz ✅ satırları unit testlere ve koda dayanıyor. `make e2e` bu dalda koşulmadı.
+[canlı test] işareti, senaryonun `tools/live/*/run.py` içinde bir kontrolü olduğunu gösteriyor. Altı hedefin hepsi 2026-12-03'te geçti (`make live-k8s`, `live-pkg`, `live-misc`, `live-git`, `live-setup`, `live-aws`; 2 KNOWN GAP). Canlı testler gerçek launcher'a, gerçek istemci araçlarına ve sahte (local fake) servislere karşı koşuyor: gerçek cluster ve gerçek bulut hesabı kullanılmıyor. İşaretsiz ✅ satırları unit testlere ve koda dayanıyor. `make e2e` bu dalda koşulmadı. 2026-12-07'de `postgres-login` dalında Postgres login'i eklendi ve yedinci hedef `make live-pg` geçti; o gün yalnızca bu hedef koşuldu.
 
 **Akış:** Sandbox'ta OpenCode sunucusu çalışıyor, TUI host'ta. Sandbox yalnızca marker ve stand-in tutuyor (strict). Workspace bir projeksiyon olarak veriliyor, gerçek workspace sadece proxy'de. Sandbox container'ı dışarıya yalnızca proxy üzerinden çıkıyor. DNS sorguları proxy'deki sinkhole'a gidiyor ve sentetik adres dönüyor. Tüm TCP gateway'e yönleniyor: hedef allowlist'te değilse reddediliyor, TLS ise proxy CA'sı ile açılıyor (MITM), istek ve yanıt egress'te denetleniyor. İstekteki marker, yalnızca değerin bağlı olduğu ya da kullanıcının onayladığı host'a giderken gerçek değere dönüyor. İmza isteyen kimliklerde (AWS SigV4, service account JWT'si, client sertifikası) proxy gerçek anahtarla yeniden imzalıyor. Yanıttaki secret'lar marker'a çevrilip sandbox'a veriliyor. Sandbox'taki git komutları proxy'de, gerçek repoda çalışıyor. LLM sağlayıcısına giden istekte sadece API key marker'ı gerçek key ile değişiyor; sağlayıcı sandbox'ın gördüğünü, yani marker'ları görüyor. Kullanıcı gerçek değerleri yalnızca host'taki TUI'de görüyor. Onaylar oturum sırasında launcher terminalindeki console'dan veriliyor.
 
-**Senaryo durumu (`complete`, 120 senaryo):** 69 ✅ çalışıyor, 19 ⚠️ kısmen, 3 ⚠️ doğrulanmadı, 19 ❌ çalışmıyor, 10 ⏭️ test edilmedi. 58 satırda [canlı test] işareti var; bazılarında kontrol senaryonun yalnızca bir kısmını kapsıyor, satır hangisi olduğunu söylüyor.
+**Senaryo durumu (`complete` + `postgres-login`, 120 senaryo):** 69 ✅ çalışıyor, 23 ⚠️ kısmen, 3 ⚠️ doğrulanmadı, 12 ❌ çalışmıyor, 13 ⏭️ test edilmedi. 62 satırda [canlı test] işareti var; bazılarında kontrol senaryonun yalnızca bir kısmını kapsıyor, satır hangisi olduğunu söylüyor.
 ⏭️ satırları aracın kendisiyle denenmedi: araç imajda yok ya da canlı kontrolü yazılmadı. Çoğunda aynı protokol curl ile deneniyor (stand-in).
 Kubernetes satırları kubeconfig'in verildiğini (açılıştaki soruya evet ya da `-mount`) ve API sunucusunun `allow` listesinde olduğunu varsayıyor. HTTP satırları host'un `allow` listesinde olduğunu varsayıyor.
 
@@ -20,7 +20,7 @@ Kubernetes satırları kubeconfig'in verildiğini (açılıştaki soruya evet ya
 
 **En büyük boşluklar:**
 
-1. **Veritabanı protokolleri** (47-57, 111, 120): postgres, mysql, mssql, mongo, redis ham tünelden geçiyor. Parola olarak marker gidiyor, doğrulama başarısız oluyor. Kapsam dışı bırakıldı (kullanıcı kararı).
+1. **Veritabanı protokolleri** (47-57, 111, 120): Postgres'te login'i proxy yapıyor (54-56, 111; `make live-pg`), sonrası olduğu gibi geçiyor ve sonuçlar gizlenmiyor. mysql, mssql, mongo, redis ham tünelden geçiyor: parola olarak marker gidiyor, doğrulama başarısız oluyor. Agent'ın kendi sorguları kapsam dışı (kullanıcı kararı).
 2. **Sandbox'ta docker yok** (37, 76-78, 112).
 3. **Denetlenemeyen akışlar yalnızca `uninspected` host'a** (17, 18, 94, 95): port-forward, `kubectl cp`, gRPC. O host'ta içerik redakte edilmiyor, yalnızca bilinen değer taranıyor.
 4. **Araç imajda yok** (35, 40-45, 75): eksctl, gcloud, az, terraform, dotnet. Protokolleri curl ile deneniyor; araç `-sandbox-dockerfile` ile ekleniyor.
@@ -89,16 +89,16 @@ Kubernetes satırları kubeconfig'in verildiğini (açılıştaki soruya evet ya
 
 ## Veritabanları
 
-47. PostgreSQL'e bağlanıp sorgu çalıştırma (`psql "postgresql://user:pass@host:5432/db" -c "select ..."`) — ❌ çalışmıyor: ham tünel, marker parola doğrulamadan geçmiyor
-48. Parolayı dosyadan ya da ortam değişkeninden alan psql (`~/.pgpass`, `PGPASSWORD`) — ❌ çalışmıyor: ham tünel, marker parola doğrulamadan geçmiyor
-49. PostgreSQL dump alma ve geri yükleme (`pg_dump`, `pg_restore`) — ❌ çalışmıyor: ham tünel, marker parola doğrulamadan geçmiyor
+47. PostgreSQL'e bağlanıp sorgu çalıştırma (`psql "postgresql://user:pass@host:5432/db" -c "select ..."`) — ⏭️ test edilmedi: psql imajda yok. Login'i artık proxy yapıyor (56); sonuçlar sandbox'a açık gelir, agent'ın sorgusu için önerilen yol kullanıcının kendi MCP server'ı
+48. Parolayı dosyadan ya da ortam değişkeninden alan psql (`~/.pgpass`, `PGPASSWORD`) — ⏭️ test edilmedi: psql imajda yok. Bu biçimler parolayı host'a bağlamıyor, ilk login console'da onay ister
+49. PostgreSQL dump alma ve geri yükleme (`pg_dump`, `pg_restore`) — ⏭️ test edilmedi: araçlar imajda yok. Dump sandbox'a açık gelir
 50. MySQL'e bağlanma (`mysql -h host -u user -p db`) — ❌ çalışmıyor: ham tünel, marker parola doğrulamadan geçmiyor
 51. SQL Server'a bağlanma (`sqlcmd -S host -U sa -P ... -Q "select ..."`) — ❌ çalışmıyor: ham tünel, marker parola doğrulamadan geçmiyor
 52. mongodb'ye bağlanma (`mongosh "mongodb+srv://user:pass@cluster.example.com/db"`) — ❌ çalışmıyor: ham tünel, marker parola; SRV sorgusu da boş dönüyor
 53. Redis'e parolayla bağlanma (`redis-cli -h host -a ... ping`) — ❌ çalışmıyor: ham tünel, marker parola doğrulamadan geçmiyor
-54. TLS isteyen veritabanına bağlanma (`psql "sslmode=verify-full sslrootcert=ca.crt ..."`) — ❌ çalışmıyor: ham tünel, marker parola doğrulamadan geçmiyor
-55. Migration çalıştırma (`dotnet ef database update`, `alembic upgrade head`, `npx prisma migrate deploy`) — ❌ çalışmıyor: ham tünel, marker parola doğrulamadan geçmiyor
-56. Config'deki connection string ile uygulamayı veritabanına bağlama (`appsettings.json`, `DATABASE_URL`) — ❌ çalışmıyor: DB parolası marker, uygulama bağlanamıyor
+54. TLS isteyen veritabanına bağlanma (`psql "sslmode=verify-full sslrootcert=ca.crt ..."`) — ⚠️ kısmen: Postgres'te `sslmode=verify-full` sandbox'ın trust store'u ile çalışıyor (`sslrootcert=system`; psycopg, node-postgres, pgx), sunucuya giden TLS'i proxy doğruluyor [canlı test]. Sunucunun kendi `ca.crt` dosyasıyla olmaz: istemcinin gördüğü sertifika proxy'nin. psql'in kendisi denenmedi
+55. Migration çalıştırma (`dotnet ef database update`, `alembic upgrade head`, `npx prisma migrate deploy`) — ⚠️ kısmen: Postgres'te `alembic upgrade head` ve `downgrade base` çalışıyor [canlı test]. `dotnet ef` ve prisma denenmedi; diğer veritabanları olmaz
+56. Config'deki connection string ile uygulamayı veritabanına bağlama (`appsettings.json`, `DATABASE_URL`) — ⚠️ kısmen: Postgres çalışıyor. Uygulama parolanın yerindeki marker'ı yolluyor, login'i proxy gerçek parolayla yapıyor (host `allow` ve `uninspected` listesinde); psycopg, node-postgres ve pgx bağlanıp yazıp okuyor, başka host'a giden marker onay bekliyor [canlı test]. .NET uygulamasının kendisi denenmedi. Satırlar sandbox'a açık gelir: yalnızca geliştirme ya da test veritabanı. MySQL, SQL Server, MongoDB, Redis olmaz
 57. Cluster içindeki veritabanına port-forward üzerinden bağlanma (`kubectl port-forward svc/postgres 5432:5432`, `psql -h localhost`) — ❌ çalışmıyor: port-forward yalnızca `uninspected` host'a; DB parolası yine marker
 58. Config dosyasındaki connection string'i düzenleme, örneğin host ya da veritabanı adını değiştirme (`appsettings.Production.json`) — ✅ çalışıyor (sunucu, veritabanı ve seçenekler görünür; her parola ayrı marker)
 
@@ -172,9 +172,9 @@ Kubernetes satırları kubeconfig'in verildiğini (açılıştaki soruya evet ya
 ## Uygulamayı build etme, çalıştırma ve test
 
 108. Uygulamayı workspace'te build etme (`go build ./...`, `dotnet build`, `npm run build`, `mvn package`) — ✅ çalışıyor (araç imajda yoksa `-sandbox-dockerfile` ya da `-sandbox-base`)
-109. Uygulamayı `.env` ile yerelde çalıştırıp istek atma (`npm run dev`, `curl localhost:3000`) — ⚠️ kısmen: çalışır; `.env` değerleri marker, DB'ye bağlanamaz
+109. Uygulamayı `.env` ile yerelde çalıştırıp istek atma (`npm run dev`, `curl localhost:3000`) — ⚠️ kısmen: çalışır; `.env` değerleri marker, Postgres dışındaki DB'ye bağlanamaz (56)
 110. Unit testleri çalıştırma (`go test ./...`, `pytest`, `npm test`) — ✅ çalışıyor
-111. Gerçek veritabanına ya da servise giden entegrasyon testlerini çalıştırma (`DATABASE_URL=... pytest tests/integration`) — ❌ çalışmıyor: DB parolası marker; yalnızca HTTP servisleri olur
+111. Gerçek veritabanına ya da servise giden entegrasyon testlerini çalıştırma (`DATABASE_URL=... pytest tests/integration`) — ⚠️ kısmen: HTTP servisleri ve Postgres olur; `.env`'deki `DATABASE_URL` ile psycopg bağlanıp yazıp okuyor [canlı test]. pytest'in kendisi koşulmadı; diğer veritabanları olmaz
 112. Bağımlı servisleri compose ile kaldırıp uygulamayı onlara bağlama (`docker compose up -d`) — ❌ çalışmıyor: sandbox'ta docker daemon ve soket yok
 113. Uygulamanın hata çıktısını ve logunu okuyup hatayı ayıklama (içinde connection string geçen stack trace) — ✅ çalışıyor
 
@@ -215,8 +215,8 @@ Proxy'nin işi bozmadan gizlemesi ve yeri gelince geri koyması gereken yüzeyle
 | İstek gövdesi (JSON / form) | Marker onayla değere dönüyor. Sandbox'tan açık gelen bilinen değer marker'a çevriliyor, alarm veriliyor. | OAuth form alanları dışında gövde için bağlama yok, onay ister. | 84, 85, 97 |
 | Tanımlı parolalar (declared) | Launch, workspace'te `discover`'ın bulduklarını doğrudan şifreli store'a yazıyor. `-declared-file` ve `-kube-context` ile ekleniyor. Tam eşleşmeyle her yerde, kodlanmış halleriyle de yakalanıyor. | 5 karakterden kısa değerler detector'lara bırakılıyor. | 100, 101, 113 |
 | Parola tespiti (tanımsız) | Anahtar adı bağlamı (`password`, `secret`, `token`...), JSON anahtarı, XML element metni, `.netrc`, `.pgpass`, gitleaks kuralları. Yanıtta `sensitive` diye işaretli JSON değerleri (Key Vault, tfstate, Secrets Manager). | Sözlüğün bilmediği değer geçiyor. | 30, 42, 45, 46, 74, 100-102, 106 |
-| Connection string, URL biçimi | Parola marker, URL'in gerisi kullanılabilir kalıyor. | DB protokolünde geri koyma yok. Parolada `@ / # ?` varsa kaçabiliyor. | 47, 52, 56, 58 |
-| Connection string, keyword biçimi (ADO.NET, ODBC, libpq) | Sunucu, veritabanı ve seçenekler görünür; her parola ya da key ayrı marker. | Bağlanılacak yeri söylemeyen çiftler bütün olarak tek marker. DB protokolünde geri koyma yok. | 51, 56, 58, 101 |
+| Connection string, URL biçimi | Parola marker, URL'in gerisi kullanılabilir kalıyor. | DB protokolünde geri koyma yalnızca Postgres login'inde. Parolada `@ / # ?` varsa kaçabiliyor. | 47, 52, 56, 58 |
+| Connection string, keyword biçimi (ADO.NET, ODBC, libpq) | Sunucu, veritabanı ve seçenekler görünür; her parola ya da key ayrı marker. | Bağlanılacak yeri söylemeyen çiftler bütün olarak tek marker. DB protokolünde geri koyma yalnızca Postgres login'inde (`Host=...;Password=...` parolayı host'a bağlıyor). | 51, 56, 58, 101 |
 | Kubernetes Secret (JSON ve protobuf) | `data` değeri marker'ın base64'ü, `stringData` marker. List, tablo, watch ve `last-applied-configuration` dahil. `dockerconfigjson` iki kat çözülüyor. `kubectl create secret`'ın protobuf gövdesi JSON'a çevrilip marker'lar onayla yerine konuyor. | Başka protobuf gövdesinde (ConfigMap) marker reddediliyor, `kubectl apply` deniyor. Secret içeren YAML yanıt kesiliyor (kubectl zaten JSON'a zorlanıyor). | 21-28 |
 | Helm release | `helm.sh/release.v1` Secret'ı okunurken içi açılıp redakte ediliyor. Yazılırken gerçek değerler geri konuyor: yalnızca geldiği cluster'a, kendi değerleri onaysız. | Çözülemeyen marker varsa yazma reddediliyor (403). Başka yerden gelen marker gövde onayı ister. | 29, 31 |
 | Kubernetes akışları | Log bütün metin olarak, `logs -f` satır satır, watch event event redakte ediliyor. `exec` / `attach` WebSocket (v5) üzerinden, metin olarak redakte. | `cp` ve `port-forward` yalnızca `uninspected` host'a. SPDY reddediliyor. | 4-6, 13, 15-18 |
@@ -300,7 +300,7 @@ Alınmış ve kodda duran kararlar.
 | Taranamayan şey strict'te reddediliyor: binary, arşiv, bilinmeyen encoding, SPDY, YAML Secret. | `internal/egress/response.go`, `kube.go`, `upgrade.go`. |
 | Ham TCP ve passthrough TLS yalnızca host bazında açık izinle (`uninspected`). | `gateway.go`. |
 | Oturum kendiliğinden donmuyor. Alarm veriliyor, iş sürüyor. | `internal/alarm`. |
-| Veritabanı wire protokolleri kapsam dışı. | Kullanıcı kararı. `docs/open-decisions.md` madde 1. |
+| Veritabanında yalnızca sandbox'taki uygulamanın login'i yapılıyor, önce Postgres. Sorgular ve sonuçlar denetlenmiyor; agent'ın kendi sorguları kapsam dışı. | Kullanıcı kararı, 2026-12-07. `internal/postgres`. |
 | Yalnızca Docker Official Image'lar çekiliyor. helm, gh ve AWS CLI resmi checksum'larıyla sandbox imajına pinleniyor. | `deploy/opencode.Dockerfile`. |
 | Log'larda değer ve açık ad yok (hash'li host, marker ID). | `gateway.go`, `request.go`; `live-aws` proxy log'unu kontrol ediyor. |
 | Güvenilmeyen içerik (pack, gzip, zip) ayrı bir alt süreçte açılıyor. | `internal/unpack`. |
@@ -351,7 +351,7 @@ Alınmış ve kodda duran kararlar.
 
 Senaryoları engelleyen boşluklar. Burada karar verilmiyor, sadece durum yazıyor. Ayrıntı ve seçenekler `docs/open-decisions.md` içinde, aynı sırayla.
 
-- Veritabanı kimlik doğrulaması: 47-57, 111, 120. Kapsam dışı; login ve sonuç redaksiyonu sonraya bırakıldı.
+- Veritabanı kimlik doğrulaması: 47-57, 111, 120. Postgres login'i yapıldı (54-56, 111); diğer veritabanları ve sonuç redaksiyonu sonraya bırakıldı.
 - Gizli iç host ve ProxyJump: 119.
 - Workspace dışında git ve strict'te binary yanıtlar: 73, 34 (S3 binary indirme).
 - S3 parça parça imzalanan yükleme: 34.
