@@ -5,6 +5,7 @@
 package egress
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -60,6 +61,11 @@ type Config struct {
 	// watches go on event by event; nil names none, so every watch is read
 	// whole like any response.
 	KubeAPI func(host string) bool
+	// Redis handles a connection to a host the policy lets go uninspected
+	// whose TLS, ended here, held a Redis client's command and no HTTP
+	// (rediss://). It owns the connection and must close it. Nil: what is
+	// inside TLS is read as HTTP, whatever it is.
+	Redis func(c net.Conn, d gateway.Destination)
 }
 
 // Egress inspects connections. It is safe for concurrent use.
@@ -144,6 +150,27 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 		tc.SetDeadline(time.Time{})
 		c, scheme = tc, "https"
 		standin = e.standinOf(tc.ConnectionState().PeerCertificates)
+		// A Redis client's TLS begins like any other; what it then says
+		// does not. HTTP begins with a method's letter or, in HTTP/2, a
+		// protocol agreed on in the handshake, which a Redis client does
+		// not offer; a Redis command begins with "*". Only a host the
+		// policy lets go uninspected is looked at so: for every other one
+		// nothing changes.
+		if e.cfg.Redis != nil && tc.ConnectionState().NegotiatedProtocol == "" && e.cfg.Policy.Uninspected(d.Host) {
+			br := bufio.NewReader(tc)
+			tc.SetReadDeadline(time.Now().Add(30 * time.Second)) // as long as a request's header may take
+			first, err := br.Peek(1)
+			if err != nil {
+				return
+			}
+			tc.SetReadDeadline(time.Time{})
+			pc := &peekedConn{Conn: tc, r: br}
+			if first[0] == '*' {
+				e.cfg.Redis(pc, d)
+				return
+			}
+			c = pc
+		}
 	}
 	tr := e.transport(d, standin, false)
 	defer tr.CloseIdleConnections()
@@ -275,6 +302,15 @@ func (e *Egress) dialTLS(ctx context.Context, d gateway.Destination, standin *st
 	}
 	return tc, nil
 }
+
+// peekedConn is a TLS connection whose first bytes were looked at: they
+// are read again from r.
+type peekedConn struct {
+	*tls.Conn
+	r *bufio.Reader
+}
+
+func (p *peekedConn) Read(b []byte) (int, error) { return p.r.Read(b) }
 
 // oneConn is a listener that yields a single connection.
 type oneConn struct {

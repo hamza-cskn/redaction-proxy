@@ -33,6 +33,7 @@ import (
 	"redactproxy/internal/gitexec"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/postgres"
+	"redactproxy/internal/redis"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/sshagent"
 	"redactproxy/internal/standin"
@@ -316,15 +317,18 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 		}
 	}
 	var gw *gateway.Gateway
-	eg := egress.New(egress.Config{Policy: cfg.Policy, CA: authority, Engine: eng, Store: st,
-		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack, Strict: true, Alarms: bus,
-		KubeAPI: func(host string) bool { return slices.Contains(cfg.KubeAPIHosts, strings.ToLower(host)) },
-		Dial:    func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
 	dial := func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }
 	pg := postgres.New(postgres.Config{CA: authority, Engine: eng, Store: st, Dial: dial, UpstreamRoots: cfg.UpstreamRoots,
 		Alarms: bus, Log: cfg.Log})
+	// A Redis client in clear comes from the gateway; one over TLS from
+	// egress, which ends the sandbox's TLS.
+	rd := redis.New(redis.Config{Engine: eng, Store: st, Dial: dial, UpstreamRoots: cfg.UpstreamRoots, Alarms: bus, Log: cfg.Log})
+	eg := egress.New(egress.Config{Policy: cfg.Policy, CA: authority, Engine: eng, Store: st,
+		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack, Strict: true, Alarms: bus,
+		KubeAPI: func(host string) bool { return slices.Contains(cfg.KubeAPIHosts, strings.ToLower(host)) },
+		Dial:    dial, Redis: rd.ServeTLS})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
-		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Postgres: pg.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
+		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Postgres: pg.Serve, Redis: rd.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
 		Never: cfg.Never})
 	return gw, nil
 }

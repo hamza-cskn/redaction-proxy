@@ -13,6 +13,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -35,6 +36,7 @@ type Password struct {
 	Value  string
 	Secret bool   // a value of the store's, put back for a marker
 	ID     string // its marker ID
+	Type   marker.Type
 }
 
 // Refusal is why a password is refused, as the client is told: a fixed
@@ -75,7 +77,7 @@ func (p Passwords) Resolve(sent, host string) (Password, error) {
 		p.Log.Warn(p.Face+" login: marker blocked", "marker_id", e.ID, "type", string(e.Type), "host_sha256", Hashed(host), "approval", true)
 		return Password{}, Refusal("the password's marker is not bound to this host: the login waits for approval on the redactproxy console, then connect again")
 	}
-	return Password{Value: e.Value, Secret: true, ID: e.ID}, nil
+	return Password{Value: e.Value, Secret: true, ID: e.ID, Type: e.Type}, nil
 }
 
 // Hashed is how a host name appears in logs: it may be a secret (an
