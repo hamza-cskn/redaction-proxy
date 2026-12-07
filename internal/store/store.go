@@ -66,6 +66,9 @@ type Entry struct {
 	// its origin is the declaration's, but its type, and so its marker,
 	// stay as they were, so markers already issued stay valid.
 	Declared bool `json:"declared,omitempty"`
+	// Settled: the sandbox may have been given the marker, so a file that
+	// puts the value next to a host may be the sandbox's work (see Settle).
+	Settled bool `json:"settled,omitempty"`
 }
 
 // Marker returns the entry's marker.
@@ -89,6 +92,7 @@ type Store struct {
 	byAlias   map[string]string // alias → marker ID
 	keyPairs  []KeyPair         // signing keys (keypair.go)
 	signed    map[string]string // host → the name a signature for it covers
+	settled   bool              // Settle was called: values are registered settled
 	version   uint64
 	dirty     bool
 }
@@ -433,11 +437,33 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 		ID: id, Type: t, Value: value,
 		Source: o.Source, Ref: o.Ref, Rule: o.Rule, InSandbox: o.InSandbox,
 		Containers: []string{s.container}, Created: time.Now().UTC(), Unmatched: o.Unmatched,
+		Settled: s.settled,
 	}
 	s.byID[id] = e
 	s.version++
 	s.dirty = true
 	return e.Marker(), nil
+}
+
+// Settle marks every value as one the sandbox may hold the marker of, and
+// every value registered from now on. The proxy calls it once the workspace
+// is projected, before the sandbox starts.
+func (s *Store) Settle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settled = true
+	for _, e := range s.byID {
+		if !e.Settled {
+			e.Settled = true
+			s.dirty = true
+		}
+	}
+}
+
+// Settled reports whether value is registered and settled.
+func (s *Store) Settled(value string) bool {
+	e, ok := s.Lookup(s.minter.ID(value))
+	return ok && e.Settled
 }
 
 // Lookup returns the entry for a marker ID, in any container's scope.

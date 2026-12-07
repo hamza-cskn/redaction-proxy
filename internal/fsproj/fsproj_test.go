@@ -3,6 +3,7 @@ package fsproj
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -28,6 +29,8 @@ type rig struct {
 	eng        *detect.Engine
 	bus        *alarm.Bus
 	p          *Projector
+	cfg        Config
+	key        []byte
 }
 
 // newRig projects files into a fresh projection. With git, the workspace is
@@ -75,7 +78,33 @@ func newRig(t *testing.T, git bool, files map[string]string) *rig {
 	if err := r.p.Initial(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	r.cfg, r.key = cfg, key
 	return r
+}
+
+// relaunch opens the store again and projects the workspace afresh. before
+// registers what the launcher does ahead of the proxy.
+func (r *rig) relaunch(before func(*store.Store)) {
+	r.t.Helper()
+	if err := r.st.Flush(); err != nil {
+		r.t.Fatal(err)
+	}
+	var err error
+	if r.st, err = store.Open(filepath.Join(r.cfg.State, "store.bin"), r.key, "rp-test"); err != nil {
+		r.t.Fatal(err)
+	}
+	if before != nil {
+		before(r.st)
+	}
+	r.eng = detect.New(r.st, detect.Config{})
+	r.cfg.Store, r.cfg.Engine = r.st, r.eng
+	if r.p, err = New(r.cfg); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(r.p.Close)
+	if err := r.p.Initial(context.Background()); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func (r *rig) writeReal(f, c string) {
@@ -449,6 +478,80 @@ func TestBindingsInferred(t *testing.T) {
 	}
 }
 
+// A line the sandbox wrote binds nothing: a value it may hold the marker of
+// is not bound to another host, whoever changes the file afterwards and
+// however often the workspace is projected.
+func TestSandboxBindsNothing(t *testing.T) {
+	const other = "db.other.example"
+	for _, c := range []struct {
+		name, file string
+		edit       func(projected, mk string) string
+	}{
+		{"the host of the line", "DATABASE_URL=postgres://app:%s@db.good.example:5432/prod\n",
+			func(p, _ string) string { return strings.Replace(p, "db.good.example", other, 1) }},
+		{"a value without a host", "DB_PASSWORD=%s\n",
+			func(p, mk string) string { return p + "U=postgres://app:" + mk + "@" + other + "/x\n" }},
+		{"a connection string", "DB_PASSWORD=%s\n",
+			func(p, mk string) string { return p + "C=Host=" + other + ";Password=" + mk + "\n" }},
+		{"the value and more", "DB_PASSWORD=%s\n",
+			func(p, mk string) string { return p + "U=postgres://app:" + mk + "Zq7@" + other + "/x\n" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pw := testkit.Entropy(24, 77)
+			r := newRig(t, false, map[string]string{".env": fmt.Sprintf(c.file, pw)})
+			r.sandboxWrite(".env", c.edit(r.readProj(".env"), r.marker(pw)))
+			if real := r.readReal(".env"); !strings.Contains(real, pw) || !strings.Contains(real, other) {
+				t.Fatal("the sandbox's line did not reach the real file")
+			}
+			check := func(when string) {
+				t.Helper()
+				for _, e := range r.st.Entries() {
+					if strings.Contains(e.Value, pw) && r.st.Bound(e.ID, other, "auth") {
+						t.Errorf("%s: bound to the host the sandbox wrote", when)
+					}
+				}
+			}
+			check("after the sandbox's write")
+			r.writeReal(".env", r.readReal(".env")+"X=1\n")
+			r.sync()
+			check("after the user's change")
+			r.relaunch(nil)
+			check("after a new launch")
+			if strings.Contains(c.file, "db.good.example") && !r.st.Bound(marker.FindAll(r.marker(pw))[0].ID, "db.good.example", "auth") {
+				t.Error("the binding to the user's own host is gone")
+			}
+		})
+	}
+}
+
+// What the user wrote binds without a question, as long as the sandbox was
+// never given the value: at the first launch in whatever file it comes
+// first, or registered by the launcher, and later when it is new.
+func TestUserBindsNewValues(t *testing.T) {
+	url := func(pw, host string) string { return "U=postgres://app:" + pw + "@" + host + "/x\n" }
+	bound := func(r *rig, pw, host string) {
+		t.Helper()
+		if !r.st.Bound(marker.FindAll(r.marker(pw))[0].ID, host, "auth") {
+			t.Errorf("not bound to %s", host)
+		}
+	}
+	first, added, found := testkit.Entropy(24, 78), testkit.Entropy(24, 79), testkit.Entropy(24, 80)
+	r := newRig(t, false, map[string]string{"a.env": "DB_PASSWORD=" + first + "\n", "b.env": url(first, "one.example"), "c.env": url(first, "two.example")})
+	bound(r, first, "one.example")
+	bound(r, first, "two.example")
+	r.writeReal("d.env", url(added, "three.example"))
+	r.sync()
+	bound(r, added, "three.example")
+	r.writeReal("e.env", url(found, "four.example"))
+	r.relaunch(func(st *store.Store) {
+		if _, err := st.Register(found, marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	bound(r, found, "four.example")
+	bound(r, first, "one.example")
+}
+
 // A semicolon connection string binds its password to the host it names
 // (Host or Server), quoted as .NET quotes a value or bare.
 func TestConnectionStringBindings(t *testing.T) {
@@ -786,7 +889,7 @@ func TestSigningKeysPaired(t *testing.T) {
 		"      apiVersion: client.authentication.k8s.io/v1beta1\n      args:\n      - --region\n      - eu-west-1\n      - eks\n      - get-token\n" +
 		"      - --cluster-name\n      - prod-cluster\n      command: aws\n"
 	// In the workspace it names nothing: the sandbox writes there.
-	bindCredentials(r.st, r.eng, "deploy/kubeconfig", kc, false)
+	bindCredentials(r.st, r.eng, "deploy/kubeconfig", kc, nil, false)
 	if n, ok := r.st.SignedName("abcd1234.gr7.eu-west-1.eks.amazonaws.com"); ok {
 		t.Fatalf("a workspace kubeconfig named a cluster: %q", n)
 	}
