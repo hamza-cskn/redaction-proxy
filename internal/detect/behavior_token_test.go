@@ -554,7 +554,7 @@ func TestBehaviorTokMangled(t *testing.T) {
 		// A Cyrillic "а" in the middle: both halves are below the minimum.
 		tokRedact("homoglyph inside", gh[:n]+"а"+gh[n+1:], gh[:n], "").gapped(testkit.Leak),
 		tokRedact("one space inside", gh[:n]+" "+gh[n:], gh, "").gapped(testkit.Leak),
-		tokRedact("line break inside", gh[:n]+"\n"+gh[n:], gh, "").gapped(testkit.Leak),
+		tokRedact("line break inside", gh[:n]+"\n"+gh[n:], gh, ""),
 		// Any reversible transformation hides a value from a pattern.
 		tokRedact("reversed", "rev "+string(rev), string(rev), "").gapped(testkit.Leak),
 		tokRedact("base64 of a token", "echo "+base64.StdEncoding.EncodeToString([]byte(gh))+" | base64 -d",

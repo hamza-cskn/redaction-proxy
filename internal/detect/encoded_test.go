@@ -1,9 +1,13 @@
 package detect
 
 import (
+	"crypto/sha1"
 	"encoding/base64"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
@@ -319,6 +323,358 @@ func TestWrappedBase64IsOneValue(t *testing.T) {
 	}
 }
 
+// Base64 folded over lines is judged as the value it is joined, with lines
+// of any width: one marker for it whole, of the type the value on one line
+// gets. Lines under 20 characters, DER under an indented block, base64 in
+// base64, and under the secret-heavy profile base64 data at all, once left
+// every line in clear.
+func TestFoldedBase64Whole(t *testing.T) {
+	_, pkcs8, _, _ := derFixtures(t)
+	key := testkit.PrivateKey("RSA", testkit.Entropy(64, 61)+"\n"+testkit.Entropy(64, 62)+"\n"+testkit.Entropy(40, 63)) + "\n"
+	fold := func(s string, n int, nl string) string {
+		var lines []string
+		for ; len(s) > 0; s = s[min(n, len(s)):] {
+			lines = append(lines, "    "+s[:min(n, len(s))])
+		}
+		return strings.Join(lines, nl)
+	}
+	for _, tc := range []struct {
+		name, enc string
+		width     int
+		nl        string
+		profiles  []Profile
+	}{
+		{"PEM, short lines", b64(key), 16, "\n", []Profile{ProfileDefault, ProfileSecretHeavy}},
+		{"PEM, short lines, CRLF", b64(key), 12, "\r\n", []Profile{ProfileDefault, ProfileSecretHeavy}},
+		{"base64 in base64, short lines", b64(b64(key)), 16, "\n", []Profile{ProfileDefault, ProfileSecretHeavy}},
+		{"DER, indented block", base64.StdEncoding.EncodeToString(pkcs8), 24, "\n", []Profile{ProfileDefault, ProfileSecretHeavy}},
+		{"random data", b64(testkit.Entropy(48, 64)), 60, "\n", []Profile{ProfileSecretHeavy}},
+	} {
+		for _, p := range tc.profiles {
+			eng, _ := newEngine(t, Config{})
+			one, _ := eng.Redact("data:\n  tls.key: "+tc.enc+"\n  other: x\n", p, store.Origin{Source: store.SourceFile})
+			eng, _ = newEngine(t, Config{})
+			text := "data:\n  tls.key: |" + tc.nl + fold(tc.enc, tc.width, tc.nl) + tc.nl + "  other: x" + tc.nl
+			res, err := eng.Redact(text, p, store.Origin{Source: store.SourceFile})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leak := ""
+			for i := 0; i+12 <= len(tc.enc); i += 6 {
+				if strings.Contains(strings.NewReplacer("\r", "", "\n", "", " ", "").Replace(res.Text), tc.enc[i:i+12]) {
+					leak = tc.enc[i : i+12]
+				}
+			}
+			ms, ones := marker.FindAll(res.Text), marker.FindAll(one.Text)
+			if leak != "" || len(ms) != 1 || !strings.Contains(res.Text, "  other: x") || len(ones) != 1 || ms[0].Type != ones[0].Type {
+				t.Errorf("%s, %s: %q left, or not one marker of the type on one line (%s):\n%s", tc.name, p, leak, one.Text, res.Text)
+			}
+		}
+	}
+}
+
+// Folded runs near maxFoldedLen and base64 nested deep are judged within
+// bounds: time, allocation, and heap that the store keeps. A value over
+// maxStoredLen is cut, not stored.
+func TestFoldedBase64Bounded(t *testing.T) {
+	nested := testkit.PrivateKey("RSA", testkit.Entropy(64, 72))
+	for range 8 {
+		nested = b64(nested)
+	}
+	var blocks strings.Builder
+	for k := range 8 {
+		enc := b64(testkit.Entropy(12200, uint64(80+k))) // 16 268 characters joined
+		blocks.WriteString("blob" + fmt.Sprint(k) + ": |\n")
+		for i := 0; i < len(enc); i += 76 {
+			blocks.WriteString("  " + enc[i:min(i+76, len(enc))] + "\n")
+		}
+	}
+	var deep strings.Builder
+	deep.WriteString("data: |\n")
+	for i := 0; i < len(nested); i += 16 {
+		deep.WriteString("  " + nested[i:min(i+16, len(nested))] + "\n")
+	}
+	for _, text := range []string{blocks.String(), deep.String()} {
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			eng, _ := newEngine(t, Config{})
+			var m0, m1 runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&m0)
+			start := time.Now()
+			if _, err := eng.Redact(text, p, store.Origin{Source: store.SourceFile}); err != nil {
+				t.Fatal(err)
+			}
+			took := time.Since(start)
+			runtime.GC()
+			runtime.ReadMemStats(&m1)
+			if a, h := m1.TotalAlloc-m0.TotalAlloc, int64(m1.HeapAlloc)-int64(m0.HeapAlloc); a > 256<<20 || h > 128<<20 || took > 5*time.Second {
+				t.Errorf("%s, %d bytes: %d MiB allocated, %d MiB kept, %v", p, len(text), a>>20, h>>20, took)
+			}
+			runtime.KeepAlive(eng)
+		}
+	}
+	// By any route: a value over maxStoredLen is cut, and the store gets
+	// nothing it would match again.
+	eng, st := newEngine(t, Config{})
+	big := testkit.Entropy(17000, 79)
+	for _, r := range []func() (Result, error){
+		func() (Result, error) { return eng.RedactAs(big, marker.Token, "test", store.Origin{}) },
+		func() (Result, error) { return eng.Redact("password="+big+"\n", ProfileSecretHeavy, store.Origin{}) },
+	} {
+		res, err := r()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, cutText) || strings.Contains(res.Text, big[:20]) || len(marker.FindAll(res.Text)) != 0 {
+			t.Errorf("not cut: %.80q", res.Text)
+		}
+	}
+	if st.Version() != 0 && len(eng.KnownHits(big)) > 0 {
+		t.Errorf("a cut value is known")
+	}
+}
+
+// Text that was cut is no value: redacted again, under a secret's key or
+// as one, it stays as it is, and the store learns nothing.
+func TestCutTextNotRedactedAgain(t *testing.T) {
+	eng, st := newEngine(t, Config{})
+	o := store.Origin{Source: store.SourceFile}
+	res, err := eng.Redact("password="+testkit.Entropy(17000, 96)+"\n", ProfileSecretHeavy, o)
+	if err != nil || res.Text != "password="+cutText+"\n" {
+		t.Fatalf("%.80q %v", res.Text, err)
+	}
+	v := st.Version()
+	for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+		for _, text := range []string{res.Text, "password: " + cutText + "\n", `{"password":"` + cutText + `"}`,
+			"Authorization: Bearer " + cutText, "token=" + cutText + "\n", `{"auths":{"r.example":{"auth":"` + cutText + `"}}}`} {
+			if again, err := eng.Redact(text, p, o); err != nil || again.Text != text {
+				t.Errorf("%s: %q redacted again: %q", p, text, again.Text)
+			}
+		}
+		if again, err := eng.RedactField("password", cutText, p, o); err != nil || again.Text != cutText {
+			t.Errorf("%s: RedactField: %q", p, again.Text)
+		}
+	}
+	// Nor by a route that takes a value whole (a cookie, a Secret's data),
+	// nor cut short.
+	for _, f := range []func() (Result, error){
+		func() (Result, error) { return eng.RedactAs(cutText, marker.Token, "cookie", o) },
+		func() (Result, error) { return eng.Redact("password: __redacted_cut_\n", ProfileSecretHeavy, o) },
+		func() (Result, error) { return eng.Redact("password: _redacted_cut__\n", ProfileDefault, o) },
+		func() (Result, error) { return eng.RedactField("password", "x__redacted_cut", ProfileDefault, o) },
+	} {
+		if res, err := f(); err != nil || testkit.Markers(res.Text) != 0 {
+			t.Errorf("%q %v", res.Text, err)
+		}
+	}
+	if st.Version() != v || len(eng.KnownHits(cutText)) > 0 {
+		t.Errorf("the store learned the cut text")
+	}
+}
+
+// Columns of hashes, ids, words or bases, and base64 of binary (a public
+// key block, an attachment), are no value under maxFoldedLen joined: they
+// stay as they are. Past it they are cut whole, as any folded run is: no
+// guessing at what a large run holds.
+func TestFoldedColumns(t *testing.T) {
+	col := func(n int, f func(i int) string) string {
+		var b strings.Builder
+		for i := range n {
+			b.WriteString(f(i) + "\n")
+		}
+		return b.String()
+	}
+	wrap := func(s string) string {
+		var b strings.Builder
+		for i := 0; i < len(s); i += 64 {
+			b.WriteString(s[i:min(i+64, len(s))] + "\n")
+		}
+		return b.String()
+	}
+	bin := func(n int, seed uint64) string {
+		b := []byte(testkit.Entropy(n, seed))
+		for i := range b {
+			b[i] ^= byte(i * 7)
+		}
+		return base64.StdEncoding.EncodeToString(b)
+	}
+	letters := func(i, n int) string {
+		w := make([]byte, n)
+		for k := range w {
+			w[k] = byte('a' + (i*7+k*13+i/26)%26)
+		}
+		return string(w)
+	}
+	inputs := func(scale int) map[string]string {
+		return map[string]string{
+			"sha1 lines": col(150*scale, func(i int) string { return fmt.Sprintf("%x", sha1.Sum([]byte(fmt.Sprint(i)))) }),
+			"words":      col(1000*scale, func(i int) string { return letters(i, 5) }),
+			"ids":        col(750*scale, func(i int) string { return fmt.Sprintf("%08d", 10000000+i*7919%89999999) }),
+			"zip codes":  col(1000*scale, func(i int) string { return fmt.Sprintf("%05d", 10000+i*37%89999) }),
+			"DNA": col(100*scale, func(i int) string {
+				return "G" + strings.Map(func(r rune) rune { return rune("ACGT"[int(r)%4]) }, testkit.Entropy(59, uint64(i)))
+			}),
+			"PGP key body": "Version: x\n\n" + wrap(bin(3750*scale, 97)) + "=abcd\n",
+			"attachment":   "Content-Transfer-Encoding: base64\n\n" + wrap(bin(4500*scale, 98)) + "\n--boundary--\n",
+		}
+	}
+	for name, text := range inputs(2) { // 10 to 12 KiB joined
+		eng, _ := newEngine(t, Config{})
+		if res, err := eng.Redact(text, ProfileDefault, store.Origin{Source: store.SourceFile}); err != nil || res.Text != text {
+			t.Errorf("%s changed: %d cuts, %d markers (%v)", name, strings.Count(res.Text, cutText), testkit.Markers(res.Text), err)
+		}
+	}
+	for name, text := range inputs(4) { // 20 to 24 KiB joined
+		eng, _ := newEngine(t, Config{})
+		res, err := eng.Redact(text, ProfileDefault, store.Origin{Source: store.SourceFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(res.Text, cutText); n != 1 || len(res.Text) > len(text)/10 {
+			t.Errorf("%s: %d cuts, %d of %d bytes left", name, n, len(res.Text), len(text))
+		}
+	}
+}
+
+// A folded run is one value from its first line to its last: one marker,
+// or one cut when it is past maxFoldedLen or the scan's budget. A run
+// past the bound was once read line by line, every line in clear, and one
+// judged without its last line left that line.
+func TestFoldedRunWholeOrCut(t *testing.T) {
+	for _, n := range []int{16356, 16416, 16676, 53460} {
+		var env strings.Builder
+		for k := 0; env.Len() < n*3/4-60; k++ {
+			env.WriteString("TOKEN_" + fmt.Sprint(k) + "=" + testkit.GitHub(uint64(1000*n+k)) + "\n")
+		}
+		env.WriteString(strings.Repeat("#", n*3/4-env.Len()))
+		enc := b64(env.String())
+		var lines []string
+		for i := 0; i < len(enc); i += 76 {
+			lines = append(lines, enc[i:min(i+76, len(enc))])
+		}
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			eng, _ := newEngine(t, Config{})
+			res, err := eng.Redact("$ base64 -w76 .env\n"+strings.Join(lines, "\n")+"\n$ done\n", p, store.Origin{Source: store.SourceFile})
+			if err != nil {
+				t.Fatal(err)
+			}
+			left := 0
+			for _, l := range lines {
+				if strings.Contains(res.Text, l) {
+					left++
+				}
+			}
+			if left > 0 || !strings.HasPrefix(res.Text, "$ base64 -w76 .env\n") || !strings.HasSuffix(res.Text, "\n$ done\n") {
+				t.Errorf("%d joined, %s: %d of %d lines left: %.300q", len(enc), p, left, len(lines), res.Text)
+			}
+		}
+	}
+}
+
+// A folded run past maxFoldedLen is cut whole in every profile, whatever
+// its head decodes to, and across wrappedB64's 64 KiB chunks: no chunk
+// boundary leaves a tail in clear.
+func TestFoldedLargeRunCutWhole(t *testing.T) {
+	var env strings.Builder
+	for k := 0; env.Len() < 70000; k++ {
+		env.WriteString("TOKEN_" + fmt.Sprint(k) + "=" + testkit.GitHub(uint64(5000+k)) + "\n")
+	}
+	for name, raw := range map[string]string{
+		"env":                    env.String(),
+		"env after random bytes": string(func() []byte { b := []byte(testkit.Entropy(800, 7)); b[0], b[9] = 0xff, 0xfe; return b }()) + env.String(),
+		"env after NULs":         strings.Repeat("\x00", 900) + env.String(),
+	} {
+		enc := base64.StdEncoding.EncodeToString([]byte(raw))
+		var lines []string
+		for i := 0; i < len(enc); i += 70 {
+			lines = append(lines, enc[i:min(i+70, len(enc))])
+		}
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			eng, _ := newEngine(t, Config{})
+			res, err := eng.Redact("$ base64 -w70 .env\n"+strings.Join(lines, "\n")+"\n$ done\n", p, store.Origin{Source: store.SourceFile})
+			if err != nil {
+				t.Fatal(err)
+			}
+			left := 0
+			for _, l := range lines {
+				if strings.Contains(res.Text, l) {
+					left++
+				}
+			}
+			if left > 0 || !strings.HasSuffix(res.Text, "\n$ done\n") {
+				t.Errorf("%s, %s: %d of %d lines left", name, p, left, len(lines))
+			}
+		}
+	}
+}
+
+// Folded runs judged and found nothing in (binary) are charged to the
+// scan's decode budget once, and a value past the budget is cut, never let
+// by: the notes after them are redacted. Charged twice, the runs used the
+// budget up and the notes went in clear.
+func TestFoldedBudgetNotStarved(t *testing.T) {
+	var b strings.Builder
+	for k := range 100 {
+		enc := base64.StdEncoding.EncodeToString([]byte(testkit.Entropy(12000, uint64(200+k))))
+		bin := base64.StdEncoding.EncodeToString(append([]byte{0, 1, 2, 0xff}, enc[:8996]...))
+		b.WriteString("blob:\n")
+		for i := 0; i < len(bin); i += 76 {
+			b.WriteString(bin[i:min(i+76, len(bin))] + "\n")
+		}
+		if k == 39 || k == 99 {
+			for i := range 3 {
+				b.WriteString("note " + b64("first "+testkit.GitHub(uint64(300+k+i))) + " end\n")
+			}
+		}
+	}
+	eng, _ := newEngine(t, Config{})
+	res, err := eng.Redact(b.String(), ProfileDefault, store.Origin{Source: store.SourceFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []int{39, 99} {
+		for i := range 3 {
+			if note := b64("first " + testkit.GitHub(uint64(300+k+i))); strings.Contains(res.Text, note) {
+				t.Errorf("note %d after block %d left in clear", i, k)
+			}
+		}
+	}
+}
+
+// A first line under 20 characters after what opens a value ("- ",
+// <cert>, key: ") starts the run; a run that a quote or a tag closes ends
+// with that line. Those lines were left in clear.
+func TestFoldedShortFirstLine(t *testing.T) {
+	key := testkit.PrivateKey("RSA", testkit.Entropy(64, 91)+"\n"+testkit.Entropy(64, 92)+"\n"+testkit.Entropy(40, 93)) + "\n"
+	enc := b64(key)
+	var lines []string
+	for i := 0; i < len(enc); i += 16 {
+		lines = append(lines, enc[i:min(i+16, len(enc))])
+	}
+	for name, text := range map[string]string{
+		"list item": "keys:\n- " + strings.Join(lines, "\n  ") + "\nother: x\n",
+		"element":   "<cert>" + strings.Join(lines, "\n") + "</cert>\nother: x\n",
+		"quoted":    "key: \"" + strings.Join(lines, "\n  ") + "\"\nother: x\n",
+	} {
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			eng, _ := newEngine(t, Config{})
+			res, err := eng.Redact(text, p, store.Origin{Source: store.SourceFile})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range lines {
+				if strings.Contains(res.Text, l) {
+					t.Errorf("%s, %s: %q left: %q", name, p, l, res.Text)
+					break
+				}
+			}
+			if !strings.Contains(res.Text, "other: x") {
+				t.Errorf("%s, %s: %q", name, p, res.Text)
+			}
+		}
+	}
+}
+
 // A base64 value that holds text (a kubeconfig in an API's answer) stays
 // base64: what decodes it reads the text with the secret as a marker, and
 // redacting the result again changes nothing.
@@ -366,6 +722,48 @@ func TestRedactEncodedText(t *testing.T) {
 	}
 }
 
+// A Basic credential in base64 in an answer (docker's auth, npm's _auth)
+// is one marker for the real value whole: not encoded again around its
+// password's marker, and not a marker of that.
+func TestRedactEncodedBasicWhole(t *testing.T) {
+	eng, st := newEngine(t, Config{})
+	o := store.Origin{Source: store.SourceResponse}
+	// echo deploy:… | base64 holds a line break too.
+	for _, run := range []string{b64("deploy:" + testkit.GitHub(41)), b64("deploy:" + testkit.GitHub(42) + "\n")} {
+		for _, body := range []string{`{"auths":{"registry.example":{"auth":"` + run + `"}}}`, "_auth=" + run + "\n", "Authorization: Basic " + run} {
+			res, err := eng.RedactEncoded(body, ProfileDefault, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ms := marker.FindAll(res.Text)
+			if len(ms) != 1 {
+				t.Fatalf("%q: want one marker", res.Text)
+			}
+			if en, _ := st.Lookup(ms[0].ID); en.Value != run {
+				t.Errorf("%q: the marker holds %q, want the credential whole", res.Text, en.Value)
+			}
+			if again, _ := eng.RedactEncoded(res.Text, ProfileDefault, o); again.Text != res.Text {
+				t.Errorf("redacted again: %q", again.Text)
+			}
+		}
+	}
+}
+
+// A URL in base64 is no Basic credential: it is redacted inside and stays
+// base64, its password a marker, as before.
+func TestRedactEncodedURLNotBasic(t *testing.T) {
+	eng, _ := newEngine(t, Config{})
+	pw := testkit.Entropy(24, 43)
+	res, err := eng.RedactEncoded("DATABASE_URL: "+b64("postgres://app:"+pw+"@db.example:5432/shop")+"\n", ProfileDefault, store.Origin{Source: store.SourceResponse})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(strings.TrimPrefix(res.Text, "DATABASE_URL: ")))
+	if err != nil || !strings.HasPrefix(string(dec), "postgres://app:__redacted_") || !strings.HasSuffix(string(dec), "@db.example:5432/shop") {
+		t.Errorf("want the URL in base64 with its password a marker: %q (%q)", res.Text, dec)
+	}
+}
+
 // What can't be redacted as text stays one marker: base64 of anything but
 // text, a run that is a known value itself, and a value wrapped over lines,
 // which is one value only when its lines are joined.
@@ -395,6 +793,136 @@ func TestRedactEncodedKeepsWhole(t *testing.T) {
 		got := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(res.Text, "blob: "), "|\n"))
 		if m := marker.FindAll(got); len(m) != 1 || m[0].Start != 0 || m[0].End != len(got) {
 			t.Errorf("%s: %q, want one marker for the whole value", name, got)
+		}
+	}
+}
+
+// A folded run is one value: when any of its lines holds one (a line of
+// an .env base64'd behind a binary header, which the joined run doesn't
+// decode as text), the whole run is one marker, or one cut past the
+// store, never markers per line with lines in clear between them.
+func TestFoldedRunOneValueBehindBinary(t *testing.T) {
+	hdr := make([]byte, 512)
+	copy(hdr, ".env")
+	copy(hdr[100:], "0000644\x000001750\x00")
+	copy(hdr[257:], "ustar\x0000")
+	for _, size := range []int{2500, 6000} {
+		var env strings.Builder
+		for k := 0; env.Len() < size; k++ {
+			env.WriteString("TOKEN_" + fmt.Sprint(k) + "=" + testkit.GitHub(uint64(5000+k)) + "\n")
+		}
+		for name, head := range map[string]string{"tar header": string(hdr), "random bytes": testkit.Entropy(100, 7) + "\xff\xfe"} {
+			enc := base64.StdEncoding.EncodeToString([]byte(head + env.String()))
+			var lines []string
+			for i := 0; i < len(enc); i += 76 {
+				lines = append(lines, enc[i:min(i+76, len(enc))])
+			}
+			for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+				eng, _ := newEngine(t, Config{})
+				res, err := eng.Redact("$ base64 x\n"+strings.Join(lines, "\n")+"\n$ done\n", p, store.Origin{Source: store.SourceFile})
+				if err != nil {
+					t.Fatal(err)
+				}
+				mid, ok := strings.CutPrefix(res.Text, "$ base64 x\n")
+				mid, ok2 := strings.CutSuffix(mid, "\n$ done\n")
+				if !ok || !ok2 || mid != cutText && (testkit.Markers(mid) != 1 || !marker.Pattern.MatchString(mid) || len(marker.Pattern.FindString(mid)) != len(mid)) {
+					t.Errorf("%d, %s, %s: not one value: %.300q", size, name, p, res.Text)
+				}
+			}
+		}
+	}
+}
+
+// A block is cut or marked whole, whatever its length, padding or last
+// line: unpadded runs of any size, and a long run with a short line and a
+// word after it.
+func TestFoldedAnyLength(t *testing.T) {
+	var env strings.Builder
+	for k := 0; env.Len() < 60000; k++ {
+		env.WriteString("TOKEN_" + fmt.Sprint(k) + "=" + testkit.GitHub(uint64(7000+k)) + "\n")
+	}
+	enc := base64.RawStdEncoding.EncodeToString([]byte(env.String()))
+	fold := func(b string) []string {
+		var lines []string
+		for i := 0; i < len(b); i += 76 {
+			lines = append(lines, b[i:min(i+76, len(b))])
+		}
+		return lines
+	}
+	cases := map[string][]string{}
+	for _, n := range []int{8002, 8003, 18667, 66667, 66670} {
+		cases[fmt.Sprint(n)] = fold(enc[:n])
+	}
+	cases["863 lines, 32 more, DONE"] = append(fold(enc[:863*76+32]), "DONE")
+	for name, lines := range cases {
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			eng, _ := newEngine(t, Config{})
+			res, err := eng.Redact("$ base64 .env\n"+strings.Join(lines, "\n")+"\n$ done\n", p, store.Origin{Source: store.SourceFile})
+			if err != nil {
+				t.Fatal(err)
+			}
+			left := 0
+			for _, l := range lines[:len(lines)-1] {
+				if strings.Contains(res.Text, l) {
+					left++
+				}
+			}
+			if left > 0 || !strings.HasSuffix(res.Text, "\n$ done\n") {
+				t.Errorf("%s, %s: %d lines left: %q", name, p, left, res.Text[max(0, len(res.Text)-200):])
+			}
+		}
+	}
+}
+
+// No slice of the cut text or of the marker prefix is stored: a marker
+// for it would stand for a part of what no marker resolves.
+func TestMarkerPrefixSlicesNotStored(t *testing.T) {
+	o := store.Origin{Source: store.SourceFile}
+	for _, s := range []string{"__redacted_cu", "edacted_cut__", "dacted_cut", "_redacted_", "__redacted_", "redacted_", "x__redacted_y"} {
+		eng, st := newEngine(t, Config{})
+		v := st.Version()
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			for _, f := range []func() (Result, error){
+				func() (Result, error) { return eng.Redact("password: "+s+"\n", p, o) },
+				func() (Result, error) { return eng.RedactField("password", s, p, o) },
+				func() (Result, error) { return eng.RedactAs(s, marker.Token, "cookie", o) },
+			} {
+				if res, err := f(); err != nil || testkit.Markers(res.Text) != 0 {
+					t.Errorf("%q, %s: %q %v", s, p, res.Text, err)
+				}
+			}
+		}
+		if st.Version() != v {
+			t.Errorf("%q stored", s)
+		}
+	}
+}
+
+// A block is judged at every start its base64 may have: after up to two
+// word lines above it, or one to three characters into it.
+func TestFoldedAlignments(t *testing.T) {
+	enc := base64.StdEncoding.EncodeToString([]byte("note for the team: the deploy token is " + testkit.GitHub(4400) + ", keep it safe\n"))
+	var lines []string
+	for i := 0; i < len(enc); i += 64 {
+		lines = append(lines, enc[i:min(i+64, len(enc))])
+	}
+	body := strings.Join(lines, "\n")
+	for name, text := range map[string]string{
+		"two word lines above": "cat <<EOF\nREADME\nnotes\n" + body + "\nEOF\n",
+		"one character in":     "x" + body + "\n",
+		"two characters in":    "xy" + body + "\n",
+		"three characters in":  "xyz" + body + "\n",
+	} {
+		eng, _ := newEngine(t, Config{})
+		res, err := eng.Redact(text, ProfileDefault, store.Origin{Source: store.SourceFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range lines[1:] {
+			if strings.Contains(res.Text, l) {
+				t.Errorf("%s: %q", name, res.Text)
+				break
+			}
 		}
 	}
 }

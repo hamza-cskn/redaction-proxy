@@ -148,7 +148,7 @@ func TestIdentKnownValueVariants(t *testing.T) {
 		{"base64 with other bytes around", "Basic " + b64("user:"+pw+":x"), []string{b64("user:" + pw + ":x")}, testkit.Works},
 		{"base64 twice", b64(b64(pw)), []string{b64(b64(pw))}, testkit.Works},
 		{"base64 three times", b64(b64(b64(pw))), []string{b64(b64(b64(pw)))}, testkit.Works},
-		{"base64 wrapped over two lines", b64(tok)[:20] + "\n" + b64(tok)[20:], []string{b64(tok)[:20], b64(tok)[20:]}, testkit.Leak},
+		{"base64 wrapped over two lines", b64(tok)[:20] + "\n" + b64(tok)[20:], []string{b64(tok)[:20], b64(tok)[20:]}, testkit.Works},
 		{"hex", "data " + hx(pw), []string{hx(pw)}, testkit.Works},
 		{"hex, upper case", "data " + strings.ToUpper(hx(pw)), []string{strings.ToUpper(hx(pw))}, testkit.Works},
 		{"hex with 0x", "0x" + hx(pw), []string{hx(pw)}, testkit.Works},
@@ -387,9 +387,9 @@ func TestIdentRewrappedKey(t *testing.T) {
 		{`line breaks written as \n`, strings.ReplaceAll(key, "\n", `\n`), testkit.Works},
 		{"the body in a quoted YAML string", `key: "` + strings.ReplaceAll(body, "\n", `\n`) + `"`, testkit.Works},
 		{"the body on one line", "flat: " + flat, testkit.Works},
-		{"the body wrapped at 76", "w76:\n" + wrap(76), testkit.Leak},
-		{"the body wrapped at 60", "w60:\n" + wrap(60), testkit.Leak},
-		{"the body wrapped at 20", "w20:\n" + wrap(20), testkit.Leak},
+		{"the body wrapped at 76", "w76:\n" + wrap(76), testkit.Works},
+		{"the body wrapped at 60", "w60:\n" + wrap(60), testkit.Works},
+		{"the body wrapped at 20", "w20:\n" + wrap(20), testkit.Works},
 		{"the body wrapped at 12", "w12:\n" + wrap(12), testkit.Leak},
 		{"base64 of the block", base64.StdEncoding.EncodeToString([]byte(key)), testkit.Works},
 	}
@@ -502,7 +502,7 @@ func TestIdentRescanPasses(t *testing.T) {
 	for _, c := range []struct {
 		depth int
 		gap   testkit.Gap
-	}{{2, testkit.Works}, {6, testkit.Works}, {7, testkit.Leak}, {9, testkit.Leak}} {
+	}{{2, testkit.Works}, {6, testkit.Works}, {7, testkit.Works}, {9, testkit.Works}} {
 		t.Run(fmt.Sprintf("%d levels of base64", c.depth), func(t *testing.T) {
 			e, st := newEngine(t, Config{})
 			text, levels := identNested("Zq-"+testkit.Entropy(13, 11), c.depth)
