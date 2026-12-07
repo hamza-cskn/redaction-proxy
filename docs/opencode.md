@@ -248,7 +248,8 @@ The server goes in `allow` with its port, and in `uninspected`:
   Toward any other host, or when host and password stand on lines of
   their own (`DB_HOST`, `DB_PASSWORD`), the login waits for your approval
   on the console; the client is told so, and connects again afterwards.
-  The sandbox's own password (`postgres`) goes as it is.
+  So does a password you move to another host later (see "Markers" under
+  Gateway). The sandbox's own password (`postgres`) goes as it is.
 - **TLS toward the sandbox** is the proxy's, with its CA, as for HTTPS:
   `sslmode=verify-full` works with `sslrootcert=system`, not with a CA
   file of the server's. A client that connects in clear is taken too.
@@ -369,7 +370,11 @@ completes the subcommands, their flags and the proxy's own flags.
   - **Markers:** a marker resolves only where its value is bound. A
     credential that came with its destination (URL userinfo, kubeconfig,
     `.netrc`, `.npmrc`, docker config) is bound to it; anything else waits
-    for your approval on the console.
+    for your approval on the console. In the workspace, which the sandbox
+    can write, only a value the sandbox was never given is bound: at the
+    first launch, or when you add a new one. A known value next to another
+    host binds nothing, whoever wrote the line; a file you mount always
+    binds.
   - **Values in clear:** a known value in clear in a request goes as its
     marker, with an alarm, and the marker then follows the rule above. A
     DNS name or a destination in clear can't be rewritten: refused, with
