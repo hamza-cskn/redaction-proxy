@@ -331,6 +331,14 @@ var (
 	passwordWord = re(`(?i)(?:password|passwd|passphrase|pwd|pass)$`)
 )
 
+// defaultName reports whether v, the same as user and password, reads as a
+// name (postgres, app_user, admin2) or is too short for a secret (sa, %s):
+// a default credential. Some services take one API token as both, and that
+// is a secret.
+func defaultName(v string) bool { return len(v) < 4 || len(v) < 16 && nameRE.MatchString(v) }
+
+var nameRE = re(`^[A-Za-z]+(?:[-_.][A-Za-z]+)*[0-9]{0,4}$`)
+
 // userWindow is how far from a password's key its user name is looked for.
 const userWindow = 1024
 
@@ -340,6 +348,9 @@ const userWindow = 1024
 // for DB_PASSWORD: billing). A default credential, as user:user is in a
 // URL (urlPasswords). Lines cut by the window are left out.
 func userNamed(text string, ks, ke int, value string) bool {
+	if !defaultName(value) {
+		return false
+	}
 	key := text[ks:ke]
 	prefix := key[:len(key)-len(passwordWord.FindString(key))]
 	from, to := max(ks-userWindow, 0), min(ke+userWindow, len(text))
@@ -696,7 +707,7 @@ func randomURLParts(v string, off int) []Finding {
 			auth = auth[:j]
 		}
 		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
-			if c := strings.IndexByte(auth[:at], ':'); c >= 0 && c+1 < at {
+			if c := strings.IndexByte(auth[:at], ':'); c >= 0 && c+1 < at && !bracedVarRE.MatchString(auth[c+1:at]) {
 				out = append(out, Finding{Start: off + i + 3 + c + 1, End: off + i + 3 + at, Type: marker.Password, Rule: "secret-heavy-url", prio: 65})
 			}
 		}

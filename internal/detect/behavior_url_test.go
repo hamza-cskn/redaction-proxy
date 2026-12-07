@@ -303,10 +303,10 @@ func urlHexDigest() string {
 func TestBehaviorURLPasswordTemplates(t *testing.T) {
 	dsn := func(pw string) string { return "postgres://app:" + pw + "@" + urlHost + ":5432/app" }
 	urlRun(t, []urlCase{
-		urlKeep("shell variable in braces", dsn("${DB_PASS}")).fp(),
+		urlKeep("shell variable in braces", dsn("${DB_PASS}")),
 		urlKeep("bare shell variable", dsn("$DB_PASS")).fp(),
 		urlKeep("shell variable with a default", dsn("${DB_PASS:-}")).fp(),
-		urlKeep("every part a shell variable", "postgres://${DB_USER}:${DB_PASS}@${DB_HOST}:${DB_PORT}/${DB_NAME}").fp(),
+		urlKeep("every part a shell variable", "postgres://${DB_USER}:${DB_PASS}@${DB_HOST}:${DB_PORT}/${DB_NAME}"),
 		urlKeep("command substitution", dsn("$(cat /run/secrets/db_pass)")).fp(),
 		urlKeep("helm value with spaces", dsn("{{ .Values.pw }}")).fp(),
 		urlKeep("helm value without spaces", dsn("{{.Values.pw}}")).fp(),
@@ -338,6 +338,10 @@ func TestBehaviorURLPasswordTemplates(t *testing.T) {
 		// A literal next to a template is still a secret.
 		urlRedact("template user, literal password", "postgres://${DB_USER}:"+urlPw+"@${DB_HOST}/app", urlPw).span(urlPw, marker.Password).keeps("${DB_USER}", "${DB_HOST}"),
 		urlRedact("literal password with a template suffix", dsn(urlPw+"${SUFFIX}"), urlPw),
+		urlRedact("template with a literal after it", dsn("${PREFIX}"+urlPw), urlPw),
+		urlRedact("template with a literal default", dsn("${DB_PASS:-"+urlPw+"}"), urlPw),
+		// One API token as both user and password is no default credential.
+		urlRedact("token as user and password", "smtp://6f1c2a4e-9b3d-4f7a-8e2c-1d5b7a9c3e0f:6f1c2a4e-9b3d-4f7a-8e2c-1d5b7a9c3e0f@smtp.example.com:587", "6f1c2a4e-9b3d-4f7a-8e2c-1d5b7a9c3e0f"),
 	})
 }
 

@@ -694,6 +694,7 @@ func TestBehaviorPwSweep(t *testing.T) {
 // password that is this word stays readable.
 func TestBehaviorPwDefaultCredentials(t *testing.T) {
 	v := pwValue(9)
+	tok, letters := "6f1c2a4e-9b3d-4f7a-8e2c-1d5b7a9c3e0f", "qkzjvhrmxwptaldnbgfy"
 	compose := "services:\n  db:\n    image: postgres:16.4\n    environment:\n      POSTGRES_USER: postgres\n      POSTGRES_PASSWORD: postgres\n" +
 		"  app:\n    environment:\n      DATABASE_URL: postgres://postgres:postgres@db:5432/app\n"
 	pw := func(name, text, secret string) tokCase { return tokRedact(name, text, secret, marker.Password) }
@@ -731,6 +732,9 @@ func TestBehaviorPwDefaultCredentials(t *testing.T) {
 		pw("user name that only starts with the password", "DB_USER: billing-admin\nDB_PASSWORD: billing\n", "billing"),
 		pw("user far away", "DB_USER: billing\n"+strings.Repeat("# filler line of a long file\n", 80)+"DB_PASSWORD: billing\n", "billing"),
 		pw("no user given", "DB_NAME: billing\nDB_PASSWORD: billing\n", "billing"),
+		// Some services take one API token as both user and password.
+		pw("token as user and password", "SMTP_USERNAME="+tok+"\nSMTP_PASSWORD="+tok+"\n", tok),
+		pw("token of letters as user and password", "SMTP_USERNAME="+letters+"\nSMTP_PASSWORD="+letters+"\n", letters),
 	})
 }
 

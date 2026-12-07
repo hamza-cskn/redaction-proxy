@@ -15,7 +15,7 @@ import (
 // URL syntax is scanned, including spaced delimiters and unknown schemes.
 // Templates are not evaluated: anything in the password position of a
 // parseable scheme://user:password@host is a password, whatever it looks
-// like. Unparseable URL-like text is skipped.
+// like, except one whole ${NAME}. Unparseable URL-like text is skipped.
 
 var (
 	urlSchemeRE   = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*)([ \t]*(?::+[ \t]*)?/(?:[ \t]*/)*)`)
@@ -26,6 +26,7 @@ var (
 	linkTargetRE  = regexp.MustCompile(`^\]\([A-Za-z][A-Za-z0-9+.\-]*://`)
 	placeholderRE = regexp.MustCompile(`^<password>[ \t]*@`)
 	printfPortRE  = regexp.MustCompile(`^%[0-9]*[ds]`)
+	bracedVarRE   = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*\}$`)
 	templateRE    = regexp.MustCompile(`^(?:[$#]\{|[$\\]\(|%\(|\{)`)
 )
 
@@ -240,7 +241,8 @@ func urlPasswords(text string) []Finding {
 		// A password that is its user's name (postgres:postgres) is a
 		// default credential, not a secret: as a dictionary value it would
 		// be redacted in every file that names it.
-		if pw := text[s:e]; strings.EqualFold(userBefore(text, m[1], s), pw) {
+		// A whole ${NAME} names a variable and holds no value.
+		if pw := text[s:e]; bracedVarRE.MatchString(pw) || defaultName(pw) && strings.EqualFold(userBefore(text, m[1], s), pw) {
 			cursor = e
 			continue
 		}
