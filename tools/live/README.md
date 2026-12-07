@@ -44,6 +44,19 @@ reaches the internet at run time. The checks print `PASS` or `FAIL`;
   from the kubeconfig's exec plugin. A key in a workspace file, or a host that is
   not AWS's, needs a console approval. The AWS CLI and kubectl are copied from
   `TOOLS_IMAGE` (default `redactproxy-opencode-base:2.2.7`).
+- `make live-pg`: an application's own Postgres connection, against the official
+  `postgres` image (`PG_IMAGE`, default `postgres:18-alpine`): one server with TLS
+  under the run's CA, one without, one that asks for an MD5 hash. The passwords are
+  markers in the sandbox's `.env` (`DATABASE_URL`) and `appsettings.json`
+  (`Host=…;Password=…`). psycopg, node-postgres and pgx each connect, write and
+  read; `sslmode=disable` and `verify-full`; a query cancelled from the client;
+  Alembic up and down. One server's marker toward another waits for a console
+  approval, a host outside `uninspected` and the MD5 server without TLS are refused
+  with the reason, and no password is in the sandbox or the proxy log. The last
+  check, a database on the host machine through `host.docker.internal`, needs
+  Docker Desktop and is a `KNOWN GAP` elsewhere. Sandbox base from the `python`,
+  `node` and `golang` official images, with the client libraries from PyPI, npm and
+  the Go proxy at build time: this one needs the network to build.
 - `make live-setup`: a launch that is given no policy, no mounts and no store key, in a
   project with a `.env` file and a (temporary) home directory with a kubeconfig of two
   clusters: one question, kubectl works against the fake API of `live-k8s`, the other
