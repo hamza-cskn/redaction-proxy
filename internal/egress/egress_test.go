@@ -612,6 +612,15 @@ func TestMarkersDeRedacted(t *testing.T) {
 	if vals, _ := neturl.ParseQuery(sent); vals.Get("pw") != pw || vals.Get("x") != "1" {
 		t.Fatalf("form body %q", sent)
 	}
+	// So does a registry's (docker login, npm's _auth): a plain user name.
+	req, _ = http.NewRequest("GET", endpoint("https", "api.test", up, "/v2/"), nil)
+	req.SetBasicAuth("deploy", tokMk)
+	if resp, err := w.client.Do(req); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	if r, _ = up.last(t); r.Header.Get("Authorization") != "Basic "+base64.StdEncoding.EncodeToString([]byte("deploy:"+token)) {
+		t.Fatalf("basic auth: %q", r.Header.Get("Authorization"))
+	}
 }
 
 // A value learned as part of a URL's path (a webhook's) goes back into a

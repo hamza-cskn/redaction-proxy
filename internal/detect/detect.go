@@ -48,6 +48,7 @@ type Finding struct {
 	Rule       string
 	Value      string
 	prio       int
+	cut        bool // replaced by cutText, not stored
 }
 
 // Config holds detection settings.
@@ -297,6 +298,12 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 	if e.store.Exempted(value) {
 		return Result{Text: value}, nil
 	}
+	if value == cutText {
+		return Result{Text: value}, nil
+	}
+	if cut(value) {
+		return Result{Text: cutText, Findings: []Finding{{End: len(value), Type: t, Rule: rule, Value: value}}}, nil
+	}
 	oo := o
 	oo.Rule = rule
 	mk, err := e.store.Register(value, t, oo)
@@ -330,6 +337,9 @@ func (e *Engine) holdsRegisteredMarker(s string) bool {
 }
 
 func (e *Engine) plainRegisteredMarker(s string) bool {
+	if strings.Contains(s, cutText) {
+		return true
+	}
 	for _, m := range standin.FindAll(e.store, s) {
 		if e.store.Registered(m.ID) {
 			return true
@@ -362,8 +372,29 @@ func (e *Engine) RedactAfter(prefix, text string, p Profile, o store.Origin) (Re
 	}
 }
 
+// A value too large for the store, or one that can't be judged within the
+// bounds of a scan, is cut: replaced by cutText, which no marker resolves.
+// Every value the store holds is matched in every later scan, so a large
+// one makes each slow.
+const (
+	maxStoredLen = 8 << 10
+	cutText      = "__redacted_cut__"
+	// CutText goes on egress where a marker goes, and is refused where
+	// one is: it is a marker with no value to put back.
+	CutText = cutText
+)
+
+// cut reports whether value is cut rather than stored: too large, or
+// holding cut text or the marker prefix, whole or in part, which no marker
+// may stand for.
+func cut(value string) bool {
+	const prefix = "__redacted_"
+	return len(value) > maxStoredLen || strings.Contains(value, "redacted_cut") || strings.Contains(value, prefix) ||
+		value != "" && (strings.Contains(cutText, value) || strings.Contains(prefix, value))
+}
+
 // apply replaces findings (sorted, non-overlapping spans of text) with
-// their markers.
+// their markers, or cuts them.
 func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error) {
 	kept := fs[:0:0]
 	for _, f := range fs {
@@ -380,6 +411,12 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 	last, personal := 0, 0
 	for i := range fs {
 		f := &fs[i]
+		if f.cut || cut(f.Value) {
+			b.WriteString(text[last:f.Start])
+			b.WriteString(cutText)
+			last = f.End
+			continue
+		}
 		oo := o
 		oo.Rule = f.Rule
 		mk, err := e.store.Register(f.Value, f.Type, oo)
@@ -397,8 +434,8 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 	return Result{Text: b.String(), Findings: fs, Personal: personal}, nil
 }
 
-// maskRegistered replaces registered markers, their stand-ins, and base64
-// runs that hold a marker, with NUL bytes so no detector sees them, and
+// maskRegistered replaces registered markers, their stand-ins, base64
+// runs that hold a marker, and cut text, with NUL bytes so no detector sees them, and
 // returns their spans.
 // Marker-shaped strings that aren't registered are scanned like any other
 // text (D-80).
@@ -410,6 +447,15 @@ func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 		}
 	}
 	spans = append(spans, e.registeredB64(text)...)
+	// What was cut is no value either: redacted again it would be stored.
+	for i := 0; ; {
+		j := strings.Index(text[i:], cutText)
+		if j < 0 {
+			break
+		}
+		spans = append(spans, [2]int{i + j, i + j + len(cutText)})
+		i += j + len(cutText)
+	}
 	var b []byte
 	for _, sp := range spans {
 		if b == nil {
@@ -440,7 +486,17 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 		out = append(out, secretHeavy(text)...)
 	}
 	if depth < maxDecodeDepth {
-		out = append(out, e.decoded(text, p, depth)...)
+		fs, blocks := e.decoded(text, p, depth)
+		out = append(out, fs...)
+		// What is found in a line of a folded block makes the whole block
+		// one value: never markers per line with lines in clear between.
+		for i := range out {
+			for _, bl := range blocks {
+				if out[i].Start < bl.e && bl.s < out[i].End {
+					out[i].Start, out[i].End = min(out[i].Start, bl.s), max(out[i].End, bl.e)
+				}
+			}
+		}
 	}
 	if p == ProfileAuthorship {
 		kept := out[:0]
@@ -580,6 +636,7 @@ func merge(text string, fs []Finding) []Finding {
 			if f.prio > last.prio {
 				last.Type, last.Rule, last.prio = f.Type, f.Rule, f.prio
 			}
+			last.cut = last.cut || f.cut
 			continue
 		}
 		out = append(out, f)

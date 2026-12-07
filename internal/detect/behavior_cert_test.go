@@ -549,10 +549,11 @@ func TestBehaviorCertNoArmor(t *testing.T) {
 		{name: "wrapped body in a JSON string (escaped line breaks)", text: testkit.Stringify(jsontree.Obj("der", nl(keyL), "n", 1)), secrets: keyL,
 			want: testkit.Stringify(jsontree.Obj("der", "[privatekey]", "n", 1))},
 
-		// Wrapped bodies the line joiner doesn't follow.
+		// Wrapped bodies: indented and at any width they are joined; quoted
+		// pieces in code are not.
 		{name: "certificate in SAML metadata, wrapped and indented", text: "<ds:X509Certificate>\n" + indent(certL, "        ") + "\n      </ds:X509Certificate>\n",
-			secrets: certL, leak: testkit.Leak},
-		{name: "private key body wrapped at 60 columns", text: nl(certWrap(key, 60)) + "\n", secrets: certWrap(key, 60), want: "[privatekey]\n", leak: testkit.Leak},
+			secrets: certL},
+		{name: "private key body wrapped at 60 columns", text: nl(certWrap(key, 60)) + "\n", secrets: certWrap(key, 60), want: "[privatekey]\n"},
 		{name: "private key body wrapped with CRLF", text: strings.Join(keyL, "\r\n") + "\r\n", secrets: keyL, want: "[privatekey]\r\n"},
 		{name: "private key body as quoted string pieces in code", text: "key := \"" + strings.Join(keyL, "\" +\n\t\"") + "\"\n", secrets: keyL, leak: testkit.Leak},
 		// A cut body no longer parses. For a private key the cut part is still

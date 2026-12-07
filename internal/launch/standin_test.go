@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"os"
@@ -189,13 +190,19 @@ func TestScrubAllStandinHostsFromMount(t *testing.T) {
 // lines (a block scalar, or a plain value continued on deeper lines) works
 // as one written on single lines: the sandbox gets the stand-in pair, the
 // proxy the cluster's CA, and the stand-in goes with the cluster's server.
+// Lines of any width: at 16 the key once passed in clear.
 func TestScrubAllClientStandinFolded(t *testing.T) {
+	scrubFolded(t, 60)
+	scrubFolded(t, 16)
+}
+
+func scrubFolded(t *testing.T, width int) {
 	caPEM, certPEM, keyPEM, k := clientPKI(t)
 	fold := func(s, first, indent string) string {
 		enc := base64.StdEncoding.EncodeToString([]byte(s))
 		var lines []string
-		for ; len(enc) > 60; enc = enc[60:] {
-			lines = append(lines, enc[:60])
+		for ; len(enc) > width; enc = enc[width:] {
+			lines = append(lines, enc[:width])
 		}
 		return first + strings.Join(append(lines, enc), "\n"+indent) + "\n"
 	}
@@ -204,6 +211,7 @@ func TestScrubAllClientStandinFolded(t *testing.T) {
 		"literal block": {" |\n      ", " |-\n      ", " |\n      "},
 		"plain wrapped": {" ", " ", " "},
 	} {
+		name = fmt.Sprintf("%s at %d", name, width)
 		state, dir := t.TempDir(), t.TempDir()
 		kc := filepath.Join(dir, "config")
 		os.WriteFile(kc, []byte("apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data:"+fold(caPEM, style[0], "      ")+

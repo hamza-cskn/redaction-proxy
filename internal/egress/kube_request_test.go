@@ -599,3 +599,38 @@ func TestNestedBase64MarkerSeenAtEveryOffset(t *testing.T) {
 		}
 	}
 }
+
+// A Secret's value too large to store reaches the sandbox cut: written
+// back (get, then replace), the cut would overwrite the real value. A
+// request that carries the cut text, plain or in base64, is refused,
+// approved host or not.
+func TestKubeCutValueNotWrittenBack(t *testing.T) {
+	ca := testkit.Entropy(9700, 83)
+	real := base64.StdEncoding.EncodeToString([]byte(ca))
+	w := strictKubeWorld(t, nil)
+	up := w.serve(true, jsonHandler(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":"tls"},"type":"Opaque","data":{"ca.crt":"`+real+`"}}`))
+	_, got, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/tls"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noKubeLeak(t, got, "the read", ca)
+	var s struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(got), &s); err != nil || s.Data["ca.crt"] == "" {
+		t.Fatalf("read: %.300s (%v)", got, err)
+	}
+	w.store.Queue(store.Approval{Host: "k8s.test", Position: "body-base64"})
+	approve(t, w, "k8s.test")
+	for _, v := range []string{s.Data["ca.crt"], "__redacted_cut__"} {
+		before := up.count()
+		resp, reply, err := w.do(http.MethodPut, endpoint("https", "k8s.test", up, "/api/v1/namespaces/default/secrets/tls"),
+			map[string]string{"Content-Type": "application/json"}, `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"tls"},"data":{"ca.crt":"`+v+`"}}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusForbidden || up.count() != before {
+			t.Errorf("%.40s: %d %s: the cut value reached the cluster", v, resp.StatusCode, reply)
+		}
+	}
+}

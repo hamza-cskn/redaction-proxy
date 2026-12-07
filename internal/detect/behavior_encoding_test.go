@@ -341,7 +341,7 @@ func TestBehaviorEncOtherEncodings(t *testing.T) {
 		{name: "hex with 0x in front", gap: testkit.Leak, text: "note 0x" + h + " end", gone: []string{h}},
 		{name: "hex, a space between bytes (od -An -tx1)", gap: testkit.Leak, text: "note " + encWrap(h, 2, " ") + " end", gone: []string{encWrap(h, 2, " ")}},
 		{name: "hex, a colon between bytes", gap: testkit.Leak, text: "note " + encWrap(h, 2, ":") + " end", gone: []string{encWrap(h, 2, ":")}},
-		{name: "hex wrapped at 60 columns (xxd -p)", gap: testkit.Leak, text: "note\n" + encWrap(lineHex, 60, "\n") + "\n", gone: []string{hex.EncodeToString([]byte(tok))}},
+		{name: "hex wrapped at 60 columns (xxd -p)", text: "note\n" + encWrap(lineHex, 60, "\n") + "\n", gone: []string{hex.EncodeToString([]byte(tok))}},
 		// The text column of a dump shows the secret in 16-character pieces.
 		{name: "xxd dump", gap: testkit.Leak, text: encXXD(line), gone: []string{tok, encXXD(line)[10:49]}},
 
@@ -397,7 +397,7 @@ func TestBehaviorEncAcceptedLeaks(t *testing.T) {
 		// Transforms done on purpose.
 		{name: "ROT13", gap: testkit.Leak, text: "note " + encRot13(tok) + " end", gone: []string{encRot13(tok)}},
 		{name: "reversed", gap: testkit.Leak, text: "note " + encReverse(tok) + " end", gone: []string{encReverse(tok)}},
-		{name: "one character per line (fold -w1)", gap: testkit.Leak, text: "note\n" + encWrap(tok, 1, "\n") + "\nend", gone: []string{encWrap(tok, 1, "\n")}},
+		{name: "one character per line (fold -w1)", text: "note\n" + encWrap(tok, 1, "\n") + "\nend", gone: []string{encWrap(tok, 1, "\n")}},
 		{name: "one character per column (od -c)", gap: testkit.Leak, text: encODChars(tok), gone: []string{encODChars(tok)[7:60]}},
 		{name: "decimal byte values", gap: testkit.Leak, text: "bytes: " + encEach(tok, "%d, "), gone: []string{encEach(tok, "%d, ")}},
 		{name: "C array of bytes (xxd -i)", gap: testkit.Leak, text: "char t[] = {" + encEach(tok, "0x%02x, ") + "};", gone: []string{encEach(tok, "0x%02x, ")}},
