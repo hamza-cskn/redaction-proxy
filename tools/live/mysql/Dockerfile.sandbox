@@ -1,0 +1,28 @@
+# Sandbox base for the MySQL live test: Docker Official Images only, with
+# PyMySQL, SQLAlchemy and Alembic from PyPI, mysql2 from npm and
+# go-sql-driver from the Go proxy, all fetched here at build time. The
+# mysql command-line client is the server image's own.
+ARG MYSQL_IMAGE=mysql:8.4
+FROM ${MYSQL_IMAGE} AS cli
+
+FROM golang:1.26-bookworm AS gomysql
+WORKDIR /src
+# A module of its own, so that the repo's module doesn't take the driver on.
+COPY tests/gomysql/ .
+RUN go get github.com/go-sql-driver/mysql@v1.9.0 && CGO_ENABLED=0 go build -o /gomysqlcheck .
+
+FROM python:3.13-slim-bookworm
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && pip install --no-cache-dir 'PyMySQL[rsa]==1.1.*' 'SQLAlchemy==2.0.*' 'alembic==1.14.*' \
+    && mkdir -p /opt/mytest && cd /opt/mytest && npm install --no-audit --no-fund mysql2@3
+COPY --from=gomysql /gomysqlcheck /usr/local/bin/gomysqlcheck
+# The client and the one library of its own that the base lacks.
+COPY --from=cli /usr/bin/mysql /usr/local/bin/mysql
+COPY --from=cli /usr/lib64/libncurses.so.6 /usr/local/lib/libncurses.so.6
+RUN ldconfig
+COPY tests/ /opt/mytest/
+COPY opencode /usr/local/bin/opencode
+RUN chmod 755 /usr/local/bin/opencode
+ENV PYTHONDONTWRITEBYTECODE=1
