@@ -15,7 +15,6 @@ package postgres
 import (
 	"context"
 	"crypto/md5"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -30,6 +29,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/ca"
+	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/store"
@@ -72,9 +72,16 @@ func (r refusal) Error() string { return r.msg }
 // errForwarded: the server refused, and the client has its answer.
 var errForwarded = errors.New("postgres: the server's error went to the client")
 
-func hashed(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:6])
+// resolve decides what the password a client sent stands for: the rule
+// the database logins share, refused under Postgres' code for a login that
+// is not let in.
+func (f *Face) resolve(sent, host string) (dblogin.Password, error) {
+	pw, err := dblogin.Passwords{Face: "postgres", Engine: f.cfg.Engine, Store: f.cfg.Store, Alarms: f.cfg.Alarms, Log: f.cfg.Log}.Resolve(sent, host)
+	var r dblogin.Refusal
+	if errors.As(err, &r) {
+		return pw, refusal{"28000", string(r)}
+	}
+	return pw, err
 }
 
 // Serve handles one Postgres connection to d, a destination the policy
@@ -111,28 +118,28 @@ func (f *Face) Serve(c net.Conn, d gateway.Destination, refused string) {
 		return
 	}
 	if err == nil {
-		err = (&login{f: f, client: client, up: up, host: normHost(d.Host), verified: verified}).run(pkt)
+		err = (&login{f: f, client: client, up: up, host: dblogin.NormHost(d.Host), verified: verified}).run(pkt)
 	}
 	if err != nil {
 		var r refusal
 		switch {
 		case errors.As(err, &r):
-			f.cfg.Log.Warn("postgres connection refused", "reason", r.msg, "host_sha256", hashed(d.Host), "port", d.Port)
+			f.cfg.Log.Warn("postgres connection refused", "reason", r.msg, "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
 			if code != cancelRequest {
 				client.Write(errorResponse(r.code, r.msg))
 			}
 		case err != errForwarded:
 			// A network error's text may name an address: not logged.
-			f.cfg.Log.Warn("postgres connection ended before the login was done", "host_sha256", hashed(d.Host), "port", d.Port)
+			f.cfg.Log.Warn("postgres connection ended before the login was done", "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
 		}
 		return
 	}
 	c.SetDeadline(time.Time{})
 	rawUp.SetDeadline(time.Time{})
-	relay(client, up)
+	// Nothing was read ahead of the login's last message on either side,
+	// so no byte is lost.
+	dblogin.Relay(client, up)
 }
-
-func normHost(h string) string { return strings.TrimSuffix(strings.ToLower(h), ".") }
 
 // accept reads the client's packets up to its startup packet or cancel
 // request, which it returns with its code. A request for TLS is granted,
@@ -182,11 +189,11 @@ func (f *Face) serverTLS(d gateway.Destination) *tls.Config {
 	if want == "" {
 		want = d.Host
 	}
-	want = normHost(want)
+	want = dblogin.NormHost(want)
 	return &tls.Config{
 		NextProtos: []string{"postgresql"},
 		GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if h.ServerName != "" && normHost(h.ServerName) != want {
+			if h.ServerName != "" && dblogin.NormHost(h.ServerName) != want {
 				return nil, errors.New("postgres: server name differs from the name the client resolved")
 			}
 			return f.cfg.CA.Leaf(want)
@@ -285,12 +292,12 @@ func (l *login) run(startup []byte) error {
 			if err != nil {
 				return err
 			}
-			if pw.secret && !l.verified {
+			if pw.Secret && !l.verified {
 				return refusal{"28000", "the server asks for the password in clear or as an MD5 hash: the proxy sends it so only over TLS with a certificate that verifies. Use scram-sha-256 on the server, or give the launcher the server's CA"}
 			}
-			answer := pw.value
+			answer := pw.Value
 			if code == authMD5 {
-				inner := md5.Sum([]byte(pw.value + l.user))
+				inner := md5.Sum([]byte(pw.Value + l.user))
 				outer := md5.Sum(append([]byte(hex.EncodeToString(inner[:])), body...))
 				answer = "md5" + hex.EncodeToString(outer[:])
 			}
@@ -340,18 +347,18 @@ func (l *login) auth() (uint32, []byte, error) {
 }
 
 // password asks the client for its password, in clear, and resolves it.
-func (l *login) password() (password, error) {
+func (l *login) password() (dblogin.Password, error) {
 	if _, err := l.client.Write(message('R', be32(authCleartext))); err != nil {
-		return password{}, err
+		return dblogin.Password{}, err
 	}
 	typ, body, err := readMessage(l.client, maxPassword)
 	switch {
 	case errors.Is(err, errFrame):
-		return password{}, refusal{"08P01", "the password message is too long"}
+		return dblogin.Password{}, refusal{"08P01", "the password message is too long"}
 	case err != nil:
-		return password{}, err
+		return dblogin.Password{}, err
 	case typ != 'p' || len(body) == 0 || strings.IndexByte(string(body), 0) != len(body)-1:
-		return password{}, refusal{"08P01", "the client sent something else than a password"}
+		return dblogin.Password{}, refusal{"08P01", "the client sent something else than a password"}
 	}
 	return l.f.resolve(string(body[:len(body)-1]), l.host)
 }
@@ -382,7 +389,7 @@ func (l *login) scram() error {
 	if err != nil {
 		return err
 	}
-	final, err := s.final(string(serverFirst), pw.value, !pw.secret || l.verified)
+	final, err := s.final(string(serverFirst), pw.Value, !pw.Secret || l.verified)
 	if err != nil {
 		return scramRefusal(err)
 	}
@@ -409,29 +416,8 @@ func scramRefusal(err error) error {
 
 // log records a login's decision: the marker's ID and the method, never a
 // value.
-func (l *login) log(pw password, method string) {
-	if pw.secret {
-		l.f.cfg.Log.Info("postgres login: marker de-redacted", "marker_id", pw.id, "method", method, "tls_verified", l.verified, "host_sha256", hashed(l.host))
-	}
-}
-
-// relay copies bytes both ways until both sides are done. Nothing was
-// read ahead of the login's last message on either side, so no byte is
-// lost.
-func relay(client, up net.Conn) {
-	done := make(chan struct{})
-	go func() {
-		io.Copy(up, client)
-		closeWrite(up)
-		close(done)
-	}()
-	io.Copy(client, up)
-	closeWrite(client)
-	<-done
-}
-
-func closeWrite(c net.Conn) {
-	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		cw.CloseWrite()
+func (l *login) log(pw dblogin.Password, method string) {
+	if pw.Secret {
+		l.f.cfg.Log.Info("postgres login: marker de-redacted", "marker_id", pw.ID, "method", method, "tls_verified", l.verified, "host_sha256", dblogin.Hashed(l.host))
 	}
 }
