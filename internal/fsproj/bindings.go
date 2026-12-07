@@ -17,6 +17,15 @@ import (
 var (
 	// scheme://user:password@host — git credentials, DATABASE_URL, .env.
 	userinfoRE = regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@'"]*:([^\s@/'"]+)@([A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])`)
+	// Host=db;Port=5432;Username=app;Password=secret — a connection string
+	// of name=value pairs between semicolons (appsettings.json, .env); see
+	// connBindings. A value stands bare, or between double or single
+	// quotes with a quote inside doubled, as .NET writes one that holds a
+	// semicolon; in a JSON string the double quotes come escaped.
+	connKeyRE = regexp.MustCompile(`(?im)(?:^|[;"'=])[ \t]*(host|server|password)=[ \t]*(` + connValue + `)`)
+	// What stands between two pairs of one string: its other pairs.
+	connGapRE  = regexp.MustCompile(`^[ \t]*(?:;[ \t]*[A-Za-z][A-Za-z0-9 _]*=[ \t]*(?:` + connValue + `)[ \t]*)*;[ \t]*$`)
+	connHostRE = regexp.MustCompile(`^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])$`)
 	// .netrc: machine host login user password secret
 	netrcRE = regexp.MustCompile(`(?m)\bmachine\s+(\S+)(?:\s+login\s+\S+)?\s+password\s+(\S+)`)
 	// .npmrc: //registry.host/:_authToken=secret
@@ -37,6 +46,8 @@ var (
 	eksClusterRE = regexp.MustCompile(`["']?(?:--cluster-name|--cluster-id|-i)["']?[ \t]*(?:,|\n[ \t]*-)[ \t]*["']?([^\s"',\]]+)`)
 )
 
+const connValue = `"(?:[^"\n]|"")*"|'(?:[^'\n]|'')*'|\\"(?:[^"\\\n]|\\"\\")*\\"|[^;"'\\\s]*`
+
 type binding struct{ value, host string }
 
 // inferBindings finds credentials with their destinations in a real file.
@@ -46,6 +57,9 @@ func inferBindings(real, text string) []binding {
 		if v, err := url.PathUnescape(m[1]); err == nil {
 			out = append(out, binding{v, strings.ToLower(strings.Trim(m[2], "[]"))})
 		}
+	}
+	if strings.Contains(strings.ToLower(text), "password=") {
+		out = append(out, connBindings(text)...)
 	}
 	base := path.Base(real)
 	if base == ".netrc" || base == "_netrc" {
@@ -70,6 +84,52 @@ func inferBindings(real, text string) []binding {
 			out = append(out, binding{m[2], strings.ToLower(h)})
 		}
 	}
+	return out
+}
+
+// connBindings binds the password of a semicolon connection string to the
+// host the same string names, under Host or Server. A string that names
+// several hosts, none, or one that reads as no host binds nothing.
+func connBindings(text string) []binding {
+	var out []binding
+	var hosts, passwords []string
+	flush := func() {
+		if len(hosts) == 1 && hosts[0] != "" {
+			for _, v := range passwords {
+				out = append(out, binding{v, hosts[0]})
+			}
+		}
+		hosts, passwords = nil, nil
+	}
+	end := 0
+	for _, m := range connKeyRE.FindAllStringSubmatchIndex(text, -1) {
+		// Pairs are of one string when only its other pairs lie between.
+		if !connGapRE.MatchString(text[end:m[2]]) {
+			flush()
+		}
+		end = m[5]
+		v := text[m[4]:m[5]]
+		switch {
+		case strings.HasPrefix(v, `\"`):
+			v = strings.ReplaceAll(v[2:len(v)-2], `\"\"`, `"`)
+		case strings.HasPrefix(v, `"`):
+			v = strings.ReplaceAll(v[1:len(v)-1], `""`, `"`)
+		case strings.HasPrefix(v, `'`):
+			v = strings.ReplaceAll(v[1:len(v)-1], `''`, `'`)
+		}
+		if strings.EqualFold(text[m[2]:m[3]], "password") {
+			passwords = append(passwords, v)
+			continue
+		}
+		// SQL Server's form: tcp:host,port. Any other comma is a list of
+		// hosts.
+		h, port, _ := strings.Cut(strings.TrimPrefix(strings.ToLower(v), "tcp:"), ",")
+		if !connHostRE.MatchString(h) || strings.Trim(port, "0123456789") != "" {
+			h = ""
+		}
+		hosts = append(hosts, strings.Trim(h, "[]"))
+	}
+	flush()
 	return out
 }
 
