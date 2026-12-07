@@ -262,6 +262,54 @@ The server goes in `allow` with its port, and in `uninspected`:
   sandbox logs in the same way, but for an agent that reads your data an
   MCP server of your own, with the queries you allow, is the better door.
 
+### An application's Redis connection
+
+An application in the sandbox logs in to Redis (or Valkey, which speaks
+the same protocol but was not tested) the same way: it sends the marker it
+finds where the password was, in `AUTH` or in `HELLO ... AUTH`, and the
+proxy puts the real password in its place. Everything else passes through
+unchanged. The server goes in `allow` with its port, and in `uninspected`:
+
+```
+{"allow": ["cache.dev.example.com:6379"], "uninspected": ["cache.dev.example.com"]}
+```
+
+- **What the keys hold reaches the sandbox in clear**, and the Redis
+  user's rights are the only limit on what the agent does there, as with
+  Postgres. Give the sandbox an ACL user that may do no more than the
+  work needs, without `CONFIG` and `ACL`.
+- **Where the password goes:** only to the host its URL names
+  (`redis://:…@cache.dev.example.com`, `redis://user:…@…`, `rediss://`).
+  Toward any other host, or when host and password stand apart
+  (`REDIS_HOST`, `REDIS_PASSWORD`), the login waits for your approval on
+  the console; the client is told so in a Redis error, and connects again
+  afterwards. The sandbox's own password goes as it is.
+- **Without TLS the password goes in clear text.** This differs from
+  Postgres: Redis has no login that keeps the password from the wire, and
+  internal Redis servers mostly have no TLS. With `redis://` the real
+  password crosses the network between the proxy and the server
+  readable, toward the host it is bound to or approved for.
+- **`rediss://`** is TLS on both sides. Toward the sandbox it is the
+  proxy's, with its CA, as for HTTPS: a client that verifies with the
+  sandbox's trust store works, one given the server's own CA file fails.
+  Toward the server the proxy verifies the certificate
+  (`-upstream-ca-file` for a CA of your own) and never falls back to
+  clear text; the error names what failed. The proxy doesn't add TLS a
+  client didn't ask for: a server that speaks TLS only needs `rediss://`
+  in the application. Client certificates aren't done.
+- **Only the login at the start of a connection is done.** The proxy
+  reads the commands a client sets its connection up with (`AUTH`,
+  `HELLO`, `CLIENT`, `SELECT`, `PING`, `ECHO`, `INFO`, `COMMAND`,
+  `READONLY`, `READWRITE`) and stops at the first other one. A marker
+  anywhere else stays a marker, also in an `AUTH` sent later on the same
+  connection.
+- **The password doesn't come back.** On a connection the proxy logged
+  in, a reply that holds the password (`CONFIG GET requirepass` returns
+  it) closes the connection before it reaches the sandbox, with an alarm.
+  This catches the password as it is, not a hash or an encoding of it
+  (`ACL LIST` shows SHA-256 hashes).
+- **`localhost` in the sandbox is the sandbox itself**, as with Postgres.
+
 ### Finding secrets beforehand
 
 ```
@@ -386,6 +434,11 @@ completes the subcommands, their flags and the proxy's own flags.
     proxy does the login for the client, then tunnels. A marker as the
     password resolves only toward the host it is bound to or approved for;
     a known value in clear is refused, with an alarm.
+  - **Redis** (`internal/redis`): toward a host in `uninspected` the proxy
+    puts the password in the client's `AUTH` or `HELLO` under the same
+    rule, in clear text too, then tunnels; `rediss://` arrives through
+    the TLS inspector and goes on over verified TLS. The password in a
+    reply closes the connection, with an alarm.
 - **Alarms** (`internal/alarm`). Alarms and notices go to the console only.
   **The session never freezes on its own**; you stop it with Ctrl-C if
   something looks wrong.
@@ -457,7 +510,8 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Credential brokers:** SSH keys, TLS client certificates from mounted
   files, AWS Signature Version 4 (header, presigned URL, EKS token),
   RS256 assertion JWTs of a mounted service account, and OAuth refresh and
-  device-code logins toward their login host, and the PostgreSQL login.
+  device-code logins toward their login host, and the PostgreSQL and
+  Redis logins.
   Not covered: HMAC signing other than SigV4, the other database logins, SSO and web
   identity keys without an approval each hour, per-chunk S3 upload
   signatures, no request policies for Kubernetes or SQL, no MCP adapters,
@@ -472,7 +526,21 @@ and two fake services; the unit tests cover the same rules in isolation.
   outside ASCII that SASLprep would change, and a connection through
   `kubectl port-forward` or `ssh -L`, which doesn't reach the gateway as
   Postgres.
-- **The other database wire protocols** (MySQL, MSSQL, Mongo, Redis) pass
+- **Redis:** the proxy does the login and nothing after it (see "An
+  application's Redis connection"). Besides what that section says: a
+  refused login's error may reach a client before the replies to commands
+  it sent ahead of the login in the same write. A password that is a
+  word ordinary replies hold (`redis`) closes the connection when such a
+  reply comes. A server older than Redis 6 quotes `HELLO`'s arguments in its
+  error, so a client that logs in with `HELLO` there is cut off; `AUTH`
+  works. The password goes to whatever answers on the bound host at a
+  port the policy allows. Commands in the inline form (typed into
+  `telnet`) and a setup command of more than ten arguments or 16 KiB
+  aren't read: the connection is a raw tunnel from there. `rediss://`
+  toward a host outside `uninspected` gets HTTP's answer, not a Redis
+  error, and toward a host in `passthrough` the TLS is tunnelled unopened, so
+  the marker goes as it is. Redis Cluster and Sentinel weren't tried.
+- **The other database wire protocols** (MySQL, MSSQL, Mongo) pass
   only as raw tunnels to a host in `uninspected`: the password is a marker
   that fails to log in, and results are not redacted.
 - **No docker in the sandbox:** no daemon and no socket.
