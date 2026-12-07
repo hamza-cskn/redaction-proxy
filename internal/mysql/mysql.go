@@ -19,6 +19,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"log/slog"
 	"net"
@@ -197,7 +198,7 @@ func (l *login) run() error {
 	// handshake's to refuse, not a packet read later as if it came
 	// encrypted.
 	var tlsRequest []byte
-	if len(p) >= 4 && p[1]&(capSSL>>8) != 0 {
+	if len(p) >= 4 && caps(p)&capSSL != 0 {
 		if len(p) != responseHead || gr.caps&capSSL == 0 {
 			return malformed("the client asks for TLS in a packet that is no request for it, or of a server that has none")
 		}
@@ -227,7 +228,7 @@ func (l *login) run() error {
 		// under the server's RSA key outside) means the same on both
 		// sides. The rest of the login is theirs.
 		if tlsRequest != nil {
-			putCaps(tlsRequest, r.caps&^dropped)
+			putCaps(tlsRequest, caps(tlsRequest)&^dropped)
 			if err := l.upstreamTLS(tlsRequest); err != nil {
 				return err
 			}
@@ -238,17 +239,17 @@ func (l *login) run() error {
 
 	// A marker: the proxy is the client from here on. It speaks TLS if
 	// the server has it, whatever the client did.
-	caps, useq := r.caps&^(dropped|capSSL), byte(1)
+	stated, useq := r.caps&^(dropped|capSSL), byte(1)
 	if gr.caps&capSSL != 0 {
-		caps |= capSSL
+		stated |= capSSL
 		head := bytes.Clone(p[:responseHead])
-		putCaps(head, caps)
+		putCaps(head, stated)
 		if err := l.upstreamTLS(head); err != nil {
 			return err
 		}
 		useq = 2
 	}
-	putCaps(p, caps)
+	putCaps(p, stated)
 	// The client's answer was the marker's scramble for this plugin: the
 	// real value's has its length, and takes its place.
 	if err := l.answer(pw, r.plugin, gr.nonce, func(s []byte) error {
@@ -276,10 +277,10 @@ func (l *login) fromClient(want byte) ([]byte, error) {
 	return p, nil
 }
 
-// putCaps writes the capabilities at the front of a client's answer.
-func putCaps(p []byte, caps uint32) {
-	p[0], p[1], p[2], p[3] = byte(caps), byte(caps>>8), byte(caps>>16), byte(caps>>24)
-}
+// caps reads the capabilities at the front of a client's answer, putCaps
+// writes them.
+func caps(p []byte) uint32          { return binary.LittleEndian.Uint32(p) }
+func putCaps(p []byte, caps uint32) { binary.LittleEndian.PutUint32(p, caps) }
 
 // judge decides whose password the client's answer to nonce is. Secret is
 // set for a marker that may resolve toward this host; the zero Password is
