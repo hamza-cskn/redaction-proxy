@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 )
 
@@ -280,24 +281,43 @@ func kubeField(block, key string) string {
 	return m[1]
 }
 
-// bind binds each credential to its destination, after the file was
-// redacted: only a value the detectors took for a secret is bound, so a
-// placeholder ("postgres", "password") never becomes a dictionary value.
-func (p *Projector) bind(real, text string) {
-	bindCredentials(p.cfg.Store, p.cfg.Engine, real, text, false)
+// newBindings is inferBindings for a workspace file, which the sandbox can
+// write, before the file is redacted: it leaves out every value the sandbox
+// may hold the marker of, alone or as a part of another. With the marker the
+// sandbox could have put the value next to any host, so that is the user's
+// to approve.
+func (p *Projector) newBindings(real, text string) []binding {
+	if len(inferBindings(real, text)) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	last := 0
+	for _, h := range p.cfg.Engine.KnownHits(text) {
+		if e, ok := p.cfg.Store.Lookup(h.ID); !ok || !e.Settled || identifier(e.Type) || h.End <= last {
+			continue
+		}
+		b.WriteString(text[last:max(last, h.Start)])
+		b.WriteString(marker.Format(h.Type, h.ID))
+		last = h.End
+	}
+	b.WriteString(text[last:])
+	return slices.DeleteFunc(inferBindings(real, b.String()), func(x binding) bool { return p.cfg.Store.Settled(x.value) })
 }
 
 // BindCredentials binds the credentials in a credential file (name is its
 // path, text its real content, already redacted once) to their
 // destinations. The launcher uses it for the files it mounts.
 func BindCredentials(st *store.Store, eng *detect.Engine, name, text string) {
-	bindCredentials(st, eng, name, text, true)
+	bindCredentials(st, eng, name, text, inferBindings(name, text), true)
 }
 
-// bindCredentials is BindCredentials for a file the user mounted or, in
-// the workspace, one the sandbox can write: that one's signing keys are
-// paired but sign only when asked, and it names no cluster.
-func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, mounted bool) {
+// bindCredentials makes the bindings bs of a file, after the file was
+// redacted: only a value the detectors took for a secret is bound, so a
+// placeholder ("postgres", "password") never becomes a dictionary value.
+// The file is one the user mounted or, in the workspace, one the sandbox
+// can write: that one's signing keys are paired but sign only when asked,
+// and it names no cluster.
+func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, bs []binding, mounted bool) {
 	// known is the marker ID of v, a known value from end to end.
 	known := func(v string) (string, bool) {
 		for _, h := range eng.KnownHits(v) {
@@ -307,7 +327,7 @@ func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, mou
 		}
 		return "", false
 	}
-	for _, b := range inferBindings(name, text) {
+	for _, b := range bs {
 		if b.host == "" {
 			continue
 		}
