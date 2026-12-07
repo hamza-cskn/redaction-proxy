@@ -70,6 +70,25 @@ reaches the internet at run time. The checks print `PASS` or `FAIL`;
   Sandbox base from the `python`, `node`, `golang` and `redis` official images, with
   the client libraries from PyPI, npm and the Go proxy at build time: this one needs
   the network to build.
+- `make live-mysql`: an application's own MySQL connection, against the official
+  `mysql` and `mariadb` images (`MYSQL_IMAGE`, default `mysql:8.4`; `MARIADB_IMAGE`,
+  default `mariadb:11.4`): a MySQL server as it comes (TLS with a certificate it made
+  itself), one without TLS, and a MariaDB server with TLS under the run's CA. The
+  passwords are markers in the sandbox's `.env` (`mysql://`, `mysql+pymysql://`,
+  `mariadb://`) and `appsettings.json` (`Server=…;Uid=…;Pwd=…`). PyMySQL, mysql2 and
+  go-sql-driver each connect, write and read, in clear and over TLS from the client,
+  with a `caching_sha2_password` account (the first login after a start and after a
+  restart, when the server asks for the password itself, and the cached one) and a
+  `mysql_native_password` account; the server image's `mysql` command-line client
+  runs a query; mysql2 with the compressed protocol; Alembic up and down. Without TLS, `caching_sha2_password` is refused with the reason until the
+  server has cached the password. One server's marker toward another waits for a
+  console approval and that server logs no login attempt, a host outside
+  `uninspected` is refused with the reason, a password of the sandbox's own goes
+  through (over TLS, and under the server's RSA key), and no password is in the
+  sandbox or the proxy log. `COM_CHANGE_USER` with a marker is a `KNOWN GAP`. Sandbox
+  base from the `python`, `node` and `golang` official images, with the client
+  libraries from PyPI, npm and the Go proxy at build time: this one needs the network
+  to build.
 - `make live-setup`: a launch that is given no policy, no mounts and no store key, in a
   project with a `.env` file and a (temporary) home directory with a kubeconfig of two
   clusters: one question, kubectl works against the fake API of `live-k8s`, the other
