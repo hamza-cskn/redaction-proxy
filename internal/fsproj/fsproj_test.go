@@ -459,12 +459,16 @@ func TestMatch(t *testing.T) {
 // Credentials with their destination attached are bound to it (§6).
 func TestBindingsInferred(t *testing.T) {
 	pw, tok, npm := testkit.Entropy(20, 40), testkit.Entropy(40, 41), testkit.Entropy(36, 42)
+	cache, acl := testkit.Entropy(24, 43), testkit.Entropy(24, 44)
 	r := newRig(t, false, map[string]string{
-		".env":              "DATABASE_URL=postgres://app:" + pw + "@db.internal.example:5432/prod\n",
+		".env": "DATABASE_URL=postgres://app:" + pw + "@db.internal.example:5432/prod\n" +
+			// Redis' URL names no user for the default one.
+			"REDIS_URL=redis://:" + cache + "@cache.internal.example:6379/0\nQUEUE_URL=rediss://worker:" + acl + "@queue.internal.example:6380\n",
 		"deploy/kubeconfig": "apiVersion: v1\nclusters:\n- cluster:\n    server: https://k8s.example:6443\n  name: c\nusers:\n- name: u\n  user:\n    token: " + tok + "\n",
 		".npmrc":            "//registry.npmjs.org/:_authToken=" + npm + "\n",
 	})
-	for _, c := range []struct{ value, host string }{{pw, "db.internal.example"}, {tok, "k8s.example"}, {npm, "registry.npmjs.org"}} {
+	for _, c := range []struct{ value, host string }{{pw, "db.internal.example"}, {tok, "k8s.example"}, {npm, "registry.npmjs.org"},
+		{cache, "cache.internal.example"}, {acl, "queue.internal.example"}} {
 		id := marker.FindAll(r.marker(c.value))[0].ID
 		if !r.st.Bound(id, c.host, "auth") {
 			t.Errorf("%s not bound", c.host)
@@ -474,7 +478,7 @@ func TestBindingsInferred(t *testing.T) {
 		}
 	}
 	for _, f := range []string{".env", "deploy/kubeconfig", ".npmrc"} {
-		testkit.AssertNoLeak(t, r.readProj(f), f, pw, tok, npm)
+		testkit.AssertNoLeak(t, r.readProj(f), f, pw, tok, npm, cache, acl)
 	}
 }
 
