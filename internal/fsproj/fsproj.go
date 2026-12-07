@@ -167,6 +167,7 @@ func (p *Projector) Initial(ctx context.Context) error {
 		}
 	}
 	p.version = p.cfg.Store.Version()
+	p.cfg.Store.Settle()
 	if err := p.cfg.Store.Flush(); err != nil {
 		return err
 	}
@@ -462,12 +463,13 @@ func (p *Projector) project(real string, info fileInfo) error {
 			e.kind, p0 = kindBinary, r0
 			break
 		}
+		bs := p.newBindings(real, string(r0))
 		res, err := p.cfg.Engine.Redact(string(r0), profile(real), origin(real))
 		if err != nil {
 			return err
 		}
 		p0 = []byte(res.Text)
-		p.bind(real, string(r0))
+		bindCredentials(p.cfg.Store, p.cfg.Engine, real, string(r0), bs, false)
 	}
 	for _, m := range standin.FindAll(p.cfg.Store, string(p0)) {
 		if ent, ok := p.cfg.Store.InScope(m.ID); ok && ent.Type == m.Type {
