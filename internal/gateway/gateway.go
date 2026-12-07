@@ -4,7 +4,8 @@
 // to the name the agent resolved (§3.4), enforces the allowlist on the
 // real destination, and hands HTTP and TLS to the inspector. Other TCP
 // passes through uninspected, as does TLS to pinned hosts (D-44); a
-// Postgres or Redis connection has its login done by the proxy first.
+// Postgres, Redis or MySQL connection has its login done by the proxy
+// first.
 package gateway
 
 import (
@@ -18,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"regexp"
 	"strconv"
 	"time"
@@ -76,7 +78,14 @@ type Config struct {
 	// Nil: a Postgres connection is raw TCP like any other.
 	Postgres func(c net.Conn, d Destination, refused string)
 	// Redis handles a Redis connection in clear, under the same terms.
-	Redis        func(c net.Conn, d Destination, refused string)
+	Redis func(c net.Conn, d Destination, refused string)
+	// MySQL handles a connection whose server spoke first, with the
+	// greeting of a MySQL or MariaDB server, and must close both: c, on
+	// which the client has sent nothing, and up, the connection to the
+	// server with its greeting still to read. With refused set, strict
+	// mode refuses the connection, to MySQL's port: up is nil, and the
+	// client is told why. Nil: such a connection is raw TCP like any other.
+	MySQL        func(c, up net.Conn, d Destination, refused string)
 	Pool         netip.Prefix
 	SniffTimeout time.Duration // how long to wait for a client that speaks first
 	Log          *slog.Logger
@@ -157,7 +166,14 @@ func (g *Gateway) handle(c net.Conn) {
 		c.Close()
 		return
 	}
-	pc, kind := g.sniff(c)
+	// A MySQL client waits for the server's greeting. On MySQL's port,
+	// toward a host that is reached uninspected anyway, the client is not
+	// waited for: each new connection would pay the whole wait.
+	wait := g.cfg.SniffTimeout
+	if d.Port == mysqlPort && g.cfg.MySQL != nil && g.cfg.Policy.Uninspected(d.Host) {
+		wait = 0
+	}
+	pc, kind, quiet := g.sniff(c, wait)
 	// A database connection is raw TCP that a handler logs in first.
 	var login func(net.Conn, Destination, string)
 	switch kind {
@@ -173,6 +189,10 @@ func (g *Gateway) handle(c net.Conn) {
 			login(pc, d, `the policy does not list this host under "uninspected", which a database connection needs`)
 			return
 		}
+		if kind == KindRaw && quiet && d.Port == mysqlPort && g.cfg.MySQL != nil {
+			g.cfg.MySQL(pc, nil, d, `the policy does not list this host under "uninspected", which a database connection needs`)
+			return
+		}
 		pc.Close()
 		return
 	}
@@ -180,7 +200,7 @@ func (g *Gateway) handle(c net.Conn) {
 	case login != nil && g.cfg.Policy.Uninspected(d.Host):
 		login(pc, d, "")
 	case raw, kind == KindTLS && g.cfg.Policy.Passthrough(d.Host):
-		g.tunnel(pc, d)
+		g.tunnel(pc, d, kind == KindRaw && quiet && g.cfg.MySQL != nil && g.cfg.Policy.Uninspected(d.Host))
 	case g.cfg.Inspect == nil:
 		g.cfg.Log.Warn("connection blocked", "reason", "inspection unavailable", "host_sha256", hashed(d.Host), "port", d.Port)
 		pc.Close()
@@ -277,16 +297,16 @@ func redis(b []byte) bool { return len(b) == 8 && respRE.Match(b) }
 
 var respRE = regexp.MustCompile(`^\*[1-9][0-9]*\r\n\$[1-9][0-9]*(\r\n?)?$`)
 
-// sniff reads the first bytes the client sends. A client that sends
-// nothing in time speaks second (SMTP, MySQL): its connection is raw.
+// sniff reads the first bytes the client sends, for as long as wait. A
+// client that sends nothing in time speaks second (SMTP, MySQL): its
+// connection is raw, and quiet.
 // Postgres' packets begin with a zero byte of their length, and may hold a
 // space in it: those are read to the eighth byte.
-func (g *Gateway) sniff(c net.Conn) (net.Conn, Kind) {
+func (g *Gateway) sniff(c net.Conn, wait time.Duration) (pc net.Conn, kind Kind, quiet bool) {
 	var buf [8]byte
 	n := 0
-	deadline := time.Now().Add(g.cfg.SniffTimeout)
-	c.SetReadDeadline(deadline)
-	for n < len(buf) {
+	c.SetReadDeadline(time.Now().Add(wait))
+	for wait > 0 && n < len(buf) {
 		m, err := c.Read(buf[n:])
 		n += m
 		if err != nil || (n > 0 && buf[0] == 0x16) || (n > 0 && buf[0] != 0 && bytes.IndexByte(buf[:n], ' ') >= 0) {
@@ -294,22 +314,50 @@ func (g *Gateway) sniff(c net.Conn) (net.Conn, Kind) {
 		}
 	}
 	c.SetReadDeadline(time.Time{})
-	pc := &prefixConn{Conn: c, r: io.MultiReader(bytes.NewReader(bytes.Clone(buf[:n])), c)}
+	pc = &prefixConn{Conn: c, r: io.MultiReader(bytes.NewReader(bytes.Clone(buf[:n])), c)}
 	switch {
 	case n > 0 && buf[0] == 0x16:
-		return pc, KindTLS
+		return pc, KindTLS, false
 	case postgres(buf[:n]):
-		return pc, KindPostgres
+		return pc, KindPostgres, false
 	case redis(buf[:n]):
-		return pc, KindRedis
+		return pc, KindRedis, false
 	case n > 0:
 		for _, m := range httpMethods {
 			if bytes.HasPrefix(buf[:n], m) {
-				return pc, KindHTTP
+				return pc, KindHTTP, false
 			}
 		}
 	}
-	return pc, KindRaw
+	return pc, KindRaw, n == 0
+}
+
+const mysqlPort = 3306
+
+// mysqlGreeting reads a server's first bytes for as long as they may begin
+// the greeting of a MySQL or MariaDB server: a packet's header (the length
+// of a greeting in three bytes, then sequence number 0) and protocol
+// version 10. It returns what it read, and whether that is such a
+// beginning. Every byte is judged as it comes, so another protocol's
+// first bytes are held back only while they read as these do.
+func mysqlGreeting(r io.Reader) ([]byte, bool) {
+	var b [5]byte
+	for n := 0; ; {
+		m, err := r.Read(b[n:])
+		n += m
+		for i, x := range b[:n] {
+			// A greeting is some 80 bytes and the server's version.
+			if (i == 1 && (x > 1 || x == 0 && b[0] < 40)) || (i == 2 || i == 3) && x != 0 || i == 4 && x != 10 {
+				return b[:n], false
+			}
+		}
+		if n == len(b) {
+			return b[:], true
+		}
+		if err != nil {
+			return b[:n], false
+		}
+	}
 }
 
 // DialDestination connects to d's real address. A name is resolved by the
@@ -363,8 +411,13 @@ func never(a netip.Addr) bool {
 
 const dialTimeout = 15 * time.Second
 
-// tunnel copies bytes both ways, uninspected.
-func (g *Gateway) tunnel(c net.Conn, d Destination) {
+// tunnel copies bytes both ways, uninspected. With watch set, the client
+// has sent nothing yet and the server may be a MySQL server, which speaks
+// first: if its first bytes begin a greeting and the client is still
+// silent, the connection is the MySQL handler's. The client's bytes go to
+// the server from the start, so a protocol in which the client speaks
+// first, late, is not held up by the watch.
+func (g *Gateway) tunnel(c net.Conn, d Destination, watch bool) {
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	up, err := g.DialDestination(ctx, d)
@@ -374,15 +427,51 @@ func (g *Gateway) tunnel(c net.Conn, d Destination) {
 		return
 	}
 	defer up.Close()
-	done := make(chan struct{})
-	go func() {
-		io.Copy(up, c)
-		closeWrite(up)
-		close(done)
-	}()
-	io.Copy(c, up)
+	type copied struct {
+		n   int64
+		err error
+	}
+	toServer := func() chan copied {
+		done := make(chan copied, 1)
+		go func() {
+			n, err := io.Copy(up, c)
+			if !errors.Is(err, os.ErrDeadlineExceeded) {
+				closeWrite(up)
+			}
+			done <- copied{n, err}
+		}()
+		return done
+	}
+	done := toServer()
+	var fromServer io.Reader = up
+	if watch {
+		first, greeting := mysqlGreeting(up)
+		// Whatever was read is the next reader's: no byte is lost.
+		fromServer = io.MultiReader(bytes.NewReader(first), up)
+		if greeting {
+			// The client is taken back from the copy: a read deadline in
+			// the past ends its read with no byte taken.
+			c.SetReadDeadline(time.Unix(1, 0))
+			r := <-done
+			c.SetReadDeadline(time.Time{})
+			stopped := errors.Is(r.err, os.ErrDeadlineExceeded)
+			if stopped && r.n == 0 {
+				g.cfg.MySQL(c, &prefixConn{Conn: up, r: fromServer}, d, "")
+				return
+			}
+			// The client spoke before the server did, as no MySQL client
+			// does, or is gone: the tunnel goes on.
+			done = nil
+			if stopped {
+				done = toServer()
+			}
+		}
+	}
+	io.Copy(c, fromServer)
 	closeWrite(c)
-	<-done
+	if done != nil {
+		<-done
+	}
 }
 
 func closeWrite(c net.Conn) {
