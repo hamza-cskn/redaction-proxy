@@ -1,6 +1,6 @@
 # Karar bekleyen konular
 
-Son güncelleme: 2026-12-03, `complete` dalı. Her başlıkta şunlar var: şu anki durum, sorun, seçenekler ve her seçeneğin bedeli.
+Son güncelleme: 2026-12-07. Her başlıkta şunlar var: şu anki durum, sorun, seçenekler ve her seçeneğin bedeli.
 Bunların hiçbiri uygulanmadı ve burada karar verilmiyor. Hepsi kullanıcı kararı bekliyor.
 Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 
@@ -23,21 +23,19 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 - **İç içe repoda commit kimliği:** commit o reponun kendi `.git/config`'indeki `user.name` / `user.email` ile, yoksa host'unkiyle atılıyor (`76fd0ef`, `docs/git.md`).
 - **`make e2e` ve k3s imajı:** `rancher/k3s:v1.37.2-k3s1` için tek seferlik izinle koşuldu, 18/18 geçti.
 - **k3s'e client sertifikası:** k3s'in 6443'teki listener'ı CA adı göndermiyor; proxy boş listeyi "her issuer" sayıyor, host bağlaması aynı (`ae87686`).
+- **Veritabanı desteğinin kapsamı:** yalnızca sandbox'taki uygulama için, yalnızca login, her veritabanına özel kod (`docs/database.md`). Henüz yazılmadı.
+- **MCP server'ları:** bizim işimiz değil. Veritabanına sorgu atmak isteyen kullanıcıya kendi MCP server'ı önerilir; yazmıyoruz, yönetmiyoruz.
 - **`47be686` commit mesajı:** o commit `complete`'te yok, konu bu hat için geçersiz.
 
 ---
 
-## 1. Veritabanı wire protokolleri
+## 1. Veritabanı sonuçlarını gizlemek
 
-**Şu an:** Postgres, MySQL, MSSQL, Mongo ve Redis, host `uninspected` ise ham tünelden geçiyor; değilse bağlantı kapatılıyor. Sandbox'taki parola marker. Kapsam dışı bırakıldı; kullanıcının notu: login ve sonuç redaksiyonu sonra.
+**Şu an:** Yön seçildi, kod yok: proxy yalnızca login'i yapacak, sonrası olduğu gibi geçecek (`docs/database.md`). Bugün login de çalışmıyor, çünkü sandbox'taki parola marker (47-56, 111).
 
-**Sorun:** Marker parola ile doğrulama başarısız oluyor (SCRAM parolanın kendisini hiç yollamıyor). 47-57, 111 ve 120 çalışmıyor. Ham tünelde sonuçlar da redakte edilmiyor: tablodaki gerçek veri sandbox'a ve modele gidiyor.
+**Sorun:** Login çalışınca tablodaki gerçek veri sandbox'a girer; agent ekrana basarsa modele gider. Gizlemek ise sonucu okuyan uygulamayı bozabilir.
 
-**Seçenekler:**
-- **A. Protokol başına login broker'ı.** Proxy login el sıkışmasını gerçek parola ile kendisi yapıyor, sonrası ham akıyor. Artısı: bağlantı çalışır, parola sandbox'a girmez. Eksisi: protokol başına ayrı iş (SCRAM, mysql native, TDS, Mongo, Redis AUTH); istemci TLS'i de proxy'de açılmalı; sonuçlar yine redakte değil.
-- **B. A + sonuç redaksiyonu.** Satır mesajları da okunup redakte ediliyor. Artısı: gerçek veri sandbox'a girmez. Eksisi: en çok iş; binary kolonlar, büyük sonuçlar, prepared statement'lar; redakte edilmiş değerle yazılan sorgunun geri çevrilmesi ayrı bir sorun.
-- **C. Sandbox'a gerçek ama dar bir DB kimliği vermek** (salt okunur test kullanıcısı). Artısı: kod yok. Eksisi: "sandbox yalnızca marker tutar" kuralı o değer için bozulur, veri yine açık gider.
-- **D. Kapsam dışı kalsın.** Artısı: iş yok. Eksisi: 13 senaryo çalışmıyor; agent DB işini yalnızca HTTP arkasındaki servislerle yapabiliyor.
+**Durum:** Kullanıcı kararıyla ertelendi (2026-12-07). Gerekçe ve bedeller `docs/database.md` 4 ve 5'te.
 
 ---
 
@@ -175,19 +173,6 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 - **A. İmajları bir registry'de yayınlamak** (imzalı, digest ile pinli). Artısı: `launch` tek komut. Eksisi: yayın ve güncelleme sorumluluğu; içindeki OpenCode ve Claude Code'un yeniden dağıtım şartları; kullanıcı derlemediği bir proxy'ye secret emanet ediyor.
 - **B. Yalnızca launcher binary'sini yayınlamak, imajları ilk açılışta yerelde derletmek.** Artısı: imaj dağıtımı yok. Eksisi: ilk açılış uzun, build ağa çıkıyor.
 - **C. Olduğu gibi kalsın.** Kaynak koddan kurulum.
-
----
-
-## 12. MCP server'ları
-
-**Şu an:** Sandbox'taki araçlar (kubectl, psql, curl) proxy'den geçiyor; çıktıları redakte ediliyor. Kubernetes ve veritabanı için MCP server kullanma fikri var. OpenCode sandbox'ta çalıştığı için bağlandığı her MCP server'a da gateway'den gidiyor.
-
-**Sorun:** MCP server gerçek kimlik bilgilerini kendisi tutuyorsa (host'ta ya da başka bir makinede) agent'ın istediği her sorguyu gerçek yetkiyle çalıştırıyor. Proxy yalnızca yanıtı redakte edebiliyor; kimlik bilgisinin hangi işe kullanıldığını göremiyor, yazma işlemleri için onay yok. Agent harness'ı host'ta çalışırsa (sandbox'sız) yanıt proxy'den hiç geçmiyor.
-
-**Seçenekler:**
-- **A. MCP server sandbox'ta çalışır,** kimlik bilgisi stand-in/marker olarak. Artısı: kubectl ile aynı yol, aynı geri koyma ve redaksiyon. Eksisi: server'ın bağımlılıkları sandbox imajına girer.
-- **B. MCP server dışarıda, sandbox ona gateway'den bağlanır.** Artısı: hazır server'lar olduğu gibi kullanılır, yanıt redakte edilir. Eksisi: gerçek yetki server'da; neyin çalıştırıldığını proxy denetlemiyor.
-- **C. MCP kullanılmaz,** sandbox'taki araçlarla devam edilir.
 
 ---
 
