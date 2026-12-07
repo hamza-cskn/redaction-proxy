@@ -439,7 +439,8 @@ and two fake services; the unit tests cover the same rules in isolation.
   user is not taken: in a URL (`postgres:postgres`), or under a key next
   to its user's (`DB_USER: billing`, `DB_PASSWORD: billing`). Neither is a
   password that is a word of its own key (`POSTGRES_PASSWORD=postgres`). A
-  real password that is such a word stays readable.
+  real password that is such a word stays readable. One token as both user
+  and password is taken. So is a template, except a whole `${NAME}`.
 - **Sync** follows inotify on Linux; on Docker Desktop for macOS changes on
   the host side may only be seen by the ten-second poll.
 - **The projection is rebuilt at every launch.** The sandbox's ignored
