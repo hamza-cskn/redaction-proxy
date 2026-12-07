@@ -52,8 +52,7 @@ func TestBehaviorHostSuffixes(t *testing.T) {
 		{name: "wildcard name", text: "*.apps.internal", hide: []string{"apps.internal"}, gap: testkit.Leak,
 			note: "catchable: the dotfile guard (.env.local) also drops a name after '*.'"},
 		{name: "leading-dot suffix", text: "NO_PROXY=.apps.internal", hide: []string{"apps.internal"}, gap: testkit.Leak, note: "debatable: same guard"},
-		{name: "ssh user at internal host", text: "ssh deploy@db.internal", hide: []string{"db.internal"}, keep: []string{"deploy@<hostname>"}, gap: testkit.Wrong,
-			note: "debatable: hidden, but as one email marker, which is not a connection target (design 3.4)"},
+		{name: "ssh user at internal host", text: "ssh deploy@db.internal", want: []string{"hostname=db.internal"}, keep: []string{"ssh deploy@<hostname>"}},
 		{name: "scp user at internal host", text: "scp a.txt deploy@db.internal:/tmp", hide: []string{"db.internal"}, keep: []string{"deploy@<hostname>:/tmp"}, gap: testkit.Wrong, note: "debatable"},
 	})
 }
@@ -180,8 +179,37 @@ func TestBehaviorHostDeclared(t *testing.T) {
 			want: []string{"password=" + pw, "hostname=git.acme-widgets.dev"}, keep: []string{"https://alice:<password>@<hostname>/repo.git"}},
 		{name: "URL with user", text: "https://alice@git.acme-widgets.dev/repo.git", domains: d, want: []string{"hostname=git.acme-widgets.dev"}, keep: []string{"https://alice@<hostname>/repo.git"}},
 		{name: "git SSH remote", text: "git@git.acme-widgets.dev:team/repo.git", domains: d, want: []string{"hostname=git.acme-widgets.dev"}, keep: []string{"git@<hostname>:team/repo.git"}},
-		{name: "ssh user at host", text: "ssh alice@host.acme-widgets.dev", domains: d, hide: []string{"acme-widgets.dev"}, keep: []string{"@<hostname>"}, gap: testkit.Wrong,
-			note: "debatable: hidden, but as one email marker, which is not a connection target (design 3.4)"},
+		{name: "ssh user at host", text: "ssh alice@host.acme-widgets.dev", domains: d, want: []string{"hostname=host.acme-widgets.dev"}, keep: []string{"ssh alice@<hostname>"}},
+	})
+}
+
+// The target of an ssh command is a login, not an email address: when its
+// host is an internal or declared name, the host alone is hidden, as a
+// host, and the user stays. Anywhere else, and before any other host, the
+// address is an email address as before.
+func TestBehaviorHostSSHTarget(t *testing.T) {
+	host := "bastion.acme.internal"
+	mail := "ops@" + host
+	target := []string{"hostname=" + host}
+	email := []string{"email=" + mail}
+	ipRun(t, []ipCase{
+		{name: "target", text: "ssh " + mail, want: target, keep: []string{"ssh ops@<hostname>"}},
+		{name: "target with options and a command", text: "ssh -i ~/.ssh/id_ed25519 -p 2222 " + mail + " uptime", want: target, keep: []string{"-p 2222 ops@<hostname> uptime"}},
+		{name: "target with joined options", text: "ssh -p2222 -oStrictHostKeyChecking=no " + mail, want: target, keep: []string{"ops@<hostname>"}},
+		{name: "jump host", text: "ssh -J " + mail + " app01", want: target, keep: []string{"ssh -J ops@<hostname> app01"}},
+		{name: "target after a pipe", text: "tar c . | ssh " + mail + " tar x", want: target, keep: []string{"| ssh ops@<hostname> tar x"}},
+		{name: "target in a command substitution", text: "echo $(ssh " + mail + " hostname)", want: target, keep: []string{"$(ssh ops@<hostname> hostname)"}},
+
+		// The nearest addresses stay email addresses.
+		{name: "address in prose", text: "ask " + mail + " for access", want: email},
+		{name: "address alone", text: mail, want: email},
+		{name: "prose that names ssh", text: "ssh keys go to " + mail, want: email},
+		{name: "argument after the target", text: "ssh app01 mail " + mail, want: email},
+		{name: "ssh on the line before", text: "ssh\n" + mail, want: email},
+		{name: "word ending in ssh", text: "openssh " + mail, want: email},
+		{name: "option value holding the address", text: "ssh -oUser=" + mail + " app01", want: email},
+		{name: "target on a public host", text: "ssh ops@build.acme-tools.io", want: []string{"email=ops@build.acme-tools.io"}},
+		{name: "target under an internal name that goes on", text: "ssh ops@db.internal.acme-tools.io", want: []string{"email=ops@db.internal.acme-tools.io"}},
 	})
 }
 

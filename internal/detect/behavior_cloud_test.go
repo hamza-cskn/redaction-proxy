@@ -33,8 +33,7 @@ func TestBehaviorCloudAWSInstanceNames(t *testing.T) {
 		{name: "kubectl get nodes row", text: "ip-10-0-1-23.eu-west-1.compute.internal   Ready   <none>   5d   v1.29.1",
 			want: []string{"hostname=ip-10-0-1-23.eu-west-1.compute.internal"}, keep: []string{"Ready", "v1.29.1"}},
 		{name: "octet over 255 is still an internal name", text: "ip-300-0-1-23.ec2.internal", want: []string{"hostname=ip-300-0-1-23.ec2.internal"}},
-		{name: "ssh user at private name", text: "ssh ec2-user@ip-10-0-1-23.ec2.internal", hide: []string{"10-0-1-23"}, keep: []string{"ssh ec2-user@<hostname>"},
-			gap: testkit.Wrong, note: "user and name become one email marker; an email marker is not a connection target (design 3.4)"},
+		{name: "ssh user at private name", text: "ssh ec2-user@ip-10-0-1-23.ec2.internal", hide: []string{"10-0-1-23"}, keep: []string{"ssh ec2-user@<hostname>"}},
 
 		// The short name, without a suffix: only the address part is hidden.
 		{name: "short name", text: "ip-10-0-1-23", want: []string{"ip=10-0-1-23"}, keep: []string{"ip-<ip>"}},

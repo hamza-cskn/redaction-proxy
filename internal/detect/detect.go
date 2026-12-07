@@ -498,6 +498,7 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 			}
 		}
 	}
+	out = sshTargets(text, out)
 	if p == ProfileAuthorship {
 		kept := out[:0]
 		for _, f := range out {
@@ -514,6 +515,50 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 		}
 	}
 	return kept
+}
+
+// sshTargetRE ends at the target of an ssh command: the word ssh, then
+// options, each maybe with a value, and nothing else on the line.
+var sshTargetRE = regexp.MustCompile("[\\s;&|(`]ssh(?:[ \t]+-[^\\s@]*(?:[ \t]+[^\\s\\-@][^\\s@]*)?)*[ \t]+$")
+
+// sshTargets drops an email finding that is the target of an ssh command
+// (ssh ops@bastion.corp) when its host is a finding of its own, an
+// internal or declared name: the host is hidden as a host, which the
+// sandbox can connect to, and the user stays. Under any other host the
+// finding stays an email address.
+func sshTargets(text string, fs []Finding) []Finding {
+	var hosts map[[2]int]bool
+	kept := fs[:0:0]
+	for _, f := range fs {
+		if f.Rule == "email" && sshTarget(text, f.Start) {
+			if hosts == nil {
+				hosts = map[[2]int]bool{}
+				for _, h := range fs {
+					if h.Type == marker.Hostname {
+						hosts[[2]int{h.Start, h.End}] = true
+					}
+				}
+			}
+			if hosts[[2]int{f.Start + strings.LastIndexByte(text[f.Start:f.End], '@') + 1, f.End}] {
+				continue
+			}
+		}
+		kept = append(kept, f)
+	}
+	return kept
+}
+
+// sshTarget reports whether the word at s is the target of an ssh command
+// on its line; the command is looked for in the 256 bytes before it.
+func sshTarget(text string, s int) bool {
+	from := max(s-256, 0)
+	before := text[from:s]
+	if i := strings.LastIndexByte(before, '\n'); i >= 0 {
+		before = before[i:]
+	} else if from == 0 {
+		before = "\n" + before
+	}
+	return sshTargetRE.MatchString(before)
 }
 
 // clipExempt cuts the exempt spans (registered markers) out of findings:
