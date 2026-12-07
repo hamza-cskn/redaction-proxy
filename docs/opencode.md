@@ -303,11 +303,14 @@ unchanged. The server goes in `allow` with its port, and in `uninspected`:
   `READONLY`, `READWRITE`) and stops at the first other one. A marker
   anywhere else stays a marker, also in an `AUTH` sent later on the same
   connection.
-- **The password doesn't come back.** On a connection the proxy logged
-  in, a reply that holds the password (`CONFIG GET requirepass` returns
-  it) closes the connection before it reaches the sandbox, with an alarm.
-  This catches the password as it is, not a hash or an encoding of it
-  (`ACL LIST` shows SHA-256 hashes).
+- **The password doesn't come back on the connection it went in on.** A
+  reply there that holds it (`CONFIG GET requirepass` returns it) closes
+  the connection before it reaches the sandbox, with an alarm. This stops
+  an accident, not an agent that tries: other connections aren't watched,
+  so one that may use `ACL` can make a user of its own, log in as that
+  user and read `requirepass`. It also catches the password as it is
+  only, not a hash of it (`ACL LIST` shows SHA-256 hashes). A user
+  without `CONFIG` and `ACL` is what closes this.
 - **`localhost` in the sandbox is the sandbox itself**, as with Postgres.
 
 ### Finding secrets beforehand
