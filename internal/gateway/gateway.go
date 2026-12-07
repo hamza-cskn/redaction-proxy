@@ -4,7 +4,7 @@
 // to the name the agent resolved (§3.4), enforces the allowlist on the
 // real destination, and hands HTTP and TLS to the inspector. Other TCP
 // passes through uninspected, as does TLS to pinned hosts (D-44); a
-// Postgres connection has its login done by the proxy first.
+// Postgres or Redis connection has its login done by the proxy first.
 package gateway
 
 import (
@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -37,6 +38,8 @@ const (
 	KindHTTP
 	// KindPostgres is raw TCP whose first packet is a Postgres client's.
 	KindPostgres
+	// KindRedis is raw TCP that begins with a Redis client's command.
+	KindRedis
 )
 
 // Destination is where a connection goes.
@@ -71,7 +74,9 @@ type Config struct {
 	// host the policy lets go uninspected, to log in for the sandbox, or,
 	// with refused set, one strict mode refuses, to tell the client why.
 	// Nil: a Postgres connection is raw TCP like any other.
-	Postgres     func(c net.Conn, d Destination, refused string)
+	Postgres func(c net.Conn, d Destination, refused string)
+	// Redis handles a Redis connection in clear, under the same terms.
+	Redis        func(c net.Conn, d Destination, refused string)
 	Pool         netip.Prefix
 	SniffTimeout time.Duration // how long to wait for a client that speaks first
 	Log          *slog.Logger
@@ -153,22 +158,27 @@ func (g *Gateway) handle(c net.Conn) {
 		return
 	}
 	pc, kind := g.sniff(c)
-	if kind == KindPostgres && g.cfg.Postgres == nil {
-		kind = KindRaw
+	// A database connection is raw TCP that a handler logs in first.
+	var login func(net.Conn, Destination, string)
+	switch kind {
+	case KindPostgres:
+		login = g.cfg.Postgres
+	case KindRedis:
+		login = g.cfg.Redis
 	}
-	raw := kind == KindRaw || kind == KindPostgres
+	raw := kind == KindRaw || kind == KindPostgres || kind == KindRedis
 	if g.cfg.Strict && (raw || g.cfg.Policy.Passthrough(d.Host)) && !g.cfg.Policy.Uninspected(d.Host) {
 		g.cfg.Log.Warn("connection blocked", "reason", "uninspected traffic in strict mode", "host_sha256", hashed(d.Host), "port", d.Port)
-		if kind == KindPostgres {
-			g.cfg.Postgres(pc, d, `the policy does not list this host under "uninspected", which a database connection needs`)
+		if login != nil {
+			login(pc, d, `the policy does not list this host under "uninspected", which a database connection needs`)
 			return
 		}
 		pc.Close()
 		return
 	}
 	switch {
-	case kind == KindPostgres && g.cfg.Policy.Uninspected(d.Host):
-		g.cfg.Postgres(pc, d, "")
+	case login != nil && g.cfg.Policy.Uninspected(d.Host):
+		login(pc, d, "")
 	case raw, kind == KindTLS && g.cfg.Policy.Passthrough(d.Host):
 		g.tunnel(pc, d)
 	case g.cfg.Inspect == nil:
@@ -258,6 +268,15 @@ func postgres(b []byte) bool {
 	return code>>16 == 3 && n >= 8 && n <= 10000
 }
 
+// redis reports whether b, a connection's first eight bytes, begin a
+// Redis client's command in RESP: an array of bulk strings,
+// "*<n>\r\n$<len>\r\n", with neither number zero or written with a
+// leading zero. A command in the inline form (a line of words) is not
+// told from other traffic.
+func redis(b []byte) bool { return len(b) == 8 && respRE.Match(b) }
+
+var respRE = regexp.MustCompile(`^\*[1-9][0-9]*\r\n\$[1-9][0-9]*(\r\n?)?$`)
+
 // sniff reads the first bytes the client sends. A client that sends
 // nothing in time speaks second (SMTP, MySQL): its connection is raw.
 // Postgres' packets begin with a zero byte of their length, and may hold a
@@ -281,6 +300,8 @@ func (g *Gateway) sniff(c net.Conn) (net.Conn, Kind) {
 		return pc, KindTLS
 	case postgres(buf[:n]):
 		return pc, KindPostgres
+	case redis(buf[:n]):
+		return pc, KindRedis
 	case n > 0:
 		for _, m := range httpMethods {
 			if bytes.HasPrefix(buf[:n], m) {
