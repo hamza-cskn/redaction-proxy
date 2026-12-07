@@ -22,8 +22,9 @@ var (
 	// of name=value pairs between semicolons (appsettings.json, .env); see
 	// connBindings. A value stands bare, or between double or single
 	// quotes with a quote inside doubled, as .NET writes one that holds a
-	// semicolon; in a JSON string the double quotes come escaped.
-	connKeyRE = regexp.MustCompile(`(?im)(?:^|[;"'=])[ \t]*(host|server|password)=[ \t]*(` + connValue + `)`)
+	// semicolon; in a JSON string the double quotes come escaped. Pwd is
+	// the password's name in MySQL's .NET and ODBC strings.
+	connKeyRE = regexp.MustCompile(`(?im)(?:^|[;"'=])[ \t]*(host|server|password|pwd)=[ \t]*(` + connValue + `)`)
 	// What stands between two pairs of one string: its other pairs.
 	connGapRE  = regexp.MustCompile(`^[ \t]*(?:;[ \t]*[A-Za-z][A-Za-z0-9 _]*=[ \t]*(?:` + connValue + `)[ \t]*)*;[ \t]*$`)
 	connHostRE = regexp.MustCompile(`^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])$`)
@@ -59,7 +60,7 @@ func inferBindings(real, text string) []binding {
 			out = append(out, binding{v, strings.ToLower(strings.Trim(m[2], "[]"))})
 		}
 	}
-	if strings.Contains(strings.ToLower(text), "password=") {
+	if low := strings.ToLower(text); strings.Contains(low, "password=") || strings.Contains(low, "pwd=") {
 		out = append(out, connBindings(text)...)
 	}
 	base := path.Base(real)
@@ -118,7 +119,7 @@ func connBindings(text string) []binding {
 		case strings.HasPrefix(v, `'`):
 			v = strings.ReplaceAll(v[1:len(v)-1], `''`, `'`)
 		}
-		if strings.EqualFold(text[m[2]:m[3]], "password") {
+		if k := text[m[2]:m[3]]; strings.EqualFold(k, "password") || strings.EqualFold(k, "pwd") {
 			passwords = append(passwords, v)
 			continue
 		}
