@@ -11,7 +11,7 @@ Kullanıcı kararları, 2026-12-07:
 - **Biz yalnızca sandbox'ta çalışan uygulamayı destekliyoruz:** uygulamanın kendi bağlantısı, migration'lar, entegrasyon testleri (54-56, 111).
 - **Proxy şimdilik yalnızca login'i yapar.** Parola sandbox'a girmez. Login'den sonrası olduğu gibi geçer, sonuçlar gizlenmez.
 - **Sonuçları gizlemek ertelendi** (bölüm 5).
-- **Her veritabanına özel, küçük kod.** Ortak bir "DB yüzü" çatısı yok.
+- **Fazla soyutlama yok.** Gerçekten ortak olan kod paylaşılabilir (marker çözme, host bağlaması, onay, TLS). Protokole özel kısım o veritabanına göre yazılır ve optimize edilir; hepsini tek kalıba sokan bir katman kurulmaz.
 
 ## 2. Şu an
 
