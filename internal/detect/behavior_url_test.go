@@ -405,7 +405,7 @@ func TestBehaviorURLEmbedded(t *testing.T) {
 		urlRedact("pip index URL", "pip install --index-url https://ci:"+pw+"@pypi.example.com/simple pkg", pw).span(pw, marker.Password).keeps("@pypi.example.com/simple pkg"),
 		// The user name ends in "token": the key=value rule must not take
 		// the rest of the URL for its value.
-		urlRedact("git remote with a token", "origin\thttps://x-access-token:"+urlTok+"@github.com/org/repo.git (fetch)", urlTok).span(urlTok, marker.Password).keeps("@github.com/org/repo.git (fetch)").fp(),
+		urlRedact("git remote with a token", "origin\thttps://x-access-token:"+urlTok+"@github.com/org/repo.git (fetch)", urlTok).span(urlTok, marker.Password).keeps("@github.com/org/repo.git (fetch)"),
 		urlRedact("npmrc auth token", "//registry.npmjs.org/:_authToken="+urlTok, urlTok).span(urlTok, marker.Token).keeps("//registry.npmjs.org/:_authToken="),
 		// The whole encoded run goes: the URL can't be cut out of it.
 		urlRedact("whole URL percent-encoded in a query", "https://app.example.com/login?next="+url.QueryEscape(dsn), pw).leak(),
@@ -426,6 +426,29 @@ func TestBehaviorURLEmbedded(t *testing.T) {
 // redacted with their own type; public names, localhost and the user name
 // stay. Debatable: the user name is kept on purpose, it is rarely a secret
 // and the agent needs it to read errors.
+// A user name that reads as a secret's key (x-access-token, oauth2-token)
+// is still a URL's user: the password after it ends at the "@" before the
+// host. The host and path are no part of the value, so the token alone is
+// what gets known.
+func TestBehaviorURLUserNamedLikeAKey(t *testing.T) {
+	remote := "https://x-access-token:" + urlTok + "@github.com/org/repo.git"
+	tokRun(t, []tokCase{
+		tokRedact("git remote", remote, urlTok, marker.Password).keeping("https://x-access-token:", "@github.com/org/repo.git"),
+		tokRedact("git remote in an env file", "GIT_URL="+remote, urlTok, marker.Password).keeping("@github.com/org/repo.git").heavy(),
+		tokRedact("user ending in token", "https://oauth2-token:"+urlTok+"@gitlab.com/org/repo.git", urlTok, marker.Password).keeping("@gitlab.com/org/repo.git"),
+		tokRedact("the token alone, later", "retry with "+urlTok+" by hand", urlTok, marker.Password).after(remote).keeping("retry with ", " by hand"),
+		tokKeep("the host and path, later", "see github.com/org/repo.git").after(remote),
+
+		// The nearest secrets stay hidden.
+		tokRedact("header line", "x-access-token: "+urlTok, urlTok, marker.APIKey),
+		tokRedact("header in a curl command", `curl -H "x-access-token: `+urlTok+`" https://api.example.com/user`, urlTok, marker.APIKey).keeping("https://api.example.com/user"),
+		tokRedact("no host after the token", "https://x-access-token:"+urlTok, urlTok, ""),
+		tokRedact("no host after the token, then a path", "https://x-access-token:"+urlTok+"/org/repo.git", urlTok, ""),
+		tokRedact("two at signs", "https://x-access-token:"+urlTok[:20]+"@"+urlTok[20:]+"@github.com/org/repo.git", urlTok[20:], "").keeping("@github.com/org/repo.git"),
+		tokRedact("at sign in the path only", "https://x-access-token:"+urlTok+"/users/@alice", urlTok, ""),
+	})
+}
+
 func TestBehaviorURLHostPart(t *testing.T) {
 	pw := urlPw
 	u := func(host string) string { return "postgres://app:" + pw + "@" + host + ":5432/app" }
