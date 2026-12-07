@@ -262,6 +262,9 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	if !keyedValueOK(text[m[2]:m[3]], unmasked(text[s:e]), quoted, t) {
 		return 0, 0, "", false
 	}
+	if t == marker.Password && userNamed(text, m[2], m[3], unmasked(text[s:e])) {
+		return 0, 0, "", false
+	}
 	return s, e, t, true
 }
 
@@ -270,7 +273,68 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 	if strings.EqualFold(key, "pwd") && isPathLike(value) {
 		return false // PWD=/home/alice/project is the shell's working directory
 	}
+	if t == marker.Password && namedInKey(key, value) {
+		return false
+	}
 	return plausibleValue(value, quoted, t)
+}
+
+// credentialWords are the words of a key that say what its value is, not
+// whose it is.
+var credentialWords = map[string]bool{
+	"password": true, "passwd": true, "passphrase": true, "pass": true, "pwd": true, "secret": true,
+	"token": true, "key": true, "auth": true, "credential": true, "credentials": true,
+}
+
+// namedInKey reports whether value, a password, is a whole word of its key
+// before the last one (POSTGRES_PASSWORD=postgres, MYSQL_ROOT_PASSWORD=root):
+// a default credential, not a secret. As a known value the word would be
+// redacted in every image name, user name and URL scheme that holds it.
+func namedInKey(key, value string) bool {
+	toks := splitIdent(key)
+	for _, w := range toks[:max(len(toks)-1, 0)] {
+		if !credentialWords[w] && strings.EqualFold(w, value) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	// userKeyRE is a user name's key and value: group 1 is the key before
+	// "user" or "username", group 2 the value.
+	userKeyRE    = re(`(?i)([A-Za-z0-9_.\-]*?)user(?:name)?["']?[ \t]*(?:=>|:=|=|:)[ \t]*["']?([^\s"'#;,&]{1,512})`)
+	passwordWord = re(`(?i)(?:password|passwd|passphrase|pwd|pass)$`)
+)
+
+// userWindow is how far from a password's key its user name is looked for.
+const userWindow = 1024
+
+// userNamed reports whether value, the password under the key
+// text[ks:ke], is the user name given for the same service in the lines
+// around it: the key that differs only in its last word (DB_USER: billing
+// for DB_PASSWORD: billing). A default credential, as user:user is in a
+// URL (urlPasswords). Lines cut by the window are left out.
+func userNamed(text string, ks, ke int, value string) bool {
+	key := text[ks:ke]
+	prefix := key[:len(key)-len(passwordWord.FindString(key))]
+	from, to := max(ks-userWindow, 0), min(ke+userWindow, len(text))
+	if from > 0 {
+		if i := strings.IndexByte(text[from:ks], '\n'); i >= 0 {
+			from += i + 1
+		} else {
+			from = ks
+		}
+	}
+	if to < len(text) {
+		to = ke + max(strings.LastIndexByte(text[ke:to], '\n'), 0)
+	}
+	for _, m := range userKeyRE.FindAllStringSubmatch(text[from:to], -1) {
+		if strings.EqualFold(m[1], prefix) && strings.EqualFold(m[2], value) {
+			return true
+		}
+	}
+	return false
 }
 
 // plausibleValue filters out placeholders and code that sit where a secret
@@ -416,6 +480,9 @@ func secretHeavy(text string) []Finding {
 			continue
 		}
 		t, ok := keyType(key)
+		if ok && t == marker.Password && (namedInKey(key, bare) || userNamed(text, m[2], m[3], bare)) {
+			continue // a default credential: see namedInKey
+		}
 		// A URL is high-entropy by its shape. Its hosts stay usable as an
 		// address (§3.4), and so do its scheme and ports; a random-looking
 		// part that can carry a secret is redacted on its own, and the

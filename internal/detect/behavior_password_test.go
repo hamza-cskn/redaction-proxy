@@ -681,9 +681,56 @@ func TestBehaviorPwSweep(t *testing.T) {
 
 		// The other side of the sweep: a value learnt from a weak context
 		// is redacted everywhere after.
-		tokKeep("word used as a password in a compose file", "image: postgres:16\ncommand: psql -U postgres\n").after("POSTGRES_PASSWORD=postgres").gapped(testkit.FalsePositive),
+		tokKeep("word used as a password in a compose file", "image: postgres:16\ncommand: psql -U postgres\n").after("POSTGRES_PASSWORD=postgres"),
 		tokKeep("word learnt from a log message", "the file was updated yesterday").after(`log.Info("password: updated successfully")`).gapped(testkit.FalsePositive),
 		tokKeep("word learnt from a description", "Database migrations ran").after("password: Database user credentials for the app").gapped(testkit.FalsePositive),
+	})
+}
+
+// A password that is the service named in its own key, or the user name
+// given for the same service next to it, is a default credential, as
+// user:user is in a URL. As a known value the word would be redacted in
+// every image name, user name and scheme that holds it. The cost: a real
+// password that is this word stays readable.
+func TestBehaviorPwDefaultCredentials(t *testing.T) {
+	v := pwValue(9)
+	compose := "services:\n  db:\n    image: postgres:16.4\n    environment:\n      POSTGRES_USER: postgres\n      POSTGRES_PASSWORD: postgres\n" +
+		"  app:\n    environment:\n      DATABASE_URL: postgres://postgres:postgres@db:5432/app\n"
+	pw := func(name, text, secret string) tokCase { return tokRedact(name, text, secret, marker.Password) }
+	tokRun(t, []tokCase{
+		tokKeep("compose file", compose),
+		tokKeep("env", "POSTGRES_PASSWORD=postgres"),
+		tokKeep("env quoted, other case", `POSTGRES_PASSWORD="Postgres"`),
+		tokKeep("compose list form", "environment:\n  - POSTGRES_PASSWORD=postgres\n  - POSTGRES_DB=app\n"),
+		tokKeep("mysql", "MYSQL_PASSWORD=mysql"),
+		tokKeep("word in the middle of the key", "MYSQL_ROOT_PASSWORD: root"),
+		tokKeep("camel case key", "postgresPassword: postgres"),
+		tokKeep("env file", "POSTGRES_USER=postgres\nPOSTGRES_PASSWORD=postgres\n").heavy(),
+		tokKeep("JSON member", `{"POSTGRES_PASSWORD": "postgres"}`),
+		tokKeep("name and value pair", "- name: POSTGRES_PASSWORD\n  value: postgres\n"),
+		tokKeep("XML element", "<postgresPassword>postgres</postgresPassword>"),
+		tokKeep("user of the same service", "DB_USER: billing\nDB_PASSWORD: billing\n"),
+		tokKeep("user after the password", "DB_PASSWORD=billing\nDB_USERNAME=billing\n"),
+		tokKeep("user without a service", "username: billing\npassword: billing\n"),
+		tokKeep("user in an env file", "DB_USER=billing\nDB_PASSWORD=billing\n").heavy(),
+		tokKeep("later uses stay readable", "image: postgres:16.4\nurl: postgres://db:5432/app\n").after("POSTGRES_PASSWORD: postgres"),
+
+		// The nearest secrets stay hidden.
+		pw("service name and a digit", "POSTGRES_PASSWORD=postgres1", "postgres1"),
+		pw("service name and a digit, env file", "POSTGRES_PASSWORD=postgres1", "postgres1").heavy(),
+		pw("service name twice", "POSTGRES_PASSWORD=postgrespostgres", "postgrespostgres"),
+		pw("another service's name", "POSTGRES_PASSWORD=mysql", "mysql"),
+		pw("part of a word of the key", "POSTGRESQL_PASSWORD=postgres", "postgres"),
+		pw("a real password under the same key", "POSTGRES_PASSWORD: "+v, v),
+		pw("credential word of the key", "DB_AUTH_PASSWORD=auth", "auth"),
+		tokRedact("token key, env file", "POSTGRES_TOKEN=postgres", "postgres", marker.Token).heavy(),
+		tokRedact("api key, env file", "POSTGRES_API_KEY=postgres", "postgres", marker.APIKey).heavy(),
+		pw("user name and a digit", "DB_USER: billing\nDB_PASSWORD: billing1\n", "billing1"),
+		pw("user of another service", "APP_USER: billing\nDB_PASSWORD: billing\n", "billing"),
+		pw("user of a longer key", "MY_DB_USER: billing\nDB_PASSWORD: billing\n", "billing"),
+		pw("user name that only starts with the password", "DB_USER: billing-admin\nDB_PASSWORD: billing\n", "billing"),
+		pw("user far away", "DB_USER: billing\n"+strings.Repeat("# filler line of a long file\n", 80)+"DB_PASSWORD: billing\n", "billing"),
+		pw("no user given", "DB_NAME: billing\nDB_PASSWORD: billing\n", "billing"),
 	})
 }
 
