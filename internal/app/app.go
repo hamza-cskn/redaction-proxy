@@ -32,6 +32,7 @@ import (
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/gitexec"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/mysql"
 	"redactproxy/internal/postgres"
 	"redactproxy/internal/redis"
 	"redactproxy/internal/sinkhole"
@@ -320,6 +321,8 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 	dial := func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }
 	pg := postgres.New(postgres.Config{CA: authority, Engine: eng, Store: st, Dial: dial, UpstreamRoots: cfg.UpstreamRoots,
 		Alarms: bus, Log: cfg.Log})
+	// A MySQL server greets first: the gateway has reached it by then.
+	my := mysql.New(mysql.Config{CA: authority, Engine: eng, Store: st, UpstreamRoots: cfg.UpstreamRoots, Alarms: bus, Log: cfg.Log})
 	// A Redis client in clear comes from the gateway; one over TLS from
 	// egress, which ends the sandbox's TLS.
 	rd := redis.New(redis.Config{Engine: eng, Store: st, Dial: dial, UpstreamRoots: cfg.UpstreamRoots, Alarms: bus, Log: cfg.Log})
@@ -328,7 +331,7 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 		KubeAPI: func(host string) bool { return slices.Contains(cfg.KubeAPIHosts, strings.ToLower(host)) },
 		Dial:    dial, Redis: rd.ServeTLS})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
-		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Postgres: pg.Serve, Redis: rd.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
+		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Postgres: pg.Serve, Redis: rd.Serve, MySQL: my.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
 		Never: cfg.Never})
 	return gw, nil
 }
