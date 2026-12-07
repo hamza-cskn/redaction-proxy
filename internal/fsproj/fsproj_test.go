@@ -449,6 +449,66 @@ func TestBindingsInferred(t *testing.T) {
 	}
 }
 
+// A semicolon connection string binds its password to the host it names
+// (Host or Server), quoted as .NET quotes a value or bare.
+func TestConnectionStringBindings(t *testing.T) {
+	pw := func(seed uint64) string { return testkit.Entropy(24, seed) }
+	semi, quote := "Aa1;"+pw(61), "Bb2\""+pw(62)
+	r := newRig(t, false, map[string]string{
+		".env": "ConnectionStrings__Main=Host=db.internal.example;Port=5432;Username=app;Password=" + pw(60) + ";SSL Mode=Require\n" +
+			"LEGACY_DSN=server=TCP:Sql01.corp.example,1433; Database=shop; User Id=sa; password=" + pw(63) + "\n" +
+			"QUOTED=Host=q.corp.example;Password=\"" + semi + "\";Username=app\n" +
+			"SINGLE=Password='" + quote + "';Host=s.corp.example\n" +
+			"V6=Server=[fd00::5];Password=" + pw(64) + "\n" +
+			"MANY=Host=a.corp.example,b.corp.example;Password=" + pw(65) + "\n" +
+			"TWICE=Host=a.corp.example;Server=b.corp.example;Password=" + pw(66) + "\n" +
+			"NOHOST=Database=shop;Password=" + pw(67) + "\n" +
+			"A=Host=one.corp.example;Password=" + pw(68) + "\nB=Host=two.corp.example;Password=" + pw(69) + "\n",
+		"appsettings.json": `{"ConnectionStrings": {"Default": "Host=json.corp.example;Username=app;Password=` + pw(70) + `",
+  "Quoted": "Server=jq.corp.example;Password=\"` + "Cc3;" + pw(71) + `\";Database=shop"}}` + "\n",
+	})
+	bound := func(value, host string) bool {
+		t.Helper()
+		for _, e := range r.st.Entries() {
+			if e.Value == value {
+				return r.st.Bound(e.ID, host, "auth")
+			}
+		}
+		t.Errorf("the password for %s is not a known value", host)
+		return false
+	}
+	for _, c := range []struct{ value, host string }{
+		{pw(60), "db.internal.example"}, {pw(63), "sql01.corp.example"}, {semi, "q.corp.example"}, {quote, "s.corp.example"},
+		{pw(64), "fd00::5"}, {pw(68), "one.corp.example"}, {pw(69), "two.corp.example"},
+		{pw(70), "json.corp.example"}, {"Cc3;" + pw(71), "jq.corp.example"},
+	} {
+		if !bound(c.value, c.host) {
+			t.Errorf("the password is not bound to %s", c.host)
+		}
+		if bound(c.value, "attacker.example") {
+			t.Errorf("the password for %s is bound elsewhere", c.host)
+		}
+	}
+	// One string's password is not another's host's.
+	if bound(pw(68), "two.corp.example") || bound(pw(69), "one.corp.example") {
+		t.Error("a password is bound to the host of the next string")
+	}
+	// Several hosts or none: nothing to bind to.
+	for _, c := range []struct{ value, host string }{
+		{pw(65), "a.corp.example"}, {pw(65), "b.corp.example"}, {pw(66), "a.corp.example"}, {pw(66), "b.corp.example"},
+	} {
+		if bound(c.value, c.host) {
+			t.Errorf("a string with several hosts bound its password to %s", c.host)
+		}
+	}
+	for _, e := range r.st.Entries() {
+		if e.Value == pw(67) && len(r.st.Bindings(e.ID)) != 0 {
+			t.Errorf("a string with no host bound its password: %+v", r.st.Bindings(e.ID))
+		}
+	}
+	testkit.AssertNoLeak(t, r.readProj(".env")+r.readProj("appsettings.json"), "the projection", pw(60), pw(63), semi, quote, pw(64), pw(70), "Cc3;"+pw(71))
+}
+
 // Two clusters in one kubeconfig: each token is bound to the server its
 // context pairs it with, never to the other (§9 test 3).
 func TestKubeconfigTokensBoundPerContext(t *testing.T) {
