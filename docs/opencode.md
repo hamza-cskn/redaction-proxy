@@ -216,6 +216,51 @@ with the server in `allow` with its port and in `uninspected`:
 may reach uninspected (`uninspected`: raw TCP, passthrough TLS, binary
 responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
 
+### An application's Postgres connection
+
+An application in the sandbox (its own connection, its migrations, its
+integration tests) logs in to PostgreSQL with the marker it finds where
+the password was. The proxy does the login with the real password, which
+never enters the sandbox, and then passes every byte through unchanged.
+The server goes in `allow` with its port, and in `uninspected`:
+
+```
+{"allow": ["db.dev.example.com:5432"], "uninspected": ["db.dev.example.com"]}
+```
+
+- **Rows reach the sandbox in clear.** After the login the proxy reads
+  nothing: not the queries, not the results. What the application selects,
+  the agent can print, and it then goes to the model's vendor with only
+  the values the store already knows masked. Connect a development or test
+  database only, never one that holds real customer data.
+- **The database user's rights are the only limit** on what the agent
+  does there, `DROP TABLE` included. Give the sandbox a user that may do
+  no more than the work needs.
+- **`localhost` in the sandbox is the sandbox itself.** A database on your
+  machine is `host.docker.internal` on Docker Desktop, in the connection
+  string and in the policy (`"allow": ["host.docker.internal:5432"]`,
+  `"uninspected": ["host.docker.internal"]`). On a Linux Docker host that
+  name doesn't exist and the host's bridge address is never dialed: the
+  database needs an address of its own.
+- **Where the password goes:** only to the host its file names next to
+  it, in a URL (`postgres://app:…@db.dev.example.com/app`) or a connection
+  string (`Host=db.dev.example.com;Username=app;Password=…`, `Server=` too).
+  Toward any other host, or when host and password stand on lines of
+  their own (`DB_HOST`, `DB_PASSWORD`), the login waits for your approval
+  on the console; the client is told so, and connects again afterwards.
+  The sandbox's own password (`postgres`) goes as it is.
+- **TLS toward the sandbox** is the proxy's, with its CA, as for HTTPS:
+  `sslmode=verify-full` works with `sslrootcert=system`, not with a CA
+  file of the server's. A client that connects in clear is taken too.
+- **TLS toward the server** is used where the server has it. The login is
+  SCRAM-SHA-256. A server that wants the password in clear or as an MD5
+  hash gets it only over TLS with a certificate that verifies
+  (`-upstream-ca-file` for a CA of your own); GSSAPI, SSPI, OAuth and
+  client certificates aren't done.
+- **The agent's own queries aren't what this is for.** `psql` in the
+  sandbox logs in the same way, but for an agent that reads your data an
+  MCP server of your own, with the queries you allow, is the better door.
+
 ### Finding secrets beforehand
 
 ```
@@ -332,6 +377,10 @@ completes the subcommands, their flags and the proxy's own flags.
   - **Responses:** they are redacted after decoding.
   - **Never dialed:** loopback, link-local (the metadata endpoint), the
     proxy's own addresses and its default gateway (the Docker host).
+  - **Postgres** (`internal/postgres`): toward a host in `uninspected` the
+    proxy does the login for the client, then tunnels. A marker as the
+    password resolves only toward the host it is bound to or approved for;
+    a known value in clear is refused, with an alarm.
 - **Alarms** (`internal/alarm`). Alarms and notices go to the console only.
   **The session never freezes on its own**; you stop it with Ctrl-C if
   something looks wrong.
@@ -403,13 +452,22 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Credential brokers:** SSH keys, TLS client certificates from mounted
   files, AWS Signature Version 4 (header, presigned URL, EKS token),
   RS256 assertion JWTs of a mounted service account, and OAuth refresh and
-  device-code logins toward their login host. Not covered: HMAC signing
-  other than SigV4, SCRAM and the other database logins, SSO and web
+  device-code logins toward their login host, and the PostgreSQL login.
+  Not covered: HMAC signing other than SigV4, the other database logins, SSO and web
   identity keys without an approval each hour, per-chunk S3 upload
   signatures, no request policies for Kubernetes or SQL, no MCP adapters,
   and no vendor OAuth or token refresh: vendors work with API keys, and
   Claude with a `claude setup-token` token.
-- **Database wire protocols** (Postgres, MySQL, MSSQL, Mongo, Redis) pass
+- **PostgreSQL:** the proxy does the login and nothing after it (see
+  "An application's Postgres connection"): results are not redacted, and
+  a marker inside a query stays a marker (an API key from `.env` written
+  to a table is written as its marker). These fail: `channel_binding=require`,
+  `require_auth` other than `password`, `sslnegotiation=direct`, a
+  `sslrootcert` file of the server's CA, a client certificate, a password
+  outside ASCII that SASLprep would change, and a connection through
+  `kubectl port-forward` or `ssh -L`, which doesn't reach the gateway as
+  Postgres.
+- **The other database wire protocols** (MySQL, MSSQL, Mongo, Redis) pass
   only as raw tunnels to a host in `uninspected`: the password is a marker
   that fails to log in, and results are not redacted.
 - **No docker in the sandbox:** no daemon and no socket.
