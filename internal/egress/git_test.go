@@ -157,6 +157,7 @@ func TestGitThroughTheProxy(t *testing.T) {
 		"marker in a new file":   {"deploy.sh": "export GITHUB_TOKEN=" + tokMk + "\n"},
 		"marker inside a delta":  {"big.txt": bigFile("token: " + tokMk + "\n")},
 		"scrubbed value in file": {"notes.txt": "the token is " + scrubbed + "\n"},
+		"cut value in a file":    {"ca.crt": "__redacted_cut__\n"},
 	} {
 		g.git(t, work, "reset", "-q", "--hard", first)
 		g.commit(t, work, files)

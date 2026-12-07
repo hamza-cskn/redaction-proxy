@@ -198,8 +198,9 @@ func TestBehaviorLimPrintableCheck(t *testing.T) {
 }
 
 // One scan decodes at most maxDecodedBytes (1 MiB) of text. What comes
-// after the budget is spent is not decoded: a leak, not a block. All base64
-// runs are decoded before any hex run, wherever they stand in the text.
+// after the budget is spent is not decoded: it is cut, not let by. All
+// base64 runs are decoded before any hex run, wherever they stand in the
+// text.
 func TestBehaviorLimDecodeBudget(t *testing.T) {
 	tok := testkit.GitHub(9205)
 	blob := encStd(limProse(45000)) + "\n" // 60 000 characters, 45 000 bytes decoded
@@ -219,9 +220,9 @@ func TestBehaviorLimDecodeBudget(t *testing.T) {
 		gone  string
 	}{
 		{"base64 secret after 450 KB of decoded text", testkit.Works, false, strings.Repeat(blob, 10) + "note " + secret + " end", secret},
-		{"base64 secret after 1.03 MiB of decoded text", testkit.Leak, false, strings.Repeat(blob, 24) + "note " + secret + " end", secret},
-		{"hex secret in the first line, 1.3 MiB of base64 text after it", testkit.Leak, true, "note " + hx + " end\n" + strings.Repeat(blob, 30), hx},
-		{"base64 secret after 70 000 short base64 words", testkit.Leak, true, small.String() + "note " + secret + " end", secret},
+		{"base64 secret after 1.03 MiB of decoded text", testkit.Works, false, strings.Repeat(blob, 24) + "note " + secret + " end", secret},
+		{"hex secret in the first line, 1.3 MiB of base64 text after it", testkit.Works, true, "note " + hx + " end\n" + strings.Repeat(blob, 30), hx},
+		{"base64 secret after 70 000 short base64 words", testkit.Works, true, small.String() + "note " + secret + " end", secret},
 		// The budget is for decoding only, and per scan.
 		{"secret in clear after the budget is spent", testkit.Works, true, strings.Repeat(blob, 30) + "note " + tok + " end", tok},
 		{"JSON document: every string has its own budget", testkit.Works, true, string(doc), secret},

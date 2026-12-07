@@ -78,6 +78,10 @@ func B64Runs(text string) []B64Run {
 // docker's config and npm's _auth keep it in base64.
 var basicUserRE = re(`^[A-Za-z0-9._@+\-]{1,64}:`)
 
+// basicRE is a whole Basic credential, user:password on one line, with no
+// "/" in it: not a URL.
+var basicRE = re(`^[A-Za-z0-9._@\-]{1,64}:[^\s/]+\s*$`)
+
 // onlyRegisteredMarkers reports whether s is one or more registered
 // markers, separated and surrounded by whitespace only. The first may
 // follow a user name, as in a Basic credential (deploy:<marker>), when the
@@ -160,8 +164,10 @@ func (e *Engine) redactEncoded(text string, p Profile, o store.Origin, depth int
 			wrapped = max(wrapped, ends[len(ends)-1].end)
 			continue
 		}
+		// A real Basic credential is one value: not encoded again around
+		// its password's marker, but one marker whole below.
 		if run.Start < wrapped || budget <= 0 || !wholeValue(text, run.Start, run.End) || !printable(dec) ||
-			e.onlyRegisteredMarkers(string(dec)) || e.knownRun(text[run.Start:run.End]) {
+			e.onlyRegisteredMarkers(string(dec)) || e.knownRun(text[run.Start:run.End]) || basicRE.Match(dec) {
 			continue
 		}
 		budget -= len(dec)

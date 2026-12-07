@@ -246,6 +246,13 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 			return "", blk
 		}
 	}
+	// The cut text is a marker with no value: it stays where a marker
+	// would be de-redacted, and is refused where one would be.
+	if strings.Contains(text, detect.CutText) {
+		if v := h.rules.marker(store.Entry{Type: marker.Token}, h.d.Host, p.pos); !v.allow {
+			return "", &blocked{reason: "a value too large to redact (" + detect.CutText + ") can't be sent here: " + v.reason, pos: p.pos}
+		}
+	}
 	ms := standin.FindAll(h.e.cfg.Store, text)
 	if len(ms) == 0 {
 		return text, nil
@@ -401,6 +408,10 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 				return "", blk
 			}
 			dec, changed = in, in != dec
+		}
+		if strings.Contains(dec, detect.CutText) {
+			// Its real value can't be put back in its place.
+			return "", &blocked{reason: "a value too large to redact (" + detect.CutText + ") can't be written back", pos: PosBodyB64}
 		}
 		var db strings.Builder
 		dl := 0

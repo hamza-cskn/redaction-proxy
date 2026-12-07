@@ -4,10 +4,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"redactproxy/internal/marker"
 )
 
 // Decoding before detection (D-79): encoded runs are decoded up to
@@ -21,24 +24,39 @@ const (
 	printCheckLen   = 1024
 )
 
+// maxFoldedLen bounds a folded run judged as one value: a key, a
+// certificate chain. A larger one is cut whole.
+const maxFoldedLen = 16 << 10
+
 var (
 	b64Cand    = re(`[A-Za-z0-9+/]{20,}={0,2}`)
 	b64URLCand = re(`[A-Za-z0-9_\-]{20,}={0,2}`)
 	hexCand    = re(`\b(?:[0-9a-fA-F]{2}){10,}\b`)
 	pctCand    = re(`[^\s"'<>]*%[0-9A-Fa-f]{2}[^\s"'<>]*%[0-9A-Fa-f]{2}[^\s"'<>]*`)
 	escCand    = re(`(?:\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}){4,}`)
+	// folded blocks: what opens a value on a block's first line (key:,
+	// KEY=, "- ", <cert>, a quote) and what closes it on its last.
+	blockOpen  = re(`^(?:[A-Za-z0-9_.\-]+[ \t]*[:=][ \t]*|-[ \t]+|<[^<>]*>)?["']?`)
+	blockClose = re(`(?:["']|</[^<>]*>)$`)
 )
 
-func (e *Engine) decoded(text string, p Profile, depth int) []Finding {
+func (e *Engine) decoded(text string, p Profile, depth int) ([]Finding, []foldBlock) {
 	budget := maxDecodedBytes
 	var out []Finding
 	try := func(s, end int, dec []byte) {
-		if len(dec) < 8 || budget <= 0 || !printable(dec) {
+		if len(dec) < 8 || !printable(dec) {
+			return
+		}
+		if budget <= 0 {
+			// Past the budget a value isn't judged: it is cut, not let by.
+			out = append(out, Finding{Start: s, End: end, Type: marker.Token, Rule: "decode-budget", cut: true})
 			return
 		}
 		budget -= len(dec)
-		inner, _ := e.maskRegistered(string(dec))
-		fs := e.scan(inner, p, depth+1)
+		// A marker in it is no finding, as in text (clipExempt): a value
+		// the sandbox encoded around a marker isn't redacted again.
+		inner, exempt := e.maskRegistered(string(dec))
+		fs := clipExempt(string(dec), e.scan(inner, p, depth+1), exempt)
 		if strings.Contains(text[s:end], "://") {
 			// A plain URL whose password holds %XX escapes is already handled
 			// by the URL scanner; only other values count here.
@@ -61,25 +79,25 @@ func (e *Engine) decoded(text string, p Profile, depth int) []Finding {
 		}
 		out = append(out, Finding{Start: s, End: end, Type: best.Type, Rule: "decoded/" + best.Rule, prio: best.prio})
 	}
-	wrappedEnd := 0
-	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
-		// A run wrapped over lines is tried as one value too, once: not
-		// again from each of its lines.
-		if m[0] >= wrappedEnd {
-			ends, joined := wrappedB64(text, m[0], m[1])
-			// Without its last line as well: a word that ends the text
-			// around it (a here-document's EOF) reads as one more line.
-			for i := len(ends) - 1; i >= 0 && i >= len(ends)-2; i-- {
-				wrappedEnd = max(wrappedEnd, ends[i].end)
-				n := len(out)
-				if dec, ok := decodeB64(joined[:ends[i].n], base64.RawStdEncoding); ok {
-					try(m[0], ends[i].end, dec)
-				}
-				if len(out) > n {
-					break
-				}
-			}
+	// A block folded over lines is one value: judged joined, and one
+	// marker, or one cut when it can't be judged within the bounds of the
+	// scan. Never a part of it.
+	blocks := foldedBlocks(text)
+	for _, bl := range blocks {
+		if bl.n > maxFoldedLen || bl.n*3/4 > budget {
+			out = append(out, Finding{Start: bl.s, End: bl.e, Type: marker.Token, Rule: "folded-cut", cut: true})
+			continue
 		}
+		budget -= bl.n * 3 / 4
+		if f, ok := e.folded(bl.joined, p, depth); ok {
+			out = append(out, Finding{Start: bl.s, End: bl.e, Type: f.Type, Rule: f.Rule, prio: f.prio})
+			continue
+		}
+		if f, ok := e.foldedAligned(bl, p, depth); ok {
+			out = append(out, Finding{Start: bl.s, End: bl.e, Type: f.Type, Rule: f.Rule, prio: f.prio})
+		}
+	}
+	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
 		if dec, ok := decodeB64(text[m[0]:m[1]], base64.RawStdEncoding); ok {
 			try(m[0], m[1], dec)
 		}
@@ -115,7 +133,86 @@ func (e *Engine) decoded(text string, p Profile, depth int) []Finding {
 			try(m[0], m[1], []byte(dec))
 		}
 	}
+	return out, blocks
+}
+
+// foldBlock is a value folded over lines: text[s:e], n characters of base64
+// or hex alphabet, joined (up to maxFoldedLen).
+type foldBlock struct {
+	s, e, n int
+	joined  string
+	heads   [2]int // where its second and third lines start in joined
+	last    int    // where its last line starts in joined
+}
+
+// foldedBlocks returns the blocks of text: two or more lines in a row
+// that hold base64 or hex alphabet only, indented or not; the first may
+// follow what opens a value, the last end in what closes it. No widths,
+// no lengths: a word line next to one (EOF) is in it.
+func foldedBlocks(text string) []foldBlock {
+	var out []foldBlock
+	var cur foldBlock
+	var b strings.Builder
+	lines := 0
+	flush := func() {
+		if lines >= 2 {
+			cur.joined = b.String()
+			out = append(out, cur)
+		}
+		lines = 0
+		b.Reset()
+	}
+	for i := 0; i < len(text); {
+		j := strings.IndexByte(text[i:], '\n')
+		if j < 0 {
+			j = len(text)
+		} else {
+			j += i
+		}
+		line := text[i:j]
+		s := i + len(line) - len(strings.TrimLeft(line, " \t"))
+		e := max(s, i+len(strings.TrimRight(line, " \t\r")))
+		i = j + 1
+		closed := false
+		if m := blockClose.FindStringIndex(text[s:e]); m != nil {
+			e, closed = s+m[0], true
+		}
+		if !blockAlpha(text[s:e]) {
+			flush()
+			m := blockOpen.FindStringIndex(text[s:e])
+			if m[1] == 0 || !blockAlpha(text[s+m[1]:e]) {
+				continue
+			}
+			s += m[1]
+		}
+		if lines == 0 {
+			cur = foldBlock{s: s}
+		}
+		if b.Len() <= maxFoldedLen {
+			cur.last = b.Len()
+			if lines == 1 || lines == 2 {
+				cur.heads[lines-1] = b.Len()
+			}
+			b.WriteString(text[s:e])
+		}
+		cur.e, cur.n = e, cur.n+e-s
+		lines++
+		if closed {
+			flush()
+		}
+	}
+	flush()
 	return out
+}
+
+func blockAlpha(s string) bool {
+	t := strings.TrimRight(s, "=")
+	for i := 0; i < len(t); i++ {
+		if c := t[i]; !isAlnum(c) && c != '+' && c != '/' && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return t != "" && !strings.Contains(t, "__redacted_") // a marker is no block's line
 }
 
 // wrapEnd is where a wrapped base64 run ends after one of its
@@ -210,6 +307,63 @@ func printable(b []byte) bool {
 		}
 	}
 	return total > 0 && ok*10 >= total*9
+}
+
+// folded judges v, a base64 run joined from the lines it was folded over,
+// as the value it is: what the rules find in it, the text it decodes to
+// included, and under the secret-heavy profile base64 data at all
+// (jsonB64), as a value on one line under its key is. The finding of the
+// highest priority speaks for it.
+func (e *Engine) folded(v string, p Profile, depth int) (Finding, bool) {
+	if len(v) < 20 {
+		return Finding{}, false
+	}
+	// A known value is matched in the text as it stands, lines and all.
+	fs := slices.DeleteFunc(e.scan(v, p, depth), func(f Finding) bool { return strings.HasPrefix(f.Rule, "known-value") })
+	if len(fs) == 0 {
+		if p == ProfileSecretHeavy && jsonB64(v) {
+			return Finding{Type: marker.Token, Rule: "secret-heavy-folded", prio: 65}, true
+		}
+		return Finding{}, false
+	}
+	best := fs[0]
+	for _, f := range fs[1:] {
+		if f.prio > best.prio {
+			best = f
+		}
+	}
+	return best, true
+}
+
+// foldedAligned judges bl as base64 that starts after up to two word
+// lines above it (a here-document's head) or a few characters off: the
+// start whose head decodes to text is judged, with or without its last
+// line (a word below it). Each start costs the decoding of a head only.
+func (e *Engine) foldedAligned(bl foldBlock, p Profile, depth int) (Finding, bool) {
+	v := bl.joined
+	for _, h := range []int{0, bl.heads[0], bl.heads[1]} {
+		for off := h; off < h+4 && off < bl.last; off++ {
+			head, _, _ := strings.Cut(v[off:min(len(v), off+printCheckLen)], "=")
+			head = head[:len(head)-len(head)%4]
+			dec, err := base64.RawStdEncoding.DecodeString(head)
+			if err != nil {
+				dec, err = base64.RawURLEncoding.DecodeString(head)
+			}
+			// Its first bytes too: a word line above shifts only those.
+			if err != nil || len(dec) < 8 || !printable(dec[:3]) || !printable(dec) {
+				continue
+			}
+			for _, w := range []string{v[off:], v[off:bl.last]} {
+				if w = strings.TrimRight(w, "="); len(w)%4 == 1 {
+					w = w[:len(w)-1]
+				}
+				if f, ok := e.folded(w, p, depth); ok {
+					return f, true
+				}
+			}
+		}
+	}
+	return Finding{}, false
 }
 
 // lenientUnescape decodes valid %XX escapes and keeps everything else.

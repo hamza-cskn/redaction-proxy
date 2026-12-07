@@ -301,3 +301,24 @@ func TestBehaviorAgentsOtherProviderThroughGateway(t *testing.T) {
 		})
 	}
 }
+
+// The cut text goes where a marker goes: to a provider through the
+// gateway, the agent's transcript that holds it is sent, as one that holds
+// a marker is.
+func TestCutTextThroughGatewayLikeMarker(t *testing.T) {
+	const openAI = "api.openai.com"
+	w := newWorld(t, gateway.PolicyConfig{Allow: []string{openAI + ":*"}}, nil)
+	up := w.serve(true, jsonHandler(`{"id":"x","choices":[]}`))
+	mk, _ := w.store.Register(testkit.GitHub(9310), marker.Token, store.Origin{Source: store.SourceFile, Rule: "github-token"})
+	for _, content := range []string{"the .env says " + mk, "$ cat ca.crt\n__redacted_cut__\n", "both " + mk + " __redacted_cut__"} {
+		b, _ := json.Marshal(map[string]any{"model": "gpt-x", "messages": []any{map[string]any{"role": "user", "content": content}}})
+		resp, reply, err := w.do("POST", endpoint("https", openAI, up, "/v1/chat/completions"),
+			map[string]string{"Content-Type": "application/json", "Authorization": "Bearer sk-dummy"}, string(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != 200 {
+			t.Errorf("%q: %d %s", content, resp.StatusCode, reply)
+		}
+	}
+}
