@@ -712,6 +712,35 @@ func TestBehaviorTokFlowKubeconfig(t *testing.T) {
 	})
 }
 
+// A Secret's type is one of Kubernetes' built-in names: kubectl and the
+// agent need to read it, and it is public. Only these exact names under
+// the key "type" are left; any other value there is judged as before.
+func TestBehaviorTokKubeSecretTypes(t *testing.T) {
+	rnd := tokHex("kube secret type", 32)
+	data := base64.StdEncoding.EncodeToString(tokBytes("kube secret data", 48))
+	var cases []tokCase
+	for _, typ := range []string{"kubernetes.io/service-account-token", "kubernetes.io/dockercfg", "kubernetes.io/dockerconfigjson",
+		"kubernetes.io/basic-auth", "kubernetes.io/ssh-auth", "kubernetes.io/tls", "bootstrap.kubernetes.io/token"} {
+		cases = append(cases,
+			tokKeep(typ, "apiVersion: v1\nkind: Secret\ntype: "+typ+"\n").heavy(),
+			tokKeep(typ+", quoted", `type: "`+typ+`"`+"\n").heavy())
+	}
+	cases = append(cases,
+		tokRedact("the data under a built-in type", "apiVersion: v1\nkind: Secret\ntype: kubernetes.io/tls\ndata:\n  tls.key: "+data+"\n", data, "").
+			keeping("type: kubernetes.io/tls\n").heavy(),
+
+		// The nearest values stay hidden.
+		tokRedact("random value under type", "type: "+rnd, rnd, marker.Token).heavy(),
+		tokRedact("random name under kubernetes.io", "type: kubernetes.io/"+rnd, rnd, marker.Token).widened().heavy(),
+		tokRedact("built-in type with a tail", "type: kubernetes.io/tls-"+rnd, rnd, marker.Token).widened().heavy(),
+		tokRedact("built-in type in another case", "type: Kubernetes.io/Service-Account-Token", "Kubernetes.io/Service-Account-Token", marker.Token).heavy(),
+		tokRedact("built-in type under a secret's key", "token: kubernetes.io/service-account-token", "kubernetes.io/service-account-token", marker.Token).heavy(),
+		tokRedact("built-in type under another key", "secretType: kubernetes.io/service-account-token", "kubernetes.io/service-account-token", marker.Token).heavy(),
+		tokRedact("built-in type under a key ending in type", "content-type: kubernetes.io/service-account-token", "kubernetes.io/service-account-token", marker.Token).heavy(),
+	)
+	tokRun(t, cases)
+}
+
 func TestBehaviorTokHeaders(t *testing.T) {
 	opaque := testkit.Entropy(40, 501)
 	sig := tokHex("sigv4", 64)
