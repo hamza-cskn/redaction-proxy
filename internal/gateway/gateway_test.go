@@ -462,3 +462,30 @@ func TestDestinationMapsStandins(t *testing.T) {
 		}
 	}
 }
+
+// A Postgres client's first packet is told from other raw traffic by its
+// first eight bytes: a length, then a request code or protocol version 3.
+func TestPostgresFirstBytes(t *testing.T) {
+	for _, c := range []struct {
+		b    []byte
+		want bool
+	}{
+		{[]byte{0, 0, 0, 8, 4, 210, 22, 47}, true},   // SSLRequest
+		{[]byte{0, 0, 0, 8, 4, 210, 22, 48}, true},   // GSSENCRequest
+		{[]byte{0, 0, 0, 16, 4, 210, 22, 46}, true},  // CancelRequest
+		{[]byte{0, 0, 1, 12, 4, 210, 22, 46}, true},  // CancelRequest with the longest key
+		{[]byte{0, 0, 0, 32, 0, 3, 0, 0}, true},      // startup, version 3.0; its length holds a space
+		{[]byte{0, 0, 0, 86, 0, 3, 0, 2}, true},      // startup, version 3.2
+		{[]byte{0, 0, 0, 9, 4, 210, 22, 47}, false},  // SSLRequest of another length
+		{[]byte{0, 0, 0, 12, 4, 210, 22, 46}, false}, // CancelRequest without a key
+		{[]byte{0, 0, 1, 13, 4, 210, 22, 46}, false}, // CancelRequest with too long a key
+		{[]byte{0, 0, 39, 17, 0, 3, 0, 0}, false},    // startup longer than a server takes
+		{[]byte{0, 0, 0, 32, 0, 2, 0, 0}, false},     // protocol version 2
+		{[]byte{0, 0, 0, 32, 0, 3, 0}, false},        // seven bytes
+		{[]byte("GET / HT"), false},
+	} {
+		if got := postgres(c.b); got != c.want {
+			t.Errorf("%v: %v", c.b, got)
+		}
+	}
+}
