@@ -1,0 +1,25 @@
+# Sandbox base for the Redis live test: Docker Official Images only, with
+# redis-py from PyPI, node-redis and ioredis from npm and go-redis from the
+# Go proxy, all fetched here at build time. redis-cli comes from the redis
+# image itself.
+ARG REDIS_CLI_IMAGE=redis:8-bookworm
+FROM golang:1.26-bookworm AS goredis
+WORKDIR /src
+# A module of its own, so that the repo's module doesn't take go-redis on.
+COPY tests/goredis/ .
+RUN go get github.com/redis/go-redis/v9@v9.7.0 && CGO_ENABLED=0 go build -o /goredischeck .
+
+FROM ${REDIS_CLI_IMAGE} AS cli
+
+FROM python:3.13-slim-bookworm
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && pip install --no-cache-dir 'redis==6.*' \
+    && mkdir -p /opt/redistest && cd /opt/redistest && npm install --no-audit --no-fund redis@5 ioredis@5
+COPY --from=goredis /goredischeck /usr/local/bin/goredischeck
+COPY --from=cli /usr/local/bin/redis-cli /usr/local/bin/redis-cli
+COPY tests/ /opt/redistest/
+COPY opencode /usr/local/bin/opencode
+RUN chmod 755 /usr/local/bin/opencode
+ENV PYTHONDONTWRITEBYTECODE=1

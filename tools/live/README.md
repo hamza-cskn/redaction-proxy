@@ -57,6 +57,19 @@ reaches the internet at run time. The checks print `PASS` or `FAIL`;
   Docker Desktop and is a `KNOWN GAP` elsewhere. Sandbox base from the `python`,
   `node` and `golang` official images, with the client libraries from PyPI, npm and
   the Go proxy at build time: this one needs the network to build.
+- `make live-redis`: an application's own Redis connection, against the official
+  `redis` image (`REDIS_IMAGE`, default `redis:8-bookworm`): one server in clear with
+  a password and an ACL user, one that speaks TLS only under the run's CA. The
+  passwords are markers in the sandbox's `.env` (`redis://:…@host`,
+  `redis://user:…@host`, `rediss://`). redis-py (with `AUTH` and with `HELLO`),
+  node-redis, ioredis and go-redis each connect, write and read on all three;
+  `redis-cli -a <marker> ping` in clear and over TLS. One server's marker toward the
+  other waits for a console approval and that server counts no login attempt, a host
+  outside `uninspected` is refused with the reason, `CONFIG GET requirepass` closes
+  the connection with an alarm, and no password is in the sandbox or the proxy log.
+  Sandbox base from the `python`, `node`, `golang` and `redis` official images, with
+  the client libraries from PyPI, npm and the Go proxy at build time: this one needs
+  the network to build.
 - `make live-setup`: a launch that is given no policy, no mounts and no store key, in a
   project with a `.env` file and a (temporary) home directory with a kubeconfig of two
   clusters: one question, kubectl works against the fake API of `live-k8s`, the other
