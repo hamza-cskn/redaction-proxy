@@ -489,3 +489,42 @@ func TestPostgresFirstBytes(t *testing.T) {
 		}
 	}
 }
+
+// A Redis client's command is told from other raw traffic by its first
+// eight bytes: an array of bulk strings, both lengths written strictly.
+func TestRedisFirstBytes(t *testing.T) {
+	for _, c := range []struct {
+		b    string
+		want bool
+	}{
+		{"*1\r\n$4\r\n", true},   // PING
+		{"*2\r\n$4\r\n", true},   // AUTH password
+		{"*7\r\n$5\r\n", true},   // HELLO 3 AUTH user password SETNAME name
+		{"*12\r\n$4\r", true},    // two digits of arguments
+		{"*2\r\n$12\r", true},    // a long first argument
+		{"*12\r\n$12", true},     // both
+		{"*123\r\n$1", true},     //
+		{"*1\r\n$4\r", false},    // seven bytes
+		{"*0\r\n$4\r\n", false},  // no arguments
+		{"*01\r\n$4\r", false},   // a leading zero
+		{"*1\r\n$0\r\n", false},  // a command without a name
+		{"*1\r\n$04\r", false},   //
+		{"*-1\r\n$4\r", false},   //
+		{"*1\n$4\nPI", false},    // line feeds alone
+		{"*1\r\n+PIN", false},    // no bulk string
+		{"*1\r\n$4\rP", false},   //
+		{"*1\r\n$4 \r", false},   //
+		{"*1234567", false},      // a number and no end
+		{"*1234\r\n$", false},    //
+		{"PING\r\n\r\n", false},  // the inline form
+		{"* OK IMAP", false},     //
+		{"GET / HT", false},      //
+		{"$4\r\nPING", false},    //
+		{"*1\r\n$4\r\nP", false}, // nine bytes: the sniffer reads eight
+		{"\x00\x00\x00\x08\x04\xd2\x16\x2f", false},
+	} {
+		if got := redis([]byte(c.b)); got != c.want {
+			t.Errorf("%q: %v", c.b, got)
+		}
+	}
+}
