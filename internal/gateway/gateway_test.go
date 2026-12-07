@@ -64,6 +64,10 @@ func (s *syncBuffer) String() string {
 type harnessOpts struct {
 	policy  PolicyConfig
 	inspect Inspector
+	mysql   func(c, up net.Conn, d Destination, refused string)
+	strict  bool
+	sniff   time.Duration                                                     // default 100ms
+	dial    func(ctx context.Context, network, addr string) (net.Conn, error) // default: the address as it is
 }
 
 func newGW(t *testing.T, o harnessOpts) *gwHarness {
@@ -92,8 +96,14 @@ func newGW(t *testing.T, o harnessOpts) *gwHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if o.sniff == 0 {
+		o.sniff = 100 * time.Millisecond
+	}
+	if o.dial == nil {
+		o.dial = (&net.Dialer{}).DialContext
+	}
 	h.gw = New(Config{
-		Policy: pol, Names: h.dns, Store: st, Log: log, Inspect: o.inspect,
+		Policy: pol, Names: h.dns, Store: st, Log: log, Inspect: o.inspect, MySQL: o.mysql, Strict: o.strict,
 		OrigDst: h.origDst,
 		Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
 			h.mu.Lock()
@@ -103,8 +113,8 @@ func newGW(t *testing.T, o harnessOpts) *gwHarness {
 			}
 			return nil, errors.New("no such host")
 		},
-		Dial:         (&net.Dialer{}).DialContext,
-		SniffTimeout: 100 * time.Millisecond,
+		Dial:         o.dial,
+		SniffTimeout: o.sniff,
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
