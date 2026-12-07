@@ -313,6 +313,68 @@ unchanged. The server goes in `allow` with its port, and in `uninspected`:
   without `CONFIG` and `ACL` is what closes this.
 - **`localhost` in the sandbox is the sandbox itself**, as with Postgres.
 
+### An application's MySQL connection
+
+An application in the sandbox logs in to MySQL or MariaDB with the marker
+it finds where the password was. A MySQL client never sends its password:
+the server sends a nonce first, and the client answers with a scramble of
+the password and the nonce. So the proxy passes the server's nonce on,
+knows the marker by its scramble, and answers the server with the real
+password's. Everything after the login passes through unchanged. The
+server goes in `allow` with its port, and in `uninspected`:
+
+```
+{"allow": ["db.dev.example.com:3306"], "uninspected": ["db.dev.example.com"]}
+```
+
+- **Rows reach the sandbox in clear**, and the database user's rights are
+  the only limit on what the agent does there, as with Postgres.
+- **Where the password goes:** only to the host its file names next to
+  it, in a URL (`mysql://app:…@db.dev.example.com/app`, `mysql+pymysql://`,
+  `mariadb://`) or a connection string
+  (`Server=db.dev.example.com;Uid=app;Pwd=…`, `Password=` too). Toward any
+  other host, or when host and password stand on lines of their own
+  (`DB_HOST`, `DB_PASSWORD`), the login waits for your approval on the
+  console; the client is told so in a MySQL error, and connects again
+  afterwards. The server is sent nothing of that login. A password of the
+  sandbox's own goes as the client sent it, and the proxy takes no part
+  in that login.
+- **The methods:** `mysql_native_password` and `caching_sha2_password`,
+  also when the server asks to change from one to the other. Any other
+  (`sha256_password`, `mysql_clear_password`, `client_ed25519`, `parsec`,
+  PAM, Kerberos, LDAP), a second factor and client certificates aren't
+  done: the error names the method.
+- **What crosses the network is a scramble, not the password**, with or
+  without TLS, as from any MySQL client. Whoever reads it, or answers in
+  the server's place, can test guesses of the password against it: give
+  the database user a long random password.
+- **`caching_sha2_password` sometimes wants the password itself:** when
+  the server has not cached it, which is after every restart of the
+  server, after `FLUSH PRIVILEGES` and after a change of the password.
+  The proxy sends it only inside TLS, and never under the server's RSA
+  key. The certificate need not verify: a MySQL 8 server makes itself a
+  self-signed one by default. So someone who can put himself between the
+  proxy and the server on the network can get the password then; the
+  proxy's log says for each login whether the certificate verified
+  (`tls_verified`; `-upstream-ca-file` for a CA of your own). A server
+  without TLS is refused at that point, with the reason; the login works
+  again once the server has cached the password.
+- **TLS toward the sandbox** is offered when the server offers it, and is
+  the proxy's, with its CA, as for HTTPS: a client that verifies with the
+  sandbox's trust store works, one given the server's own CA file fails.
+  A client that connects in clear is taken too.
+- **TLS toward the server** is used whenever the server has it, for a
+  login with a marker. For a password of the sandbox's own the proxy
+  does what the client did.
+- **The port:** on 3306 the proxy knows a MySQL server by its greeting at
+  once. On another port a connection takes 300 ms longer to open, because
+  the gateway first waits for the client to speak.
+- **Only the login at the start of a connection is done.** A client that
+  logs in again on a connection it has (`COM_CHANGE_USER`, which some
+  pools use to reset a connection) sends the marker's scramble to the
+  server, which refuses it.
+- **`localhost` in the sandbox is the sandbox itself**, as with Postgres.
+
 ### Finding secrets beforehand
 
 ```
@@ -442,6 +504,13 @@ completes the subcommands, their flags and the proxy's own flags.
     rule, in clear text too, then tunnels; `rediss://` arrives through
     the TLS inspector and goes on over verified TLS. The password in a
     reply closes the connection, with an alarm.
+  - **MySQL** (`internal/mysql`): a MySQL or MariaDB server speaks first.
+    Toward a host in `uninspected`, a connection whose server begins with
+    such a greeting has its login done by the proxy: it tells a marker by
+    the scramble the client answers with, and under the same rule
+    answers the server with the real value's, then tunnels. The password
+    itself goes to the server only inside TLS. Any other server's first
+    bytes pass as raw TCP, as before.
 - **Alarms** (`internal/alarm`). Alarms and notices go to the console only.
   **The session never freezes on its own**; you stop it with Ctrl-C if
   something looks wrong.
@@ -513,8 +582,8 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Credential brokers:** SSH keys, TLS client certificates from mounted
   files, AWS Signature Version 4 (header, presigned URL, EKS token),
   RS256 assertion JWTs of a mounted service account, and OAuth refresh and
-  device-code logins toward their login host, and the PostgreSQL and
-  Redis logins.
+  device-code logins toward their login host, and the PostgreSQL,
+  Redis and MySQL logins.
   Not covered: HMAC signing other than SigV4, the other database logins, SSO and web
   identity keys without an approval each hour, per-chunk S3 upload
   signatures, no request policies for Kubernetes or SQL, no MCP adapters,
@@ -543,7 +612,25 @@ and two fake services; the unit tests cover the same rules in isolation.
   toward a host outside `uninspected` gets HTTP's answer, not a Redis
   error, and toward a host in `passthrough` the TLS is tunnelled unopened, so
   the marker goes as it is. Redis Cluster and Sentinel weren't tried.
-- **The other database wire protocols** (MySQL, MSSQL, Mongo) pass
+- **MySQL and MariaDB:** the proxy does the login and nothing after it
+  (see "An application's MySQL connection"): results are not redacted,
+  and a marker inside a query stays a marker. These fail with a marker:
+  an account with another method than `mysql_native_password` or
+  `caching_sha2_password`, or with a second factor; a client that answers
+  the greeting with a method of its own that the proxy cannot read;
+  `caching_sha2_password` on a server without TLS until the server has
+  cached the password; a password that is a marker and more;
+  `COM_CHANGE_USER`; a CA file of the server's or a client certificate in
+  the client; a connection through `kubectl port-forward` or `ssh -L`. A
+  login the proxy refuses ends the connection to the server before
+  anything is sent, which the server counts as an aborted connection
+  from the proxy's address (`max_connect_errors`). The password's
+  scramble goes to whatever answers on the bound host at a port the
+  policy allows. On port 3306 of a host in `uninspected` nothing is read
+  as HTTP or TLS: the connection is raw from its first byte. The `mariadb`
+  command-line client, the X protocol (port 33060) and servers older
+  than MySQL 8.4 and MariaDB 11.4 weren't tried.
+- **The other database wire protocols** (MSSQL, Mongo) pass
   only as raw tunnels to a host in `uninspected`: the password is a marker
   that fails to log in, and results are not redacted.
 - **No docker in the sandbox:** no daemon and no socket.
