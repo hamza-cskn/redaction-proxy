@@ -121,7 +121,11 @@ func builtinRules() []rule {
 		// Credentials in HTTP headers and config syntax (D-59).
 		{name: "authorization-header", typ: marker.Token, prio: 80, keywords: []string{"authorization"}, group: 1, check: notPlaceholder,
 			re: re(`(?i)\b(?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest|negotiate|ntlm|aws4-hmac-sha256)\s+([^\s"']{8,})`)},
-		{name: "api-key-header", typ: marker.APIKey, prio: 80, keywords: []string{"api-key", "auth-token", "access-token", "private-token"}, group: 1, check: notPlaceholder,
+		{name: "api-key-header", prio: 80, keywords: []string{"api-key", "auth-token", "access-token", "private-token"},
+			match: func(text string, m []int) (int, int, marker.Type, bool) {
+				e := beforeHost(text, m[0], m[2], m[3])
+				return m[2], e, marker.APIKey, !isPlaceholder(text[m[2]:e])
+			},
 			re: re(`(?i)\b(?:x-api-key|api-key|x-auth-token|x-access-token|private-token|x-goog-api-key)["']?\s*:\s*["']?([^\s"',;]{8,})`)},
 		{name: "cookie-header", typ: marker.Token, prio: 75, keywords: []string{"cookie"}, group: 1,
 			re: re(`(?i)\b(?:set-)?cookie\s*:\s*([^\s=;,"']+=[^\r\n"']*)`)},
@@ -258,6 +262,7 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 		for e > s && (text[e-1] == '}' || text[e-1] == ']') {
 			e--
 		}
+		e = beforeHost(text, m[2], s, e)
 	}
 	if !keyedValueOK(text[m[2]:m[3]], unmasked(text[s:e]), quoted, t) {
 		return 0, 0, "", false
@@ -266,6 +271,25 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 		return 0, 0, "", false
 	}
 	return s, e, t, true
+}
+
+// beforeHost returns where the bare value text[s:e] ends when its key, at
+// ks, is the user of a URL (https://x-access-token:…@github.com/org): right
+// after "://". The value is then the URL's password, and ends at the last
+// "@" of the authority; the host and path after it are no part of it.
+// Without an "@" the value ends where it did.
+func beforeHost(text string, ks, s, e int) int {
+	if !strings.HasSuffix(text[:ks], "://") {
+		return e
+	}
+	auth := text[s:e]
+	if i := strings.IndexAny(auth, "/?#"); i >= 0 {
+		auth = auth[:i]
+	}
+	if at := strings.LastIndexByte(auth, '@'); at > 0 {
+		return s + at
+	}
+	return e
 }
 
 // keyedValueOK reports whether value, stored under key, is a secret.
