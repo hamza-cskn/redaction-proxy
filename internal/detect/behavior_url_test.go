@@ -624,7 +624,7 @@ func TestBehaviorURLAtSignRemoteTargets(t *testing.T) {
 		urlRedact("ssh to an address", "ssh root@10.20.30.40 -p 2222", "10.20.30.40").span("10.20.30.40", marker.IP).keeps("ssh root@", " -p 2222"),
 		urlRedact("rsync to an address", "rsync -av ./dist/ deploy@10.0.0.5:/var/www/", "10.0.0.5").span("10.0.0.5", marker.IP).keeps("deploy@", ":/var/www/"),
 		urlRedact("scp to an ipv6 address", "scp f.txt root@[2001:db8::17]:/tmp/", "2001:db8::17").span("2001:db8::17", marker.IP).keeps("root@[", "]:/tmp/"),
-		urlRedact("ssh to an internal host", "ssh root@db01.internal", "db01.internal").span("db01.internal", marker.Hostname).keeps("ssh root@").fp(),
+		urlRedact("ssh to an internal host", "ssh root@db01.internal", "db01.internal").span("db01.internal", marker.Hostname).keeps("ssh root@"),
 		urlRedact("git remote on an internal host", "git clone git@git.corp:team/repo.git", "git.corp").span("git.corp", marker.Hostname).keeps("git@", ":team/repo.git"),
 		urlRedact("git remote on a declared domain", "git clone git@git.acme-payments.io:team/repo.git", "git.acme-payments.io").declared("acme-payments.io").span("git.acme-payments.io", marker.Hostname).keeps("git clone git@", ":team/repo.git"),
 		// The address is part of the name: it must not survive.
