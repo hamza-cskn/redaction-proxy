@@ -321,15 +321,17 @@ func BindCredentials(st *store.Store, eng *detect.Engine, name, text string) {
 func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, bs []binding, mounted bool) {
 	// known is the marker ID of v, a known value from end to end, or a
 	// value of the store's that is matched nowhere but where a rule found
-	// it (a word of detect's list, a short one): the file was redacted, so
-	// it has its marker there. Nothing is registered here.
+	// it (a word of detect's list, a short one, a plain word found as a
+	// password): the file was redacted, so it has its marker there. An
+	// Unmatched value that is no password is no credential: a rule found
+	// none (a Secret's namespace or user name). Nothing is registered here.
 	known := func(v string) (string, bool) {
 		for _, h := range eng.KnownHits(v) {
 			if h.Start == 0 && h.End == len(v) {
 				return h.ID, true
 			}
 		}
-		if e, ok := st.Find(v); ok && !e.Unmatched && !detect.Matched(e) {
+		if e, ok := st.Find(v); ok && (!e.Unmatched || e.Type == marker.Password) && !detect.Matched(e) {
 			return e.ID, true
 		}
 		return "", false
