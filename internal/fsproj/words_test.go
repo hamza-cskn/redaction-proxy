@@ -86,3 +86,52 @@ func TestListedWordIsBound(t *testing.T) {
 		t.Errorf("binding registered a value")
 	}
 }
+
+// An application whose real database password is a plain word, in files
+// that are no secret files: the word is hidden where it is a password and
+// stays a word everywhere else, an edit of the sandbox's puts it back on
+// the real disk, and the connection string's marker is bound to its host.
+func TestPlainWordPasswordStillWorks(t *testing.T) {
+	const yaml = "db:\n  password: sunshine\n"
+	r := newRig(t, false, map[string]string{
+		"app.yaml":     yaml,
+		"settings.ini": "conn = Server=db.example.com;Database=x;User Id=app;Password=moonlight;\n",
+		"main.go":      "// a day of sunshine, a night of moonlight\nfunc sunshine() {}\n",
+	})
+	proj := r.readProj("app.yaml")
+	if strings.Contains(proj, "sunshine") || len(marker.FindAll(proj)) != 1 {
+		t.Fatalf("app.yaml as the sandbox sees it: %q", proj)
+	}
+	if ini := r.readProj("settings.ini"); strings.Contains(ini, "moonlight") || len(marker.FindAll(ini)) != 1 {
+		t.Fatalf("settings.ini as the sandbox sees it: %q", ini)
+	}
+	if got := r.readProj("main.go"); got != r.readReal("main.go") {
+		t.Errorf("main.go as the sandbox sees it: %q", got)
+	}
+	r.sandboxWrite("app.yaml", proj+"  port: 5432\n")
+	if got := r.readReal("app.yaml"); got != yaml+"  port: 5432\n" {
+		t.Errorf("app.yaml on the real disk after an edit: %q", got)
+	}
+	const fresh = "func sunshine() int { return 1 } // moonlight\n"
+	r.sandboxWrite("new.go", fresh)
+	if got := r.readReal("new.go"); got != fresh {
+		t.Errorf("the new file on the real disk: %q", got)
+	}
+	if len(r.bus.Recent(0)) != 0 {
+		t.Errorf("alarms: %+v", r.bus.Recent(0))
+	}
+	id := marker.FindAll(r.marker("moonlight"))[0].ID
+	if !r.st.Bound(id, "db.example.com", "auth") || r.st.Bound(id, "attacker.example", "auth") {
+		t.Errorf("the password of db.example.com is not bound to it alone")
+	}
+	// A Secret's plain key (egress: namespace, user) is no credential: a
+	// file that puts its word next to a host binds nothing.
+	mk, err := r.st.Register("billing", marker.Token, store.Origin{Source: store.SourceResponse, Ref: "k8s.example", Unmatched: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindCredentials(r.st, r.eng, "x.ini", "", []binding{{value: "billing", host: "db.example.com"}}, false)
+	if r.st.Bound(marker.FindAll(mk)[0].ID, "db.example.com", "auth") {
+		t.Errorf("a Secret's plain value was bound as a credential")
+	}
+}
