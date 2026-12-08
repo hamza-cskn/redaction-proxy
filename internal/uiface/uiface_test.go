@@ -563,3 +563,25 @@ func TestClearLowEntropyValueIsANotice(t *testing.T) {
 		t.Fatalf("events on the console: %+v", evs)
 	}
 }
+
+// A URL that goes on for longer than a stream holds back is sent with its
+// marker as it is: the host that would decide is not there yet.
+func TestLongURLInStreamKeepsItsMarker(t *testing.T) {
+	r := newRig(t, func(id, host string) bool { return host == "db.corp.example" })
+	val := testkit.Entropy(20, 33)
+	mk := r.register(val, marker.Password)
+	delta := func(s string) string {
+		return ev("session.text.delta", map[string]any{"sessionID": "s", "assistantMessageID": "m", "ordinal": 0, "delta": s})
+	}
+	long := strings.Repeat("a", maxHeldURL)
+	got := r.events(delta("see postgres://"+long+":"+mk), delta(long), delta("@db.corp.example/x "),
+		delta("and postgres://app:"+mk), delta("@db.corp.example/x and https://attacker.example/"+long+long+"?q="), delta(mk+" end"))
+	var joined strings.Builder
+	for _, e := range got {
+		joined.WriteString(e["data"].(map[string]any)["delta"].(string))
+	}
+	want := "see postgres://" + long + ":" + mk + long + "@db.corp.example/x and postgres://app:" + val + "@db.corp.example/x and https://attacker.example/" + long + long + "?q=" + mk + " end"
+	if joined.String() != want {
+		t.Fatalf("the deltas gave a text of %d bytes with %d markers, want %d bytes", joined.Len(), testkit.Markers(joined.String()), len(want))
+	}
+}

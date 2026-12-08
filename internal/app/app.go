@@ -26,6 +26,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/console"
+	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/egress"
 	"redactproxy/internal/fsproj"
@@ -250,7 +251,10 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			if cfg.UI != nil {
 				mux.Handle("/", uiface.New(uiface.Config{Sandbox: cfg.UI.Sandbox, SandboxPassword: cfg.UI.SandboxPassword,
 					Password: cfg.UI.Password, HostWorkspace: cfg.UI.HostWorkspace, Engine: eng, Store: st, Alarms: bus,
-					Log: cfg.Log, Client: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Minute}}}))
+					// A value inside a URL is shown toward a host it is bound
+					// to, in whatever position: the host as bindings hold it.
+					Bound: func(id, host string) bool { return st.BoundHost(id, dblogin.NormHost(host)) },
+					Log:   cfg.Log, Client: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Minute}}}))
 			} else {
 				mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 					http.Error(w, "redaction proxy: the UI face is not available", http.StatusServiceUnavailable)

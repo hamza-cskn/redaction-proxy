@@ -476,7 +476,12 @@ completes the subcommands, their flags and the proxy's own flags.
 - **UI face** (`internal/uiface`).
   - **Downstream (to the TUI):** markers become values for display, even
     split across streamed deltas. Inside a URL whose host isn't bound to
-    the value, a marker stays a marker. `tui.*` events are dropped.
+    the value, a marker stays a marker: a click would send the value
+    there. Toward the host it is bound to (the password in your `.env`'s
+    `DATABASE_URL`) it is shown as the value. In streamed text a URL with
+    a marker is held back until it ends, so its host is known; one that
+    goes on for more than 4 KiB keeps its markers. `tui.*` events are
+    dropped.
   - **Upstream (to the sandbox):** what the TUI sends back goes through the
     echo table; what you type is redacted. A key you give `/connect` becomes
     a marker bound to its vendor.
