@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 
-	"redactproxy/internal/alarm"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -319,10 +318,6 @@ func (h *handler) sigV4Allowed(p store.KeyPair, secret store.Entry, provider boo
 		return nil
 	}
 	const reason = "a signing key signs unasked only from a mounted credential file, or issued under such a key, toward its provider's hosts"
-	if e.cfg.Strict {
-		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "egress", Kind: "a request signed with a key's marker toward a host the key doesn't sign for unasked; approve it on the console to allow",
-			MarkerID: secret.ID, Dest: d.Host, Detail: "field " + PosSigV4})
-	}
 	e.cfg.Store.Queue(store.Approval{ID: secret.ID, Host: d.Host, Position: PosSigV4, Reason: reason})
 	if err := e.cfg.Store.Flush(); err != nil {
 		e.cfg.Log.Error("marker store flush failed", "err", err)

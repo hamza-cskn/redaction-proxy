@@ -150,6 +150,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if err != nil {
 		return err
 	}
+	announceApprovals(st, bus, cfg.Log)
 	if err := registerDeclared(cfg.Log, st, cfg.Declared); err != nil {
 		return err
 	}
@@ -246,7 +247,10 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			cfg.Log.Info("git endpoint listening", "addr", ls.Git.Addr().String())
 		}
 		if ls.Host != nil {
-			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st}
+			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st, Declared: cfg.Declared}
+			if gw != nil {
+				cons.Allow = cfg.Policy.Allow
+			}
 			mux := http.NewServeMux()
 			mux.Handle(console.Prefix, cons)
 			if cfg.UI != nil {
@@ -308,6 +312,17 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		err = nil
 	}
 	return err
+}
+
+// announceApprovals tells the console of every new request for approval,
+// whichever part queued it: none waits unseen. The log gets the host
+// hashed, as everywhere (N2).
+func announceApprovals(st *store.Store, bus *alarm.Bus, log *slog.Logger) {
+	st.OnQueue = func(a store.Approval) {
+		log.Info("approval queued", "number", a.N, "marker_id", a.ID, "type", string(a.Type), "position", a.Position, "host_sha256", dblogin.Hashed(a.Host))
+		bus.Raise(alarm.Event{Severity: alarm.Notice, Face: "approval", Kind: "a request waits for your approval",
+			MarkerID: a.ID, Type: string(a.Type), Dest: a.Host, Approval: &a, ConsoleOnly: true})
+	}
 }
 
 // startGateway builds the egress gateway (§3.3) and its HTTP/TLS inspector.

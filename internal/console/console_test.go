@@ -2,16 +2,21 @@ package console
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 )
 
 func TestConsole(t *testing.T) {
@@ -76,5 +81,100 @@ func TestConsole(t *testing.T) {
 	}
 	if bus.Frozen() {
 		t.Fatal("notices froze the session")
+	}
+}
+
+// The console's commands about values: a number names the value of a kept
+// event, the event stream says where a value was first found and never
+// holds it, the value itself comes only when asked for, and what the user
+// declared is not exempted.
+func TestConsoleValues(t *testing.T) {
+	bus := alarm.New(alarm.Config{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{1}, 32), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idOf := func(value string, typ marker.Type, o store.Origin) string {
+		mk, err := st.Register(value, typ, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return marker.FindAll(mk)[0].ID
+	}
+	found := idOf("blue", marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "discover"})
+	declared := idOf("declared-by-hand-1", marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"})
+	var allowed []string
+	srv := httptest.NewServer(&Handler{Token: "tok", Alarms: bus, Approvals: st, Declared: []string{"declared-by-hand-1"},
+		Allow: func(e string) error {
+			if e == "bad" {
+				return errors.New("policy: bad")
+			}
+			allowed = append(allowed, e)
+			return nil
+		}})
+	defer srv.Close()
+	call := func(method, path, token string) (int, string) {
+		req, _ := http.NewRequest(method, srv.URL+Prefix+path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	bus.Raise(alarm.Event{Severity: alarm.Notice, Face: "files", Kind: "a file was withheld", Path: "a"}) // 1: about no value
+	for range 3 {
+		bus.Raise(alarm.Event{Face: "files", Kind: "known value written to a file", MarkerID: found, Type: "password", Path: "src/a.js"}) // 2
+	}
+	bus.Raise(alarm.Event{Face: "vendor", Kind: "known value in a request to an LLM vendor", MarkerID: declared, Type: "declared"}) // 3
+	st.Queue(store.Approval{ID: found, Host: "db.internal", Position: "auth"})
+
+	code, body := call(http.MethodGet, "alarms", "tok")
+	if code != 200 || strings.Contains(body, "blue") || strings.Contains(body, "declared-by-hand") ||
+		!strings.Contains(body, `"seq":2`) || !strings.Contains(body, `"count":3`) || strings.Contains(body, `"seq":1,`) ||
+		!strings.Contains(body, `"origin":"first found in the file .env, by the rule discover"`) {
+		t.Fatalf("alarms: %d %s", code, body)
+	}
+	for _, path := range []string{"value?n=2", "value?id=" + found, "value?approval=0"} {
+		if code, body := call(http.MethodGet, path, "tok"); code != 200 || !strings.Contains(body, `"value":"blue"`) || !strings.Contains(body, `"type":"password"`) {
+			t.Errorf("%s: %d %s", path, code, body)
+		}
+	}
+	for _, path := range []string{"value?n=1", "value?n=9", "value?approval=7", "value", "value?id=nope"} {
+		if code, body := call(http.MethodGet, path, "tok"); code != http.StatusNotFound || strings.Contains(body, "blue") {
+			t.Errorf("%s: %d %s", path, code, body)
+		}
+	}
+	// Nothing of this without the console's token.
+	for _, path := range []string{"value?n=2", "alarms", "allow?entry=example.com", "exempt?n=2"} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			if code, body := call(method, path, "wrong"); code != http.StatusUnauthorized || strings.Contains(body, "blue") {
+				t.Errorf("%s %s without the token: %d %s", method, path, code, body)
+			}
+		}
+	}
+	if code, body := call(http.MethodPost, "exempt?n=3", "tok"); code != http.StatusForbidden || !strings.Contains(body, "-declared-file") {
+		t.Errorf("exempting a declared value: %d %s", code, body)
+	}
+	if _, ok := st.Lookup(declared); !ok {
+		t.Error("the declared value is gone")
+	}
+	if code, body := call(http.MethodPost, "exempt?n=2", "tok"); code != http.StatusNoContent {
+		t.Errorf("exempting by number: %d %s", code, body)
+	}
+	if _, ok := st.Lookup(found); ok || !st.Exempted("blue") {
+		t.Error("the value was not exempted")
+	}
+	// allow: POST only, the policy's own check decides.
+	if code, _ := call(http.MethodGet, "allow?entry=example.com", "tok"); code != http.StatusMethodNotAllowed || len(allowed) != 0 {
+		t.Errorf("allow by GET: %d %v", code, allowed)
+	}
+	if code, body := call(http.MethodPost, "allow?entry=bad", "tok"); code != http.StatusBadRequest || !strings.Contains(body, "policy: bad") {
+		t.Errorf("a bad entry: %d %s", code, body)
+	}
+	if code, _ := call(http.MethodPost, "allow?entry=example.com:8443", "tok"); code != http.StatusNoContent || len(allowed) != 1 || allowed[0] != "example.com:8443" {
+		t.Errorf("allow: %d %v", code, allowed)
 	}
 }

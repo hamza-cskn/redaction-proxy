@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,13 +28,21 @@ type Handler struct {
 	// Approvals are the blocked de-redactions the user may allow (§8),
 	// decided during the session: the proxy is the store's only writer.
 	Approvals Approvals
+	// Declared are the values of the declared-secrets file: the user said
+	// these are secrets, so none is exempted here.
+	Declared []string
+	// Allow adds an entry to the policy's allow list for as long as the
+	// proxy runs; nil: there is no gateway.
+	Allow func(entry string) error
 }
 
-// Approvals is the store's approval queue.
+// Approvals is the store: its approval queue, and the values the console's
+// events are about.
 type Approvals interface {
 	Pending() []store.Approval
-	Decide(i int, approve bool) error
+	DecideNumber(n int, approve bool) error
 	Exempt(id string) error
+	Lookup(id string) (store.Entry, bool)
 	Flush() error
 }
 
@@ -75,7 +84,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "want ?n=N&verdict=approve|deny", http.StatusBadRequest)
 			return
 		}
-		if err := h.Approvals.Decide(n, verdict == "approve"); err != nil {
+		if err := h.Approvals.DecideNumber(n, verdict == "approve"); err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
@@ -86,17 +95,127 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}
-		if err := h.Approvals.Exempt(r.URL.Query().Get("id")); err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
+		e, ok := h.entry(r)
+		if !ok {
+			http.Error(w, "no value with that number or marker ID", http.StatusNotFound)
+			return
+		}
+		if slices.Contains(h.Declared, e.Value) {
+			http.Error(w, "you declared this value a secret: take it out of the -declared-file and start again", http.StatusForbidden)
+			return
+		}
+		if err := h.Approvals.Exempt(e.ID); err != nil {
+			http.Error(w, strings.TrimPrefix(err.Error(), "store: "), http.StatusForbidden)
 			return
 		}
 		h.Approvals.Flush()
+		w.WriteHeader(http.StatusNoContent)
+	case Prefix + "alarms":
+		// The kept events that are about a value, each with its count.
+		out := []alarm.Event{}
+		for _, e := range h.Alarms.Recent(0) {
+			if e.MarkerID != "" {
+				out = append(out, h.withOrigin(e))
+			}
+		}
+		json.NewEncoder(w).Encode(out)
+	case Prefix + "value":
+		// The one way a value reaches the console: the user asked for it.
+		if h.Approvals == nil {
+			http.NotFound(w, r)
+			return
+		}
+		e, ok := h.entry(r)
+		if !ok {
+			http.Error(w, "no value with that number or marker ID", http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(Value{Type: string(e.Type), Origin: origin(e), Value: e.Value})
+	case Prefix + "allow":
+		if r.Method != http.MethodPost || h.Allow == nil {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := h.Allow(r.URL.Query().Get("entry")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case Prefix + "status":
 		json.NewEncoder(w).Encode(map[string]any{"frozen": h.Alarms.Frozen()})
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// Value is what the console is told of one value when the user asks to
+// see it.
+type Value struct {
+	Type   string `json:"type"`
+	Origin string `json:"origin"`
+	Value  string `json:"value"`
+}
+
+// entry is the value a request names: ?id= a marker ID, ?n= the number of
+// a kept event that is about a value, ?approval= the number of a waiting
+// request.
+func (h *Handler) entry(r *http.Request) (store.Entry, bool) {
+	q := r.URL.Query()
+	id := q.Get("id")
+	if n, err := strconv.ParseUint(q.Get("n"), 10, 64); err == nil {
+		for _, e := range h.Alarms.Recent(0) {
+			if e.Seq == n {
+				id = e.MarkerID
+			}
+		}
+	}
+	if n, err := strconv.Atoi(q.Get("approval")); err == nil {
+		for _, a := range h.Approvals.Pending() {
+			if a.N == n {
+				id = a.ID
+			}
+		}
+	}
+	if id == "" {
+		return store.Entry{}, false
+	}
+	return h.Approvals.Lookup(id)
+}
+
+// origin says where a value was first found, in the proxy's words around
+// the file or host the store holds. It never holds the value.
+func origin(e store.Entry) string {
+	rule := ""
+	if e.Rule != "" {
+		rule = ", by the rule " + e.Rule
+	}
+	switch {
+	case e.Rule == "vendor-key":
+		return "an LLM vendor's key from the launcher's environment"
+	case e.Source == store.SourceFile && e.Ref == "declared":
+		return "declared: in the -declared-file, or found in the workspace's configuration"
+	case e.Source == store.SourceFile && e.Ref == "git push":
+		return "first found in a git push" + rule
+	case e.Source == store.SourceFile && strings.HasPrefix(e.Ref, "env:"):
+		return "first found in the environment variable " + e.Ref[len("env:"):] + rule
+	case e.Source == store.SourceFile:
+		return "first found in the file " + e.Ref + rule
+	case e.Source == store.SourceResponse:
+		return "first found in a response from " + e.Ref + rule
+	case e.Source == store.SourceUser:
+		return "first found in what you typed in the TUI" + rule
+	}
+	return "first found in what the sandbox sent (" + e.Ref + ")" + rule
+}
+
+// withOrigin fills in where the value of e was first found.
+func (h *Handler) withOrigin(e alarm.Event) alarm.Event {
+	if e.MarkerID != "" && h.Approvals != nil {
+		if en, ok := h.Approvals.Lookup(e.MarkerID); ok {
+			e.Origin = origin(en)
+		}
+	}
+	return e
 }
 
 // events streams the kept events after ?after=N, then new ones, as SSE.
@@ -112,7 +231,7 @@ func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	send := func(e alarm.Event) {
-		b, _ := json.Marshal(e)
+		b, _ := json.Marshal(h.withOrigin(e))
 		fmt.Fprintf(w, "data: %s\n\n", b)
 	}
 	last := after

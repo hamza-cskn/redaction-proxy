@@ -367,18 +367,16 @@ type handler struct {
 }
 
 // reject refuses a blocked request with 403: an alarm for a real value
-// (strict), a notice and an approval to queue for a marker.
+// (strict), an approval to queue for a marker.
 func (h *handler) reject(w http.ResponseWriter, blk *blocked) {
 	e, d := h.e, h.d
 	if e.cfg.Strict && blk.real {
 		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(blk.typ), Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: blk.id,
 			Dest: d.Host, Detail: "the request was not sent"})
-	} else if e.cfg.Strict && blk.queue {
-		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "egress", Kind: "a marker toward a destination it isn't bound to; approve it on the console to allow",
-			MarkerID: blk.id, Dest: d.Host, Detail: "field " + blk.pos.String()})
 	}
 	if blk.queue {
-		// The user decides on the console (§8); the agent doesn't wait.
+		// The user decides on the console (§8), which is told of each new
+		// request (store.OnQueue); the agent doesn't wait.
 		e.cfg.Store.Queue(store.Approval{ID: blk.id, Host: d.Host, Position: blk.pos.String(), Reason: blk.reason})
 		if err := e.cfg.Store.Flush(); err != nil {
 			e.cfg.Log.Error("marker store flush failed", "err", err)

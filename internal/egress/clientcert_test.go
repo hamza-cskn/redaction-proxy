@@ -171,7 +171,7 @@ func TestClientCertificateApproval(t *testing.T) {
 	if up.count() != 0 || len(p) != 1 || p[0].ID != keyID || p[0].Host != "other.test" || p[0].Position != "client-cert" || p[0].Type != marker.PrivateKey {
 		t.Fatalf("upstream saw %d requests; pending %+v", up.count(), p)
 	}
-	if ev := bus.Recent(0); len(ev) != 1 || ev[0].Severity != alarm.Notice || ev[0].MarkerID != keyID || ev[0].Dest != "other.test" {
+	if ev := bus.Recent(0); len(ev) != 0 { // the queue tells the console (store.OnQueue), not an alarm
 		t.Errorf("events %+v", ev)
 	}
 
