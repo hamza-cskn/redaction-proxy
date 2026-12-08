@@ -153,7 +153,8 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if err := registerDeclared(cfg.Log, st, cfg.Declared); err != nil {
 		return err
 	}
-	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains})
+	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains,
+		Paranoid: cfg.Policy != nil && cfg.Policy.Mode == gateway.ModeParanoid})
 	var files *fsproj.Projector
 	if cfg.Files != nil {
 		fc := *cfg.Files
