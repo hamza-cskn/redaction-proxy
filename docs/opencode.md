@@ -395,9 +395,13 @@ agent sees names as they are.
   file secret, after checking it as the proxy will; the sandbox gets
   neither the file nor its path.
 - **`launch` does the workspace part itself**, straight into the store, and
-  the Kubernetes part with `-kube-context`; values under five characters
-  are left to the detectors, since they would match widely. `discover` is
-  for a look at what would be found.
+  the Kubernetes part with `-kube-context`. A value of four or five
+  characters goes in as a password that is matched as a whole word, not
+  as a declared value; shorter ones, and the words of the list below
+  (`admin`, `postgres`, `changeme`), are left to the detectors. `discover`
+  is for a look at what would be found; what `-out` writes is declared by
+  hand when you pass it, so take the short values and ordinary words out
+  of it unless you want them matched inside other words.
 
 ### Shell completion
 
@@ -524,6 +528,36 @@ them apart. Wherever it can, it **redacts** the value, turning it into its
 marker, raises an alarm on the console (once per value on the UI face),
 and the session goes on.
 
+**Which values are in the dictionary.** A value a detector found once is
+matched from then on wherever it occurs, with three exceptions that keep
+your own text from turning into markers:
+
+- **Ordinary words are not matched.** A word that code, configuration and
+  documentation are full of and that is also a typical example or default
+  password (`password`, `secret`, `test`, `root`, `admin`, `user`, `guest`,
+  `default`, `example`, `changeme`, `postgres`, `mysql`, `redis`, `123456`,
+  a character repeated; the list is in `internal/detect/words.go`,
+  whatever the case) is hidden where a rule finds it as a password, such
+  as the password of a URL, and nowhere else. **So a real password that is
+  one of these words is in clear everywhere outside that place**: in other
+  files, in what the sandbox writes and sends, toward the model, and no
+  alarm is raised. The application's login still works: the URL in `.env`
+  holds the marker, bound to the URL's host. The sandbox can also log in
+  with the word in clear, as with any password of its own. Declare the
+  word (`-declared-file`) if you want it matched everywhere all the same.
+- **Four and five characters are matched as a whole word only**: where the
+  neighbours are not letters, digits or `_`. As plain bytes such a value
+  is in hashes, base64 and minified code. Its hex and base64 forms are
+  matched as they are. A short password that is an ordinary word on no
+  list (`blue`, `main`) is still matched wherever that word stands alone;
+  exempt it on the console if that gets in the way.
+- **A number of four or five digits is not matched** outside the place it
+  was found in: it is a port, a year, a size. Under four characters
+  nothing is matched.
+
+A value from `-declared-file` is matched wherever its bytes occur, however
+short and whatever word it is.
+
 An IP address or a host name has few forms, so the sandbox may hold the
 same one by chance. For these the handling is the same, but the console
 gets a **notice**, not an alarm (`alarm.InClear`). The exceptions are the
@@ -601,9 +635,13 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Redis:** the proxy does the login and nothing after it (see "An
   application's Redis connection"). Besides what that section says: a
   refused login's error may reach a client before the replies to commands
-  it sent ahead of the login in the same write. A password that is a
-  word ordinary replies hold (`redis`) closes the connection when such a
-  reply comes. A server older than Redis 6 quotes `HELLO`'s arguments in its
+  it sent ahead of the login in the same write. A password that is an
+  ordinary word of the list (`redis`, see "A known value in clear") or a
+  number of four or five digits is not watched for in the replies: the
+  connection stays open, and `CONFIG GET requirepass` shows it to the
+  sandbox. A password of four or five characters is watched for as plain
+  bytes, so a reply that holds them inside a longer word closes the
+  connection. A server older than Redis 6 quotes `HELLO`'s arguments in its
   error, so a client that logs in with `HELLO` there is cut off; `AUTH`
   works. The password goes to whatever answers on the bound host at a
   port the policy allows. Commands in the inline form (typed into
