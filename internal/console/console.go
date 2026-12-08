@@ -111,11 +111,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Approvals.Flush()
 		w.WriteHeader(http.StatusNoContent)
 	case Prefix + "alarms":
-		// The kept events that are about a value, each with its count.
+		// The kept events about a value the store still holds, each with
+		// its count. A request for approval is in the list of those.
 		out := []alarm.Event{}
 		for _, e := range h.Alarms.Recent(0) {
-			if e.MarkerID != "" {
-				out = append(out, h.withOrigin(e))
+			if e = h.withOrigin(e); e.Origin != "" && e.Approval == nil {
+				out = append(out, e)
 			}
 		}
 		json.NewEncoder(w).Encode(out)
@@ -142,7 +143,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case Prefix + "status":
-		json.NewEncoder(w).Encode(map[string]any{"frozen": h.Alarms.Frozen()})
+		json.NewEncoder(w).Encode(map[string]any{"frozen": h.Alarms.Frozen(), "seq": h.Alarms.Seq()})
 	default:
 		http.NotFound(w, r)
 	}
@@ -193,7 +194,7 @@ func origin(e store.Entry) string {
 	case e.Rule == "vendor-key":
 		return "an LLM vendor's key from the launcher's environment"
 	case e.Source == store.SourceFile && e.Ref == "declared":
-		return "declared: in the -declared-file, or found in the workspace's configuration"
+		return "declared by you in the -declared-file, or found in the workspace by a launch of an earlier version"
 	case e.Source == store.SourceFile && e.Ref == "git push":
 		return "first found in a git push" + rule
 	case e.Source == store.SourceFile && strings.HasPrefix(e.Ref, "env:"):
