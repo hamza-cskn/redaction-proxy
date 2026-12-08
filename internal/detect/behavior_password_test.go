@@ -675,15 +675,18 @@ func TestBehaviorPwSweep(t *testing.T) {
 		s("split by a backslash and a line break", "x "+v[:7]+"\\\n"+v[7:], v[:7]).gapped(testkit.Leak),
 		s("reversed", "x "+string(rev), string(rev)).gapped(testkit.Leak),
 		tokRedact("other unicode normalization", "x "+nfd, nfd, "").after("password: " + nfc).gapped(testkit.Leak),
-		// Values under six characters are not swept: they would match
-		// inside ordinary words.
-		tokRedact("five-character password again", "try zq7wk now", "zq7wk", "").after("password: zq7wk").gapped(testkit.Leak),
+		// Values of four and five characters are swept as whole tokens:
+		// as plain bytes they would match inside ordinary words.
+		tokRedact("five-character password again", "try zq7wk now", "zq7wk", "").after("password: zq7wk"),
+		tokRedact("four-character password again", "try (zq7w), now", "zq7w", "").after("password: zq7w"),
+		tokKeep("five-character password inside a longer token", "the hash 9zq7wk1 and zq7wk_id").after("password: zq7wk"),
+		tokKeep("three-character password again", "try zq7 now").after("password: zq7w\npassword: zq7"),
 
 		// The other side of the sweep: a value learnt from a weak context
 		// is redacted everywhere after.
 		tokKeep("word used as a password in a compose file", "image: postgres:16\ncommand: psql -U postgres\n").after("POSTGRES_PASSWORD=postgres"),
 		tokKeep("word learnt from a log message", "the file was updated yesterday").after(`log.Info("password: updated successfully")`).gapped(testkit.FalsePositive),
-		tokKeep("word learnt from a description", "Database migrations ran").after("password: Database user credentials for the app").gapped(testkit.FalsePositive),
+		tokKeep("word learnt from a description", "Database migrations ran").after("password: Database user credentials for the app"),
 	})
 }
 

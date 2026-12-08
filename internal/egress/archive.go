@@ -67,15 +67,27 @@ func (h *handler) scanArchive(ctx context.Context, buf []byte) error {
 	}
 	var s *detect.KnownScanner
 	cur := -1
-	return h.e.unpack(ctx, kind, buf, func(c unpack.Chunk) error {
+	found := func(hit *detect.KnownHit) error {
+		if hit == nil {
+			return nil
+		}
+		h.e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
+			"host_sha256", hashed(h.d.Host), "in", "archive")
+		return errKnownValue
+	}
+	err := h.e.unpack(ctx, kind, buf, func(c unpack.Chunk) error {
 		if c.Member != cur {
+			if s != nil {
+				if err := found(s.End()); err != nil {
+					return err
+				}
+			}
 			s, cur = h.e.cfg.Engine.NewKnownScanner(), c.Member
 		}
-		if hit := s.Write(c.Data); hit != nil {
-			h.e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
-				"host_sha256", hashed(h.d.Host), "in", "archive")
-			return errKnownValue
-		}
-		return nil
+		return found(s.Write(c.Data))
 	})
+	if err == nil && s != nil {
+		err = found(s.End())
+	}
+	return err
 }

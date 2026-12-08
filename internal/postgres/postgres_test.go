@@ -366,12 +366,27 @@ const (
 	tlsVerified
 )
 
+// rigSecret, when set, is the server's password in place of a random one.
+var rigSecret string
+
+// listedWord has the rigs made in f use a word of detect's list as the
+// server's password: one that is matched nowhere but where it was found.
+func listedWord(t *testing.T, f func()) {
+	t.Helper()
+	rigSecret = "changeme"
+	defer func() { rigSecret = "" }()
+	f()
+}
+
 func newRig(t *testing.T, mode gateway.Mode, serverTLS int) *rig {
 	t.Helper()
 	dir := t.TempDir()
 	key := make([]byte, 32)
 	rand.Read(key)
 	r := &rig{t: t, srv: newServer(t), logs: &syncBuffer{}, secret: testkit.Entropy(24, 77)}
+	if rigSecret != "" {
+		r.secret = rigSecret
+	}
 	var err error
 	if r.st, err = store.Open(filepath.Join(dir, "store.bin"), key, "rp-test"); err != nil {
 		t.Fatal(err)
@@ -970,4 +985,27 @@ func TestServerMessageBounded(t *testing.T) {
 	if res := r.connect(opts{password: r.marker}); res.ok || !strings.Contains(res.err, "too long") {
 		t.Fatalf("%+v", res)
 	}
+}
+
+// A password that is a word of detect's list (the application's .env says
+// postgres://app:changeme@db.test) logs in by its marker like any other,
+// and only toward the host it is bound to. In clear it is the sandbox's
+// own password: the word is matched nowhere, so nothing is refused.
+func TestListedWordAsPassword(t *testing.T) {
+	listedWord(t, func() {
+		r := newRig(t, gateway.ModeDefault, tlsVerified)
+		if res := r.connect(opts{tls: true, password: r.marker}); !res.ok || !res.asked || len(r.pending()) != 0 {
+			t.Fatalf("the marker: %+v\n%s", res, r.logs)
+		}
+		if seen, _ := r.srv.read(); strings.Contains(seen, r.marker) {
+			t.Fatalf("the marker reached the server")
+		}
+		if res := r.connect(opts{tls: true, password: "changeme"}); !res.ok || len(r.bus.Recent(0)) != 0 {
+			t.Fatalf("the word in clear: %+v, alarms %v", res, r.bus.Recent(0))
+		}
+		r.host.Store("other.test")
+		if res := r.connect(opts{tls: true, password: r.marker}); res.ok || !strings.Contains(res.err, "waits for approval") {
+			t.Fatalf("toward another host: %+v", res)
+		}
+	})
 }

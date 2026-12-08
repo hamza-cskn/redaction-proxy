@@ -395,7 +395,7 @@ func (f *Face) downstreamBody(ct string, b []byte) []byte {
 	if utf8.Valid(b) {
 		return []byte(f.resolveLeaf(string(b)))
 	}
-	if hit := f.cfg.Engine.NewKnownScanner().Write(b); hit != nil {
+	if hit := f.cfg.Engine.ScanKnown(b); hit != nil {
 		f.inClear(hit.ID, string(hit.Type))
 	}
 	return b

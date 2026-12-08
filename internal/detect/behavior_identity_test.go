@@ -313,8 +313,8 @@ func TestIdentSharedPieceOrder(t *testing.T) {
 // the legacy_declared tests).
 func TestIdentShortValues(t *testing.T) {
 	prose := "the administrator ran the latest tests on port 12345; my secretary monkeys around with a1b2c3d"
-	t.Run("the guard is six bytes", func(t *testing.T) {
-		for n, want := range map[int]bool{5: false, 6: true} {
+	t.Run("the guard is four bytes", func(t *testing.T) {
+		for n, want := range map[int]bool{3: false, 4: true, 5: true, 6: true} {
 			e, st := newEngine(t, Config{})
 			v := testkit.Entropy(n, 31)
 			st.Register(v, marker.Password, identOrigin)
@@ -322,13 +322,13 @@ func TestIdentShortValues(t *testing.T) {
 			testkit.Check(t, testkit.Works, (testkit.Markers(res.Text) == 1) == want, "%d bytes: %q", n, res.Text)
 		}
 	})
-	// Under the guard: the value is redacted where a rule finds it, the
-	// prose is left alone (wanted), and the bare value passes later.
-	// Debatable: "admin" as a password is a secret, but replacing every
-	// "admin" or "test" would eat the conversation. Safer reading: a leak;
-	// it is one I would accept.
-	for _, v := range []string{"test", "admin", "1234", "12345"} {
-		t.Run("under the guard: "+v, func(t *testing.T) {
+	// A word of the list (words.go) and a short number: the value is
+	// redacted where a rule finds it, the prose is left alone, and the
+	// bare value passes later. "admin" as a password is a secret, but
+	// replacing every "admin" or "test" would eat the conversation and
+	// the user's code: the leak is the price, and it is accepted.
+	for _, v := range []string{"test", "admin", "1234", "12345", "4821"} {
+		t.Run("matched nowhere else: "+v, func(t *testing.T) {
 			e, st := newEngine(t, Config{})
 			res := identRedact(t, e, "DB_PASSWORD="+v+"\n"+prose)
 			_, registered := st.Lookup(marker.FindAll(res.Text + marker.Format("x", strings.Repeat("0", 32)))[0].ID)
@@ -337,17 +337,23 @@ func TestIdentShortValues(t *testing.T) {
 			testkit.Check(t, testkit.Leak, !strings.Contains(again.Text, " "+v+" "), "the bare value passes: %q", again.Text)
 		})
 	}
-	// At the guard and above: ordinary words that contain the value lose
-	// that part. Wanted: a short value counts only as a whole word.
-	for _, c := range []struct{ v, word string }{
-		{"monkey", "monkeys"}, {"secret", "secretary"}, {"a1b2c3", "a1b2c3d"}, {"latest", "latest"},
+	// Six bytes and more: ordinary words that contain the value lose that
+	// part. Wanted: a value counts only as a whole word. A word of the
+	// list is not matched at all.
+	for _, c := range []struct {
+		v, word string
+		gap     testkit.Gap
+	}{
+		{"monkey", "monkeys", testkit.FalsePositive}, {"secret", "secretary", testkit.Works},
+		{"a1b2c3", "a1b2c3d", testkit.FalsePositive}, {"latest", "latest", testkit.FalsePositive},
+		// Four and five bytes are matched as whole tokens.
+		{"a1b2", "a1b2c3d", testkit.Works}, {"monk", "monkeys", testkit.Works}, {"tests", "tests", testkit.Works},
 	} {
 		t.Run("over the guard: "+c.v, func(t *testing.T) {
 			e, st := newEngine(t, Config{})
 			st.Register(c.v, marker.Password, identOrigin)
 			res := identRedact(t, e, prose)
-			gap := testkit.FalsePositive
-			testkit.Check(t, gap, strings.Contains(res.Text, c.word), "%q was eaten: %q", c.word, res.Text)
+			testkit.Check(t, c.gap, strings.Contains(res.Text, c.word), "%q was eaten: %q", c.word, res.Text)
 			testkit.Check(t, testkit.Works, identRestore(st, res.Text) == prose, "restoring gives %q", identRestore(st, res.Text))
 		})
 	}
@@ -356,6 +362,13 @@ func TestIdentShortValues(t *testing.T) {
 		e, _ := newEngine(t, Config{})
 		res := identRedact(t, e, "DB_PASSWORD=monkey\n"+prose)
 		testkit.Check(t, testkit.FalsePositive, strings.Contains(res.Text, "monkeys"), "%q", res.Text)
+	})
+	// A four-letter word that is on no list is matched as a word from
+	// then on: the cost of the four-character rule.
+	t.Run("a four-letter word becomes known through a key", func(t *testing.T) {
+		e, _ := newEngine(t, Config{})
+		res := identRedact(t, e, "DB_PASSWORD=port\n"+prose)
+		testkit.Check(t, testkit.FalsePositive, strings.Contains(res.Text, "on port 12345"), "%q", res.Text)
 	})
 }
 

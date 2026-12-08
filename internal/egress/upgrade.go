@@ -586,7 +586,11 @@ func (h *handler) redactTar(dst io.Writer, src io.Reader, o store.Origin) error 
 		chunk := make([]byte, 32<<10)
 		for {
 			n, rerr := tr.Read(chunk)
-			if hit := s.Write(chunk[:n]); hit != nil {
+			hit := s.Write(chunk[:n])
+			if hit == nil && rerr == io.EOF {
+				hit = s.End()
+			}
+			if hit != nil {
 				e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
 					"host_sha256", hashed(h.d.Host), "in", "archive")
 				return errKnownValue

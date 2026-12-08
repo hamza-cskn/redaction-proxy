@@ -106,3 +106,31 @@ func TestNames(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+// A word of detect's list is not found: what discover finds is declared,
+// and a declared value is matched wherever its bytes are. A value of four
+// characters is found.
+func TestListedWordsAreNotFound(t *testing.T) {
+	root := t.TempDir()
+	env := "DB_PASSWORD=admin\nREDIS_PASSWORD=Redis\nMQ_PASSWORD=guest\nROOT_PASSWORD=changeme\nPIN_SECRET=k7Qz\nAPI_TOKEN=xxxxxxxx\n" +
+		"DATABASE_URL=postgres://app:secret@db:5432/app\nCACHE_URL=redis://:Wq8z@cache:6379\nDB_CONN=Server=db;Password=PASSWORD\n"
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte(env), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := Dir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := found(fs), []string{".env CACHE_URL (password)=Wq8z", ".env PIN_SECRET=k7Qz"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	answer := `{"items":[{"type":"Opaque","metadata":{"name":"db","namespace":"shop"},"data":{"password":"` + b64("postgres\n") + `","pin":"` + b64("Zk4w") + `","user":"` + b64("Admin") + `"}}]}`
+	run := func(context.Context, string, ...string) ([]byte, error) { return []byte(answer), nil }
+	if fs, err = Kube(context.Background(), run, "c"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := found(fs), []string{"kube:c/shop/db pin=Zk4w"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

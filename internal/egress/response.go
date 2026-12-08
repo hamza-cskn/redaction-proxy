@@ -374,6 +374,11 @@ func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader) error {
 			}
 		}
 		if rerr == io.EOF {
+			if hit := s.End(); hit != nil {
+				h.e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
+					"host_sha256", hashed(h.d.Host))
+				return errKnownValue
+			}
 			_, err := w.Write(held)
 			return err
 		}
