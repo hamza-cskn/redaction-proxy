@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"flag"
 	"io"
 	"log/slog"
 	"net/http"
@@ -466,5 +467,44 @@ func TestParseGit(t *testing.T) {
 		if _, _, err := parse(quiet, append([]string{"-store-key-file", key}, args...)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// Help that was asked for is a usage text, not an error: for the command
+// itself and, from the flag package, for each subcommand.
+func TestHelp(t *testing.T) {
+	for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}, {"-help"}} {
+		if !helpAsked(args) {
+			t.Errorf("%v is not taken as a request for help", args)
+		}
+	}
+	for _, args := range [][]string{nil, {"launch"}, {"launch", "-h"}, {"-listen=127.0.0.1:0"}} {
+		if helpAsked(args) {
+			t.Errorf("%v is taken as a request for help", args)
+		}
+	}
+	for _, cmd := range []string{"launch", "reset", "discover", "approvals", "completion"} {
+		if !strings.Contains(usage, "  "+cmd+" ") {
+			t.Errorf("the usage text doesn't name %s", cmd)
+		}
+	}
+	for _, args := range [][]string{{"launch", "-h"}, {"reset", "--help"}, {"discover", "-h"}, {"approvals", "-h"}, {"-listen=x", "-h"}} {
+		if err := run(slog.New(slog.NewTextHandler(io.Discard, nil)), args); !errors.Is(err, flag.ErrHelp) {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
+// A desktop notification gets its text as one argument: nothing in it is
+// read as a script or an option.
+func TestNotifyArgs(t *testing.T) {
+	text := `12:00:00 ALARM x"; do shell script "id" --`
+	mac := notifyArgs("darwin", text)
+	if mac[0] != "osascript" || mac[len(mac)-1] != text || strings.Contains(strings.Join(mac[:len(mac)-1], " "), "shell") {
+		t.Errorf("darwin: %q", mac)
+	}
+	linux := notifyArgs("linux", text)
+	if linux[0] != "notify-send" || linux[len(linux)-1] != text {
+		t.Errorf("linux: %q", linux)
 	}
 }

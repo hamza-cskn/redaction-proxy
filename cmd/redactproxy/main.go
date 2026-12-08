@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,11 +44,56 @@ func main() {
 	if filepath.Base(os.Args[0]) == "git" { // the sandbox's git (gitexec.Shim)
 		os.Exit(gitexec.Shim(os.Args[1:], os.Stdout, os.Stderr))
 	}
+	if helpAsked(os.Args[1:]) {
+		fmt.Print(usage)
+		return
+	}
+	if len(os.Args) == 1 { // the proxy itself never starts without flags
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if err := run(log, os.Args[1:]); err != nil {
+	if err := run(log, os.Args[1:]); errors.Is(err, flag.ErrHelp) {
+		return // a command's -h: parseFlags has printed its flags
+	} else if err != nil {
 		log.Error("redactproxy failed", "err", err)
 		os.Exit(1)
 	}
+}
+
+const usage = `redactproxy runs OpenCode in a sandbox that holds markers in place of your secrets.
+
+usage: redactproxy <command> [flags]
+
+  launch      start the sandbox for the project in this directory, and stay as its console
+  reset       remove a project's sandbox, its volumes and its state
+  discover    list the secret values launch would find in a workspace, never the values
+  approvals   list or decide the waiting approvals of a sandbox that is stopped
+  completion  print shell completion (bash, zsh)
+
+"redactproxy <command> -h" lists a command's flags. First use: "make images", then
+"redactproxy launch" in your project. README.md and docs/opencode.md have the rest.
+`
+
+// helpAsked reports whether the command line asks for the usage text.
+func helpAsked(args []string) bool {
+	return len(args) > 0 && slices.Contains([]string{"-h", "-help", "--help", "help"}, args[0])
+}
+
+// parseFlags parses a command's flags. Asked for help, it prints them and
+// returns flag.ErrHelp, which is no failure.
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	err := fs.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		name := "redactproxy " + fs.Name()
+		if fs.Name() == "redactproxy" {
+			name = "redactproxy (the proxy itself, in its container)"
+		}
+		fmt.Printf("usage: %s [flags]\n", name)
+		fs.SetOutput(os.Stdout)
+		fs.PrintDefaults()
+	}
+	return err
 }
 
 // addrs are the addresses to listen on.
@@ -180,7 +226,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	fs.Var(&vendorUps, "vendor-upstream", "id=URL: a vendor's base URL in place of the built-in one (repeatable; tests)")
 	fs.Var(&kubeHosts, "kube-api-host", "a Kubernetes API server of a mounted kubeconfig, whose watches stream event by event (repeatable; the launcher sets it)")
 	fs.Var(&sshKeyFiles, "ssh-key-file", "an unencrypted SSH private key the ssh-agent socket signs with (repeatable)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return app.Config{}, addrs{}, err
 	}
 	cfg := app.Config{KubeAPIHosts: kubeHosts, StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: splitList(*domains), Log: log,
@@ -336,7 +382,7 @@ func firewallCmd(log *slog.Logger, args []string, run firewall.Runner, readFile 
 	fs.Func("dns-port", "the DNS sinkhole's port", port(&c.DNSPort))
 	fs.Func("gateway-port", "the gateway's port", port(&c.GatewayPort))
 	fs.Func("host-port", "the port published on the host's loopback (console, UI face)", port(&c.HostPort))
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	// The launcher's compose file turns forwarding off, which holds even
@@ -366,7 +412,7 @@ func routesCmd(args []string, lookup func(context.Context, string) ([]netip.Addr
 	fs := flag.NewFlagSet("routes", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	name := fs.String("proxy", "proxy", "the proxy container's name on the sandbox network")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -457,7 +503,7 @@ func selftestCmd(args []string, getenv func(string) string, out io.Writer,
 	fs := flag.NewFlagSet("selftest", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	allowed := fs.String("allowed-url", "", "an allowlisted HTTPS URL, to check which tools trust the proxy CA")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	rs := run(context.Background(), selftest.Config{AllowedURL: *allowed})
@@ -531,7 +577,7 @@ func approvalsCmd(args []string, out io.Writer) error {
 	storePath := fs.String("store", "/var/lib/redactproxy/store.bin", "marker store file")
 	storeKeyFile := fs.String("store-key-file", "", "file holding the store key as 64 hex characters")
 	containerID := fs.String("container-id", "", "launcher-assigned ID of the agent container")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	keyHex, err := readSecret(*storeKeyFile, "store-key-file")
