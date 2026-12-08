@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sshagent"
@@ -425,5 +426,45 @@ func TestRunServesSSHAgent(t *testing.T) {
 	quick := &http.Client{Timeout: 300 * time.Millisecond}
 	if _, err := quick.Get("http://" + l.Addr().String()); err == nil {
 		t.Fatal("the LLM endpoint served although the proxy failed to start")
+	}
+}
+
+// The policy's mode reaches detection: a plain word found as a password in
+// a workspace file is an ordinary word in what goes to the vendor, and a
+// known value there in paranoid mode.
+func TestPolicyModeReachesDetection(t *testing.T) {
+	for _, mode := range []gateway.Mode{gateway.ModeDefault, gateway.ModeParanoid} {
+		var keyMarker string
+		r := startAppWith(t, func(cfg *Config, _ *Listeners) {
+			pol, err := gateway.ParsePolicy(gateway.PolicyConfig{Mode: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Policy = pol
+			dir := t.TempDir()
+			fc := &fsproj.Config{Real: filepath.Join(dir, "real"), Proj: filepath.Join(dir, "proj"), State: filepath.Join(dir, "state")}
+			for _, d := range []string{fc.Real, fc.Proj, fc.State} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(fc.Real, "app.yaml"), []byte("db:\n  password: sunshine\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg.Files = fc
+			st, err := store.Open(cfg.StorePath, cfg.StoreKey, "c1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyMarker, _ = vendor.BindKey(st, "anthropic", "real-key")
+			st.Flush()
+		})
+		if code := r.ask(t, keyMarker, "a day of sunshine"); code != 200 {
+			t.Fatalf("%s: status %d", mode, code)
+		}
+		if sent := r.bodies(); strings.Contains(sent, "a day of sunshine") != (mode == gateway.ModeDefault) {
+			t.Errorf("%s: sent upstream: %s", mode, sent)
+		}
+		r.stop(t)
 	}
 }
