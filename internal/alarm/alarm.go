@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 )
 
 // Severity of an event.
@@ -49,6 +50,24 @@ type Event struct {
 	Path     string    `json:"path,omitempty"`   // a real workspace path, for the files face
 	Dest     string    `json:"dest,omitempty"`   // a destination host
 	Detail   string    `json:"detail,omitempty"` // a fixed phrase from the proxy, never agent text
+	// Count is how many times the event was raised: one that says of a
+	// value what a kept one says is counted there, not kept again.
+	Count int `json:"count,omitempty"`
+	// Origin says where the value was first found. The console fills it in
+	// from the store when it sends the event; the log never has it.
+	Origin string `json:"origin,omitempty"`
+	// Approval is the request this event says is waiting (store.OnQueue).
+	Approval *store.Approval `json:"approval,omitempty"`
+	// ConsoleOnly: the raiser logs the event itself, with names hashed
+	// (N2); the bus doesn't log it.
+	ConsoleOnly bool `json:"-"`
+}
+
+// repeats reports whether e says of the same value what kept says.
+func (e Event) repeats(kept Event) bool {
+	return e.MarkerID != "" && e.Approval == nil && kept.Approval == nil && e.MarkerID == kept.MarkerID &&
+		e.Severity == kept.Severity && e.Face == kept.Face && e.Kind == kept.Kind && e.Type == kept.Type &&
+		e.Path == kept.Path && e.Dest == kept.Dest && e.Detail == kept.Detail
 }
 
 // Config sets the freeze threshold.
@@ -90,15 +109,14 @@ func New(cfg Config) *Bus {
 	return &Bus{cfg: cfg, subs: map[chan Event]struct{}{}}
 }
 
-// Raise records e and sends it to every subscriber. A full subscriber
-// misses events; the console reads Recent on reconnect.
+// Raise logs e, records it and sends it to every subscriber. A full
+// subscriber misses events; the console reads Recent on reconnect.
 func (b *Bus) Raise(e Event) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
-	b.seq++
-	e.Seq, e.Time = b.seq, b.cfg.Now().UTC()
+	e.Time = b.cfg.Now().UTC()
 	if e.Severity == "" {
 		e.Severity = Alarm
 	}
@@ -116,17 +134,34 @@ func (b *Bus) Raise(e Event) {
 			b.cfg.Log.Error("session frozen", "alarms", len(b.alarms))
 		}
 	}
-	b.recent = append(b.recent, e)
-	if len(b.recent) > keep {
-		b.recent = b.recent[len(b.recent)-keep:]
+	// The console gets an event once: line after line of the same value
+	// for the same reason hides the next one that matters.
+	repeat := false
+	for i := range b.recent {
+		if e.repeats(b.recent[i]) {
+			b.recent[i].Count++
+			repeat = true
+			break
+		}
 	}
-	for c := range b.subs {
-		select {
-		case c <- e:
-		default:
+	if !repeat {
+		b.seq++
+		e.Seq, e.Count = b.seq, 1
+		b.recent = append(b.recent, e)
+		if len(b.recent) > keep {
+			b.recent = b.recent[len(b.recent)-keep:]
+		}
+		for c := range b.subs {
+			select {
+			case c <- e:
+			default:
+			}
 		}
 	}
 	b.mu.Unlock()
+	if e.ConsoleOnly {
+		return
+	}
 	attrs := []any{"severity", e.Severity, "face", e.Face, "kind", e.Kind}
 	for _, kv := range [][2]string{{"marker_id", e.MarkerID}, {"type", e.Type}, {"path", e.Path}, {"dest", e.Dest}, {"detail", e.Detail}} {
 		if kv[1] != "" {
