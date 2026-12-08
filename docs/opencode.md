@@ -36,8 +36,8 @@ cd your-project && redactproxy launch
   ([default-policy.json](../deploy/default-policy.json)) until you give
   your own with `-policy-file`.
 - **The workspace's secrets** (what `discover` finds, below) go into the
-  encrypted store as declared values before the sandbox starts. No file
-  holds them in clear.
+  encrypted store before the sandbox starts, matched like declared values,
+  each with the file it was found in. No file holds them in clear.
 - **Your credential files** are looked for at their standard places:
   `~/.kube/config`, `~/.npmrc`, `~/.netrc`, `~/.docker/config.json` (when it
   holds a login itself), `~/.aws/credentials`, `~/.aws/config`,
@@ -54,8 +54,13 @@ cd your-project && redactproxy launch
   files don't name (AWS's endpoints) still need your `allow`.
 - **What you set once is remembered** per project, in `launch.json` of the
   state directory (`~/.redactproxy/<project>`): the policy file, mounts,
-  `-env` names, SSH keys, images, port. Paths and names only. A flag given
-  again replaces its saved value; `-forget` starts anew.
+  `-env` names, SSH keys, images, port, and the hosts you allowed on the
+  console. Paths and names only. A flag given again replaces its saved
+  value; `-forget` starts anew.
+- **OpenCode on your machine** is the TUI, and should be the version the
+  sandbox's image is tagged with (2.2.7): the UI face knows that version's
+  requests and refuses others. The launcher runs `opencode --version` and
+  warns when they differ; it starts all the same.
 
 More flags:
 
@@ -102,8 +107,8 @@ In the TUI: `/connect`, **Claude Agent**, then a model under Claude Agent in
 
 The launcher prints the TUI command for a second terminal and then stays in
 the foreground as the console: alarms and notices appear there, never in the
-TUI. You type `list`, `approve N`, `deny N`, `fp MARKER-ID` (a value you
-typed that is no secret) there; Ctrl-C stops the sandbox. Vendor keys come from the environment only; nothing of
+TUI; Ctrl-C stops the sandbox ([The console](#the-console) has its lines and
+commands). Vendor keys come from the environment only; nothing of
 them is written to disk. With a different store key the store can't be opened:
 `redactproxy reset -workspace .` removes the sandbox, its volumes and its
 state.
@@ -120,6 +125,64 @@ yarn come through corepack and need their registries in `allow`
 (`registry.npmjs.org`, `repo.yarnpkg.com`). Installs need the registry in
 `allow`: `registry.npmjs.org` for npm, `pypi.org` and
 `files.pythonhosted.org` for pip.
+
+### The console
+
+The terminal `launch` runs in. It is quiet until something needs you:
+
+```
+00:48:13 ALARM  #4 [files] known value written to a file: a password value, first found in the file .env, by the rule discover; path=colour.txt; taken to the real disk as its marker. "show 4" prints the value, "fp 4" says it is no secret (marker 77bd…)
+00:48:32 NOTICE [gateway] a connection from the sandbox was blocked: the destination is not in the policy's allow list; destination=github.com:443; to allow it, type: allow github.com
+00:48:50 NOTICE [approval] waits for your decision: 0: a declared value (from file discover) to db.dev.example.com in the auth field, 1 time(s): a database password that is not bound to this host. Type "approve 0" or "deny 0" ("show approval 0" prints the value)
+```
+
+- **A line never holds a value**, or a part of one: the terminal may be on
+  a shared screen. It says what happened, the value's type, where the value
+  was first found (the file or host, and the rule), and what the proxy
+  did. `#4` is the line's number.
+- **The same thing is said once.** An event that repeats (the same value,
+  for the same reason, in the same file or toward the same host) is
+  counted, not printed again; `list` shows the count. Anything that
+  differs is a new line. The proxy's log has every one.
+- **`show N`** prints the value of line `#N`, so you can judge it; `show
+  approval N` that of a waiting request, `show MARKER-ID` that of a marker.
+- **`fp N`** (or `fp MARKER-ID`) says the value is no secret, for good: it
+  leaves the dictionary, is not hidden again, from the sandbox and the
+  model either, and its markers stay as they are. It works on anything a
+  detector or `discover` found, a short password from `.env` too. A value
+  of your `-declared-file` is refused: take it out of the file and start
+  again. A vendor's key is refused. A line about a marker the sandbox
+  wrote offers `show` only: the sandbox holds a marker of every secret,
+  and nothing in such a line says the value is none.
+- **`list`** shows the requests that wait and the lines about values.
+  **`approve N`**, **`deny N`** decide a request; its number stays its own
+  while others are decided. Every new request is announced, whichever part
+  of the proxy holds it: an HTTP request, a client certificate, a signed
+  request, a database login, a git push.
+- **`allow HOST[:PORT]`** opens a destination on the running proxy: what a
+  policy's `allow` entry may be (`github.com`, `*.example.com`,
+  `db.internal:5432`, `10.1.0.0/16:5432`), checked the same way. It adds an
+  `allow` entry and nothing else: `uninspected`, `passthrough` and the rest
+  stay as the policy file says, and Anthropic's hosts stay closed. It is
+  remembered in the project's `launch.json`, and the next launches add it
+  to the policy they start the proxy with; your own policy file is never
+  written to, and `-forget` drops what was remembered. Where it can't be
+  remembered, the answer says so and names the line for your policy file.
+  The sandbox's image is built at launch: git over SSH to a host allowed
+  this way goes over HTTPS only from the next launch on.
+- **A blocked connection** is one line per destination and reason in ten
+  minutes, of 64 destinations at most in that time, with the true reason:
+  not in `allow` (with the command that allows it), not HTTP or TLS toward
+  a host that isn't `uninspected`, one of Anthropic's hosts, an address the
+  proxy never connects to. A name is printed as the sandbox asked for it,
+  cut to 100 characters, with nothing but the characters of a name; a name
+  that stands for a value of the store shows as its stand-in. The log has
+  every block, the name hashed. What the self-test dials at the start is
+  not printed.
+- **`resume`** lifts a freeze, where one is configured.
+- **Desktop notifications** come for each alarm line and each request that
+  waits: `notify-send` on Linux, `osascript` on macOS. Without either,
+  nothing is lost: the console has the line.
 
 ### kubectl
 
@@ -217,7 +280,10 @@ may reach uninspected (`uninspected`: raw TCP, passthrough TLS, binary
 responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
 Its `mode` is `default` or `paranoid`: in `paranoid` a plain word found
 as a password is matched everywhere (see "A known value in clear"), and
-nothing else differs.
+nothing else differs. A host that is missing shows on the console when the
+sandbox dials it, and `allow HOST` there opens it without a restart
+([The console](#the-console)); the other lists need the file and a new
+launch.
 
 ### An application's Postgres connection
 
@@ -398,9 +464,11 @@ agent sees names as they are.
   file secret, after checking it as the proxy will; the sandbox gets
   neither the file nor its path.
 - **`launch` does the workspace part itself**, straight into the store, and
-  the Kubernetes part with `-kube-context`. A value of four or five
-  characters goes in as a password that is matched as a whole word, not
-  as a declared value; shorter ones, and the words of the list below
+  the Kubernetes part with `-kube-context`. Each value's origin is the
+  file it was found in, so the console can name it, and `fp` there takes
+  one out for good: a later launch doesn't put it back. A value of four or
+  five characters goes in as a password that is matched as a whole word,
+  not as a declared value; shorter ones, and the words of the list below
   (`admin`, `postgres`, `changeme`), are left to the detectors. `discover`
   is for a look at what would be found; what `-out` writes is declared by
   hand when you pass it, so take the short values and ordinary words out
@@ -533,7 +601,8 @@ The sandbox holds markers only, so a value from the dictionary in clear in
 what it writes or sends is the model's guess (low-entropy values like
 hostnames can be guessed from context) or a leak. The proxy can't tell
 them apart. Wherever it can, it **redacts** the value, turning it into its
-marker, raises an alarm on the console (once per value on the UI face),
+marker, raises an alarm on the console (one line per value, place and
+reason, counted after that),
 and the session goes on.
 
 **Which values are in the dictionary.** A value a detector found once is
@@ -567,7 +636,7 @@ your own text from turning into markers:
   With `"mode": "paranoid"` in the policy there is no such exception:
   every such word is matched everywhere, and your code pays for it. A
   store from before this rule keeps the words it learned as known values;
-  `fp MARKER-ID` on the console lifts one.
+  `fp` on the console lifts one.
 - **Ordinary words are not matched.** A word that code, configuration and
   documentation are full of and that is also a typical example or default
   password (`password`, `secret`, `test`, `root`, `admin`, `user`, `guest`,
@@ -586,7 +655,8 @@ your own text from turning into markers:
   is in hashes, base64 and minified code. Its hex and base64 forms are
   matched as they are. A short password that is an ordinary word on no
   list (`blue`, `main`) is still matched wherever that word stands alone;
-  exempt it on the console if that gets in the way.
+  exempt it on the console (`fp`) if that gets in the way, also when it
+  came from `.env`.
 - **A number of four or five digits is not matched** outside the place it
   was found in: it is a port, a year, a size. Under four characters
   nothing is matched.
@@ -614,7 +684,7 @@ DNS name and the destination address in clear: they still alarm.
 **Why no freeze:** it used to freeze after three alarms in ten minutes.
 False positives (a placeholder like `db.internal`) and harmless guesses
 tripped it, and a guess kept in the conversation history blocked every
-later request. Redacting removes the second problem; `fp MARKER-ID` on the
+later request. Redacting removes the second problem; `fp` on the
 console removes a false positive from the dictionary for good.
 
 ## The acceptance tests (brief §9)
@@ -740,7 +810,8 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Sync** follows inotify on Linux; on Docker Desktop for macOS changes on
   the host side may only be seen by the ten-second poll.
 - **The projection is rebuilt at every launch.** The sandbox's ignored
-  paths (`node_modules`, build output) don't survive a restart.
+  paths (`node_modules`, build output) don't survive a restart. A host
+  that is missing from `allow` needs none: `allow` on the console.
 - **A secret inside a skipped directory** (a key in `node_modules/.env`) is
   never scanned, so it isn't in the dictionary. It doesn't reach the
   sandbox either, since the directory isn't projected. A file git tracks
