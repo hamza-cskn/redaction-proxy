@@ -130,11 +130,11 @@ class Live:
         """Approves the pending requests for host (and value type); returns how many."""
         end, n = time.time() + wait, 0
         while time.time() < end and not n:
-            for i, p in enumerate(self.pending()):
+            for p in self.pending():
                 if (p.get('Host') or p.get('host') or '').split(':')[0] == host and typ in (None, p.get('type')):
-                    self.console('decide', '?verdict=approve&n=%d' % i)
+                    self.console('decide', '?verdict=approve&n=%d' % p['n'])  # a request's own number
                     n += 1
-                    break  # the list shifts after a decision: ask again
+                    break  # one at a time: ask again
             else:
                 time.sleep(1)
         return n
