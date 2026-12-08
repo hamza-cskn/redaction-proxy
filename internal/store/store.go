@@ -44,8 +44,9 @@ type Origin struct {
 	// Unmatched registers a plain word that is hidden where it was found
 	// but is no known value: detection doesn't match it elsewhere, and
 	// egress doesn't refuse it (the value of a Kubernetes Secret's key
-	// that names no secret, such as namespace). A registration without it
-	// makes the value matched for good.
+	// that names no secret, such as namespace; a word found as a password
+	// by its key's name alone, outside a secret file). A registration
+	// without it makes the value matched for good.
 	Unmatched bool
 }
 

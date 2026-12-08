@@ -1,6 +1,11 @@
 package detect
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+
+	"redactproxy/internal/marker"
+)
 
 // Words that are no secret wherever they stand. This is the one list:
 // the key rules, the matcher of known values and discover all go by it.
@@ -62,6 +67,31 @@ func words(groups ...string) map[string]bool {
 func CommonWord(v string) bool {
 	lv := strings.ToLower(strings.TrimSpace(v))
 	return lv != "" && (allSame(lv) || stopwords[lv] || defaults[lv])
+}
+
+// keyRules are the rules that take a value for a secret by the name of
+// its key alone, whatever the value looks like.
+var keyRules = map[string]bool{"assignment": true, "key-context": true, "xml-element": true, "env-pair": true}
+
+// plainWord reports whether v, found by rule as a secret of type t, is a
+// plain word: a password by its key's name alone that is letters and
+// nothing else, and can be words (wordLike): sunshine, TestScalar, and
+// the "want" of "unexpected PWD: want %s". A key's name is weak evidence,
+// and after one in code and prose stands any word: 9873 of the 10311
+// findings in 500 of Go's own test files were "want". Outside a secret
+// file such a word is hidden where it was found and matched nowhere else
+// (Engine.plain), unless the mode is paranoid. What that costs: a real
+// password that is letters only, in a file that is no secret file, is in
+// clear outside the place it was found in.
+//
+// One digit or sign makes it a password like any other (hunter2, kedi12,
+// correct-horse), and so does a run of six consonants (qkzjvhrmxwpt).
+// Tokens and keys are none: a rule takes only a random-looking value for
+// one. Neither is the password of a URL, or what another rule finds by
+// the shape around it: that says more than a name.
+func plainWord(rule string, t marker.Type, v string) bool {
+	return t == marker.Password && keyRules[rule] && wordLike(v) &&
+		strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }) < 0
 }
 
 // isPlaceholder reports values that stand in for a secret instead of being one:
