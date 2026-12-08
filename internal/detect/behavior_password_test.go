@@ -682,10 +682,10 @@ func TestBehaviorPwSweep(t *testing.T) {
 		tokKeep("five-character password inside a longer token", "the hash 9zq7wk1 and zq7wk_id").after("password: zq7wk"),
 		tokKeep("three-character password again", "try zq7 now").after("password: zq7w\npassword: zq7"),
 
-		// The other side of the sweep: a value learnt from a weak context
-		// is redacted everywhere after.
+		// The other side of the sweep: a word learnt from a weak context
+		// is a plain word (words.go), hidden there and nowhere after.
 		tokKeep("word used as a password in a compose file", "image: postgres:16\ncommand: psql -U postgres\n").after("POSTGRES_PASSWORD=postgres"),
-		tokKeep("word learnt from a log message", "the file was updated yesterday").after(`log.Info("password: updated successfully")`).gapped(testkit.FalsePositive),
+		tokKeep("word learnt from a log message", "the file was updated yesterday").after(`log.Info("password: updated successfully")`),
 		tokKeep("word learnt from a description", "Database migrations ran").after("password: Database user credentials for the app"),
 	})
 }
@@ -730,11 +730,14 @@ func TestBehaviorPwDefaultCredentials(t *testing.T) {
 		tokRedact("token key, env file", "POSTGRES_TOKEN=postgres", "postgres", marker.Token).heavy(),
 		tokRedact("api key, env file", "POSTGRES_API_KEY=postgres", "postgres", marker.APIKey).heavy(),
 		pw("user name and a digit", "DB_USER: billing\nDB_PASSWORD: billing1\n", "billing1"),
-		pw("user of another service", "APP_USER: billing\nDB_PASSWORD: billing\n", "billing"),
-		pw("user of a longer key", "MY_DB_USER: billing\nDB_PASSWORD: billing\n", "billing"),
-		pw("user name that only starts with the password", "DB_USER: billing-admin\nDB_PASSWORD: billing\n", "billing"),
-		pw("user far away", "DB_USER: billing\n"+strings.Repeat("# filler line of a long file\n", 80)+"DB_PASSWORD: billing\n", "billing"),
-		pw("no user given", "DB_NAME: billing\nDB_PASSWORD: billing\n", "billing"),
+		// A plain word (words.go): matched in the other line too in
+		// paranoid mode only.
+		pw("user of another service", "APP_USER: billing\nDB_PASSWORD: billing\n", "billing").paranoid(),
+		pw("user of a longer key", "MY_DB_USER: billing\nDB_PASSWORD: billing\n", "billing").paranoid(),
+		pw("user name that only starts with the password", "DB_USER: billing-admin\nDB_PASSWORD: billing\n", "billing").paranoid(),
+		pw("user far away", "DB_USER: billing\n"+strings.Repeat("# filler line of a long file\n", 80)+"DB_PASSWORD: billing\n", "billing").paranoid(),
+		pw("no user given", "DB_NAME: billing\nDB_PASSWORD: billing\n", "billing").paranoid(),
+		tokKeep("user of another service, hidden in place", "APP_USER: billing\nDB_PASSWORD: billing\n", "APP_USER: billing\n", "DB_PASSWORD: __redacted_password_"),
 		// Some services take one API token as both user and password.
 		pw("token as user and password", "SMTP_USERNAME="+tok+"\nSMTP_PASSWORD="+tok+"\n", tok),
 		pw("token of letters as user and password", "SMTP_USERNAME="+letters+"\nSMTP_PASSWORD="+letters+"\n", letters),

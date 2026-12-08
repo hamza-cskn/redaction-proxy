@@ -49,6 +49,7 @@ type Finding struct {
 	Value      string
 	prio       int
 	cut        bool // replaced by cutText, not stored
+	plain      bool // a plain word: registered Unmatched (plainWord)
 }
 
 // Config holds detection settings.
@@ -56,12 +57,16 @@ type Config struct {
 	// DeclaredDomains are the user's domains: every name under them is a
 	// secret (§2.1).
 	DeclaredDomains []string
+	// Paranoid is the policy's paranoid mode: a plain word found as a
+	// password is a known value like any other (plainWord).
+	Paranoid bool
 }
 
 // Engine runs every detector. It is safe for concurrent use.
 type Engine struct {
-	store *store.Store
-	rules []rule
+	store    *store.Store
+	rules    []rule
+	paranoid bool
 
 	mu    sync.Mutex
 	known *knownSet
@@ -73,7 +78,7 @@ func New(st *store.Store, cfg Config) *Engine {
 	rules = append(rules, formatRules()...)
 	rules = append(rules, gitleaksRules()...)
 	rules = append(rules, hostnameRules(cfg.DeclaredDomains)...)
-	return &Engine{store: st, rules: rules}
+	return &Engine{store: st, rules: rules, paranoid: cfg.Paranoid}
 }
 
 // Scan returns the sensitive spans of text, merged so they don't overlap,
@@ -89,8 +94,18 @@ func (e *Engine) scanWith(text string, p Profile, extra ...Finding) []Finding {
 	}
 	masked, exempt := e.maskRegistered(text)
 	fs := append(e.scan(masked, p, 0), extra...)
-	fs = clipExempt(text, fs, exempt)
-	return merge(text, fs)
+	fs = merge(text, clipExempt(text, fs, exempt))
+	for i := range fs {
+		fs[i].plain = e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p)
+	}
+	return fs
+}
+
+// plain reports whether value, found by rule as a secret of type t in
+// text of profile p, is registered Unmatched: a plain word (plainWord)
+// outside a secret file, unless the mode is paranoid.
+func (e *Engine) plain(rule string, t marker.Type, value string, p Profile) bool {
+	return !e.paranoid && p != ProfileSecretHeavy && plainWord(rule, t, value)
 }
 
 // Result is the outcome of redacting one text.
@@ -159,7 +174,7 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 		case inObject && f.End == m[1]-1 && !e.holdsRegisteredMarker(s):
 			r, err = e.whole(s, f.Type, f.Rule, o)
 		case declared[m[1]]: // a secret by its object's word: as under a secret's key
-			r, err = e.RedactField("password", s, p, o)
+			r, err = e.redactField("password", s, p, o, "sensitive-json")
 		case nextNonSpace(text, m[1]) == ':': // an object key
 			key = s
 			valueName = ""
@@ -254,6 +269,11 @@ func prevNonSpace(text string, i int) byte {
 // as context (D-59): under a secret-like key (password, api_key, …) a
 // plausible value is a secret as a whole, even without a recognizable shape.
 func (e *Engine) RedactField(key, value string, p Profile, o store.Origin) (Result, error) {
+	return e.redactField(key, value, p, o, "key-context")
+}
+
+// redactField is RedactField for a value that rule takes as a whole.
+func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule string) (Result, error) {
 	t, ok := keyType(key)
 	if ok && e.holdsRegisteredMarker(value) {
 		// The markers stay; what is left besides them is the value.
@@ -265,7 +285,7 @@ func (e *Engine) RedactField(key, value string, p Profile, o store.Origin) (Resu
 		if !keyedValueOK(key, rest.String(), true, t) {
 			return e.Redact(value, p, o)
 		}
-		f := Finding{Start: 0, End: len(value), Type: t, Rule: "key-context", prio: 60}
+		f := Finding{Start: 0, End: len(value), Type: t, Rule: rule, prio: 60}
 		for i := 0; ; i++ {
 			v := e.store.Version()
 			res, err := e.apply(value, e.scanWith(value, p, f), o)
@@ -281,7 +301,8 @@ func (e *Engine) RedactField(key, value string, p Profile, o store.Origin) (Resu
 	if fs := e.Scan(value, p); len(fs) == 1 && fs[0].Start == 0 && fs[0].End == len(value) {
 		return e.Redact(value, p, o)
 	}
-	return e.whole(value, t, "key-context", o)
+	o.Unmatched = o.Unmatched || e.plain(rule, t, value, p)
+	return e.whole(value, t, rule, o)
 }
 
 // RedactAs redacts value as one secret of type t, found by rule: for
@@ -427,6 +448,7 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 		}
 		oo := o
 		oo.Rule = f.Rule
+		oo.Unmatched = oo.Unmatched || f.plain
 		mk, err := e.store.Register(f.Value, f.Type, oo)
 		if err != nil {
 			return Result{}, err
