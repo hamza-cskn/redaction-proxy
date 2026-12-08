@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Mode is the de-redaction mode (§6).
@@ -42,9 +43,10 @@ type PolicyConfig struct {
 	Uninspected []string `json:"uninspected"`
 }
 
-// Policy decides where connections may go.
+// Policy decides where connections may go. It is safe for concurrent use.
 type Policy struct {
 	Mode        Mode
+	mu          sync.RWMutex // guards allow, which the console adds to (Allow)
 	allow       []allowRule
 	passthrough []*regexp.Regexp
 	public      []*regexp.Regexp
@@ -145,6 +147,28 @@ func ParsePolicy(c PolicyConfig) (*Policy, error) {
 	}
 	return p, nil
 }
+
+// Allow adds one allow entry while the proxy runs: the console's "allow".
+// The entry is checked as one of the policy file is. It allows a
+// destination and nothing more: what is uninspected, passed through or a
+// vendor's stays as the file says.
+func (p *Policy) Allow(entry string) error {
+	r, err := parseAllow(entry)
+	if err != nil {
+		return err
+	}
+	if host, _, _ := strings.Cut(entry, ":"); r.host != nil && p.Anthropic(host) {
+		return fmt.Errorf("policy: %q: Anthropic's hosts are reached only through the proxy's LLM endpoint", entry)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.allow = append(p.allow, r)
+	return nil
+}
+
+// Anthropic reports whether host is one of Anthropic's, which no allow
+// entry opens.
+func (p *Policy) Anthropic(host string) bool { return matchAny(neverAllowed, normHost(host)) }
 
 func parseAllow(e string) (allowRule, error) {
 	host, port := e, ""
@@ -255,21 +279,25 @@ func (p *Policy) Allowed(host string, port uint16) bool {
 	if host == "" || matchAny(neverAllowed, host) {
 		return false
 	}
-	addr, err := netip.ParseAddr(host)
-	isAddr := err == nil
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	for _, r := range p.allow {
-		if r.ports != nil && !containsPort(r.ports, port) {
-			continue
-		}
-		if isAddr {
-			if r.host == nil && r.prefix.Contains(addr.Unmap()) {
-				return true
-			}
-		} else if r.host != nil && r.host.MatchString(host) {
+		if r.matches(host, port) {
 			return true
 		}
 	}
 	return false
+}
+
+// matches reports whether the rule allows host (normalized) on port.
+func (r allowRule) matches(host string, port uint16) bool {
+	if r.ports != nil && !containsPort(r.ports, port) {
+		return false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return r.host == nil && r.prefix.Contains(addr.Unmap())
+	}
+	return r.host != nil && r.host.MatchString(host)
 }
 
 func containsPort(ps []uint16, p uint16) bool {
