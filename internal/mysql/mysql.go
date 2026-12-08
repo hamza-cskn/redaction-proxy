@@ -68,8 +68,8 @@ func New(cfg Config) *Face {
 // goes inside TLS only, and never under the server's RSA key, which
 // nothing vouches for without TLS. The certificate need not verify: a
 // MySQL 8 server makes itself a self-signed one by default, so asking for
-// more would refuse the default server. To ask for more, return
-// encrypted && verified.
+// more would refuse the default server (the user's decision). To ask for
+// more, return encrypted && verified.
 func clearTextAllowed(encrypted, verified bool) bool { return encrypted }
 
 // refusal is why a login is refused, as the client is told: an error

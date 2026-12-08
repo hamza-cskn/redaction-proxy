@@ -301,7 +301,7 @@ Alınmış ve kodda duran kararlar.
 | Ham TCP ve passthrough TLS yalnızca host bazında açık izinle (`uninspected`). | `gateway.go`. |
 | Oturum kendiliğinden donmuyor. Alarm veriliyor, iş sürüyor. | `internal/alarm`. |
 | Veritabanında yalnızca sandbox'taki uygulamanın login'i yapılıyor: Postgres, Redis, MySQL/MariaDB. Sorgular ve sonuçlar denetlenmiyor; agent'ın kendi sorguları kapsam dışı. | Kullanıcı kararı, 2026-12-07. `internal/postgres`, `internal/redis`, `internal/mysql`. |
-| MySQL'de `caching_sha2_password` parolanın kendisini istediğinde proxy onu TLS içinde veriyor, sertifika doğrulanmasa da; TLS yoksa vermiyor. | Kullanıcı henüz onaylamadı (geliştirme sırasında alınan karar). `internal/mysql` `clearTextAllowed`. |
+| MySQL'de `caching_sha2_password` parolanın kendisini istediğinde proxy onu TLS içinde veriyor, sertifika doğrulanmasa da; TLS yoksa vermiyor. | Kullanıcı kararı, 2026-12-08. `internal/mysql` `clearTextAllowed`. |
 | Redis parolası TLS'siz bağlantıda da açık gidiyor (bağlı ya da onaylı host'a): iç Redis sunucularında çoğunlukla TLS yok. Postgres'te kural değişmedi. | Kullanıcı kararı, 2026-12-07. `internal/redis`. |
 | Yalnızca Docker Official Image'lar çekiliyor. helm, gh ve AWS CLI resmi checksum'larıyla sandbox imajına pinleniyor. | `deploy/opencode.Dockerfile`. |
 | Log'larda değer ve açık ad yok (hash'li host, marker ID). | `gateway.go`, `request.go`; `live-aws` proxy log'unu kontrol ediyor. |
