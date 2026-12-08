@@ -26,8 +26,12 @@ func TestDiscoveredShortValuesAndWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(found, " ") != "Wq8zLm k7Qz zq7wk" {
-		t.Fatalf("discovered %q", found)
+	var values []string
+	for _, f := range found {
+		values = append(values, f.Value)
+	}
+	if strings.Join(values, " ") != "Wq8zLm k7Qz zq7wk" {
+		t.Fatalf("discovered %q", values)
 	}
 	cfg.discovered = found
 	if _, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard); err != nil {
@@ -42,6 +46,14 @@ func TestDiscoveredShortValuesAndWords(t *testing.T) {
 	for _, e := range st.Entries() {
 		types[e.Value] = e.Type
 	}
+	// A found value's origin is its file, and one the user said is no
+	// secret is not registered again by the next launch.
+	if e, ok := st.Find("k7Qz"); !ok || e.Ref != ".env" || e.Rule != "discover" {
+		t.Errorf("origin of a found value: %+v", e.Ref)
+	}
+	if e, _ := st.Find("guest"); e.Ref != "declared" {
+		t.Errorf("origin of a declared value: %+v", e.Ref)
+	}
 	if types["Wq8zLm"] != marker.Declared || types["k7Qz"] != marker.Password || types["zq7wk"] != marker.Password || types["guest"] != marker.Declared {
 		t.Errorf("types in the store: %v", len(types))
 	}
@@ -52,5 +64,19 @@ func TestDiscoveredShortValuesAndWords(t *testing.T) {
 		if got := len(eng.KnownHits(text)) > 0; got != want {
 			t.Errorf("%q: matched %v, want %v", text, got, want)
 		}
+	}
+	found2, _ := st.Find("k7Qz")
+	if err := st.Exempt(found2.ID); err != nil {
+		t.Fatal(err)
+	}
+	st.Flush()
+	if _, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = store.Open(filepath.Join(state, "store.bin"), make([]byte, 32), "c"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Find("k7Qz"); ok {
+		t.Error("an exempted value was registered again by the next launch")
 	}
 }

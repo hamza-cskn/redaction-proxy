@@ -35,6 +35,9 @@ type Saved struct {
 	// Files: host path of a credential file → what the user answered when
 	// the launcher offered it.
 	Files map[string]Answer `json:"files,omitempty"`
+	// Allow are the allow entries the user typed on the console ("allow"):
+	// each launch adds them to the policy it starts the proxy with.
+	Allow []string `json:"allow,omitempty"`
 }
 
 // Answer is the user's answer about one credential file. Hosts are the
@@ -51,18 +54,13 @@ const savedFile = "launch.json"
 // the flags it set) from the project's saved launch, and returns that with
 // the ones it set, for the caller to save once they are checked.
 func remember(cfg *Config) (Saved, error) {
-	var s Saved
-	p := filepath.Join(cfg.StateDir, savedFile)
 	if cfg.Forget {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return s, err
+		if err := os.Remove(filepath.Join(cfg.StateDir, savedFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Saved{}, err
 		}
 	}
-	if b, err := os.ReadFile(p); err == nil {
-		if err := json.Unmarshal(b, &s); err != nil {
-			return s, fmt.Errorf("launch: %s: %w (-forget starts it anew)", p, err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	s, err := readSaved(cfg.StateDir)
+	if err != nil {
 		return s, err
 	}
 	for flag, v := range map[string][2]*string{
@@ -99,6 +97,34 @@ func remember(cfg *Config) (Saved, error) {
 		cfg.HostPort = s.HostPort
 	}
 	return s, nil
+}
+
+// readSaved reads the project's saved launch; none is an empty one.
+func readSaved(stateDir string) (Saved, error) {
+	var s Saved
+	p := filepath.Join(stateDir, savedFile)
+	if b, err := os.ReadFile(p); err == nil {
+		if err := json.Unmarshal(b, &s); err != nil {
+			return s, fmt.Errorf("launch: %s: %w (-forget starts it anew)", p, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return s, err
+	}
+	return s, nil
+}
+
+// rememberAllow saves an allow entry the running proxy took from the
+// console, for the project's next launches.
+func rememberAllow(stateDir, entry string) error {
+	if _, err := os.Stat(stateDir); err != nil {
+		return err
+	}
+	s, err := readSaved(stateDir)
+	if err != nil || slices.Contains(s.Allow, entry) {
+		return err
+	}
+	s.Allow = append(s.Allow, entry)
+	return s.save(stateDir)
 }
 
 func (s Saved) save(stateDir string) error {

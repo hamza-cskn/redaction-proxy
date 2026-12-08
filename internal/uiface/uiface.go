@@ -372,7 +372,7 @@ func (f *Face) redactLeaf(s string) string {
 			continue // the user typed the marker itself
 		}
 		f.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "ui", Kind: "a value you typed was redacted before the sandbox",
-			MarkerID: m.ID, Type: string(m.Type), Detail: "not a secret? type: fp " + m.ID})
+			MarkerID: m.ID, Type: string(m.Type)}) // the console's line says how to exempt it
 	}
 	if len(res.Findings) > 0 {
 		f.cfg.Store.Flush()
