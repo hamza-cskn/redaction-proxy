@@ -25,7 +25,7 @@ func discoverCmd(args []string, out io.Writer, run discover.Runner) error {
 	workspace := fs.String("workspace", ".", "the workspace whose configuration files are read")
 	kubeContext := fs.String("kube-context", "", "a kubectl context whose Secrets are read too")
 	outFile := fs.String("out", "", "write the values as a declared-secrets file (JSON array) here")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	found, err := discover.Dir(*workspace)

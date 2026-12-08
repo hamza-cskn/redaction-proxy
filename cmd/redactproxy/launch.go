@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/launch"
@@ -42,7 +43,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.StringVar(&c.KubeContext, "kube-context", "", "a kubectl context whose Secrets are read into the store as declared values (this launch only)")
 	fs.StringVar(&c.SandboxDockerfile, "sandbox-dockerfile", "", "Dockerfile lines (RUN, ENV) added to the sandbox's image: more tools; no secrets")
 	fs.BoolVar(&c.Forget, "forget", false, "forget the project's saved settings and answers before this launch")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return c, err
 	}
 	// What the command line leaves out, the project's earlier launches
@@ -111,7 +112,7 @@ func launchCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("ready: %s. This terminal is the proxy's console: list, approve N, deny N, fp MARKER-ID; Ctrl-C stops the sandbox.\n", r.Project)
+	fmt.Printf("ready: %s. This terminal is the proxy's console; %s.\n", r.Project, launch.Commands)
 	go func() {
 		sc := bufio.NewScanner(in)
 		for sc.Scan() {
@@ -125,11 +126,28 @@ func launchCmd(args []string) error {
 	return r.Down()
 }
 
-// notify shows an alarm as a desktop notification, where there is one.
+// notify shows an alarm, or a request that waits for approval, as a
+// desktop notification, where there is one. Whether it shows never
+// matters to the console, and it is not waited for.
 func notify(e alarm.Event) {
-	if p, err := exec.LookPath("notify-send"); err == nil {
-		exec.Command(p, "-u", "critical", "redaction proxy", launch.Describe(e)).Run()
+	args := notifyArgs(runtime.GOOS, launch.Describe(e))
+	if p, err := exec.LookPath(args[0]); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		go func() {
+			defer cancel()
+			exec.CommandContext(ctx, p, args[1:]...).Run()
+		}()
 	}
+}
+
+// notifyArgs is the command that shows text as a notification: osascript
+// on macOS, notify-send elsewhere. The text is an argument of its own, the
+// script's argv on macOS, never a part of the script.
+func notifyArgs(goos, text string) []string {
+	if goos == "darwin" {
+		return []string{"osascript", "-e", "on run argv", "-e", `display notification (item 1 of argv) with title "redaction proxy"`, "-e", "end run", text}
+	}
+	return []string{"notify-send", "-u", "critical", "redaction proxy", text}
 }
 
 // resetCmd removes a sandbox's containers, volumes and state: for a store
@@ -139,7 +157,7 @@ func resetCmd(args []string) error {
 	fs.SetOutput(io.Discard)
 	ws := fs.String("workspace", ".", "the workspace whose sandbox is removed")
 	state := fs.String("state-dir", "", "its state directory (default ~/.redactproxy/<project>)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	abs, err := filepath.Abs(*ws)
