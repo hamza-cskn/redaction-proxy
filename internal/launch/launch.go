@@ -20,11 +20,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/app"
 	"redactproxy/internal/ca"
+	"redactproxy/internal/console"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/discover"
 	"redactproxy/internal/egress"
@@ -82,8 +84,9 @@ type Config struct {
 	// found in the home directory: the sandbox gets its current context
 	// only.
 	currentContext []string
-	// discovered are the values discover found, for the store.
-	discovered []string
+	// discovered are the values discover found, each once, with the
+	// place it was first found in, for the store.
+	discovered []discover.Finding
 }
 
 // Deps are the launcher's ways out: commands, progress, the environment
@@ -115,6 +118,7 @@ type Running struct {
 	UIPassword   string // the TUI's
 	Results      []selftest.Result
 	dc           docker
+	stateDir     string // where "allow" is remembered (Saved)
 }
 
 // ErrNoStoreKey: the launcher's environment holds no store key.
@@ -166,6 +170,9 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
+	if w := openCodeWarning(ctx, d.Run, cfg.SandboxBase); w != "" {
+		fmt.Fprintln(d.Log, w)
+	}
 	extra, err := sandboxExtra(cfg.SandboxDockerfile)
 	if err != nil {
 		return nil, err
@@ -177,6 +184,16 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	allow, err := cfg.credentialFiles(d, policy, &saved)
 	if err != nil {
 		return nil, err
+	}
+	// And the entries they typed on the console of an earlier launch.
+	if parsed, err := gateway.ParsePolicy(policy); err == nil {
+		for _, e := range saved.Allow {
+			if _, err := gateway.ParsePolicy(gateway.PolicyConfig{Allow: []string{e}}); err != nil {
+				fmt.Fprintf(d.Log, "warning: a remembered allow entry is left out: %v\n", err)
+			} else if !allowed(parsed, e) {
+				allow = addHost(allow, e)
+			}
+		}
 	}
 	policy.Allow = append(policy.Allow, allow...)
 	if cfg.PolicyFile == "" || len(allow) > 0 {
@@ -324,7 +341,32 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	}
 	fmt.Fprintf(d.Log, "open the TUI in another terminal, in %s:\n  OPENCODE_PASSWORD=$(cat %s) opencode --server http://127.0.0.1:%d\n",
 		cfg.Workspace, uiPasswordFile, cfg.HostPort)
-	return &Running{Project: project, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc}, nil
+	return &Running{Project: project, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc,
+		stateDir: cfg.StateDir}, nil
+}
+
+var versionRE = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+`)
+
+// openCodeWarning is a line for the user when this machine's OpenCode, the
+// TUI, is not the version the sandbox's image is tagged with: the UI face
+// knows that version's requests and refuses any other's. "" when they are
+// the same, or when either is not known: no OpenCode here, an answer that
+// is no version, or a base image of the user's own naming.
+func openCodeWarning(ctx context.Context, run Runner, sandboxBase string) string {
+	i := strings.LastIndexByte(sandboxBase, ':')
+	if i < 0 || versionRE.FindString(sandboxBase[i+1:]) != sandboxBase[i+1:] {
+		return ""
+	}
+	want := sandboxBase[i+1:]
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := run(ctx, nil, nil, "opencode", "--version")
+	have := versionRE.FindString(string(out))
+	if err != nil || have == "" || have == want {
+		return ""
+	}
+	return fmt.Sprintf("warning: OpenCode on this machine is %s, the sandbox's is %s: the TUI may ask for what the proxy refuses (403 in the proxy's log). "+
+		"Install OpenCode %s here, or build a sandbox base of your version (deploy/opencode.Dockerfile) and pass it with -sandbox-base.", have, want, want)
 }
 
 // Down stops the sandbox. The projection and the sandbox's home stay.
@@ -361,7 +403,8 @@ func Reset(ctx context.Context, workspace, stateDir string, d Deps) error {
 }
 
 // Watch prints the proxy's alarms and notices until ctx is done, and calls
-// notify for each alarm. It reconnects when the stream drops.
+// notify for each alarm and each request that waits for approval. It
+// reconnects when the stream drops.
 func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Event)) {
 	var after uint64
 	for ctx.Err() == nil {
@@ -382,7 +425,7 @@ func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Ev
 				}
 				after = e.Seq
 				fmt.Fprintln(out, Describe(e))
-				if e.Severity == alarm.Alarm && notify != nil {
+				if (e.Severity == alarm.Alarm || e.Approval != nil) && notify != nil {
 					notify(e)
 				}
 			}
@@ -405,57 +448,124 @@ func (r *Running) console(method, path string) (*http.Response, error) {
 	return http.DefaultClient.Do(req)
 }
 
-// Command runs one console command the user typed: list, approve N,
-// deny N, resume. It returns what to print.
+// Commands is the console's help line.
+const Commands = "commands: list, approve N, deny N, show N, fp N, allow HOST[:PORT], resume (Ctrl-C stops the sandbox)"
+
+// Command runs one console command the user typed. It returns what to
+// print.
 func (r *Running) Command(line string) string {
 	f := strings.Fields(line)
 	if len(f) == 0 {
 		return ""
 	}
-	switch {
-	case f[0] == "list" && len(f) == 1:
-		resp, err := r.console(http.MethodGet, "approvals")
+	// get calls the console and returns the answer's body, and whether
+	// the call did what was asked.
+	get := func(method, path string) (string, bool) {
+		resp, err := r.console(method, path)
 		if err != nil {
-			return err.Error()
+			return err.Error(), false
 		}
 		defer resp.Body.Close()
-		var ps []store.Approval
-		if json.NewDecoder(resp.Body).Decode(&ps) != nil || len(ps) == 0 {
-			return "nothing waits for a decision"
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return strings.TrimSpace(string(b)), resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent
+	}
+	// value names a value in a query: an event's number, or a marker ID.
+	value := func(s string) string {
+		if _, err := strconv.ParseUint(s, 10, 64); err == nil && len(s) < marker.IDLen {
+			return "n=" + s
 		}
+		return "id=" + url.QueryEscape(s)
+	}
+	switch {
+	case f[0] == "list" && len(f) == 1:
 		var b strings.Builder
-		for i, p := range ps {
-			b.WriteString(describeApproval(i, p) + "\n")
+		var ps []store.Approval
+		if body, ok := get(http.MethodGet, "approvals"); ok && json.Unmarshal([]byte(body), &ps) == nil {
+			for _, p := range ps {
+				b.WriteString(describeApproval(p.N, p) + "\n")
+			}
+		}
+		if len(ps) == 0 {
+			b.WriteString("nothing waits for a decision\n")
+		}
+		var es []alarm.Event
+		if body, ok := get(http.MethodGet, "alarms"); ok && json.Unmarshal([]byte(body), &es) == nil && len(es) > 0 {
+			const last = 20
+			b.WriteString("alarms and notices about values")
+			if len(es) > last {
+				fmt.Fprintf(&b, " (the last %d of %d)", last, len(es))
+				es = es[len(es)-last:]
+			}
+			b.WriteString(":\n")
+			for _, e := range es {
+				b.WriteString(Describe(e) + "\n")
+			}
 		}
 		return strings.TrimSpace(b.String())
 	case (f[0] == "approve" || f[0] == "deny") && len(f) == 2:
-		resp, err := r.console(http.MethodPost, "decide?verdict="+f[0]+"&n="+url.QueryEscape(f[1]))
-		if err != nil {
-			return err.Error()
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusNoContent {
-			return "no such request: " + f[1]
+		if _, ok := get(http.MethodPost, "decide?verdict="+f[0]+"&n="+url.QueryEscape(f[1])); !ok {
+			return "no such request: " + clean(f[1])
 		}
 		return f[0] + "d " + f[1]
 	case f[0] == "fp" && len(f) == 2:
-		resp, err := r.console(http.MethodPost, "exempt?id="+url.QueryEscape(f[1]))
-		if err != nil {
-			return err.Error()
+		if body, ok := get(http.MethodPost, "exempt?"+value(f[1])); !ok {
+			return clean(body)
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusNoContent {
-			b, _ := io.ReadAll(resp.Body)
-			return strings.TrimSpace(string(b))
+		return "the value of " + clean(f[1]) + " is no longer treated as a secret: it is not hidden again, and its markers stay as they are"
+	case f[0] == "show" && (len(f) == 2 || len(f) == 3 && f[1] == "approval"):
+		q := value(f[len(f)-1])
+		if len(f) == 3 {
+			q = "approval=" + url.QueryEscape(f[2])
 		}
-		return "the value with marker " + f[1] + " is no longer treated as a secret"
+		body, ok := get(http.MethodGet, "value?"+q)
+		var v console.Value
+		if !ok || json.Unmarshal([]byte(body), &v) != nil {
+			return clean(body)
+		}
+		// The value as it is, unless it could draw on the terminal.
+		if strings.ContainsFunc(v.Value, func(c rune) bool { return !unicode.IsPrint(c) }) {
+			v.Value = strconv.Quote(v.Value)
+		}
+		return clean(v.Type) + ", " + clean(v.Origin) + ":\n" + v.Value
+	case f[0] == "allow" && len(f) == 2:
+		if body, ok := get(http.MethodPost, "allow?entry="+url.QueryEscape(f[1])); !ok {
+			return "not allowed: " + clean(body)
+		}
+		// The proxy took the entry: it is a valid one.
+		entry := strings.ToLower(f[1])
+		if err := rememberAllow(r.stateDir, entry); err != nil {
+			return fmt.Sprintf("the sandbox may now reach %s, until the sandbox stops: it could not be remembered (%v). "+
+				"To keep it, add %q to \"allow\" in your policy file.", entry, err, entry)
+		}
+		return fmt.Sprintf("the sandbox may now reach %s. It is remembered for this project's next launches (launch -forget drops it).", entry)
 	case f[0] == "resume" && len(f) == 1:
-		if _, err := r.console(http.MethodPost, "resume"); err != nil {
-			return err.Error()
+		if body, ok := get(http.MethodPost, "resume"); !ok {
+			return clean(body)
 		}
 		return "resumed"
 	}
-	return "commands: list, approve N, deny N, fp MARKER-ID, resume (Ctrl-C stops the sandbox)"
+	return Commands
+}
+
+// clean is text for the console that may hold the sandbox's: a path, a
+// host. Nothing in it moves the cursor or starts a line, and it is cut to
+// a length.
+func clean(s string) string {
+	const max = 200
+	cut := false
+	if len(s) > max {
+		s, cut = s[:max], true
+	}
+	s = strings.Map(func(c rune) rune {
+		if !unicode.IsPrint(c) {
+			return '?'
+		}
+		return c
+	}, s)
+	if cut {
+		s += "…"
+	}
+	return s
 }
 
 // describeApproval is the console line of pending request i. A host-wide
@@ -464,6 +574,7 @@ func (r *Running) Command(line string) string {
 // bodies. A client certificate's is no value in a field: approving it lets
 // the proxy present the real certificate for its stand-in to the host.
 func describeApproval(i int, p store.Approval) string {
+	p.Host = clean(p.Host) // the sandbox's choice of destination
 	switch {
 	case p.ID == "" && p.Position == "body-base64":
 		return fmt.Sprintf("%d: resolve base64 markers in request bodies to %s, only %s's own values (learned from it or bound to it), %d time(s): %s",
@@ -479,17 +590,42 @@ func describeApproval(i int, p store.Approval) string {
 		i, p.Type, p.Source, p.Rule, p.Host, p.Position, p.Count, p.Reason)
 }
 
-// Describe is one line for the console.
+// Describe is one line for the console: when, what happened, what kind of
+// value it is about and where that was first found, where it happened,
+// what the proxy did, and what the user can type. It never holds a value.
 func Describe(e alarm.Event) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %-6s [%s] %s", e.Time.Local().Format("15:04:05"), strings.ToUpper(string(e.Severity)), e.Face, e.Kind)
-	for _, kv := range [][2]string{{"type", e.Type}, {"marker", e.MarkerID}, {"path", e.Path}, {"destination", e.Dest}} {
+	fmt.Fprintf(&b, "%s %-6s", e.Time.Local().Format("15:04:05"), strings.ToUpper(string(e.Severity)))
+	if p := e.Approval; p != nil {
+		fmt.Fprintf(&b, " [%s] waits for your decision: %s. Type \"approve %d\" or \"deny %d\"", clean(e.Face), describeApproval(p.N, *p), p.N, p.N)
+		if p.ID != "" && p.Type != "" {
+			fmt.Fprintf(&b, " (\"show approval %d\" prints the value)", p.N)
+		}
+		return b.String()
+	}
+	if e.MarkerID != "" {
+		fmt.Fprintf(&b, " #%d", e.Seq)
+	}
+	fmt.Fprintf(&b, " [%s] %s", clean(e.Face), clean(e.Kind))
+	if e.Type != "" {
+		b.WriteString(": " + clean(e.Type))
+		if e.Origin != "" {
+			b.WriteString(", " + clean(e.Origin))
+		}
+	}
+	for _, kv := range [][2]string{{"path", e.Path}, {"destination", e.Dest}} {
 		if kv[1] != "" {
-			fmt.Fprintf(&b, " %s=%s", kv[0], kv[1])
+			fmt.Fprintf(&b, "; %s=%s", kv[0], clean(kv[1]))
 		}
 	}
 	if e.Detail != "" {
-		b.WriteString(" (" + e.Detail + ")")
+		b.WriteString("; " + clean(e.Detail))
+	}
+	if e.Count > 1 {
+		fmt.Fprintf(&b, "; %d times", e.Count)
+	}
+	if e.MarkerID != "" {
+		fmt.Fprintf(&b, ". \"show %d\" prints the value, \"fp %d\" says it is no secret (marker %s)", e.Seq, e.Seq, clean(e.MarkerID))
 	}
 	return b.String()
 }
@@ -626,6 +762,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	}
 	// Declared values are secrets in the sandbox's copies too, as the
 	// proxy registers them when it starts (app.ParseDeclared, checked).
+	var declared []string
 	if cfg.DeclaredFile != "" {
 		b, err := os.ReadFile(cfg.DeclaredFile)
 		if err != nil {
@@ -635,6 +772,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		if err != nil {
 			return sc, fmt.Errorf("launch: the declared-secrets file: %w", err)
 		}
+		declared = values
 		for _, v := range values {
 			if _, err := st.Register(v, marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"}); err != nil {
 				return sc, err
@@ -645,13 +783,19 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	// are: they go into the store and nowhere else. A declared value is
 	// matched wherever its bytes are, which a value of four or five
 	// characters must not be: that one is registered as a password, and
-	// so matched as a whole token (detect's rule on short values).
-	for _, v := range cfg.discovered {
+	// so matched as a whole token (detect's rule on short values). Its
+	// origin is the file it was found in: the console says so, and the
+	// user may say there that it is no secret ("fp"), which holds for the
+	// launches after. What they declared by hand as well stays declared.
+	for _, f := range cfg.discovered {
+		if slices.Contains(declared, f.Value) || st.Exempted(f.Value) {
+			continue
+		}
 		t := marker.Declared
-		if detect.TokenOnly(v) {
+		if detect.TokenOnly(f.Value) {
 			t = marker.Password
 		}
-		if _, err := st.Register(v, t, store.Origin{Source: store.SourceFile, Ref: "declared"}); err != nil {
+		if _, err := st.Register(f.Value, t, store.Origin{Source: store.SourceFile, Ref: f.Source, Rule: "discover"}); err != nil {
 			return sc, err
 		}
 	}
@@ -911,7 +1055,7 @@ func splitDomains(s string) []string {
 // their count is printed, and the store is the only place they are kept.
 // A value under five characters would match widely and is left to the
 // detectors.
-func (cfg Config) discover(ctx context.Context, d Deps) ([]string, error) {
+func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, error) {
 	found, err := discover.Dir(cfg.Workspace)
 	if err != nil {
 		return nil, err
@@ -926,15 +1070,15 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]string, error) {
 		}
 		found = append(found, k...)
 	}
-	var values []string
+	var values []discover.Finding
 	short := 0
 	for _, f := range found {
-		if v, _, err := detect.ValidateDeclared([]string{f.Value}); err != nil {
+		if _, _, err := detect.ValidateDeclared([]string{f.Value}); err != nil {
 			continue
 		} else if utf8.RuneCountInString(f.Value) < 4 {
 			short++
-		} else if !slices.Contains(values, v[0]) {
-			values = append(values, v[0])
+		} else if !slices.ContainsFunc(values, func(v discover.Finding) bool { return v.Value == f.Value }) {
+			values = append(values, f)
 		}
 	}
 	fmt.Fprintf(d.Log, "found %d secret values in the workspace's configuration; they are kept in the store only\n", len(values))
