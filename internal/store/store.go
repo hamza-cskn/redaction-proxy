@@ -77,6 +77,11 @@ func (e Entry) Marker() string { return marker.Format(e.Type, e.ID) }
 
 // Store holds every registered value. It is safe for concurrent use.
 type Store struct {
+	// OnQueue, if set before the store is used, is called with each new
+	// request for approval: the one place that tells the user of all of
+	// them.
+	OnQueue func(Approval)
+
 	mu        sync.RWMutex
 	path      string
 	aead      cipher.AEAD
@@ -85,6 +90,7 @@ type Store struct {
 	byID      map[string]*Entry
 	relayed   map[[32]byte]struct{} // hashes of signed or opaque content relayed from Anthropic (D-81)
 	pending   []Approval            // blocked de-redactions waiting for a decision (§8)
+	queued    int                   // the next request's number (Approval.N)
 	bindings  map[string][]Binding  // marker ID → where the value may go (brief §6)
 	exempt    map[[32]byte]bool     // hashes of values the user said are no secrets
 	approved  []Approval
@@ -163,6 +169,10 @@ func (s *Store) load() error {
 		s.byID[e.ID] = e
 	}
 	s.pending, s.approved, s.bindings, s.standins = c.Pending, c.Approved, c.Bindings, c.Standins
+	for i := range s.pending {
+		s.pending[i].N = i
+	}
+	s.queued = len(s.pending)
 	s.keyPairs, s.signed = c.KeyPairs, c.Signed
 	for id, a := range c.Aliases {
 		if s.aliases == nil {
@@ -206,7 +216,9 @@ type contents struct {
 
 // Exempt removes a value the user said is no secret (a detector's false
 // positive) and keeps it from being registered again. Its markers no longer
-// resolve: what holds them shows them as they are.
+// resolve: what holds them shows them as they are. A vendor's key is not
+// exempted; what the user declared isn't either, which the console sees to
+// (it knows the declared file).
 func (s *Store) Exempt(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -214,8 +226,9 @@ func (s *Store) Exempt(id string) error {
 	if !ok {
 		return fmt.Errorf("store: no value with marker ID %s", id)
 	}
-	if e.Rule == "vendor-key" || e.Source == SourceFile && e.Ref == "declared" {
-		return errors.New("store: a key or a declared secret can't be exempted")
+	if e.Rule == "vendor-key" {
+		return errors.New("store: an LLM vendor's key stays a secret: the proxy holds it for the sandbox " +
+			"(to stop using it, start without it in the environment)")
 	}
 	if s.exempt == nil {
 		s.exempt = map[[32]byte]bool{}
@@ -327,8 +340,12 @@ type Approval struct {
 	Position string      `json:"position"`
 	Reason   string      `json:"reason,omitempty"`
 	Count    int         `json:"count"`
-	First    time.Time   `json:"first"`
-	Last     time.Time   `json:"last"`
+	// N is the number the console names the request by. It stays while
+	// the request waits, whatever is decided before it; a restart numbers
+	// the waiting ones anew.
+	N     int       `json:"n"`
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
 }
 
 func (a Approval) same(b Approval) bool {
@@ -338,6 +355,12 @@ func (a Approval) same(b Approval) bool {
 // Queue records a blocked de-redaction for approval. The value's facts come
 // from its entry; a request already pending is counted, not repeated.
 func (s *Store) Queue(a Approval) {
+	if a, isNew := s.queue(a); isNew && s.OnQueue != nil {
+		s.OnQueue(a)
+	}
+}
+
+func (s *Store) queue(a Approval) (Approval, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
@@ -346,15 +369,18 @@ func (s *Store) Queue(a Approval) {
 			s.pending[i].Count++
 			s.pending[i].Last = now
 			s.dirty = true
-			return
+			return a, false
 		}
 	}
 	if e, ok := s.byID[a.ID]; ok {
 		a.Type, a.Source, a.Rule = e.Type, e.Source, e.Rule
 	}
 	a.Count, a.First, a.Last = 1, now, now
+	a.N = s.queued
+	s.queued++
 	s.pending = append(s.pending, a)
 	s.dirty = true
+	return a, true
 }
 
 // Pending returns the requests waiting for a decision.
@@ -364,11 +390,26 @@ func (s *Store) Pending() []Approval {
 	return slices.Clone(s.pending)
 }
 
+// DecideNumber is Decide for the pending request with number n (Approval.N).
+func (s *Store) DecideNumber(n int, approve bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.pending, func(a Approval) bool { return a.N == n })
+	if i < 0 {
+		return fmt.Errorf("store: no pending request %d", n)
+	}
+	return s.decide(i, approve)
+}
+
 // Decide approves or denies pending request i. An approval persists; a
 // denial only removes the request, which is queued again if it recurs.
 func (s *Store) Decide(i int, approve bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.decide(i, approve)
+}
+
+func (s *Store) decide(i int, approve bool) error {
 	if i < 0 || i >= len(s.pending) {
 		return fmt.Errorf("store: no pending request %d", i)
 	}
