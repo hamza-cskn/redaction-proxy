@@ -412,7 +412,11 @@ func (f *Face) resolveLeaf(s string) string {
 
 // resolve replaces markers with values; a known value in clear is left as
 // it is, and alarmed.
-func (f *Face) resolve(s string) string {
+func (f *Face) resolve(s string) string { return f.resolveAfter("", s) }
+
+// resolveAfter is resolve for s that follows before in a stream: a URL
+// that began in before is still a URL in s.
+func (f *Face) resolveAfter(before, s string) string {
 	if s == "" {
 		return s
 	}
@@ -429,7 +433,8 @@ func (f *Face) resolve(s string) string {
 	if len(ms) == 0 {
 		return s
 	}
-	urls := urlSpans(s)
+	full, off := before+s, len(before)
+	urls := urlSpans(full)
 	var b strings.Builder
 	last := 0
 	for _, m := range ms {
@@ -437,8 +442,8 @@ func (f *Face) resolve(s string) string {
 		if !ok || e.Type != m.Type {
 			continue
 		}
-		if u := within(urls, m.Start, m.End); u != nil && !(m.Start == u.hostStart && m.End == u.hostEnd) {
-			host := s[u.hostStart:u.hostEnd]
+		if u := within(urls, off+m.Start, off+m.End); u != nil && !(off+m.Start == u.hostStart && off+m.End == u.hostEnd) {
+			host := full[u.hostStart:u.hostEnd]
 			if hm := standin.FindAll(f.cfg.Store, host); len(hm) == 1 && hm[0].Start == 0 && hm[0].End == len(host) {
 				if he, ok := f.cfg.Store.InScope(hm[0].ID); ok {
 					host = he.Value
@@ -618,7 +623,7 @@ func (f *Face) event(st *streams, raw []byte) ([]byte, bool) {
 	if field, ok := deltaField[typ]; ok && data != nil {
 		key := streamKey(typ, data)
 		text := st.held[key] + data.String(field)
-		cut := holdFrom(text)
+		cut := f.holdURL(st.sent[key], text[:holdFrom(text)])
 		st.held[key] = text[cut:]
 		chunk := f.scanStream(st, key, text[:cut])
 		data = data.With(field, chunk)
@@ -665,10 +670,39 @@ func (f *Face) scanStream(st *streams, key, chunk string) string {
 		}
 	}
 	st.sent[key] = prev + chunk
-	if len(st.sent[key]) > 4096 {
-		st.sent[key] = st.sent[key][len(st.sent[key])-512:]
+	if sent := st.sent[key]; len(sent) > 4096 {
+		kept := sent[len(sent)-512:]
+		// A URL that began before what is kept and still goes on stays a
+		// URL, toward a host that is no longer known: no value is bound
+		// to that one, so its markers stay markers.
+		if us := urlSpans(sent); len(us) > 0 && us[len(us)-1].end == len(sent) && us[len(us)-1].start < len(sent)-len(kept) {
+			kept = "cut://-/" + kept
+		}
+		st.sent[key] = kept
 	}
-	return f.resolve(chunk)
+	return f.resolveAfter(prev, chunk)
+}
+
+// maxHeldURL is how much of an unfinished URL a stream holds back.
+const maxHeldURL = 4096
+
+// holdURL returns how much of text, which follows before in a stream, can
+// be sent now. A marker inside a URL is shown as its value only toward the
+// host it is bound to, and in scheme://user:password@host the host comes
+// last: while the URL may still go on, its markers are held back. Past
+// maxHeldURL they are sent as they are, markers.
+func (f *Face) holdURL(before, text string) int {
+	full := before + text
+	urls := urlSpans(full)
+	if len(urls) == 0 || urls[len(urls)-1].end != len(full) {
+		return len(text)
+	}
+	for _, m := range standin.FindAll(f.cfg.Store, text) {
+		if s := len(before) + m.Start; s >= urls[len(urls)-1].start && len(text)-m.Start <= maxHeldURL {
+			return m.Start
+		}
+	}
+	return len(text)
 }
 
 func (f *Face) refuse(w http.ResponseWriter, status int, reason string, r *http.Request) {
