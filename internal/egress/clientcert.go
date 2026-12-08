@@ -7,7 +7,6 @@ import (
 	"encoding/pem"
 	"slices"
 
-	"redactproxy/internal/alarm"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/store"
 )
@@ -70,10 +69,6 @@ func (e *Egress) clientCert(sd *store.Standin, d gateway.Destination) func(*tls.
 		if !slices.Contains(sd.Hosts, d.Host) && !e.cfg.Store.Approved(sd.Key, d.Host, PosClientCert) {
 			const reason = "a client certificate goes only to the host its key is bound to"
 			e.cfg.Log.Warn("client certificate withheld", "reason", reason, "host_sha256", hashed(d.Host))
-			if e.cfg.Strict {
-				e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "egress", Kind: "a client certificate toward a host its key isn't bound to; approve it on the console to allow",
-					MarkerID: sd.Key, Dest: d.Host, Detail: "field " + PosClientCert})
-			}
 			e.cfg.Store.Queue(store.Approval{ID: sd.Key, Host: d.Host, Position: PosClientCert, Reason: reason})
 			if err := e.cfg.Store.Flush(); err != nil {
 				e.cfg.Log.Error("marker store flush failed", "err", err)
