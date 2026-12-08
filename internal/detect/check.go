@@ -17,32 +17,6 @@ import (
 // Validators and helpers for the rules. Each validator gets the whole text
 // and the candidate span, so it can look at the context around it.
 
-var stopwords = map[string]bool{
-	"password": true, "passwd": true, "pass": true, "secret": true, "token": true,
-	"null": true, "none": true, "nil": true, "true": true, "false": true, "undefined": true,
-	"string": true, "str": true, "required": true, "optional": true, "example": true,
-	"redacted": true, "hidden": true, "empty": true, "default": true, "value": true,
-	"await": true, "new": true, "this": true, "self": true, "function": true, "lambda": true,
-	"return": true, "not": true, "and": true, "var": true, "let": true, "const": true,
-	"bool": true, "int": true, "any": true, "object": true, "bytes": true, "number": true,
-	"boolean": true, "unknown": true,
-}
-
-// isPlaceholder reports values that stand in for a secret instead of being one:
-// template variables, masks and type names.
-func isPlaceholder(v string) bool {
-	lv := strings.ToLower(strings.TrimSpace(v))
-	if lv == "" {
-		return true
-	}
-	for _, p := range []string{"$", "%", "<", "{{", "#{"} {
-		if strings.HasPrefix(lv, p) {
-			return true
-		}
-	}
-	return allSame(lv) || stopwords[lv]
-}
-
 func notPlaceholder(text string, s, e int) bool { return !isPlaceholder(text[s:e]) }
 
 var fileExts = map[string]bool{

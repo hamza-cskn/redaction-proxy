@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"redactproxy/internal/detect"
 )
 
 // Finding is one value and where it was found. Value is the secret: print
@@ -185,13 +187,13 @@ func connection(src, key, v string) []Finding {
 	return out
 }
 
-// placeholder: values that stand for a secret rather than being one.
+// placeholder: values that stand for a secret rather than being one, and
+// the words of detect's list. What discover finds is declared, and a
+// declared value is matched wherever its bytes are: a word of the list
+// must not get there unless the user declares it by hand.
 func placeholder(v string) bool {
-	l := strings.ToLower(v)
 	return len(v) < 4 || strings.HasPrefix(v, "${") || strings.HasPrefix(v, "$(") || strings.HasPrefix(v, "<") ||
-		strings.Contains(v, "__redacted_") || l == "true" || l == "false" || l == "null" || l == "none" ||
-		l == "changeme" || l == "change-me" || l == "password" || l == "secret" || l == "xxx" || l == "xxxx" ||
-		strings.Trim(l, "x*.") == ""
+		strings.Contains(v, "__redacted_") || detect.CommonWord(v) || strings.Trim(strings.ToLower(v), "x*.") == ""
 }
 
 // Runner runs a command and returns its standard output.

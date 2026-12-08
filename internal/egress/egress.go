@@ -591,6 +591,10 @@ func (h *handler) grpc(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if rerr == io.EOF {
+			if hit := s.End(); hit != nil {
+				e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(d.Host))
+				panic(http.ErrAbortHandler)
+			}
 			break
 		}
 		if rerr != nil {
@@ -618,7 +622,11 @@ type knownReader struct {
 
 func (k *knownReader) Read(p []byte) (int, error) {
 	n, err := k.r.Read(p)
-	if hit := k.s.Write(p[:n]); hit != nil {
+	hit := k.s.Write(p[:n])
+	if hit == nil && err != nil {
+		hit = k.s.End() // a short value that ends the body
+	}
+	if hit != nil {
 		k.h.knownOut(hit, "the stream was cut off")
 		return 0, errKnownValue
 	}

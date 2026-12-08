@@ -59,7 +59,7 @@ func (s *TextStream) drain(final bool) (string, error) {
 		return "", nil
 	}
 	chunk := p[:cut]
-	res, err := s.e.RedactAfter(s.sent, chunk, s.p, s.o)
+	res, err := s.e.redactBetween(s.sent, chunk, p[cut:], s.p, s.o)
 	if err != nil {
 		return "", err
 	}

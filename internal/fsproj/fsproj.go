@@ -456,7 +456,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 			return nil
 		}
 		if !isText(r0) {
-			if hit := p.cfg.Engine.NewKnownScanner().Write(r0); hit != nil {
+			if hit := p.cfg.Engine.ScanKnown(r0); hit != nil {
 				p.Withheld[real] = "binary file holding a known value"
 				return nil
 			}
@@ -663,7 +663,7 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 	written := map[string]map[string]bool{}
 	switch {
 	case e.kind == kindBinary || !isText(p1):
-		if hit := p.cfg.Engine.NewKnownScanner().Write(p1); hit != nil {
+		if hit := p.cfg.Engine.ScanKnown(p1); hit != nil {
 			p.raise(alarm.Event{Severity: alarm.InClear(hit.Type), Kind: "known value written to a file", MarkerID: hit.ID, Type: string(hit.Type), Path: e.real,
 				Detail: "the write was not taken to the real disk"})
 			e.pKey = keyOf(pfi) // not retried until it changes again
