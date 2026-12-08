@@ -56,6 +56,11 @@ type Event struct {
 	// Origin says where the value was first found. The console fills it in
 	// from the store when it sends the event; the log never has it.
 	Origin string `json:"origin,omitempty"`
+	// OfMarker: the sandbox wrote or sent the value's marker, not the
+	// value. Nothing in that says the value is no secret, so the console
+	// doesn't offer to exempt it: the sandbox holds a marker of every
+	// secret and could ask for each this way.
+	OfMarker bool `json:"of_marker,omitempty"`
 	// Approval is the request this event says is waiting (store.OnQueue).
 	Approval *store.Approval `json:"approval,omitempty"`
 	// ConsoleOnly: the raiser logs the event itself, with names hashed
@@ -192,6 +197,13 @@ func (b *Bus) Resume() {
 	b.frozen, b.alarms = false, nil
 	b.mu.Unlock()
 	b.cfg.Log.Info("session resumed")
+}
+
+// Seq is the number of the last kept event.
+func (b *Bus) Seq() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.seq
 }
 
 // Recent returns the kept events after seq.

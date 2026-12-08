@@ -128,17 +128,28 @@ func launchCmd(args []string) error {
 
 // notify shows an alarm, or a request that waits for approval, as a
 // desktop notification, where there is one. Whether it shows never
-// matters to the console, and it is not waited for.
+// matters to the console, and it is not waited for: while a few are on
+// their way, a further one is left out.
 func notify(e alarm.Event) {
 	args := notifyArgs(runtime.GOOS, launch.Describe(e))
-	if p, err := exec.LookPath(args[0]); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		go func() {
-			defer cancel()
-			exec.CommandContext(ctx, p, args[1:]...).Run()
-		}()
+	p, err := exec.LookPath(args[0])
+	if err != nil {
+		return
 	}
+	select {
+	case notifying <- struct{}{}:
+	default:
+		return
+	}
+	go func() {
+		defer func() { <-notifying }()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		exec.CommandContext(ctx, p, args[1:]...).Run()
+	}()
 }
+
+var notifying = make(chan struct{}, 4)
 
 // notifyArgs is the command that shows text as a notification: osascript
 // on macOS, notify-send elsewhere. The text is an argument of its own, the

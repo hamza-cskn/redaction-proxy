@@ -970,3 +970,24 @@ func TestClearLowEntropyValueWrittenIsANotice(t *testing.T) {
 		t.Fatalf("%d notices, alarms: %+v", n, r.events(alarm.Alarm))
 	}
 }
+
+// A known value in clear in a line the sandbox wrote is one event for the
+// console: the alarm says it went to disk as its marker, and no second
+// line says the marker stayed one. A marker the sandbox wrote itself still
+// gets that notice.
+func TestClearValueWrittenIsOneEvent(t *testing.T) {
+	r := newRig(t, false, map[string]string{"b.txt": "hello\n", "c.txt": "hello\n"})
+	secret := testkit.Entropy(24, 9)
+	mk, _ := r.st.Register(secret, marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	r.sandboxWrite("b.txt", "hello\npw = "+secret+"\n")
+	if got := r.readReal("b.txt"); got != "hello\npw = "+mk+"\n" {
+		t.Fatalf("b.txt on disk: %q", got)
+	}
+	if a, n := r.events(alarm.Alarm), r.events(alarm.Notice); len(a) != 1 || a[0].Kind != "known value written to a file" || len(n) != 0 {
+		t.Fatalf("alarms %+v, notices %+v", a, n)
+	}
+	r.sandboxWrite("c.txt", "hello\npw = "+mk+"\n")
+	if n := r.events(alarm.Notice); len(n) != 1 || !strings.Contains(n[0].Kind, "stays a marker") || n[0].Path != "c.txt" || !n[0].OfMarker {
+		t.Fatalf("notices %+v", n)
+	}
+}

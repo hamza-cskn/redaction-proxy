@@ -30,7 +30,7 @@ func TestDescribe(t *testing.T) {
 	got := Describe(alarm.Event{Seq: 3, Time: at, Severity: alarm.Alarm, Face: "files", Kind: "known value written to a file",
 		MarkerID: "68030e66aa", Type: "password", Origin: "first found in the file .env, by the rule discover", Path: "src/new.js",
 		Detail: "taken to the real disk as its marker", Count: 1})
-	want := `23:18:29 ALARM  #3 [files] known value written to a file: password, first found in the file .env, by the rule discover; ` +
+	want := `23:18:29 ALARM  #3 [files] known value written to a file: a password value, first found in the file .env, by the rule discover; ` +
 		`path=src/new.js; taken to the real disk as its marker. "show 3" prints the value, "fp 3" says it is no secret (marker 68030e66aa)`
 	if got != want {
 		t.Errorf("an alarm:\n got %s\nwant %s", got, want)
@@ -49,6 +49,13 @@ func TestDescribe(t *testing.T) {
 		`1 time(s): a database password that is not bound to this host. Type "approve 2" or "deny 2" ("show approval 2" prints the value)`
 	if got != want {
 		t.Errorf("an approval:\n got %s\nwant %s", got, want)
+	}
+	// The sandbox holds a marker of every secret: a line about a marker it
+	// wrote doesn't offer to exempt the value.
+	got = Describe(alarm.Event{Seq: 6, Time: at, Severity: alarm.Notice, Face: "files", MarkerID: "abc", Type: "password", OfMarker: true,
+		Kind: "a credential's marker written to a file that doesn't hold it stays a marker", Path: "a.txt"})
+	if strings.Contains(got, "fp ") || !strings.Contains(got, `"show 6" prints the value (marker abc)`) {
+		t.Errorf("a marker's notice: %s", got)
 	}
 	// A path is the sandbox's text.
 	got = Describe(alarm.Event{Time: at, Severity: alarm.Notice, Face: "files", Kind: "k",
@@ -118,7 +125,7 @@ func TestCommandShowAndFP(t *testing.T) {
 		!strings.Contains(list, "#1 [vendor]") || !strings.Contains(list, "4 times") || !strings.Contains(list, "first found in the file .env") {
 		t.Errorf("list:\n%s", list)
 	}
-	if got := c.r.Command("show 1"); got != "password, first found in the file .env, by the rule discover:\nblue" {
+	if got := c.r.Command("show 1"); got != "a password value, first found in the file .env, by the rule discover:\nblue" {
 		t.Errorf("show 1: %q", got)
 	}
 	if got := c.r.Command("show approval 0"); !strings.HasSuffix(got, ":\nS3cretPassw0rd!") {
@@ -243,5 +250,68 @@ func TestOpenCodeVersionWarning(t *testing.T) {
 		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) || strings.Contains(got, "\x1b") || c.want != "" && !strings.Contains(got, "2.2.7") {
 			t.Errorf("%s, %q: %q", c.base, c.out, got)
 		}
+	}
+}
+
+// The console prints what the proxy raises, but not the connections the
+// gateway blocked before it opened (the self-test's), and notifies of
+// alarms and of requests that wait.
+func TestWatch(t *testing.T) {
+	c := newConsoleRig(t)
+	id := c.register(t, "S3cretPassw0rd!", marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "discover"})
+	c.bus.Raise(alarm.Event{Severity: alarm.Notice, Face: "files", Kind: "a file was withheld", Path: "early.bin"})
+	c.bus.Raise(alarm.Event{Severity: alarm.Notice, Face: "gateway", Kind: "a connection from the sandbox was blocked: r", Dest: "1.1.1.1:443", ConsoleOnly: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pr, pw := io.Pipe()
+	notified := make(chan alarm.Event, 8)
+	go c.r.Watch(ctx, pw, func(e alarm.Event) { notified <- e })
+	lines := make(chan string, 8)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := pr.Read(buf)
+			if err != nil {
+				return
+			}
+			lines <- string(buf[:n])
+		}
+	}()
+	next := func() string {
+		select {
+		case l := <-lines:
+			return l
+		case <-time.After(5 * time.Second):
+			t.Fatal("no line")
+			return ""
+		}
+	}
+	if l := next(); !strings.Contains(l, "early.bin") {
+		t.Fatalf("first line: %s", l)
+	}
+	c.bus.Raise(alarm.Event{Severity: alarm.Notice, Face: "gateway", Kind: "a connection from the sandbox was blocked: r", Dest: "github.com:443", ConsoleOnly: true})
+	if l := next(); !strings.Contains(l, "github.com:443") || strings.Contains(l, "1.1.1.1") {
+		t.Fatalf("a blocked host: %s", l)
+	}
+	c.bus.Raise(alarm.Event{Face: "files", Kind: "known value written to a file", MarkerID: id, Type: "password", Path: "a.txt"})
+	if l := next(); !strings.Contains(l, "ALARM  #4") || !strings.Contains(l, "first found in the file .env") || strings.Contains(l, "S3cret") {
+		t.Fatalf("an alarm: %s", l)
+	}
+	c.bus.Raise(alarm.Event{Severity: alarm.Notice, Face: "approval", MarkerID: id, Approval: &store.Approval{N: 0, ID: id, Type: "password", Host: "db.internal"}})
+	next()
+	for _, want := range []string{"known value written to a file", ""} {
+		select {
+		case e := <-notified:
+			if e.Kind != want {
+				t.Errorf("notified of %+v", e)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no notification")
+		}
+	}
+	select {
+	case e := <-notified:
+		t.Errorf("a notice notified: %+v", e)
+	default:
 	}
 }
