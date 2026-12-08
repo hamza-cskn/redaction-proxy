@@ -161,7 +161,8 @@ const (
 // from before is read by today's rule.
 //
 // The user's rule: a value of four or more characters is matched
-// everywhere, except the words of the list (words.go). Two things are
+// everywhere, except the words of the list (words.go) and what was
+// registered Unmatched (a plain word, plainWord). Two things are
 // added to it, because without them four characters turn other text into
 // markers:
 //   - A value of four or five characters is matched as a whole token only.
