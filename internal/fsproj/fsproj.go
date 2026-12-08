@@ -748,7 +748,8 @@ func (p *Projector) merge(e *entry, r0, p0, p1 string, written map[string]map[st
 			// A line the sandbox wrote: a value in clear in it (a guess,
 			// or a leak) becomes its marker, which then resolves as any
 			// marker does, only in a file that holds the value.
-			line, ids := p.resolve(e, p.mask(e, nl[i]))
+			masked, alarmed := p.mask(e, nl[i])
+			line, ids := p.resolve(e, masked, alarmed)
 			b.WriteString(line)
 			written[line] = ids
 			i++
@@ -771,7 +772,7 @@ func (p *Projector) merge(e *entry, r0, p0, p1 string, written map[string]map[st
 			i += n
 			continue
 		}
-		line, _ := p.resolve(e, nl[i])
+		line, _ := p.resolve(e, nl[i], nil)
 		b.WriteString(line)
 		i++
 	}
@@ -779,20 +780,26 @@ func (p *Projector) merge(e *entry, r0, p0, p1 string, written map[string]map[st
 }
 
 // mask turns the dictionary values in clear in a line the sandbox wrote
-// into their markers, and alarms each.
-func (p *Projector) mask(e *entry, line string) string {
+// into their markers, and alarms each. It returns the IDs it alarmed.
+func (p *Projector) mask(e *entry, line string) (string, map[string]bool) {
 	out, hits := p.cfg.Engine.MaskKnown(line)
+	var alarmed map[string]bool
 	for _, h := range hits {
 		p.raise(alarm.Event{Severity: alarm.InClear(h.Type), Kind: "known value written to a file", MarkerID: h.ID, Type: string(h.Type), Path: e.real,
 			Detail: "taken to the real disk as its marker"})
+		if alarmed == nil {
+			alarmed = map[string]bool{}
+		}
+		alarmed[h.ID] = true
 	}
-	return out
+	return out, alarmed
 }
 
 // resolve replaces the markers in a line the sandbox wrote, and their
 // stand-ins, with their values, where the file holds them. It returns the
-// IDs it resolved.
-func (p *Projector) resolve(e *entry, line string) (string, map[string]bool) {
+// IDs it resolved. The console was told of the markers in told already
+// (mask): that one of them stays a marker is no second line.
+func (p *Projector) resolve(e *entry, line string, told map[string]bool) (string, map[string]bool) {
 	ms := standin.FindAll(p.cfg.Store, line)
 	if len(ms) == 0 {
 		return line, nil
@@ -806,14 +813,16 @@ func (p *Projector) resolve(e *entry, line string) (string, map[string]bool) {
 			continue // marker-shaped text, or another sandbox's marker
 		}
 		if !(e.holders[m.ID] || e.secret || (identifier(m.Type) && p.held[m.ID])) {
-			if !identifier(m.Type) {
+			switch {
+			case told[m.ID]:
+			case !identifier(m.Type):
 				p.notice("a credential's marker written to a file that doesn't hold it stays a marker", e.real,
-					func(ev *alarm.Event) { ev.MarkerID, ev.Type = m.ID, string(m.Type) })
-			} else if !strings.HasPrefix(line[m.Start:], "__redacted_") {
+					func(ev *alarm.Event) { ev.MarkerID, ev.Type, ev.OfMarker = m.ID, string(m.Type), true })
+			case !strings.HasPrefix(line[m.Start:], "__redacted_"):
 				// A marker left in a file shows; a stand-in reads as a real
 				// address or name, so the user is told.
 				p.notice("a stand-in written to a file that doesn't hold its value stays a stand-in: the file has no real value there", e.real,
-					func(ev *alarm.Event) { ev.MarkerID, ev.Type = m.ID, string(m.Type) })
+					func(ev *alarm.Event) { ev.MarkerID, ev.Type, ev.OfMarker = m.ID, string(m.Type), true })
 			}
 			continue
 		}
@@ -994,7 +1003,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 // created: identifiers the repository holds resolve; a name with any other
 // marker stays in the sandbox.
 func (p *Projector) realName(proj string) (string, bool) {
-	proj = p.mask(&entry{real: proj}, proj) // a value in clear: as its marker
+	proj, _ = p.mask(&entry{real: proj}, proj) // a value in clear: as its marker
 	ms := standin.FindAll(p.cfg.Store, proj)
 	var b strings.Builder
 	last := 0

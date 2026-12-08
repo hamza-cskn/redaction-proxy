@@ -345,6 +345,19 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		stateDir: cfg.StateDir}, nil
 }
 
+// seq is the number of the proxy's last event; 0 if the console doesn't
+// say.
+func (r *Running) seq() uint64 {
+	resp, err := r.console(http.MethodGet, "status")
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	var s struct{ Seq uint64 }
+	json.NewDecoder(resp.Body).Decode(&s)
+	return s.Seq
+}
+
 var versionRE = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+`)
 
 // openCodeWarning is a line for the user when this machine's OpenCode, the
@@ -406,6 +419,9 @@ func Reset(ctx context.Context, workspace, stateDir string, d Deps) error {
 // notify for each alarm and each request that waits for approval. It
 // reconnects when the stream drops.
 func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Event)) {
+	// The connections the gateway blocked before the console opened are
+	// the self-test's, dialed on purpose: no news.
+	quiet := r.seq()
 	var after uint64
 	for ctx.Err() == nil {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
@@ -424,6 +440,9 @@ func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Ev
 					continue
 				}
 				after = e.Seq
+				if e.Face == "gateway" && e.Seq <= quiet {
+					continue
+				}
 				fmt.Fprintln(out, Describe(e))
 				if (e.Severity == alarm.Alarm || e.Approval != nil) && notify != nil {
 					notify(e)
@@ -511,7 +530,7 @@ func (r *Running) Command(line string) string {
 		if body, ok := get(http.MethodPost, "exempt?"+value(f[1])); !ok {
 			return clean(body)
 		}
-		return "the value of " + clean(f[1]) + " is no longer treated as a secret: it is not hidden again, and its markers stay as they are"
+		return "that value is no longer treated as a secret: it is not hidden again, from the sandbox and the model either, and its markers stay as they are"
 	case f[0] == "show" && (len(f) == 2 || len(f) == 3 && f[1] == "approval"):
 		q := value(f[len(f)-1])
 		if len(f) == 3 {
@@ -526,7 +545,7 @@ func (r *Running) Command(line string) string {
 		if strings.ContainsFunc(v.Value, func(c rune) bool { return !unicode.IsPrint(c) }) {
 			v.Value = strconv.Quote(v.Value)
 		}
-		return clean(v.Type) + ", " + clean(v.Origin) + ":\n" + v.Value
+		return "a " + clean(v.Type) + " value, " + clean(v.Origin) + ":\n" + v.Value
 	case f[0] == "allow" && len(f) == 2:
 		if body, ok := get(http.MethodPost, "allow?entry="+url.QueryEscape(f[1])); !ok {
 			return "not allowed: " + clean(body)
@@ -608,7 +627,7 @@ func Describe(e alarm.Event) string {
 	}
 	fmt.Fprintf(&b, " [%s] %s", clean(e.Face), clean(e.Kind))
 	if e.Type != "" {
-		b.WriteString(": " + clean(e.Type))
+		b.WriteString(": a " + clean(e.Type) + " value")
 		if e.Origin != "" {
 			b.WriteString(", " + clean(e.Origin))
 		}
@@ -624,7 +643,11 @@ func Describe(e alarm.Event) string {
 	if e.Count > 1 {
 		fmt.Fprintf(&b, "; %d times", e.Count)
 	}
-	if e.MarkerID != "" {
+	switch {
+	case e.MarkerID == "":
+	case e.OfMarker:
+		fmt.Fprintf(&b, ". \"show %d\" prints the value (marker %s)", e.Seq, clean(e.MarkerID))
+	default:
 		fmt.Fprintf(&b, ". \"show %d\" prints the value, \"fp %d\" says it is no secret (marker %s)", e.Seq, e.Seq, clean(e.MarkerID))
 	}
 	return b.String()
