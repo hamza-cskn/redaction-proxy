@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"redactproxy/internal/alarm"
 )
@@ -101,6 +102,16 @@ func TestBlockedNoticeUntrusted(t *testing.T) {
 	got = ev.all()
 	if len(got) != maxTold+1 || !strings.Contains(got[maxTold].Kind, "not shown") || got[maxTold].Dest != "" {
 		t.Fatalf("%d notices, the last %+v", len(got), got[len(got)-1])
+	}
+	// Later, a destination that is still blocked is told again.
+	g.mu.Lock()
+	for k := range g.told {
+		g.told[k] = time.Now().Add(-retell)
+	}
+	g.mu.Unlock()
+	g.blocked(Destination{Host: "h1.test", Port: 443}, "r", "")
+	if got = ev.all(); len(got) != maxTold+2 || got[maxTold+1].Dest != "h1.test:443" {
+		t.Fatalf("after a while: %d notices", len(got))
 	}
 }
 
