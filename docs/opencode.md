@@ -215,6 +215,9 @@ with the server in `allow` with its port and in `uninspected`:
 `policy.json` lists the hosts the sandbox may reach (`allow`), and those it
 may reach uninspected (`uninspected`: raw TCP, passthrough TLS, binary
 responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
+Its `mode` is `default` or `paranoid`: in `paranoid` a plain word found
+as a password is matched everywhere (see "A known value in clear"), and
+nothing else differs.
 
 ### An application's Postgres connection
 
@@ -534,9 +537,37 @@ marker, raises an alarm on the console (once per value on the UI face),
 and the session goes on.
 
 **Which values are in the dictionary.** A value a detector found once is
-matched from then on wherever it occurs, with three exceptions that keep
+matched from then on wherever it occurs, with four exceptions that keep
 your own text from turning into markers:
 
+- **A plain word after a password-like name is hidden there only.** A
+  name is weak evidence: `// First pass: assign addresses` and
+  `unexpected PWD: want %s` read as passwords too, and matched everywhere
+  `assign` and `want` turned Go source into markers (in 500 of Go's own
+  test files, 63 hits per 1000 lines; now 2.7). So a password found by its
+  key's name alone (`password: sunshine`, `"password": "sunshine"`,
+  `<password>sunshine</password>`, a `name:`/`value:` pair) that is
+  letters only and reads as words is hidden where it stands and matched
+  nowhere else. **So a real password that is letters only, in a file that
+  is no secret file, is in clear everywhere outside that place**, with no
+  alarm. Where it stands it works as before: the marker is put back on
+  the way out, and a connection string binds it to its host. These are
+  matched everywhere as before:
+  - a password with a digit or a sign in it (`hunter2`, `kedi12`,
+    `correct-horse`), or with six consonants in a row;
+  - a word from a secret file (`.env`, `.npmrc`, `*.tfvars`, a mounted
+    credential file, the environment), also when another file had it
+    first, and after a restart;
+  - a word that is the password of a URL, or that another rule finds by
+    its place (`requirepass`, `.netrc`, `IDENTIFIED BY`), or that a JSON
+    document marks as sensitive (a Terraform output, a vault's secret);
+  - a token or a key, whatever it is made of;
+  - what you declared.
+
+  With `"mode": "paranoid"` in the policy there is no such exception:
+  every such word is matched everywhere, and your code pays for it. A
+  store from before this rule keeps the words it learned as known values;
+  `fp MARKER-ID` on the console lifts one.
 - **Ordinary words are not matched.** A word that code, configuration and
   documentation are full of and that is also a typical example or default
   password (`password`, `secret`, `test`, `root`, `admin`, `user`, `guest`,
@@ -641,7 +672,8 @@ and two fake services; the unit tests cover the same rules in isolation.
   application's Redis connection"). Besides what that section says: a
   refused login's error may reach a client before the replies to commands
   it sent ahead of the login in the same write. A password that is an
-  ordinary word of the list (`redis`, see "A known value in clear") or a
+  ordinary word of the list (`redis`, see "A known value in clear"), a
+  plain word found outside a secret file or a
   number of four or five digits is not watched for in the replies: the
   connection stays open, and `CONFIG GET requirepass` shows it to the
   sandbox. A password of four or five characters is watched for as plain
@@ -698,8 +730,8 @@ and two fake services; the unit tests cover the same rules in isolation.
   `0.0.0.0`, `::`), `localhost` and Docker's default bridge gateway
   (`172.17.0.1`) are no secrets: they are left as they are, also in a store
   that already holds one.
-- **The word "password" as a URL's password** is still taken as a secret,
-  so it is redacted elsewhere too; `fp` lifts it. A password equal to its
+- **The word "password" as a URL's password** is hidden in the URL and
+  nowhere else, like every word of the list. A password equal to its
   user is not taken: in a URL (`postgres:postgres`), or under a key next
   to its user's (`DB_USER: billing`, `DB_PASSWORD: billing`). Neither is a
   password that is a word of its own key (`POSTGRES_PASSWORD=postgres`). A
