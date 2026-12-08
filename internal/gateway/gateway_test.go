@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"redactproxy/internal/alarm"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/standin"
@@ -66,6 +67,7 @@ type harnessOpts struct {
 	inspect Inspector
 	mysql   func(c, up net.Conn, d Destination, refused string)
 	strict  bool
+	alarm   func(alarm.Event)
 	sniff   time.Duration                                                     // default 100ms
 	dial    func(ctx context.Context, network, addr string) (net.Conn, error) // default: the address as it is
 }
@@ -103,7 +105,7 @@ func newGW(t *testing.T, o harnessOpts) *gwHarness {
 		o.dial = (&net.Dialer{}).DialContext
 	}
 	h.gw = New(Config{
-		Policy: pol, Names: h.dns, Store: st, Log: log, Inspect: o.inspect, MySQL: o.mysql, Strict: o.strict,
+		Policy: pol, Names: h.dns, Store: st, Log: log, Inspect: o.inspect, MySQL: o.mysql, Strict: o.strict, Alarm: o.alarm,
 		OrigDst: h.origDst,
 		Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
 			h.mu.Lock()
