@@ -22,6 +22,7 @@ import (
 	"os"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"redactproxy/internal/alarm"
@@ -103,7 +104,96 @@ type Config struct {
 }
 
 // Gateway accepts redirected connections. It is safe for concurrent use.
-type Gateway struct{ cfg Config }
+type Gateway struct {
+	cfg  Config
+	mu   sync.Mutex
+	told map[string]bool // the blocked destinations the console was told of
+}
+
+// A blocked destination's name is the sandbox's text. The console gets at
+// most maxName bytes of it, and of maxTold destinations: the sandbox can
+// neither forge a console line nor fill the console.
+const (
+	maxName = 100
+	maxTold = 64
+)
+
+// blocked tells the console that a connection to d was refused and why,
+// once per destination and reason. hint says what the user can do about
+// it, if anything. The log has the block already, with the name hashed.
+func (g *Gateway) blocked(d Destination, reason, hint string) {
+	if g.cfg.Alarm == nil {
+		return
+	}
+	dest := ""
+	if name := consoleName(d); name != "" {
+		dest = name + ":" + strconv.Itoa(int(d.Port))
+	}
+	e := alarm.Event{Severity: alarm.Notice, Face: "gateway", Kind: "a connection from the sandbox was blocked: " + reason, Dest: dest, Detail: hint, ConsoleOnly: true}
+	g.mu.Lock()
+	key := dest + " " + reason
+	if g.told[key] || len(g.told) > maxTold {
+		g.mu.Unlock()
+		return
+	}
+	if g.told == nil {
+		g.told = map[string]bool{}
+	}
+	if len(g.told) == maxTold {
+		key = "" // the last line: it takes the place that closes the list
+		e = alarm.Event{Severity: alarm.Notice, Face: "gateway", ConsoleOnly: true,
+			Kind: "more connections from the sandbox were blocked; further destinations are not shown here (the proxy's log has each, the name hashed)"}
+	}
+	g.told[key] = true
+	g.mu.Unlock()
+	g.cfg.Alarm(e)
+}
+
+// consoleName is d's name for the console: the name the sandbox asked for
+// when that stands for a value of the store, and only the characters a
+// host name or an address is made of.
+func consoleName(d Destination) string {
+	name := d.Host
+	if d.Marker {
+		name = d.Asked
+	}
+	b := []byte(name)
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == ':') {
+			b[i] = '?'
+		}
+	}
+	if len(b) > maxName {
+		return string(b[:maxName]) + "…"
+	}
+	return string(b)
+}
+
+// notAllowed tells the console of a destination the allow list doesn't
+// hold, with the console command that allows it where one would.
+func (g *Gateway) notAllowed(d Destination) {
+	const reason = "the destination is not in the policy's allow list"
+	a, err := netip.ParseAddr(d.Host)
+	switch {
+	case d.Marker:
+		g.blocked(d, reason, "the name stands for a value of the store: allow that value's real name or address")
+	case g.cfg.Policy.Anthropic(d.Host):
+		g.blocked(d, "Anthropic's hosts are reached only through the proxy's LLM endpoint", "")
+	case err == nil && g.cfg.Strict && g.never(a):
+		g.blocked(d, "an address the proxy never connects to (loopback, link-local such as the cloud metadata address, or the proxy's own)", "")
+	default:
+		entry := d.Host
+		if d.Port != 80 && d.Port != 443 {
+			entry = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
+		}
+		// Only a command that would be taken, and would open this.
+		if r, err := parseAllow(entry); err != nil || entry != consoleName(Destination{Host: entry}) || !r.matches(normHost(d.Host), d.Port) {
+			g.blocked(d, reason, "an allow entry can't name it: it takes a host name with a dot, an address or a range")
+			return
+		}
+		g.blocked(d, reason, "to allow it, type: allow "+entry)
+	}
+}
 
 // New returns a gateway.
 func New(cfg Config) *Gateway {
@@ -150,6 +240,7 @@ func (g *Gateway) handle(c net.Conn) {
 	d, err := g.destination(orig)
 	if err != nil {
 		g.cfg.Log.Warn("connection blocked", "reason", err.Error(), "port", orig.Port())
+		g.blocked(Destination{Port: orig.Port()}, err.Error(), "")
 		c.Close()
 		return
 	}
@@ -163,6 +254,7 @@ func (g *Gateway) handle(c net.Conn) {
 	}
 	if !g.cfg.Policy.Allowed(d.Host, d.Port) {
 		g.cfg.Log.Warn("connection blocked", "reason", "not allowlisted", "host_sha256", hashed(d.Host), "port", d.Port)
+		g.notAllowed(d)
 		c.Close()
 		return
 	}
@@ -185,6 +277,8 @@ func (g *Gateway) handle(c net.Conn) {
 	raw := kind == KindRaw || kind == KindPostgres || kind == KindRedis
 	if g.cfg.Strict && (raw || g.cfg.Policy.Passthrough(d.Host)) && !g.cfg.Policy.Uninspected(d.Host) {
 		g.cfg.Log.Warn("connection blocked", "reason", "uninspected traffic in strict mode", "host_sha256", hashed(d.Host), "port", d.Port)
+		g.blocked(d, "it is not HTTP or TLS the proxy can inspect (a database, another protocol, or TLS the policy passes through), "+
+			`which goes only to a host under "uninspected"`, `to let it through unredacted, add the host to "uninspected" in the policy file and start again`)
 		if login != nil {
 			login(pc, d, `the policy does not list this host under "uninspected", which a database connection needs`)
 			return
