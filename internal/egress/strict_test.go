@@ -72,6 +72,35 @@ func TestStrictMarkerOnlyWhereBound(t *testing.T) {
 	}
 }
 
+// A password that is a plain word, registered Unmatched where a key rule
+// found it (detect's plain words): its marker resolves toward the service
+// it is bound to and nowhere else, like any password's. In the answer the
+// word is an ordinary word, as everywhere outside the place it was found.
+func TestStrictPlainWordMarkerOnlyWhereBound(t *testing.T) {
+	w, _ := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
+	mk, _ := w.store.Register("sunshine", marker.Password, store.Origin{Source: store.SourceFile, Ref: "app.yaml", Rule: "assignment", Unmatched: true})
+	w.store.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: "a.test", Position: "auth", Ref: "app.yaml"})
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "text/plain")
+		rw.Write([]byte("a day of sunshine"))
+	})
+	hdr := map[string]string{"Authorization": "Bearer " + mk}
+	resp, body, err := w.get(endpoint("https", "a.test", up, "/"), hdr)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("to its own service: %v %v", resp, err)
+	}
+	if req, _ := up.last(t); req.Header.Get("Authorization") != "Bearer sunshine" {
+		t.Fatalf("not resolved toward its service: %q", req.Header.Get("Authorization"))
+	}
+	if string(body) != "a day of sunshine" {
+		t.Errorf("the answer: %q", body)
+	}
+	before := up.count()
+	if resp, _, _ := w.get(endpoint("https", "b.test", up, "/"), hdr); resp.StatusCode != http.StatusForbidden || up.count() != before {
+		t.Fatalf("to another service: %d", resp.StatusCode)
+	}
+}
+
 // §9 test 2, service path: a known value in clear, in a header value, a
 // header name, the URL or the body, is refused with an alarm. So is a
 // personal value, which the Claude Code mode let through.
