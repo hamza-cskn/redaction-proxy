@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"redactproxy/internal/marker"
@@ -295,5 +296,69 @@ func TestNonSecret(t *testing.T) {
 	}
 	if !s.Exempted("127.0.0.1") || s.Exempted("10.0.0.1") {
 		t.Error("Exempted doesn't follow NonSecret")
+	}
+}
+
+// A request keeps its number while others are decided, so a number the
+// console printed never comes to mean another request; a new request is
+// announced once, a repeated one not again.
+func TestApprovalNumbers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s, _ := Open(path, key(1), "c1")
+	mk, _ := s.Register("S3cretPassw0rd!", marker.Password, Origin{Source: SourceFile, Ref: ".env", Rule: "assignment"})
+	id := marker.FindAll(mk)[0].ID
+	var told []Approval
+	s.OnQueue = func(a Approval) { told = append(told, a) }
+	for _, host := range []string{"a.internal", "b.internal", "a.internal", "c.internal"} {
+		s.Queue(Approval{ID: id, Host: host, Position: "auth"})
+	}
+	if len(told) != 3 || told[0].N != 0 || told[1].N != 1 || told[2].N != 2 || told[1].Host != "b.internal" || told[1].Type != marker.Password {
+		t.Fatalf("announced: %+v", told)
+	}
+	if err := s.DecideNumber(0, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DecideNumber(0, true); err == nil {
+		t.Fatal("a decided request's number was decided again")
+	}
+	if err := s.DecideNumber(2, true); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Approved(id, "c.internal", "auth") || s.Approved(id, "b.internal", "auth") {
+		t.Fatal("the number named another request")
+	}
+	s.Queue(Approval{ID: id, Host: "d.internal", Position: "auth"})
+	if p := s.Pending(); len(p) != 2 || p[0].N != 1 || p[1].N != 3 {
+		t.Fatalf("pending: %+v", p)
+	}
+	s.Flush()
+	// After a restart the numbers are the list's.
+	s2, _ := Open(path, key(1), "c1")
+	if p := s2.Pending(); len(p) != 2 || p[0].N != 0 || p[1].N != 1 {
+		t.Fatalf("after a reload: %+v", p)
+	}
+	s2.Queue(Approval{ID: id, Host: "e.internal", Position: "auth"})
+	if p := s2.Pending(); p[2].N != 2 {
+		t.Fatalf("after a reload: %+v", p)
+	}
+}
+
+// A vendor's key stays a secret, and the refusal says why. Anything else
+// can be exempted.
+func TestExemptRefusals(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "store.bin"), key(1), "c1")
+	idOf := func(mk string, err error) string {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return marker.FindAll(mk)[0].ID
+	}
+	vendor := idOf(s.Register("sk-vendor-key-000000000000", marker.APIKey, Origin{Source: SourceFile, Ref: "vendor:anthropic", Rule: "vendor-key"}))
+	found := idOf(s.Register("blue", marker.Password, Origin{Source: SourceFile, Ref: ".env", Rule: "discover"}))
+	if err := s.Exempt(vendor); err == nil || !strings.Contains(err.Error(), "vendor") {
+		t.Errorf("a vendor's key: %v", err)
+	}
+	if err := s.Exempt(found); err != nil || !s.Exempted("blue") {
+		t.Errorf("a value found in a file: %v", err)
 	}
 }
