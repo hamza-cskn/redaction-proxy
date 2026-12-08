@@ -212,12 +212,19 @@ func TestKnownValueRedacted(t *testing.T) {
 		"the real key": func() *http.Response { return r.post(t, "/v/anthropic/v1/messages", mk, `{"k":"`+r.realKey+`"}`) },
 	}
 	b64 := base64.StdEncoding.EncodeToString([]byte(secret))
+	// A request after request with the same value is one event, counted.
+	raised := func() (n int) {
+		for _, e := range r.bus.Recent(0) {
+			n += e.Count
+		}
+		return n
+	}
 	for name, send := range cases {
-		before, sent := len(r.bus.Recent(0)), len(r.up.reqs)
+		before, sent := raised(), len(r.up.reqs)
 		if resp := send(); resp.StatusCode != http.StatusOK {
 			t.Errorf("%s: %d", name, resp.StatusCode)
 		}
-		if len(r.bus.Recent(0)) != before+1 {
+		if raised() != before+1 {
 			t.Errorf("%s: no alarm", name)
 		}
 		if len(r.up.reqs) != sent+1 {

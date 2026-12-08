@@ -732,7 +732,8 @@ func TestPasswordRefused(t *testing.T) {
 	if len(r.st.Pending()) != 0 {
 		t.Errorf("approvals queued: %+v", r.st.Pending())
 	}
-	if a := r.alarms(); len(a) != 6 || a[0].MarkerID != r.id || a[0].Type != "password" || a[0].Face != "redis" || a[0].Dest != "db.test" || a[0].Detail != "refused" {
+	// One value refused for one reason is one event, counted.
+	if a := r.alarms(); len(a) != 1 || a[0].Count != 6 || a[0].MarkerID != r.id || a[0].Type != "password" || a[0].Face != "redis" || a[0].Dest != "db.test" || a[0].Detail != "refused" {
 		t.Errorf("alarms: %+v", a)
 	}
 }

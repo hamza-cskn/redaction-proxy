@@ -23,7 +23,7 @@ func alarms(b *alarm.Bus, sev alarm.Severity) int {
 	n := 0
 	for _, e := range b.Recent(0) {
 		if e.Severity == sev {
-			n++
+			n += e.Count // a repeated event is kept once, and counted
 		}
 	}
 	return n
@@ -33,7 +33,7 @@ func alarms(b *alarm.Bus, sev alarm.Severity) int {
 // field only; sent to service B it stays unresolved and the request is
 // refused (invariant 4).
 func TestStrictMarkerOnlyWhereBound(t *testing.T) {
-	w, bus := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
+	w, _ := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
 	pw := testkit.Entropy(24, 61)
 	mk, _ := w.store.Register(pw, marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env"})
 	w.store.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: "a.test", Position: "auth", Ref: ".env"})
@@ -56,8 +56,8 @@ func TestStrictMarkerOnlyWhereBound(t *testing.T) {
 	if up.count() != before {
 		t.Fatal("a refused request reached a service")
 	}
-	if alarms(bus, alarm.Notice) == 0 {
-		t.Fatal("no notice for the refused marker")
+	if len(w.store.Pending()) == 0 { // the console is told of each (store.OnQueue)
+		t.Fatal("no approval queued for the refused marker")
 	}
 	// The user approves on the console: then it goes.
 	ps := w.store.Pending()

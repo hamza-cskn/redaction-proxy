@@ -1108,7 +1108,8 @@ func TestPasswordRefused(t *testing.T) {
 			alarms = append(alarms, e)
 		}
 	}
-	if len(alarms) != 3 || alarms[0].MarkerID != r.id || alarms[0].Face != "mysql" || alarms[0].Dest != "db.test" || alarms[0].Detail != "refused" {
+	// One value refused for one reason is one event, counted.
+	if len(alarms) != 1 || alarms[0].Count != 3 || alarms[0].MarkerID != r.id || alarms[0].Face != "mysql" || alarms[0].Dest != "db.test" || alarms[0].Detail != "refused" {
 		t.Errorf("alarms: %+v", alarms)
 	}
 }
