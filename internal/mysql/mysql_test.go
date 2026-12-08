@@ -453,12 +453,27 @@ const (
 	tlsVerified
 )
 
+// rigSecret, when set, is the server's password in place of a random one.
+var rigSecret string
+
+// listedWord has the rigs made in f use a word of detect's list as the
+// server's password: one that is matched nowhere but where it was found.
+func listedWord(t *testing.T, f func()) {
+	t.Helper()
+	rigSecret = "changeme"
+	defer func() { rigSecret = "" }()
+	f()
+}
+
 func newRig(t *testing.T, serverTLS int) *rig {
 	t.Helper()
 	dir := t.TempDir()
 	key := make([]byte, 32)
 	rand.Read(key)
 	r := &rig{t: t, srv: newServer(t), logs: &syncBuffer{}, secret: testkit.Entropy(24, 77)}
+	if rigSecret != "" {
+		r.secret = rigSecret
+	}
 	var err error
 	if r.st, err = store.Open(filepath.Join(dir, "store.bin"), key, "rp-test"); err != nil {
 		t.Fatal(err)
@@ -1382,4 +1397,30 @@ func BenchmarkFind(b *testing.B) {
 			}
 		})
 	}
+}
+
+// A password that is a word of detect's list logs in by its marker like
+// any other, and only toward the host it is bound to. In clear it is the
+// sandbox's own password: the word is matched nowhere, so nothing is
+// refused.
+func TestListedWordAsPassword(t *testing.T) {
+	listedWord(t, func() {
+		for _, plugin := range []string{nativePassword, cachingSHA2} {
+			r := newRig(t, tlsVerified)
+			r.srv.set(func(k *conf) { k.plugin = plugin })
+			if res := r.connect(opts{tls: true, password: r.marker}); !res.ok || len(r.pending()) != 0 {
+				t.Fatalf("%s, the marker: %+v\n%s", plugin, res, r.logs)
+			}
+			if seen, _ := r.srv.read(); strings.Contains(seen, r.marker) {
+				t.Fatalf("%s: the marker reached the server", plugin)
+			}
+			if res := r.connect(opts{tls: true, password: "changeme"}); !res.ok || len(r.bus.Recent(0)) != 0 {
+				t.Fatalf("%s, the word in clear: %+v, alarms %v", plugin, res, r.bus.Recent(0))
+			}
+			r.host.Store("other.test")
+			if res := r.connect(opts{tls: true, password: r.marker}); res.ok || !strings.Contains(res.err, "waits for approval") {
+				t.Fatalf("%s, toward another host: %+v", plugin, res)
+			}
+		}
+	})
 }

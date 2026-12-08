@@ -281,12 +281,27 @@ const (
 	tlsVerified
 )
 
+// rigSecret, when set, is the server's password in place of a random one.
+var rigSecret string
+
+// listedWord has the rigs made in f use a word of detect's list as the
+// server's password: one that is matched nowhere but where it was found.
+func listedWord(t *testing.T, f func()) {
+	t.Helper()
+	rigSecret = "changeme"
+	defer func() { rigSecret = "" }()
+	f()
+}
+
 func newRig(t *testing.T, serverTLS int) *rig {
 	t.Helper()
 	dir := t.TempDir()
 	key := make([]byte, 32)
 	rand.Read(key)
 	r := &rig{t: t, srv: newServer(t), logs: &syncBuffer{}, secret: testkit.Entropy(24, 91)}
+	if rigSecret != "" {
+		r.secret = rigSecret
+	}
 	var err error
 	if r.st, err = store.Open(filepath.Join(dir, "store.bin"), key, "rp-test"); err != nil {
 		t.Fatal(err)
@@ -1106,5 +1121,42 @@ func FuzzCommand(f *testing.F) {
 			}
 			passwordArg(args)
 		}
+	})
+}
+
+// A password that is a word of detect's list logs in by its marker like
+// any other. The server's replies are not watched for it: ordinary replies
+// hold such a word, and it is hidden nowhere else either, so the
+// connection stays open, also when the server gives the password back.
+func TestListedWordAsPassword(t *testing.T) {
+	listedWord(t, func() {
+		r := newRig(t, noTLS)
+		cl := r.dial(false)
+		if got := cl.do("AUTH", r.marker); got != "+OK" {
+			t.Fatalf("AUTH: %q\n%s", got, r.logs)
+		}
+		if _, cmds, _, _ := r.srv.read(); len(cmds) != 1 || cmds[0] != "AUTH changeme" {
+			t.Fatalf("the server got %q", cmds)
+		}
+		if got := cl.do("CONFIG", "GET", "requirepass"); got != "[requirepass changeme]" {
+			t.Fatalf("a reply that holds the word: %q", got)
+		}
+		if got := cl.do("PING"); got != "+PONG" || len(r.alarms()) != 0 {
+			t.Fatalf("after it: %q, alarms %v", got, r.alarms())
+		}
+		// In clear it is the sandbox's own password.
+		cl = r.dial(false)
+		if got := cl.do("AUTH", "changeme"); got != "+OK" || len(r.bus.Recent(0)) != 0 {
+			t.Fatalf("the word in clear: %q, alarms %v", got, r.bus.Recent(0))
+		}
+		// Toward another host the marker waits for approval.
+		r.host.Store("other.test")
+		cl = r.dial(false)
+		if got := cl.do("AUTH", r.marker); !strings.Contains(got, "waits for approval") {
+			t.Fatalf("toward another host: %q", got)
+		}
+		// The rig's last check is that no client got the password: this
+		// one a client may read, as the replies above did.
+		r.secret = testkit.Entropy(24, 91)
 	})
 }

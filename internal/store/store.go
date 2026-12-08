@@ -466,6 +466,12 @@ func (s *Store) Settled(value string) bool {
 	return ok && e.Settled
 }
 
+// Find returns the entry that holds value, if it is registered.
+func (s *Store) Find(value string) (Entry, bool) {
+	e, ok := s.Lookup(s.minter.ID(value))
+	return e, ok && e.Value == value
+}
+
 // Lookup returns the entry for a marker ID, in any container's scope.
 func (s *Store) Lookup(id string) (Entry, bool) {
 	s.mu.RLock()
