@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"redactproxy/internal/alarm"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
@@ -466,5 +467,33 @@ func TestPolicyModeReachesDetection(t *testing.T) {
 			t.Errorf("%s: sent upstream: %s", mode, sent)
 		}
 		r.stop(t)
+	}
+}
+
+// Every new request for approval reaches the console, whichever part
+// queued it (a database login, a git push), with its number; the log has
+// the host hashed only.
+func TestApprovalsAnnounced(t *testing.T) {
+	var logged bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
+	bus := alarm.New(alarm.Config{Log: log})
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	announceApprovals(st, bus, log)
+	mk, _ := st.Register("S3cretPassw0rd!", marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "assignment"})
+	id := marker.FindAll(mk)[0].ID
+	for range 2 {
+		st.Queue(store.Approval{ID: id, Host: "db.internal", Position: "db-password", Reason: "a database password that is not bound to this host"})
+	}
+	st.Queue(store.Approval{ID: id, Host: "git.internal", Position: "git-push", Reason: "a secret the remote does not hold yet, in a git push"})
+	got := bus.Recent(0)
+	if len(got) != 2 || got[0].Severity != alarm.Notice || got[0].Approval == nil || got[0].Approval.N != 0 || got[0].Approval.Host != "db.internal" ||
+		got[0].Approval.Type != marker.Password || got[1].Approval.N != 1 || got[1].Approval.Position != "git-push" {
+		t.Fatalf("announced: %+v", got)
+	}
+	if s := logged.String(); strings.Contains(s, "db.internal") || strings.Contains(s, "git.internal") || strings.Count(s, "approval queued") != 2 {
+		t.Errorf("log: %s", s)
 	}
 }
