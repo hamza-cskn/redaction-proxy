@@ -642,9 +642,16 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		}
 	}
 	// So are the values discover found where their place says what they
-	// are: they go into the store and nowhere else.
+	// are: they go into the store and nowhere else. A declared value is
+	// matched wherever its bytes are, which a value of four or five
+	// characters must not be: that one is registered as a password, and
+	// so matched as a whole token (detect's rule on short values).
 	for _, v := range cfg.discovered {
-		if _, err := st.Register(v, marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"}); err != nil {
+		t := marker.Declared
+		if detect.TokenOnly(v) {
+			t = marker.Password
+		}
+		if _, err := st.Register(v, t, store.Origin{Source: store.SourceFile, Ref: "declared"}); err != nil {
 			return sc, err
 		}
 	}
@@ -924,7 +931,7 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]string, error) {
 	for _, f := range found {
 		if v, _, err := detect.ValidateDeclared([]string{f.Value}); err != nil {
 			continue
-		} else if utf8.RuneCountInString(f.Value) < 5 {
+		} else if utf8.RuneCountInString(f.Value) < 4 {
 			short++
 		} else if !slices.Contains(values, v[0]) {
 			values = append(values, v[0])
@@ -932,7 +939,7 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]string, error) {
 	}
 	fmt.Fprintf(d.Log, "found %d secret values in the workspace's configuration; they are kept in the store only\n", len(values))
 	if short > 0 {
-		fmt.Fprintf(d.Log, "%d shorter than five characters are not declared: they would match widely\n", short)
+		fmt.Fprintf(d.Log, "%d shorter than four characters are not declared: they would match widely\n", short)
 	}
 	names, err := discover.Names(cfg.Workspace)
 	if err != nil {

@@ -194,7 +194,13 @@ func (s *session) next() error {
 				return err
 			}
 			if pw.Secret {
-				s.watch(pw)
+				// A value that is matched nowhere but where it was found
+				// (a word of detect's list such as "redis", a short
+				// number) is not watched for: ordinary replies hold the
+				// word, and it is hidden nowhere else either.
+				if e, ok := s.f.cfg.Store.Lookup(pw.ID); ok && detect.Matched(e) {
+					s.watch(pw)
+				}
 				s.f.cfg.Log.Info("redis login: marker de-redacted", "marker_id", pw.ID, "method", string(bytes.ToLower(args[0])), "tls_verified", s.encrypted,
 					"host_sha256", dblogin.Hashed(s.host))
 				args[i] = []byte(pw.Value)

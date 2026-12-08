@@ -352,16 +352,24 @@ func (e *Engine) plainRegisteredMarker(s string) bool {
 // is for streams: prefix is text already sent on, so a key name in it still
 // marks a value that arrives in text.
 func (e *Engine) RedactAfter(prefix, text string, p Profile, o store.Origin) (Result, error) {
-	full, off := prefix+text, len(prefix)
+	return e.redactBetween(prefix, text, "", p, o)
+}
+
+// redactBetween is RedactAfter with the text that follows as context too:
+// what a stream holds back. A value at the end of text is judged with what
+// comes after it, as it would be in the whole text: a short known value
+// is none when the next byte continues its token.
+func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Origin) (Result, error) {
+	full, off := prefix+text+after, len(prefix)
 	for i := 0; ; i++ {
 		v := e.store.Version()
 		var kept []Finding
 		for _, f := range e.Scan(full, p) {
-			if f.End <= off {
-				continue // entirely in text that was already sent
+			if f.End <= off || f.Start >= off+len(text) {
+				continue // entirely in text that was already sent, or is yet to come
 			}
 			f.Start = max(f.Start, off) - off
-			f.End -= off
+			f.End = min(f.End, off+len(text)) - off
 			f.Value = text[f.Start:f.End]
 			kept = append(kept, f)
 		}

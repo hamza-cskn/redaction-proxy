@@ -319,12 +319,18 @@ func BindCredentials(st *store.Store, eng *detect.Engine, name, text string) {
 // can write: that one's signing keys are paired but sign only when asked,
 // and it names no cluster.
 func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, bs []binding, mounted bool) {
-	// known is the marker ID of v, a known value from end to end.
+	// known is the marker ID of v, a known value from end to end, or a
+	// value of the store's that is matched nowhere but where a rule found
+	// it (a word of detect's list, a short one): the file was redacted, so
+	// it has its marker there. Nothing is registered here.
 	known := func(v string) (string, bool) {
 		for _, h := range eng.KnownHits(v) {
 			if h.Start == 0 && h.End == len(v) {
 				return h.ID, true
 			}
+		}
+		if e, ok := st.Find(v); ok && !e.Unmatched && !detect.Matched(e) {
+			return e.ID, true
 		}
 		return "", false
 	}

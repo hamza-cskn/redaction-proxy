@@ -29,6 +29,7 @@ const (
 
 const (
 	minKnownLen  = 6  // shorter values would match everywhere
+	minTokenLen  = 4  // from here up to minKnownLen a value is matched as a whole token
 	minB64Embed  = 12 // shortest base64 piece worth matching
 	partialMin   = 24 // values at least this long are also matched in part
 	partialChunk = 16
@@ -43,6 +44,9 @@ type knownPat struct {
 	kind  knownKind
 	off   int // kindPartial: where the piece starts in the value
 	n     int // pattern length
+	// token: the pattern is under minKnownLen bytes of a value that is
+	// matched as a whole token only (whole).
+	token bool
 }
 
 type knownSet struct {
@@ -89,12 +93,18 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 	wrappers := wrapperDocs(entries)
 	for i, en := range entries {
 		v := en.Value
-		if !matched(en) {
+		how := howMatched(en)
+		if how == matchNowhere {
 			continue
 		}
-		add(v, knownPat{entry: i, kind: kindRaw})
+		// A form of the value that is itself as short as the value (an
+		// escaped quote in it) is as common as the value: a token too.
+		// Hex and base64 of four bytes are eight characters, matched as
+		// they are.
+		token := func(s string) bool { return how == matchToken && len(s) < minKnownLen }
+		add(v, knownPat{entry: i, kind: kindRaw, token: token(v)})
 		for _, f := range encodedForms(v) {
-			add(f, knownPat{entry: i, kind: kindEncoded})
+			add(f, knownPat{entry: i, kind: kindEncoded, token: token(f)})
 		}
 		for off := 0; off < 3; off++ {
 			if s := b64Embedded(v, off); len(s) >= minB64Embed {
@@ -137,17 +147,84 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 	return k
 }
 
-// matched reports whether en is matched wherever it occurs.
-func matched(en store.Entry) bool {
-	if en.Unmatched {
-		return false // hidden where it was found, an ordinary word elsewhere
+// How a registered value is matched outside the place it was found in.
+type matching uint8
+
+const (
+	matchNowhere  matching = iota
+	matchToken             // where it stands as a whole token (whole)
+	matchAnywhere          // wherever its bytes occur
+)
+
+// howMatched is the one rule on where a value of the store is matched. It
+// goes by the value as it is now, not by how it was registered, so a store
+// from before is read by today's rule.
+//
+// The user's rule: a value of four or more characters is matched
+// everywhere, except the words of the list (words.go). Two things are
+// added to it, because without them four characters turn other text into
+// markers:
+//   - A value of four or five characters is matched as a whole token only.
+//     As plain bytes it is in hashes, base64 and minified code: of 300
+//     random four-character values of digits, 13 were in 64 KiB of go.sum
+//     lines and 12 in this repository's Go files; as tokens, none and 3.
+//   - A number of four or five digits is not matched at all: it is a port,
+//     a year, a size. 199 of the 10000 four-digit numbers stand as a token
+//     somewhere in this repository's Go files.
+//
+// What the user declared is matched wherever its bytes occur, however
+// short and whatever word it is (D-64).
+func howMatched(en store.Entry) matching {
+	v := en.Value
+	switch {
+	case en.Unmatched: // hidden where it was found, an ordinary word elsewhere
+		return matchNowhere
+	case store.NonSecret(v): // every machine's: a store from before may hold one
+		return matchNowhere
+	case en.Type == marker.Declared || en.Declared:
+		if len(v) >= 2 {
+			return matchAnywhere
+		}
+	case CommonWord(v):
+	case len(v) >= minKnownLen:
+		return matchAnywhere
+	case len(v) >= minTokenLen && digitsOnly(v) != v:
+		return matchToken
 	}
-	if store.NonSecret(en.Value) {
-		return false // every machine's: a store from before may hold one
-	}
-	// Declared entries are matched however short (D-64); other short
-	// values would match everywhere.
-	return len(en.Value) >= minKnownLen || (en.Type == marker.Declared || en.Declared) && len(en.Value) >= 2
+	return matchNowhere
+}
+
+// matched reports whether en is matched anywhere but where it was found.
+func matched(en store.Entry) bool { return howMatched(en) != matchNowhere }
+
+// Matched reports whether en, an entry of the store, is a known value:
+// one that is matched outside the place it was found in.
+func Matched(en store.Entry) bool { return matched(en) }
+
+// TokenOnly reports whether a value that is not declared would be matched
+// as a whole token only, or not at all: it is too short to be matched
+// wherever its bytes occur.
+func TokenOnly(v string) bool { return len(v) < minKnownLen }
+
+// isWordByte reports whether c continues a token: an ASCII letter, a digit
+// or an underscore. A byte of a character outside ASCII does not: the
+// value in “quotes” or before a dash is still the value.
+func isWordByte(c byte) bool { return isAlnum(c) || c == '_' }
+
+// whole reports whether text[s:e] stands as a token of its own: neither
+// neighbour continues it. The ends of the text are borders.
+func whole(text string, s, e int) bool {
+	return (s == 0 || !isWordByte(text[s-1])) && (e == len(text) || !isWordByte(text[e]))
+}
+
+// each calls fn for every pattern in text, a token pattern only where it
+// stands as a token.
+func (k *knownSet) each(text string, fn func(p knownPat, end int)) {
+	k.ac.match(text, func(pi, end int) {
+		if p := k.pats[pi]; !p.token || whole(text, end-p.n, end) {
+			fn(p, end)
+		}
+	})
 }
 
 // wrapperDocs returns the entries that are a JSON document holding
@@ -167,20 +244,23 @@ func wrapperDocs(entries []store.Entry) map[int]bool {
 	}
 	var strs []string
 	var owner []int
+	var token []bool
 	for i, en := range entries {
-		if !matched(en) {
+		how := howMatched(en)
+		if how == matchNowhere {
 			continue
 		}
-		strs, owner = append(strs, en.Value), append(owner, i)
+		strs, owner, token = append(strs, en.Value), append(owner, i), append(token, how == matchToken)
 		if esc := jsonEscape(en.Value, false); esc != en.Value {
-			strs, owner = append(strs, esc), append(owner, i)
+			strs, owner, token = append(strs, esc), append(owner, i), append(token, how == matchToken && len(esc) < minKnownLen)
 		}
 	}
 	ac := newAutomaton(strs)
 	out := map[int]bool{}
 	for _, d := range docs {
-		ac.match(entries[d].Value, func(pi, _ int) {
-			if owner[pi] != d {
+		doc := entries[d].Value
+		ac.match(doc, func(pi, end int) {
+			if owner[pi] != d && (!token[pi] || whole(doc, end-len(strs[pi]), end)) {
 				out[d] = true
 			}
 		})
@@ -238,8 +318,7 @@ func (k *knownSet) find(text string) []Finding {
 		return nil
 	}
 	var out []Finding
-	k.ac.match(text, func(pi, end int) {
-		p := k.pats[pi]
+	k.each(text, func(p knownPat, end int) {
 		en := &k.entries[p.entry]
 		f := Finding{Start: end - p.n, End: end, Type: en.Type, Rule: "known-value", prio: 95}
 		switch p.kind {
@@ -466,8 +545,7 @@ func (e *Engine) KnownHits(text string) []KnownHit {
 		return nil
 	}
 	var out []KnownHit
-	k.ac.match(text, func(pi, end int) {
-		p := k.pats[pi]
+	k.each(text, func(p knownPat, end int) {
 		en := &k.entries[p.entry]
 		out = append(out, KnownHit{Start: end - p.n, End: end, ID: en.ID, Type: en.Type})
 	})
@@ -529,26 +607,71 @@ type KnownScanner struct {
 	k     *knownSet
 	state int32
 	n     int64
+	// A token pattern needs the byte before it and the byte after it:
+	// last are the latest bytes scanned, and wait is the entry of a token
+	// that ended at the latest one, to be decided by the next (or by End).
+	last [8]byte
+	wait int
 }
 
 // NewKnownScanner returns a scanner over the values known now.
-func (e *Engine) NewKnownScanner() *KnownScanner { return &KnownScanner{k: e.knownValues()} }
+func (e *Engine) NewKnownScanner() *KnownScanner { return &KnownScanner{k: e.knownValues(), wait: -1} }
 
-// Write scans p and returns the first known value that ends in it.
+// ScanKnown returns the first known value in b, which is all there is to
+// scan: a file, a whole message.
+func (e *Engine) ScanKnown(b []byte) *KnownHit {
+	s := e.NewKnownScanner()
+	if hit := s.Write(b); hit != nil {
+		return hit
+	}
+	return s.End()
+}
+
+func (s *KnownScanner) hit(entry int) *KnownHit {
+	en := &s.k.entries[entry]
+	return &KnownHit{ID: en.ID, Type: en.Type}
+}
+
+// Write scans p and returns the first known value that ends in it, or
+// that ended the bytes before it and is a token only now that p's first
+// byte follows.
 func (s *KnownScanner) Write(p []byte) *KnownHit {
 	if len(s.k.pats) == 0 {
 		s.n += int64(len(p))
 		return nil
 	}
 	for _, c := range p {
-		s.state = s.k.ac.step(s.state, c)
-		s.n++
-		if out := s.k.ac.out[s.state]; len(out) > 0 {
-			en := &s.k.entries[s.k.pats[out[0]].entry]
-			return &KnownHit{ID: en.ID, Type: en.Type}
+		if s.wait >= 0 {
+			if !isWordByte(c) {
+				return s.hit(s.wait)
+			}
+			s.wait = -1
 		}
+		s.state = s.k.ac.step(s.state, c)
+		for _, pi := range s.k.ac.out[s.state] {
+			pat := s.k.pats[pi]
+			if !pat.token {
+				return s.hit(pat.entry)
+			}
+			// The byte before the pattern, if the stream has one.
+			if before := s.n - int64(pat.n); s.wait < 0 && (before < 0 || !isWordByte(s.last[before%int64(len(s.last))])) {
+				s.wait = pat.entry
+			}
+		}
+		s.last[s.n%int64(len(s.last))] = c
+		s.n++
 	}
 	return nil
+}
+
+// End says the stream is over: it returns the known value that ended it,
+// a token whose last byte was the stream's last. Every other value Write
+// has returned already.
+func (s *KnownScanner) End() *KnownHit {
+	if s.wait < 0 {
+		return nil
+	}
+	return s.hit(s.wait)
 }
 
 // Safe returns how many of the bytes scanned so far can be passed on: all
