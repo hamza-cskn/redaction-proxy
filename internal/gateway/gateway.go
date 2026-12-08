@@ -107,20 +107,23 @@ type Config struct {
 type Gateway struct {
 	cfg  Config
 	mu   sync.Mutex
-	told map[string]bool // the blocked destinations the console was told of
+	told map[string]time.Time // the blocked destinations the console was told of, and when
 }
 
 // A blocked destination's name is the sandbox's text. The console gets at
-// most maxName bytes of it, and of maxTold destinations: the sandbox can
-// neither forge a console line nor fill the console.
+// most maxName bytes of it, and is told of a destination once in retell,
+// of maxTold destinations at most in that time: the sandbox can neither
+// forge a console line nor fill the console.
 const (
 	maxName = 100
 	maxTold = 64
+	retell  = 10 * time.Minute
 )
 
 // blocked tells the console that a connection to d was refused and why,
-// once per destination and reason. hint says what the user can do about
-// it, if anything. The log has the block already, with the name hashed.
+// once per destination and reason in retell. hint says what the user can
+// do about it, if anything. The log has the block already, with the name
+// hashed.
 func (g *Gateway) blocked(d Destination, reason, hint string) {
 	if g.cfg.Alarm == nil {
 		return
@@ -130,21 +133,27 @@ func (g *Gateway) blocked(d Destination, reason, hint string) {
 		dest = name + ":" + strconv.Itoa(int(d.Port))
 	}
 	e := alarm.Event{Severity: alarm.Notice, Face: "gateway", Kind: "a connection from the sandbox was blocked: " + reason, Dest: dest, Detail: hint, ConsoleOnly: true}
+	now := time.Now()
 	g.mu.Lock()
+	for k, t := range g.told {
+		if now.Sub(t) >= retell {
+			delete(g.told, k)
+		}
+	}
 	key := dest + " " + reason
-	if g.told[key] || len(g.told) > maxTold {
+	if _, ok := g.told[key]; ok || len(g.told) > maxTold {
 		g.mu.Unlock()
 		return
 	}
 	if g.told == nil {
-		g.told = map[string]bool{}
+		g.told = map[string]time.Time{}
 	}
 	if len(g.told) == maxTold {
 		key = "" // the last line: it takes the place that closes the list
 		e = alarm.Event{Severity: alarm.Notice, Face: "gateway", ConsoleOnly: true,
-			Kind: "more connections from the sandbox were blocked; further destinations are not shown here (the proxy's log has each, the name hashed)"}
+			Kind: "more connections from the sandbox were blocked; further destinations are not shown for a while (the proxy's log has each, the name hashed)"}
 	}
-	g.told[key] = true
+	g.told[key] = now
 	g.mu.Unlock()
 	g.cfg.Alarm(e)
 }
@@ -187,11 +196,15 @@ func (g *Gateway) notAllowed(d Destination) {
 			entry = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
 		}
 		// Only a command that would be taken, and would open this.
-		if r, err := parseAllow(entry); err != nil || entry != consoleName(Destination{Host: entry}) || !r.matches(normHost(d.Host), d.Port) {
+		r, err := parseAllow(entry)
+		switch {
+		case err != nil || !r.matches(normHost(d.Host), d.Port):
 			g.blocked(d, reason, "an allow entry can't name it: it takes a host name with a dot, an address or a range")
-			return
+		case entry != consoleName(Destination{Host: entry}):
+			g.blocked(d, reason, `its name is not shown whole here: to allow it, add it to "allow" in the policy file and start again`)
+		default:
+			g.blocked(d, reason, "to allow it, type: allow "+entry)
 		}
-		g.blocked(d, reason, "to allow it, type: allow "+entry)
 	}
 }
 
