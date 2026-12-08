@@ -357,18 +357,18 @@ func TestIdentShortValues(t *testing.T) {
 			testkit.Check(t, testkit.Works, identRestore(st, res.Text) == prose, "restoring gives %q", identRestore(st, res.Text))
 		})
 	}
-	// How such a value gets in: a rule finds it once under a key.
-	t.Run("a six-letter word becomes known through a key", func(t *testing.T) {
+	// How such a value got in: a rule finds it once under a key. Outside
+	// a secret file it is a plain word now (words.go), hidden there only,
+	// whether it has six letters or four.
+	t.Run("a six-letter word found under a key", func(t *testing.T) {
 		e, _ := newEngine(t, Config{})
 		res := identRedact(t, e, "DB_PASSWORD=monkey\n"+prose)
-		testkit.Check(t, testkit.FalsePositive, strings.Contains(res.Text, "monkeys"), "%q", res.Text)
+		testkit.Check(t, testkit.Works, strings.Contains(res.Text, "monkeys"), "%q", res.Text)
 	})
-	// A four-letter word that is on no list is matched as a word from
-	// then on: the cost of the four-character rule.
-	t.Run("a four-letter word becomes known through a key", func(t *testing.T) {
+	t.Run("a four-letter word found under a key", func(t *testing.T) {
 		e, _ := newEngine(t, Config{})
 		res := identRedact(t, e, "DB_PASSWORD=port\n"+prose)
-		testkit.Check(t, testkit.FalsePositive, strings.Contains(res.Text, "on port 12345"), "%q", res.Text)
+		testkit.Check(t, testkit.Works, strings.Contains(res.Text, "on port 12345"), "%q", res.Text)
 	})
 }
 

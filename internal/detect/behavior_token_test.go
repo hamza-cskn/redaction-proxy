@@ -29,6 +29,7 @@ type tokCase struct {
 	wide    bool        // the finding may be wider than secret
 	keep    []string    // must stay readable
 	same    bool        // the whole text must come out unchanged
+	cfg     Config
 	gap     testkit.Gap
 }
 
@@ -45,6 +46,7 @@ func tokKeep(name, text string, pieces ...string) tokCase {
 
 func (c tokCase) gapped(g testkit.Gap) tokCase   { c.gap = g; return c }
 func (c tokCase) heavy() tokCase                 { c.profile = ProfileSecretHeavy; return c }
+func (c tokCase) paranoid() tokCase              { c.cfg.Paranoid = true; return c }
 func (c tokCase) widened() tokCase               { c.wide = true; return c }
 func (c tokCase) keeping(p ...string) tokCase    { c.keep = append(c.keep, p...); return c }
 func (c tokCase) after(teach string) tokCase     { c.teach = teach; return c }
@@ -68,7 +70,7 @@ func tokRun(t *testing.T, cases []tokCase) {
 // marked with.
 func tokCheck(t *testing.T, c tokCase) {
 	t.Helper()
-	e, _ := newEngine(t, Config{})
+	e, _ := newEngine(t, c.cfg)
 	if c.teach != "" {
 		if _, err := e.Redact(c.teach, c.profile, store.Origin{}); err != nil {
 			t.Fatalf("Redact: %v", err)
