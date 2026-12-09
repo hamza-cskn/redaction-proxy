@@ -1,6 +1,6 @@
 # redaction proxy
 
-**Let a coding agent use your secrets without ever seeing them.**
+**Let your agent use secrets without ever seeing them.**
 
 A coding agent reads your project to work on it. Your `.env` is in there, and
 whatever the agent reads goes to the model's vendor. You could hide the file,
@@ -44,6 +44,9 @@ there, work as you always do.
 
 Keep the first terminal open: it is where the proxy talks to you. Ctrl-C there
 stops everything.
+
+Rather have your coding agent set it up? Point it at
+[docs/install-with-an-agent.md](docs/install-with-an-agent.md).
 
 Using Claude Code from an editor such as Zed instead? See
 [docs/acp.md](docs/acp.md). That path is new and not yet tried with Zed itself.
