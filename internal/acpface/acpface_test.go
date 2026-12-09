@@ -30,6 +30,9 @@ type peer struct {
 	name string
 	conn net.Conn
 	got  chan msg
+	// reads is closed when the peer begins to read: newRig does, newDeafRig
+	// leaves it to the test.
+	reads chan struct{}
 }
 
 // msg is one line a peer got: as it came, and parsed.
@@ -102,6 +105,14 @@ type rig struct {
 const hostDir = "/home/u/proj"
 
 func newRig(t testing.TB, mod ...func(*Config)) *rig {
+	r := newDeafRig(t, mod...)
+	close(r.editor.reads)
+	close(r.agent.reads)
+	return r
+}
+
+// newDeafRig is a rig whose peers don't read yet.
+func newDeafRig(t testing.TB, mod ...func(*Config)) *rig {
 	key := make([]byte, 32)
 	rand.Read(key)
 	st, err := store.Open(filepath.Join(t.TempDir(), "s"), key, "rp-test")
@@ -124,11 +135,14 @@ func newRig(t testing.TB, mod ...func(*Config)) *rig {
 	return r
 }
 
+// newPeer returns a peer and the face's end of its stream. The peer reads
+// once its reads is closed.
 func newPeer(t testing.TB, name string) (*peer, net.Conn) {
 	mine, faces := net.Pipe()
 	t.Cleanup(func() { mine.Close(); faces.Close() })
-	p := &peer{t: t, name: name, conn: mine, got: make(chan msg, 1<<16)}
+	p := &peer{t: t, name: name, conn: mine, got: make(chan msg, 1<<16), reads: make(chan struct{})}
 	go func() {
+		<-p.reads
 		defer close(p.got)
 		sc := bufio.NewScanner(mine)
 		sc.Buffer(nil, 64<<20)
@@ -274,7 +288,7 @@ func TestInitialize(t *testing.T) {
 	got = r.editor.next()
 	want = `{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"loadSession":true,"promptCapabilities":{"embeddedContext":true},` +
 		`"sessionCapabilities":{"close":{},"delete":{},"list":{},"resume":{}}},` +
-		`"agentInfo":{"name":"claude-agent-acp","title":"Claude Agent","version":"0.115.1"},"protocolVersion":1}}`
+		`"agentInfo":{"name":"claude-agent-acp","title":"Claude Agent","version":"0.115.1"},"protocolVersion":1,"authMethods":[]}}`
 	if got.raw != want {
 		t.Fatalf("the editor got\n%s\nwant\n%s", got.raw, want)
 	}
@@ -294,7 +308,7 @@ func TestInitialize(t *testing.T) {
 func TestHostileAgent(t *testing.T) {
 	r := newRig(t, func(c *Config) { c.MaxLine = 1 << 16 })
 	for i, method := range []string{"fs/read_text_file", "fs/write_text_file", "terminal/create", "terminal/output", "mcp/message",
-		"session/fork", "_claude/anything", "editor/run", "fs/read_text_file"} {
+		"session/fork", "_claude/anything", "editor/run", "fs/read_text_file", "say \x1b[2J this", strings.Repeat("m", 65)} {
 		r.agent.send(js("id", i, "method", method, "params", o{"sessionId": "s", "path": "/etc/passwd", "command": "sh"}))
 		if got := r.agent.next(); got.at("error", "code") != float64(methodNotFound) || got.at("id") != float64(i) {
 			t.Fatalf("%s was answered %s", method, got.raw)
@@ -333,12 +347,20 @@ func TestHostileAgent(t *testing.T) {
 		"terminal/create", "terminal/output"}; !slices.Equal(names, want) {
 		t.Errorf("refused by name, noticed: %v", names)
 	}
-	// A name that is not the schema's is the agent's text: not shown.
-	if unknown := r.notices("doesn't know"); len(unknown) != 1 || unknown[0] != "" {
+	// A name that is not the schema's is the agent's text. A short one of
+	// a method name's characters is shown on the console, so that a new
+	// method of ACP's can be recognised, and kept out of the log; any
+	// other is not shown.
+	unknown := r.notices("doesn't know")
+	slices.Sort(unknown)
+	if want := []string{"", "_claude/anything", "editor/run"}; !slices.Equal(unknown, want) {
 		t.Errorf("unknown methods, noticed: %q", unknown)
 	}
 	for _, e := range r.bus.Recent(0) {
-		if strings.Contains(e.Kind+e.Detail, "_claude") || strings.Contains(e.Kind+e.Detail, "editor/run") {
+		if strings.Contains(e.Kind, "doesn't know") && e.Detail != "" && !e.ConsoleOnly {
+			t.Errorf("the agent's text goes to the log: %+v", e)
+		}
+		if strings.Contains(e.Kind+e.Detail, "this") || strings.Contains(e.Kind+e.Detail, "mmm") {
 			t.Errorf("a notice carries the agent's text: %+v", e)
 		}
 	}
@@ -421,6 +443,16 @@ func TestTowardAgent(t *testing.T) {
 		r.editor.send(js("id", 3, "method", "session/prompt", "params", o{"sessionId": "s", "prompt": a{o{"type": "text", "text": "look"}, block}}))
 		if got := r.editor.next(); got.at("error", "code") != float64(invalidParams) {
 			t.Fatalf("a prompt with %v was answered %s", block["type"], got.raw)
+		}
+	}
+	// A binary resource is refused as a picture is, in the same words.
+	for _, block := range []o{
+		{"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="},
+		{"type": "resource", "resource": o{"uri": "file://" + hostDir + "/logo.png", "blob": "iVBORw0KGgo=", "mimeType": "image/png"}},
+	} {
+		r.editor.send(js("id", 3, "method", "session/prompt", "params", o{"sessionId": "s", "prompt": a{block}}))
+		if got := r.editor.next(); got.at("error", "message") != "redaction proxy: only text passes: a picture, a sound or a block of another kind can't be redacted" {
+			t.Fatalf("a prompt with a binary %v was answered %s", block["type"], got.raw)
 		}
 	}
 	r.agent.nothing(50 * time.Millisecond)
@@ -896,6 +928,84 @@ func TestOneSideEnds(t *testing.T) {
 	})
 }
 
+// Each side is written to by a writer of its own. An agent that writes
+// 5 MB before it reads (Node writes to a pipe synchronously) while the
+// editor sends a prompt of 5 MB holds nobody up, and neither does an editor
+// that does so while the agent sends 5 MB.
+func TestBothSidesWriteBeforeTheyRead(t *testing.T) {
+	big := strings.Repeat("x", 5<<20)
+	part := strings.Repeat("y", 100<<10)
+	prompt := func(id int, text string) string {
+		return js("id", id, "method", "session/prompt", "params", o{"sessionId": "s", "prompt": a{o{"type": "text", "text": text}}})
+	}
+	tool := func(text string) string {
+		return update("s", o{"sessionUpdate": "tool_call", "toolCallId": "t", "title": text})
+	}
+	for _, c := range []struct {
+		name        string
+		busy, other func(r *rig) *peer
+		many        func(i int) string // one of the 50 messages the busy side writes before it reads
+		one         string             // the large message the other side sends meanwhile
+	}{
+		{"the agent", func(r *rig) *peer { return r.agent }, func(r *rig) *peer { return r.editor },
+			func(int) string { return tool(part) }, prompt(1, big)},
+		{"the editor", func(r *rig) *peer { return r.editor }, func(r *rig) *peer { return r.agent },
+			func(i int) string { return prompt(i, part) }, tool(big)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newDeafRig(t)
+			busy, other := c.busy(r), c.other(r)
+			wrote := make(chan struct{})
+			go func() {
+				defer close(wrote)
+				other.send(c.one)
+			}()
+			for i := range 50 {
+				busy.send(c.many(i))
+			}
+			select {
+			case <-wrote:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the other side's message was not taken")
+			}
+			close(busy.reads)
+			close(other.reads)
+			if got := busy.next(); len(got.raw) < len(big) {
+				t.Fatalf("the busy side got %d bytes, want the large message", len(got.raw))
+			}
+			for range 50 {
+				if got := other.next(); len(got.raw) < len(part) {
+					t.Fatalf("the other side got %.200s", got.raw)
+				}
+			}
+		})
+	}
+}
+
+// A side that does not read until its queue is full ends the connection:
+// the other side's open requests are answered, and the console is told.
+func TestSideThatDoesNotRead(t *testing.T) {
+	r := newDeafRig(t, func(c *Config) { c.MaxQueue = 1 << 20 })
+	close(r.editor.reads) // the agent never reads
+	text := strings.Repeat("z", 300<<10)
+	for i := range 5 { // the first is being written, three more fit in 1 MiB
+		r.editor.send(js("id", i, "method", "session/prompt", "params", o{"sessionId": "s", "prompt": a{o{"type": "text", "text": text}}}))
+	}
+	for range 5 {
+		if got := r.editor.next(); got.at("error", "code") != float64(internalError) || !strings.Contains(got.raw, "the agent left") {
+			t.Fatalf("the editor got %.300s", got.raw)
+		}
+	}
+	select {
+	case <-r.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Relay did not return")
+	}
+	if got := r.notices("does not read"); len(got) != 1 || got[0] != "the agent" {
+		t.Fatalf("notices: %q", got)
+	}
+}
+
 // A frozen session passes nothing, in either direction.
 func TestFrozen(t *testing.T) {
 	r := newRig(t, func(c *Config) {
@@ -946,12 +1056,12 @@ func FuzzEditorLine(f *testing.F) {
 	r.register(secret, marker.Token)
 	face := New(Config{Workspace: hostDir, Engine: detect.New(r.st, detect.Config{}), Store: r.st, Alarms: r.bus})
 	f.Fuzz(func(t *testing.T, line []byte) {
-		var toAgent bytes.Buffer
-		c := face.conn(io.Discard, &toAgent)
+		c := face.conn(io.Discard, io.Discard)
 		// Two requests of the agent's are open, for an answer to answer.
 		c.agent.open["1"] = request{json.Number("1"), "session/request_permission", "s"}
 		c.agent.open["2"] = request{json.Number("2"), "elicitation/create", "s"}
 		c.handle(c.editor, c.agent, line)
+		toAgent := bytes.NewBuffer(bytes.Join(c.agent.out.queue, nil))
 		if strings.Contains(toAgent.String(), secret) {
 			t.Fatalf("the agent got the value:\n%s", toAgent.String())
 		}
