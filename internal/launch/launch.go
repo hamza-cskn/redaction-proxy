@@ -2,6 +2,7 @@ package launch
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -46,10 +47,11 @@ type Config struct {
 	PolicyFile  string
 	StateDir    string // default ~/.redactproxy/<project>
 	ProxyImage  string
-	SandboxBase string            // OpenCode's image; the launcher adds the CA layer
+	SandboxBase string            // the agent's image; the launcher adds the CA layer. "": the agent's own (agents)
+	Agent       string            // a name of agents; "": opencode
 	EnvFile     string            // optional: the sandbox's environment, NAME=value lines
 	Mounts      map[string]string // credential files: sandbox path → host path; the sandbox gets scrubbed copies
-	HostPort    int               // the host's loopback port for the console and the UI face; default 7100
+	HostPort    int               // the host's loopback port for the console and the agent's face; default 7100
 	UpstreamCA  string
 	SSHKeys     []string // host paths of unencrypted SSH private keys for the ssh-agent socket
 	// SSHKnownHosts is a host path of a known_hosts file: the sandbox's ssh
@@ -115,7 +117,7 @@ type Running struct {
 	ComposeFile  string
 	HostPort     int
 	ConsoleToken string
-	UIPassword   string // the TUI's
+	UIPassword   string // the TUI's, or the editor's link's
 	Results      []selftest.Result
 	dc           docker
 	stateDir     string // where "allow" is remembered (Saved)
@@ -166,11 +168,21 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if cfg.HostPort == 0 {
 		cfg.HostPort = 7100
 	}
+	a, ok := agents[cmp.Or(cfg.Agent, "opencode")]
+	if !ok {
+		return nil, fmt.Errorf("launch: -agent %s: the agents are opencode and claude", cfg.Agent)
+	}
+	if cfg.SandboxBase == "" {
+		cfg.SandboxBase = a.base
+	}
 	policy, err := cfg.check()
 	if err != nil {
 		return nil, err
 	}
-	if w := openCodeWarning(ctx, d.Run, cfg.SandboxBase); w != "" {
+	if len(a.keys) > 0 && !slices.ContainsFunc(a.keys, func(k string) bool { return strings.TrimSpace(d.Getenv(k)) != "" }) {
+		return nil, fmt.Errorf("launch: %s needs its key in this environment: set %s", a.name, strings.Join(a.keys, " or "))
+	}
+	if w := openCodeWarning(ctx, d.Run, cfg.SandboxBase); w != "" && !a.acp {
 		fmt.Fprintln(d.Log, w)
 	}
 	extra, err := sandboxExtra(cfg.SandboxDockerfile)
@@ -231,7 +243,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	sandboxImage := sandboxTag(id)
 	fmt.Fprintf(d.Log, "building %s\n", sandboxImage)
 	uid, gid := os.Getuid(), os.Getgid()
-	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, authority.CertPEM(), uid, gid, gitHosts(policy.Allow), extra); err != nil {
+	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, a.start, authority.CertPEM(), uid, gid, gitHosts(policy.Allow), extra); err != nil {
 		return nil, err
 	}
 	// The vendors with a key go through the vendor face, the key as its
@@ -256,9 +268,23 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The password of the agent's face on the host listener is kept for
+	// who connects there: the TUI's in a file to read it from, the
+	// editor's in the link "redactproxy acp" reads. A launch leaves no
+	// link of an earlier one behind.
 	sandboxPassword, uiPassword := randomHex(24), randomHex(24)
-	uiPasswordFile := filepath.Join(cfg.StateDir, "ui-password")
-	if err := os.WriteFile(uiPasswordFile, []byte(uiPassword+"\n"), 0o600); err != nil {
+	link := Link{Port: cfg.HostPort, Password: uiPassword, Workspace: cfg.Workspace}
+	kept, name, faceEnv := []byte(uiPassword+"\n"), uiPasswordFile, UIPasswordEnv
+	if err := os.Remove(filepath.Join(cfg.StateDir, linkFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if a.acp {
+		if kept, err = json.Marshal(link); err != nil {
+			return nil, err
+		}
+		name, faceEnv = linkFile, ACPPasswordEnv
+	}
+	if err := os.WriteFile(filepath.Join(cfg.StateDir, name), kept, 0o600); err != nil {
 		return nil, err
 	}
 	// The proxy trusts the given CAs and the clusters' from kubeconfigs.
@@ -290,9 +316,9 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		}
 	}
 	compose, err := Project{
-		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage,
+		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage, Agent: cfg.Agent,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
-		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
+		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], AnthropicKey: sc.vendorMarkers["anthropic"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
 		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, KubeAPIHosts: sc.kubeHosts,
 		Git: git, GitUserName: gitName, GitUserEmail: gitEmail, GitKnownHosts: gitKnownHosts,
 	}.Compose()
@@ -314,7 +340,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		return nil, err
 	}
 	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), ConsoleTokenEnv + "=" + token, VendorKeysEnv + "=" + string(vendorKeys),
-		UIPasswordEnv + "=" + uiPassword, SandboxPassEnv + "=" + sandboxPassword}
+		faceEnv + "=" + uiPassword, SandboxPassEnv + "=" + sandboxPassword}
 	if out, err := dc.compose(ctx, keys, "up", "-d", "--wait", "--wait-timeout", "600"); err != nil {
 		// The proxy's log says why, and is gone once the containers are.
 		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "20", "proxy")
@@ -322,13 +348,26 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		return nil, fmt.Errorf("launch: starting the containers: %v: %s\nproxy log:\n%s", err, out, log)
 	}
 	// The sandbox's routes: everything goes to the proxy (docs/network.md).
-	// OpenCode's server is already up, but nothing reaches it from outside
+	// The agent's server is already up, but nothing reaches it from outside
 	// before the proxy does, and it has no route out until now.
 	if out, err := dc.compose(ctx, nil, "run", "--rm", "--no-deps", "-T", "routes"); err != nil {
 		dc.down()
 		return nil, fmt.Errorf("launch: setting the sandbox's routes: %v: %s", err, out)
 	}
-	results, err := dc.selftest(ctx, cfg.AllowedURL)
+	bridge := ""
+	if a.acp {
+		bridge = fmt.Sprintf("127.0.0.1:%d", sandboxPort)
+	}
+	results, err := dc.selftest(ctx, cfg.AllowedURL, bridge)
+	if a.acp && err == nil {
+		// From here, as an editor would: the agent answers.
+		actx, cancel := context.WithTimeout(ctx, time.Minute)
+		r := announces(actx, link)
+		cancel()
+		if results = append(results, r); !r.OK {
+			err = fmt.Errorf("launch: self-test failed, containers stopped: %s (%s)", r.Check, r.Detail)
+		}
+	}
 	if err != nil {
 		dc.down()
 		return nil, err
@@ -339,8 +378,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if len(policy.Passthrough) > 0 { // §12: no de-redaction, no response scanning
 		fmt.Fprintf(d.Log, "not inspected (passed through): %s\n", strings.Join(policy.Passthrough, ", "))
 	}
-	fmt.Fprintf(d.Log, "open the TUI in another terminal, in %s:\n  OPENCODE_PASSWORD=$(cat %s) opencode --server http://127.0.0.1:%d\n",
-		cfg.Workspace, uiPasswordFile, cfg.HostPort)
+	fmt.Fprintln(d.Log, a.ready(cfg.Workspace, cfg.StateDir, cfg.HostPort))
 	return &Running{Project: project, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc,
 		stateDir: cfg.StateDir}, nil
 }
@@ -982,10 +1020,13 @@ func (d docker) down() {
 }
 
 // selftest runs the self-test in the sandbox container.
-func (d docker) selftest(ctx context.Context, allowedURL string) ([]selftest.Result, error) {
+func (d docker) selftest(ctx context.Context, allowedURL, bridge string) ([]selftest.Result, error) {
 	args := []string{"exec", "-T", "sandbox", "redactproxy-selftest", "selftest"}
 	if allowedURL != "" {
 		args = append(args, "-allowed-url", allowedURL)
+	}
+	if bridge != "" {
+		args = append(args, "-bridge", bridge)
 	}
 	out, _ := d.compose(ctx, nil, args...) // a failed check exits non-zero; the results say which
 	var results []selftest.Result
