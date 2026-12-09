@@ -1,4 +1,4 @@
-.PHONY: build test test-linux e2e images live-k8s live-pkg live-misc live-git live-setup live-aws live-pg live-redis live-mysql live-clean
+.PHONY: build test test-linux e2e images image-claude live-k8s live-pkg live-misc live-git live-setup live-aws live-pg live-redis live-mysql live-clean
 
 build:
 	go build -o bin/redactproxy ./cmd/redactproxy
@@ -29,6 +29,11 @@ e2e: images
 images:
 	docker build -t $(PROXY_IMAGE) .
 	docker build -t redactproxy-opencode-base:2.2.7 -f deploy/opencode.Dockerfile deploy
+
+# The sandbox's base image for "redactproxy launch -agent claude", on top
+# of OpenCode's (make images): Claude Code and its ACP adapter.
+image-claude:
+	docker build -t redactproxy-claude-base:0.115.1 -f deploy/claude.Dockerfile deploy
 
 # Live harnesses (tools/live/README.md): the real launcher, Docker, fake
 # upstreams. They need Docker, Go, Python 3 and openssl on the host.
