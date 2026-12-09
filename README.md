@@ -85,6 +85,7 @@ registries only; `github.com` is not among them.
 
 - [docs/opencode.md](docs/opencode.md): everything about running it: flags,
   the policy file, kubectl, SSH, databases, what is detected, known limits.
+- [docs/acp.md](docs/acp.md): Claude Code in the sandbox for an editor that speaks ACP (`launch -agent claude`); tested with a scripted client, not yet with Zed.
 - [docs/network.md](docs/network.md): how the sandbox's traffic is routed.
 - [docs/git.md](docs/git.md): git in the sandbox.
 - [docs/use-cases.md](docs/use-cases.md): what works and what doesn't, case by case (Turkish).
