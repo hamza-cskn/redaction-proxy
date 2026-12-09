@@ -71,3 +71,14 @@ func (t *Translator) holdURL(before, text string) int {
 	}
 	return len(text)
 }
+
+// Held reports whether a tail of the stream is held back.
+func (st *Stream) Held() bool { return st.held != "" }
+
+// Rest returns the tail a stream holds back, resolved, and holds it no
+// longer: for a protocol that has no message to end a stream with.
+func (t *Translator) Rest(st *Stream) string {
+	held := st.held
+	st.held = ""
+	return t.scanStream(st, held)
+}

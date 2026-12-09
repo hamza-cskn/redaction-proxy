@@ -153,6 +153,10 @@ func (t *Translator) Clear(s string) {
 	}
 }
 
+// Known reports whether s, a string from the user's side, holds a value of
+// the dictionary in clear.
+func (t *Translator) Known(s string) bool { return len(t.cfg.Engine.KnownHits(s)) > 0 }
+
 // InClear alarms, once per value, a known value in clear from the sandbox.
 func (t *Translator) InClear(id, typ string) {
 	t.mu.Lock()
