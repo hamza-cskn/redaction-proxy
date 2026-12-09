@@ -45,14 +45,16 @@ const (
 	// sandboxHome is the sandbox user's home, a volume: OpenCode keeps its
 	// sessions there, in marker form.
 	sandboxHome = "/home/sandbox"
-	// openCodePort is where the sandbox's OpenCode server listens.
-	openCodePort = 4096
+	// sandboxPort is where the sandbox's server listens: OpenCode's, or
+	// the bridge to an agent that speaks ACP.
+	sandboxPort = 4096
 	// homeFiles is where the sandbox finds the scrubbed credential files
 	// of its home, read-only; its entrypoint copies them there.
 	homeFiles = "/run/redactproxy-home"
 )
 
-// sandboxEntrypoint starts OpenCode's server in the projection. The sandbox
+// sandboxEntrypoint starts the agent's server in the projection: its last
+// line is the agent's (agent.start). The sandbox
 // has no repository: the real one is never projected (brief §5.3), and git
 // in the workspace is a shim that asks the proxy (internal/gitexec).
 var sandboxEntrypoint = `#!/bin/sh
@@ -62,7 +64,7 @@ set -e
 # are the user's. The next launch writes them afresh.
 if [ -d ` + homeFiles + ` ]; then cp -R ` + homeFiles + `/. "$HOME"/; fi
 cd /workspace
-exec opencode serve --hostname 0.0.0.0 --port ` + fmt.Sprint(openCodePort) + "\n"
+`
 
 // SandboxDockerfile is the layer the launcher puts on the sandbox's base
 // image: the proxy CA in the trust stores (§12), the proxy binary for the
@@ -132,8 +134,9 @@ func gitHosts(allow []string) []string {
 	return out
 }
 
-// BuildSandbox builds the sandbox image tag from base.
-func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage string, caPEM []byte, uid, gid int, gitHosts []string, extra string) error {
+// BuildSandbox builds the sandbox image tag from base. start is the
+// command its entrypoint ends with.
+func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage, start string, caPEM []byte, uid, gid int, gitHosts []string, extra string) error {
 	if b, _ := pem.Decode(caPEM); b == nil || b.Type != "CERTIFICATE" {
 		return errors.New("launch: the CA is not a PEM certificate")
 	}
@@ -145,7 +148,7 @@ func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage string,
 	files := map[string]string{
 		"Dockerfile":         SandboxDockerfile(base, proxyImage, uid, gid, gitHosts, extra),
 		"redactproxy-ca.crt": string(caPEM),
-		"entrypoint.sh":      sandboxEntrypoint,
+		"entrypoint.sh":      sandboxEntrypoint + start + "\n",
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
