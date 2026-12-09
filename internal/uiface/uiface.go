@@ -34,14 +34,12 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
-	"redactproxy/internal/marker"
-	"redactproxy/internal/standin"
+	"redactproxy/internal/leaf"
 	"redactproxy/internal/store"
 	"redactproxy/internal/vendor"
 )
@@ -68,12 +66,8 @@ type Config struct {
 // Face serves the TUI. It is safe for concurrent use.
 type Face struct {
 	cfg  Config
-	echo *echoTable
+	text *leaf.Translator
 	re   []*compiled
-	// alarmed: the values already alarmed as shown in clear. One guess
-	// is one alarm, however often the message holding it is fetched.
-	mu      sync.Mutex
-	alarmed map[string]bool
 }
 
 type compiled struct {
@@ -96,7 +90,8 @@ func New(cfg Config) *Face {
 	if cfg.MaxBody <= 0 {
 		cfg.MaxBody = 64 << 20
 	}
-	f := &Face{cfg: cfg, echo: newEcho(1 << 16), alarmed: map[string]bool{}}
+	f := &Face{cfg: cfg, text: leaf.New(leaf.Config{Face: "ui", Shown: "the TUI",
+		Engine: cfg.Engine, Store: cfg.Store, Alarms: cfg.Alarms, Bound: cfg.Bound})}
 	for _, r := range routes {
 		pat := regexp.QuoteMeta(r.path)
 		pat = regexp.MustCompile(`\\\{[A-Za-z]+\\\}`).ReplaceAllString(pat, `[^/]+`)
@@ -220,22 +215,10 @@ func (f *Face) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (f *Face) path(p string) string {
 	for _, prefix := range []string{"/api/fs/read/", "/api/experimental/artifacts/"} {
 		if rest, ok := strings.CutPrefix(p, prefix); ok {
-			return prefix + f.redactPath(rest)
+			return prefix + f.text.RedactPath(rest)
 		}
 	}
 	return p
-}
-
-// redactPath redacts each component of a relative path, as the projection
-// redacted the names.
-func (f *Face) redactPath(rest string) string {
-	parts := strings.Split(rest, "/")
-	for i, c := range parts {
-		if c != "" {
-			parts[i] = f.redactLeaf(c)
-		}
-	}
-	return strings.Join(parts, "/")
 }
 
 // query maps the TUI's location to the sandbox's and redacts the rest.
@@ -249,7 +232,7 @@ func (f *Face) query(q url.Values) url.Values {
 				}
 				continue
 			}
-			out.Add(k, f.redactLeaf(v))
+			out.Add(k, f.text.Redact(v))
 		}
 	}
 	return out
@@ -264,7 +247,7 @@ func (f *Face) mapDir(d string) (string, bool) {
 	case f.cfg.HostWorkspace != "" && d == f.cfg.HostWorkspace:
 		return sandboxDir, true
 	case f.cfg.HostWorkspace != "" && strings.HasPrefix(d, f.cfg.HostWorkspace+"/"):
-		return sandboxDir + "/" + f.redactPath(d[len(f.cfg.HostWorkspace)+1:]), true
+		return sandboxDir + "/" + f.text.RedactPath(d[len(f.cfg.HostWorkspace)+1:]), true
 	}
 	return "", false
 }
@@ -283,7 +266,7 @@ func (f *Face) upstreamBody(r *http.Request, pol policy, body []byte) ([]byte, e
 		}
 	}
 	var walkErr error
-	out := walk(v, "", func(key, s string) string {
+	out := leaf.Walk(v, "", func(key, s string) string {
 		if walkErr != nil {
 			return s
 		}
@@ -297,7 +280,7 @@ func (f *Face) upstreamBody(r *http.Request, pol policy, body []byte) ([]byte, e
 			walkErr = errBinary
 			return s
 		}
-		return f.redactLeaf(s)
+		return f.text.Redact(s)
 	})
 	if walkErr != nil {
 		return nil, walkErr
@@ -345,7 +328,7 @@ func (f *Face) bindKey(integration, key string) (string, error) {
 	if _, ok := vendor.ByID(integration); !ok || key == "" {
 		return "", errors.New("only API keys for known vendors pass the redaction proxy")
 	}
-	if strings.HasPrefix(key, markerHead) {
+	if strings.HasPrefix(key, leaf.MarkerHead) {
 		return key, nil
 	}
 	mk, err := vendor.BindKey(f.cfg.Store, integration, key)
@@ -357,29 +340,6 @@ func (f *Face) bindKey(integration, key string) (string, error) {
 	return mk, nil
 }
 
-// redactLeaf: a leaf the TUI got from us goes back as it was; anything
-// else is the user's and is redacted.
-func (f *Face) redactLeaf(s string) string {
-	if orig, ok := f.echo.get(s); ok {
-		return orig
-	}
-	res, err := f.cfg.Engine.Redact(s, detect.ProfileDefault, store.Origin{Source: store.SourceUser, Ref: "ui"})
-	if err != nil {
-		return "[redaction proxy: not sent]"
-	}
-	for _, m := range standin.FindAll(f.cfg.Store, res.Text) {
-		if strings.Contains(s, res.Text[m.Start:m.End]) {
-			continue // the user typed the marker itself
-		}
-		f.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "ui", Kind: "a value you typed was redacted before the sandbox",
-			MarkerID: m.ID, Type: string(m.Type)}) // the console's line says how to exempt it
-	}
-	if len(res.Findings) > 0 {
-		f.cfg.Store.Flush()
-	}
-	return res.Text
-}
-
 // downstreamBody resolves a non-streamed answer.
 func (f *Face) downstreamBody(ct string, b []byte) []byte {
 	if len(b) == 0 {
@@ -387,145 +347,18 @@ func (f *Face) downstreamBody(ct string, b []byte) []byte {
 	}
 	if strings.Contains(ct, "json") {
 		if v, err := jsontree.Parse(b); err == nil {
-			if out, err := jsontree.Encode(walk(v, "", func(_, s string) string { return f.resolveLeaf(s) })); err == nil {
+			if out, err := jsontree.Encode(leaf.Walk(v, "", func(_, s string) string { return f.text.Resolve(s) })); err == nil {
 				return out
 			}
 		}
 	}
 	if utf8.Valid(b) {
-		return []byte(f.resolveLeaf(string(b)))
+		return []byte(f.text.Resolve(string(b)))
 	}
 	if hit := f.cfg.Engine.ScanKnown(b); hit != nil {
-		f.inClear(hit.ID, string(hit.Type))
+		f.text.InClear(hit.ID, string(hit.Type))
 	}
 	return b
-}
-
-// resolveLeaf is one string from the sandbox, made ready for the user.
-func (f *Face) resolveLeaf(s string) string {
-	out := f.resolve(s)
-	if out != s {
-		f.echo.put(out, s)
-	}
-	return out
-}
-
-// resolve replaces markers with values; a known value in clear is left as
-// it is, and alarmed.
-func (f *Face) resolve(s string) string { return f.resolveAfter("", s) }
-
-// resolveAfter is resolve for s that follows before in a stream: a URL
-// that began in before is still a URL in s.
-func (f *Face) resolveAfter(before, s string) string {
-	if s == "" {
-		return s
-	}
-	ms := standin.FindAll(f.cfg.Store, s)
-	masked := []byte(s)
-	for _, m := range ms {
-		for i := m.Start; i < m.End; i++ {
-			masked[i] = 0
-		}
-	}
-	for _, h := range f.cfg.Engine.KnownHits(string(masked)) {
-		f.inClear(h.ID, string(h.Type))
-	}
-	if len(ms) == 0 {
-		return s
-	}
-	full, off := before+s, len(before)
-	urls := urlSpans(full)
-	var b strings.Builder
-	last := 0
-	for _, m := range ms {
-		e, ok := f.cfg.Store.InScope(m.ID)
-		if !ok || e.Type != m.Type {
-			continue
-		}
-		if u := within(urls, off+m.Start, off+m.End); u != nil && !(off+m.Start == u.hostStart && off+m.End == u.hostEnd) {
-			host := full[u.hostStart:u.hostEnd]
-			if hm := standin.FindAll(f.cfg.Store, host); len(hm) == 1 && hm[0].Start == 0 && hm[0].End == len(host) {
-				if he, ok := f.cfg.Store.InScope(hm[0].ID); ok {
-					host = he.Value
-				}
-			}
-			if f.cfg.Bound == nil || !f.cfg.Bound(m.ID, strings.ToLower(host)) {
-				continue // shown as a marker: a click sends nothing (§5.1)
-			}
-		}
-		b.WriteString(s[last:m.Start])
-		b.WriteString(e.Value)
-		last = m.End
-	}
-	b.WriteString(s[last:])
-	return b.String()
-}
-
-// inClear alarms, once per value, a known value in clear from the sandbox.
-func (f *Face) inClear(id, t string) {
-	f.mu.Lock()
-	seen := f.alarmed[id]
-	f.alarmed[id] = true
-	f.mu.Unlock()
-	if seen {
-		return
-	}
-	f.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(marker.Type(t)), Face: "ui", Kind: "known value in clear in what the sandbox showed", MarkerID: id, Type: t,
-		Detail: "shown in the TUI as it is"})
-}
-
-// urlSpan is a URL in a text and where its host is.
-type urlSpan struct{ start, end, hostStart, hostEnd int }
-
-var urlRE = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>\x60]+`)
-
-func urlSpans(s string) []urlSpan {
-	var out []urlSpan
-	for _, ix := range urlRE.FindAllStringIndex(s, -1) {
-		u := urlSpan{start: ix[0], end: ix[1]}
-		h := strings.Index(s[ix[0]:ix[1]], "://") + 3 + ix[0]
-		if at := strings.LastIndexByte(s[h:ix[1]], '@'); at >= 0 && !strings.ContainsAny(s[h:h+at], "/?#") {
-			h += at + 1
-		}
-		e := h
-		for e < ix[1] && !strings.ContainsRune("/?#:", rune(s[e])) {
-			e++
-		}
-		u.hostStart, u.hostEnd = h, e
-		out = append(out, u)
-	}
-	return out
-}
-
-func within(us []urlSpan, start, end int) *urlSpan {
-	for i := range us {
-		if start >= us[i].start && end <= us[i].end {
-			return &us[i]
-		}
-	}
-	return nil
-}
-
-// walk rewrites every string leaf of a JSON value; key is the leaf's
-// object key, "" in arrays.
-func walk(v any, key string, fn func(key, s string) string) any {
-	switch t := v.(type) {
-	case string:
-		return fn(key, t)
-	case jsontree.Object:
-		out := make(jsontree.Object, len(t))
-		for i, m := range t {
-			out[i] = jsontree.Member{Key: m.Key, Value: walk(m.Value, m.Key, fn)}
-		}
-		return out
-	case jsontree.Array:
-		out := make(jsontree.Array, len(t))
-		for i, e := range t {
-			out[i] = walk(e, "", fn)
-		}
-		return out
-	}
-	return v
 }
 
 // The event stream ------------------------------------------------------
@@ -533,7 +366,7 @@ func walk(v any, key string, fn func(key, s string) string) any {
 // stream relays the server's events: each "data:" line is one event.
 func (f *Face) stream(w http.ResponseWriter, body io.Reader) {
 	fl, _ := w.(http.Flusher)
-	st := &streams{held: map[string]string{}, sent: map[string]string{}}
+	st := streams{}
 	sc := bufio.NewScanner(body)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
 	for sc.Scan() {
@@ -564,12 +397,13 @@ func (f *Face) stream(w http.ResponseWriter, body io.Reader) {
 	}
 }
 
-// streams is one connection's state: per text stream, the tail held back
-// and the text sent so far (for scanning across deltas).
-type streams struct {
-	held map[string]string
-	sent map[string]string
-}
+// streams is one connection's state: its text streams.
+type streams map[string]*leaf.Stream
+
+// What moved to internal/leaf, under the names this package's tests use.
+const maxHeldURL = leaf.MaxHeldURL
+
+var holdFrom = leaf.HoldFrom
 
 // deltaField: the events that stream text, and the field holding it.
 var deltaField = map[string]string{
@@ -589,7 +423,7 @@ func streamKey(typ string, data jsontree.Object) string {
 }
 
 // event filters one event. ok is false when it is dropped.
-func (f *Face) event(st *streams, raw []byte) ([]byte, bool) {
+func (f *Face) event(st streams, raw []byte) ([]byte, bool) {
 	v, err := jsontree.Parse(raw)
 	obj, isObj := v.(jsontree.Object)
 	if err != nil || !isObj {
@@ -600,16 +434,8 @@ func (f *Face) event(st *streams, raw []byte) ([]byte, bool) {
 	case evDrop:
 		// A value the dictionary knows, in what the sandbox tried to put
 		// in the TUI: a guess, alarmed as on any other path.
-		walk(obj, "", func(_, s string) string {
-			b := []byte(s)
-			for _, m := range standin.FindAll(f.cfg.Store, s) {
-				for i := m.Start; i < m.End; i++ {
-					b[i] = 0
-				}
-			}
-			for _, h := range f.cfg.Engine.KnownHits(string(b)) {
-				f.inClear(h.ID, string(h.Type))
-			}
+		leaf.Walk(obj, "", func(_, s string) string {
+			f.text.Clear(s)
 			return s
 		})
 		if strings.HasPrefix(typ, "tui.") {
@@ -622,87 +448,30 @@ func (f *Face) event(st *streams, raw []byte) ([]byte, bool) {
 	data := obj.Object("data")
 	if field, ok := deltaField[typ]; ok && data != nil {
 		key := streamKey(typ, data)
-		text := st.held[key] + data.String(field)
-		cut := f.holdURL(st.sent[key], text[:holdFrom(text)])
-		st.held[key] = text[cut:]
-		chunk := f.scanStream(st, key, text[:cut])
-		data = data.With(field, chunk)
-		obj = obj.With("data", walk(data, "", func(k, s string) string {
+		if st[key] == nil {
+			st[key] = &leaf.Stream{}
+		}
+		data = data.With(field, f.text.Chunk(st[key], data.String(field)))
+		obj = obj.With("data", leaf.Walk(data, "", func(k, s string) string {
 			if k == field {
 				return s
 			}
-			return f.resolveLeaf(s)
+			return f.text.Resolve(s)
 		}))
 		out, err := jsontree.Encode(obj)
 		return out, err == nil
 	}
 	if d, ok := endOf[typ]; ok && data != nil {
 		key := streamKey(d, data)
-		delete(st.held, key)
-		delete(st.sent, key)
+		delete(st, key)
 	}
-	out, err := jsontree.Encode(walk(obj, "", func(k, s string) string {
+	out, err := jsontree.Encode(leaf.Walk(obj, "", func(k, s string) string {
 		if k == "type" || k == "id" {
 			return s
 		}
-		return f.resolveLeaf(s)
+		return f.text.Resolve(s)
 	}))
 	return out, err == nil
-}
-
-// scanStream resolves a chunk of streamed text. A known value split across
-// chunks is found with the text sent before it as context.
-func (f *Face) scanStream(st *streams, key, chunk string) string {
-	prev := st.sent[key]
-	ctx := prev
-	if len(ctx) > 256 {
-		ctx = ctx[len(ctx)-256:]
-	}
-	masked := []byte(ctx + chunk)
-	for _, m := range standin.FindAll(f.cfg.Store, ctx+chunk) {
-		for i := m.Start; i < m.End; i++ {
-			masked[i] = 0
-		}
-	}
-	for _, h := range f.cfg.Engine.KnownHits(string(masked)) {
-		if h.End > len(ctx) {
-			f.inClear(h.ID, string(h.Type))
-		}
-	}
-	st.sent[key] = prev + chunk
-	if sent := st.sent[key]; len(sent) > 4096 {
-		kept := sent[len(sent)-512:]
-		// A URL that began before what is kept and still goes on stays a
-		// URL, toward a host that is no longer known: no value is bound
-		// to that one, so its markers stay markers.
-		if us := urlSpans(sent); len(us) > 0 && us[len(us)-1].end == len(sent) && us[len(us)-1].start < len(sent)-len(kept) {
-			kept = "cut://-/" + kept
-		}
-		st.sent[key] = kept
-	}
-	return f.resolveAfter(prev, chunk)
-}
-
-// maxHeldURL is how much of an unfinished URL a stream holds back.
-const maxHeldURL = 4096
-
-// holdURL returns how much of text, which follows before in a stream, can
-// be sent now. A marker inside a URL is shown as its value only toward the
-// host it is bound to, and in scheme://user:password@host the host comes
-// last: while the URL may still go on, its markers are held back. Past
-// maxHeldURL they are sent as they are, markers.
-func (f *Face) holdURL(before, text string) int {
-	full := before + text
-	urls := urlSpans(full)
-	if len(urls) == 0 || urls[len(urls)-1].end != len(full) {
-		return len(text)
-	}
-	for _, m := range standin.FindAll(f.cfg.Store, text) {
-		if s := len(before) + m.Start; s >= urls[len(urls)-1].start && len(text)-m.Start <= maxHeldURL {
-			return m.Start
-		}
-	}
-	return len(text)
 }
 
 func (f *Face) refuse(w http.ResponseWriter, status int, reason string, r *http.Request) {
@@ -712,36 +481,6 @@ func (f *Face) refuse(w http.ResponseWriter, status int, reason string, r *http.
 	w.WriteHeader(status)
 	b, _ := json.Marshal(map[string]any{"_tag": "RedactionProxy", "message": "redaction proxy: " + reason})
 	w.Write(b)
-}
-
-// echoTable maps leaves sent to the TUI back to their marker form.
-type echoTable struct {
-	mu    sync.Mutex
-	m     map[string]string
-	order []string
-	max   int
-}
-
-func newEcho(max int) *echoTable { return &echoTable{m: map[string]string{}, max: max} }
-
-func (e *echoTable) put(resolved, orig string) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if _, ok := e.m[resolved]; !ok {
-		e.order = append(e.order, resolved)
-		if len(e.order) > e.max {
-			delete(e.m, e.order[0])
-			e.order = e.order[1:]
-		}
-	}
-	e.m[resolved] = orig
-}
-
-func (e *echoTable) get(s string) (string, bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	o, ok := e.m[s]
-	return o, ok
 }
 
 func ordinal(data jsontree.Object) string {

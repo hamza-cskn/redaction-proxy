@@ -1,4 +1,4 @@
-package uiface
+package leaf
 
 import (
 	"strings"
@@ -7,16 +7,17 @@ import (
 )
 
 const (
-	markerHead = "__redacted_"
+	// MarkerHead is how every marker begins.
+	MarkerHead = "__redacted_"
 	maxType    = 20
 	// maxMarker bounds the tail held back from a stream: the longest a
 	// marker can be.
-	maxMarker = len(markerHead) + maxType + 1 + 32 + 2
+	maxMarker = len(MarkerHead) + maxType + 1 + 32 + 2
 )
 
-// holdFrom returns where s's tail could still grow into a marker; the text
+// HoldFrom returns where s's tail could still grow into a marker; the text
 // before it can be sent. A complete marker is not held.
-func holdFrom(s string) int {
+func HoldFrom(s string) int {
 	whole := marker.FindAll(s)
 	inside := func(i int) bool {
 		for _, m := range whole {
@@ -37,13 +38,13 @@ func holdFrom(s string) int {
 // markerPrefix reports whether t is a proper prefix of a marker:
 // __redacted_<type>_<32 hex>__.
 func markerPrefix(t string) bool {
-	if len(t) <= len(markerHead) {
-		return strings.HasPrefix(markerHead, t)
+	if len(t) <= len(MarkerHead) {
+		return strings.HasPrefix(MarkerHead, t)
 	}
-	if !strings.HasPrefix(t, markerHead) {
+	if !strings.HasPrefix(t, MarkerHead) {
 		return false
 	}
-	rest := t[len(markerHead):]
+	rest := t[len(MarkerHead):]
 	j := 0
 	for j < len(rest) && (rest[j] >= 'a' && rest[j] <= 'z' || rest[j] >= '0' && rest[j] <= '9') {
 		j++
