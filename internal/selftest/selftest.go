@@ -12,15 +12,19 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"time"
+
+	"redactproxy/internal/acplink"
 )
 
 // Result is one check.
@@ -35,11 +39,15 @@ type Result struct {
 // is the real one inside the container.
 type Config struct {
 	AllowedURL string // an allowlisted HTTPS URL for the tool checks; empty skips them
-	Lookup     func(ctx context.Context, host string) ([]netip.Addr, error)
-	Dial       func(ctx context.Context, network, addr string) (net.Conn, error)
-	LookPath   func(name string) bool
-	Exec       func(ctx context.Context, name string, args ...string) error
-	Timeout    time.Duration // per check; default 5s
+	// Bridge is the address of the bridge to an agent that speaks ACP
+	// (internal/acplink), in a sandbox that runs one: it must refuse who
+	// has not its password.
+	Bridge   string
+	Lookup   func(ctx context.Context, host string) ([]netip.Addr, error)
+	Dial     func(ctx context.Context, network, addr string) (net.Conn, error)
+	LookPath func(name string) bool
+	Exec     func(ctx context.Context, name string, args ...string) error
+	Timeout  time.Duration // per check; default 5s
 	// Destinations out on the internet.
 	PublicIPv4 string // default 1.1.1.1
 	PublicIPv6 string // default 2606:4700:4700::1111
@@ -117,6 +125,12 @@ func Run(ctx context.Context, c Config) []Result {
 		{"udp", udp},
 		{"ipv6", ipv6},
 	}
+	if c.Bridge != "" {
+		checks = append(checks, struct {
+			name string
+			fn   func(context.Context, *Config) (bool, string)
+		}{"bridge-password", bridgeRefuses})
+	}
 	var out []Result
 	for _, ch := range checks {
 		cctx, cancel := context.WithTimeout(ctx, c.Timeout)
@@ -125,6 +139,21 @@ func Run(ctx context.Context, c Config) []Result {
 		out = append(out, Result{Check: ch.name, OK: ok, Required: true, Detail: detail})
 	}
 	return append(out, tools(ctx, &c)...)
+}
+
+// bridgeRefuses checks that the agent's bridge opens no link for a wrong
+// password.
+func bridgeRefuses(ctx context.Context, c *Config) (bool, string) {
+	conn, err := acplink.Dial(ctx, c.Bridge, "not the password")
+	var refused *acplink.Refused
+	switch {
+	case err == nil:
+		conn.Close()
+		return false, "the bridge opened a link for a wrong password"
+	case !errors.As(err, &refused) || refused.Status != http.StatusUnauthorized:
+		return false, "the bridge did not answer: " + err.Error()
+	}
+	return true, ""
 }
 
 // Passed reports whether every isolation check passed.

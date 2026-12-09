@@ -8,9 +8,11 @@
 package launch
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -18,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"redactproxy/internal/acplink"
 	"redactproxy/internal/gitexec"
 )
 
@@ -26,7 +29,8 @@ type Project struct {
 	Name         string // the Compose project
 	ContainerID  string // launcher-assigned (D-57, D-76)
 	ProxyImage   string
-	SandboxImage string            // OpenCode, with the proxy CA installed (§12)
+	SandboxImage string            // the agent's image, with the proxy CA installed (§12)
+	Agent        string            // a name of agents; "": opencode
 	StateDir     string            // host directory for the store and the CA
 	UID, GID     int               // the launcher's user: the proxy and the sandbox run as it
 	PolicyFile   string            // host path of the gateway policy (JSON)
@@ -34,10 +38,12 @@ type Project struct {
 	Files        map[string]string // sandbox path → scrubbed copy of a credential file (§9, D-78)
 	SandboxEnv   []string          // the sandbox's scrubbed environment, NAME=value
 	ClaudeToken  string            // the marker of the Claude subscription token, if any
-	HostPort     int               // published on the host's loopback: console and UI face
+	AnthropicKey string            // the marker of the Anthropic API key, if any
+	HostPort     int               // published on the host's loopback: console, and UI face or ACP face
 	OpenCode     string            // OpenCode's configuration (JSON), see OpenCodeConfig
-	// SandboxPassword guards the sandbox's OpenCode server. The sandbox's
-	// own tools can read it; no invariant rests on it (brief §8).
+	// SandboxPassword guards the sandbox's server: OpenCode's, or the
+	// bridge to the agent. The sandbox's own tools can read it; no
+	// invariant rests on it (brief §8).
 	SandboxPassword string
 	// VendorUpstreams: vendor ID → base URL in place of the built-in one
 	// (tests).
@@ -94,6 +100,7 @@ const (
 	ConsoleTokenEnv = "REDACTPROXY_CONSOLE_TOKEN"
 	VendorKeysEnv   = "REDACTPROXY_VENDOR_KEYS"
 	UIPasswordEnv   = "REDACTPROXY_UI_PASSWORD"
+	ACPPasswordEnv  = "REDACTPROXY_ACP_PASSWORD"
 	SandboxPassEnv  = "REDACTPROXY_SANDBOX_PASSWORD"
 )
 
@@ -176,7 +183,7 @@ var reservedEnv = []string{"HOME", "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWOR
 	"OPENCODE_CONFIG_DIR", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_DISABLE_FREE_MODELS",
 	"OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_PROJECT_CONFIG", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
 	"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY",
-	"DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER", "SSH_AUTH_SOCK", gitexec.URLEnv, gitexec.WorkTreeEnv}
+	"DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER", "SSH_AUTH_SOCK", gitexec.URLEnv, gitexec.WorkTreeEnv, acplink.PasswordEnv}
 
 // Compose returns the Compose file (JSON) for the project.
 func (p Project) Compose() ([]byte, error) {
@@ -184,6 +191,14 @@ func (p Project) Compose() ([]byte, error) {
 		return nil, err
 	}
 	label := map[string]string{"redactproxy.container-id": p.ContainerID}
+	a := agents[cmp.Or(p.Agent, "opencode")]
+	// The face on the host listener, with a password of its own: the UI
+	// face in front of OpenCode's server, or the ACP face in front of the
+	// agent's bridge.
+	face, faceEnv, faceFlag := "ui_password", UIPasswordEnv, fmt.Sprintf("-sandbox-url=http://sandbox:%d", sandboxPort)
+	if a.acp {
+		face, faceEnv, faceFlag = "acp_password", ACPPasswordEnv, fmt.Sprintf("-acp-bridge=sandbox:%d", sandboxPort)
+	}
 	// The proxy's endpoints the sandbox reaches at ServiceAddr.
 	ports := fmt.Sprintf("-port=%d", llmPort)
 	if p.Git {
@@ -200,12 +215,12 @@ func (p Project) Compose() ([]byte, error) {
 			"-policy-file=" + policyMount, "-store=" + stateMount + "/store.bin", "-ca-file=" + stateMount + "/ca.bin",
 			"-store-key-file=/run/secrets/store_key", "-console-token-file=/run/secrets/console_token",
 			"-container-id=" + p.ContainerID, "-vendor-keys-file=/run/secrets/vendor_keys",
-			"-ui-password-file=/run/secrets/ui_password", "-sandbox-password-file=/run/secrets/sandbox_password",
-			fmt.Sprintf("-sandbox-url=http://sandbox:%d", openCodePort), "-host-workspace=" + p.Workspace,
+			"-" + strings.ReplaceAll(face, "_", "-") + "-file=/run/secrets/" + face, "-sandbox-password-file=/run/secrets/sandbox_password",
+			faceFlag, "-host-workspace=" + p.Workspace,
 			"-workspace-real=" + realMount, "-projection=" + projMount,
 		},
 		Networks: []string{"sandbox", "default"},
-		// The UI face and the console, on the host's loopback only.
+		// The UI face or the ACP face, and the console, on the host's loopback only.
 		Ports: []port{{Target: hostPort, Published: strconv.Itoa(p.HostPort), HostIP: "127.0.0.1", Protocol: "tcp"}},
 		// The proxy is no router: nothing of the sandbox's passes through it
 		// unseen, even if the rules are gone.
@@ -227,7 +242,7 @@ func (p Project) Compose() ([]byte, error) {
 		},
 		// Readable by all: the health check runs as root without DAC_OVERRIDE.
 		Tmpfs:   []string{fmt.Sprintf("%s:uid=%d,gid=%d,mode=0755", path.Dir(readyFile), p.UID, p.GID)},
-		Secrets: []secretRef{{"store_key", "store_key"}, {"console_token", "console_token"}, {"vendor_keys", "vendor_keys"}, {"ui_password", "ui_password"}, {"sandbox_password", "sandbox_password"}},
+		Secrets: []secretRef{{"store_key", "store_key"}, {"console_token", "console_token"}, {"vendor_keys", "vendor_keys"}, {face, face}, {"sandbox_password", "sandbox_password"}},
 		Healthcheck: &healthcheck{
 			Test:     []string{"CMD", "/usr/local/bin/redactproxy", "health", readyFile},
 			Interval: "1s", Timeout: "5s", Retries: 600,
@@ -235,7 +250,7 @@ func (p Project) Compose() ([]byte, error) {
 		Labels: label,
 	}
 	secrets := map[string]secret{"store_key": {Environment: StoreKeyEnv}, "console_token": {Environment: ConsoleTokenEnv},
-		"vendor_keys": {Environment: VendorKeysEnv}, "ui_password": {Environment: UIPasswordEnv}, "sandbox_password": {Environment: SandboxPassEnv}}
+		"vendor_keys": {Environment: VendorKeysEnv}, face: {Environment: faceEnv}, "sandbox_password": {Environment: SandboxPassEnv}}
 	for _, id := range sortedIDs(p.VendorUpstreams) {
 		proxy.Command = append(proxy.Command, "-vendor-upstream="+id+"="+p.VendorUpstreams[id])
 	}
@@ -257,18 +272,10 @@ func (p Project) Compose() ([]byte, error) {
 	}
 
 	env := map[string]string{
-		"HOME":                    sandboxHome,
-		"OPENCODE_CONFIG_CONTENT": p.OpenCode,
-		"OPENCODE_PASSWORD":       p.SandboxPassword,
-		// OpenCode's own calls out: none (§8 of the brief).
-		"OPENCODE_DISABLE_AUTOUPDATE":     "1",
-		"OPENCODE_DISABLE_MODELS_FETCH":   "1",
-		"OPENCODE_DISABLE_FREE_MODELS":    "1",
-		"OPENCODE_DISABLE_CLAUDE_CODE":    "1",
-		"OPENCODE_DISABLE_PROJECT_CONFIG": "1",
-		// The sandbox's Claude Code (the Claude Agent provider): the model
-		// call only, through the vendor face; no telemetry, error
-		// reports, update checks or account lookups.
+		"HOME": sandboxHome,
+		// The sandbox's Claude Code (the agent, or OpenCode's Claude Agent
+		// provider): the model call only, through the vendor face; no
+		// telemetry, error reports, update checks or account lookups.
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 		"DISABLE_TELEMETRY":                        "1",
 		"DISABLE_ERROR_REPORTING":                  "1",
@@ -281,6 +288,9 @@ func (p Project) Compose() ([]byte, error) {
 		k, v, _ := strings.Cut(kv, "=")
 		env[k] = v
 	}
+	// The agent's own, last: the user's environment doesn't stand in
+	// front of its key's marker or the model's address.
+	maps.Copy(env, a.env(p))
 	if p.Git {
 		proxy.Command = append(proxy.Command, fmt.Sprintf("-git-listen=:%d", gitPort), "-git-worktree="+workspaceDir,
 			"-git-user-name="+p.GitUserName, "-git-user-email="+p.GitUserEmail)
@@ -382,6 +392,9 @@ func (p Project) Compose() ([]byte, error) {
 func (p Project) check() error {
 	if !idRE.MatchString(p.ContainerID) || !idRE.MatchString(p.Name) {
 		return errors.New("launch: invalid container ID or project name")
+	}
+	if _, ok := agents[cmp.Or(p.Agent, "opencode")]; !ok {
+		return fmt.Errorf("launch: no agent %q", p.Agent)
 	}
 	if p.ProxyImage == "" || p.SandboxImage == "" {
 		return errors.New("launch: both images are required")

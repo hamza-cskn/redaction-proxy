@@ -32,6 +32,7 @@ type Saved struct {
 	DeclaredFile      string            `json:"declared_file,omitempty"`
 	DeclaredDomains   string            `json:"declared_domains,omitempty"`
 	AllowedURL        string            `json:"allowed_url,omitempty"`
+	Agent             string            `json:"agent,omitempty"`
 	// Files: host path of a credential file → what the user answered when
 	// the launcher offered it.
 	Files map[string]Answer `json:"files,omitempty"`
@@ -63,7 +64,13 @@ func remember(cfg *Config) (Saved, error) {
 	if err != nil {
 		return s, err
 	}
+	// Another agent has another base image: the one named for the agent
+	// before says nothing about it.
+	if cfg.Given["agent"] && cfg.Agent != s.Agent {
+		s.SandboxBase = ""
+	}
 	for flag, v := range map[string][2]*string{
+		"agent":       {&cfg.Agent, &s.Agent},
 		"policy-file": {&cfg.PolicyFile, &s.PolicyFile}, "proxy-image": {&cfg.ProxyImage, &s.ProxyImage},
 		"sandbox-base": {&cfg.SandboxBase, &s.SandboxBase}, "sandbox-dockerfile": {&cfg.SandboxDockerfile, &s.SandboxDockerfile},
 		"env-file": {&cfg.EnvFile, &s.EnvFile}, "ssh-known-hosts": {&cfg.SSHKnownHosts, &s.SSHKnownHosts},

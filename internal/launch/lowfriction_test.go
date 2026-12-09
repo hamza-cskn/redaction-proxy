@@ -320,8 +320,8 @@ func TestKubeCurrentContext(t *testing.T) {
 // fakeDocker answers the launcher's docker commands as a working Docker
 // would, and keeps them.
 type fakeDocker struct {
-	cmds       []string
-	dockerfile string
+	cmds                   []string
+	dockerfile, entrypoint string
 }
 
 func (f *fakeDocker) run(_ context.Context, _ io.Reader, _ []string, name string, args ...string) ([]byte, error) {
@@ -329,6 +329,8 @@ func (f *fakeDocker) run(_ context.Context, _ io.Reader, _ []string, name string
 	if slices.Contains(args, "build") {
 		b, _ := os.ReadFile(filepath.Join(args[len(args)-1], "Dockerfile"))
 		f.dockerfile = string(b)
+		b, _ = os.ReadFile(filepath.Join(args[len(args)-1], "entrypoint.sh"))
+		f.entrypoint = string(b)
 	}
 	if slices.Contains(args, "selftest") {
 		return []byte(`{"check":"dns-synthetic","ok":true,"required":true}`), nil
