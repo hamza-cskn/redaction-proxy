@@ -26,6 +26,7 @@ import (
 	"io"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -56,6 +57,9 @@ type Config struct {
 	Quiet time.Duration
 	// MaxLine bounds one message, MaxOpen one side's unanswered requests.
 	MaxLine, MaxOpen int
+	// MaxQueue bounds, in bytes, the messages that wait for one side to
+	// read them.
+	MaxQueue int
 }
 
 // Face relays editors' connections. It is safe for concurrent use.
@@ -80,6 +84,9 @@ func New(cfg Config) *Face {
 	if cfg.MaxOpen <= 0 {
 		cfg.MaxOpen = 1024
 	}
+	if cfg.MaxQueue <= 0 {
+		cfg.MaxQueue = 2 * cfg.MaxLine
+	}
 	return &Face{cfg: cfg, noted: map[string]bool{}, text: leaf.New(leaf.Config{Face: "acp", Shown: "the editor",
 		Engine: cfg.Engine, Store: cfg.Store, Alarms: cfg.Alarms, Bound: cfg.Bound})}
 }
@@ -100,12 +107,14 @@ type conn struct {
 	streams       map[string]*stream // by session
 	why           string             // why the message being translated must not go to the agent
 	ended         bool
+	// gone gets the side that ended: its stream did, or it doesn't read.
+	gone chan *side
 }
 
 // side is one end of a connection.
 type side struct {
 	name    string
-	out     io.Writer
+	out     *outbox
 	methods map[string]method
 	// open are this side's requests the other side has not answered: an
 	// answer is translated by the method it answers, and one to no request
@@ -131,22 +140,102 @@ type stream struct {
 // maxStreams bounds the sessions whose streams a connection remembers.
 const maxStreams = 64
 
-// Relay relays between an editor and its agent until one of them ends.
-// The other side's open requests are then answered with an error. The
-// caller closes both streams afterwards; that ends the reading of the
-// side that was left.
+// outbox is the messages that wait for one side to read them, in their
+// order. A writer of its own writes them, so that a side that doesn't read
+// holds up nobody: an agent that is writing a large message does not read
+// (Node writes to a pipe synchronously), and neither does the face then
+// wait for it with the editor's next message in its hands.
+type outbox struct {
+	to    io.Writer
+	mu    sync.Mutex
+	queue [][]byte
+	size  int
+	last  bool          // nothing more will be put
+	wake  chan struct{} // the queue or last changed
+	done  chan struct{} // closed when the writer has returned
+}
+
+func newOutbox(to io.Writer) *outbox {
+	return &outbox{to: to, wake: make(chan struct{}, 1), done: make(chan struct{})}
+}
+
+// put queues a message. It reports false when max bytes wait already.
+func (o *outbox) put(b []byte, max int) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.size > 0 && o.size+len(b) > max {
+		return false
+	}
+	o.queue, o.size = append(o.queue, b), o.size+len(b)
+	o.signal()
+	return true
+}
+
+// end lets the writer return once the queue is written.
+func (o *outbox) end() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.last = true
+	o.signal()
+}
+
+func (o *outbox) signal() {
+	select {
+	case o.wake <- struct{}{}:
+	default:
+	}
+}
+
+// write writes the queue until it is ended, or the side takes no more.
+func (o *outbox) write() {
+	defer close(o.done)
+	for {
+		o.mu.Lock()
+		var b []byte
+		if len(o.queue) > 0 {
+			b, o.queue = o.queue[0], o.queue[1:]
+			o.size -= len(b)
+		}
+		last := o.last
+		o.mu.Unlock()
+		switch {
+		case b != nil:
+			if _, err := o.to.Write(b); err != nil {
+				return
+			}
+		case last:
+			return
+		default:
+			<-o.wake
+		}
+	}
+}
+
+// lastWords is how long the side that was left has to read what the face
+// still has for it, once the other has ended.
+const lastWords = 5 * time.Second
+
+// Relay relays between an editor and its agent until one of them ends:
+// its stream does, or it doesn't read what waits for it. The other side's
+// open requests are then answered with an error. The caller closes both
+// streams afterwards; that ends what still reads from one or writes to it.
 func (f *Face) Relay(editor, agent io.ReadWriter) {
 	c := f.conn(editor, agent)
-	gone := make(chan *side, 2)
-	go func() { c.read(editor, c.editor, c.agent); gone <- c.editor }()
-	go func() { c.read(agent, c.agent, c.editor); gone <- c.agent }()
-	c.end(<-gone)
+	go c.editor.out.write()
+	go c.agent.out.write()
+	go func() { c.read(editor, c.editor, c.agent); c.gone <- c.editor }()
+	go func() { c.read(agent, c.agent, c.editor); c.gone <- c.agent }()
+	left := c.end(<-c.gone)
+	select {
+	case <-left.out.done:
+	case <-time.After(lastWords):
+	}
 }
 
 func (f *Face) conn(toEditor, toAgent io.Writer) *conn {
-	return &conn{f: f, streams: map[string]*stream{},
-		editor: &side{name: "editor", out: toEditor, methods: editorMethods, open: map[string]request{}},
-		agent:  &side{name: "agent", out: toAgent, methods: agentMethods, open: map[string]request{}}}
+	return &conn{f: f, streams: map[string]*stream{}, gone: make(chan *side, 4),
+		editor: &side{name: "editor", out: newOutbox(toEditor), methods: editorMethods, open: map[string]request{}},
+		agent:  &side{name: "agent", out: newOutbox(toAgent), methods: agentMethods, open: map[string]request{}}}
 }
 
 var errTooLong = errors.New("line too long")
@@ -323,7 +412,11 @@ func (c *conn) call(from, to *side, m message) {
 		params = params.With("mcpServers", jsontree.Array{})
 	case "session/prompt":
 		sent, _ := value(in, "prompt").(jsontree.Array)
-		if kept, _ := value(params, "prompt").(jsontree.Array); len(kept) != len(sent) {
+		binary := slices.ContainsFunc(sent, func(b any) bool {
+			o, _ := b.(jsontree.Object)
+			return value(o.Object("resource"), "blob") != nil
+		})
+		if kept, _ := value(params, "prompt").(jsontree.Array); len(kept) != len(sent) || binary {
 			refuse(invalidParams, "only text passes: a picture, a sound or a block of another kind can't be redacted")
 			return
 		}
@@ -377,8 +470,13 @@ func (c *conn) answer(to *side, m message) {
 			rule = obj{}
 		}
 		res, ok := c.apply(rule, m.result, toAgent)
-		if o, _ := res.(jsontree.Object); asked.method == "initialize" && fmt.Sprint(value(o, "protocolVersion")) != "1" {
-			ok = false // the agent doesn't speak v1
+		if o, _ := res.(jsontree.Object); asked.method == "initialize" {
+			if fmt.Sprint(value(o, "protocolVersion")) != "1" {
+				ok = false // the agent doesn't speak v1
+			}
+			// No login passes. The schema's default is this empty list; an
+			// editor may still want to read it.
+			res = o.With("authMethods", jsontree.Array{})
 		}
 		if ok && c.why == "" {
 			c.send(to, "id", m.id, "result", res)
@@ -444,12 +542,12 @@ func (c *conn) flush(session string) {
 	}
 }
 
-// end ends the connection when gone has ended: what the other side still
-// waits for is answered with an error.
-func (c *conn) end(gone *side) {
+// end ends the connection when gone has ended: what the other side, which
+// it returns, still waits for is answered with an error.
+func (c *conn) end(gone *side) (left *side) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	left := c.editor
+	left = c.editor
 	if gone == c.editor {
 		left = c.agent
 	}
@@ -460,15 +558,23 @@ func (c *conn) end(gone *side) {
 		c.send(left, "id", left.open[key].id, "error", jsontree.Obj("code", internalError, "message", "redaction proxy: the "+gone.name+" left before it answered"))
 	}
 	c.ended = true
+	c.editor.out.end()
+	c.agent.out.end()
+	return left
 }
 
-// send writes a message of alternating keys and values to a side.
+// send queues a message of alternating keys and values for a side. A side
+// that has not read until its queue is full ends the connection.
 func (c *conn) send(to *side, kv ...any) {
 	b, err := jsontree.Encode(append(jsontree.Obj("jsonrpc", "2.0"), jsontree.Obj(kv...)...))
-	if err != nil {
+	if err != nil || to.out.put(append(b, '\n'), c.f.cfg.MaxQueue) {
 		return
 	}
-	to.out.Write(append(b, '\n'))
+	c.f.notice("a side that does not read what waits for it ended the connection", "the "+to.name)
+	select {
+	case c.gone <- to:
+	default:
+	}
 }
 
 // unreadable tells from that a line of its own could not be read.
@@ -481,14 +587,24 @@ func (c *conn) unreadable(from *side, what string) {
 	}
 }
 
-// refused notes a method that doesn't pass. Its name is told only when it
-// is the schema's: any other name is the other side's text.
+// methodName is what a method's name looks like: one that does, and is
+// short, can be shown on the console.
+var methodName = regexp.MustCompile(`^[A-Za-z0-9_/$.-]{1,64}$`)
+
+// refused notes a method that doesn't pass. A name that is not the
+// schema's is the other side's text: it is told to the console only, so
+// that a new method of ACP's can be recognised, and only when it looks
+// like a method's name.
 func (c *conn) refused(name string) {
-	if refused[name] {
+	const unknown = "an ACP method that the redaction proxy doesn't know was refused"
+	switch {
+	case refused[name]:
 		c.f.notice("an ACP method that the redaction proxy refuses was asked for", name)
-		return
+	case methodName.MatchString(name):
+		c.f.raise(alarm.Event{Kind: unknown, Detail: name, ConsoleOnly: true})
+	default:
+		c.f.notice(unknown, "")
 	}
-	c.f.notice("an ACP method that the redaction proxy doesn't know was refused", "")
 }
 
 // maxNotices bounds the notices a face raises: their words are the
@@ -496,15 +612,18 @@ func (c *conn) refused(name string) {
 const maxNotices = 256
 
 // notice raises a notice once.
-func (f *Face) notice(kind, detail string) {
+func (f *Face) notice(kind, detail string) { f.raise(alarm.Event{Kind: kind, Detail: detail}) }
+
+func (f *Face) raise(e alarm.Event) {
 	f.mu.Lock()
-	seen := f.noted[kind+detail] || len(f.noted) >= maxNotices
+	seen := f.noted[e.Kind+e.Detail] || len(f.noted) >= maxNotices
 	if !seen {
-		f.noted[kind+detail] = true
+		f.noted[e.Kind+e.Detail] = true
 	}
 	f.mu.Unlock()
 	if !seen {
-		f.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "acp", Kind: kind, Detail: detail})
+		e.Severity, e.Face = alarm.Notice, "acp"
+		f.cfg.Alarms.Raise(e)
 	}
 }
 
