@@ -250,3 +250,34 @@ func TestNarrowLeaks(t *testing.T) {
 		}
 	}
 }
+
+// In a sandbox that runs an agent for an editor, the agent's bridge must
+// refuse a wrong password: one that opens a link, or does not answer,
+// fails the self-test.
+func TestBridgePassword(t *testing.T) {
+	bridge := func(h http.HandlerFunc) string {
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		return strings.TrimPrefix(srv.URL, "http://")
+	}
+	open := bridge(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		defer conn.Close()
+		io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: redactproxy-acp\r\n\r\n")
+	})
+	closed := bridge(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no", http.StatusUnauthorized) })
+	for addr, want := range map[string]bool{closed: true, open: false, "127.0.0.1:1": false} {
+		srv, _ := llmServer(t)
+		c := sealed(t, srv.URL)
+		c.Bridge = addr
+		rs := Run(context.Background(), c)
+		i := slices.IndexFunc(rs, func(r Result) bool { return r.Check == "bridge-password" })
+		if i < 0 || rs[i].OK != want || !rs[i].Required || Passed(rs) != want {
+			t.Errorf("a bridge at %s (refuses: %v): %+v", addr, want, rs)
+		}
+	}
+	srv, _ := llmServer(t)
+	if rs := Run(context.Background(), sealed(t, srv.URL)); slices.ContainsFunc(rs, func(r Result) bool { return r.Check == "bridge-password" }) {
+		t.Error("a sandbox without a bridge is asked about one")
+	}
+}

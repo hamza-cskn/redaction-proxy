@@ -55,6 +55,11 @@ func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(log, os.Args[1:]); errors.Is(err, flag.ErrHelp) {
 		return // a command's -h: parseFlags has printed its flags
+	} else if err != nil && os.Args[1] == "acp" {
+		// An editor started this and shows its standard error: the reason
+		// in plain words.
+		fmt.Fprintln(os.Stderr, "redactproxy acp:", err)
+		os.Exit(1)
 	} else if err != nil {
 		log.Error("redactproxy failed", "err", err)
 		os.Exit(1)
@@ -66,6 +71,7 @@ const usage = `redactproxy runs OpenCode in a sandbox that holds markers in plac
 usage: redactproxy <command> [flags]
 
   launch      start the sandbox for the project in this directory, and stay as its console
+  acp         what an editor starts as its agent: the link to the project's running sandbox (docs/acp.md)
   reset       remove a project's sandbox, its volumes and its state
   discover    list the secret values launch would find in a workspace, never the values
   approvals   list or decide the waiting approvals of a sandbox that is stopped
@@ -117,6 +123,12 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "launch" {
 		return launchCmd(args[1:])
+	}
+	if len(args) > 0 && args[0] == "acp" {
+		return acpCmd(args[1:])
+	}
+	if len(args) > 0 && args[0] == "acp-bridge" {
+		return acpBridgeCmd(args[1:])
 	}
 	if len(args) > 0 && args[0] == "reset" {
 		return resetCmd(args[1:])
@@ -214,8 +226,10 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	consoleFile := fs.String("console-token-file", "", "file holding the console's token (with -host-listen)")
 	uiPwFile := fs.String("ui-password-file", "", "file holding the TUI's password; with -sandbox-url, the host listener serves the UI face")
 	sandboxURL := fs.String("sandbox-url", "", "the sandbox's OpenCode server")
-	sandboxPwFile := fs.String("sandbox-password-file", "", "file holding the sandbox server's password")
-	hostWS := fs.String("host-workspace", "", "the workspace's path on the host, as the TUI names it")
+	sandboxPwFile := fs.String("sandbox-password-file", "", "file holding the password of the sandbox's server, or of its bridge")
+	hostWS := fs.String("host-workspace", "", "the workspace's path on the host, as the TUI or the editor names it")
+	acpBridge := fs.String("acp-bridge", "", "the address of the agent's bridge in the sandbox; with it, the host listener serves the ACP face")
+	acpPwFile := fs.String("acp-password-file", "", "file holding the password of the host's redactproxy acp (with -acp-bridge)")
 	realDir := fs.String("workspace-real", "", "the real workspace; with -projection, the filesystem face projects it")
 	projDir := fs.String("projection", "", "the projection the sandbox mounts")
 	gitListen := fs.String("git-listen", "", "address of the git endpoint for the sandbox's git shim; empty disables it (needs -workspace-real)")
@@ -293,6 +307,15 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			return app.Config{}, addrs{}, err
 		}
 		if cfg.UI.SandboxPassword, err = readSecret(*sandboxPwFile, "sandbox-password-file"); err != nil {
+			return app.Config{}, addrs{}, err
+		}
+	}
+	if *acpBridge != "" {
+		cfg.ACP = &app.ACPConfig{Bridge: *acpBridge, HostWorkspace: *hostWS}
+		if cfg.ACP.Password, err = readSecret(*acpPwFile, "acp-password-file"); err != nil {
+			return app.Config{}, addrs{}, err
+		}
+		if cfg.ACP.BridgePassword, err = readSecret(*sandboxPwFile, "sandbox-password-file"); err != nil {
 			return app.Config{}, addrs{}, err
 		}
 	}
@@ -503,10 +526,11 @@ func selftestCmd(args []string, getenv func(string) string, out io.Writer,
 	fs := flag.NewFlagSet("selftest", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	allowed := fs.String("allowed-url", "", "an allowlisted HTTPS URL, to check which tools trust the proxy CA")
+	bridge := fs.String("bridge", "", "the address of the agent's bridge, to check that it refuses a wrong password")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	rs := run(context.Background(), selftest.Config{AllowedURL: *allowed})
+	rs := run(context.Background(), selftest.Config{AllowedURL: *allowed, Bridge: *bridge})
 	enc := json.NewEncoder(out)
 	for _, r := range rs {
 		enc.Encode(r)

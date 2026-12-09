@@ -10,21 +10,24 @@ import (
 
 // completionFlags are the flags of each subcommand, and under "" those of
 // the proxy itself (no subcommand). launch, reset, approvals, discover and
-// completion are what a user types; the others run in the containers.
+// completion are what a user types, acp what an editor starts; the others
+// run in the containers.
 var completionFlags = map[string]string{
 	"": "-listen -dns-listen -gateway-listen -policy-file -ca-file -ca-cert-out -vendor-keys-file -vendor-upstream " +
 		"-store -store-key-file -container-id -declared-file -declared-domains -ssh-agent-socket -ssh-key-file " +
 		"-debug-vendor -ready-file -upstream-ca-file -host-listen -console-token-file -ui-password-file " +
-		"-sandbox-url -sandbox-password-file -host-workspace -workspace-real -projection -kube-api-host " +
+		"-sandbox-url -sandbox-password-file -host-workspace -acp-bridge -acp-password-file -workspace-real -projection -kube-api-host " +
 		"-git-listen -git-worktree -git-user-name -git-user-email -git-known-hosts",
 	"launch": "-workspace -policy-file -state-dir -proxy-image -sandbox-base -env-file -port -mount -ssh-key " +
 		"-ssh-known-hosts -upstream-ca-file -declared-file -allowed-url -env -declared-domains -kube-context " +
-		"-sandbox-dockerfile -forget",
+		"-sandbox-dockerfile -forget -agent",
+	"acp":        "-workspace -state-dir",
+	"acp-bridge": "-listen -one",
 	"reset":      "-workspace -state-dir",
 	"approvals":  "-store -store-key-file -container-id",
 	"discover":   "-workspace -kube-context -out",
 	"completion": "",
-	"selftest":   "-allowed-url",
+	"selftest":   "-allowed-url -bridge",
 	"firewall":   "-service -port -dns-port -gateway-port -host-port",
 	"routes":     "-proxy",
 	"unpack":     "",
@@ -67,7 +70,7 @@ _redactproxy() {
 	-workspace|-state-dir|-workspace-real|-projection|-host-workspace|-overlay)
 		COMPREPLY=($(compgen -d -- "$cur"))
 		return ;;
-	-policy-file|-env-file|-env-out|-sandbox-dockerfile|-ssh-key|-ssh-key-file|-ssh-known-hosts|-mount|-upstream-ca-file|-declared-file|-store|-store-key-file|-out|-ca-file|-ca-cert-out|-vendor-keys-file|-ready-file|-console-token-file|-ui-password-file|-sandbox-password-file|-manifest|-ssh-agent-socket)
+	-policy-file|-env-file|-env-out|-sandbox-dockerfile|-ssh-key|-ssh-key-file|-ssh-known-hosts|-mount|-upstream-ca-file|-declared-file|-store|-store-key-file|-out|-ca-file|-ca-cert-out|-vendor-keys-file|-ready-file|-console-token-file|-ui-password-file|-acp-password-file|-sandbox-password-file|-manifest|-ssh-agent-socket)
 		COMPREPLY=($(compgen -f -- "$cur"))
 		return ;;
 	esac
