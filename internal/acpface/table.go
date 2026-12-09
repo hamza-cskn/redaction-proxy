@@ -58,7 +58,7 @@ type method struct {
 var (
 	// block is a content block. No image and no audio: they can't be
 	// redacted, and no side is told that the other takes them. A resource
-	// is its text; a binary one (blob) is left without content.
+	// is its text; a prompt with a binary one (blob) is refused (acpface.go).
 	block = oneOf{"type", map[string]obj{
 		"text":          {"type": id, "text": text},
 		"resource_link": {"type": id, "uri": link, "name": text, "title": text, "description": text, "mimeType": id, "size": id},
