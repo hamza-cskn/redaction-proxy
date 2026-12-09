@@ -21,6 +21,15 @@ You still see the real values on your screen, and your files keep them.
 
 ## Quick start
 
+Two other ways in:
+
+- **Let your coding agent do it:** point it at
+  [docs/install-with-an-agent.md](docs/install-with-an-agent.md).
+- **Claude Code from an editor such as Zed:** see [docs/acp.md](docs/acp.md).
+  This path is new and not yet tried with Zed itself.
+
+Otherwise:
+
 You need Docker, Go 1.26 or later, [OpenCode](https://opencode.ai) 2.2.7, and an
 API key for a model.
 
@@ -44,12 +53,6 @@ there, work as you always do.
 
 Keep the first terminal open: it is where the proxy talks to you. Ctrl-C there
 stops everything.
-
-Rather have your coding agent set it up? Point it at
-[docs/install-with-an-agent.md](docs/install-with-an-agent.md).
-
-Using Claude Code from an editor such as Zed instead? See
-[docs/acp.md](docs/acp.md). That path is new and not yet tried with Zed itself.
 
 ## When it needs you
 
