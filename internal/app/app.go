@@ -1,6 +1,6 @@
 // Package app wires the proxy's parts together: the marker store, the
 // detection engine, the alarm bus, the filesystem face (projection), the
-// host-facing listener (console, UI face), the LLM endpoint, the DNS
+// host-facing listener (console, UI face or ACP face), the LLM endpoint, the DNS
 // sinkhole and the gateway. It takes ready listeners, so tests run the
 // whole proxy on ephemeral ports.
 package app
@@ -23,6 +23,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"redactproxy/internal/acpface"
+	"redactproxy/internal/acplink"
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/console"
@@ -93,6 +95,9 @@ type Config struct {
 
 	// UI, if set, is the UI face on Listeners.Host (brief §5.1).
 	UI *UIConfig
+	// ACP, if set, is the ACP face on Listeners.Host: an editor on the host
+	// talks to the agent in the sandbox (internal/acplink).
+	ACP *ACPConfig
 	// ConsoleToken guards the console on Listeners.Host.
 	ConsoleToken string
 	// Alarms, if set, is the bus; Run makes one otherwise.
@@ -110,6 +115,14 @@ type UIConfig struct {
 	HostWorkspace   string
 }
 
+// ACPConfig is what the ACP face needs besides the store and the engine.
+type ACPConfig struct {
+	Bridge         string // the address of the agent's bridge in the sandbox
+	BridgePassword string
+	Password       string // the host's "redactproxy acp"
+	HostWorkspace  string
+}
+
 // Listeners are the sockets the proxy serves. All but LLM are optional.
 type Listeners struct {
 	LLM      net.Listener
@@ -118,7 +131,7 @@ type Listeners struct {
 	Gateway  net.Listener
 	SSHAgent net.Listener // a socket file shared with the sandbox
 	Git      net.Listener // the git shim's endpoint
-	Host     net.Listener // published on the host's loopback: console and UI face
+	Host     net.Listener // published on the host's loopback: console, and UI face or ACP face
 }
 
 // Run serves until ctx is done, then shuts down and writes the store.
@@ -204,6 +217,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		go func() { errc <- names.ServeTCP(ls.DNSTCP) }()
 	}
 	var host, git *http.Server
+	var acp *acplink.Route
 	var gerr error
 	var gw *gateway.Gateway
 	if ls.Gateway != nil {
@@ -253,12 +267,18 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			}
 			mux := http.NewServeMux()
 			mux.Handle(console.Prefix, cons)
+			// A value inside a URL is shown toward a host it is bound to, in
+			// whatever position: the host as bindings hold it.
+			bound := func(id, host string) bool { return st.BoundHost(id, dblogin.NormHost(host)) }
+			if cfg.ACP != nil {
+				face := acpface.New(acpface.Config{Workspace: cfg.ACP.HostWorkspace, Engine: eng, Store: st, Alarms: bus, Bound: bound})
+				acp = acplink.NewRoute(cfg.ACP.Password, cfg.ACP.Bridge, cfg.ACP.BridgePassword, face.Relay, cfg.Log)
+				mux.Handle(acplink.Path, acp)
+			}
 			if cfg.UI != nil {
 				mux.Handle("/", uiface.New(uiface.Config{Sandbox: cfg.UI.Sandbox, SandboxPassword: cfg.UI.SandboxPassword,
 					Password: cfg.UI.Password, HostWorkspace: cfg.UI.HostWorkspace, Engine: eng, Store: st, Alarms: bus,
-					// A value inside a URL is shown toward a host it is bound
-					// to, in whatever position: the host as bindings hold it.
-					Bound: func(id, host string) bool { return st.BoundHost(id, dblogin.NormHost(host)) },
+					Bound: bound,
 					Log:   cfg.Log, Client: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Minute}}}))
 			} else {
 				mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -298,6 +318,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	if host != nil {
 		host.Close() // event streams never go idle
+	}
+	if acp != nil {
+		acp.Close() // an editor's link is no longer the server's to close
 	}
 	if git != nil {
 		git.Shutdown(shutdown) // a running git ends first, and removes its locks
