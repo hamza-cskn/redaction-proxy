@@ -400,11 +400,6 @@ func (f *Face) stream(w http.ResponseWriter, body io.Reader) {
 // streams is one connection's state: its text streams.
 type streams map[string]*leaf.Stream
 
-// What moved to internal/leaf, under the names this package's tests use.
-const maxHeldURL = leaf.MaxHeldURL
-
-var holdFrom = leaf.HoldFrom
-
 // deltaField: the events that stream text, and the field holding it.
 var deltaField = map[string]string{
 	"session.text.delta": "delta", "session.reasoning.delta": "delta", "session.tool.input.delta": "delta",
