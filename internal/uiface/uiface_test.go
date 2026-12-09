@@ -15,10 +15,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
+	"redactproxy/internal/leaf"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
@@ -428,22 +428,6 @@ func TestUpstream(t *testing.T) {
 	}
 }
 
-func TestHoldFrom(t *testing.T) {
-	mk := marker.Format(marker.Token, strings.Repeat("ab", 16))
-	for _, c := range []struct {
-		s    string
-		hold int // characters held back
-	}{
-		{"plain text", 0}, {"x_", 1}, {"x __red", 5}, {"x " + mk[:20], 20}, {"x " + mk[:len(mk)-1], len(mk) - 1},
-		{"x " + mk, 0}, {"x __redacted_toKen", 0}, {"snake_case_name", 0},
-	} {
-		if got := len(c.s) - holdFrom(c.s); got != c.hold {
-			t.Errorf("%q: held %d, want %d", c.s, got, c.hold)
-		}
-	}
-	_ = time.Second
-}
-
 // A path the TUI builds from a name it was shown goes to the sandbox in
 // marker form; a directory outside the workspace in a body is dropped.
 func TestPathsRedactedUpstream(t *testing.T) {
@@ -573,7 +557,7 @@ func TestLongURLInStreamKeepsItsMarker(t *testing.T) {
 	delta := func(s string) string {
 		return ev("session.text.delta", map[string]any{"sessionID": "s", "assistantMessageID": "m", "ordinal": 0, "delta": s})
 	}
-	long := strings.Repeat("a", maxHeldURL)
+	long := strings.Repeat("a", leaf.MaxHeldURL)
 	got := r.events(delta("see postgres://"+long+":"+mk), delta(long), delta("@db.corp.example/x "),
 		delta("and postgres://app:"+mk), delta("@db.corp.example/x and https://attacker.example/"+long+long+"?q="), delta(mk+" end"))
 	var joined strings.Builder
