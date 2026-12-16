@@ -23,7 +23,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 - **İç içe repoda commit kimliği:** commit o reponun kendi `.git/config`'indeki `user.name` / `user.email` ile, yoksa host'unkiyle atılıyor (`76fd0ef`, `docs/git.md`).
 - **`make e2e` ve k3s imajı:** `rancher/k3s:v1.37.2-k3s1` için tek seferlik izinle koşuldu, 18/18 geçti.
 - **k3s'e client sertifikası:** k3s'in 6443'teki listener'ı CA adı göndermiyor; proxy boş listeyi "her issuer" sayıyor, host bağlaması aynı (`ae87686`).
-- **Veritabanı desteğinin kapsamı:** yalnızca sandbox'taki uygulama için, yalnızca login, fazla soyutlama olmadan (`docs/database.md`). Henüz yazılmadı.
+- **Veritabanı desteğinin kapsamı:** yalnızca sandbox'taki uygulama için, yalnızca login, fazla soyutlama olmadan (`docs/database.md`). Postgres, Redis ve MySQL/MariaDB yazıldı; SQL Server ve MongoDB yok.
 - **MCP server'ları:** bizim işimiz değil. Veritabanına sorgu atmak isteyen kullanıcıya kendi MCP server'ı önerilir; yazmıyoruz, yönetmiyoruz.
 - **`47be686` commit mesajı:** o commit `complete`'te yok, konu bu hat için geçersiz.
 
@@ -31,7 +31,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 
 ## 1. Veritabanı sonuçlarını gizlemek
 
-**Şu an:** Yön seçildi, kod yok: proxy yalnızca login'i yapacak, sonrası olduğu gibi geçecek (`docs/database.md`). Bugün login de çalışmıyor, çünkü sandbox'taki parola marker (47-56, 111).
+**Şu an:** Postgres, Redis ve MySQL/MariaDB'de proxy yalnızca login'i yapıyor, sonrası olduğu gibi geçiyor (`docs/database.md`). Satırlar sandbox'a açık geliyor.
 
 **Sorun:** Login çalışınca tablodaki gerçek veri sandbox'a girer; agent ekrana basarsa modele gider. Gizlemek ise sonucu okuyan uygulamayı bozabilir.
 
