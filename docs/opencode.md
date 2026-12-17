@@ -179,6 +179,13 @@ The terminal `launch` runs in. It is quiet until something needs you:
   that stands for a value of the store shows as its stand-in. The log has
   every block, the name hashed. What the self-test dials at the start is
   not printed.
+- **`allow #N`**, **`show #N`**: a blocked stand-in's line says where its
+  value was first found and gives a number, not the real name: `allow #N`
+  allows the real host (with the port, off 80 and 443) as `allow HOST`
+  does, remembered the same way, and `show #N` prints it. A number is
+  given only where `allow` would take the real entry, never for
+  Anthropic's hosts or an address the proxy never connects to. The proxy
+  keeps the last 64; an older number is refused.
 - **`resume`** lifts a freeze, where one is configured.
 - **Desktop notifications** come for each alarm line and each request that
   waits: `notify-send` on Linux, `osascript` on macOS. Without either,
@@ -810,7 +817,10 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Sync** follows inotify on Linux; on Docker Desktop for macOS changes on
   the host side may only be seen by the ten-second poll.
 - **The projection is rebuilt at every launch.** The sandbox's ignored
-  paths (`node_modules`, build output) don't survive a restart. A host
+  paths (`node_modules`, build output) don't survive a restart. A file
+  unchanged since the last launch keeps its projection, unless the
+  dictionary, the detectors or the settings changed since: then every
+  file is redacted again. A host
   that is missing from `allow` needs none: `allow` on the console.
 - **A secret inside a skipped directory** (a key in `node_modules/.env`) is
   never scanned, so it isn't in the dictionary. It doesn't reach the

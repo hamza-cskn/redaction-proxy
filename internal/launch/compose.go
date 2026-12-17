@@ -87,6 +87,7 @@ const (
 	dnsPort      = 5353
 	gatewayPort  = 15001
 	readyFile    = "/run/redactproxy/ready"
+	progressFile = "progress.json"
 	sshDir       = "/run/redactproxy-ssh" // the proxy image makes it writable for the launcher's user
 	sshSocket    = sshDir + "/agent.sock"
 	stateMount   = "/var/lib/redactproxy"
@@ -209,6 +210,8 @@ func (p Project) Compose() ([]byte, error) {
 	proxy := service{
 		Image: p.ProxyImage,
 		// On every address: the firewall rules say who reaches a listener.
+		// The progress file is in the state directory, which the sandbox
+		// has no way to.
 		Command: []string{
 			fmt.Sprintf("-listen=:%d", llmPort), fmt.Sprintf("-dns-listen=:%d", dnsPort), fmt.Sprintf("-gateway-listen=:%d", gatewayPort),
 			fmt.Sprintf("-host-listen=:%d", hostPort), "-ready-file=" + readyFile,
@@ -217,7 +220,7 @@ func (p Project) Compose() ([]byte, error) {
 			"-container-id=" + p.ContainerID, "-vendor-keys-file=/run/secrets/vendor_keys",
 			"-" + strings.ReplaceAll(face, "_", "-") + "-file=/run/secrets/" + face, "-sandbox-password-file=/run/secrets/sandbox_password",
 			faceFlag, "-host-workspace=" + p.Workspace,
-			"-workspace-real=" + realMount, "-projection=" + projMount,
+			"-workspace-real=" + realMount, "-projection=" + projMount, "-progress-file=" + stateMount + "/" + progressFile,
 		},
 		Networks: []string{"sandbox", "default"},
 		// The UI face or the ACP face, and the console, on the host's loopback only.

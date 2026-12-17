@@ -991,3 +991,30 @@ func TestClearValueWrittenIsOneEvent(t *testing.T) {
 		t.Fatalf("notices %+v", n)
 	}
 }
+
+// Initial counts the files it projects: the count skips what the projection
+// skips, and the last report has every listed file done, their bytes added.
+func TestInitialProgress(t *testing.T) {
+	for _, git := range []bool{false, true} {
+		r := newRig(t, git, map[string]string{"main.js": "console.log(1)\n", "src/a.go": "package a\n"})
+		r.writeReal("node_modules/lib/index.js", "module.exports = 1\n") // skipped
+		r.writeReal("notes.txt", "hello\n")                              // untracked, projected
+		var got []Progress
+		r.cfg.Progress = func(p Progress) { got = append(got, p) }
+		r.relaunch(nil)
+		if len(got) < 2 {
+			t.Fatalf("git=%v: reports: %v", git, got)
+		}
+		first, last := got[0], got[len(got)-1]
+		if first.Done != 0 || first.Total != 3 {
+			t.Errorf("git=%v: the first report: %+v", git, first)
+		}
+		want := int64(len("console.log(1)\n") + len("package a\n") + len("hello\n"))
+		if last.Done != last.Total || last.Total != 3 || last.Bytes != want {
+			t.Errorf("git=%v: the last report: %+v, want 3 of 3 and %d bytes", git, last, want)
+		}
+		if last.Total != len(r.p.byReal)+len(r.p.Withheld) {
+			t.Errorf("git=%v: total %d, projected %d, withheld %d", git, last.Total, len(r.p.byReal), len(r.p.Withheld))
+		}
+	}
+}

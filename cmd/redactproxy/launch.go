@@ -85,6 +85,12 @@ func launchFlags(args []string) (launch.Config, error) {
 	return c, nil
 }
 
+// terminal reports whether f is a terminal.
+func terminal(f *os.File) bool {
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
 // launchCmd starts a sandbox and stays in the foreground as its console:
 // alarms and notices are printed here, never in the TUI (brief §5.1).
 // Ctrl-C stops the sandbox.
@@ -102,13 +108,14 @@ func launchCmd(args []string) error {
 		d.Home = home
 		d.Keys = launch.HostKeystore(runtime.GOOS, launch.Exec, filepath.Join(home, ".redactproxy"))
 	}
-	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+	if terminal(os.Stdin) {
 		d.Confirm = func(question string) bool {
 			fmt.Print(question)
 			line, _ := in.ReadString('\n')
 			return strings.EqualFold(strings.TrimSpace(line), "y") || strings.EqualFold(strings.TrimSpace(line), "yes")
 		}
 	}
+	d.Terminal = terminal(os.Stdout)
 	r, err := launch.Launch(ctx, c, d)
 	if err != nil {
 		return err

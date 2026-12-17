@@ -232,6 +232,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	acpPwFile := fs.String("acp-password-file", "", "file holding the password of the host's redactproxy acp (with -acp-bridge)")
 	realDir := fs.String("workspace-real", "", "the real workspace; with -projection, the filesystem face projects it")
 	projDir := fs.String("projection", "", "the projection the sandbox mounts")
+	progressFile := fs.String("progress-file", "", "file where the first projection's progress is kept, as JSON, for the launcher to show")
 	gitListen := fs.String("git-listen", "", "address of the git endpoint for the sandbox's git shim; empty disables it (needs -workspace-real)")
 	gitWorkTree := fs.String("git-worktree", "", "the path the sandbox knows the workspace by")
 	gitName := fs.String("git-user-name", "", "committer name for the sandbox's commits")
@@ -324,6 +325,9 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	}
 	if *realDir != "" {
 		cfg.Files = &fsproj.Config{Real: *realDir, Proj: *projDir, State: filepath.Dir(*storePath)}
+		if *progressFile != "" {
+			cfg.Files.Progress = func(pr fsproj.Progress) { writeProgress(log, *progressFile, pr) }
+		}
 		if fi, err := os.Lstat(filepath.Join(*realDir, ".git")); err == nil && fi.IsDir() {
 			real := *realDir
 			cfg.Files.Git = func(ctx context.Context, args ...string) ([]byte, error) {
@@ -539,6 +543,19 @@ func selftestCmd(args []string, getenv func(string) string, out io.Writer,
 		return errors.New("self-test failed: the sandbox can get around the proxy")
 	}
 	return nil
+}
+
+// writeProgress replaces the progress file whole: a reader never sees half
+// of it.
+func writeProgress(log *slog.Logger, file string, pr fsproj.Progress) {
+	b, _ := json.Marshal(pr)
+	err := os.WriteFile(file+".tmp", b, 0o644)
+	if err == nil {
+		err = os.Rename(file+".tmp", file)
+	}
+	if err != nil {
+		log.Warn("progress file not written", "err", err)
+	}
 }
 
 // healthCmd is the container's health check: the proxy is healthy once it

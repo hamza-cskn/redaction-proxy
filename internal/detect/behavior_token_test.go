@@ -692,9 +692,9 @@ func TestBehaviorTokNotSecrets(t *testing.T) {
 		tokKeep("heavy: md5 checksum in an env line", "CHECKSUM="+md5hex).heavy().gapped(testkit.FalsePositive),
 		tokKeep("heavy: 32 hex characters under a yaml key", "build:\n  etag: "+md5hex+"\n").heavy().gapped(testkit.FalsePositive),
 		tokKeep("heavy: PATH", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin").heavy(),
-		tokKeep("heavy: JAVA_HOME path", "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64").heavy().gapped(testkit.FalsePositive),
+		tokKeep("heavy: JAVA_HOME path", "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64").heavy(),
 		tokKeep("heavy: ssh agent socket", "SSH_AUTH_SOCK=/tmp/ssh-XXXXabcdEF/agent.4242").heavy().gapped(testkit.FalsePositive),
-		tokKeep("heavy: kubeconfig path", "KUBECONFIG=/home/dev/.kube/config-staging").heavy().gapped(testkit.FalsePositive),
+		tokKeep("heavy: kubeconfig path", "KUBECONFIG=/home/dev/.kube/config-staging").heavy(),
 		tokKeep("heavy: locale", "LC_CTYPE=en_US.UTF-8").heavy(),
 		tokKeep("heavy: yaml checksum", "metadata:\n  checksum: "+strings.TrimRight(b64("sum", 32), "=")+"\n").heavy().gapped(testkit.FalsePositive),
 		tokRedact("heavy: random value under an unknown name", "WIDGET_ID="+testkit.Entropy(40, 402), testkit.Entropy(40, 402), marker.Token).heavy(),
@@ -728,6 +728,10 @@ func TestBehaviorTokKubeSecretTypes(t *testing.T) {
 			tokKeep(typ+", quoted", `type: "`+typ+`"`+"\n").heavy())
 	}
 	cases = append(cases,
+		// Words joined by "." and "/" under a key that is no secret's are a
+		// name (nameLike), whatever its case or key.
+		tokKeep("built-in type in another case", "type: Kubernetes.io/Service-Account-Token\n").heavy(),
+		tokKeep("built-in type under a key ending in type", "content-type: kubernetes.io/service-account-token\n").heavy(),
 		tokRedact("the data under a built-in type", "apiVersion: v1\nkind: Secret\ntype: kubernetes.io/tls\ndata:\n  tls.key: "+data+"\n", data, "").
 			keeping("type: kubernetes.io/tls\n").heavy(),
 
@@ -735,10 +739,8 @@ func TestBehaviorTokKubeSecretTypes(t *testing.T) {
 		tokRedact("random value under type", "type: "+rnd, rnd, marker.Token).heavy(),
 		tokRedact("random name under kubernetes.io", "type: kubernetes.io/"+rnd, rnd, marker.Token).widened().heavy(),
 		tokRedact("built-in type with a tail", "type: kubernetes.io/tls-"+rnd, rnd, marker.Token).widened().heavy(),
-		tokRedact("built-in type in another case", "type: Kubernetes.io/Service-Account-Token", "Kubernetes.io/Service-Account-Token", marker.Token).heavy(),
 		tokRedact("built-in type under a secret's key", "token: kubernetes.io/service-account-token", "kubernetes.io/service-account-token", marker.Token).heavy(),
 		tokRedact("built-in type under another key", "secretType: kubernetes.io/service-account-token", "kubernetes.io/service-account-token", marker.Token).heavy(),
-		tokRedact("built-in type under a key ending in type", "content-type: kubernetes.io/service-account-token", "kubernetes.io/service-account-token", marker.Token).heavy(),
 	)
 	tokRun(t, cases)
 }

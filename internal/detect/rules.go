@@ -553,7 +553,9 @@ func secretHeavy(text string) []Finding {
 			out = append(out, fs...)
 			continue
 		}
-		if !ok && (secretish.MatchString(key) || randomValue(bare)) {
+		// A name of words (a chart, a pod, a path) under a name that says
+		// nothing of secrets is no token, however long: see nameLike.
+		if !ok && (secretish.MatchString(key) || randomValue(bare) && !nameLike(bare)) {
 			t, ok = marker.Token, true
 		}
 		if ok {
@@ -738,14 +740,43 @@ func slug(part string) bool {
 		return false
 	}
 	for _, w := range words {
-		if !slugWord.MatchString(w) {
-			return false
-		}
-		if l := strings.TrimRight(w, "0123456789"); len(l) >= 4 && !strings.ContainsAny(strings.ToLower(l), "aeiouy") {
+		if !slugPiece(w) {
 			return false
 		}
 	}
 	return true
+}
+
+// slugPiece reports whether w is one word of a slug (see slug).
+func slugPiece(w string) bool {
+	l := strings.TrimRight(w, "0123456789")
+	return slugWord.MatchString(w) && (len(l) < 4 || strings.ContainsAny(strings.ToLower(l), "aeiouy"))
+}
+
+var nameSep = re(`[-_./:]+`)
+
+// nameLike reports whether v is a name made of words, as a Kubernetes
+// object, a Helm chart or a path is (kube-prometheus-stack,
+// /workspace/charts/thanos-before.yaml): pieces split at "-", "_", ".",
+// "/" or ":", at least two of them words as in a slug, and at most two
+// generated suffixes from Kubernetes' safe alphabet, five letters long as
+// a pod's (x2kq9) or nine or ten as a ReplicaSet's hash (7d9f8c6b5). A
+// random value (base64, hex, a vendor token) has a piece that is none of
+// these.
+func nameLike(v string) bool {
+	words, gen := 0, 0
+	for _, p := range nameSep.Split(v, -1) {
+		switch {
+		case p == "":
+		case slugPiece(p):
+			words++
+		case (len(p) == 5 || len(p) == 9 || len(p) == 10) && strings.Trim(p, "bcdfghjklmnpqrstvwxz2456789") == "":
+			gen++
+		default:
+			return false
+		}
+	}
+	return words >= 2 && gen <= 2
 }
 
 // urlParts returns the spans, relative to v, of the parts of the URL v that

@@ -109,6 +109,9 @@ type Deps struct {
 	// Kubectl runs kubectl for Config.KubeContext, its standard output
 	// only.
 	Kubectl discover.Runner
+	// Terminal: Log is a terminal, the wait for the containers is one
+	// line redrawn in place.
+	Terminal bool
 }
 
 // Running describes a started sandbox.
@@ -231,6 +234,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		return nil, err
 	}
 	// Before the proxy starts, the launcher is the store's only user.
+	scrubStart := time.Now()
 	found, err := cfg.discover(ctx, d)
 	if err != nil {
 		return nil, err
@@ -240,12 +244,15 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
+	fmt.Fprintf(d.Log, "secrets scrubbed (%s)\n", took(time.Since(scrubStart)))
 	sandboxImage := sandboxTag(id)
 	fmt.Fprintf(d.Log, "building %s\n", sandboxImage)
+	buildStart := time.Now()
 	uid, gid := os.Getuid(), os.Getgid()
 	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, a.start, authority.CertPEM(), uid, gid, gitHosts(policy.Allow), extra); err != nil {
 		return nil, err
 	}
+	fmt.Fprintf(d.Log, "image built (%s)\n", took(time.Since(buildStart)))
 	// The vendors with a key go through the vendor face, the key as its
 	// marker. Listing the others would let OpenCode pick one by default.
 	providers := map[string]any{}
@@ -333,6 +340,11 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		return nil, err
 	}
 	dc.files = append([]string{file}, cfg.Extra...)
+	// An earlier launch's progress would show as this one's.
+	progress := filepath.Join(cfg.StateDir, progressFile)
+	if err := os.Remove(progress); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	token := randomHex(32)
 	fmt.Fprintf(d.Log, "starting %s\n", project)
 	vendorKeys, err := json.Marshal(sc.vendorKeys)
@@ -341,19 +353,30 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	}
 	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), ConsoleTokenEnv + "=" + token, VendorKeysEnv + "=" + string(vendorKeys),
 		faceEnv + "=" + uiPassword, SandboxPassEnv + "=" + sandboxPassword}
-	if out, err := dc.compose(ctx, keys, "up", "-d", "--wait", "--wait-timeout", "600"); err != nil {
+	upStart, every := time.Now(), plainEvery
+	if d.Terminal {
+		every = ttyEvery
+	}
+	stopProgress := showProgress(d.Log, d.Terminal, progress, every)
+	out, err := dc.compose(ctx, keys, "up", "-d", "--wait", "--wait-timeout", "600")
+	stopProgress()
+	if err != nil {
 		// The proxy's log says why, and is gone once the containers are.
 		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "20", "proxy")
 		dc.down()
 		return nil, fmt.Errorf("launch: starting the containers: %v: %s\nproxy log:\n%s", err, out, log)
 	}
+	fmt.Fprintf(d.Log, "containers up (%s)\n", took(time.Since(upStart)))
 	// The sandbox's routes: everything goes to the proxy (docs/network.md).
 	// The agent's server is already up, but nothing reaches it from outside
 	// before the proxy does, and it has no route out until now.
+	routesStart := time.Now()
 	if out, err := dc.compose(ctx, nil, "run", "--rm", "--no-deps", "-T", "routes"); err != nil {
 		dc.down()
 		return nil, fmt.Errorf("launch: setting the sandbox's routes: %v: %s", err, out)
 	}
+	fmt.Fprintf(d.Log, "routes set (%s)\n", took(time.Since(routesStart)))
+	testStart := time.Now()
 	bridge := ""
 	if a.acp {
 		bridge = fmt.Sprintf("127.0.0.1:%d", sandboxPort)
@@ -372,6 +395,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		dc.down()
 		return nil, err
 	}
+	fmt.Fprintf(d.Log, "self-test (%s)\n", took(time.Since(testStart)))
 	for _, r := range results {
 		fmt.Fprintf(d.Log, "  %-17s %s\n", r.Check, status(r))
 	}
@@ -506,7 +530,7 @@ func (r *Running) console(method, path string) (*http.Response, error) {
 }
 
 // Commands is the console's help line.
-const Commands = "commands: list, approve N, deny N, show N, fp N, allow HOST[:PORT], resume (Ctrl-C stops the sandbox)"
+const Commands = "commands: list, approve N, deny N, show N, fp N, allow HOST[:PORT], allow #N, show #N, resume (Ctrl-C stops the sandbox)"
 
 // Command runs one console command the user typed. It returns what to
 // print.
@@ -571,6 +595,10 @@ func (r *Running) Command(line string) string {
 		return "that value is no longer treated as a secret: it is not hidden again, from the sandbox and the model either, and its markers stay as they are"
 	case f[0] == "show" && (len(f) == 2 || len(f) == 3 && f[1] == "approval"):
 		q := value(f[len(f)-1])
+		n, numbered := strings.CutPrefix(f[1], "#")
+		if numbered && len(f) == 2 {
+			q = "allow=" + url.QueryEscape(n) // a blocked stand-in's real allow entry
+		}
 		if len(f) == 3 {
 			q = "approval=" + url.QueryEscape(f[2])
 		}
@@ -583,13 +611,28 @@ func (r *Running) Command(line string) string {
 		if strings.ContainsFunc(v.Value, func(c rune) bool { return !unicode.IsPrint(c) }) {
 			v.Value = strconv.Quote(v.Value)
 		}
+		switch {
+		case numbered && v.Type == "":
+			return "the allow entry:\n" + v.Value
+		case numbered:
+			return "the allow entry of a " + clean(v.Type) + " value, " + clean(v.Origin) + ":\n" + v.Value
+		}
 		return "a " + clean(v.Type) + " value, " + clean(v.Origin) + ":\n" + v.Value
 	case f[0] == "allow" && len(f) == 2:
-		if body, ok := get(http.MethodPost, "allow?entry="+url.QueryEscape(f[1])); !ok {
+		q := "entry=" + url.QueryEscape(f[1])
+		n, numbered := strings.CutPrefix(f[1], "#")
+		if numbered {
+			q = "n=" + url.QueryEscape(n) // a blocked stand-in: the proxy answers with its real entry
+		}
+		body, ok := get(http.MethodPost, "allow?"+q)
+		if !ok {
 			return "not allowed: " + clean(body)
 		}
 		// The proxy took the entry: it is a valid one.
 		entry := strings.ToLower(f[1])
+		if numbered {
+			entry = strings.ToLower(clean(body))
+		}
 		if err := rememberAllow(r.stateDir, entry); err != nil {
 			return fmt.Sprintf("the sandbox may now reach %s, until the sandbox stops: it could not be remembered (%v). "+
 				"To keep it, add %q to \"allow\" in your policy file.", entry, err, entry)

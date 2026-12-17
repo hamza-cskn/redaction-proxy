@@ -102,6 +102,8 @@ type Store struct {
 	settled   bool              // Settle was called: values are registered settled
 	version   uint64
 	dirty     bool
+	sealer    cipher.AEAD // Seal and Unseal (sealed.go)
+	digestKey []byte      // StateDigest's
 }
 
 const fileMagic = "RPSTORE1"
@@ -137,7 +139,12 @@ func Open(path string, masterKey []byte, containerID string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{path: path, aead: aead, minter: minter, container: containerID, byID: map[string]*Entry{}, relayed: map[[32]byte]struct{}{}, version: 1}
+	sealer, digestKey, err := sealKeys(masterKey)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{path: path, aead: aead, minter: minter, container: containerID, byID: map[string]*Entry{}, relayed: map[[32]byte]struct{}{}, version: 1,
+		sealer: sealer, digestKey: digestKey}
 	if err := s.load(); err != nil {
 		return nil, err
 	}

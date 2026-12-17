@@ -1,15 +1,20 @@
 package gateway
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
+	"redactproxy/internal/store"
 )
 
 // events collects what the gateway tells the console.
@@ -158,5 +163,76 @@ func TestPolicyAllowLive(t *testing.T) {
 	// Still an allow entry only.
 	if p.Uninspected("github.com") || p.Passthrough("github.com") || p.DataHost("github.com") || p.Allowed("api.anthropic.com", 443) {
 		t.Fatal("allow widened something else")
+	}
+}
+
+// A blocked stand-in whose real entry allow would take is told under a
+// number, with where its value was found: the console never has the real
+// value, and the number gives back the entry that allows it. Nothing else
+// is numbered.
+func TestBlockedStandinNumbered(t *testing.T) {
+	var ev events
+	st, err := store.Open(filepath.Join(t.TempDir(), "s"), bytes.Repeat([]byte{4}, 32), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := func(value string) Destination {
+		mk, err := st.Register(value, marker.IP, store.Origin{Source: store.SourceFile, Ref: ".kube/config"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, ok := standin.For(st, marker.FindAll(mk)[0].ID, marker.IP, value, nil)
+		if !ok {
+			t.Fatalf("no stand-in for %s", value)
+		}
+		return Destination{Host: value, Port: 6443, Asked: a, Marker: true}
+	}
+	real := netip.AddrFrom4([4]byte{10, 20, 30, 40}).String()
+	g := New(Config{Alarm: ev.raise, Policy: mustPolicy(t, PolicyConfig{}), Store: st, Strict: true,
+		Origin: func(e store.Entry) string { return "first found in the file " + e.Ref }})
+	g.notAllowed(alias(real))
+	g.notAllowed(alias(netip.AddrFrom4([4]byte{127, 0, 0, 1}).String()))                        // never dialed
+	g.notAllowed(Destination{Host: "api.anthropic.com", Port: 443, Asked: "x", Marker: true})   // Anthropic's
+	g.notAllowed(Destination{Host: netip.AddrFrom4([4]byte{10, 9, 9, 9}).String(), Port: 6443}) // no stand-in
+	got := ev.all()
+	if len(got) != 4 {
+		t.Fatalf("%d notices: %+v", len(got), got)
+	}
+	if d := got[0].Detail; !strings.HasSuffix(d, "type: allow #1") || !strings.Contains(d, "first found in the file .kube/config") ||
+		strings.Contains(d+got[0].Dest+got[0].Kind, real) {
+		t.Fatalf("the stand-in's notice: %+v", got[0])
+	}
+	for _, e := range got[1:] {
+		if strings.Contains(e.Detail, "#") {
+			t.Errorf("numbered: %+v", e)
+		}
+	}
+	n, ok := g.Numbered(1)
+	if !ok || n.Entry != real+":6443" {
+		t.Fatalf("number 1: %+v %v", n, ok)
+	}
+	if e, ok := st.Lookup(n.ID); !ok || e.Value != real {
+		t.Fatalf("number 1's value: %+v", e)
+	}
+	if err := g.cfg.Policy.Allow(n.Entry); err != nil || !g.cfg.Policy.Allowed(real, 6443) {
+		t.Fatalf("the numbered entry: %v", err)
+	}
+	for _, bad := range []int{0, 2, -1} {
+		if _, ok := g.Numbered(bad); ok {
+			t.Errorf("number %d", bad)
+		}
+	}
+	// Only so many are kept: the oldest go.
+	g.mu.Lock()
+	for i := range 2 * maxTold {
+		g.number(Numbered{Entry: fmt.Sprintf("h%d.test", i)})
+	}
+	kept := len(g.numbered)
+	g.mu.Unlock()
+	if _, ok := g.Numbered(1); ok || kept != maxTold {
+		t.Fatalf("%d kept, number 1 still there: %v", kept, ok)
+	}
+	if n, ok := g.Numbered(2*maxTold + 1); !ok || n.Entry != fmt.Sprintf("h%d.test", 2*maxTold-1) {
+		t.Fatalf("the last: %+v %v", n, ok)
 	}
 }

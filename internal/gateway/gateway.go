@@ -98,6 +98,9 @@ type Config struct {
 	// Known finds a dictionary value in a name; Alarm raises an alarm.
 	Known func(s string) (id, typ string, ok bool)
 	Alarm func(alarm.Event)
+	// Origin says where a value of the store was first found, for the
+	// console; nil: it isn't said.
+	Origin func(store.Entry) string
 	// Never are more addresses never dialed in strict mode: the proxy's own
 	// and its default gateway (the Docker host).
 	Never []netip.Addr
@@ -108,6 +111,17 @@ type Gateway struct {
 	cfg  Config
 	mu   sync.Mutex
 	told map[string]time.Time // the blocked destinations the console was told of, and when
+	// numbered are the allow entries of blocked stand-ins, under the
+	// numbers the console was told; last is the last number given.
+	numbered map[int]Numbered
+	last     int
+}
+
+// Numbered is the real allow entry of a blocked stand-in, kept under a
+// number so the console can allow it without the value being shown.
+type Numbered struct {
+	Entry string // host, or host:port off 80 and 443
+	ID    string // the store's ID of the value the stand-in stands for
 }
 
 // A blocked destination's name is the sandbox's text. The console gets at
@@ -124,7 +138,12 @@ const (
 // once per destination and reason in retell. hint says what the user can
 // do about it, if anything. The log has the block already, with the name
 // hashed.
-func (g *Gateway) blocked(d Destination, reason, hint string) {
+func (g *Gateway) blocked(d Destination, reason, hint string) { g.tell(d, reason, hint, Numbered{}) }
+
+// tell is blocked, and with n.Entry set, keeps n under a number for the
+// console's "allow #N" when the console is told, and adds the number to
+// the hint. At most maxTold are kept: a new one drops the oldest.
+func (g *Gateway) tell(d Destination, reason, hint string, n Numbered) {
 	if g.cfg.Alarm == nil {
 		return
 	}
@@ -153,9 +172,38 @@ func (g *Gateway) blocked(d Destination, reason, hint string) {
 		e = alarm.Event{Severity: alarm.Notice, Face: "gateway", ConsoleOnly: true,
 			Kind: "more connections from the sandbox were blocked; further destinations are not shown for a while (the proxy's log has each, the name hashed)"}
 	}
+	if key != "" && n.Entry != "" {
+		e.Detail += "allow #" + strconv.Itoa(g.number(n))
+	}
 	g.told[key] = now
 	g.mu.Unlock()
 	g.cfg.Alarm(e)
+}
+
+// number is n's number: the one it has, or a new one. g.mu is held.
+func (g *Gateway) number(n Numbered) int {
+	for k, v := range g.numbered {
+		if v.Entry == n.Entry {
+			return k
+		}
+	}
+	if g.numbered == nil {
+		g.numbered = map[int]Numbered{}
+	}
+	if len(g.numbered) >= maxTold {
+		delete(g.numbered, g.last-len(g.numbered)+1)
+	}
+	g.last++
+	g.numbered[g.last] = n
+	return g.last
+}
+
+// Numbered returns the allow entry the console was told under number n.
+func (g *Gateway) Numbered(n int) (Numbered, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	v, ok := g.numbered[n]
+	return v, ok
 }
 
 // consoleName is d's name for the console: the name the sandbox asked for
@@ -183,22 +231,31 @@ func consoleName(d Destination) string {
 func (g *Gateway) notAllowed(d Destination) {
 	const reason = "the destination is not in the policy's allow list"
 	a, err := netip.ParseAddr(d.Host)
+	entry := d.Host
+	if d.Port != 80 && d.Port != 443 {
+		entry = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
+	}
+	// Only a command that would be taken, and would open this.
+	r, perr := parseAllow(entry)
+	takes := perr == nil && r.matches(normHost(d.Host), d.Port)
 	switch {
-	case d.Marker:
+	case d.Marker && (!takes || g.cfg.Policy.Anthropic(d.Host) || err == nil && g.cfg.Strict && g.never(a)):
 		g.blocked(d, reason, "the name stands for a value of the store: allow that value's real name or address")
+	case d.Marker:
+		// The real entry stays in the proxy: the console is told a number.
+		n := Numbered{Entry: entry, ID: g.valueID(d)}
+		hint := "the name stands for a value of the store"
+		if e, ok := g.cfg.Store.Lookup(n.ID); ok && g.cfg.Origin != nil {
+			hint += ", " + g.cfg.Origin(e)
+		}
+		g.tell(d, reason, hint+": to allow it, type: ", n)
 	case g.cfg.Policy.Anthropic(d.Host):
 		g.blocked(d, "Anthropic's hosts are reached only through the proxy's LLM endpoint", "")
 	case err == nil && g.cfg.Strict && g.never(a):
 		g.blocked(d, "an address the proxy never connects to (loopback, link-local such as the cloud metadata address, or the proxy's own)", "")
 	default:
-		entry := d.Host
-		if d.Port != 80 && d.Port != 443 {
-			entry = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
-		}
-		// Only a command that would be taken, and would open this.
-		r, err := parseAllow(entry)
 		switch {
-		case err != nil || !r.matches(normHost(d.Host), d.Port):
+		case !takes:
 			g.blocked(d, reason, "an allow entry can't name it: it takes a host name with a dot, an address or a range")
 		case entry != consoleName(Destination{Host: entry}):
 			g.blocked(d, reason, `its name is not shown whole here: to allow it, add it to "allow" in the policy file and start again`)
@@ -206,6 +263,17 @@ func (g *Gateway) notAllowed(d Destination) {
 			g.blocked(d, reason, "to allow it, type: allow "+entry)
 		}
 	}
+}
+
+// valueID is the store's ID of the value d's stand-in or marker stands for.
+func (g *Gateway) valueID(d Destination) string {
+	if id, ok := g.cfg.Store.AliasID(d.Asked); ok {
+		return id
+	}
+	if ms := standin.FindAll(g.cfg.Store, d.Asked); len(ms) == 1 {
+		return ms[0].ID
+	}
+	return ""
 }
 
 // New returns a gateway.

@@ -53,6 +53,17 @@ type Config struct {
 	Log     *slog.Logger
 	MaxFile int64         // larger files are withheld; default 16 MiB
 	Every   time.Duration // the sync interval; default 1s
+	// Progress, if set, hears how far Initial is: once the files are
+	// listed, every quarter second or so, and at the end.
+	Progress func(Progress)
+}
+
+// Progress is how far the first projection is. Total is the number of files
+// listed to project, Done the number handled, Bytes their size.
+type Progress struct {
+	Done  int   `json:"done"`
+	Total int   `json:"total"`
+	Bytes int64 `json:"bytes"`
 }
 
 // Projector keeps the projection and the workspace in step. Sync is not
@@ -67,6 +78,7 @@ type Projector struct {
 	local   map[string]bool   // projected paths that stay in the sandbox
 	held    map[string]bool   // identifier marker IDs the repository contains
 	version uint64            // the store's version at the last re-scrub
+	reused  int               // files Initial kept from the last start
 	// Withheld lists the real paths that were not projected and why.
 	Withheld map[string]string
 }
@@ -116,8 +128,7 @@ func keyOf(fi fs.FileInfo) statKey {
 // is reports whether fi is surely the file k was taken from, unchanged.
 func (k statKey) is(fi fs.FileInfo) bool { return !k.racy && k == keyOf(fi) }
 
-// New opens both trees. The projection is emptied: it is rebuilt from the
-// workspace at every start.
+// New opens both trees.
 func New(cfg Config) (*Projector, error) {
 	if cfg.MaxFile <= 0 {
 		cfg.MaxFile = 16 << 20
@@ -152,29 +163,82 @@ func identifier(t marker.Type) bool {
 	return t == marker.IP || t == marker.Hostname || t == marker.Email
 }
 
-// Initial empties the projection and projects the workspace.
+// Initial projects the workspace. A file the last start projected, unchanged
+// on both sides since and redacted under the same dictionary, keeps its
+// projection (cache.go); everything else in the projection goes.
 func (p *Projector) Initial(ctx context.Context) error {
-	if err := clear(p.proj); err != nil {
-		return err
+	fp := p.fingerprint()
+	old := p.loadCache(fp)
+	if old == nil {
+		if err := clear(p.proj); err != nil {
+			return err
+		}
 	}
 	set, err := p.workspaceSet(ctx)
 	if err != nil {
 		return err
 	}
-	for _, f := range sortedKeys(set) {
-		if err := p.project(f, set[f]); err != nil {
+	// The list is the count: the files handled below are the ones it holds.
+	pr, last := Progress{Total: len(set)}, time.Now()
+	report := func() {
+		if p.cfg.Progress != nil {
+			p.cfg.Progress(pr)
+		}
+	}
+	tick := func(f string) {
+		if p.cfg.Progress != nil {
+			if fi, err := p.real.Lstat(f); err == nil && fi.Mode().IsRegular() {
+				pr.Bytes += fi.Size()
+			}
+		}
+		if pr.Done++; time.Since(last) >= 250*time.Millisecond {
+			report()
+			last = time.Now()
+		}
+	}
+	report()
+	kept, restore := map[string]*entry{}, map[string]restored{}
+	if old != nil {
+		kept, restore = p.reusable(set, old, tick)
+		if err := p.prune(kept); err != nil {
 			return err
 		}
 	}
+	at := map[string]uint64{} // the store's version each file was projected at
+	for _, f := range sortedKeys(set) {
+		if kept[f] != nil {
+			continue
+		}
+		at[f] = p.cfg.Store.Version()
+		if err := p.project(f, set[f]); err != nil {
+			return err
+		}
+		p.restore(f, restore[f])
+		tick(f)
+	}
+	if len(kept) > 0 {
+		// Values found above may be in the kept files too.
+		again := p.fingerprint() != fp
+		for _, f := range sortedKeys(kept) {
+			at[f] = p.cfg.Store.Version()
+			if again || !p.keep(kept[f]) {
+				if err := p.project(f, set[f]); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	report()
 	p.version = p.cfg.Store.Version()
 	p.cfg.Store.Settle()
 	if err := p.cfg.Store.Flush(); err != nil {
 		return err
 	}
+	p.saveCache(at, restore)
 	for _, f := range sortedKeys(p.Withheld) {
 		p.cfg.Log.Info("not projected", "path", f, "reason", p.Withheld[f])
 	}
-	p.cfg.Log.Info("workspace projected", "files", len(p.byReal), "withheld", len(p.Withheld))
+	p.cfg.Log.Info("workspace projected", "files", len(p.byReal), "withheld", len(p.Withheld), "reused", p.reused)
 	return nil
 }
 
@@ -471,14 +535,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 		p0 = []byte(res.Text)
 		bindCredentials(p.cfg.Store, p.cfg.Engine, real, string(r0), bs, false)
 	}
-	for _, m := range standin.FindAll(p.cfg.Store, string(p0)) {
-		if ent, ok := p.cfg.Store.InScope(m.ID); ok && ent.Type == m.Type {
-			e.holders[m.ID] = true
-			if identifier(m.Type) {
-				p.held[m.ID] = true
-			}
-		}
-	}
+	p.hold(e, p0)
 	projName, err := p.projectName(real)
 	if err != nil {
 		return err
@@ -489,6 +546,18 @@ func (p *Projector) project(real string, info fileInfo) error {
 	}
 	p.byReal[real], p.byProj[projName] = e, e
 	return nil
+}
+
+// hold records the markers in p0, e's projected content, as e's holders.
+func (p *Projector) hold(e *entry, p0 []byte) {
+	for _, m := range standin.FindAll(p.cfg.Store, string(p0)) {
+		if ent, ok := p.cfg.Store.InScope(m.ID); ok && ent.Type == m.Type {
+			e.holders[m.ID] = true
+			if identifier(m.Type) {
+				p.held[m.ID] = true
+			}
+		}
+	}
 }
 
 // projectName redacts each component of a real path.

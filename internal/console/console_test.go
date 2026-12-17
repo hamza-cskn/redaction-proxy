@@ -103,6 +103,7 @@ func TestConsoleValues(t *testing.T) {
 	}
 	found := idOf("blue", marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "discover"})
 	declared := idOf("declared-by-hand-1", marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"})
+	kube := idOf("db.corp.example", marker.Hostname, store.Origin{Source: store.SourceFile, Ref: ".kube/config"})
 	var allowed []string
 	srv := httptest.NewServer(&Handler{Token: "tok", Alarms: bus, Approvals: st, Declared: []string{"declared-by-hand-1"},
 		Allow: func(e string) error {
@@ -111,6 +112,12 @@ func TestConsoleValues(t *testing.T) {
 			}
 			allowed = append(allowed, e)
 			return nil
+		},
+		Numbered: func(n int) (string, string, bool) {
+			if n != 4 {
+				return "", "", false
+			}
+			return "db.corp.example:6443", kube, true
 		}})
 	defer srv.Close()
 	call := func(method, path, token string) (int, string) {
@@ -148,9 +155,9 @@ func TestConsoleValues(t *testing.T) {
 		}
 	}
 	// Nothing of this without the console's token.
-	for _, path := range []string{"value?n=2", "alarms", "allow?entry=example.com", "exempt?n=2"} {
+	for _, path := range []string{"value?n=2", "alarms", "allow?entry=example.com", "exempt?n=2", "value?allow=4", "allow?n=4"} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
-			if code, body := call(method, path, "wrong"); code != http.StatusUnauthorized || strings.Contains(body, "blue") {
+			if code, body := call(method, path, "wrong"); code != http.StatusUnauthorized || strings.Contains(body, "blue") || strings.Contains(body, "db.corp") {
 				t.Errorf("%s %s without the token: %d %s", method, path, code, body)
 			}
 		}
@@ -176,5 +183,26 @@ func TestConsoleValues(t *testing.T) {
 	}
 	if code, _ := call(http.MethodPost, "allow?entry=example.com:8443", "tok"); code != http.StatusNoContent || len(allowed) != 1 || allowed[0] != "example.com:8443" {
 		t.Errorf("allow: %d %v", code, allowed)
+	}
+	// A blocked stand-in's number: the proxy has its real entry, and gives
+	// it only to show and allow.
+	if code, body := call(http.MethodGet, "value?allow=4", "tok"); code != 200 || !strings.Contains(body, `"value":"db.corp.example:6443"`) ||
+		!strings.Contains(body, `"type":"hostname"`) || !strings.Contains(body, "first found in the file .kube/config") {
+		t.Errorf("show #4: %d %s", code, body)
+	}
+	if code, body := call(http.MethodPost, "allow?n=4", "tok"); code != 200 || body != "db.corp.example:6443" || len(allowed) != 2 || allowed[1] != "db.corp.example:6443" {
+		t.Errorf("allow #4: %d %s %v", code, body, allowed)
+	}
+	for _, path := range []string{"allow?n=5", "allow?n=x", "allow?n=", "value?allow=5", "value?allow=x"} {
+		method := http.MethodPost
+		if strings.HasPrefix(path, "value") {
+			method = http.MethodGet
+		}
+		if code, body := call(method, path, "tok"); code != http.StatusNotFound || strings.Contains(body, "db.corp") || len(allowed) != 2 {
+			t.Errorf("%s: %d %s", path, code, body)
+		}
+	}
+	if code, body := call(http.MethodGet, "allow?n=4", "tok"); code != http.StatusMethodNotAllowed || strings.Contains(body, "db.corp") {
+		t.Errorf("allow #4 by GET: %d %s", code, body)
 	}
 }

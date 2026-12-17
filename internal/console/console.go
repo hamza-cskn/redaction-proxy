@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -34,6 +35,10 @@ type Handler struct {
 	// Allow adds an entry to the policy's allow list for as long as the
 	// proxy runs; nil: there is no gateway.
 	Allow func(entry string) error
+	// Numbered is the allow entry of a blocked stand-in the console was
+	// told under number n, and the ID of the value it stands for; nil:
+	// there is no gateway.
+	Numbered func(n int) (entry, id string, ok bool)
 }
 
 // Approvals is the store: its approval queue, and the values the console's
@@ -122,6 +127,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(out)
 	case Prefix + "value":
 		// The one way a value reaches the console: the user asked for it.
+		if r.URL.Query().Has("allow") {
+			entry, id, ok := h.numbered(r.URL.Query().Get("allow"))
+			if !ok {
+				http.Error(w, "no blocked destination with that number", http.StatusNotFound)
+				return
+			}
+			v := Value{Value: entry}
+			if h.Approvals != nil {
+				if e, ok := h.Approvals.Lookup(id); ok {
+					v.Type, v.Origin = string(e.Type), Origin(e)
+				}
+			}
+			json.NewEncoder(w).Encode(v)
+			return
+		}
 		if h.Approvals == nil {
 			http.NotFound(w, r)
 			return
@@ -131,10 +151,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "no value with that number or marker ID", http.StatusNotFound)
 			return
 		}
-		json.NewEncoder(w).Encode(Value{Type: string(e.Type), Origin: origin(e), Value: e.Value})
+		json.NewEncoder(w).Encode(Value{Type: string(e.Type), Origin: Origin(e), Value: e.Value})
 	case Prefix + "allow":
 		if r.Method != http.MethodPost || h.Allow == nil {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		// ?n= a blocked stand-in's number: its real entry, which the
+		// answer holds, as the console was not told it.
+		if r.URL.Query().Has("n") {
+			entry, _, ok := h.numbered(r.URL.Query().Get("n"))
+			if !ok {
+				http.Error(w, "no blocked destination with that number", http.StatusNotFound)
+				return
+			}
+			if err := h.Allow(entry); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			io.WriteString(w, entry)
 			return
 		}
 		if err := h.Allow(r.URL.Query().Get("entry")); err != nil {
@@ -183,9 +218,18 @@ func (h *Handler) entry(r *http.Request) (store.Entry, bool) {
 	return h.Approvals.Lookup(id)
 }
 
-// origin says where a value was first found, in the proxy's words around
+// numbered is the allow entry of the blocked stand-in numbered s.
+func (h *Handler) numbered(s string) (entry, id string, ok bool) {
+	n, err := strconv.Atoi(s)
+	if err != nil || h.Numbered == nil {
+		return "", "", false
+	}
+	return h.Numbered(n)
+}
+
+// Origin says where a value was first found, in the proxy's words around
 // the file or host the store holds. It never holds the value.
-func origin(e store.Entry) string {
+func Origin(e store.Entry) string {
 	rule := ""
 	if e.Rule != "" {
 		rule = ", by the rule " + e.Rule
@@ -213,7 +257,7 @@ func origin(e store.Entry) string {
 func (h *Handler) withOrigin(e alarm.Event) alarm.Event {
 	if e.MarkerID != "" && h.Approvals != nil {
 		if en, ok := h.Approvals.Lookup(e.MarkerID); ok {
-			e.Origin = origin(en)
+			e.Origin = Origin(en)
 		}
 	}
 	return e

@@ -67,6 +67,7 @@ type Engine struct {
 	store    *store.Store
 	rules    []rule
 	paranoid bool
+	settings string
 
 	mu    sync.Mutex
 	known *knownSet
@@ -78,8 +79,12 @@ func New(st *store.Store, cfg Config) *Engine {
 	rules = append(rules, formatRules()...)
 	rules = append(rules, gitleaksRules()...)
 	rules = append(rules, hostnameRules(cfg.DeclaredDomains)...)
-	return &Engine{store: st, rules: rules, paranoid: cfg.Paranoid}
+	return &Engine{store: st, rules: rules, paranoid: cfg.Paranoid, settings: fmt.Sprintf("%q %v", cfg.DeclaredDomains, cfg.Paranoid)}
 }
+
+// Settings describes the configuration the engine was made with: what its
+// output depends on besides the store and the code.
+func (e *Engine) Settings() string { return e.settings }
 
 // Scan returns the sensitive spans of text, merged so they don't overlap,
 // in order. Registered markers are never findings (D-80).

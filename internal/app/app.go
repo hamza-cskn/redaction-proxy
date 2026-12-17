@@ -264,6 +264,10 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st, Declared: cfg.Declared}
 			if gw != nil {
 				cons.Allow = cfg.Policy.Allow
+				cons.Numbered = func(n int) (string, string, bool) {
+					v, ok := gw.Numbered(n)
+					return v.Entry, v.ID, ok
+				}
 			}
 			mux := http.NewServeMux()
 			mux.Handle(console.Prefix, cons)
@@ -375,7 +379,7 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 		Dial:    dial, Redis: rd.ServeTLS})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
 		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Postgres: pg.Serve, Redis: rd.Serve, MySQL: my.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
-		Never: cfg.Never})
+		Origin: console.Origin, Never: cfg.Never})
 	return gw, nil
 }
 

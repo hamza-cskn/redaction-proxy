@@ -72,6 +72,9 @@ type consoleRig struct {
 	st     *store.Store
 	bus    *alarm.Bus
 	policy *gateway.Policy
+	// numbered are the blocked stand-ins' allow entries, as the gateway
+	// keeps them: entry, then the value's ID.
+	numbered map[int][2]string
 }
 
 func newConsoleRig(t *testing.T) *consoleRig {
@@ -89,13 +92,16 @@ func newConsoleRig(t *testing.T) *consoleRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c := &consoleRig{st: st, bus: bus, policy: policy, numbered: map[int][2]string{}}
+	numbered := func(n int) (string, string, bool) { v, ok := c.numbered[n]; return v[0], v[1], ok }
 	mux := http.NewServeMux()
-	mux.Handle(console.Prefix, &console.Handler{Token: "tok", Alarms: bus, Approvals: st, Declared: []string{"declared-by-hand-1"}, Allow: policy.Allow})
+	mux.Handle(console.Prefix, &console.Handler{Token: "tok", Alarms: bus, Approvals: st, Declared: []string{"declared-by-hand-1"}, Allow: policy.Allow,
+		Numbered: numbered})
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
-	return &consoleRig{st: st, bus: bus, policy: policy,
-		r: &Running{HostPort: l.Addr().(*net.TCPAddr).Port, ConsoleToken: "tok", stateDir: t.TempDir()}}
+	c.r = &Running{HostPort: l.Addr().(*net.TCPAddr).Port, ConsoleToken: "tok", stateDir: t.TempDir()}
+	return c
 }
 
 func (c *consoleRig) register(t *testing.T, value string, typ marker.Type, o store.Origin) string {
@@ -183,6 +189,30 @@ func TestCommandAllow(t *testing.T) {
 	c.r.stateDir = filepath.Join(c.r.stateDir, "gone")
 	if got := c.r.Command("allow example.org"); !c.policy.Allowed("example.org", 443) || !strings.Contains(got, "until the sandbox stops") || !strings.Contains(got, `"example.org"`) {
 		t.Errorf("allow without a state directory: %q", got)
+	}
+}
+
+// allow #N allows a blocked stand-in's real entry, which the console was
+// told only by number, and remembers it as allow HOST does; show #N prints
+// the entry. A number the proxy doesn't keep is refused.
+func TestCommandAllowNumbered(t *testing.T) {
+	c := newConsoleRig(t)
+	id := c.register(t, "db.corp.example", marker.Hostname, store.Origin{Source: store.SourceFile, Ref: ".kube/config"})
+	c.numbered[3] = [2]string{"db.corp.example:6443", id}
+	if got := c.r.Command("show #3"); !strings.Contains(got, "db.corp.example:6443") || !strings.Contains(got, "first found in the file .kube/config") {
+		t.Errorf("show #3: %q", got)
+	}
+	if got := c.r.Command("allow #3"); !c.policy.Allowed("db.corp.example", 6443) || !strings.Contains(got, "db.corp.example:6443") || !strings.Contains(got, "next launches") {
+		t.Fatalf("allow #3: %q", got)
+	}
+	for _, bad := range []string{"allow #4", "allow #", "allow #x", "show #4", "show #x"} {
+		if got := c.r.Command(bad); !strings.Contains(got, "no blocked destination with that number") {
+			t.Errorf("%s: %q", bad, got)
+		}
+	}
+	s, err := readSaved(c.r.stateDir)
+	if err != nil || strings.Join(s.Allow, " ") != "db.corp.example:6443" {
+		t.Fatalf("remembered: %v %v", s.Allow, err)
 	}
 }
 
