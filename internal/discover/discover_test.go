@@ -3,6 +3,8 @@ package discover
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,5 +137,54 @@ func TestListedWordsAreNotFound(t *testing.T) {
 	}
 	if got, want := found(fs), []string{"kube:c/shop/db pin=Zk4w"}; !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// A framework's own secret is found under its own name: Laravel's APP_KEY
+// with its "base64:" prefix, Rails' master key and secret_key_base,
+// Django's SECRET_KEY, Symfony's APP_SECRET. A name that ends in "key" is
+// a secret's when its value looks random, and a setting's otherwise.
+func TestFrameworkSecrets(t *testing.T) {
+	rnd := func(n int, seed int64) []byte {
+		b := make([]byte, n)
+		rand.New(rand.NewSource(seed)).Read(b)
+		return b
+	}
+	appKey := "base64:" + base64.StdEncoding.EncodeToString(rnd(32, 1))
+	quoted := "base64:" + base64.StdEncoding.EncodeToString(rnd(32, 2))
+	master, symfony, base := hex.EncodeToString(rnd(16, 3)), hex.EncodeToString(rnd(16, 4)), hex.EncodeToString(rnd(64, 5))
+	django := "django-insecure-" + base64.RawURLEncoding.EncodeToString(rnd(38, 6))[:50]
+	root := t.TempDir()
+	files := map[string]string{
+		".env": "APP_NAME=Laravel\nAPP_ENV=local\nAPP_KEY=" + appKey + "\nAPP_DEBUG=true\nAPP_URL=http://localhost\n" +
+			"CACHE_KEY=users\nSORT_KEY=created_at\nPARTITION_KEY=tenant_region_id\nPUSHER_APP_KEY=\nMIX_PUSHER_APP_KEY=\"${PUSHER_APP_KEY}\"\n",
+		"api/.env":       "APP_KEY=\"" + quoted + "\"\n",
+		"rails/.env":     "RAILS_MASTER_KEY=" + master + "\nSECRET_KEY_BASE=" + base + "\n",
+		"django/.env":    "SECRET_KEY='" + django + "'\n",
+		"symfony/.env":   "APP_SECRET=" + symfony + "\n",
+		".env.example":   "APP_KEY=\nAPP_KEY=base64:" + base64.StdEncoding.EncodeToString(rnd(32, 7)) + "\n",
+		"config/app.php": "<?php\nreturn ['key' => env('APP_KEY'), 'cipher' => 'AES-256-CBC'];\n",
+	}
+	for rel, c := range files {
+		p := filepath.Join(root, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs, err := Dir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		".env APP_KEY=" + appKey,
+		"api/.env APP_KEY=" + quoted,
+		"django/.env SECRET_KEY=" + django,
+		"rails/.env RAILS_MASTER_KEY=" + master,
+		"rails/.env SECRET_KEY_BASE=" + base,
+		"symfony/.env APP_SECRET=" + symfony,
+	}
+	if got := found(fs); !slices.Equal(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

@@ -698,6 +698,10 @@ func randomValue(v string) bool {
 	return len(v) >= 16 && !strings.ContainsAny(v, " \t") && entropy(v) >= 3.5
 }
 
+// Random reports whether v, a whole value, looks random and is no slug:
+// what makes a value a secret where its name alone does not.
+func Random(v string) bool { return randomValue(v) && !slug(v) }
+
 // wordLike reports whether letters, the letters of a piece of a name, can
 // be words: no run of six consonants, and a vowel in any run of six letters
 // or more of one case. "aaaabbbbccccdddd" and "kfjqwpdl" are no words.

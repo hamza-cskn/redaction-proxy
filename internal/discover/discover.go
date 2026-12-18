@@ -39,6 +39,11 @@ var skipped = []string{".git", "node_modules", "vendor", ".venv", "venv", "__pyc
 // secretName matches names whose value is a secret.
 var secretName = regexp.MustCompile(`(?i)(pass(word|wd|phrase)?|pwd|secret|token|api_?key|apikey|private_?key|access_?key|credential|auth|conn(ection)?_?str(ing)?|dsn)`)
 
+// keyName matches names that end in "key": a secret's when the value looks
+// random (Laravel's APP_KEY, RAILS_MASTER_KEY), a setting's otherwise
+// (SORT_KEY=created_at).
+var keyName = regexp.MustCompile(`(?i)key$`)
+
 // Dir finds secrets in the configuration files under root.
 func Dir(root string) ([]Finding, error) {
 	var out []Finding
@@ -153,7 +158,7 @@ func value(src, key, v string) []Finding {
 	if parts := connection(src, key, v); len(parts) > 0 {
 		return parts
 	}
-	if secretName.MatchString(key) && !placeholder(v) {
+	if (secretName.MatchString(key) || keyName.MatchString(key) && detect.Random(v)) && !placeholder(v) {
 		return []Finding{{Source: src, Key: key, Value: v}}
 	}
 	return nil
