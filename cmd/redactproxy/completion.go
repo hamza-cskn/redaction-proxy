@@ -28,6 +28,7 @@ var completionFlags = map[string]string{
 	"discover":   "-workspace -kube-context -out",
 	"completion": "",
 	"version":    "",
+	"doctor":     "-workspace -state-dir",
 	"selftest":   "-allowed-url -bridge",
 	"firewall":   "-service -port -dns-port -gateway-port -host-port",
 	"routes":     "-proxy",

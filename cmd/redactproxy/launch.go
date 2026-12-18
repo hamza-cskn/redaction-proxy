@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -28,7 +29,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.StringVar(&c.Workspace, "workspace", ".", "the workspace OpenCode works in; the sandbox sees a projection of it")
 	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, uninspected, registries, data_hosts (default: the public package registries)")
 	fs.StringVar(&c.StateDir, "state-dir", "", "where the store, the CA and the compose file live (default ~/.redactproxy/<project>)")
-	fs.StringVar(&c.ProxyImage, "proxy-image", "redactproxy-proxy:latest", "the proxy image (make images)")
+	fs.StringVar(&c.ProxyImage, "proxy-image", launch.DefaultProxyImage, "the proxy image (make images)")
 	fs.StringVar(&c.Agent, "agent", "", "the agent in the sandbox: opencode, with its TUI on this machine (default), or claude, Claude Code for an editor that speaks ACP (docs/acp.md)")
 	fs.StringVar(&c.SandboxBase, "sandbox-base", "", "the agent's image; the CA is added on top (default redactproxy-opencode-base:2.2.7 from make images, or redactproxy-claude-base:0.115.1 from make image-claude)")
 	fs.StringVar(&c.EnvFile, "env-file", "", "the sandbox's environment (NAME=value lines), scrubbed before use")
@@ -92,6 +93,11 @@ func launchCmd(args []string) error {
 	c, err := launchFlags(args)
 	if err != nil {
 		return err
+	}
+	// What is missing is said before anything is asked or built.
+	cs := launch.Preflight(context.Background(), c, launch.Deps{Run: launch.Exec, Getenv: os.Getenv})
+	if _, fatal := printChecks(os.Stdout, cs, false); fatal > 0 {
+		return errors.New("fix the above, then launch again; redactproxy doctor checks without starting anything")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

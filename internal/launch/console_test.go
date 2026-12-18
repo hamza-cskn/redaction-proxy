@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -225,18 +226,19 @@ func TestLaunchRemembersAllow(t *testing.T) {
 	}
 }
 
-// The launcher says when the host's OpenCode is not the sandbox's version;
-// no OpenCode on the host, or an answer that is no version, is no reason
-// to stop or to warn.
-func TestOpenCodeVersionWarning(t *testing.T) {
+// The preflight says when the host's OpenCode is missing or not the
+// sandbox's version, with the command that installs that one; an answer
+// that is no version, or a base of the user's own naming, says nothing.
+func TestOpenCodeCheck(t *testing.T) {
 	for _, c := range []struct {
 		base, out string
 		err       error
-		want      string
+		want      string // in the problem; "-": no problem; "": no check
 	}{
-		{"redactproxy-opencode-base:2.2.7", "2.3.0\n", nil, "2.3.0"},
-		{"redactproxy-opencode-base:2.2.7", "opencode v2.2.7\n", nil, ""},
-		{"redactproxy-opencode-base:2.2.7", "", errors.New("not found"), ""},
+		{"redactproxy-opencode-base:2.2.7", "2.3.0\n", nil, "is 2.3.0; the sandbox's is 2.2.7"},
+		{"redactproxy-opencode-base:2.2.7", "opencode v2.2.7\n", nil, "-"},
+		{"redactproxy-opencode-base:2.2.7", "", exec.ErrNotFound, "not installed"},
+		{"redactproxy-opencode-base:2.2.7", "", errors.New("exit status 1"), ""},
 		{"redactproxy-opencode-base:2.2.7", "what\x1b[2J", nil, ""},
 		{"my-base:latest", "2.3.0\n", nil, ""},
 	} {
@@ -246,9 +248,20 @@ func TestOpenCodeVersionWarning(t *testing.T) {
 			}
 			return []byte(c.out), c.err
 		}
-		got := openCodeWarning(context.Background(), run, c.base)
-		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) || strings.Contains(got, "\x1b") || c.want != "" && !strings.Contains(got, "2.2.7") {
-			t.Errorf("%s, %q: %q", c.base, c.out, got)
+		got := openCodeCheck(context.Background(), run, c.base)
+		switch c.want {
+		case "":
+			if got.Name != "" {
+				t.Errorf("%s, %q: %+v", c.base, c.out, got)
+			}
+		case "-":
+			if got.Name == "" || got.Problem != "" {
+				t.Errorf("%s, %q: %+v", c.base, c.out, got)
+			}
+		default:
+			if !strings.Contains(got.Problem, c.want) || got.Fix != "npm install -g @opencode/cli@2.2.7" {
+				t.Errorf("%s, %q: %+v", c.base, c.out, got)
+			}
 		}
 	}
 }

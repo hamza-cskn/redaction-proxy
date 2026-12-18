@@ -34,6 +34,7 @@ import (
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/gitexec"
+	"redactproxy/internal/launch"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/sshagent"
@@ -85,6 +86,7 @@ usage: redactproxy <command> [flags]
   launch      start the sandbox for the project in this directory, and stay as its console
   acp         what an editor starts as its agent: the link to the project's running sandbox (docs/acp.md)
   reset       remove a project's sandbox, its volumes and its state
+  doctor      check that this machine has what launch needs, and say how to fix what's missing
   discover    list the secret values launch would find in a workspace, never the values
   approvals   list or decide the waiting approvals of a sandbox that is stopped
   completion  print shell completion (bash, zsh)
@@ -96,7 +98,7 @@ usage: redactproxy <command> [flags]
 
 // plainErrors are the commands a person types: their failure is printed
 // in plain words. The proxy and the commands of the containers log JSON.
-var plainErrors = map[string]bool{"launch": true, "discover": true, "reset": true, "approvals": true, "completion": true, "version": true}
+var plainErrors = map[string]bool{"launch": true, "discover": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true}
 
 // unknownCommand is a first word that is no command and no flag.
 type unknownCommand string
@@ -169,6 +171,9 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "routes" {
 		return routesCmd(args[1:], dockerLookup, runCommand)
+	}
+	if len(args) > 0 && args[0] == "doctor" {
+		return doctorCmd(args[1:], os.Stdout, launch.Exec)
 	}
 	if len(args) > 0 && args[0] == "version" {
 		return versionCmd(os.Stdout)

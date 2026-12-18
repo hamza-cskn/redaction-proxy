@@ -182,9 +182,6 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if len(a.keys) > 0 && !slices.ContainsFunc(a.keys, func(k string) bool { return strings.TrimSpace(d.Getenv(k)) != "" }) {
 		return nil, fmt.Errorf("launch: %s needs its key in this environment: set %s", a.name, strings.Join(a.keys, " or "))
 	}
-	if w := openCodeWarning(ctx, d.Run, cfg.SandboxBase); w != "" && !a.acp {
-		fmt.Fprintln(d.Log, w)
-	}
 	extra, err := sandboxExtra(cfg.SandboxDockerfile)
 	if err != nil {
 		return nil, err
@@ -397,28 +394,6 @@ func (r *Running) seq() uint64 {
 }
 
 var versionRE = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+`)
-
-// openCodeWarning is a line for the user when this machine's OpenCode, the
-// TUI, is not the version the sandbox's image is tagged with: the UI face
-// knows that version's requests and refuses any other's. "" when they are
-// the same, or when either is not known: no OpenCode here, an answer that
-// is no version, or a base image of the user's own naming.
-func openCodeWarning(ctx context.Context, run Runner, sandboxBase string) string {
-	i := strings.LastIndexByte(sandboxBase, ':')
-	if i < 0 || versionRE.FindString(sandboxBase[i+1:]) != sandboxBase[i+1:] {
-		return ""
-	}
-	want := sandboxBase[i+1:]
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, err := run(ctx, nil, nil, "opencode", "--version")
-	have := versionRE.FindString(string(out))
-	if err != nil || have == "" || have == want {
-		return ""
-	}
-	return fmt.Sprintf("warning: OpenCode on this machine is %s, the sandbox's is %s: the TUI may ask for what the proxy refuses (403 in the proxy's log). "+
-		"Install OpenCode %s here, or build a sandbox base of your version (deploy/opencode.Dockerfile) and pass it with -sandbox-base.", have, want, want)
-}
 
 // Down stops the sandbox. The projection and the sandbox's home stay.
 func (r *Running) Down() error {
