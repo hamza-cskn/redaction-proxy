@@ -495,6 +495,28 @@ func TestHelp(t *testing.T) {
 	}
 }
 
+// A word that is no command is said to be one, for main to print the
+// usage: it never reaches the proxy's flags. version says the build.
+func TestUnknownCommand(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, w := range []string{"lanch", "start", "versoin"} {
+		var u unknownCommand
+		if err := run(log, []string{w, "-x"}); !errors.As(err, &u) || string(u) != w || strings.Contains(err.Error(), "store-key-file") {
+			t.Errorf("%s: %v", w, err)
+		}
+	}
+	if err := run(log, []string{"-listen=127.0.0.1:0"}); err == nil || !strings.Contains(err.Error(), "store-key-file") {
+		t.Errorf("the proxy's own flags: %v", err)
+	}
+	var b strings.Builder
+	if err := versionCmd(&b); err != nil || !strings.HasPrefix(b.String(), "redactproxy ") {
+		t.Errorf("version: %q, %v", b.String(), err)
+	}
+	if !strings.Contains(usage, "  version ") {
+		t.Error("the usage text doesn't name version")
+	}
+}
+
 // A desktop notification gets its text as one argument: nothing in it is
 // read as a script or an option.
 func TestNotifyArgs(t *testing.T) {

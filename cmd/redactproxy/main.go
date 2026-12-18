@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,17 +49,28 @@ func main() {
 		fmt.Print(usage)
 		return
 	}
+	if len(os.Args) > 1 && (os.Args[1] == "-version" || os.Args[1] == "--version") {
+		os.Args[1] = "version"
+	}
 	if len(os.Args) == 1 { // the proxy itself never starts without flags
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	var unknown unknownCommand
 	if err := run(log, os.Args[1:]); errors.Is(err, flag.ErrHelp) {
 		return // a command's -h: parseFlags has printed its flags
+	} else if errors.As(err, &unknown) {
+		fmt.Fprintf(os.Stderr, "redactproxy: %s\n\n%s", err, usage)
+		os.Exit(2)
 	} else if err != nil && os.Args[1] == "acp" {
 		// An editor started this and shows its standard error: the reason
 		// in plain words.
 		fmt.Fprintln(os.Stderr, "redactproxy acp:", err)
+		os.Exit(1)
+	} else if err != nil && plainErrors[os.Args[1]] {
+		// A person typed it: the reason in plain words, not a log line.
+		fmt.Fprintln(os.Stderr, "redactproxy:", err)
 		os.Exit(1)
 	} else if err != nil {
 		log.Error("redactproxy failed", "err", err)
@@ -76,10 +88,20 @@ usage: redactproxy <command> [flags]
   discover    list the secret values launch would find in a workspace, never the values
   approvals   list or decide the waiting approvals of a sandbox that is stopped
   completion  print shell completion (bash, zsh)
+  version     print this build's version
 
 "redactproxy <command> -h" lists a command's flags. First use: "make images", then
 "redactproxy launch" in your project. README.md and docs/opencode.md have the rest.
 `
+
+// plainErrors are the commands a person types: their failure is printed
+// in plain words. The proxy and the commands of the containers log JSON.
+var plainErrors = map[string]bool{"launch": true, "discover": true, "reset": true, "approvals": true, "completion": true, "version": true}
+
+// unknownCommand is a first word that is no command and no flag.
+type unknownCommand string
+
+func (u unknownCommand) Error() string { return fmt.Sprintf("unknown command %q", string(u)) }
 
 // helpAsked reports whether the command line asks for the usage text.
 func helpAsked(args []string) bool {
@@ -147,6 +169,13 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "routes" {
 		return routesCmd(args[1:], dockerLookup, runCommand)
+	}
+	if len(args) > 0 && args[0] == "version" {
+		return versionCmd(os.Stdout)
+	}
+	// The proxy itself starts with flags only.
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return unknownCommand(args[0])
 	}
 	cfg, at, err := parse(log, args)
 	if err != nil {
@@ -539,6 +568,17 @@ func selftestCmd(args []string, getenv func(string) string, out io.Writer,
 		return errors.New("self-test failed: the sandbox can get around the proxy")
 	}
 	return nil
+}
+
+// versionCmd prints the build's version, as Go recorded it: for a build
+// from a checkout, its commit's time and hash.
+func versionCmd(out io.Writer) error {
+	v := "unknown"
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		v = bi.Main.Version
+	}
+	_, err := fmt.Fprintln(out, "redactproxy", v)
+	return err
 }
 
 // healthCmd is the container's health check: the proxy is healthy once it

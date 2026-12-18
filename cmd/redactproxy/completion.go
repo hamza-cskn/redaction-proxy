@@ -27,6 +27,7 @@ var completionFlags = map[string]string{
 	"approvals":  "-store -store-key-file -container-id",
 	"discover":   "-workspace -kube-context -out",
 	"completion": "",
+	"version":    "",
 	"selftest":   "-allowed-url -bridge",
 	"firewall":   "-service -port -dns-port -gateway-port -host-port",
 	"routes":     "-proxy",
