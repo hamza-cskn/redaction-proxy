@@ -4,9 +4,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"math/rand"
+	"strings"
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
+	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 // randBytes are n bytes that look random and are the same on every run.
@@ -150,6 +154,68 @@ func TestRailsMasterKeyFile(t *testing.T) {
 	} {
 		if fs := e.Scan(text, ProfileSecretHeavy); len(fs) != 0 {
 			t.Errorf("%q: %s", text, describe(fs))
+		}
+	}
+}
+
+// Laravel's application key is redacted to a key Laravel takes: "base64:"
+// and as many bytes, the same wherever the value is seen, in either
+// profile, whatever names it, paranoid or not. The stand-in is no secret of its own when it
+// comes back in what the sandbox prints or writes.
+func TestLaravelAppKeyStandin(t *testing.T) {
+	for _, n := range []int{32, 16, -32} {
+		e, st := newEngine(t, Config{Paranoid: n < 0})
+		if n < 0 {
+			n = -n
+		}
+		key := "base64:" + base64.StdEncoding.EncodeToString(randBytes(n, 41))
+		var sub string
+		for i, c := range []struct {
+			p             Profile
+			before, after string
+		}{
+			{ProfileSecretHeavy, "APP_NAME=Laravel\nAPP_KEY=", "\nAPP_DEBUG=true\n"},
+			{ProfileDefault, "      APP_KEY: ", "\n"},
+			{ProfileDefault, "<?php return ['app' => ['key' => '", "']];\n"},
+			{ProfileDefault, "$ php artisan key:generate --show\n", "\n"},
+			{ProfileDefault, `{"app":{"key":"`, `"}}`},
+		} {
+			res, err := e.Redact(c.before+key+c.after, c.p, store.Origin{Source: store.SourceFile})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.TrimSuffix(strings.TrimPrefix(res.Text, c.before), c.after)
+			raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(got, "base64:"))
+			if len(got) != len(key) || !strings.HasPrefix(got, "base64:") || err != nil || len(raw) != n {
+				t.Fatalf("%q (%s) redacted to %q", c.before+key+c.after, c.p, res.Text)
+			}
+			testkit.AssertNoLeak(t, res.Text, "redacted text", key, key[7:])
+			if i == 0 {
+				sub = got
+			} else if got != sub {
+				t.Errorf("the key is %q in one place and %q in another", sub, got)
+			}
+		}
+		entries := len(st.Entries())
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			for _, text := range []string{"APP_KEY=" + sub + "\n", sub, "    'key' => '" + sub + "',\n", `{"key":"` + sub + `"}`, "Cookie: k=" + sub + "; path=/\n"} {
+				if fs := e.Scan(text, p); len(fs) != 0 {
+					t.Errorf("%q (%s): the stand-in is found as a secret: %s", text, p, describe(fs))
+				}
+				if res, err := e.Redact(text, p, store.Origin{Source: store.SourceSandbox, InSandbox: true}); err != nil || res.Text != text {
+					t.Errorf("%q (%s) redacted again: %q (%v)", text, p, res.Text, err)
+				}
+				if out, hits := e.MaskKnown(text); out != text || len(hits) != 0 {
+					t.Errorf("%q: the stand-in is a known value in clear: %q", text, out)
+				}
+			}
+		}
+		if got := len(st.Entries()); got != entries {
+			t.Errorf("the store has %d entries, %d before the stand-in was seen again", got, entries)
+		}
+		ms := standin.FindAll(st, "APP_KEY="+sub)
+		if en, ok := st.Lookup(ms[0].ID); len(ms) != 1 || !ok || en.Value != key {
+			t.Errorf("the stand-in %q is not the key's marker", sub)
 		}
 	}
 }

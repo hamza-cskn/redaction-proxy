@@ -911,7 +911,13 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Real-world hashes** (ETags, image digests) reach the sandbox unmapped.
 - **Stand-ins:** IP addresses, host names, JWTs and certificate keys get
   look-alike stand-ins that programs parse. Passwords and tokens stay
-  markers. An IPv6 stand-in parses but can't be connected to (the sandbox
+  markers, but for Laravel's application key (`APP_KEY=base64:...`): its
+  stand-in is `base64:` and as many other bytes (32 or 16), the same in
+  `.env`, a compose file and the cached configuration, so Laravel in the
+  sandbox encrypts its sessions and cookies. What it encrypts only the
+  sandbox reads; the real key is back in the files that held it when the
+  sandbox writes them, and in a request the stand-in goes where the key's
+  marker would. An IPv6 stand-in parses but can't be connected to (the sandbox
   drops IPv6). Loopback and unspecified addresses (`127.0.0.0/8`, `::1`,
   `0.0.0.0`, `::`), `localhost` and Docker's default bridge gateway
   (`172.17.0.1`) are no secrets: they are left as they are, also in a store

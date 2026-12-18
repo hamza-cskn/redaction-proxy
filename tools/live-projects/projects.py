@@ -170,6 +170,10 @@ PROJECTS = {
             ('install', 'composer update --no-interaction --no-progress -W --no-security-blocking'),
             ('migrate', 'php artisan migrate --force'),
             ('serve', 'start', 'exec php artisan serve --host=127.0.0.1 --port=8000', curl('http://127.0.0.1:8000/api/articles', header='Accept: application/json')),
+            # The web group encrypts the session cookie with APP_KEY, and decrypts the one sent back.
+            ('encrypt', "rm -f /tmp/jar; a=$(curl -s -o /tmp/probe.out -c /tmp/jar -w '%{http_code}' http://127.0.0.1:8000/); "
+                        "b=$(curl -s -o /dev/null -b /tmp/jar -w '%{http_code}' http://127.0.0.1:8000/); "
+                        "grep -q laravel_session /tmp/jar && [ \"$a$b\" = 200200 ] || { echo \"HTTP $a $b\"; head -c 800 /tmp/probe.out; false; }"),
             ('write', curl('http://127.0.0.1:8000/api/users', '20[01]', '{"user":{"username":"rplive","email":"rplive@example.com","password":"pw-rplive"}}',
                            'Accept: application/json')),
         ],

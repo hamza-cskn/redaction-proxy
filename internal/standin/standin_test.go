@@ -184,3 +184,59 @@ func TestFindAll(t *testing.T) {
 		seen[a] = true
 	}
 }
+
+// Laravel's application key ("base64:" and 32 or 16 bytes) has a stand-in a
+// Laravel in the sandbox can encrypt with: "base64:" and as many other
+// bytes, the same for the same value, found as the key's marker. A key of
+// another shape keeps its marker.
+func TestLaravelKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s")
+	st := open(t, path)
+	var text string
+	var want []string
+	for i, n := range []int{32, 16, 32, 16} {
+		raw := make([]byte, n)
+		for j := range raw {
+			raw[j] = byte(37*j + 11*i + 5)
+		}
+		real := "base64:" + base64.StdEncoding.EncodeToString(raw)
+		id, a := register(t, st, real, marker.APIKey)
+		b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(a, "base64:"))
+		if !strings.HasPrefix(a, "base64:") || err != nil || len(b) != n || len(a) != len(real) {
+			t.Fatalf("stand-in %q of a %d-byte key decodes to %d bytes (%v)", a, n, len(b), err)
+		}
+		if a == real || strings.Contains(a, real[7:19]) || strings.Contains(a, id) {
+			t.Errorf("stand-in %q shows the key or its marker ID", a)
+		}
+		if strings.ContainsAny(a[7:], "+/") {
+			t.Errorf("stand-in %q changes when it is escaped", a)
+		}
+		if again, _ := For(st, id, marker.APIKey, real, nil); again != a {
+			t.Errorf("stand-in changed: %q, then %q", a, again)
+		}
+		text += "APP_KEY=" + a + "\n'key' => '" + a + "',\n"
+		want = append(want, "apikey "+id+" "+a, "apikey "+id+" "+a)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	st = open(t, path)
+	// What isn't a stand-in of the store is not found: another key, a
+	// stand-in cut short or in another case.
+	_, a := register(t, st, "base64:"+base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x91\x07\xe3z", 8))), marker.APIKey)
+	text += "base64:" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("q9", 16))) + " x" + a[:len(a)-1] + " " + strings.ToLower(a) + "\n"
+	var got []string
+	for _, m := range FindAll(st, text) {
+		got = append(got, string(m.Type)+" "+m.ID+" "+text[m.Start:m.End])
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("found:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, v := range []string{"base64:c2hvcnQ=", "base64:" + base64.StdEncoding.EncodeToString(make([]byte, 24)), base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		"sk-" + strings.Repeat("aZ3", 12)} {
+		mk, _ := st.Register(v, marker.APIKey, store.Origin{})
+		if _, ok := For(st, marker.FindAll(mk)[0].ID, marker.APIKey, v, nil); ok {
+			t.Errorf("a stand-in for %q", v)
+		}
+	}
+}

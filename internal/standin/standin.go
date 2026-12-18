@@ -2,7 +2,8 @@
 // address, a host name or a JWT a program in the sandbox can read where a
 // marker would make it fail. A stand-in is an alias of the value's marker,
 // kept in the store both ways, and found wherever markers are found
-// (FindAll). Passwords, tokens and keys have none: they stay markers.
+// (FindAll). Passwords, tokens and keys have none: they stay markers, but
+// for a key a framework reads the length of (Laravel's application key).
 package standin
 
 import (
@@ -41,6 +42,9 @@ var hostRE = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.
 func For(st *store.Store, id string, t marker.Type, value string, payload func(string) (string, bool)) (string, bool) {
 	if a, ok := st.Alias(id); ok {
 		return a, true
+	}
+	if laravelRE.MatchString(value) {
+		return laravelKey(st, id, value)
 	}
 	switch t {
 	case marker.IP:
@@ -126,6 +130,35 @@ func jwt(st *store.Store, id, value string, payload func(string) (string, bool))
 		base64.RawURLEncoding.EncodeToString(fake[:len(sig)]))
 }
 
+// laravelRE is Laravel's application key, the whole value: "base64:" and
+// 32 or 16 bytes (AES-256, AES-128) in padded base64.
+var laravelRE = regexp.MustCompile(`^base64:(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{22}==)$`)
+
+// laravelKey stands in for Laravel's application key, under whatever type
+// it was found: "base64:" and as many bytes as the real key has, made from
+// the marker ID, so Laravel's encrypter takes it where a marker's length
+// stops it. What the sandbox encrypts with it only the sandbox reads. The
+// stand-in has no "+" or "/", which escaping (JSON's "\/", a URL's "%2B")
+// would change into something FindAll doesn't know.
+func laravelKey(st *store.Store, id, value string) (string, bool) {
+	raw, err := base64.StdEncoding.DecodeString(value[len("base64:"):])
+	if err != nil {
+		return "", false
+	}
+	n := len(raw)
+	for try := 0; try < 256; try++ {
+		sum := sha256.Sum256([]byte("laravel key stand-in " + strconv.Itoa(try) + " " + id))
+		a := base64.StdEncoding.EncodeToString(sum[:n])
+		if strings.ContainsAny(a, "+/") {
+			continue
+		}
+		if got, ok := st.SetAlias(id, "base64:"+a); ok {
+			return got, true
+		}
+	}
+	return "", false
+}
+
 // Markers rewrites every stand-in in s as the marker it is a spelling of.
 func Markers(st *store.Store, s string) string {
 	var b strings.Builder
@@ -143,6 +176,7 @@ var (
 	ipv6RE = regexp.MustCompile(`2001:db8:[0-9a-f:]*[0-9a-f](?:%[0-9A-Za-z]+)?(?:/\d{1,3})?`)
 	nameRE = regexp.MustCompile(`(?i)h[0-9a-f]{16}` + regexp.QuoteMeta(HostSuffix))
 	jwtRE  = regexp.MustCompile(`eyJ[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+`)
+	keyRE  = regexp.MustCompile(`base64:(?:[A-Za-z0-9]{43}=|[A-Za-z0-9]{22}==)`)
 )
 
 // FindAll returns every marker in s and every stand-in the store knows, in
@@ -201,6 +235,11 @@ func FindAll(st *store.Store, s string) []marker.Match {
 	}
 	if strings.Contains(s, "eyJ") {
 		for _, m := range jwtRE.FindAllStringIndex(s, -1) {
+			add(m[0], m[1], s[m[0]:m[1]])
+		}
+	}
+	if strings.Contains(s, "base64:") {
+		for _, m := range keyRE.FindAllStringIndex(s, -1) {
 			add(m[0], m[1], s[m[0]:m[1]])
 		}
 	}

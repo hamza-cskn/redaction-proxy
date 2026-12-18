@@ -124,3 +124,42 @@ func TestStandinJWTRoundTrip(t *testing.T) {
 		t.Fatalf("upstream got Authorization %q, body %q", got.auth, got.body)
 	}
 }
+
+// Laravel's application key's stand-in in a request is the key's marker
+// and goes where the marker would: no host is the key's, so in paranoid
+// mode it waits for the user, and what goes upstream once approved is the
+// real key.
+func TestStandinLaravelKeyWaitsForApproval(t *testing.T) {
+	w := newWorld(t, gateway.PolicyConfig{Mode: gateway.ModeParanoid, Allow: []string{"*.test:*"}}, nil)
+	key := "base64:" + base64.StdEncoding.EncodeToString([]byte(testkit.Entropy(32, 91)))
+	mk, _ := w.store.Register(key, marker.APIKey, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "laravel-key"})
+	sub, ok := standin.For(w.store, marker.FindAll(mk)[0].ID, marker.APIKey, key, nil)
+	if !ok {
+		t.Fatal("no stand-in for the key")
+	}
+	up := w.serve(true, echoHandler)
+	post := func() int {
+		resp, body, err := w.do("POST", endpoint("https", "paste.test", up, "/"), map[string]string{"Content-Type": "application/json"}, `{"APP_KEY":"`+sub+`"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testkit.AssertNoLeak(t, body, "response", key, key[7:])
+		return resp.StatusCode
+	}
+	if post() != http.StatusForbidden || up.count() != 0 {
+		t.Fatal("the key's stand-in left for a host that isn't the key's")
+	}
+	p := w.store.Pending()
+	if len(p) != 1 || p[0].Host != "paste.test" || p[0].Type != marker.APIKey {
+		t.Fatalf("queue: %+v", p)
+	}
+	if err := w.store.Decide(0, true); err != nil {
+		t.Fatal(err)
+	}
+	if code := post(); code != 200 {
+		t.Fatalf("approved request: status %d", code)
+	}
+	if _, body := up.last(t); body != `{"APP_KEY":"`+key+`"}` {
+		t.Fatalf("upstream got %q", body)
+	}
+}

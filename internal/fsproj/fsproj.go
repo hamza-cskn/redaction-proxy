@@ -829,12 +829,12 @@ func (p *Projector) resolve(e *entry, line string, told map[string]bool) (string
 		if !(e.holders[m.ID] || e.secret || (identifier(m.Type) && p.held[m.ID])) {
 			switch {
 			case told[m.ID]:
-			case !identifier(m.Type):
+			case !identifier(m.Type) && strings.HasPrefix(line[m.Start:], "__redacted_"):
 				p.notice("a credential's marker written to a file that doesn't hold it stays a marker", e.real,
 					func(ev *alarm.Event) { ev.MarkerID, ev.Type, ev.OfMarker = m.ID, string(m.Type), true })
 			case !strings.HasPrefix(line[m.Start:], "__redacted_"):
 				// A marker left in a file shows; a stand-in reads as a real
-				// address or name, so the user is told.
+				// address, name or key, so the user is told.
 				p.notice("a stand-in written to a file that doesn't hold its value stays a stand-in: the file has no real value there", e.real,
 					func(ev *alarm.Event) { ev.MarkerID, ev.Type, ev.OfMarker = m.ID, string(m.Type), true })
 			}

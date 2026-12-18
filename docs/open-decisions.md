@@ -14,7 +14,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 - **node_modules ve büyük klasörler:** bağımlılık ve cache dizinleri taranmıyor, projeksiyona girmiyor (`docs/opencode.md`, "The faces").
 - **discover'ı launch'a bağlamak:** launch workspace'te bulduklarını doğrudan şifreli store'a yazıyor, diske açık dosya yazılmıyor.
 - **Git remote'ları:** D1. Açılıştaki `.git/config`'ten sabit, push taranıyor (`docs/git.md`).
-- **Biçim koruyan stand-in:** D2 ve D3. IP, hostname, JWT, sertifika ve anahtar; parola ve token marker kalıyor (`internal/standin`).
+- **Biçim koruyan stand-in:** D2 ve D3. IP, hostname, JWT, sertifika ve anahtar; parola ve token marker kalıyor (`internal/standin`). Laravel'in `APP_KEY`'i de stand-in (2026-12-18): `base64:` ve gerçeğiyle aynı uzunlukta (32 ya da 16 bayt) başka bir anahtar; marker'la Laravel anahtar uzunluğu hatası veriyordu.
 - **Kimlik broker'ları:** D4. OAuth form alanları, `aud`'a bağlı JWT, SigV4, service account assertion'ı (`internal/egress`).
 - **Akışlar:** D5. exec ve log redakte; port-forward, gRPC, `kubectl cp` yalnızca `uninspected` host'a.
 - **Helm release'leri:** proxy yazma yolunda gerçek değerleri geri koyuyor, yalnızca geldiği cluster'a (`internal/egress/kubehelm.go`).
