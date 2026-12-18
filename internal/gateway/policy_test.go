@@ -100,7 +100,7 @@ func TestRegistriesAndDataHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, h := range []string{"registry.npmjs.org", "files.pythonhosted.org", "proxy.golang.org", "static.crates.io",
-		"repo.maven.apache.org", "registry-1.docker.io", "deb.debian.org", "artifacts.corp.example"} {
+		"repo.maven.apache.org", "registry-1.docker.io", "deb.debian.org", "binaries.prisma.sh", "artifacts.corp.example"} {
 		if !p.Registry(h) {
 			t.Errorf("%s is not a registry", h)
 		}

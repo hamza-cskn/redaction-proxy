@@ -1095,7 +1095,8 @@ const DefaultPolicy = `{
     "downloads.gradle.org",
     "plugins-artifacts.gradle.org",
     "api.nuget.org",
-    "repo.packagist.org"
+    "repo.packagist.org",
+    "binaries.prisma.sh"
   ],
   "passthrough": [],
   "registries": ["services.gradle.org", "downloads.gradle.org", "plugins-artifacts.gradle.org"],
