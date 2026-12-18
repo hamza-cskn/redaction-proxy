@@ -238,16 +238,18 @@ func versionContext(text string, s, e int) bool {
 	}
 	after = strings.TrimSuffix(after, "\r")
 	switch {
-	case versionOpRE.MatchString(before), gemPathRE.MatchString(before), railsRE.MatchString(before):
+	case versionOpRE.MatchString(before), gemPathRE.MatchString(before):
 		return true
 	case gemNameRE.MatchString(before) && gemFileRE.MatchString(after):
 		return true
-	case !start:
-		return false
-	case gemDeclRE.MatchString(before):
+	case start && gemDeclRE.MatchString(before):
 		return true
-	}
-	if !end {
+	case addressShaped(text[s:e]):
+		// From here on only the line's shape says "version".
+		return false
+	case railsRE.MatchString(before):
+		return true
+	case !start || !end:
 		return false
 	}
 	if gemLockRE.MatchString(before + text[s:e] + after) {
@@ -255,6 +257,28 @@ func versionContext(text string, s, e int) bool {
 	}
 	m := bundlerLineRE.FindStringSubmatch(before)
 	return m != nil && !notGems[m[1]] && bundlerRestRE.MatchString(after)
+}
+
+// addressShaped reports whether the four-part number v is written as
+// addresses are and versions are not: with a part of three digits
+// (192.168.1.10, 10.0.0.100), or with more than six digits in all
+// (10.20.30.40). Of the 29 four-part gem versions and the 163 addresses in
+// the measured projects, none of the versions is and 136 of the addresses
+// are; the longest versions have six digits (10.4.21.0). It decides only
+// where the context is weak: 10.0.0.1 is shaped like 8.1.4.1.
+func addressShaped(v string) bool {
+	digits, part := 0, 0
+	for i := 0; i < len(v); i++ {
+		if v[i] == '.' {
+			part = 0
+			continue
+		}
+		digits++
+		if part++; part == 3 {
+			return true
+		}
+	}
+	return digits > 6
 }
 
 // notGems are the words that stand where a gem's name does in a line

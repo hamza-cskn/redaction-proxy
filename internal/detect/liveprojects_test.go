@@ -34,6 +34,10 @@ func TestGemVersionIsNoAddress(t *testing.T) {
 		"=> Rails 8.1.4.1 application starting in development\n",
 		"/usr/local/bundle/gems/railties-8.1.4.1/lib/rails/engine.rb:535:in 'call'\n",
 		"/usr/local/bundle/specifications/rails-8.1.4.1.gemspec\n",
+		// The longest versions of the measured lockfiles have six digits.
+		"Installing autoprefixer-rails 10.4.21.0\n",
+		"    libv8-node (24.12.0.1)\n",
+		"Rails 6.1.7.10\n",
 	} {
 		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
 			if fs := e.Scan(text, p); len(fs) != 0 {
@@ -67,6 +71,16 @@ func TestAddressInConfigStaysAnAddress(t *testing.T) {
 		{"Installing nginx 10.20.30.40:8080\n", "10.20.30.40"},
 		{"deploy: Installing agent 10.20.30.40\n", "10.20.30.40"},
 		{"cache/app-10.20.30.40.gemfile\n", "10.20.30.40"},
+		// Where only the line's shape says "version", a number with a part
+		// of three digits, or more than six digits in all, is an address.
+		{"Installing redis 192.168.1.10\n", "192.168.1.10"},
+		{"Using postgres 172.17.0.2\n", "172.17.0.2"},
+		{"Fetching mirror 10.0.0.100\n", "10.0.0.100"},
+		{"Using cache 10.20.30.40\n", "10.20.30.40"},
+		{"nodes:\n    db (192.168.1.10)\n    cache (10.0.0.100)\n", "192.168.1.10"},
+		{"nodes:\n    db (192.168.1.10)\n    cache (10.0.0.100)\n", "10.0.0.100"},
+		{"    replica (10.20.30.40)\n", "10.20.30.40"},
+		{"proxy_pass to Rails 172.16.254.3\n", "172.16.254.3"},
 		{"scp backup-10.20.30.40.tar.gz ops@bastion:\n", "10.20.30.40"},
 	} {
 		found := false
