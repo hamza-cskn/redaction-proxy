@@ -127,15 +127,18 @@ var benign = []string{
 
 // newDesign holds the benign texts the new design redacts on purpose.
 var newDesign = map[string]struct{ want, why string }{
-	"http://[::ffff:192.0.2.1]:8080/health": {"http://[[REDACTED_IP]]:8080/health", "D-03: all IPs, IPv4-mapped IPv6 and documentation ranges included"},
-	"http://[fe80::1%eth0]:8080/api":        {"http://[[REDACTED_IP]]:8080/api", "D-03: IPv6 addresses are secrets"},
-	"http://[fe80::1%25eth0]:8080/api":      {"http://[[REDACTED_IP]]:8080/api", "D-03: IPv6 addresses are secrets"},
-	"http://[fe80::1%en0]/api":              {"http://[[REDACTED_IP]]/api", "D-03: IPv6 addresses are secrets"},
-	"mongodb://[::1]:27017,[::2]:27018/app": {"mongodb://[::1]:27017,[[REDACTED_IP]]:27018/app", "D-03: IPv6 addresses are secrets, loopback is not"},
-	`{"password":"opaqueValue123"}`:         {`{"password":"REDACTED_PASSWORD"}`, "D-59: a password-named key marks its value"},
-	// Under a token-named key D-59 marks a random-looking value, and
-	// opaqueValue123 reads as a name (textLike): it stays, as the legacy
-	// proxy had it.
+	"http://[::ffff:192.0.2.1]:8080/health":      {"http://[[REDACTED_IP]]:8080/health", "D-03: all IPs, IPv4-mapped IPv6 and documentation ranges included"},
+	"http://[fe80::1%eth0]:8080/api":             {"http://[[REDACTED_IP]]:8080/api", "D-03: IPv6 addresses are secrets"},
+	"http://[fe80::1%25eth0]:8080/api":           {"http://[[REDACTED_IP]]:8080/api", "D-03: IPv6 addresses are secrets"},
+	"http://[fe80::1%en0]/api":                   {"http://[[REDACTED_IP]]/api", "D-03: IPv6 addresses are secrets"},
+	"mongodb://[::1]:27017,[::2]:27018/app":      {"mongodb://[::1]:27017,[[REDACTED_IP]]:27018/app", "D-03: IPv6 addresses are secrets, loopback is not"},
+	`{"password":"opaqueValue123"}`:              {`{"password":"REDACTED_PASSWORD"}`, "D-59: a password-named key marks its value"},
+	`{"token":"opaqueValue123"}`:                 {`{"token":"[REDACTED_API_KEY]"}`, "D-59: a token-named key marks a random-looking value"},
+	`{"secret":"opaqueValue123"}`:                {`{"secret":"[REDACTED_API_KEY]"}`, "D-59"},
+	`{"api_key":"opaqueValue123"}`:               {`{"api_key":"[REDACTED_API_KEY]"}`, "D-59"},
+	`{"access_token":"opaqueValue123"}`:          {`{"access_token":"[REDACTED_API_KEY]"}`, "D-59"},
+	`{"aws_secret_access_key":"opaqueValue123"}`: {`{"aws_secret_access_key":"[REDACTED_API_KEY]"}`, "D-59"},
+	`{"aws_session_token":"opaqueValue123"}`:     {`{"aws_session_token":"[REDACTED_API_KEY]"}`, "D-59"},
 }
 
 func protectedTexts() [][2]string {

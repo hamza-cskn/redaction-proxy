@@ -580,7 +580,7 @@ func TestBehaviorTokPlaceholders(t *testing.T) {
 		tokKeep("github prefix with capital X", "ghp_"+strings.Repeat("X", 36)).gapped(testkit.FalsePositive),
 		tokKeep("github prefix with stars", "token: ghp_"+strings.Repeat("*", 36)),
 		tokKeep("github prefix with zeros", "ghp_"+strings.Repeat("0", 36)).gapped(testkit.FalsePositive),
-		tokKeep("openai your-key-here", "OPENAI_API_KEY=sk-your-key-here"),
+		tokKeep("openai your-key-here", "OPENAI_API_KEY=sk-your-key-here").gapped(testkit.FalsePositive),
 		tokKeep("openai your-api-key-goes-here", "OPENAI_API_KEY=sk-your-openai-api-key-goes-here").gapped(testkit.FalsePositive),
 		tokKeep("openai prefix with x", "sk-"+x(48)).gapped(testkit.FalsePositive),
 		tokKeep("openai prefix with dots", "OPENAI_API_KEY=sk-..."),

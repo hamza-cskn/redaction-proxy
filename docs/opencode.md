@@ -630,7 +630,8 @@ your own text from turning into markers:
   - a word that is the password of a URL, or that another rule finds by
     its place (`requirepass`, `.netrc`, `IDENTIFIED BY`), or that a JSON
     document marks as sensitive (a Terraform output, a vault's secret);
-  - a token or a key, whatever it is made of;
+  - a token or a key that looks random (one that reads as a name: see
+    "A name under a token's key" below);
   - what you declared.
 
   With `"mode": "paranoid"` in the policy there is no such exception:
@@ -691,33 +692,38 @@ console removes a false positive from the dictionary for good.
 
 A value under a key that names a key, a token or a secret (`token:`,
 `api_key=`, `<clientSecret>`, a `name:`/`value:` pair) is taken for one
-when it looks random. Entropy alone can't tell: `TransientService`,
+when it looks random, and is then matched wherever it occurs. Entropy
+alone can't tell what is random: `TransientService`,
 `meta.diff.header.to-file` and `cancellation-source` have as many
 different characters as a key, and code is full of them
-(`{ token: 'TransientService' }`). So such a value is also measured the
-way Betterleaks does it, by **token efficiency**: its bytes per token of a
+(`{ token: 'TransientService' }`). Matched everywhere, such a name turned
+your own source into markers. So the value is also measured the way
+Betterleaks does it, by **token efficiency**: its bytes per token of a
 language model's tokenizer (cl100k_base). Text and names take few, long
 tokens, a random value many short ones. At 2.5 bytes per token or more
-the value is a name and stays as it is.
+the value reads as a name, and is handled like a plain word after a
+password's name: **hidden where it stands and matched nowhere else.**
 
 Measured on 2.1 million lines of public code without secrets (18
-repositories, six languages; `tools/cl100k/measure.sh`): 146 of the 167
-values that the key rules took for a token or a key are gone, none is
-new, and all findings together go from 1.58 to 1.51 per 1000 lines (most
-of the rest are e-mail and IP addresses). Of 9000 generated random keys,
-tokens and passwords under secret-like keys, the same 8244 are found as
-before.
+repositories, six languages; `tools/cl100k/measure.sh`): the key rules
+take 109 names for a token or a key, in 145 places. Those places are
+hidden as before (1.58 findings per 1000 lines, unchanged). As known
+values the same names were markers in 4230 other places, in 464 other
+files (1.97 per 1000 lines); now in none. Of 10,800 generated secrets
+under secret-like keys, the same 9556 are found as before.
 
 **What it costs:** a secret that a person chose and that reads as words
 (`keyboard cat`, `correct-horse-battery-staple`, `Summer2024!`) under a
-key that is no password's (`secret:`, `api_key:`, `token:`) is no longer
-found, and is in clear. This does not change:
+key that is no password's (`secret:`, `api_key:`, `token:`), in a file
+that is no secret file, is hidden where it stands and **in clear
+everywhere outside that place**, with no alarm. This does not change:
 
-- a password's key (`password`, `passwd`, `passphrase`, `pwd`, `pass`): a
-  password is hidden whatever it reads as;
+- a random value: it is matched everywhere, as before;
+- a password's key (`password`, `passwd`, `passphrase`, `pwd`, `pass`):
+  the rule for plain words above decides;
 - a secret file (`.env`, `.npmrc`, `*.tfvars`, a mounted credential file,
-  the environment) and `"mode": "paranoid"`: there the name is hidden as
-  before;
+  the environment) and `"mode": "paranoid"`: there the name is matched
+  everywhere;
 - a token that a rule knows by its form (`ghp_…`, `AKIA…`, a JWT), the
   password of a URL, a value without a letter;
 - what you declared.

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Measures the key rules (internal/detect/measure_test.go): the findings
-# per 1000 lines in code without secrets, and how many of a labelled set
-# of secrets are found. Run it before and after a change and compare.
+# per 1000 lines in code without secrets, how often the names found there
+# stand elsewhere, and how many of a labelled set of secrets are found.
+# Run it before and after a change and compare.
 #
 #   tools/cl100k/measure.sh DIR [OUT]
 #
@@ -28,5 +29,5 @@ fi
 
 cd "$root"
 REDACT_CORPUS=$dir REDACT_CORPUS_DUMP=$out REDACT_RECALL=1 REDACT_RECALL_MISSED=${out:+$out.missed} \
-	go test ./internal/detect -run 'TestMeasure(Corpus|Recall)' -count=1 -v |
+	go test ./internal/detect -run 'TestMeasure' -count=1 -v |
 	sed -n 's/^ *measure_test.go:[0-9]*: //p'

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 )
 
 // Measurements of the key rules, run by tools/cl100k/measure.sh. Both are
@@ -253,5 +254,87 @@ func TestMeasureRecall(t *testing.T) {
 		if err := os.WriteFile(p, []byte(strings.Join(missed, "\n")+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// corpusFiles calls fn with each source file under the directories of
+// REDACT_CORPUS, as TestMeasureCorpus reads them.
+func corpusFiles(t *testing.T, fn func(path, text string)) {
+	for _, root := range filepath.SplitList(os.Getenv("REDACT_CORPUS")) {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				if d != nil && d.IsDir() && d.Name() == ".git" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if corpusKinds[filepath.Ext(path)] == "" {
+				return nil
+			}
+			if b, err := os.ReadFile(path); err == nil && len(b) <= 1<<20 {
+				fn(path, string(b))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestMeasurePropagation prints what registering a name Unmatched (named)
+// saves in the corpus of REDACT_CORPUS: the names the key rules find
+// there, and how often each stands elsewhere in the corpus, where it
+// would be a marker were it a known value.
+func TestMeasurePropagation(t *testing.T) {
+	if os.Getenv("REDACT_CORPUS") == "" {
+		t.Skip("REDACT_CORPUS is not set")
+	}
+	e, st := newEngine(t, Config{})
+	found := map[string]int{}
+	types := map[string]marker.Type{}
+	foundFiles := map[string]bool{}
+	places := 0
+	corpusFiles(t, func(path, text string) {
+		for _, f := range e.Scan(text, ProfileDefault) {
+			if named(f.Rule, f.Type, f.Value) {
+				found[f.Value]++
+				types[f.Value] = f.Type
+				foundFiles[path] = true
+				places++
+			}
+		}
+	})
+	for v, typ := range types {
+		if _, err := st.Register(v, typ, store.Origin{Source: store.SourceFile, Rule: "assignment"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	known := map[string]int{}
+	files, lines, total := 0, 0, 0
+	corpusFiles(t, func(path, text string) {
+		lines += strings.Count(text, "\n")
+		n := 0
+		for _, f := range e.Scan(text, ProfileDefault) {
+			if f.Rule == "known-value" {
+				known[f.Value]++
+				n++
+			}
+		}
+		total += n
+		if n > 0 && !foundFiles[path] {
+			files++
+		}
+	})
+	t.Logf("names found by the key rules: %d places, %d values, in %d files", places, len(found), len(foundFiles))
+	t.Logf("as known values: %d places in all, %d of them elsewhere (%.2f per 1000 lines), %d other files", total, total-places,
+		1000*float64(total-places)/float64(max(lines, 1)), files)
+	vs := make([]string, 0, len(known))
+	for v := range known {
+		vs = append(vs, v)
+	}
+	sort.Slice(vs, func(i, j int) bool { return known[vs[i]] > known[vs[j]] })
+	for _, v := range vs[:min(len(vs), 15)] {
+		t.Logf("  %6d %q", known[v], v)
 	}
 }

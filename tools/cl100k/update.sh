@@ -7,13 +7,14 @@
 #   tools/cl100k/update.sh [REF]     (a Betterleaks tag or branch; default main)
 #
 # Needs network access to github.com. Writes
-# internal/detect/cl100k/{cl100k_base.tiktoken.gz,LICENSE.betterleaks};
+# internal/detect/cl100k/{cl100k_base.tiktoken.gz,LICENSE.betterleaks,LICENSE.tiktoken};
 # nothing else changes. The commit named in internal/detect/cl100k/NOTICE
 # is kept by hand.
 set -eu
 
 ref=${1:-main}
-# The SHA-256 of the unpacked vocabulary, as tiktoken pins it.
+# The SHA-256 of the unpacked vocabulary, as tiktoken pins it
+# (tiktoken_ext/openai_public.py, expected_hash of cl100k_base).
 want=223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -28,4 +29,5 @@ test "$got" = "$want" || { echo "cl100k_base has SHA-256 $got, want $want" >&2; 
 mkdir -p "$root/internal/detect/cl100k"
 cat "$gz" >"$root/internal/detect/cl100k/cl100k_base.tiktoken.gz"
 cat "$work/src/LICENSE" >"$root/internal/detect/cl100k/LICENSE.betterleaks"
+curl -sSf https://raw.githubusercontent.com/openai/tiktoken/main/LICENSE >"$root/internal/detect/cl100k/LICENSE.tiktoken"
 echo "imported cl100k_base from betterleaks $(git -C "$work/src" rev-parse --short HEAD)"

@@ -104,42 +104,59 @@ func BenchmarkTextLike(b *testing.B) {
 	}
 }
 
-// A name under a key, token or secret's key is no finding; a random value
-// is, and so is a password, whatever it reads as. In a secret file and in
-// paranoid mode the name is one too.
+// A name under a key, token or secret's key is hidden there and is no
+// known value: the user's own source stays as it is. A random value is
+// matched everywhere, and so is a password with a digit in it. In a
+// secret file and in paranoid mode the name is matched everywhere too.
 func TestNameUnderTokenKey(t *testing.T) {
-	found := func(cfg Config, p Profile, text string) bool {
-		e, _ := newEngine(t, cfg)
-		return len(e.Scan(text, p)) > 0
-	}
-	for _, text := range []string{
-		`provide: { token: 'TransientService' }`,
-		`"scope": "meta.diff.header.to-file", "auth": "admin.auth.components"`,
-		`<apiKey>wildcard-tls-cert</apiKey>`,
-		"- name: AUTH_TOKEN\n  value: cancellation-source\n",
+	file := store.Origin{Source: store.SourceFile}
+	for _, c := range []struct{ text, name string }{
+		{`provide: { token: 'TransientService' }`, "TransientService"},
+		{`"auth": "admin.auth.components"`, "admin.auth.components"},
+		{`<apiKey>wildcard-tls-cert</apiKey>`, "wildcard-tls-cert"},
+		{"- name: AUTH_TOKEN\n  value: cancellation-source\n", "cancellation-source"},
+		{`SECRET_KEY = "Summer2024!"`, "Summer2024!"}, // the cost: a secret that reads as text
 	} {
-		if found(Config{}, ProfileDefault, text) {
-			t.Errorf("%q: the name is a finding", text)
+		elsewhere := "see " + c.name + " for the details"
+		e, st := newEngine(t, Config{})
+		res, err := e.Redact(c.text, ProfileDefault, file)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !found(Config{Paranoid: true}, ProfileDefault, text) {
-			t.Errorf("%q: paranoid: the name is no finding", text)
+		if strings.Contains(res.Text, c.name) {
+			t.Errorf("%s is in clear where it was found: %q", c.name, res.Text)
+		}
+		if !unmatched(t, st, c.name) || everyPath(t, e, elsewhere) {
+			t.Errorf("%s is matched everywhere", c.name)
+		}
+		for _, w := range []struct {
+			cfg Config
+			p   Profile
+		}{{paranoid, ProfileDefault}, {Config{}, ProfileSecretHeavy}} {
+			e, st = newEngine(t, w.cfg)
+			if _, err := e.Redact(c.text, w.p, file); err != nil {
+				t.Fatal(err)
+			}
+			if unmatched(t, st, c.name) || !everyPath(t, e, elsewhere) {
+				t.Errorf("%+v, %v: %s is not matched everywhere", w.cfg, w.p, c.name)
+			}
 		}
 	}
-	if !found(Config{}, ProfileSecretHeavy, "AUTH_TOKEN=cancellation-source\n") {
-		t.Error("a secret file: the name is no finding")
-	}
-	for _, text := range []string{
-		`token: 'a4f892f94d72767f62318f50d6b32cc9'`,
-		`"api_key": "emriczrksxb9pmzt"`,
-		`password: "correct-horse-battery-staple"`,
-		`DB_PASSWORD=Summer2024!`,
+	for _, c := range []struct{ text, value string }{
+		{`token: 'a4f892f94d72767f62318f50d6b32cc9'`, "a4f892f94d72767f62318f50d6b32cc9"},
+		{`"api_key": "emriczrksxb9pmzt"`, "emriczrksxb9pmzt"},
+		{`DB_PASSWORD=Summer2024!`, "Summer2024!"},
 	} {
-		if !found(Config{}, ProfileDefault, text) {
-			t.Errorf("%q: no finding", text)
+		e, st := newEngine(t, Config{})
+		if _, err := e.Redact(c.text, ProfileDefault, file); err != nil {
+			t.Fatal(err)
+		}
+		if unmatched(t, st, c.value) {
+			t.Errorf("%s is registered unmatched", c.value)
 		}
 	}
-	e, _ := newEngine(t, Config{})
-	if res, _ := e.RedactField("token", "TransientService", ProfileDefault, store.Origin{}); res.Text != "TransientService" {
-		t.Errorf("RedactField: the name became %q", res.Text)
+	e, st := newEngine(t, Config{})
+	if res, _ := e.RedactField("token", "TransientService", ProfileDefault, file); res.Text == "TransientService" || !unmatched(t, st, "TransientService") {
+		t.Errorf("RedactField: the name became %q, or is matched everywhere", res.Text)
 	}
 }

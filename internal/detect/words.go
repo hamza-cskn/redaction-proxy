@@ -87,7 +87,8 @@ var keyRules = map[string]bool{"assignment": true, "key-context": true, "xml-ele
 // One digit or sign makes it a password like any other (hunter2, kedi12,
 // correct-horse), and so does a run of six consonants (qkzjvhrmxwpt).
 // Tokens and keys are none: a rule takes only a random-looking value for
-// one. Neither is the password of a URL, or what another rule finds by
+// one, and what of those reads as a name is hidden the same way (named).
+// Neither is the password of a URL, or what another rule finds by
 // the shape around it: that says more than a name.
 func plainWord(rule string, t marker.Type, v string) bool {
 	return t == marker.Password && keyRules[rule] && wordLike(v) &&
