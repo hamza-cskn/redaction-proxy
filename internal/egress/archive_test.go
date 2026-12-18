@@ -128,20 +128,27 @@ func TestRegistryMetadata(t *testing.T) {
 		"/clean": `{"name":"body-parser","maintainers":[{"name":"dougwilson","email":"doug@somethingdoug.com"}],"dist":{"integrity":"sha512-` + testkit.Entropy(86, 73) + `"}}`,
 		"/dirty": `{"name":"x","readme":"token ` + scrubbed + `"}`,
 	}
+	cookie := "__cf_bm=" + testkit.Entropy(43, 74) + "; HttpOnly; Secure; Path=/"
 	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", "application/json")
+		rw.Header().Set("Set-Cookie", cookie)
 		io.WriteString(rw, docs[r.URL.Path])
 	})
+	before := len(w.store.Entries())
 	resp, body, err := w.get(endpoint("https", "registry.npmjs.org", up, "/clean"), nil)
 	if err != nil || resp.StatusCode != 200 || body != docs["/clean"] {
 		t.Fatalf("registry metadata changed: %v %v\n%s", resp, err, body)
 	}
+	// Its CDN's cookie is no secret of the user's, and no new value in the store.
+	if got := resp.Header.Get("Set-Cookie"); got != cookie || len(w.store.Entries()) != before {
+		t.Fatalf("a registry's cookie became a marker: %q, %d values, %d before", got, len(w.store.Entries()), before)
+	}
 	if _, body, _ := w.get(endpoint("https", "registry.npmjs.org", up, "/dirty"), nil); strings.Contains(body, scrubbed) {
 		t.Fatal("a known value from a registry reached the sandbox")
 	}
-	// Any other host's JSON is redacted as before.
-	_, body, err = w.get(endpoint("https", "api.test", up, "/clean"), nil)
-	if err != nil || strings.Contains(body, "doug@somethingdoug.com") {
-		t.Fatalf("another host's e-mail passed: %v\n%s", err, body)
+	// Any other host's JSON and cookie are redacted as before.
+	resp, body, err = w.get(endpoint("https", "api.test", up, "/clean"), nil)
+	if err != nil || strings.Contains(body, "doug@somethingdoug.com") || strings.Contains(resp.Header.Get("Set-Cookie"), cookie[:20]) {
+		t.Fatalf("another host's e-mail or cookie passed: %v\n%s", err, body)
 	}
 }

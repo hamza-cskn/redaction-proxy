@@ -49,7 +49,7 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		w.Header().Del("Content-Length")
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayLines(w, br, o, ct)
-	case isText(ct, head) && len(h.resolved) == 0 && e.cfg.Policy != nil && e.cfg.Policy.Registry(h.d.Host):
+	case isText(ct, head) && h.publicRegistry():
 		// A public registry's metadata (an npm packument of 20 MB, a PyPI
 		// index) is public: the detectors find maintainers' e-mails and
 		// look-alikes there, thousands per install, and take seconds a
@@ -149,6 +149,16 @@ func itoa(n int64) string {
 // (§7), so the client sends it back as a marker.
 func (h *handler) redactHeader(k, v string, o store.Origin) (string, error) {
 	eng := h.e.cfg.Engine
+	if strings.EqualFold(k, "Set-Cookie") && h.publicRegistry() {
+		// A public registry's cookie is its CDN's (Cloudflare's __cf_bm on
+		// every npm answer), no session of the user's: as a marker, each
+		// was one more value in the store, and every new value rebuilds
+		// the known-value matcher.
+		if hit := eng.ScanKnown([]byte(v)); hit != nil {
+			return "", errKnownValue
+		}
+		return v, nil
+	}
 	if strings.EqualFold(k, "Set-Cookie") {
 		name, rest, ok := strings.Cut(v, "=")
 		if ok {
@@ -168,6 +178,12 @@ func (h *handler) redactHeader(k, v string, o store.Origin) (string, error) {
 	}
 	res, err := eng.RedactField(k, v, detect.ProfileDefault, o)
 	return res.Text, err
+}
+
+// publicRegistry: the host serves public packages (the policy's registries)
+// and the request had no value put back.
+func (h *handler) publicRegistry() bool {
+	return len(h.resolved) == 0 && h.e.cfg.Policy != nil && h.e.cfg.Policy.Registry(h.d.Host)
 }
 
 // plausibleCookie: session identifiers are long and random; short values
