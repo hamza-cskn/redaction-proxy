@@ -108,6 +108,11 @@ func builtinRules() []rule {
 			re: re(`hf_[A-Za-z0-9_\-]{20,}`)},
 		{name: "aws-access-key-id", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"akia", "asia", "abia", "acca", "a3t"},
 			re: re(`(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16,}`)},
+		// Laravel's application key: "base64:" and a key of 32 or 16 bytes,
+		// under any name (APP_KEY in .env, 'key' in a cached config) and
+		// with none (php artisan key:generate --show).
+		{name: "laravel-key", typ: marker.APIKey, prio: 90, check: laravelKeyOK, keywords: []string{"base64:"},
+			re: re(`base64:(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{22}==)`)},
 		{name: "npm-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"npm_"},
 			re: re(`npm_[A-Za-z0-9]{36}[A-Za-z0-9_\-]*`)},
 		{name: "pypi-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"pypi-"},
@@ -283,6 +288,16 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 		return 0, 0, "", false
 	}
 	return s, e, t, true
+}
+
+// laravelKeyOK accepts a key that stands alone and is random: a longer
+// base64 value goes on after it, and a placeholder is one character over
+// and over.
+func laravelKeyOK(text string, s, e int) bool {
+	if e < len(text) && (isAlnum(text[e]) || strings.IndexByte("+/=", text[e]) >= 0) {
+		return false
+	}
+	return tokenOK(text, s, e) && entropy(text[s+len("base64:"):e]) >= 3.5
 }
 
 // beforeHost returns where the bare value text[s:e] ends when its key, at
@@ -486,7 +501,7 @@ func keyType(key string) (marker.Type, bool) {
 		return marker.APIKey, true
 	case last == "key":
 		switch prev {
-		case "api", "access", "secret", "auth", "signing", "encryption", "master", "license":
+		case "api", "access", "secret", "auth", "signing", "encryption", "master", "license", "app":
 			return marker.APIKey, true
 		case "private", "preshared":
 			return marker.PrivateKey, true

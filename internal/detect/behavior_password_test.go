@@ -171,8 +171,6 @@ var pwKeyGaps = map[string]testkit.Gap{
 	"json/API_KEY_PROD":              testkit.Leak,
 	"text/SECRET_KEY_BASE":           testkit.Leak,
 	"json/SECRET_KEY_BASE":           testkit.Leak,
-	"text/APP_KEY":                   testkit.Leak,
-	"json/APP_KEY":                   testkit.Leak,
 	"text/hmac_key":                  testkit.Leak,
 	"json/hmac_key":                  testkit.Leak,
 	"text/aes_key":                   testkit.Leak,
