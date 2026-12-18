@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/audit"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
@@ -46,6 +47,7 @@ type Config struct {
 	UpstreamRoots *x509.CertPool // nil: the system roots
 	Alarms        *alarm.Bus
 	Log           *slog.Logger
+	Audit         *audit.Log    // records each password put back for its marker
 	LoginTimeout  time.Duration // for everything before the login is done; default 30s
 }
 
@@ -76,7 +78,7 @@ var errForwarded = errors.New("postgres: the server's error went to the client")
 // the database logins share, refused under Postgres' code for a login that
 // is not let in.
 func (f *Face) resolve(sent, host string) (dblogin.Password, error) {
-	pw, err := dblogin.Passwords{Face: "postgres", Engine: f.cfg.Engine, Store: f.cfg.Store, Alarms: f.cfg.Alarms, Log: f.cfg.Log}.Resolve(sent, host)
+	pw, err := dblogin.Passwords{Face: "postgres", Engine: f.cfg.Engine, Store: f.cfg.Store, Alarms: f.cfg.Alarms, Log: f.cfg.Log, Audit: f.cfg.Audit}.Resolve(sent, host)
 	var r dblogin.Refusal
 	if errors.As(err, &r) {
 		return pw, refusal{"28000", string(r)}

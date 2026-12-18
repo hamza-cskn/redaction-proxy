@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/audit"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
@@ -57,6 +58,8 @@ type Config struct {
 	// let go uninspected are refused, as they can't be redacted.
 	Strict bool
 	Alarms *alarm.Bus
+	// Audit records each marker put back for its value.
+	Audit *audit.Log
 	// KubeAPI reports whether a host is a Kubernetes API server, whose
 	// watches go on event by event; nil names none, so every watch is read
 	// whole like any response.

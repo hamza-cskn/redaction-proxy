@@ -9,8 +9,8 @@ import (
 )
 
 // completionFlags are the flags of each subcommand, and under "" those of
-// the proxy itself (no subcommand). launch, reset, approvals, discover and
-// completion are what a user types, acp what an editor starts; the others
+// the proxy itself (no subcommand). launch, reset, approvals, discover,
+// audit and completion are what a user types, acp what an editor starts; the others
 // run in the containers.
 var completionFlags = map[string]string{
 	"": "-listen -dns-listen -gateway-listen -policy-file -ca-file -ca-cert-out -vendor-keys-file -vendor-upstream " +
@@ -29,6 +29,7 @@ var completionFlags = map[string]string{
 	"completion": "",
 	"version":    "",
 	"doctor":     "-workspace -state-dir",
+	"audit":      "-n -verify -state-dir",
 	"tui":        "-workspace -state-dir",
 	"selftest":   "-allowed-url -bridge",
 	"firewall":   "-service -port -dns-port -gateway-port -host-port",

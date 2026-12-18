@@ -91,6 +91,7 @@ usage: redactproxy <command> [flags]
   doctor      check that this machine has what launch needs, and say how to fix what's missing
   discover    list the secret values launch would find in a workspace, never the values
   approvals   list or decide the waiting approvals of a sandbox that is stopped
+  audit       print what the proxy decided for the project in this directory (-verify checks the file)
   completion  print shell completion (bash, zsh)
   version     print this build's version
 
@@ -102,7 +103,7 @@ README.md and docs/opencode.md have the rest.
 
 // plainErrors are the commands a person types: their failure is printed
 // in plain words. The proxy and the commands of the containers log JSON.
-var plainErrors = map[string]bool{"launch": true, "discover": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true}
+var plainErrors = map[string]bool{"launch": true, "discover": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true}
 
 // unknownCommand is a first word that is no command and no flag.
 type unknownCommand string
@@ -178,6 +179,9 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "tui" {
 		return tuiCmd(args[1:])
+	}
+	if len(args) > 0 && args[0] == "audit" {
+		return auditCmd(args[1:], os.Stdout)
 	}
 	if len(args) > 0 && args[0] == "doctor" {
 		return doctorCmd(args[1:], os.Stdout, launch.Exec)
@@ -287,6 +291,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		return app.Config{}, addrs{}, err
 	}
 	cfg := app.Config{KubeAPIHosts: kubeHosts, StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: splitList(*domains), Log: log,
+		AuditPath:  filepath.Join(filepath.Dir(*storePath), "audit.ndjson"),
 		VendorKeys: map[string]string{}, VendorUpstreams: map[string]string{}, DebugVendor: *debugVendor}
 	if *vendorFile != "" {
 		s, err := readSecret(*vendorFile, "vendor-keys-file")

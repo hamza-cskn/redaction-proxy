@@ -56,6 +56,7 @@ type Policy struct {
 }
 
 type allowRule struct {
+	entry  string         // as written
 	host   *regexp.Regexp // nil for address rules
 	prefix netip.Prefix
 	ports  []uint16 // nil = every port
@@ -176,7 +177,7 @@ func parseAllow(e string) (allowRule, error) {
 	if i := strings.LastIndexByte(e, ':'); i >= 0 {
 		host, port = e[:i], e[i+1:]
 	}
-	r := allowRule{ports: []uint16{80, 443}}
+	r := allowRule{entry: e, ports: []uint16{80, 443}}
 	switch port {
 	case "":
 		if strings.Contains(e, ":") {
@@ -276,18 +277,25 @@ func matchAny(res []*regexp.Regexp, host string) bool {
 // Allowed reports whether the agent may connect to host (a name or an IP
 // literal) on port.
 func (p *Policy) Allowed(host string, port uint16) bool {
+	_, ok := p.AllowedBy(host, port)
+	return ok
+}
+
+// AllowedBy is Allowed, with the allow entry that lets the connection
+// through.
+func (p *Policy) AllowedBy(host string, port uint16) (string, bool) {
 	host = normHost(host)
 	if host == "" || matchAny(neverAllowed, host) {
-		return false
+		return "", false
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	for _, r := range p.allow {
 		if r.matches(host, port) {
-			return true
+			return r.entry, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // matches reports whether the rule allows host (normalized) on port.

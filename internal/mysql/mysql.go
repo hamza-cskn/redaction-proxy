@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/audit"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
@@ -42,6 +43,7 @@ type Config struct {
 	UpstreamRoots *x509.CertPool // nil: the system roots
 	Alarms        *alarm.Bus
 	Log           *slog.Logger
+	Audit         *audit.Log    // records each password put back for its marker
 	LoginTimeout  time.Duration // for everything before the login is done; default 30s
 }
 
@@ -59,7 +61,7 @@ func New(cfg Config) *Face {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	return &Face{cfg: cfg, passwords: dblogin.Passwords{Face: "mysql", Engine: cfg.Engine, Store: cfg.Store, Alarms: cfg.Alarms, Log: cfg.Log}}
+	return &Face{cfg: cfg, passwords: dblogin.Passwords{Face: "mysql", Engine: cfg.Engine, Store: cfg.Store, Alarms: cfg.Alarms, Log: cfg.Log, Audit: cfg.Audit}}
 }
 
 // clearTextAllowed reports whether a password of the store's may go to

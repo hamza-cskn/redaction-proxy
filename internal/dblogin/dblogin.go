@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/audit"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
@@ -29,6 +30,7 @@ type Passwords struct {
 	Store  *store.Store
 	Alarms *alarm.Bus
 	Log    *slog.Logger
+	Audit  *audit.Log // records each password put back for its marker
 }
 
 // Password is what goes to the server for the password a client sent.
@@ -77,6 +79,7 @@ func (p Passwords) Resolve(sent, host string) (Password, error) {
 		p.Log.Warn(p.Face+" login: marker blocked", "marker_id", e.ID, "type", string(e.Type), "host_sha256", Hashed(host), "approval", true)
 		return Password{}, Refusal("the password's marker is not bound to this host: the login waits for approval on the redactproxy console, then connect again")
 	}
+	p.Audit.Record(audit.Event{Event: audit.Swapped, Face: p.Face, Host: host, MarkerID: e.ID, Type: string(e.Type), Position: position})
 	return Password{Value: e.Value, Secret: true, ID: e.ID, Type: e.Type}, nil
 }
 

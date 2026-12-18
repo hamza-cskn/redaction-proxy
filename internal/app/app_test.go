@@ -481,7 +481,7 @@ func TestApprovalsAnnounced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	announceApprovals(st, bus, log)
+	announceApprovals(st, bus, log, nil)
 	mk, _ := st.Register("S3cretPassw0rd!", marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "assignment"})
 	id := marker.FindAll(mk)[0].ID
 	for range 2 {

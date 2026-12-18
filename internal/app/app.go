@@ -26,6 +26,7 @@ import (
 	"redactproxy/internal/acpface"
 	"redactproxy/internal/acplink"
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/audit"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/console"
 	"redactproxy/internal/dblogin"
@@ -61,6 +62,8 @@ type Config struct {
 	Declared        []string
 	DeclaredDomains []string
 	Log             *slog.Logger
+	// AuditPath, if set, is the audit trail's file (internal/audit).
+	AuditPath string
 
 	// The egress gateway (§3.3), used when Listeners.Gateway is set.
 	Policy  *gateway.Policy
@@ -166,12 +169,24 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if err != nil {
 		return err
 	}
-	announceApprovals(st, bus, cfg.Log)
+	var aud *audit.Log
+	if cfg.AuditPath != "" {
+		if aud, err = audit.Open(cfg.AuditPath, cfg.Log); err != nil {
+			return err
+		}
+		defer aud.Close()
+	}
+	announceApprovals(st, bus, cfg.Log, aud)
 	if err := registerDeclared(cfg.Log, st, cfg.Declared); err != nil {
 		return err
 	}
 	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains,
 		Paranoid: cfg.Policy != nil && cfg.Policy.Mode == gateway.ModeParanoid})
+	if aud != nil {
+		aud.Hide = hideKnown(eng)
+		aud.Record(audit.Event{Event: audit.SessionStart})
+		defer aud.Record(audit.Event{Event: audit.SessionStop})
+	}
 	var files *fsproj.Projector
 	if cfg.Files != nil {
 		fc := *cfg.Files
@@ -237,7 +252,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	var gerr error
 	var gw *gateway.Gateway
 	if ls.Gateway != nil {
-		if gw, gerr = startGateway(cfg, st, eng, names, bus, known); gerr == nil {
+		if gw, gerr = startGateway(cfg, st, eng, names, bus, known, aud); gerr == nil {
 			go func() { errc <- gw.Serve(ls.Gateway) }()
 			cfg.Log.Info("gateway listening", "addr", ls.Gateway.Addr().String(), "mode", string(cfg.Policy.Mode))
 		}
@@ -280,7 +295,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			cfg.Log.Info("git endpoint listening", "addr", ls.Git.Addr().String())
 		}
 		if ls.Host != nil {
-			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st, Declared: cfg.Declared}
+			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st, Declared: cfg.Declared, Audit: aud}
 			if gw != nil {
 				cons.Allow = cfg.Policy.Allow
 			}
@@ -356,12 +371,22 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	return err
 }
 
+// hideKnown is how the audit trail writes a host or an entry: a value of
+// the store's in it as its marker.
+func hideKnown(eng *detect.Engine) func(string) string {
+	return func(s string) string {
+		s, _ = eng.MaskKnown(s)
+		return s
+	}
+}
+
 // announceApprovals tells the console of every new request for approval,
 // whichever part queued it: none waits unseen. The log gets the host
-// hashed, as everywhere (N2).
-func announceApprovals(st *store.Store, bus *alarm.Bus, log *slog.Logger) {
+// hashed, as everywhere (N2); the audit trail gets it as aud's Hide does.
+func announceApprovals(st *store.Store, bus *alarm.Bus, log *slog.Logger, aud *audit.Log) {
 	st.OnQueue = func(a store.Approval) {
 		log.Info("approval queued", "number", a.N, "marker_id", a.ID, "type", string(a.Type), "position", a.Position, "host_sha256", dblogin.Hashed(a.Host))
+		aud.Record(audit.Event{Event: audit.ApprovalAsked, Host: a.Host, MarkerID: a.ID, Type: string(a.Type), Position: a.Position, Reason: a.Reason})
 		bus.Raise(alarm.Event{Severity: alarm.Notice, Face: "approval", Kind: "a request waits for your approval",
 			MarkerID: a.ID, Type: string(a.Type), Dest: a.Host, Approval: &a, ConsoleOnly: true})
 	}
@@ -369,7 +394,7 @@ func announceApprovals(st *store.Store, bus *alarm.Bus, log *slog.Logger) {
 
 // startGateway builds the egress gateway (§3.3) and its HTTP/TLS inspector.
 func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkhole.Server, bus *alarm.Bus,
-	known func(string) (string, string, bool)) (*gateway.Gateway, error) {
+	known func(string) (string, string, bool), aud *audit.Log) (*gateway.Gateway, error) {
 	authority, err := ca.LoadOrCreate(cfg.CAPath, cfg.StoreKey)
 	if err != nil {
 		return nil, err
@@ -382,19 +407,19 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 	var gw *gateway.Gateway
 	dial := func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }
 	pg := postgres.New(postgres.Config{CA: authority, Engine: eng, Store: st, Dial: dial, UpstreamRoots: cfg.UpstreamRoots,
-		Alarms: bus, Log: cfg.Log})
+		Alarms: bus, Log: cfg.Log, Audit: aud})
 	// A MySQL server greets first: the gateway has reached it by then.
-	my := mysql.New(mysql.Config{CA: authority, Engine: eng, Store: st, UpstreamRoots: cfg.UpstreamRoots, Alarms: bus, Log: cfg.Log})
+	my := mysql.New(mysql.Config{CA: authority, Engine: eng, Store: st, UpstreamRoots: cfg.UpstreamRoots, Alarms: bus, Log: cfg.Log, Audit: aud})
 	// A Redis client in clear comes from the gateway; one over TLS from
 	// egress, which ends the sandbox's TLS.
-	rd := redis.New(redis.Config{Engine: eng, Store: st, Dial: dial, UpstreamRoots: cfg.UpstreamRoots, Alarms: bus, Log: cfg.Log})
+	rd := redis.New(redis.Config{Engine: eng, Store: st, Dial: dial, UpstreamRoots: cfg.UpstreamRoots, Alarms: bus, Log: cfg.Log, Audit: aud})
 	eg := egress.New(egress.Config{Policy: cfg.Policy, CA: authority, Engine: eng, Store: st,
-		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack, Strict: true, Alarms: bus,
+		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack, Strict: true, Alarms: bus, Audit: aud,
 		KubeAPI: func(host string) bool { return slices.Contains(cfg.KubeAPIHosts, strings.ToLower(host)) },
 		Dial:    dial, Redis: rd.ServeTLS})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
 		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Postgres: pg.Serve, Redis: rd.Serve, MySQL: my.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
-		Never: cfg.Never})
+		Never: cfg.Never, Audit: aud})
 	return gw, nil
 }
 

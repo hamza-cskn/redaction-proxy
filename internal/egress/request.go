@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/audit"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
@@ -489,9 +490,17 @@ func escape(v string, esc escaping) (string, bool) {
 }
 
 // logDecision records a rule decision: marker ID, type and position, never
-// a value (N2).
+// a value (N2). A marker put back is in the audit trail too.
 func (h *handler) logDecision(what, id string, t marker.Type, pos Position, v verdict) {
 	attrs := []any{"marker_id", id, "type", string(t), "position", pos.String(), "host_sha256", hashed(h.d.Host)}
+	if v.allow && strings.HasPrefix(what, "marker in request") {
+		host := h.d.Host
+		if h.d.Marker {
+			host = h.d.Asked
+		}
+		h.e.cfg.Audit.Record(audit.Event{Event: audit.Swapped, Face: "egress", Host: host, Port: h.d.Port, MarkerID: id,
+			Type: string(t), Position: pos.String()})
+	}
 	switch {
 	case !v.allow:
 		h.e.cfg.Log.Warn(what+": blocked", append(attrs, "reason", v.reason, "approval", v.queue)...)

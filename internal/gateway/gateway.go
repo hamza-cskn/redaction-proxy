@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/audit"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/standin"
@@ -101,6 +102,8 @@ type Config struct {
 	// Never are more addresses never dialed in strict mode: the proxy's own
 	// and its default gateway (the Docker host).
 	Never []netip.Addr
+	// Audit records each connection's destination, let through or blocked.
+	Audit *audit.Log
 }
 
 // Gateway accepts redirected connections. It is safe for concurrent use.
@@ -178,6 +181,16 @@ func consoleName(d Destination) string {
 	return string(b)
 }
 
+// record writes what became of a connection to d to the audit trail, with
+// the name the sandbox asked for where that stands for a value of the store.
+func (g *Gateway) record(event string, d Destination, entry, reason string) {
+	host := d.Host
+	if d.Marker {
+		host = d.Asked
+	}
+	g.cfg.Audit.Record(audit.Event{Event: event, Face: "gateway", Host: host, Port: d.Port, Entry: entry, Reason: reason})
+}
+
 // notAllowed tells the console of a destination the allow list doesn't
 // hold, with the console command that allows it where one would.
 func (g *Gateway) notAllowed(d Destination) {
@@ -253,6 +266,7 @@ func (g *Gateway) handle(c net.Conn) {
 	d, err := g.destination(orig)
 	if err != nil {
 		g.cfg.Log.Warn("connection blocked", "reason", err.Error(), "port", orig.Port())
+		g.record(audit.Blocked, Destination{Port: orig.Port()}, "", err.Error())
 		g.blocked(Destination{Port: orig.Port()}, err.Error(), "")
 		c.Close()
 		return
@@ -261,12 +275,16 @@ func (g *Gateway) handle(c net.Conn) {
 		if id, typ, ok := g.cfg.Known(d.Host); ok {
 			g.cfg.Alarm(alarm.Event{Face: "gateway", Kind: "a connection to a destination the dictionary knows, named in clear",
 				MarkerID: id, Type: typ, Detail: "refused"})
+			g.cfg.Audit.Record(audit.Event{Event: audit.Blocked, Face: "gateway", Port: d.Port, MarkerID: id, Type: typ,
+				Reason: "a destination the dictionary knows, named in clear"})
 			c.Close()
 			return
 		}
 	}
-	if !g.cfg.Policy.Allowed(d.Host, d.Port) {
+	entry, ok := g.cfg.Policy.AllowedBy(d.Host, d.Port)
+	if !ok {
 		g.cfg.Log.Warn("connection blocked", "reason", "not allowlisted", "host_sha256", hashed(d.Host), "port", d.Port)
+		g.record(audit.Blocked, d, "", "not allowlisted")
 		g.notAllowed(d)
 		c.Close()
 		return
@@ -290,6 +308,7 @@ func (g *Gateway) handle(c net.Conn) {
 	raw := kind == KindRaw || kind == KindPostgres || kind == KindRedis
 	if g.cfg.Strict && (raw || g.cfg.Policy.Passthrough(d.Host)) && !g.cfg.Policy.Uninspected(d.Host) {
 		g.cfg.Log.Warn("connection blocked", "reason", "uninspected traffic in strict mode", "host_sha256", hashed(d.Host), "port", d.Port)
+		g.record(audit.Blocked, d, entry, "uninspected traffic in strict mode")
 		g.blocked(d, "it is not HTTP or TLS the proxy can inspect (a database, another protocol, or TLS the policy passes through), "+
 			`which goes only to a host under "uninspected"`, `to let it through unredacted, add the host to "uninspected" in the policy file and start again`)
 		if login != nil {
@@ -305,13 +324,17 @@ func (g *Gateway) handle(c net.Conn) {
 	}
 	switch {
 	case login != nil && g.cfg.Policy.Uninspected(d.Host):
+		g.record(audit.Allowed, d, entry, "")
 		login(pc, d, "")
 	case raw, kind == KindTLS && g.cfg.Policy.Passthrough(d.Host):
+		g.record(audit.Allowed, d, entry, "")
 		g.tunnel(pc, d, kind == KindRaw && quiet && g.cfg.MySQL != nil && g.cfg.Policy.Uninspected(d.Host))
 	case g.cfg.Inspect == nil:
 		g.cfg.Log.Warn("connection blocked", "reason", "inspection unavailable", "host_sha256", hashed(d.Host), "port", d.Port)
+		g.record(audit.Blocked, d, entry, "inspection unavailable")
 		pc.Close()
 	default:
+		g.record(audit.Allowed, d, entry, "")
 		g.cfg.Inspect(pc, d, kind)
 	}
 }

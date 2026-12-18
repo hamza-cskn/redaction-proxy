@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/audit"
 	"redactproxy/internal/store"
 )
 
@@ -34,6 +35,8 @@ type Handler struct {
 	// Allow adds an entry to the policy's allow list for as long as the
 	// proxy runs; nil: there is no gateway.
 	Allow func(entry string) error
+	// Audit records the user's decisions.
+	Audit *audit.Log
 }
 
 // Approvals is the store: its approval queue, and the values the console's
@@ -84,11 +87,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "want ?n=N&verdict=approve|deny", http.StatusBadRequest)
 			return
 		}
+		var a store.Approval // what was decided, for the audit trail
+		ps := h.Approvals.Pending()
+		if i := slices.IndexFunc(ps, func(p store.Approval) bool { return p.N == n }); i >= 0 {
+			a = ps[i]
+		}
 		if err := h.Approvals.DecideNumber(n, verdict == "approve"); err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
 		h.Approvals.Flush()
+		event := audit.ApprovalDenied
+		if verdict == "approve" {
+			event = audit.ApprovalGranted
+		}
+		h.Audit.Record(audit.Event{Event: event, Host: a.Host, MarkerID: a.ID, Type: string(a.Type), Position: a.Position, By: audit.ByUser})
 		w.WriteHeader(http.StatusNoContent)
 	case Prefix + "exempt":
 		if r.Method != http.MethodPost || h.Approvals == nil {
@@ -109,6 +122,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.Approvals.Flush()
+		h.Audit.Record(audit.Event{Event: audit.FalsePositive, MarkerID: e.ID, Type: string(e.Type), By: audit.ByUser})
 		w.WriteHeader(http.StatusNoContent)
 	case Prefix + "alarms":
 		// The kept events about a value the store still holds, each with
@@ -137,10 +151,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}
-		if err := h.Allow(r.URL.Query().Get("entry")); err != nil {
+		entry := r.URL.Query().Get("entry")
+		if err := h.Allow(entry); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		h.Audit.Record(audit.Event{Event: audit.PolicyAllow, Entry: entry, By: audit.ByUser})
 		w.WriteHeader(http.StatusNoContent)
 	case Prefix + "status":
 		json.NewEncoder(w).Encode(map[string]any{"frozen": h.Alarms.Frozen(), "seq": h.Alarms.Seq()})
