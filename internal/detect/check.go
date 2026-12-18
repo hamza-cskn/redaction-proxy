@@ -149,7 +149,35 @@ func ssnOK(text string, s, e int) bool {
 	return area != "000" && area != "666" && area[0] != '9' && group != "00" && serial != "0000"
 }
 
-var versionCtxRE = regexp.MustCompile(`(?i)\bver(?:sion)?\b[\s:="']*$`)
+var (
+	versionCtxRE = regexp.MustCompile(`(?i)\bver(?:sion)?\b[\s:="']*$`)
+	// versionOpRE is a comparison of versions: pip's ==, Bundler's ~>.
+	versionOpRE = regexp.MustCompile(`(?:~>|>=|<=|==|~=|!=)[ \t]*$`)
+	// gemDeclRE is a line of a Gemfile or a gemspec up to a version:
+	// gem "rails", "8.1.4.1" and spec.add_dependency "rails", ">= 6.1".
+	gemDeclRE = regexp.MustCompile(`^[ \t]*(?:gem|[A-Za-z_.]*add_(?:runtime_|development_)?dependency)[ \t(]+["'][A-Za-z0-9_.\-]+["'][ \t]*,[ \t]*(?:["'][^"'\n]*["'][ \t]*,[ \t]*)*["'](?:[~<>=!]{1,2}[ \t]*)?$`)
+	// gemLockRE is a whole line of a Gemfile.lock: an indented gem's name
+	// and its versions in brackets, in the checksums with a hash after
+	// them. The name has no dot, so a host's doesn't read as one.
+	gemLockRE = regexp.MustCompile(`^[ \t]+[A-Za-z][A-Za-z0-9_\-]* \((?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z.\-]*(?:, (?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z.\-]*)*\)(?: sha256=[0-9a-f]{64})?$`)
+	// gemPathRE ends at the version of an installed gem's directory
+	// (…/gems/railties-8.1.4.1/lib), gemFileRE starts after the version of
+	// a gem's file (rails-8.1.4.1.gem), and gemNameRE ends at the version
+	// in either.
+	gemPathRE = regexp.MustCompile(`(?:^|/)gems/[A-Za-z][A-Za-z0-9_\-]*-$`)
+	gemNameRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9_\-]*-$`)
+	gemFileRE = regexp.MustCompile(`^\.gem(?:spec)?(?:[^A-Za-z0-9_]|$)`)
+	// bundlerLineRE is a line of Bundler's progress up to the version
+	// (Installing rails 8.1.4.1), with the gem's name in group 1, and
+	// bundlerRestRE what may follow the version. The agent reads these
+	// lines, and an address found in them would be a known value in the
+	// Gemfile from then on.
+	bundlerLineRE = regexp.MustCompile(`^(?:Using|Fetching|Installing) ([A-Za-z][A-Za-z0-9_\-]{2,}) $`)
+	bundlerRestRE = regexp.MustCompile(`^(?: \(was [^)\n]*\)| with native extensions)?$`)
+	// railsRE is the product's name before its version, as its banner
+	// and rails -v print it.
+	railsRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.\-])Rails $`)
+)
 
 // matchIPv4 finds an IPv4 address with the legacy proxy's boundaries: not
 // inside a longer dotted number, letters around it allowed. Version strings
@@ -165,7 +193,7 @@ func matchIPv4(text string, m []int) (int, int, marker.Type, bool) {
 	if e < len(text) && (isDigit(text[e]) || (text[e] == '.' && e+1 < len(text) && isDigit(text[e+1]))) {
 		return 0, 0, "", false
 	}
-	if versionContext(text, s) {
+	if versionContext(text, s, e) {
 		return 0, 0, "", false
 	}
 	if e+1 < len(text) && text[e] == '/' {
@@ -182,21 +210,56 @@ func matchIPv4(text string, m []int) (int, int, marker.Type, bool) {
 	return s, e, marker.IP, true
 }
 
-func versionContext(text string, s int) bool {
+// versionWindow is how far around a four-part number its line is read.
+const versionWindow = 256
+
+// versionContext reports whether the four-part number text[s:e] is a
+// version by what stands around it. Rails' versions have four parts
+// (8.1.4.1): as an address its Gemfile can't be resolved. Only a context
+// that says "version" counts. A name alone before the number does not
+// (server 10.0.0.1), nor do brackets around it (PING db (10.0.0.1)), nor
+// "=" (IP = 10.0.0.1): there an address stays an address.
+func versionContext(text string, s, e int) bool {
 	if s > 0 && strings.IndexByte("vV^~", text[s-1]) >= 0 { // not @: user@10.0.0.1 is a host
 		return true
 	}
-	before := text[max(0, s-16):s]
-	if versionCtxRE.MatchString(before) {
+	if versionCtxRE.MatchString(text[max(0, s-16):s]) {
 		return true
 	}
-	for _, op := range []string{"==", ">=", "<=", "~="} {
-		if strings.HasSuffix(before, op) {
-			return true
-		}
+	// The line up to the number, and after it. A line cut by the window
+	// has no start or no end, and is no line of a lockfile.
+	before, start := text[max(0, s-versionWindow):s], s <= versionWindow
+	if i := strings.LastIndexByte(before, '\n'); i >= 0 {
+		before, start = before[i+1:], true
 	}
-	return false
+	after, end := text[e:min(len(text), e+versionWindow)], len(text)-e <= versionWindow
+	if i := strings.IndexByte(after, '\n'); i >= 0 {
+		after, end = after[:i], true
+	}
+	after = strings.TrimSuffix(after, "\r")
+	switch {
+	case versionOpRE.MatchString(before), gemPathRE.MatchString(before), railsRE.MatchString(before):
+		return true
+	case gemNameRE.MatchString(before) && gemFileRE.MatchString(after):
+		return true
+	case !start:
+		return false
+	case gemDeclRE.MatchString(before):
+		return true
+	}
+	if !end {
+		return false
+	}
+	if gemLockRE.MatchString(before + text[s:e] + after) {
+		return true
+	}
+	m := bundlerLineRE.FindStringSubmatch(before)
+	return m != nil && !notGems[m[1]] && bundlerRestRE.MatchString(after)
 }
+
+// notGems are the words that stand where a gem's name does in a line
+// that is none of Bundler's: Using proxy 10.0.0.1, Fetching from 10.0.0.1.
+var notGems = words("from host proxy server address gateway node peer")
 
 func notFollowedByDigit(text string, s, e int) bool { return e >= len(text) || !isDigit(text[e]) }
 

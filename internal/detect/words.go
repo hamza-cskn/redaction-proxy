@@ -29,7 +29,7 @@ var stopwords = words(
 	"password passwd pass secret token",
 	"null none nil true false undefined",
 	"string str required optional example redacted hidden empty default value",
-	"await new this self function lambda return not and var let const",
+	"await async new this self function lambda return not and var let const",
 	"bool int any object bytes number boolean unknown",
 )
 
@@ -69,6 +69,12 @@ func CommonWord(v string) bool {
 	return lv != "" && (allSame(lv) || stopwords[lv] || defaults[lv])
 }
 
+// wordOnly reports whether v is letters and nothing else, and can be
+// words (wordLike).
+func wordOnly(v string) bool {
+	return wordLike(v) && strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }) < 0
+}
+
 // keyRules are the rules that take a value for a secret by the name of
 // its key alone, whatever the value looks like.
 var keyRules = map[string]bool{"assignment": true, "key-context": true, "xml-element": true, "env-pair": true}
@@ -89,10 +95,12 @@ var keyRules = map[string]bool{"assignment": true, "key-context": true, "xml-ele
 // Tokens and keys are none: a rule takes only a random-looking value for
 // one, and what of those reads as a name is hidden the same way (named).
 // Neither is the password of a URL, or what another rule finds by
-// the shape around it: that says more than a name.
+// the shape around it: that says more than a name. The password of an
+// SQL statement (IDENTIFIED BY 'petclinic') is one all the same: in a
+// project's own scripts it is the application's name, which is its
+// database, its user and its package too.
 func plainWord(rule string, t marker.Type, v string) bool {
-	return t == marker.Password && keyRules[rule] && wordLike(v) &&
-		strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }) < 0
+	return t == marker.Password && (keyRules[rule] || rule == "sql-identified-by") && wordOnly(v)
 }
 
 // isPlaceholder reports values that stand in for a secret instead of being one:

@@ -240,12 +240,18 @@ func matchXMLElement(text string, m []int) (int, int, marker.Type, bool) {
 
 var (
 	dottedIdent = re(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
+	// namespacedRE is a class's name with its namespace, as PHP writes it
+	// and as JSON escapes it: \App\Http\Middleware\Authenticate::class.
+	namespacedRE = re(`^\\{0,2}[A-Za-z_][A-Za-z0-9_]*(?:\\{1,2}[A-Za-z_][A-Za-z0-9_]*)+(?:::class)?$`)
 )
 
 func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	t, ok := keyType(text[m[2]:m[3]])
 	if !ok {
 		return 0, 0, "", false
+	}
+	if m[2] >= 2 && text[m[2]-1] == '/' && isAlnum(text[m[2]-2]) {
+		return 0, 0, "", false // the end of a package's name: "illuminate/auth": "self.version"
 	}
 	var s, e int
 	quoted := true
@@ -257,6 +263,9 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	default:
 		s, e = m[8], m[9]
 		quoted = false
+		if text[s] == ':' && text[s-1] == ':' {
+			return 0, 0, "", false // a scope, no assignment: RequirePassword::class
+		}
 		// A bare value that ends a YAML flow mapping or sequence
 		// ({user: {token: X}}]) stops before the brackets that close it.
 		for e > s && (text[e-1] == '}' || text[e-1] == ']') {
@@ -391,8 +400,9 @@ func plausibleValue(v string, quoted bool, t marker.Type) bool {
 	}
 	if t != marker.Password {
 		// Keys, tokens and secrets are random: entropy, but only together
-		// with the key-name context (D-41).
-		if isPathLike(v) || len(v) < 8 || entropy(v) < 3.0 {
+		// with the key-name context (D-41). A class's name with its
+		// namespace is none ("JWTAuth": "Tymon\JWTAuth\Facades\JWTAuth").
+		if isPathLike(v) || len(v) < 8 || entropy(v) < 3.0 || namespacedRE.MatchString(v) {
 			return false
 		}
 	}
@@ -441,6 +451,11 @@ func camelIdentifier(v string) bool {
 
 // keyType decides from a key name whether its value is a secret, and which type.
 func keyType(key string) (marker.Type, bool) {
+	if strings.Contains(key, "/") {
+		// A package's name or a path, not a setting's: composer's
+		// "illuminate/auth": "self.version".
+		return "", false
+	}
 	toks := splitIdent(key)
 	n := len(toks)
 	if n == 0 {
@@ -553,11 +568,14 @@ func secretHeavy(text string) []Finding {
 			out = append(out, fs...)
 			continue
 		}
-		if !ok && (secretish.MatchString(key) || randomValue(bare)) {
+		// A name that only reads like a secret's is weak evidence, and
+		// so is a value that only looks random.
+		weak := !ok
+		if !ok && (secretish.MatchString(key) && !settingKey(key) || randomValue(bare) && !slug(bare)) {
 			t, ok = marker.Token, true
 		}
 		if ok {
-			out = append(out, Finding{Start: s, End: e, Type: t, Rule: "secret-heavy-env", prio: 65})
+			out = append(out, Finding{Start: s, End: e, Type: t, Rule: "secret-heavy-env", prio: 65, weak: weak && wordOnly(bare)})
 		}
 	}
 	for _, m := range yamlDataRE.FindAllStringSubmatchIndex(text, -1) {
@@ -566,6 +584,24 @@ func secretHeavy(text string) []Finding {
 		}
 	}
 	return out
+}
+
+// settingWords are the last words of a name that say its value is a
+// setting, whatever else the name holds: SESSION_DRIVER=file,
+// QUEUE_CONNECTION=sync and DB_CONNECTION=mysql are in every Laravel
+// project's .env, and the application must read them. Hidden, "file"
+// was a known value, and a marker in every package's name that holds it.
+var settingWords = words(
+	"driver engine connection channel level env environment host hostname port mode type",
+	"lifetime timeout ttl name domain store backend adapter provider method",
+)
+
+// settingKey reports whether key, an environment variable's name, ends in
+// a word that says its value is a setting (settingWords). Such a value is
+// a secret only when it looks random.
+func settingKey(key string) bool {
+	toks := splitIdent(key)
+	return len(toks) > 0 && settingWords[toks[len(toks)-1]]
 }
 
 // connPairRE is one "name=value;" of an ADO.NET or Azure connection

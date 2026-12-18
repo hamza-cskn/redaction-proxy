@@ -50,6 +50,7 @@ type Finding struct {
 	prio       int
 	cut        bool // replaced by cutText, not stored
 	plain      bool // a plain word: registered Unmatched (plainWord)
+	weak       bool // a plain word of a secret file under a name that is no secret's: plain unless paranoid
 }
 
 // Config holds detection settings.
@@ -96,7 +97,7 @@ func (e *Engine) scanWith(text string, p Profile, extra ...Finding) []Finding {
 	fs := append(e.scan(masked, p, 0), extra...)
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
-		fs[i].plain = e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p)
+		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p)
 	}
 	return fs
 }
@@ -725,7 +726,7 @@ func merge(text string, fs []Finding) []Finding {
 				last.End = f.End
 			}
 			if f.prio > last.prio {
-				last.Type, last.Rule, last.prio = f.Type, f.Rule, f.prio
+				last.Type, last.Rule, last.prio, last.weak = f.Type, f.Rule, f.prio, f.weak
 			}
 			last.cut = last.cut || f.cut
 			continue
