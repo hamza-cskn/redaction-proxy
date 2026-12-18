@@ -130,9 +130,15 @@ func TestRegistryMetadata(t *testing.T) {
 		"/dirty": `{"name":"x","readme":"token ` + scrubbed + `"}`,
 	}
 	cookie := "__cf_bm=" + testkit.Entropy(43, 74) + "; HttpOnly; Secure; Path=/"
+	etag := `"` + testkit.Entropy(32, 75) + `"`
+	digest := `sha-256="Ec2FrY1rmMkOPtes1khWvKbZTGvPpSWlKibTYRzpwu0="`
+	backend := "fastlyshield--shield_ssl_cache_bfi_kbfi7400100_BFI 167.82.142.100:443" // rubygems.org's, another on each answer
 	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", "application/json")
 		rw.Header().Set("Set-Cookie", cookie)
+		rw.Header().Set("ETag", etag)
+		rw.Header().Set("Repr-Digest", digest)
+		rw.Header().Set("X-Backend", backend)
 		io.WriteString(rw, docs[r.URL.Path])
 	})
 	before := len(w.store.Entries())
@@ -140,9 +146,9 @@ func TestRegistryMetadata(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 || body != docs["/clean"] {
 		t.Fatalf("registry metadata changed: %v %v\n%s", resp, err, body)
 	}
-	// Its CDN's cookie is no secret of the user's, and no new value in the store.
-	if got := resp.Header.Get("Set-Cookie"); got != cookie || len(w.store.Entries()) != before {
-		t.Fatalf("a registry's cookie became a marker: %q, %d values, %d before", got, len(w.store.Entries()), before)
+	// Its CDN's cookie, digests and backend's address are no secrets of the user's, and no new values in the store.
+	if resp.Header.Get("Set-Cookie") != cookie || resp.Header.Get("ETag") != etag || resp.Header.Get("Repr-Digest") != digest || resp.Header.Get("X-Backend") != backend || len(w.store.Entries()) != before {
+		t.Fatalf("a registry's headers became markers: %v, %d values, %d before", resp.Header, len(w.store.Entries()), before)
 	}
 	if _, body, _ := w.get(endpoint("https", "registry.npmjs.org", up, "/dirty"), nil); strings.Contains(body, scrubbed) || !strings.Contains(body, "token __redacted_") {
 		t.Fatalf("a known value from a registry isn't masked: %s", body)

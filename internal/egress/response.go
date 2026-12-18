@@ -153,15 +153,15 @@ func itoa(n int64) string {
 // (§7), so the client sends it back as a marker.
 func (h *handler) redactHeader(k, v string, o store.Origin) (string, error) {
 	eng := h.e.cfg.Engine
-	if strings.EqualFold(k, "Set-Cookie") && h.publicRegistry() {
-		// A public registry's cookie is its CDN's (Cloudflare's __cf_bm on
-		// every npm answer), no session of the user's: as a marker, each
+	if h.publicRegistry() {
+		// A public registry's headers are no secrets of the user's: its
+		// CDN's cookie (Cloudflare's __cf_bm on every npm answer), an ETag
+		// and a digest on every rubygems answer. Taken for secrets, each
 		// was one more value in the store, and every new value rebuilds
-		// the known-value matcher.
-		if hit := eng.ScanKnown([]byte(v)); hit != nil {
-			return "", errKnownValue
-		}
-		return v, nil
+		// the known-value matcher and re-scrubs the projection. Known
+		// values are masked, as in the body.
+		masked, _ := eng.MaskKnown(v)
+		return masked, nil
 	}
 	if strings.EqualFold(k, "Set-Cookie") {
 		name, rest, ok := strings.Cut(v, "=")
