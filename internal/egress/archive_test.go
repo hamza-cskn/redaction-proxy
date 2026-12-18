@@ -118,8 +118,9 @@ func TestArchiveBomb(t *testing.T) {
 }
 
 // A public registry's metadata is public: it is passed on as it is, its
-// maintainers' e-mails too, through the known-value scan only, which still
-// stops a value of the user's (live-projects: npm install crawled).
+// maintainers' e-mails too, with known values masked only (live-projects:
+// npm install crawled; composer's metadata holds authors' e-mails that
+// composer.lock in the workspace made known).
 func TestRegistryMetadata(t *testing.T) {
 	w := newWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*", "registry.npmjs.org:*"}}, nil)
 	scrubbed := testkit.GitHub(72)
@@ -143,8 +144,8 @@ func TestRegistryMetadata(t *testing.T) {
 	if got := resp.Header.Get("Set-Cookie"); got != cookie || len(w.store.Entries()) != before {
 		t.Fatalf("a registry's cookie became a marker: %q, %d values, %d before", got, len(w.store.Entries()), before)
 	}
-	if _, body, _ := w.get(endpoint("https", "registry.npmjs.org", up, "/dirty"), nil); strings.Contains(body, scrubbed) {
-		t.Fatal("a known value from a registry reached the sandbox")
+	if _, body, _ := w.get(endpoint("https", "registry.npmjs.org", up, "/dirty"), nil); strings.Contains(body, scrubbed) || !strings.Contains(body, "token __redacted_") {
+		t.Fatalf("a known value from a registry isn't masked: %s", body)
 	}
 	// Any other host's JSON and cookie are redacted as before.
 	resp, body, err = w.get(endpoint("https", "api.test", up, "/clean"), nil)

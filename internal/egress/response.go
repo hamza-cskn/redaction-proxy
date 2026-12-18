@@ -53,10 +53,14 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		// A public registry's metadata (an npm packument of 20 MB, a PyPI
 		// index) is public: the detectors find maintainers' e-mails and
 		// look-alikes there, thousands per install, and take seconds a
-		// document. The known-value scan still stops the user's own.
-		setLength(w, resp)
+		// document. Known values are still masked: an author's e-mail a
+		// workspace file holds too (composer.lock), and the user's own.
+		w.Header().Del("Content-Length") // masking may change the length
+		if resp.Request != nil && resp.Request.Method == http.MethodHead {
+			setLength(w, resp)
+		}
 		w.WriteHeader(resp.StatusCode)
-		err = h.relayBinary(w, br)
+		err = h.relayKnown(w, br)
 	case isText(ct, head):
 		w.Header().Del("Content-Length") // redacting may change the length
 		if resp.Request != nil && resp.Request.Method == http.MethodHead {
@@ -371,6 +375,26 @@ var errKnownValue = errors.New("egress: known value in response")
 
 // relayBinary passes a binary body on byte for byte, holding back what could
 // be the start of a known value; a known value cuts the response off.
+// registryTextLimit is the most of a registry's text masked whole; the rest
+// of a larger one goes through the known-value scan, which refuses it on a
+// hit.
+const registryTextLimit = 64 << 20
+
+// relayKnown passes a public registry's text on with the known values in it
+// masked, and nothing else redacted.
+func (h *handler) relayKnown(w http.ResponseWriter, r io.Reader) error {
+	b, err := io.ReadAll(io.LimitReader(r, registryTextLimit+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > registryTextLimit {
+		return h.relayBinary(w, io.MultiReader(bytes.NewReader(b), r))
+	}
+	text, _ := h.e.cfg.Engine.MaskKnown(string(b))
+	_, err = io.WriteString(w, text)
+	return err
+}
+
 func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader) error {
 	s := h.e.cfg.Engine.NewKnownScanner()
 	flusher, _ := w.(http.Flusher)
