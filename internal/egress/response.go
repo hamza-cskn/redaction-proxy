@@ -373,8 +373,6 @@ var errKubeSecretStream = errors.New("egress: a Kubernetes Secret in a streamed 
 
 var errKnownValue = errors.New("egress: known value in response")
 
-// relayBinary passes a binary body on byte for byte, holding back what could
-// be the start of a known value; a known value cuts the response off.
 // registryTextLimit is the most of a registry's text masked whole; the rest
 // of a larger one goes through the known-value scan, which refuses it on a
 // hit.
@@ -395,6 +393,8 @@ func (h *handler) relayKnown(w http.ResponseWriter, r io.Reader) error {
 	return err
 }
 
+// relayBinary passes a binary body on byte for byte, holding back what could
+// be the start of a known value; a known value cuts the response off.
 func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader) error {
 	s := h.e.cfg.Engine.NewKnownScanner()
 	flusher, _ := w.(http.Flusher)
