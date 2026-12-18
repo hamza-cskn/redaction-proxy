@@ -88,7 +88,7 @@ func launchFlags(args []string) (launch.Config, error) {
 
 // launchCmd starts a sandbox and stays in the foreground as its console:
 // alarms and notices are printed here, never in the TUI (brief §5.1).
-// Ctrl-C stops the sandbox.
+// Ctrl-C, or closing the terminal, stops the sandbox.
 func launchCmd(args []string) error {
 	c, err := launchFlags(args)
 	if err != nil {
@@ -99,7 +99,9 @@ func launchCmd(args []string) error {
 	if _, fatal := printChecks(os.Stdout, cs, false); fatal > 0 {
 		return errors.New("fix the above, then launch again; redactproxy doctor checks without starting anything")
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// A closed terminal stops it as Ctrl-C does: no sandbox is left up
+	// without its console.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	d := launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv, Kubectl: kubectl}
 	// One reader for the questions before the start and the console after.

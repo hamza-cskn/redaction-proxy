@@ -2,6 +2,7 @@ package launch
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,9 +52,12 @@ var agents = map[string]agent{
 				"OPENCODE_DISABLE_PROJECT_CONFIG": "1",
 			}
 		},
-		ready: func(workspace, stateDir string, port int) string {
-			return fmt.Sprintf("open the TUI in another terminal, in %s:\n  OPENCODE_PASSWORD=$(cat %s) opencode --server http://127.0.0.1:%d",
-				workspace, filepath.Join(stateDir, uiPasswordFile), port)
+		ready: func(workspace, stateDir string, _ int) string {
+			tui := "redactproxy tui"
+			if def, err := StateDir(workspace); err != nil || def != stateDir {
+				tui += " -state-dir " + stateDir
+			}
+			return fmt.Sprintf("Open the TUI in another terminal, in %s:\n  %s", workspace, tui)
 		},
 	},
 	// Claude Code, through the adapter that speaks ACP for it. It takes
@@ -134,6 +138,39 @@ func ReadLink(workspace, stateDir string) (Link, error) {
 		return l, fmt.Errorf("%s can't be read; start the sandbox again: %s", filepath.Join(stateDir, linkFile), StartForEditor)
 	}
 	return l, nil
+}
+
+// UI is what "redactproxy tui" needs of a project's sandbox: the port of
+// its UI face, the TUI's password, and the sandbox's base image, whose
+// OpenCode the TUI must match.
+type UI struct {
+	Port     int
+	Password string
+	Base     string
+}
+
+// ReadUI reads what the project's last launch kept for the TUI.
+func ReadUI(workspace, stateDir string) (UI, error) {
+	if stateDir == "" {
+		var err error
+		if stateDir, err = StateDir(workspace); err != nil {
+			return UI{}, err
+		}
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, linkFile)); err == nil {
+		return UI{}, fmt.Errorf("the sandbox of %s runs Claude Code for an editor (docs/acp.md); the TUI is for OpenCode: redactproxy launch -agent opencode", workspace)
+	}
+	b, err := os.ReadFile(filepath.Join(stateDir, uiPasswordFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return UI{}, fmt.Errorf("no sandbox was started for %s; start it in another terminal, in this folder: redactproxy launch", workspace)
+	} else if err != nil {
+		return UI{}, err
+	}
+	s, err := readSaved(stateDir)
+	if err != nil {
+		return UI{}, err
+	}
+	return UI{Port: cmp.Or(s.HostPort, 7100), Password: strings.TrimSpace(string(b)), Base: cmp.Or(s.SandboxBase, agents["opencode"].base)}, nil
 }
 
 // announces checks that the agent answers an editor: one initialize, the

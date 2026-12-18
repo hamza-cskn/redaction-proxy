@@ -76,7 +76,7 @@ func Preflight(ctx context.Context, cfg Config, d Deps) []Check {
 		cs = append(cs, missing)
 	}
 	if !a.acp {
-		if c := openCodeCheck(ctx, d.Run, base); c.Name != "" {
+		if c := OpenCodeCheck(ctx, d.Run, base); c.Name != "" {
 			c.Warning = true // the sandbox works without it; tui says so again
 			cs = append(cs, c)
 		}
@@ -105,12 +105,12 @@ func Preflight(ctx context.Context, cfg Config, d Deps) []Check {
 	return cs
 }
 
-// openCodeCheck says when the host's OpenCode, the TUI, is missing or not
+// OpenCodeCheck says when the host's OpenCode, the TUI, is missing or not
 // the version of the sandbox's base image: the UI face knows that
 // version's requests and refuses any other's. No Name: nothing to check
 // (a base image of the user's own naming), or nothing known (an answer
 // that is no version).
-func openCodeCheck(ctx context.Context, run Runner, sandboxBase string) Check {
+func OpenCodeCheck(ctx context.Context, run Runner, sandboxBase string) Check {
 	i := strings.LastIndexByte(sandboxBase, ':')
 	if i < 0 || versionRE.FindString(sandboxBase[i+1:]) != sandboxBase[i+1:] {
 		return Check{}

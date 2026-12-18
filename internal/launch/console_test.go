@@ -248,7 +248,7 @@ func TestOpenCodeCheck(t *testing.T) {
 			}
 			return []byte(c.out), c.err
 		}
-		got := openCodeCheck(context.Background(), run, c.base)
+		got := OpenCodeCheck(context.Background(), run, c.base)
 		switch c.want {
 		case "":
 			if got.Name != "" {

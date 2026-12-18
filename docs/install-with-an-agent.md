@@ -115,8 +115,11 @@ redactproxy launch
 
 Add `-agent claude` for the editor path.
 
-**Terminal 2, for OpenCode:** the exact command that `launch` prints at the
-end. It starts with `OPENCODE_PASSWORD=`.
+**Terminal 2, for OpenCode, in the same project:**
+
+```bash
+redactproxy tui
+```
 
 Then tell them three things:
 

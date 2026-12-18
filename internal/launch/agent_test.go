@@ -199,7 +199,7 @@ func TestLaunchClaude(t *testing.T) {
 	if _, err := ReadLink(ws, state); err == nil || !strings.Contains(err.Error(), StartForEditor) {
 		t.Errorf("the link after a launch of OpenCode: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(state, uiPasswordFile)); err != nil || !strings.Contains(log.String(), "opencode --server") {
+	if _, err := os.Stat(filepath.Join(state, uiPasswordFile)); err != nil || !strings.Contains(log.String(), "redactproxy tui -state-dir "+state) {
 		t.Errorf("OpenCode's launch: %v\n%s", err, log.String())
 	}
 
