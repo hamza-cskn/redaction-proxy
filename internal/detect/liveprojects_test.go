@@ -184,12 +184,18 @@ func TestPackageNameIsNoSecretKey(t *testing.T) {
 		"        'auth' => \\App\\Http\\Middleware\\Authenticate::class,\n",
 		"        'password.confirm' => \\Illuminate\\Auth\\Middleware\\RequirePassword::class,\n",
 		"        'Auth' => Illuminate\\Support\\Facades\\Auth::class,\n",
+		// CodeTriage's lib/tasks/schedule.rake: a Ruby symbol.
+		"  task check_user_auth: :environment do\n",
+		"  validates :password, presence: true, confirmation: true\n  has_secure_password validations: false\n  attr_accessor :reset_token\n  before_save refresh_token: :always\n",
 	} {
 		if fs := e.Scan(text, ProfileDefault); len(fs) != 0 {
 			t.Errorf("%q: %s", text, describe(fs))
 		}
 	}
-	// A secret under the same key is one.
+	// A secret under the same key is one, and one at the end of a URL's path.
+	if fs := e.Scan("https://example.com/reset-password=5e113c71a4c210aff04b3fa66f1b1299", ProfileDefault); len(fs) != 1 {
+		t.Errorf("a token in a URL's path: %s", describe(fs))
+	}
 	const token = "q8Zr2LwX9bTn4vKp7mHs"
 	res, err := e.Redact(`{"auth": "`+token+`"}`, ProfileDefault, store.Origin{Source: store.SourceFile})
 	if err != nil {

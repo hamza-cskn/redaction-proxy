@@ -239,7 +239,8 @@ func matchXMLElement(text string, m []int) (int, int, marker.Type, bool) {
 }
 
 var (
-	dottedIdent = re(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
+	dottedIdent  = re(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
+	rubySymbolRE = re(`^:[A-Za-z_][A-Za-z0-9_]*[?!]?$`)
 	// namespacedRE is a class's name with its namespace, as PHP writes it
 	// and as JSON escapes it: \App\Http\Middleware\Authenticate::class.
 	namespacedRE = re(`^\\{0,2}[A-Za-z_][A-Za-z0-9_]*(?:\\{1,2}[A-Za-z_][A-Za-z0-9_]*)+(?:::class)?$`)
@@ -250,8 +251,8 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	if !ok {
 		return 0, 0, "", false
 	}
-	if m[2] >= 2 && text[m[2]-1] == '/' && isAlnum(text[m[2]-2]) {
-		return 0, 0, "", false // the end of a package's name: "illuminate/auth": "self.version"
+	if m[2] >= 2 && text[m[2]-1] == '/' && isAlnum(text[m[2]-2]) && m[3] < len(text) && (text[m[3]] == '"' || text[m[3]] == '\'') {
+		return 0, 0, "", false // the end of a package's name in quotes: "illuminate/auth": "self.version"
 	}
 	var s, e int
 	quoted := true
@@ -263,8 +264,10 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	default:
 		s, e = m[8], m[9]
 		quoted = false
-		if text[s] == ':' && text[s-1] == ':' {
-			return 0, 0, "", false // a scope, no assignment: RequirePassword::class
+		if text[s] == ':' && (text[s-1] == ':' || rubySymbolRE.MatchString(text[s:e])) {
+			// A scope, no assignment (RequirePassword::class), or a
+			// Ruby symbol (task check_user_auth: :environment).
+			return 0, 0, "", false
 		}
 		// A bare value that ends a YAML flow mapping or sequence
 		// ({user: {token: X}}]) stops before the brackets that close it.
