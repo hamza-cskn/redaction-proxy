@@ -106,10 +106,6 @@ type Deps struct {
 	// Home is the user's home directory, where the launcher looks for
 	// credential files to offer (Detect); "": it doesn't look.
 	Home string
-	// Confirm is no longer read: launch asks nothing, and the home's
-	// credential files come in with Config.HomeCredentials. It stays until
-	// tools/live/launch stops setting it.
-	Confirm func(question string) bool
 	// Kubectl runs kubectl for Config.KubeContext, its standard output
 	// only.
 	Kubectl discover.Runner

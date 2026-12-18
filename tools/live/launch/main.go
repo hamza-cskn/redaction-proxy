@@ -34,12 +34,13 @@ func main() {
 	flag.StringVar(&c.DeclaredFile, "declared-file", "", "")
 	flag.StringVar(&c.UpstreamCA, "upstream-ca-file", "", "")
 	flag.StringVar(&c.SSHKnownHosts, "ssh-known-hosts", "", "")
+	flag.StringVar(&c.SandboxDockerfile, "sandbox-dockerfile", "", "")
 	flag.IntVar(&c.HostPort, "port", 7100, "")
 	flag.Var(&mounts, "mount", "host:sandbox")
 	flag.Var(&keys, "ssh-key", "")
 	flag.Var(&extra, "extra", "")
 	home := flag.String("home", "", "a home directory whose credential files are offered")
-	yes := flag.Bool("yes", false, "say yes when asked about them")
+	yes := flag.Bool("yes", false, "give them to the sandbox (-home-credentials)")
 	keyDir := flag.String("key-dir", "", "keep the store key in a key file here")
 	flag.Parse()
 	c.SSHKeys, c.Extra = keys, extra
@@ -51,9 +52,7 @@ func main() {
 		c.Mounts[m[i+1:]] = m[:i]
 	}
 	d := launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv, Home: *home}
-	if *yes {
-		d.Confirm = func(q string) bool { fmt.Println(q + "y"); return true }
-	}
+	c.HomeCredentials = *yes
 	if *keyDir != "" {
 		d.Keys = launch.KeyFile{Dir: *keyDir}
 	}
