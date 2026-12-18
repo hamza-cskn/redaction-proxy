@@ -126,3 +126,30 @@ func TestFrameworkSecrets(t *testing.T) {
 		}
 	}
 }
+
+// Rails' master key is 32 hex characters and nothing else, in a file whose
+// name says it is a key: a secret file's whole content. A hash is longer,
+// and in other text nothing says what the number is.
+func TestRailsMasterKeyFile(t *testing.T) {
+	e, _ := newEngine(t, Config{})
+	for seed := int64(1); seed <= 25; seed++ {
+		key := hex.EncodeToString(randBytes(16, seed))
+		for _, text := range []string{key, key + "\n", key + "\r\n"} {
+			fs := e.Scan(text, ProfileSecretHeavy)
+			if len(fs) != 1 || fs[0].Value != key || fs[0].Type != marker.APIKey {
+				t.Errorf("%q: %s", text, describe(fs))
+			}
+		}
+		if fs := e.Scan(key+"\n", ProfileDefault); len(fs) != 0 {
+			t.Errorf("default: %s", describe(fs))
+		}
+	}
+	for _, text := range []string{
+		hex.EncodeToString(randBytes(20, 1)) + "\n", hex.EncodeToString(randBytes(32, 1)) + "\n",
+		"00000000000000000000000000000000\n", "commit " + hex.EncodeToString(randBytes(16, 1)) + "\n",
+	} {
+		if fs := e.Scan(text, ProfileSecretHeavy); len(fs) != 0 {
+			t.Errorf("%q: %s", text, describe(fs))
+		}
+	}
+}

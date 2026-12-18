@@ -2,9 +2,13 @@ package fsproj
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"math/rand"
 	"strings"
 	"testing"
+
+	"redactproxy/internal/marker"
+	"redactproxy/internal/testkit"
 )
 
 // A Laravel project as the sandbox sees it: the application key is a
@@ -38,5 +42,21 @@ func TestLaravelAppKeyIsAMarker(t *testing.T) {
 	r.sandboxWrite(".env", strings.Replace(r.readProj(".env"), "APP_DEBUG=true", "APP_DEBUG=false", 1))
 	if got, want := r.readReal(".env"), strings.Replace(env, "APP_DEBUG=true", "APP_DEBUG=false", 1); got != want {
 		t.Errorf(".env on the real disk: %q", got)
+	}
+}
+
+// Rails' master key is a file of 32 hex characters and nothing else: no
+// name stands before it, the file's own name says what it is.
+func TestRailsMasterKeyIsAMarker(t *testing.T) {
+	b := make([]byte, 16)
+	rand.New(rand.NewSource(12)).Read(b)
+	key := hex.EncodeToString(b)
+	r := newRig(t, false, map[string]string{"config/master.key": key, "config/credentials/production.key": key + "\n"})
+	for _, f := range []string{"config/master.key", "config/credentials/production.key"} {
+		got := r.readProj(f)
+		testkit.AssertNoLeak(t, got, f, key)
+		if len(marker.FindAll(got)) != 1 {
+			t.Errorf("%s as the sandbox sees it: %q", f, got)
+		}
 	}
 }

@@ -520,6 +520,7 @@ var (
 	// KEY=value, also INI style (key = value) and YAML style (key: value).
 	envLineRE  = re(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.\-]*)(?:[ \t]*=[ \t]*|:[ \t]+)([^\r\n]*)`)
 	yamlDataRE = re(`(?m)^[ \t]+[A-Za-z0-9_.\-]+:[ \t]+([A-Za-z0-9+/]{8,}={0,2})[ \t]*$`)
+	loneKeyRE  = re(`^\s*([0-9a-f]{32})\s*$`)
 	secretish  = re(`(?i)key|secret|token|pass|pwd|auth|credential|private|dsn|conn|signing|salt|cert|cookie|session|webhook`)
 )
 
@@ -597,6 +598,12 @@ func secretHeavy(text string) []Finding {
 		if ok {
 			out = append(out, Finding{Start: s, End: e, Type: t, Rule: "secret-heavy-env", prio: 65, weak: weak && wordOnly(bare)})
 		}
+	}
+	// A key of 32 hex characters and nothing else is Rails' master key
+	// (config/master.key): no name stands before it, the file is the key.
+	// A commit's or a file's hash is longer.
+	if m := loneKeyRE.FindStringSubmatchIndex(text); m != nil && entropy(text[m[2]:m[3]]) >= 3.0 {
+		out = append(out, Finding{Start: m[2], End: m[3], Type: marker.APIKey, Rule: "secret-heavy-lone-key", prio: 65})
 	}
 	for _, m := range yamlDataRE.FindAllStringSubmatchIndex(text, -1) {
 		if secretHeavyB64(text[m[2]:m[3]]) {
