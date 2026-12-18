@@ -79,8 +79,10 @@ func Dir(root string) ([]Finding, error) {
 func fileKind(name string) string {
 	switch {
 	case name == ".env" || strings.HasPrefix(name, ".env.") || strings.HasSuffix(name, ".env"):
-		if strings.HasSuffix(name, ".example") || strings.HasSuffix(name, ".sample") || strings.HasSuffix(name, ".template") {
-			return "" // placeholders
+		for _, s := range []string{"example", "sample", "template"} {
+			if strings.HasSuffix(name, "."+s) || strings.HasSuffix(name, "-"+s) {
+				return "" // placeholders (.env.dev-sample too)
+			}
 		}
 		return "dotenv"
 	case strings.HasPrefix(name, "appsettings") && strings.HasSuffix(name, ".json"), name == "secrets.json":

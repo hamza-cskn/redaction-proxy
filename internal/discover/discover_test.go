@@ -27,6 +27,7 @@ func TestDir(t *testing.T) {
 			"AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=c3RvcmFnZS1rZXk=;EndpointSuffix=core.windows.net\n" +
 			"DB_CONN=Server=db;Password=first-Pass1;Encryption Password='second-Pass2'\n",
 		".env.example":                     "DB_PASSWORD=changeme-not-real\n",
+		".env.dev-sample":                  "SQL_PASSWORD=hello_django\n",
 		"svc/appsettings.json":             `{"ConnectionStrings":{"Main":"Server=db;Database=x;User Id=sa;Password=Mssql!Pass1;"},"Jwt":{"Secret":"jwt-signing-key"},"Logging":{"Level":"Info"}}`,
 		"svc/appsettings.Development.json": `{"Smtp":{"Host":"mail","Password":"smtp-pass-9"},"Feature":{"Enabled":true}}`,
 		"node_modules/x/.env":              "DB_PASSWORD=not-ours-dependency\n",
