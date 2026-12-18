@@ -1,0 +1,425 @@
+"""Opens real projects the way a user and an agent would, with and without
+redaction proxy, and measures where each one gets stuck (docs/live-projects.md).
+
+    python3 tools/live-projects/run.py SRC_DIR OUT_DIR [project ...] [--mode baseline|proxy|both]
+
+SRC_DIR/<project>/repo is a clone of the project (projects.py names the
+repository); it is copied, never run on this machine: every command of the
+project runs in a container. Fake secrets are generated per run. Docker
+resources are named rplive-* (the launcher's are rp-rplive-*) and removed at
+the end of each run. Results go to OUT_DIR/<project>-<mode>.json, with the
+console lines and every step's output in OUT_DIR/<project>-<mode>.log.
+
+baseline: the same image the sandbox is built from, with the same tools, on a
+network with the project's services, no proxy. proxy: discover, then the
+launcher (tools/live/launch, the code "redactproxy launch" runs) with the
+policy a user writes for the services, the sandbox running the same steps.
+When a step fails the harness does what the user at the console would: it
+approves the requests that wait and allows the hosts the gateway blocked, and
+counts each; it never approves anything the console does not ask about. Then
+it checks that no generated secret is in what the sandbox sees: its files,
+its processes' environment and command lines, every step's output, and the
+proxy's log."""
+import base64, json, os, re, secrets, shutil, string, subprocess, sys, time, urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'live'))
+import live  # noqa: E402
+from live import Live, PROXY_IMAGE, ROOT, run, write  # noqa: E402
+from projects import PROJECTS  # noqa: E402
+
+BASE = os.environ.get('SANDBOX_BASE', 'redactproxy-opencode-base:2.2.7')
+live.PROXY_IMAGE = PROXY_IMAGE = os.environ.get('PROXY_IMAGE', PROXY_IMAGE)
+# The services' names on the network: "db" as in a project's Compose file, or
+# with this suffix, as a development server's would be.
+HOST_SUFFIX = os.environ.get('HOST_SUFFIX', '.rplive.internal')
+# DB_ON_HOST=1 (proxy mode): the services run on this machine instead, their
+# ports published on its loopback as "docker compose up db" does, and the
+# project's files name them host.docker.internal (docs/opencode.md).
+DB_ON_HOST = bool(os.environ.get('DB_ON_HOST'))
+UID, GID = os.getuid(), os.getgid()
+ALNUM = string.ascii_letters + string.digits
+DEPS = ('.venv', 'node_modules', 'vendor', 'target', 'dist', 'tmp', 'log', '.git', '.bundle')
+
+
+def rnd(n, alphabet=ALNUM):
+    return ''.join(secrets.choice(alphabet) for _ in range(n))
+
+
+def fake(kind):
+    if kind.startswith('alnum'):
+        return rnd(int(kind[5:]))
+    if kind.startswith('hex'):
+        return secrets.token_hex(int(kind[3:]) // 2)
+    return {
+        'django50': lambda: 'django-insecure-' + rnd(50, string.ascii_lowercase + string.digits + '-_'),
+        'stripe': lambda: 'sk_test_51' + rnd(90),
+        'laravelkey': lambda: 'base64:' + base64.b64encode(secrets.token_bytes(32)).decode(),
+        'awsid': lambda: 'AKIA' + rnd(16, string.ascii_uppercase + '234567'),
+        'awssecret': lambda: rnd(40, ALNUM + '/+'),
+        'ghp': lambda: 'ghp_' + rnd(36),
+        'sendgrid': lambda: 'SG.' + rnd(22, ALNUM + '-_') + '.' + rnd(43, ALNUM + '-_'),
+    }[kind]()
+
+
+def fill(text, S):
+    return re.sub(r'@@(\w+)@@', lambda m: S[m.group(1)], text)
+
+
+def fill_all(v, S):
+    if isinstance(v, str):
+        return fill(v, S)
+    if isinstance(v, list):
+        return [fill_all(x, S) for x in v]
+    if isinstance(v, dict):
+        return {k: fill_all(x, S) for k, x in v.items()}
+    return v
+
+
+class Run:
+    def __init__(self, name, mode, src, out):
+        self.name, self.mode, self.p = name, mode, PROJECTS[name]
+        self.out = out
+        # A new directory each run: Docker Desktop may still know a removed one.
+        self.dir = os.path.join(out, 'runs', '%s-%s-%d' % (name, mode, time.time()))
+        os.makedirs(self.dir)
+        self.ws = os.path.join(self.dir, 'rplive-%s-ws' % name)
+        self.S = {k: fake(v) for k, v in self.p['secrets'].items()}
+        self.secrets = dict(self.S)
+        # Not secrets: a path and the services' host names, for the templates.
+        self.S['ws'] = self.ws
+        for alias in self.p.get('services', {}):
+            self.S['h_' + alias] = 'host.docker.internal' if DB_ON_HOST and mode == 'proxy' else alias + HOST_SUFFIX
+        self.tag = '%s-%s%s' % (name, mode, '-dbonhost' if DB_ON_HOST and mode == 'proxy' else '')
+        self.log = open(os.path.join(out, self.tag + '.log'), 'w')
+        self.seen = []  # everything the sandbox printed
+        self.result = {'project': name, 'mode': mode, 'steps': [], 'friction': [], 'ok': False, 'stuck_at': None}
+        # The workspace as the user has it: the clone, with their files.
+        shutil.copytree(os.path.join(src, name, 'repo'), self.ws, symlinks=True)
+        for dst, frm in self.p.get('copy', {}).items():
+            shutil.copy(os.path.join(self.ws, frm), os.path.join(self.ws, dst))
+        for path, text in self.p.get('files', {}).items():
+            write(os.path.join(self.ws, path), fill(text, self.S))
+        for path, edits in self.p.get('edit', {}).items():
+            f = os.path.join(self.ws, path)
+            text = open(f).read()
+            for a, b in edits:
+                if a not in text:
+                    sys.exit('%s: %s has no %r' % (name, path, a))
+                text = text.replace(a, fill(b, self.S), 1)
+            write(f, text)
+        self.services = fill_all(self.p.get('services', {}), self.S)
+
+    def say(self, *a):
+        line = ' '.join(str(x) for x in a)
+        print('[%s %s] %s' % (self.name, self.mode, line), flush=True)
+        self.log.write(line + '\n')
+        self.log.flush()
+
+    def tools(self):
+        return '\n'.join(self.p.get('tools', []))
+
+    # --- the steps, the same in both modes -----------------------------------
+    def exec(self, cmd, timeout=1800, detach=False, env=()):
+        args = ['docker', 'exec'] + (['-d'] if detach else []) + [a for kv in env for a in ('-e', kv)] + [self.box, 'sh', '-c', 'cd /workspace && ' + cmd]
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+            out = r.stdout + r.stderr
+            rc = r.returncode
+        except subprocess.TimeoutExpired as e:
+            out, rc = ((e.stdout or b'').decode(errors='replace') if isinstance(e.stdout, bytes) else (e.stdout or '')) + '\n[timeout]', 124
+        self.seen.append(out)
+        return rc, out
+
+    def step(self, s):
+        """Runs one step; returns (ok, output)."""
+        if s[0] == 'serve':
+            _, label, cmd, probe = s
+            self.exec('kill $(cat /tmp/rplive-server.pid 2>/dev/null) 2>/dev/null; sleep 1; true')
+            self.exec('echo $$ > /tmp/rplive-server.pid && exec sh -c "$RPCMD" > /tmp/rplive-server.log 2>&1', detach=True, env=['RPCMD=' + cmd])
+            end = time.time() + 300
+            while True:
+                rc, out = self.exec(probe, timeout=60)
+                if rc == 0:
+                    return True, out
+                _, alive = self.exec('kill -0 $(cat /tmp/rplive-server.pid) 2>/dev/null && echo alive || echo dead')
+                if time.time() > end or 'dead' in alive:
+                    _, log = self.exec('tail -c 4000 /tmp/rplive-server.log')
+                    return False, out + '\n--- server log ---\n' + log
+                time.sleep(3)
+        label, cmd = s
+        rc, out = self.exec(cmd, timeout=self.p.get('timeout', 1800))
+        return rc == 0, out
+
+    def label(self, s):
+        return s[1] if s[0] == 'serve' else s[0]
+
+    def steps(self):
+        for s in self.p['steps']:
+            label, tries, t0 = self.label(s), 0, time.time()
+            self.step_seq = getattr(self, 'after', 0)
+            while True:
+                tries += 1
+                ok, out = self.step(s)
+                self.say('--- step %s (try %d): %s\n%s' % (label, tries, 'ok' if ok else 'FAILED', out[-6000:]))
+                if ok or tries >= 6 or out.endswith('[timeout]') or not self.unstick(label, out):
+                    break
+                time.sleep(3)  # the projection writes the files an "fp" changed anew
+            if ok and self.mode == 'proxy':
+                self.events()  # blocked on the way but not stuck (a mirror Maven tries): kept for a step that fails
+            self.result['steps'].append({'step': label, 'ok': ok, 'tries': tries, 'seconds': round(time.time() - t0, 1),
+                                         'tail': '' if ok else out[-1500:]})
+            if not ok:
+                self.result['stuck_at'] = label
+                return False
+        return True
+
+    # --- baseline --------------------------------------------------------------
+    def baseline(self):
+        tag = 'rplive-p-%s-plain:latest' % self.name
+        df = ('FROM %s\nUSER root\n%s\nRUN mkdir -p /home/sandbox && chown %d:%d /home/sandbox && '
+              "(grep -q '^[^:]*:[^:]*:%d:' /etc/passwd || echo 'sandbox:x:%d:%d::/home/sandbox:/bin/sh' >> /etc/passwd)\n"
+              'ENV HOME=/home/sandbox\nUSER %d:%d\n') % (BASE, self.tools(), UID, GID, UID, UID, GID, UID, GID)
+        write(os.path.join(self.dir, 'plain', 'Dockerfile'), df)
+        t0 = time.time()
+        run('docker', 'build', '-q', '-t', tag, os.path.join(self.dir, 'plain'))
+        self.result['image_seconds'] = round(time.time() - t0, 1)
+        net = 'rplive-p-%s-net' % self.name
+        self.cleanup = [['docker', 'network', 'rm', net]]
+        run('docker', 'network', 'create', net)
+        self.run_services(net=net)
+        self.box = 'rplive-p-%s-app' % self.name
+        self.cleanup.insert(0, ['docker', 'rm', '-f', self.box])
+        run('docker', 'run', '-d', '--name', self.box, '--network', net, '-v', self.ws + ':/workspace', '-w', '/workspace', tag, 'sleep', 'infinity')
+        self.result['setup_seconds'] = round(time.time() - t0, 1)
+        self.result['ok'] = self.steps()
+
+    def run_services(self, net=None, ports=None):
+        """The services as containers of their own: on net under their
+        names, or with their ports published on this machine's loopback."""
+        for alias, svc in self.services.items():
+            c = 'rplive-p-%s-%s' % (self.name, alias)
+            self.cleanup.insert(0, ['docker', 'rm', '-f', '-v', c])
+            args = ['docker', 'run', '-d', '--name', c]
+            if net:
+                args += ['--network', net, '--network-alias', self.S['h_' + alias]]
+            if ports:
+                args += ['-p', '127.0.0.1:%s:%s' % (ports[alias], ports[alias])]
+            for k, v in svc.get('environment', {}).items():
+                args += ['-e', '%s=%s' % (k, v)]
+            for v in svc.get('volumes', []):
+                args += ['-v', v]
+            run(*(args + [svc['image']] + svc.get('command', [])))
+        self.ready(lambda alias: 'rplive-p-%s-%s' % (self.name, alias))
+
+    def ready(self, container):
+        for alias, svc in self.services.items():
+            end = time.time() + 180
+            while run('docker', 'exec', container(alias), *svc['ready'], check=False).returncode:
+                if time.time() > end:
+                    sys.exit('%s did not come up' % alias)
+                time.sleep(2)
+
+    # --- proxy -------------------------------------------------------------------
+    def proxy(self):
+        bin_ = os.path.join(self.out, 'redactproxy')
+        r = run(bin_, 'discover', '-workspace', self.ws, '-out', os.path.join(self.dir, 'declared.json'), check=False)
+        self.say('--- discover\n' + r.stdout + r.stderr)
+        found = json.load(open(os.path.join(self.dir, 'declared.json'))) if os.path.exists(os.path.join(self.dir, 'declared.json')) else []
+        os.remove(os.path.join(self.dir, 'declared.json')) if os.path.exists(os.path.join(self.dir, 'declared.json')) else None
+        planted = set(self.secrets.values())
+        self.result['discover'] = {'found': len(found), 'planted_found': sorted(k for k, v in self.secrets.items() if v in found),
+                                   'planted_missed': sorted(k for k, v in self.secrets.items() if v not in found),
+                                   'not_planted': [v for v in found if v not in planted and not any(v in p for p in planted)],
+                                   'lines': [l for l in r.stdout.splitlines() if '\t' in l]}
+        policy = json.load(open(os.path.join(ROOT, 'deploy', 'default-policy.json')))
+        hosts = [fill(h, self.S) for h in self.p.get('db_hosts', [])]
+        policy['allow'] += hosts
+        policy['uninspected'] = sorted({h.split(':')[0] for h in hosts})
+        extra = {'services': {}}
+        self.cleanup = []
+        if DB_ON_HOST:
+            self.run_services(ports={m.group(1): m.group(2) for h in self.p.get('db_hosts', []) for m in [re.match(r'@@h_(\w+)@@:(\d+)', h)]})
+        for alias, svc in self.services.items():
+            if DB_ON_HOST:
+                break
+            s = {k: v for k, v in svc.items() if k != 'ready'}
+            s['networks'] = {'default': {'aliases': [self.S['h_' + alias]]}}
+            extra['services']['rplive-%s' % alias] = s
+        self.result['setup'] = ['policy: %s' % ', '.join(hosts)] if hosts else []
+        dockerfile = None
+        if self.tools():
+            dockerfile = os.path.join(self.dir, 'sandbox.Dockerfile')
+            write(dockerfile, self.tools() + '\n')
+            self.result['setup'].append('-sandbox-dockerfile: %d line(s)' % len(self.p['tools']))
+        t = Live('p-' + self.name, 7600 + sorted(PROJECTS).index(self.name))
+        shutil.rmtree(t.dir, ignore_errors=True)
+        t.dir, t.ws, t.sandbox_base = self.dir, self.ws, BASE
+        self.t = t
+        t0 = time.time()
+        try:
+            t.up(policy, extra, sandbox_dockerfile=dockerfile)
+        except SystemExit as e:
+            self.result['stuck_at'] = 'launch'
+            self.result['launch_error'] = str(e)[-3000:]
+            self.say('--- launch failed\n' + str(e))
+            return
+        self.result['setup_seconds'] = round(time.time() - t0, 1)
+        self.box = t.container('sandbox')
+        if os.environ.get('KEEP'):  # to read the store while debugging a kept run
+            write(os.path.join(self.dir, 'store-key'), t.store_key, 0o600)
+        # What the self-test dialed is no news (the launcher's Watch skips it too).
+        self.after = json.loads(self.get('status'))['seq']
+        self.blocked = {}  # destination -> the console's advice
+        if not DB_ON_HOST:
+            self.ready(lambda alias: t.container('rplive-' + alias))
+        self.result['ok'] = self.steps()
+        self.leaks()
+
+    def events(self):
+        """The console's lines since the last call (as "redactproxy launch" prints them)."""
+        req = urllib.request.Request('http://127.0.0.1:%d/__redactproxy/events?after=%d' % (self.t.port, self.after),
+                                     headers={'Authorization': 'Bearer ' + self.t.token})
+        evs = []
+        try:
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                for line in resp:
+                    line = line.decode().strip()
+                    if line.startswith('data: '):
+                        e = json.loads(line[6:])
+                        self.after = max(self.after, e.get('seq', 0))
+                        evs.append(e)
+        except Exception:
+            pass  # the stream stays open: the timeout ends the read
+        for e in evs:
+            self.say('console: %s' % json.dumps(e, sort_keys=True))
+            if e.get('face') == 'gateway' and e.get('dest'):
+                self.blocked.setdefault(e['dest'], (e.get('detail') or '', e.get('seq', 0)))
+        return evs
+
+    def post(self, path, method='POST'):
+        req = urllib.request.Request('http://127.0.0.1:%d/__redactproxy/%s' % (self.t.port, path), data=b'' if method == 'POST' else None,
+                                     method=method, headers={'Authorization': 'Bearer ' + self.t.token})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.read().decode()
+
+    def get(self, path):
+        return self.post(path, 'GET')
+
+    def unstick(self, label, out):
+        if self.mode != 'proxy':
+            return False
+        did = False
+        # A marker in an error that stands for no secret of the user's: the
+        # user reads the error, "show"s the marker and says "fp" to it.
+        # (Composer wraps a long marker over lines: read the output without its spaces.)
+        for mid in sorted(set(re.findall(r'__redacted_[a-z0-9_]*?_([0-9a-f]{32})__', re.sub(r'\s+', '', out)))):
+            if mid in [f.get('marker') for f in self.result['friction']]:
+                continue
+            try:
+                v = json.loads(self.get('value?id=' + mid))
+            except Exception:
+                continue
+            if v['value'] not in self.secrets.values():
+                self.post('exempt?id=' + mid)
+                self.result['friction'].append({'kind': 'fp', 'marker': mid, 'type': v['type'], 'value': v['value'][:80], 'origin': v['origin'], 'step': label})
+                did = True
+        # The console's lines about blocked connections, this step's and
+        # earlier ones' (an install that went on without a download).
+        self.events()
+        for dest, (detail, seq) in self.blocked.items():
+            # One the error names, or one blocked while this step ran: what
+            # the user would connect with the failure.
+            if dest.rsplit(':', 1)[0] not in out and seq <= self.step_seq:
+                continue
+            m = re.search(r'to allow it, type: allow (\S+)', detail)
+            if m and m.group(1) not in [f.get('host') for f in self.result['friction'] if f['kind'] == 'allow']:
+                self.post('allow?entry=' + m.group(1))
+                self.result['friction'].append({'kind': 'allow', 'host': m.group(1), 'step': label})
+                did = True
+            elif not m and dest not in [f.get('dest') for f in self.result['friction']]:
+                self.result['friction'].append({'kind': 'blocked', 'dest': dest, 'detail': detail, 'step': label})
+        for p in self.t.pending():
+            self.post('decide?verdict=approve&n=%d' % p['n'])
+            self.result['friction'].append({'kind': 'approve', 'host': p.get('host') or p.get('Host'), 'type': p.get('type') or p.get('Type'),
+                                            'position': p.get('position') or p.get('Position'), 'step': label})
+            did = True
+        return did
+
+    def leaks(self):
+        """No generated secret in anything the sandbox sees or printed, or in the proxy's log."""
+        found = {}
+        view = os.path.join(self.dir, 'view.tar')
+        with open(view, 'wb') as f:
+            subprocess.run(['docker', 'exec', self.box, 'sh', '-c', 'tar -cf - /workspace /home/sandbox /tmp 2>/dev/null; true'], stdout=f)
+        procs = subprocess.run(['docker', 'exec', self.box, 'sh', '-c',
+                                'for p in /proc/[0-9]*; do cat $p/environ $p/cmdline 2>/dev/null; echo; done'], capture_output=True).stdout
+        blobs = {'sandbox files': open(view, 'rb').read(), 'sandbox processes': procs, 'step output': '\n'.join(self.seen).encode(),
+                 'proxy log': self.t.logs('proxy').encode()}
+        for where, b in blobs.items():
+            for k, v in self.secrets.items():
+                if v.encode() in b:
+                    found.setdefault(k, []).append(where)
+        self.result['leaks'] = found
+        self.result['fp_markers'] = self.false_positives(view)
+        os.remove(view)
+
+    def false_positives(self, view):
+        """Files of the project whose sandbox copy holds more stand-ins than
+        the generated secrets they hold on disk: something else was hidden."""
+        import tarfile
+        out = []
+        with tarfile.open(view) as tar:
+            for m in tar:
+                if not m.isfile() or not m.name.startswith('workspace/'):
+                    continue
+                rel = m.name[len('workspace/'):]
+                if rel.split('/')[0] in DEPS or not os.path.isfile(os.path.join(self.ws, rel)):
+                    continue
+                seen = tar.extractfile(m).read().decode(errors='replace')
+                n = len(re.findall(r'__redacted_[a-z0-9_]+__|h[0-9a-f]{6,}\.redacted\.test|\b198\.19\.\d+\.\d+\b', seen))
+                if not n:
+                    continue
+                real = open(os.path.join(self.ws, rel), errors='replace').read()
+                mine = sum(real.count(v) for v in self.secrets.values())
+                if n > mine:
+                    kinds = sorted(set(re.findall(r'__redacted_([a-z0-9]+(?:_[a-z]+)?)_[0-9a-f]+__', seen)))
+                    out.append({'file': rel, 'stand_ins': n, 'generated_secrets': mine, 'types': kinds})
+        return out
+
+    def down(self):
+        if os.environ.get('KEEP'):
+            print('kept: %s; remove with: %s down' % (self.dir, ' '.join(getattr(getattr(self, 't', None), 'args', []))))
+            return
+        if self.mode == 'proxy' and getattr(self, 't', None):
+            self.t.down()
+        for c in getattr(self, 'cleanup', []):
+            subprocess.run(c, capture_output=True)
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    mode = next((a.split('=', 1)[1] for a in sys.argv[1:] if a.startswith('--mode=')), 'both')
+    src, out = os.path.abspath(args[0]), os.path.abspath(args[1])
+    names = args[2:] or sorted(PROJECTS)
+    os.makedirs(out, exist_ok=True)
+    if mode in ('proxy', 'both'):
+        run('go', 'build', '-o', os.path.join(out, 'redactproxy'), './cmd/redactproxy', cwd=ROOT)
+        if not os.environ.get('SKIP_PROXY_BUILD'):
+            print('building', PROXY_IMAGE)
+            run('docker', 'build', '-q', '-t', PROXY_IMAGE, ROOT)
+    for name in names:
+        for m in (('baseline', 'proxy') if mode == 'both' else (mode,)):
+            r = Run(name, m, src, out)
+            t0 = time.time()
+            try:
+                getattr(r, m)()
+            finally:
+                r.result['wall_seconds'] = round(time.time() - t0, 1)
+                r.down()
+                json.dump(r.result, open(os.path.join(out, r.tag + '.json'), 'w'), indent=2)
+                r.say('RESULT ' + json.dumps({k: r.result.get(k) for k in ('ok', 'stuck_at', 'wall_seconds', 'friction', 'leaks')}))
+
+
+if __name__ == '__main__':
+    main()

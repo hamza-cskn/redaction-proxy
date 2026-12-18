@@ -70,7 +70,7 @@ class Live:
         return d
 
     # --- launch ------------------------------------------------------------
-    def up(self, policy, extra, mounts=(), env_file=None, upstream_ca=None, declared=None, ssh_keys=(), ssh_known_hosts=None):
+    def up(self, policy, extra, mounts=(), env_file=None, upstream_ca=None, declared=None, ssh_keys=(), ssh_known_hosts=None, sandbox_dockerfile=None):
         """Starts proxy, sandbox and the fakes (extra: a Compose document)."""
         write(self.path('policy.json'), json.dumps(policy))
         write(self.path('extra.json'), json.dumps(extra))
@@ -81,7 +81,8 @@ class Live:
                      '-out', self.path('run.json'), '-extra', self.path('extra.json')]
         for src, dst in mounts:
             self.args += ['-mount', '%s:%s' % (src, dst)]
-        for flag, v in (('-env-file', env_file), ('-upstream-ca-file', upstream_ca), ('-declared-file', declared), ('-ssh-known-hosts', ssh_known_hosts)):
+        for flag, v in (('-env-file', env_file), ('-upstream-ca-file', upstream_ca), ('-declared-file', declared), ('-ssh-known-hosts', ssh_known_hosts),
+                        ('-sandbox-dockerfile', sandbox_dockerfile)):
             if v:
                 self.args += [flag, v]
         for k in ssh_keys:
