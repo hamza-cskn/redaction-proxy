@@ -82,6 +82,9 @@ type Config struct {
 	// first.
 	Given  map[string]bool
 	Forget bool
+	// HomeCredentials lets the sandbox have the credential files of the
+	// user's home (credentialFiles); without it, only those let in before.
+	HomeCredentials bool
 	// currentContext are the mounts that are the user's own kubeconfig,
 	// found in the home directory: the sandbox gets its current context
 	// only.
@@ -103,8 +106,9 @@ type Deps struct {
 	// Home is the user's home directory, where the launcher looks for
 	// credential files to offer (Detect); "": it doesn't look.
 	Home string
-	// Confirm asks the user a yes-or-no question in the terminal; nil:
-	// nothing that needs a yes is done.
+	// Confirm is no longer read: launch asks nothing, and the home's
+	// credential files come in with Config.HomeCredentials. It stays until
+	// tools/live/launch stops setting it.
 	Confirm func(question string) bool
 	// Kubectl runs kubectl for Config.KubeContext, its standard output
 	// only.

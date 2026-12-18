@@ -355,10 +355,11 @@ func grepState(t *testing.T, dir string, values ...string) {
 	})
 }
 
-// A launch with no flags, in a project with a .env file, by a user with a
-// kubeconfig and an .npmrc: one question, and after a yes the sandbox has
-// scrubbed copies, the policy allows the hosts they name, and the values
-// discover found are in the store only. The second launch asks nothing and
+// A launch with -home-credentials, in a project with a .env file, by a
+// user with a kubeconfig and an .npmrc: nothing is asked, the files are
+// listed, the sandbox has scrubbed copies, the policy allows the hosts they
+// name, and the values discover found are in the store only. The second
+// launch, with no flag at all, uses them again, says nothing of them and
 // uses the same key. No file of the state directory holds a secret in
 // clear, and nothing of the kubeconfig's other cluster is there at all.
 func TestLaunchWithNoFlags(t *testing.T) {
@@ -367,16 +368,15 @@ func TestLaunchWithNoFlags(t *testing.T) {
 	write(t, home+"/.npmrc", "//npm.corp.example/:_authToken="+npmToken+"\n")
 	write(t, ws+"/.env", "DB_PASSWORD="+envSecret+"\nPIN_SECRET=abcd\n")
 	docker, keys := &fakeDocker{}, &memKeys{}
-	var questions []string
-	d := Deps{Run: docker.run, Log: io.Discard, Getenv: func(string) string { return "" }, Keys: keys, Home: home,
-		Confirm: func(q string) bool { questions = append(questions, q); return true }}
-	cfg := Config{Workspace: ws, StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t"}
+	var log strings.Builder
+	d := Deps{Run: docker.run, Log: &log, Getenv: func(string) string { return "" }, Keys: keys, Home: home}
+	cfg := Config{Workspace: ws, StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t", HomeCredentials: true}
 	if _, err := Launch(context.Background(), cfg, d); err != nil {
 		t.Fatal(err)
 	}
-	if len(questions) != 1 || !strings.Contains(questions[0], `~/.kube/config (the current context "dev" only)  allow: k8s.dev.example:6443`) ||
-		!strings.Contains(questions[0], "~/.npmrc  allow: npm.corp.example") || strings.Contains(questions[0], "prod") {
-		t.Fatalf("questions: %q", questions)
+	if got := log.String(); !strings.Contains(got, `~/.kube/config (the current context "dev" only)  allow: k8s.dev.example:6443`) ||
+		!strings.Contains(got, "~/.npmrc  allow: npm.corp.example") || strings.Contains(got, "prod") || strings.Contains(got, "[y/N]") {
+		t.Fatalf("the launch said:\n%s", got)
 	}
 	check := func() {
 		t.Helper()
@@ -408,8 +408,9 @@ func TestLaunchWithNoFlags(t *testing.T) {
 	if len(keys.items[StoreKeyAccount]) != 64 {
 		t.Fatalf("no store key in the keystore: %v", keys.items)
 	}
-	// The second launch: nothing to say, nothing asked.
-	d.Confirm = func(q string) bool { t.Errorf("asked again: %s", q); return false }
+	// The second launch, without the flag: the same files, nothing said.
+	cfg.HomeCredentials = false
+	log.Reset()
 	if _, err := Launch(context.Background(), cfg, d); err != nil {
 		t.Fatal(err)
 	}
@@ -417,50 +418,62 @@ func TestLaunchWithNoFlags(t *testing.T) {
 	if keys.sets != 1 {
 		t.Fatalf("the store key was written %d times", keys.sets)
 	}
-	// A file that names a new host is asked about again, and a no keeps
-	// that file and its host out.
-	write(t, home+"/.npmrc", "//npm.corp.example/:_authToken="+npmToken+"\n//npm.elsewhere.example/:_authToken="+npmToken+"\n")
-	asked := 0
-	d.Confirm = func(q string) bool {
-		asked++
-		if strings.Contains(q, ".kube") || !strings.Contains(q, "npm.elsewhere.example") {
-			t.Errorf("question: %s", q)
-		}
-		return false
+	if strings.Contains(log.String(), "~/.kube") || strings.Contains(log.String(), "~/.npmrc") {
+		t.Errorf("the second launch spoke of the files:\n%s", log.String())
 	}
+	// A file that names a new host is left out, said once; the others
+	// stay in.
+	write(t, home+"/.npmrc", "//npm.corp.example/:_authToken="+npmToken+"\n//npm.elsewhere.example/:_authToken="+npmToken+"\n")
+	log.Reset()
 	if _, err := Launch(context.Background(), cfg, d); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(state, "policy.json"))
 	compose, _ := os.ReadFile(filepath.Join(state, "compose.json"))
-	if asked != 1 || strings.Contains(string(b), "npm.") || strings.Contains(string(compose), ".npmrc") || !strings.Contains(string(b), "k8s.dev.example:6443") {
-		t.Fatalf("after a no (asked %d): policy %s", asked, b)
+	if strings.Contains(string(b), "npm.") || strings.Contains(string(compose), ".npmrc") || !strings.Contains(string(b), "k8s.dev.example:6443") ||
+		!strings.Contains(log.String(), "Found ~/.npmrc in your home; not given to the sandbox. To let the agent use them: redactproxy launch -home-credentials\n") {
+		t.Fatalf("a new host: policy %s\n%s", b, log.String())
 	}
 }
 
-// Without a yes nothing of the home directory reaches the sandbox and the
-// policy is not widened: a no, and no terminal to ask at. Only the no is
-// remembered.
+// Without -home-credentials nothing of the home directory reaches the
+// sandbox and the policy is not widened; nothing is asked, one line says
+// how to let the files in, once. A yes saved by an earlier launch, when
+// launch asked, still counts.
 func TestLaunchCredentialFilesNeedAYes(t *testing.T) {
-	for name, confirm := range map[string]func(string) bool{"no": func(string) bool { return false }, "no terminal": nil} {
-		t.Run(name, func(t *testing.T) {
-			home, ws, state := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "state")
-			write(t, home+"/.kube/config", twoClusters)
-			d := Deps{Run: (&fakeDocker{}).run, Log: io.Discard, Getenv: func(string) string { return "" }, Keys: &memKeys{}, Home: home, Confirm: confirm}
-			if _, err := Launch(context.Background(), Config{Workspace: ws, StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t"}, d); err != nil {
-				t.Fatal(err)
-			}
-			policy, _ := os.ReadFile(filepath.Join(state, "policy.json"))
-			compose, _ := os.ReadFile(filepath.Join(state, "compose.json"))
-			if strings.Contains(string(policy), "k8s.dev.example") || strings.Contains(string(compose), ".kube") {
-				t.Fatalf("used without a yes:\n%s", policy)
-			}
-			grepState(t, state, thisToken, otherToken)
-			saved, _ := os.ReadFile(filepath.Join(state, savedFile))
-			if strings.Contains(string(saved), ".kube/config") != (confirm != nil) {
-				t.Fatalf("saved answers: %s", saved)
-			}
-		})
+	home, ws, state := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "state")
+	write(t, home+"/.kube/config", twoClusters)
+	write(t, home+"/.netrc", "machine git.corp.example login me password "+npmToken+"\n")
+	var log strings.Builder
+	d := Deps{Run: (&fakeDocker{}).run, Log: &log, Getenv: func(string) string { return "" }, Keys: &memKeys{}, Home: home}
+	cfg := Config{Workspace: ws, StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t"}
+	used := func() bool {
+		policy, _ := os.ReadFile(filepath.Join(state, "policy.json"))
+		compose, _ := os.ReadFile(filepath.Join(state, "compose.json"))
+		return strings.Contains(string(policy), "k8s.dev.example") || strings.Contains(string(compose), ".kube")
+	}
+	for i := range 2 {
+		log.Reset()
+		if _, err := Launch(context.Background(), cfg, d); err != nil {
+			t.Fatal(err)
+		}
+		if used() {
+			t.Fatal("used without a yes")
+		}
+		hint := strings.Contains(log.String(), "Found ~/.kube/config and 1 more in your home; not given to the sandbox. To let the agent use them: redactproxy launch -home-credentials")
+		if hint != (i == 0) {
+			t.Errorf("launch %d said:\n%s", i, log.String())
+		}
+	}
+	grepState(t, state, thisToken, otherToken, npmToken)
+	// The yes of a launch that asked.
+	var s Saved
+	b, _ := os.ReadFile(filepath.Join(state, savedFile))
+	json.Unmarshal(b, &s)
+	s.Files[filepath.Join(home, ".kube/config")] = Answer{Accepted: true, Hosts: []string{"k8s.dev.example:6443"}}
+	s.save(state)
+	if _, err := Launch(context.Background(), cfg, d); err != nil || !used() {
+		t.Fatalf("a saved yes is not used: %v", err)
 	}
 }
 

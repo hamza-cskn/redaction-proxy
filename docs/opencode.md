@@ -42,12 +42,12 @@ cd your-project && redactproxy launch
   `~/.kube/config`, `~/.npmrc`, `~/.netrc`, `~/.docker/config.json` (when it
   holds a login itself), `~/.aws/credentials`, `~/.aws/config`,
   `~/.config/gh/hosts.yml`, `~/.m2/settings.xml`, pip's `pip.conf`,
-  `NuGet.Config` and `~/.ssh/known_hosts`. The launcher lists the ones it
-  found with the hosts each names, and asks once. After a yes the sandbox
-  gets scrubbed copies at the same places in its home, and those hosts are
-  added to this project's `allow`; after a no, nothing. The answer is
-  remembered; a file that later names a new host is asked about again.
-  Without a terminal nothing is asked and nothing is used. Of
+  `NuGet.Config` and `~/.ssh/known_hosts`. By default none is used, and the
+  first launch that finds them says so in one line. With
+  `-home-credentials` the launcher lists them with the hosts each names, the
+  sandbox gets scrubbed copies at the same places in its home, and those
+  hosts are added to this project's `allow`. That is remembered; a file
+  that later names a new host is left out until `-home-credentials` again. Of
   `~/.kube/config` only the current context goes, with its cluster and
   user: the other clusters never leave the host. A kubeconfig the launcher
   can't split with certainty (JSON, flow style) is not offered. Hosts the

@@ -102,8 +102,8 @@ applies (Postgres, MySQL or Redis). Write the file only if they ask you to.
 ## 7. Hand over
 
 **Don't run `redactproxy launch` yourself.** It stays in the foreground as the
-proxy's console. On the first run it also asks the user a question about
-their credential files, and only the user should answer it.
+proxy's console. Whether the sandbox gets the user's home credential files
+(`-home-credentials`) is the user's decision, not yours.
 
 Give the user these commands to run in their own terminals.
 

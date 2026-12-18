@@ -144,10 +144,12 @@ func (s Saved) save(stateDir string) error {
 
 // credentialFiles adds the credential files of the user's home (Detect) to
 // cfg, and returns the hosts they name for the policy's allow list: only
-// the files the user said yes to. The files it has no answer about, and
-// the ones that name a host the answer didn't cover, are asked about in
-// one question, and the answer is saved. Without a way to ask, they are
-// left out. A -mount on a file's place stands in front of it.
+// the files the user let it have. With -home-credentials (HomeCredentials)
+// it has them all, and that is saved as a yes for each. Without it, a file
+// with a yes saved for every host it names is used; one with no answer, or
+// that names a host the yes didn't cover, is left out, said once in one
+// line, and saved as a no. Nothing is asked. A -mount on a file's place
+// stands in front of it.
 func (cfg *Config) credentialFiles(d Deps, pc gateway.PolicyConfig, s *Saved) ([]string, error) {
 	if d.Home == "" {
 		return nil, nil
@@ -156,41 +158,46 @@ func (cfg *Config) credentialFiles(d Deps, pc gateway.PolicyConfig, s *Saved) ([
 	if err != nil {
 		return nil, err
 	}
-	var use, ask []Offer
+	var use, news []Offer
 	for _, o := range Detect(d.Home, d.Log) {
 		if _, set := cfg.Mounts[o.Target]; set || o.Target == knownHostsFile && cfg.SSHKnownHosts != "" {
 			continue
 		}
 		o.Allow = slices.DeleteFunc(o.Allow, func(e string) bool { return allowed(policy, e) })
 		a, answered := s.Files[o.Host]
+		covered := answered && !slices.ContainsFunc(o.Allow, func(e string) bool { return !slices.Contains(a.Hosts, e) })
 		switch {
-		case !answered || slices.ContainsFunc(o.Allow, func(e string) bool { return !slices.Contains(a.Hosts, e) }):
-			ask = append(ask, o)
-		case a.Accepted:
+		case covered && a.Accepted:
 			use = append(use, o)
-		}
+		case !covered || cfg.HomeCredentials: // new, or let in now
+			news = append(news, o)
+		} // else a no that was said before: left out quietly
 	}
-	if len(ask) > 0 && d.Confirm == nil {
-		fmt.Fprintf(d.Log, "%d credential file(s) in your home are not given to the sandbox: there is no terminal to ask you at\n", len(ask))
-	} else if len(ask) > 0 {
-		q := "Credential files in your home. The sandbox would get scrubbed copies (secrets as markers, which the proxy\n" +
-			"puts back only toward the hosts a file names), and this project's policy would allow the hosts they name:\n"
-		for _, o := range ask {
-			q += "  " + o.describe(d.Home) + "\n"
-		}
-		yes := d.Confirm(q + "Use them in this project? The answer is remembered. [y/N] ")
+	if len(news) > 0 {
 		if s.Files == nil {
 			s.Files = map[string]Answer{}
 		}
-		for _, o := range ask {
-			s.Files[o.Host] = Answer{Accepted: yes, Hosts: o.Allow}
+		for _, o := range news {
+			s.Files[o.Host] = Answer{Accepted: cfg.HomeCredentials, Hosts: o.Allow}
 		}
 		if err := s.save(cfg.StateDir); err != nil {
 			return nil, err
 		}
-		if yes {
-			use = append(use, ask...)
+	}
+	if len(news) > 0 && cfg.HomeCredentials {
+		use = append(use, news...)
+		msg := "The sandbox gets scrubbed copies of these files of your home, and this project's policy allows the hosts they name:\n"
+		for _, o := range news {
+			msg += "  " + o.describe(d.Home) + "\n"
 		}
+		fmt.Fprint(d.Log, msg)
+	} else if len(news) > 0 {
+		more := ""
+		if len(news) > 1 {
+			more = fmt.Sprintf(" and %d more", len(news)-1)
+		}
+		fmt.Fprintf(d.Log, "Found ~%s%s in your home; not given to the sandbox. To let the agent use them: redactproxy launch -home-credentials\n",
+			strings.TrimPrefix(news[0].Host, d.Home), more)
 	}
 	var allow []string
 	for _, o := range use {

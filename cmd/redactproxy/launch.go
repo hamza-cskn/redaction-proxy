@@ -45,6 +45,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.StringVar(&c.KubeContext, "kube-context", "", "a kubectl context whose Secrets are read into the store as declared values (this launch only)")
 	fs.StringVar(&c.SandboxDockerfile, "sandbox-dockerfile", "", "Dockerfile lines (RUN, ENV) added to the sandbox's image: more tools; no secrets")
 	fs.BoolVar(&c.Forget, "forget", false, "forget the project's saved settings and answers before this launch")
+	fs.BoolVar(&c.HomeCredentials, "home-credentials", false, "give the sandbox scrubbed copies of your home's credential files (~/.kube/config, ~/.npmrc, ...), and allow the hosts they name; remembered")
 	if err := parseFlags(fs, args); err != nil {
 		return c, err
 	}
@@ -104,18 +105,9 @@ func launchCmd(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	d := launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv, Kubectl: kubectl}
-	// One reader for the questions before the start and the console after.
-	in := bufio.NewReader(os.Stdin)
 	if home, err := os.UserHomeDir(); err == nil {
 		d.Home = home
 		d.Keys = launch.HostKeystore(runtime.GOOS, launch.Exec, filepath.Join(home, ".redactproxy"))
-	}
-	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
-		d.Confirm = func(question string) bool {
-			fmt.Print(question)
-			line, _ := in.ReadString('\n')
-			return strings.EqualFold(strings.TrimSpace(line), "y") || strings.EqualFold(strings.TrimSpace(line), "yes")
-		}
 	}
 	r, err := launch.Launch(ctx, c, d)
 	if err != nil {
@@ -123,7 +115,7 @@ func launchCmd(args []string) error {
 	}
 	fmt.Printf("ready: %s. This terminal is the proxy's console; %s.\n", r.Project, launch.Commands)
 	go func() {
-		sc := bufio.NewScanner(in)
+		sc := bufio.NewScanner(os.Stdin)
 		for sc.Scan() {
 			if out := r.Command(sc.Text()); out != "" {
 				fmt.Println(out)
