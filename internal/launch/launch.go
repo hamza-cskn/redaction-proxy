@@ -369,8 +369,13 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		dc.down()
 		return nil, err
 	}
-	for _, r := range results {
-		fmt.Fprintf(d.Log, "  %-17s %s\n", r.Check, status(r))
+	// One line when all is well; each check's when one is not.
+	if slices.ContainsFunc(results, func(r selftest.Result) bool { return !r.OK }) {
+		for _, r := range results {
+			fmt.Fprintf(d.Log, "  %-17s %s\n", r.Check, status(r))
+		}
+	} else {
+		fmt.Fprintln(d.Log, "self-test ok")
 	}
 	if len(policy.Passthrough) > 0 { // §12: no de-redaction, no response scanning
 		fmt.Fprintf(d.Log, "not inspected (passed through): %s\n", strings.Join(policy.Passthrough, ", "))

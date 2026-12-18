@@ -165,7 +165,7 @@ func TestLaunchClaude(t *testing.T) {
 	}
 	grepState(t, state, token)
 	exe, _ := os.Executable()
-	for _, want := range []string{"agent-initialize  ok", `"agent_servers": {`, fmt.Sprintf(`"command": %q,`, exe),
+	for _, want := range []string{"self-test ok\n", `"agent_servers": {`, fmt.Sprintf(`"command": %q,`, exe),
 		fmt.Sprintf(`"args": ["acp","-workspace",%q,"-state-dir",%q]`, ws, state), "stay in this terminal", `"auto" mode`} {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("the launcher did not print %s:\n%s", want, log.String())

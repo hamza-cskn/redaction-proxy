@@ -563,3 +563,26 @@ func TestSandboxDockerfileExtra(t *testing.T) {
 		t.Fatalf("the image was built without the lines:\n%s", docker.dockerfile)
 	}
 }
+
+// The self-test is one line when every check passed, and each check's line
+// when one did not.
+func TestSelftestOneLine(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		docker := &fakeDocker{}
+		run := func(ctx context.Context, in io.Reader, env []string, name string, args ...string) ([]byte, error) {
+			if failed && slices.Contains(args, "selftest") {
+				return []byte(`{"check":"dns-synthetic","ok":true,"required":true}` + "\n" + `{"check":"tool-trust","ok":false,"detail":"curl: no CA"}`), nil
+			}
+			return docker.run(ctx, in, env, name, args...)
+		}
+		var log strings.Builder
+		d := Deps{Run: run, Log: &log, Getenv: func(string) string { return "" }, Keys: &memKeys{}}
+		if _, err := Launch(context.Background(), Config{Workspace: t.TempDir(), StateDir: t.TempDir(), ProxyImage: "proxy:t", SandboxBase: "base:t"}, d); err != nil {
+			t.Fatal(err)
+		}
+		if got := log.String(); strings.Contains(got, "self-test ok") == failed || strings.Contains(got, "dns-synthetic") != failed ||
+			failed && !strings.Contains(got, "FAILED: curl: no CA") {
+			t.Errorf("failed %v:\n%s", failed, got)
+		}
+	}
+}
