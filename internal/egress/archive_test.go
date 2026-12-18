@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -113,5 +114,34 @@ func TestArchiveBomb(t *testing.T) {
 	resp, _, err := w.get(endpoint("https", "files.test", up, "/bomb.gz"), nil)
 	if err != nil || resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("%v %v", resp, err)
+	}
+}
+
+// A public registry's metadata is public: it is passed on as it is, its
+// maintainers' e-mails too, through the known-value scan only, which still
+// stops a value of the user's (live-projects: npm install crawled).
+func TestRegistryMetadata(t *testing.T) {
+	w := newWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*", "registry.npmjs.org:*"}}, nil)
+	scrubbed := testkit.GitHub(72)
+	w.store.Register(scrubbed, marker.Token, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	docs := map[string]string{
+		"/clean": `{"name":"body-parser","maintainers":[{"name":"dougwilson","email":"doug@somethingdoug.com"}],"dist":{"integrity":"sha512-` + testkit.Entropy(86, 73) + `"}}`,
+		"/dirty": `{"name":"x","readme":"token ` + scrubbed + `"}`,
+	}
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		io.WriteString(rw, docs[r.URL.Path])
+	})
+	resp, body, err := w.get(endpoint("https", "registry.npmjs.org", up, "/clean"), nil)
+	if err != nil || resp.StatusCode != 200 || body != docs["/clean"] {
+		t.Fatalf("registry metadata changed: %v %v\n%s", resp, err, body)
+	}
+	if _, body, _ := w.get(endpoint("https", "registry.npmjs.org", up, "/dirty"), nil); strings.Contains(body, scrubbed) {
+		t.Fatal("a known value from a registry reached the sandbox")
+	}
+	// Any other host's JSON is redacted as before.
+	_, body, err = w.get(endpoint("https", "api.test", up, "/clean"), nil)
+	if err != nil || strings.Contains(body, "doug@somethingdoug.com") {
+		t.Fatalf("another host's e-mail passed: %v\n%s", err, body)
 	}
 }

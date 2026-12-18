@@ -49,6 +49,14 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		w.Header().Del("Content-Length")
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayLines(w, br, o, ct)
+	case isText(ct, head) && len(h.resolved) == 0 && e.cfg.Policy != nil && e.cfg.Policy.Registry(h.d.Host):
+		// A public registry's metadata (an npm packument of 20 MB, a PyPI
+		// index) is public: the detectors find maintainers' e-mails and
+		// look-alikes there, thousands per install, and take seconds a
+		// document. The known-value scan still stops the user's own.
+		setLength(w, resp)
+		w.WriteHeader(resp.StatusCode)
+		err = h.relayBinary(w, br)
 	case isText(ct, head):
 		w.Header().Del("Content-Length") // redacting may change the length
 		if resp.Request != nil && resp.Request.Method == http.MethodHead {
