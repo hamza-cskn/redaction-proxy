@@ -24,14 +24,14 @@ Proxy'li sütunda "önce" ilk koşudur, "sonra" bu daldaki düzeltmelerden sonra
 | node-express-realworld | Express, Prisma, Postgres | açıldı | generate'te takıldı: Prisma motoru, 502 | açıldı | 1: policy | 38 / 47 |
 | go-gin-example | Go, MySQL, Redis | açıldı | build'de takıldı: `vendor/` harf farkı (açık sorun 7) | açıldı (`-mod=mod`) | 3: policy, `-sandbox-dockerfile`, `approve` 1 | 19 / 31 |
 | spring-petclinic | Spring Boot, Postgres | açıldı | build'de takıldı: Java'da CA yok (PKIX) | açıldı | 4: policy, `-sandbox-dockerfile`, `fp` 1, `approve` 1 (betik 5 `allow` daha yaptı, Maven'ın denediği aynalar, gerekmiyordu) | 132 / 181 |
-| laravel-realworld | Laravel 8, MySQL | açıldı | install'da takıldı: `self.version`, `file` | install'da takıldı: aynı (detect FP 2, 3) | 6: policy, `-sandbox-dockerfile`, `fp` 2, `approve` 1, `allow` 1 | 34 / 84 |
-| codetriage | Rails 8, Postgres, Redis | açıldı | install'da takıldı: bundler 5 dk'da tek gem kurmadı, proxy %100 CPU | install'da takıldı: sürümler IP stand-in (detect FP 1) | policy, `-sandbox-dockerfile`, `approve` 4 (her deneme sürüm adresli URL'ler için yeni onay); 3. denemede 15 dk sonra durduruldu | 70 / - |
+| laravel-realworld | Laravel 8, MySQL | açıldı | install'da takıldı: `self.version`, `file` | açıldı (detect düzeltmelerinden sonra; GitHub arşiv host'ları policy'de `registries` altında, açık sorun 9) | 4: policy (DB host'u), policy (`registries`), `-sandbox-dockerfile`, `approve` 1 | 34 / 45 |
+| codetriage | Rails 8, Postgres, Redis | açıldı | install'da takıldı: bundler 5 dk'da tek gem kurmadı, proxy %100 CPU | açıldı (detect düzeltmelerinden sonra) | 2: policy, `-sandbox-dockerfile`; konsolda 0 adım | 70 / 53 |
 
-Özet: 8 projeden 8'i proxy'siz açılıyor. Proxy ile ilk koşuda **1**'i açıldı (microblog), düzeltmelerden sonra **5**'i açılıyor. Takılan 3 projenin hepsi detector false positive'i (laravel, codetriage) ya da desteklenmeyen MongoDB (boilerplate) yüzünden.
+Özet: 8 projeden 8'i proxy'siz açılıyor. Proxy ile ilk koşuda **1**'i açıldı (microblog), düzeltmelerden sonra **7**'si açılıyor. Takılan tek proje desteklenmeyen MongoDB yüzünden (boilerplate). laravel ve codetriage detect düzeltmelerinden (`ace22b8`, `7c87556`) sonra açıldı; laravel için Composer'ın paketleri indirdiği GitHub host'larını policy'ye elle yazmak gerekti.
 
-**Son koşunun kodu:** `98de9c4` ve bu dalın o anki çalışma ağacı. Proxy imajı, detect üzerinde çalışan agent'ın commit edilmemiş değişiklikleriyle kuruldu. Sonradan gelen launch commit'leri (preflight, `-home-credentials`, `redactproxy tui`) bu tabloyu ölçmedi; harness preflight'tan geçmiyor, `launch.Launch`'ı doğrudan çağırıyor.
+**Son koşunun kodu:** laravel ve codetriage `7c87556` ve o anki çalışma ağacıyla yeniden koştu (yalnızca proxy'li; proxy'siz süreler önceki koşudan). Öbür altı proje `98de9c4` ve bu dalın o anki çalışma ağacı. Proxy imajı, detect üzerinde çalışan agent'ın commit edilmemiş değişiklikleriyle kuruldu. Sonradan gelen launch commit'leri (preflight, `-home-credentials`, `redactproxy tui`) bu tabloyu ölçmedi; harness preflight'tan geçmiyor, `launch.Launch`'ı doğrudan çağırıyor.
 
-**Sızıntı:** hiçbir koşuda üretilen sırların hiçbiri sandbox'ın dosyalarında, süreçlerinde, adım çıktılarında ya da proxy logunda açık görünmedi. codetriage'ın proxy'li koşusu durdurulduğu için onda kontrol koşmadı.
+**Sızıntı:** hiçbir koşuda üretilen sırların hiçbiri sandbox'ın dosyalarında, süreçlerinde, adım çıktılarında ya da proxy logunda açık görünmedi (codetriage'ın yeni koşusu dahil).
 
 **Host'taki veritabanı** (`docker compose up db` gibi, portu Mac'in loopback'inde, `.env`'de `host.docker.internal`): microblog Postgres ve Redis ile 0 konsol adımıyla açıldı (`DB_ON_HOST=1`). `.env` `localhost` derse sandbox'ta çalışmaz (`docs/database.md`); bunu agent'ın bilmesi gerekiyor.
 
@@ -50,7 +50,11 @@ Harness tarafında: `tools/live/launch` `-sandbox-dockerfile` alıyor, `tools/li
 
 ## Detect için false positive'ler
 
-`internal/detect`'e dokunulmadı; bunlar detect üzerinde çalışan agent için. Hepsi gerçek projelerdeki değerler.
+Hepsi gerçek projelerdeki değerler. 1-6 düzeltildi (`ace22b8`, `9d4ed0b`, `7c87556`; testler `internal/detect/liveprojects_test.go`); 7'nin bir kısmı da (`Kernel.php`'deki `::class`, sınıf adları, Ruby sembolleri). Aşağıdaki liste düzeltmeden önceki hâli.
+
+Düzeltmelerden sonra 8 projenin dosyalarında bulgu 355'ten 260'a indi (`ipv4` 97 → 17, kalanlar fixture'lardaki gerçek adresler). Kaynak kod corpus'unda (`tools/cl100k/measure.sh`, 18 repo, 2,1 M satır) 3392 → 3366; etiketli sır setinde bulunan 9556/10800 ve eşleşen 8578 aynı kaldı.
+
+Düzeltmelerin bedeli, bilinerek: (a) `.env`'de adı sır demeyen bir anahtarın altında, nokta ya da tireyle birleşmiş kelimelerden oluşan değer artık gizlenmiyor (`NOTE=correct-horse-battery-staple`); (b) `.env`'de adı yalnızca sıra benzeyen ama ayar kelimesiyle biten anahtarın (`SESSION_DRIVER`, `AUTH_HOST`...) rastgele görünmeyen değeri gizlenmiyor; (c) aynı dosyada zayıf bir ad altındaki düz kelime (`COOKIE_SAMESITE=strict`) ve `IDENTIFIED BY 'kelime'` yerinde gizli ama başka yerde eşleşmiyor (paranoid modda eşleşiyor); (d) `Using|Fetching|Installing <ad> <a.b.c.d>` biçimindeki satırda ve `Rails ` sözcüğünden sonra dört parçalı sayı sürüm sayılıyor: `Installing agent 10.0.0.1` diye biten bir log satırındaki adres gizlenmez (`from`, `host`, `proxy`, `server`, `address`, `gateway`, `node`, `peer` hariç).
 
 1. **4 parçalı sürüm IPv4 sanılıyor** (kural `ipv4`): codetriage'ın `Gemfile`'ında `gem "rails", "8.1.4.1"` sandbox'ta `198.19.136.180` oluyor, `Gemfile.lock`'ta 77 stand-in. Bundler gem'i bulamıyor; bilinen değer olan sürümler rubygems'in `/versions` dosyasında maskelenince checksum tutmuyor ve bundler bütün indekse düşüyor (her gem için bir istek: saatler). Sürüm URL'de gidince onay da istiyor. Rails'in sürümleri 4 parçalı: **bütün Rails projelerini durdurur.** Kullanıcı stand-in'i `fp` ile kaldıramıyor: agent'ın gördüğünde marker ID yok.
 2. **`.env`'de kısa sıradan değerler token sanılıyor** (kural `secret-heavy-env`): `SQL_ENGINE=django.db.backends.postgresql`, `SQL_HOST=db.rplive.internal` (host stand-in değil, token), Laravel'in `CACHE_DRIVER=file`'ı. `file` sonra her yerde eşleşiyor: packagist metadata'sında `phpunit/php-file-iterator` paket adı marker oluyor, composer çözemiyor, cache'i de bozuluyor. **Varsayılan Laravel `.env`'i ile her Laravel projesini durdurur.**
@@ -72,6 +76,7 @@ Hiçbiri bu dalda düzeltilmedi.
 6. **Dizin adındaki değer `fp` edilince projeksiyon dizini bölüyor:** bir kısmı marker adlı dizinde kalıyor (`483b662`'den önce django'da görüldü).
 7. **Projeksiyon büyük-küçük harfe duyarlı, Mac'teki workspace değil:** go-gin-example'ın `vendor/github.com/Unknwon` dizini `unknwon` olarak import ediliyor; Mac'te derleniyor, sandbox'ta derlenmiyor. Ölçümde `-mod=mod` kullanıldı.
 8. **Bilinen değer içeren build çıktısı** (spring'de `target/spring-<marker>.jar`) yalnızca sandbox'ta kalıyor.
+9. **Composer paketleri GitHub'dan zip olarak indiriyor** (`api.github.com/repos/.../zipball`, `codeload.github.com`). İkisi de varsayılan policy'de yok; `allow` yetmiyor, binary yanıt 502 ile reddediliyor (açık sorun 3) ve konsol `registries` demiyor. laravel yalnızca bu iki host policy dosyasında `allow` ve `registries` altındayken açıldı. Varsayılana almak bir karar: `docs/open-decisions.md`'deki git host'u maddesiyle aynı soru. **Her Composer projesini ilk kurulumda durdurur.**
 
 ## Projeler
 
@@ -83,7 +88,7 @@ Hiçbiri bu dalda düzeltilmedi.
 | node-express-realworld | gothinkster/node-express-realworld-example-app | Postgres (Prisma) | yok |
 | go-gin-example | eddycjy/go-gin-example | MySQL, Redis | `go build -mod=mod` (açık sorun 7), şema MySQL'e init ile |
 | spring-petclinic | spring-projects/spring-petclinic | Postgres | Java `maven:3-eclipse-temurin-21`'den |
-| laravel-realworld | alexeymezenin/laravel-realworld-example-app | MySQL | kilit PHP 8.0'lık: `composer update -W --no-security-blocking` |
+| laravel-realworld | alexeymezenin/laravel-realworld-example-app | MySQL | kilit PHP 8.0'lık: `composer update -W --no-security-blocking`; policy'de `registries`: `api.github.com`, `codeload.github.com` |
 | codetriage | codetriage/CodeTriage | Postgres, Redis | Ruby `ruby:4.0-bookworm`'den |
 
 ## Yeniden koşmak

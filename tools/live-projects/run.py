@@ -247,6 +247,12 @@ class Run:
             s['networks'] = {'default': {'aliases': [self.S['h_' + alias]]}}
             extra['services']['rplive-%s' % alias] = s
         self.result['setup'] = ['policy: %s' % ', '.join(hosts)] if hosts else []
+        # Hosts the project's packages are downloaded from as archives: the
+        # user writes them under "registries" (and "allow") before launch.
+        if self.p.get('registries'):
+            policy['allow'] += self.p['registries']
+            policy['registries'] += self.p['registries']
+            self.result['setup'].append('policy registries: %s' % ', '.join(self.p['registries']))
         dockerfile = None
         if self.tools():
             dockerfile = os.path.join(self.dir, 'sandbox.Dockerfile')

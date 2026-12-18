@@ -163,6 +163,8 @@ PROJECTS = {
                   'php8.2-zip php8.2-sqlite3 php8.2-bcmath unzip && rm -rf /var/lib/apt/lists/*',
                   'COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer'],
         'db_hosts': ['@@h_mysql@@:3306'],
+        # Composer downloads each package as a zip from GitHub.
+        'registries': ['api.github.com', 'codeload.github.com'],
         'steps': [
             # The lock is from PHP 8.0 days; facade/ignition in it doesn't run on 8.2.
             ('install', 'composer update --no-interaction --no-progress -W --no-security-blocking'),
