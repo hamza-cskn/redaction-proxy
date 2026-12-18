@@ -915,7 +915,13 @@ and two fake services; the unit tests cover the same rules in isolation.
   drops IPv6). Loopback and unspecified addresses (`127.0.0.0/8`, `::1`,
   `0.0.0.0`, `::`), `localhost` and Docker's default bridge gateway
   (`172.17.0.1`) are no secrets: they are left as they are, also in a store
-  that already holds one.
+  that already holds one. Nor are the addresses everyone knows: the public
+  resolvers of Google, Cloudflare, Quad9 and OpenDNS (`8.8.8.8`, `1.1.1.1`,
+  …), the documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`,
+  `203.0.113.0/24`, `2001:db8::/32`), broadcast (`255.255.255.255`),
+  multicast, and the clouds' metadata address (`169.254.169.254`, which the
+  gateway still never connects to). Private ranges stay secrets. The list
+  is `wellKnown` in `internal/store/store.go`.
 - **The word "password" as a URL's password** is hidden in the URL and
   nowhere else, like every word of the list. A password equal to its
   user is not taken: in a URL (`postgres:postgres`), or under a key next

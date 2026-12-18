@@ -127,25 +127,28 @@ func ipSeq(t *testing.T, name string, domains []string, steps []ipCase) {
 }
 
 func TestBehaviorIPv4Ranges(t *testing.T) {
-	// D-03: private and public and documentation ranges alike. Loopback and
-	// unspecified addresses are every machine's, and no secrets
-	// (store.NonSecret).
+	// D-03: private and public ranges alike. Loopback and unspecified
+	// addresses are every machine's, and no secrets; nor are the addresses
+	// everyone knows (store.NonSecret).
 	ranges := []struct{ name, addr string }{
 		{"private 10/8", "10.0.0.5"},
 		{"private 172.16/12", "172.16.254.3"},
 		{"private 192.168/16", "192.168.1.10"},
-		{"public", "8.8.8.8"},
-		{"broadcast", "255.255.255.255"},
-		{"link-local metadata service", "169.254.169.254"},
+		{"public", "52.14.23.67"},
+		{"netmask", "255.255.255.0"},
+		{"link-local", "169.254.10.20"},
 		{"CGNAT", "100.64.0.1"},
-		{"multicast", "224.0.0.251"},
-		{"documentation TEST-NET-1", "192.0.2.1"},
-		{"documentation TEST-NET-2", "198.51.100.2"},
-		{"documentation TEST-NET-3", "203.0.113.7"},
 	}
 	cases := []ipCase{
 		{name: "loopback", text: "connect to 127.0.0.1 now", want: ipNone},
 		{name: "unspecified", text: "connect to 0.0.0.0 now", want: ipNone},
+		{name: "public resolver", text: "connect to 8.8.8.8 now", want: ipNone},
+		{name: "broadcast", text: "connect to 255.255.255.255 now", want: ipNone},
+		{name: "metadata service", text: "connect to 169.254.169.254 now", want: ipNone},
+		{name: "multicast", text: "connect to 224.0.0.251 now", want: ipNone},
+		{name: "documentation TEST-NET-1", text: "connect to 192.0.2.1 now", want: ipNone},
+		{name: "documentation TEST-NET-2", text: "connect to 198.51.100.2 now", want: ipNone},
+		{name: "documentation TEST-NET-3", text: "connect to 203.0.113.7 now", want: ipNone},
 	}
 	for _, r := range ranges {
 		cases = append(cases, ipCase{name: r.name, text: "connect to " + r.addr + " now",
@@ -186,7 +189,7 @@ func TestBehaviorIPv4Context(t *testing.T) {
 			want: []string{"ip=10.0.0.5", "ip=255.255.255.0", "ip=10.0.0.255"}},
 		{name: "dns server with port sign", text: "10.0.0.5#53", want: []string{"ip=10.0.0.5"}, keep: []string{"<ip>#53"}},
 		{name: "docker port mapping", text: "-p 10.0.0.5:8080:80", want: []string{"ip=10.0.0.5"}, keep: []string{"<ip>:8080:80"}},
-		{name: "two public resolvers", text: "dns 1.1.1.1 and 8.8.4.4", want: []string{"ip=1.1.1.1", "ip=8.8.4.4"}},
+		{name: "two public resolvers", text: "dns 1.1.1.1 and 8.8.4.4", want: ipNone},
 		{name: "reverse lookup command", text: "dig -x 10.128.0.5", want: []string{"ip=10.128.0.5"}},
 		{name: "wildcard DNS suffix xip.io", text: "192.168.1.1.xip.io", want: []string{"ip=192.168.1.1"}, keep: []string{"<ip>.xip.io"}},
 	})
@@ -306,36 +309,37 @@ func TestBehaviorIPv4Notations(t *testing.T) {
 
 func TestBehaviorIPv6(t *testing.T) {
 	ipRun(t, []ipCase{
-		{name: "full", text: "2001:0db8:85a3:0000:0000:8a2e:0370:7334", want: []string{"ip=2001:0db8:85a3:0000:0000:8a2e:0370:7334"}},
-		{name: "compressed", text: "2001:db8:85a3::8a2e:370:7334", want: []string{"ip=2001:db8:85a3::8a2e:370:7334"}},
-		{name: "in a sentence", text: "server 2001:db8::1 ok", want: []string{"ip=2001:db8::1"}, keep: []string{"server <ip> ok"}},
-		{name: "upper case", text: "2001:DB8::1", want: []string{"ip=2001:DB8::1"}},
-		{name: "eight short groups", text: "2001:db8:0:0:0:0:0:1", want: []string{"ip=2001:db8:0:0:0:0:0:1"}},
+		{name: "full", text: "2a01:04f8:85a3:0000:0000:8a2e:0370:7334", want: []string{"ip=2a01:04f8:85a3:0000:0000:8a2e:0370:7334"}},
+		{name: "compressed", text: "2a01:4f8:85a3::8a2e:370:7334", want: []string{"ip=2a01:4f8:85a3::8a2e:370:7334"}},
+		{name: "in a sentence", text: "server 2a01:4f8::1 ok", want: []string{"ip=2a01:4f8::1"}, keep: []string{"server <ip> ok"}},
+		{name: "upper case", text: "2A01:4F8::1", want: []string{"ip=2A01:4F8::1"}},
+		{name: "eight short groups", text: "2a01:4f8:0:0:0:0:0:1", want: []string{"ip=2a01:4f8:0:0:0:0:0:1"}},
 		{name: "loopback", text: "::1", want: ipNone},
+		{name: "documentation", text: "server 2001:db8::1 ok", want: ipNone},
 		{name: "unspecified in brackets", text: "bind [::]:8080", want: ipNone},
 		{name: "unspecified bare", text: "listen ::", want: ipNone, note: "accepted: a bare :: is the scope operator in code and tells nothing"},
 		{name: "link-local", text: "fe80::1", want: []string{"ip=fe80::1"}},
 		{name: "unique local", text: "fd12:3456:789a::1", want: []string{"ip=fd12:3456:789a::1"}},
-		{name: "multicast", text: "ff02::1", want: []string{"ip=ff02::1"}},
+		{name: "multicast", text: "ff02::1", want: ipNone},
 		{name: "with zone", text: "fe80::1%eth0", want: []string{"ip=fe80::1%eth0"}},
 		{name: "with URL-encoded zone", text: "fe80::1%25eth0", want: []string{"ip=fe80::1%25eth0"}},
 		{name: "with zone in brackets", text: "[fe80::1%eth0]:22", want: []string{"ip=fe80::1%eth0"}, keep: []string{"[<ip>]:22"}},
-		{name: "network with prefix length", text: "2001:db8::/32", want: []string{"ip=2001:db8::/32"}},
-		{name: "address with prefix length", text: "2001:db8::1/64", want: []string{"ip=2001:db8::1/64"}},
+		{name: "network with prefix length", text: "2a01:4f8::/32", want: []string{"ip=2a01:4f8::/32"}},
+		{name: "address with prefix length", text: "2a01:4f8::1/64", want: []string{"ip=2a01:4f8::1/64"}},
 		{name: "short network", text: "fd00::/8", want: []string{"ip=fd00::/8"}},
-		{name: "in a URL bracket", text: "http://[2001:db8::1]:8080/", want: []string{"ip=2001:db8::1"}, keep: []string{"http://[<ip>]:8080/"}},
+		{name: "in a URL bracket", text: "http://[2a01:4f8::1]:8080/", want: []string{"ip=2a01:4f8::1"}, keep: []string{"http://[<ip>]:8080/"}},
 		{name: "loopback in a URL bracket", text: "http://[::1]/", want: ipNone},
-		{name: "bracket with port", text: "[2001:db8::1]:443", want: []string{"ip=2001:db8::1"}, keep: []string{"[<ip>]:443"}},
+		{name: "bracket with port", text: "[2a01:4f8::1]:443", want: []string{"ip=2a01:4f8::1"}, keep: []string{"[<ip>]:443"}},
 		{name: "IPv4-mapped", text: "::ffff:10.0.0.5", want: []string{"ip=::ffff:10.0.0.5"}},
 		{name: "IPv4-mapped in a URL", text: "http://[::ffff:10.0.0.5]/", want: []string{"ip=::ffff:10.0.0.5"}},
-		{name: "NAT64", text: "64:ff9b::192.0.2.33", want: []string{"ip=64:ff9b::192.0.2.33"}},
-		{name: "end of a sentence", text: "Use 2001:db8::1. Then", want: []string{"ip=2001:db8::1"}, keep: []string{"<ip>. Then"}},
-		{name: "comma list", text: "2001:db8::1,2001:db8::2", want: []string{"ip=2001:db8::1", "ip=2001:db8::2"}},
-		{name: "key=value", text: "addr=2001:db8::1;", want: []string{"ip=2001:db8::1"}},
-		{name: "unbracketed port is swallowed", text: "2001:db8::1:8080", want: []string{"ip=2001:db8::1:8080"},
+		{name: "NAT64", text: "64:ff9b::198.18.0.33", want: []string{"ip=64:ff9b::198.18.0.33"}},
+		{name: "end of a sentence", text: "Use 2a01:4f8::1. Then", want: []string{"ip=2a01:4f8::1"}, keep: []string{"<ip>. Then"}},
+		{name: "comma list", text: "2a01:4f8::1,2a01:4f8::2", want: []string{"ip=2a01:4f8::1", "ip=2a01:4f8::2"}},
+		{name: "key=value", text: "addr=2a01:4f8::1;", want: []string{"ip=2a01:4f8::1"}},
+		{name: "unbracketed port is swallowed", text: "2a01:4f8::1:8080", want: []string{"ip=2a01:4f8::1:8080"},
 			note: "accepted: without brackets the port is a valid last group"},
 		{name: "nine groups", text: "1:2:3:4:5:6:7:8:9", want: ipNone},
-		{name: "not hex", text: "2001:db8::g", want: ipNone},
+		{name: "not hex", text: "2a01:4f8::g", want: ipNone},
 		// Short forms are valid addresses, but in practice they are code.
 		{name: "short form 1::2", text: "1::2", want: ipNone, note: "accepted: Python slices look the same"},
 		{name: "short form ::2", text: "::2", want: ipNone, note: "accepted"},

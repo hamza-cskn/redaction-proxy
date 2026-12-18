@@ -78,7 +78,7 @@ func TestBehaviorEmailShapes(t *testing.T) {
 		emailFound("unicode local part, last letter", "to josé@acme-tools.io now", "josé@acme-tools.io").leak(),
 		emailFound("unicode domain", "to jose@münchen-tools.de now", "jose@münchen-tools.de").leak(),
 		emailFound("all unicode", "to 用户@例子.公司 now", "用户@例子.公司").leak(),
-		urlRedact("domain literal", "to alice@[203.0.113.9] now", "203.0.113.9").span("203.0.113.9", marker.IP),
+		urlRedact("domain literal", "to alice@[52.14.23.9] now", "52.14.23.9").span("52.14.23.9", marker.IP),
 		// In a URL the "@" rule for userinfo must not hide a real address.
 		emailFound("in a URL query", "GET https://app.acme-tools.io/users?email=alice.smith@acme-tools.io&x=1", "alice.smith@acme-tools.io").leak(),
 		emailFound("in a URL path", "https://lists.example.org/unsubscribe/alice.smith@acme-tools.io", "alice.smith@acme-tools.io").leak(),

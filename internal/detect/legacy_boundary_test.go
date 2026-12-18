@@ -127,7 +127,6 @@ var benign = []string{
 
 // newDesign holds the benign texts the new design redacts on purpose.
 var newDesign = map[string]struct{ want, why string }{
-	"http://[::ffff:192.0.2.1]:8080/health":      {"http://[[REDACTED_IP]]:8080/health", "D-03: all IPs, IPv4-mapped IPv6 and documentation ranges included"},
 	"http://[fe80::1%eth0]:8080/api":             {"http://[[REDACTED_IP]]:8080/api", "D-03: IPv6 addresses are secrets"},
 	"http://[fe80::1%25eth0]:8080/api":           {"http://[[REDACTED_IP]]:8080/api", "D-03: IPv6 addresses are secrets"},
 	"http://[fe80::1%en0]/api":                   {"http://[[REDACTED_IP]]/api", "D-03: IPv6 addresses are secrets"},

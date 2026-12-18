@@ -287,7 +287,7 @@ func TestLegacyUnchangedTexts(t *testing.T) {
 		same("HTTPS host and port", "https://example.com:8443/path"),
 		same("email in a URL path", "https://example.com/contact/alice@example.com"),
 		same("URL followed by long prose", "See https://example.com "+strings.Repeat("word ", 200)),
-		{name: "IPv6 is outside the IPv4 contract", input: "http://[2001:db8::1]:8080/path",
+		{name: "IPv6 is outside the IPv4 contract", input: "http://[2a01:4f8::1]:8080/path",
 			want: "http://[[REDACTED_IP]]:8080/path", count: 1, why: "D-03: IPv6 addresses are secrets too"},
 		same("non-secret query values", "https://db.example/?authSource=admin&replicaSet=rs0&ssl=true"),
 		same("similar but different query keys", "https://db.example/?passwordPolicy=strict&tokenCount=42&apikeyName=primary"),

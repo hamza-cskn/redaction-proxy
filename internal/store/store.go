@@ -254,13 +254,39 @@ func (s *Store) Exempted(value string) bool {
 	return s.exempt[sha256.Sum256([]byte(value))]
 }
 
-var dockerBridge = netip.MustParseAddr("172.17.0.1")
+// wellKnown are the addresses everyone knows: they say nothing about the
+// network they were found in, and a stand-in for one only hides what a
+// reader needs (which resolver, that the address is an example). Private
+// ranges are not here: 10.0.0.1 is somebody's network. Nor is fe80::/10,
+// whose addresses carry a machine's MAC. What the gateway may connect to
+// is another matter and not decided here: it never dials the metadata
+// address, whatever stands in the text.
+var wellKnown = func() (ps []netip.Prefix) {
+	for _, s := range []string{
+		"172.17.0.1/32",      // the gateway of Docker's default bridge: every Docker host's
+		"255.255.255.255/32", // broadcast
+		"224.0.0.0/4",        // multicast: groups, not machines
+		"ff00::/8",
+		"169.254.169.254/32", // the clouds' metadata service: the same in every cloud
+		"192.0.2.0/24",       // documentation (RFC 5737, RFC 3849): nobody's
+		"198.51.100.0/24",
+		"203.0.113.0/24",
+		"2001:db8::/32",
+		"8.8.8.8/32", "8.8.4.4/32", "2001:4860:4860::8888/128", "2001:4860:4860::8844/128", // Google's resolvers
+		"1.1.1.1/32", "1.0.0.1/32", "2606:4700:4700::1111/128", "2606:4700:4700::1001/128", // Cloudflare's
+		"9.9.9.9/32", "149.112.112.112/32", "2620:fe::fe/128", "2620:fe::9/128", // Quad9's
+		"208.67.222.222/32", "208.67.220.220/32", "2620:119:35::35/128", "2620:119:53::53/128", // OpenDNS's
+	} {
+		ps = append(ps, netip.MustParsePrefix(s))
+	}
+	return ps
+}()
 
 // NonSecret reports whether value is no secret by its nature: a loopback
-// or unspecified address, the name localhost, or the gateway of Docker's
-// default bridge. Every machine has them, the sandbox too, so one found
-// there says nothing about the one that was registered. Such a value is
-// not detected, not registered and not matched.
+// or unspecified address, the name localhost, or an address everyone
+// knows (wellKnown). Every machine has the first, the sandbox too, so one
+// found there says nothing about the one that was registered. Such a
+// value is not detected, not registered and not matched.
 func NonSecret(value string) bool {
 	if strings.EqualFold(value, "localhost") {
 		return true
@@ -274,7 +300,15 @@ func NonSecret(value string) bool {
 		a = p.Addr()
 	}
 	a = a.WithZone("").Unmap()
-	return a.IsLoopback() || a.IsUnspecified() || a == dockerBridge
+	if a.IsLoopback() || a.IsUnspecified() {
+		return true
+	}
+	for _, p := range wellKnown {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 // Binding says a value may go to Host in Position: it came with its

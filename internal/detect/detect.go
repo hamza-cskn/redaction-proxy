@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"sort"
 	"strings"
@@ -557,11 +558,30 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 	}
 	kept := out[:0]
 	for _, f := range out {
-		if !store.NonSecret(text[f.Start:f.End]) {
+		if !store.NonSecret(wholeAddress(text, f)) {
 			kept = append(kept, f)
 		}
 	}
 	return kept
+}
+
+// wholeAddress returns what f found, or the address it is a half of: an
+// IPv6 address that ends in an IPv4 one (::ffff:127.0.0.1) is found in two
+// halves, and is a secret or none as a whole.
+func wholeAddress(text string, f Finding) string {
+	s, e := f.Start, f.End
+	if f.Type == marker.IP {
+		for s > 0 && (text[s-1] == ':' || isAlnum(text[s-1])) {
+			s--
+		}
+		for e < len(text) && (text[e] == '.' || isDigit(text[e])) {
+			e++
+		}
+		if a, err := netip.ParseAddr(text[s:e]); err != nil || !a.Is6() {
+			s, e = f.Start, f.End
+		}
+	}
+	return text[s:e]
 }
 
 // sshTargetRE ends at the target of an ssh command: the word ssh, then
