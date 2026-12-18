@@ -77,6 +77,8 @@ type Config struct {
 	// SandboxDockerfile is a host path of Dockerfile lines for the sandbox
 	// image, after the launcher's own (SandboxDockerfile): more tools.
 	SandboxDockerfile string
+	// SandboxMemory is the sandbox's memory limit (Project.SandboxMemory).
+	SandboxMemory string
 	// Given names the flags the command line set: the settings it left
 	// out come from the project's saved launch (Saved). Forget drops that
 	// first.
@@ -323,7 +325,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Files: sc.files, Dirs: cfg.dirs, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], AnthropicKey: sc.vendorMarkers["anthropic"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
 		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, KubeAPIHosts: sc.kubeHosts,
-		Git: git, GitUserName: gitName, GitUserEmail: gitEmail, GitKnownHosts: gitKnownHosts,
+		Git: git, GitUserName: gitName, GitUserEmail: gitEmail, GitKnownHosts: gitKnownHosts, SandboxMemory: cfg.SandboxMemory,
 	}.Compose()
 	if err != nil {
 		return nil, err

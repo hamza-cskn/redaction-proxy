@@ -20,7 +20,7 @@ var completionFlags = map[string]string{
 		"-git-listen -git-worktree -git-user-name -git-user-email -git-known-hosts",
 	"launch": "-workspace -policy-file -state-dir -proxy-image -sandbox-base -env-file -port -mount -ssh-key " +
 		"-ssh-known-hosts -upstream-ca-file -declared-file -allowed-url -env -declared-domains -kube-context " +
-		"-sandbox-dockerfile -forget -home-credentials -agent",
+		"-sandbox-dockerfile -sandbox-memory -forget -home-credentials -agent",
 	"acp":        "-workspace -state-dir",
 	"acp-bridge": "-listen -one",
 	"reset":      "-workspace -state-dir",

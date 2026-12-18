@@ -22,6 +22,7 @@ type Saved struct {
 	ProxyImage        string            `json:"proxy_image,omitempty"`
 	SandboxBase       string            `json:"sandbox_base,omitempty"`
 	SandboxDockerfile string            `json:"sandbox_dockerfile,omitempty"`
+	SandboxMemory     string            `json:"sandbox_memory,omitempty"`
 	EnvFile           string            `json:"env_file,omitempty"`
 	Env               []string          `json:"env,omitempty"` // names
 	Mounts            map[string]string `json:"mounts,omitempty"`
@@ -73,7 +74,8 @@ func remember(cfg *Config) (Saved, error) {
 		"agent":       {&cfg.Agent, &s.Agent},
 		"policy-file": {&cfg.PolicyFile, &s.PolicyFile}, "proxy-image": {&cfg.ProxyImage, &s.ProxyImage},
 		"sandbox-base": {&cfg.SandboxBase, &s.SandboxBase}, "sandbox-dockerfile": {&cfg.SandboxDockerfile, &s.SandboxDockerfile},
-		"env-file": {&cfg.EnvFile, &s.EnvFile}, "ssh-known-hosts": {&cfg.SSHKnownHosts, &s.SSHKnownHosts},
+		"sandbox-memory": {&cfg.SandboxMemory, &s.SandboxMemory},
+		"env-file":       {&cfg.EnvFile, &s.EnvFile}, "ssh-known-hosts": {&cfg.SSHKnownHosts, &s.SSHKnownHosts},
 		"upstream-ca-file": {&cfg.UpstreamCA, &s.UpstreamCA}, "declared-file": {&cfg.DeclaredFile, &s.DeclaredFile},
 		"declared-domains": {&cfg.DeclaredDomains, &s.DeclaredDomains}, "allowed-url": {&cfg.AllowedURL, &s.AllowedURL},
 	} {

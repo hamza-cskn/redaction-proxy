@@ -75,6 +75,10 @@ More flags:
   installed: terraform, az, gcloud, dotnet. `FROM` is refused. The lines
   run at build time with Docker's own network and stay in the image:
   no secrets in them.
+- **`-sandbox-memory 16g`** raises the sandbox's memory limit, 8g by
+  default. The sandbox also stops at 4096 processes and threads, and at
+  one CPU less than the machine has: a fork bomb or a runaway build ends
+  there, and the proxy and your machine go on.
 
 ### With a Claude subscription (Pro, Max)
 

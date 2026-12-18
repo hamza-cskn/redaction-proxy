@@ -131,8 +131,8 @@ func TestSavedRoundTrip(t *testing.T) {
 	state := t.TempDir()
 	first := Config{StateDir: state, PolicyFile: "/p/policy.json", ProxyImage: "proxy:default", HostPort: 7200,
 		Mounts: map[string]string{"/home/sandbox/.npmrc": "/h/.npmrc"}, Env: []string{"NPM_TOKEN"}, SSHKeys: []string{"/h/key"},
-		DeclaredDomains: "corp.example", SandboxDockerfile: "/p/tools",
-		Given: map[string]bool{"policy-file": true, "port": true, "mount": true, "env": true, "ssh-key": true, "declared-domains": true, "sandbox-dockerfile": true}}
+		DeclaredDomains: "corp.example", SandboxDockerfile: "/p/tools", SandboxMemory: "16g",
+		Given: map[string]bool{"policy-file": true, "port": true, "mount": true, "env": true, "ssh-key": true, "declared-domains": true, "sandbox-dockerfile": true, "sandbox-memory": true}}
 	if s, err := remember(&first); err != nil || s.save(state) != nil {
 		t.Fatal(err)
 	}

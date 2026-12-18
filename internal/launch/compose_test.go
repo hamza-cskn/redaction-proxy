@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -310,12 +311,35 @@ func TestComposeRefuses(t *testing.T) {
 		"a file over the agent socket":  func(p *Project) { p.Files = map[string]string{sshSocket: "/x"} },
 		"a file in the agent's dir":     func(p *Project) { p.Files = map[string]string{sshDir: "/x"} },
 		"env setting SSH_AUTH_SOCK":     func(p *Project) { p.SandboxEnv = []string{"SSH_AUTH_SOCK=/tmp/evil.sock"} },
+		"a memory limit of no size":     func(p *Project) { p.SandboxMemory = "lots" },
 	} {
 		p := project()
 		f(&p)
 		if _, err := p.Compose(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// A fork bomb or a runaway build stops at the sandbox's limits: processes,
+// memory with no swap on top, and a CPU quota that leaves one core over.
+// The route helper's root is read-only; the proxy's can't be, Compose
+// copies the environment's secrets into it.
+func TestSandboxLimits(t *testing.T) {
+	m := composeOf(t, project())
+	sb := svc(m, "sandbox")
+	cpus := max(runtime.NumCPU()-1, 1)
+	if sb["pids_limit"] != float64(4096) || sb["mem_limit"] != "8g" || sb["memswap_limit"] != "8g" ||
+		sb["cpu_period"] != float64(100000) || sb["cpu_quota"] != float64(cpus*100000) || sb["cpus"] != nil {
+		t.Errorf("sandbox limits: %v %v %v %v %v", sb["pids_limit"], sb["mem_limit"], sb["memswap_limit"], sb["cpu_period"], sb["cpu_quota"])
+	}
+	if svc(m, "routes")["read_only"] != true || svc(m, "proxy")["read_only"] != nil || sb["read_only"] != nil {
+		t.Error("read-only roots: the route helper's only")
+	}
+	p := project()
+	p.SandboxMemory = "16g"
+	if sb := svc(composeOf(t, p), "sandbox"); sb["mem_limit"] != "16g" || sb["memswap_limit"] != "16g" {
+		t.Errorf("-sandbox-memory: %v %v", sb["mem_limit"], sb["memswap_limit"])
 	}
 }
 

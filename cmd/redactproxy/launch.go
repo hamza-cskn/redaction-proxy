@@ -44,6 +44,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.StringVar(&c.DeclaredDomains, "declared-domains", "", "comma-separated domains whose names are secrets")
 	fs.StringVar(&c.KubeContext, "kube-context", "", "a kubectl context whose Secrets are read into the store as declared values (this launch only)")
 	fs.StringVar(&c.SandboxDockerfile, "sandbox-dockerfile", "", "Dockerfile lines (RUN, ENV) added to the sandbox's image: more tools; no secrets")
+	fs.StringVar(&c.SandboxMemory, "sandbox-memory", "", "the sandbox's memory limit, like 16g, for a build that needs more (default 8g)")
 	fs.BoolVar(&c.Forget, "forget", false, "forget the project's saved settings and answers before this launch")
 	fs.BoolVar(&c.HomeCredentials, "home-credentials", false, "give the sandbox scrubbed copies of your home's credential files (~/.kube/config, ~/.npmrc, ...), and allow the hosts they name; remembered")
 	if err := parseFlags(fs, args); err != nil {
