@@ -50,7 +50,7 @@ type Config struct {
 	SandboxBase string            // the agent's image; the launcher adds the CA layer. "": the agent's own (agents)
 	Agent       string            // a name of agents; "": opencode
 	EnvFile     string            // optional: the sandbox's environment, NAME=value lines
-	Mounts      map[string]string // credential files: sandbox path → host path; the sandbox gets scrubbed copies
+	Mounts      map[string]string // sandbox path → host path: a credential file the sandbox gets a scrubbed copy of, or a directory (splitDirs)
 	HostPort    int               // the host's loopback port for the console and the agent's face; default 7100
 	UpstreamCA  string
 	SSHKeys     []string // host paths of unencrypted SSH private keys for the ssh-agent socket
@@ -92,6 +92,9 @@ type Config struct {
 	// discovered are the values discover found, each once, with the
 	// place it was first found in, for the store.
 	discovered []discover.Finding
+	// dirs are the directories of Mounts, taken out of it (splitDirs):
+	// sandbox path → host directory, each projected as the workspace is.
+	dirs map[string]string
 }
 
 // Deps are the launcher's ways out: commands, progress, the environment
@@ -163,6 +166,9 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	}
 	saved, err := remember(&cfg)
 	if err != nil {
+		return nil, err
+	}
+	if err := cfg.splitDirs(d.Home, d.Log); err != nil {
 		return nil, err
 	}
 	if cfg.HostPort == 0 {
@@ -315,7 +321,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	compose, err := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage, Agent: cfg.Agent,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
-		Files: sc.files, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], AnthropicKey: sc.vendorMarkers["anthropic"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
+		Files: sc.files, Dirs: cfg.dirs, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], AnthropicKey: sc.vendorMarkers["anthropic"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
 		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, KubeAPIHosts: sc.kubeHosts,
 		Git: git, GitUserName: gitName, GitUserEmail: gitEmail, GitKnownHosts: gitKnownHosts,
 	}.Compose()
@@ -1115,6 +1121,11 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 		}
 		found = append(found, k...)
 	}
+	more, moreNames, err := cfg.discoverDirs()
+	if err != nil {
+		return nil, err
+	}
+	found = append(found, more...)
 	var values []discover.Finding
 	short := 0
 	for _, f := range found {
@@ -1134,7 +1145,7 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 	if err != nil {
 		return nil, err
 	}
-	for _, n := range names {
+	for _, n := range append(names, moreNames...) {
 		fmt.Fprintf(d.Log, "warning: the agent sees this file name as it is, and the model can't name it back once redacted: %s\n", n)
 	}
 	return values, nil

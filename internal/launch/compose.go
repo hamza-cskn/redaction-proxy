@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,11 +37,14 @@ type Project struct {
 	PolicyFile   string            // host path of the gateway policy (JSON)
 	Workspace    string            // host path; only the proxy mounts it
 	Files        map[string]string // sandbox path → scrubbed copy of a credential file (§9, D-78)
-	SandboxEnv   []string          // the sandbox's scrubbed environment, NAME=value
-	ClaudeToken  string            // the marker of the Claude subscription token, if any
-	AnthropicKey string            // the marker of the Anthropic API key, if any
-	HostPort     int               // published on the host's loopback: console, and UI face or ACP face
-	OpenCode     string            // OpenCode's configuration (JSON), see OpenCodeConfig
+	// Dirs: sandbox path → host directory the sandbox gets beside the
+	// workspace, each a projection of its own. Only the proxy mounts them.
+	Dirs         map[string]string
+	SandboxEnv   []string // the sandbox's scrubbed environment, NAME=value
+	ClaudeToken  string   // the marker of the Claude subscription token, if any
+	AnthropicKey string   // the marker of the Anthropic API key, if any
+	HostPort     int      // published on the host's loopback: console, and UI face or ACP face
+	OpenCode     string   // OpenCode's configuration (JSON), see OpenCodeConfig
 	// SandboxPassword guards the sandbox's server: OpenCode's, or the
 	// bridge to the agent. The sandbox's own tools can read it; no
 	// invariant rests on it (brief §8).
@@ -69,6 +73,9 @@ type Project struct {
 	// GitKnownHosts is the host path of the user's known_hosts file
 	// (optional): the proxy's git checks an SSH remote's key against it.
 	GitKnownHosts string
+	// SandboxMemory is the sandbox's memory limit, as Compose writes it
+	// (16g, 12000m); "": defaultSandboxMemory.
+	SandboxMemory string
 }
 
 // Fixed in-container layout.
@@ -118,27 +125,33 @@ type network struct {
 }
 
 type service struct {
-	Image       string                       `json:"image"`
-	Command     []string                     `json:"command,omitempty"`
-	Entrypoint  []string                     `json:"entrypoint,omitempty"`
-	User        string                       `json:"user,omitempty"`
-	Profiles    []string                     `json:"profiles,omitempty"`
-	Networks    []string                     `json:"networks,omitempty"`
-	NetworkMode string                       `json:"network_mode,omitempty"`
-	Ports       []port                       `json:"ports,omitempty"`
-	Sysctls     map[string]string            `json:"sysctls,omitempty"`
-	DependsOn   map[string]map[string]string `json:"depends_on,omitempty"`
-	CapDrop     []string                     `json:"cap_drop"`
-	CapAdd      []string                     `json:"cap_add,omitempty"`
-	SecurityOpt []string                     `json:"security_opt"`
-	Environment map[string]string            `json:"environment,omitempty"`
-	Volumes     []mount                      `json:"volumes,omitempty"`
-	Tmpfs       []string                     `json:"tmpfs,omitempty"`
-	Secrets     []secretRef                  `json:"secrets,omitempty"`
-	Healthcheck *healthcheck                 `json:"healthcheck,omitempty"`
-	Labels      map[string]string            `json:"labels"`
-	WorkingDir  string                       `json:"working_dir,omitempty"`
-	Init        bool                         `json:"init,omitempty"`
+	Image        string                       `json:"image"`
+	Command      []string                     `json:"command,omitempty"`
+	Entrypoint   []string                     `json:"entrypoint,omitempty"`
+	User         string                       `json:"user,omitempty"`
+	Profiles     []string                     `json:"profiles,omitempty"`
+	Networks     []string                     `json:"networks,omitempty"`
+	NetworkMode  string                       `json:"network_mode,omitempty"`
+	Ports        []port                       `json:"ports,omitempty"`
+	Sysctls      map[string]string            `json:"sysctls,omitempty"`
+	DependsOn    map[string]map[string]string `json:"depends_on,omitempty"`
+	CapDrop      []string                     `json:"cap_drop"`
+	CapAdd       []string                     `json:"cap_add,omitempty"`
+	SecurityOpt  []string                     `json:"security_opt"`
+	Environment  map[string]string            `json:"environment,omitempty"`
+	Volumes      []mount                      `json:"volumes,omitempty"`
+	Tmpfs        []string                     `json:"tmpfs,omitempty"`
+	Secrets      []secretRef                  `json:"secrets,omitempty"`
+	Healthcheck  *healthcheck                 `json:"healthcheck,omitempty"`
+	Labels       map[string]string            `json:"labels"`
+	WorkingDir   string                       `json:"working_dir,omitempty"`
+	Init         bool                         `json:"init,omitempty"`
+	ReadOnly     bool                         `json:"read_only,omitempty"`
+	PidsLimit    int                          `json:"pids_limit,omitempty"`
+	MemLimit     string                       `json:"mem_limit,omitempty"`
+	MemswapLimit string                       `json:"memswap_limit,omitempty"`
+	CPUPeriod    int                          `json:"cpu_period,omitempty"`
+	CPUQuota     int                          `json:"cpu_quota,omitempty"`
 }
 
 type port struct {
@@ -149,10 +162,15 @@ type port struct {
 }
 
 type mount struct {
-	Type     string `json:"type"`
-	Source   string `json:"source"`
-	Target   string `json:"target"`
-	ReadOnly bool   `json:"read_only,omitempty"`
+	Type     string      `json:"type"`
+	Source   string      `json:"source"`
+	Target   string      `json:"target"`
+	ReadOnly bool        `json:"read_only,omitempty"`
+	Volume   *volumeOpts `json:"volume,omitempty"`
+}
+
+type volumeOpts struct {
+	NoCopy bool `json:"nocopy"`
 }
 
 type secret struct {
@@ -175,6 +193,22 @@ type healthcheck struct {
 var (
 	idRE      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 	envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	memoryRE  = regexp.MustCompile(`^[1-9][0-9]*[mg]$`)
+)
+
+// The sandbox's limits: a fork bomb or a runaway build stops at them, and
+// the proxy and the machine go on. Threads count as processes: a Gradle
+// daemon with its workers, or rustc on every core, runs to a few hundred,
+// a Postgres a few dozen; 4096 leaves room for all of them at once. 8 GB is
+// a large webpack or a parallel Rust build with room to spare; with no
+// swap on top, memory that runs out ends the process instead of slowing
+// the machine. The CPU limit leaves one core to the proxy and the host. It
+// is a quota, not "cpus": Docker refuses "cpus" above the CPUs it has,
+// which inside Docker Desktop's VM can be fewer than the host's.
+const (
+	sandboxPids          = 4096
+	defaultSandboxMemory = "8g"
+	cpuPeriod            = 100000 // µs, Docker's own
 )
 
 // reservedEnv: the launcher sets these in the sandbox; the user's
@@ -248,6 +282,9 @@ func (p Project) Compose() ([]byte, error) {
 			Interval: "1s", Timeout: "5s", Retries: 600,
 		},
 		Labels: label,
+		// Nothing of the image is written: the proxy writes to the state
+		// directory, the workspace, the projection and its ready file only.
+		ReadOnly: true,
 	}
 	secrets := map[string]secret{"store_key": {Environment: StoreKeyEnv}, "console_token": {Environment: ConsoleTokenEnv},
 		"vendor_keys": {Environment: VendorKeysEnv}, face: {Environment: faceEnv}, "sandbox_password": {Environment: SandboxPassEnv}}
@@ -336,9 +373,14 @@ func (p Project) Compose() ([]byte, error) {
 			{Type: "volume", Source: "home", Target: sandboxHome},
 			{Type: "bind", Source: filepath.Join(p.StateDir, resolvFile), Target: "/etc/resolv.conf", ReadOnly: true},
 		}, sandboxSSH...),
-		Labels:     label,
-		WorkingDir: workspaceDir,
-		Init:       true,
+		Labels:       label,
+		WorkingDir:   workspaceDir,
+		Init:         true,
+		PidsLimit:    sandboxPids,
+		MemLimit:     cmp.Or(p.SandboxMemory, defaultSandboxMemory),
+		MemswapLimit: cmp.Or(p.SandboxMemory, defaultSandboxMemory),
+		CPUPeriod:    cpuPeriod,
+		CPUQuota:     max(runtime.NumCPU()-1, 1) * cpuPeriod,
 	}
 	targets := make([]string, 0, len(p.Files))
 	for t := range p.Files {
@@ -356,6 +398,20 @@ func (p Project) Compose() ([]byte, error) {
 		sandbox.Volumes = append(sandbox.Volumes, mount{Type: "bind", Source: p.Files[t], Target: at, ReadOnly: true})
 	}
 
+	// A directory beside the workspace is given as the workspace is: the
+	// proxy has the real one and fills a volume, the sandbox mounts the
+	// volume. Nothing the image has at that path is copied into it: the
+	// proxy would take it for the sandbox's files and write it back.
+	for i, t := range sortedIDs(p.Dirs) {
+		n := strconv.Itoa(i + 1)
+		real, proj, vol := realMount+"-"+n, projMount+"-"+n, "projection-"+n
+		volumes[vol] = struct{}{}
+		proxy.Command = append(proxy.Command, "-dir="+real+"="+proj+"="+t)
+		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.Dirs[t], Target: real}, mount{Type: "volume", Source: vol, Target: proj})
+		proxy.Environment["REDACTPROXY_CHOWN"] += " " + proj
+		sandbox.Volumes = append(sandbox.Volumes, mount{Type: "volume", Source: vol, Target: t, Volume: &volumeOpts{NoCopy: true}})
+	}
+
 	// The route helper: once, in the sandbox's network namespace, it sends
 	// everything to the proxy. It has NET_ADMIN there; the sandbox never
 	// does, so the routes stay. "up" leaves it out (the profile): the
@@ -369,6 +425,7 @@ func (p Project) Compose() ([]byte, error) {
 		CapAdd:      []string{"NET_ADMIN"},
 		SecurityOpt: []string{"no-new-privileges:true"},
 		Labels:      label,
+		ReadOnly:    true,
 	}
 
 	b, err := json.MarshalIndent(compose{
@@ -408,6 +465,9 @@ func (p Project) check() error {
 	if p.HostPort <= 0 || p.HostPort > 65535 {
 		return errors.New("launch: invalid host port")
 	}
+	if p.SandboxMemory != "" && !memoryRE.MatchString(p.SandboxMemory) {
+		return fmt.Errorf("launch: the sandbox's memory %q: want a size like 16g or 12000m", p.SandboxMemory)
+	}
 	for name, v := range map[string]string{"state dir": p.StateDir, "policy file": p.PolicyFile, "workspace": p.Workspace} {
 		if !filepath.IsAbs(v) {
 			return fmt.Errorf("launch: the %s must be an absolute path", name)
@@ -423,6 +483,21 @@ func (p Project) check() error {
 		inside := func(dir string) bool { return target == dir || strings.HasPrefix(target, dir+"/") }
 		if !path.IsAbs(target) || path.Clean(target) != target || !filepath.IsAbs(src) || inside(workspaceDir) || inside(sshDir) || inside(homeFiles) || target == sandboxHome {
 			return fmt.Errorf("launch: credential file %q", target)
+		}
+	}
+	for target, src := range p.Dirs {
+		if err := dirTarget(target); err != nil || !filepath.IsAbs(src) {
+			return fmt.Errorf("launch: mounted directory %q", target)
+		}
+		for other := range p.Dirs {
+			if other != target && under(other, target) {
+				return fmt.Errorf("launch: mounted directory %q lies in %q", other, target)
+			}
+		}
+		for file := range p.Files {
+			if under(file, target) || under(target, file) {
+				return fmt.Errorf("launch: credential file %q and mounted directory %q", file, target)
+			}
 		}
 	}
 	for _, k := range p.SSHKeys {

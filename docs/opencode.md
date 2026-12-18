@@ -242,6 +242,34 @@ redactproxy launch -mount ~/.kube/ro-config:/home/sandbox/.kube/config
 - **Use a read-only account.** There is no Kubernetes request policy: the
   agent can do whatever the token allows.
 
+### More directories
+
+A sibling repository, a shared library folder, another part of a monorepo:
+give each as a mount, with the path the sandbox has it at:
+
+```
+redactproxy launch -mount ../shared-lib:/mnt/shared-lib
+```
+
+- **Given as the workspace is:** a projection of its own, never a bind
+  mount. Secrets in its files are markers in the sandbox, edits are merged
+  back into the real files, deletes go to `state/trash` (under
+  `mnt/shared-lib/`), and its `.env` and settings files are searched for
+  secrets at launch. The console names its files by the sandbox's path.
+- **Remembered** with the project's other mounts; a `-mount` given again
+  replaces them all.
+- **Refused:** your home directory or anything that holds it, the state
+  directory, a directory that overlaps the workspace or another mounted
+  one (two projections would write the same files), a linked worktree.
+  In the sandbox: a path in `/workspace`, the sandbox's home itself, a
+  system directory.
+- **Git:** a directory that is a repository is listed by its own git, so
+  what it ignores stays out. A part of a repository has no `.git` of its
+  own: everything outside the dependency directories is projected. The
+  sandbox's `git` works in `/workspace` only.
+- **A file** given to `-mount` is a credential file, as before: the sandbox
+  gets a scrubbed copy.
+
 ### SSH keys
 
 ```
