@@ -30,14 +30,18 @@ Two other ways in:
 
 Otherwise:
 
-You need Docker, Go 1.26 or later, [OpenCode](https://opencode.ai) 2.2.7, and an
-API key for a model.
+It runs on macOS with Docker Desktop, or on Linux with Docker (not rootless,
+not Podman). You need Docker, Go 1.26 or later, make, git,
+[OpenCode](https://opencode.ai) 2.2.7 (`npm install -g @opencode/cli@2.2.7`),
+and an API key for a model.
 
 **1. Build it, once.** The images are about 2.5 GB.
 
 ```bash
+git clone https://github.com/hamza-cskn/redaction-proxy.git
+cd redaction-proxy
 make images build
-export PATH="$PWD/bin:$PATH"
+export PATH="$PWD/bin:$PATH"   # this shell only; for all: ln -s "$PWD/bin/redactproxy" /usr/local/bin/
 ```
 
 **2. Start it in your project.**
@@ -48,11 +52,17 @@ cd your-project
 redactproxy launch
 ```
 
-**3. Open OpenCode in a second terminal,** with the command `launch` prints. From
-there, work as you always do.
+**3. Open OpenCode in a second terminal,** in the same project. From there, work
+as you always do.
+
+```bash
+redactproxy tui
+```
 
 Keep the first terminal open: it is where the proxy talks to you. Ctrl-C there
 stops everything.
+
+When something fails, `redactproxy doctor` says what is missing and how to fix it.
 
 ## When it needs you
 
