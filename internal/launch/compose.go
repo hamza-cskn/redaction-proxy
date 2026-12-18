@@ -282,9 +282,10 @@ func (p Project) Compose() ([]byte, error) {
 			Interval: "1s", Timeout: "5s", Retries: 600,
 		},
 		Labels: label,
-		// Nothing of the image is written: the proxy writes to the state
-		// directory, the workspace, the projection and its ready file only.
-		ReadOnly: true,
+		// Not read_only: Compose copies the secrets taken from the
+		// environment into the container, and refuses to on a read-only
+		// root. The proxy runs as the launcher's user, who can't write the
+		// image's files anyway.
 	}
 	secrets := map[string]secret{"store_key": {Environment: StoreKeyEnv}, "console_token": {Environment: ConsoleTokenEnv},
 		"vendor_keys": {Environment: VendorKeysEnv}, face: {Environment: faceEnv}, "sandbox_password": {Environment: SandboxPassEnv}}
