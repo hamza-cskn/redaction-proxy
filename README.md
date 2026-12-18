@@ -76,6 +76,10 @@ Most of the time the first terminal is quiet. These are the moments it isn't:
 
 `list` shows everything that is waiting.
 
+`redactproxy audit` shows what the proxy let through, blocked and swapped, and
+what you decided; `redactproxy audit -verify` checks that nobody edited that
+record. [More](docs/opencode.md#the-audit-trail).
+
 A database needs one step before the first login: its address goes into a
 policy file. [How to do that](docs/opencode.md#an-applications-postgres-connection).
 

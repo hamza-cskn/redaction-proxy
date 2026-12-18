@@ -184,6 +184,44 @@ The terminal `launch` runs in. It is quiet until something needs you:
   waits: `notify-send` on Linux, `osascript` on macOS. Without either,
   nothing is lost: the console has the line.
 
+### The audit trail
+
+The proxy writes what it decided to `audit.ndjson` in the project's state
+directory (`~/.redactproxy/<project>`, 0600), one JSON line per event, and
+the next launch goes on with the same file:
+
+```
+{"seq":12,"time":"2026-12-18T09:14:03.2Z","prev":"4f1c…","event":"destination_blocked","face":"gateway","host":"github.com","port":443,"reason":"not allowlisted"}
+{"seq":13,"time":"2026-12-18T09:14:09.8Z","prev":"a07e…","event":"policy_allow","entry":"github.com","by":"user"}
+{"seq":14,"time":"2026-12-18T09:14:11.0Z","prev":"91d2…","event":"secret_swapped","face":"egress","host":"api.github.com","port":443,"marker_id":"77bd…","type":"token","position":"auth"}
+```
+
+- **The events:** `session_start` and `session_stop`; `destination_allowed`
+  (with the `allow` entry that let it through) and `destination_blocked`
+  (with the reason), for every connection the gateway takes;
+  `approval_asked`, `approval_granted` and `approval_denied`;
+  `secret_swapped`, a marker put back for its value toward a host (HTTP,
+  and the PostgreSQL, MySQL and Redis logins); `false_positive` (`fp`);
+  `policy_allow` (`allow`). `"by":"user"` marks what you decided at the
+  console.
+- **A line never holds a value.** It has a marker ID and the value's type,
+  a host, a port, the field, and the proxy's fixed phrases; no body, no
+  path, no query. A host or an `allow` entry that is a value of the store
+  is written as its marker, with nothing but the characters of a name, cut
+  to 100.
+- **`redactproxy audit`** prints the last 50 events of the project in this
+  directory, one line each (`-n 0` prints all). **`redactproxy audit
+  -verify`** checks the chain: each line holds its number and the SHA-256
+  of the line before it, so a line changed, taken out or moved is found,
+  and the answer names the first one. Nothing signs the file: lines cut
+  off at its end, or a file written anew whole, are not found.
+- **Not in it:** git pushes and their remotes' logins (the git endpoint),
+  SigV4 signing, client certificates, the vendor face's keys,
+  `redactproxy approvals` on a stopped sandbox, and `show`.
+- **The file is never rotated.** Every connection is a line, about 250
+  bytes: a session with many installs makes megabytes. Delete or move it
+  between launches if it grows; the chain starts again with the new file.
+
 ### kubectl
 
 Say yes to `~/.kube/config` when the launcher asks: the sandbox gets the
