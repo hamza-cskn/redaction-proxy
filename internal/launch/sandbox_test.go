@@ -23,6 +23,12 @@ func TestSandboxDockerfileTrustStores(t *testing.T) {
 	if strings.Contains(d, "%!") || strings.Contains(d, "insteadOf") {
 		t.Fatalf("a formatting error, or rewrites without hosts:\n%s", d)
 	}
+	// Java the user's lines bring trusts the CA too (live-projects:
+	// spring-petclinic's Maven got PKIX errors).
+	d = SandboxDockerfile("base:1", "proxy:1", 1000, 1000, nil, "COPY --from=maven:3 /opt/java/openjdk /opt/java/openjdk\n")
+	if i, j := strings.Index(d, "/opt/java/openjdk\n"), strings.Index(d, "keytool -importcert"); i < 0 || j < i {
+		t.Errorf("the CA goes into Java's store before the user's lines:\n%s", d)
+	}
 }
 
 // Git over SSH to an allowlisted host goes over HTTPS instead, where the

@@ -91,8 +91,6 @@ FROM %[1]s
 USER root
 COPY redactproxy-ca.crt %[3]s
 RUN update-ca-certificates
-# Java keeps its own store.
-RUN if command -v keytool >/dev/null 2>&1; then keytool -importcert -noprompt -cacerts -storepass changeit -alias redactproxy -file %[3]s; fi
 %[8]sCOPY --from=proxy /usr/local/bin/redactproxy /usr/local/bin/redactproxy-selftest
 # Git in the workspace is the proxy's (gitexec.Shim): /usr/local/bin comes
 # first on PATH. Anywhere else the shim runs the image's own.
@@ -103,7 +101,9 @@ RUN chmod 755 /usr/local/bin/redactproxy-sandbox && mkdir -p %[6]s && chown %[4]
 # time: the sandbox runs without root and can't write /etc/passwd.
 RUN (grep -q '^[^:]*:[^:]*:%[4]d:' /etc/passwd || echo 'sandbox:x:%[4]d:%[5]d::%[6]s:/bin/sh' >> /etc/passwd) \
     && (grep -q '^[^:]*:[^:]*:%[5]d:' /etc/group || echo 'sandbox:x:%[5]d:' >> /etc/group)
-%[9]sENV NODE_EXTRA_CA_CERTS=%[7]s SSL_CERT_FILE=%[7]s REQUESTS_CA_BUNDLE=%[7]s CURL_CA_BUNDLE=%[7]s GIT_SSL_CAINFO=%[7]s \
+%[9]s# Java keeps its own store: after the user's lines, which may bring Java.
+RUN if command -v keytool >/dev/null 2>&1; then keytool -importcert -noprompt -cacerts -storepass changeit -alias redactproxy -file %[3]s; fi
+ENV NODE_EXTRA_CA_CERTS=%[7]s SSL_CERT_FILE=%[7]s REQUESTS_CA_BUNDLE=%[7]s CURL_CA_BUNDLE=%[7]s GIT_SSL_CAINFO=%[7]s \
     PIP_CERT=%[7]s AWS_CA_BUNDLE=%[7]s DENO_CERT=%[7]s CARGO_HTTP_CAINFO=%[7]s \
     CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=%[7]s UV_NATIVE_TLS=1 \
     HOME=%[6]s
