@@ -530,3 +530,25 @@ func TestNotifyArgs(t *testing.T) {
 		t.Errorf("linux: %q", linux)
 	}
 }
+
+// A directory beside the workspace is a projection of its own, named as
+// the sandbox knows it, with the same state directory.
+func TestParseDir(t *testing.T) {
+	dir := t.TempDir()
+	key := write(t, dir, "store.key", strings.Repeat("ab", 32))
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg, _, err := parse(quiet, []string{"-store-key-file", key, "-store", filepath.Join(dir, "store.bin"),
+		"-workspace-real", dir, "-projection", dir, "-dir", "/real-1=/projection-1=/mnt/a=b", "-dir", "/real-2=/projection-2=/src/lib"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Dirs) != 2 || cfg.Dirs[0].Real != "/real-1" || cfg.Dirs[0].Proj != "/projection-1" || cfg.Dirs[0].Name != "/mnt/a=b" ||
+		cfg.Dirs[1].Name != "/src/lib" || cfg.Dirs[1].State != dir || cfg.Files == nil || cfg.Files.Name != "" {
+		t.Fatalf("dirs: %+v", cfg.Dirs)
+	}
+	for _, bad := range []string{"/real-1=/projection-1", "/real-1=/projection-1=lib", "/real-1=/projection-1=/", "=/projection-1=/mnt/a", "/real-1=/projection-1=/mnt/../a"} {
+		if _, _, err := parse(quiet, []string{"-store-key-file", key, "-dir", bad}); err == nil {
+			t.Errorf("-dir %s: accepted", bad)
+		}
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -272,6 +273,8 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	acpPwFile := fs.String("acp-password-file", "", "file holding the password of the host's redactproxy acp (with -acp-bridge)")
 	realDir := fs.String("workspace-real", "", "the real workspace; with -projection, the filesystem face projects it")
 	projDir := fs.String("projection", "", "the projection the sandbox mounts")
+	var dirs stringList
+	fs.Var(&dirs, "dir", "real=projection=name: a directory projected beside the workspace, known to the sandbox as name (repeatable; the launcher sets it)")
 	gitListen := fs.String("git-listen", "", "address of the git endpoint for the sandbox's git shim; empty disables it (needs -workspace-real)")
 	gitWorkTree := fs.String("git-worktree", "", "the path the sandbox knows the workspace by")
 	gitName := fs.String("git-user-name", "", "committer name for the sandbox's commits")
@@ -362,16 +365,26 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	if (*realDir == "") != (*projDir == "") {
 		return app.Config{}, addrs{}, errors.New("-workspace-real and -projection go together")
 	}
-	if *realDir != "" {
-		cfg.Files = &fsproj.Config{Real: *realDir, Proj: *projDir, State: filepath.Dir(*storePath)}
-		if fi, err := os.Lstat(filepath.Join(*realDir, ".git")); err == nil && fi.IsDir() {
-			real := *realDir
-			cfg.Files.Git = func(ctx context.Context, args ...string) ([]byte, error) {
-				cmd := exec.CommandContext(ctx, "git", append([]string{"-C", real, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
-				cmd.Env = []string{"HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
-				return cmd.Output()
-			}
+	// A repository's file list is git's: what it ignores stays out.
+	gitOf := func(real string) func(ctx context.Context, args ...string) ([]byte, error) {
+		if fi, err := os.Lstat(filepath.Join(real, ".git")); err != nil || !fi.IsDir() {
+			return nil
 		}
+		return func(ctx context.Context, args ...string) ([]byte, error) {
+			cmd := exec.CommandContext(ctx, "git", append([]string{"-C", real, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
+			cmd.Env = []string{"HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
+			return cmd.Output()
+		}
+	}
+	if *realDir != "" {
+		cfg.Files = &fsproj.Config{Real: *realDir, Proj: *projDir, State: filepath.Dir(*storePath), Git: gitOf(*realDir)}
+	}
+	for _, d := range dirs {
+		v := strings.SplitN(d, "=", 3)
+		if len(v) != 3 || v[0] == "" || v[1] == "" || !path.IsAbs(v[2]) || path.Clean(v[2]) != v[2] || v[2] == "/" {
+			return app.Config{}, addrs{}, fmt.Errorf("-dir %q: want real=projection=name, the name an absolute path", d)
+		}
+		cfg.Dirs = append(cfg.Dirs, fsproj.Config{Real: v[0], Proj: v[1], Name: v[2], State: filepath.Dir(*storePath), Git: gitOf(v[0])})
 	}
 	if *gitListen != "" {
 		if *realDir == "" || *gitWorkTree == "" {

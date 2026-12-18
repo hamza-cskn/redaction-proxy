@@ -88,6 +88,9 @@ type Config struct {
 	// workspace the sandbox mounts (brief §5.3). Its Engine, Store, Alarms
 	// and Log are filled in here.
 	Files *fsproj.Config
+	// Dirs are directories projected beside the workspace, each as the
+	// workspace is (launch -mount); the same fields are filled in.
+	Dirs []fsproj.Config
 
 	// Git runs the sandbox's git commands on the real repository, served
 	// on Listeners.Git. It needs Files: its Sync and Log are filled in here.
@@ -183,6 +186,19 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			return err
 		}
 	}
+	var dirs []*fsproj.Projector
+	for _, fc := range cfg.Dirs {
+		fc.Engine, fc.Store, fc.Alarms, fc.Log = eng, st, bus, cfg.Log
+		dir, err := fsproj.New(fc)
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		if err := dir.Initial(ctx); err != nil {
+			return err
+		}
+		dirs = append(dirs, dir)
+	}
 	h, err := vendor.New(vendor.Config{Keys: cfg.VendorKeys, Upstreams: cfg.VendorUpstreams, Engine: eng, Store: st,
 		Alarms: bus, Client: cfg.Client, Log: cfg.Log, Debug: cfg.DebugVendor})
 	if err != nil {
@@ -237,6 +253,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		}
 		if files != nil {
 			go files.Run(ctx)
+		}
+		for _, dir := range dirs {
+			go dir.Run(ctx)
 		}
 		if ls.Git != nil {
 			gc := *cfg.Git

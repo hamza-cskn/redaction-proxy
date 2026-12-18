@@ -45,6 +45,10 @@ type Config struct {
 	Real  string // the real workspace
 	Proj  string // the projection the sandbox mounts
 	State string // the proxy's state directory: trash/ and conflicts/
+	// Name is empty for the workspace. For a directory projected beside it
+	// (launch -mount), it is the path the sandbox knows it by: its files
+	// are named under it in events, origins, the trash and the conflicts.
+	Name string
 	// Git runs git in the real workspace; nil when it is not a repository.
 	Git     func(ctx context.Context, args ...string) ([]byte, error)
 	Engine  *detect.Engine
@@ -418,7 +422,17 @@ func profile(real string) detect.Profile {
 }
 
 // origin of a value found in a workspace file.
-func origin(real string) store.Origin { return store.Origin{Source: store.SourceFile, Ref: real} }
+func (p *Projector) origin(real string) store.Origin {
+	return store.Origin{Source: store.SourceFile, Ref: p.shown(real)}
+}
+
+// shown is a real path as the user is told it: under the root's name.
+func (p *Projector) shown(real string) string {
+	if p.cfg.Name == "" || real == "" {
+		return real
+	}
+	return path.Join(p.cfg.Name, real)
+}
 
 // project projects one real path, or records why it is withheld.
 func (p *Projector) project(real string, info fileInfo) error {
@@ -436,7 +450,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 			return nil
 		}
 		e.kind, r0 = kindLink, []byte(target)
-		res, err := p.cfg.Engine.Redact(target, detect.ProfileDefault, origin(real))
+		res, err := p.cfg.Engine.Redact(target, detect.ProfileDefault, p.origin(real))
 		if err != nil {
 			return err
 		}
@@ -464,7 +478,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 			break
 		}
 		bs := p.newBindings(real, string(r0))
-		res, err := p.cfg.Engine.Redact(string(r0), profile(real), origin(real))
+		res, err := p.cfg.Engine.Redact(string(r0), profile(real), p.origin(real))
 		if err != nil {
 			return err
 		}
@@ -495,7 +509,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 func (p *Projector) projectName(real string) (string, error) {
 	parts := strings.Split(real, "/")
 	for i, c := range parts {
-		res, err := p.cfg.Engine.Redact(c, detect.ProfileDefault, origin(real))
+		res, err := p.cfg.Engine.Redact(c, detect.ProfileDefault, p.origin(real))
 		if err != nil {
 			return "", err
 		}
@@ -690,7 +704,7 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 		e.written[l] = ids
 	}
 	e.r0, e.p0, e.rKey, e.pKey, e.mode = out, p1, keyOf(rfi), keyOf(pfi), mode
-	p.cfg.Log.Info("written back", "path", e.real, "bytes", len(out))
+	p.cfg.Log.Info("written back", "path", p.shown(e.real), "bytes", len(out))
 	return nil
 }
 
@@ -873,7 +887,7 @@ func (p *Projector) rescrub(e *entry) {
 			}
 		}
 	}
-	res, err := p.cfg.Engine.Redact(string(e.r0), profile(e.real), origin(e.real))
+	res, err := p.cfg.Engine.Redact(string(e.r0), profile(e.real), p.origin(e.real))
 	if err != nil || res.Text == string(e.p0) {
 		return
 	}
@@ -892,7 +906,7 @@ func (p *Projector) rescrub(e *entry) {
 // conflict: both sides changed the file. The real side wins; the sandbox's
 // version is kept in the state directory.
 func (p *Projector) conflict(e *entry, p1 []byte) error {
-	name := path.Join("conflicts", time.Now().UTC().Format("20060102T150405"), e.proj)
+	name := path.Join("conflicts", time.Now().UTC().Format("20060102T150405"), p.cfg.Name, e.proj)
 	if err := os.MkdirAll(path.Join(p.cfg.State, path.Dir(name)), 0o700); err == nil {
 		os.WriteFile(path.Join(p.cfg.State, name), p1, 0o600)
 	}
@@ -902,7 +916,7 @@ func (p *Projector) conflict(e *entry, p1 []byte) error {
 
 // trash moves a real file the sandbox deleted into the state directory.
 func (p *Projector) trash(e *entry) error {
-	dst := path.Join(p.cfg.State, "trash", time.Now().UTC().Format("20060102T150405"), e.real)
+	dst := path.Join(p.cfg.State, "trash", time.Now().UTC().Format("20060102T150405"), p.shown(e.real))
 	if err := os.MkdirAll(path.Dir(dst), 0o700); err != nil {
 		return err
 	}
@@ -918,7 +932,7 @@ func (p *Projector) trash(e *entry) error {
 	}
 	delete(p.byReal, e.real)
 	delete(p.byProj, e.proj)
-	p.cfg.Log.Info("deleted by the sandbox; kept in the state directory's trash", "path", e.real)
+	p.cfg.Log.Info("deleted by the sandbox; kept in the state directory's trash", "path", p.shown(e.real))
 	return nil
 }
 
@@ -1066,12 +1080,12 @@ func (p *Projector) writeReal(real string, b []byte, mode fs.FileMode) error {
 }
 
 func (p *Projector) raise(e alarm.Event) {
-	e.Face = "files"
+	e.Face, e.Path = "files", p.shown(e.Path)
 	p.cfg.Alarms.Raise(e)
 }
 
 func (p *Projector) notice(kind, real string, set ...func(*alarm.Event)) {
-	e := alarm.Event{Severity: alarm.Notice, Face: "files", Kind: kind, Path: real}
+	e := alarm.Event{Severity: alarm.Notice, Face: "files", Kind: kind, Path: p.shown(real)}
 	for _, f := range set {
 		f(&e)
 	}
