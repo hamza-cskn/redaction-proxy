@@ -251,6 +251,11 @@ func Kube(ctx context.Context, run Runner, kubeContext string) ([]Finding, error
 // address or a long number (an ID, a card, a phone).
 var sensitiveName = regexp.MustCompile(`[^@/\s]+@[^@/\s]+\.[A-Za-z]{2,}|(^|[^0-9.])[0-9]{1,3}(\.[0-9]{1,3}){3}(\.?[^0-9.]|$)|[0-9]{11,19}`)
 
+// migrationTime is the time a Rails migration's name starts with
+// (20120222223509_create_users.rb): fourteen digits that are a date and a
+// time, no ID.
+var migrationTime = regexp.MustCompile(`^(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])(?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]_`)
+
 // Names returns the workspace-relative paths whose names look like they
 // hold personal data or addresses. The agent sees file names as they are,
 // and a name the model gets as a marker can't be named back, so the user
@@ -264,7 +269,7 @@ func Names(root string) ([]string, error) {
 		if d.IsDir() && path != root && slices.Contains(skipped, d.Name()) {
 			return filepath.SkipDir
 		}
-		if path != root && sensitiveName.MatchString(d.Name()) {
+		if path != root && sensitiveName.MatchString(migrationTime.ReplaceAllString(d.Name(), "")) {
 			rel, _ := filepath.Rel(root, path)
 			out = append(out, filepath.ToSlash(rel))
 		}
