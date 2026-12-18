@@ -216,7 +216,7 @@ func hostnameRules(declared []string) []rule {
 var assignRE = re(`(?i)([A-Za-z0-9_.\-]*` + secretKeyWord + `)["']?[ \t]*(?:=>|:=|=|:)[ \t]*(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s"'#;,&]{1,512}))`)
 
 // secretKeyWord is the secret-like word a key name ends in.
-const secretKeyWord = `(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|credentials?|auth|sessionid|session_id|session-id|device_code|device-code|devicecode)`
+const secretKeyWord = `(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|key_base|key-base|keybase|credentials?|auth|sessionid|session_id|session-id|device_code|device-code|devicecode)`
 
 // xmlElementRE finds an XML element whose name ends in a secret-like word
 // and whose content is text, maybe in a CDATA section: Maven's settings.xml
@@ -508,6 +508,8 @@ func keyType(key string) (marker.Type, bool) {
 		case "public":
 			return marker.PublicKey, true
 		}
+	case last == "base" && prev == "key":
+		return marker.APIKey, true // Rails' and Phoenix's secret_key_base
 	case last == "id" && prev == "session":
 		return marker.Token, true
 	}

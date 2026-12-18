@@ -2,6 +2,7 @@ package detect
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"math/rand"
 	"testing"
 
@@ -79,6 +80,46 @@ func TestLaravelAppKeyPlaceholders(t *testing.T) {
 		"APP_KEY=base64:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=\n",
 		"php artisan key:generate\n",
 		"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk\n",
+	} {
+		if fs := e.Scan(text, ProfileDefault); len(fs) != 0 {
+			t.Errorf("%q: %s", text, describe(fs))
+		}
+	}
+}
+
+// The secrets other frameworks keep under their own names: Rails' and
+// Phoenix's secret_key_base, Rails' master key, Django's SECRET_KEY,
+// Symfony's APP_SECRET.
+func TestFrameworkSecrets(t *testing.T) {
+	e, _ := newEngine(t, Config{})
+	hex16, hex64 := hex.EncodeToString(randBytes(16, 7)), hex.EncodeToString(randBytes(64, 8))
+	django := "django-insecure-" + base64.RawURLEncoding.EncodeToString(randBytes(38, 9))[:50]
+	phoenix := base64.StdEncoding.EncodeToString(randBytes(48, 10))
+	for _, c := range []struct{ name, text, value string }{
+		{"rails secrets.yml", "development:\n  secret_key_base: " + hex64 + "\n", hex64},
+		{"rails env", "SECRET_KEY_BASE=" + hex64 + "\n", hex64},
+		{"rails compose", "    environment:\n      SECRET_KEY_BASE: \"" + hex64 + "\"\n", hex64},
+		{"rails master key env", "RAILS_MASTER_KEY=" + hex16 + "\n", hex16},
+		{"django settings.py", "SECRET_KEY = '" + django + "'\n", django},
+		{"django env", "SECRET_KEY=" + django + "\n", django},
+		{"django env quoted", "DJANGO_SECRET_KEY=\"" + django + "\"\n", django},
+		{"symfony", "APP_ENV=dev\nAPP_SECRET=" + hex16 + "\n", hex16},
+		{"phoenix env", "SECRET_KEY_BASE=" + phoenix + "\n", phoenix},
+	} {
+		t.Run(c.name, func(t *testing.T) { scanBoth(t, e, c.text, c.value) })
+	}
+	// Elixir's syntax is no secret file's: the default profile reads it.
+	exs := "config :app, AppWeb.Endpoint,\n  secret_key_base: \"" + phoenix + "\",\n  watchers: []\n"
+	if fs := e.Scan(exs, ProfileDefault); len(fs) != 1 || fs[0].Value != phoenix {
+		t.Errorf("phoenix dev.exs: %s", describe(fs))
+	}
+	// What reads the secret is none.
+	for _, text := range []string{
+		"  secret_key_base: <%= ENV[\"SECRET_KEY_BASE\"] %>\n",
+		"  secret_key_base: System.get_env(\"SECRET_KEY_BASE\")\n",
+		"SECRET_KEY = os.environ['SECRET_KEY']\n",
+		"SECRET_KEY = env('DJANGO_SECRET_KEY')\n",
+		"    secret: '%env(APP_SECRET)%'\n",
 	} {
 		if fs := e.Scan(text, ProfileDefault); len(fs) != 0 {
 			t.Errorf("%q: %s", text, describe(fs))
