@@ -1,0 +1,24 @@
+cl100k_base.tiktoken.gz
+
+  The cl100k_base vocabulary of OpenAI's tiktoken
+  (https://github.com/openai/tiktoken, MIT License, Copyright (c) 2022
+  OpenAI, Shantanu Jain), gzipped: one "base64(token) rank" line for each
+  of its 100,256 tokens. The unpacked file has the SHA-256 that tiktoken
+  itself pins for cl100k_base:
+
+    223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7
+
+  It is taken, as it is, from Betterleaks
+  (https://github.com/betterleaks/betterleaks,
+  internal/tokenizer/assets/cl100k_base.tiktoken.gz, commit dc012bc) by
+  tools/cl100k/update.sh.
+
+../tokens.go
+
+  The counting-only byte pair merge (mergedCount), the threshold of 2.5
+  bytes per token and the test cases of ../tokens_test.go are after
+  Betterleaks' internal/tokenizer and internal/exprruntime (MIT License,
+  Copyright (c) 2026 Zachary Rice; see LICENSE.betterleaks). Betterleaks'
+  word list (internal/words) is not used.
+
+Both licenses are the MIT License; its text is in LICENSE.betterleaks.

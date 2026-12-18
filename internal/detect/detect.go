@@ -108,6 +108,21 @@ func (e *Engine) plain(rule string, t marker.Type, value string, p Profile) bool
 	return !e.paranoid && p != ProfileSecretHeavy && plainWord(rule, t, value)
 }
 
+// asText reports whether value, found by rule as a secret of type t in
+// text of profile p, is none: a key, token or secret by its key's name
+// alone that reads as text (textLike), outside a secret file, unless the
+// mode is paranoid. Such a value is random, and after a key's name in
+// code stands any name: token: 'TransientService', "auth": "admin.auth.components",
+// scope: meta.diff.header.to-file. Entropy lets them through: a name has
+// as many different characters as a key. A password is none of these: one
+// that a person chose reads as text too (Summer2024!). What that costs: a
+// secret that is words (keyboard cat, correct-horse-battery-staple) under
+// a key that is no password's, in a file that is no secret file, is in
+// clear.
+func (e *Engine) asText(rule string, t marker.Type, value string, p Profile) bool {
+	return !e.paranoid && p != ProfileSecretHeavy && t != marker.Password && keyRules[rule] && textLike(value)
+}
+
 // Result is the outcome of redacting one text.
 type Result struct {
 	Text     string
@@ -294,7 +309,7 @@ func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule 
 			}
 		}
 	}
-	if !ok || !keyedValueOK(key, value, true, t) {
+	if !ok || !keyedValueOK(key, value, true, t) || e.asText(rule, t, value, p) {
 		return e.Redact(value, p, o)
 	}
 	// A recognizable value keeps its own, more specific type.
@@ -540,7 +555,7 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 	}
 	kept := out[:0]
 	for _, f := range out {
-		if !store.NonSecret(text[f.Start:f.End]) {
+		if !store.NonSecret(text[f.Start:f.End]) && !e.asText(f.Rule, f.Type, unmasked(text[f.Start:f.End]), p) {
 			kept = append(kept, f)
 		}
 	}

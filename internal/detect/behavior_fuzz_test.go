@@ -528,11 +528,10 @@ func TestFuzzFoundCases(t *testing.T) {
 	})
 
 	// FuzzRedactField seeds: a JSON document as the value of a secret-like
-	// key becomes one marker, and the whole document one known token.
-	// Debatable: one marker hides everything, which is safe for this
-	// field. But the document's ordinary text is then matched in 16-byte
-	// pieces everywhere. Wanted: the document is redacted string by
-	// string, and ordinary text from it stays readable later.
+	// key was one marker, and the whole document one known token, whose
+	// ordinary text was then matched in 16-byte pieces everywhere. It
+	// reads as text (textLike), so it is redacted string by string, and
+	// ordinary text from it stays readable later.
 	t.Run("JSON document under a secret-like key", func(t *testing.T) {
 		doc := `{"content": "hello world, this is ordinary text", "mode": "append"}`
 		w := newFuzzWorld(t, dir)
@@ -540,10 +539,10 @@ func TestFuzzFoundCases(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		testkit.Check(t, testkit.Wrong, json.Valid([]byte(res.Text)), "the document became %q", res.Text)
+		testkit.Check(t, testkit.Works, json.Valid([]byte(res.Text)), "the document became %q", res.Text)
 		later := "he said: hello world, this is ordinary text indeed"
 		out, _ := w.e.Redact(later, ProfileDefault, fuzzOrigin)
-		testkit.Check(t, testkit.FalsePositive, out.Text == later, "later prose became %q", out.Text)
+		testkit.Check(t, testkit.Works, out.Text == later, "later prose became %q", out.Text)
 		fuzzFieldOnce(t, dir, "token", doc, ProfileDefault)
 	})
 

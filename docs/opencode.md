@@ -687,6 +687,46 @@ tripped it, and a guess kept in the conversation history blocked every
 later request. Redacting removes the second problem; `fp` on the
 console removes a false positive from the dictionary for good.
 
+## A name under a token's key
+
+A value under a key that names a key, a token or a secret (`token:`,
+`api_key=`, `<clientSecret>`, a `name:`/`value:` pair) is taken for one
+when it looks random. Entropy alone can't tell: `TransientService`,
+`meta.diff.header.to-file` and `cancellation-source` have as many
+different characters as a key, and code is full of them
+(`{ token: 'TransientService' }`). So such a value is also measured the
+way Betterleaks does it, by **token efficiency**: its bytes per token of a
+language model's tokenizer (cl100k_base). Text and names take few, long
+tokens, a random value many short ones. At 2.5 bytes per token or more
+the value is a name and stays as it is.
+
+Measured on 2.1 million lines of public code without secrets (18
+repositories, six languages; `tools/cl100k/measure.sh`): 146 of the 167
+values that the key rules took for a token or a key are gone, none is
+new, and all findings together go from 1.58 to 1.51 per 1000 lines (most
+of the rest are e-mail and IP addresses). Of 9000 generated random keys,
+tokens and passwords under secret-like keys, the same 8244 are found as
+before.
+
+**What it costs:** a secret that a person chose and that reads as words
+(`keyboard cat`, `correct-horse-battery-staple`, `Summer2024!`) under a
+key that is no password's (`secret:`, `api_key:`, `token:`) is no longer
+found, and is in clear. This does not change:
+
+- a password's key (`password`, `passwd`, `passphrase`, `pwd`, `pass`): a
+  password is hidden whatever it reads as;
+- a secret file (`.env`, `.npmrc`, `*.tfvars`, a mounted credential file,
+  the environment) and `"mode": "paranoid"`: there the name is hidden as
+  before;
+- a token that a rule knows by its form (`ghp_…`, `AKIA…`, a JWT), the
+  password of a URL, a value without a letter;
+- what you declared.
+
+The vocabulary (0.8 MB in the binary) is OpenAI's, under the MIT license,
+as is the counting, which is after Betterleaks:
+`internal/detect/cl100k/NOTICE`. It is unpacked at the first such value:
+about 20 ms and 5 MB, once.
+
 ## The acceptance tests (brief §9)
 
 `make e2e` runs them against a sandbox with planted secrets, a fake vendor
