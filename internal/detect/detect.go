@@ -835,13 +835,14 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 		out = append(out, secretHeavy(text)...)
 	}
 	if depth < maxDecodeDepth {
-		fs, blocks := e.decoded(text, p, depth)
+		fs, blocks := e.decoded(text, p, depth, out)
 		out = append(out, fs...)
 		// What is found in a line of a folded block makes the whole block
 		// one value: never markers per line with lines in clear between.
+		// Not in a list, where each line stands for itself.
 		for i := range out {
 			for _, bl := range blocks {
-				if out[i].Start < bl.e && bl.s < out[i].End {
+				if !bl.rows && out[i].Start < bl.e && bl.s < out[i].End {
 					out[i].Start, out[i].End = min(out[i].Start, bl.s), max(out[i].End, bl.e)
 				}
 			}

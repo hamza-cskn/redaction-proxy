@@ -92,7 +92,7 @@ func (l *Later) in(text string, p Profile) bool {
 func (e *Engine) scanLater(text string, p Profile, depth int) []Finding {
 	out := e.findLater(text)
 	if depth < maxDecodeDepth {
-		fs, _ := e.decoded(text, p, depth)
+		fs, _ := e.decoded(text, p, depth, out)
 		out = append(out, fs...)
 	}
 	return out

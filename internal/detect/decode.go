@@ -41,10 +41,11 @@ var (
 	blockClose = quickRE{re(`(?:["']|</[^<>]*>)$`), nil, closes}
 	emptyRE    = re(`^[A-Za-z_][A-Za-z0-9_\-]{0,63}=$`) // a line that can be a setting without a value
 	wordRE     = re(`^(?:[A-Z]?[a-z]+|[A-Z]+)(?:[_-](?:[A-Z]?[a-z]+|[A-Z]+))*$`)
+	brokenRE   = re(`(?:^|[_-])[A-Z]?[a-z]+[0-9]*-$`) // a word with a hyphen: text is broken behind it
 )
 
-func (e *Engine) decoded(text string, p Profile, depth int) ([]Finding, []foldBlock) {
-	budget := maxDecodedBytes
+func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]Finding, []foldBlock) {
+	budget, lone := maxDecodedBytes, maxDecodedBytes/4
 	var out []Finding
 	try := func(s, end int, dec []byte) {
 		if len(dec) < 8 || !printable(dec) {
@@ -88,20 +89,39 @@ func (e *Engine) decoded(text string, p Profile, depth int) ([]Finding, []foldBl
 	// A block folded over lines is one value: judged joined, and one
 	// marker, or one cut when it can't be judged within the bounds of the
 	// scan. Never a part of it.
-	blocks := foldedBlocks(text)
-	for _, bl := range blocks {
-		if bl.n > maxFoldedLen || bl.n*3/4 > budget {
+	var blocks []foldBlock
+	own := ownValues(text, found)
+	for _, bl := range foldedBlocks(text) {
+		h := bl.read(text, own)
+		switch {
+		case bl.lone && (bl.rows || bl.n > lone):
+			continue // a value without the word below it, or one line too many
+		case bl.lone:
+			lone -= bl.n
+		case bl.rows:
+			blocks = append(blocks, bl)
+			continue
+		case bl.n > maxFoldedLen || bl.n*3/4 > budget:
 			out = append(out, Finding{Start: bl.s, End: bl.e, Type: marker.Token, Rule: ruleFolded, cut: true})
+			blocks = append(blocks, bl)
+			continue
+		default:
+			budget -= bl.n * 3 / 4
+		}
+		f, ok := e.foldedValue(bl, h, p, depth)
+		if !ok && bl.lone {
 			continue
 		}
-		budget -= bl.n * 3 / 4
-		if f, ok := e.folded(bl.joined, p, depth); ok {
-			out = append(out, Finding{Start: bl.s, End: bl.e, Type: f.Type, Rule: f.Rule, prio: f.prio})
-			continue
+		if s, ok := h.start(f); ok {
+			bl.s = s
 		}
-		if f, ok := e.foldedAligned(bl, p, depth); ok {
+		if ok && f.End > len(bl.joined) {
+			bl.e = bl.below[1]
+		}
+		if ok {
 			out = append(out, Finding{Start: bl.s, End: bl.e, Type: f.Type, Rule: f.Rule, prio: f.prio})
 		}
+		blocks = append(blocks, bl)
 	}
 	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
 		if dec, ok := decodeB64(text[m[0]:m[1]], base64.RawStdEncoding); ok {
@@ -148,16 +168,23 @@ type foldBlock struct {
 	last    int    // where its last line starts in joined
 	named   bool   // joined starts with an empty setting, the line above s
 	setting bool   // its first line is a setting's value, after KEY=
+	word    string // the word right below it, which can be its last piece
+	below   [2]int // where that stands in the text
+	lone    bool   // one line above a word: a value only with that as its end
+	rows    bool   // a list, no value: each line is a value or a word (read)
 }
 
 // foldedBlocks returns the blocks of text: two or more lines in a row
 // that hold base64 or hex alphabet only, indented or not; the first may
 // follow what opens a value, the last end in what closes it. No widths,
-// no lengths: a word line above one is in it. Words below it are not (EOF, a
-// list that follows), unless what closes the value is behind them. A block of
-// nothing but words is one. A setting without a value (emptySetting) is in
-// none: it ends the one above it, and what stands below it is judged under its
-// name, as after KEY= on one line.
+// no lengths: a word line above one is in it, until it is judged whether it
+// is of the value (blockHead). Words below it are not (EOF, a list that
+// follows), unless what closes the value is behind them, the value is broken
+// at a hyphen above them, or it is found with the first only (foldedValue);
+// for that one line above a word is a block too. A block of nothing but words
+// is one. A setting without a value (emptySetting) is in none: it ends the one
+// above it, and what stands below it is judged under its name, as after KEY=
+// on one line.
 func foldedBlocks(text string) []foldBlock {
 	var out []foldBlock
 	var cur foldBlock
@@ -165,25 +192,38 @@ func foldedBlocks(text string) []foldBlock {
 	var spans [][2]int   // the lines of cur in text
 	lines, width := 0, 0 // of cur; width: its last line's
 	flush := func() {
-		if lines >= 2 {
+		if cur.lone = lines == 1 && cur.word != ""; lines >= 2 || cur.lone {
 			cur.joined = b.String()
 			out = append(out, cur)
 		}
 		lines, spans = 0, spans[:0]
 		b.Reset()
 	}
+	line := func(i int) string { return text[spans[i][0]:spans[i][1]] }
 	words := func() {
-		k, n := lines, cur.n
-		for ; k > 0 && wordBelow(text[spans[k-1][0]:spans[k-1][1]]); k-- {
-			n -= spans[k-1][1] - spans[k-1][0]
+		value := lines
+		for value > 0 && wordForm(line(value-1)) {
+			value--
 		}
-		if k == lines || k == 0 || k == 1 && cur.named {
+		if value == 0 || value == 1 && cur.named { // nothing but words
+			return
+		}
+		k, n := lines, cur.n
+		for ; k > value && wordBelow(line(k-1)); k-- {
+			n -= len(line(k - 1))
+		}
+		if k == value && k < lines && brokenRE.MatchString(line(k-1)) {
+			n += len(line(k))
+			k++ // correct-horse-, and battery-staple below it
+		}
+		if k == lines {
 			return
 		}
 		head := 0 // the name joined starts with
 		if cur.named {
 			head = spans[0][1] - spans[0][0]
 		}
+		cur.below, cur.word = spans[k], line(k)
 		l := spans[k-1]
 		lines, cur.n, cur.e, cur.last = k, n, l[1], head+n-(l[1]-l[0])
 		joined := b.String()[:min(b.Len(), head+n)]
@@ -266,11 +306,41 @@ func emptySetting(line string, bl foldBlock, lines, width int) bool {
 	return name == strings.ToUpper(name) || name == strings.ToLower(name) || textLike(name)
 }
 
+// wordForm reports whether line can be a word or a number by its form: letters
+// as words have them, or a short run without a digit among them. A line drawn
+// is none of a value either (---, between two documents of YAML).
+func wordForm(line string) bool {
+	return len(line) < 8 && wordy(line) || wordRE.MatchString(line) || drawn(line)
+}
+
+func drawn(line string) bool { return strings.Trim(line, "-_") == "" }
+
 // wordBelow reports whether line, the last of a block, is a word or a number
-// rather than the end of its value. A random end reads as a word when it is
-// short; of those with eight characters one in five hundred does.
+// rather than the end of its value. A random end of four characters or more
+// seldom has the form of one, one of two or three as often as not. Letters
+// that read as no text can be a value of their own (an app password), and so
+// can a passphrase.
 func wordBelow(line string) bool {
-	return len(line) < 8 && wordy(line) || wordRE.MatchString(line)
+	switch {
+	case !wordForm(line):
+		return false
+	case drawn(line):
+		return true
+	case len(line) < 4:
+		return wordRE.MatchString(line) || strings.Trim(line, "0123456789") == ""
+	}
+	return len(line) < 8 || !passphrase(line) && (textLike(line) || longPartsReadAsText(line))
+}
+
+// longPartsReadAsText is textLike for a name of short parts (repl-mptcp), which
+// are often no text by themselves: a run of eight letters or more has to be.
+func longPartsReadAsText(line string) bool {
+	for w := range strings.FieldsFuncSeq(line, func(r rune) bool { return r == '-' || r == '_' }) {
+		if len(w) >= 8 && !textLike(w) {
+			return false
+		}
+	}
+	return true
 }
 
 func blockAlpha(s string) bool {
@@ -378,7 +448,8 @@ func printable(b []byte) bool {
 // as the value it is: what the rules find in it, the text it decodes to
 // included, and under the secret-heavy profile base64 data at all
 // (jsonB64), as a value on one line under its key is. The finding of the
-// highest priority speaks for it.
+// highest priority speaks for it, from the start of the first to the end of
+// the last.
 func (e *Engine) folded(v string, p Profile, depth int) (Finding, bool) {
 	if len(v) < 20 {
 		return Finding{}, false
@@ -387,17 +458,58 @@ func (e *Engine) folded(v string, p Profile, depth int) (Finding, bool) {
 	fs := slices.DeleteFunc(e.scan(v, p, depth, nil), func(f Finding) bool { return strings.HasPrefix(f.Rule, "known-value") })
 	if len(fs) == 0 {
 		if p == ProfileSecretHeavy && jsonB64(v) {
-			return Finding{Type: marker.Token, Rule: "secret-heavy-folded", prio: 65}, true
+			return Finding{End: len(v), Type: marker.Token, Rule: "secret-heavy-folded", prio: 65}, true
 		}
 		return Finding{}, false
 	}
-	best := fs[0]
+	best, s, end := fs[0], fs[0].Start, fs[0].End
 	for _, f := range fs[1:] {
 		if f.prio > best.prio {
 			best = f
 		}
+		s, end = min(s, f.Start), max(end, f.End)
 	}
+	best.Start, best.End = s, end
 	return best, true
+}
+
+// foldedValue judges bl joined; Start and End are in bl.joined. Where nothing
+// is found it is tried without the words at its top, h: an expression that asks
+// for the edge of a word finds nothing right behind one (an IBAN, an access key
+// ID). And with the word below it, which can be the last piece of a value: one
+// of a fixed length is found with it only, and End is behind bl.joined.
+func (e *Engine) foldedValue(bl foldBlock, h blockHead, p Profile, depth int) (Finding, bool) {
+	from := []int{0}
+	for _, l := range h.lines[min(1, len(h.lines)):] {
+		from = append(from, l.joined)
+	}
+	if !bl.lone {
+		if f, ok := e.folded(bl.joined, p, depth); ok {
+			return f, true
+		}
+		if f, ok := e.foldedAligned(bl, p, depth); ok {
+			return f, true
+		}
+		for _, n := range from[1:] {
+			if f, ok := e.folded(bl.joined[n:], p, depth); ok {
+				f.Start, f.End = f.Start+n, f.End+n
+				return f, true
+			}
+		}
+	}
+	if bl.word == "" {
+		return Finding{}, false
+	}
+	for _, n := range from {
+		f, ok := e.folded(bl.joined[n:]+bl.word, p, depth)
+		f.Start, f.End = f.Start+n, f.End+n
+		// One line of a secret file that only looks random is judged by other
+		// rules.
+		if ok && f.End > len(bl.joined) && !(bl.lone && looksRandom(f)) {
+			return f, true
+		}
+	}
+	return Finding{}, false
 }
 
 // foldedAligned judges bl as base64 that starts after up to two word
@@ -423,6 +535,7 @@ func (e *Engine) foldedAligned(bl foldBlock, p Profile, depth int) (Finding, boo
 					w = w[:len(w)-1]
 				}
 				if f, ok := e.folded(w, p, depth); ok {
+					f.Start, f.End = f.Start+off, f.End+off
 					return f, true
 				}
 			}
