@@ -1,4 +1,5 @@
 bin/
+dist/
 # The Linux build a release carries, while tools/release builds it.
 /internal/linuxbuild/redactproxy-linux
 secrets/

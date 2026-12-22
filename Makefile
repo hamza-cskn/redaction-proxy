@@ -1,4 +1,4 @@
-.PHONY: build test test-linux e2e images image-claude live-k8s live-pkg live-misc live-git live-setup live-aws live-pg live-redis live-mysql live-clean
+.PHONY: build test test-linux e2e images image-claude dist live-k8s live-pkg live-misc live-git live-setup live-aws live-pg live-redis live-mysql live-clean
 
 # The launcher makes the proxy's image of itself. So without cgo, since Alpine
 # has another C library, and on another system than Linux it carries the
@@ -43,6 +43,11 @@ images:
 # of OpenCode's (make images): Claude Code and its ACP adapter.
 image-claude:
 	docker build -t redactproxy-claude-base:0.115.1 -f deploy/claude.Dockerfile deploy
+
+# A release (docs/releasing.md): the program for macOS and Linux, the installers
+# and their checksums, into dist/. VERSION is the tag that is checked out.
+dist:
+	go run ./tools/release $(if $(TRY),-try) $(VERSION)
 
 # Live harnesses (tools/live/README.md): the real launcher, Docker, fake
 # upstreams. They need Docker, Go, Python 3 and openssl on the host.
