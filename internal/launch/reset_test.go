@@ -56,7 +56,8 @@ func TestResetRemovesSandboxImage(t *testing.T) {
 			if c.wantRm == "" && rm != nil || c.wantRm != "" && strings.Join(rm, " ") != "docker image rm "+c.wantRm {
 				t.Fatalf("commands %q", cmds)
 			}
-			if len(cmds) == 0 || strings.Join(cmds[0][:2], " ") != "docker compose" {
+			// The TUIs are asked for first, then all else goes before the image.
+			if len(cmds) < 2 || strings.Join(cmds[0][:2], " ") != "docker ps" || strings.Join(cmds[1][:2], " ") != "docker compose" {
 				t.Fatalf("compose down didn't run first: %q", cmds)
 			}
 			if _, err := os.Stat(state); os.IsNotExist(err) == c.wantErr {

@@ -430,6 +430,16 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		undo()
 		return nil, d.failed(cfg.StateDir, "setting the sandbox's routes", err, out, "")
 	}
+	if !a.acp {
+		if err := dc.openForTUI(ctx); err != nil {
+			undo()
+			var c *commandError
+			if errors.As(err, &c) {
+				err = d.failed(cfg.StateDir, c.step, c.err, c.out, "")
+			}
+			return nil, err
+		}
+	}
 	bridge := ""
 	if a.acp {
 		bridge = fmt.Sprintf("127.0.0.1:%d", sandboxPort)
@@ -486,7 +496,7 @@ var versionRE = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+`)
 
 // Down stops the sandbox. The projection and the sandbox's home stay.
 func (r *Running) Down() error {
-	if out, err := r.dc.compose(context.Background(), nil, "down", "-t", "10"); err != nil {
+	if out, err := r.dc.takeDown(context.Background(), "-t", "10"); err != nil {
 		return &Trouble{Cause: "Docker didn't stop the sandbox: " + clean(lastLine(out, err)), Fix: "redactproxy stop"}
 	}
 	return nil
@@ -1117,11 +1127,11 @@ func (d docker) compose(ctx context.Context, env []string, args ...string) (stri
 // down stops the sandbox after a failure (fail closed), with its volumes if
 // they are of this launch.
 func (d docker) down(volumes bool) error {
-	args := []string{"down", "-t", "5"}
+	args := []string{"-t", "5"}
 	if volumes {
 		args = append(args, "-v")
 	}
-	if out, err := d.compose(context.Background(), nil, args...); err != nil {
+	if out, err := d.takeDown(context.Background(), args...); err != nil {
 		return errors.New(clean(lastLine(out, err)))
 	}
 	return nil

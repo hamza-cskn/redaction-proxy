@@ -249,7 +249,7 @@ func (d Deps) tryNetwork(ctx context.Context, name string) Check {
 // Desktop shares some of the disk only.
 func (d Deps) tryFolder(ctx context.Context, image, workspace string) Check {
 	c := Check{Name: "files"}
-	out, err := d.Run(ctx, nil, nil, "docker", "run", "--rm", "--network", "none", "--mount", "type=bind,readonly,source="+workspace+",target=/try", "--entrypoint", "/bin/ls", image, "-A", "/try")
+	out, err := d.Run(ctx, nil, nil, "docker", "run", "--rm", "--network", "none", "--mount", bindMount(workspace, "/try", "readonly"), "--entrypoint", "/bin/ls", image, "-A", "/try")
 	t := d.machine().explain(string(out))
 	switch entries, rerr := os.ReadDir(workspace); {
 	case err != nil && t != nil:

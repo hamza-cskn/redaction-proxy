@@ -100,8 +100,9 @@ type Config struct {
 	Known func(s string) (id, typ string, ok bool)
 	Alarm func(alarm.Event)
 	// Never are more addresses never dialed in strict mode: the proxy's own
-	// and its default gateway (the Docker host).
-	Never []netip.Addr
+	// and its default gateway (the Docker host). It is asked each time: the
+	// network for the TUI joins the proxy after its start.
+	Never func() []netip.Addr
 	// Audit records each connection's destination, let through or blocked.
 	Audit *audit.Log
 }
@@ -522,7 +523,10 @@ func (g *Gateway) never(a netip.Addr) bool {
 	if never(a) {
 		return true
 	}
-	for _, n := range g.cfg.Never {
+	if g.cfg.Never == nil {
+		return false
+	}
+	for _, n := range g.cfg.Never() {
 		if n.Unmap() == a.Unmap() {
 			return true
 		}

@@ -22,7 +22,7 @@ func Stop(ctx context.Context, workspace string, d Deps) (bool, error) {
 		return false, nil
 	}
 	if err == nil {
-		out, err = dc.compose(ctx, nil, "down", "-t", "10")
+		out, err = dc.takeDown(ctx, "-t", "10")
 	}
 	if err != nil {
 		return false, d.dockerSaid("stopping the sandbox", out, err)
@@ -80,7 +80,7 @@ func Reset(ctx context.Context, workspace, stateDir string, d Deps) error {
 		return err
 	}
 	dc := docker{run: d.Run, project: projectOf(workspace)}
-	if out, err := dc.compose(ctx, nil, "down", "-v", "-t", "5"); err != nil {
+	if out, err := dc.takeDown(ctx, "-v", "-t", "5"); err != nil {
 		return d.dockerSaid("removing the sandbox", out, err)
 	}
 	// The image the launcher built is named after the state's container ID.

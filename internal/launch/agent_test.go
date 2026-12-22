@@ -156,6 +156,9 @@ func TestLaunchClaude(t *testing.T) {
 	if fi, _ := os.Stat(filepath.Join(state, linkFile)); fi.Mode().Perm() != 0o600 {
 		t.Errorf("the link's file is %v", fi.Mode())
 	}
+	if strings.Contains(strings.Join(docker.cmds, "\n"), "network create") {
+		t.Error("an editor's sandbox has a network for the TUI")
+	}
 	if _, err := os.Stat(filepath.Join(state, uiPasswordFile)); err == nil {
 		t.Error("a TUI password was written")
 	}
@@ -183,8 +186,8 @@ func TestLaunchClaude(t *testing.T) {
 	}
 	// An agent that doesn't answer stops the launch.
 	cfg.HostPort = fakeEditorPort(t, t.TempDir())
-	if _, err := Launch(context.Background(), cfg, d); err == nil || !strings.Contains(err.Error(), "Claude Code in it doesn't answer: ") || !strings.Contains(docker.cmds[len(docker.cmds)-1], " down -t 5") {
-		t.Fatalf("an agent that doesn't answer: %v; %s", err, docker.cmds[len(docker.cmds)-1])
+	if _, err := Launch(context.Background(), cfg, d); err == nil || !strings.Contains(err.Error(), "Claude Code in it doesn't answer: ") || !strings.Contains(strings.Join(docker.cmds, "\n"), " down -t 5") {
+		t.Fatalf("an agent that doesn't answer: %v; %s", err, strings.Join(docker.cmds, "\n"))
 	}
 
 	// OpenCode again: its own image, its TUI's password, and no link.

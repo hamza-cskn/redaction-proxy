@@ -71,8 +71,8 @@ type Config struct {
 	OrigDst func(net.Conn) (netip.AddrPort, error)                       // SO_ORIGINAL_DST in the container
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error) // real DNS, not the sinkhole
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
-	Never   []netip.Addr // addresses never dialed: the proxy's own, its gateway
-	CAPath  string       // the proxy CA, encrypted with a key derived from StoreKey (§12)
+	Never   func() []netip.Addr // addresses never dialed: the proxy's own, its gateway
+	CAPath  string              // the proxy CA, encrypted with a key derived from StoreKey (§12)
 	// CACertOut, if set, receives the CA certificate (PEM) for the agent
 	// container's trust stores.
 	CACertOut     string

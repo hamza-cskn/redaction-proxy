@@ -335,6 +335,9 @@ func (f *fakeDocker) run(_ context.Context, _ io.Reader, _ []string, name string
 	if slices.Contains(args, "selftest") {
 		return []byte(`{"check":"dns-synthetic","ok":true,"required":true}`), nil
 	}
+	if strings.HasSuffix(name+" "+strings.Join(args, " "), " ps -q proxy") { // asked once it is up
+		return []byte("0123456789ab\n"), nil
+	}
 	return nil, nil
 }
 

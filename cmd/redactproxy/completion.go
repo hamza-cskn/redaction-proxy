@@ -31,7 +31,7 @@ var completionFlags = map[string]string{
 	"version":    "",
 	"doctor":     "-workspace -state-dir",
 	"audit":      "-n -verify -state-dir",
-	"tui":        "-workspace -state-dir",
+	"tui":        "-workspace -state-dir -host",
 	"selftest":   "-allowed-url -bridge",
 	"firewall":   "-service -port -dns-port -gateway-port -host-port",
 	"routes":     "-proxy",

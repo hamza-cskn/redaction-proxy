@@ -440,7 +440,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		}
 		cfg.Dial = dialer.DialContext
-		cfg.Never = ownAddrs(os.ReadFile)
+		cfg.Never = func() []netip.Addr { return ownAddrs(os.ReadFile) }
 		cfg.OrigDst = netutil.OriginalDst
 		cfg.CAPath, cfg.CACertOut = *caFile, *caCertOut
 		self, err := os.Executable()

@@ -143,11 +143,13 @@ func ReadLink(workspace, stateDir string) (Link, error) {
 
 // UI is what "redactproxy tui" needs of a project's sandbox: the port of
 // its UI face, the TUI's password, and the sandbox's base image, whose
-// OpenCode the TUI must match.
+// OpenCode the TUI runs or must match.
 type UI struct {
 	Port     int
 	Password string
 	Base     string
+	Project  string
+	StateDir string
 }
 
 // ReadUI reads what the project's last launch kept for the TUI.
@@ -171,7 +173,8 @@ func ReadUI(workspace, stateDir string) (UI, error) {
 	if err != nil {
 		return UI{}, err
 	}
-	return UI{Port: cmp.Or(s.HostPort, 7100), Password: strings.TrimSpace(string(b)), Base: cmp.Or(s.SandboxBase, agents["opencode"].base)}, nil
+	return UI{Port: cmp.Or(s.HostPort, 7100), Password: strings.TrimSpace(string(b)), Base: cmp.Or(s.SandboxBase, agents["opencode"].base),
+		Project: projectOf(workspace), StateDir: stateDir}, nil
 }
 
 // announces checks that the agent answers an editor: one initialize, the
