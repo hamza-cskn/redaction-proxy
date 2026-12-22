@@ -72,7 +72,7 @@ Most of the time the first terminal is quiet. These are the moments it isn't:
 |---|---|
 | The agent wants a site that isn't allowed. Only package registries are at first, so `github.com` is blocked too. | `allow github.com` |
 | A secret is about to go to a host the proxy doesn't know it belongs to. | `approve 0` or `deny 0` |
-| The proxy hid something that is no secret. | `show 4` to look at it, then `fp 4` to stop hiding it |
+| The proxy hid something that is no secret. | `show 4` to look at it, then `fp 4` to stop hiding it. An address or host name in a file has no number: `fp 198.19.136.180`, with what the sandbox shows in its place |
 
 `list` shows everything that is waiting.
 

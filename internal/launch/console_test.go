@@ -3,6 +3,7 @@ package launch
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 // An alarm's line says what happened, what kind of value it is, where it
@@ -190,6 +192,53 @@ func TestCommandShowAndFP(t *testing.T) {
 	}
 	if got := c.r.Command("fp " + alias); !strings.Contains(got, "no longer treated as a secret") || !c.st.Exempted("Ada.Lovelace@acme-tools.io") {
 		t.Errorf("fp by stand-in: %q", got)
+	}
+}
+
+// A replaced address or host name raises no event, so it has no number: what
+// the user sees in its place names it, whatever kind of stand-in that is.
+func TestCommandByStandin(t *testing.T) {
+	for _, c := range []struct {
+		name, value string
+		typ         marker.Type
+	}{
+		{"a version taken for an address", "8.1.4.1", marker.IP}, // codetriage/codetriage: gem "rails"
+		{"an IPv6 address", "2a02:8071:9::5", marker.IP},
+		{"a network", "10.4.0.0/16", marker.IP},
+		{"a large network", "11.0.0.0/8", marker.IP},
+		{"an interface's address", "10.4.7.1/16", marker.IP},
+		{"a host name", "billing-db.corp.internal", marker.Hostname},
+		{"an e-mail address", "Ada.Lovelace@acme-tools.io", marker.Email},
+		{"a JSON Web Token", testkit.JWT(`{"alg":"HS256"}`, `{"sub":"1"}`, "signature-of-32-bytes-0123456789"), marker.JWT},
+		{"a Laravel key", "base64:" + base64.StdEncoding.EncodeToString([]byte(testkit.Entropy(32, 91))), marker.Token},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newConsoleRig(t)
+			id := rig.register(t, c.value, c.typ, store.Origin{Source: store.SourceFile, Ref: "settings.yml", Rule: "r"})
+			alias, ok := standin.For(rig.st, id, c.typ, c.value, func(payload string) (string, bool) { return payload, true })
+			if !ok {
+				t.Fatal("no stand-in")
+			}
+			if got := rig.r.Command("show " + alias); !strings.HasSuffix(got, ":\n"+c.value) {
+				t.Errorf("show %s: %q", alias, got)
+			}
+			// A piece of it, or it inside something else, names nothing.
+			for _, other := range []string{alias[:len(alias)-1], "x" + alias} {
+				if got := rig.r.Command("fp " + other); !strings.Contains(got, "no value") || rig.st.Exempted(c.value) {
+					t.Errorf("fp %s: %q", other, got)
+				}
+			}
+			if got := rig.r.Command("fp " + alias); !strings.Contains(got, "no longer treated as a secret") || !rig.st.Exempted(c.value) {
+				t.Errorf("fp %s: %q", alias, got)
+			}
+		})
+	}
+	// What the user declared stays a secret by this name too.
+	rig := newConsoleRig(t)
+	id := rig.register(t, "declared-by-hand-1", marker.Hostname, store.Origin{Source: store.SourceFile, Ref: "declared"})
+	alias, _ := standin.For(rig.st, id, marker.Hostname, "declared-by-hand-1", nil)
+	if got := rig.r.Command("fp " + alias); !strings.Contains(got, "-declared-file") || rig.st.Exempted("declared-by-hand-1") {
+		t.Errorf("fp on a declared value by its stand-in: %q", got)
 	}
 }
 

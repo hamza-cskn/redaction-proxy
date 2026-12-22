@@ -159,7 +159,8 @@ The terminal `launch` runs in. It is quiet until something needs you:
   a stand-in, as the sandbox's files and the agent show it (`show
   e3fa9c01b2d47@redacted.example.com`); a marker's ID will do. A value over
   8 KiB isn't kept: `show` says where it was found.
-- **`fp N`** (or `fp MARKER`) says the value is no secret, for good: it
+- **`fp N`** (or `fp MARKER`, or the stand-in: `fp 198.19.136.180`) says
+  the value is no secret, for good: it
   leaves the dictionary, is not hidden again, from the sandbox and the
   model either, and its markers stay as they are. It works on anything a
   detector or `discover` found, a short password from `.env` too, and on a

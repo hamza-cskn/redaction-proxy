@@ -494,8 +494,9 @@ func (r *Running) console(method, path string) (*http.Response, error) {
 	return http.DefaultClient.Do(req)
 }
 
-// Commands is the console's help line.
-const Commands = "commands: list, approve N, deny N, show N, fp N, allow HOST[:PORT], resume (Ctrl-C stops the sandbox)"
+// Commands is the console's help line. What was replaced without an event
+// has no number: an address in a settings file.
+const Commands = "commands: list, approve N, deny N, show N, fp N (or show and fp with what stands in a value's place), allow HOST[:PORT], resume (Ctrl-C stops the sandbox)"
 
 // Command runs one console command the user typed. It returns what to
 // print.
