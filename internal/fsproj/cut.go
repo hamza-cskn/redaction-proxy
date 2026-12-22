@@ -146,19 +146,28 @@ func (p *Projector) shows(e *entry, proj, real string) bool {
 // real file again. Not while that text may be yet to come: a shell empties a
 // file before the command that fills it runs (git show HEAD:f > f).
 func (p *Projector) refused(e *entry, p1 []byte, pfi fs.FileInfo) error {
+	if p.waits(e, pfi) {
+		return nil
+	}
+	return p.conflict(e, p1, "a change that would drop or show text the sandbox can't see was not taken: the sandbox's version is in the state directory")
+}
+
+// waits reports whether the sandbox may still be writing e, and has it looked
+// at again if so.
+func (p *Projector) waits(e *entry, pfi fs.FileInfo) bool {
 	k := keyOf(pfi)
 	k.racy = false
 	if k != e.waitKey {
 		e.waitKey, e.waitFrom = k, time.Now() // not the file's time: the sandbox sets that
 	}
-	if left := p.quiet - time.Since(e.waitFrom); left > 0 {
+	left := p.quiet - time.Since(e.waitFrom)
+	if left > 0 {
 		time.AfterFunc(left, func() {
 			select {
 			case p.due <- struct{}{}:
 			default:
 			}
 		})
-		return nil
 	}
-	return p.conflict(e, p1, "a change that would drop or show text the sandbox can't see was not taken: the sandbox's version is in the state directory")
+	return left > 0
 }

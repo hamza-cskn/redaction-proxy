@@ -85,6 +85,15 @@ type Projector struct {
 	quiet   time.Duration // how long a change that can't be taken is left alone (refused)
 	said    time.Time     // when step last said how far it is
 	due     chan struct{} // that time is over for one
+	// waiting has the new files of the sandbox's that may not be finished, by
+	// projected path (stays).
+	waiting map[string]*entry
+	// coverOwner is what covers begin with, and whose they are: of all values
+	// in the store at its version coversAt (covers).
+	coverOwner map[string]store.Entry
+	coversAt   uint64
+	// The covers that stand after some bytes, and before some (piece).
+	coversAfter, coversBefore map[uint64]map[string]bool
 	// Withheld lists the real paths that were not projected and why.
 	Withheld map[string]string
 }
@@ -169,7 +178,8 @@ func New(cfg Config) (*Projector, error) {
 	}
 	return &Projector{cfg: cfg, real: real, proj: proj, byReal: map[string]*entry{}, byProj: map[string]*entry{},
 		local: map[string]bool{}, held: map[string]bool{}, deleted: map[string]map[string]string{},
-		quiet: racyWindow, due: make(chan struct{}, 1), Withheld: map[string]string{}}, nil
+		quiet: racyWindow, due: make(chan struct{}, 1), waiting: map[string]*entry{}, coverOwner: map[string]store.Entry{},
+		coversAfter: map[uint64]map[string]bool{}, coversBefore: map[uint64]map[string]bool{}, Withheld: map[string]string{}}, nil
 }
 
 // Close releases both trees.
@@ -571,11 +581,21 @@ func (p *Projector) project(real string, info fileInfo) error {
 		}
 		if !isText(r0) {
 			e.seen = p.cfg.Store.Version()
-			if hit := p.cfg.Engine.ScanKnown(r0); hit != nil {
+			var ents []store.Entry
+			if p0, ents = p.cover(r0); p0 == nil {
 				p.Withheld[real] = "binary file holding a known value"
 				return nil
 			}
-			e.kind, p0 = kindBinary, r0
+			for _, ent := range ents {
+				e.holders[ent.ID] = true
+				if identifier(ent.Type) {
+					p.held[ent.ID] = true
+				}
+			}
+			if len(ents) > 0 {
+				p.cfg.Log.Info("projected with the addresses in it covered", "path", p.shown(real), "addresses", len(ents))
+			}
+			e.kind = kindBinary
 			break
 		}
 		bs := p.newBindings(real, string(r0))
@@ -651,13 +671,13 @@ func (p *Projector) standins(e *entry) ([]byte, error) {
 	return []byte(s), err
 }
 
-// unstandin returns b, a file the sandbox wrote, with the stand-ins in it
-// as the markers of the values they stand for.
+// unstandin returns b, a file the sandbox wrote, with the stand-ins and the
+// covers in it as the markers of the values they stand for.
 func (p *Projector) unstandin(b []byte) []byte {
 	if !isText(b) {
 		return b
 	}
-	return []byte(scrub.StandinMarkers(p.cfg.Store, string(b)))
+	return []byte(scrub.StandinMarkers(p.cfg.Store, p.coverMarkers(string(b))))
 }
 
 // writeProj writes e's projected content and records its stat.
@@ -804,6 +824,13 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 				Detail: "the write was not taken to the real disk"})
 			e.pKey = keyOf(pfi) // not retried until it changes again
 			return nil
+		}
+		real, ok := p.uncover(e, p1)
+		if !ok {
+			return p.stays(e, p1, pfi)
+		}
+		if m.real = string(real); m.real != m.proj {
+			e.kind = kindBinary
 		}
 	default:
 		m, whole = p.merge(e, string(p1), written)
@@ -1178,6 +1205,10 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 		}
 		e := &entry{real: real, proj: f, kind: kindText, mode: pfi.Mode().Perm(), secret: scrub.SecretFile(real),
 			holders: map[string]bool{}, written: map[string]map[string]bool{}, cuts: p.deleted[f]}
+		if w := p.waiting[f]; w != nil {
+			e.waitKey, e.waitFrom = w.waitKey, w.waitFrom
+			delete(p.waiting, f)
+		}
 		p.byReal[real], p.byProj[f] = e, e
 		p1 := p.unstandin(mustRead(p.proj, f))
 		err = p.writeBack(e, p1, pfi)
@@ -1190,7 +1221,11 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 		}
 		if e.r0 == nil { // refused: try again when it changes
 			delete(p.byReal, real)
-			p.local[f] = true
+			if p.waiting[f] != nil {
+				delete(p.byProj, f)
+			} else {
+				p.local[f] = true
+			}
 		}
 	}
 	return nil

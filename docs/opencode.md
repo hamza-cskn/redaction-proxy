@@ -589,6 +589,20 @@ completes the subcommands, their flags and the proxy's own flags.
       `README.md` as well. A file that still has a value found after it was
       projected when the files were gone through 16 times stays out; the
       log names it, and the next launch, which knows the value, has it.
+    - **An address in a catalogue or a font is covered**, and the file goes
+      in. A gettext catalogue (`.mo`) and a font (`.ttf`, `.otf`, `.eot`)
+      mostly hold a known value because their translator or designer is named
+      in them, and without the file the app has lost a language or its build
+      stops. So an e-mail address, a phone number, an IP address or a host
+      name of 14 bytes or more is written over there with as many bytes,
+      `redacted` and letters of its own; nothing else in the file changes.
+      The log names the file. It stays out as before if it holds a known
+      password, token or key, an address outside its texts (a font's: its
+      table of names) or in another form, if the font is signed, or if the
+      catalogue would no longer be in order. A secret that stands in no text
+      of the workspace isn't known, and shows in it as in any binary file.
+      Pictures, PDFs and programs stay out: they may hold the address a second
+      time, packed.
   - **Dependency and cache directories are skipped, git or not:**
     `node_modules`, `bower_components`, `.npm`, `.pnpm-store`, `.yarn`,
     `.cache`, `.parcel-cache`, `.turbo`, `.next`, `.nuxt`, `.svelte-kit`,
@@ -614,6 +628,21 @@ completes the subcommands, their flags and the proxy's own flags.
     becomes its value only in a file that holds that value; a credential's
     marker written elsewhere stays a marker. In a JSON document the value
     gets the escapes of the string it is put in.
+  - **A binary file with a covered address** gets it back in its place, byte
+    for byte: the file changed elsewhere, a copy, a program it was built
+    into. A text the sandbox read from it gets the address like any other.
+    Where that can't be, the file stays in the sandbox and you are told: an
+    archive with it (`.zip`, `.tar`), whose checksums would be wrong, a file
+    that was cut inside the cover or has a letter of it changed, a copy in a
+    directory that doesn't hold the address, and a covered catalogue that was
+    compiled anew from its `.po` file, whose stand-in is longer than the
+    address. Compile that one outside, and a new one too: where none was, the
+    catalogue goes to the real disk with the stand-in in it. What a program
+    packed can't be seen: in an archive the address stays covered, as a marker
+    in a text file there stays a marker. A piece of a cover is known by its
+    first fourteen letters, or by the eight bytes before or behind it. In a
+    file cut closer on both sides it stays, and in a text, as a piece of a
+    marker does.
   - **Text the store doesn't hold** (a value over 8 KiB, base64 in lines
     over 16 KiB, a value with `__redacted_` in it) shows as a cut,
     `__redacted_cut__<12 hex>__`. A value over 8 KiB is hidden wherever it
