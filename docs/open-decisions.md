@@ -188,7 +188,7 @@ Onaylanan satır yukarıdaki listeye geçer, geri alınanınki silinir.
 
 ## 11. Hazır imaj yayınlamak
 
-**Şu an:** Kullanıcı `make images` ile proxy ve sandbox imajını kendi derliyor. Yayın için ayrı bir onay gerekiyor (D6), verilmedi.
+**Şu an:** Kullanıcı `make images` ile proxy ve sandbox imajını kendi derliyor. Yayın için ayrı bir onay gerekiyor (D6), verilmedi. B için gereken dosyalar hazır, hiçbiri yayınlanmadı: [releasing.md](releasing.md).
 
 **Sorun:** Kurulum "hızlı" değil: Go ve Docker build gerekiyor, sandbox imajı helm, gh ve AWS CLI'ı indiriyor.
 
