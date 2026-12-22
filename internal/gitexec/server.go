@@ -227,6 +227,27 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 			return s.reply(req, output{}, se, []byte(reply.Stdout), []byte(reply.Stderr), reply.Code)
 		}
 	}
+	fetched := ""
+	if sub == "pull" && s.cfg.Sync != nil {
+		rest, stderr, err := s.fetchFirst(ctx, dir, req)
+		if err != nil {
+			return s.reply(req, output{}, se, nil, stderr, 1) // as git's pull ends then
+		}
+		req, fetched = rest, string(stderr)
+		// What the sandbox wrote meanwhile is on the disk before git writes there.
+		if err := s.cfg.Sync(ctx); err != nil {
+			return failed("git not run: the workspace was not synced", err)
+		}
+		if s.cfg.Barred != nil {
+			if err := s.cfg.Barred(); err != nil {
+				return refuse(err)
+			}
+		}
+		// What is left is a command like the others.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	o := s.outputOf(ctx, dir, req)
 	cmd := s.command(ctx, dir, o.args)
 	if sub == "clone" {
@@ -248,6 +269,14 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 		defer done()
 		run = onFiles
 	}
+	if sub == "fetch" || sub == "pull" {
+		alone := run
+		run = func() error {
+			err := alone()
+			s.ownAddresses(ctx, s.repoOf(dir))
+			return err
+		}
+	}
 	if s.cfg.WhileGit != nil && slices.Contains(writing, sub) {
 		inside := run
 		run = func() error { return s.whileGit(ctx, dir, req, inside) }
@@ -264,7 +293,7 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	if stdout.over || stderr.over {
 		return refuse(fmt.Errorf("the output is larger than %d MiB; narrow the command", maxOutput>>20))
 	}
-	return s.reply(req, o, se, stdout.Bytes(), stderr.Bytes(), code)
+	return s.reply(req, o, se, stdout.Bytes(), []byte(fetched+newLines(stderr.String(), fetched)), code)
 }
 
 // reply is git's output for the sandbox: redacted, and with the remotes'

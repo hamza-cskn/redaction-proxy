@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -311,13 +312,90 @@ func (s *Server) lookup(path string) (*session, int, string, bool) {
 
 // plain gives git's output the remotes' own URLs back.
 func (se *session) plain(s *Server, out []byte) []byte {
+	return se.named(s, out, func(t target) string { return t.url })
+}
+
+// named has what name says of a remote wherever text has this server's endpoint
+// for it.
+func (se *session) named(s *Server, text []byte, name func(t target) string) []byte {
 	for i := len(se.targets) - 1; i >= 0; i-- { // "…/10" before "…/1"
-		t := se.targets[i]
 		for _, local := range []string{se.local("http", s.remotes.http.Addr().String(), i), se.local("git", s.remotes.git.Addr().String(), i)} {
-			out = bytes.ReplaceAll(out, []byte(local), []byte(t.url))
+			text = bytes.ReplaceAll(text, []byte(local), []byte(name(se.targets[i])))
 		}
 	}
-	return out
+	return text
+}
+
+// address is the remote's URL as git writes it into a repository: without the
+// user and the password, and without ".git".
+func (t target) address() string {
+	scheme, rest, ok := strings.Cut(t.url, "://")
+	if !ok {
+		scheme, rest = "", t.url // host:path
+	}
+	host, path, slash := strings.Cut(rest, "/")
+	host = host[strings.LastIndexByte(host, '@')+1:]
+	if ok {
+		host = scheme + "://" + host
+	}
+	if slash {
+		host += "/" + path
+	}
+	return strings.TrimSuffix(strings.TrimRight(host, "/"), ".git")
+}
+
+// ownAddresses corrects what git wrote into the repository at root about where
+// it fetched from: the remote's address in place of this server's endpoint. From
+// FETCH_HEAD a merge takes it into its message, which the next push publishes.
+func (s *Server) ownAddresses(ctx context.Context, root string) {
+	se := sessionOf(ctx)
+	if se == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx) // git wrote until then
+	own := func(text []byte) []byte { return se.named(s, text, target.address) }
+	for _, file := range []string{"FETCH_HEAD", "MERGE_MSG"} {
+		path := filepath.Join(root, ".git", file)
+		b, err := os.ReadFile(path)
+		if now := own(b); err == nil && !bytes.Equal(b, now) {
+			err = os.WriteFile(path, now, 0o644)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.cfg.Log.Error("git notes where it fetched from by an address of the proxy's", "err", err)
+		}
+	}
+	if err := s.reword(ctx, root, own); err != nil {
+		s.cfg.Log.Error("a merge names an address of the proxy's", "err", err)
+	}
+}
+
+// reword makes the commit at HEAD again if own changes its text, and leaves no
+// trace of the first one in the reflogs.
+func (s *Server) reword(ctx context.Context, root string, own func([]byte) []byte) error {
+	git := func(in []byte, args ...string) (string, error) {
+		cmd := s.command(ctx, root, args)
+		cmd.Stdin = bytes.NewReader(in)
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	was, err := git(nil, "cat-file", "commit", "HEAD")
+	now := own([]byte(was))
+	if err != nil || string(now) == was {
+		return nil // no commit yet, or none of these
+	}
+	id, err := git(now, "hash-object", "-t", "commit", "-w", "--stdin")
+	if err != nil {
+		return err
+	}
+	why, _ := git(nil, "log", "-g", "-1", "--format=%gs", "HEAD", "--")
+	if _, err := git(nil, "update-ref", "-m", strings.TrimSpace(why), "HEAD", strings.TrimSpace(id)); err != nil {
+		return err
+	}
+	branch, _ := git(nil, "symbolic-ref", "-q", "HEAD")
+	for _, ref := range append(strings.Fields(branch), "HEAD") {
+		git(nil, "reflog", "delete", "--rewrite", ref+"@{1}")
+	}
+	return nil
 }
 
 // credentials are what may be sent to the target's host: the ones of the
@@ -590,6 +668,57 @@ func (s *Server) remote(req Request, se *session, held *pin) error {
 		return fmt.Errorf("%q is not a remote this repository had when the sandbox started; only those are reached, by name", req.Paths[0])
 	}
 	return nil
+}
+
+// fetchOpts are the options of a pull that are its fetch's too.
+var fetchOpts = []string{"--prune", "-p", "--tags", "--no-tags", "-q", "--quiet"}
+
+// fetchFirst fetches what a pull is to bring, which takes as long as the
+// network does. The projection goes on meanwhile: it waits only while git
+// changes the workspace's files (WhileGit), for rest, the pull that is left.
+// That asks the remote once more and finds that it has everything. An error is
+// git's: stderr says why.
+func (s *Server) fetchFirst(ctx context.Context, dir string, req Request) (rest Request, stderr []byte, err error) {
+	fetch := []string{"fetch"}
+	rest = Request{Dir: req.Dir, Opts: req.Opts, Paths: req.Paths}
+	for i, a := range req.Args {
+		switch {
+		case a == "--unshallow":
+			fetch = append(fetch, a)
+			continue // git refuses it where all the commits are
+		case a == "--depth":
+			fetch = append(fetch, a, req.Args[i+1])
+		case slices.Contains(fetchOpts, a) || strings.HasPrefix(a, "--depth="):
+			fetch = append(fetch, a)
+		}
+		rest.Args = append(rest.Args, a)
+	}
+	fetch = append(fetch, "--")
+	for i, p := range req.Paths {
+		if i > 0 {
+			// Into which branch is the pull's business: a fetch doesn't write
+			// the one that is checked out.
+			p, _, _ = strings.Cut(p, ":")
+		}
+		fetch = append(fetch, p)
+	}
+	cmd := s.command(ctx, dir, fetch)
+	var out capped
+	cmd.Stderr = &out
+	err = cmd.Run()
+	return rest, out.Bytes(), err
+}
+
+// newLines are those of text that said doesn't have.
+func newLines(text, said string) string {
+	had := slices.Collect(strings.Lines(said))
+	var b strings.Builder
+	for l := range strings.Lines(text) {
+		if !slices.Contains(had, l) {
+			b.WriteString(l)
+		}
+	}
+	return b.String()
 }
 
 // cloneInto checks where a clone would write: inside the workspace, and

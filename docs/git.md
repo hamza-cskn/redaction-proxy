@@ -17,7 +17,8 @@ two in step before and after each command:
   wherever git puts the line, also where no rule would find it: a merge or a
   revert can bring it into a file of another name (see "A known value in
   clear" in [opencode.md](opencode.md)). While such a command runs, nothing
-  else is projected: with a `pull`, for as long as the network takes.
+  else is projected. A `pull` fetches before that, and files flow until
+  everything is there.
 
 So `git log -p -- .env` shows markers, the same ones the file shows, and a
 commit made in the sandbox is an ordinary commit on the host, by the host's
@@ -81,7 +82,9 @@ makes the connection.
   or because a `.gitattributes` calls it so. A tag on a file or a directory
   instead of a commit is refused, since no commit shows what it adds.
 - **A pull** writes the working tree on the real side; what it brought
-  reaches the sandbox redacted.
+  reaches the sandbox redacted. A merge names the remote in its message as
+  your own git does (`Merge branch 'main' of github.com:you/app`), without
+  a user or a password that stands in its URL.
 - **`git clone <url> [dir]`** inside the workspace runs in the proxy with
   the same checks (https or ssh, host in `allow`, the bound token or the
   proxy's key). The files arrive redacted; the clone's `.git` stays on the

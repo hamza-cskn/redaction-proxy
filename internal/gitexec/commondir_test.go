@@ -237,6 +237,8 @@ func TestReadingLeavesTheRepositoryAlone(t *testing.T) {
 // Two sandboxes of one repository at the same time.
 func TestTwoSandboxesOfARepository(t *testing.T) {
 	const own = "*.txt eol=lf\n"
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
 	one := newProjected(t, map[string]string{"a.txt": "a\n"}, func(p *projected) {
 		p.write(p.real, ".git/info/attributes", own)
 		p.host("branch", "side")
@@ -261,7 +263,7 @@ func TestTwoSandboxesOfARepository(t *testing.T) {
 	if got := one.read(one.real, ".git/info/attributes"); got != own {
 		t.Errorf("the user's attributes: %q", got)
 	}
-	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "redactproxy-git-*")); len(left) > 0 {
+	if left, _ := filepath.Glob(filepath.Join(tmp, "redactproxy-git-*")); len(left) > 0 {
 		t.Errorf("left behind: %q", left)
 	}
 }

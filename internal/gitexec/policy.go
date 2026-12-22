@@ -190,6 +190,13 @@ func remoteName(_, rest []string) error {
 	if len(rest) > 0 && !plainRemote.MatchString(rest[0]) {
 		return fmt.Errorf("the remote is given by its name (origin): one the repository had when the sandbox started")
 	}
+	for _, ref := range rest {
+		// Behind "--" too: git's pull hands its arguments to a fetch without
+		// that, which would take this for an option.
+		if strings.HasPrefix(ref, "-") {
+			return fmt.Errorf("%q is no branch and no tag", ref)
+		}
+	}
 	return nil
 }
 
