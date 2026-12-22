@@ -283,7 +283,11 @@ const (
 )
 
 // rigSecret, when set, is the server's password in place of a random one.
-var rigSecret string
+// With rigWord it is matched only where it was found.
+var (
+	rigSecret string
+	rigWord   bool
+)
 
 // listedWord has the rigs made in f use a word of detect's list as the
 // server's password: one that is matched nowhere but where it was found.
@@ -307,7 +311,7 @@ func newRig(t *testing.T, serverTLS int) *rig {
 	if r.st, err = store.Open(filepath.Join(dir, "store.bin"), key, "rp-test"); err != nil {
 		t.Fatal(err)
 	}
-	if r.marker, err = r.st.Register(r.secret, marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env"}); err != nil {
+	if r.marker, err = r.st.Register(r.secret, marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Unmatched: rigWord}); err != nil {
 		t.Fatal(err)
 	}
 	r.id = marker.FindAll(r.marker)[0].ID
@@ -901,6 +905,39 @@ func TestHTTPSToTheSameHost(t *testing.T) {
 	}
 }
 
+// A plain word that only its key's name makes a password is in ordinary
+// replies too, and those go on. As a whole reply, and quoted in the error of an
+// old server, it is the password.
+func TestPlainWordInAReply(t *testing.T) {
+	word := testkit.Word(77)
+	rig := func(old string) (*rig, *client) {
+		rigSecret, rigWord = word, true
+		defer func() { rigSecret, rigWord = "", false }()
+		r := newRig(t, noTLS)
+		r.srv.set(func(k *conf) { k.old = old })
+		return r, r.dial(false)
+	}
+	r, cl := rig("")
+	if got := cl.do("AUTH", r.marker); got != "+OK" {
+		t.Fatalf("AUTH: %q", got)
+	}
+	for _, text := range []string{word + ":session:1", "a day of " + word, word + "s"} {
+		if got := cl.do("ECHO", text); got != text || len(r.alarms()) != 0 {
+			t.Fatalf("an ordinary reply: %q, alarms %v", got, r.alarms())
+		}
+	}
+	cl.send(cmd("CONFIG", "GET", "requirepass"))
+	if got, _ := io.ReadAll(cl); strings.Contains(string(got), word) || len(r.alarms()) != 1 {
+		t.Fatalf("the password: %q, alarms %v", got, r.alarms())
+	}
+	r.secret = testkit.Entropy(24, 91) // the rig looks for it at the end, and the word was in ordinary replies
+	r, cl = rig("quoting")
+	cl.send(cmd("HELLO", "3", "AUTH", "default", r.marker))
+	if got, _ := io.ReadAll(cl); strings.Contains(string(got), word) || len(r.alarms()) != 1 {
+		t.Fatalf("an error: %q, alarms %v", got, r.alarms())
+	}
+}
+
 // The password the proxy put in does not come back: a reply that holds it
 // closes the connection before a byte of it reaches the client, wherever
 // the server's writes are cut.
@@ -969,9 +1006,9 @@ func TestWatchAtEveryCut(t *testing.T) {
 	watch := func(stream string, cuts ...int) (string, bool) {
 		cl, up := &conn{}, &conn{}
 		s := &session{Conn: cl, up: up, f: f, host: "db.test"}
-		s.watch(dblogin.Password{Value: one, Secret: true, ID: "1"})
-		s.watch(dblogin.Password{Value: two, Secret: true, ID: "2"})
-		s.watch(dblogin.Password{Value: one, Secret: true, ID: "1"})
+		s.watch(dblogin.Password{Value: one, Secret: true, ID: "1"}, one)
+		s.watch(dblogin.Password{Value: two, Secret: true, ID: "2"}, two)
+		s.watch(dblogin.Password{Value: one, Secret: true, ID: "1"}, one)
 		at := 0
 		for _, cut := range append(cuts, len(stream)) {
 			if _, err := s.Write([]byte(stream[at:cut])); err != nil {

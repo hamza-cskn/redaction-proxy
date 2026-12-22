@@ -82,7 +82,7 @@ func (h *handler) scanArchive(ctx context.Context, buf []byte) error {
 					return err
 				}
 			}
-			s, cur = h.e.cfg.Engine.NewKnownScanner(), c.Member
+			s, cur = h.engine().NewKnownScanner(), c.Member
 		}
 		return found(s.Write(c.Data))
 	})

@@ -9,6 +9,7 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 )
 
 // Values resolved from base64 markers go back into the response of the
@@ -21,6 +22,39 @@ import (
 
 // resolvedValue is a value put back for this request, and its marker.
 type resolvedValue struct{ value, marker string }
+
+// sent notes that the host gets e's value in place of its marker, text[s:end].
+// It can answer with it, and one that is matched only where a rule finds it (a
+// plain word), or not beside a letter, would show there: so it is matched in
+// all that the host answers from now on (engine). Left alone are those of one
+// to three characters, and the words that are everybody's default passwords:
+// they say nothing, and who logs in as admin wants to read that name.
+func (h *handler) sent(e store.Entry, text string, s, end int) {
+	if detect.TooShort(e.Value) || detect.CommonWord(e.Value) {
+		return
+	}
+	for _, how := range []store.Matching{0, store.AsWord, store.AsBytes} {
+		if e.Everywhere = max(e.Everywhere, how); detect.MatchedAt(e, text, s, end) {
+			if how > 0 {
+				h.e.cfg.Store.SendTo(e.ID, h.d.Host, how)
+			}
+			return
+		}
+	}
+}
+
+// engine returns the engine that reads what the host answers.
+func (h *handler) engine() *detect.Engine {
+	e := h.e.cfg.Engine
+	if h.e.cfg.Store == nil || len(h.e.cfg.Store.SentTo(h.d.Host)) == 0 {
+		return e
+	}
+	if a, ok := h.e.answers.Load(h.d.Host); ok {
+		return a.(*detect.Engine)
+	}
+	a, _ := h.e.answers.LoadOrStore(h.d.Host, e.ForAnswers(h.d.Host))
+	return a.(*detect.Engine)
+}
 
 var b64Encodings = []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding}
 

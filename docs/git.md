@@ -13,7 +13,11 @@ two in step before and after each command:
   a commit holds real values, never a marker for a value the file held.
 - **After:** what git wrote (another branch's files, a merge, a restored
   file) is projected again, redacted like any file, secrets that only the
-  history held included.
+  history held included. A value that was hidden in a line stays hidden
+  wherever git puts the line, also where no rule would find it: a merge or a
+  revert can bring it into a file of another name (see "A known value in
+  clear" in [opencode.md](opencode.md)). While such a command runs, nothing
+  else is projected: with a `pull`, for as long as the network takes.
 
 So `git log -p -- .env` shows markers, the same ones the file shows, and a
 commit made in the sandbox is an ordinary commit on the host, by the host's
@@ -38,7 +42,9 @@ code is in `internal/gitexec`; the allowlist is `policy.go`.
 
 A conflict is resolved as on the host: git writes its conflict markers into
 the real file, the sandbox sees them (redacted), edits, and runs `git add`
-and `--continue`.
+and `--continue`. They are always in git's plain style, without the common
+version between the two sides, whatever `merge.conflictStyle` says, and a
+rebase is always done by merges (`rebase.backend`).
 
 ## Remotes
 
@@ -156,8 +162,20 @@ before a push. A remote command has ten minutes.
 - **A workspace whose `.git` is a file** (a linked worktree) has no git in
   the sandbox: the shim has no endpoint, and the sandbox's own git finds no
   repository.
-- **No formats that pad or truncate** (`%<`, `%>` in `--format`), and no
-  revisions looked up by message text (`:/text`, `rev^{/text}`).
+- **No formats that pad or truncate** (`%<`, `%>` in `--format`), wrap lines
+  (`%w(…)`) or make a file's name of a subject (`%f`, `:sanitize`): a value is
+  not recognized in what is left of it. And no revisions looked up by message
+  text (`:/text`, `rev^{/text}`).
+- **What stands around a text says nothing about it**, since the sandbox
+  chooses the format: `--format='version: %s'` makes no version of an address.
+  What git fills into a format is read alone, then all of it together (see "A
+  known value in clear" in [opencode.md](opencode.md)). The lines of a secret
+  file (`.env`) are read by the stricter rules in `diff`, `show`, `log -p` and
+  `blame` too, and what `config --get NAME` prints as `NAME=value`.
+- **Some output differs from git's own.** `--stat=WIDTH` is `--stat`, `--graph`
+  is left out beside a patch, and so is the line that git puts behind a hunk's
+  place (`@@ -1,7 +1,7 @@ func main() {`) where git cuts it off: from 77
+  characters on, and always in a merge's.
 - **Every email in git's output is redacted**, authors' included. What the
   sandbox shows in its place is not put back in git's arguments: in a commit
   message (`Co-authored-by:`) it stays, after `--author` it finds nothing.

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
@@ -235,6 +236,9 @@ func (p *Projector) uncover(e *entry, b []byte) ([]byte, bool) {
 		for _, c := range found {
 			if !e.holders[c.ent.ID] && !(identifier(c.ent.Type) && p.held[c.ent.ID]) {
 				return nil, false
+			}
+			if !detect.Matched(c.ent) {
+				return nil, false // hidden only in its place, which is another file: this one would show it
 			}
 			if &out[0] == &b[0] {
 				out = bytes.Clone(b)

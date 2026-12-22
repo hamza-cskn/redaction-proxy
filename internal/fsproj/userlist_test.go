@@ -1,6 +1,8 @@
 package fsproj
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -62,6 +64,31 @@ func TestPgBouncerUserListNamedLater(t *testing.T) {
 	r.writeReal("etc/users.txt", `"app" "`+later+`"`+"\n")
 	r.sync()
 	testkit.AssertNoLeak(t, r.readProj("etc/users.txt"), "the list no longer named", pw, later)
+}
+
+// The next run doesn't know the list any more. A word in it, that only the
+// list's name had hidden, stays hidden all the same, and one that comes later.
+func TestPgBouncerUserListNoLongerNamed(t *testing.T) {
+	word, later := testkit.Word(1), testkit.Word(2)
+	line := func(w string) string { return `"app" "` + w + `"` + "\n" }
+	for what, change := range map[string]func(ini string){
+		"another setting": func(ini string) { os.WriteFile(ini, []byte("[pgbouncer]\nauth_file = other.txt\n"), 0o644) },
+		"no settings":     func(ini string) { os.Remove(ini) },
+		"another name":    func(ini string) { os.Rename(ini, ini+".old") },
+	} {
+		t.Run(what, func(t *testing.T) {
+			r := newRig(t, false, map[string]string{"etc/pgbouncer.ini": "[pgbouncer]\nauth_file = users.txt\n", "etc/users.txt": line(word)})
+			change(filepath.Join(r.proj, "etc/pgbouncer.ini"))
+			r.sync()
+			r.sync()
+			r.writeReal("etc/users.txt", line(word)+line(later))
+			r.sync()
+			for range 2 {
+				testkit.AssertNoLeak(t, r.readProj("etc/users.txt"), "the list", word, later)
+				r.relaunch(nil)
+			}
+		})
+	}
 }
 
 // What the sandbox moves in such a list stays hidden there, as in any secret

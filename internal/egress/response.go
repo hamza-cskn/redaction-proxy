@@ -20,7 +20,7 @@ import (
 // as text or, if binary, scanned for known values.
 func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	e := h.e
-	o := store.Origin{Source: store.SourceResponse, Ref: h.d.Host}
+	o := store.Origin{Source: store.SourceResponse, Ref: h.d.Host, Chosen: h.kubeAPI() && kubeLog(resp.Request)}
 	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
 		h.refuse(w, http.StatusBadGateway, "response encoding can't be scanned")
 		return
@@ -156,7 +156,7 @@ func itoa(n int64) string {
 // session secret issued by this host: it becomes a marker bound to the host
 // (§7), so the client sends it back as a marker.
 func (h *handler) redactHeader(k, v string, o store.Origin) (string, error) {
-	eng := h.e.cfg.Engine
+	eng := h.engine()
 	if h.publicRegistry() {
 		// A public registry's headers are no secrets of the user's: its
 		// CDN's cookie (Cloudflare's __cf_bm on every npm answer), an ETag
@@ -294,7 +294,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			}
 			// Base64 that holds text (a kubeconfig in an answer) stays
 			// base64, redacted inside, so the client still decodes it.
-			res, err := e.cfg.Engine.RedactEncoded(string(buf), detect.ProfileDefault, o)
+			res, err := h.engine().RedactEncoded(string(buf), detect.ProfileDefault, o)
 			if err != nil {
 				return err
 			}
@@ -303,7 +303,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return err
 		}
 	}
-	s := e.cfg.Engine.NewTextStream(detect.ProfileDefault, o)
+	s := h.engine().NewTextStream(detect.ProfileDefault, o)
 	flusher, _ := w.(http.Flusher)
 	emit := func(t string) error {
 		if t == "" {
@@ -433,7 +433,7 @@ func (h *handler) relayKnown(w http.ResponseWriter, r io.Reader) error {
 	if len(b) > registryTextLimit {
 		return h.relayBinary(w, io.MultiReader(bytes.NewReader(b), r))
 	}
-	text, _ := h.e.cfg.Engine.MaskKnown(string(b))
+	text, _ := h.engine().MaskKnown(string(b))
 	_, err = io.WriteString(w, text)
 	return err
 }
@@ -441,7 +441,7 @@ func (h *handler) relayKnown(w http.ResponseWriter, r io.Reader) error {
 // relayBinary passes a binary body on byte for byte, holding back what could
 // be the start of a known value; a known value cuts the response off.
 func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader) error {
-	s := h.e.cfg.Engine.NewKnownScanner()
+	s := h.engine().NewKnownScanner()
 	flusher, _ := w.(http.Flusher)
 	var held []byte // scanned but not yet passed on
 	var sent int64
@@ -544,7 +544,7 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 			if err != nil {
 				return err
 			}
-			res, err := e.cfg.Engine.RedactEncoded(string(text), detect.ProfileDefault, o)
+			res, err := h.engine().RedactEncoded(string(text), detect.ProfileDefault, o)
 			if err != nil {
 				return err
 			}
@@ -573,11 +573,16 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 	}
 }
 
+// kubeLog reports whether req asks the API server for a pod's log.
+func kubeLog(req *http.Request) bool {
+	return req != nil && strings.HasPrefix(req.URL.Path, "/api/") && strings.HasSuffix(req.URL.Path, "/log")
+}
+
 // kubeLogFollow reports whether a response is a pod's log being followed
 // (kubectl logs -f), which never ends: text from the log path of the API
 // server, asked for with follow.
 func kubeLogFollow(contentType string, req *http.Request) bool {
-	if req == nil || !strings.HasPrefix(req.URL.Path, "/api/") || !strings.HasSuffix(req.URL.Path, "/log") {
+	if !kubeLog(req) {
 		return false
 	}
 	if mt, _, _ := mime.ParseMediaType(contentType); mt != "text/plain" {
@@ -683,7 +688,7 @@ func (s *lineStream) emit(cut int) (string, error) {
 			return "", err
 		}
 	}
-	res, err := s.h.e.cfg.Engine.RedactAfter(s.sent, string(text), detect.ProfileDefault, s.o)
+	res, err := s.h.engine().RedactAfter(s.sent, string(text), detect.ProfileDefault, s.o)
 	if err != nil {
 		return "", err
 	}

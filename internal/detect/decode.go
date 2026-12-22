@@ -62,7 +62,7 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 		// A marker in it is no finding, as in text (clipExempt): a value
 		// the sandbox encoded around a marker isn't redacted again.
 		inner, exempt := e.maskRegistered(string(dec))
-		fs := clipExempt(string(dec), e.scan(inner, p, depth+1, nil), exempt)
+		fs := clipExempt(string(dec), noneOpen(e.scan(inner, p, depth+1, nil)), exempt)
 		if plain := text[s:end]; strings.Contains(plain, "://") || len(dsnNetRE.FindString(plain)) > 0 {
 			// A plain URL whose password holds %XX escapes is already handled
 			// by the URL scanner, and so is a data source name whose options
@@ -78,13 +78,8 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 		if len(fs) == 0 {
 			return
 		}
-		best := fs[0]
-		for _, f := range fs[1:] {
-			if f.prio > best.prio {
-				best = f
-			}
-		}
-		out = append(out, Finding{Start: s, End: end, Type: best.Type, Rule: "decoded/" + best.Rule, prio: best.prio})
+		best := strongest(fs)
+		out = append(out, Finding{Start: s, End: end, Type: best.Type, Rule: "decoded/" + best.Rule, prio: best.prio, spared: best.spared})
 	}
 	// A block folded over lines is one value: judged joined, and one
 	// marker, or one cut when it can't be judged within the bounds of the
@@ -119,7 +114,7 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 			bl.e = bl.below[1]
 		}
 		if ok {
-			out = append(out, Finding{Start: bl.s, End: bl.e, Type: f.Type, Rule: f.Rule, prio: f.prio})
+			out = append(out, Finding{Start: bl.s, End: bl.e, Type: f.Type, Rule: f.Rule, prio: f.prio, spared: f.spared})
 		}
 		blocks = append(blocks, bl)
 	}
@@ -455,22 +450,38 @@ func (e *Engine) folded(v string, p Profile, depth int) (Finding, bool) {
 		return Finding{}, false
 	}
 	// A known value is matched in the text as it stands, lines and all.
-	fs := slices.DeleteFunc(e.scan(v, p, depth, nil), func(f Finding) bool { return strings.HasPrefix(f.Rule, "known-value") })
+	fs := slices.DeleteFunc(noneOpen(e.scan(v, p, depth, nil)), func(f Finding) bool { return strings.HasPrefix(f.Rule, "known-value") })
 	if len(fs) == 0 {
 		if p == ProfileSecretHeavy && jsonB64(v) {
 			return Finding{End: len(v), Type: marker.Token, Rule: "secret-heavy-folded", prio: 65}, true
 		}
 		return Finding{}, false
 	}
-	best, s, end := fs[0], fs[0].Start, fs[0].End
-	for _, f := range fs[1:] {
+	best := strongest(fs)
+	for _, f := range fs {
+		best.Start, best.End = min(best.Start, f.Start), max(best.End, f.End)
+	}
+	return best, true
+}
+
+// noneOpen leaves out of fs what is no value inside an encoded text either.
+func noneOpen(fs []Finding) []Finding {
+	return slices.DeleteFunc(fs, func(f Finding) bool { return f.open })
+}
+
+// strongest returns the finding of fs with the highest priority, which speaks
+// for an encoded text that holds them all. That is none in a file only when
+// all of them are (Finding.spared).
+func strongest(fs []Finding) Finding {
+	best, spared := fs[0], true
+	for _, f := range fs {
 		if f.prio > best.prio {
 			best = f
 		}
-		s, end = min(s, f.Start), max(end, f.End)
+		spared = spared && f.spared
 	}
-	best.Start, best.End = s, end
-	return best, true
+	best.spared = spared
+	return best
 }
 
 // foldedValue judges bl joined; Start and End are in bl.joined. Where nothing

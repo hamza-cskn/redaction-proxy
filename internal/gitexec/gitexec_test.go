@@ -104,6 +104,13 @@ func TestCheckRefuses(t *testing.T) {
 		"checkout HEAD -- ../x", "mv a.go ../b.go", "rm /etc/passwd", "restore --source=HEAD /abs",
 		"checkout --recurse-submodules main", "worktree add ../x",
 		"sparse-checkout set x", "read-tree HEAD", "checkout-index -a", "am x",
+		// Ways to put lines of files together that the projection would not be
+		// told of (sources.go).
+		"apply x.patch", "apply --cached x.patch", "apply -3 x.patch", "am -3 x", "checkout -m main", "checkout --conflict=diff3 a.go",
+		"switch -m main", "switch --merge main", "restore --merge a.go", "restore --conflict=diff3 a.go", "read-tree -m HEAD main",
+		"update-index --cacheinfo 100644,abc,x.go", "merge-file a b c", "merge-tree main x", "commit-tree abc", "mktree", "rerere",
+		"format-patch -1", "unpack-file abc", "stash store abc", "merge -s ours main", "merge --autostash main",
+		"cherry-pick --strategy=ours abc", "rebase --strategy=ours main", "rebase --apply main", "replace --edit abc",
 		// Searches by a pattern of the agent's: they tell what a hidden
 		// value is.
 		"grep AKIA", "grep -c ^AKIA1 -- .env", "log -S secret", "log -Gsecret", "log --grep=x", "log -L /x/,+1:a.go",

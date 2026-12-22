@@ -1,11 +1,15 @@
 package fsproj
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -251,14 +255,35 @@ func TestDrawingTheSandboxWrites(t *testing.T) {
 	testkit.Check(t, testkit.FalsePositive, r.p.Withheld["app.wasm"] == "", "app.wasm: %s", r.p.Withheld["app.wasm"])
 }
 
-// Under a key that says version an address is shown (detect's versions), also
-// when it is the sandbox that wrote its stand-in there.
+// Under a key that says version an address is none (detect's versions), but not
+// where the sandbox wrote its stand-in. The user's own version stays one until
+// then. (TestDoors has all such places.)
 func TestAddressMovedToAVersion(t *testing.T) {
-	r := newRig(t, false, map[string]string{"hosts.txt": "at 23.94.71.18\n"})
+	const v, own = "23.94.71.18", "version: 23.94.71.18\n"
+	r := newRig(t, false, map[string]string{"hosts.txt": "at " + v + "\n", "own.yml": own})
+	if got := r.readProj("own.yml"); got != own {
+		t.Errorf("the user's version: %q", got)
+	}
 	r.sandboxWrite("a.yml", "version: "+r.shownAs("hosts.txt")+"\n")
-	r.relaunch(nil)
-	got := r.readProj("a.yml")
-	testkit.Check(t, testkit.Leak, !strings.Contains(got, "23.94.71.18"), "%q", got)
+	if got := r.readReal("a.yml"); got != own {
+		t.Errorf("on the real disk: %q", got)
+	}
+	if es := r.bus.Recent(0); len(es) != 1 || es[0].Severity != alarm.Notice || es[0].OfMarker {
+		t.Errorf("events: %+v", es)
+	}
+	for range 2 {
+		if got := r.inClear(v, own); len(got) != 0 {
+			t.Errorf("the sandbox sees it: %q", got)
+		}
+		r.relaunch(nil)
+	}
+	if err := r.st.Exempt(r.entry(v).ID); err != nil { // "fp" takes it back
+		t.Fatal(err)
+	}
+	r.sync()
+	if got := r.readProj("own.yml"); got != own {
+		t.Errorf("after fp: %q", got)
+	}
 }
 
 // A rule finds the value where the sandbox put it: nothing changes for the
@@ -387,6 +412,36 @@ func TestRenamedFileStaysHidden(t *testing.T) {
 				r.relaunch(nil)
 			}
 		}
+	}
+}
+
+// A directory gets another name, with files of the same size, some with the
+// same content: generated ones, empty ones. Each is read once and looked up by
+// what is in it, not compared with every file that is gone.
+func TestRenamedDirectoryIsReadOnce(t *testing.T) {
+	did := func(n int) uint64 {
+		files := map[string]string{}
+		for i := range n {
+			files[fmt.Sprintf("a/%05d.yml", i)] = fmt.Sprintf("password: %05d\n", 40000+i/2*2)
+			files[fmt.Sprintf("a/%05d.txt", i)] = fmt.Sprintf("file %05d\n", i)
+			files[fmt.Sprintf("a/%05d/__init__.py", i)] = ""
+		}
+		r := newRig(t, false, files)
+		r.move(r.real, "a", "b")
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		r.sync()
+		runtime.ReadMemStats(&after)
+		for _, i := range []int{0, 1, n - 1} {
+			if got := r.readProj(fmt.Sprintf("b/%05d.yml", i)); !strings.HasPrefix(got, "password: __redacted_") {
+				t.Errorf("file %d of %d: %q", i, n, got)
+			}
+		}
+		return after.Mallocs - before.Mallocs
+	}
+	few, many := did(100), did(400)
+	if t.Logf("%d and %d allocations", few, many); many > 6*few {
+		t.Errorf("four times the files take %.1f times the work", float64(many)/float64(few))
 	}
 }
 
@@ -540,44 +595,246 @@ func TestMovedValueExempted(t *testing.T) {
 	}
 }
 
-// showing tells which values are hidden less often than their marker was put
-// in. With so many that each can't be looked for in each other, one inside a
-// longer one that is hidden counts as showing: too much is hidden then, never
-// too little.
-func TestShowing(t *testing.T) {
-	for name, c := range map[string]struct {
-		hidden, put, want string
-		many              string // what thousands of moved values change
-	}{
-		"as often":                       {"aa bb", "bb aa", "", ""},
-		"more often":                     {"aa aa bb", "aa bb", "", ""},
-		"once less":                      {"aa bb", "aa aa bb", "aa", "aa"},
-		"nowhere":                        {"", "aa bb", "aa bb", "aa bb"},
-		"in a longer one":                {"xaax bb", "aa bb", "", "aa"},
-		"twice in a longer one":          {"aa-aa", "aa aa", "", "aa"},
-		"in a longer one, and elsewhere": {"xaax", "aa aa", "aa", "aa"},
-		"in a longer one that shows":     {"", "xaax", "aa xaax", "xaax"},
-		"beside a longer one that is hidden as often": {"xaax", "xaax aa", "aa", "aa"},
-	} {
-		entries := map[string]store.Entry{}
-		for _, v := range []string{"aa", "bb", "xaax"} {
-			entries[v] = store.Entry{ID: v, Value: v}
+// onLine is a log that calls f for each line.
+type onLine struct {
+	slog.Handler
+	f func(line string)
+}
+
+func (l onLine) Enabled(context.Context, slog.Level) bool { return true }
+
+func (l onLine) Handle(_ context.Context, r slog.Record) error {
+	line := r.Message
+	r.Attrs(func(a slog.Attr) bool {
+		line += " " + a.String()
+		return true
+	})
+	l.f(line)
+	return nil
+}
+
+// The guard reads a large file for a while. What the user saves meanwhile is
+// not written over: the next pass sees what both sides did, and sets the
+// sandbox's version aside.
+func TestSaveWhileTheGuardReads(t *testing.T) {
+	r := newRig(t, false, map[string]string{"config.yml": "password: sunshine\nline: old\n"})
+	saves := 0
+	r.p.cfg.Alarms = alarm.New(alarm.Config{Log: slog.New(onLine{slog.DiscardHandler, func(line string) {
+		if strings.Contains(line, "where no rule would hide its value") {
+			saves++
+			r.writeReal("config.yml", "password: sunshine\nline: old\nthe user's: 1\n")
 		}
-		check := func(hidden, put []string, want string) {
-			t.Helper()
-			ids := slices.DeleteFunc(showing(entries, hidden, put), func(id string) bool { return strings.HasPrefix(id, "moved") })
-			slices.Sort(ids)
-			if got := strings.Join(ids, " "); got != want {
-				t.Errorf("%s, with %d values put in: %q show, want %q", name, len(put), got, want)
+	}})})
+	r.sandboxWrite("config.yml", "note: "+r.shownAs("config.yml")+"\n"+r.readProj("config.yml"))
+	r.sync()
+	if got, want := r.readReal("config.yml"), "password: sunshine\nline: old\nthe user's: 1\n"; got != want || saves != 1 {
+		t.Errorf("%d saves, and the file has %q, not %q", saves, got, want)
+	}
+	if kept, _ := filepath.Glob(filepath.Join(r.cfg.State, "conflicts", "*")); len(kept) != 1 {
+		t.Errorf("the sandbox's version: %q", kept)
+	}
+}
+
+// Where a value is moves with what stands in front of it: the text behind a
+// cut, and a marker that is taken back.
+func TestPositionsOfValues(t *testing.T) {
+	at := func(text string, ids ...string) (vals []value) {
+		for _, id := range ids {
+			i := strings.Index(text, id)
+			vals = append(vals, value{i, i + len(id), id, "<marker of " + id + ">"})
+		}
+		return vals
+	}
+	const one, two, other = "__redacted_cut__000000000001__", "__redacted_cut__000000000002__", "__redacted_cut__000000000003__"
+	e := &entry{cuts: map[string]string{one: strings.Repeat("a long text ", 5), two: "x"}}
+	line := "k1 " + one + " k2 " + two + " k3 " + other + " k4 " + one + "\n"
+	got, vals, own := e.fill(line, at(line, "k1", "k2", "k3", "k4"))
+	if want := strings.NewReplacer(one, e.cuts[one], two, e.cuts[two]).Replace(line); got != want || own || !slices.Equal(vals, at(want, "k1", "k2", "k3", "k4")) {
+		t.Errorf("filled: %q %+v", got, vals)
+	}
+
+	const text = "k1 a k2\nk3 k4\nk5\n"
+	all := at(text, "k1", "k2", "k3", "k4", "k5")
+	for n := range 1 << len(all) { // each choice of them
+		m := &merged{real: text, ends: []int{8, 14, 17}, vals: slices.Clone(all)}
+		want := text
+		var back []value
+		var left []string
+		for i, v := range all {
+			if n>>i&1 == 0 {
+				left = append(left, v.id)
+				continue
+			}
+			back = append(back, v)
+			want = strings.Replace(want, v.id, "<marker of K"+v.id[1:]+">", 1)
+		}
+		m.takeBack(back)
+		var ends []int
+		for i, c := range want {
+			if c == '\n' {
+				ends = append(ends, i+1)
 			}
 		}
-		check(strings.Fields(c.hidden), strings.Fields(c.put), c.want)
-		var moved []string
-		for i := range 1000 {
-			v := fmt.Sprintf("moved%04d", i)
-			moved = append(moved, v)
-			entries[v] = store.Entry{ID: v, Value: v}
+		if m.real = strings.ReplaceAll(m.real, "<marker of k", "<marker of K"); m.real != want || !slices.Equal(m.ends, ends) || !slices.Equal(m.vals, at(want, left...)) {
+			t.Errorf("%05b: %q %v %+v, not %q", n, m.real, m.ends, m.vals, want)
 		}
-		check(strings.Fields(c.hidden), append(moved, strings.Fields(c.put)...), c.many)
+	}
+}
+
+// A value is hidden where it stands or not at all: the same one hidden next to
+// it, as often as it was put in, says nothing, and a longer one hides it.
+func TestHides(t *testing.T) {
+	// hidden has the number of the part that hides each byte of the text, want
+	// a + for each aa that is hidden and a - for one that shows.
+	for _, c := range []struct{ name, text, hidden, want string }{
+		{"each one", "aa bb aa", "11 22 33", "++"},
+		{"one of two", "aa bb aa", "11 22   ", "+-"},
+		{"the other one", "aa bb aa", "   22 33", "-+"},
+		{"none", "aa bb aa", "        ", "--"},
+		{"in a longer one", "xaax bb", "1111 22", "+"},
+		{"twice in a longer one", "aa-aa", "11111", "++"},
+		{"in a longer one, and beside it", "xaax aa", "1111   ", "+-"},
+		{"beside a longer one that shows", "xaax aa", "     11", "-+"},
+		{"its first half", "aa", "1 ", "-"},
+		{"its second half", "aa", " 1", "-"},
+		{"by two that meet in it", "xaax", "1122", "+"},
+		{"in no text", "bb", "11", ""},
+	} {
+		var hidden [][2]int
+		for i := 0; i < len(c.hidden); i++ {
+			if n := len(hidden); c.hidden[i] == ' ' {
+				continue
+			} else if i > 0 && c.hidden[i] == c.hidden[i-1] {
+				hidden[n-1][1]++
+			} else {
+				hidden = append(hidden, [2]int{i, i + 1})
+			}
+		}
+		got := ""
+		for at := 0; ; at += 2 {
+			i := strings.Index(c.text[at:], "aa")
+			if i < 0 {
+				break
+			}
+			if at += i; hides(hidden, at, at+2) {
+				got += "+"
+			} else {
+				got += "-"
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s: %q with %v hidden: %s", c.name, c.text, hidden, got)
+		}
+	}
+}
+
+// Two texts behind cuts and a value of three characters in a line: its marker
+// stays, in its own place.
+func TestShortValueBehindCuts(t *testing.T) {
+	home := "a: {password: redacted_cut1x, token: redacted_cut22x} # c\nurl: postgres://app:pw1@db.example.com/x\n"
+	r := newRig(t, false, map[string]string{"config.yml": home})
+	sees := r.readProj("config.yml")
+	if strings.Count(sees, "__redacted_cut__") != 2 || strings.Contains(sees, "pw1") {
+		t.Fatalf("before: %q", sees)
+	}
+	_, mk, _ := strings.Cut(sees, "app:")
+	mk, _, _ = strings.Cut(mk, "@")
+	r.sandboxWrite("config.yml", strings.Replace(sees, "# c\n", "# c "+mk+" d\n", 1))
+	if got, want := r.readReal("config.yml"), strings.Replace(home, "# c\n", "# c "+mk+" d\n", 1); got != want {
+		t.Errorf("the file has %q, not %q", got, want)
+	}
+}
+
+// The sandbox writes the files, and a sync holds the lock of files and git. So
+// its time grows with the size of what was written, not with the square: many
+// values in one line, one value many times, lines that git joined.
+func TestGuardTakesLinearTime(t *testing.T) {
+	const home = "password: sunshine\nurl: postgres://app:pw1@db.example.com/x\nhost: db7.corp.internal\n"
+	written := func(text func(r *rig, n int) string) func(n int) func() {
+		return func(n int) func() {
+			r := newRig(t, false, map[string]string{"config.yml": home})
+			sees, i := r.readProj("config.yml"), 0
+			return func() {
+				i++
+				r.sandboxWrite("config.yml", sees+"n: "+strconv.Itoa(i)+"\n"+text(r, n))
+			}
+		}
+	}
+	marker := func(r *rig, value string) string {
+		if s, ok := r.st.Alias(r.entry(value).ID); ok {
+			return s
+		}
+		return r.marker(value)
+	}
+	many := func(value, sep string) func(r *rig, n int) string {
+		return func(r *rig, n int) string { return "# " + strings.Repeat(marker(r, value)+sep, n) + "\n" }
+	}
+	// The positions alone: next to the patterns they would not be seen.
+	const cut = "__redacted_cut__000000000001__"
+	line := func(n int, with string) (string, []value) {
+		var vals []value
+		for i := range n {
+			vals = append(vals, value{i * (len(with) + 4), i*(len(with)+4) + 3, "pw1", "<marker>"})
+		}
+		return strings.Repeat("pw1 "+with, n), vals
+	}
+	for name, work := range map[string]func(n int) func(){
+		"what both hide": func(n int) func() {
+			_, vals := line(n, "")
+			return func() { both(vals, vals) }
+		},
+		"values behind cuts": func(n int) func() {
+			text, vals := line(n, cut)
+			e := &entry{cuts: map[string]string{cut: "a text"}}
+			return func() { e.fill(text, slices.Clone(vals)) }
+		},
+		"markers taken back": func(n int) func() {
+			text, vals := line(n, "")
+			return func() {
+				(&merged{real: text, ends: []int{len(text)}, vals: slices.Clone(vals)}).takeBack(vals)
+			}
+		},
+		"a word in one line":         written(many("sunshine", " ")),
+		"a word in many lines":       written(many("sunshine", "\n# ")),
+		"a host in one line":         written(many("db7.corp.internal", " ")),
+		"a short value in one line":  written(many("pw1", " ")),
+		"a short value in each line": written(many("pw1", "\n# ")),
+		"many values, once each": func(n int) func() {
+			var s strings.Builder
+			for v := 10000; v < 10000+n; v++ {
+				if v%11111 != 0 { // a placeholder
+					fmt.Fprintf(&s, "password: %d\n", v)
+				}
+			}
+			return func() {
+				r := newRig(t, false, map[string]string{"config.yml": s.String()})
+				sees := r.readProj("config.yml")
+				r.sandboxWrite("config.yml", strings.ReplaceAll(sees, "password: ", "it is ")+sees)
+				r.relaunch(nil)
+				if real, sees := r.readReal("config.yml"), r.readProj("config.yml"); !strings.HasPrefix(real, "it is 10000\n") || strings.Contains(sees, "it is 1") {
+					t.Fatalf("the real file %.40q, seen as %.40q", real, sees)
+				}
+			}
+		},
+		"lines that git joined": func(n int) func() {
+			r := newRig(t, false, map[string]string{"config.yml": home})
+			i := 0
+			return func() {
+				i++
+				err := r.p.WhileGit(context.Background(), func() GitsWork {
+					r.writeReal("run.go", strings.Repeat(fmt.Sprintf("it is sunshine %d\n", i), n)+strings.Repeat("sunshine ", n)+"\n")
+					return GitsWork{From: map[string][]string{}, Read: func([]string) (map[string]string, error) { return nil, nil }}
+				})
+				if err != nil || strings.Contains(r.readProj("run.go"), "sunshine") {
+					t.Fatal("not hidden", err)
+				}
+			}
+		},
+	} {
+		if by := testkit.Growth(8000, work); by >= testkit.MostGrowth {
+			t.Errorf("%s: four times as much takes %.0f times as long", name, by)
+		} else {
+			t.Logf("%s: %.1f", name, by)
+		}
 	}
 }

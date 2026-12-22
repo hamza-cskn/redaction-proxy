@@ -323,7 +323,7 @@ sub:
 		}
 	}
 	req.Args, req.Opts, req.Paths = argv[i:], opts, rest
-	return req, nil
+	return req, plainFormat(req.Args)
 }
 
 func (c command) kindOf(opt string) kind {

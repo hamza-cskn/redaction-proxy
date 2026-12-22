@@ -16,7 +16,7 @@ func redactAll(t *testing.T, p Profile, texts ...string) []string {
 	eng, _ := newEngine(t, Config{})
 	var out []string
 	for _, text := range texts {
-		res, err := eng.Redact(text, p, store.Origin{Source: store.SourceFile})
+		res, err := eng.RedactFile("", text, p, store.Origin{Source: store.SourceFile})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,14 +111,15 @@ func TestVersionsInManifestsStayVersions(t *testing.T) {
 		if got := redactAll(t, ProfileDefault, text)[0]; got != text {
 			t.Errorf("%s:\n%s\nbecame\n%s", name, text, got)
 		}
-		// The agent reads it with line numbers, and learns nothing that
-		// is hidden in the file afterwards.
-		got := redactAll(t, ProfileDefault, numbered(text), text)
-		if got[0] != numbered(text) {
-			t.Errorf("%s, numbered:\n%s\nbecame\n%s", name, numbered(text), got[0])
+		// The agent reads it with line numbers, which is no file's text, and
+		// learns nothing that is hidden in the file afterwards.
+		eng, _ := newEngine(t, Config{})
+		got, err := eng.Redact(numbered(text), ProfileDefault, store.Origin{Source: store.SourceUser})
+		if err != nil || got.Text != numbered(text) {
+			t.Errorf("%s, numbered:\n%s\nbecame\n%s, %v", name, numbered(text), got.Text, err)
 		}
-		if got[1] != text {
-			t.Errorf("%s after its numbered lines:\n%s\nbecame\n%s", name, text, got[1])
+		if got, err = eng.RedactFile("", text, ProfileDefault, store.Origin{Source: store.SourceFile}); err != nil || got.Text != text {
+			t.Errorf("%s after its numbered lines:\n%s\nbecame\n%s, %v", name, text, got.Text, err)
 		}
 	}
 }

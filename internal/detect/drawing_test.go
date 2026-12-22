@@ -24,6 +24,7 @@ var drawnFiles = []struct{ name, file, text string }{
 	{"points", "a.html", `<polygon class="st0" points="315 279.43 5.5.5.5 1.6.2.7"/><polyline points='0,0 5.5.5.5,3'/>`},
 	{"points in JSX", "Icon.jsx", "<G><Polygon\n  fill=\"red\" points=\"0,0 5.5.5.5 3,1\" /></G>"},
 	{"one address and no more", "a.svg", `<path d="M5.5.5.5"/>`},
+	{"base64", "a.css", "a { background: url(data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(`<svg><path d="M16 2c.6.2.7.5.5.5.5z"/></svg>`)) + "); }"},
 }
 
 // In a drawing a number may start with its point, behind the number before:
@@ -221,7 +222,6 @@ func TestDrawingInAnotherForm(t *testing.T) {
 		"a path along which to move":      {"a.svg", `<animateMotion path="M16 2c.6.2.7.5.5.5.5z"/>`},
 		"markup in an attribute":          {"a.html", `<iframe srcdoc="<path d=&quot;M16 2c.6.2.7.5.5.5.5z&quot;/>"></iframe>`},
 		"more than one line":              {"a.svg", "<path d=\"M16 2c.6\n\t.2.7.5.5.5.5z\"/>"},
-		"base64":                          {"a.css", "a { background: url(data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(`<svg><path d="M16 2c.6.2.7.5.5.5.5z"/></svg>`)) + "); }"},
 		"an attribute with an expression": {"a.tsx", "<path d={`M16 ${y}c.6.2.7.5.5.5.5z`}/>"},
 	} {
 		e, st := newEngine(t, Config{})

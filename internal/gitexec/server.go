@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"redactproxy/internal/detect"
+	"redactproxy/internal/fsproj"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/store"
 )
@@ -41,7 +42,14 @@ type Config struct {
 	// git sees what the sandbox wrote, and after it, so the sandbox sees
 	// what git wrote, redacted.
 	Sync func(ctx context.Context) error
-	Log  *slog.Logger
+	// WhileGit, if set, is Sync after a command that changes the workspace's
+	// files, and runs it (fsproj.Projector.WhileGit). git returns what the
+	// command did.
+	WhileGit func(ctx context.Context, git func() fsproj.GitsWork) error
+	// Secret, if set, reports whether the projection reads a file by the
+	// stricter rules, besides those that scrub.SecretFile names.
+	Secret func(file string) bool
+	Log    *slog.Logger
 
 	// The remotes (remote.go). Without Allowed and Dial no command reaches
 	// one.
@@ -205,17 +213,22 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 			}
 			return refuse(errors.New(res.Text))
 		} else if reply != nil {
-			return s.reply(req, se, []byte(reply.Stdout), []byte(reply.Stderr), reply.Code)
+			return s.reply(req, output{}, se, []byte(reply.Stdout), []byte(reply.Stderr), reply.Code)
 		}
 	}
-	cmd := s.command(ctx, dir, req.Args)
+	o := s.outputOf(ctx, dir, req)
+	cmd := s.command(ctx, dir, o.args)
 	if sub == "clone" {
 		cmd = s.gitCmd(ctx, dir, false, slices.Concat([]string{"clone", "--template=", "--no-recurse-submodules"}, req.Args[1:]))
 	}
 	var stdout, stderr capped
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	run := cmd.Run
+	if s.cfg.WhileGit != nil && slices.Contains(writing, sub) {
+		run = func() error { return s.whileGit(ctx, dir, req, cmd) }
+	}
 	code := 0
-	if err := cmd.Run(); err != nil {
+	if err := run(); err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
 			s.cfg.Log.Error("git not run", "err", err)
@@ -226,12 +239,12 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	if stdout.over || stderr.over {
 		return refuse(fmt.Errorf("the output is larger than %d MiB; narrow the command", maxOutput>>20))
 	}
-	return s.reply(req, se, stdout.Bytes(), stderr.Bytes(), code)
+	return s.reply(req, o, se, stdout.Bytes(), stderr.Bytes(), code)
 }
 
 // reply is git's output for the sandbox: redacted, and with the remotes'
 // own URLs where git named this server's endpoints.
-func (s *Server) reply(req Request, se *session, stdout, stderr []byte, code int) Reply {
+func (s *Server) reply(req Request, o output, se *session, stdout, stderr []byte, code int) Reply {
 	refuse := func(err error) Reply {
 		s.cfg.Log.Info("git refused", "command", req.Args[0])
 		return Reply{Stderr: "fatal: " + err.Error() + "\n", Code: refused}
@@ -246,22 +259,20 @@ func (s *Server) reply(req Request, se *session, stdout, stderr []byte, code int
 	}
 	var reply Reply
 	n := 0
-	for _, o := range []struct {
+	for _, stream := range []struct {
 		raw []byte
 		out *string
 	}{{stdout, &reply.Stdout}, {stderr, &reply.Stderr}} {
-		if !utf8.Valid(o.raw) {
+		if !utf8.Valid(stream.raw) {
 			return refuse(errors.New("the output is binary; it can't be redacted"))
 		}
-		// The default profile, for log and blame too: the authorship one
-		// leaves every email as it is, in file content and messages as well.
-		res, err := s.engine.Redact(string(o.raw), detect.ProfileDefault, store.Origin{Source: store.SourceSandbox, Ref: "git " + req.Args[0]})
+		text, found, err := s.redact(o, req.Args[0], string(stream.raw))
 		if err != nil {
 			s.cfg.Log.Error("git output not redacted", "err", err)
 			return Reply{Stderr: "fatal: the proxy could not redact git's output\n", Code: refused}
 		}
-		*o.out = res.Text
-		n += len(res.Findings)
+		*stream.out = text
+		n += found
 	}
 	if req.Args[0] == "rev-parse" {
 		reply.Stdout = s.sandboxPaths(reply.Stdout)
@@ -362,6 +373,13 @@ func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []strin
 		"-c", "gpg.program=false", "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
 		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "color.ui=never",
 		// Nor does git run in a repository the agent put in the workspace.
+		// Of a patch the names of the files are read, and a list of changes
+		// has them in full (with COLUMNS below).
+		"-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/",
+		"-c", "diff.statNameWidth=0", "-c", "diff.statGraphWidth=30",
+		// A conflict shows both sides, not what they come from as well
+		// (diff3), and a rebase keeps its list where sources looks.
+		"-c", "merge.conflictStyle=merge", "-c", "rebase.backend=merge",
 		"-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false",
 		"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no",
 		// Nor on the way to a remote, which a command that only reads can
@@ -396,7 +414,8 @@ func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []strin
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true", "GIT_PAGER=cat", "GIT_OPTIONAL_LOCKS=0",
 		// Before the configuration's core.sshCommand and core.gitProxy.
-		"GIT_SSH_COMMAND=false", "GIT_PROXY_COMMAND="}
+		"GIT_SSH_COMMAND=false", "GIT_PROXY_COMMAND=",
+		"COLUMNS=10000"}
 	return cmd
 }
 

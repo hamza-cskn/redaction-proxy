@@ -205,6 +205,7 @@ func (h *handler) signAssertion(tok string) (string, *blocked) {
 				return "", &blocked{reason: "the value can't be placed in this field safely"}
 			}
 			h.resolveSwept(e)
+			h.sent(e, text, m.Start, m.End)
 			b.WriteString(text[last:m.Start])
 			b.WriteString(val)
 			last = m.End

@@ -280,7 +280,8 @@ redactproxy launch -mount ~/.kube/ro-config:/home/sandbox/.kube/config
 - **Works:** `get`, `describe`, `logs` (also `-f`), `auth can-i`,
   `api-resources`, and `exec` and `attach`, whose streams go over
   WebSocket and are redacted as text. `cp` and `port-forward` work only
-  toward hosts in `uninspected`.
+  toward hosts in `uninspected`. In what a command or a pod prints every
+  version of four numbers is an address (see "A known value in clear").
 - **Exec plugins:** an EKS kubeconfig whose user runs
   `aws eks get-token` (the `exec` entry) works when the kubeconfig and the
   AWS credentials are mounted: the AWS CLI signs with its marker, the
@@ -463,7 +464,9 @@ unchanged. The server goes in `allow` with its port, and in `uninspected`:
   so one that may use `ACL` can make a user of its own, log in as that
   user and read `requirepass`. It also catches the password as it is
   only, not a hash of it (`ACL LIST` shows SHA-256 hashes). A user
-  without `CONFIG` and `ACL` is what closes this.
+  without `CONFIG` and `ACL` is what closes this. A plain word found outside
+  a secret file and a number of four or five digits are caught as a whole
+  reply or between quotes only: ordinary replies hold such a word.
 - **`localhost` in the sandbox is the sandbox itself**, as with Postgres.
 
 ### An application's MySQL connection
@@ -883,15 +886,58 @@ short and whatever word it is.
 sandbox can write the marker of a value that is hidden in its place only
 where no rule finds the value: on another line, under another key, in code
 without its quotes, or by a new name of the file (`config.yml` becomes
-`config.go`). The next projection would show the value there. So from then
-on, in later sessions too, it is matched everywhere as a whole word, and
-between letters as well once its marker was put there. The console says so
-in a notice. For a test's password `test` or a name in your code
-(`time.Local`) this is a nuisance: the word is a marker in every file until
-you type `fp N`. An address put into a drawing is hidden in every drawing
-from then on. Two things stay open. A value of one to three characters
-is not matched even then. And git can bring a plain word into a source file
-with no marker written, by a revert or a merge after a rename.
+`config.go`). The next projection would show the value there. So before the
+proxy writes a file, it looks at what the sandbox would see of it. A value
+that would be readable is matched everywhere from then on, in later sessions
+too: as a whole word, and between letters as well once its marker was put
+there. The console says so in a notice. For a test's password `test` or a
+name in your code (`time.Local`) this is a nuisance: the word is a marker in
+every file until you type `fp N`. An address put into a drawing or under a key
+that says version is hidden at every such place from then on, also where your
+own file has the same four numbers as a version.
+
+Where that doesn't help, the marker stays in your file, with a notice: for a
+value of one to three characters, which is matched nowhere, and for a number
+of a JSON document, where no marker can stand. A change around such a value
+that would show it is not taken, and the sandbox gets your file again.
+
+**Git moves lines without a marker.** The sandbox takes the line of a password
+out of `config.yml`, renames the file to `config.go` and has git put the line
+back, by a revert or a merge. So a value that was hidden in a line stays hidden
+wherever git puts that line: in your files, and in the commits that git makes
+on the way. If it would show there, it is matched everywhere from then on, as
+above. In a line that no version of a file has (`$Id$`, or how a conflict was
+solved before, `rerere`) every known value is looked for, a plain word too. The
+projection waits until git has ended. Your own git changes your files as you
+do: what it brings is read like any other text.
+
+Two things stay open. A version of a file that a service put together, with a
+button that merges a branch, comes whole, and if this session hasn't seen the
+line of the password anywhere, it is taken for your file. And git can give a
+file with a value of one to three characters a name under which no rule finds
+it (`redis.conf` becomes `redis.go`).
+
+**What stands around a value counts only in your files.** There you wrote it.
+In git's output the sandbox chooses it (`git log --format='version: %s'`), and
+in an answer from outside, a file's name or a text that you quote to it, it
+can have chosen it. So a known address is hidden there under a key that says
+version too, in a drawing and next to an open address, and so is a password
+like `1.2.3`; a package's version that is the same shows as the stand-in. What
+a command in a cluster prints (`kubectl exec`, `cp`, `logs`) can be the
+sandbox's from the first byte to the last: there a version of four numbers
+(`8.1.4.1`) shows as an address's stand-in even if nobody has that address.
+
+**A service that got a value by its marker can answer with it**, at once or
+later: an echo, a note it keeps. So what a host got in a request is matched in
+all that it answers from then on, in later sessions too, also a plain word or a
+number that is matched nowhere otherwise. In other hosts' answers and in your
+files nothing changes: with `billing` as the password that one API got,
+GitHub's answers still say `billing`, and that API's do again once you type
+`fp N`. Left out are the words of the list above and values of one to three
+characters: an echo shows them. The proxy doesn't know that two names lead to
+one service either: asked under another name, that shows the word. A known
+number in a JSON answer becomes a text (`{"pin": "__redacted_…__"}`), as no
+marker is a number.
 
 An IP address or a host name has few forms, so the sandbox may hold the
 same one by chance. For these the handling is the same, but the console
@@ -901,7 +947,7 @@ DNS name and the destination address in clear: they still alarm.
 | Path | What happens |
 |---|---|
 | Vendor face (requests to the LLM) | the value goes as its marker; the request is sent |
-| UI face (what the TUI shows) | shown as it is, since you may see real values; what you send back is redacted |
+| UI face (what the TUI shows) | shown as it is, since you may see real values; what you send back is redacted, but for a word or a number that is hidden only in its place: quote it, and the sandbox reads it |
 | Gateway (other HTTP from the sandbox) | the value becomes its marker, which then resolves only where it is bound; elsewhere the request waits for your approval |
 | Gateway, binary body or header name | can't be rewritten: refused |
 | Gateway, destination address in clear | can't be rewritten: refused |
@@ -1058,8 +1104,9 @@ address anywhere else is hidden as before.
 
 **What it costs:** a password in a version's form is in clear under a
 package-like name in such a block (`db_password = "1.2.3"` in
-`[dependencies]`), and so is a known address under a key that says version.
-Outside a secret file, a password that is nothing but a version is hidden
+`[dependencies]`), and so is a known address under a key that says version:
+in your files only, and not once the sandbox has put its stand-in there (see
+"A known value in clear"). Outside a secret file, a password that is nothing but a version is hidden
 where it stands and matched nowhere else. So is the word behind a
 password's name in an error's path of keys (`file: password: argon2: option
 …`): it is the next key.
@@ -1122,9 +1169,8 @@ and two fake services; the unit tests cover the same rules in isolation.
   application's Redis connection"). Besides what that section says: a
   refused login's error may reach a client before the replies to commands
   it sent ahead of the login in the same write. A password that is an
-  ordinary word of the list (`redis`, see "A known value in clear"), a
-  plain word found outside a secret file or a
-  number of four or five digits is not watched for in the replies: the
+  ordinary word of the list (`redis`, see "A known value in clear") is not
+  watched for in the replies: the
   connection stays open, and `CONFIG GET requirepass` shows it to the
   sandbox. A password of four or five characters is watched for as plain
   bytes, so a reply that holds them inside a longer word closes the

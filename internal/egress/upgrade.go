@@ -179,8 +179,9 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 	if _, err := client.Write(b.Bytes()); err != nil {
 		return
 	}
+	o.Chosen = kubeChannels(resp.Header.Get("Sec-Websocket-Protocol"))
 	s := &wsSession{h: h, o: o, client: client, up: up, binary: uninspected,
-		channels: kubeChannels(resp.Header.Get("Sec-Websocket-Protocol")),
+		channels: o.Chosen,
 		outs:     map[byte]*chanOut{}, ins: map[byte]*detect.KnownScanner{}}
 	s.archive = s.channels && archive && len(cmd) > 1 && strings.HasPrefix(cmd[1], "c")
 	s.run(&wsReader{r: brw.Reader, limit: e.cfg.BufferLimit}, &wsReader{r: ubr, limit: e.cfg.BufferLimit})
@@ -336,7 +337,7 @@ func (s *wsSession) inward(r *wsReader) {
 		case wsClose:
 			if err = s.finish(); err == nil && len(p) > 2 {
 				var res detect.Result
-				res, err = e.cfg.Engine.Redact(string(p[2:]), detect.ProfileDefault, s.o)
+				res, err = s.h.engine().Redact(string(p[2:]), detect.ProfileDefault, s.o)
 				p = append(p[:2:2], res.Text...)
 			}
 			if err == nil {
@@ -384,7 +385,7 @@ func (s *wsSession) redact(p []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	res, err := s.h.e.cfg.Engine.Redact(string(buf), detect.ProfileDefault, s.o)
+	res, err := s.h.engine().Redact(string(buf), detect.ProfileDefault, s.o)
 	return res.Text, err
 }
 
@@ -433,7 +434,7 @@ func (s *wsSession) channel(p []byte) error {
 		if err := s.finish(); err != nil {
 			return err
 		}
-		res, err := s.h.e.cfg.Engine.Redact(string(data), detect.ProfileDefault, s.o)
+		res, err := s.h.engine().Redact(string(data), detect.ProfileDefault, s.o)
 		if err != nil {
 			return err
 		}
@@ -539,6 +540,22 @@ func (w *chanWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// redactTarHeader redacts what an archive says of a file besides its content.
+// The command that made it chose the names, of the file and of its owner.
+func (h *handler) redactTarHeader(hdr *tar.Header, o store.Origin) error {
+	for _, name := range []*string{&hdr.Name, &hdr.Linkname, &hdr.Uname, &hdr.Gname} {
+		res, err := h.engine().Redact(*name, detect.ProfileDefault, o)
+		if err != nil {
+			return err
+		}
+		if res.Text != *name {
+			*name, hdr.Format = res.Text, tar.FormatUnknown // a marker is longer than some formats' names
+		}
+	}
+	hdr.PAXRecords, hdr.Xattrs = nil, nil // attributes and comments; the rest is in hdr
+	return nil
+}
+
 // redactTar copies a tar archive from src to dst entry by entry: a file
 // that is text is redacted as text, any other scanned for known values,
 // one of which ends the copy in an error.
@@ -553,18 +570,21 @@ func (h *handler) redactTar(dst io.Writer, src io.Reader, o store.Origin) error 
 		if err != nil {
 			return err
 		}
+		if err := h.redactTarHeader(hdr, o); err != nil {
+			return err
+		}
 		if hdr.Typeflag == tar.TypeReg && hdr.Size <= int64(e.cfg.BufferLimit) {
 			body, err := io.ReadAll(tr)
 			if err != nil {
 				return err
 			}
 			if utf8.Valid(body) && bytes.IndexByte(body, 0) < 0 {
-				res, err := e.cfg.Engine.Redact(string(body), detect.ProfileDefault, o)
+				res, err := h.engine().Redact(string(body), detect.ProfileDefault, o)
 				if err != nil {
 					return err
 				}
 				body = []byte(res.Text)
-			} else if hits := e.cfg.Engine.KnownHits(string(body)); len(hits) > 0 {
+			} else if hits := h.engine().KnownHits(string(body)); len(hits) > 0 {
 				e.cfg.Log.Warn("known value in response", "type", string(hits[0].Type), "marker_id", hits[0].ID,
 					"host_sha256", hashed(h.d.Host), "in", "archive")
 				return errKnownValue
@@ -582,7 +602,7 @@ func (h *handler) redactTar(dst io.Writer, src io.Reader, o store.Origin) error 
 			return err
 		}
 		// Too large to hold: it streams through the known-value scan.
-		s := e.cfg.Engine.NewKnownScanner()
+		s := h.engine().NewKnownScanner()
 		chunk := make([]byte, 32<<10)
 		for {
 			n, rerr := tr.Read(chunk)

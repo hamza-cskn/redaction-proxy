@@ -72,7 +72,10 @@ type Config struct {
 }
 
 // Egress inspects connections. It is safe for concurrent use.
-type Egress struct{ cfg Config }
+type Egress struct {
+	cfg     Config
+	answers sync.Map // host → the *detect.Engine for what it answers (handler.engine)
+}
 
 // New returns an inspector.
 func New(cfg Config) *Egress {
@@ -575,7 +578,7 @@ func (h *handler) grpc(w http.ResponseWriter, r *http.Request) {
 	if flusher != nil {
 		flusher.Flush()
 	}
-	s := e.cfg.Engine.NewKnownScanner()
+	s := h.engine().NewKnownScanner()
 	chunk := make([]byte, 32<<10)
 	for {
 		n, rerr := resp.Body.Read(chunk)

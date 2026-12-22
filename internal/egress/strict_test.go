@@ -78,8 +78,10 @@ func TestStrictMarkerOnlyWhereBound(t *testing.T) {
 
 // A password that is a plain word, registered Unmatched where a key rule
 // found it (detect's plain words): its marker resolves toward the service
-// it is bound to and nowhere else, like any password's. In the answer the
-// word is an ordinary word, as everywhere outside the place it was found.
+// it is bound to and nowhere else, like any password's. That service can
+// answer with it, so the word is hidden there from then on. In what another
+// one answers it is an ordinary word, as everywhere outside the place it was
+// found.
 func TestStrictPlainWordMarkerOnlyWhereBound(t *testing.T) {
 	w, _ := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
 	mk, _ := w.store.Register("sunshine", marker.Password, store.Origin{Source: store.SourceFile, Ref: "app.yaml", Rule: "assignment", Unmatched: true})
@@ -96,8 +98,11 @@ func TestStrictPlainWordMarkerOnlyWhereBound(t *testing.T) {
 	if req, _ := up.last(t); req.Header.Get("Authorization") != "Bearer sunshine" {
 		t.Fatalf("not resolved toward its service: %q", req.Header.Get("Authorization"))
 	}
-	if string(body) != "a day of sunshine" {
+	if string(body) != "a day of "+mk {
 		t.Errorf("the answer: %q", body)
+	}
+	if _, body, err := w.get(endpoint("https", "b.test", up, "/"), nil); err != nil || body != "a day of sunshine" {
+		t.Errorf("another service's answer: %q %v", body, err)
 	}
 	before := up.count()
 	if resp, _, _ := w.get(endpoint("https", "b.test", up, "/"), hdr); resp.StatusCode != http.StatusForbidden || up.count() != before {

@@ -197,11 +197,15 @@ func (s *session) next() error {
 			}
 			if pw.Secret {
 				// A value that is matched nowhere but where it was found
-				// (a word of detect's list such as "redis", a short
-				// number) is not watched for: ordinary replies hold the
-				// word, and it is hidden nowhere else either.
+				// (a plain word, a short number) is one only as a whole
+				// reply, or as an argument that an error quotes: ordinary
+				// replies hold the word (myapp:session). One of detect's
+				// list, such as "redis", is everybody's, and hidden
+				// nowhere else either.
 				if e, ok := s.f.cfg.Store.Lookup(pw.ID); ok && detect.Matched(e) {
-					s.watch(pw)
+					s.watch(pw, pw.Value)
+				} else if ok && !detect.CommonWord(pw.Value) {
+					s.watch(pw, string(encode([][]byte{[]byte(pw.Value)})[len("*1\r\n"):]), "'"+pw.Value+"'", "`"+pw.Value+"`")
 				}
 				s.f.cfg.Log.Info("redis login: marker de-redacted", "marker_id", pw.ID, "method", string(bytes.ToLower(args[0])), "tls_verified", s.encrypted,
 					"host_sha256", dblogin.Hashed(s.host))
@@ -252,8 +256,8 @@ func (s *session) refuse(reason string) {
 }
 
 // watch has the server's replies on this connection watched for a
-// password from now on: before the password goes to the server.
-func (s *session) watch(pw dblogin.Password) {
+// password from now on, in these forms: before the password goes to the server.
+func (s *session) watch(pw dblogin.Password, forms ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, k := range s.secrets {
@@ -261,7 +265,9 @@ func (s *session) watch(pw dblogin.Password) {
 			return
 		}
 	}
-	s.secrets = append(s.secrets, secret{[]byte(pw.Value), pw.ID, string(pw.Type)})
+	for _, f := range forms {
+		s.secrets = append(s.secrets, secret{[]byte(f), pw.ID, string(pw.Type)})
+	}
 }
 
 var errCameBack = errors.New("redis: a password the proxy put in came back from the server")
@@ -272,7 +278,7 @@ var errCameBack = errors.New("redis: a password the proxy put in came back from 
 // in an error. If it appears, the connection is closed before a byte of
 // it reaches the sandbox. Only bytes that may begin the password are
 // kept back for the next write, so a reply is not delayed: it ends in a
-// line break, which begins no password.
+// line break, which begins no form of a password.
 func (s *session) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

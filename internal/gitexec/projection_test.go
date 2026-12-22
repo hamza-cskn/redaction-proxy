@@ -38,10 +38,41 @@ func newProjected(t *testing.T, tree map[string]string, prepare func(p *projecte
 		t.Fatal(err)
 	}
 	p := &projected{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(dir, "proj")}
-	for _, d := range []string{p.real, p.proj, filepath.Join(dir, "state")} {
+	for _, d := range []string{p.proj, filepath.Join(dir, "state")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	p.init(tree)
+	if prepare != nil {
+		prepare(p)
+	}
+	p.launch()
+	return p
+}
+
+// newProjectedIn is newProjected for a repository in the directory dir of the
+// workspace, which has one of its own.
+func newProjectedIn(t *testing.T, dir string, tree map[string]string, prepare func(p *projected)) *projected {
+	t.Helper()
+	if dir == "." {
+		return newProjected(t, tree, prepare)
+	}
+	var in *projected
+	all := newProjected(t, map[string]string{"top.txt": "hello\n"}, func(p *projected) {
+		in = &projected{t: t, real: filepath.Join(p.real, dir), proj: filepath.Join(p.proj, dir)}
+		in.init(tree)
+		prepare(in)
+	})
+	in.s, in.st = all.s, all.st
+	return in
+}
+
+// init makes the real repository, with the files of tree on main.
+func (p *projected) init(tree map[string]string) {
+	p.t.Helper()
+	if err := os.MkdirAll(p.real, 0o755); err != nil {
+		p.t.Fatal(err)
 	}
 	p.host("init", "-q", "-b", "main")
 	for f, c := range tree {
@@ -49,17 +80,21 @@ func newProjected(t *testing.T, tree map[string]string, prepare func(p *projecte
 	}
 	p.host("add", "-A")
 	p.host("commit", "-q", "-m", "init")
-	if prepare != nil {
-		prepare(p)
-	}
-	st, err := store.Open(filepath.Join(dir, "state", "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
+}
+
+// launch projects the repository and starts the server.
+func (p *projected) launch() {
+	t := p.t
+	t.Helper()
+	state := filepath.Join(filepath.Dir(p.real), "state")
+	st, err := store.Open(filepath.Join(state, "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.st = st
 	eng := detect.New(st, detect.Config{})
 	quiet := slog.New(slog.DiscardHandler)
-	files, err := fsproj.New(fsproj.Config{Real: p.real, Proj: p.proj, State: filepath.Join(dir, "state"), Engine: eng, Store: st,
+	files, err := fsproj.New(fsproj.Config{Real: p.real, Proj: p.proj, State: state, Engine: eng, Store: st,
 		Alarms: alarm.New(alarm.Config{Log: quiet}), Log: quiet,
 		Git: func(ctx context.Context, args ...string) ([]byte, error) {
 			return exec.CommandContext(ctx, "git", append([]string{"-C", p.real}, args...)...).Output()
@@ -72,8 +107,14 @@ func newProjected(t *testing.T, tree map[string]string, prepare func(p *projecte
 		t.Fatal(err)
 	}
 	p.s = New(Config{WorkTree: p.real, Sandbox: p.proj, UserName: "Agent Smith", UserEmail: "smith@example.com",
-		Sync: files.Sync, Log: quiet}, eng)
-	return p
+		Sync: files.Sync, WhileGit: files.WhileGit, Secret: files.Secret, Log: quiet}, eng)
+}
+
+// relaunch is the next run: another process, with the store from the disk.
+func (p *projected) relaunch() *projected {
+	n := &projected{t: p.t, real: p.real, proj: p.t.TempDir()}
+	n.launch()
+	return n
 }
 
 // host runs the user's own git on the real repository.

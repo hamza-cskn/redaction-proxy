@@ -2,10 +2,8 @@ package detect
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 
-	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 )
 
@@ -126,16 +124,3 @@ func (d *drawnStream) hold(en *store.Entry) bool {
 func drawable(en *store.Entry) bool { return canBePiece(en) && dotted(en.Value) }
 
 func dotted(v string) bool { return strings.Trim(v, "0123456789.") == "" }
-
-// undrawn drops the addresses of fs that are a part of a drawing in text.
-func (e *Engine) undrawn(text string, fs []Finding) []Finding {
-	d := drawings{text: text}
-	return slices.DeleteFunc(fs, func(f Finding) bool {
-		v := text[f.Start:f.End]
-		if f.Type != marker.IP || !dotted(v) || !d.hold(f.Start, f.End) {
-			return false
-		}
-		en, known := e.store.Find(v)
-		return !known || drawable(&en)
-	})
-}

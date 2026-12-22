@@ -49,6 +49,8 @@ type world struct {
 	orig    map[string]netip.AddrPort
 	limited Config // the egress config, for tests that inspect it
 	caPEM   []byte // the proxy CA certificate, as the agent's trust stores hold it
+
+	storePath string
 }
 
 type syncBuffer struct {
@@ -83,7 +85,8 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 	if seed != nil {
 		seed(filepath.Join(dir, "store.bin"), bytes.Repeat([]byte{8}, 32))
 	}
-	st, err := store.Open(filepath.Join(dir, "store.bin"), bytes.Repeat([]byte{8}, 32), "c1")
+	w.storePath = filepath.Join(dir, "store.bin")
+	st, err := store.Open(w.storePath, bytes.Repeat([]byte{8}, 32), "c1")
 	if err != nil {
 		t.Fatal(err)
 	}

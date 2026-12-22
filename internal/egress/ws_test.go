@@ -384,7 +384,8 @@ func TestKubeExecChannels(t *testing.T) {
 func TestKubeCopy(t *testing.T) {
 	policy := gateway.PolicyConfig{Allow: []string{"*.test:*"}, Uninspected: []string{"open.test"}}
 	w := newWorld(t, policy, func(c *Config) { c.KubeAPI = func(string) bool { return true } })
-	secret := testkit.GitHub(640)
+	secret, known := testkit.GitHub(640), testkit.GitHub(641)
+	mk, _ := w.store.Register(known, marker.Token, store.Origin{Source: store.SourceFile})
 	blob := "\x00\x01\x02binary\xff\xfe" + strings.Repeat("\x07", 300)
 	var archive bytes.Buffer
 	tw := tar.NewWriter(&archive)
@@ -392,6 +393,9 @@ func TestKubeCopy(t *testing.T) {
 		tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.body)), Typeflag: tar.TypeReg, ModTime: time.Unix(1700000000, 0)})
 		io.WriteString(tw, f.body)
 	}
+	// The command chose the files' names, their owners' and the attributes.
+	tw.WriteHeader(&tar.Header{Name: "app/" + known, Linkname: known, Uname: known, Gname: known, Typeflag: tar.TypeSymlink,
+		Format: tar.FormatPAX, PAXRecords: map[string]string{"SCHILY.xattr.user.x": known}})
 	tw.Close()
 	archive.Write(make([]byte, 4096)) // tar pads its output
 	up := w.serveWS("", func(p *wsPeer, _ *http.Request) {
@@ -435,7 +439,7 @@ func TestKubeCopy(t *testing.T) {
 			stdout.WriteString(m[1:])
 		}
 	}
-	testkit.AssertNoLeak(t, stdout.String(), "the archive", secret)
+	testkit.AssertNoLeak(t, stdout.String(), "the archive", secret, known)
 	tr := tar.NewReader(&stdout)
 	files := map[string]string{}
 	for {
@@ -447,7 +451,10 @@ func TestKubeCopy(t *testing.T) {
 			break
 		}
 		b, _ := io.ReadAll(tr)
-		files[hdr.Name] = string(b)
+		files[hdr.Name] = string(b) + hdr.Linkname + hdr.Uname + hdr.Gname
+	}
+	if files["app/"+mk] != mk+mk+mk {
+		t.Errorf("names: %q", files)
 	}
 	if c := files["app/config.yaml"]; !strings.HasPrefix(c, "name: web\ntoken: __redacted_") || files["app/logo.bin"] != blob {
 		t.Errorf("files: %q", files)

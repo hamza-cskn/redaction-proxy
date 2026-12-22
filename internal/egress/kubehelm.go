@@ -94,7 +94,7 @@ func (h *handler) helmRelease(value string, o store.Origin) (string, bool, error
 		if err != nil || len(dec) == 0 || !utf8.Valid(dec) || bytes.IndexByte(dec, 0) >= 0 {
 			return v, false, nil
 		}
-		res, err := h.e.cfg.Engine.RedactEncoded(string(dec), detect.ProfileDefault, o)
+		res, err := h.engine().RedactEncoded(string(dec), detect.ProfileDefault, o)
 		if err != nil || res.Text == string(dec) {
 			return v, false, err
 		}
@@ -107,7 +107,7 @@ func (h *handler) helmRelease(value string, o store.Origin) (string, bool, error
 	if err != nil {
 		return "", false, nil
 	}
-	res, err := h.e.cfg.Engine.RedactEncoded(string(enc), detect.ProfileDefault, o)
+	res, err := h.engine().RedactEncoded(string(enc), detect.ProfileDefault, o)
 	if err != nil {
 		return "", false, err
 	}
@@ -722,6 +722,7 @@ func (h *handler) helmPutBack(text string, esc escaping, depth int) (string, *bl
 			return "", &blocked{reason: "the value can't be placed in this field safely"}
 		}
 		h.resolveSwept(e)
+		h.sent(e, text, m.Start, m.End)
 		b.WriteString(text[last:m.Start])
 		b.WriteString(val)
 		last = m.End

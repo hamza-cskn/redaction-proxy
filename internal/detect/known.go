@@ -70,9 +70,64 @@ type knownSet struct {
 	large   *larges // the values that are no entries (large.go); nil: none
 }
 
+// ForAnswers returns the engine for what host answers. It is e, and matches
+// the values too that host got in place of their markers (store.SendTo).
+func (e *Engine) ForAnswers(host string) *Engine {
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, base: e, host: host}
+}
+
+// MatchingAll returns the engine for a text of which nobody can say where it is
+// from. It is e, and matches every value as a word that the store has, those
+// too that are hidden only where a rule finds them.
+func (e *Engine) MatchingAll() *Engine {
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, base: e, all: true}
+}
+
+// answered is knownValues of the engine for what e.host answers, or of the one
+// that matches all.
+func (e *Engine) answered() *knownSet {
+	k, sent := e.base.knownValues(), e.store.SentTo(e.host)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.all && (e.known == nil || e.known.version != k.version) {
+		for _, en := range e.store.Entries() {
+			if !matched(en) && !TooShort(en.Value) {
+				sent = append(sent, store.Sent{ID: en.ID, How: store.AsWord})
+			}
+		}
+	} else if e.all {
+		return e.known
+	}
+	if e.known != nil && e.known.version == k.version && slices.Equal(e.sent, sent) {
+		return e.known
+	}
+	n, more := *k, []store.Entry(nil)
+	for _, s := range sent {
+		if en, ok := e.store.Lookup(s.ID); ok {
+			en.Everywhere = max(en.Everywhere, s.How)
+			more = append(more, en)
+		}
+	}
+	if k.more != nil {
+		for _, en := range k.more.entries {
+			if !slices.ContainsFunc(sent, func(s store.Sent) bool { return s.ID == en.ID }) {
+				more = append(more, en)
+			}
+		}
+	}
+	if len(more) > 0 {
+		n.more = buildKnown(more, k.version)
+	}
+	e.known, e.sent = &n, sent
+	return e.known
+}
+
 // knownValues returns the matcher for the store's current contents,
 // bringing it up to date when the store version changed.
 func (e *Engine) knownValues() *knownSet {
+	if e.base != nil {
+		return e.answered()
+	}
 	v := e.store.Version()
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -310,9 +365,8 @@ func matched(en store.Entry) bool { return howMatched(en) != matchNowhere }
 // one that is matched outside the place it was found in.
 func Matched(en store.Entry) bool { return matched(en) }
 
-// Anywhere reports whether en is matched wherever its bytes occur, so that
-// it is hidden whatever stands around it.
-func Anywhere(en store.Entry) bool { return howMatched(en) == matchAnywhere && !canBePiece(&en) }
+// Anywhere reports whether en is matched wherever its bytes occur.
+func Anywhere(en store.Entry) bool { return howMatched(en) == matchAnywhere }
 
 // MatchedAt reports whether en is matched where it is text[s:e], in a file's
 // name.
@@ -554,8 +608,7 @@ func (k *knownSet) find(text string) []Finding {
 	}
 	var out []Finding
 	k.each(text, func(en *store.Entry, p knownPat, end int) {
-		f := Finding{Start: end - p.n, End: end, Type: en.Type, Rule: "known-value", prio: 95, Guess: en.Guess}
-		f.piece = inOpenAddress(en, text, f.Start, f.End)
+		f := Finding{Start: end - p.n, End: end, Type: en.Type, Rule: "known-value", prio: 95, Guess: en.Guess, of: en}
 		switch p.kind {
 		case kindEncoded:
 			f.Rule = "known-value-encoded"

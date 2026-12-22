@@ -206,8 +206,9 @@ var (
 )
 
 // matchIPv4 finds an IPv4 address with the legacy proxy's boundaries: not
-// inside a longer dotted number, letters around it allowed. Version strings
-// are skipped (design §10.2), and a CIDR suffix is part of the value.
+// inside a longer dotted number, letters around it allowed. A CIDR suffix is
+// part of the value. A version by its context is none (exemptions, design
+// §10.2).
 func matchIPv4(text string, m []int) (int, int, marker.Type, bool) {
 	s, e := m[0], m[1]
 	if a, err := netip.ParseAddr(text[s:e]); err != nil || !a.Is4() {
@@ -217,9 +218,6 @@ func matchIPv4(text string, m []int) (int, int, marker.Type, bool) {
 		return 0, 0, "", false
 	}
 	if e < len(text) && (isDigit(text[e]) || (text[e] == '.' && e+1 < len(text) && isDigit(text[e+1]))) {
-		return 0, 0, "", false
-	}
-	if versionContext(text, s, e) {
 		return 0, 0, "", false
 	}
 	if e+1 < len(text) && text[e] == '/' {

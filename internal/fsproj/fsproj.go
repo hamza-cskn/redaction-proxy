@@ -74,7 +74,7 @@ type Projector struct {
 	byProj  map[string]*entry // projected path → entry
 	local   map[string]bool   // projected paths that stay in the sandbox
 	held    map[string]bool   // identifier marker IDs the repository contains
-	lists   map[string]bool   // files named as PgBouncer's list of users (findLists)
+	lists   map[string]bool   // files named as PgBouncer's list of users (findLists); false: not any more
 	version uint64            // the store's version at the last re-scrub
 	// names is what guesses took in the code, during the first projection
 	// alone (learnNames).
@@ -95,6 +95,12 @@ type Projector struct {
 	// What the covers that stand after some bytes begin with, and what those
 	// before some end with (piece).
 	coversAfter, coversBefore map[uint64]map[string]bool
+	// lines is what the sandbox has seen of the lines with a value (noteLines);
+	// nil during the first projection.
+	lines lines
+	// byGit is what git did for the sandbox, until a pass has taken it over
+	// (WhileGit).
+	byGit *gitsWork
 	// Withheld lists the real paths that were not projected and why.
 	Withheld map[string]string
 }
@@ -114,6 +120,7 @@ type entry struct {
 	mode       fs.FileMode
 	r0, p0     []byte          // real and projected content at the last sync
 	ends       []int           // where in r0 the text each line of p0 stands for ends; nil: p0 is r0
+	vals       []value         // where in r0 the values are that p0 has markers of
 	rKey, pKey statKey         // their stat at the last sync
 	holders    map[string]bool // marker IDs the file held when projected
 	secret     bool            // an untracked secret file: it holds every value
@@ -204,7 +211,9 @@ func (p *Projector) Initial(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	p.findLists(set)
+	if _, err := p.findLists(set); err != nil {
+		return err
+	}
 	p.names = map[string]marker.Type{}
 	for i, f := range sortedKeys(set) {
 		p.step("projecting %s", i, len(set))
@@ -219,6 +228,12 @@ func (p *Projector) Initial(ctx context.Context) error {
 	}
 	if err := CatchUp(p); err != nil {
 		return err
+	}
+	p.lines = lines{}
+	for range 2 { // to find the lines with a value, and then where else they are
+		for _, e := range p.byReal {
+			p.noteLines(e)
+		}
 	}
 	p.cfg.Store.Settle()
 	if err := p.cfg.Store.Flush(); err != nil {
@@ -494,6 +509,29 @@ func isText(b []byte) bool { return utf8.Valid(b) && bytes.IndexByte(b, 0) < 0 }
 
 // profile: secret files are scanned with the stricter rules.
 func (p *Projector) profile(real string) detect.Profile {
+	if _, list := p.lists[real]; list {
+		return detect.ProfileSecretHeavy
+	}
+	return p.nextProfile(real)
+}
+
+// Secret reports whether a file of this name is read by the stricter rules. A
+// list of users is known by its name alone: git shows it as it was in another
+// directory, or from there.
+func (p *Projector) Secret(file string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for list := range p.lists {
+		if path.Base(list) == path.Base(file) {
+			return true
+		}
+	}
+	return p.profile(file) == detect.ProfileSecretHeavy
+}
+
+// nextProfile is the profile of real in the next run, by the settings as they
+// are now.
+func (p *Projector) nextProfile(real string) detect.Profile {
 	if scrub.SecretFile(real) || p.lists[real] {
 		return detect.ProfileSecretHeavy
 	}
@@ -507,11 +545,14 @@ var authFileRE = regexp.MustCompile(`(?m)^[ \t]*auth_file[ \t]*=[ \t]*(\S+)`)
 // users: secret files, whatever they are called. The path is one where
 // PgBouncer runs, so the file is looked for from the settings' directory,
 // and by its name beside them. A file once named stays one, as the sandbox
-// can edit the settings. It reports whether one is new.
-func (p *Projector) findLists(set map[string]fileInfo) (found bool) {
+// can edit the settings. The next run doesn't know that, so what it would show
+// of the file is hidden everywhere (keepHidden). findLists reports whether a
+// list is new.
+func (p *Projector) findLists(set map[string]fileInfo) (found bool, err error) {
 	if p.lists == nil {
 		p.lists = map[string]bool{}
 	}
+	now := map[string]bool{}
 	for f := range set {
 		dir, base := path.Split(f)
 		if !strings.HasPrefix(base, "pgbouncer") || !strings.HasSuffix(base, ".ini") {
@@ -523,13 +564,26 @@ func (p *Projector) findLists(set map[string]fileInfo) (found bool) {
 		}
 		for _, m := range authFileRE.FindAllStringSubmatch(string(b), -1) {
 			for _, name := range []string{m[1], path.Base(m[1])} {
-				if name = path.Join(dir, name); !p.lists[name] {
-					p.lists[name], found = true, true
+				name = path.Join(dir, name)
+				if _, list := p.lists[name]; !list {
+					found = true
 				}
+				p.lists[name], now[name] = true, true
 			}
 		}
 	}
-	return found
+	for f, named := range p.lists {
+		if !named || now[f] {
+			continue
+		}
+		p.lists[f] = false
+		if e := p.byReal[f]; e != nil {
+			if err := p.keepHidden(e.real, e); err != nil {
+				return found, err
+			}
+		}
+	}
+	return found, nil
 }
 
 // origin of a value found in a workspace file.
@@ -554,6 +608,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 	e := &entry{real: real, mode: fi.Mode().Perm(), rKey: keyOf(fi), tracked: info.tracked, secret: info.secret,
 		holders: map[string]bool{}, written: map[string]map[string]bool{}}
 	var r0, p0 []byte
+	var spans []detect.Span
 	switch {
 	case fi.Mode()&fs.ModeSymlink != 0:
 		target, err := p.real.Readlink(real)
@@ -599,12 +654,19 @@ func (p *Projector) project(real string, info fileInfo) error {
 			e.kind = kindBinary
 			break
 		}
+		if p.byGit != nil {
+			// What can't be hidden is seen, as with keepHidden.
+			m := &merged{real: string(r0), vals: p.staysHidden(string(r0), p.byGit.joined[real])}
+			if _, err := p.stayHidden(real, &merged{}, m); err != nil {
+				return err
+			}
+		}
 		bs := p.newBindings(real, string(r0))
 		res, err := p.cfg.Engine.RedactFile(real, string(r0), p.profile(real), p.origin(real))
 		if err != nil {
 			return err
 		}
-		p0, e.seen = []byte(res.Text), res.Seen
+		p0, e.seen, spans = []byte(res.Text), res.Seen, res.Spans
 		if p.names != nil {
 			maps.Copy(p.names, res.Names)
 		}
@@ -615,7 +677,8 @@ func (p *Projector) project(real string, info fileInfo) error {
 		}
 		bindCredentials(p.cfg.Store, p.cfg.Engine, real, string(r0), bs, false)
 	}
-	for _, m := range standin.FindAll(p.cfg.Store, string(p0)) {
+	ms := standin.FindAll(p.cfg.Store, string(p0))
+	for _, m := range ms {
 		if ent, ok := p.cfg.Store.InScope(m.ID); ok && ent.Type == m.Type {
 			e.holders[m.ID] = true
 			if identifier(m.Type) {
@@ -623,6 +686,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 			}
 		}
 	}
+	e.vals = p.valuesIn(ms, spans)
 	e.json = len(e.holders) > 0 && detect.JSONDocument(string(r0))
 	projName, err := p.projectName(real)
 	if err != nil {
@@ -633,7 +697,11 @@ func (p *Projector) project(real string, info fileInfo) error {
 		return err
 	}
 	p.byReal[real], p.byProj[projName] = e, e
+	p.noteLines(e)
 	delete(p.deleted, projName)
+	if p.profile(real) != p.nextProfile(real) {
+		return p.keepHidden(e.real, e)
+	}
 	return nil
 }
 
@@ -712,26 +780,44 @@ func (p *Projector) writeProj(e *entry) error {
 func (p *Projector) Sync(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.sync(ctx)
+}
+
+func (p *Projector) sync(ctx context.Context) error {
 	set, err := p.workspaceSet(ctx)
 	if err != nil {
 		return err
 	}
-	named := p.findLists(set)
+	named, err := p.findLists(set)
+	if err != nil {
+		return err
+	}
 	// Real side: new, changed and deleted files.
-	gone := p.gone(set)
+	gone, taken := p.gone(set), true
+	if p.byGit != nil {
+		p.trace(set, gone)
+		defer func() {
+			if taken {
+				p.byGit = nil
+			}
+		}()
+	}
+	moved := movedFrom(gone)
 	for _, f := range sortedKeys(set) {
 		e := p.byReal[f]
 		if e == nil {
 			if _, withheld := p.Withheld[f]; withheld {
 				continue
 			}
-			if err := p.arrived(f, set[f], gone); err != nil {
+			if err := p.arrived(f, set[f], moved); err != nil {
 				p.cfg.Log.Error("projecting failed", "path", f, "err", err)
+				taken = false
 			}
 			continue
 		}
 		if err := p.syncEntry(e); err != nil {
 			p.cfg.Log.Error("sync failed", "path", f, "err", err)
+			taken = false
 		}
 	}
 	for f, e := range p.byReal {
@@ -742,6 +828,11 @@ func (p *Projector) Sync(ctx context.Context) error {
 	// Projection side: files the sandbox created.
 	if err := p.sandboxNew(ctx); err != nil {
 		return err
+	}
+	if more, err := p.findLists(set); err != nil { // the sandbox may have changed the settings
+		return err
+	} else if more {
+		named = true
 	}
 	// The dictionary grew, or a file turned out to be a list of users:
 	// re-scrub what the real side wrote.
@@ -844,8 +935,13 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 		if p.newer(e) {
 			return nil // the next pass sees what both sides did
 		}
-		if err := p.stayHidden(e.real, m.proj, m.real); err != nil {
+		if ok, err := p.stayHidden(e.real, e.merged(), &m); err != nil {
 			return err
+		} else if !ok {
+			return p.refused(e, p1, pfi)
+		}
+		if p.newer(e) { // that took a while too
+			return nil
 		}
 		if err := p.writeReal(e.real, []byte(m.real), mode); err != nil {
 			return err
@@ -854,7 +950,11 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 		if err != nil {
 			return err
 		}
-		e.r0, e.p0, e.ends, e.rKey, e.mode = []byte(m.real), []byte(m.proj), m.ends, keyOf(rfi), mode
+		for i := range m.vals {
+			m.vals[i].as = "" // the file's own from now on
+		}
+		e.r0, e.p0, e.ends, e.vals, e.rKey, e.mode = []byte(m.real), []byte(m.proj), m.ends, m.vals, keyOf(rfi), mode
+		p.noteLines(e)
 		p.cfg.Log.Info("written back", "path", p.shown(e.real), "bytes", len(e.r0))
 	}
 	if !whole {
@@ -865,10 +965,12 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 }
 
 // merged is what a merge makes of a file: its real content, what the
-// projection shows of it, and the ends of its lines (entry.ends).
+// projection shows of it, the ends of its lines (entry.ends), and the values
+// in it.
 type merged struct {
 	real, proj string
 	ends       []int
+	vals       []value
 }
 
 // merge applies the sandbox's edit of e's projection (now p1) to the real
@@ -881,7 +983,7 @@ type merged struct {
 // changed more of the file than it kept, the result is the file as it was.
 // So it is when such text would show.
 func (p *Projector) merge(e *entry, p1 string, written map[string]map[string]bool) (merged, bool) {
-	unchanged := merged{string(e.r0), string(e.p0), e.ends}
+	unchanged := *e.merged()
 	if len(e.holders) == 0 { // what it gets is another file's
 		e.json = detect.JSONDocument(p1)
 	}
@@ -904,7 +1006,11 @@ func (p *Projector) merge(e *entry, p1 string, written map[string]map[string]boo
 	}
 	var real, proj strings.Builder
 	var ends []int
-	put := func(r, l string) {
+	var vals []value
+	put := func(r, l string, in []value) {
+		for _, v := range in {
+			vals = append(vals, value{v.s + real.Len(), v.e + real.Len(), v.id, v.as})
+		}
 		real.WriteString(r)
 		proj.WriteString(l)
 		ends = append(ends, real.Len())
@@ -913,7 +1019,7 @@ func (p *Projector) merge(e *entry, p1 string, written map[string]map[string]boo
 	j := 0
 	for _, h := range append(hs, hunk{len(nl), len(nl), len(pl), len(pl)}) {
 		for ; j < h.j; j++ {
-			put(rl[j], pl[j])
+			put(rl[j], pl[j], e.valuesOf(j))
 		}
 		if drops(h) {
 			continue // its lines stay
@@ -923,19 +1029,15 @@ func (p *Projector) merge(e *entry, p1 string, written map[string]map[string]boo
 			// or a leak) becomes its marker, which then resolves as any
 			// marker does, only in a file that holds the value.
 			masked, alarmed := p.mask(e, l)
-			line, ids := p.resolve(e, masked, alarmed)
+			line, in, ids := p.resolve(e, masked, alarmed)
 			written[line] = ids
-			put(detect.CutPattern.ReplaceAllStringFunc(line, func(c string) string {
-				if text, ok := e.cuts[c]; ok {
-					return text
-				}
-				foreign = true
-				return c
-			}), l)
+			r, in, own := e.fill(line, in)
+			put(r, l, in)
+			foreign = foreign || !own
 		}
 		j = h.nj
 	}
-	out := merged{real.String(), proj.String(), ends}
+	out := merged{real.String(), proj.String(), ends, vals}
 	if !e.holdsHidden(out.real) || out.real != unchanged.real && p.shows(e, out.proj, out.real) {
 		return unchanged, false
 	}
@@ -980,15 +1082,17 @@ func (p *Projector) mask(e *entry, line string) (string, map[string]bool) {
 }
 
 // resolve replaces the markers in a line the sandbox wrote, and their
-// stand-ins, with their values, where the file holds them. It returns the
-// IDs it resolved. The console was told of the markers in told already
-// (mask): that one of them stays a marker is no second line.
-func (p *Projector) resolve(e *entry, line string, told map[string]bool) (string, map[string]bool) {
+// stand-ins, with their values, where the file holds them. It returns where
+// the values are and the IDs it resolved. Those in told stand for a value in
+// clear (mask), which the sandbox has: the console was told of it, so that one
+// of them stays a marker is no second line.
+func (p *Projector) resolve(e *entry, line string, told map[string]bool) (string, []value, map[string]bool) {
 	ms := standin.FindAll(p.cfg.Store, line)
 	if len(ms) == 0 {
-		return line, nil
+		return line, nil, nil
 	}
 	ids := map[string]bool{}
+	var put []value
 	var b strings.Builder
 	last := 0
 	for _, m := range ms {
@@ -1010,17 +1114,20 @@ func (p *Projector) resolve(e *entry, line string, told map[string]bool) (string
 			}
 			continue
 		}
-		value := standin.Spelled(line[m.Start:m.End], ent.Value)
+		real := standin.Spelled(line[m.Start:m.End], ent.Value)
 		if e.json {
-			value = detect.InJSON(line, m.Start, value)
+			real = detect.InJSON(line, m.Start, real)
 		}
 		b.WriteString(line[last:m.Start])
-		b.WriteString(value)
+		b.WriteString(real)
 		last = m.End
 		ids[m.ID] = true
+		if !told[m.ID] {
+			put = append(put, value{b.Len() - len(real), b.Len(), m.ID, line[m.Start:m.End]})
+		}
 	}
 	b.WriteString(line[last:])
-	return b.String(), ids
+	return b.String(), put, ids
 }
 
 // reproject takes a real-side change to the projection, unless the change

@@ -55,8 +55,9 @@ type Origin struct {
 	// such values too (Names).
 	Guess bool
 	// InFile says that the text is what a file holds, not its name or a
-	// program's output.
-	InFile bool
+	// program's output. Chosen says that it is what a command prints that the
+	// sandbox gave: whatever stands around a value says nothing about it.
+	InFile, Chosen bool
 }
 
 // Matching says how a value that MatchEverywhere was called for is matched.
@@ -120,6 +121,7 @@ type Store struct {
 	pending   []Approval            // blocked de-redactions waiting for a decision (§8)
 	queued    int                   // the next request's number (Approval.N)
 	bindings  map[string][]Binding  // marker ID → where the value may go (brief §6)
+	sent      map[string][]Sent     // host → the values it got that nothing else would match in its answers (sent.go)
 	exempt    map[[32]byte]bool     // hashes of values the user said are no secrets
 	approved  []Approval
 	standins  []Standin         // stand-ins for client certificates in mounted files
@@ -214,7 +216,7 @@ func (s *Store) load() error {
 		s.pending[i].N = i
 	}
 	s.queued = len(s.pending)
-	s.keyPairs, s.signed = c.KeyPairs, c.Signed
+	s.keyPairs, s.signed, s.sent = c.KeyPairs, c.Signed, c.Sent
 	for _, l := range c.Large {
 		s.addLarge(l)
 	}
@@ -263,6 +265,7 @@ type contents struct {
 	KeyPairs []KeyPair            `json:"key_pairs,omitempty"`
 	Signed   map[string]string    `json:"signed_names,omitempty"` // host → name
 	Large    []Large              `json:"large,omitempty"`
+	Sent     map[string][]Sent    `json:"sent,omitempty"` // host → values
 }
 
 // Exempt removes a value the user said is no secret (a detector's false
@@ -815,7 +818,7 @@ func (s *Store) Flush() error {
 	}
 	sort.Strings(exempt)
 	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
-		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large})
+		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent})
 	if err != nil {
 		return err
 	}

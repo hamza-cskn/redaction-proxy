@@ -125,18 +125,14 @@ const (
 	memberList                            // in a list of requirements
 )
 
-// place reports whether f is a version, or a part of one. An address, an
-// e-mail address, a host or a card's number was found by what it looks like,
-// and is none where the file's structure says version. Anything else was
-// found by the name beside it, or is a known value, and is none only when
-// it is the whole version.
+// place reports whether f is a version, or a part of one. An address, a host
+// or a card's number was found by what it looks like, and is none where the
+// file's structure says version. Anything else was found by the name beside it,
+// or is a known value, and is none only when it is the whole version.
 func (v *versions) place(f Finding) bool {
 	found := v.text[f.Start:f.End]
 	if len(found) > lineWindow {
 		return false // no version is that long, and reading its line would cost its length
-	}
-	if f.Type == marker.Email {
-		return packageAtRE.MatchString(found)
 	}
 	byForm := f.Type == marker.IP || f.Type == marker.Hostname || f.Type == marker.Card
 	if strings.IndexByte(found, '\n') >= 0 || !byForm && strings.IndexByte(found, '.') < 0 {
@@ -162,7 +158,7 @@ func (v *versions) place(f Finding) bool {
 			return false
 		}
 		return versionKeyRE.MatchString(before) || rangeEnd(before, after) ||
-			whole && (f.Rule == "ipv4" && versionContext(line, s, e) || v.listed(line, at, ws, we)) // but for the line's number, matchIPv4 had seen the context
+			whole && (f.Rule == "ipv4" && versionContext(line, s, e) || v.listed(line, at, ws, we)) // line is without its number
 	case f.Type == marker.Hostname:
 		return semverRE.MatchString(word) && versionKeyRE.MatchString(before) // 0.0.0-use.local
 	case f.Type != marker.Card && (ws != s || we != e || !rangeRE.MatchString(found)), f.Type == marker.Card && !versionWordRE.MatchString(word):

@@ -53,10 +53,12 @@ type Finding struct {
 	Rule       string
 	Value      string
 	prio       int
-	cut        bool // cut (cutOf), not stored
-	plain      bool // a plain word: registered Unmatched (plainWord)
-	weak       bool // on weak evidence, plain unless paranoid: a plain word in a secret file under a name that is no secret's, a word of the text's (rule.weak)
-	piece      bool // of an open address (inOpenAddress)
+	cut        bool         // cut (cutOf), not stored
+	plain      bool         // a plain word: registered Unmatched (plainWord)
+	weak       bool         // on weak evidence, plain unless paranoid: a plain word in a secret file under a name that is no secret's, a word of the text's (rule.weak)
+	of         *store.Entry // the known value it is, nil for what a rule found
+	spared     bool         // none in a file, by what stands around it (exemptions)
+	open       bool         // nor in another text, as nobody knows it, unless the sandbox chose what stands around it
 	// Guess: only what stands around it, or its shape, says that it is a
 	// secret (guessed).
 	Guess bool
@@ -83,6 +85,14 @@ type Engine struct {
 	mu    sync.Mutex
 	known *knownSet
 	later *uint64 // only for a Later: values learned after it are found, and nothing else
+
+	// Only for what a host answers (ForAnswers), or if all is matched
+	// (MatchingAll): the engine this one is made of, the host, and what that
+	// had got when known was built.
+	base *Engine
+	host string
+	all  bool
+	sent []store.Sent
 }
 
 // New returns an engine that matches known values from st.
@@ -97,20 +107,18 @@ func New(st *store.Store, cfg Config) *Engine {
 // Scan returns the sensitive spans of text, merged so they don't overlap,
 // in order. Registered markers are never findings (D-80).
 func (e *Engine) Scan(text string, p Profile) []Finding {
-	return e.scanWith(text, p, false, nil)
+	return e.scanWith(text, p, store.Origin{}, nil)
 }
 
-// scanWith is Scan for text that is inFile, what a file holds, of src, or with
-// nil of no source file, with extra findings besides the detectors' own.
-func (e *Engine) scanWith(text string, p Profile, inFile bool, src *source, extra ...Finding) []Finding {
+// scanWith is Scan for text of o, what the file of src holds, or with nil no
+// source file's, with extra findings besides the detectors' own.
+func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, extra ...Finding) []Finding {
 	if text == "" {
 		return nil
 	}
 	masked, exempt := e.maskRegistered(text)
 	fs := append(e.scan(masked, p, 0, src), extra...)
-	if inFile {
-		fs = slices.DeleteFunc(e.undrawn(text, fs), func(f Finding) bool { return f.piece })
-	}
+	fs = slices.DeleteFunc(fs, func(f Finding) bool { return f.spared && o.InFile || f.open && !o.Chosen })
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
 		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p)
@@ -192,8 +200,8 @@ func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) 
 
 // RedactFile is Redact for the content of the file name. In a source file
 // what a name or a shape alone makes a secret is one only outside of the
-// code: in a string, a comment or text (source). An address in a drawing or in
-// an open one is none (drawable, inOpenAddress).
+// code: in a string, a comment or text (source). And only in a file a known
+// value is none where what stands around it says so (exemptions).
 func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (Result, error) {
 	o.InFile = true
 	var src *source
@@ -207,22 +215,10 @@ func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (Resul
 	return res, err
 }
 
-// dryRun is RedactFile for text the file name is about to hold: every finding
-// is cut, and none is registered.
-func (e *Engine) dryRun(name, text string, p Profile) (Result, error) {
-	dry := &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, known: e.knownValues(), dry: true}
-	return dry.RedactFile(name, text, p, store.Origin{Source: store.SourceFile})
-}
-
-// HiddenValues returns the values that RedactFile would hide in text, the
-// content of the file name, one for each place. It registers nothing.
-func (e *Engine) HiddenValues(name, text string, p Profile) ([]string, error) {
-	res, err := e.dryRun(name, text, p)
-	var out []string
-	for _, f := range res.Findings {
-		out = append(out, f.Value)
-	}
-	return out, err
+// dryRun is e for a text that isn't there yet: every finding is cut, and none
+// is registered.
+func (e *Engine) dryRun() *Engine {
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, known: e.knownValues(), dry: true}
 }
 
 func (e *Engine) redact(text string, p Profile, o store.Origin, src *source) (Result, error) {
@@ -240,13 +236,21 @@ func (e *Engine) redactOnce(text string, p Profile, o store.Origin, src *source)
 	if res, ok, err := e.redactJSONText(text, p, o); ok {
 		return res, err
 	}
-	return e.apply(text, e.scanWith(text, p, o.InFile, src), o)
+	return e.apply(text, e.scanWith(text, p, o, src), o)
 }
 
 // Hidden returns the parts of text, the content of the file name, that
 // RedactFile would hide, as [start, end) in text. It registers nothing.
 func (e *Engine) Hidden(name, text string, p Profile) ([][2]int, error) {
-	res, err := e.dryRun(name, text, p)
+	return hidden(e.dryRun().RedactFile(name, text, p, store.Origin{Source: store.SourceFile}))
+}
+
+// HiddenInOutput is Hidden for a text that is no file's: what git prints.
+func (e *Engine) HiddenInOutput(text string, p Profile) ([][2]int, error) {
+	return hidden(e.dryRun().Redact(text, p, store.Origin{Source: store.SourceSandbox}))
+}
+
+func hidden(res Result, err error) ([][2]int, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -261,13 +265,18 @@ func (e *Engine) Hidden(name, text string, p Profile) ([][2]int, error) {
 	return out, nil
 }
 
-var jsonStringRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+var (
+	jsonStringRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+	jsonNumberRE = regexp.MustCompile(`-?[0-9][-+.0-9Ee]*`)
+)
 
 // redactJSONText redacts a JSON document string by string, including JSON
 // nested inside strings (tool arguments). A value can't spill into a
 // neighbouring string, Unicode escapes can't hide one, and bytes outside
 // changed strings are kept (ported from the legacy json-text.mjs). A value
 // is redacted with its key as context, so {"password": "…"} is still found.
+// A number that is a known value becomes a string, but not in a file, which
+// the sandbox would write back so (exemptions).
 func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result, bool, error) {
 	if !JSONDocument(text) {
 		return Result{}, false, nil
@@ -288,7 +297,28 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 	declared := declaredSecrets(text)
 	var place jsonPlace
 	read := 0
+	numbers := func(to int) { // the known values in text[read:to], between two strings
+		if o.InFile || len(e.knownValues().find(text[read:to])) == 0 {
+			return
+		}
+		for _, m := range jsonNumberRE.FindAllStringIndex(text[read:to], -1) {
+			lit := text[read+m[0] : read+m[1]]
+			t, hits := e.MaskKnown(lit)
+			if len(hits) == 0 {
+				continue
+			}
+			if t = `"` + t + `"`; e.dry {
+				t = e.cutOf(lit)
+			}
+			b.WriteString(text[last : read+m[0]])
+			res.Spans = append(res.Spans, Span{Start: b.Len(), End: b.Len() + len(t), Real: lit})
+			res.Findings = append(res.Findings, Finding{Start: read + m[0], End: read + m[1], Type: hits[0].Type, Rule: "known-value", Value: lit})
+			b.WriteString(t)
+			last = read + m[1]
+		}
+	}
 	for _, m := range jsonStringRE.FindAllStringIndex(text, -1) {
+		numbers(m[0])
 		place.step(text[read:m[0]], key)
 		read = m[1]
 		var s string
@@ -312,7 +342,7 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 			pairName = ""
 			r, err = e.Redact(s, p, o)
 		case prevNonSpace(text, m[0]) == ':': // the value of key
-			if place.version(key, s) {
+			if place.version(key, s) && e.stays(s, o) {
 				continue
 			}
 			k := key
@@ -364,6 +394,7 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 		b.Write(enc)
 		last = m[1]
 	}
+	numbers(len(text))
 	b.WriteString(text[last:])
 	res.Text = b.String()
 	return res, true, nil
@@ -534,7 +565,7 @@ func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule 
 		f := Finding{Start: 0, End: len(value), Type: t, Rule: rule, prio: 60}
 		for i := 0; ; i++ {
 			v := e.store.Version()
-			res, err := e.apply(value, e.scanWith(value, p, o.InFile, nil, f), o)
+			res, err := e.apply(value, e.scanWith(value, p, o, nil, f), o)
 			if err != nil || e.store.Version() == v || i == 2 {
 				return res, err
 			}
@@ -565,7 +596,7 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 	if e.store.Exempted(value) {
 		return Result{Text: value}, nil
 	}
-	if m := cutRE.FindString(value); m != "" && m == value {
+	if cs := e.cuts(value); len(cs) == 1 && cs[0] == [2]int{0, len(value)} {
 		return Result{Text: value}, nil
 	}
 	if e.dry || cut(value) {
@@ -635,7 +666,7 @@ func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Or
 	for i := 0; ; i++ {
 		v := e.store.Version()
 		var kept []Finding
-		for _, f := range e.Scan(full, p) {
+		for _, f := range e.scanWith(full, p, o, nil) {
 			if f.End <= off || f.Start >= off+len(text) {
 				continue // entirely in text that was already sent, or is yet to come
 			}
@@ -678,6 +709,18 @@ func IsCut(s string) bool { return CutPattern.FindString(s) == s && s != "" }
 // cutRE matches cut text too that names nothing: one typed, or shortened.
 var cutRE = regexp.MustCompile(cutText + `(?:[0-9a-f]{` + strconv.Itoa(cutIDLen) + `}__)?`)
 
+// cuts returns where cut text is in text. With a value in the place of its ID
+// it is none: the sandbox put that there.
+func (e *Engine) cuts(text string) [][2]int {
+	var out [][2]int
+	for _, m := range cutRE.FindAllStringIndex(text, -1) {
+		if _, value := e.store.Find(strings.Trim(text[m[0]+len(cutText):m[1]], "_")); !value {
+			out = append(out, [2]int{m[0], m[1]})
+		}
+	}
+	return out
+}
+
 // cutOf returns what stands in place of value, which is cut.
 func (e *Engine) cutOf(value string) string { return cutText + e.store.ID(value)[:cutIDLen] + "__" }
 
@@ -719,7 +762,7 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 		}
 		oo := o
 		oo.Rule = f.Rule
-		oo.Unmatched = oo.Unmatched || f.plain
+		oo.Unmatched = oo.Unmatched || f.plain || f.of != nil && f.of.Unmatched
 		oo.Guess = f.Guess
 		mk, err := e.store.Register(f.Value, f.Type, oo)
 		if err != nil {
@@ -789,9 +832,7 @@ func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 	}
 	spans = append(spans, e.registeredB64(text)...)
 	// What was cut is no value either: redacted again it would be stored.
-	for _, m := range cutRE.FindAllStringIndex(text, -1) {
-		spans = append(spans, [2]int{m[0], m[1]})
-	}
+	spans = append(spans, e.cuts(text)...)
 	var b []byte
 	for _, sp := range spans {
 		if b == nil {
@@ -859,13 +900,24 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 		}
 		out = kept
 	}
-	kept, vs := out[:0], versions{text: text}
-	for _, f := range out {
-		if !store.NonSecret(wholeAddress(text, f)) && !vs.place(f) {
-			kept = append(kept, f)
+	out = slices.DeleteFunc(out, func(f Finding) bool { return noSecret(text, f) })
+	around, own := surroundingsOf(text), []Finding(nil)
+	for i := range out {
+		if around.judge(&out[i]); !out[i].spared {
+			own = append(own, out[i])
 		}
 	}
-	return append(kept, beside(text, large, kept)...)
+	return append(out, beside(text, large, own)...)
+}
+
+// noSecret reports whether what f found is no secret by its nature
+// (store.NonSecret), or a half of such an address. The IPv4 address at the end
+// of one is a secret by itself, and none by what stands around it (exemptions).
+// A package with its version (packageAtRE) only looks like an e-mail address.
+func noSecret(text string, f Finding) bool {
+	v := text[f.Start:f.End]
+	return store.NonSecret(wholeAddress(text, f)) && (store.NonSecret(v) || strings.Contains(v, ":")) ||
+		f.Type == marker.Email && packageAtRE.MatchString(v)
 }
 
 // wholeAddress returns what f found, or the address it is a half of: an

@@ -9,7 +9,6 @@ import (
 	"redactproxy/internal/leaf"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/standin"
-	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -101,34 +100,6 @@ func TestLinear(t *testing.T) {
 		"a setting typed without an end": func(size int) func() {
 			s := strings.Repeat("pwd=", size) // as large as this, nothing of it is kept
 			return func() { tr.Redact(s) }
-		},
-		"values that moved": func(size int) func() {
-			var put []string
-			entries := map[string]store.Entry{}
-			for i := range size / 16 {
-				v := fmt.Sprintf("winter%dx", i)
-				put = append(put, v)
-				entries[v] = store.Entry{ID: v, Value: v}
-			}
-			return func() {
-				if n := len(showing(entries, nil, put)); n != len(put) {
-					t.Fatalf("%d of %d values show", n, len(put))
-				}
-			}
-		},
-		"values of which one moved": func(size int) func() {
-			var put []string
-			entries := map[string]store.Entry{}
-			for i := range size / 16 {
-				v := fmt.Sprintf("winter%dx", i)
-				put = append(put, v)
-				entries[v] = store.Entry{ID: v, Value: v}
-			}
-			return func() {
-				if ids := showing(entries, put[1:], put); len(ids) != 1 {
-					t.Fatalf("%d values show", len(ids))
-				}
-			}
 		},
 		"cuts": func(size int) func() {
 			var s strings.Builder

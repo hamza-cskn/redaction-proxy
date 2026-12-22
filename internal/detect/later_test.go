@@ -124,7 +124,7 @@ func TestLaterSeesMoreThanRedact(t *testing.T) {
 	e := engines(t)()
 	file, text := store.Origin{Source: store.SourceFile}, "{ cidrBlock: '::ffff:192.0.2.128/120' }\n"
 	redact := func(s string) Result {
-		res, err := e.Redact(s, ProfileDefault, file)
+		res, err := e.RedactFile("internet.spec.ts", s, ProfileDefault, file)
 		if err != nil {
 			t.Fatal(err)
 		}

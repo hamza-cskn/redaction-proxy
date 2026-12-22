@@ -292,6 +292,7 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		if p.esc == escPath && learnedInURL(e) {
 			val = escapePath(e.Value)
 		}
+		h.sent(e, text, m.Start, m.End)
 		b.WriteString(text[last:m.Start])
 		b.WriteString(val)
 		last = m.End
@@ -441,6 +442,7 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 				return "", &blocked{reason: v.reason, queue: v.queue, id: id, pos: PosBodyB64}
 			}
 			h.resolveSwept(e)
+			h.sent(e, dec, m.Start, m.End)
 			db.WriteString(dec[dl:m.Start])
 			db.WriteString(standin.Spelled(dec[m.Start:m.End], e.Value))
 			dl, changed = m.End, true
@@ -511,9 +513,9 @@ func (h *handler) logDecision(what, id string, t marker.Type, pos Position, v ve
 	}
 }
 
-// resolveSwept adds a value put back to those its response is swept for.
-// An Unmatched value is an ordinary word and stays one in the response,
-// but a known value inside it is swept as itself.
+// resolveSwept adds a value put back to those its response is swept for. An
+// Unmatched value is an ordinary word, and taken out as one (sent), but a
+// known value inside it is swept as itself.
 func (h *handler) resolveSwept(e store.Entry) {
 	if !e.Unmatched {
 		h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: e.Marker()})
