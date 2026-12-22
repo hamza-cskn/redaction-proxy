@@ -4,12 +4,19 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
+	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 func found(fs []Finding) []string {
@@ -190,4 +197,147 @@ func TestFrameworkSecrets(t *testing.T) {
 	if got := found(fs); !slices.Equal(got, want) {
 		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+// A comment behind a value is no part of it, whatever reads the value then:
+// of the data source name of Go's MySQL driver only the password is a secret,
+// and an address has an address for a stand-in.
+func TestCommentBehindDSNAndAddress(t *testing.T) {
+	pw, addr := testkit.Entropy(14, 77), "jane.doe@acme-tools.io"
+	for _, tc := range []struct{ line, secret, key string }{ // key: what the secret is declared under, if it is
+		{`DB_DSN="app:` + pw + `@tcp(db:3306)/app" # local`, pw, "DB_DSN (password)"},
+		{`AUTH_DSN=app:` + pw + `@tcp(db:3306)/app # local`, pw, "AUTH_DSN (password)"},
+		{`AUTH_REDIS_URL=redis://default:` + pw + `@cache:6379/0 # local`, pw, "AUTH_REDIS_URL (password)"},
+		{`MAIL_FROM_ADDRESS="` + addr + `"  # sender`, addr, ""},
+		{`SMTP_AUTH_USER=` + addr + ` # login`, addr, "SMTP_AUTH_USER"},
+		// A default credential, and a password's place in a template.
+		{`DATABASE_DSN=root:root@tcp(localhost:3306)/app # local`, "", ""},
+		{`AUTH_REDIS_URL=redis://bors:bors@cache:6379/0 # local`, "", ""},
+		{`AUTH_REDIS_URL=redis://default:{password}@cache:6379/0 # local`, "", ""},
+	} {
+		st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), make([]byte, 32), "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := detect.New(st, detect.Config{}).Redact(tc.line+"\n", detect.ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := tc.line + "\n"
+		if ms := standin.FindAll(st, res.Text); tc.secret != "" && len(ms) == 1 {
+			shown := res.Text[ms[0].Start:ms[0].End]
+			want = strings.Replace(want, tc.secret, shown, 1)
+			if tc.secret == addr && !standin.EmailForm(shown) {
+				t.Errorf("%s: the address reads %q", tc.line, shown)
+			}
+		}
+		if res.Text != want || tc.secret != "" && strings.Contains(res.Text, tc.secret) {
+			t.Errorf("%s\nreads %s", tc.line, res.Text)
+		}
+		var declared []Finding
+		if tc.key != "" {
+			declared = []Finding{{Source: "x", Key: tc.key, Value: tc.secret}}
+		}
+		if got := dotenv("x", tc.line); !slices.Equal(got, declared) {
+			t.Errorf("%s\ndeclares %v, want %v", tc.line, got, declared)
+		}
+	}
+}
+
+// A setting under a name that only has a secret's word in it, and a default
+// credential, are declared no more: as declared values "http", "tozo" and
+// 1800 were markers in every file of the project. The lines are those of
+// the projects named beside them.
+func TestSettingsAreNotDeclared(t *testing.T) {
+	for _, text := range []string{
+		// authelia/authelia; outline/outline.
+		"X_AUTHELIA_HEALTHCHECK_SCHEME=http\nX_AUTHELIA_HEALTHCHECK_HOST=localhost\nX_AUTHELIA_HEALTHCHECK_PORT=9091\n",
+		"OIDC_AUTH_URI=http://localhost/authorize\nOIDC_TOKEN_URI=http://localhost/token\n",
+		// shadcn-ui/taxonomy, composer/packagist; laravelio/laravel.io,
+		// firefly-iii/firefly-iii.
+		"NEXTAUTH_URL=http://localhost:3000\nWEBAUTHN_ORIGIN=https://packagist.wip\nWEBAUTHN_RP_ID=packagist.wip\n",
+		"AUTH_PASSWORD_RESET_TOKEN_TABLE=password_resets\nAUTHENTICATION_GUARD_HEADER=REMOTE_USER\n",
+		// insistence/RuoYi-Vue3-FastAPI.
+		"OIDC_MAX_ACCESS_TOKEN_TTL_SECONDS = 1800\nTRANSPORT_CRYPTO_RSA_KEY_SIZE = 4096\n",
+		// Stirling-Tools/Stirling-PDF, dani-garcia/vaultwarden, huginn/huginn.
+		"STIRLING_FAST_MODEL_MAX_TOKENS=2048\nPASSWORD_ITERATIONS=6000\nRESET_PASSWORD_WITHIN=6.hours\n",
+		// adocasts/adocasts; authelia/authelia; miroslavpejic85/mirotalk.
+		"GCS_KEY=file://./gcs_key.json\nTLS_PRIVATE_KEY=/etc/ssl/private/tls.key\n",
+		"API_KEY= # the key of the search service\nVITE_RESET_PASSWORD={{ .ResetPassword | html }}\n",
+		"AUTHOR_LABEL=Author # Author label\nAUTHOR_NAME=Jane Doe # Author name\n",
+		// A default credential: the user's own name, or the service's
+		// (pgjones/tozo, rust-lang/bors, dani-garcia/vaultwarden).
+		"TOZO_QUART_DB_DATABASE_URL=\"postgresql://tozo:tozo@0.0.0.0:5432/tozo\"\n",
+		"DATABASE_URL=postgres://bors:bors@localhost:5432/bors\n",
+		"export MARIADB_USER=warden\nexport MARIADB_PASSWORD=warden\nPOSTGRES_PASSWORD=postgres\n",
+	} {
+		if fs := dotenv(".env", text); len(fs) != 0 {
+			t.Errorf("%s\ndeclared %q", text, found(fs))
+		}
+	}
+	// A secret in the same places is declared, without the comment.
+	key, hexKey := testkit.Entropy(20, 61), fmt.Sprintf("%x", testkit.Entropy(10, 62))
+	for text, want := range map[string]string{
+		"OIDC_AUTH_URI=http://app:sunshine@localhost/authorize\n":                     "OIDC_AUTH_URI (password)=sunshine",
+		"NEXTAUTH_URL=http://localhost:3000/hook/" + key + "\n":                       "NEXTAUTH_URL=" + key,
+		"AUTH_PASSWORD_RESET_TOKEN=password_resets\n":                                 "AUTH_PASSWORD_RESET_TOKEN=password_resets",
+		"AUTH_ADMIN=sunshine\n":                                                       "AUTH_ADMIN=sunshine",
+		"OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800\n":                                  "OIDC_REFRESH_TOKEN_IDLE_SECONDS=604800", // see TestSettingsInCode
+		"REFRESH_TOKEN=604800\n":                                                      "REFRESH_TOKEN=604800",
+		"AUTH_TOKENS=48291376051\n":                                                   "AUTH_TOKENS=48291376051",
+		"DB_PASSWORD=/etc/ssl/tls.key\n":                                              "DB_PASSWORD=/etc/ssl/tls.key",
+		"DB_PASSWORD={{" + key + "\n":                                                 "DB_PASSWORD={{" + key, // no template
+		"API_KEY=" + key + " # the key of the search service\n":                       "API_KEY=" + key,
+		"DATABASE_URL=postgres://bors:sunshine@localhost:5432/bors\n":                 "DATABASE_URL (password)=sunshine",
+		"DATABASE_URL=postgres://" + hexKey + ":" + hexKey + "@localhost/bors\n":      "DATABASE_URL (password)=" + hexKey,
+		"# local\n  export MARIADB_USER=warden\n  export MARIADB_PASSWORD=sunshine\n": "MARIADB_PASSWORD=sunshine",
+		"MARIADB_USER=warden\nREDIS_PASSWORD=warden\n":                                "REDIS_PASSWORD=warden",
+	} {
+		if got := found(dotenv(".env", text)); !slices.Equal(got, []string{".env " + want}) {
+			t.Errorf("%s\ndeclared %q, want %q", text, got, want)
+		}
+	}
+}
+
+// What a setting's value is in .env it is in the code: a marker, or not. A
+// number of six digits or more is one in both (D-64), a week in seconds as
+// well as a PIN. Whether the first may be readable is for the user to
+// decide; it stops insistence/RuoYi-Vue3-FastAPI.
+func TestSettingsInCode(t *testing.T) {
+	for _, tc := range []struct {
+		env, code string
+		gap       testkit.Gap
+	}{
+		{"RESET_PASSWORD_WITHIN=6.hours\n", "  config.reset_password_within = Utils.parse_duration(ENV['RESET_PASSWORD_WITHIN']).presence || 6.hours\n", testkit.Works}, // huginn/huginn config/initializers/devise.rb
+		{"AUTHENTICATION_GUARD_HEADER=REMOTE_USER\n", "'guard_header' => env_default_when_empty(env('AUTHENTICATION_GUARD_HEADER'), 'REMOTE_USER'),\n", testkit.Works},  // firefly-iii/firefly-iii config/auth.php
+		{"OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800\n", "oidc_refresh_token_idle_seconds: int = Field(default=604800,\n", testkit.FalsePositive},                         // insistence/RuoYi-Vue3-FastAPI config/env.py
+	} {
+		got := codeAfter(t, tc.env, tc.code)
+		testkit.Check(t, tc.gap, got == tc.code, "%q after %q became %q", tc.code, tc.env, got)
+	}
+	for _, env := range []string{"AUTH_PIN=482913\n", "RESET_PASSWORD=482913\n", "AUTH_ADMIN=482913\n"} {
+		if got := codeAfter(t, env, "assert login(482913)\n"); strings.Contains(got, "482913") {
+			t.Errorf("the secret of %q is readable in the code: %q", env, got)
+		}
+	}
+}
+
+// codeAfter returns what the agent sees of code in a project with the .env
+// env, whose secrets are declared when the session starts.
+func codeAfter(t *testing.T, env, code string) string {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "s"), []byte(strings.Repeat("k", 32)), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range dotenv(".env", env) {
+		if _, err := st.Register(f.Value, marker.Declared, store.Origin{Source: store.SourceFile, Ref: f.Source}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := detect.New(st, detect.Config{}).Redact(code, detect.ProfileDefault, store.Origin{Source: store.SourceFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Text
 }

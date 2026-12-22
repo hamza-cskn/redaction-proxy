@@ -102,17 +102,19 @@ func (e *Engine) scanWith(text string, p Profile, extra ...Finding) []Finding {
 	fs := append(e.scan(masked, p, 0), extra...)
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
-		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p)
+		weak := fs[i].weak || p != ProfileSecretHeavy && pathStep(text, fs[i])
+		fs[i].plain = weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p)
 	}
 	return fs
 }
 
 // plain reports whether value, found by rule as a secret of type t in
 // text of profile p, is registered Unmatched: hidden where it was found
-// and matched nowhere else. That is a plain word (plainWord), and a name
-// (named), outside a secret file, unless the mode is paranoid.
+// and matched nowhere else. That is a plain word (plainWord), a name
+// (named), and a version (versionOnly), outside a secret file, unless the
+// mode is paranoid.
 func (e *Engine) plain(rule string, t marker.Type, value string, p Profile) bool {
-	return !e.paranoid && p != ProfileSecretHeavy && (plainWord(rule, t, value) || named(rule, t, value))
+	return !e.paranoid && p != ProfileSecretHeavy && (plainWord(rule, t, value) || named(rule, t, value) || versionOnly(rule, value))
 }
 
 // named reports whether value, found by rule as a secret of type t, is a
@@ -128,6 +130,18 @@ func (e *Engine) plain(rule string, t marker.Type, value string, p Profile) bool
 // is judged by plainWord alone.
 func named(rule string, t marker.Type, value string) bool {
 	return t != marker.Password && keyRules[rule] && textLike(value)
+}
+
+// pathStep reports whether f, found by its key's name alone, is a step in a
+// path of keys, as the key is: an error says so where in a file it is (file:
+// password: argon2: option 'variant' …). In a sentence a word stands before
+// the key (invalid password: hunter22: refused), and after a "=" the value
+// is the key's own. A random value or a strong password is no key's name.
+func pathStep(text string, f Finding) bool {
+	before, ok := strings.CutSuffix(text[:f.Start], ": ")
+	return ok && keyRules[f.Rule] && strings.HasPrefix(text[f.End:], ": ") &&
+		strings.HasSuffix(strings.TrimRight(before, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"), ": ") &&
+		(textLike(f.Value) || !randomValue(f.Value) && !strongPassword(f.Value))
 }
 
 // Result is the outcome of redacting one text.
@@ -228,7 +242,11 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 		byObject[f.Start] = f
 	}
 	declared := declaredSecrets(text)
+	var place jsonPlace
+	read := 0
 	for _, m := range jsonStringRE.FindAllStringIndex(text, -1) {
+		place.step(text[read:m[0]], key)
+		read = m[1]
 		var s string
 		if json.Unmarshal([]byte(text[m[0]:m[1]]), &s) != nil {
 			continue
@@ -250,6 +268,9 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 			pairName = ""
 			r, err = e.Redact(s, p, o)
 		case prevNonSpace(text, m[0]) == ':': // the value of key
+			if place.version(key, s) {
+				continue
+			}
 			k := key
 			if key == "value" && valueName != "" {
 				k = valueName
@@ -729,9 +750,9 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 		}
 		out = kept
 	}
-	kept := out[:0]
+	kept, vs := out[:0], versions{text: text}
 	for _, f := range out {
-		if !store.NonSecret(wholeAddress(text, f)) {
+		if !store.NonSecret(wholeAddress(text, f)) && !vs.place(f) {
 			kept = append(kept, f)
 		}
 	}

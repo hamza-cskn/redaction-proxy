@@ -176,7 +176,7 @@ var (
 	// gemLockRE is a whole line of a Gemfile.lock: an indented gem's name
 	// and its versions in brackets, in the checksums with a hash after
 	// them. The name has no dot, so a host's doesn't read as one.
-	gemLockRE = regexp.MustCompile(`^[ \t]+[A-Za-z][A-Za-z0-9_\-]* \((?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z.\-]*(?:, (?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z.\-]*)*\)(?: sha256=[0-9a-f]{64})?$`)
+	gemLockRE = regexp.MustCompile(`^[ \t]+[A-Za-z][A-Za-z0-9_\-]* \((?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z_.\-]*(?:, (?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z_.\-]*)*\)(?: sha256=[0-9a-f]{64})?$`)
 	// gemPathRE ends at the version of an installed gem's directory
 	// (…/gems/railties-8.1.4.1/lib), gemFileRE starts after the version of
 	// a gem's file (rails-8.1.4.1.gem), and gemNameRE ends at the version

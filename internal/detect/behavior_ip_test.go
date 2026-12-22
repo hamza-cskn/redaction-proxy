@@ -272,8 +272,7 @@ func TestBehaviorIPInJSON(t *testing.T) {
 	ipRun(t, []ipCase{
 		// A JSON document is redacted string by string, so the value loses
 		// the key that says it is a version.
-		{name: "package.json version", text: `{"version": "1.2.3.4"}`, want: ipNone, gap: testkit.FalsePositive,
-			note: "the version context is the JSON key; the same pair as plain text is kept"},
+		{name: "package.json version", text: `{"version": "1.2.3.4"}`, want: ipNone},
 		{name: "version key in a JSON fragment", text: `"version": "1.2.3.4"`, want: ipNone},
 		{name: "dependency version", text: `{"dependencies": {"left-pad": "1.2.3.4"}}`, want: ipNone, gap: testkit.FalsePositive,
 			note: "debatable: only the file (package.json) says these are versions"},

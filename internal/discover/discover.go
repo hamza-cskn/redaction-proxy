@@ -99,17 +99,23 @@ func fileKind(name string) string {
 // dotenv reads NAME=value lines.
 func dotenv(src, text string) []Finding {
 	var out []Finding
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "export "))
-		k, v, ok := strings.Cut(line, "=")
-		if !ok || strings.HasPrefix(k, "#") {
+	at := 0 // where the line starts in text
+	for _, line := range strings.SplitAfter(text, "\n") {
+		start := at + len(line) - len(strings.TrimLeft(line, " \t"))
+		at += len(line)
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "export "); ok {
+			start += len(line) - len(strings.TrimLeft(rest, " \t"))
+			line = strings.TrimSpace(rest)
+		}
+		i := strings.IndexByte(line, '=')
+		if i < 0 || strings.HasPrefix(line, "#") {
 			continue
 		}
-		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
-		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
-			v = v[1 : len(v)-1]
+		key, v := strings.TrimSpace(line[:i]), detect.SettingValue(line, i+1)
+		if !detect.DefaultCredential(text, start, start+len(key), v) {
+			out = append(out, value(src, key, v)...)
 		}
-		out = append(out, value(src, k, v)...)
 	}
 	return out
 }
@@ -166,10 +172,14 @@ func value(src, key, v string) []Finding {
 	if parts := connection(src, key, v); len(parts) > 0 {
 		return parts
 	}
-	if (secretName.MatchString(key) || keyName.MatchString(key) && detect.Random(v)) && !placeholder(v) {
-		return []Finding{{Source: src, Key: key, Value: v}}
+	if placeholder(v) || !secretName.MatchString(key) && !(keyName.MatchString(key) && detect.Random(v)) {
+		return nil
 	}
-	return nil
+	var out []Finding
+	for _, s := range detect.SettingSecrets(key, v) {
+		out = append(out, Finding{Source: src, Key: key, Value: s})
+	}
+	return out
 }
 
 var connPair = regexp.MustCompile(`(?:^|;)\s*([A-Za-z][A-Za-z0-9 _]*?)\s*=\s*("[^"]*"|'[^']*'|[^;]*)`)
@@ -180,7 +190,7 @@ var connPair = regexp.MustCompile(`(?:^|;)\s*([A-Za-z][A-Za-z0-9 _]*?)\s*=\s*("[
 // redacts in one (detect's connSecrets).
 func connection(src, key, v string) []Finding {
 	if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.User != nil {
-		if p, ok := u.User.Password(); ok && !placeholder(p) {
+		if p, ok := u.User.Password(); ok && !placeholder(p) && !detect.DefaultPassword(u.User.Username(), p) {
 			return []Finding{{Source: src, Key: key + " (password)", Value: p}}
 		}
 		return nil
@@ -207,7 +217,7 @@ func connection(src, key, v string) []Finding {
 // declared value is matched wherever its bytes are: a word of the list
 // must not get there unless the user declares it by hand.
 func placeholder(v string) bool {
-	return len(v) < 4 || strings.HasPrefix(v, "${") || strings.HasPrefix(v, "$(") || strings.HasPrefix(v, "<") ||
+	return len(v) < 4 || strings.HasPrefix(v, "${") || strings.HasPrefix(v, "$(") || strings.HasPrefix(v, "<") || strings.HasPrefix(v, "{{") && strings.HasSuffix(v, "}}") ||
 		strings.Contains(v, "__redacted_") || detect.CommonWord(v) || strings.Trim(strings.ToLower(v), "x*.") == ""
 }
 

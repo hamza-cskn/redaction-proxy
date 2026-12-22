@@ -38,6 +38,7 @@ var (
 	// KEY=, "- ", <cert>, a quote) and what closes it on its last.
 	blockOpen  = re(`^(?:[A-Za-z0-9_.\-]+[ \t]*[:=][ \t]*|-[ \t]+|<[^<>]*>)?["']?`)
 	blockClose = re(`(?:["']|</[^<>]*>)$`)
+	emptyRE    = re(`^[A-Za-z_][A-Za-z0-9_\-]{0,63}=$`) // a line that can be a setting without a value
 )
 
 func (e *Engine) decoded(text string, p Profile, depth int) ([]Finding, []foldBlock) {
@@ -144,17 +145,21 @@ type foldBlock struct {
 	joined  string
 	heads   [2]int // where its second and third lines start in joined
 	last    int    // where its last line starts in joined
+	named   bool   // joined starts with an empty setting, the line above s
+	setting bool   // its first line is a setting's value, after KEY=
 }
 
 // foldedBlocks returns the blocks of text: two or more lines in a row
 // that hold base64 or hex alphabet only, indented or not; the first may
 // follow what opens a value, the last end in what closes it. No widths,
-// no lengths: a word line next to one (EOF) is in it.
+// no lengths: a word line next to one (EOF) is in it. A setting without a
+// value (emptySetting) is in none: it ends the one above it, and what
+// stands below it is judged under its name, as after KEY= on one line.
 func foldedBlocks(text string) []foldBlock {
 	var out []foldBlock
 	var cur foldBlock
 	var b strings.Builder
-	lines := 0
+	lines, width := 0, 0 // of cur; width: its last line's
 	flush := func() {
 		if lines >= 2 {
 			cur.joined = b.String()
@@ -178,16 +183,27 @@ func foldedBlocks(text string) []foldBlock {
 		if m := blockClose.FindStringIndex(text[s:e]); m != nil {
 			e, closed = s+m[0], true
 		}
+		open := ""
 		if !blockAlpha(text[s:e]) {
 			flush()
 			m := blockOpen.FindStringIndex(text[s:e])
 			if m[1] == 0 || !blockAlpha(text[s+m[1]:e]) {
 				continue
 			}
+			open = strings.TrimRight(text[s:s+m[1]], " \t")
 			s += m[1]
 		}
+		if open == "" && !closed && emptySetting(text[s:e], cur, lines, width) {
+			flush()
+			cur = foldBlock{named: true}
+			b.WriteString(text[s:e])
+			lines, width = 1, 0
+			continue
+		}
 		if lines == 0 {
-			cur = foldBlock{s: s}
+			cur = foldBlock{s: s, setting: strings.HasSuffix(open, "=")}
+		} else if lines == 1 && cur.named {
+			cur.s = s
 		}
 		if b.Len() <= maxFoldedLen {
 			cur.last = b.Len()
@@ -197,13 +213,32 @@ func foldedBlocks(text string) []foldBlock {
 			b.WriteString(text[s:e])
 		}
 		cur.e, cur.n = e, cur.n+e-s
-		lines++
+		lines, width = lines+1, e-s
 		if closed {
 			flush()
 		}
 	}
 	flush()
 	return out
+}
+
+// emptySetting reports whether line, of base64 alphabet, is a setting
+// without a value (API_KEY=): it reads as a name, in one case or of words
+// (CapabilityBoundingSet=), and is not the padded end of the value above
+// it, lines lines of bl with width characters in the last. That can read as
+// a name too (dIA=), but it is no longer than the line before it and fills
+// the value to whole groups of four. A setting's value that starts after its
+// KEY= doesn't go on below it, so one line of it has no such end.
+func emptySetting(line string, bl foldBlock, lines, width int) bool {
+	if !emptyRE.MatchString(line) {
+		return false
+	}
+	alone := lines == 0 || lines == 1 && (bl.named || bl.setting)
+	if !alone && len(line) <= width && (bl.n+len(line))%4 == 0 {
+		return false
+	}
+	name := strings.TrimSuffix(line, "=")
+	return name == strings.ToUpper(name) || name == strings.ToLower(name) || textLike(name)
 }
 
 func blockAlpha(s string) bool {

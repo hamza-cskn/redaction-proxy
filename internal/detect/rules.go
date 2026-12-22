@@ -252,8 +252,9 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	if !ok {
 		return 0, 0, "", false
 	}
-	if m[2] >= 2 && text[m[2]-1] == '/' && isAlnum(text[m[2]-2]) && m[3] < len(text) && (text[m[3]] == '"' || text[m[3]] == '\'') {
-		return 0, 0, "", false // the end of a package's name in quotes: "illuminate/auth": "self.version"
+	named := m[3] < len(text) && (text[m[3]] == '"' || text[m[3]] == '\'') // the key ends a name in quotes
+	if named && m[2] >= 2 && text[m[2]-1] == '/' && isAlnum(text[m[2]-2]) {
+		return 0, 0, "", false // a package's: "illuminate/auth": "self.version"
 	}
 	var s, e int
 	quoted := true
@@ -275,6 +276,11 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 		for e > s && (text[e-1] == '}' || text[e-1] == ']') {
 			e--
 		}
+		// A ":" before a blank ends what the value stands in, a YAML key or
+		// a clause (mountain_pass=yes: ..., password=hunter22: denied).
+		if e > s+1 && text[e-1] == ':' && (e == len(text) || strings.IndexByte(" \t\r\n", text[e]) >= 0) {
+			e--
+		}
 		e = beforeHost(text, m[2], s, e)
 	}
 	// Judged as it stands: a bracket at its end is a sign of code.
@@ -286,6 +292,9 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 		if v := strings.ToLower(text[s:e]); v == "" || allSame(v) || stopwords[v] {
 			return 0, 0, "", false // `null`, ****\n
 		}
+	}
+	if named && strings.HasSuffix(text[:m[2]], "/:") && plainWords(text[s:e], `-_./\:#@`, 2, 4) {
+		return 0, 0, "", false // a route's parameter: "/hooks/:secret" => "hooks#handle"
 	}
 	if t == marker.Password && userNamed(text, m[2], m[3], unmasked(text[s:e])) {
 		return 0, 0, "", false
@@ -330,8 +339,19 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 	if t == marker.Password && namedInKey(key, value) {
 		return false
 	}
+	if strings.EqualFold(key, "credentials") && fetchModes[value] {
+		return false
+	}
+	if t == marker.PrivateKey || t == marker.PublicKey {
+		if vt, ok := keyType(value); ok && vt == t && nameRE.MatchString(value) {
+			return false // what the key is called where it is kept: PRIVATE_KEY = 'oauth_private_key'
+		}
+	}
 	return plausibleValue(value, quoted, t)
 }
+
+// fetchModes say whose cookies a browser's fetch sends, under "credentials".
+var fetchModes = words("omit same-origin include")
 
 // credentialWords are the words of a key that say what its value is, not
 // whose it is.
@@ -472,9 +492,10 @@ func camelIdentifier(v string) bool {
 
 // keyType decides from a key name whether its value is a secret, and which type.
 func keyType(key string) (marker.Type, bool) {
-	if strings.Contains(key, "/") {
+	if strings.Contains(key, "/") || strings.HasSuffix(key, `\`) {
 		// A package's name or a path, not a setting's: composer's
-		// "illuminate/auth": "self.version".
+		// "illuminate/auth": "self.version". Or a PHP namespace, with the
+		// directory of its classes: "Illuminate\Foundation\Auth\": "auth-backend/".
 		return "", false
 	}
 	toks := splitIdent(key)
@@ -553,7 +574,7 @@ func secretHeavy(text string) []Finding {
 	var out []Finding
 	for _, m := range envLineRE.FindAllStringSubmatchIndex(text, -1) {
 		key := text[m[2]:m[3]]
-		s, e := trimQuotes(text, m[4], m[5])
+		s, e := settingSpan(text, m[4], m[5])
 		v := text[s:e]
 		// A registered marker is masked with NUL bytes: the value is
 		// judged without it, and the finding is cut around it.
@@ -581,12 +602,14 @@ func secretHeavy(text string) []Finding {
 		// net/url can't parse too (jdbc:mysql://…, unix:///…, several
 		// hosts): the parts are split by hand.
 		// Under a secret-like name (a webhook, a DSN) too, when it has
-		// such a part; with none, the name makes the whole value a secret.
-		if !ok && urlValueRE.MatchString(v) {
-			if fs := randomURLParts(v, s); len(fs) > 0 || !secretish.MatchString(key) {
-				out = append(out, fs...)
-				continue
-			}
+		// such a part; with none, the name makes the whole value a secret,
+		// unless nothing in it can be one (plainURL).
+		if fs, url := urlSecrets(key, v, s); !ok && url {
+			out = append(out, fs...)
+			continue
+		}
+		if ok && t != marker.Password && fileForm(bare) {
+			continue // where the key is: TLS_PRIVATE_KEY=/etc/ssl/tls.key
 		}
 		// A connection string (Server=…;Password=…) keeps where to
 		// connect; its passwords and keys alone are redacted. A value
@@ -603,7 +626,7 @@ func secretHeavy(text string) []Finding {
 		// A name that only reads like a secret's is weak evidence, and
 		// so is a value that only looks random.
 		weak := !ok
-		if !ok && (secretish.MatchString(key) && !settingKey(key) || randomValue(bare) && !slug(bare)) {
+		if !ok && settingSecret(key, bare) {
 			t, ok = marker.Token, true
 		}
 		if ok {
@@ -785,13 +808,14 @@ func randomURLParts(v string, off int) []Finding {
 			auth = auth[:j]
 		}
 		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
-			if c := strings.IndexByte(auth[:at], ':'); c >= 0 && c+1 < at && !variable(auth[c+1:at], v[:i+3+c]+v[i+3+at:]) {
+			if c := strings.IndexByte(auth[:at], ':'); c >= 0 && c+1 < at &&
+				!defaultPassword(auth[:c], auth[c+1:at]) && !variable(auth[c+1:at], v[:i+3+c]+v[i+3+at:]) {
 				out = append(out, Finding{Start: off + i + 3 + c + 1, End: off + i + 3 + at, Type: marker.Password, Rule: "secret-heavy-url", prio: 65})
 			}
 		}
 	}
 	for _, sp := range urlParts(v) {
-		if part := v[sp[0]:sp[1]]; len(part) >= 16 && entropy(part) >= 3.5 && !slug(part) {
+		if part := v[sp[0]:sp[1]]; Random(part) && !plainPart(v, sp, 4, 8) {
 			out = append(out, Finding{Start: off + sp[0], End: off + sp[1], Type: marker.Token, Rule: "secret-heavy-url", prio: 65})
 		}
 	}

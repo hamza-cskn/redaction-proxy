@@ -834,6 +834,58 @@ as is the counting, which is after Betterleaks:
 `internal/detect/cl100k/NOTICE`. It is unpacked at the first such value:
 about 20 ms and 5 MB, once.
 
+## A setting beside a secret, a version in a manifest
+
+**In a secret file** (`.env`) settings stand beside the secrets, and the
+application reads them: with a marker for a port, a path or a table's name
+it stops. The name decides first, then the value's form:
+
+- **A name that says password, secret, key or token** hides the whole
+  value, whatever it looks like. Two things are none under a key's or a
+  token's name: the path of a file (`TLS_PRIVATE_KEY=/etc/ssl/tls.key`) and
+  how many tokens there may be (`MODEL_MAX_TOKENS=2048`). Under a
+  password's name nothing is, but for the default credentials (see "Known
+  limits").
+- **A name that only has to do with logins or keys** (`AUTH_…`,
+  `COOKIE_…`, `…_TOKEN_TTL`) hides its value unless it has a form no
+  password has by chance: a URL without a password whose parts are plain
+  names, a host with its port, a path, `true` or `off`, a time or a size
+  with its unit (`720h`), a number of up to five digits where the name asks
+  for one, or words where the name's last word says what they are
+  (`…_ALGORITHM=RS256`, `…_HEADER=REMOTE_USER`).
+- **A name that says nothing** (`APP_NAME`) hides a value that looks
+  random, unless it has one of these forms.
+- **Words alone are no such form**: `AUTH_ADMIN=sunshine`,
+  `COOKIE_SAMESITE=strict` and `MY_THING=CorrectHorseBatteryStaple` stay
+  hidden, and so does a number of six digits or more (`604800`), which is
+  matched in the code too. Some ordinary settings stay hidden with them.
+- **A comment behind a value** (`PORT=80 # http`) is no part of it.
+
+**What it costs:** a secret that has such a form is in clear:
+`SIGNING_SALT=/etc/correct-horse`,
+`AUTH_CALLBACK=https://app.example.org/hook/correct-horse`, words under a
+name that says they are a user's
+(`SPRING_DATASOURCE_USERNAME=SunshineMountainRiver`), and what stands
+behind a `#` between blanks (`DB_PASSWORD=Tiger # Monkey42`: the second
+half).
+
+**In a manifest or a lock file** a version looks like something else:
+`click-plugins==1.1.1.2` like an IP address, `rpassword = "7.5.5"` like a
+password, `bridge@6.0.3-bridge.19.tsgo` like an e-mail address. Replaced,
+the project can't be installed, and as a known value `1.0.0` was a marker
+in every other file. Its look doesn't tell (`24.12.1985` is a birthday),
+so the place does: a package's line under `dependencies` or in a list of
+requirements, a gem's line, a Maven coordinate, a key that says version. An
+address anywhere else is hidden as before.
+
+**What it costs:** a password in a version's form is in clear under a
+package-like name in such a block (`db_password = "1.2.3"` in
+`[dependencies]`), and so is a known address under a key that says version.
+Outside a secret file, a password that is nothing but a version is hidden
+where it stands and matched nowhere else. So is the word behind a
+password's name in an error's path of keys (`file: password: argon2: option
+…`): it is the next key.
+
 ## The acceptance tests (brief §9)
 
 `make e2e` runs them against a sandbox with planted secrets, a fake vendor

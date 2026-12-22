@@ -183,8 +183,6 @@ var pwKeyGaps = map[string]testkit.Gap{
 	"json/key":                       testkit.Leak,
 	"text/auth=kerberos-with-ldap":   testkit.FalsePositive,
 	"json/auth=kerberos-with-ldap":   testkit.FalsePositive,
-	"text/credentials=same-origin":   testkit.FalsePositive,
-	"json/credentials=same-origin":   testkit.FalsePositive,
 	"text/token=cancellation-source": testkit.FalsePositive,
 	"json/token=cancellation-source": testkit.FalsePositive,
 	"text/secret=wildcard-tls-cert":  testkit.FalsePositive,
