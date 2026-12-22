@@ -70,6 +70,7 @@ makes the connection.
   and the host. Values the remote holds already, and everything else, go
   without a question. A commit that holds a marker in place of its value, or
   an e-mail address's stand-in, is never pushed.
+  The same holds for the stand-in of an IP address, a host name or a JWT.
 - **A pull** writes the working tree on the real side; what it brought
   reaches the sandbox redacted.
 - **`git clone <url> [dir]`** inside the workspace runs in the proxy with

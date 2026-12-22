@@ -312,6 +312,34 @@ func TestRemoteRunsNoConfiguredProgram(t *testing.T) {
 	}
 }
 
+// The stand-in of an IP address, a host name or a JWT stops a push too: the
+// remote would get a wrong address that looks right. Only what this store
+// made counts. A repository's own text of that form goes, as the tests of
+// programs that block 198.18.0.0/15 have it.
+func TestRemotePushStandinRefused(t *testing.T) {
+	jwt := testkit.JWT(`{"alg":"HS256","typ":"JWT"}`, `{"aud":"billing","exp":1900000000}`, testkit.Entropy(43, 8105))
+	for _, value := range []string{"10.4.7.2", "fd00:12::7", "db-1.corp.internal", jwt, ""} {
+		o := newOrigin(t, httpsRemote, nil)
+		res, err := o.s.engine.Redact("seen at 10.4.7.9 "+value, detect.ProfileDefault, store.Origin{Source: store.SourceResponse, Ref: "api.test"})
+		if err != nil || testkit.Markers(res.Text) != 0 {
+			t.Fatalf("%q %v, want stand-ins", res.Text, err)
+		}
+		_, text, _ := strings.Cut(strings.TrimPrefix(res.Text, "seen at "), " ")
+		if value == "" {
+			text = "198.19.255.255 2001:db8::7 h0123456789abcdef" + standin.HostSuffix
+		}
+		o.write(o.real, "notes.txt", text+"\n")
+		o.host("add", "notes.txt")
+		o.host("commit", "-q", "-m", "notes")
+		before := o.remoteGit("rev-parse", "main")
+		r := o.run("push", "origin", "main")
+		moved := o.remoteGit("rev-parse", "main") != before
+		if own := value == ""; own != (r.Code == 0) || own != moved || !own && !strings.Contains(r.Stderr, "notes.txt") {
+			t.Errorf("%q for %q: the remote moved: %v, push: %+v", text, value, moved, r)
+		}
+	}
+}
+
 // A clone into the workspace: the files arrive redacted, its .git stays
 // on the real side.
 func TestRemoteClone(t *testing.T) {

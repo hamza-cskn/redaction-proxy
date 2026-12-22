@@ -717,6 +717,12 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 				all = append(all, found{f, file})
 			}
 		}
+		// The stand-ins of what is no email address read as real ones too.
+		if s.cfg.Store != nil && marked == "" && slices.ContainsFunc(standin.FindAll(s.cfg.Store, text), func(m marker.Match) bool {
+			return m.Type == marker.IP || m.Type == marker.Hostname || m.Type == marker.JWT
+		}) {
+			marked = file
+		}
 	}
 	lines := bufio.NewReader(out)
 	for {
