@@ -19,6 +19,12 @@ func formatRules() []rule {
 		// host must hold a letter or a dot, so times like 12:30:45 don't match.
 		{name: "pgpass", typ: marker.Password, prio: 72, keywords: []string{":"}, group: 1, check: notWildcard,
 			re: re(`(?m)^(?:\*|[A-Za-z0-9_\-]*[A-Za-z.][A-Za-z0-9_.\-]*):(?:\*|\d{1,5}):(?:\*|[^:\s\\]+):(?:\*|[^:\s\\]+):((?:\\.|[^:\s\\])+)[ \t]*\r?$`)},
+		// PgBouncer's list of users: "user" "password" on each line, and what
+		// else follows. In other text two quoted words are anything, so only
+		// in a secret file (scrub.SecretFile, and what auth_file names: fsproj).
+		// No other of those has such a line: a comma or a colon stands between.
+		{name: "pgbouncer-userlist", prio: 72, profiles: []Profile{ProfileSecretHeavy}, keywords: []string{`"`}, match: matchUserList,
+			re: re(`(?m)^[ \t]*(?:[;#]+[ \t]*)?"((?:[^"\r\n]|"")*)"[ \t]*"((?:[^"\r\n]|"")+)"`)},
 		// htpasswd and LDAP userPassword schemes.
 		{name: "scheme-hash", typ: marker.PasswordHash, prio: 70, keywords: []string{"{"},
 			re: re(`\{(?:S?SHA(?:256|384|512)?|S?MD5|CRYPT|PBKDF2(?:-SHA\d+)?)\}[A-Za-z0-9+/.$]{20,}={0,2}`)},
@@ -40,6 +46,24 @@ func formatRules() []rule {
 }
 
 func notWildcard(text string, s, e int) bool { return text[s:e] != "*" }
+
+// userHashRE is a password as PostgreSQL stores it. It is as secret as the
+// password: a client logs in with the MD5 one, and guesses can be tried
+// against a SCRAM one.
+var userHashRE = re(`^(?:md5[0-9a-f]{32}|SCRAM-SHA-256\$.+)$`)
+
+// matchUserList takes the password of one of PgBouncer's users, also of one
+// that is commented out.
+func matchUserList(text string, m []int) (int, int, marker.Type, bool) {
+	user, v := text[m[2]:m[3]], text[m[4]:m[5]]
+	if defaultPassword(user, v) {
+		return 0, 0, "", false
+	}
+	if userHashRE.MatchString(v) {
+		return m[4], m[5], marker.PasswordHash, true
+	}
+	return m[4], m[5], marker.Password, true
+}
 
 // matchDER extends a base64 candidate across wrapped lines and keeps it
 // only if the bytes are a certificate, key or PKCS#12 bundle.

@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -70,6 +71,7 @@ type Projector struct {
 	byProj  map[string]*entry // projected path → entry
 	local   map[string]bool   // projected paths that stay in the sandbox
 	held    map[string]bool   // identifier marker IDs the repository contains
+	lists   map[string]bool   // files named as PgBouncer's list of users (findLists)
 	version uint64            // the store's version at the last re-scrub
 	// Withheld lists the real paths that were not projected and why.
 	Withheld map[string]string
@@ -165,6 +167,7 @@ func (p *Projector) Initial(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	p.findLists(set)
 	for _, f := range sortedKeys(set) {
 		if err := p.project(f, set[f]); err != nil {
 			return err
@@ -414,11 +417,43 @@ func container(b []byte) string {
 func isText(b []byte) bool { return utf8.Valid(b) && bytes.IndexByte(b, 0) < 0 }
 
 // profile: secret files are scanned with the stricter rules.
-func profile(real string) detect.Profile {
-	if scrub.SecretFile(real) {
+func (p *Projector) profile(real string) detect.Profile {
+	if scrub.SecretFile(real) || p.lists[real] {
 		return detect.ProfileSecretHeavy
 	}
 	return detect.ProfileDefault
+}
+
+// authFileRE is the setting that names PgBouncer's list of users.
+var authFileRE = regexp.MustCompile(`(?m)^[ \t]*auth_file[ \t]*=[ \t]*(\S+)`)
+
+// findLists marks the files that a pgbouncer.ini in set names as its list of
+// users: secret files, whatever they are called. The path is one where
+// PgBouncer runs, so the file is looked for from the settings' directory,
+// and by its name beside them. A file once named stays one, as the sandbox
+// can edit the settings. It reports whether one is new.
+func (p *Projector) findLists(set map[string]fileInfo) (found bool) {
+	if p.lists == nil {
+		p.lists = map[string]bool{}
+	}
+	for f := range set {
+		dir, base := path.Split(f)
+		if !strings.HasPrefix(base, "pgbouncer") || !strings.HasSuffix(base, ".ini") {
+			continue
+		}
+		b, err := p.real.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		for _, m := range authFileRE.FindAllStringSubmatch(string(b), -1) {
+			for _, name := range []string{m[1], path.Base(m[1])} {
+				if name = path.Join(dir, name); !p.lists[name] {
+					p.lists[name], found = true, true
+				}
+			}
+		}
+	}
+	return found
 }
 
 // origin of a value found in a workspace file.
@@ -478,7 +513,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 			break
 		}
 		bs := p.newBindings(real, string(r0))
-		res, err := p.cfg.Engine.Redact(string(r0), profile(real), p.origin(real))
+		res, err := p.cfg.Engine.Redact(string(r0), p.profile(real), p.origin(real))
 		if err != nil {
 			return err
 		}
@@ -584,6 +619,7 @@ func (p *Projector) Sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	named := p.findLists(set)
 	// Real side: new, changed and deleted files.
 	for _, f := range sortedKeys(set) {
 		e := p.byReal[f]
@@ -609,8 +645,9 @@ func (p *Projector) Sync(ctx context.Context) error {
 	if err := p.sandboxNew(ctx); err != nil {
 		return err
 	}
-	// The dictionary grew: re-scrub what the real side wrote.
-	if v := p.cfg.Store.Version(); v != p.version {
+	// The dictionary grew, or a file turned out to be a list of users:
+	// re-scrub what the real side wrote.
+	if v := p.cfg.Store.Version(); v != p.version || named {
 		p.version = v
 		for _, f := range sortedKeys(p.byReal) {
 			p.rescrub(p.byReal[f])
@@ -887,7 +924,7 @@ func (p *Projector) rescrub(e *entry) {
 			}
 		}
 	}
-	res, err := p.cfg.Engine.Redact(string(e.r0), profile(e.real), p.origin(e.real))
+	res, err := p.cfg.Engine.Redact(string(e.r0), p.profile(e.real), p.origin(e.real))
 	if err != nil || res.Text == string(e.p0) {
 		return
 	}

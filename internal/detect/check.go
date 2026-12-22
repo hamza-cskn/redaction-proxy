@@ -17,14 +17,15 @@ import (
 // Validators and helpers for the rules. Each validator gets the whole text
 // and the candidate span, so it can look at the context around it.
 
-func notPlaceholder(text string, s, e int) bool { return !isPlaceholder(text[s:e]) }
-
 var fileExts = map[string]bool{
 	"png": true, "jpg": true, "jpeg": true, "gif": true, "svg": true, "webp": true, "ico": true,
 	"js": true, "ts": true, "css": true, "json": true, "md": true, "txt": true, "py": true,
 	"go": true, "rs": true, "html": true, "xml": true, "yml": true, "yaml": true, "lock": true,
 	"map": true, "pdf": true, "zip": true, "gz": true,
 }
+
+// formatFieldRE matches an address up to a field of a format, at the end.
+var formatFieldRE = re(`[^\s"'<>]*%\([A-Za-z0-9_]+\)$`)
 
 func emailOK(text string, s, e int) bool {
 	v := strings.ToLower(text[s:e])
@@ -42,6 +43,10 @@ func emailOK(text string, s, e int) bool {
 	ws := s
 	for ws > 0 && strings.IndexByte(" \t\r\n\"'<>()[]{}", text[ws-1]) < 0 {
 		ws--
+	}
+	// The same behind a field of a format: scheme://user:%(password)s@host.
+	if f := formatFieldRE.FindString(text[max(0, ws-maxUserinfo):ws]); f != "" {
+		ws -= len(f)
 	}
 	if strings.Contains(text[ws:s], "://") {
 		return false

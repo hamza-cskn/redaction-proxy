@@ -522,8 +522,9 @@ func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 	var out []Finding
 	out = append(out, e.knownValues().find(text)...)
-	out = append(out, privateKeys(text)...)
+	out = append(out, keyBlocks(text)...)
 	out = append(out, urlPasswords(text)...)
+	out = append(out, dsnPasswords(text)...)
 	out = append(out, jwkMembers(text)...)
 	out = append(out, envPairs(text)...)
 	lower := strings.ToLower(text)
@@ -727,7 +728,8 @@ func clipSpan(text string, start, end int, spans [][2]int) [][2]int {
 
 // merge joins overlapping findings into one span, so a partial overlap can
 // never leave part of a value unredacted. The merged span takes the type of
-// its highest-priority part.
+// its highest-priority part. White space at its ends is no part of it: YAML
+// needs the one behind a colon.
 func merge(text string, fs []Finding) []Finding {
 	if len(fs) == 0 {
 		return nil
@@ -754,6 +756,7 @@ func merge(text string, fs []Finding) []Finding {
 		out = append(out, f)
 	}
 	for i := range out {
+		out[i].Start, out[i].End = trimSpace(text, out[i].Start, out[i].End)
 		out[i].Value = text[out[i].Start:out[i].End]
 	}
 	return out

@@ -251,7 +251,7 @@ func TestDERInBase64(t *testing.T) {
 }
 
 // An unterminated certificate or public key block (a truncated print) is
-// redacted to the end of the text, like an unterminated private key.
+// redacted as far as its lines go, like an unterminated private key.
 func TestUnterminatedPublicBlocks(t *testing.T) {
 	ne := engines(t)
 	body := testkit.Entropy(48, 3)

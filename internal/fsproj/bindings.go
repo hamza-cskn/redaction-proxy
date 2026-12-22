@@ -18,6 +18,9 @@ import (
 var (
 	// scheme://user:password@host — git credentials, DATABASE_URL, .env.
 	userinfoRE = regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@'"]*:([^\s@/'"]+)@([A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])`)
+	// tcp(host:port), as Go's MySQL driver writes the server behind the
+	// "@". A socket or a network that the program dials itself is no host.
+	driverAddrRE = regexp.MustCompile(`^@(?:tcp[46]?)?\(([A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?\)`)
 	// Host=db;Port=5432;Username=app;Password=secret — a connection string
 	// of name=value pairs between semicolons (appsettings.json, .env); see
 	// connBindings. A value stands bare, or between double or single
@@ -55,9 +58,23 @@ type binding struct{ value, host string }
 // inferBindings finds credentials with their destinations in a real file.
 func inferBindings(real, text string) []binding {
 	var out []binding
-	for _, m := range userinfoRE.FindAllStringSubmatch(text, -1) {
-		if v, err := url.PathUnescape(m[1]); err == nil {
-			out = append(out, binding{v, strings.ToLower(strings.Trim(m[2], "[]"))})
+	hostname := func(h string) string { return strings.ToLower(strings.Trim(h, "[]")) }
+	for _, m := range userinfoRE.FindAllStringSubmatchIndex(text, -1) {
+		host := text[m[4]:m[5]]
+		if strings.HasPrefix(text[m[5]:], "(") { // mysql://user:password@tcp(host:port)/db: golang-migrate
+			a := driverAddrRE.FindStringSubmatch(text[m[3]:])
+			if a == nil {
+				continue
+			}
+			host = a[1]
+		}
+		if v, err := url.PathUnescape(text[m[2]:m[3]]); err == nil {
+			out = append(out, binding{v, hostname(host)})
+		}
+	}
+	for _, sp := range detect.DSNPasswords(text) {
+		if a := driverAddrRE.FindStringSubmatch(text[sp[1]:]); a != nil {
+			out = append(out, binding{text[sp[0]:sp[1]], hostname(a[1])})
 		}
 	}
 	if low := strings.ToLower(text); strings.Contains(low, "password=") || strings.Contains(low, "pwd=") {

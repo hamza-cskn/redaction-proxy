@@ -39,7 +39,7 @@ var stopwords = words(
 var defaults = words(
 	// More words for a secret, and what examples put in its place.
 	"passphrase passwords secrets tokens credentials apikey api_key key auth login",
-	"changeme change-me change_me changeit replaceme placeholder sample dummy foobar",
+	"changeme change-me change_me changeit replaceme placeholder sample dummy fake foobar",
 	// Accounts and roles: the default password is the account's name.
 	"root admin administrator superuser sysadmin user username guest anonymous nobody",
 	"test tests testing tester demo temp local dev development staging prod production",

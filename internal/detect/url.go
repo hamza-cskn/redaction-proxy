@@ -13,9 +13,9 @@ import (
 
 // URL passwords, ported from the legacy proxy's url-credentials.mjs. Literal
 // URL syntax is scanned, including spaced delimiters and unknown schemes.
-// Templates are not evaluated: anything in the password position of a
-// parseable scheme://user:password@host is a password, whatever it looks
-// like, except one whole ${NAME}. Unparseable URL-like text is skipped.
+// Anything in the password position of a parseable
+// scheme://user:password@host is a password, whatever it looks like, except
+// a whole template (template.go). Unparseable URL-like text is skipped.
 
 var (
 	urlSchemeRE   = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*)([ \t]*(?::+[ \t]*)?/(?:[ \t]*/)*)`)
@@ -238,11 +238,7 @@ func urlPasswords(text string) []Finding {
 		if !ok {
 			continue
 		}
-		// A password that is its user's name (postgres:postgres) is a
-		// default credential, not a secret: as a dictionary value it would
-		// be redacted in every file that names it.
-		// A whole ${NAME} names a variable and holds no value.
-		if pw := text[s:e]; bracedVarRE.MatchString(pw) || defaultName(pw) && strings.EqualFold(userBefore(text, m[1], s), pw) {
+		if defaultPassword(userBefore(text, m[1], s), text[s:e]) || variable(text[s:e], text[m[1]:s]+addressRest(text[e:])) {
 			cursor = e
 			continue
 		}
@@ -250,6 +246,14 @@ func urlPasswords(text string) []Finding {
 		cursor = e
 	}
 	return out
+}
+
+// defaultPassword reports whether pw, given together with user, is no
+// secret. A password that is its user's name (postgres:postgres) is a
+// default credential: as a dictionary value it would be redacted in every
+// file that names it. A whole ${NAME} names a variable and holds no value.
+func defaultPassword(user, pw string) bool {
+	return bracedVarRE.MatchString(pw) || defaultName(pw) && strings.EqualFold(user, pw)
 }
 
 // userBefore returns the user name between a URL's scheme separator and its

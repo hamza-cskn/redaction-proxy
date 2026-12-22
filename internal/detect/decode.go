@@ -57,12 +57,13 @@ func (e *Engine) decoded(text string, p Profile, depth int) ([]Finding, []foldBl
 		// the sandbox encoded around a marker isn't redacted again.
 		inner, exempt := e.maskRegistered(string(dec))
 		fs := clipExempt(string(dec), e.scan(inner, p, depth+1), exempt)
-		if strings.Contains(text[s:end], "://") {
+		if plain := text[s:end]; strings.Contains(plain, "://") || len(dsnNetRE.FindString(plain)) > 0 {
 			// A plain URL whose password holds %XX escapes is already handled
-			// by the URL scanner; only other values count here.
+			// by the URL scanner, and so is a data source name whose options
+			// do; only other values count here.
 			kept := fs[:0]
 			for _, f := range fs {
-				if f.Rule != "url-password" {
+				if f.Rule != "url-password" && f.Rule != "mysql-dsn" {
 					kept = append(kept, f)
 				}
 			}

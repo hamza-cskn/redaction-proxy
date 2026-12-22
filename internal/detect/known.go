@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"redactproxy/internal/marker"
@@ -208,6 +209,14 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 				if b64OfText(piece) {
 					continue // any base64 of the same words holds it
 				}
+				// A key's lines come with text around them: a PGP comment,
+				// an indent, the code that joins them. Another secret has
+				// text in it: the host of an address, a word of a sentence.
+				// A piece of that would match the same words in every other
+				// file.
+				if armored(en.Type) && textLike(piece) || ordinary(v, off) {
+					continue
+				}
 				// Mostly a run v repeats (a prefix on every line of a
 				// key printed by grep -n): it would match that run in
 				// other text, after any character it happens to follow.
@@ -388,14 +397,73 @@ func b64OfText(piece string) bool {
 	return false
 }
 
+// ordinary reports whether the piece of the secret v at off reads as text.
+// The words that it cuts are judged whole, so that a random one shows.
+func ordinary(v string, off int) bool {
+	s, e := off, off+partialChunk
+	// Cheap, and true of nearly every random piece: ten tokens or more.
+	encoded := func(r rune) bool { return r >= utf8.RuneSelf || r == '%' }
+	if !strings.ContainsFunc(v[s:e], encoded) && tokenCount(v[s:e]) > partialChunk/2 {
+		return false
+	}
+	for s > 0 && wordByte(v[s-1]) && wordByte(v[s]) && off-s < maxTextLike {
+		s--
+	}
+	for e < len(v) && wordByte(v[e]) && wordByte(v[e-1]) && e-off < maxTextLike {
+		e++
+	}
+	t := percentRE.ReplaceAllStringFunc(v[s:e], func(x string) string {
+		b, _ := hex.DecodeString(x[1:])
+		return string(b)
+	})
+	// Three digits are one token, as a word is: a long number would pass.
+	return foreignText(t) || textLike(t) && !longNumberRE.MatchString(t)
+}
+
+var (
+	percentRE    = re(`%[0-9A-Fa-f]{2}`)
+	longNumberRE = re(`[0-9]{5}`)
+	// mixedWordRE matches in a word that no language has: a digit or a
+	// capital behind a small letter, a letter behind a digit.
+	mixedWordRE = re(`[a-z][A-Z0-9]|[0-9][A-Za-z]`)
+)
+
+// wordByte reports whether c is part of a word: a letter, a digit, a byte of
+// a character outside of ASCII, as it is or as a URL writes it (%D0).
+func wordByte(c byte) bool { return isAlnum(c) || c >= utf8.RuneSelf || c == '%' }
+
+// foreignText reports whether t is text with letters outside of ASCII. No
+// generated secret has them, and the tokenizer counts several tokens for
+// one, so textLike does not see it.
+func foreignText(t string) bool {
+	foreign, other := 0, 0
+	for _, r := range t {
+		switch {
+		case r == utf8.RuneError || r < utf8.RuneSelf && isAlnum(byte(r)):
+			other++
+		case r >= utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsMark(r)):
+			foreign++
+		}
+	}
+	// A sentence in Latin letters has only some of them: there, words of
+	// letters alone with spaces between.
+	return foreign > other || foreign > 0 && strings.Contains(t, " ") && !mixedWordRE.MatchString(t)
+}
+
 // repeated reports whether s occurs more than once in v.
 func repeated(v, s string) bool { return strings.Index(v, s) != strings.LastIndex(v, s) }
 
 // unarmored returns the part of v that is secret material: a PEM block's
 // BEGIN and END lines are the same in every key, so pieces of them say
-// nothing about this value.
+// nothing about this value. Nor does the start of what sops encrypted, or
+// of an age key.
 func unarmored(v string) (lo, hi int) {
 	lo, hi = 0, len(v)
+	for _, format := range []string{"ENC[AES256_GCM,data:", "AGE-SECRET-KEY-1"} {
+		if strings.HasPrefix(v, format) {
+			lo = len(format)
+		}
+	}
 	if strings.HasPrefix(v, "-----BEGIN ") {
 		if i := strings.Index(v[len("-----BEGIN "):], "-----"); i >= 0 {
 			lo = len("-----BEGIN ") + i + len("-----")
@@ -429,6 +497,11 @@ func (k *knownSet) find(text string) []Finding {
 		out = append(out, f)
 	})
 	return out
+}
+
+// armored reports whether a value of type t can be a block with armor.
+func armored(t marker.Type) bool {
+	return t == marker.PrivateKey || t == marker.Certificate || t == marker.PublicKey
 }
 
 func secretType(t marker.Type) bool {

@@ -155,6 +155,14 @@ func value(src, key, v string) []Finding {
 	if v == "" {
 		return nil
 	}
+	// The data source name of Go's MySQL driver (user:password@tcp(host)/db)
+	// is no secret beyond its password, though its name may say so.
+	if s, e, ok := detect.WholeDSN(v); ok {
+		if placeholder(v[s:e]) {
+			return nil
+		}
+		return []Finding{{Source: src, Key: key + " (password)", Value: v[s:e]}}
+	}
 	if parts := connection(src, key, v); len(parts) > 0 {
 		return parts
 	}

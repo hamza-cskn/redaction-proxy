@@ -66,13 +66,8 @@ func re(s string) *regexp.Regexp { return regexp.MustCompile(s) }
 
 func builtinRules() []rule {
 	return []rule{
-		// Private keys are found by privateKeys (keys.go), URL passwords by
-		// urlPasswords (url.go). Public keys and certificates are secrets too
-		// (D-02); an unterminated block runs to the end of the text.
-		{name: "certificate", typ: marker.Certificate, prio: 100, keywords: []string{"certificate"},
-			re: re(`-----BEGIN (?:TRUSTED |X509 |NEW )?CERTIFICATE(?: REQUEST)?-----[\s\S]*?(?:-----END (?:TRUSTED |X509 |NEW )?CERTIFICATE(?: REQUEST)?-----|\z)`)},
-		{name: "public-key", typ: marker.PublicKey, prio: 100, keywords: []string{"public key"},
-			re: re(`-----BEGIN (?:RSA |EC |DSA |PGP )?PUBLIC KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:RSA |EC |DSA |PGP )?PUBLIC KEY(?: BLOCK)?-----|\z)`)},
+		// Private keys, public keys and certificates in their armor are found by
+		// keyBlocks (keys.go), URL passwords by urlPasswords (url.go).
 		{name: "ssh-public-key", typ: marker.PublicKey, prio: 95, keywords: []string{"ssh-", "ecdsa-"},
 			re: re(`\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) AAAA[0-9A-Za-z+/]{20,}={0,3}`)},
 
@@ -124,27 +119,27 @@ func builtinRules() []rule {
 			re: re(`[A-Za-z0-9_\-]+={0,2}(?:\.[A-Za-z0-9_\-]*={0,2}){2,}`)},
 
 		// Credentials in HTTP headers and config syntax (D-59).
-		{name: "authorization-header", typ: marker.Token, prio: 80, keywords: []string{"authorization"}, group: 1, check: notPlaceholder,
+		{name: "authorization-header", prio: 80, keywords: []string{"authorization"}, match: bareMatch(marker.Token, ",;", 8),
 			re: re(`(?i)\b(?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest|negotiate|ntlm|aws4-hmac-sha256)\s+([^\s"']{8,})`)},
-		{name: "api-key-header", prio: 80, keywords: []string{"api-key", "auth-token", "access-token", "private-token"},
-			match: func(text string, m []int) (int, int, marker.Type, bool) {
-				e := beforeHost(text, m[0], m[2], m[3])
-				return m[2], e, marker.APIKey, !isPlaceholder(text[m[2]:e])
-			},
+		{name: "api-key-header", prio: 80, keywords: []string{"api-key", "auth-token", "access-token", "private-token"}, match: matchAPIKeyHeader,
 			re: re(`(?i)\b(?:x-api-key|api-key|x-auth-token|x-access-token|private-token|x-goog-api-key)["']?\s*:\s*["']?([^\s"',;]{8,})`)},
-		{name: "cookie-header", typ: marker.Token, prio: 75, keywords: []string{"cookie"}, group: 1,
+		{name: "cookie-header", prio: 75, keywords: []string{"cookie"}, match: matchCookie,
 			re: re(`(?i)\b(?:set-)?cookie\s*:\s*([^\s=;,"']+=[^\r\n"']*)`)},
 		{name: "password-hash", typ: marker.PasswordHash, prio: 70, keywords: []string{"$2", "$argon2", "$5$", "$6$", "$1$", "$apr1$", "$y$"},
 			re: re(`\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+|\$[56]\$(?:rounds=\d+\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{43,86}|\$(?:1|apr1)\$[./A-Za-z0-9]{1,8}\$[./A-Za-z0-9]{22}|\$y\$[./A-Za-z0-9]+\$[./A-Za-z0-9]{1,86}\$[./A-Za-z0-9]{43}`)},
 		{name: "sql-identified-by", typ: marker.Password, prio: 72, keywords: []string{"identified"}, group: 1,
 			re: re(`(?i)\bidentified\s+(?:with\s+\S+\s+)?by\s+(?:password\s+)?'([^'\r\n]+)'`)},
-		{name: "redis-password", typ: marker.Password, prio: 72, keywords: []string{"requirepass", "masterauth"}, group: 1, check: notPlaceholder,
+		{name: "redis-password", prio: 72, keywords: []string{"requirepass", "masterauth"}, match: bareMatch(marker.Password, "", 1),
 			re: re(`(?i)\b(?:requirepass|masterauth)\s+"?([^\s"]+)`)},
-		{name: "netrc-password", typ: marker.Password, prio: 72, keywords: []string{"machine"}, group: 1,
+		{name: "netrc-password", prio: 72, keywords: []string{"machine"},
+			match: func(text string, m []int) (int, int, marker.Type, bool) {
+				s, e := bareValue(text, m[2], m[3], "")
+				return s, e, marker.Password, s < e
+			},
 			re: re(`(?i)\bmachine\s+\S+\s+login\s+\S+\s+password\s+(\S+)`)},
-		{name: "mysql-password-flag", typ: marker.Password, prio: 72, keywords: []string{"mysql", "mariadb"}, group: 1, check: notPlaceholder,
+		{name: "mysql-password-flag", prio: 72, keywords: []string{"mysql", "mariadb"}, match: bareMatch(marker.Password, ";", 1),
 			re: re(`\b(?:mysql(?:dump|admin)?|mariadb)\b[^\n|;&]*?\s(?:-p|--password=)([^\s\-][^\s]*)`)},
-		{name: "sshpass-password", typ: marker.Password, prio: 72, keywords: []string{"sshpass"}, group: 1, check: notPlaceholder,
+		{name: "sshpass-password", prio: 72, keywords: []string{"sshpass"}, match: bareMatch(marker.Password, ";", 1),
 			re: re(`\bsshpass\b[^\n|;&]*?\s-p\s*(\S+)`)},
 		{name: "assignment", prio: 60, match: matchAssignment,
 			keywords: []string{"pass", "pwd", "secret", "token", "key", "credential", "auth", "session", "device"},
@@ -212,8 +207,9 @@ func hostnameRules(declared []string) []rule {
 
 // assignRE finds key/value pairs whose key ends in a secret-like word.
 // Group 1 is the key; groups 2, 3 and 4 hold a double-quoted, single-quoted
-// or bare value.
-var assignRE = re(`(?i)([A-Za-z0-9_.\-]*` + secretKeyWord + `)["']?[ \t]*(?:=>|:=|=|:)[ \t]*(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s"'#;,&]{1,512}))`)
+// or bare value. An escaped quote does not end a quoted value, unless no
+// other quote follows: then the "\" is the value's own (YAML's 'abc\').
+var assignRE = re(`(?i)([A-Za-z0-9_.\-]*` + secretKeyWord + `)["']?[ \t]*(?:=>|:=|=|:)[ \t]*(?:"((?:[^"\\\r\n]|\\.){1,512}|[^"\r\n]{1,512})"|'((?:[^'\\\r\n]|\\.){1,512}|[^'\r\n]{1,512})'|([^\s"'#;,&]{1,512}))`)
 
 // secretKeyWord is the secret-like word a key name ends in.
 const secretKeyWord = `(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|key_base|key-base|keybase|credentials?|auth|sessionid|session_id|session-id|device_code|device-code|devicecode)`
@@ -267,7 +263,7 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	case m[6] >= 0:
 		s, e = m[6], m[7]
 	default:
-		s, e = m[8], m[9]
+		s, e = m[8], beforeLineBreak(text, m[8], m[9])
 		quoted = false
 		if text[s] == ':' && (text[s-1] == ':' || rubySymbolRE.MatchString(text[s:e])) {
 			// A scope, no assignment (RequirePassword::class), or a
@@ -281,8 +277,15 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 		}
 		e = beforeHost(text, m[2], s, e)
 	}
+	// Judged as it stands: a bracket at its end is a sign of code.
 	if !keyedValueOK(text[m[2]:m[3]], unmasked(text[s:e]), quoted, t) {
 		return 0, 0, "", false
+	}
+	if !quoted {
+		s, e = bareValue(text, s, e, "")
+		if v := strings.ToLower(text[s:e]); v == "" || allSame(v) || stopwords[v] {
+			return 0, 0, "", false // `null`, ****\n
+		}
 	}
 	if t == marker.Password && userNamed(text, m[2], m[3], unmasked(text[s:e])) {
 		return 0, 0, "", false
@@ -563,6 +566,14 @@ func secretHeavy(text string) []Finding {
 		if ok && t == marker.Password && (namedInKey(key, bare) || userNamed(text, m[2], m[3], bare)) {
 			continue // a default credential: see namedInKey
 		}
+		// Go's MySQL driver connects with what the value says, under
+		// whatever name: its password alone is a secret.
+		if ps, pe, dsn := WholeDSN(v); !ok && dsn {
+			if ps < pe {
+				out = append(out, Finding{Start: s + ps, End: s + pe, Type: marker.Password, Rule: "secret-heavy-url", prio: 65})
+			}
+			continue
+		}
 		// A URL is high-entropy by its shape. Its hosts stay usable as an
 		// address (§3.4), and so do its scheme and ports; a random-looking
 		// part that can carry a secret is redacted on its own, and the
@@ -774,7 +785,7 @@ func randomURLParts(v string, off int) []Finding {
 			auth = auth[:j]
 		}
 		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
-			if c := strings.IndexByte(auth[:at], ':'); c >= 0 && c+1 < at && !bracedVarRE.MatchString(auth[c+1:at]) {
+			if c := strings.IndexByte(auth[:at], ':'); c >= 0 && c+1 < at && !variable(auth[c+1:at], v[:i+3+c]+v[i+3+at:]) {
 				out = append(out, Finding{Start: off + i + 3 + c + 1, End: off + i + 3 + at, Type: marker.Password, Rule: "secret-heavy-url", prio: 65})
 			}
 		}

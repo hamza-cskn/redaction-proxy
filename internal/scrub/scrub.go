@@ -65,7 +65,7 @@ func walkAll(root string) ([]string, error) {
 var (
 	secretNameRE = regexp.MustCompile(`(?i)^(?:\.env(?:\..+)?|.+\.env|credentials(?:\.json|\.ya?ml)?|\.npmrc|\.pypirc|\.netrc|_netrc|\.pgpass|\.git-credentials|` +
 		`id_(?:rsa|dsa|ecdsa|ed25519)|.+\.(?:key|pem|p12|pfx|jks|keystore|tfvars|tfstate)|secrets?\.(?:ya?ml|json|toml|env)|` +
-		`service[-_]?account.*\.json|kubeconfig|\.htpasswd|\.vault-token|\.dockercfg)$`)
+		`service[-_]?account.*\.json|kubeconfig|\.htpasswd|\.vault-token|\.dockercfg|userlist\.txt)$`)
 	// Examples and templates hold placeholders, not secrets.
 	templateRE = regexp.MustCompile(`(?i)\.(?:example|sample|template|dist|tmpl)$`)
 )

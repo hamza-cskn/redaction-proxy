@@ -1,0 +1,65 @@
+package fsproj
+
+import (
+	"strings"
+	"testing"
+
+	"redactproxy/internal/testkit"
+)
+
+// PgBouncer's users and their passwords are in userlist.txt, in any folder,
+// or in the file its settings name. No other file of quoted words is one.
+func TestPgBouncerUserListProjected(t *testing.T) {
+	pw := func(i uint64) string { return testkit.Entropy(12, 1710+i) }
+	line := func(i uint64) string { return `"app" "` + pw(i) + `"` + "\n" }
+	files := map[string]string{
+		"userlist.txt":                       line(0),
+		"docker/pgbouncer/userlist.txt":      ";" + line(1) + line(2),
+		"etc/pgbouncer.ini":                  "[databases]\napp = host=db.example.com\n\n[pgbouncer]\nauth_type = md5\nauth_file = /etc/pgbouncer/users.txt\n",
+		"etc/users.txt":                      line(3),
+		"deploy/pgbouncer-prod.ini":          "[pgbouncer]\n;auth_file = old.txt\nauth_file=lists/prod\n",
+		"deploy/lists/prod":                  line(4),
+		"deploy/old.txt":                     "\"left\" \"right\"\n",
+		"words/users.txt":                    "\"left\" \"right\"\n",
+		"etc/pgbouncer-notes.txt":            "auth_file = words.txt\n",
+		"etc/words.txt":                      "\"left\" \"right\"\n",
+		"missing/pgbouncer.ini":              "[pgbouncer]\nauth_file = ../../../../etc/passwd\n",
+		"docker/pgbouncer/userlist.txt.dist": "\"user\" \"your password\"\n",
+	}
+	for name, git := range map[string]bool{"git": true, "no git": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, git, files)
+			for f, text := range files {
+				got := r.readProj(f)
+				for i := range uint64(5) {
+					testkit.AssertNoLeak(t, got, f, pw(i))
+				}
+				if !strings.Contains(text, `"app"`) && got != text {
+					t.Errorf("%s changed to %q", f, got)
+				}
+				if strings.Contains(text, `"app"`) && !strings.HasPrefix(strings.TrimPrefix(got, ";"), `"app" "__redacted_password_`) {
+					t.Errorf("%s: %q", f, got)
+				}
+			}
+		})
+	}
+}
+
+// A list that the settings name only during the session is hidden from then
+// on. It stays hidden when the sandbox takes the setting away again.
+func TestPgBouncerUserListNamedLater(t *testing.T) {
+	pw, later := testkit.Entropy(12, 1716), testkit.Entropy(12, 1717)
+	const with, without = "[pgbouncer]\nauth_file = users.txt\n", "[pgbouncer]\n"
+	r := newRig(t, true, map[string]string{"etc/pgbouncer.ini": without, "etc/users.txt": `"app" "` + pw + `"` + "\n"})
+	r.writeReal("etc/pgbouncer.ini", with)
+	r.sync()
+	testkit.AssertNoLeak(t, r.readProj("etc/users.txt"), "the list named later", pw)
+
+	r.sandboxWrite("etc/pgbouncer.ini", without)
+	if got := r.readReal("etc/pgbouncer.ini"); got != without {
+		t.Fatalf("the sandbox's change did not arrive: %q", got)
+	}
+	r.writeReal("etc/users.txt", `"app" "`+later+`"`+"\n")
+	r.sync()
+	testkit.AssertNoLeak(t, r.readProj("etc/users.txt"), "the list no longer named", pw, later)
+}

@@ -470,7 +470,8 @@ server goes in `allow` with its port, and in `uninspected`:
   the only limit on what the agent does there, as with Postgres.
 - **Where the password goes:** only to the host its file names next to
   it, in a URL (`mysql://app:…@db.dev.example.com/app`, `mysql+pymysql://`,
-  `mariadb://`) or a connection string
+  `mariadb://`), the data source name of Go's driver
+  (`app:…@tcp(db.dev.example.com:3306)/app`) or a connection string
   (`Server=db.dev.example.com;Uid=app;Pwd=…`, `Password=` too). Toward any
   other host, or when host and password stand on lines of their own
   (`DB_HOST`, `DB_PASSWORD`), the login waits for your approval on the
@@ -694,7 +695,8 @@ your own text from turning into markers:
   matched everywhere as before:
   - a password with a digit or a sign in it (`hunter2`, `kedi12`,
     `correct-horse`), or with six consonants in a row;
-  - a word from a secret file (`.env`, `.npmrc`, `*.tfvars`, a mounted
+  - a word from a secret file (`.env`, `.npmrc`, `*.tfvars`, PgBouncer's
+    `userlist.txt` or the file its settings name as `auth_file`, a mounted
     credential file, the environment), also when another file had it
     first, and after a restart;
   - a word that is the password of a URL, or that another rule finds by
@@ -731,6 +733,15 @@ your own text from turning into markers:
 - **A number of four or five digits is not matched** outside the place it
   was found in: it is a port, a year, a size. Under four characters
   nothing is matched.
+
+A secret of 24 bytes or more is matched in pieces of 16 bytes too, so what
+is left of one that was cut (a log, `head -c`) is hidden as well. A piece
+that reads as text is left out: `https://github.` in an address with a
+token, `GetCallerIdentity` in a signed one, the `ENC[AES256_GCM,data:` that
+all of sops' values begin with, words of a sentence in any script. Every
+file with the same words lost them. **So a cut-off part of a password made
+of words (`correct-horse-ba`) is in clear where it stands without the
+rest**; the whole password is matched as before.
 
 A value from `-declared-file` is matched wherever its bytes occur, however
 short and whatever word it is.
@@ -834,7 +845,9 @@ and two fake services; the unit tests cover the same rules in isolation.
   alarm (brief §7).
 - **What the dictionary doesn't know crosses.** A secret no detector
   recognises, typed by you or present in a file, reaches the sandbox and the
-  vendor.
+  vendor. One common form is a name and its value as two strings, outside a
+  secret file: `os.Setenv("DB_PASSWORD", "...")`, `config.set('api_key',
+  '...')`, `<add key="DbPassword" value="..." />`.
 - **Credential brokers:** SSH keys, TLS client certificates from mounted
   files, AWS Signature Version 4 (header, presigned URL, EKS token),
   RS256 assertion JWTs of a mounted service account, and OAuth refresh and
@@ -934,7 +947,15 @@ and two fake services; the unit tests cover the same rules in isolation.
   to its user's (`DB_USER: billing`, `DB_PASSWORD: billing`). Neither is a
   password that is a word of its own key (`POSTGRES_PASSWORD=postgres`). A
   real password that is such a word stays readable. One token as both user
-  and password is taken. So is a template, except a whole `${NAME}`.
+  and password is taken. A password that is only a template is none
+  (`${DB_PASS}`, `${process.env.DB_PASS}`, `{password}`, `%s`,
+  `${{ secrets.DB_PASS }}`), unless it holds a default or another string. A
+  bare `$DB_PASS`, `{{ .Values.pw }}`, `$(cat file)`, `#{pw}` and `{}` look
+  like a real password as well: they stay readable only where the rest of
+  the address has another of the same kind
+  (`postgres://$DB_USER:$DB_PASS@$DB_HOST/app`). In a header a template is
+  none either, and neither is a name in code
+  (`headers = {"X-API-Key": self.api_key}`).
 - **Sync** follows inotify on Linux; on Docker Desktop for macOS changes on
   the host side may only be seen by the ten-second poll.
 - **The projection is rebuilt at every launch.** The sandbox's ignored

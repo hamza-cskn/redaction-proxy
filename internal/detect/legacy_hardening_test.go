@@ -24,7 +24,7 @@ func TestLegacyHardeningLeaks(t *testing.T) {
 		{"Anthropic key followed by a dot suffix", "sk-ant-api03-" + key + ".bak", []string{key}},
 		{"five-part JWE", "eyJhbGciOiJSU0EtT0FFUCJ9." + key + "." + key + "x." + key + "y." + key + "z", []string{key}},
 		{"PGP private key block", testkit.PEM("BEGIN PGP PRIVATE KEY BLOCK") + "\n\n" + pemBody + "\n" + testkit.PEM("END PGP PRIVATE KEY BLOCK"), []string{pemBody}},
-		{"PuTTY private key", "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nPublic-Lines: 1\nAAAA\nPrivate-Lines: 1\n" + pemBody + "\nPrivate-MAC: " + key, []string{pemBody, key}},
+		{"PuTTY private key", "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nPublic-Lines: 1\nAAAAC3NzaC1lZDI1NTE5AAAAIA==\nPrivate-Lines: 1\n" + pemBody + "\nPrivate-MAC: " + key, []string{pemBody, key}},
 		{"indented PEM in YAML", "tls:\n  key: |\n    " + testkit.PEM("BEGIN PRIVATE KEY") + "\n    " + pemBody + "\n    " + testkit.PEM("END PRIVATE KEY"), []string{pemBody}},
 		{"AWS access key ID", "aws_access_key_id = " + awsKey, []string{awsKey}},
 		{"Google OAuth access token", "ya29." + key + "_synthetic-tail", []string{key}},

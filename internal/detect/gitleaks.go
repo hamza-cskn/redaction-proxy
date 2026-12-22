@@ -23,7 +23,7 @@ const gitleaksPrio = 80
 // gitleaksExcluded are the rules not imported, with the reason.
 var gitleaksExcluded = map[string]string{
 	"generic-api-key": "generic key=value secrets are the assignment and key-context rules' job, with their own tuning",
-	"private-key":     "PEM private keys are found block by block by privateKeys; this pattern runs across short adjacent blocks and swallows the text between them",
+	"private-key":     "PEM private keys are found block by block by keyBlocks; this pattern runs across short adjacent blocks and swallows the text between them",
 	// Bound to .tf and .hcl files in gitleaks. On other text it takes code
 	// such as Password = "password" for a secret, and a registered value is
 	// then redacted everywhere; the assignment rule covers real ones.

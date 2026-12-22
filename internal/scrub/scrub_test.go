@@ -132,13 +132,15 @@ func TestSecretFileNames(t *testing.T) {
 	for _, p := range []string{".env", ".env.local", "app/.env.staging", "prod.env", "credentials.json", ".npmrc", ".pypirc",
 		".netrc", ".pgpass", ".git-credentials", "id_rsa", "id_ed25519", "server.key", "tls.pem", "client.p12", "store.pfx",
 		"terraform.tfvars", "prod.tfstate", "secrets.yaml", "secret.yml", "service-account.json", ".aws/credentials",
-		".docker/config.json", "kubeconfig", ".kube/config", ".htpasswd", "keystore.jks", ".vault-token"} {
+		".docker/config.json", "kubeconfig", ".kube/config", ".htpasswd", "keystore.jks", ".vault-token",
+		"userlist.txt", "docker/pgbouncer/userlist.txt"} {
 		if !SecretFile(p) {
 			t.Errorf("%s not recognized as a secret file", p)
 		}
 	}
 	for _, p := range []string{"README.md", "main.go", "envoy.yaml", ".env.example", ".env.sample", ".env.template",
-		"package.json", "id_rsa.pub", "config.json", "secret_test.go", "keys.go", "environment.ts"} {
+		"package.json", "id_rsa.pub", "config.json", "secret_test.go", "keys.go", "environment.ts",
+		"userlist.txt.example", "users.txt"} {
 		if SecretFile(p) {
 			t.Errorf("%s recognized as a secret file", p)
 		}

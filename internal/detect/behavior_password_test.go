@@ -74,7 +74,7 @@ func TestBehaviorPwSyntax(t *testing.T) {
 		r("python typed assignment", `password: str = "`+v+`"`).gapped(testkit.Leak),
 		r("js const", `const password = "`+v+`";`),
 		r("js object literal", `{ user: "app", password: "`+v+`" }`),
-		r("js template literal", "const password = `"+v+"`;").gapped(testkit.Wrong),
+		r("js template literal", "const password = `"+v+"`;"),
 		r("typescript typed const", `const password: string = "`+v+`";`).gapped(testkit.Leak),
 		r("go short declaration", `password := "`+v+`"`),
 		r("go struct field", `	Password: "`+v+`",`),
@@ -314,7 +314,7 @@ func TestBehaviorPwValues(t *testing.T) {
 		// Spaces and quotes.
 		exact("quoted passphrase with spaces", `password: "`+words+`"`, words),
 		exact("unquoted passphrase with spaces", "password: "+words, words).gapped(testkit.Leak),
-		tokRedact("escaped double quote inside", `password = "`+a+`\"`+b+`"`, b, "").gapped(testkit.Leak),
+		tokRedact("escaped double quote inside", `password = "`+a+`\"`+b+`"`, b, ""),
 		exact("single quote inside double quotes", `password: "`+a+`'`+b+`"`, a+"'"+b),
 		tokRedact("yaml doubled single quote inside", `password: '`+a+`''`+b+`'`, b, "").gapped(testkit.Leak),
 

@@ -27,7 +27,9 @@ func TestDir(t *testing.T) {
 		".env": "# comment\nexport DB_PASSWORD=hunter22\nAPP_NAME=shop\nDATABASE_URL=postgres://app:Sup3rSecret@db:5432/app\n" +
 			"API_TOKEN=\"quoted-token-1\"\nEMPTY_SECRET=\nSECRET_PLACEHOLDER=${FROM_VAULT}\n" +
 			"AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=c3RvcmFnZS1rZXk=;EndpointSuffix=core.windows.net\n" +
-			"DB_CONN=Server=db;Password=first-Pass1;Encryption Password='second-Pass2'\n",
+			"DB_CONN=Server=db;Password=first-Pass1;Encryption Password='second-Pass2'\n" +
+			// Go's MySQL driver: the password, and nothing where there is none.
+			"MYSQL_DSN=app:Go-Driver-1@tcp(db:3306)/app?parseTime=true\nTEST_DSN=root@tcp(db:3306)/app\nCI_DSN='root:${DB_PASS}@tcp(db:3306)/app'\n",
 		".env.example":                     "DB_PASSWORD=changeme-not-real\n",
 		".env.dev-sample":                  "SQL_PASSWORD=hello_django\n",
 		"svc/appsettings.json":             `{"ConnectionStrings":{"Main":"Server=db;Database=x;User Id=sa;Password=Mssql!Pass1;"},"Jwt":{"Secret":"jwt-signing-key"},"Logging":{"Level":"Info"}}`,
@@ -53,6 +55,7 @@ func TestDir(t *testing.T) {
 		".env DB_CONN (password)=first-Pass1",
 		".env DB_CONN (password)=second-Pass2",
 		".env DB_PASSWORD=hunter22",
+		".env MYSQL_DSN (password)=Go-Driver-1",
 		"svc/appsettings.Development.json Smtp:Password=smtp-pass-9",
 		"svc/appsettings.json ConnectionStrings:Main (password)=Mssql!Pass1",
 		"svc/appsettings.json Jwt:Secret=jwt-signing-key",

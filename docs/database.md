@@ -21,7 +21,7 @@ Uygulama `DATABASE_URL=postgres://app:__redacted_password_x__@db.internal:5432/a
 - **Redis** (`internal/redis`): `AUTH` ve `HELLO ... AUTH` içindeki marker'ın yerine gerçek parola konuyor. TLS'siz bağlantıda da bağlı ya da onaylı host'a gidiyor, çünkü iç Redis sunucularında çoğunlukla TLS yok (kullanıcı kararı, 2026-12-07). Yanıtlarda parola görünürse bağlantı kapanıyor (`CONFIG GET requirepass`). `make live-redis`.
 - **MySQL ve MariaDB** (`internal/mysql`): istemci parolayı yollamıyor, nonce ile scramble'ını yolluyor. Proxy marker'ı scramble'ından tanıyıp sunucuya gerçek parolanınkini veriyor. `caching_sha2_password` parolanın kendisini isterse yalnızca TLS içinde veriliyor, sertifika doğrulanmasa da (kullanıcı kararı, 2026-12-08). `COM_CHANGE_USER` olmuyor. `make live-mysql`.
 - **Ortak kısım** (`internal/dblogin`): marker'ı çözme, host bağlaması ve onay. Protokole özel kod her veritabanının kendi paketinde.
-- **Parolayı host'a bağlama:** URL biçimi (`postgres://`, `redis://`, `mysql://`) ve `Host=...;Password=...` / `Server=...;Pwd=...` biçimi bağlanıyor. Ayrı satırlardaki `DB_HOST` ve `DB_PASSWORD` bağlanmıyor: ilk login konsolda bir kez onay istiyor.
+- **Parolayı host'a bağlama:** URL biçimi (`postgres://`, `redis://`, `mysql://`), Go'nun MySQL sürücüsünün biçimi (`app:...@tcp(host:3306)/db`) ve `Host=...;Password=...` / `Server=...;Pwd=...` biçimi bağlanıyor. Ayrı satırlardaki `DB_HOST` ve `DB_PASSWORD` bağlanmıyor: ilk login konsolda bir kez onay istiyor.
 
 ## 4. Bilinen bedeller
 

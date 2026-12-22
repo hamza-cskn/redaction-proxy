@@ -292,14 +292,13 @@ func TestBehaviorKeyFileFormats(t *testing.T) {
 	}
 
 	certRun(t, []certCase{
-		{name: "PuTTY ppk v3, whole file", text: ppk3 + "\n", secrets: ppk3Secrets, want: "[privatekey]"},
+		{name: "PuTTY ppk v3, whole file", text: ppk3 + "\n", secrets: ppk3Secrets, want: "[privatekey]\n"},
 		{name: "PuTTY ppk v2, text before is kept", text: certBefore + "\n" + ppk2 + "\n", secrets: ppk2Secrets, keep: []string{certBefore},
-			want: certBefore + "\n[privatekey]"},
+			want: certBefore + "\n[privatekey]\n"},
 		// The format has no footer, but it has a known last line.
 		{name: "PuTTY ppk, text after the Private-MAC line is kept", text: certBefore + "\n" + ppk3 + "\n\n" + certAfter + "\n",
-			secrets: ppk3Secrets, keep: certAround, want: certBefore + "\n[privatekey]\n\n" + certAfter + "\n", fp: testkit.FalsePositive},
-		{name: "PuTTY header named in prose", text: "A .ppk file starts with PuTTY-User-Key-File-3: and the key type. " + certAfter,
-			keep: []string{certAfter}, fp: testkit.FalsePositive},
+			secrets: ppk3Secrets, keep: certAround, want: certBefore + "\n[privatekey]\n\n" + certAfter + "\n"},
+		{name: "PuTTY header named in prose", text: "A .ppk file starts with PuTTY-User-Key-File-3: and the key type. " + certAfter, same: true},
 
 		{name: "age secret key alone on a line", text: certBefore + "\n" + ageKey + "\n" + certAfter + "\n", secrets: []string{ageKey},
 			keep: certAround, want: certBefore + "\n[privatekey]\n" + certAfter + "\n"},

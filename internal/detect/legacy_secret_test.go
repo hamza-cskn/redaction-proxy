@@ -93,7 +93,7 @@ func TestLegacyAllCategories(t *testing.T) {
 	token := "sk-" + strings.Repeat("a", 24)
 	gh := "ghp_" + strings.Repeat("b", 24)
 	jwt1 := testkit.JWT(`{"alg":"HS256"}`, `{"sub":"example"}`, strings.Repeat("c", 24))
-	pem := testkit.PrivateKey("", "QUJD")
+	pem := testkit.PrivateKey("", "QUJDREVGRw==")
 	got, n := legacyRedact(t, engines(t)(), strings.Join([]string{token, gh, jwt1, pem, "postgres://alice:secret@db.example/app"}, " "))
 	for _, s := range []string{token, gh, jwt1, pem, ":secret@"} {
 		if strings.Contains(got, s) {

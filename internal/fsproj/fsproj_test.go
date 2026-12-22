@@ -521,6 +521,52 @@ func TestMySQLBindings(t *testing.T) {
 	testkit.AssertNoLeak(t, env+r.readProj("appsettings.json"), "the projection", pw(90), pw(91), pw(92), pw(93), pw(94), pw(95), pw(96), pw(97), pw(98))
 }
 
+// The data source name of Go's MySQL driver, in any file and with the
+// scheme golang-migrate puts in front: the password is bound to the server
+// in the parentheses, and what the sandbox has is a name the driver reads.
+func TestMySQLDriverDSNBindings(t *testing.T) {
+	pw := func(seed uint64) string { return testkit.Entropy(24, 1730+seed) }
+	files := map[string]string{
+		".env": "MYSQL_DSN=app:" + pw(0) + "@tcp(env.internal.example:3306)/shop?parseTime=true\n" +
+			"MIGRATE=mysql://app:" + pw(1) + "@tcp(migrate.internal.example:3306)/shop\n",
+		"config.yaml": "database:\n  source: app:" + pw(2) + "/@x@tcp(Yaml.internal.example)/shop?charset=utf8\n",
+		"main.go":     "db, err := sql.Open(\"mysql\", \"app:" + pw(3) + "@(go.internal.example:3306)/shop\")\n",
+		"v6.yaml":     "source: app:" + pw(4) + "@tcp([2001:db8:0:1::5]:3306)/shop\n",
+		// No server on the network, and one that only the program knows.
+		"local.yaml": "source: app:" + pw(5) + "@unix(/run/mysqld.sock)/shop\nother: app:" + pw(6) + "@cloudsql(proj:europe:main)/shop\n" +
+			"migrate: mysql://app:" + pw(7) + "@unix(/run/mysqld.sock)/shop\nshort: \"app:" + pw(8) + "@/shop\"\n",
+	}
+	r := newRig(t, false, files)
+	hosts := []string{"env.internal.example", "migrate.internal.example", "yaml.internal.example", "go.internal.example", "2001:db8:0:1::5", "", "", "", ""}
+	for i, host := range hosts {
+		v := pw(uint64(i))
+		if i == 2 {
+			v += "/@x"
+		}
+		id := marker.FindAll(r.marker(v))[0].ID
+		if host != "" && !r.st.Bound(id, host, "auth") {
+			t.Errorf("the password is not bound to %s", host)
+		}
+		if bs := r.st.Bindings(id); len(bs) > 1 || host == "" && len(bs) > 0 {
+			t.Errorf("password %d is bound elsewhere: %+v", i, bs)
+		}
+	}
+	// As the driver reads one: the last "/", the last "@" before it, the
+	// first ":".
+	line := strings.SplitN(r.readProj("config.yaml"), "source: ", 2)[1]
+	login := line[:strings.LastIndexByte(line, '/')]
+	at := strings.LastIndexByte(login, '@')
+	user, sent, _ := strings.Cut(login[:at], ":")
+	if user != "app" || sent != r.marker(pw(2)+"/@x") || login[at:] == "" {
+		t.Errorf("the driver reads the user %q and the password %q in %q", user, sent, line)
+	}
+	for f := range files {
+		for i := range hosts {
+			testkit.AssertNoLeak(t, r.readProj(f), f, pw(uint64(i)))
+		}
+	}
+}
+
 // A line the sandbox wrote binds nothing: a value it may hold the marker of
 // is not bound to another host, whoever changes the file afterwards and
 // however often the workspace is projected.
