@@ -1018,7 +1018,8 @@ secret, unless it is a name in your code already. What it finds there is a
 known value from then on, also in code that the agent has just written.
 
 **Where a name counts:** before `=`, `:` and `=>`, also behind a type
-(`const password: string = "…"`), in `#define`, before `??`, `||` and `or`,
+(`const password: string = "…"`) and with the value on the line below, in
+`#define`, before `??`, `||` and `or`,
 as a setter or a header (`setPassword("…")`, `Header.Set("X-Api-Key", "…")`),
 before a conversion (`[]byte("…")`), in a call that sets or reads a setting
 (`os.getenv("DB_PASSWORD", "…")`), in brackets (`ENV["DB_PASSWORD"] = "…"`)
@@ -1026,11 +1027,35 @@ and in an element (`<add key="DbPassword" value="…" />`). Behind a key's or
 token's name a value that is made of words stays in clear in all of these but
 the first: `os.Setenv("OPENAI_API_KEY", "test-openai-key")`.
 
+**A name and a value in one object** say what `NAME = value` says:
+`{"name": "DB_PASSWORD", "value": "…"}`, in either order and with others
+between them, in JSON, YAML, TOML, Terraform, an element's attributes, and a
+literal or a call of a language. The name is what `name`, `key`, `id`,
+`field`, `variable` and the like say, or the object's own (`"adminPassword":
+{"value": "…"}`, `variable "db_password" { default = "…" }`), the value what
+`value`, `val`, `default`, `defaultValue` or `content` says. The object's
+borders count: the value in the next one is another name's. Outside a document
+of JSON a name of more words is a form's label, and behind it only a random
+value counts, or a password with a digit: `{name: 'Basic Auth', value:
+'basicAuth'}` stays in clear.
+
+**In a command** a secret stands behind the option that takes it (`--password
+…`, as two strings of a list too: `["--password", "…"]`), behind the short
+flag by which a program means a password (`docker login -p`, `redis-cli -a`,
+`sqlcmd -P`, `ldapsearch -w`, `mongosh -p`, `mysql -p…`; also in a list on one
+line, `["CMD", "redis-cli", "-a", "…"]`), in a pair of options
+(`--name /prod/db_password --value …`), and in a statement (`ENV X …`,
+`setenv`, `set -x`, `setx`, `aws configure set`, SQL's `PASSWORD '…'`). A word
+of letters counts behind an option only where the command ends or its next
+option stands: `the --password flag` is a sentence.
+
 **What no rule finds,** in a source file or anywhere else, is a secret without
 a form of its own whose name is a string like any other: in a call or a list
 (`form.append("password", "…")`), or at the head of a table's column (CSV,
-SQL's `INSERT`). The forms, found or not, are in `behavior_source_test.go` and
-`forms_test.go` in `internal/detect`.
+SQL's `INSERT`). Nor is one in a program's own order of its words: `vault login
+…`, `htpasswd -nb admin …`, `sqlplus app/…@db`, a line `password …` of
+`.msmtprc`; or behind a short flag in a list with one word a line. The forms, found or not, are in `behavior_source_test.go`,
+`forms_test.go`, `pairs_test.go` and `options_test.go` in `internal/detect`.
 
 ## A name under a token's key
 

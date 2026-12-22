@@ -26,6 +26,9 @@ type rule struct {
 	weak func(text string, i, s, e int) bool
 	// find stands in for re: it returns the matches that start in text[from:to].
 	find func(text string, from, to int) [][]int
+	// commands holds words of which every match of re has one. It is tried
+	// only in the commands that have one (inCommands).
+	commands []string
 	// match replaces group, typ and check for rules that need the whole match.
 	match func(text string, m []int) (s, e int, t marker.Type, ok bool)
 }
@@ -88,7 +91,55 @@ func (r *rule) matches(text string) [][]int {
 	if r.find != nil {
 		return r.find(text, 0, len(text))
 	}
+	if r.commands != nil {
+		return inCommands(text, r.re, r.commands)
+	}
 	return r.re.FindAllStringSubmatchIndex(text, -1)
+}
+
+// listGapRE is what stands between the words of a command that is a list of
+// strings: ["CMD", "redis-cli", "-a", "…"], spawn('redis-cli', ['-a', '…']).
+var listGapRE = re(`"[ \t]*,[ \t\[]*"|'[ \t]*,[ \t\[]*'`)
+
+// spaced returns a command with blanks between its words, each word in its place.
+func spaced(command string) string {
+	return listGapRE.ReplaceAllStringFunc(command, func(gap string) string { return strings.Repeat(" ", len(gap)) })
+}
+
+// inCommands returns the matches of x in the commands of text that have one of
+// words. A command is a line, or more with a "\" at their end.
+func inCommands(text string, x *regexp.Regexp, words []string) (out [][]int) {
+	next := make([]int, len(words)) // where each word stands next
+	for i := 0; ; {
+		at := len(text)
+		for k, w := range words {
+			if next[k] < i || i == 0 {
+				next[k] = len(text)
+				if n := strings.Index(text[i:], w); n >= 0 {
+					next[k] = i + n
+				}
+			}
+			at = min(at, next[k])
+		}
+		if at == len(text) {
+			return out
+		}
+		s := max(i, strings.LastIndexByte(text[:at], '\n')+1)
+		for s > i && s > 1 && text[s-2] == '\\' {
+			s = max(i, strings.LastIndexByte(text[:s-1], '\n')+1)
+		}
+		for i = at; i < len(text) && (text[i] != '\n' || text[i-1] == '\\'); {
+			i++
+		}
+		for _, m := range x.FindAllStringSubmatchIndex(spaced(text[s:i]), -1) {
+			for k := range m {
+				if m[k] >= 0 {
+					m[k] += s
+				}
+			}
+			out = append(out, m)
+		}
+	}
 }
 
 // sentenceRE is what stands on a line before a directive of redis.conf that
@@ -187,6 +238,8 @@ func builtinRules() []rule {
 			re: re(`\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+|\$[56]\$(?:rounds=\d+\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{43,86}|\$(?:1|apr1)\$[./A-Za-z0-9]{1,8}\$[./A-Za-z0-9]{22}|\$y\$[./A-Za-z0-9]+\$[./A-Za-z0-9]{1,86}\$[./A-Za-z0-9]{43}`)},
 		{name: "sql-identified-by", typ: marker.Password, prio: 72, keywords: []string{"identified"}, group: 1,
 			re: re(`(?i)\bidentified\s+(?:with\s+\S+\s+)?by\s+(?:password\s+)?'([^'\r\n]+)'`)},
+		{name: "sql-password", prio: 72, keywords: []string{"password"}, match: matchNamed("password"),
+			re: re(`(?i)\b(?:password[ \t]+|set[ \t]+password[ \t]+(?:for[ \t]+\S+[ \t]*)?=[ \t]*(?:password\()?)'([^'\r\n]+)'`)},
 		{name: "redis-password", prio: 72, keywords: []string{"requirepass", "masterauth"}, match: bareMatch(marker.Password, "", 1), weak: inSentence,
 			re: re(`(?i)\b(?:requirepass|masterauth)\s+"?([^\s"]+)`)},
 		{name: "netrc-password", prio: 72, keywords: []string{"machine"},
@@ -195,15 +248,27 @@ func builtinRules() []rule {
 				return s, e, marker.Password, s < e
 			},
 			re: re(`(?i)\bmachine\s+\S+\s+login\s+\S+\s+password\s+(\S+)`)},
-		{name: "mysql-password-flag", prio: 72, keywords: []string{"mysql", "mariadb"}, match: bareMatch(marker.Password, ";", 1),
-			re: re(`\b(?:mysql(?:dump|admin)?|mariadb)\b[^\n|;&]*?\s(?:-p|--password=)([^\s\-][^\s]*)`)},
-		{name: "sshpass-password", prio: 72, keywords: []string{"sshpass"}, match: bareMatch(marker.Password, ";", 1),
-			re: re(`\bsshpass\b[^\n|;&]*?\s-p\s*(\S+)`)},
+		{name: "mysql-password-flag", prio: 72, commands: []string{"mysql", "mariadb"}, match: matchFlag,
+			re: re(`\b(?:mysql(?:dump|admin)?|mariadb)\b[^|;&]*?\s["']?(?:-p|--password=)(\S+)`)},
+		{name: "sshpass-password", prio: 72, commands: []string{"sshpass"}, match: matchFlag,
+			re: re(`\bsshpass\b[^|;&]*?\s-p\s*(\S+)`)},
+		{name: "login-password-flag", prio: 72, match: matchFlag,
+			commands: []string{"login", "mongo", "twine", "redis-cli", "sqlcmd", "bcp", "ldap"},
+			re: re(`\b(?:(?:(?:docker|podman|nerdctl|buildah|skopeo|oc|registry) +login|mongo(?:sh|dump|restore|export|import)?|twine +upload)\b[^|;&]*?\s-p[ \t]+` +
+				`|redis-cli\b[^|;&]*?\s-a[ \t]+|(?:sqlcmd|bcp)\b[^|;&]*?\s-P[ \t]*|ldap(?:search|add|modify|delete|passwd|whoami|compare)\b[^|;&]*?\s-w[ \t]+)(\S+)`)},
+		{name: "option-pair", prio: 70, commands: []string{"--value", "--body", "--plaintext", "--secret-value", " set "}, match: matchOptionPair,
+			re: re(`\s(?:--(?:value|body|plaintext|secret-value)|-b)(?:[ \t]+|=)(\S+)`)},
+		// A statement that sets a variable without "=": Dockerfile's old ENV,
+		// csh, fish, cmd, and "aws configure set".
+		{name: "env-statement", prio: 70, commands: []string{"ENV", "setenv", "setx", "set -", "config set", "configure set"}, match: matchStatement,
+			re: re(`(?:(?:^[+\-]?|[;&])[ \t]*(?:[$#>%][ \t]+)?(?:ENV|setenv|setx|set -[a-zA-Z]+)|\b\w+ config(?:ure)? set)[ \t]+(?:[^\s="']*[:/])?([\w.\-]+)[ \t]+([^\s=]\S*)`)},
 		{name: "assignment", prio: 60, match: matchAssignment, weak: spokenOf,
 			keywords: []string{"pass", "pwd", "secret", "token", "key", "credential", "auth", "session", "device"},
 			find:     assignments},
 		{name: "xml-element", prio: 60, match: matchXMLElement, keywords: []string{"</"},
 			re: xmlElementRE},
+		{name: "xml-element", prio: 60, match: matchNamedElement, keywords: []string{"</"},
+			re: namedElementRE},
 
 		// Personal data (D-05).
 		{name: "email", typ: marker.Email, prio: 50, keywords: []string{"@"}, check: emailOK,
@@ -278,6 +343,56 @@ func spokenOf(text string, _, s, e int) bool {
 // secretKeyWord is the secret-like word a key name ends in.
 var secretKeyWord = `(?:` + strings.Join(secretKeyWords, "|") + `)`
 
+// matchNamed is a rule's match for group 1 as the value of the setting name.
+func matchNamed(name string) func(string, []int) (int, int, marker.Type, bool) {
+	return func(text string, m []int) (int, int, marker.Type, bool) {
+		t, _ := keyType(name)
+		v := unmasked(text[m[2]:m[3]])
+		if userHashRE.MatchString(v) {
+			return m[2], m[3], marker.PasswordHash, !strings.Contains(v, "$<") // SCRAM-SHA-256$<iterations>:…
+		}
+		return m[2], m[3], t, keyedValueOK(name, v, true, t)
+	}
+}
+
+// matchStatement takes the value, group 2, that a statement gives the
+// variable in group 1.
+func matchStatement(text string, m []int) (int, int, marker.Type, bool) {
+	name := text[m[2]:m[3]]
+	if !secretKey(name) {
+		return 0, 0, "", false
+	}
+	run := 0
+	s, e, quoted, ok := commandWord(text, m[4], &run)
+	if !ok || !quoted && optionRE.MatchString(text[s:e]) {
+		return 0, 0, "", false
+	}
+	t, _ := keyType(name)
+	return s, e, t, keyedValueOK(name, unmasked(text[s:e]), quoted, t)
+}
+
+// matchFlag takes the word at group 1, which a command's flag has for its
+// password.
+func matchFlag(text string, m []int) (int, int, marker.Type, bool) {
+	if endsString(text, m[2]) {
+		return 0, 0, "", false
+	}
+	run := 0
+	s, e := escapedString(text, m[2]) // sh -c "mysql -p\"…\""
+	if s >= e {
+		var group int
+		if group, s, e = assigned(text, m[2], &run); group != 2 && group != 3 {
+			s, e = bareValue(text, m[2], m[3], ";")
+		} else if endsString(text, s) { // 'mysql -p"' + pw + '"'
+			return 0, 0, "", false
+		}
+	}
+	return s, e, marker.Password, s < e && (text[m[2]] != '-' || !optionRE.MatchString(text[s:e])) && !portsRE.MatchString(text[s:e]) && !isPlaceholder(text[s:e]) && !variable(text[s:e], "")
+}
+
+// portsRE is what docker's -p publishes: docker run --name mongo -p 27017:27017.
+var portsRE = re(`^(?:[0-9.]+:)?[0-9]+(?:-[0-9]+)?:[0-9]+(?:-[0-9]+)?(?:/[a-z]+)?$`)
+
 // xmlElementRE finds an XML element whose name ends in a secret-like word
 // and whose content is text, maybe in a CDATA section: Maven's settings.xml
 // (<password>…</password>), Tomcat and .NET configs. Group 1 is the name,
@@ -301,6 +416,21 @@ func matchXMLElement(text string, m []int) (int, int, marker.Type, bool) {
 		return 0, 0, "", false
 	}
 	return s, e, t, true
+}
+
+// namedElementRE finds the text of an element that has its name in an
+// attribute, <entry key="db.password">…</entry>, with .NET's <value> in between
+// too, or in the element before: Hadoop's <name>…</name><value>…</value>.
+var namedElementRE = re(`(?i)(?:<[\w:.\-]+\s(?:[^<>]*?\s)?(?:name|key|id)\s*=\s*["']([\w.:\-]*` + secretKeyWord + `)["'][^<>]*>\s*(?:<value(?:\s[^<>]*)?>\s*)?` +
+	`|<(?:name|key)>\s*([\w.:\-]*` + secretKeyWord + `)\s*</(?:name|key)>\s*<(?:value|string)>\s*)(?:<!\[CDATA\[)?([^<>\s]+)(?:\]\]>)?\s*</`)
+
+// matchNamedElement takes that text. Most of it is a label or says what a
+// parameter is, one word too: <data name="Password"><value>Passwort</value>.
+func matchNamedElement(text string, m []int) (int, int, marker.Type, bool) {
+	name := text[max(m[2], m[4]):max(m[3], m[5])]
+	v := text[m[6]:m[7]]
+	t, ok := formValue(name, v)
+	return m[6], m[7], t, ok && strings.ContainsAny(v, "0123456789!@#$%^&*_-+=")
 }
 
 var (
@@ -334,6 +464,9 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 			// A scope, no assignment (RequirePassword::class), or a
 			// Ruby symbol (task check_user_auth: :environment).
 			return 0, 0, "", false
+		}
+		if named && text[s-1] == ':' && isSpace(text[s-2]) && text[e-1] == '=' && byteAt(text, e) == '"' {
+			return 0, 0, "", false // Vue's next attribute: name="password" :value="form.password"
 		}
 		// A bare value that ends a YAML flow mapping or sequence
 		// ({user: {token: X}}]) stops before the brackets that close it.
@@ -625,7 +758,7 @@ func keyType(key string) (marker.Type, bool) {
 		prev = toks[n-2]
 	}
 	switch {
-	case hasSuffixAny(last, "password", "passwd", "passphrase") || last == "pass":
+	case hasSuffixAny(last, "password", "passwd", "passphrase", "storepass", "keypass", "requirepass") || last == "pass":
 		return marker.Password, true
 	case last == "pwd":
 		return marker.Password, true // a lone PWD holding a path is the shell's directory: see keyedValueOK
@@ -639,6 +772,8 @@ func keyType(key string) (marker.Type, bool) {
 		return marker.PublicKey, true // public keys are secrets too (D-02)
 	case strings.HasSuffix(last, "secret") || hasSuffixAny(last, "apikey", "accesskey", "secretkey") ||
 		last == "credential" || last == "credentials":
+		return marker.APIKey, true
+	case last == "string" && prev == "secret": // what AWS keeps: secret_string, SecretString
 		return marker.APIKey, true
 	case last == "key":
 		switch prev {
@@ -876,28 +1011,6 @@ var b64ValueRE = re(`^[A-Za-z0-9+/]{8,}={0,2}$`)
 // slashKey reports whether v, which reads as a path, is a key in base64 that
 // starts with a slash, as one of 64 of AWS's does.
 func slashKey(v string) bool { return b64ValueRE.MatchString(v) && Random(v) && !pathForm(v, false) }
-
-// envPairRE is an environment entry as a name/value pair on two lines, as
-// in a Kubernetes container spec: "- name: DB_PASSWORD" then "value: ...".
-var envPairRE = re(`(?m)^[ \t]*-?[ \t]*name:[ \t]*["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*\r?\n[ \t]*value:[ \t]*([^\r\n]*)`)
-
-// envPairs finds the value of a name/value pair whose name is a secret's:
-// the name is the value's key context, as a key is in "NAME=value".
-func envPairs(text string) []Finding {
-	if !strings.Contains(text, "value:") {
-		return nil
-	}
-	var out []Finding
-	for _, m := range envPairRE.FindAllStringSubmatchIndex(text, -1) {
-		name := text[m[2]:m[3]]
-		s, e := trimQuotes(text, m[4], m[5])
-		t, ok := keyType(name)
-		if ok && keyedValueOK(name, unmasked(text[s:e]), s > m[4], t) {
-			out = append(out, Finding{Start: s, End: e, Type: t, Rule: "env-pair", prio: 70})
-		}
-	}
-	return out
-}
 
 // secretHeavyB64 reports whether v, a whole value from a secret-heavy source,
 // is base64 that looks like data: padded, random-looking, or standard base64

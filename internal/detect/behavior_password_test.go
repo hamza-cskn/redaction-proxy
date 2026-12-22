@@ -38,7 +38,7 @@ func TestBehaviorPwSyntax(t *testing.T) {
 		r("yaml", "password: "+v),
 		r("yaml nested", "database:\n  user: app\n  password: "+v+"\n").keeping("user: app"),
 		r("yaml single quoted", `  password: '`+v+`'`),
-		r("yaml block scalar", "password: |\n  "+v+"\n").gapped(testkit.Leak),
+		r("yaml block scalar", "password: |\n  "+v+"\n"),
 		r("yaml flow mapping", "db: {user: app, password: "+v+"}\n").keeping("{user: app, password: ", "}\n"),
 		r("yaml flow mapping in a flow sequence", "dbs: [{user: app, password: "+v+"}]\n").keeping("}]\n"),
 		r("yaml flow mapping without spaces", "db: {user: app,password:"+v+"}"),
@@ -66,7 +66,7 @@ func TestBehaviorPwSyntax(t *testing.T) {
 		r("php array", `'password' => '`+v+`',`),
 		r("php variable", `$db_password = '`+v+`';`),
 		// WordPress wp-config.php.
-		r("php define", `define('DB_PASSWORD', '`+v+`');`).gapped(testkit.Leak),
+		r("php define", `define('DB_PASSWORD', '`+v+`');`),
 		r("python assignment", `password = "`+v+`"`),
 		r("python keyword argument", `conn = connect(host="db", user="app", password="`+v+`")`).keeping(`user="app"`),
 		r("python dict", `cfg = {"user": "app", "password": "`+v+`"}`),
@@ -84,8 +84,8 @@ func TestBehaviorPwSyntax(t *testing.T) {
 		r("rust typed let", `let password: &str = "`+v+`";`).gapped(testkit.Leak),
 
 		// SQL.
-		r("postgres alter user", "ALTER USER app WITH PASSWORD '"+v+"';").gapped(testkit.Leak),
-		r("mysql set password", "SET PASSWORD FOR 'app'@'%' = '"+v+"';").gapped(testkit.Leak),
+		r("postgres alter user", "ALTER USER app WITH PASSWORD '"+v+"';"),
+		r("mysql set password", "SET PASSWORD FOR 'app'@'%' = '"+v+"';"),
 		// The column name is far from the value.
 		r("sql insert", "INSERT INTO users (name, password) VALUES ('app', '"+v+"');").gapped(testkit.Leak),
 
@@ -93,7 +93,7 @@ func TestBehaviorPwSyntax(t *testing.T) {
 		r("docker run -e", "docker run -e MYSQL_ROOT_PASSWORD="+v+" mysql:8").keeping(" mysql:8"),
 		r("docker run --env", "docker run --env DB_PASS="+v+" app"),
 		r("dockerfile ENV with equals", "ENV DB_PASSWORD="+v),
-		r("dockerfile ENV with a space", "ENV DB_PASSWORD "+v).gapped(testkit.Leak),
+		r("dockerfile ENV with a space", "ENV DB_PASSWORD "+v),
 		r("compose environment list", "    environment:\n      - POSTGRES_PASSWORD="+v),
 		r("compose environment map", "    environment:\n      POSTGRES_PASSWORD: "+v),
 		r("kubernetes stringData", "kind: Secret\nstringData:\n  password: "+v),
@@ -104,24 +104,24 @@ func TestBehaviorPwSyntax(t *testing.T) {
 		r("helm --set", "helm install db chart --set auth.password="+v),
 		r("terraform attribute", `  password = "`+v+`"`),
 		r("terraform tfvars", `db_password = "`+v+`"`),
-		r("terraform variable default", "variable \"db_password\" {\n  default = \""+v+"\"\n}").gapped(testkit.Leak),
+		r("terraform variable default", "variable \"db_password\" {\n  default = \""+v+"\"\n}"),
 		r("ansible become pass", "ansible_become_pass: "+v),
 		r("ansible extra vars", `ansible-playbook site.yml -e "ansible_password=`+v+`"`),
 
 		// Command lines.
 		r("flag with equals", "mytool login --user app --password="+v),
-		r("flag with a space", "mytool login --user app --password "+v).gapped(testkit.Leak),
-		r("flag with a quoted value", "mytool login --password '"+v+"'").gapped(testkit.Leak),
+		r("flag with a space", "mytool login --user app --password "+v),
+		r("flag with a quoted value", "mytool login --password '"+v+"'"),
 		// Debatable: -p is a password for docker login and a port for ssh.
-		r("docker login -p", "docker login -u app -p "+v+" registry.example.com").gapped(testkit.Leak),
-		r("mongosh -p", "mongosh -u app -p "+v).gapped(testkit.Leak),
+		r("docker login -p", "docker login -u app -p "+v+" registry.example.com"),
+		r("mongosh -p", "mongosh -u app -p "+v),
 		r("curl -u", "curl -u app:"+v+" https://api.example.com/x").keeping("https://api.example.com/x").gapped(testkit.Wrong),
 		r("curl --user", "curl --user app:"+v+" https://api.example.com/x").gapped(testkit.Wrong),
 		r("wget --password", "wget --user=app --password="+v+" https://example.com/f"),
 		r("htpasswd -b", "htpasswd -b /etc/nginx/.htpasswd app "+v).gapped(testkit.Leak),
 		r("sshpass -p", "sshpass -p "+v+" ssh app@example.com"),
-		r("redis-cli -a", "redis-cli -a "+v+" ping").gapped(testkit.Leak),
-		r("ldapsearch -w", "ldapsearch -D cn=admin,dc=example,dc=com -w "+v+" -b dc=example").gapped(testkit.Leak),
+		r("redis-cli -a", "redis-cli -a "+v+" ping"),
+		r("ldapsearch -w", "ldapsearch -D cn=admin,dc=example,dc=com -w "+v+" -b dc=example"),
 		r("openssl passin", "openssl rsa -in key.pem -passin pass:"+v),
 		r("smbclient user%password", "smbclient //files/share -U app%"+v).gapped(testkit.Leak),
 		r("zip -P", "zip -P "+v+" out.zip notes.txt").gapped(testkit.Leak),
@@ -371,7 +371,7 @@ func TestBehaviorPwValues(t *testing.T) {
 		tokKeep("pass, no password", "// Second pass: re-scan the files").gapped(testkit.FalsePositive),
 		// n8n-io/n8n, routing-node.test.ts: an expression of its own. Pieces
 		// of it are markers in 34 more lines.
-		tokKeep("n8n expression", `pass: "={{ $json.url.startsWith('https://example.com') && $json.age > 40 }}"`).gapped(testkit.FalsePositive),
+		tokKeep("n8n expression", `pass: "={{ $json.url.startsWith('https://example.com') && $json.age > 40 }}"`),
 		// monicahq/monica: a table of checks. The file's name is a marker in
 		// 228 more lines.
 		tokKeep("pass, a verdict", "| API | Pass: contracts/api.md covers it |").gapped(testkit.FalsePositive),
@@ -495,7 +495,7 @@ func TestBehaviorPwHashes(t *testing.T) {
 		h("passlib pbkdf2", pbkdf2P, pbkdf2P).gapped(testkit.Leak),
 		h("django pbkdf2", `"password": "`+django+`"`, django).gapped(testkit.Wrong),
 		h("werkzeug pbkdf2", "pw_hash = '"+werkzeug+"'", werkzeug).gapped(testkit.Leak),
-		h("postgres SCRAM verifier", "ALTER ROLE app PASSWORD '"+scram+"';", scram).gapped(testkit.Leak),
+		h("postgres SCRAM verifier", "ALTER ROLE app PASSWORD '"+scram+"';", scram),
 		h("postgres md5 verifier", "app | "+pgMD5+" |", pgMD5).gapped(testkit.Leak),
 		// Debatable: a star and 40 hex digits, only recognizable in a
 		// mysql.user dump.
@@ -557,7 +557,7 @@ func TestBehaviorPwJSON(t *testing.T) {
 		r("array under the singular key", `{"password":["`+v+`"]}`).gapped(testkit.Leak),
 		r("object under a secret key", `{"secrets":{"database":"`+v+`"}}`).gapped(testkit.Leak),
 		r("name and value members", `{"name":"DB_PASSWORD","value":"`+v+`"}`),
-		r("key and value members", `[{"key":"password","value":"`+v+`"}]`).gapped(testkit.Leak),
+		r("key and value members", `[{"key":"password","value":"`+v+`"}]`),
 		r("pair in an array", `[["password","`+v+`"]]`).gapped(testkit.Leak),
 		// A JSON number is not a string, so no rule sees it with its key.
 		tokRedact("number under a secret key", `{"password":83917264}`, "83917264", marker.Password).gapped(testkit.Leak),

@@ -16,7 +16,7 @@ const maxNamed = 512
 
 // secretKeyWords are the secret-like words a key's name ends in.
 var secretKeyWords = strings.Fields("password passwd passphrase pwd pass secret token apikey api_key api-key key key_base key-base keybase " +
-	"credential credentials auth sessionid session_id session-id device_code device-code devicecode")
+	"credential credentials auth sessionid session_id session-id device_code device-code devicecode secret_string secret-string secretstring")
 
 // byLastLetter holds secretKeyWords by the letter they end in.
 var byLastLetter = func() (by [256][]string) {
@@ -121,6 +121,9 @@ func assigned(text string, i int, run *int) (group, s, e int) {
 		}
 		return 0, 0, 0
 	}
+	if s, e = blockLine(text, i); s < e {
+		return 4, s, e
+	}
 	if e = bareEnd(text, i, run); e == i {
 		return 0, 0, 0
 	}
@@ -128,6 +131,22 @@ func assigned(text string, i int, run *int) (group, s, e int) {
 		e = i + n[0]
 	}
 	return 4, i, e
+}
+
+// blockLineRE is YAML's sign for a text on the lines below, and one line.
+var blockLineRE = re(`^[|>][-+0-9]{0,2}[ \t]*\r?\n(\+?[ \t]+)(\S+)[ \t]*(?:\r?\n(\+?[ \t]*)|$)`)
+
+// blockLine returns the span of the only line of such a text at i, if its sign
+// stands there.
+func blockLine(text string, i int) (s, e int) {
+	if text[i] != '|' && text[i] != '>' {
+		return 0, 0
+	}
+	m := blockLineRE.FindStringSubmatchIndex(text[i:min(len(text), i+maxValueLine)])
+	if m == nil || m[6] >= 0 && m[7]-m[6] >= m[3]-m[2] { // more lines
+		return 0, 0
+	}
+	return i + m[4], i + m[5]
 }
 
 // nextSettingRE is a line break in a string with another setting behind it,

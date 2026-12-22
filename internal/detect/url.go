@@ -52,6 +52,13 @@ func spaceAt(text string, i int) bool {
 	return unicode.IsSpace(r)
 }
 
+func skipSpace(text string, i int) int {
+	for i < len(text) && isSpace(text[i]) {
+		i++
+	}
+	return i
+}
+
 func byteAt(text string, i int) byte {
 	if i < len(text) {
 		return text[i]

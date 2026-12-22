@@ -285,16 +285,18 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 	var res Result
 	last := 0
 	key := ""
-	// A name/value pair ({"name": "DB_PASSWORD", "value": "…"}, a
-	// Kubernetes container's environment): the name member's value is the
-	// key context of the value member right after it.
-	pairName, valueName := "", ""
+	// The strings that a pair gives a secret's name, by where they start.
+	paired := map[int]namedValue{}
+	for _, v := range pairsOf(text, true) {
+		paired[v.at] = v
+	}
 	// Members whose type follows from their object, not from the string alone.
 	byObject := map[int]Finding{}
 	for _, f := range jwkMembers(text) {
 		byObject[f.Start] = f
 	}
 	declared := declaredSecrets(text)
+	prev := "" // the string before
 	var place jsonPlace
 	read := 0
 	numbers := func(to int) { // the known values in text[read:to], between two strings
@@ -335,22 +337,14 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 			r, err = e.redactField("password", s, p, o, "sensitive-json")
 		case nextNonSpace(text, m[1]) == ':': // an object key
 			key = s
-			valueName = ""
-			if s == "value" {
-				valueName = pairName
-			}
-			pairName = ""
 			r, err = e.Redact(s, p, o)
 		case prevNonSpace(text, m[0]) == ':': // the value of key
 			if place.version(key, s) && e.stays(s, o) {
 				continue
 			}
 			k := key
-			if key == "value" && valueName != "" {
-				k = valueName
-			}
-			if key == "name" {
-				pairName = s
+			if v := paired[m[0]]; v.name != "" && v.says(s) {
+				k = v.name
 			}
 			if p == ProfileSecretHeavy && !keyedSecret(k, s) && jsonB64(s) && !e.holdsRegisteredMarker(s) {
 				// A secret's data, as kubectl get secret -o json prints
@@ -358,16 +352,27 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 				r, err = e.whole(s, marker.Token, "secret-heavy-json", o)
 				break
 			}
-			if authorizationRE.MatchString(k) {
-				// No secret's name, but with its scheme or a random value it
-				// is one's place: read as it is in any other text.
-				r, err = e.redactBetween(`"`+k+`": "`, s, `"`, p, o)
+			if authorizationRE.MatchString(k) || cookieRE.MatchString(k) {
+				// No secret's name, but one's place: read as it is in any
+				// other text.
+				before := `"` + k + `": "`
+				if cookieRE.MatchString(k) {
+					before = "Cookie: "
+				}
+				r, err = e.redactBetween(before, s, `"`, p, o)
 				break
 			}
 			r, err = e.RedactField(k, s, p, o)
+		case prevNonSpace(text, m[0]) == ',' && secretOption(prev) != "": // "--password", "hunter22"
+			if _, ok := optionTakes(secretOption(prev), s, true); ok {
+				r, err = e.RedactField(secretOption(prev), s, p, o)
+				break
+			}
+			fallthrough
 		default: // an array element or the whole document
 			r, err = e.Redact(s, p, o)
 		}
+		prev = s
 		if err != nil {
 			return Result{}, true, err
 		}
@@ -860,8 +865,9 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 	out = append(out, urlPasswords(text)...)
 	out = append(out, dsnPasswords(text)...)
 	out = append(out, jwkMembers(text)...)
-	out = append(out, envPairs(text)...)
+	out = append(out, pairedSecrets(text, src != nil)...)
 	out = append(out, namedPairs(text)...)
+	out = append(out, optionSecrets(text)...)
 	lower := strings.ToLower(text)
 	for i := range e.rules {
 		out = e.rules[i].apply(text, lower, p, src, out)

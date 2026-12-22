@@ -80,7 +80,7 @@ func wordOnly(v string) bool {
 
 // keyRules are the rules that take a value for a secret by the name of
 // its key alone, whatever the value looks like.
-var keyRules = words("assignment key-context xml-element env-pair api-key-header authorization-header")
+var keyRules = words("assignment key-context xml-element env-pair option-pair env-statement login-password-flag api-key-header authorization-header")
 
 // plainWord reports whether v, found by rule as a secret of type t, is a
 // plain word: a password by its key's name alone that is letters and
@@ -103,7 +103,7 @@ var keyRules = words("assignment key-context xml-element env-pair api-key-header
 // project's own scripts it is the application's name, which is its
 // database, its user and its package too.
 func plainWord(rule string, t marker.Type, v string) bool {
-	return t == marker.Password && (keyRules[rule] || rule == "sql-identified-by") && wordOnly(v)
+	return t == marker.Password && (keyRules[rule] || rule == "sql-identified-by" || rule == "sql-password") && wordOnly(v)
 }
 
 // isPlaceholder reports values that stand in for a secret instead of being one:
@@ -114,7 +114,7 @@ func isPlaceholder(v string) bool {
 	if lv == "" {
 		return true
 	}
-	for _, p := range []string{"$", "%", "<", "{{", "#{"} {
+	for _, p := range []string{"$", "%", "<", "{{", "#{", "={{"} {
 		if strings.HasPrefix(lv, p) {
 			return true
 		}

@@ -717,7 +717,7 @@ func TestBehaviorTokAWSSecret(t *testing.T) {
 		tokRedact("JSON from sts", `{"AccessKeyId":"`+id+`","SecretAccessKey":"`+sec+`"}`, sec, marker.APIKey),
 		tokRedact("camelCase in code", `secretAccessKey: "`+sec+`",`, sec, marker.APIKey),
 		tokRedact("terraform", `secret_key = "`+sec+`"`, sec, marker.APIKey),
-		tokRedact("aws configure set", "aws configure set aws_secret_access_key "+sec, sec, marker.APIKey).gapped(testkit.Leak),
+		tokRedact("aws configure set", "aws configure set aws_secret_access_key "+sec, sec, marker.APIKey),
 		// The console's credentials CSV: the header names the column.
 		tokRedact("console CSV", "Access key ID,Secret access key\n"+id+","+sec+"\n", sec, marker.APIKey).gapped(testkit.Leak),
 		tokRedact("next to its key id, no key name", id+":"+sec, sec, "").gapped(testkit.Leak),
@@ -840,8 +840,8 @@ func TestBehaviorTokHeaders(t *testing.T) {
 		tokRedact("header in JSON without a scheme", `{"headers":{"Authorization":"`+opaque+`"}}`, opaque, marker.Token),
 		tokRedact("header in JSON as a name and a value", `{"headers":[{"name":"Authorization","value":"Bearer `+opaque+`"}]}`, opaque, marker.Token),
 		// Postman's way to write a pair, which hides any secret's name.
-		tokRedact("header in JSON as a key and a value", `{"header":[{"key":"Authorization","value":"Bearer `+opaque+`"}]}`, opaque, "").gapped(testkit.Leak),
-		tokRedact("cookie header in JSON", `{"headers":{"Cookie":"sid=`+opaque+`"}}`, opaque, "").gapped(testkit.Leak),
+		tokRedact("header in JSON as a key and a value", `{"header":[{"key":"Authorization","value":"Bearer `+opaque+`"}]}`, opaque, ""),
+		tokRedact("cookie header in JSON", `{"headers":{"Cookie":"sid=`+opaque+`"}}`, opaque, ""),
 		tokRedact("digest header with an opaque value", "Authorization: Digest "+opaque+"==", opaque+"==", marker.Token),
 		tokRedact("digest header with an opaque value, in quotes", `-H "Authorization: Digest `+opaque+`="`, opaque+"=", marker.Token),
 		// What Digest has by its standard: names and values, and a sum that

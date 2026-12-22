@@ -67,6 +67,7 @@ func TestNameAndValueAsTwoStrings(t *testing.T) {
 		// An element.
 		{"", `<add key="DbPassword" value="PW" />`}, {"", `<env name="DB_PASSWORD" value="PW" force="true"/>`},
 		{"", `<property name="password" value='PW'/>`}, {"", `<meta-data android:name="com.example.geo.API_KEY" android:value="PW" />`},
+		{"", `<add value="PW" key="DbPassword" />`}, {"", `<entry key="db.password">PW</entry>`},
 		{"", `<input type="hidden" name="authenticity_token" value="PW" />`}, {"", `<meta name="csrf-token" content="PW" />`}, // miniflux/v2, rubyforgood/human-essentials
 
 		// Known gaps. Nothing around the two says that they belong together. Of
@@ -76,11 +77,8 @@ func TestNameAndValueAsTwoStrings(t *testing.T) {
 		{testkit.Leak, `set "SECRET_TOKEN", PW`}, {testkit.Leak, `form.append("password", "PW")`},
 		{testkit.Leak, `os.environ.get("API_KEY", None) or "PW"`}, // simonw/llm, with a key that is none
 		// In none of the projects.
-		{testkit.Leak, `gh secret set DB_PASSWORD --body "PW"`}, {testkit.Leak, `ENV.fetch("DB_PASSWORD") { "PW" }`},
-		{testkit.Leak, `env::var("DB_PASSWORD").unwrap_or("PW".into())`}, {testkit.Leak, `<add value="PW" key="DbPassword" />`},
-		// An element's text: all 87 values under a secret's name were a
-		// translation (neozhu/CleanArchitectureWithBlazorServer).
-		{testkit.Leak, `<entry key="db.password">PW</entry>`},
+		{testkit.Leak, `ENV.fetch("DB_PASSWORD") { "PW" }`},
+		{testkit.Leak, `env::var("DB_PASSWORD").unwrap_or("PW".into())`},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			expectRedacted(t, tc.gap, Config{}, strings.ReplaceAll(tc.text, "PW", pw)+"\n", ProfileDefault, pw)

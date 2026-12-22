@@ -24,16 +24,15 @@ var (
 		`(?:set|put|stub|with|get)_?env\w*` + // os.Setenv, vi.stubEnv, WithEnvironment, getEnv
 		`|\b(?:env|config)` + // env('X', …), config("X", default=…)
 		`|(?:env\w*|conf|config|configuration|cfg|settings|props|properties|options|viper|app)(?:\(\))?(?:\.|->|::)(?:get|set|put|fetch|read|str)` +
-		`|set_?default|set_?property|\bset_var|get_?or_?default|(?-i:getProperty)` +
+		`|set_?default|set_?property|\bset_var|get_?or_?default|(?-i:getProperty)|\bdefine` +
 		`)(?:<\w+>)?\(\s*$|\bsetattr\(\s*[\w.]+,\s*$`)
-	// namedElementRE is an element up to the attribute that says its name.
-	namedElementRE = re(`(?i)<[a-z][\w:.\-]*(?:\s[^<>]*)?\s(?:\w+:)?(?:key|name|id)\s*=\s*$`)
 
-	// authorizationRE is the header whose value is a token, though its name
-	// doesn't say so, headerRE it or another one: no other thing has such a
-	// name. authSchemeRE is how the value may begin.
+	// authorizationRE and cookieRE are the headers whose value is a token,
+	// though their name doesn't say so, headerRE one of them or another one: no
+	// other thing has such a name. authSchemeRE is how the value may begin.
 	authorizationRE = re(`(?i)^(?:[\w\-]+-)?authorization$`)
-	headerRE        = re(`(?i)^(?:x-[\w\-]+|(?:[\w\-]+-)?authorization)$`)
+	cookieRE        = re(`(?i)^(?:set-)?cookie$`)
+	headerRE        = re(`(?i)^(?:x-[\w\-]+|(?:[\w\-]+-)?authorization|(?:set-)?cookie)$`)
 	authSchemeRE    = re(`(?i)^(?:bearer|basic|token|apikey|api-key|key) +`)
 	// choiceRE is in an element that offers its value: a button, a choice.
 	choiceRE = re(`(?i)\stype\s*=\s*["']?(?:radio|checkbox|button|submit|reset)\b`)
@@ -43,7 +42,6 @@ var (
 	arrowRE    = re(`^\s*(?:=>|:)\s*`)
 	memberRE   = re(`^\s*\]\s*(?:\|\||\?\?)?=\s*`)           // ENV["X"] =
 	insteadRE  = re(`^\s*[\])]\s*(?:\|\||\?\?|\?:|or\b)\s*`) // process.env["X"] ??
-	valueRE    = re(`(?i)^[^<>]*?\s(?:\w+:)?(?:value|content)\s*=\s*`)
 )
 
 // namedPairs finds the secrets of text whose name is a string of its own, or a
@@ -71,10 +69,7 @@ func namedPairs(text string) []Finding {
 			continue
 		}
 		name, header := text[ks:i], headerRE.MatchString(text[ks:i])
-		if header && authorizationRE.MatchString(name) {
-			name = "token"
-		}
-		if !secretKey(name) {
+		if !header && !secretKey(name) {
 			continue
 		}
 		v, instead := pairedValue(text, s, e, header)
@@ -85,14 +80,34 @@ func namedPairs(text string) []Finding {
 		if group != 2 && group != 3 || instead && comparedRE.MatchString(text[ve+1:min(len(text), ve+1+formWindow)]) {
 			continue
 		}
-		if m := authSchemeRE.FindStringIndex(text[vs:ve]); header && m != nil {
-			vs += m[1]
-		}
-		if t, ok := formValue(name, text[vs:ve]); ok {
+		if n, t, ok := headerValue(name, text[vs:ve]); header && ok {
+			out = append(out, Finding{Start: vs + n, End: ve, Type: t, Rule: "env-pair", prio: 70})
+		} else if t, ok := formValue(name, text[vs:ve]); !header && ok {
 			out = append(out, Finding{Start: vs, End: ve, Type: t, Rule: "env-pair", prio: 70})
 		}
 	}
 	return out
+}
+
+// headerValue reports whether the header called name has a secret in value, from
+// where on, and its type.
+func headerValue(name, value string) (from int, t marker.Type, ok bool) {
+	switch {
+	case cookieRE.MatchString(name): // most cookies in code are "foo=bar"
+		for _, c := range strings.Split(value, ";") {
+			if _, v, _ := strings.Cut(c, "="); Random(strings.TrimSpace(v)) {
+				return 0, marker.Token, true
+			}
+		}
+		return 0, "", false
+	case authorizationRE.MatchString(name):
+		name = "token"
+	}
+	if m := authSchemeRE.FindStringIndex(value); m != nil {
+		from = m[1]
+	}
+	t, ok = formValue(name, value[from:])
+	return from, t, ok
 }
 
 // pairedValue returns where the value of the name text[s:e] stands, or -1. With
@@ -107,7 +122,7 @@ func pairedValue(text string, s, e int, header bool) (v int, instead bool) {
 	}
 	switch byteAt(strings.TrimLeft(after, " \t\r\n"), 0) {
 	case ',':
-		if header || inSettingCall(before) {
+		if header || inSettingCall(before) || inMapCall(before) {
 			return behind(argumentRE), false
 		}
 	case ':', '=': // as for any name, which Authorization is not (assignments)
@@ -126,16 +141,19 @@ func pairedValue(text string, s, e int, header bool) (v int, instead bool) {
 		if inSettingCall(before) {
 			return behind(insteadRE), true
 		}
-	default:
-		v := behind(valueRE)
-		if v < 0 {
-			break
-		}
-		if m := namedElementRE.FindStringIndex(before); m != nil && !choiceRE.MatchString(text[s-len(before)+m[0]:v]) {
-			return v, false
-		}
 	}
 	return -1, false
+}
+
+// mapCallRE is a call that makes a map of names and their values: Java's
+// Map.of("user", "app", "password", "…").
+var mapCallRE = re(`\b(?:(?:Immutable)?Map\.(?:of|entry)|(?:new\s+)?(?:\w+\.)?(?:SimpleEntry|KeyValuePair)(?:<[^<>()]*>)?|\.put)\(\s*(?:"[^"\n]*"\s*,\s*[^,()]*,\s*)*$`)
+
+// inMapCall reports whether a string behind before is a name in such a call.
+func inMapCall(before string) bool {
+	before = strings.TrimRight(before, " \t\r\n")
+	return before != "" && (before[len(before)-1] == '(' || before[len(before)-1] == ',') && (strings.Contains(before, "Map.") || strings.Contains(before, ".put(") || strings.Contains(before, "Entry") || strings.Contains(before, "KeyValuePair")) &&
+		mapCallRE.MatchString(before)
 }
 
 // inSettingCall reports whether a string behind before is the name in a call
@@ -166,6 +184,7 @@ var literalForms = []struct {
 	{last: "=", re: re(`(?:^|[^\w.$])([A-Za-z_]\w*)[?!]?\s*:\s*` + stringType + `\s*=\s*$`)},                                // password: string =
 	{last: "=", re: re(`(?:^|\s)([A-Za-z_]\w*)[ \t]+string\s*=\s*$`)},                                                       // Go's var password string =
 	{last: "=", re: re(`\bchar\s+([A-Za-z_]\w*)\s*\[[^\[\]]*\]\s*=\s*$`)},                                                   // char password[] =
+	{last: ":=>", re: re(`([A-Za-z_]\w*)["']?[?!]?[ \t]*(?:=>|:=|=|:)[ \t]*\r?\n\s*$`)},                                     // password: on the line before
 	{re: re(`(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+$`)},                                                         // #define WIFI_PASSWORD
 	{last: "|?:r=", not: comparedRE, re: re(`([A-Za-z_]\w*)[?!]?(?:\s*\|\||\s*\?\?|\s\?:|\sor)=?\s*$`)},                     // options.password ??
 	{last: "(", re: re(`([A-Za-z_]\w*)["']?\s*(?::\s*` + stringType + `\s*)?(?::=|=>|=|:)\s*(?:` + conversion + `)\(\s*$`)}, // password := []byte(
@@ -212,6 +231,9 @@ func namedLiterals(text string, src *source) []Finding {
 			if q := before[m[3]]; (q == '"' || q == '\'') && src.starts(named) {
 				named = from + m[3] + 1 // 'password' => Hash::make(
 			}
+			if l.in.s-l.s > 2 && strings.Contains(before[m[3]:], "\n") { // def f() -> Token: """what it does"""
+				continue
+			}
 			if !src.code(named, l.s) || f.behind != nil && !f.behind.MatchString(behind) || f.not != nil && f.not.MatchString(behind) {
 				continue
 			}
@@ -225,7 +247,7 @@ func namedLiterals(text string, src *source) []Finding {
 }
 
 // constantRE is a constant's name, or a mask.
-var constantRE = re(`^[A-Z]+(?:_[A-Z]+)*$|^[\[<(*]+[A-Za-z_ \-]+[\]>)*]+$`)
+var constantRE = re(`^[A-Z]+(?:[_=][A-Z]+)*$|^[\[<(*]+[A-Za-z_ \-]+[\]>)*]+$`)
 
 // addressRE is an address with its port: a cluster's node "with password".
 var addressRE = re(`^[0-9]{1,3}(?:\.[0-9]{1,3}){3}:[0-9]+$`)
