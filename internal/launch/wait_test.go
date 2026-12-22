@@ -62,8 +62,9 @@ func TestWaitsWhileTheProjectionGetsOn(t *testing.T) {
 			_, err := Launch(context.Background(), Config{Workspace: t.TempDir(), StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t"},
 				Deps{Run: run, Log: &log, Getenv: func(string) string { return "" }, Keys: &memKeys{}})
 			if c.stuck {
-				if err == nil || !strings.Contains(err.Error(), "no progress") || !strings.Contains(err.Error(), "the last line of the proxy") {
-					t.Errorf("a projection that stands still: %v", err)
+				b, _ := os.ReadFile(filepath.Join(state, logFile))
+				if err == nil || !strings.Contains(err.Error(), "no progress for 500ms") || !strings.Contains(string(b), "the last line of the proxy") {
+					t.Errorf("a projection that stands still: %v\n%s", err, b)
 				}
 				return
 			}

@@ -170,7 +170,7 @@ func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage, start 
 		}
 	}
 	if out, err := run(ctx, nil, nil, "docker", "build", "-q", "-t", tag, dir); err != nil {
-		return fmt.Errorf("launch: building %s: %v: %s", tag, err, strings.TrimSpace(string(out)))
+		return &commandError{step: "building the sandbox's image", out: string(out), err: err}
 	}
 	return nil
 }

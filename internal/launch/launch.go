@@ -113,6 +113,9 @@ type Deps struct {
 	// Keys keeps the store key when the environment has none; nil: the
 	// environment must have it.
 	Keys Keystore
+	// Machine is the computer, for what to type on it; the zero one: look
+	// (ThisMachine).
+	Machine Machine
 	// Home is the user's home directory, where the launcher looks for
 	// credential files to offer (Detect); "": it doesn't look.
 	Home string
@@ -131,9 +134,12 @@ type Running struct {
 	HostPort     int
 	ConsoleToken string
 	UIPassword   string // the TUI's, or the editor's link's
-	Results      []selftest.Result
-	dc           docker
-	stateDir     string // where "allow" is remembered (Saved)
+	// TUI are redactproxy's arguments that open OpenCode on the sandbox;
+	// none: an editor connects to it.
+	TUI      []string
+	Results  []selftest.Result
+	dc       docker
+	stateDir string // where "allow" is remembered (Saved)
 }
 
 // ErrNoStoreKey: the launcher's environment holds no store key.
@@ -155,7 +161,17 @@ func StateDir(workspace string) (string, error) {
 // scrub of the sandbox's environment and credential files (§9), the sandbox
 // image with the CA (§12), both containers, the sandbox's routes, and the
 // self-test. A failed self-test stops the containers again.
-func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
+func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
+	left := "" // what Docker didn't take down when the user stopped the launch
+	defer func() {
+		switch {
+		case err == nil || ctx.Err() == nil:
+		case left != "":
+			err = &Trouble{Cause: "stopped, but Docker didn't take the containers down: " + left, Fix: "redactproxy stop"}
+		default:
+			err = ErrStopped // whatever was going on, it failed for that
+		}
+	}()
 	cfg.Workspace = OnDisk(cfg.Workspace)
 	project := projectOf(cfg.Workspace)
 	if cfg.StateDir == "" {
@@ -176,9 +192,10 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	// The store has one writer: a running proxy owns it, and the files of
 	// the state directory it has mounted.
 	if out, err := dc.compose(ctx, nil, "ps", "-q"); err != nil {
-		return nil, fmt.Errorf("launch: docker compose: %v: %s", err, out)
+		return nil, d.failed(cfg.StateDir, "looking for a running sandbox", err, out, "")
 	} else if strings.TrimSpace(out) != "" {
-		return nil, fmt.Errorf("launch: %s is already running; stop it with: docker compose -p %s down", project, project)
+		return nil, &Trouble{Cause: "the sandbox of " + cfg.Workspace + " is running already",
+			Fix: "Ctrl-C in its window stops it; if that window is gone: redactproxy stop"}
 	}
 	saved, err := remember(&cfg)
 	if err != nil {
@@ -247,7 +264,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	}
 	authority, err := ca.LoadOrCreate(filepath.Join(cfg.StateDir, "ca.bin"), key)
 	if err != nil {
-		return nil, err
+		return nil, otherKey(err)
 	}
 	// Before the proxy starts, the launcher is the store's only user.
 	found, err := cfg.discover(ctx, d)
@@ -257,12 +274,16 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	cfg.discovered = found
 	sc, err := scrubAll(cfg, key, id, authority, d.Getenv, d.Log)
 	if err != nil {
-		return nil, err
+		return nil, otherKey(err)
 	}
 	sandboxImage := sandboxTag(id)
-	fmt.Fprintf(d.Log, "building %s\n", sandboxImage)
+	fmt.Fprintln(d.Log, "Preparing the sandbox ...")
 	uid, gid := os.Getuid(), os.Getgid()
 	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, a.start, authority.CertPEM(), uid, gid, gitHosts(policy.Allow), extra); err != nil {
+		var c *commandError
+		if errors.As(err, &c) {
+			err = d.failed(cfg.StateDir, c.step, c.err, c.out, "")
+		}
 		return nil, err
 	}
 	// The vendors with a key go through the vendor face, the key as its
@@ -353,7 +374,16 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	}
 	dc.files = append([]string{file}, cfg.Extra...)
 	token := randomHex(32)
-	fmt.Fprintf(d.Log, "starting %s\n", project)
+	// A launch that fails leaves nothing behind that wasn't there before: of
+	// the volumes, those with the agent's sessions stay.
+	vols, err := d.Run(ctx, nil, nil, "docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+project)
+	fresh := err == nil && strings.TrimSpace(string(vols)) == ""
+	undo := func() {
+		if err := dc.down(fresh); err != nil {
+			left = err.Error()
+		}
+	}
+	fmt.Fprintln(d.Log, "Starting the sandbox ...")
 	vendorKeys, err := json.Marshal(sc.vendorKeys)
 	if err != nil {
 		return nil, err
@@ -362,16 +392,16 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		faceEnv + "=" + uiPassword, SandboxPassEnv + "=" + sandboxPassword}
 	if out, err := dc.up(ctx, keys, cfg.StateDir, d.Log); err != nil {
 		// The proxy's log says why, and is gone once the containers are.
-		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "20", "proxy")
-		dc.down()
-		return nil, fmt.Errorf("launch: starting the containers: %v: %s\nproxy log:\n%s", err, out, log)
+		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "50", "proxy")
+		undo()
+		return nil, d.failed(cfg.StateDir, "starting the containers", err, out, log)
 	}
 	// The sandbox's routes: everything goes to the proxy (docs/network.md).
 	// The agent's server is already up, but nothing reaches it from outside
 	// before the proxy does, and it has no route out until now.
 	if out, err := dc.compose(ctx, nil, "run", "--rm", "--no-deps", "-T", "routes"); err != nil {
-		dc.down()
-		return nil, fmt.Errorf("launch: setting the sandbox's routes: %v: %s", err, out)
+		undo()
+		return nil, d.failed(cfg.StateDir, "setting the sandbox's routes", err, out, "")
 	}
 	bridge := ""
 	if a.acp {
@@ -384,11 +414,11 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		r := announces(actx, link)
 		cancel()
 		if results = append(results, r); !r.OK {
-			err = fmt.Errorf("launch: self-test failed, containers stopped: %s (%s)", r.Check, r.Detail)
+			err = &Trouble{Cause: "the sandbox was stopped: " + a.name + " in it doesn't answer: " + r.Detail, Fix: "start it once more"}
 		}
 	}
 	if err != nil {
-		dc.down()
+		undo()
 		return nil, err
 	}
 	// One line when all is well; each check's when one is not.
@@ -397,13 +427,18 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 			fmt.Fprintf(d.Log, "  %-17s %s\n", r.Check, status(r))
 		}
 	} else {
-		fmt.Fprintln(d.Log, "self-test ok")
+		fmt.Fprintf(d.Log, "Self-test passed: %s.\n", count(len(results), "check"))
 	}
 	if len(policy.Passthrough) > 0 { // §12: no de-redaction, no response scanning
 		fmt.Fprintf(d.Log, "not inspected (passed through): %s\n", strings.Join(policy.Passthrough, ", "))
 	}
-	fmt.Fprintln(d.Log, a.ready(cfg.Workspace, cfg.StateDir, cfg.HostPort))
-	return &Running{Project: project, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc,
+	var tui []string
+	if a.acp {
+		fmt.Fprintln(d.Log, a.ready(cfg.Workspace, cfg.StateDir, cfg.HostPort))
+	} else {
+		tui = append([]string{"tui"}, target(cfg.Workspace, cfg.StateDir)...)
+	}
+	return &Running{Project: project, TUI: tui, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc,
 		stateDir: cfg.StateDir}, nil
 }
 
@@ -424,52 +459,33 @@ var versionRE = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+`)
 
 // Down stops the sandbox. The projection and the sandbox's home stay.
 func (r *Running) Down() error {
-	_, err := r.dc.compose(context.Background(), nil, "down", "-t", "10")
-	return err
-}
-
-// Reset removes a sandbox's containers, volumes, image and state directory:
-// what was kept in marker form under a store key that is gone.
-func Reset(ctx context.Context, workspace, stateDir string, d Deps) error {
-	project := projectOf(workspace)
-	if stateDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		stateDir = filepath.Join(home, statedir.Home, project)
+	if out, err := r.dc.compose(context.Background(), nil, "down", "-t", "10"); err != nil {
+		return &Trouble{Cause: "Docker didn't stop the sandbox: " + clean(lastLine(out, err)), Fix: "redactproxy stop"}
 	}
-	dc := docker{run: d.Run, project: project}
-	if out, err := dc.compose(ctx, nil, "down", "-v", "-t", "5"); err != nil {
-		return fmt.Errorf("launch: docker compose down: %v: %s", err, out)
-	}
-	// The image the launcher built is named after the state's container ID.
-	if b, err := os.ReadFile(filepath.Join(stateDir, "container-id")); err == nil {
-		if id := strings.TrimSpace(string(b)); idRE.MatchString(id) {
-			out, err := d.Run(ctx, nil, nil, "docker", "image", "rm", sandboxTag(id))
-			if err != nil && !strings.Contains(strings.ToLower(string(out)), "no such image") {
-				return fmt.Errorf("launch: docker image rm: %v: %s", err, out)
-			}
-		}
-	}
-	return os.RemoveAll(stateDir)
+	return nil
 }
 
 // Watch prints the proxy's alarms and notices until ctx is done, and calls
 // notify for each alarm and each request that waits for approval. It
-// reconnects when the stream drops.
-func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Event)) {
+// reconnects when the stream drops. A sandbox that is gone ends it too, with
+// an error that says so: nothing would ever be printed here again.
+func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Event)) error {
 	// The connections the gateway blocked before the console opened are
 	// the self-test's, dialed on purpose: no news.
 	quiet := r.seq()
 	var after uint64
+	var silent int
+	var said string
 	for ctx.Err() == nil {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
 			fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/events?after=%d", r.HostPort, after), nil)
 		req.Header.Set("Authorization", "Bearer "+r.ConsoleToken)
 		resp, err := http.DefaultClient.Do(req)
-		if err == nil {
+		if silent++; err == nil {
 			sc := bufio.NewScanner(resp.Body)
+			if resp.StatusCode == http.StatusOK {
+				silent, said = 0, ""
+			}
 			for sc.Scan() {
 				data, ok := strings.CutPrefix(sc.Text(), "data: ")
 				if !ok {
@@ -490,11 +506,41 @@ func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Ev
 			}
 			resp.Body.Close()
 		}
+		if silent >= 3 {
+			why, gone := r.silence(ctx)
+			if ctx.Err() == nil && gone {
+				return errors.New(why)
+			} else if ctx.Err() == nil && why != said {
+				fmt.Fprintln(out, why)
+				said = why
+			}
+		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(2 * time.Second):
+		case <-time.After(again):
 		}
 	}
+	return nil
+}
+
+// again is how long the console waits before it asks for the events anew.
+var again = 2 * time.Second
+
+// silence is why the proxy doesn't answer its console, and whether it is
+// gone for good.
+func (r *Running) silence(ctx context.Context) (why string, gone bool) {
+	out, err := r.dc.compose(ctx, nil, "ps", "-q", "proxy")
+	switch {
+	case err != nil:
+		return "Docker doesn't answer, so the sandbox can't work: start Docker again. This window waits for it.", false
+	case strings.TrimSpace(out) != "":
+		return "The proxy doesn't answer at the moment. This window tries on.", false
+	}
+	log, _ := r.dc.compose(ctx, nil, "logs", "--no-color", "--tail", "50", "proxy")
+	if why := proxyError(log); why != "" {
+		return "the proxy stopped, and the sandbox with it: " + why, true
+	}
+	return "the sandbox was stopped, by Docker or from another window", true
 }
 
 // console calls the proxy's console.
@@ -509,7 +555,7 @@ func (r *Running) console(method, path string) (*http.Response, error) {
 
 // Commands is the console's help line. What was replaced without an event
 // has no number: an address in a settings file.
-const Commands = "commands: list, approve N, deny N, show N, fp N (or show and fp with what stands in a value's place), allow HOST[:PORT], resume (Ctrl-C stops the sandbox)"
+const Commands = "You can type: list, approve N, deny N, show N, fp N (or show and fp with what stands in a value's place), allow HOST[:PORT], resume, stop. Ctrl-C stops everything too."
 
 // Command runs one console command the user typed. It returns what to
 // print.
@@ -567,7 +613,7 @@ func (r *Running) Command(line string) string {
 		if _, ok := get(http.MethodPost, "decide?verdict="+f[0]+"&n="+url.QueryEscape(f[1])); !ok {
 			return "no such request: " + clean(f[1])
 		}
-		return f[0] + "d " + f[1]
+		return map[string]string{"approve": "approved ", "deny": "denied "}[f[0]] + f[1]
 	case f[0] == "fp" && len(f) == 2:
 		if body, ok := get(http.MethodPost, "exempt?"+value(f[1])); !ok {
 			return clean(body)
@@ -604,8 +650,12 @@ func (r *Running) Command(line string) string {
 			return clean(body)
 		}
 		return "resumed"
+	case f[0] == "help" || f[0] == "?":
+		return Commands
+	case slices.Contains([]string{"list", "approve", "deny", "show", "fp", "allow", "resume"}, f[0]):
+		return "\"" + f[0] + "\" is typed another way. " + Commands
 	}
-	return Commands
+	return "\"" + clean(f[0]) + "\" is no command here. " + Commands
 }
 
 // clean is text for the console that may hold the sandbox's: a path, a
@@ -766,6 +816,14 @@ func projectName(workspace string) string {
 	}
 	sum := sha256.Sum256([]byte(workspace))
 	return "rp-" + base + "-" + hex.EncodeToString(sum[:3])
+}
+
+// count is n of a thing: "1 secret", "3 secrets".
+func count(n int, thing string) string {
+	if n != 1 {
+		thing += "s"
+	}
+	return fmt.Sprintf("%d %s", n, thing)
 }
 
 func randomHex(n int) string {
@@ -1008,7 +1066,9 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	if sc.env, err = scrub.Env(sc.env, eng); err != nil {
 		return sc, err
 	}
-	fmt.Fprintf(log, "scrubbed %d credential files and %d environment entries\n", len(copies), len(sc.env))
+	if len(copies) > 0 || len(sc.env) > 0 {
+		fmt.Fprintf(log, "The sandbox gets %s and %s, with stand-ins for their secrets.\n", count(len(copies), "credential file"), count(len(sc.env), "variable"))
+	}
 	return sc, st.Flush()
 }
 
@@ -1027,9 +1087,21 @@ func (d docker) compose(ctx context.Context, env []string, args ...string) (stri
 	return strings.TrimSpace(string(out)), err
 }
 
-// down stops the sandbox after a failure (fail closed).
-func (d docker) down() {
-	d.compose(context.Background(), nil, "down", "-t", "5")
+// down stops the sandbox after a failure (fail closed), with its volumes if
+// they are of this launch.
+func (d docker) down(volumes bool) error {
+	args := []string{"down", "-t", "5"}
+	if volumes {
+		args = append(args, "-v")
+	}
+	if out, err := d.compose(context.Background(), nil, args...); err != nil {
+		return errors.New(clean(lastLine(out, err)))
+	}
+	return nil
+}
+
+func selftestFailed(what string) error {
+	return &Trouble{Cause: "the sandbox was stopped: it didn't pass its self-test: " + what, Fix: "start it once more; if it fails again, Docker doesn't keep the sandbox closed on this computer: don't use it here"}
 }
 
 // selftest runs the self-test in the sandbox container.
@@ -1050,7 +1122,7 @@ func (d docker) selftest(ctx context.Context, allowedURL, bridge string) ([]self
 		}
 	}
 	if len(results) == 0 {
-		return nil, fmt.Errorf("launch: the self-test didn't run: %s", out)
+		return nil, selftestFailed("it didn't run: " + clean(lastLine(out, errors.New("no word"))))
 	}
 	var failed []string
 	for _, r := range results {
@@ -1059,7 +1131,7 @@ func (d docker) selftest(ctx context.Context, allowedURL, bridge string) ([]self
 		}
 	}
 	if len(failed) > 0 {
-		return results, fmt.Errorf("launch: self-test failed, containers stopped: %s", strings.Join(failed, ", "))
+		return results, selftestFailed(strings.Join(failed, ", "))
 	}
 	return results, nil
 }
@@ -1164,9 +1236,13 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 			values = append(values, f)
 		}
 	}
-	fmt.Fprintf(d.Log, "found %d secret values in the workspace's configuration; they are kept in the store only\n", len(values))
+	if len(values) == 0 {
+		fmt.Fprintln(d.Log, "No secrets found in the project's settings files.")
+	} else {
+		fmt.Fprintf(d.Log, "Found %s in the project's settings files: the agent gets stand-ins.\n", count(len(values), "secret"))
+	}
 	if short > 0 {
-		fmt.Fprintf(d.Log, "%d shorter than four characters are not declared: they would match widely\n", short)
+		fmt.Fprintf(d.Log, "Values shorter than four characters stay as they are, they would match everywhere: %d.\n", short)
 	}
 	names, err := discover.Names(cfg.Workspace)
 	if err != nil {

@@ -31,8 +31,9 @@ type agent struct {
 	keys []string
 	// env is the agent's own environment in the sandbox.
 	env func(p Project) map[string]string
-	// ready is what the launcher prints once the sandbox runs: how the
-	// user gets to the agent.
+	// ready is what the launcher prints once the sandbox runs: how an
+	// editor gets to the agent. OpenCode's TUI is the caller's to open
+	// (Running.TUI).
 	ready func(workspace, stateDir string, port int) string
 }
 
@@ -52,13 +53,6 @@ var agents = map[string]agent{
 				"OPENCODE_DISABLE_PROJECT_CONFIG": "1",
 			}
 		},
-		ready: func(workspace, stateDir string, _ int) string {
-			tui := "redactproxy tui"
-			if def, err := StateDir(workspace); err != nil || def != stateDir {
-				tui += " -state-dir " + stateDir
-			}
-			return fmt.Sprintf("Open the TUI in another terminal, in %s:\n  %s", workspace, tui)
-		},
 	},
 	// Claude Code, through the adapter that speaks ACP for it. It takes
 	// its key and the model's address from its environment: the key's
@@ -75,10 +69,7 @@ var agents = map[string]agent{
 			return env
 		},
 		ready: func(workspace, stateDir string, port int) string {
-			args := []string{"acp", "-workspace", workspace}
-			if def, err := StateDir(workspace); err != nil || def != stateDir {
-				args = append(args, "-state-dir", stateDir)
-			}
+			args := append([]string{"acp"}, target(workspace, stateDir)...)
 			exe, err := os.Executable()
 			if err != nil {
 				exe = "redactproxy"
@@ -98,6 +89,16 @@ the editor does not show them. Claude Code starts in its own "auto" mode, in whi
 				command, quoted, workspace)
 		},
 	},
+}
+
+// target are the flags that name a workspace's sandbox to another command,
+// from any folder.
+func target(workspace, stateDir string) []string {
+	args := []string{"-workspace", workspace}
+	if def, err := StateDir(workspace); err != nil || def != stateDir {
+		args = append(args, "-state-dir", stateDir)
+	}
+	return args
 }
 
 // StartForEditor is the command that starts a sandbox an editor can

@@ -31,6 +31,7 @@ func TestResetRemovesSandboxImage(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
 			os.MkdirAll(state, 0o700)
+			os.WriteFile(filepath.Join(state, "launch.json"), []byte("{}"), 0o600)
 			if c.id != "" {
 				os.WriteFile(filepath.Join(state, "container-id"), []byte(c.id), 0o600)
 			}

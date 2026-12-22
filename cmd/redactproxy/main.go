@@ -84,8 +84,9 @@ func start(args []string, goos string) int {
 		// in plain words.
 		fmt.Fprintln(os.Stderr, "redactproxy acp:", err)
 	case plainErrors[args[0]] || terminal(os.Stderr):
-		// A person typed it: the reason in plain words, not a log line.
-		fmt.Fprintln(os.Stderr, "redactproxy:", err)
+		// A person typed it: the reason in plain words, not a log line, nor
+		// the name of the package it comes from.
+		fmt.Fprintln(os.Stderr, "redactproxy:", strings.TrimPrefix(err.Error(), "launch: "))
 	default:
 		log.Error("redactproxy failed", "err", err)
 	}
@@ -115,10 +116,10 @@ README.md and docs/opencode.md have the rest.
 
 // plainErrors are the commands a person types: their failure is printed
 // in plain words. The proxy and the commands of the containers log JSON.
-var plainErrors = map[string]bool{"launch": true, "discover": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true}
+var plainErrors = map[string]bool{"launch": true, "discover": true, "stop": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true}
 
 // hostCommands are those that need the sandbox, or this machine's Docker.
-var hostCommands = map[string]bool{"launch": true, "tui": true, "acp": true, "reset": true, "doctor": true}
+var hostCommands = map[string]bool{"launch": true, "tui": true, "acp": true, "stop": true, "reset": true, "doctor": true}
 
 // onWindows is what they say there. The proxy's launcher is Linux's: it
 // starts containers as the user, and keeps to the paths and modes of Linux.
@@ -179,6 +180,9 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "acp-bridge" {
 		return acpBridgeCmd(args[1:])
+	}
+	if len(args) > 0 && args[0] == "stop" {
+		return stopCmd(args[1:])
 	}
 	if len(args) > 0 && args[0] == "reset" {
 		return resetCmd(args[1:])

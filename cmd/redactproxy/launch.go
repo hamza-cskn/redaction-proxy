@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -110,9 +112,11 @@ func launchCmd(args []string) error {
 		return errors.New("fix the above, then launch again; redactproxy doctor checks without starting anything")
 	}
 	// A closed terminal stops it as Ctrl-C does: no sandbox is left up
-	// without its console.
+	// without its console. Nor does a pipe that is closed first end the
+	// launcher before it has: "launch | tee log", stopped with Ctrl-C.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+	signal.Ignore(syscall.SIGPIPE)
 	d := launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv, Kubectl: kubectl, Home: home}
 	if home != "" {
 		d.Keys = launch.HostKeystore(runtime.GOOS, launch.Exec, filepath.Join(home, statedir.Home))
@@ -122,20 +126,67 @@ func launchCmd(args []string) error {
 		d.Ask = func(q string) bool { return typed.yes(ctx, os.Stdout, q) }
 	}
 	r, err := launch.Launch(ctx, c, d)
-	if err != nil {
+	if errors.Is(err, launch.ErrStopped) {
+		fmt.Println("\nStopped. Nothing is left running.")
+		return nil
+	} else if err != nil {
 		return err
 	}
-	fmt.Printf("ready: %s. This terminal is the proxy's console; %s.\n", r.Project, launch.Commands)
+	fmt.Print(ready(r))
 	go func() {
 		for line, ok := typed.next(ctx); ok; line, ok = typed.next(ctx) {
+			if slices.Contains([]string{"stop", "exit", "quit"}, strings.TrimSpace(line)) {
+				stop()
+				return
+			}
 			if out := r.Command(line); out != "" {
 				fmt.Println(out)
 			}
 		}
 	}()
-	r.Watch(ctx, os.Stdout, notify)
-	fmt.Println("stopping", r.Project)
-	return r.Down()
+	gone := r.Watch(ctx, os.Stdout, notify)
+	if gone == nil {
+		fmt.Println("\nStopping the sandbox ...")
+	}
+	if err := r.Down(); err != nil {
+		return err
+	}
+	if gone == nil {
+		fmt.Println("Stopped. Your project stays as it is.")
+	}
+	return gone
+}
+
+// ready is what the console says when the sandbox is up: what to do next,
+// and what this window is for.
+func ready(r *launch.Running) string {
+	s := "\nReady. Leave this window open: the proxy asks you here when it needs you. Ctrl-C stops everything.\n"
+	if len(r.TUI) > 0 {
+		s += "To work with OpenCode, open a new terminal window and type:\n\n  " + shellLine(self(), r.TUI) + "\n\n"
+	}
+	return s
+}
+
+// self is this program's own path: a new window may not find it by name.
+func self() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "redactproxy"
+	}
+	return exe
+}
+
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shellLine is a command as one types it in a shell.
+func shellLine(name string, args []string) string {
+	words := append([]string{name}, args...)
+	for i, w := range words {
+		if !plainWord.MatchString(w) {
+			words[i] = "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // notify shows an alarm, or a request that waits for approval, as a
@@ -171,21 +222,4 @@ func notifyArgs(goos, text string) []string {
 		return []string{"osascript", "-e", "on run argv", "-e", `display notification (item 1 of argv) with title "redaction proxy"`, "-e", "end run", text}
 	}
 	return []string{"notify-send", "-u", "critical", "redaction proxy", text}
-}
-
-// resetCmd removes a sandbox's containers, volumes and state: for a store
-// key that is lost or changed.
-func resetCmd(args []string) error {
-	fs := flag.NewFlagSet("reset", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	ws := fs.String("workspace", ".", "the workspace whose sandbox is removed")
-	state := fs.String("state-dir", "", "its state directory (default ~/.redactproxy/<project>)")
-	if err := parseFlags(fs, args); err != nil {
-		return err
-	}
-	abs, err := filepath.Abs(*ws)
-	if err != nil {
-		return err
-	}
-	return launch.Reset(context.Background(), abs, *state, launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv})
 }

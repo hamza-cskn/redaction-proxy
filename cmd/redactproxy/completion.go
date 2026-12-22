@@ -9,7 +9,7 @@ import (
 )
 
 // completionFlags are the flags of each subcommand, and under "" those of
-// the proxy itself (no subcommand). launch, reset, approvals, discover,
+// the proxy itself (no subcommand). launch, stop, reset, approvals, discover,
 // audit and completion are what a user types, acp what an editor starts; the others
 // run in the containers.
 var completionFlags = map[string]string{
@@ -23,7 +23,8 @@ var completionFlags = map[string]string{
 		"-sandbox-dockerfile -sandbox-memory -forget -any-folder -home-credentials -agent",
 	"acp":        "-workspace -state-dir",
 	"acp-bridge": "-listen -one",
-	"reset":      "-workspace -state-dir",
+	"stop":       "-workspace",
+	"reset":      "-workspace -state-dir -yes",
 	"approvals":  "-store -store-key-file -container-id",
 	"discover":   "-workspace -kube-context -out",
 	"completion": "",

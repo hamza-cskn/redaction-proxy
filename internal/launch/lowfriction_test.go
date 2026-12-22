@@ -593,7 +593,7 @@ func TestSelftestOneLine(t *testing.T) {
 		if _, err := Launch(context.Background(), Config{Workspace: t.TempDir(), StateDir: t.TempDir(), ProxyImage: "proxy:t", SandboxBase: "base:t"}, d); err != nil {
 			t.Fatal(err)
 		}
-		if got := log.String(); strings.Contains(got, "self-test ok") == failed || strings.Contains(got, "dns-synthetic") != failed ||
+		if got := log.String(); strings.Contains(got, "Self-test passed") == failed || strings.Contains(got, "dns-synthetic") != failed ||
 			failed && !strings.Contains(got, "FAILED: curl: no CA") {
 			t.Errorf("failed %v:\n%s", failed, got)
 		}
