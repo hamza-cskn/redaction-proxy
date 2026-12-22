@@ -23,6 +23,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -47,37 +48,48 @@ func main() {
 	if filepath.Base(os.Args[0]) == "git" { // the sandbox's git (gitexec.Shim)
 		os.Exit(gitexec.Shim(os.Args[1:], os.Stdout, os.Stderr))
 	}
-	if helpAsked(os.Args[1:]) {
+	os.Exit(start(os.Args[1:], runtime.GOOS))
+}
+
+// start runs the command line on the operating system goos, and returns the
+// exit status.
+func start(args []string, goos string) int {
+	switch {
+	case helpAsked(args):
 		fmt.Print(usage)
-		return
-	}
-	if len(os.Args) > 1 && (os.Args[1] == "-version" || os.Args[1] == "--version") {
-		os.Args[1] = "version"
-	}
-	if len(os.Args) == 1 { // the proxy itself never starts without flags
+		return 0
+	case len(args) > 0 && (args[0] == "-version" || args[0] == "--version"):
+		args = []string{"version"}
+	case len(args) == 0 && terminal(os.Stdin) && terminal(os.Stdout):
+		// The name alone, typed in a project: what everybody wants first.
+		args = []string{"launch"}
+	case len(args) == 0: // the proxy itself never starts without flags
 		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		return 2
+	}
+	if goos == "windows" && hostCommands[args[0]] {
+		fmt.Fprintln(os.Stderr, "redactproxy:", onWindows)
+		return 1
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	var unknown unknownCommand
-	if err := run(log, os.Args[1:]); errors.Is(err, flag.ErrHelp) {
-		return // a command's -h: parseFlags has printed its flags
-	} else if errors.As(err, &unknown) {
+	switch err := run(log, args); {
+	case err == nil, errors.Is(err, flag.ErrHelp): // a command's -h: parseFlags has printed its flags
+		return 0
+	case errors.As(err, &unknown):
 		fmt.Fprintf(os.Stderr, "redactproxy: %s\n\n%s", err, usage)
-		os.Exit(2)
-	} else if err != nil && os.Args[1] == "acp" {
+		return 2
+	case args[0] == "acp":
 		// An editor started this and shows its standard error: the reason
 		// in plain words.
 		fmt.Fprintln(os.Stderr, "redactproxy acp:", err)
-		os.Exit(1)
-	} else if err != nil && plainErrors[os.Args[1]] {
+	case plainErrors[args[0]] || terminal(os.Stderr):
 		// A person typed it: the reason in plain words, not a log line.
 		fmt.Fprintln(os.Stderr, "redactproxy:", err)
-		os.Exit(1)
-	} else if err != nil {
+	default:
 		log.Error("redactproxy failed", "err", err)
-		os.Exit(1)
 	}
+	return 1
 }
 
 const usage = `redactproxy runs OpenCode in a sandbox that holds markers in place of your secrets.
@@ -104,6 +116,15 @@ README.md and docs/opencode.md have the rest.
 // plainErrors are the commands a person types: their failure is printed
 // in plain words. The proxy and the commands of the containers log JSON.
 var plainErrors = map[string]bool{"launch": true, "discover": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true}
+
+// hostCommands are those that need the sandbox, or this machine's Docker.
+var hostCommands = map[string]bool{"launch": true, "tui": true, "acp": true, "reset": true, "doctor": true}
+
+// onWindows is what they say there. The proxy's launcher is Linux's: it
+// starts containers as the user, and keeps to the paths and modes of Linux.
+const onWindows = "on Windows redactproxy runs inside WSL2, the Linux that comes with Windows: type \"wsl --install\" in PowerShell and restart, " +
+	"install Docker Desktop and switch on its WSL integration (Settings > Resources), " +
+	"then open Ubuntu from the start menu, install redactproxy in that window, and start it there in your project's folder"
 
 // unknownCommand is a first word that is no command and no flag.
 type unknownCommand string

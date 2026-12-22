@@ -31,6 +31,7 @@ func tuiCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	abs = launch.OnDisk(abs) // as the launcher told it to the proxy
 	ui, err := launch.ReadUI(abs, *state)
 	if err != nil {
 		return err

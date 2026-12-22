@@ -146,7 +146,7 @@ func StateDir(workspace string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, statedir.Home, projectName(workspace)), nil
+	return filepath.Join(home, statedir.Home, projectOf(workspace)), nil
 }
 
 // Launch starts the sandbox (§3): the settings of the project's earlier
@@ -156,7 +156,8 @@ func StateDir(workspace string) (string, error) {
 // image with the CA (§12), both containers, the sandbox's routes, and the
 // self-test. A failed self-test stops the containers again.
 func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
-	project := projectName(cfg.Workspace)
+	cfg.Workspace = OnDisk(cfg.Workspace)
+	project := projectOf(cfg.Workspace)
 	if cfg.StateDir == "" {
 		var err error
 		if cfg.StateDir, err = StateDir(cfg.Workspace); err != nil {
@@ -343,7 +344,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	file := filepath.Join(cfg.StateDir, "compose.json")
+	file := filepath.Join(cfg.StateDir, composeFile)
 	if err := os.WriteFile(file, compose, 0o600); err != nil {
 		return nil, err
 	}
@@ -430,7 +431,7 @@ func (r *Running) Down() error {
 // Reset removes a sandbox's containers, volumes, image and state directory:
 // what was kept in marker form under a store key that is gone.
 func Reset(ctx context.Context, workspace, stateDir string, d Deps) error {
-	project := projectName(workspace)
+	project := projectOf(workspace)
 	if stateDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -757,7 +758,7 @@ func (c Config) check() (gateway.PolicyConfig, error) {
 
 var nameRE = regexp.MustCompile(`[^a-z0-9]+`)
 
-// projectName: readable, and unique per workspace path.
+// projectName: readable, and unique per workspace path (projectOf).
 func projectName(workspace string) string {
 	base := strings.Trim(nameRE.ReplaceAllString(strings.ToLower(filepath.Base(workspace)), "-"), "-")
 	if len(base) > 30 {

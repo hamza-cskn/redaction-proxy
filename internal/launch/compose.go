@@ -87,7 +87,8 @@ const (
 	ServiceAddr = "192.0.2.1"
 	// ResolvConf is the sandbox's /etc/resolv.conf: the sinkhole.
 	ResolvConf   = "nameserver " + ServiceAddr + "\n"
-	resolvFile   = "resolv.conf" // in the state directory
+	resolvFile   = "resolv.conf"  // in the state directory
+	composeFile  = "compose.json" // there too
 	llmPort      = 8080
 	gitPort      = 8081
 	hostPort     = 7100 // inside the proxy container

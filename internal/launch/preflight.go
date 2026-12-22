@@ -57,7 +57,7 @@ func Preflight(ctx context.Context, cfg Config, d Deps) []Check {
 				Fix: "install the Compose plugin: https://docs.docker.com/compose/install/"})
 		} else {
 			cs = append(cs, Check{Name: "compose"})
-			out, _ := d.Run(ctx, nil, nil, "docker", "compose", "-p", projectName(cfg.Workspace), "ps", "-q")
+			out, _ := d.Run(ctx, nil, nil, "docker", "compose", "-p", projectOf(cfg.Workspace), "ps", "-q")
 			running = strings.TrimSpace(string(out)) != ""
 		}
 		missing := Check{Name: "images"}

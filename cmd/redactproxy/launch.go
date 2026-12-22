@@ -66,6 +66,7 @@ func launchFlags(args []string) (launch.Config, error) {
 			*p = abs
 		}
 	}
+	c.Workspace = launch.OnDisk(c.Workspace)
 	for _, k := range sshKeys {
 		abs, err := filepath.Abs(k)
 		if err != nil {
