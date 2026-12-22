@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -23,6 +24,9 @@ func TestUnreachedNotice(t *testing.T) {
 		Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
 			if host == "gone.test" {
 				return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+			}
+			if host == "asked.test" { // as Go says it when the sandbox gave up
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: fmt.Errorf("lookup asked.test: %w", context.Canceled)}
 			}
 			return []netip.Addr{v4(203, 0, 113, 7)}, nil
 		},
@@ -47,6 +51,7 @@ func TestUnreachedNotice(t *testing.T) {
 	gaveUp, cancel := context.WithCancel(context.Background())
 	cancel()
 	dial(gaveUp, Destination{Host: "slow.test", Port: 443})
+	dial(context.Background(), Destination{Host: "asked.test", Port: 443})
 	dial(context.Background(), Destination{Host: "127.0.0.1", Port: 443}) // never dialed: no matter of the network
 
 	want := []struct{ dest, kind string }{
