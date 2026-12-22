@@ -116,6 +116,17 @@ type Deps struct {
 	// Machine is the computer, for what to type on it; the zero one: look
 	// (ThisMachine).
 	Machine Machine
+	// Lines runs a command whose output is shown as it comes (ExecLines);
+	// nil: Run, all of it at the end.
+	Lines func(ctx context.Context, got func(line string), name string, args ...string) error
+	// PortFree tells whether a port of this computer is free (PortFree);
+	// nil: not looked at.
+	PortFree func(port int) bool
+	// FreeSpace is the bytes free on a folder's disk; nil: look.
+	FreeSpace func(dir string) (int64, bool)
+	// LinuxBuild is this program as the proxy's container runs it; nil:
+	// linuxbuild.Binary.
+	LinuxBuild func() ([]byte, error)
 	// Home is the user's home directory, where the launcher looks for
 	// credential files to offer (Detect); "": it doesn't look.
 	Home string
@@ -207,12 +218,24 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if cfg.HostPort == 0 {
 		cfg.HostPort = 7100
 	}
+	if d.PortFree != nil && !d.PortFree(cfg.HostPort) {
+		next := freePortAfter(cfg.HostPort)
+		if cfg.Given["port"] || next == 0 {
+			return nil, &Trouble{Cause: fmt.Sprintf("port %d is in use by another program or project", cfg.HostPort), Fix: "leave -port out: a free one is taken then"}
+		}
+		fmt.Fprintf(d.Log, "Port %d is in use, so this project gets %d. It keeps it.\n", cfg.HostPort, next)
+		cfg.HostPort, saved.HostPort = next, next // tui and acp look it up there
+	}
 	a, ok := agents[cmp.Or(cfg.Agent, "opencode")]
 	if !ok {
 		return nil, fmt.Errorf("launch: -agent %s: the agents are opencode and claude", cfg.Agent)
 	}
 	if cfg.SandboxBase == "" {
 		cfg.SandboxBase = a.base
+	}
+	var own *madeImage
+	if cfg.ProxyImage, own, err = d.proxyImage(cfg.ProxyImage); err != nil {
+		return nil, err
 	}
 	policy, err := cfg.check()
 	if err != nil {
@@ -275,6 +298,10 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	sc, err := scrubAll(cfg, key, id, authority, d.Getenv, d.Log)
 	if err != nil {
 		return nil, otherKey(err)
+	}
+	// Everything is asked and checked: what takes long comes now.
+	if err := cfg.images(ctx, d, own); err != nil {
+		return nil, err
 	}
 	sandboxImage := sandboxTag(id)
 	fmt.Fprintln(d.Log, "Preparing the sandbox ...")

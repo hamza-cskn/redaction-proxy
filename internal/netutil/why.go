@@ -1,8 +1,11 @@
 package netutil
 
 import (
+	"context"
+	"crypto/tls"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // whys are the ways a host can't be reached, in the words of Go, curl, apt,
@@ -53,4 +56,16 @@ func Unreached(output string) (host, why string) {
 		}
 	}
 	return "", why
+}
+
+// Handshake opens an encrypted connection to host:port as a client that
+// trusts what this system trusts, and closes it again.
+func Handshake(ctx context.Context, addr string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	c, err := (&tls.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	return c.Close()
 }

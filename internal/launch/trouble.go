@@ -32,6 +32,7 @@ func (t *Trouble) Error() string {
 var ErrStopped = errors.New("stopped; nothing is left running")
 
 const (
+	notRunning     = "Docker is not running"
 	cantNetwork    = "Docker can't make the sandbox's network here (macvlan on a dummy interface)"
 	cantNetworkFix = "sudo modprobe -a macvlan dummy; where there are no such modules, on Ubuntu: sudo apt-get install linux-modules-extra-$(uname -r)"
 )
@@ -42,10 +43,10 @@ func (m Machine) troubles() []known {
 	return []known{
 		{`(?i)permission denied while trying to connect to the docker`, "your user may not use Docker", notAllowedFix},
 		{`(?i)could not be found in this WSL \d distro|activate the WSL integration`, "Docker Desktop is not switched on for this Linux (" + m.WSL + ")", m.integration()},
-		{`(?i)cannot connect to the docker daemon|failed to connect to the docker API|error during connect`, "Docker is not running", m.startDocker()},
+		{`(?i)cannot connect to the docker daemon|failed to connect to the docker API|error during connect`, notRunning, m.startDocker()},
 		{`(?m)^(?:.*network.*: )?Error response from daemon: operation not (?:supported|permitted)\s*$`, cantNetwork, cantNetworkFix},
 		{`(?s)(?:Bind for|bind host port|listen tcp4?|exposing port TCP) 127\.0\.0\.1:(\d+).*(?:allocated|in use)`, "port $1 was taken by another program in the meantime", "start it again: it takes the next free port"},
-		{`(?i)Mounts denied|is not shared from the host|bind source path does not exist`, "Docker Desktop may not read this project's folder", "in Docker Desktop: Settings > Resources > File sharing, add the folder, Apply; or move the project below your home folder"},
+		{`(?i)Mounts denied|is not shared from the host|bind source path does not exist`, "Docker may not read this project's folder", m.shareFolder()},
 		{`(?i)no space left on device`, "the disk is full", "free some space (docker system df shows what Docker's images take, docker image prune removes those that nothing uses), then start it again"},
 		{`(?i)all predefined address pools|non-overlapping IPv4 address pool`, "Docker has no addresses left for another network", "docker network prune, which removes the networks that nothing uses"},
 		{`(?i)No such image: (\S+)|pull access denied for ([^\s,]+)`, "Docker's image $1$2 is gone", "start it again: it is built again"},
@@ -108,11 +109,17 @@ func (d Deps) failed(stateDir, step string, err error, out, proxyLog string) err
 	if t == nil {
 		t = &Trouble{Cause: fmt.Sprintf("%s failed: %s", step, clean(lastLine(out, err))), Fix: again}
 	}
+	d.keep(stateDir, step, err, out, proxyLog, t)
+	return t
+}
+
+// keep writes what Docker and the proxy said into the state directory, and
+// where that is into t.
+func (d Deps) keep(stateDir, step string, err error, out, proxyLog string, t *Trouble) {
 	log := filepath.Join(stateDir, logFile)
 	if os.WriteFile(log, []byte(fmt.Sprintf("%s: %v\n\n%s\n\nthe proxy's log:\n%s\n", step, err, out, proxyLog)), 0o600) == nil {
 		t.Log = log
 	}
-	return t
 }
 
 // otherKey says what to do when the state was encrypted with another store

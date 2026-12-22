@@ -116,7 +116,7 @@ README.md and docs/opencode.md have the rest.
 
 // plainErrors are the commands a person types: their failure is printed
 // in plain words. The proxy and the commands of the containers log JSON.
-var plainErrors = map[string]bool{"launch": true, "discover": true, "stop": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true}
+var plainErrors = map[string]bool{"launch": true, "discover": true, "stop": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true, "reach": true}
 
 // hostCommands are those that need the sandbox, or this machine's Docker.
 var hostCommands = map[string]bool{"launch": true, "tui": true, "acp": true, "stop": true, "reset": true, "doctor": true}
@@ -201,6 +201,12 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "routes" {
 		return routesCmd(args[1:], dockerLookup, runCommand)
+	}
+	if len(args) > 0 && args[0] == "reach" { // doctor's, in a container
+		if why := launch.Reach(context.Background(), args[1:]); why != "" {
+			return errors.New(why)
+		}
+		return nil
 	}
 	if len(args) > 0 && args[0] == "tui" {
 		return tuiCmd(args[1:])

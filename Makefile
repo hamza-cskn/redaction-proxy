@@ -1,7 +1,9 @@
 .PHONY: build test test-linux e2e images image-claude live-k8s live-pkg live-misc live-git live-setup live-aws live-pg live-redis live-mysql live-clean
 
+# Without cgo: the launcher makes the proxy's image of itself, and Alpine has
+# another C library.
 build:
-	go build -o bin/redactproxy ./cmd/redactproxy
+	CGO_ENABLED=0 go build -o bin/redactproxy ./cmd/redactproxy
 
 test:
 	go test ./...

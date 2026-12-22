@@ -20,6 +20,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/launch"
+	"redactproxy/internal/linuxbuild"
 	"redactproxy/internal/statedir"
 )
 
@@ -32,11 +33,11 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.StringVar(&c.Workspace, "workspace", ".", "the workspace OpenCode works in; the sandbox sees a projection of it")
 	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, uninspected, registries, data_hosts (default: the public package registries)")
 	fs.StringVar(&c.StateDir, "state-dir", "", "where the store, the CA and the compose file live (default ~/.redactproxy/<project>)")
-	fs.StringVar(&c.ProxyImage, "proxy-image", launch.DefaultProxyImage, "the proxy image (make images)")
+	fs.StringVar(&c.ProxyImage, "proxy-image", "", "the proxy's image (default: made of this very program; one built in a checkout that can't be: "+launch.CheckoutProxyImage+", from make images)")
 	fs.StringVar(&c.Agent, "agent", "", "the agent in the sandbox: opencode, with its TUI on this machine (default), or claude, Claude Code for an editor that speaks ACP (docs/acp.md)")
-	fs.StringVar(&c.SandboxBase, "sandbox-base", "", "the agent's image; the CA is added on top (default redactproxy-opencode-base:2.2.7 from make images, or redactproxy-claude-base:0.115.1 from make image-claude)")
+	fs.StringVar(&c.SandboxBase, "sandbox-base", "", "the agent's image; the CA is added on top (default redactproxy-opencode-base:2.2.7 or redactproxy-claude-base:0.115.1, made at the first launch)")
 	fs.StringVar(&c.EnvFile, "env-file", "", "the sandbox's environment (NAME=value lines), scrubbed before use")
-	fs.IntVar(&c.HostPort, "port", 7100, "the host loopback port for the TUI and the console")
+	fs.IntVar(&c.HostPort, "port", 7100, "the host loopback port for the TUI and the console; without this flag the next free one when it is taken")
 	fs.Var(&mounts, "mount", "host-path:sandbox-path: a credential file the sandbox gets as a scrubbed copy, or a directory (a sibling repository, a shared library) it gets as the workspace is, a projection written back to (repeatable)")
 	fs.Var(&sshKeys, "ssh-key", "an unencrypted SSH private key for the sandbox's ssh-agent socket (repeatable)")
 	fs.StringVar(&c.SSHKnownHosts, "ssh-known-hosts", "", "a known_hosts file for the sandbox's ssh: host keys go as they are, names scrubbed")
@@ -106,26 +107,23 @@ func launchCmd(args []string) error {
 	if _, err := launch.Folder(c, home); err != nil {
 		return err
 	}
-	// What is missing is said before anything is asked or built.
-	cs := launch.Preflight(context.Background(), c, launch.Deps{Run: launch.Exec, Getenv: os.Getenv})
-	if _, fatal := printChecks(os.Stdout, cs, false); fatal > 0 {
-		return errors.New("fix the above, then launch again; redactproxy doctor checks without starting anything")
-	}
 	// A closed terminal stops it as Ctrl-C does: no sandbox is left up
 	// without its console. Nor does a pipe that is closed first end the
 	// launcher before it has: "launch | tee log", stopped with Ctrl-C.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	signal.Ignore(syscall.SIGPIPE)
-	d := launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv, Kubectl: kubectl, Home: home}
-	if home != "" {
-		d.Keys = launch.HostKeystore(runtime.GOOS, launch.Exec, filepath.Join(home, statedir.Home))
-	}
+	d := deps(launch.Exec, os.Stdout)
 	typed := lines{bufio.NewReader(os.Stdin)}
-	if terminal(os.Stdin) {
+	person := terminal(os.Stdin)
+	if person {
 		d.Ask = func(q string) bool { return typed.yes(ctx, os.Stdout, q) }
 	}
-	r, err := launch.Launch(ctx, c, d)
+	// What is missing is said before anything is asked or built.
+	var r *launch.Running
+	if err = checked(ctx, c, d, typed, person); err == nil {
+		r, err = launch.Launch(ctx, c, d)
+	}
 	if errors.Is(err, launch.ErrStopped) {
 		fmt.Println("\nStopped. Nothing is left running.")
 		return nil
@@ -155,6 +153,52 @@ func launchCmd(args []string) error {
 		fmt.Println("Stopped. Your project stays as it is.")
 	}
 	return gone
+}
+
+// deps is what the launcher's commands work with on this computer.
+func deps(run launch.Runner, out io.Writer) launch.Deps {
+	home, _ := os.UserHomeDir()
+	d := launch.Deps{Run: run, Lines: launch.ExecLines, Log: out, Getenv: os.Getenv, Kubectl: kubectl, Home: home,
+		PortFree: launch.PortFree, LinuxBuild: linuxBuild, Machine: machine()}
+	if home != "" {
+		d.Keys = launch.HostKeystore(runtime.GOOS, run, filepath.Join(home, statedir.Home))
+	}
+	return d
+}
+
+// For tests: this program for Linux, and the computer it runs on.
+var (
+	linuxBuild = linuxbuild.Binary
+	machine    = launch.ThisMachine
+	// again is how long is waited before Docker is asked once more.
+	again = 2 * time.Second
+)
+
+// checked prints what a launch misses here, all at once. A Docker that is
+// only not started is started, if the user says so.
+func checked(ctx context.Context, c launch.Config, d launch.Deps, typed lines, person bool) error {
+	cs := launch.Preflight(ctx, c, d, false)
+	if start := cs[0].Start; start != nil && person && typed.fine(ctx, os.Stdout, cs[0].Problem+". Start it now?") {
+		fmt.Println("Waiting for Docker, which can take a minute ...")
+		if out, err := d.Run(ctx, nil, nil, start[0], start[1:]...); err != nil {
+			fmt.Printf("%s failed: %s\n", strings.Join(start, " "), strings.TrimSpace(string(out)))
+		} else {
+			for end := time.Now().Add(3 * time.Minute); ctx.Err() == nil && time.Now().Before(end) && d.Docker(ctx).Problem != ""; {
+				select {
+				case <-ctx.Done():
+				case <-time.After(again):
+				}
+			}
+		}
+		cs = launch.Preflight(ctx, c, d, false)
+	}
+	if ctx.Err() != nil {
+		return launch.ErrStopped
+	}
+	if _, fatal := printChecks(os.Stdout, cs, false); fatal > 0 {
+		return errors.New("do what stands after \"fix:\", then type the same again")
+	}
+	return nil
 }
 
 // ready is what the console says when the sandbox is up: what to do next,

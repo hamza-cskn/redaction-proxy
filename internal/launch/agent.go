@@ -39,7 +39,7 @@ type agent struct {
 
 var agents = map[string]agent{
 	"opencode": {
-		name: "OpenCode", base: "redactproxy-opencode-base:2.2.7",
+		name: "OpenCode", base: opencodeBase,
 		start: fmt.Sprintf("exec opencode serve --hostname 0.0.0.0 --port %d", sandboxPort),
 		env: func(p Project) map[string]string {
 			return map[string]string{
@@ -58,7 +58,7 @@ var agents = map[string]agent{
 	// its key and the model's address from its environment: the key's
 	// marker and the vendor face.
 	"claude": {
-		name: "Claude Code", base: "redactproxy-claude-base:0.115.1", acp: true,
+		name: "Claude Code", base: claudeBase, acp: true,
 		start: fmt.Sprintf("exec redactproxy-selftest acp-bridge -listen 0.0.0.0:%d -- claude-agent-acp", sandboxPort),
 		keys:  []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"},
 		env: func(p Project) map[string]string {

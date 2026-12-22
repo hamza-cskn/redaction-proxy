@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"fmt"
 	"os"
 	"runtime"
 	"strings"
@@ -54,6 +55,20 @@ func (m Machine) startDocker() string {
 // integration is what lets a Linux in Windows use Docker Desktop.
 func (m Machine) integration() string {
 	return "in Docker Desktop on Windows: Settings > Resources > WSL integration, switch on " + m.WSL + ", Apply"
+}
+
+// plugin is what brings one of Docker's parts.
+func (m Machine) plugin(name string) string {
+	if m.OS == "darwin" || m.WSL != "" {
+		return "update Docker Desktop, which brings it"
+	}
+	ubuntu := map[string]string{"compose": "docker-compose-v2", "buildx": "docker-buildx"}[name]
+	return fmt.Sprintf("sudo apt-get install %s (Docker from docker.com: docker-%s-plugin)", ubuntu, name)
+}
+
+// shareFolder is what lets Docker see a folder it doesn't.
+func (m Machine) shareFolder() string {
+	return "in Docker Desktop: Settings > Resources > File sharing, add the folder, Apply; or move the project below your home folder"
 }
 
 // getDocker is where Docker comes from.
