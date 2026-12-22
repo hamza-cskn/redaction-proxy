@@ -83,6 +83,7 @@ type Projector struct {
 	// projected path. An editor may delete a file to write it anew.
 	deleted map[string]map[string]string
 	quiet   time.Duration // how long a change that can't be taken is left alone (refused)
+	said    time.Time     // when step last said how far it is
 	due     chan struct{} // that time is over for one
 	// Withheld lists the real paths that were not projected and why.
 	Withheld map[string]string
@@ -194,11 +195,13 @@ func (p *Projector) Initial(ctx context.Context) error {
 	}
 	p.findLists(set)
 	p.names = map[string]marker.Type{}
-	for _, f := range sortedKeys(set) {
+	for i, f := range sortedKeys(set) {
+		p.step("projecting %s", i, len(set))
 		if err := p.project(f, set[f]); err != nil {
 			return err
 		}
 	}
+	p.step("projecting %s", len(set), len(set))
 	p.learnNames()
 	for _, f := range sortedKeys(p.Withheld) {
 		p.cfg.Log.Info("not projected", "path", f, "reason", p.Withheld[f])
@@ -220,10 +223,11 @@ func (p *Projector) Initial(ctx context.Context) error {
 // stays code. It is done before the sandbox starts: afterwards the sandbox
 // could put a password into the code, by its marker, and read it there.
 func (p *Projector) learnNames() {
-	names := p.names
+	names, files := p.names, sortedKeys(p.byReal)
 	p.names = nil
-	for _, e := range p.byReal {
-		if e.kind == kindText {
+	for i, f := range files {
+		p.step("reading the names in %s", i, len(files))
+		if e := p.byReal[f]; e.kind == kindText {
 			p.cfg.Engine.NamesIn(e.real, string(e.r0), names)
 		}
 	}
@@ -231,7 +235,8 @@ func (p *Projector) learnNames() {
 	for _, id := range p.cfg.Store.Names(names, store.Origin{Source: store.SourceFile, Rule: "name"}) {
 		left[id] = true
 	}
-	for _, f := range sortedKeys(p.byReal) {
+	for i, f := range files {
+		p.step("checking %s again", i, len(files))
 		e := p.byReal[f]
 		for id := range e.holders {
 			if left[id] {
@@ -240,6 +245,7 @@ func (p *Projector) learnNames() {
 			}
 		}
 	}
+	p.step("checking %s again", len(files), len(files))
 }
 
 // Run syncs until ctx is done: on every change inotify reports, shortly

@@ -47,8 +47,10 @@ func CatchUp(ps ...*Projector) error {
 // were projected, or withholds them. It reports whether the store learned
 // more.
 func (p *Projector) lookAgain(withhold bool) (bool, error) {
-	later := p.cfg.Engine.Later()
-	for _, f := range sortedKeys(p.byReal) {
+	later, files := p.cfg.Engine.Later(), sortedKeys(p.byReal)
+	defer p.step("checking %s again", len(files), len(files))
+	for i, f := range files {
+		p.step("checking %s again", i, len(files))
 		e := p.byReal[f]
 		switch {
 		case !p.holdsLater(e, later):

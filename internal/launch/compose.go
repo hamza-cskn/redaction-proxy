@@ -279,7 +279,7 @@ func (p Project) Compose() ([]byte, error) {
 		Secrets: []secretRef{{"store_key", "store_key"}, {"console_token", "console_token"}, {"vendor_keys", "vendor_keys"}, {face, face}, {"sandbox_password", "sandbox_password"}},
 		Healthcheck: &healthcheck{
 			Test:     []string{"CMD", "/usr/local/bin/redactproxy", "health", readyFile},
-			Interval: "1s", Timeout: "5s", Retries: 600,
+			Interval: "1s", Timeout: "5s", Retries: 86400, // a day: the launcher sees whether it gets on, and gives up before (up)
 		},
 		Labels: label,
 		// Not read_only: Compose copies the secrets taken from the

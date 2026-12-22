@@ -347,7 +347,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 	}
 	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), ConsoleTokenEnv + "=" + token, VendorKeysEnv + "=" + string(vendorKeys),
 		faceEnv + "=" + uiPassword, SandboxPassEnv + "=" + sandboxPassword}
-	if out, err := dc.compose(ctx, keys, "up", "-d", "--wait", "--wait-timeout", "600"); err != nil {
+	if out, err := dc.up(ctx, keys, cfg.StateDir, d.Log); err != nil {
 		// The proxy's log says why, and is gone once the containers are.
 		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "20", "proxy")
 		dc.down()

@@ -38,6 +38,9 @@ cd your-project && redactproxy launch
 - **The workspace's secrets** (what `discover` finds, below) go into the
   encrypted store before the sandbox starts, matched like declared values,
   each with the file it was found in. No file holds them in clear.
+- **Every file is gone through before the sandbox starts.** In a large
+  repository that takes minutes: the launcher says every ten seconds how far
+  it is, and gives up only when nothing has moved for ten minutes.
 - **Your credential files** are looked for at their standard places:
   `~/.kube/config`, `~/.npmrc`, `~/.netrc`, `~/.docker/config.json` (when it
   holds a login itself), `~/.aws/credentials`, `~/.aws/config`,
