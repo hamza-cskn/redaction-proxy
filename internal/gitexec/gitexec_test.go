@@ -393,6 +393,10 @@ func TestRunCancelledLeavesNoLock(t *testing.T) {
 			t.Fatalf("git add never took the index lock: %+v", <-done)
 		}
 	}
+	// Git makes the file first, and only then notes that it is to go with
+	// a signal (create_tempfile_mode in its tempfile.c). A signal between
+	// the two leaves the lock, whoever sends it.
+	time.Sleep(50 * time.Millisecond)
 	cancel()
 	<-done
 	if _, err := os.Stat(lock); err == nil {
