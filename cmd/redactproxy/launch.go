@@ -119,6 +119,9 @@ func launchCmd(args []string) error {
 	person := terminal(os.Stdin)
 	if person {
 		d.Ask = func(q string) bool { return typed.yes(ctx, os.Stdout, q) }
+		d.Fine = func(ctx context.Context, q string) bool { return typed.fine(ctx, os.Stdout, q) }
+		d.Line = func(ctx context.Context, q string) string { return typed.line(ctx, os.Stdout, q) }
+		d.Secret = func(ctx context.Context, q string) (string, error) { return secret(ctx, os.Stdout, q) }
 	}
 	// What is missing is said before anything is asked or built.
 	var r *launch.Running
@@ -166,7 +169,7 @@ func launchCmd(args []string) error {
 func deps(run launch.Runner, out io.Writer) launch.Deps {
 	home, _ := os.UserHomeDir()
 	d := launch.Deps{Run: run, Lines: launch.ExecLines, Log: out, Getenv: os.Getenv, Kubectl: kubectl, Home: home,
-		PortFree: launch.PortFree, LinuxBuild: linuxBuild, Machine: machine()}
+		PortFree: launch.PortFree, LinuxBuild: linuxBuild, Machine: machine(), Vault: launch.HostVault(runtime.GOOS, run)}
 	if home != "" {
 		d.Keys = launch.HostKeystore(runtime.GOOS, run, filepath.Join(home, statedir.Home))
 	}

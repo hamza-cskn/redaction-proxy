@@ -18,9 +18,18 @@ func types(t *testing.T, s string) {
 	}
 	w.WriteString(s)
 	w.Close()
-	old := os.Stdin
+	old, oh := os.Stdin, hidden
 	os.Stdin = r
-	t.Cleanup(func() { os.Stdin = old; r.Close() })
+	hidden = func(int) ([]byte, error) { // a pipe has nothing to hide
+		var line []byte
+		for b := make([]byte, 1); ; {
+			if n, err := r.Read(b); n == 0 || b[0] == '\n' {
+				return line, err
+			}
+			line = append(line, b[0])
+		}
+	}
+	t.Cleanup(func() { os.Stdin, hidden = old, oh; r.Close() })
 }
 
 // stop, typed in the project's folder, takes the sandbox down that lost its

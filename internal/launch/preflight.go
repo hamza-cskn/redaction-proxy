@@ -128,14 +128,12 @@ func Preflight(ctx context.Context, cfg Config, d Deps, full bool) []Check {
 		more, up := cfg.withDocker(ctx, d, info, full)
 		cs, running = append(cs, more...), up
 	}
-	keys := a.keys
-	if len(keys) == 0 {
-		for _, v := range vendor.Vendors {
-			keys = append(keys, v.Env)
-		}
-	}
-	key := Check{Name: "model key"}
-	if !slices.ContainsFunc(keys, func(k string) bool { return strings.TrimSpace(d.Getenv(k)) != "" }) {
+	keys, key := a.modelKeys(), Check{Name: "model key"}
+	if kept, _ := d.keptModelKey(); slices.Contains(keys, kept) {
+		key.Note = "in the keychain (" + makerOf(kept) + ")"
+	} else if !d.hasModelKey(keys) && d.Secret != nil {
+		key.Note = "the start asks for it"
+	} else if !d.hasModelKey(keys) {
 		key.Problem = "no model key in this terminal's environment"
 		key.Fix = "export one of " + strings.Join(keys, ", ") + ", then run this again"
 	}

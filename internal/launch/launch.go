@@ -138,6 +138,15 @@ type Deps struct {
 	// Ask puts a question to the user that is answered with yes or no; nil:
 	// there is nobody to ask, which is a no.
 	Ask func(question string) bool
+	// Fine is Ask with yes for Enter alone: for what loosens nothing. Line
+	// returns what is typed, and Secret too, which isn't shown. nil: nobody
+	// is there.
+	Fine   func(ctx context.Context, question string) bool
+	Line   func(ctx context.Context, question string) string
+	Secret func(ctx context.Context, question string) (string, error)
+	// Vault keeps a model's key that the user typed; nil: there is no
+	// keychain.
+	Vault Vault
 }
 
 // Running describes a started sandbox.
@@ -244,7 +253,10 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(a.keys) > 0 && !slices.ContainsFunc(a.keys, func(k string) bool { return strings.TrimSpace(d.Getenv(k)) != "" }) {
+	if err := d.withModelKey(ctx, a); err != nil {
+		return nil, err
+	}
+	if len(a.keys) > 0 && !d.hasModelKey(a.keys) {
 		return nil, fmt.Errorf("launch: %s needs its key in this environment: set %s", a.name, strings.Join(a.keys, " or "))
 	}
 	extra, err := sandboxExtra(cfg.SandboxDockerfile)

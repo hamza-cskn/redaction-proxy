@@ -113,6 +113,7 @@ usage: redactproxy <command> [flags]
   tui         open OpenCode on the running sandbox, in another terminal window
   stop        stop the sandbox of this folder, when its window is gone
   reset       remove the sandbox of this folder, with its sessions and settings
+  key forget  take the model's key out of this computer's keychain, if you let it be kept there
   doctor      check that this computer has what it needs, and say how to fix what's missing
   acp         what an editor starts as its agent: the link to the project's running sandbox (docs/acp.md)
   discover    list the secret values launch would find in a workspace, never the values
@@ -126,7 +127,7 @@ usage: redactproxy <command> [flags]
 
 // plainErrors are the commands a person types: their failure is printed
 // in plain words. The proxy and the commands of the containers log JSON.
-var plainErrors = map[string]bool{"launch": true, "discover": true, "stop": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true, "reach": true}
+var plainErrors = map[string]bool{"launch": true, "discover": true, "stop": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true, "key": true, "reach": true}
 
 // hostCommands are those that need the sandbox, or this machine's Docker.
 var hostCommands = map[string]bool{"launch": true, "tui": true, "acp": true, "stop": true, "reset": true, "doctor": true}
@@ -211,6 +212,9 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "routes" {
 		return routesCmd(args[1:], dockerLookup, runCommand)
+	}
+	if len(args) > 0 && args[0] == "key" {
+		return keyCmd(args[1:], os.Stdout, launch.HostVault(runtime.GOOS, launch.Exec))
 	}
 	if len(args) > 0 && args[0] == "reach" { // doctor's, in a container
 		if why := launch.Reach(context.Background(), args[1:]); why != "" {

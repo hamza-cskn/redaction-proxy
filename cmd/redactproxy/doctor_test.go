@@ -146,7 +146,7 @@ fi
 		if opened := err == nil; opened != c.opens || code != 1 || !strings.HasPrefix(said, "Docker is not running. Start it now? [Y/n] ") {
 			t.Errorf("%q: exit %d, opened %v\n%s", c.typed, code, opened, said)
 		}
-		if c.opens && (!strings.Contains(said, "Waiting for Docker") || strings.Contains(said, "fix: open -a Docker") || !strings.Contains(said, "no model key")) ||
+		if c.opens && (!strings.Contains(said, "Waiting for Docker") || strings.Contains(said, "fix: open -a Docker") || !strings.Contains(said, "there is no key")) ||
 			!c.opens && !strings.Contains(said, "docker     Docker is not running\n           fix: open -a Docker") {
 			t.Errorf("%q said:\n%s", c.typed, said)
 		}

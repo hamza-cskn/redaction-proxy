@@ -35,8 +35,11 @@ func doctorCmd(args []string, out io.Writer, run launch.Runner) error {
 	}
 	cfg := launch.Config{Workspace: *ws, StateDir: *state}
 	home, _ := os.UserHomeDir()
-	cs := append([]launch.Check{launch.FolderCheck(cfg, home)},
-		launch.Preflight(context.Background(), cfg, deps(run, out), true)...)
+	d := deps(run, out)
+	if terminal(os.Stdin) { // a launch would ask; this doesn't
+		d.Secret = func(context.Context, string) (string, error) { return "", nil }
+	}
+	cs := append([]launch.Check{launch.FolderCheck(cfg, home)}, launch.Preflight(context.Background(), cfg, d, true)...)
 	if problems, _ := printChecks(out, cs, true); problems > 0 {
 		if problems == 1 {
 			return errors.New("one thing to fix")
