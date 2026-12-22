@@ -41,7 +41,10 @@ type Config struct {
 	Store  *store.Store
 	// Dial connects to a destination's real address; the gateway's
 	// DialDestination in the proxy.
-	Dial          func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	Dial func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	// DialVerified is Dial for a connection that dialTLS verifies: the
+	// gateway's DialVerified. Nil: Dial.
+	DialVerified  func(ctx context.Context, d gateway.Destination) (net.Conn, error)
 	UpstreamRoots *x509.CertPool // nil: the system roots
 	BodyLimit     int64          // largest request body accepted; default 64 MiB
 	BufferLimit   int            // text responses up to this size are redacted whole; default 8 MiB
@@ -93,6 +96,9 @@ func New(cfg Config) *Egress {
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if cfg.DialVerified == nil {
+		cfg.DialVerified = cfg.Dial
 	}
 	return &Egress{cfg: cfg}
 }
@@ -296,7 +302,7 @@ func (e *Egress) transport(d gateway.Destination, standin *store.Standin, clearH
 
 // dialTLS connects to d over TLS, verified, offering protos.
 func (e *Egress) dialTLS(ctx context.Context, d gateway.Destination, standin *store.Standin, protos ...string) (*tls.Conn, error) {
-	c, err := e.cfg.Dial(ctx, d)
+	c, err := e.cfg.DialVerified(ctx, d)
 	if err != nil {
 		return nil, err
 	}

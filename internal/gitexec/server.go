@@ -55,7 +55,10 @@ type Config struct {
 	// one.
 	Allowed func(host string, port uint16) bool                                   // the policy's allowlist
 	Dial    func(ctx context.Context, host string, port uint16) (net.Conn, error) // the gateway's connection to a real host
-	Roots   *x509.CertPool                                                        // for HTTPS remotes; nil: the system's
+	// DialVerified is Dial for an HTTPS remote, whose certificate is
+	// verified: the gateway's DialVerified. Nil: Dial.
+	DialVerified func(ctx context.Context, host string, port uint16) (net.Conn, error)
+	Roots        *x509.CertPool // for HTTPS remotes; nil: the system's
 	// Store has the credentials bound to a remote's host, and takes the
 	// approvals a push waits for.
 	Store      *store.Store

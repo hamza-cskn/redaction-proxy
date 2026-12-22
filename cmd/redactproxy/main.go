@@ -36,6 +36,7 @@ import (
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/gitexec"
 	"redactproxy/internal/launch"
+	"redactproxy/internal/netproxy"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/sshagent"
@@ -266,6 +267,8 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		debugVendor  = fs.Bool("debug-vendor", false, "log what the sandbox sends the vendor face: paths, header and body key names, the model, the credential's kind, and the start of a vendor's error answer, masked; no secret value (testing only)")
 		readyFile    = fs.String("ready-file", "", "file written once the proxy serves; the container's health check looks for it")
 		upstreamCA   = fs.String("upstream-ca-file", "", "PEM certificates trusted for allowlisted hosts besides the system roots (private CAs)")
+		networkProxy = fs.String("network-proxy-file", "", "the proxy the host's network has in front of the internet (JSON, internal/netproxy)")
+		networkCA    = fs.String("network-ca-file", "", "PEM certificates of the CAs of the host's network, trusted for every host besides the system roots")
 	)
 	hostListen := fs.String("host-listen", "", "address of the console and UI face, published on the host's loopback; empty disables it")
 	consoleFile := fs.String("console-token-file", "", "file holding the console's token (with -host-listen)")
@@ -399,6 +402,18 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			KnownHosts: *gitKnownHosts}
 	}
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	var networkRoots *x509.CertPool
+	if *networkCA != "" {
+		if networkRoots, err = readRoots("-network-ca-file", *networkCA); err != nil {
+			return app.Config{}, addrs{}, err
+		}
+		cfg.UpstreamRoots = networkRoots
+	}
+	if *networkProxy != "" {
+		if cfg.NetworkProxy, err = readNetworkProxy(*networkProxy, dialer.DialContext, networkRoots); err != nil {
+			return app.Config{}, addrs{}, err
+		}
+	}
 	if *gwListen != "" {
 		if cfg.Policy, err = readPolicy(*policyFile); err != nil {
 			return app.Config{}, addrs{}, err
@@ -418,20 +433,27 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		}
 		cfg.Unpack = unpackProcess(self).Each
 		if *upstreamCA != "" {
-			if cfg.UpstreamRoots, err = readRoots(*upstreamCA); err != nil {
+			if cfg.UpstreamRoots, err = readRoots("-upstream-ca-file", *upstreamCA, *networkCA); err != nil {
 				return app.Config{}, addrs{}, err
 			}
 		}
 	}
 	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, host: *hostListen, git: *gitListen, ready: *readyFile}
-	cfg.Client = &http.Client{Transport: &http.Transport{
+	tr := &http.Transport{
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
-		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Minute,
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
-	}}
+	}
+	// The model goes the way the sandbox's HTTPS goes, and trusts the
+	// network's CAs too, but not those of the user's own hosts and clusters.
+	verified := dialer.DialContext
+	if cfg.NetworkProxy != nil {
+		verified = cfg.NetworkProxy.DialContext
+	}
+	tr.DialTLSContext = netutil.DialTLS(verified, networkRoots, 15*time.Second, "h2", "http/1.1")
+	cfg.Client = &http.Client{Transport: tr}
 	return cfg, at, nil
 }
 
@@ -554,20 +576,40 @@ func defaultGateways(readFile func(string) ([]byte, error)) []netip.Addr {
 	return out
 }
 
-// readRoots returns the system roots plus the certificates in path.
-func readRoots(path string) (*x509.CertPool, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("-upstream-ca-file: %w", err)
-	}
+// readRoots returns the system roots plus the certificates in the files; an
+// empty name is no file. flag is the one the first comes from.
+func readRoots(flag string, files ...string) (*x509.CertPool, error) {
 	pool, err := x509.SystemCertPool()
 	if err != nil {
 		pool = x509.NewCertPool()
 	}
-	if !pool.AppendCertsFromPEM(b) {
-		return nil, errors.New("-upstream-ca-file holds no PEM certificate")
+	for _, f := range files {
+		if f == "" {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", flag, err)
+		}
+		if !pool.AppendCertsFromPEM(b) {
+			return nil, errors.New(flag + " holds no PEM certificate")
+		}
 	}
 	return pool, nil
+}
+
+// readNetworkProxy reads the settings the launcher found in the host's
+// environment.
+func readNetworkProxy(file string, dial netproxy.Dialer, roots *x509.CertPool) (*netproxy.Proxy, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("-network-proxy-file: %w", err)
+	}
+	var s netproxy.Settings
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, errors.New("-network-proxy-file is malformed") // it may hold a password
+	}
+	return netproxy.New(s, dial, roots)
 }
 
 // runCommand runs a tool with stdin (the firewall's iptables and ip commands).

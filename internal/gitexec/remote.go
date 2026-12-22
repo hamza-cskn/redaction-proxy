@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -28,6 +27,7 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
@@ -217,14 +217,21 @@ func (s *Server) startRemotes() {
 		s.cfg.Log.Error("git remotes are off", "err", err)
 		return
 	}
-	r.client = &http.Transport{
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+	through := func(dial dialFunc) func(context.Context, string, string) (net.Conn, error) {
+		return func(ctx context.Context, _, addr string) (net.Conn, error) {
 			host, port, _ := net.SplitHostPort(addr)
 			n, _ := strconv.ParseUint(port, 10, 16)
-			return s.dial(ctx, host, uint16(n))
-		},
-		TLSClientConfig: &tls.Config{RootCAs: s.cfg.Roots}, DisableCompression: true,
-		TLSHandshakeTimeout: 30 * time.Second, ResponseHeaderTimeout: 2 * time.Minute, IdleConnTimeout: time.Minute,
+			return s.dial(ctx, dial, host, uint16(n))
+		}
+	}
+	verified := s.cfg.DialVerified
+	if verified == nil {
+		verified = s.cfg.Dial
+	}
+	r.client = &http.Transport{
+		DialContext:        through(s.cfg.Dial),
+		DialTLSContext:     netutil.DialTLS(through(verified), s.cfg.Roots, 30*time.Second),
+		DisableCompression: true, ResponseHeaderTimeout: 2 * time.Minute, IdleConnTimeout: time.Minute,
 	}
 	r.pins, r.ok, r.sessions = map[string]*pin{s.cfg.WorkTree: own}, true, map[string]*session{}
 	go (&http.Server{Handler: http.HandlerFunc(s.forwardHTTP), ReadHeaderTimeout: 10 * time.Second}).Serve(r.http)
@@ -250,11 +257,13 @@ func (s *Server) Close() {
 
 var errNotAllowed = errors.New("the host is not in the policy's allowlist")
 
-func (s *Server) dial(ctx context.Context, host string, port uint16) (net.Conn, error) {
+type dialFunc = func(ctx context.Context, host string, port uint16) (net.Conn, error)
+
+func (s *Server) dial(ctx context.Context, dial dialFunc, host string, port uint16) (net.Conn, error) {
 	if !s.cfg.Allowed(host, port) {
 		return nil, errNotAllowed
 	}
-	return s.cfg.Dial(ctx, host, port)
+	return dial(ctx, host, port)
 }
 
 // open starts a session to targets: a repository's pinned remotes, and a
@@ -483,7 +492,7 @@ func (s *Server) forwardSSH(c net.Conn) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
 	defer cancel()
-	conn, err := s.dial(ctx, t.host, t.port)
+	conn, err := s.dial(ctx, s.cfg.Dial, t.host, t.port)
 	if err != nil {
 		if errors.Is(err, errNotAllowed) {
 			fail(se.note("%s is not in the policy's allowlist: the remote is not reached", addr))

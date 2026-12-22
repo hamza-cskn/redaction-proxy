@@ -53,6 +53,8 @@ type Project struct {
 	// (tests).
 	VendorUpstreams map[string]string
 	UpstreamCA      string // optional host path: private CAs of allowlisted hosts
+	// Network is the proxy of the host's network and its CAs.
+	Network hostNetwork
 	// SSHKeys are host paths of private keys for the ssh-agent socket
 	// (§3.3): the proxy signs with them, the sandbox sees the socket only.
 	SSHKeys []string
@@ -109,6 +111,7 @@ const (
 	UIPasswordEnv   = "REDACTPROXY_UI_PASSWORD"
 	ACPPasswordEnv  = "REDACTPROXY_ACP_PASSWORD"
 	SandboxPassEnv  = "REDACTPROXY_SANDBOX_PASSWORD"
+	NetworkProxyEnv = "REDACTPROXY_NETWORK_PROXY"
 )
 
 type compose struct {
@@ -296,7 +299,14 @@ func (p Project) Compose() ([]byte, error) {
 		proxy.Command = append(proxy.Command, "-upstream-ca-file="+upCAMount)
 		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.UpstreamCA, Target: upCAMount, ReadOnly: true})
 	}
-
+	if p.Network.Proxy != "" {
+		secrets["network_proxy"] = secret{Environment: NetworkProxyEnv}
+		proxy.Secrets = append(proxy.Secrets, secretRef{"network_proxy", "network_proxy"})
+		proxy.Command = append(proxy.Command, "-network-proxy-file=/run/secrets/network_proxy")
+	}
+	if p.Network.CA {
+		proxy.Command = append(proxy.Command, "-network-ca-file="+stateMount+"/"+networkCA)
+	}
 	for _, h := range p.KubeAPIHosts {
 		proxy.Command = append(proxy.Command, "-kube-api-host="+h)
 	}

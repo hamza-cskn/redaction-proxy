@@ -28,6 +28,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netproxy"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
@@ -73,6 +74,9 @@ type Config struct {
 	// the rules match the agent's traffic only (§3.1).
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Proxy is the proxy the host's network has in front of the internet;
+	// nil: none. Only DialVerified goes through it.
+	Proxy   *netproxy.Proxy
 	Inspect Inspector // nil: HTTP and TLS are refused (fail closed, N4)
 	// Postgres handles a Postgres connection, and must close it: one to a
 	// host the policy lets go uninspected, to log in for the sandbox, or,
@@ -495,8 +499,8 @@ func mysqlGreeting(r io.Reader) ([]byte, bool) {
 func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn, error) {
 	port := strconv.Itoa(int(d.Port))
 	if a, err := netip.ParseAddr(d.Host); err == nil {
-		if g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && g.never(a)) {
-			return nil, errors.New("gateway: refusing to dial a synthetic, local or link-local address")
+		if g.barred(a) {
+			return nil, errBarred
 		}
 		return g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
 	}
@@ -506,7 +510,7 @@ func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn,
 	}
 	var last error = errors.New("gateway: no address")
 	for _, a := range addrs {
-		if g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && g.never(a)) {
+		if g.barred(a) {
 			continue
 		}
 		c, err := g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
@@ -516,6 +520,37 @@ func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn,
 		last = err
 	}
 	return nil, last
+}
+
+// DialVerified is DialDestination for a caller that verifies the server's
+// certificate for d.Host before it sends anything. Where the host's network
+// has a proxy in front of the internet, the connection goes through that,
+// and the proxy looks the name up: the address isn't seen here, and can't
+// be judged. The certificate does it instead. Wherever a name is pointed to,
+// a server has to prove there that it is d.Host, which no metadata
+// endpoint, service on a loopback or Docker host can. Traffic without that
+// proof (HTTP in clear, raw TCP, TLS passed through) never goes this way.
+func (g *Gateway) DialVerified(ctx context.Context, d Destination) (net.Conn, error) {
+	if !g.cfg.Proxy.Covers(d.Host, d.Port) {
+		return g.DialDestination(ctx, d)
+	}
+	if a, err := netip.ParseAddr(d.Host); err == nil && g.barred(a) {
+		return nil, errBarred
+	}
+	c, err := g.cfg.Proxy.DialContext(ctx, "tcp", net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port))))
+	var refused netproxy.Refused
+	if errors.As(err, &refused) {
+		g.cfg.Log.Warn("upstream connection failed", "reason", err.Error(), "host_sha256", hashed(d.Host), "port", d.Port)
+		g.blocked(d, refused.Error(), refused.Hint())
+	}
+	return c, err
+}
+
+var errBarred = errors.New("gateway: refusing to dial a synthetic, local or link-local address")
+
+// barred reports whether the gateway refuses to dial a.
+func (g *Gateway) barred(a netip.Addr) bool {
+	return g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && g.never(a))
 }
 
 func (g *Gateway) never(a netip.Addr) bool {

@@ -1,0 +1,334 @@
+package launch
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"redactproxy/internal/ca"
+	"redactproxy/internal/netproxy"
+	"redactproxy/internal/testkit"
+)
+
+// company is a network with a CA of its own and a server that stands for the
+// model's, which shows a certificate of that CA, as behind a proxy that
+// opens every connection.
+type company struct {
+	ca    *ca.CA
+	model *httptest.Server
+	proxy *testkit.NetProxy
+	login string
+}
+
+func newCompany(t *testing.T) *company {
+	t.Helper()
+	own := caDirs
+	caDirs = nil // this computer's
+	t.Cleanup(func() { caDirs = own })
+	c := &company{login: "me:" + testkit.Entropy(14, 9)}
+	var err error
+	if c.ca, err = ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca.bin"), bytes.Repeat([]byte{3}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := c.ca.Leaf("api.anthropic.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.model = httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	c.model.TLS = &tls.Config{Certificates: []tls.Certificate{*leaf}}
+	c.model.StartTLS()
+	t.Cleanup(c.model.Close)
+	c.proxy = testkit.StartNetProxy(t, map[string]string{"api.anthropic.com": c.model.Listener.Addr().String()}, c.login)
+	return c
+}
+
+// env is an environment in this network.
+func (c *company) env(more ...string) func(string) string {
+	vars := map[string]string{"ANTHROPIC_API_KEY": "a-key", "HTTPS_PROXY": strings.Replace(c.proxy.URL, "http://", "http://"+c.login+"@", 1)}
+	for _, kv := range more {
+		k, v, _ := strings.Cut(kv, "=")
+		vars[k] = v
+	}
+	return func(k string) string { return vars[k] }
+}
+
+func readHost(t *testing.T, getenv func(string) string, try bool, state string) (*hostNetwork, string) {
+	t.Helper()
+	var log strings.Builder
+	nw, err := Deps{Log: &log, Getenv: getenv, TryModel: try}.hostNetwork(context.Background(), state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nw.close)
+	return nw, log.String()
+}
+
+// given are the CA certificates the proxy's container gets.
+func given(state string) string {
+	b, _ := os.ReadFile(filepath.Join(state, networkCA))
+	return string(b)
+}
+
+// Whatever file names a CA for this computer's programs, and whatever its
+// owner added to the system's, the proxy trusts too; of a file it takes the
+// certificates only.
+func TestHostCAs(t *testing.T) {
+	c, state, dir := newCompany(t), t.TempDir(), t.TempDir()
+	block, _ := pem.Decode(c.ca.CertPEM())
+	key := testkit.PrivateKey("RSA ", testkit.Entropy(64, 11))
+	write(t, dir+"/named.pem", "# the company's\n"+string(c.ca.CertPEM())+key+string(c.ca.CertPEM()))
+	write(t, dir+"/key.pem", key)
+	write(t, dir+"/system/more/company.crt", string(block.Bytes)) // DER
+	write(t, dir+"/system/README", "add them here\n")
+	for _, k := range []struct {
+		name string
+		env  string
+		dirs []string
+		want int // certificates
+		said string
+	}{
+		{name: "nothing"},
+		{name: "named", env: "NODE_EXTRA_CA_CERTS=" + dir + "/named.pem", want: 1},
+		{name: "added to the system's", dirs: []string{dir + "/system"}, want: 1},
+		{name: "both", env: "SSL_CERT_FILE=" + dir + "/named.pem", dirs: []string{"/missing", dir + "/system"}, want: 1},
+		{name: "a file without one", env: "CURL_CA_BUNDLE=" + dir + "/key.pem", said: "warning: CURL_CA_BUNDLE: " + dir + "/key.pem holds no certificate"},
+		{name: "no file", env: "REQUESTS_CA_BUNDLE=" + dir + "/missing", said: "warning: REQUESTS_CA_BUNDLE: open " + dir + "/missing"},
+	} {
+		caDirs = k.dirs
+		name, value, _ := strings.Cut(k.env, "=")
+		nw, said := readHost(t, func(v string) string {
+			if v == name {
+				return value
+			}
+			return ""
+		}, false, state)
+		got := given(state)
+		if n := strings.Count(got, "BEGIN CERTIFICATE"); n != k.want || nw.CA != (n > 0) || strings.Contains(got, "PRIVATE") || strings.Contains(got, "#") {
+			t.Errorf("%s: %d certificates, want %d (%v):\n%s", k.name, n, k.want, nw.CA, got)
+		}
+		if nw.Proxy != "" || !strings.HasPrefix(said, k.said) || k.said == "" && said != "" {
+			t.Errorf("%s: proxy %q, said %q", k.name, nw.Proxy, said)
+		}
+	}
+}
+
+// The network's proxy goes to the container with its password, which
+// nothing shows. One that listens on this computer only is reached through
+// a socket for as long as the launcher runs.
+func TestHostProxy(t *testing.T) {
+	c, state := newCompany(t), t.TempDir()
+	nw, said := readHost(t, c.env("NO_PROXY=corp.example"), false, state)
+	addr := c.proxy.Listener.Addr().String()
+	if !strings.Contains(said, addr) || strings.Contains(said, c.login) {
+		t.Errorf("said %q", said)
+	}
+	var s netproxy.Settings
+	if err := json.Unmarshal([]byte(nw.Proxy), &s); err != nil || s.NoProxy != "corp.example" || !strings.Contains(s.URL, c.login) || s.Socket != "/var/lib/redactproxy/network.sock" {
+		t.Fatalf("the container gets %+v, %v", s, err)
+	}
+	// As the container: it has the state directory at stateMount.
+	s.Socket = strings.Replace(s.Socket, stateMount, state, 1)
+	p, err := netproxy.New(s, (&net.Dialer{}).DialContext, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reach := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn, err := p.DialContext(ctx, "tcp", "api.anthropic.com:443")
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		roots := (&caList{}).pool()
+		roots.AppendCertsFromPEM(c.ca.CertPEM())
+		return tls.Client(conn, &tls.Config{ServerName: "api.anthropic.com", RootCAs: roots}).HandshakeContext(ctx)
+	}
+	if err := reach(); err != nil {
+		t.Errorf("through the socket: %v", err)
+	}
+	if fi, err := os.Stat(s.Socket); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("the socket: %v, %v", fi, err)
+	}
+	nw.close()
+	if err := reach(); err == nil {
+		t.Error("the socket is open after the launch")
+	}
+	// Left over by a launcher that was killed: made anew.
+	write(t, s.Socket, "")
+	readHost(t, c.env(), false, state)
+	if err := reach(); err != nil {
+		t.Errorf("after a launch that was cut off: %v", err)
+	}
+
+	nw, _ = readHost(t, c.env("HTTPS_PROXY=http://proxy.corp.example:3128"), false, state)
+	if want := `{"https_proxy":"http://proxy.corp.example:3128"}`; nw.Proxy != want || nw.relay != nil {
+		t.Errorf("a proxy elsewhere: %s, want %s", nw.Proxy, want)
+	}
+	_, err = Deps{Log: io.Discard, Getenv: c.env("HTTPS_PROXY=socks5://" + c.login + "@proxy.corp.example:1080")}.hostNetwork(context.Background(), state)
+	if err == nil || strings.Contains(err.Error(), c.login) {
+		t.Errorf("a proxy of another kind: %v", err)
+	}
+}
+
+// A network that stands between the user and the model is explained at the
+// start, each case with what helps.
+func TestTryModel(t *testing.T) {
+	c, state := newCompany(t), t.TempDir()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	write(t, ca, string(c.ca.CertPEM()))
+	gone, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone.Close()
+	for _, k := range []struct {
+		name string
+		env  []string
+		want []string // in the warning; none: no warning
+	}{
+		{"the CA is named", []string{"NODE_EXTRA_CA_CERTS=" + ca}, nil},
+		{"nobody names the CA", nil, []string{"api.anthropic.com", "opens the encrypted connection", "NODE_EXTRA_CA_CERTS=/path/to/that/file"}},
+		{"no password", []string{"HTTPS_PROXY=" + c.proxy.URL}, []string{"api.anthropic.com", "407", "NAME:PASSWORD"}},
+		{"no proxy there", []string{"HTTPS_PROXY=http://" + gone.Addr().String()}, []string{"can't be reached", "HTTPS_PROXY= redactproxy launch"}},
+		{"no key", []string{"ANTHROPIC_API_KEY="}, nil},
+	} {
+		_, said := readHost(t, c.env(k.env...), true, state)
+		_, warning, _ := strings.Cut(said, "warning: ")
+		for _, w := range k.want {
+			if !strings.Contains(warning, w) {
+				t.Errorf("%s: said %q, without %q", k.name, said, w)
+			}
+		}
+		if len(k.want) == 0 && warning != "" || strings.Contains(said, c.login) {
+			t.Errorf("%s: said %q", k.name, said)
+		}
+	}
+	asked := len(c.proxy.Asked())
+	if readHost(t, c.env(), false, state); len(c.proxy.Asked()) != asked {
+		t.Error("the model was tried though nobody wanted it")
+	}
+}
+
+// A CA this computer trusts, from a place the launcher doesn't read, is
+// found with the connection to the model. Go reads the system's CAs once in
+// a process, so the test runs itself again.
+func TestCAOfTheSystem(t *testing.T) {
+	if os.Getenv("REDACTPROXY_TEST_SYSTEM_CA") == "" {
+		c := newCompany(t)
+		ca := filepath.Join(t.TempDir(), "ca.pem")
+		write(t, ca, string(c.ca.CertPEM()))
+		cmd := exec.Command(os.Args[0], "-test.run=^TestCAOfTheSystem$", "-test.v")
+		cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+ca, "SSL_CERT_DIR=/missing", "REDACTPROXY_TEST_SYSTEM_CA="+c.env()("HTTPS_PROXY"))
+		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	caDirs = nil
+	state := t.TempDir()
+	getenv := func(k string) string {
+		return map[string]string{"ANTHROPIC_API_KEY": "a-key", "HTTPS_PROXY": os.Getenv("REDACTPROXY_TEST_SYSTEM_CA")}[k]
+	}
+	nw, said := readHost(t, getenv, true, state)
+	want, _ := os.ReadFile(os.Getenv("SSL_CERT_FILE"))
+	if strings.Contains(said, "warning") || !nw.CA || given(state) != string(want) {
+		t.Errorf("said %q; the container gets:\n%s", said, given(state))
+	}
+}
+
+// What a launch leaves on the disk has nothing of the proxy's password, and
+// the sandbox is told nothing of the network.
+func TestLaunchBehindAProxy(t *testing.T) {
+	c, state := newCompany(t), filepath.Join(t.TempDir(), "s")
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	write(t, ca, string(c.ca.CertPEM()))
+	docker, keys := &fakeDocker{}, &memKeys{}
+	var up []string
+	run := func(ctx context.Context, in io.Reader, env []string, name string, args ...string) ([]byte, error) {
+		if env != nil {
+			up = env
+		}
+		return docker.run(ctx, in, env, name, args...)
+	}
+	r, err := Launch(context.Background(), Config{Workspace: t.TempDir(), StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t"},
+		Deps{Run: run, Log: io.Discard, Getenv: c.env("NODE_EXTRA_CA_CERTS=" + ca), Keys: keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Services map[string]struct {
+			Command     []string
+			Environment map[string]string
+			Secrets     []struct{ Source string }
+		}
+		Secrets map[string]struct{ Environment string }
+	}
+	b, err := os.ReadFile(r.ComposeFile)
+	if err == nil {
+		err = json.Unmarshal(b, &file)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := strings.Join(file.Services["proxy"].Command, " ")
+	for _, flag := range []string{"-network-proxy-file=/run/secrets/network_proxy", "-network-ca-file=/var/lib/redactproxy/network-ca.pem"} {
+		if !strings.Contains(proxy, flag) {
+			t.Errorf("the proxy is started without %s: %s", flag, proxy)
+		}
+	}
+	name := file.Secrets["network_proxy"].Environment
+	if got := strings.Join(up, "\n"); name == "" || !strings.Contains(got, name+`={"https_proxy":"http://`+c.login) {
+		t.Errorf("Docker isn't given %q", name)
+	}
+	grepState(t, state, c.login, strings.Split(c.login, ":")[1])
+	sandbox, _ := json.Marshal(file.Services["sandbox"])
+	for _, s := range []string{"network", c.proxy.Listener.Addr().String(), "HTTPS_PROXY"} {
+		if bytes.Contains(sandbox, []byte(s)) {
+			t.Errorf("the sandbox's service has %q", s)
+		}
+	}
+	socket := filepath.Join(state, networkSocket)
+	if _, err := os.Stat(socket); err != nil {
+		t.Errorf("no way to the proxy: %v", err)
+	}
+	r.Down()
+	if _, err := os.Stat(socket); err == nil {
+		t.Error("the way to the proxy is still open after the sandbox")
+	}
+
+	// A launch that fails leaves none open either.
+	fail := func(ctx context.Context, in io.Reader, env []string, name string, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), " up ") {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return docker.run(ctx, in, env, name, args...)
+	}
+	if _, err := Launch(context.Background(), Config{Workspace: t.TempDir(), StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t"},
+		Deps{Run: fail, Log: io.Discard, Getenv: c.env(), Keys: keys}); err == nil {
+		t.Fatal("a launch without containers succeeded")
+	}
+	if _, err := os.Stat(socket); err == nil {
+		t.Error("the way to the proxy is still open after a launch that failed")
+	}
+	// In a network without a proxy the same project has none.
+	if r, err = Launch(context.Background(), Config{Workspace: t.TempDir(), StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t"},
+		Deps{Run: run, Log: io.Discard, Getenv: func(string) string { return "" }, Keys: keys}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ = os.ReadFile(r.ComposeFile); bytes.Contains(b, []byte("network_proxy")) || bytes.Contains(b, []byte("-network-ca-file")) || given(state) != "" {
+		t.Error("the next launch still has the other network's proxy or CA")
+	}
+}

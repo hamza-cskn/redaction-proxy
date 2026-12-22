@@ -105,7 +105,7 @@ func launchCmd(args []string) error {
 	// without its console.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	d := launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv, Kubectl: kubectl}
+	d := launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv, Kubectl: kubectl, TryModel: true}
 	if home, err := os.UserHomeDir(); err == nil {
 		d.Home = home
 		d.Keys = launch.HostKeystore(runtime.GOOS, launch.Exec, filepath.Join(home, ".redactproxy"))
