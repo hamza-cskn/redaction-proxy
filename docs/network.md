@@ -29,6 +29,12 @@ The code is in `internal/firewall` (rules and routes), `internal/launch`
 - **`default`** is an ordinary Compose network. Only the proxy is on it, and
   the proxy's own connections leave through it.
 
+OpenCode's TUI, which runs in a container of its own
+([opencode.md](opencode.md#opencodes-window)), reaches the proxy on a third
+one, `<project>-tui`: macvlan and internal like `sandbox`, with the TUIs and the
+proxy on it. The proxy joins it once its rules stand, and they treat it as they
+treat `default`: the UI face's port, and nothing else. The sandbox is not on it.
+
 `sandbox` is a macvlan network, not a bridge. On an internal bridge network
 the host drops packets for addresses outside the network's subnet before
 they reach the proxy, so only the proxy's own address would be reachable.
@@ -68,8 +74,8 @@ The sandbox reaches the proxy's own endpoints at `192.0.2.1`:
 | DNS sinkhole | `192.0.2.1:53` | `/etc/resolv.conf` |
 
 The host-facing port (UI face and console) is published on
-`127.0.0.1` only. A filter rule accepts it on the proxy's other network
-and nowhere else; from the sandbox it is not reachable.
+`127.0.0.1` only. A filter rule accepts it on every network of the proxy but
+the sandbox's; from the sandbox it is not reachable.
 
 No interface has this address. It is from a range reserved for
 documentation (192.0.2.0/24, RFC 5737), so no real host has it either. It

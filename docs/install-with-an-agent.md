@@ -20,70 +20,55 @@ whole setup:
 
 ```bash
 docker info --format '{{.ServerVersion}}'
-docker compose version
-go version
-opencode --version
 ```
 
-- **Docker** must answer. If it doesn't, Docker isn't running: ask the user
-  to start Docker Desktop, or the Docker service on Linux.
-- **Go** must be 1.26 or later.
-- **OpenCode** must be 2.2.7. If it is missing or another version, tell the
-  user. The sandbox runs 2.2.7, and another version on the host gets
-  refused requests. The user may skip OpenCode if they want Claude Code
-  from an editor instead (step 5).
+**Docker** must answer. If it doesn't, it isn't running: ask the user to start
+Docker Desktop, or the Docker service on Linux. Nothing else is needed: the
+sandbox and OpenCode come with redaction proxy.
 
-## 2. Build
-
-In the root of this repository:
+## 2. Install
 
 ```bash
-make images build
+curl -fsSL https://github.com/hamza-cskn/redaction-proxy/releases/latest/download/install.sh | sh
 ```
 
-It downloads and builds about 2.5 GB and takes several minutes. Run it in the
-background if you can, and tell the user it is running.
+It puts one program into a folder of the user's, without root, after comparing
+it with the checksum the script holds. If that folder isn't on the PATH, it says
+what to add. Ask the user before you touch their shell profile.
 
-**Check:** `bin/redactproxy help` prints the usage and exits with 0.
-
-## 3. Put it on the PATH
-
-Ask the user before you touch their shell profile. Either of these works:
+If the address answers 404, there is no release yet. Then build it in the root
+of this repository, with Go 1.26 or later:
 
 ```bash
-export PATH="$PWD/bin:$PATH"                          # this shell only
-ln -s "$PWD/bin/redactproxy" /usr/local/bin/redactproxy  # for good
+make build
+export PATH="$PWD/bin:$PATH"                             # this shell only
+ln -s "$PWD/bin/redactproxy" /usr/local/bin/redactproxy  # or for good
 ```
 
-**Check:** `command -v redactproxy` prints a path.
+**Check:** `redactproxy version` prints a version.
 
-## 4. Check the model key, without reading it
+## 3. Look at the computer
 
-The user needs an API key for a model in the environment of the terminal
-where they will start the proxy. Check only whether one is set:
+In the user's project:
 
 ```bash
-for v in ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY; do
-  [ -n "$(printenv $v)" ] && echo "$v is set"
-done
+redactproxy doctor
 ```
 
-If none is set, tell the user to export one in their own terminal. Your
-shell's environment may differ from theirs, so a missing key here is no
-proof. Just mention it.
+It changes nothing. Each problem has a line with `fix:`. Show the user those
+lines; don't run one with `sudo` yourself.
 
-## 5. Optional: Claude Code from an editor
+**Check:** only `model key` may be left. Your shell's environment may differ
+from the user's, and if theirs has no key either, redaction proxy asks them for
+it. Don't look for the key yourself.
+
+## 4. Optional: Claude Code from an editor
 
 Only if the user wants Claude Code in an editor that speaks ACP, such as Zed,
-instead of OpenCode:
+instead of OpenCode: the first start with `-agent claude` builds another 3 GB.
+How it is set up is in [acp.md](acp.md).
 
-```bash
-make image-claude
-```
-
-This builds another 3.2 GB. The rest is in [acp.md](acp.md).
-
-## 6. Optional: see what it will hide
+## 5. Optional: see what it will hide
 
 In the user's project, this counts the secrets the proxy would find. It never
 prints them:
@@ -99,40 +84,38 @@ If the project uses a database, the database needs a policy file before the
 first login. Tell the user which section of [opencode.md](opencode.md)
 applies (Postgres, MySQL or Redis). Write the file only if they ask you to.
 
-## 7. Hand over
+## 6. Hand over
 
-**Don't run `redactproxy launch` yourself.** It stays in the foreground as the
-proxy's console. Whether the sandbox gets the user's home credential files
-(`-home-credentials`) is the user's decision, not yours.
+**Don't start the sandbox yourself.** It stays in the foreground as the
+proxy's console, and what it asks is the user's to answer: the model's key,
+whether a folder that is hardly a project is taken, whether the sandbox gets
+the user's home credential files (`-home-credentials`).
 
-Give the user these commands to run in their own terminals.
-
-**Terminal 1, in their project:**
-
-```bash
-redactproxy launch
-```
-
-Add `-agent claude` for the editor path.
-
-**Terminal 2, for OpenCode, in the same project:**
+Give the user these commands to run in their own terminal:
 
 ```bash
-redactproxy tui
+cd /path/to/their/project
+redactproxy
 ```
 
-Then tell them three things:
+For the editor path the second line is `redactproxy launch -agent claude`.
 
-- **Keep terminal 1 open.** It is where the proxy asks for decisions.
-- **A blocked site** shows up there with the `allow` command to type.
-- **Ctrl-C there stops everything.** `redactproxy reset -workspace .` removes
-  the project's sandbox and its state.
+Then tell them four things:
+
+- **The first start takes some minutes:** it builds the sandbox, about 2.5 GB.
+- **OpenCode opens in a second window.** Where it can't, the first one prints
+  the command to type.
+- **Keep the first window open.** It is where the proxy asks for decisions. A
+  blocked site shows up there with the `allow` command to type.
+- **Ctrl-C there stops everything.** `redactproxy reset`, in the project's
+  folder, removes the project's sandbox and its state.
 
 ## When something goes wrong
 
+Each failure comes with its cause and a line with `fix:`, and names the file
+with everything Docker and the proxy said. Beyond that:
+
 | What you see | What to do |
 |---|---|
-| `launch` can't find an image | Step 2 didn't finish: run `make images` again. |
-| Port 7100 is in use | Tell the user to pass `-port` with a free port. |
-| A warning about OpenCode's version | Step 1: OpenCode on the host must be 2.2.7. |
+| `make build` stops at the Go version | It must be 1.26 or later. |
 | `self-test failed` | Send the user the failing check's line. Don't change the policy to make it pass. |

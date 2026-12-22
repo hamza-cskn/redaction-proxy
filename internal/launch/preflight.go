@@ -179,7 +179,7 @@ func (cfg Config) withDocker(ctx context.Context, d Deps, info dockerInfo, full 
 	switch {
 	case !there && own == nil && proxy == CheckoutProxyImage:
 		images.Problem = "the proxy's image is not made, and this build of redactproxy can't make it"
-		images.Fix = "in the redaction-proxy checkout: make images (or install a release)"
+		images.Fix = "in the redaction-proxy checkout: make build (or install a release)"
 	case !there && own == nil:
 		images.Problem, images.Fix = "there is no image "+clean(proxy)+" on this computer", "leave -proxy-image out, or name one that is there"
 	case first:

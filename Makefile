@@ -1,9 +1,15 @@
 .PHONY: build test test-linux e2e images image-claude live-k8s live-pkg live-misc live-git live-setup live-aws live-pg live-redis live-mysql live-clean
 
-# Without cgo: the launcher makes the proxy's image of itself, and Alpine has
-# another C library.
+# The launcher makes the proxy's image of itself. So without cgo, since Alpine
+# has another C library, and on another system than Linux it carries the
+# program for Linux (internal/linuxbuild).
 build:
+ifneq ($(shell go env GOOS),linux)
+	GOOS=linux CGO_ENABLED=0 go build -o internal/linuxbuild/redactproxy-linux ./cmd/redactproxy
+	CGO_ENABLED=0 go build -tags release -o bin/redactproxy ./cmd/redactproxy
+else
 	CGO_ENABLED=0 go build -o bin/redactproxy ./cmd/redactproxy
+endif
 
 test:
 	go test ./...
@@ -27,7 +33,8 @@ PROXY_IMAGE ?= redactproxy-proxy:latest
 e2e: images
 	REDACTPROXY_E2E=1 REDACTPROXY_E2E_PROXY_IMAGE=$(PROXY_IMAGE) go test -count=1 -timeout 30m -run TestEndToEnd -v ./internal/launch/
 
-# The images "redactproxy launch" uses by default.
+# The images beforehand, for the end-to-end test and the live harnesses.
+# "redactproxy launch" makes what it misses of them by itself.
 images:
 	docker build -t $(PROXY_IMAGE) .
 	docker build -t redactproxy-opencode-base:2.2.7 -f deploy/opencode.Dockerfile deploy

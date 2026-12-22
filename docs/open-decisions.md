@@ -200,7 +200,7 @@ Onaylanan satır yukarıdaki listeye geçer, geri alınanınki silinir.
 
 **Seçenekler:**
 - **A. İmajları bir registry'de yayınlamak** (imzalı, digest ile pinli). Artısı: `launch` tek komut. Eksisi: yayın ve güncelleme sorumluluğu; içindeki OpenCode ve Claude Code'un yeniden dağıtım şartları; kullanıcı derlemediği bir proxy'ye secret emanet ediyor.
-- **B. Yalnızca launcher binary'sini yayınlamak, imajları ilk açılışta yerelde derletmek.** Artısı: imaj dağıtımı yok. Eksisi: ilk açılış uzun, build ağa çıkıyor.
+- **B. Yalnızca launcher binary'sini yayınlamak, imajları ilk açılışta yerelde derletmek.** Artısı: imaj dağıtımı yok. Eksisi: ilk açılış uzun, build ağa çıkıyor. **İmaj kısmı yapıldı:** `launch` eksik imajları kendi içindeki dosyalardan derliyor, `make images` gerekmiyor (`docs/opencode.md`, "Running it"). Binary'yi yayınlamak karar bekliyor.
 - **C. Olduğu gibi kalsın.** Kaynak koddan kurulum.
 
 ---
