@@ -1,0 +1,136 @@
+A program checks the form of a key before it uses it: 64 hex digits, 32
+characters, a hash that begins with $2b$. The value has to be hidden, and
+what stands in its place has to have the same form, or the program stops.
+
+=== a key of so many hex digits
+gap: wrong, a marker is none
+-- outline/outline: .env --
+SECRET_KEY=<%= hex 64, valid %>
+-- pglombardo/PasswordPusher: config/initializers/lockbox.rb --
+#   export PWPUSH_MASTER_KEY=<%= hex 64, valid %>
+  "<%= hex 64, valid %>"
+-- rust-lang/crates.io: .env --
+export TOKEN_ENCRYPTION_KEY=<%= hex 64, valid %>
+-- lobsters/lobsters: .github/workflows/check/master.key --
+<%= hex 32, valid %>
+
+=== a key of exactly 32 characters, or of 40
+gap: wrong, a marker has more
+-- techschool/simplebank: app.env --
+TOKEN_SYMMETRIC_KEY=<%= chars 32, valid %>
+-- python-discord/site: manage.py --
+    "DEFAULT_BOT_API_KEY": "<%= chars 40, valid %>",
+
+=== a key of 64 characters or more
+gap: wrong, a marker has less
+-- elixirschool/school_house: config/config.exs --
+  secret_key_base: "<%= chars 64, valid %>",
+-- hexpm/hexpm: config/dev.exs --
+  secret_key_base: "<%= chars 64, valid %>",
+-- mindwendel/mindwendel: .env.default --
+DOCKER_COMPOSE_APP_SECRET_KEY_BASE=<%= chars 64, valid %>
+
+=== a key in base64
+gap: wrong, a marker is none
+-- alexey-lapin/realworld-backend-micronaut: service/src/main/resources/application.yml --
+          signatures:
+            secret:
+              generator:
+                secret: <%= base64 36, valid %>
+                base64: true
+-- plausible/analytics: config/.env.dev --
+TOTP_VAULT_KEY=<%= base64 32, valid %>
+
+=== the token of a Telegram bot
+gap: wrong, aiogram takes digits, a colon and text only
+-- MasterGroosha/telegram-casino-bot: settings.example.toml --
+token = "<%= bot token, valid %>"
+
+=== a password with a capital letter
+gap: wrong, a marker has none, and the program's rule for passwords wants one
+-- NimblePros/eShopOnWeb: src/ApplicationCore/AuthorizationConstants.cs --
+    public const string DEFAULT_PASSWORD = "<%= password, valid %>";
+-- igorbenav/FastAPI-boilerplate: backend/.env --
+ADMIN_PASSWORD=<%= password, valid %>
+-- jasontaylordev/CleanArchitecture: src/Infrastructure/Data/ApplicationDbContextInitialiser.cs --
+            await _userManager.CreateAsync(administrator, "<%= password, valid %>");
+-- jasontaylordev/CleanArchitecture: src/Web/Web-webapi.http --
+@Password=<%= password, valid %>
+
+=== a comment in the place of a key is none
+-- mirego/elixir-boilerplate: .env.dev --
+SECRET_KEY_BASE= # Generate secret with `mix phx.gen.secret`
+
+=== an RSA key in a file of its own
+-- golang-jwt/jwt: test/sample_key --
+<%= RSA key, valid %>
+
+=== an RSA key in one line of a .env
+gap: wrong, only one in lines has a stand-in that works
+-- NarHakobyan/awesome-nest-boilerplate: .env --
+JWT_PRIVATE_KEY=<%= RSA key in one line, valid %>
+DB_TYPE=postgres
+-- insistence/RuoYi-Vue3-FastAPI: ruoyi-fastapi-backend/.env.dev --
+TRANSPORT_CRYPTO_PRIVATE_KEY = '<%= RSA key in one line, valid %>'
+
+=== an RSA key in quotes, over several lines of a .env
+gap: wrong, its opening quote goes with it, and the closing one stays
+-- made up: .env --
+JWT_PRIVATE_KEY="<%= RSA key, valid %>"
+DB_TYPE=postgres
+
+=== a key in the indented lines of a string
+gap: wrong, it becomes a marker
+-- hexpm/hexpm: config/dev.exs --
+config :hexpm,
+  jwt_signing_key:
+    {Hexpm.JWT.SigningKey.Local,
+     """
+     <%= EC key indented by 5, valid %>
+     """},
+  docs_url: "http://localhost:4002"
+
+=== a DSA key
+gap: wrong, a marker is none
+-- auth0/node-jsonwebtoken: test/dsa-private.pem --
+<%= DSA key, valid %>
+
+=== an RSA-PSS key
+gap: wrong, a marker is none
+-- auth0/node-jsonwebtoken: test/rsa-pss-private.pem --
+<%= RSA-PSS key, valid %>
+
+=== an Ed25519 key
+gap: wrong, its stand-in is an RSA key
+-- golang-jwt/jwt: test/ed25519-private.pem --
+<%= Ed25519 key, valid %>
+
+=== an EC key
+gap: wrong, its stand-in is an RSA key
+-- hexpm/hexpm: test/fixtures/registry_signing_key.pem --
+<%= EC key, valid %>
+
+=== a PGP key
+gap: wrong, gpg finds no key in a marker
+-- getsops/sops: pgp/sops_functional_tests_key.asc --
+<%= PGP key, valid %>
+
+=== a public key
+gap: wrong, it is a marker, and no secret
+-- golang-jwt/jwt: test/sample_key.pub --
+<%= public key %>
+
+=== the hash of a password
+gap: wrong, a marker is none, and nobody can log in
+-- authelia/authelia: examples/compose/lite/authelia/users_database.yml --
+    password: '<%= argon2 hash, valid %>'  # yamllint disable-line rule:line-length
+-- go-admin-team/go-admin: config/db.sql --
+INSERT INTO sys_user VALUES (1, 'admin', '<%= bcrypt hash, valid %>', 'Jo Doe', '', 1, '', '', '1', 'admin@example.com', 1, 1, '', '2', 1, 1, '2021-05-13 19:56:37.914', '2021-05-13 19:56:40.205', NULL);
+-- jhipster/jhipster-sample-app: src/main/resources/config/liquibase/data/user.csv --
+1;admin;<%= bcrypt hash, valid %>;Administrator;Administrator;admin@localhost;;true;en;system;system
+-- notiz-dev/nestjs-prisma-starter: prisma/seed.ts --
+      password: '<%= bcrypt hash, valid %>', // secret42
+-- wagtail/bakerydemo: bakerydemo/base/fixtures/bakerydemo.json --
+      "password": "<%= django hash, valid %>",
+-- fastapi-practices/fastapi_best_architecture: backend/sql/postgresql/init_test_data.sql --
+(1, gen_random_uuid(), 'admin', '用户88888', '<%= bcrypt hash, valid %>', decode('<%= salt of the bcrypt hash in hex, valid %>', 'hex'), 'admin@example.com', 1, true, true, true, null, null, now(), now(), now(), 1, now(), null),

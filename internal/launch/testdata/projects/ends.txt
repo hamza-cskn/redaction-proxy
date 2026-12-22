@@ -1,0 +1,42 @@
+Where a secret ends, the program goes on: with a brace, a quote, a blank. If
+the end is not seen, that sign goes with the secret, in every file that has
+the same text, and the program no longer parses.
+
+=== the brace behind a variable is no part of a value
+-- Aider-AI/aider: aider/onboarding.py --
+            headers={"Authorization": f"Bearer {api_key}"},
+-- Aider-AI/aider: scripts/homepage.py (source) --
+    headers = {"X-API-Key": api_key}
+-- graphile/starter: scripts/setup_db.js --
+      `CREATE ROLE ${DATABASE_OWNER} WITH LOGIN PASSWORD '${DATABASE_OWNER_PASSWORD}' SUPERUSER;`
+-- graphile/starter: docker/README.md (source) --
+$ psql "postgres://$DATABASE_OWNER:$DATABASE_OWNER_PASSWORD@localhost:6543/$DATABASE_NAME"
+
+=== a quote behind a backslash does not end a text
+-- composer/packagist: src/Util/LoggingHttpDownloader.php --
+<?php
+            $this->usesPackagistToken ? 'the Packagist token' : 'a maintainer\'s token',
+-- firefly-iii/firefly-iii: resources/lang/en_US/firefly.php --
+<?php
+    'profile_oauth_clients_external_auth'                 => 'Please note that if you\'re using an external authentication provider like Authelia, OAuth Clients will not work. You can use Personal Access Tokens only.',
+
+=== the quote behind a password is no part of it
+-- ether/etherpad-lite: admin/src/pages/LoginScreen.tsx --
+            })} className="login-textinput" type={passwordVisible?"text":"password"} placeholder={t('admin_login.password')}/>
+-- ether/etherpad-lite: .github/workflows/docker.yml (source) --
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -ppassword"
+
+=== the backquote behind a key stays
+-- gitleaks/gitleaks: cmd/generate/config/rules/aws.go --
+		`aws_access_key: <%= aws key %>`, // Placeholder
+
+=== the backquote before a cookie stays
+-- probot/probot: src/apps/setup.ts --
+              "set-cookie": `probot_setup_token=${setupToken}; Path=/probot; HttpOnly; SameSite=Strict`,
+-- probot/probot: test/apps/setup.test.ts --
+            cookie: `probot_setup_token=${SETUP_TOKEN}`,
+
+=== a sentence of a translation is no password
+gap: false positive, only the blank that YAML needs behind the colon stays
+-- chatwoot/chatwoot: config/locales/ko.yml --
+    reset_password: 비밀번호 재설정 요청이 성공적으로 처리되었습니다. 해당 이메일이 존재하는 경우 안내 이메일이 발송됩니다.

@@ -1,0 +1,433 @@
+What code says next to a secret's name is code: a type, a variable, a call.
+And a name that ends in .local or .internal is no host of the network. A
+program with a marker in such a place does not build or start. Where the
+secrets of a program do stand, in its strings, they are hidden: secrets.txt.
+
+=== a name ending in Local or Internal is no host, in Go
+-- amitshekhariitbhu/go-backend-clean-architecture: mongo/mongo.go --
+	time.Local = time.UTC
+-- authelia/authelia: internal/storage/sql_provider.go --
+	case config.Storage.Local != nil:
+-- charmbracelet/crush: internal/config/timestamps.go --
+	t, now = t.Local(), now.Local()
+-- go-admin-team/go-admin: app/other/apis/sys_server_monitor.go --
+	t1, err1 := time.ParseInLocation("2006-01-02 15:04:05", startTime, time.Local)
+-- learning-cloud-native-go/myapp: cmd/app/main.go --
+	time.Local = loc
+-- mikefarah/yq: pkg/yqlib/decoder_xml.go --
+			var label = se.Name.Local
+-- miniflux/v2: internal/timezone/timezone.go --
+		loc = time.Local
+-- techschool/simplebank: gapi/rpc_create_user.go --
+		return nil, status.Errorf(codes.Internal, "failed to hash password: %s", err)
+-- go-gitea/gitea: cmd/web.go --
+	if setting.DefaultUILocation != time.Local {
+		log.Info("Default UI Location is %v", setting.DefaultUILocation.String())
+	}
+-- go-task/task: help.go --
+		if (allTasks || task.Desc != "") && !task.Internal {
+			taskNames = append(taskNames, strings.TrimRight(task.Task, ":"))
+		}
+
+=== a name ending in local or INTERNAL is no host, in Python
+-- HackSoftware/Django-Styleguide-Example: config/settings/email_sending.py --
+if EMAIL_SENDING_STRATEGY == EmailSendingStrategy.LOCAL:
+-- alltheplaces/alltheplaces: locations/spiders/kaiser_permanente_us.py --
+    "Adult Primary Care (Internal Medicine)": HealthcareSpecialities.INTERNAL,
+-- fastapi-practices/fastapi_best_architecture: backend/utils/async_helper.py --
+_runner_context = threading.local()
+-- igorbenav/FastAPI-boilerplate: backend/src/infrastructure/config/base.py --
+SCHEMA_BUILT_ON_STARTUP = (EnvironmentOption.LOCAL, EnvironmentOption.DEVELOPMENT)
+-- netbox-community/netbox: netbox/netbox/config/__init__.py --
+_thread_locals = threading.local()
+-- psycopg/psycopg: psycopg/psycopg/pq/pq_ctypes.py --
+_blocking = threading.local()
+-- searxng/searxng: searx/network/__init__.py --
+THREADLOCAL = threading.local()
+-- sqlfluff/sqlfluff: src/sqlfluff/core/rules/crawlers.py --
+_last_index = threading.local()
+
+=== a module whose path ends in local or internal is no host, in Python
+-- paperless-ngx/paperless-ngx: src/paperless/views.py --
+from allauth.mfa.totp.internal import auth as totp_auth
+-- pdm-project/pdm: src/pdm/environments/__init__.py --
+from pdm.environments.local import PythonLocalEnvironment
+
+=== the question local? is no host, in Ruby
+-- TheOdinProject/theodinproject: lib/tasks/spec.rake --
+if Rails.env.local?
+-- chatwoot/chatwoot: config/initializers/secret_key_base.rb --
+SecretKeyBaseValidator.warn_if_placeholder(Rails.application.secret_key_base) unless Rails.env.local?
+-- lobsters/lobsters: lib/tasks/build.rake --
+return unless Rails.env.local?
+-- mastodon/mastodon: config/application.rb --
+    config.middleware.use Mastodon::Middleware::PublicFileServer if Rails.env.local? || ENV['RAILS_SERVE_STATIC_FILES'] == 'true'
+-- mastodon/mastodon: app/models/keypair.rb --
+  validates :uri, absence: true, if: -> { account.local? }
+
+=== a name ending in Local or Internal is no host, in C#
+-- Kareadita/Kavita: Kavita.Services/TaskScheduler.cs --
+        TimeZone = TimeZoneInfo.Local
+-- bchavez/Bogus: Source/Bogus/Bson/Bson.cs --
+      if( dt.Kind == DateTimeKind.Local )
+-- fullstackhero/dotnet-starter-kit: src/BuildingBlocks/Caching/ObservableHybridCache.cs --
+            ActivityKind.Internal);
+-- jellyfin/jellyfin: MediaBrowser.Providers/Plugins/Tmdb/TV/TmdbEpisodeProvider.cs --
+                    ? DateTime.SpecifyKind(episodeResult.AirDate.Value, DateTimeKind.Local).ToUniversalTime()
+-- neozhu/CleanArchitectureWithBlazorServer: src/Application/Common/Interfaces/IValidationService.cs --
+using FluentValidation.Internal;
+
+=== a name ending in INTERNAL is no host, in Java
+-- Stirling-Tools/Stirling-PDF: app/proprietary/src/main/java/stirling/software/proprietary/failure/FailureKind.java --
+            FailureStage.INTERNAL,
+-- odrotbohm/spring-restbucks: server/src/test/java/de/odrotbohm/restbucks/ModularityTests.java --
+				interfaces.put(NamedInterfaceNode.INTERNAL,
+						NamedInterfaceNode.getClasses(module.getInternalTypes().stream()));
+
+=== a field named local or internal is no host, in Rust
+-- atuinsh/atuin: crates/atuin-client/src/record/sync/mod.rs --
+            .map(|diff| match (diff.local, diff.remote) {
+                (Some(local), Some(remote)) => Ok(local.cmp(&remote)),
+            })
+-- rust-lang/crates.io: src/openapi.rs --
+    let cache = match params.internal {
+        None => &PUBLIC_BYTES,
+        Some(_) => &FULL_BYTES,
+    };
+
+=== a name ending in local or INTERNAL is no host, in TypeScript
+-- brocoders/nestjs-boilerplate: src/files/files.module.ts --
+  (fileConfig() as FileConfig).driver === FileDriver.LOCAL
+-- danny-avila/LibreChat: packages/data-provider/src/config.ts --
+  fileStrategy: fileStorageSchema.default(FileSources.local),
+-- socketio/socket.io-redis-adapter: lib/index.ts --
+    const onlyLocal = opts && opts.flags && opts.flags.local;
+-- taskforcesh/bullmq: src/classes/worker.ts --
+      SpanKind.INTERNAL,
+
+=== a module whose name ends in Local or Internal is no host, in Elixir
+-- hexpm/hexpm: config/config.exs --
+  repo_bucket: {Hexpm.Store.Local, "repo_bucket"},
+-- plausible/analytics: lib/plausible_web/router.ex --
+    scope "/:domain/segments", PlausibleWeb.Api.Internal,
+-- thechangelog/changelog.com: config/config.exs --
+config :changelog, Changelog.Mailer, adapter: Swoosh.Adapters.Local
+
+=== a name taken for a host is not replaced inside longer names
+-- mastodon/mastodon: app/helpers/languages_helper.rb --
+  private_class_method def self.locale_name_for_sorting(locale)
+-- mastodon/mastodon: app/models/status.rb (source) --
+    self.local = account.local?
+-- ether/etherpad-lite: admin/src/pages/HomePage.tsx --
+    () => [...installedPlugins].sort((a, b) => a.name.localeCompare(b.name)),
+-- ether/etherpad-lite: src/static/vendor/scalar/standalone.js (source) --
+e<%= nothing %>.local
+
+=== a value behind a secret's name is no secret, in Go
+-- flipped-aurora/gin-vue-admin: server/plugin/email/main.go --
+	global.GlobalConfig.IsLoginAuth = IsLoginAuth
+-- getsops/sops: age/encrypted_keys.go --
+			IncorrectPassphrase: IncorrectPassphrase,
+-- miniflux/v2: internal/ui/webauthn.go --
+		resolvedCredential = credential
+-- authelia/authelia: internal/handlers/util.go --
+	for _, password := range passwords {
+		if len(password) > passwordMaxLength {
+			return fmt.Errorf("password exceeds the maximum length of %d bytes", passwordMaxLength)
+		}
+	}
+-- charmbracelet/crush: internal/config/config.go --
+var defaultContextPaths = []string{
+	".github/copilot-instructions.md",
+	".cursorrules",
+}
+-- charmbracelet/crush: internal/log/http_test.go --
+	headers := http.Header{
+		"X-API-Key":     []string{"api-key-123"},
+	}
+-- jesseduffield/lazygit: vendor/github.com/stefanhaller/tcell/v3/vt/key.go --
+	KeyRight        = Key(0x4f)
+-- jesseduffield/lazygit: vendor/golang.org/x/sys/unix/zerrors_linux.go --
+	SMART_LCYL_PASS                             = 0x4f
+
+=== a field that a template of a .env names is no secret, in Go
+-- authelia/authelia: internal/server/template.go --
+	ResetPasswordCustomURL string
+-- authelia/authelia: web/.env.production (source) --
+VITE_RESET_PASSWORD_CUSTOM_URL={{ .ResetPasswordCustomURL | html }}
+
+=== a string with a secret's name before code teaches no code, in Go
+-- charmbracelet/crush: internal/pinentry/gpg.go --
+	key := scopedCacheKey(scope, credentialRequest(st, 1, nil, opts.Args).cacheKey())
+-- charmbracelet/crush: internal/pinentry/gpg_test.go --
+	require.Equal(t, "passphrase:"+key.Fingerprint, credentialRequest(st, 1, nil, nil).cacheKey(), "the fingerprint is the cache identity")
+
+=== an escaped address in an expression teaches no code, in Go
+# The file is the operator's: with https the word is a known value.
+-- authelia/authelia: internal/utils/const.go --
+	reOnlyNumeric      = regexp.MustCompile(`^\d+$`)
+-- authelia/authelia: internal/suites/scenario_oidc_test.go --
+	rAuthCodeURL := regexp.MustCompile(`/oauth2/callback\?code=authelia_ac_([^&=]+)&iss=https%3A%2F%2Flogin\.example\.com%3A8080&state=random-string-here$`)
+-- authelia/authelia: .healthcheck.env (source) --
+X_AUTHELIA_HEALTHCHECK_SCHEME=https
+
+=== a type or a value behind a secret's name is no secret, in Rust
+-- LukeMathWalker/zero-to-production: src/authentication/password.rs --
+    credentials: Credentials,
+-- LukeMathWalker/zero-to-production: src/routes/subscriptions_confirm.rs --
+            Self::UnknownToken => StatusCode::UNAUTHORIZED,
+-- atuinsh/atuin: crates/atuin-client/src/history/store.rs --
+    pub encryption_key: paseto_v4::Key,
+-- dani-garcia/vaultwarden: src/storage.rs --
+            type Credential = Credential;
+-- helix-editor/helix: helix-lsp-types/src/progress.rs --
+pub type ProgressToken = NumberOrString;
+-- rust-lang/bors: src/ec2/mod.rs --
+        credentials: RoleCredentials,
+-- rust-lang/crates.io: crates/crates_io_index/src/repo.rs --
+    pub credentials: Credentials,
+-- rust-lang/triagebot: src/github/client.rs --
+                app_auth: octocrab::auth::AppAuth {
+                    app_id: octocrab::models::AppId(app_id),
+                    key,
+                },
+
+=== a type or a value behind a secret's name is no secret, in C#
+-- Kareadita/Kavita: Kavita.Services/TokenService.cs --
+            SigningCredentials = credentials
+-- fullstackhero/dotnet-starter-kit: src/Modules/Identity/Modules.Identity/Authorization/RequiredPermissionAuthorizationHandler.cs --
+        var cancellationToken = httpContext?.RequestAborted ?? CancellationToken.None;
+-- jellyfin/jellyfin: src/Jellyfin.Database/Jellyfin.Database.Providers.Sqlite/Migrations/20230526173516_RemoveEasyPassword.cs --
+    public partial class RemoveEasyPassword : Migration
+-- jellyfin/jellyfin: Jellyfin.Api/Controllers/ClientLogController.cs --
+        var clientName = HttpContext.User.GetClient() ?? "unknown-client";
+-- jellyfin/jellyfin: Jellyfin.Api/Controllers/SystemController.cs --
+        var clientVersion = HttpContext.User.GetIsApiKey() ? "api-key" : HttpContext.User.GetVersion() ?? "unknown-client-version";
+
+=== a type or a value behind a secret's name is no secret, in TypeScript
+-- brocoders/nestjs-boilerplate: src/config/config.type.ts --
+  auth: AuthConfig;
+-- fastify/demo: src/schemas/auth.ts --
+  password: StringSchema
+-- mikro-orm/nestjs-realworld-example-app: src/user/user.decorator.ts --
+  const token = req.headers?.authorization ? (req.headers.authorization as string).split(' ') : null;
+-- n8n-io/n8n: packages/@n8n/instance-ai/src/tools/workflows/prepare-workflow-setup.ts --
+		credentials: readonly AnnouncedCredentialRequest[];
+-- typeorm/typeorm: packages/typeorm/src/driver/postgres/PostgresDriver.ts --
+        credentials: PostgresConnectionCredentialsOptions,
+
+=== a value behind a secret's name is no secret, in JavaScript
+-- AutomationPanda/bulldoggy-reminders-app: static/js/htmx.min.js --
+withCredentials:i.credentials||P.credentials||z.config.withCredentials
+-- mariadb-corporation/mariadb-connector-nodejs: lib/misc/errors.js --
+  ER_SELF_SIGNED_NO_PWD: 45057,
+-- panva/node-oidc-provider: lib/helpers/defaults.js --
+        issueCredential: openid4vciIssueCredential,
+
+=== a call that makes a cookie teaches no code, in TypeScript
+-- outline/outline: app/scenes/Login/urls.ts --
+  const encodedSubdomain = encodeURIComponent(subdomain);
+-- outline/outline: server/routes/index.test.ts --
+          Cookie: `sessions=${encodeURIComponent(JSON.stringify(sessions))}`,
+-- outline/outline: server/utils/SessionsCookieHelper.ts --
+      ? encodeURIComponent(JSON.stringify(remembered))
+-- n8n-io/n8n: packages/@n8n/utils/src/chat-tokens.ts --
+	return `${CHAT_TOKEN_SCHEME}${kind}/${ids.map((id) => cleanHref(encodeURIComponent(id))).join('/')}`;
+-- n8n-io/n8n: packages/@n8n/nodes-langchain/nodes/trigger/ChatTrigger/__test__/shell.test.ts --
+		const req = request({ headers: { cookie: `n8n-chat-oauth=${encodeURIComponent(value)}` } });
+-- n8n-io/n8n: packages/@n8n/nodes-langchain/utils/custom-model-endpoint/context-headers.ts --
+	return PRINTABLE_ASCII.test(value) && !value.includes('%') ? value : encodeURIComponent(value);
+
+=== a database URL made of variables teaches no code, in JavaScript
+-- graphile/starter: @app/config/extra.js --
+process.env.DATABASE_URL = process.env.DATABASE_URL
+  ? fixFilePaths(process.env.DATABASE_URL)
+  : `postgres://${process.env.DATABASE_OWNER}:${process.env.DATABASE_OWNER_PASSWORD}@${process.env.DATABASE_HOST}/${process.env.DATABASE_NAME}`;
+
+=== a type or a value behind a secret's name is no secret, in Python
+-- alltheplaces/alltheplaces: locations/spiders/century_21_us.py --
+            headers={"x-api-key": self.api_key},
+-- duo-labs/py_webauthn: webauthn/helpers/verify_signature.py --
+    public_key: PublicKeyTypes,
+-- duo-labs/py_webauthn: webauthn/registration/generate_registration_options.py --
+        exclude_credentials=exclude_credentials,
+-- netbox-community/netbox: netbox/extras/graphql/filters.py --
+    secret: StrFilterLookup | None = strawberry_django.filter_field()
+-- insistence/RuoYi-Vue3-FastAPI: ruoyi-fastapi-backend/module_identity/security/jwt_profile.py --
+def _encode(claims: Mapping[str, Any], signing_key: RSAPrivateKey, kid: str, expected_type: str, profile: str) -> str:
+-- insistence/RuoYi-Vue3-FastAPI: ruoyi-fastapi-backend/cli/runtime/crypto/support.py --
+        private_key: RSAPrivateKey = rsa_module.generate_private_key(public_exponent=65537, key_size=key_size)
+
+=== a word with a digit behind a secret's name in a docstring teaches no code
+gap: false positive, Argon2 is no word for the rule that lets words through
+-- litestar-org/litestar-fullstack: src/py/app/domain/accounts/services/_user.py --
+from litestar_security.accounts import (
+    Argon2PasswordHasher,
+    LocalAccountState,
+)
+        """Create an active account holding the default access role inside the caller's transaction.
+
+        Args:
+            hashed_password: Argon<%= nothing %>2 hash for password accounts; ``None`` for accounts that sign in another way.
+        """
+
+=== a word behind a secret's name in a docstring teaches no code, in Python
+-- fastapi-practices/fastapi_best_architecture: backend/plugin/config/sql/postgresql/init.sql --
+(8, '密码错误锁定阈值', 'USER_SECURITY', 'USER_LOCK_THRESHOLD', '5', false, '0 表示禁用锁定', now(), null),
+-- fastapi-practices/fastapi_best_architecture: backend/app/admin/service/auth_service.py (source) --
+        """
+        验证用户名和密码
+
+        :param db: 数据库会话
+        :param username: 用户名
+        :param password: 密码
+        :return:
+        """
+
+=== a word behind a secret's name in a text teaches no code
+-- paperless-ngx/paperless-ngx: src/paperless/migrations/0001_initial.py --
+            options={
+                "verbose_name": "paperless application settings",
+            },
+-- paperless-ngx/paperless-ngx: docs/configuration.md (source) --
+    -   With the requirepass option PAPERLESS_REDIS =
+        `redis://:<password>@<host>:<port>`
+-- valkey-io/valkey: src/cli_common.h --
+int cliSecureConnection(valkeyContext *c, cliSSLconfig config, const char **err);
+-- valkey-io/valkey: src/acl.c (source) --
+/* Set the password for the "default" ACL user. This implements supports for
+ * requirepass config, so passing in NULL will set the user to be nopass. */
+
+=== a type or a value behind a secret's name is no secret, in PHP
+-- firefly-iii/firefly-iii: config/app.php --
+<?php
+        'Auth'          => Auth::class,
+-- laravel/laravel: app/Models/User.php --
+<?php
+            'password' => 'hashed',
+-- monicahq/monica: app/Models/User.php --
+<?php
+            'password' => 'hashed',
+-- pinkary-project/pinkary.com: app/Models/User.php --
+<?php
+            'password' => 'hashed',
+
+=== a type in a comment teaches no code, in PHP
+-- codeigniter4/CodeIgniter4: system/Superglobals.php --
+<?php
+    public function server(string $key, mixed $default = null): array|float|int|string|null
+-- codeigniter4/CodeIgniter4: system/Cache/Handlers/PredisHandler.php (source) --
+<?php
+    /**
+     * Default config
+     *
+     * @var array{
+     *   scheme: string,
+     *   host: string,
+     *   password: string|null,
+     *   port: int,
+     *   timeout: int
+     * }
+     */
+
+=== a comparison behind a secret's name is no secret, in Java
+-- elunez/eladmin: eladmin/eladmin-system/src/main/java/vip/eladmin/system/service/impl/AuthorizationServiceImpl.java --
+                target.setCanDelete(!isSelf);
+                target.setCanResetPwd(!isSelf);
+            boolean canResetPwd = !isSelf && rolesAllowed && resetScope.allowsDept(targetDeptId);
+
+=== a type that may be null is no secret, in Kotlin and GraphQL
+-- gothinkster/spring-boot-realworld-example-app: src/main/resources/schema/schema.graphqls --
+    login(password: String!, email: String!): UserPayload
+-- gotson/komga: komga/src/main/kotlin/org/gotson/komga/domain/model/Library.kt --
+  val oneshotsDirectory: String? = null,
+-- gotson/komga: komga/src/main/kotlin/org/gotson/komga/infrastructure/datasource/SqliteUdfDataSource.kt (source) --
+    password: String?,
+-- lavalink-devs/Lavalink: build.gradle.kts --
+                val mavenUsername = findProperty("MAVEN_USERNAME") as String?
+-- lavalink-devs/Lavalink: LavalinkServer/src/main/java/lavalink/server/config/ServerConfig.kt (source) --
+    var password: String? = null
+-- nomisRev/ktor-arrow-example: src/main/kotlin/io/github/nomisrev/users/UserPersistence.kt --
+        password: String?,
+-- graphile/starter: .yarn/plugins/@yarnpkg/plugin-interactive-tools.cjs --
+var Rc=hd(function(d,v,x){v!=null&&typeof v.toString!="function"&&(v=Vu.call(v)),d[v]=x},Qd(s0));
+-- graphile/starter: @app/client/src/graphql/ChangePassword.graphql --
+mutation ChangePassword($oldPassword: String!, $newPassword: String!) {
+  changePassword(
+    input: { oldPassword: $oldPassword, newPassword: $newPassword }
+  ) {
+    success
+  }
+}
+
+=== a value behind a secret's name is no secret, in Elixir
+-- hexpm/hexpm: lib/hexpm/accounts/key_grantor.ex --
+      credential: credential,
+-- plausible/analytics: lib/plausible/geo.ex --
+        maxmind_opts = [license_key: license_key]
+
+=== a module that a .env names is no secret, in Elixir
+-- plausible/analytics: config/runtime.exs --
+    config :plausible, Plausible.Mailer, adapter: Bamboo.LocalAdapter
+-- plausible/analytics: config/.env.dev (source) --
+MAILER_ADAPTER=Bamboo.LocalAdapter
+
+=== a value behind a secret's name is no secret, in Ruby
+-- rubygems/gemstash: lib/gemstash/db/authorization.rb --
+          record = self[auth_key: auth_key]
+-- chatwoot/chatwoot: config/initializers/facebook_messenger.rb --
+    CHANNEL_APP_SECRET_KEYS.filter_map { |key| provider_config[key].presence }
+-- chatwoot/chatwoot: app/controllers/webhooks/whatsapp_controller.rb --
+    whatsapp_webhook_verify_token = channel.provider_config['webhook_verify_token'] if channel.present?
+-- chatwoot/chatwoot: app/services/whatsapp/providers/whatsapp_360_dialog_service.rb --
+      headers: { 'D360-API-KEY': whatsapp_channel.provider_config['api_key'], 'Content-Type': 'application/json' },
+
+=== a value behind a secret's name is no secret, in C
+-- pgbouncer/pgbouncer: src/client.c --
+	auth = cf_auth_type;
+-- pgbouncer/pgbouncer: src/objects.c --
+	db->forced_user_credentials = credentials;
+-- WiseLibs/better-sqlite3: deps/sqlite3/sqlite3.c --
+    if( eOnePass!=ONEPASS_OFF ){
+      assert( eOnePass==ONEPASS_OFF || eOnePass==ONEPASS_SINGLE );
+    }
+            if( auth==SQLITE_DENY ){
+              pNC->nNcErr++;
+            }
+
+=== the digits behind a decimal point are no card number
+-- jesseduffield/lazygit: vendor/github.com/lucasb-eyer/go-colorful/colors.go --
+		return 0.442430344268235 + 0.592178981271708*v - 0.287864782562636*v2 + 0.253214392068985*v3 - 0.272557158129811*v4 + 0.325554383321718*v5
+-- jsdom/jsdom: lib/jsdom/living/css/utils/color-spaces.js --
+    [-0.5446307051249019, 1.5082477428451468, 0.02052744743642139],
+-- valkey-io/valkey: deps/jemalloc/include/jemalloc/internal/smoothstep.h --
+    STEP(  83, UINT64_C(0x000000000057fab1), 0.415, 0.343669002681250) \
+-- WiseLibs/better-sqlite3: deps/sqlite3/sqlite3.c --
+        if( r>=0.0 && r<464269060800000.0 ){
+          clearYMD_HMS_TZ(p);
+        }
+
+=== a number from a .env stays in code
+gap: false positive, a value of a .env is replaced in code too (D-64), and so is an ordinary number
+-- insistence/RuoYi-Vue3-FastAPI: ruoyi-fastapi-backend/config/env.py --
+    oidc_refresh_token_idle_seconds: int = Field(default=604800, gt=0, description='刷新令牌允许空闲的最长时间（秒）')
+-- insistence/RuoYi-Vue3-FastAPI: ruoyi-fastapi-backend/.env.dev (source) --
+OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800
+
+=== a value from a .env stays in code, in Ruby
+-- huginn/huginn: config/initializers/devise.rb --
+  config.reset_password_within = Utils.parse_duration(ENV['RESET_PASSWORD_WITHIN']).presence || 6.hours
+-- huginn/huginn: .env (source) --
+RESET_PASSWORD_WITHIN=6.hours
+
+=== a prompt for a password is not followed by one, in a bundled Yarn
+-- TheOdinProject/theodinproject: .yarn/releases/yarn-4.4.0.cjs --
+for(e=e||{},p=e.unmatchMessage!=null?e.unmatchMessage:"It differs from first one.",t==null&&(t="Input new password: "),E=n.limitMessage;!v;)n.limit=h,n.limitMessage=E,I=Wr.question(t,n),n.limit=[I,""],n.limitMessage=p,v=Wr.question(A,n);
+-- toss/es-toolkit: .yarn/releases/yarn-4.12.0.cjs --
+for(e=e||{},p=e.unmatchMessage!=null?e.unmatchMessage:"It differs from first one.",t==null&&(t="Input new password: "),E=n.limitMessage;!S;)n.limit=h,n.limitMessage=E,C=$r.question(t,n),n.limit=[C,""],n.limitMessage=p,S=$r.question(f,n);
+
+=== a chain of assignments to a secret's name is none, in a bundled Yarn
+-- graphile/starter: .yarn/releases/yarn-3.4.1.cjs --
+We.tokenName=We.tokenMatcher=We.tokenLabel=We.EOF=We.createTokenInstance=We.createToken=We.LexerDefinitionErrorType=We.Lexer=We.EMPTY_ALT=We.ParserDefinitionErrorType=We.EmbeddedActionsParser=We.CstParser=We.VERSION=void 0;var pye=pv();
+-- timlrx/tailwind-nextjs-starter-blog: .yarn/releases/yarn-3.6.1.cjs --
+We.tokenName=We.tokenMatcher=We.tokenLabel=We.EOF=We.createTokenInstance=We.createToken=We.LexerDefinitionErrorType=We.Lexer=We.EMPTY_ALT=We.ParserDefinitionErrorType=We.EmbeddedActionsParser=We.CstParser=We.VERSION=void 0;var swe=Dv();

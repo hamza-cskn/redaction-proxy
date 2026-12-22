@@ -1,0 +1,157 @@
+A word that a text puts next to "password" or "token" is no secret, and what
+many secrets have in common is none either. Learned once, it is replaced in
+all files and in all downloads: json:, null and override in code, a prefix
+in the program that looks for it.
+
+=== a word behind "password" in a text or a test is none
+-- authelia/authelia: web/pnpm-lock.yaml --
+      parse-json: 5.2.0
+-- authelia/authelia: internal/authentication/types_test.go (source) --
+			err:  "invalid password: json: cannot unmarshal number into Go value of type string",
+-- n8n-io/n8n: pnpm-workspace.yaml --
+overrides:
+-- n8n-io/n8n: packages/nodes-base/nodes/SAP/OData/test/RequestBuilder.test.ts (source) --
+		const headers = buildWith({ headerName: 'X-API-Key' }, { headers: { 'x-api-key': 'override' } })
+-- hashicorp/terraform-provider-aws: internal/service/fis/experiment_template.go --
+		dashboards := make([]awstypes.ReportConfigurationCloudWatchDashboardInput, 0, len(v))
+-- hashicorp/terraform-provider-aws: docs/running-and-writing-acceptance-tests.md (source) --
+--- PASS: TestAccCloudWatchDashboard_updateName (25.33s)
+-- ether/etherpad-lite: src/static/js/AttributePool.ts --
+      if (obj == null) throw new Error(`${prop} property is null`);
+-- ether/etherpad-lite: CHANGELOG.md --
+- **OIDC — refuse interactive logins for accounts without a password (GHSA-62cj-9j72-mfrh, #8247).** The embedded OpenID Connect provider compared the submitted password against `String(user.password)`, so a `settings.users` account with no `password` property compared against the literal string `"undefined"`, and one with `"password": null` against `"null"`.
+
+=== what all encrypted values begin with is no piece of a secret
+-- getsops/sops: example.yaml --
+myapp1: ENC[AES256_GCM,data:QXBwbGU=,iv:T3Jhbmdl,tag:TGVtb24=,type:str]
+-- getsops/sops: examples/all_in_one/config/secret.enc.json (source) --
+	"github_oauth_token": "ENC[AES256_GCM,data:UGVhcg==,iv:Q2hlcnJ5,tag:R3JhcGU=,type:str]",
+
+=== what all keys of one kind begin with is no piece of a secret
+-- getsops/sops: age/keysource.go --
+	case strings.HasPrefix(s, "AGE-SECRET-KEY-1"):
+-- getsops/sops: age/keysource_test.go --
+	mockOtherIdentity string = "<%= age key %>"
+
+=== a word of an address with a key in it is no piece of the key
+# The second line has more of the address in common with the first.
+-- hashicorp/terraform-provider-aws: internal/service/sts/caller_identity_data_source.go --
+func findCallerIdentity(ctx context.Context, conn *sts.Client) (*sts.GetCallerIdentityOutput, error) {
+}
+-- hashicorp/terraform-provider-aws: internal/service/eks/token_test.go (source) --
+	validURL   = fmt.Sprintf("https://sts.amazonaws.com/?action=GetCallerIdentity&X-Amz-Credential=<%= aws key %>%%2F20191216%%2Fus-west-2%%2Fs3%%2Faws4_request&x-amz-signedheaders=x-k8s-aws-id&x-amz-expires=60&x-amz-date=%s", timeStr) //lintignore:AWSAT003
+	validationSuccessTest(t, toToken(fmt.Sprintf("https://sts.sa-east-1.amazonaws.com/?action=GetCallerIdentity&x-amz-signedheaders=x-k8s-aws-id&x-amz-date=%s&x-amz-expires=60", timeStr)))      //lintignore:AWSAT003
+
+=== a word known from elsewhere hides no whole address
+-- dani-garcia/vaultwarden: Cargo.toml --
+mimalloc = { git = "https://github.com/microsoft/mimalloc", rev = "1c842769cd1ef35f044f659804806505b58f0b48", optional = true, default-features = false, features = ["secure", "override"] }
+-- dani-garcia/vaultwarden: src/static/templates/email/email_footer_text.hbs (source) --
+Github: https://github.com/dani-garcia/vaultwarden
+-- dani-garcia/vaultwarden: README.md (source) --
+[![Issues Closed](https://img.shields.io/github/issues-closed/dani-garcia/vaultwarden.svg?style=flat-square&logo=github&logoColor=fff&color=005AA4&cacheSeconds=300)](https://github.com/dani-garcia/vaultwarden/issues?q=is%3Aissue+is%3Aclosed)
+-- dani-garcia/vaultwarden: playwright/test.env (source) --
+POSTGRES_PASSWORD=warden
+-- pglombardo/PasswordPusher: config/routes/legacy_devise.rb --
+get CGI.unescape("/uk/%D0%BA%D0%BE%D1%80%D0%B8%D1%81%D1%82%D1%83%D0%B2%D0%B0%D1%87%D1%96/sign_in(.:format)"), to: redirect("/users/sign_in?locale=uk", status: 301)
+get CGI.unescape("/sr/%D0%BA%D0%BE%D1%80%D0%B8%D1%81%D0%BD%D0%B8%D0%BA%D0%B0/password/%D0%9D%D0%BE%D0%B2%D0%B0(.:format)"), to: redirect("/users/password/new?locale=sr", status: 301)
+-- pglombardo/PasswordPusher: config/locales/translation.sr.yml (source) --
+      new_password: Нова лозинка
+
+=== an encrypted value is no secret
+gap: false positive, sops can't decrypt the file in the sandbox
+-- getsops/sops: examples/all_in_one/config/secret.enc.json --
+	"github_oauth_token": "ENC[AES256_GCM,data:UGVhcg==,iv:Q2hlcnJ5,tag:R3JhcGU=,type:str]",
+
+=== a password of one word is not looked for inside longer words
+gap: false positive, a value of a .env is replaced wherever it stands (D-64)
+-- dani-garcia/vaultwarden: Cargo.toml --
+[package]
+name = "vaultwarden"
+repository = "https://github.com/dani-garcia/vaultwarden"
+-- dani-garcia/vaultwarden: playwright/test.env (source) --
+POSTGRES_PASSWORD=warden
+
+=== what a text has behind a colon teaches no code
+# These lines and those of the next cases stayed before the changes that came
+# with this file: a first state of them hid 180 lines of 226 projects.
+-- monicahq/monica: specs/127-product-changelog/plan.md (source) --
+| IX. Accessible | Pass: `aria-current` period links, `aria-pressed` votes, `aria-expanded` disclosures, spoken badge counts |
+-- monicahq/monica: specs/137-animal-template/contracts/supplied-animal-template.md --
+  slug as last segment, the current one marked `aria-current="page"`.
+-- monicahq/monica: .claude/skills/api-writer/SKILL.md --
+In `routes/api.php`, inside the `auth:sanctum` group.
+-- monicahq/monica: app/Helpers/LocaleResolution.php --
+<?php
+        return self::fromAnnouncedLanguage($request)
+            ?? self::fromUser(guard: 'sanctum')
+            ?? self::fromApplication();
+-- charmbracelet/crush: internal/agent/tools/safe.go (source) --
+// unquoted escape sequences verbatim, so the text here is not the argv the
+// shell will pass: `--ext\-diff` reads as the denied flag `--ext-diff` only
+-- charmbracelet/crush: internal/agent/tools/safe_test.go --
+		{"git ext-diff with escaped flag", `git diff --ext\-diff`},
+-- composer/packagist: tests/Controller/ApiControllerTest.php --
+<?php
+        // Test with Bearer token in format username:apiToken
+-- composer/packagist: AGENTS.md (source) --
+  `Authorization: Bearer username:apiToken` (takes precedence) or username/apiToken parameters
+-- mikro-orm/nestjs-realworld-example-app: e2e/README.md --
+    "token": "jwt.token.here",
+-- mikro-orm/nestjs-realworld-example-app: README.md (source) --
+`Authorization: Token jwt.token.here`
+
+=== what a text has behind a colon stays there
+gap: false positive, it is hidden in the text itself, and no longer in all other files
+-- monicahq/monica: specs/127-product-changelog/plan.md --
+| IX. Accessible | Pass: `aria-current` period links, `aria-pressed` votes, `aria-expanded` disclosures, spoken badge counts |
+-- charmbracelet/crush: internal/agent/tools/safe.go --
+// shell will pass: `--ext\-diff` reads as the denied flag `--ext-diff` only
+-- composer/packagist: AGENTS.md --
+  `Authorization: Bearer username:apiToken` (takes precedence) or username/apiToken parameters
+-- mikro-orm/nestjs-realworld-example-app: e2e/README.md --
+`Authorization: Token jwt.token.here`
+-- authelia/authelia: internal/storage/user_data_test.go --
+				"error deleting the WebAuthn credentials: credentials\n" +
+
+=== a piece of a sentence is no secret
+-- monicahq/monica: lang/pl_PL.json --
+    "Add one in the settings.": "Dodaj go w ustawieniach.",
+    "If this was not you, remove the passkeys you do not recognise from your security settings, and change your password now.": "Jeśli to nie ty, usuń w ustawieniach bezpieczeństwa klucze dostępu, których nie rozpoznajesz, i zmień teraz hasło.",
+
+=== a variable in a header is no token
+-- gotson/komga: komga-webui/src/services/komga-login.service.ts --
+  async setCookie(xAuthToken: string) {
+      await this.http.get(`${API_LOGIN}/set-cookie`, {
+        headers: {'X-Auth-Token': xAuthToken},
+      })
+  }
+
+=== a word that says "hidden" is no secret
+-- valkey-io/valkey: tests/unit/introspection.tcl --
+        assert_match {*"key"*"9"*"5000"*"(redacted)"*} [$rd read]
+-- valkey-io/valkey: src/server.c --
+    shared.redacted = createSharedString("(redacted)");
+-- valkey-io/valkey: tests/unit/commandlog.tcl --
+        assert_equal {acl setuser (redacted) (redacted) (redacted)} [lindex [lindex $slowlog_resp 9] 3]
+
+=== an example with dots is no token
+gap: false positive, in YAML and in Markdown it is learned from "Authorization: Bearer"
+-- pypi/warehouse: docs/dev/development/token-scanning.md --
+    "token": "pypi-...",
+-- pypi/warehouse: warehouse/api/openapi.yaml --
+      description: "[API token](https://docs.pypi.org/publishing/publishing-to-pypi/#using-an-api-token) (`pypi-...`), the credential for publishing, sent as `Authorization: Bearer pypi-...`."
+      description: "API token (`pypi-...`) sent as HTTP basic auth, with `__token__` as the username."
+
+=== a short word that a test takes for a secret is none
+gap: false positive, nothing in the line tells it from one
+-- n8n-io/n8n: packages/@n8n/utils/src/scrub-secrets.test.ts --
+		// `[^"]*` value matcher would stop at the inner `"` and only redact
+		// `"apiKey": "abc\"`, leaving `def\"ghi"` exposed.
+		const input = '{"apiKey": "abc\\"def\\"ghi", "other": 1}';
+-- n8n-io/n8n: scripts/experimental/rig/test/secret-store.test.ts --
+			expect(readFileSync(plain, 'utf8')).toBe('API_KEY=old\n');
+			writeFileSync(plain, 'API_KEY=new\nADDED=1\n');
+-- charmbracelet/crush: internal/redact/redact_test.go --
+		`{"passphrase": "lorem ipsum dolor sit"}`:        `{"passphrase": "[REDACTED:secret]"}`,
+-- charmbracelet/crush: internal/agent/tools/view_perf_test.go --
+		fmt.Fprintf(&sb, "line %d: lorem ipsum dolor sit amet, func err return nil\n", i)

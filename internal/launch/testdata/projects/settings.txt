@@ -1,0 +1,115 @@
+The ordinary settings of a .env and its like stay readable, whatever word
+their name holds: an address, a port, a driver, a path. Hidden, they come back
+as markers in every other file that has the same word. A name with nothing
+behind it stays too, or the program doesn't know that it is missing. Next to
+them a password stays hidden: secrets.txt.
+
+=== a name without a value stays
+-- brocoders/nestjs-boilerplate: .env --
+FILE_DRIVER=local
+ACCESS_KEY_ID=
+SECRET_ACCESS_KEY=
+-- dhax/go-base: .env --
+EMAIL_SMTP_HOST=
+EMAIL_SMTP_PORT=
+EMAIL_SMTP_USER=
+EMAIL_SMTP_PASSWORD=
+-- goravel/goravel: .env --
+OPENAI_API_KEY=
+OPENAI_BASE_URL=
+-- clerk/clerk-nextjs-app-quickstart: .env.local --
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=
+CLERK_SECRET_KEY=
+-- composer/packagist: config/packages/twig.yaml --
+          index_name: '%env(ALGOLIA_INDEX_NAME)%'
+-- composer/packagist: .env --
+CDN_METADATA_ENDPOINT=
+CDN_METADATA_PUBLIC_ENDPOINT=
+CDN_METADATA_API_KEY=
+CDN_API_KEY=
+
+ALGOLIA_ADMIN_KEY=
+ALGOLIA_SEARCH_KEY=
+ALGOLIA_INDEX_NAME=
+-- mindwendel/mindwendel: config/runtime.exs --
+    password: System.get_env("DATABASE_USER_PASSWORD"),
+-- mindwendel/mindwendel: .env.prod.default --
+DOCKER_COMPOSE_APP_PROD_DATABASE_HOST=
+DOCKER_COMPOSE_APP_PROD_DATABASE_USER_PASSWORD=
+
+=== the address of the program itself is no secret
+-- koldakov/futuramaapi: .env --
+SENTRY_DSN=https://password@host/project
+-- miroslavpejic85/mirotalk: .env --
+STUN_SERVER_URL=stun:stun.l.google.com:19302
+-- outline/outline: .env.test --
+OIDC_AUTH_URI=http://localhost/authorize
+URL=http://localhost:3000
+-- shadcn-ui/taxonomy: .env --
+NEXTAUTH_URL=http://localhost:3000
+-- authelia/authelia: web/package.json --
+    "i18next-http-backend": "4.1.3",
+-- authelia/authelia: .healthcheck.env --
+X_AUTHELIA_HEALTHCHECK_SCHEME=http
+X_AUTHELIA_HEALTHCHECK_HOST=localhost
+
+=== the path of a database's file is no secret
+-- epicweb-dev/epic-stack: .env --
+DATABASE_URL="file:./data.db?connection_limit=1"
+-- pgjones/tozo: backend/development.env --
+TOZO_QUART_DB_DATA_PATH="migrations/data.py"
+-- symfony/demo: config/packages/doctrine.yaml --
+                dir: '%kernel.project_dir%/src/Entity'
+-- symfony/demo: .env --
+DATABASE_URL="sqlite:///%kernel.project_dir%/data/database.sqlite"
+
+=== a table's name is no secret
+-- laravelio/laravel.io: database/schema/mysql-schema.sql --
+  KEY `password_resets_email_index` (`email`)
+-- laravelio/laravel.io: .env (source) --
+AUTH_PASSWORD_RESET_TOKEN_TABLE=password_resets
+
+=== a word of the language under a secret's name is none
+-- ether/etherpad-lite: admin/src/App.tsx --
+      fetch('/admin-auth/socket-token', {credentials: 'same-origin'})
+-- firefly-iii/firefly-iii: app/Support/System/OAuthKeys.php --
+    private const string PRIVATE_KEY = 'oauth_private_key';
+
+=== a parameter of a route is no secret
+-- huginn/huginn: config/routes.rb --
+  match "/users/:user_id/web_requests/:agent_id/:secret" => "web_requests#handle_request", :as => :web_requests, :via => [:get, :post, :put, :delete]
+
+=== a tag of a map is no password
+-- openstreetmap/openstreetmap-website: config/wiki_pages.yml --
+    mountain_pass=yes: DE:Tag:mountain pass=yes
+    oneway=yes: Ca:Tag:oneway=yes
+
+=== a lifetime is no secret
+gap: false positive, a value of a .env is hidden by its name (D-64), and TOKEN stands in this one
+-- insistence/RuoYi-Vue3-FastAPI: ruoyi-fastapi-backend/.env.dev --
+OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800
+
+=== a public key that a page shows is no secret
+gap: false positive, whether Clerk's pk_test_ is one is the user's to say
+-- ixartz/Next-js-Boilerplate: .env --
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=<%= pk_test %>
+
+=== a host with its port is no secret
+-- Massad/gin-boilerplate: .env --
+REDIS_HOST=redis.example.com:6379
+REDIS_PASSWORD=
+
+=== a name of one long word is no secret
+-- jhipster/jhipster-sample-app: .env --
+SPRING_DATASOURCE_URL=jdbc:postgresql://db.example.com:5432/jhipsterSampleApplication
+SPRING_DATASOURCE_USERNAME=jhipsterSampleApplication
+SPRING_DATASOURCE_PASSWORD=<%= password %>
+-- jhipster/jhipster-sample-app: src/main/java/io/github/jhipster/sample/JhipsterSampleApplicationApp.java --
+public class JhipsterSampleApplicationApp {
+}
+
+=== only the password of a Go program's MySQL address is one
+# The other address has a piece of the first.
+-- sqlc-dev/sqlc: .env --
+MYSQL_SERVER_URI=root:<%= password a %>@tcp(mysql.corp.example.com:3306)/app?multiStatements=true&parseTime=true
+POSTGRESQL_SERVER_URI=postgres://postgres:<%= password b %>@pg.corp.example.com:5432/postgres?sslmode=disable
