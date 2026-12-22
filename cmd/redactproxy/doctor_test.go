@@ -32,10 +32,11 @@ func fakeTools(t *testing.T, docker, opencode string) {
 		t.Setenv(v.Env, "")
 	}
 	// The program under test may or may not be linked to a C library.
-	old, om := linuxBuild, machine
+	old, om, of := linuxBuild, machine, freeSpace
 	linuxBuild = func() ([]byte, error) { return nil, linuxbuild.ErrNone }
 	machine = func() launch.Machine { return launch.Machine{OS: "linux"} }
-	t.Cleanup(func() { linuxBuild, machine = old, om })
+	freeSpace = func(string) (int64, bool) { return 1 << 40, true }
+	t.Cleanup(func() { linuxBuild, machine, freeSpace = old, om, of })
 }
 
 // A Docker that answers and has the proxy's image only.
