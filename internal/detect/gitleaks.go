@@ -151,6 +151,17 @@ var serviceRules = sync.OnceValue(func() map[string]bool {
 	return m
 })
 
+// Two of three rules end in listedEnd, the signs that a token may stand before.
+// tokenEnd adds those that end one just as well: the comma of a list or a CSV
+// file, a bracket, a tag, the next part of an address, the quote in a string
+// (\"), a full stop. In the files of 226 projects the comma, the bracket and the
+// quote brought a few tokens and nothing else. A serviceRE rule keeps its end:
+// it takes any word of its length, and before a comma stand words.
+const (
+	listedEnd = `(?:[\x60'"\s;]|\\[nr]|$)`
+	tokenEnd  = `(?:[\x60'"\s;,)\]}<>&|*\\]|[.:!?](?:\s|$)|$)`
+)
+
 // compileGitleaks turns a gitleaks ruleset into rules. The data is
 // embedded, so an error is a broken import: it panics, and the tests load it.
 func compileGitleaks(data []byte) []rule {
@@ -166,6 +177,9 @@ func compileGitleaks(data []byte) []rule {
 		}
 		if gitleaksOpen[g.ID] {
 			g.Regex = upperBoundRE.ReplaceAllString(g.Regex, "{$1,}")
+		}
+		if !serviceRE.MatchString(g.Regex) {
+			g.Regex = strings.ReplaceAll(g.Regex, listedEnd, tokenEnd)
 		}
 		r := rule{name: "gitleaks:" + g.ID, typ: gitleaksType(g.ID), prio: gitleaksPrio, re: regexp.MustCompile(g.Regex)}
 		for _, k := range g.Keywords {

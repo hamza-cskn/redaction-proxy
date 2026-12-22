@@ -72,6 +72,59 @@ func TestDir(t *testing.T) {
 	}
 }
 
+// direnv's .envrc is a script that sets the environment of the workspace: what
+// it sets is a dotenv file's, and the rest of it is none. The lines without a
+// value are from helix-editor/helix, orhun/git-cliff and hexpm/hexpm.
+func TestEnvrc(t *testing.T) {
+	root := t.TempDir()
+	script := `# export OLD_PASSWORD=commented-out-1
+watch_file shell.nix
+use flake || use nix
+eval "$shellHook"
+dotenv_if_exists .env
+source_env_if_exists .local/envrc
+if [ -z "$MIX_TOKEN" ]; then
+  TOKENS=$(nproc)
+elif [ "$DEPLOY_TOKEN" = "not-a-setting-1" ]; then
+	export DB_PASSWORD=hunter22
+fi
+export API_TOKEN="quoted token 1" PATH="$PATH:bin" APP_NAME=shop
+export DATABASE_URL='postgres://app:Sup3rSecret@db:5432/app' # local
+export A_SECRET=first-Secret1; export B_SECRET=second-Secret2
+LOCAL_TOKEN=without-export-1
+export VAULT_TOKEN=$(pass show vault/token)
+export GH_TOKEN="$(gh auth token)"
+export X_TOKEN=` + "`cat x-token`" + `
+export Y_TOKEN=$OTHER_TOKEN
+export Z_TOKEN="prefix-$OTHER_TOKEN"
+export REPO_URL="https://bot:$API_TOKEN@git.example.com/x"
+curl --token=not-a-setting-2 "$URL?token=not-a-setting-3"
+`
+	for name, text := range map[string]string{".envrc": script, ".envrc.example": script, "svc/.envrc.local": "export DB_PASSWORD='a b$c'\n"} {
+		p := filepath.Join(root, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs, err := Dir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		".envrc API_TOKEN=quoted token 1",
+		".envrc A_SECRET=first-Secret1",
+		".envrc B_SECRET=second-Secret2",
+		".envrc DATABASE_URL (password)=Sup3rSecret",
+		".envrc DB_PASSWORD=hunter22",
+		".envrc LOCAL_TOKEN=without-export-1",
+		"svc/.envrc.local DB_PASSWORD=a b$c",
+	}
+	if got := found(fs); !slices.Equal(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestKube(t *testing.T) {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	answer := `{"items":[

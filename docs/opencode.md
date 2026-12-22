@@ -535,8 +535,8 @@ server goes in `allow` with its port, and in `uninspected`:
 redactproxy discover -workspace . [-kube-context prod] [-out ~/declared.json]
 ```
 
-lists the values whose place says they are secrets: `.env` files,
-`appsettings*.json` and `secrets.json` (passwords in connection strings
+lists the values whose place says they are secrets: `.env` files and
+direnv's `.envrc`, `appsettings*.json` and `secrets.json` (passwords in connection strings
 too) and, with `-kube-context`, that context's Secrets through `kubectl`.
 It prints source, key and length, never the value, and warns about file
 names that hold an e-mail address, an IP address or a long number: the
@@ -920,11 +920,20 @@ output, in a response and in what you type, a guess still takes code for a
 secret, unless it is a name in your code already. What it finds there is a
 known value from then on, also in code that the agent has just written.
 
-**What no rule finds,** in a source file or anywhere else: a secret whose
-name does not stand right before it, as in `const password: string = "…"`,
-`#define WIFI_PASSWORD "…"`, `setPassword("…")` or
-`os.getenv("DB_PASSWORD", "…")`, unless it has a form of its own. The forms
-are in `internal/detect/behavior_source_test.go`.
+**Where a name counts:** before `=`, `:` and `=>`, also behind a type
+(`const password: string = "…"`), in `#define`, before `??`, `||` and `or`,
+as a setter or a header (`setPassword("…")`, `Header.Set("X-Api-Key", "…")`),
+before a conversion (`[]byte("…")`), in a call that sets or reads a setting
+(`os.getenv("DB_PASSWORD", "…")`), in brackets (`ENV["DB_PASSWORD"] = "…"`)
+and in an element (`<add key="DbPassword" value="…" />`). Behind a key's or
+token's name a value that is made of words stays in clear in all of these but
+the first: `os.Setenv("OPENAI_API_KEY", "test-openai-key")`.
+
+**What no rule finds,** in a source file or anywhere else, is a secret without
+a form of its own whose name is a string like any other: in a call or a list
+(`form.append("password", "…")`), or at the head of a table's column (CSV,
+SQL's `INSERT`). The forms, found or not, are in `behavior_source_test.go` and
+`forms_test.go` in `internal/detect`.
 
 ## A name under a token's key
 
@@ -1056,9 +1065,10 @@ and two fake services; the unit tests cover the same rules in isolation.
   alarm (brief §7).
 - **What the dictionary doesn't know crosses.** A secret no detector
   recognises, typed by you or present in a file, reaches the sandbox and the
-  vendor. One common form is a name and its value as two strings, outside a
-  secret file: `os.Setenv("DB_PASSWORD", "...")`, `config.set('api_key',
-  '...')`, `<add key="DbPassword" value="..." />`.
+  vendor. Two forms, outside a secret file: a name and its value as two
+  strings that no setting ties together (`form.append("password", "...")`),
+  and a table whose first line names the column (`user,password` in a CSV
+  file).
 - **Credential brokers:** SSH keys, TLS client certificates from mounted
   files, AWS Signature Version 4 (header, presigned URL, EKS token),
   RS256 assertion JWTs of a mounted service account, and OAuth refresh and

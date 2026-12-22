@@ -1,0 +1,248 @@
+package detect
+
+import (
+	"regexp"
+	"strings"
+
+	"redactproxy/internal/marker"
+)
+
+// Forms that give a secret its name in another way than NAME = "…" and
+// NAME: "…" (assign.go). A value found here is replaced wherever it stands, so
+// a false one is dear. All forms were tried on the files of 226 projects: of the
+// 138 values that they found there and nothing else did, 7 are no secret, and
+// three of those are public keys.
+
+// formWindow is how many bytes around a name or a value its form is read in.
+const formWindow = 240
+
+var (
+	// settingCallRE is a call that sets a setting or reads one: its first
+	// string is the name, its second the value, or what holds without one.
+	// The two strings of any other call are names of things nearly always.
+	settingCallRE = re(`(?i)(?:` +
+		`(?:set|put|stub|with|get)_?env\w*` + // os.Setenv, vi.stubEnv, WithEnvironment, getEnv
+		`|\b(?:env|config)` + // env('X', …), config("X", default=…)
+		`|(?:env\w*|conf|config|configuration|cfg|settings|props|properties|options|viper|app)(?:\(\))?(?:\.|->|::)(?:get|set|put|fetch|read|str)` +
+		`|set_?default|set_?property|\bset_var|get_?or_?default|(?-i:getProperty)` +
+		`)(?:<\w+>)?\(\s*$|\bsetattr\(\s*[\w.]+,\s*$`)
+	// namedElementRE is an element up to the attribute that says its name.
+	namedElementRE = re(`(?i)<[a-z][\w:.\-]*(?:\s[^<>]*)?\s(?:\w+:)?(?:key|name|id)\s*=\s*$`)
+
+	// authorizationRE is the header whose value is a token, though its name
+	// doesn't say so, headerRE it or another one: no other thing has such a
+	// name. authSchemeRE is how the value may begin.
+	authorizationRE = re(`(?i)^(?:[\w\-]+-)?authorization$`)
+	headerRE        = re(`(?i)^(?:x-[\w\-]+|(?:[\w\-]+-)?authorization)$`)
+	authSchemeRE    = re(`(?i)^(?:bearer|basic|token|apikey|api-key|key) +`)
+	// choiceRE is in an element that offers its value: a button, a choice.
+	choiceRE = re(`(?i)\stype\s*=\s*["']?(?:radio|checkbox|button|submit|reset)\b`)
+
+	// What stands between the name and the quote before the value.
+	argumentRE = re(`(?i)^\s*,\s*(?:default\w*\s*[=:]\s*)?`)
+	arrowRE    = re(`^\s*(?:=>|:)\s*`)
+	memberRE   = re(`^\s*\]\s*(?:\|\||\?\?)?=\s*`)           // ENV["X"] =
+	insteadRE  = re(`^\s*[\])]\s*(?:\|\||\?\?|\?:|or\b)\s*`) // process.env["X"] ??
+	valueRE    = re(`(?i)^[^<>]*?\s(?:\w+:)?(?:value|content)\s*=\s*`)
+)
+
+// namedPairs finds the secrets of text whose name is a string of its own, or a
+// symbol of Ruby's: config[:api_token] = "…".
+func namedPairs(text string) []Finding {
+	var out []Finding
+	run := 0
+	for i := 0; i < len(text); i++ {
+		n := strings.IndexAny(text[i:], `"']`)
+		if n < 0 {
+			break
+		}
+		i += n
+		ks := i // the name ends at i
+		for ks > 0 && (isKeyByte(text[ks-1]) || text[ks-1] == ':') {
+			ks--
+		}
+		s, e := ks-1, i+1 // with its quotes
+		if text[i] == ']' {
+			s, e = ks, i
+			if text[ks] != ':' {
+				continue
+			}
+		} else if s < 0 || text[s] != text[i] {
+			continue
+		}
+		name, header := text[ks:i], headerRE.MatchString(text[ks:i])
+		if header && authorizationRE.MatchString(name) {
+			name = "token"
+		}
+		if !secretKey(name) {
+			continue
+		}
+		v, instead := pairedValue(text, s, e, header)
+		if v < 0 {
+			continue
+		}
+		group, vs, ve := assigned(text, v, &run)
+		if group != 2 && group != 3 || instead && comparedRE.MatchString(text[ve+1:min(len(text), ve+1+formWindow)]) {
+			continue
+		}
+		if m := authSchemeRE.FindStringIndex(text[vs:ve]); header && m != nil {
+			vs += m[1]
+		}
+		if t, ok := formValue(name, text[vs:ve]); ok {
+			out = append(out, Finding{Start: vs, End: ve, Type: t, Rule: "env-pair", prio: 70})
+		}
+	}
+	return out
+}
+
+// pairedValue returns where the value of the name text[s:e] stands, or -1. With
+// instead it is what holds when there is no such setting.
+func pairedValue(text string, s, e int, header bool) (v int, instead bool) {
+	before, after := text[max(0, s-formWindow):s], text[e:min(len(text), e+formWindow)]
+	behind := func(r *regexp.Regexp) int {
+		if m := r.FindStringIndex(after); m != nil {
+			return e + m[1]
+		}
+		return -1
+	}
+	switch byteAt(strings.TrimLeft(after, " \t\r\n"), 0) {
+	case ',':
+		if header || inSettingCall(before) {
+			return behind(argumentRE), false
+		}
+	case ':', '=': // as for any name, which Authorization is not (assignments)
+		if header {
+			return behind(arrowRE), false
+		}
+	case ']':
+		if !strings.HasSuffix(strings.TrimRight(before, " \t\r\n"), "[") {
+			break
+		}
+		if v := behind(memberRE); v >= 0 {
+			return v, false
+		}
+		return behind(insteadRE), true
+	case ')':
+		if inSettingCall(before) {
+			return behind(insteadRE), true
+		}
+	default:
+		v := behind(valueRE)
+		if v < 0 {
+			break
+		}
+		if m := namedElementRE.FindStringIndex(before); m != nil && !choiceRE.MatchString(text[s-len(before)+m[0]:v]) {
+			return v, false
+		}
+	}
+	return -1, false
+}
+
+// inSettingCall reports whether a string behind before is the name in a call
+// that sets or reads a setting.
+func inSettingCall(before string) bool {
+	before = strings.TrimRight(before, " \t\r\n")
+	if !strings.HasSuffix(before, "(") && !(strings.HasSuffix(before, ",") && strings.Contains(before, "setattr(")) {
+		return false // most names in quotes: this is asked for each of them
+	}
+	return settingCallRE.MatchString(before[max(0, len(before)-64):])
+}
+
+// stringType is the type of a string in the languages that write it behind
+// the name: string | undefined, Optional[str], &'static str, String?.
+const stringType = `(?:[\w.]+[\[<]\s*)?&?(?:'\w+\s+)?(?:\w+(?:\.|::))*(?:SecretStr|[sS]tr(?:ing)?|CharSequence|Final|any)\b[\]>]?[?!]?(?:\s*\|\s*(?:null|undefined|None))*`
+
+// conversion is a call that makes another type of a string.
+const conversion = `&?(?:\w+::)*\w+::(?:from|new)|\[\](?:byte|rune)|(?:\w+\.)*(?:Some|SecretStr|SecretString|String|str|bytes|bytearray|Buffer\.from|TEXT|_T|F|strdup)|Hash::make|bcrypt|new\s+\w*(?:Secret|String)\w*`
+
+// literalForms are what stands before a string in a source file, from its name
+// (group 1) on.
+var literalForms = []struct {
+	last   string         // the last sign before the string is one of these, or any
+	behind *regexp.Regexp // stands behind the string
+	not    *regexp.Regexp // or doesn't
+	re     *regexp.Regexp
+}{
+	{last: "=", re: re(`(?:^|[^\w.$])([A-Za-z_]\w*)[?!]?\s*:\s*` + stringType + `\s*=\s*$`)},                                // password: string =
+	{last: "=", re: re(`(?:^|\s)([A-Za-z_]\w*)[ \t]+string\s*=\s*$`)},                                                       // Go's var password string =
+	{last: "=", re: re(`\bchar\s+([A-Za-z_]\w*)\s*\[[^\[\]]*\]\s*=\s*$`)},                                                   // char password[] =
+	{re: re(`(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+$`)},                                                         // #define WIFI_PASSWORD
+	{last: "|?:r=", not: comparedRE, re: re(`([A-Za-z_]\w*)[?!]?(?:\s*\|\||\s*\?\?|\s\?:|\sor)=?\s*$`)},                     // options.password ??
+	{last: "(", re: re(`([A-Za-z_]\w*)["']?\s*(?::\s*` + stringType + `\s*)?(?::=|=>|=|:)\s*(?:` + conversion + `)\(\s*$`)}, // password := []byte(
+	{last: "(", behind: onlyRE, re: re(`(?:^|[^\w$])([sS]et(?:_[A-Za-z]|[A-Z])\w*)\(\s*$`)},                                 // db.setPassword(
+	{last: "(", behind: onlyRE, re: re(`(?i)(?:\.|->|::)\s*((?:with_?)?(?:(?:api|access|client|bearer|private|master|secret|auth|db|admin|user|root|default)_?)*(?:password|passwd|passphrase|secret|token|key))\(\s*$`)}, // builder.password(
+}
+
+var (
+	// comparedRE stands behind a string that is compared, not given.
+	comparedRE = re(`^\s*(?:[=!<>]=|\.(?:equals|includes|contains|indexOf|startsWith|test|match)|(?:not\s+)?in\b)`)
+	// onlyRE stands behind a call's only argument.
+	onlyRE = re(`^\s*\)`)
+)
+
+// secretStems are in every word of secretKeyWords.
+var secretStems = strings.Fields("pass pwd secret token key credential auth session device")
+
+// namedLiterals finds the secrets of a source file whose name stands before
+// the string in one of literalForms.
+func namedLiterals(text string, src *source) []Finding {
+	var out []Finding
+	for i, l := range src.lits {
+		if l.in.s == l.s || strings.IndexByte("\"'`", text[l.in.s-1]) < 0 {
+			continue // a comment, or what stands behind an expression in a string
+		}
+		from := max(0, l.s-formWindow)
+		if i > 1 {
+			from = max(from, src.lits[i-2].e) // the string before may be the name
+		}
+		before := text[from:l.s]
+		last := strings.TrimRight(before, " \t\r\n")
+		if last == "" || !containsAny(strings.ToLower(last), secretStems) {
+			continue
+		}
+		for _, f := range literalForms {
+			if f.last != "" && strings.IndexByte(f.last, last[len(last)-1]) < 0 {
+				continue
+			}
+			m := f.re.FindStringSubmatchIndex(before)
+			if m == nil || !secretKey(before[m[2]:m[3]]) {
+				continue
+			}
+			named, behind := from+m[2], text[l.e:min(len(text), l.e+formWindow)]
+			if q := before[m[3]]; (q == '"' || q == '\'') && src.starts(named) {
+				named = from + m[3] + 1 // 'password' => Hash::make(
+			}
+			if !src.code(named, l.s) || f.behind != nil && !f.behind.MatchString(behind) || f.not != nil && f.not.MatchString(behind) {
+				continue
+			}
+			if t, ok := formValue(before[m[2]:m[3]], text[l.in.s:l.in.e]); ok {
+				out = append(out, Finding{Start: l.in.s, End: l.in.e, Type: t, Rule: "assignment", prio: 60})
+			}
+			break
+		}
+	}
+	return out
+}
+
+// constantRE is a constant's name, or a mask.
+var constantRE = re(`^[A-Z]+(?:_[A-Z]+)*$|^[\[<(*]+[A-Za-z_ \-]+[\]>)*]+$`)
+
+// addressRE is an address with its port: a cluster's node "with password".
+var addressRE = re(`^[0-9]{1,3}(?:\.[0-9]{1,3}){3}:[0-9]+$`)
+
+// formValue reports whether value, which one of the forms here gives name, is
+// a secret, and its type. Under the name of a key or a token a name or a
+// sentence is none: OPENAI_API_KEY is "test-openai-key" in a test, and
+// "user_provided" where the user gives it.
+func formValue(name, value string) (marker.Type, bool) {
+	t, ok := keyType(name)
+	v := unmasked(value)
+	if !ok || longText(value) || !keyedValueOK(name, v, true, t) || addressRE.MatchString(v) || constantRE.MatchString(v) ||
+		strings.HasPrefix(v, "{") && strings.HasSuffix(v, "}") { // a template: {csrf_hash}
+		return "", false
+	}
+	if t != marker.Password && (plainWords(v, "-_.", 1, 4) || textLike(v) && !strings.ContainsAny(v, "0123456789")) {
+		return "", false
+	}
+	return t, true
+}

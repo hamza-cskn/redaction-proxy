@@ -37,40 +37,50 @@ func (r *rule) apply(text, lower string, p Profile, src *source, out []Finding) 
 	if len(r.keywords) > 0 && !containsAny(lower, r.keywords) {
 		return out
 	}
-	ms := r.matches(text)
-	searched := 0
-	for n := 0; n < len(ms); n++ {
-		m := ms[n]
-		if src != nil && r.name == "assignment" {
-			// t = "New password: ", u = "x": the quote after the key ends
-			// a literal, and what the match ran over is code, maybe with
-			// another assignment in it.
-			if s := max(m[4], m[6]); s >= 0 && !src.inLiteral(s) {
-				ms = slices.Insert(ms, n+1, r.find(text, max(s, searched), m[1])...)
-				searched = max(searched, m[1])
-				continue
-			}
+	return r.take(text, r.matches(text), src, maxNames, out)
+}
+
+// maxNames is how many names may stand behind each other before a value, as
+// in auth={login:{password:"…"}}: each of them costs a look at all behind it.
+const maxNames = 8
+
+// take appends what ms, matches of r in text, find. A name right behind
+// another one is taken for its value. So where a match of a rule with a search
+// of its own finds nothing, what it ran over is searched again, names deep. No
+// name is as long as what is cut at maxNamed characters.
+func (r *rule) take(text string, ms [][]int, src *source, names int, out []Finding) []Finding {
+	for _, m := range ms {
+		s, e, t, ok := r.value(text, m, src)
+		if !ok && r.find != nil && names > 1 && (m[8] < 0 || m[9]-m[8] < maxNamed) {
+			from, to := max(m[4], m[6], m[8]), max(m[5], m[7], m[9])
+			out = r.take(text, slices.DeleteFunc(r.find(text, from, to), func(n []int) bool {
+				return m[8] < 0 && n[3] == to // x ? "a password":"the password":"y"
+			}), src, names-1, out)
 		}
-		var s, e int
-		t := r.typ
-		if r.match != nil {
-			var ok bool
-			if s, e, t, ok = r.match(text, m); !ok {
-				continue
-			}
-		} else {
-			s, e = m[2*r.group], m[2*r.group+1]
-			if s < 0 || s == e {
-				continue
-			}
-			if r.check != nil && !r.check(text, s, e) {
-				continue
-			}
+		if !ok {
+			continue
 		}
 		weak := r.weak != nil && t == marker.Password && !src.starts(s) && r.weak(text, m[0], s, e)
 		out = append(out, Finding{Start: s, End: e, Type: t, Rule: r.name, prio: r.prio, weak: weak})
 	}
 	return out
+}
+
+// value returns the secret in m, a match of r in text, and its type.
+func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type, ok bool) {
+	if src != nil && r.name == "assignment" {
+		// t = "New password: ", u = "x": the quote after the key ends
+		// a literal, and what the match ran over is code, maybe with
+		// another assignment in it.
+		if s := max(m[4], m[6]); s >= 0 && !src.inLiteral(s) {
+			return 0, 0, "", false
+		}
+	}
+	if r.match != nil {
+		return r.match(text, m)
+	}
+	s, e = m[2*r.group], m[2*r.group+1]
+	return s, e, r.typ, s >= 0 && s < e && (r.check == nil || r.check(text, s, e))
 }
 
 // matches returns the matches of r in text, each the offsets of its groups.
@@ -167,7 +177,7 @@ func builtinRules() []rule {
 			re: re(`[A-Za-z0-9_\-]+={0,2}(?:\.[A-Za-z0-9_\-]*={0,2}){2,}`)},
 
 		// Credentials in HTTP headers and config syntax (D-59).
-		{name: "authorization-header", prio: 80, keywords: []string{"authorization"}, match: bareMatch(marker.Token, ",;", 8),
+		{name: "authorization-header", prio: 80, keywords: []string{"authorization"}, match: matchAuthorization,
 			re: re(`(?i)\b(?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest|negotiate|ntlm|aws4-hmac-sha256)\s+([^\s"']{8,})`)},
 		{name: "api-key-header", prio: 80, keywords: []string{"api-key", "auth-token", "access-token", "private-token"}, match: matchAPIKeyHeader,
 			re: re(`(?i)\b(?:x-api-key|api-key|x-auth-token|x-access-token|private-token|x-goog-api-key)["']?\s*:\s*["']?([^\s"',;]{8,})`)},
@@ -344,6 +354,9 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	}
 	if !quoted {
 		s, e = bareValue(text, s, e, "")
+		if e > s && m[2] > 0 && text[e-1] == text[m[2]-1] && strings.IndexByte("|/@!~", text[e-1]) >= 0 {
+			e-- // sed's sign: s|^DB_PASSWORD=.*|DB_PASSWORD=null|
+		}
 		if v := strings.ToLower(text[s:e]); v == "" || allSame(v) || stopwords[v] {
 			return 0, 0, "", false // `null`, ****\n
 		}
@@ -480,7 +493,7 @@ func namedInKey(key, value string) bool {
 var (
 	// userKeyRE is a user name's key and value: group 1 is the key before
 	// "user" or "username", group 2 the value.
-	userKeyRE    = re(`(?i)([A-Za-z0-9_.\-]*?)user(?:name)?["']?[ \t]*(?:=>|:=|=|:)[ \t]*["']?([^\s"'#;,&]{1,512})`)
+	userKeyRE    = re(`(?i)([A-Za-z0-9_.\-]*?)user(?:name)?["']?[ \t]*(?:=>|:=|:-|=|:)[ \t]*["']?([^\s"'#;,&$][^\s"'#;,&]{0,511})`)
 	passwordWord = re(`(?i)(?:password|passwd|passphrase|pwd|pass)$`)
 )
 
@@ -518,7 +531,8 @@ func userNamed(text string, ks, ke int, value string) bool {
 		to = ke + max(strings.LastIndexByte(text[ke:to], '\n'), 0)
 	}
 	for _, m := range userKeyRE.FindAllStringSubmatch(text[from:to], -1) {
-		if strings.EqualFold(m[1], prefix) && strings.EqualFold(m[2], value) {
+		// In ${POSTGRES_USER:-app} the bracket is no part of the name.
+		if strings.EqualFold(m[1], prefix) && strings.EqualFold(strings.TrimRight(m[2], "}"), value) {
 			return true
 		}
 	}
@@ -546,7 +560,7 @@ func plausibleValue(v string, quoted bool, t marker.Type) bool {
 		// Keys, tokens and secrets are random: entropy, but only together
 		// with the key-name context (D-41). A class's name with its
 		// namespace is none ("JWTAuth": "Tymon\JWTAuth\Facades\JWTAuth").
-		if isPathLike(v) && !opaque(v) || len(v) < 8 || entropy(v) < 3.0 || namespacedRE.MatchString(v) {
+		if isPathLike(v) && !opaque(v) && !slashKey(v) || len(v) < 8 || entropy(v) < 3.0 || namespacedRE.MatchString(v) {
 			return false
 		}
 	}
@@ -858,6 +872,10 @@ func wordLike(letters string) bool {
 }
 
 var b64ValueRE = re(`^[A-Za-z0-9+/]{8,}={0,2}$`)
+
+// slashKey reports whether v, which reads as a path, is a key in base64 that
+// starts with a slash, as one of 64 of AWS's does.
+func slashKey(v string) bool { return b64ValueRE.MatchString(v) && Random(v) && !pathForm(v, false) }
 
 // envPairRE is an environment entry as a name/value pair on two lines, as
 // in a Kubernetes container spec: "- name: DB_PASSWORD" then "value: ...".

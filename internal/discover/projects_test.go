@@ -32,7 +32,7 @@ func TestEnvFilesOfProjects(t *testing.T) {
 		{name: ".env.dist", gap: testkit.FalsePositive},
 		{name: ".env.tmpl", gap: testkit.FalsePositive},
 		{name: "example.env", gap: testkit.FalsePositive},
-		{name: ".envrc", real: true, gap: testkit.Leak}, // direnv's: "export NAME=value"
+		{name: ".envrc", real: true}, // direnv's: "export NAME=value"
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := t.TempDir()

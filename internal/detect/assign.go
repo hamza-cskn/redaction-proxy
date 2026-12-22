@@ -32,6 +32,7 @@ var byLastLetter = func() (by [256][]string) {
 // The operator is one of = : := =>, and the key may be in quotes too.
 func assignments(text string, from, to int) [][]int {
 	var ms [][]int
+	run := 0
 	for i := from; i < len(text); i++ { // from: where the last value ends
 		n := strings.IndexAny(text[i:], "=:")
 		if n < 0 {
@@ -56,12 +57,20 @@ func assignments(text string, from, to int) [][]int {
 			continue
 		}
 		v := i + 1
-		if op := byteAt(text, v); text[i] == '=' && op == '>' || text[i] == ':' && op == '=' {
+		switch op := byteAt(text, v); {
+		case text[i] == '=' && op == '>', text[i] == ':' && op == '=':
 			v++
+		case text[i] == ':' && strings.HasSuffix(text[:ks], "${"): // a shell's, Compose's
+			switch op {
+			case '-': // ${DB_PASSWORD:-the default}
+				v++
+			case '?', '+': // ${DB_PASSWORD:?what to say without one}
+				continue
+			}
 		}
 		v = skipHSpace(text, v)
 		m := []int{ks, 0, ks, ke, -1, -1, -1, -1, -1, -1}
-		group, s, e := assigned(text, v)
+		group, s, e := assigned(text, v, &run)
 		if group == 0 {
 			continue
 		}
@@ -95,8 +104,8 @@ func secretKey(k string) bool {
 // assigned returns the value that starts at i of text and the group that
 // holds it (assignments), 0 when none does. An escaped quote does not end a
 // quoted value, unless no other quote follows: then the "\" is the value's
-// own (YAML's 'abc\').
-func assigned(text string, i int) (group, s, e int) {
+// own (YAML's 'abc\'). run is bareEnd's.
+func assigned(text string, i int, run *int) (group, s, e int) {
 	if i >= len(text) {
 		return 0, 0, 0
 	}
@@ -112,11 +121,18 @@ func assigned(text string, i int) (group, s, e int) {
 		}
 		return 0, 0, 0
 	}
-	if e = bareEnd(text, i); e == i {
+	if e = bareEnd(text, i, run); e == i {
 		return 0, 0, 0
+	}
+	if n := nextSettingRE.FindStringIndex(text[i:e]); n != nil {
+		e = i + n[0]
 	}
 	return 4, i, e
 }
+
+// nextSettingRE is a line break in a string with another setting behind it,
+// "A=x\nB=y\n", or another document of YAML.
+var nextSettingRE = re(`\\[nr](?:[A-Za-z_][A-Za-z0-9_.\-]*[=:]|---)`)
 
 // quoteEnd returns where the quote q ends the string that starts at s, on
 // its line, and how many characters it holds; none: 0. With escapes, a
@@ -142,15 +158,20 @@ func quoteEnd(text string, s int, q byte, escapes bool) (e, n int) {
 
 // bareEnd returns where the value without quotes that starts at s ends: at a
 // space, a quote or a separator. Behind maxNamed characters it ends at a sign
-// of code too, or right there when it is no value of that length.
-func bareEnd(text string, s int) int {
+// of code too, or right there when it is no value of that length. Then the next
+// value can be in the same run of characters: run is where one without a sign
+// of code ends, which is looked for once.
+func bareEnd(text string, s int, run *int) int {
 	const code = "()[]{}<>$%"
 	n, limit, isCode := 0, 0, false
 	e := len(text)
 loop:
 	for i, r := range text[s:] {
 		if n == maxNamed {
-			limit = s + i
+			if limit = s + i; limit < *run {
+				e = *run
+				break
+			}
 		}
 		n++
 		switch {
@@ -167,6 +188,9 @@ loop:
 			e = limit
 			break
 		}
+	}
+	if !isCode {
+		*run = e
 	}
 	if limit > 0 && !opaque(text[s:e]) {
 		return limit

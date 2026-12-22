@@ -73,6 +73,8 @@ func Dir(root string) ([]Finding, error) {
 		switch kind {
 		case "dotenv":
 			out = append(out, dotenv(rel, string(b))...)
+		case "envrc":
+			out = append(out, dotenv(rel, shellSettings(string(b)))...)
 		case "json":
 			out = append(out, settings(rel, b)...)
 		}
@@ -82,18 +84,46 @@ func Dir(root string) ([]Finding, error) {
 }
 
 func fileKind(name string) string {
+	envrc := name == ".envrc" || strings.HasPrefix(name, ".envrc.") // direnv's
 	switch {
-	case name == ".env" || strings.HasPrefix(name, ".env.") || strings.HasSuffix(name, ".env"):
+	case envrc || name == ".env" || strings.HasPrefix(name, ".env.") || strings.HasSuffix(name, ".env"):
 		for _, s := range []string{"example", "sample", "template"} {
 			if strings.HasSuffix(name, "."+s) || strings.HasSuffix(name, "-"+s) {
 				return "" // placeholders (.env.dev-sample too)
 			}
+		}
+		if envrc {
+			return "envrc"
 		}
 		return "dotenv"
 	case strings.HasPrefix(name, "appsettings") && strings.HasSuffix(name, ".json"), name == "secrets.json":
 		return "json"
 	}
 	return ""
+}
+
+// shellSettingRE is NAME=value in a script. What holds a "$" or a backquote is
+// no value: the shell makes one of it.
+var shellSettingRE = regexp.MustCompile(`(?:^|[\s;])([A-Za-z_]\w*=(?:"[^"$\x60\\]*"|'[^']*'|[^\s"'$\x60\\;&|()<>]+))(?:$|[\s;&|)])`)
+
+// shellSettings returns the settings of a script as the lines of a dotenv file.
+func shellSettings(text string) string {
+	var out strings.Builder
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		for {
+			m := shellSettingRE.FindStringSubmatchIndex(line)
+			if m == nil {
+				break
+			}
+			out.WriteString(line[m[2]:m[3]] + "\n")
+			line = line[m[3]:]
+		}
+	}
+	return out.String()
 }
 
 // dotenv reads NAME=value lines.

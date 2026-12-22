@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"encoding/base32"
 	"encoding/base64"
 	"fmt"
 	"math/rand/v2"
@@ -344,9 +345,8 @@ func TestKeyInAPathIsNoKnownValue(t *testing.T) {
 	testkit.Check(t, testkit.Leak, !strings.Contains(got[1], "hunter22"), "a weak password in a message like a path of keys is no known value: %q", got[1])
 }
 
-// A name right behind another one is taken for its value, and refused as one.
-// What stands behind the second name is not looked at then: the search would
-// have to go on behind the first. With a blank after the bracket it does.
+// A name right behind another one is taken for its value, and refused as one:
+// what the first name's match ran over is then searched again.
 func TestSecretBehindTwoNames(t *testing.T) {
 	for _, tc := range []struct {
 		text string
@@ -357,15 +357,121 @@ func TestSecretBehindTwoNames(t *testing.T) {
 		{"auth: {user: bob, password: hunter22}\n", testkit.Works},
 		{"{\"auth\": {\"password\": \"hunter22\"}}\n", testkit.Works},
 		{"auth:\n  password: hunter22\n", testkit.Works},
-		{"const auth = {password: 'hunter22'}\n", testkit.Leak},
-		{"auth: {password: hunter22}\n", testkit.Leak},
-		{"auth=dict(password='hunter22')\n", testkit.Leak},
-		{"login failed, auth: password=hunter22\n", testkit.Leak},
-		{"AUTH=\"password=hunter22\"\n", testkit.Leak},
+		{"const auth = {password: 'hunter22'}\n", testkit.Works},
+		{"auth: {password: hunter22}\n", testkit.Works},
+		{"auth=dict(password='hunter22')\n", testkit.Works},
+		{"login failed, auth: password=hunter22\n", testkit.Works},
+		{"AUTH=\"password=hunter22\"\n", testkit.Works},
+		// More names, as a minified file has them.
+		{"auth={token:{password:'hunter22'}}\n", testkit.Works},
+		{"auth={credentials:{secret:{password:'hunter22'}}}\n", testkit.Works},
+		{"auth: [{password: hunter22}, {password: x}]\n", testkit.Works},
+		{"auth: password = hunter22\n", testkit.Works},
+		// The first name's setting names a variable, and gives a value for when
+		// it is not set: in a shell, in Compose (Stirling-Tools/Stirling-PDF,
+		// mindwendel/mindwendel), in Spring (spring-projects/spring-petclinic).
+		{"DB_PASSWORD=\"${DB_PASSWORD:-hunter22}\"\n", testkit.Works},
+		{"DB_PASSWORD: ${APP_DB_PASSWORD:-\"hunter22\"}\n", testkit.Works},
+		{"DB_PASSWORD=${DB_PASSWORD:=hunter22}\n", testkit.Works},
+		{"DB_PASSWORD=${APP_PASSWORD:-${DB_PASSWORD:-hunter22}}\n", testkit.Works},
+		// Not the user's name (TestNoSecretBehindTwoNames).
+		{"POSTGRES_USER: ${POSTGRES_USER:-billing}\nPOSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hunter22}\n", testkit.Works},
+		{"POSTGRES_USER: ${POSTGRES_USER:-billing}\nPOSTGRES_PASSWORD: hunter22\n", testkit.Works},
+		// Without the colon, for a variable that is not set at all. None of the
+		// 226 projects read has one.
+		{"DB_PASSWORD=${DB_PASSWORD-hunter22}\n", testkit.Leak},
+		{"spring.datasource.password=${POSTGRES_PASS:hunter22}\n", testkit.Works},
+		{"sed -i 's|^DB_PASSWORD=.*|DB_PASSWORD=hunter22|' .env\n", testkit.Works},
+		// Several settings in one string.
+		{"f(\"DB_PASSWORD=hunter22\\nAPI_TOKEN=x\\n\")\n", testkit.Works},
+		{"f(\"API_TOKEN=x\\nDB_PASSWORD=hunter22\\n\")\n", testkit.Works},
+		{"f('DB_PASSWORD=hunter22\\r\\nLOG_LEVEL=debug\\r\\n')\n", testkit.Works},
+		// "Key" alone says nothing, and what it says together with the name
+		// before it is no better: in Kubernetes it is the name of an entry.
 		{"secret: {key: hunter22}\n", testkit.Leak},
 	} {
 		got := redactAll(t, ProfileDefault, tc.text)[0]
 		testkit.Check(t, tc.gap, !strings.Contains(got, "hunter22"), "%q became %q", tc.text, got)
+	}
+	// In a source file the second name is found the same way.
+	for _, text := range []string{"const auth = {password: 'hunter22'};\n", "f({auth:{credentials:{password:'hunter22'}}});\n", "f({auth:{password:`hunter22`}});\n"} {
+		e, _ := newEngine(t, Config{})
+		if res, err := e.RedactFile("a.js", text, ProfileDefault, fromFile); err != nil || strings.Contains(res.Text, "hunter22") {
+			t.Errorf("%q became %q %v", text, res.Text, err)
+		}
+	}
+	// A value that is one is taken whole, whatever it holds: a password with a
+	// name in it, a key in base64 that ends like one.
+	key := testkit.Entropy(39, 64) + "Key="
+	for _, tc := range []struct{ text, want string }{
+		{"DB_PASSWORD=mypass=hunter22\n", "DB_PASSWORD=REDACTED_PASSWORD\n"},
+		{"api_key: " + key + "\n", "api_key: [REDACTED_API_KEY]\n"},
+	} {
+		if got := testkit.LegacyView(redactAll(t, ProfileDefault, tc.text)[0]); got != tc.want {
+			t.Errorf("%q became %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+// The secret behind a second name ends where the text says, and none of its
+// signs is one of the text's: as a known value it would be found nowhere else.
+func TestSecretBehindTwoNamesEnds(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"DB_PASSWORD=\"${DB_PASSWORD:-hunter22}\"\n", "DB_PASSWORD=\"${DB_PASSWORD:-REDACTED_PASSWORD}\"\n"},
+		{"DB_PASSWORD: ${DB_PASSWORD:-'hunter22'}\n", "DB_PASSWORD: ${DB_PASSWORD:-'REDACTED_PASSWORD'}\n"},
+		{"DB_PASSWORD: ${DB_PASSWORD:hunter22}\n", "DB_PASSWORD: ${DB_PASSWORD:REDACTED_PASSWORD}\n"},
+		{"const auth = {password: 'hunter22', x: 1}\n", "const auth = {password: 'REDACTED_PASSWORD', x: 1}\n"},
+		{"auth: {password: hunter22}\n", "auth: {password: REDACTED_PASSWORD}\n"},
+		{"f(\"DB_PASSWORD=hunter22\\nLOG_LEVEL=debug\\n\")\n", "f(\"DB_PASSWORD=REDACTED_PASSWORD\\nLOG_LEVEL=debug\\n\")\n"},
+		{"sed -i 's|^DB_PASSWORD=.*|DB_PASSWORD=hunter22|' .env\n", "sed -i 's|^DB_PASSWORD=.*|DB_PASSWORD=REDACTED_PASSWORD|' .env\n"},
+		{"sed -i s/DB_PASSWORD=.*/DB_PASSWORD=hunter22/ .env\n", "sed -i s/DB_PASSWORD=.*/DB_PASSWORD=REDACTED_PASSWORD/ .env\n"},
+		{"DB_PASSWORD=hunter22|\n", "DB_PASSWORD=REDACTED_PASSWORD\n"},
+		// Without a string around it the "\n" is the value's own.
+		{"DB_PASSWORD=hunter22\\nabc\n", "DB_PASSWORD=REDACTED_PASSWORD\n"},
+	} {
+		if got := testkit.LegacyView(redactAll(t, ProfileDefault, tc.text)[0]); got != tc.want {
+			t.Errorf("%q became\n%q, want\n%q", tc.text, got, tc.want)
+		}
+	}
+}
+
+// "otpauth" ends like a secret's name, and all behind it was its value: the
+// key of a second factor was read in every project that has such an address
+// (danny-avila/LibreChat, pyauth/pyotp, NimblePros/eShopOnWeb).
+func TestSecretOfASecondFactor(t *testing.T) {
+	key := base32.StdEncoding.EncodeToString([]byte(testkit.Entropy(20, 71)))
+	for _, text := range []string{
+		"otpauth://totp/Example:alice?secret=" + key + "&issuer=Example\n",
+		"otpauthUrl: 'otpauth://totp/Example:alice@example.com?issuer=Example&secret=" + key + "',\n",
+		`{"uri": "otpauth://hotp/Example:alice?secret=` + key + `&counter=0"}` + "\n",
+		"https://qr.example.com/?size=250&text=otpauth%3A%2F%2Ftotp%2FExample%3Aalice%3Fsecret%3D" + key + "%26issuer%3DExample\n",
+	} {
+		if got := redactAll(t, ProfileDefault, text)[0]; strings.Contains(got, key) {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+}
+
+// What stands behind a second name and is no secret stays. The lines are from
+// projects, and none was a finding before the search went on behind the first.
+func TestNoSecretBehindTwoNames(t *testing.T) {
+	for _, tc := range []struct{ repo, text string }{
+		{"danny-avila/LibreChat", "POSTGRES_PASSWORD: ${FERRETDB_PG_PASSWORD:?set in search/.env}\n"},
+		{"fullstackhero/dotnet-starter-kit", "RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}\n"},
+		{"made up", "auth: ${DB_PASSWORD:+--password-stdin}\n"},
+		{"made up", "DB_PASSWORD: ${DB_PASSWORD:-}\n"},
+		// The user's name again (userNamed), here as the default of a variable.
+		{"spring-projects/spring-petclinic", "spring.datasource.username=${POSTGRES_USER:petclinic}\nspring.datasource.password=${POSTGRES_PASS:petclinic}\n"},
+		{"made up", "POSTGRES_USER: ${POSTGRES_USER:-billing}\nPOSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-billing}\n"},
+		{"made up", "POSTGRES_USER: ${POSTGRES_USER:-billing}\nPOSTGRES_PASSWORD: billing\n"},
+		{"healthchecks/healthchecks", "a?\"This is a top-100 common password\":\"This is a very common password\":\"english_wikipedia\"===e.name\n"},
+		{"laravelio/laravel.io", "sed -e 's|^MAIL_PASSWORD=.*|MAIL_PASSWORD=null|' .env\n"},
+		{"n8n-io/n8n", "write(plain, 'OPENAI_API_KEY=new\\nANTHROPIC_API_KEY=a\\nN8N_LOG_LEVEL=debug\\n');\n"},
+		{"getsops/sops", "input: \"secret: first\\n---\\nsecret: second\\n---\\nsops: {}\\n\"\n"},
+	} {
+		if got := redactAll(t, ProfileDefault, tc.text)[0]; got != tc.text {
+			t.Errorf("%s: %q became %q", tc.repo, tc.text, got)
+		}
 	}
 }
 

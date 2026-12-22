@@ -31,9 +31,14 @@ func limProse(n int) string {
 // time it took.
 func limRedact(t *testing.T, text string) (string, time.Duration) {
 	t.Helper()
+	return limRedactFile(t, "", text)
+}
+
+func limRedactFile(t *testing.T, name, text string) (string, time.Duration) {
+	t.Helper()
 	e, st := newEngine(t, Config{})
 	start := time.Now()
-	res, err := e.Redact(text, ProfileDefault, store.Origin{})
+	res, err := e.RedactFile(name, text, ProfileDefault, store.Origin{})
 	if err != nil {
 		t.Fatalf("Redact: %v", err)
 	}
@@ -466,11 +471,22 @@ func TestBehaviorLimTimeGrowsWithSize(t *testing.T) {
 		"one run of %41":         func(n int) string { return strings.Repeat("%41", n/3) },
 		"short base64 words":     func(n int) string { return strings.Repeat(encStd("item number 0000017 ok")+" ", n/33) },
 		"text without any space": func(n int) string { return strings.Repeat(`"k":"v",`, n/8) },
+		// Each name is the value of the one before it (rule.take).
+		"names behind each other": func(n int) string { return strings.Repeat("a_key=", n/6) },
+		"names with brackets":     func(n int) string { return strings.Repeat("auth:{", n/6) },
+		// A name in quotes asks what stands before and behind it (namedPairs).
+		"names in quotes":   func(n int) string { return strings.Repeat(`"a_key",`, n/8) },
+		"members in a row":  func(n int) string { return strings.Repeat(`["a_key"]=`, n/10) },
+		"settings in a row": func(n int) string { return strings.Repeat(`env("a_key","b"),`, n/17) },
+		"elements in a row": func(n int) string { return strings.Repeat(`<a name="a_key" `, n/16) },
+		// As does a string of a source file (namedLiterals).
+		"a.js": func(n int) string { return strings.Repeat(`a_key ?? "b", `, n/14) },
+		"a.rs": func(n int) string { return strings.Repeat(`a_key: String::from("b"), `, n/26) },
 	}
 	for name, shape := range shapes {
 		t.Run(name, func(t *testing.T) {
-			_, small := limRedact(t, shape(512<<10))
-			_, large := limRedact(t, shape(4<<20))
+			_, small := limRedactFile(t, name, shape(512<<10))
+			_, large := limRedactFile(t, name, shape(4<<20))
 			t.Logf("512 KiB: %v, 4 MiB: %v", small.Round(time.Millisecond), large.Round(time.Millisecond))
 			testkit.Check(t, testkit.Works, large < 24*small+2*time.Second, "512 KiB took %v, 4 MiB took %v", small, large)
 		})

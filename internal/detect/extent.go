@@ -118,6 +118,17 @@ func bareMatch(t marker.Type, punct string, minLen int) func(string, []int) (int
 	}
 }
 
+// digestFieldRE is an Authorization header whose Digest scheme has its own
+// fields (RFC 7616): names, and a sum that holds for one request.
+var digestFieldRE = re(`(?i)\bdigest\s+(?:username\*?|userhash|realm|nonce|cnonce|uri|response|algorithm|opaque|qop|nc)=`)
+
+// matchAuthorization takes what stands behind an Authorization header's
+// scheme.
+func matchAuthorization(text string, m []int) (int, int, marker.Type, bool) {
+	s, e, t, ok := bareMatch(marker.Token, ",;", 8)(text, m)
+	return s, e, t, ok && !digestFieldRE.MatchString(text[m[0]:m[3]])
+}
+
 // matchAPIKeyHeader takes the value of an API key's header.
 func matchAPIKeyHeader(text string, m []int) (int, int, marker.Type, bool) {
 	s, e, t, ok := bareMatch(marker.APIKey, "", 8)(text, m)

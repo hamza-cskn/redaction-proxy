@@ -39,26 +39,36 @@ func sourceRun(t *testing.T, cases []sourceCase, values ...string) {
 	}
 }
 
-// A rule reads a name, then "=" or ":", then the value in quotes. Every
-// language has other forms, and no rule finds a secret in those, in a text
-// that is no source file either.
+// A secret is given its name in more ways than by "=" or ":" alone, and every
+// language has its own.
 func TestBehaviorSourceForms(t *testing.T) {
 	sourceRun(t, []sourceCase{
 		{name: "assigned", file: "a.ts", text: `const password = "VALUE"`},
 		{name: "a member", file: "a.ts", text: `f({password: 'VALUE'})`},
 		{name: "C, a pointer", file: "a.c", text: `const char *password = "VALUE";`},
-		{name: "C, an array", file: "a.c", text: `const char password[] = "VALUE";`, gap: testkit.Leak},
-		{name: "C, a macro", file: "a.h", text: `#define WIFI_PASSWORD "VALUE"`, gap: testkit.Leak},
+		{name: "C, an array", file: "a.c", text: `const char password[] = "VALUE";`},
+		{name: "C, an array with a length", file: "a.c", text: `static char wifi_password[64] = "VALUE";`},
+		{name: "C, a macro", file: "a.h", text: `#define WIFI_PASSWORD "VALUE"`},
+		{name: "C, an indented macro", file: "a.h", text: "#ifndef WIFI_PASSWORD\n#  define WIFI_PASSWORD   \"VALUE\"\n#endif\n"},
 		{name: "C, a macro without quotes", file: "a.h", text: "#define WIFI_PASSWORD VALUE", gap: testkit.Leak},
 
 		// A type between the name and the value.
-		{name: "typed, TypeScript", file: "a.ts", text: `const password: string = "VALUE"`, gap: testkit.Leak},
-		{name: "typed, Kotlin", file: "a.kt", text: `val apiToken: String = "VALUE"`, gap: testkit.Leak},
-		{name: "typed, Swift", file: "a.swift", text: `let password: String? = "VALUE"`, gap: testkit.Leak},
-		{name: "typed, Rust", file: "a.rs", text: `const PASSWORD: &str = "VALUE";`, gap: testkit.Leak},
-		{name: "typed, Python", file: "a.py", text: `password: str = "VALUE"`, gap: testkit.Leak},
-		{name: "typed, Go", file: "a.go", text: `var password string = "VALUE"`, gap: testkit.Leak},
+		{name: "typed, TypeScript", file: "a.ts", text: `const password: string = "VALUE"`},
+		{name: "typed, TypeScript, optional", file: "a.ts", text: `class A { private password?: string | undefined = 'VALUE'; }`},
+		{name: "typed, Kotlin", file: "a.kt", text: `val apiToken: String = "VALUE"`},
+		{name: "typed, Swift", file: "a.swift", text: `let password: String? = "VALUE"`},
+		{name: "typed, Rust", file: "a.rs", text: `const PASSWORD: &str = "VALUE";`},
+		{name: "typed, Rust, a lifetime", file: "a.rs", text: `static PASSWORD: &'static str = "VALUE";`},
+		{name: "typed, Python", file: "a.py", text: `password: str = "VALUE"`},
+		{name: "typed, Python, more types", file: "a.py", text: `password: Optional[str] = "VALUE"`},
+		{name: "typed, Python, a union", file: "a.py", text: `password: str | None = "VALUE"`},
+		{name: "typed, Python, a parameter", file: "a.py", text: `def f(self, user: str = "x", password: str = "VALUE", n: int = 3): pass`},
+		{name: "typed, Go", file: "a.go", text: `var password string = "VALUE"`},
+		{name: "typed, Go, in a block", file: "a.go", text: "const (\n\tuser     string = \"x\"\n\tpassword string = \"VALUE\"\n)"},
 		{name: "typed, Java", file: "A.java", text: `class A { String password = "VALUE"; }`},
+		{name: "typed, the value on the next line", file: "a.ts", text: "const password: string =\n  'VALUE';"},
+		// Without the file's name nothing says that this is code.
+		{name: "typed, in a text", file: "a.txt", text: `const password: string = "VALUE"`, gap: testkit.Leak},
 
 		// Other quotes.
 		{name: "a template literal", file: "a.ts", text: "const password = `VALUE`"},
@@ -72,23 +82,88 @@ func TestBehaviorSourceForms(t *testing.T) {
 		{name: "raw, Go", file: "a.go", text: "password := `VALUE`"},
 
 		// A call.
-		{name: "a setter", file: "a.js", text: `db.setPassword("VALUE")`, gap: testkit.Leak},
-		{name: "a builder", file: "A.java", text: `class A { Db d = Db.builder().password("VALUE").build(); }`, gap: testkit.Leak},
-		{name: "a name and a value", file: "A.java", text: `class A { void f() { props.put("password", "VALUE"); } }`, gap: testkit.Leak},
-		{name: "a header", file: "a.go", text: `req.Header.Set("X-Api-Key", "VALUE")`, gap: testkit.Leak},
-		{name: "a header with its scheme", file: "a.go", text: `req.Header.Set("Authorization", "Bearer VALUE")`, gap: testkit.Leak},
+		{name: "a setter", file: "a.js", text: `db.setPassword("VALUE")`},
+		{name: "a setter, PHP", file: "a.php", text: `<?php $user->setTotpSecret('VALUE');`}, // composer/packagist
+		{name: "a setter, Python", file: "a.py", text: `user.set_password("VALUE")`},
+		{name: "a setter among other arguments", file: "a.js", text: `db.setPassword("root", "VALUE")`, gap: testkit.Leak},
+		{name: "a builder", file: "A.java", text: `class A { Db d = Db.builder().password("VALUE").build(); }`},
+		{name: "a builder, C#", file: "a.cs", text: `var c = new Builder().WithPassword("VALUE").Build();`}, // fullstackhero/dotnet-starter-kit
+		{name: "a name and a value", file: "A.java", text: `class A { void f() { props.put("password", "VALUE"); } }`},
+		{name: "a header", file: "a.go", text: `req.Header.Set("X-Api-Key", "VALUE")`},
+		{name: "a header with its scheme", file: "a.go", text: `req.Header.Set("Authorization", "Bearer VALUE")`},
+		{name: "a header, Java", file: "A.java", text: `class A { void f() { request.addHeader("Authorization", "Basic VALUE"); } }`},
+		{name: "a header, Rust", file: "a.rs", text: `let r = req.insert_header(("authorization", "Basic VALUE"));`}, // sqlpage/SQLPage
+		{name: "a header, a member", file: "a.py", text: `headers["Authorization"] = "Bearer VALUE"`},
 		{name: "a header as a member", file: "a.js", text: `f({headers: {"Authorization": "Bearer VALUE"}})`},
-		{name: "converted, Rust", file: "a.rs", text: `let password = String::from("VALUE");`, gap: testkit.Leak},
-		{name: "converted, Go", file: "a.go", text: `password := []byte("VALUE")`, gap: testkit.Leak},
+		{name: "converted, Rust", file: "a.rs", text: `let password = String::from("VALUE");`},
+		{name: "converted, Rust, a type of its own", file: "a.rs", text: `let u = U { password: HashedPassword::new("VALUE".into()) };`}, // atuinsh/atuin
+		{name: "converted, Rust, typed", file: "a.rs", text: `let c = C { password: Some("VALUE".to_string()) };`},                       // taskforcesh/bullmq
+		{name: "converted, Go", file: "a.go", text: `password := []byte("VALUE")`},
+		{name: "converted, Go, a member", file: "a.go", text: `x := &T{Password: aws.String("VALUE")}`}, // hashicorp/terraform-provider-aws
+		{name: "converted, PHP", file: "a.php", text: `<?php f(['password' => Hash::make('VALUE')]);`},  // filamentphp/demo, monicahq/monica
+		{name: "converted, Python", file: "a.py", text: `password: SecretStr = SecretStr("VALUE")`},
+		{name: "converted by a function of its own", file: "a.py", text: `password = load("VALUE")`, gap: testkit.Leak},
+		// 11 values in the 226 projects, half of them the user's name.
+		{name: "checked", file: "a.py", text: `svc.check_password("VALUE")`, gap: testkit.Leak}, // pypi/warehouse
 		{name: "compared", file: "a.js", text: `if (password === "VALUE") { f() }`, gap: testkit.Leak},
 
-		// The value for when the environment has none.
-		{name: "a default, ||", file: "a.js", text: `const password = process.env.DB_PASSWORD || "VALUE"`, gap: testkit.Leak},
-		{name: "a default, ??", file: "a.ts", text: `const password = process.env.DB_PASSWORD ?? "VALUE"`, gap: testkit.Leak},
-		{name: "a default, Python", file: "a.py", text: `password = os.getenv("DB_PASSWORD", "VALUE")`, gap: testkit.Leak},
-		{name: "a default, Ruby", file: "a.rb", text: `password = ENV.fetch("DB_PASSWORD", "VALUE")`, gap: testkit.Leak},
-		{name: "a default, PHP", file: "a.php", text: `<?php return ['password' => env('DB_PASSWORD', 'VALUE')];`, gap: testkit.Leak},
+		// The value for when there is none.
+		{name: "a default, ||", file: "a.js", text: `const password = process.env.DB_PASSWORD || "VALUE"`},
+		{name: "a default, ??", file: "a.ts", text: `const password = process.env.DB_PASSWORD ?? "VALUE"`},
+		{name: "a default of a member", file: "a.ts", text: `f({password: options.password ?? 'VALUE', user})`},
+		{name: "a default, ||=", file: "a.rb", text: `config.password ||= "VALUE"`},
+		{name: "a default, Kotlin", file: "a.kt", text: `val password = config.password ?: "VALUE"`},
+		{name: "a default, Python, or", file: "a.py", text: `password = settings.password or "VALUE"`},
+		{name: "a default, Python", file: "a.py", text: `password = os.getenv("DB_PASSWORD", "VALUE")`},
+		{name: "a default, Ruby", file: "a.rb", text: `password = ENV.fetch("DB_PASSWORD", "VALUE")`},
+		{name: "a default, Ruby, two calls", file: "a.rb", text: `Lockbox.master_key = ENV["MASTER_KEY"] || "VALUE"`}, // pglombardo/PasswordPusher
+		{name: "a default, PHP", file: "a.php", text: `<?php return ['password' => env('DB_PASSWORD', 'VALUE')];`},
+		{name: "a default behind a choice", file: "a.js", text: `const password = dev ? "VALUE" : process.env.DB_PASSWORD`, gap: testkit.Leak},
 	}, "hunter2"+"xyz", testkit.Entropy(24, 9301))
+}
+
+// What has the form of a secret's setting in code and is none. Each line is
+// one of the project named with it.
+func TestBehaviorSourceFormsWithoutASecret(t *testing.T) {
+	for _, c := range []struct{ repo, file, text string }{
+		{"koldakov/futuramaapi", "a.py", `cookie_auth_key: ClassVar[str] = "Authorization"`},
+		{"atuinsh/atuin", "a.rs", `const SUB_SESSION_ID: &str = "subSessionId";`},
+		{"valkey-io/valkey", "a.c", `#define CLUSTER_NODE_WITH_PASSWORD "127.0.0.1:7100"`},
+		{"Stirling-Tools/Stirling-PDF", "A.java", `class A { boolean f() { return "BOTH".equals(duplexPass) || "FIRST".equals(duplexPass); } }`},
+		{"Stirling-Tools/Stirling-PDF", "A.java", `class A { boolean f() { return a == duplexPass || "FIRST".equals(b); } }`},
+		{"Stirling-Tools/Stirling-PDF", "a.ts", `type A = { duplexPass?: "BOTH" | "FIRST" | "SECOND" };`},
+		{"Stirling-Tools/Stirling-PDF", "a.ts", `const key = licenseKey ?? "YOUR-LICENCE-KEY";`},
+		{"danny-avila/LibreChat", "a.ts", `f({ OPENAI_API_KEY: process.env.OPENAI_API_KEY ?? 'user_provided' });`},
+		{"danny-avila/LibreChat", "a.ts", `async function f(url: string, secret: string, name = 'Billing alerts') {}`},
+		{"danny-avila/LibreChat", "a.ts", `const ok = 'access_token' in obj || 'id_token' in obj || 'expires_at' in obj;`},
+		{"litestar-org/litestar-fullstack", "a.ts", `async function f(password: string, email = "member@example.com") {}`},
+		{"insistence/RuoYi-Vue3-FastAPI", "a.py", `ok = claims.refresh_token or "offline_access" in scope.split()`},
+		{"zxcvbn in healthchecks/healthchecks", "a.js", `x=a.password||"male_names"===b||"female_names"===b;`},
+		{"swagger-ui in techschool/simplebank", "a.js", `this.credentials=t.credentials||"same-origin",t.headers;`},
+		{"swagger-ui in techschool/simplebank", "a.js", `x={password:a.username,origin:b};y="file:"!==a.protocol;`},
+		{"n8n-io/n8n", "a.ts", `const w = weight.token ?? 'var(--font-weight--regular)';`},
+		{"Kareadita/Kavita", "a.cs", `Skip.If(fixture.LicenseKey ?? "No license key available.");`},
+		{"go-gitea/gitea", "a.go", "const OldAccessTokenScopeReadPublicKey OldAccessTokenScope = \"read:public_key\""},
+		{"authelia/authelia", "a.go", "const valueRefreshToken GrantType = \"authorization_code\""},
+		{"Stirling-Tools/Stirling-PDF", "A.java", `class A { void f() { request.setDuplexPass("FIRST"); } }`},
+		{"Stirling-Tools/Stirling-PDF", "A.java", `class A { Object x = List.of("Authorization", "Content-Type", "X-API-KEY", "X-CSRF-TOKEN", "X-Browser-Id"); }`},
+		{"danny-avila/LibreChat", "a.ts", `f({ publicKey: Buffer.from('e2e-passkey-public-key') });`},
+		{"n8n-io/n8n", "a.ts", `setupParentTriggerWithAuth('n8nUserAuth');`},
+		{"n8n-io/n8n", "a.ts", `state.setCredential('httpHeaderAuth', 'cred-1', 'My auth');`},
+		{"n8n-io/n8n", "a.ts", `const credential = await this.getCredentials('googleApi');`},
+		{"sqlpage/SQLPage", "a.rs", `config.smtp_password = Some("[REDACTED]".to_string());`},
+		{"go-gitea/gitea", "a.go", `var twoFactorAuth = sec.Key("TWO_FACTOR_AUTH").String()`},
+		{"insistence/RuoYi-Vue3-FastAPI", "a.py", `password = value.encode("utf-8")`},
+		{"made up", "a.go", `req.Header.Set("Authorization", "Bearer "+token)`},
+		{"made up", "a.ts", `const password: string = "";`},
+		{"made up", "a.ts", `const tokenType: TokenType = "Bearer-Access-9";`},
+	} {
+		e, _ := newEngine(t, Config{})
+		res, err := e.RedactFile(c.file, c.text+"\n", ProfileDefault, fromFile)
+		if err != nil || res.Text != c.text+"\n" {
+			t.Errorf("%s: %s: %q became %q %v", c.repo, c.file, c.text, res.Text, err)
+		}
+	}
 }
 
 // What stands bare in the code is code. That shows a secret where a language

@@ -328,6 +328,12 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 				r, err = e.whole(s, marker.Token, "secret-heavy-json", o)
 				break
 			}
+			if authorizationRE.MatchString(k) {
+				// No secret's name, but with its scheme or a random value it
+				// is one's place: read as it is in any other text.
+				r, err = e.redactBetween(`"`+k+`": "`, s, `"`, p, o)
+				break
+			}
 			r, err = e.RedactField(k, s, p, o)
 		default: // an array element or the whole document
 			r, err = e.Redact(s, p, o)
@@ -814,12 +820,13 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 	out = append(out, dsnPasswords(text)...)
 	out = append(out, jwkMembers(text)...)
 	out = append(out, envPairs(text)...)
+	out = append(out, namedPairs(text)...)
 	lower := strings.ToLower(text)
 	for i := range e.rules {
 		out = e.rules[i].apply(text, lower, p, src, out)
 	}
 	if src != nil {
-		out = src.fit(text, out)
+		out = src.fit(text, append(out, namedLiterals(text, src)...))
 	}
 	for i := range out {
 		out[i].Guess = out[i].Guess || p != ProfileSecretHeavy && guessed(out[i].Rule)

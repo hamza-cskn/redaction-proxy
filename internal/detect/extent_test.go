@@ -42,10 +42,11 @@ func TestValueEndsWhereItEnds(t *testing.T) {
 		{"an escaped string around a header (gitleaks)", `input: "curl -H \"X-Nomad-Token: PW\" https://x.example"`, `input: "curl -H \"X-Nomad-Token: <token>\" https://x.example"`, ""},
 		{"a list in Tcl (redis)", `start_server {tags {"auth"} overrides {requirepass PW}} {`, `start_server {tags {"auth"} overrides {requirepass <password>}} {`, ""},
 		{"spaces around a value in quotes", `password: "  PW "`, `password: "  <password> "`, ""},
+		{"two lines in one string (n8n)", `env := "API_KEY=PW\nLOG_LEVEL=debug\n"`, `env := "API_KEY=<apikey>\nLOG_LEVEL=debug\n"`, ""},
+		{"two documents in one string (sops)", `input: "secret: PW\n---\nsops: {}\n"`, `input: "secret: <apikey>\n---\nsops: {}\n"`, ""},
 
 		// Known gaps. The value takes the next line of the string along: it is
-		// not known without that line, and the next name is hidden.
-		{"two lines in one string (n8n)", `env := "API_KEY=PW\nLOG_LEVEL=debug\n"`, `env := "API_KEY=<apikey>\nLOG_LEVEL=debug\n"`, testkit.Wrong},
+		// not known without that line.
 		{"a mask and the next line (atuin)", `r#"{"patchText":"*** Begin Patch\n+password: ****\n*** End Patch"}"#`, `r#"{"patchText":"*** Begin Patch\n+password: ****\n*** End Patch"}"#`, testkit.FalsePositive},
 		// What is open is read in the last 4 KiB before the value.
 		{"a string in a minified file", `x="` + strings.Repeat("y=1;", 2000) + `mysql -uroot -pPW"`, `x="` + strings.Repeat("y=1;", 2000) + `mysql -uroot -p<password>"`, testkit.Wrong},

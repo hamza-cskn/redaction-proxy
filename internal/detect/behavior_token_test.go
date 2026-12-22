@@ -574,11 +574,47 @@ func TestBehaviorTokMangled(t *testing.T) {
 		tokRedact("teams webhook URL", "notify "+teams+" now", teamsKey, marker.Token).keeping("https://acme.webhook.office.com/webhookb2/", " now"),
 		tokRedact("discord webhook URL", `hook = "`+discord+`"`, discordKey, marker.Token).keeping("https://discord.com/api/webhooks/123456789012345678/"),
 		// A Fly.io token is two with a comma between, as gitleaks/gitleaks has
-		// one in a comment. The rule takes no comma for the end of a token.
-		tokRedact("the first of two Fly.io tokens", "# FLY_API_TOKEN: FlyV1 "+fly+","+fly2, fly, "").gapped(testkit.Leak),
+		// one in a comment.
+		tokRedact("the first of two Fly.io tokens", "# FLY_API_TOKEN: FlyV1 "+fly+","+fly2, fly, ""),
 		tokRedact("the last of two Fly.io tokens", "# FLY_API_TOKEN: FlyV1 "+fly+","+fly2, fly2, ""),
 		tokRedact("two Fly.io tokens in quotes", `FLY_API_TOKEN="FlyV1 `+fly+","+fly2+`"`, fly+","+fly2, ""),
 	})
+}
+
+// Most of gitleaks' rules name the signs a token ends at, and those were quotes,
+// spaces and a semicolon: in a line of a CSV file, a pair of tags or an address
+// the token stayed readable, whoever gave it out.
+func TestBehaviorTokBeforeASign(t *testing.T) {
+	const hexa = "0123456789abcdef"
+	var cases []tokCase
+	for i, tok := range []string{
+		"dop_v1_" + digits(64, 220, hexa),
+		"api_org_" + digits(34, 221, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"), // a gap in gitleaks/gitleaks too
+		"shpat_" + digits(32, 222, hexa),
+		"rubygems_" + digits(48, 223, hexa),
+	} {
+		name := []string{"DigitalOcean", "Hugging Face", "Shopify", "RubyGems"}[i]
+		cases = append(cases,
+			tokRedact(name+", in a line of a CSV file", "7,ci,"+tok+",2026-11-02\n", tok, "").keeping("7,ci,", ",2026-11-02"),
+			tokRedact(name+", first of a line", tok+",ci\n", tok, "").keeping(",ci"))
+		for _, text := range []string{
+			"the bot (TOKEN) posts", "[TOKEN](https://example.com)", "{TOKEN}", "<code>TOKEN</code>", "https://api.example.com/v1?t=TOKEN&page=2",
+			"| ci | TOKEN|", `log("got \"TOKEN\"")`, "**TOKEN**", "It is TOKEN.", "It is TOKEN. Rotate it.", "TOKEN: revoked",
+		} {
+			cases = append(cases, tokRedact(name+", "+text, strings.ReplaceAll(text, "TOKEN", tok)+"\n", tok, ""))
+		}
+	}
+	dropbox := digits(15, 225, "abcdefghijklmnopqrstuvwxyz0123456789")
+	tokRun(t, append(cases,
+		// Known gap: a rule that knows a token by a service's name and a length.
+		tokRedact("a service's token before a space", "dropbox="+dropbox+" x", dropbox, ""),
+		tokRedact("a service's token before the next setting", "https://api.example.com/?dropbox="+dropbox+"&x=1", dropbox, "").gapped(testkit.Leak),
+		// Not where a name goes on.
+		tokKeep("a picture's name", "https://example.com/video_box.ico-"+digits(32, 224, hexa)+".png"), // gitleaks/gitleaks
+		tokKeep("a function's name", "static void GLC_CreateLightmapTexturesIndividual(void);"),        // gitleaks/gitleaks
+		tokKeep("a method's name", "if !s.ReadUint24LengthPrefixed(&body) {"),                          // hashicorp/terraform-provider-aws
+		tokKeep("a service's name before one", "f(twitterApiRequest,twitterApiRequestAllItems,x)"),     // n8n-io/n8n
+	))
 }
 
 // A webhook's token has the length its vendor gives it: 24 characters at
@@ -798,7 +834,24 @@ func TestBehaviorTokHeaders(t *testing.T) {
 	tokRun(t, []tokCase{
 		tokRedact("bearer with an opaque token", "Authorization: Bearer "+opaque, opaque, marker.Token),
 		tokRedact("github style token scheme", `curl -H "Authorization: token `+opaque+`" https://api.example.com`, opaque, marker.Token),
-		tokRedact("lower-case header in JSON", `{"headers":{"authorization":"Bearer `+opaque+`"}}`, opaque, "").gapped(testkit.Leak),
+		tokRedact("lower-case header in JSON", `{"headers":{"authorization":"Bearer `+opaque+`"}}`, opaque, marker.Token).keeping(`{"headers":{"authorization":"Bearer `),
+		tokRedact("header in an agent's settings", "{\n  \"mcpServers\": {\n    \"crm\": {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer "+opaque+"\"\n      }\n    }\n  }\n}\n",
+			opaque, marker.Token).keeping(`"https://mcp.example.com/mcp"`, `"Authorization": "Bearer `),
+		tokRedact("header in JSON without a scheme", `{"headers":{"Authorization":"`+opaque+`"}}`, opaque, marker.Token),
+		tokRedact("header in JSON as a name and a value", `{"headers":[{"name":"Authorization","value":"Bearer `+opaque+`"}]}`, opaque, marker.Token),
+		// Postman's way to write a pair, which hides any secret's name.
+		tokRedact("header in JSON as a key and a value", `{"header":[{"key":"Authorization","value":"Bearer `+opaque+`"}]}`, opaque, "").gapped(testkit.Leak),
+		tokRedact("cookie header in JSON", `{"headers":{"Cookie":"sid=`+opaque+`"}}`, opaque, "").gapped(testkit.Leak),
+		tokRedact("digest header with an opaque value", "Authorization: Digest "+opaque+"==", opaque+"==", marker.Token),
+		tokRedact("digest header with an opaque value, in quotes", `-H "Authorization: Digest `+opaque+`="`, opaque+"=", marker.Token),
+		// What Digest has by its standard: names and values, and a sum that
+		// holds for one request (psf/requests).
+		tokKeep("digest header", `Authorization: Digest username="alice", realm="api", nonce="abc", response="`+tokHex("digest", 32)+`"`),
+		tokKeep("digest header without quotes", "Authorization: Digest realm=api, username=alice, algorithm=MD5"),
+		tokKeep("digest header in JSON", `{"headers":{"Authorization":"Digest username=\"alice\", realm=\"api\""}}`),
+		tokKeep("header in JSON with a variable", `{"headers":{"Authorization":"Bearer ${CRM_TOKEN}"}}`),
+		tokKeep("header in JSON with an input", `{"headers":{"Authorization":"Bearer ${input:token}"}}`),
+		tokKeep("header in JSON, its description", `{"Authorization":{"type":"string","description":"The token"},"authorization":"required"}`),
 		tokRedact("proxy authorization", "Proxy-Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte("user:"+opaque)),
 			base64.StdEncoding.EncodeToString([]byte("user:"+opaque)), marker.Token),
 		// Some APIs take the raw key, without a scheme word.
