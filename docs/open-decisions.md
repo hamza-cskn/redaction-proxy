@@ -14,7 +14,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 - **node_modules ve büyük klasörler:** bağımlılık ve cache dizinleri taranmıyor, projeksiyona girmiyor (`docs/opencode.md`, "The faces").
 - **discover'ı launch'a bağlamak:** launch workspace'te bulduklarını doğrudan şifreli store'a yazıyor, diske açık dosya yazılmıyor.
 - **Git remote'ları:** D1. Açılıştaki `.git/config`'ten sabit, push taranıyor (`docs/git.md`).
-- **Biçim koruyan stand-in:** D2 ve D3. IP, hostname, JWT, sertifika ve anahtar; parola ve token marker kalıyor (`internal/standin`). Laravel'in `APP_KEY`'i de stand-in (2026-12-18): `base64:` ve gerçeğiyle aynı uzunlukta (32 ya da 16 bayt) başka bir anahtar; marker'la Laravel anahtar uzunluğu hatası veriyordu.
+- **Biçim koruyan stand-in:** D2 ve D3. IP, hostname, JWT, sertifika ve anahtar; parola ve token marker kalıyor (`internal/standin`). E-posta adresi de stand-in (2026-12-22): `e<12 hex>@redacted.example.com`; `@`'siz marker'ı Composer, setuptools, Django, Laravel ve Rails adres saymıyordu. Kişisel veri kuralı aynı: hiçbir isteğe gerçek adres konmuyor. Secret dosyasındaki (`.env`) adres, `noreply@` ve `example.com` dahil, eskisi gibi token; yalnızca biçimi adres. Laravel'in `APP_KEY`'i de stand-in (2026-12-18): `base64:` ve gerçeğiyle aynı uzunlukta (32 ya da 16 bayt) başka bir anahtar; marker'la Laravel anahtar uzunluğu hatası veriyordu.
 - **Kimlik broker'ları:** D4. OAuth form alanları, `aud`'a bağlı JWT, SigV4, service account assertion'ı (`internal/egress`).
 - **Akışlar:** D5. exec ve log redakte; port-forward, gRPC, `kubectl cp` yalnızca `uninspected` host'a.
 - **Helm release'leri:** proxy yazma yolunda gerçek değerleri geri koyuyor, yalnızca geldiği cluster'a (`internal/egress/kubehelm.go`).
@@ -111,7 +111,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 
 ## 7. Modele stand-in'lerin ne olduğunu söylemek
 
-**Şu an:** Model `198.19.x.x`, `h3fa9.redacted.test`, sahte imzalı JWT ve stand-in sertifika görüyor. Bunların gerçek değerin yerine konmuş, proxy'nin çözdüğü değerler olduğu hiçbir yerde söylenmiyor.
+**Şu an:** Model `198.19.x.x`, `h3fa9.redacted.test`, `e3fa9@redacted.example.com`, sahte imzalı JWT ve stand-in sertifika görüyor. Bunların gerçek değerin yerine konmuş, proxy'nin çözdüğü değerler olduğu hiçbir yerde söylenmiyor.
 
 **Sorun:** Model adresi yanlış sanıp "düzeltebilir", kullanıcıya gerçek adres diye raporlayabilir ya da `.test` adının çözülmeyeceğini düşünüp işi bırakabilir. Marker'da ad kendini açıklıyordu (`__redacted_...__`), stand-in'de açıklamıyor.
 

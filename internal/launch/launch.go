@@ -37,6 +37,7 @@ import (
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/sshagent"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/vendor"
 )
@@ -514,7 +515,8 @@ func (r *Running) Command(line string) string {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		return strings.TrimSpace(string(b)), resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent
 	}
-	// value names a value in a query: an event's number, or a marker ID.
+	// value names a value in a query: an event's number, or a marker ID, a
+	// marker or a stand-in.
 	value := func(s string) string {
 		if _, err := strconv.ParseUint(s, 10, 64); err == nil && len(s) < marker.IDLen {
 			return "n=" + s
@@ -835,7 +837,9 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	// so matched as a whole token (detect's rule on short values). Its
 	// origin is the file it was found in: the console says so, and the
 	// user may say there that it is no secret ("fp"), which holds for the
-	// launches after. What they declared by hand as well stays declared.
+	// launches after. What they declared by hand as well stays declared. An
+	// address (SMTP_AUTH_USER) is the token a secret file's line makes it,
+	// which has an address for a stand-in.
 	for _, f := range cfg.discovered {
 		if slices.Contains(declared, f.Value) || st.Exempted(f.Value) {
 			continue
@@ -843,6 +847,8 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		t := marker.Declared
 		if detect.TokenOnly(f.Value) {
 			t = marker.Password
+		} else if detect.IsAddress(f.Key, f.Value) {
+			t = marker.Token
 		}
 		if _, err := st.Register(f.Value, t, store.Origin{Source: store.SourceFile, Ref: f.Source, Rule: "discover"}); err != nil {
 			return sc, err
@@ -912,7 +918,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		// and the file's other values go back in what it signs. Any other
 		// key signs by the user's approval.
 		if hosts, ok := egress.SigningKey(real); ok && len(placed) == 0 {
-			for _, m := range marker.FindAll(string(b)) {
+			for _, m := range standin.FindAll(st, string(b)) {
 				for _, h := range hosts {
 					st.Bind(m.ID, store.Binding{Host: h, Position: egress.PosSign.String(), Ref: target})
 				}

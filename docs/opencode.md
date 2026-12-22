@@ -149,8 +149,10 @@ The terminal `launch` runs in. It is quiet until something needs you:
   counted, not printed again; `list` shows the count. Anything that
   differs is a new line. The proxy's log has every one.
 - **`show N`** prints the value of line `#N`, so you can judge it; `show
-  approval N` that of a waiting request, `show MARKER-ID` that of a marker.
-- **`fp N`** (or `fp MARKER-ID`) says the value is no secret, for good: it
+  approval N` that of a waiting request, `show MARKER` that of a marker or
+  a stand-in, as the sandbox's files and the agent show it (`show
+  e3fa9c01b2d47@redacted.example.com`); a marker's ID will do.
+- **`fp N`** (or `fp MARKER`) says the value is no secret, for good: it
   leaves the dictionary, is not hidden again, from the sandbox and the
   model either, and its markers stay as they are. It works on anything a
   detector or `discover` found, a short password from `.env` too. A value
@@ -922,9 +924,9 @@ and two fake services; the unit tests cover the same rules in isolation.
   case. A secret-shaped header name is refused, but a short value hidden in
   one may pass.
 - **Real-world hashes** (ETags, image digests) reach the sandbox unmapped.
-- **Stand-ins:** IP addresses, host names, JWTs and certificate keys get
-  look-alike stand-ins that programs parse. Passwords and tokens stay
-  markers, but for Laravel's application key (`APP_KEY=base64:...`): its
+- **Stand-ins:** IP addresses, host names, e-mail addresses, JWTs and
+  certificate keys get look-alike stand-ins that programs parse. Passwords
+  and tokens stay markers, but for Laravel's `APP_KEY=base64:...`: its
   stand-in is `base64:` and as many other bytes (32 or 16), the same in
   `.env`, a compose file and the cached configuration, so Laravel in the
   sandbox encrypts its sessions and cookies. What it encrypts only the
@@ -941,6 +943,35 @@ and two fake services; the unit tests cover the same rules in isolation.
   multicast, and the clouds' metadata address (`169.254.169.254`, which the
   gateway still never connects to). Private ranges stay secrets. The list
   is `wellKnown` in `internal/store/store.go`.
+- **An e-mail address's stand-in** is `e<12 hex>@redacted.example.com`,
+  with an `E` for an address written with capitals. The checks of Composer,
+  setuptools, Django, Laravel, Rails, npm's packages and the like take it,
+  and no mail reaches anybody (`example.com` is kept for documentation). In
+  a file the sandbox writes it becomes the real address, if your project
+  holds that one; one that only an answer held stays the stand-in, with a
+  notice. Its limits:
+  - **The real address never leaves.** It is personal data: a request that
+    holds its stand-in is refused toward every host, and the console doesn't
+    ask. (Two go out: a mounted service account's own name in what the proxy
+    signs for it, and an address in a helm release on its way back to its
+    cluster.) A mail server you opened as `uninspected` gets the stand-in,
+    so the mail comes back.
+  - **A program that takes it apart** finds `redacted.example.com` behind
+    every `@`: a check for your company's domain fails. A list sorted by
+    address comes in another order. With a tag (`e…+ci@…`) it is an address
+    the proxy doesn't know, and stays as it is, in your files too.
+  - **An address in a secret file (`.env`) is a secret like the values next
+    to it**, when it looks random (16 characters or more) or its name reads
+    like a secret's (`SMTP_AUTH_USER`). It is a token whose stand-in is an
+    address: a request may take it where it may take a token, and it goes
+    back into the files that hold it and into other secret files. `show`
+    says which of the two an address is. After a password's or a key's name
+    it keeps its marker.
+  - **Elsewhere a role's or an example's address is no secret** and stays as
+    it is, unless a secret file holds the same one: `git@`, `noreply@` and
+    `no-reply@` at any host, and every address under `example.com`,
+    `example.org`, `example.net`, `.example`, `.invalid`, `.test` and
+    `.localhost`.
 - **The word "password" as a URL's password** is hidden in the URL and
   nowhere else, like every word of the list. A password equal to its
   user is not taken: in a URL (`postgres:postgres`), or under a key next

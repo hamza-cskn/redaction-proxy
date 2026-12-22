@@ -5,6 +5,7 @@ import (
 	"unicode"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 )
 
 // Words that are no secret wherever they stand. This is the one list:
@@ -104,7 +105,8 @@ func plainWord(rule string, t marker.Type, v string) bool {
 }
 
 // isPlaceholder reports values that stand in for a secret instead of being one:
-// template variables, masks and type names.
+// template variables, masks, type names, and an address's stand-in the store
+// no longer knows.
 func isPlaceholder(v string) bool {
 	lv := strings.ToLower(strings.TrimSpace(v))
 	if lv == "" {
@@ -115,5 +117,5 @@ func isPlaceholder(v string) bool {
 			return true
 		}
 	}
-	return allSame(lv) || stopwords[lv]
+	return allSame(lv) || stopwords[lv] || standin.EmailForm(lv)
 }

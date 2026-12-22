@@ -68,8 +68,8 @@ makes the connection.
   stops the push; it waits for approval in the console (field `push`), and
   the push goes when it is run again after that. Approval is for the value
   and the host. Values the remote holds already, and everything else, go
-  without a question. A commit that holds a marker in place of its value is
-  never pushed.
+  without a question. A commit that holds a marker in place of its value, or
+  an e-mail address's stand-in, is never pushed.
 - **A pull** writes the working tree on the real side; what it brought
   reaches the sandbox redacted.
 - **`git clone <url> [dir]`** inside the workspace runs in the proxy with
@@ -147,7 +147,9 @@ before a push. A remote command has ten minutes.
   repository.
 - **No formats that pad or truncate** (`%<`, `%>` in `--format`), and no
   revisions looked up by message text (`:/text`, `rev^{/text}`).
-- **Every email in git's output is redacted**, authors' included.
+- **Every email in git's output is redacted**, authors' included. What the
+  sandbox shows in its place is not put back in git's arguments: in a commit
+  message (`Co-authored-by:`) it stays, after `--author` it finds nothing.
 - **None of the user's own git configuration applies**, only the
   repository's `.git/config`: the proxy's git runs with no global or system
   configuration. So:

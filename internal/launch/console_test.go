@@ -19,6 +19,7 @@ import (
 	"redactproxy/internal/console"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -91,7 +92,8 @@ func newConsoleRig(t *testing.T) *consoleRig {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	mux.Handle(console.Prefix, &console.Handler{Token: "tok", Alarms: bus, Approvals: st, Declared: []string{"declared-by-hand-1"}, Allow: policy.Allow})
+	mux.Handle(console.Prefix, &console.Handler{Token: "tok", Alarms: bus, Approvals: st,
+		Find: func(s string) []marker.Match { return standin.FindAll(st, s) }, Declared: []string{"declared-by-hand-1"}, Allow: policy.Allow})
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
@@ -135,8 +137,20 @@ func TestCommandShowAndFP(t *testing.T) {
 	if got := c.r.Command("show " + other); !strings.HasSuffix(got, ":\nS3cretPassw0rd!") {
 		t.Errorf("show by marker ID: %q", got)
 	}
-	for _, cmd := range []string{"show 7", "show approval 5", "show", "show nothing"} {
-		if got := c.r.Command(cmd); strings.Contains(got, "blue") || strings.Contains(got, "S3cret") || got == "" {
+	// What a file or the agent shows in a value's place names it too: its
+	// stand-in, where it has one, or its whole marker.
+	mail := c.register(t, "Ada.Lovelace@acme-tools.io", marker.Email, store.Origin{Source: store.SourceFile, Ref: "users.csv", Rule: "email"})
+	alias, ok := standin.For(c.st, mail, marker.Email, "Ada.Lovelace@acme-tools.io", nil)
+	if !ok {
+		t.Fatal("no stand-in")
+	}
+	for _, name := range []string{alias, strings.ToLower(alias), "__redacted_email_" + mail + "__"} {
+		if got := c.r.Command("show " + name); got != "a email value, first found in the file users.csv, by the rule email:\nAda.Lovelace@acme-tools.io" {
+			t.Errorf("show %s: %q", name, got)
+		}
+	}
+	for _, cmd := range []string{"show 7", "show approval 5", "show", "show nothing", "show x" + alias, "show ada@redacted.example.com"} {
+		if got := c.r.Command(cmd); strings.Contains(got, "blue") || strings.Contains(got, "S3cret") || strings.Contains(got, "Ada") || got == "" {
 			t.Errorf("%s: %q", cmd, got)
 		}
 	}
@@ -157,6 +171,9 @@ func TestCommandShowAndFP(t *testing.T) {
 	}
 	if got := c.r.Command("fp " + other); !strings.Contains(got, "no longer treated as a secret") || !c.st.Exempted("S3cretPassw0rd!") {
 		t.Errorf("fp by marker ID: %q", got)
+	}
+	if got := c.r.Command("fp " + alias); !strings.Contains(got, "no longer treated as a secret") || !c.st.Exempted("Ada.Lovelace@acme-tools.io") {
+		t.Errorf("fp by stand-in: %q", got)
 	}
 }
 

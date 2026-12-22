@@ -3,10 +3,12 @@ package fsproj
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/mail"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -951,6 +954,97 @@ func TestStandinRoundTripAndNotice(t *testing.T) {
 	}
 	n := r.events(alarm.Notice)
 	if len(n) != 1 || !strings.Contains(n[0].Kind, "stand-in") || n[0].Path != "notes.txt" || n[0].Type != "ip" {
+		t.Fatalf("notices: %+v", n)
+	}
+}
+
+// An email address goes the same way: its stand-in is an address, and
+// becomes the real one in whatever file or file name the sandbox writes, as
+// text or as a URL has it.
+func TestEmailStandinRoundTrip(t *testing.T) {
+	const addr = "alice.smith@acme-tools.io"
+	r := newRig(t, false, map[string]string{"package.json": `{"author":"Alice Smith <` + addr + `>","version":"1.0.0"}` + "\n",
+		"users/" + addr + ".txt": "x\n", "notes.txt": "x\n"})
+	var pkg struct{ Author string }
+	if err := json.Unmarshal([]byte(r.readProj("package.json")), &pkg); err != nil {
+		t.Fatal(err)
+	}
+	a, err := mail.ParseAddress(pkg.Author)
+	if err != nil || a.Name != "Alice Smith" || !strings.HasSuffix(a.Address, "@"+standin.EmailDomain) {
+		t.Fatalf("the projection's author is %q (%v): want an address standing in", pkg.Author, err)
+	}
+	alias, enc := a.Address, strings.Replace(a.Address, "@", "%40", 1)
+	if got := r.readProj("users/" + alias + ".txt"); got != "x\n" {
+		t.Fatalf("the file named by the address: %q", got)
+	}
+	r.sandboxWrite("package.json", strings.Replace(r.readProj("package.json"), "1.0.0", "1.1.0", 1))
+	r.sandboxWrite("notes.txt", "to "+alias+", mailto:"+alias+"\nhttps://crm.test/?q="+enc+"\n")
+	r.sandboxWrite("seed.sql", "INSERT INTO users (email) VALUES ('"+alias+"');\n")
+	r.sandboxWrite("users/"+alias+".json", "{}\n")
+	r.sandboxWrite("users/"+enc+".html", "x\n")
+	for f, want := range map[string]string{
+		"package.json":                           `{"author":"Alice Smith <` + addr + `>","version":"1.1.0"}` + "\n",
+		"notes.txt":                              "to " + addr + ", mailto:" + addr + "\nhttps://crm.test/?q=alice.smith%40acme-tools.io\n",
+		"seed.sql":                               "INSERT INTO users (email) VALUES ('" + addr + "');\n",
+		"users/" + addr + ".json":                "{}\n",
+		"users/alice.smith%40acme-tools.io.html": "x\n",
+	} {
+		if got := r.readReal(f); got != want {
+			t.Errorf("%s on disk: %q, want %q", f, got, want)
+		}
+	}
+	if n := r.events(alarm.Notice); len(n) != 0 {
+		t.Fatalf("notices for an address the workspace holds: %+v", n)
+	}
+	// An address the workspace doesn't hold stays a stand-in, and the user
+	// is told: nothing in the file says it isn't one.
+	res, err := r.eng.Redact("owner: bob@acme-tools.io", detect.ProfileDefault, store.Origin{Source: store.SourceResponse, Ref: "crm.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sandboxWrite("notes.txt", res.Text+"\n")
+	if got := r.readReal("notes.txt"); got != res.Text+"\n" || !strings.HasSuffix(res.Text, "@"+standin.EmailDomain) {
+		t.Fatalf("notes.txt on disk: %q, want the stand-in kept", got)
+	}
+	if n := r.events(alarm.Notice); len(n) != 1 || !strings.Contains(n[0].Kind, "stand-in") || n[0].Type != "email" {
+		t.Fatalf("notices: %+v", n)
+	}
+}
+
+// A role's or an example's address in a secret file is a token whose
+// stand-in is an address: what reads the file starts, the files that hold
+// the address get it back, and another file is told apart as a token's is.
+func TestEnvAddressRoundTrip(t *testing.T) {
+	const addr = "admin@example.com"
+	r := newRig(t, false, map[string]string{".env": "FIRST_SUPERUSER=" + addr + "\nPORT=3000\n", "seed.js": "login('" + addr + "')\n", "notes.txt": "x\n"})
+	line, _, _ := strings.Cut(r.readProj(".env"), "\n")
+	alias := strings.TrimPrefix(line, "FIRST_SUPERUSER=")
+	if a, err := mail.ParseAddress(alias); err != nil || a.Address != alias || !strings.HasSuffix(alias, "@"+standin.EmailDomain) {
+		t.Fatalf("the projection has %q (%v): want an address standing in", line, err)
+	}
+	if got := r.readProj("seed.js"); got != "login('"+alias+"')\n" {
+		t.Fatalf("seed.js in the projection: %q", got)
+	}
+	r.sandboxWrite(".env", strings.Replace(r.readProj(".env"), "3000", "3001", 1))
+	r.sandboxWrite("seed.js", "login('"+alias+"', 1)\n")
+	r.sandboxWrite(".env.local", "MAIL_TO="+alias+"\n")
+	for f, want := range map[string]string{
+		".env":       "FIRST_SUPERUSER=" + addr + "\nPORT=3001\n",
+		"seed.js":    "login('" + addr + "', 1)\n",
+		".env.local": "MAIL_TO=" + addr + "\n",
+	} {
+		if got := r.readReal(f); got != want {
+			t.Errorf("%s on disk: %q, want %q", f, got, want)
+		}
+	}
+	if n := r.events(alarm.Notice); len(n) != 0 {
+		t.Fatalf("notices for an address the files hold: %+v", n)
+	}
+	r.sandboxWrite("notes.txt", "to "+alias+"\n")
+	if got := r.readReal("notes.txt"); got != "to "+alias+"\n" {
+		t.Fatalf("notes.txt on disk: %q, want the stand-in kept", got)
+	}
+	if n := r.events(alarm.Notice); len(n) != 1 || !strings.Contains(n[0].Kind, "stand-in") || n[0].Type != "token" {
 		t.Fatalf("notices: %+v", n)
 	}
 }

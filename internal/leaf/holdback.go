@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 )
 
 const (
@@ -15,8 +16,9 @@ const (
 	maxMarker = len(MarkerHead) + maxType + 1 + 32 + 2
 )
 
-// HoldFrom returns where s's tail could still grow into a marker; the text
-// before it can be sent. A complete marker is not held.
+// HoldFrom returns where s's tail could still grow into a marker or the
+// stand-in of an email address; the text before it can be sent. A complete
+// one is not held.
 func HoldFrom(s string) int {
 	whole := marker.FindAll(s)
 	inside := func(i int) bool {
@@ -28,11 +30,22 @@ func HoldFrom(s string) int {
 		return false
 	}
 	for i := max(0, len(s)-maxMarker); i < len(s); i++ {
-		if s[i] == '_' && !inside(i) && markerPrefix(s[i:]) {
+		if s[i] == '_' && !inside(i) && markerPrefix(s[i:]) || wordStart(s, i) && standin.EmailPrefix(s[i:]) {
 			return i
 		}
 	}
 	return len(s)
+}
+
+// wordStart reports whether a word starts at s[i]: after no letter or
+// digit, or after the letter of an escape in JSON ("\n"). An email
+// address's stand-in begins with a letter many words end with.
+func wordStart(s string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	c := s[i-1] | 0x20
+	return !(c >= 'a' && c <= 'z' || s[i-1] >= '0' && s[i-1] <= '9') || i > 1 && s[i-2] == '\\'
 }
 
 // markerPrefix reports whether t is a proper prefix of a marker:

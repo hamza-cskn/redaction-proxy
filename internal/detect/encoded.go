@@ -4,7 +4,7 @@ import (
 	"encoding/base64"
 	"strings"
 
-	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -16,15 +16,16 @@ import (
 // anything else besides is scanned as usual: a marker must not carry a
 // value next to it past detection.
 
-// markerB64 are the base64 forms of "__redacted_" at each of the three byte
-// offsets modulo 3: only the characters that depend on those bytes alone.
-// A run holds a marker only if it contains one of them.
-var markerB64 = func() [3]string {
-	const prefix = "__redacted_"
-	var out [3]string
-	for k := range out {
-		enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + prefix))
-		out[k] = enc[(8*k+5)/6 : 8*(k+len(prefix))/6]
+// MarkerB64 are the base64 forms of "__redacted_" and of the domain of an
+// email address's stand-in, which a marker or such a stand-in holds, at each
+// of the three byte offsets modulo 3: only the characters that depend on
+// those bytes alone. A run holds one only if it contains one of them.
+var MarkerB64 = func() (out []string) {
+	for _, part := range []string{"__redacted_", standin.EmailDomain} {
+		for k := range 3 {
+			enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + part))
+			out = append(out, enc[(8*k+5)/6:8*(k+len(part))/6])
+		}
 	}
 	return out
 }()
@@ -32,7 +33,7 @@ var markerB64 = func() [3]string {
 // MayHoldB64Marker reports whether text may hold base64 of a marker: a
 // cheap test before B64Runs.
 func MayHoldB64Marker(text string) bool {
-	for _, m := range markerB64 {
+	for _, m := range MarkerB64 {
 		if strings.Contains(text, m) {
 			return true
 		}
@@ -43,7 +44,7 @@ func MayHoldB64Marker(text string) bool {
 // registeredB64 returns the spans of base64 runs in text whose decoded text
 // is registered markers and nothing else but whitespace.
 func (e *Engine) registeredB64(text string) [][2]int {
-	if !strings.Contains(text, markerB64[0]) && !strings.Contains(text, markerB64[1]) && !strings.Contains(text, markerB64[2]) {
+	if !MayHoldB64Marker(text) {
 		return nil
 	}
 	var spans [][2]int
@@ -83,13 +84,13 @@ var basicUserRE = re(`^[A-Za-z0-9._@+\-]{1,64}:`)
 var basicRE = re(`^[A-Za-z0-9._@\-]{1,64}:[^\s/]+\s*$`)
 
 // onlyRegisteredMarkers reports whether s is one or more registered
-// markers, separated and surrounded by whitespace only. The first may
-// follow a user name, as in a Basic credential (deploy:<marker>), when the
-// user name is plain words (plainUser) that detection finds nothing in;
-// anything else next to a marker is scanned, and the run is redacted
-// whole where its position says it is a secret.
+// markers, or stand-ins, separated and surrounded by whitespace only. The
+// first may follow a user name, as in a Basic credential (deploy:<marker>),
+// when the user name is plain words (plainUser) that detection finds
+// nothing in; anything else next to a marker is scanned, and the run is
+// redacted whole where its position says it is a secret.
 func (e *Engine) onlyRegisteredMarkers(s string) bool {
-	ms := marker.FindAll(s)
+	ms := standin.FindAll(e.store, s)
 	if len(ms) == 0 {
 		return false
 	}

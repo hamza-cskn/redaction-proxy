@@ -281,7 +281,11 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		if !v.allow {
 			return "", &blocked{reason: v.reason, queue: v.queue, id: m.ID, pos: p.pos}
 		}
-		val, ok := escape(e.Value, p.esc)
+		real := e.Value
+		if p.esc != escQuery && p.esc != escPath { // a URL within the text: these two escape it
+			real = standin.Spelled(text[m.Start:m.End], real)
+		}
+		val, ok := escape(real, p.esc)
 		if !ok {
 			return "", &blocked{reason: "the value can't be placed in this field safely"}
 		}
@@ -356,15 +360,11 @@ const b64Depth = 2
 
 // nestedMarkerB64 are the pieces every base64 of base64 of a marker holds:
 // detect's test (MayHoldB64Marker) one level up.
-var nestedMarkerB64 = func() []string {
-	core := func(s string, k int) string {
-		enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + s))
-		return enc[(8*k+5)/6 : 8*(k+len(s))/6]
-	}
-	var out []string
-	for k := 0; k < 3; k++ {
-		for j := 0; j < 3; j++ {
-			out = append(out, core(core("__redacted_", k), j))
+var nestedMarkerB64 = func() (out []string) {
+	for _, m := range detect.MarkerB64 {
+		for k := 0; k < 3; k++ {
+			enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + m))
+			out = append(out, enc[(8*k+5)/6:8*(k+len(m))/6])
 		}
 	}
 	return out
@@ -442,7 +442,7 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 			}
 			h.resolveSwept(e)
 			db.WriteString(dec[dl:m.Start])
-			db.WriteString(e.Value)
+			db.WriteString(standin.Spelled(dec[m.Start:m.End], e.Value))
 			dl, changed = m.End, true
 		}
 		if !changed {

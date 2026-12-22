@@ -29,6 +29,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -628,8 +629,9 @@ var pushLine = regexp.MustCompile(`^([ +*=!-])\t([^\t]*):([^\t]*)\t`)
 // the commits the remote does not have. A value of a secret type that the
 // remote's tree (as last fetched) does not hold stops the push and waits for
 // the user's approval in the console; approved for the host, it passes. A
-// marker stops it for good: the remote would get the marker, not the value.
-// It returns why the push is refused; a Reply when git itself refuses it.
+// marker or a stand-in stops it for good: the remote would get that, not the
+// value. It returns why the push is refused; a Reply when git itself refuses
+// it.
 func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *session) (*Reply, error) {
 	var stdout, stderr capped
 	// Quiet, git would not say what it pushes.
@@ -698,9 +700,12 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		if text == "" {
 			return
 		}
-		for _, m := range marker.FindAll(text) {
-			if s.cfg.Store != nil && s.cfg.Store.Registered(m.ID) && marked == "" {
-				marked = file
+		if s.cfg.Store != nil && marked == "" {
+			for _, m := range standin.FindAll(s.cfg.Store, text) {
+				held := text[m.Start:m.End]
+				if s.cfg.Store.Registered(m.ID) && (strings.HasPrefix(held, "__redacted_") || standin.EmailForm(held)) {
+					marked = file
+				}
 			}
 		}
 		p := detect.ProfileDefault
@@ -734,7 +739,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	}
 	scan()
 	if marked != "" {
-		return nil, fmt.Errorf("the push would send a marker in place of a value (%s): the commit holds the marker itself. "+
+		return nil, fmt.Errorf("the push would send a marker or a stand-in in place of a value (%s): the commit holds it as it is. "+
 			"Write the file again and commit, or take it out of the commits", marked)
 	}
 	if len(all) == 0 {

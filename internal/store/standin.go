@@ -103,6 +103,10 @@ func (s *Store) AliasID(alias string) (string, bool) {
 	return id, ok
 }
 
+// ID returns the ID value's marker has, or would have if value were
+// registered.
+func (s *Store) ID(value string) string { return s.minter.ID(value) }
+
 // SetAlias records alias as the alias of the marker with ID id and returns
 // the alias the marker has: the one it had already, if any. It fails when
 // alias is another marker's.

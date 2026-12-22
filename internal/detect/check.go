@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 )
 
 // Validators and helpers for the rules. Each validator gets the whole text
@@ -38,6 +39,9 @@ func emailOK(text string, s, e int) bool {
 	if fileExts[domain[strings.LastIndexByte(domain, '.')+1:]] {
 		return false // logo@2x.png
 	}
+	if standin.EmailForm(v) {
+		return false // one the store doesn't know: see EmailForm
+	}
 	// URL userinfo (scheme://user:pass@host) is not an email address; the
 	// password and host rules handle it.
 	ws := s
@@ -61,6 +65,14 @@ func emailOK(text string, s, e int) bool {
 		}
 	}
 	return true
+}
+
+// IsAddress reports whether v, the value of the setting key, is an email
+// address. A password or a key may have the form of one: there the name
+// says what it is.
+func IsAddress(key, v string) bool {
+	t, ok := keyType(key)
+	return (!ok || t == marker.Token) && standin.IsEmail(v)
 }
 
 func phoneOK(text string, s, e int) bool {

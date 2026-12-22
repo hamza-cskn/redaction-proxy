@@ -878,7 +878,7 @@ func (p *Projector) resolve(e *entry, line string, told map[string]bool) (string
 			continue
 		}
 		b.WriteString(line[last:m.Start])
-		b.WriteString(ent.Value)
+		b.WriteString(standin.Spelled(line[m.Start:m.End], ent.Value))
 		last = m.End
 		ids[m.ID] = true
 	}
@@ -1068,7 +1068,7 @@ func (p *Projector) realName(proj string) (string, bool) {
 			return "", false
 		}
 		b.WriteString(proj[last:m.Start])
-		b.WriteString(ent.Value)
+		b.WriteString(standin.Spelled(proj[m.Start:m.End], ent.Value))
 		last = m.End
 	}
 	b.WriteString(proj[last:])

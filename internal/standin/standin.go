@@ -1,9 +1,10 @@
 // Package standin gives values that programs parse a second spelling: an
-// address, a host name or a JWT a program in the sandbox can read where a
-// marker would make it fail. A stand-in is an alias of the value's marker,
-// kept in the store both ways, and found wherever markers are found
-// (FindAll). Passwords, tokens and keys have none: they stay markers, but
-// for a key a framework reads the length of (Laravel's application key).
+// IP address, a host name, an e-mail address or a JWT a program in the
+// sandbox can read where a marker would make it fail. A stand-in is an
+// alias of the value's marker, kept in the store both ways, and found
+// wherever markers are found (FindAll). Passwords, tokens and keys have
+// none: they stay markers, but for a token that is an e-mail address and a
+// key a framework reads the length of (Laravel's application key).
 package standin
 
 import (
@@ -11,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -33,6 +35,18 @@ var (
 // reserved for testing (RFC 6761), which no resolver treats specially.
 const HostSuffix = ".redacted.test"
 
+// EmailDomain ends the stand-in of an e-mail address. No mail reaches a
+// name under example.com, which is kept for documentation (RFC 2606), and
+// programs that check the domain take it. Those kept for the same under a
+// top-level domain of their own (.example, .invalid, .test) they refuse:
+// joi and Apache Commons know the real ones, Python's email-validator and
+// Laravel's email:dns the reserved ones.
+const EmailDomain = "redacted.example.com"
+
+// emailHex is how many hex digits the stand-in of an e-mail address has:
+// few, since its local part goes into columns made for a user's name.
+const emailHex = 12
+
 var hostRE = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?)*$`)
 
 // For returns the stand-in of the value with marker ID id and type t,
@@ -54,6 +68,15 @@ func For(st *store.Store, id string, t marker.Type, value string, payload func(s
 			return "", false
 		}
 		return st.SetAlias(id, "h"+id[:16]+HostSuffix)
+	case marker.Email:
+		return email(st, id, value)
+	case marker.Token:
+		// In a secret file an address is found as a token: it looks random
+		// there, or its name says "auth". What reads the setting checks
+		// that it is an address all the same.
+		if IsEmail(value) {
+			return email(st, id, value)
+		}
 	case marker.JWT:
 		return jwt(st, id, value, payload)
 	}
@@ -99,6 +122,77 @@ func address(st *store.Store, id, value string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// emailRE is one e-mail address, the whole value, as text or a URL has it.
+var emailRE = regexp.MustCompile(`^[^\s@]+(@|%40)[^\s@]+$`)
+
+// tokenEmailRE is what a token must be to read as an address: one may hold
+// an "@" as well.
+var tokenEmailRE = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+(?:@|%40)(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,24}$`)
+
+// IsEmail reports whether v, a whole value found for other reasons than its
+// form, is an e-mail address.
+func IsEmail(v string) bool { return tokenEmailRE.MatchString(v) }
+
+// email stands in for an e-mail address: "e", hex digits and EmailDomain.
+// The digits come from the ID of the address in lower case and out of a
+// URL's encoding. What the value has of the two its stand-in has as well, a
+// capital "E" and "%40", so a program that brings two spellings of an
+// address into one does it with their stand-ins too.
+func email(st *store.Store, id, value string) (string, bool) {
+	at := emailRE.FindStringSubmatch(value)
+	if at == nil {
+		return "", false // hex or base64 of an address, a value of its own
+	}
+	plain, err := url.PathUnescape(value)
+	if err != nil {
+		plain = value // the "%" is its own
+	}
+	first := "e"
+	if strings.ToLower(plain) != plain {
+		first = "E"
+	}
+	for key := st.ID(strings.ToLower(plain)); len(key) >= emailHex; key = key[1:] {
+		if a, ok := st.SetAlias(id, first+key[:emailHex]+at[1]+EmailDomain); ok {
+			return a, true
+		}
+	}
+	return "", false
+}
+
+// Spelled returns value the way the text that held found, its marker or
+// stand-in, has it. A program that put an address's stand-in into a URL
+// encoded the "@"; a bare one would end the URL's user.
+func Spelled(found, value string) string {
+	if strings.Contains(found, "%40") && strings.Contains(value, "@") {
+		return url.QueryEscape(value)
+	}
+	return value
+}
+
+// madeRE is the form email gives a stand-in, with the tag a program may have
+// added.
+var madeRE = regexp.MustCompile(`(?i)^e[0-9a-f]{` + strconv.Itoa(emailHex) + `}(?:(?:\+|%2B)[^\s@]*)?(?:@|%40)` + regexp.QuoteMeta(EmailDomain) + `$`)
+
+// EmailForm reports whether v, a whole address, has the form of a stand-in.
+// The store need not know it: the user may have exempted its value since,
+// or a program added a tag. It is nobody's address in any case.
+func EmailForm(v string) bool { return madeRE.MatchString(v) }
+
+// EmailPrefix reports whether t is the beginning of an e-mail address's
+// stand-in and not all of it: a stream holds it back until it knows.
+func EmailPrefix(t string) bool {
+	for _, at := range []string{"@", "%40"} {
+		whole := "e" + strings.Repeat("0", emailHex) + at + EmailDomain
+		if t == "" || len(t) >= len(whole) {
+			continue
+		}
+		if m := mailRE.FindStringIndex(t + whole[len(t):]); m != nil && m[0] == 0 && m[1] == len(whole) {
+			return true
+		}
+	}
+	return false
 }
 
 // jwt stands in for a signed JWT: its header as it is, its payload with
@@ -175,6 +269,7 @@ var (
 	ipv4RE = regexp.MustCompile(`198\.19\.\d{1,3}\.\d{1,3}(?:/\d{1,2})?`)
 	ipv6RE = regexp.MustCompile(`2001:db8:[0-9a-f:]*[0-9a-f](?:%[0-9A-Za-z]+)?(?:/\d{1,3})?`)
 	nameRE = regexp.MustCompile(`(?i)h[0-9a-f]{16}` + regexp.QuoteMeta(HostSuffix))
+	mailRE = regexp.MustCompile(`(?i)e[0-9a-f]{` + strconv.Itoa(emailHex) + `}(?:@|%40)` + regexp.QuoteMeta(EmailDomain))
 	jwtRE  = regexp.MustCompile(`eyJ[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+`)
 	keyRE  = regexp.MustCompile(`base64:(?:[A-Za-z0-9]{43}=|[A-Za-z0-9]{22}==)`)
 )
@@ -228,9 +323,26 @@ func FindAll(st *store.Store, s string) []marker.Match {
 			}
 		}
 	}
-	if len(s) > len(HostSuffix) && strings.Contains(strings.ToLower(s), HostSuffix) {
-		for _, m := range nameRE.FindAllStringIndex(s, -1) {
-			add(m[0], m[1], strings.ToLower(s[m[0]:m[1]]))
+	if len(s) > len(HostSuffix) {
+		lower := strings.ToLower(s)
+		if strings.Contains(lower, HostSuffix) {
+			for _, m := range nameRE.FindAllStringIndex(s, -1) {
+				add(m[0], m[1], strings.ToLower(s[m[0]:m[1]]))
+			}
+		}
+		if strings.Contains(lower, EmailDomain) {
+			for _, m := range mailRE.FindAllStringIndex(s, -1) {
+				// As it was made, then as a program may have changed it: into
+				// one case, into a URL's encoding. The address may be known in
+				// the other spelling too, which then has a stand-in of its own.
+				first, rest := s[m[0]:m[0]+1], strings.ToLower(s[m[0]+1:m[1]])
+				for _, at := range []string{"%40", "@"} {
+					a := strings.Replace(rest, "%40", at, 1)
+					if add(m[0], m[1], first+a) || add(m[0], m[1], "e"+a) || add(m[0], m[1], "E"+a) {
+						break
+					}
+				}
+			}
 		}
 	}
 	if strings.Contains(s, "eyJ") {

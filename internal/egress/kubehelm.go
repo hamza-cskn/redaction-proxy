@@ -381,11 +381,14 @@ func yamlValueSpan(entry string, first, keyEnd int, rest string, more bool) (int
 	return start, start + len(rest), true
 }
 
-// onlyMarkers reports whether s is registered markers and nothing else but
-// white space.
+// onlyMarkers reports whether s is registered markers, or stand-ins, and
+// nothing else but white space.
 func (h *handler) onlyMarkers(s string) bool {
-	ms := marker.FindAll(s)
-	if len(ms) == 0 || h.e.cfg.Store == nil {
+	if h.e.cfg.Store == nil {
+		return false
+	}
+	ms := standin.FindAll(h.e.cfg.Store, s)
+	if len(ms) == 0 {
 		return false
 	}
 	last := 0

@@ -1067,6 +1067,10 @@ func TestPasswordRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.st.Bind(marker.FindAll(email)[0].ID, store.Binding{Host: "db.test", Position: "auth"})
+	alias, ok := standin.For(r.st, marker.FindAll(email)[0].ID, marker.Email, "ada.lovelace@corp.example", nil)
+	if !ok {
+		t.Fatal("no stand-in for the address")
+	}
 	// A marker of this store that this container was not issued.
 	other, err := store.Open(filepath.Join(t.TempDir(), "s.bin"), bytes.Repeat([]byte{7}, 32), "rp-other")
 	if err != nil {
@@ -1080,8 +1084,9 @@ func TestPasswordRefused(t *testing.T) {
 		}{
 			{"a known value", r.secret, "must not have, in clear", 1045},
 			{"personal data", email, "personal data is never de-redacted", 1045},
+			{"personal data's stand-in", alias, "personal data is never de-redacted", 1045},
 		} {
-			if plugin == clearPassword && c.password == email {
+			if plugin == clearPassword && c.password != r.secret {
 				continue // a marker in clear is refused for the method, below
 			}
 			res := r.connect(opts{tls: true, plugin: plugin, password: c.password})

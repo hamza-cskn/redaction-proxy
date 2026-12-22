@@ -237,10 +237,11 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		}
 		return "", "", false
 	}
+	find := func(s string) []marker.Match { return standin.FindAll(st, s) }
 	names := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
 		e, ok := st.InScope(m.ID)
 		return ok && e.Type == m.Type
-	}, Find: func(s string) []marker.Match { return standin.FindAll(st, s) }, Known: known, Alarm: bus.Raise})
+	}, Find: find, Known: known, Alarm: bus.Raise})
 	if ls.DNSUDP != nil {
 		go func() { errc <- names.ServeUDP(ls.DNSUDP) }()
 	}
@@ -295,7 +296,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			cfg.Log.Info("git endpoint listening", "addr", ls.Git.Addr().String())
 		}
 		if ls.Host != nil {
-			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st, Declared: cfg.Declared, Audit: aud}
+			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st, Find: find, Declared: cfg.Declared, Audit: aud}
 			if gw != nil {
 				cons.Allow = cfg.Policy.Allow
 			}

@@ -19,6 +19,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -33,7 +34,7 @@ func mountKey(t *testing.T, w *world, target, file, host string) string {
 		t.Fatal(err)
 	}
 	if host != "" {
-		for _, m := range marker.FindAll(string(b)) {
+		for _, m := range standin.FindAll(w.store, string(b)) {
 			w.store.Bind(m.ID, store.Binding{Host: host, Position: PosSign.String(), Ref: target})
 		}
 	}
@@ -87,9 +88,9 @@ func verified(jwt string, pub *rsa.PublicKey) (bool, string, string) {
 const jwtBearer = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 
 // A service account's JSON, mounted: the sandbox signs the assertion with
-// the stand-in key and the file's markers in it, and the token endpoint
-// the file names gets one the real key signed, with the real values, and
-// nobody is asked. Toward another host the user is asked for the key; a
+// the stand-in key and the file's markers and stand-ins in it, and the
+// token endpoint the file names gets one the real key signed, with the real
+// values, and nobody is asked. Toward another host the user is asked for the key; a
 // JWT no stand-in signed is not signed again.
 func TestServiceAccountAssertion(t *testing.T) {
 	w := strictKubeWorld(t, nil)
@@ -101,7 +102,7 @@ func TestServiceAccountAssertion(t *testing.T) {
 	if err := json.Unmarshal([]byte(mountKey(t, w, "/home/sandbox/sa.json", string(file), "oauth2.test")), &sa); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(sa["private_key"], realPEM[40:80]) || !strings.HasPrefix(sa["client_email"], "__redacted_") || !strings.HasPrefix(sa["private_key_id"], "__redacted_") {
+	if strings.Contains(sa["private_key"], realPEM[40:80]) || !strings.HasSuffix(sa["client_email"], "@"+standin.EmailDomain) || !strings.HasPrefix(sa["private_key_id"], "__redacted_") {
 		t.Fatalf("the sandbox's copy: %v", sa)
 	}
 	access := "ya29." + testkit.Entropy(60, 7)

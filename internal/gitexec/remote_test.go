@@ -20,7 +20,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -260,16 +262,31 @@ func TestRemotePushSecretNeedsApproval(t *testing.T) {
 	}
 }
 
-// A commit that holds a marker in place of its value is not pushed.
+// A commit that holds a marker in place of its value is not pushed, nor one
+// that holds the stand-in of an email address, a person's or a setting's.
 func TestRemotePushMarkerRefused(t *testing.T) {
-	o := newOrigin(t, httpsRemote, nil)
-	mark := strings.TrimPrefix(strings.Split(o.read(o.proj, "deploy/app.env"), "\n")[1], "GITHUB_TOKEN=")
-	// As the host would have committed it: the real file holds the marker.
-	o.write(o.real, "notes.txt", "use "+mark+" here\n")
-	o.host("add", "notes.txt")
-	o.host("commit", "-q", "-m", "notes")
-	if r := o.run("push", "origin", "main"); r.Code != refused || !strings.Contains(r.Stderr, "marker") {
-		t.Fatalf("push: %+v", r)
+	for _, value := range []string{"", "alice.smith@acme-tools.io", "MAIL_FROM=noreply@acme-tools.io"} {
+		o := newOrigin(t, httpsRemote, nil)
+		mark := strings.TrimPrefix(strings.Split(o.read(o.proj, "deploy/app.env"), "\n")[1], "GITHUB_TOKEN=")
+		if value != "" {
+			// Of a response: no file holds it, so none gets the value back.
+			res, err := o.s.engine.Redact(value, detect.ProfileSecretHeavy, store.Origin{Source: store.SourceResponse, Ref: "crm.test"})
+			if err != nil || !strings.HasSuffix(res.Text, "@"+standin.EmailDomain) {
+				t.Fatalf("%s: %q %v, want a stand-in", value, res.Text, err)
+			}
+			mark = res.Text
+		}
+		// As the host would have committed it: the real file holds the marker.
+		o.write(o.real, "notes.txt", "use "+mark+" here\n")
+		o.host("add", "notes.txt")
+		o.host("commit", "-q", "-m", "notes")
+		before := o.remoteGit("rev-parse", "main")
+		if r := o.run("push", "origin", "main"); r.Code != refused || !strings.Contains(r.Stderr, "marker") || !strings.Contains(r.Stderr, "notes.txt") {
+			t.Errorf("%s: push: %+v", mark, r)
+		}
+		if got := o.remoteGit("rev-parse", "main"); got != before {
+			t.Errorf("%s: the remote moved to %s", mark, got)
+		}
 	}
 }
 

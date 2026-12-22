@@ -16,6 +16,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 )
 
@@ -29,6 +30,9 @@ type Handler struct {
 	// Approvals are the blocked de-redactions the user may allow (§8),
 	// decided during the session: the proxy is the store's only writer.
 	Approvals Approvals
+	// Find finds markers and stand-ins in what the user types: a value may
+	// be named by what the sandbox shows in its place.
+	Find func(string) []marker.Match
 	// Declared are the values of the declared-secrets file: the user said
 	// these are secrets, so none is exempted here.
 	Declared []string
@@ -110,7 +114,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		e, ok := h.entry(r)
 		if !ok {
-			http.Error(w, "no value with that number or marker ID", http.StatusNotFound)
+			http.Error(w, "no value with that number, marker or stand-in", http.StatusNotFound)
 			return
 		}
 		if slices.Contains(h.Declared, e.Value) {
@@ -142,7 +146,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		e, ok := h.entry(r)
 		if !ok {
-			http.Error(w, "no value with that number or marker ID", http.StatusNotFound)
+			http.Error(w, "no value with that number, marker or stand-in", http.StatusNotFound)
 			return
 		}
 		json.NewEncoder(w).Encode(Value{Type: string(e.Type), Origin: origin(e), Value: e.Value})
@@ -173,12 +177,17 @@ type Value struct {
 	Value  string `json:"value"`
 }
 
-// entry is the value a request names: ?id= a marker ID, ?n= the number of
-// a kept event that is about a value, ?approval= the number of a waiting
-// request.
+// entry is the value a request names: ?id= a marker ID, or the marker or
+// stand-in itself, ?n= the number of a kept event that is about a value,
+// ?approval= the number of a waiting request.
 func (h *Handler) entry(r *http.Request) (store.Entry, bool) {
 	q := r.URL.Query()
 	id := q.Get("id")
+	if h.Find != nil {
+		if ms := h.Find(id); len(ms) == 1 && ms[0].Start == 0 && ms[0].End == len(id) {
+			id = ms[0].ID
+		}
+	}
 	if n, err := strconv.ParseUint(q.Get("n"), 10, 64); err == nil {
 		for _, e := range h.Alarms.Recent(0) {
 			if e.Seq == n {

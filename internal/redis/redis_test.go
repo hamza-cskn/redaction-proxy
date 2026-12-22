@@ -34,6 +34,7 @@ import (
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -705,6 +706,10 @@ func TestPasswordRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.st.Bind(marker.FindAll(email)[0].ID, store.Binding{Host: "db.test", Position: "auth"})
+	alias, ok := standin.For(r.st, marker.FindAll(email)[0].ID, marker.Email, "ada.lovelace@corp.example", nil)
+	if !ok {
+		t.Fatal("no stand-in for the address")
+	}
 	other, _ := store.Open(filepath.Join(t.TempDir(), "s.bin"), bytes.Repeat([]byte{7}, 32), "rp-other")
 	foreign, _ := other.Register(testkit.Entropy(24, 92), marker.Password, store.Origin{})
 	for _, c := range []struct{ name, password, want string }{
@@ -717,6 +722,7 @@ func TestPasswordRefused(t *testing.T) {
 		{"another sandbox's marker", foreign, "not issued"},
 		{"the marker under another type", strings.Replace(r.marker, "password", "token", 1), "not issued"},
 		{"personal data", email, "personal data is never de-redacted"},
+		{"personal data's stand-in", alias, "personal data is never de-redacted"},
 	} {
 		for _, login := range [][]string{{"AUTH", c.password}, {"AUTH", "default", c.password}, {"HELLO", "3", "AUTH", "default", c.password}} {
 			cl := r.dial(false)

@@ -13,7 +13,9 @@ topic; the details are in the linked docs.
 - **No `.git` doesn't mean no repository.** Ask `git status`, don't look
   for `.git`. Don't run `git init` in `/workspace`.
 - **Your commits are real.** They land in the user's repository, by the
-  user's name and email, with real values where the files hold them.
+  user's name and email, with real values where the files hold them. A
+  commit message is not translated: a stand-in in it stays one, also the
+  address of a `Co-authored-by:`. Leave them out.
 - **Remotes are fixed at start.** Name them (`git push origin main`), never
   give a URL. `remote add` and `set-url` are refused. A push with a new
   secret in it waits for the user's approval in the console; run it again
@@ -35,9 +37,9 @@ Details: [git.md](git.md).
 ## Redacted values and stand-ins
 
 - **Secrets you see are not the real values.** Passwords and tokens are
-  markers (`__redacted_<type>_<id>__`). IP addresses, host names, JWTs and
-  certificate keys get look-alike stand-ins, so programs parse them. So
-  does Laravel's application key.
+  markers (`__redacted_<type>_<id>__`). IP addresses, host names, e-mail
+  addresses, JWTs and certificate keys get look-alike stand-ins, so programs
+  parse them. So does Laravel's application key.
 - **Use them as they are.** Put a marker or stand-in where the real value
   would go: a header, a config file, a command line. On its way out the
   proxy puts the real value back, toward the host it belongs to. Toward
@@ -47,6 +49,11 @@ Details: [git.md](git.md).
   - Host name: `h<16 hex>.redacted.test`. It resolves and reaches the real
     host.
   - IPv6: `2001:db8:...`. It parses, but you can't connect to it.
+  - E-mail address: `e<12 hex>@redacted.example.com` (`E` where the real one
+    has capitals). It is valid, and in the user's files it is the real one.
+    No request may hold it, to any host, and no mail reaches it; only one
+    from a secret file (`.env`) goes where a token would. Every address has
+    that domain, so don't conclude anything from it.
   - JWT: claims readable, signature fake. Sent to its own host it works.
   - Laravel's `APP_KEY`: `base64:` and a key of the real one's length.
     Laravel encrypts with it; what it encrypts is the sandbox's only.

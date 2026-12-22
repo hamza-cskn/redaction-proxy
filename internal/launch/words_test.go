@@ -9,6 +9,7 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -78,5 +79,45 @@ func TestDiscoveredShortValuesAndWords(t *testing.T) {
 	}
 	if _, ok := st.Find("k7Qz"); ok {
 		t.Error("an exempted value was registered again by the next launch")
+	}
+}
+
+// An address under a name that reads like a secret's (SMTP_AUTH_USER) is
+// hidden everywhere like the rest, by an address: a server that reads the
+// setting checks it. A password or a key in an address's form is declared
+// as any other.
+func TestDiscoveredAddress(t *testing.T) {
+	ws, state := filepath.Join(t.TempDir(), "proj"), t.TempDir()
+	write(t, ws+"/.env", "SMTP_AUTH_USER=mailer@acme-tools.io\nAUTH_EMAIL_FROM=\"no-reply@acme-tools.io\"\n"+
+		"SMTP_PASSWORD=Winter2024@acme-tools.io\nMAILER_SECRET=x7k2v9q@acme-tools.io\nAUTH_URL=smtp://web:Summer2024@acme-tools.io@smtp.acme-tools.io\n")
+	cfg := Config{Workspace: ws, StateDir: state}
+	found, err := cfg.discover(context.Background(), Deps{Log: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.discovered = found
+	if _, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(state, "store.bin"), make([]byte, 32), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := detect.New(st, detect.Config{})
+	for value, address := range map[string]bool{
+		"mailer@acme-tools.io": true, "no-reply@acme-tools.io": true,
+		"Winter2024@acme-tools.io": false, "x7k2v9q@acme-tools.io": false, "Summer2024@acme-tools.io": false,
+	} {
+		res, err := eng.Redact("x "+value+".", detect.ProfileDefault, store.Origin{Source: store.SourceFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, ok := st.Find(value)
+		if !ok || e.Rule != "discover" || e.Ref != ".env" || strings.Contains(res.Text, "acme-tools") {
+			t.Errorf("%s: %q, origin %q %q: want it found at launch and hidden", value, res.Text, e.Rule, e.Ref)
+		}
+		if got := strings.HasSuffix(res.Text, "@"+standin.EmailDomain+"."); got != address {
+			t.Errorf("%s becomes %q, want an address: %v", value, res.Text, address)
+		}
 	}
 }

@@ -4,7 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net"
+	"net/mail"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -104,6 +106,172 @@ func TestHostnameValidates(t *testing.T) {
 	}
 }
 
+// strictEmail is what the strictest of the validators read takes (zod,
+// Symfony's Address, ajv, Django, Ruby's EMAIL_REGEXP): letters and digits
+// before the "@", labels of letters, digits and hyphens after it, a last
+// one of letters.
+var strictEmail = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9]*@(?:[a-z0-9](?:[a-z0-9\-]{0,28}[a-z0-9])?\.)+[a-z]{2,}$`)
+
+// An address's stand-in is an address: it parses, its local part is a user
+// name, no mail reaches its domain, and it shows nothing of the real one. A
+// name a list of real top-level domains lacks (.example, .test) would fail
+// validators that check the name against one.
+func TestEmailValidates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s")
+	st := open(t, path)
+	seen, want := map[string]string{}, map[string]string{}
+	for _, v := range []string{"jane.doe@acme-tools.io", "13333726+jdoe@users.noreply.github.com", "src+webpush@acme-tools.io", "a@b.co",
+		"info@acme-tools.co.uk", "alice%sales@acme-tools.io", strings.Repeat("first.last-", 27) + "x@acme-tools.io"} {
+		_, a := register(t, st, v, marker.Email)
+		if ad, err := mail.ParseAddress("Jane Doe <" + a + ">"); err != nil || ad.Address != a {
+			t.Fatalf("%s: stand-in %q is no address (%v)", v, a, err)
+		}
+		local, domain, _ := strings.Cut(a, "@")
+		if !strictEmail.MatchString(a) || strings.ToLower(a) != a || len(local) > 64 || len(a) > 40 {
+			t.Errorf("%s: stand-in %q would not pass a strict check, changes in lower case, or is long", v, a)
+		}
+		if !strings.HasSuffix(domain, ".example.com") {
+			t.Errorf("%s: stand-in %q is under a name mail may be delivered to, or one no list of top-level domains has", v, a)
+		}
+		if rl, rd, _ := strings.Cut(v, "@"); len(rl) > 1 && strings.Contains(a, rl) || strings.Contains(a, rd) {
+			t.Errorf("%s: stand-in %q shows the address", v, a)
+		}
+		if seen[a] != "" {
+			t.Errorf("%s and %s have the same stand-in %q", v, seen[a], a)
+		}
+		seen[a], want[v] = v, a
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	st = open(t, path)
+	for v, a := range want {
+		if _, again := register(t, st, v, marker.Email); again != a {
+			t.Errorf("%s: stand-in %q, after a reload %q", v, a, again)
+		}
+	}
+	// An address in another encoding, which detection registers as a value
+	// of its own, is no address, nor is any other value.
+	for _, v := range []string{"6a616e654061636d652e696f", "amFuZUBhY21lLXRvb2xzLmlv", "jane at acme-tools.io", "jane@acme-tools.io, joe@acme-tools.io", "@", "jane@"} {
+		mk, _ := st.Register(v, marker.Email, store.Origin{})
+		if a, ok := For(st, marker.FindAll(mk)[0].ID, marker.Email, v, nil); ok {
+			t.Errorf("a stand-in for %q: %q", v, a)
+		}
+	}
+}
+
+// In a secret file an address is found as a token, by how random it looks or
+// by a name that says "auth". It is a token in all but its spelling: the
+// stand-in is an address's. A token that only holds an "@" has none, nor has
+// a password, whatever it looks like.
+func TestTokenAddress(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "s"))
+	for _, v := range []string{"noreply@acme-tools.io", "git@git.acme-tools.io", "admin@example.com", "Ops.Team+x@Acme-Tools.io", "ops.team%40acme-tools.io"} {
+		id, a := register(t, st, v, marker.Token)
+		if plain, _ := url.PathUnescape(a); !strictEmail.MatchString(plain) || strings.Contains(v, "@") != strings.Contains(a, "@") {
+			t.Errorf("%s: stand-in %q is no address, or not spelled as the value is", v, a)
+		}
+		if ms := FindAll(st, a); len(ms) != 1 || ms[0].ID != id || ms[0].Type != marker.Token {
+			t.Errorf("%s: %q is found as %+v, want the token", v, a, ms)
+		}
+	}
+	for _, c := range []struct {
+		v string
+		t marker.Type
+	}{
+		{"x7Kq2v9TzR4m@Lw8", marker.Token},
+		{"x7Kq2v9TzR4mLw8@example.com/42", marker.Token},
+		{"jane@acme-tools.io,joe@acme-tools.io", marker.Token},
+		{"Acme <noreply@acme-tools.io>", marker.Token},
+		{"noreply@acme-tools.io:x7Kq2v9TzR4m", marker.Token},
+		{"noreply@localhost", marker.Token},
+		{"Winter2024@acme-tools.io", marker.Password},
+		{"x7k2v9@acme-tools.io", marker.APIKey},
+		{"mailer@acme-tools.io", marker.Declared},
+	} {
+		mk, _ := st.Register(c.v, c.t, store.Origin{})
+		if a, ok := For(st, marker.FindAll(mk)[0].ID, c.t, c.v, nil); ok {
+			t.Errorf("a stand-in for the %s %q: %q", c.t, c.v, a)
+		}
+	}
+}
+
+// Two spellings of an address are two values, whose stand-ins are related
+// as they are: in lower case, or taken out of a URL, one is the other. So a
+// program that compares addresses this way finds the same ones equal, and
+// each stand-in is found as the value it was made for.
+func TestEmailSpellings(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "s"))
+	lowID, low := register(t, st, "jane.doe+x@acme-tools.io", marker.Email)
+	capID, capital := register(t, st, "Jane.Doe+x@Acme-Tools.io", marker.Email)
+	urlID, inURL := register(t, st, "jane.doe%2Bx%40acme-tools.io", marker.Email)
+	allID, all := register(t, st, "JANE.DOE+X@ACME-TOOLS.IO", marker.Email)
+	soloID, solo := register(t, st, "Joe@Acme-Tools.io", marker.Email)
+	if capital == low || strings.ToLower(capital) != low {
+		t.Errorf("stand-ins %q and %q: want the second to be the first in lower case", capital, low)
+	}
+	if inURL != url.QueryEscape(low) {
+		t.Errorf("stand-in %q in a URL, want %q as a URL carries it", inURL, low)
+	}
+	if all == low || all == capital || !strictEmail.MatchString(all) {
+		t.Errorf("stand-in %q of a third spelling", all)
+	}
+	for _, c := range []struct{ name, text, id string }{
+		{"as made", low, lowID},
+		{"as made, capital", capital, capID},
+		{"as made, in a URL", inURL, urlID},
+		{"as made, third spelling", all, allID},
+		{"a program's lower case", strings.ToLower(solo), soloID},
+		{"a program's upper case", strings.ToUpper(solo), soloID},
+		{"a program's URL encoding", url.QueryEscape(solo), soloID},
+		{"both", url.QueryEscape(strings.ToLower(solo)), soloID},
+	} {
+		if ms := FindAll(st, c.text); len(ms) != 1 || ms[0].ID != c.id || ms[0].Type != marker.Email || ms[0].Start != 0 || ms[0].End != len(c.text) {
+			t.Errorf("%s: %q is found as %+v, want %s", c.name, c.text, ms, c.id)
+		}
+	}
+}
+
+// Where a program wrote an address's stand-in into a URL, the address goes
+// back the way the URL carries it: its "@" would end the user's part.
+func TestSpelled(t *testing.T) {
+	for _, c := range []struct{ found, value, want string }{
+		{"e0123456789ab@" + EmailDomain, "jane+x@acme-tools.io", "jane+x@acme-tools.io"},
+		{"e0123456789ab%40" + EmailDomain, "jane+x@acme-tools.io", "jane%2Bx%40acme-tools.io"},
+		{"e0123456789ab%40" + EmailDomain, "jane%2Bx%40acme-tools.io", "jane%2Bx%40acme-tools.io"},
+		{"__redacted_email_0123456789abcdef0123456789abcdef__", "jane+x@acme-tools.io", "jane+x@acme-tools.io"},
+		{"h0123456789abcdef" + HostSuffix, "db.corp.internal", "db.corp.internal"},
+	} {
+		if got := Spelled(c.found, c.value); got != c.want {
+			t.Errorf("Spelled(%q, %q) = %q, want %q", c.found, c.value, got, c.want)
+		}
+	}
+}
+
+// The beginning of an address's stand-in is told from a word: a stream
+// holds it back until the rest comes.
+func TestEmailPrefix(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "s"))
+	for _, v := range []string{"jane@acme-tools.io", "Jane@acme-tools.io", "jane%40acme-tools.io"} {
+		_, a := register(t, st, v, marker.Email)
+		for i := 1; i < len(a); i++ {
+			if !EmailPrefix(a[:i]) {
+				t.Errorf("%q, the start of %q, is taken for no stand-in's", a[:i], a)
+			}
+		}
+		for _, s := range []string{a, a + " ", "x" + a[:20], a[:9] + "g"} {
+			if EmailPrefix(s) {
+				t.Errorf("%q is taken for the start of a stand-in", s)
+			}
+		}
+	}
+	for _, s := range []string{"", "ear", "e-mail", "e@", "e0123@", "each", "e0123456789ab@re.example.com", "h01"} {
+		if EmailPrefix(s) {
+			t.Errorf("%q is taken for the start of a stand-in", s)
+		}
+	}
+}
+
 func b64(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
 
 // A JWT's stand-in decodes as a JWT: the header as it was, a JSON payload
@@ -151,6 +319,7 @@ func TestFindAll(t *testing.T) {
 	v6ID, v6 := register(t, st, "fd00::17", marker.IP)
 	hostID, host := register(t, st, "db.corp.internal", marker.Hostname)
 	jwtID, jwt := register(t, st, b64(`{"alg":"HS256"}`)+"."+b64(`{"aud":"api"}`)+"."+strings.Repeat("s", 43), marker.JWT)
+	mailID, address := register(t, st, "jane@acme-tools.io", marker.Email)
 	mk, _ := st.Register("hunter2-Password", marker.Password, store.Origin{})
 	pwID := marker.FindAll(mk)[0].ID
 	if _, ok := For(st, pwID, marker.Password, "hunter2-Password", nil); ok {
@@ -161,13 +330,15 @@ func TestFindAll(t *testing.T) {
 	}
 	st = open(t, path)
 	text := "server: https://" + ip + ":6443 allow " + cidr + " and [" + v6 + "]:53, " + ip + "/16 jdbc://" + strings.ToUpper(host) +
-		"/x Bearer " + jwt + " " + mk + " 198.19.0.1 " + ip + "9 1." + ip + " " + ip + ".7 h0000000000000000" + HostSuffix
+		"/x Bearer " + jwt + " " + mk + " 198.19.0.1 " + ip + "9 1." + ip + " " + ip + ".7 h0000000000000000" + HostSuffix +
+		" <mailto:" + address + "?subject=Hi> ssh " + address + ":/srv o'" + address + " " + strings.Replace(address, "@", "+tag@", 1) + " e000000000000@" + EmailDomain
 	var got []string
 	for _, m := range FindAll(st, text) {
 		got = append(got, string(m.Type)+" "+m.ID+" "+text[m.Start:m.End])
 	}
 	want := []string{"ip " + ipID + " " + ip, "ip " + netID + " " + cidr, "ip " + v6ID + " " + v6, "ip " + ipID + " " + ip,
-		"hostname " + hostID + " " + strings.ToUpper(host), "jwt " + jwtID + " " + jwt, "password " + pwID + " " + mk}
+		"hostname " + hostID + " " + strings.ToUpper(host), "jwt " + jwtID + " " + jwt, "password " + pwID + " " + mk,
+		"email " + mailID + " " + address, "email " + mailID + " " + address, "email " + mailID + " " + address}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("found:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}

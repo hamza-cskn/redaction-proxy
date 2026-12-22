@@ -132,7 +132,7 @@ func (t *Translator) resolveAfter(before, s string) string {
 			}
 		}
 		b.WriteString(s[last:m.Start])
-		b.WriteString(e.Value)
+		b.WriteString(standin.Spelled(s[m.Start:m.End], e.Value))
 		last = m.End
 	}
 	b.WriteString(s[last:])
