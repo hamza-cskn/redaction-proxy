@@ -102,7 +102,11 @@ RUN chmod 755 /usr/local/bin/redactproxy-sandbox && mkdir -p %[6]s && chown %[4]
 RUN (grep -q '^[^:]*:[^:]*:%[4]d:' /etc/passwd || echo 'sandbox:x:%[4]d:%[5]d::%[6]s:/bin/sh' >> /etc/passwd) \
     && (grep -q '^[^:]*:[^:]*:%[5]d:' /etc/group || echo 'sandbox:x:%[5]d:' >> /etc/group)
 %[9]s# Java keeps its own store: after the user's lines, which may bring Java.
-RUN if command -v keytool >/dev/null 2>&1; then keytool -importcert -noprompt -cacerts -storepass changeit -alias redactproxy -file %[3]s; fi
+# By its path, for JDK 8: -cacerts came with JDK 9. In both it is below
+# java.home, which only the JVM itself knows (JDK 8's is its jre directory).
+RUN if command -v keytool >/dev/null 2>&1; then \
+    home=$(keytool -J-XshowSettings:properties -help 2>&1 | sed -n 's/^ *java\.home = //p') && [ -n "$home" ] \
+    && keytool -importcert -noprompt -keystore "$home/lib/security/cacerts" -storepass changeit -alias redactproxy -file %[3]s; fi
 ENV NODE_EXTRA_CA_CERTS=%[7]s SSL_CERT_FILE=%[7]s REQUESTS_CA_BUNDLE=%[7]s CURL_CA_BUNDLE=%[7]s GIT_SSL_CAINFO=%[7]s \
     PIP_CERT=%[7]s AWS_CA_BUNDLE=%[7]s DENO_CERT=%[7]s CARGO_HTTP_CAINFO=%[7]s \
     CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=%[7]s UV_NATIVE_TLS=1 \
