@@ -54,7 +54,10 @@ type Finding struct {
 	prio       int
 	cut        bool // cut (cutOf), not stored
 	plain      bool // a plain word: registered Unmatched (plainWord)
-	weak       bool // a plain word of a secret file under a name that is no secret's: plain unless paranoid
+	weak       bool // on weak evidence, plain unless paranoid: a plain word in a secret file under a name that is no secret's, a word of the text's (rule.weak)
+	// Guess: only what stands around it, or its shape, says that it is a
+	// secret (guessed).
+	Guess bool
 }
 
 // Config holds detection settings.
@@ -72,7 +75,7 @@ type Engine struct {
 	store    *store.Store
 	rules    []rule
 	paranoid bool
-	dry      bool // every finding is cut and none registered (Hidden)
+	dry      bool // every finding is cut and none registered (dryRun)
 
 	mu    sync.Mutex
 	known *knownSet
@@ -91,20 +94,20 @@ func New(st *store.Store, cfg Config) *Engine {
 // Scan returns the sensitive spans of text, merged so they don't overlap,
 // in order. Registered markers are never findings (D-80).
 func (e *Engine) Scan(text string, p Profile) []Finding {
-	return e.scanWith(text, p)
+	return e.scanWith(text, p, nil)
 }
 
-// scanWith is Scan with extra findings besides the detectors' own.
-func (e *Engine) scanWith(text string, p Profile, extra ...Finding) []Finding {
+// scanWith is Scan for the text of src, or with nil of no source file, with
+// extra findings besides the detectors' own.
+func (e *Engine) scanWith(text string, p Profile, src *source, extra ...Finding) []Finding {
 	if text == "" {
 		return nil
 	}
 	masked, exempt := e.maskRegistered(text)
-	fs := append(e.scan(masked, p, 0), extra...)
+	fs := append(e.scan(masked, p, 0, src), extra...)
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
-		weak := fs[i].weak || p != ProfileSecretHeavy && pathStep(text, fs[i])
-		fs[i].plain = weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p)
+		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p)
 	}
 	return fs
 }
@@ -130,19 +133,7 @@ func (e *Engine) plain(rule string, t marker.Type, value string, p Profile) bool
 // file that is no secret file, is in clear outside that place. A password
 // is judged by plainWord alone.
 func named(rule string, t marker.Type, value string) bool {
-	return t != marker.Password && keyRules[rule] && textLike(value)
-}
-
-// pathStep reports whether f, found by its key's name alone, is a step in a
-// path of keys, as the key is: an error says so where in a file it is (file:
-// password: argon2: option 'variant' …). In a sentence a word stands before
-// the key (invalid password: hunter22: refused), and after a "=" the value
-// is the key's own. A random value or a strong password is no key's name.
-func pathStep(text string, f Finding) bool {
-	before, ok := strings.CutSuffix(text[:f.Start], ": ")
-	return ok && keyRules[f.Rule] && strings.HasPrefix(text[f.End:], ": ") &&
-		strings.HasSuffix(strings.TrimRight(before, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"), ": ") &&
-		(textLike(f.Value) || !randomValue(f.Value) && !strongPassword(f.Value))
+	return t != marker.Password && (keyRules[rule] || serviceRules()[rule]) && textLike(value)
 }
 
 // Result is the outcome of redacting one text.
@@ -157,6 +148,9 @@ type Result struct {
 	// was looked for in the text. A value learned after it, which may be
 	// one that Redact learned from the text itself, is Later's.
 	Seen uint64
+	// Names is what a guess took in the code of a file, by its type
+	// (RedactFile): names of the code's, for store.Names.
+	Names map[string]marker.Type
 }
 
 // Span is a part of a redacted text and what stood there, as it stood
@@ -187,9 +181,46 @@ func (r Result) Real() string {
 // redacted again, so every occurrence of a new value is caught (taint
 // sweep, D-79).
 func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) {
+	return e.redact(text, p, o, nil)
+}
+
+// RedactFile is Redact for the content of the file name. In a source file
+// what a name or a shape alone makes a secret is one only outside of the
+// code: in a string, a comment or text (source).
+func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (Result, error) {
+	var src *source
+	if p == ProfileDefault {
+		src = readSource(name, text)
+	}
+	res, err := e.redact(text, p, o, src)
+	if src != nil && !e.paranoid {
+		res.Names = src.names
+	}
+	return res, err
+}
+
+// dryRun is RedactFile for text the file name is about to hold: every finding
+// is cut, and none is registered.
+func (e *Engine) dryRun(name, text string, p Profile) (Result, error) {
+	dry := &Engine{store: e.store, rules: e.rules, paranoid: e.paranoid, known: e.knownValues(), dry: true}
+	return dry.RedactFile(name, text, p, store.Origin{Source: store.SourceFile})
+}
+
+// HiddenValues returns the values that RedactFile would hide in text, the
+// content of the file name, one for each place. It registers nothing.
+func (e *Engine) HiddenValues(name, text string, p Profile) ([]string, error) {
+	res, err := e.dryRun(name, text, p)
+	var out []string
+	for _, f := range res.Findings {
+		out = append(out, f.Value)
+	}
+	return out, err
+}
+
+func (e *Engine) redact(text string, p Profile, o store.Origin, src *source) (Result, error) {
 	for i := 0; ; i++ {
 		v := e.store.Version()
-		res, err := e.redactOnce(text, p, o)
+		res, err := e.redactOnce(text, p, o, src)
 		res.Seen = v
 		if err != nil || e.store.Version() == v || i == 2 {
 			return res, err
@@ -197,18 +228,17 @@ func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) 
 	}
 }
 
-func (e *Engine) redactOnce(text string, p Profile, o store.Origin) (Result, error) {
+func (e *Engine) redactOnce(text string, p Profile, o store.Origin, src *source) (Result, error) {
 	if res, ok, err := e.redactJSONText(text, p, o); ok {
 		return res, err
 	}
-	return e.apply(text, e.Scan(text, p), o)
+	return e.apply(text, e.scanWith(text, p, src), o)
 }
 
-// Hidden returns the parts of text that Redact would hide, as [start, end)
-// in text. It registers nothing.
-func (e *Engine) Hidden(text string, p Profile) ([][2]int, error) {
-	dry := &Engine{store: e.store, rules: e.rules, paranoid: e.paranoid, known: e.knownValues(), dry: true}
-	res, err := dry.redactOnce(text, p, store.Origin{})
+// Hidden returns the parts of text, the content of the file name, that
+// RedactFile would hide, as [start, end) in text. It registers nothing.
+func (e *Engine) Hidden(name, text string, p Profile) ([][2]int, error) {
+	res, err := e.dryRun(name, text, p)
 	if err != nil {
 		return nil, err
 	}
@@ -487,7 +517,7 @@ func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule 
 		f := Finding{Start: 0, End: len(value), Type: t, Rule: rule, prio: 60}
 		for i := 0; ; i++ {
 			v := e.store.Version()
-			res, err := e.apply(value, e.scanWith(value, p, f), o)
+			res, err := e.apply(value, e.scanWith(value, p, nil, f), o)
 			if err != nil || e.store.Version() == v || i == 2 {
 				return res, err
 			}
@@ -646,7 +676,11 @@ func cut(value string) bool {
 func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error) {
 	kept := fs[:0:0]
 	for _, f := range fs {
-		if !e.store.Exempted(f.Value) {
+		// What the workspace's code has as a name, the sandbox reads there.
+		// In git's output, and in any other text that is no file, it stays
+		// as well: a file the sandbox writes from it has to be the same.
+		name := f.Guess && o.Source != store.SourceFile && e.store.Named(f.Value)
+		if !name && !e.store.Exempted(f.Value) {
 			kept = append(kept, f)
 		}
 	}
@@ -673,6 +707,7 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 		oo := o
 		oo.Rule = f.Rule
 		oo.Unmatched = oo.Unmatched || f.plain
+		oo.Guess = f.Guess
 		mk, err := e.store.Register(f.Value, f.Type, oo)
 		if err != nil {
 			return Result{}, err
@@ -718,7 +753,7 @@ func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 	return string(b), spans
 }
 
-func (e *Engine) scan(text string, p Profile, depth int) []Finding {
+func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding {
 	if e.later != nil {
 		return e.scanLater(text, p, depth)
 	}
@@ -731,7 +766,13 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 	out = append(out, envPairs(text)...)
 	lower := strings.ToLower(text)
 	for i := range e.rules {
-		out = e.rules[i].apply(text, lower, p, out)
+		out = e.rules[i].apply(text, lower, p, src, out)
+	}
+	if src != nil {
+		out = src.fit(text, out)
+	}
+	for i := range out {
+		out[i].Guess = out[i].Guess || p != ProfileSecretHeavy && guessed(out[i].Rule)
 	}
 	if p == ProfileSecretHeavy {
 		out = append(out, secretHeavy(text)...)
@@ -952,7 +993,7 @@ func merge(text string, fs []Finding) []Finding {
 			if f.prio > last.prio {
 				last.Type, last.Rule, last.prio, last.weak = f.Type, f.Rule, f.prio, f.weak
 			}
-			last.cut = last.cut || f.cut
+			last.cut, last.Guess = last.cut || f.cut, last.Guess && f.Guess
 			continue
 		}
 		out = append(out, f)

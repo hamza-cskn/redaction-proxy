@@ -121,6 +121,22 @@ func (a *allowlist) allows(secret, match, line string) bool {
 
 var gitleaksRules = sync.OnceValue(func() []rule { return compileGitleaks(gitleaksJSON) })
 
+// serviceRE is the regular expression of a rule that knows a secret by a
+// service's name in front of it and by its length alone: "dropbox", an equals
+// sign and 15 letters or digits. One that has a form of its own (sl.…) is none.
+var serviceRE = regexp.MustCompile(`^\(\?i\)\[\\w\.-\]\{0,50\}\?\(\?:.*\{0,5\}\((?:\[[^\]]+\]\{[0-9,]+\})+\)\(\?:\[\\x60`)
+
+// serviceRules are the names of these rules.
+var serviceRules = sync.OnceValue(func() map[string]bool {
+	m := map[string]bool{}
+	for _, r := range gitleaksRules() {
+		if serviceRE.MatchString(r.re.String()) {
+			m[r.name] = true
+		}
+	}
+	return m
+})
+
 // compileGitleaks turns a gitleaks ruleset into rules. The data is
 // embedded, so an error is a broken import: it panics, and the tests load it.
 func compileGitleaks(data []byte) []rule {

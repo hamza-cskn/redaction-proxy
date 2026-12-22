@@ -48,8 +48,8 @@ type knownPat struct {
 	kind  knownKind
 	off   int // kindPartial: where the piece starts in the value
 	n     int // pattern length
-	// token: the pattern is under minKnownLen bytes of a value that is
-	// matched as a whole token only (whole).
+	// token: the pattern is matched as a whole token only (whole): the
+	// value is, and the pattern is the value or as short as one.
 	token bool
 }
 
@@ -184,7 +184,7 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 		// Hex and base64 of four bytes are eight characters, matched as
 		// they are.
 		token := func(s string) bool { return how == matchToken && len(s) < minKnownLen }
-		add(v, knownPat{entry: i, kind: kindRaw, token: token(v)})
+		add(v, knownPat{entry: i, kind: kindRaw, token: how == matchToken})
 		for _, f := range encodedForms(v) {
 			add(f, knownPat{entry: i, kind: kindEncoded, token: token(f)})
 		}
@@ -264,10 +264,17 @@ const (
 //     somewhere in this repository's Go files.
 //
 // What the user declared is matched wherever its bytes occur, however
-// short and whatever word it is (D-64).
+// short and whatever word it is (D-64). A value that the sandbox put where no
+// rule finds it (Everywhere) is matched as a token, or it would be in all
+// words that hold it: a test's password is "test", and so begins testify.
+// Only one that it put between two letters is matched by its bytes.
 func howMatched(en store.Entry) matching {
 	v := en.Value
 	switch {
+	case en.Everywhere == store.AsBytes:
+		return matchAnywhere
+	case en.Everywhere == store.AsWord:
+		return matchToken
 	case en.Unmatched: // hidden where it was found, an ordinary word elsewhere
 		return matchNowhere
 	case store.NonSecret(v): // every machine's: a store from before may hold one
@@ -291,6 +298,14 @@ func matched(en store.Entry) bool { return howMatched(en) != matchNowhere }
 // Matched reports whether en, an entry of the store, is a known value:
 // one that is matched outside the place it was found in.
 func Matched(en store.Entry) bool { return matched(en) }
+
+// Anywhere reports whether en is matched wherever its bytes occur, so that
+// it is hidden whatever stands around it.
+func Anywhere(en store.Entry) bool { return howMatched(en) == matchAnywhere }
+
+// TooShort reports whether v is matched nowhere but where a rule finds it,
+// whatever becomes of it: as a word "on" is in half of a project's files.
+func TooShort(v string) bool { return len(v) < minTokenLen }
 
 // TokenOnly reports whether a value that is not declared would be matched
 // as a whole token only, or not at all: it is too short to be matched
@@ -481,7 +496,7 @@ func (k *knownSet) find(text string) []Finding {
 	}
 	var out []Finding
 	k.each(text, func(en *store.Entry, p knownPat, end int) {
-		f := Finding{Start: end - p.n, End: end, Type: en.Type, Rule: "known-value", prio: 95}
+		f := Finding{Start: end - p.n, End: end, Type: en.Type, Rule: "known-value", prio: 95, Guess: en.Guess}
 		switch p.kind {
 		case kindEncoded:
 			f.Rule = "known-value-encoded"

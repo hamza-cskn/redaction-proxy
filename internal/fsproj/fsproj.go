@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"regexp"
@@ -75,6 +76,9 @@ type Projector struct {
 	held    map[string]bool   // identifier marker IDs the repository contains
 	lists   map[string]bool   // files named as PgBouncer's list of users (findLists)
 	version uint64            // the store's version at the last re-scrub
+	// names is what guesses took in the code, during the first projection
+	// alone (learnNames).
+	names map[string]marker.Type
 	// deleted: the text behind the cuts of files the sandbox deleted, by
 	// projected path. An editor may delete a file to write it anew.
 	deleted map[string]map[string]string
@@ -188,11 +192,13 @@ func (p *Projector) Initial(ctx context.Context) error {
 		return err
 	}
 	p.findLists(set)
+	p.names = map[string]marker.Type{}
 	for _, f := range sortedKeys(set) {
 		if err := p.project(f, set[f]); err != nil {
 			return err
 		}
 	}
+	p.learnNames()
 	for _, f := range sortedKeys(p.Withheld) {
 		p.cfg.Log.Info("not projected", "path", f, "reason", p.Withheld[f])
 	}
@@ -205,6 +211,34 @@ func (p *Projector) Initial(ctx context.Context) error {
 	}
 	p.cfg.Log.Info("workspace projected", "files", len(p.byReal), "withheld", len(p.Withheld))
 	return nil
+}
+
+// learnNames tells the store which of the values that only a guess found the
+// code has as names: time.Local, named in a comment, or String? from a line
+// of documentation. Such a value is hidden where it was found, and the code
+// stays code. It is done before the sandbox starts: afterwards the sandbox
+// could put a password into the code, by its marker, and read it there.
+func (p *Projector) learnNames() {
+	names := p.names
+	p.names = nil
+	for _, e := range p.byReal {
+		if e.kind == kindText {
+			p.cfg.Engine.NamesIn(e.real, string(e.r0), names)
+		}
+	}
+	left := map[string]bool{}
+	for _, id := range p.cfg.Store.Names(names, store.Origin{Source: store.SourceFile, Rule: "name"}) {
+		left[id] = true
+	}
+	for _, f := range sortedKeys(p.byReal) {
+		e := p.byReal[f]
+		for id := range e.holders {
+			if left[id] {
+				p.rescrub(e)
+				break
+			}
+		}
+	}
 }
 
 // Run syncs until ctx is done: on every change inotify reports, shortly
@@ -538,11 +572,14 @@ func (p *Projector) project(real string, info fileInfo) error {
 			break
 		}
 		bs := p.newBindings(real, string(r0))
-		res, err := p.cfg.Engine.Redact(string(r0), p.profile(real), p.origin(real))
+		res, err := p.cfg.Engine.RedactFile(real, string(r0), p.profile(real), p.origin(real))
 		if err != nil {
 			return err
 		}
 		p0, e.seen = []byte(res.Text), res.Seen
+		if p.names != nil {
+			maps.Copy(p.names, res.Names)
+		}
 		var ok bool
 		if e.ends, e.cuts, ok = align(string(r0), res); !ok {
 			p.Withheld[real] = "what the sandbox changed in it could not be brought back"
@@ -653,13 +690,14 @@ func (p *Projector) Sync(ctx context.Context) error {
 	}
 	named := p.findLists(set)
 	// Real side: new, changed and deleted files.
+	gone := p.gone(set)
 	for _, f := range sortedKeys(set) {
 		e := p.byReal[f]
 		if e == nil {
 			if _, withheld := p.Withheld[f]; withheld {
 				continue
 			}
-			if err := p.project(f, set[f]); err != nil {
+			if err := p.arrived(f, set[f], gone); err != nil {
 				p.cfg.Log.Error("projecting failed", "path", f, "err", err)
 			}
 			continue
@@ -765,6 +803,9 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 	if whole || m.real != string(e.r0) || mode != e.mode {
 		if p.newer(e) {
 			return nil // the next pass sees what both sides did
+		}
+		if err := p.stayHidden(e.real, m.proj, m.real); err != nil {
+			return err
 		}
 		if err := p.writeReal(e.real, []byte(m.real), mode); err != nil {
 			return err
@@ -963,7 +1004,7 @@ func (p *Projector) rescrub(e *entry) {
 			}
 		}
 	}
-	res, err := p.cfg.Engine.Redact(string(e.r0), p.profile(e.real), p.origin(e.real))
+	res, err := p.cfg.Engine.RedactFile(e.real, string(e.r0), p.profile(e.real), p.origin(e.real))
 	if err != nil || res.Text == string(e.p0) {
 		return
 	}
@@ -1138,8 +1179,9 @@ func (p *Projector) realName(proj string) (string, bool) {
 		if !ok || ent.Type != m.Type {
 			continue
 		}
-		if !identifier(m.Type) || !p.held[m.ID] || strings.ContainsAny(ent.Value, "/\x00") {
-			p.notice("a file name with a marker the repository doesn't hold stays in the sandbox", "")
+		// One that isn't matched everywhere could show in the name.
+		if !identifier(m.Type) || !p.held[m.ID] || !detect.Anywhere(ent) || strings.ContainsAny(ent.Value, "/\x00") {
+			p.notice("a file name with a marker that isn't put back in names stays in the sandbox", "")
 			return "", false
 		}
 		b.WriteString(proj[last:m.Start])

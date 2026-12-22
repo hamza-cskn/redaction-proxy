@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"redactproxy/internal/marker"
 )
@@ -20,18 +21,34 @@ type rule struct {
 	keywords []string  // lowercase; the rule only runs when one appears
 	profiles []Profile // nil = every profile
 	check    func(text string, s, e int) bool
+	// weak reports whether text[s:e], what a match at i takes for a
+	// password, is a word of the text's more often than not (Finding.weak).
+	weak func(text string, i, s, e int) bool
 	// match replaces group, typ and check for rules that need the whole match.
 	match func(text string, m []int) (s, e int, t marker.Type, ok bool)
 }
 
-func (r *rule) apply(text, lower string, p Profile, out []Finding) []Finding {
+func (r *rule) apply(text, lower string, p Profile, src *source, out []Finding) []Finding {
 	if r.profiles != nil && !slices.Contains(r.profiles, p) {
 		return out
 	}
 	if len(r.keywords) > 0 && !containsAny(lower, r.keywords) {
 		return out
 	}
-	for _, m := range r.re.FindAllStringSubmatchIndex(text, -1) {
+	ms := r.re.FindAllStringSubmatchIndex(text, -1)
+	searched := 0
+	for n := 0; n < len(ms); n++ {
+		m := ms[n]
+		if src != nil && r.name == "assignment" {
+			// t = "New password: ", u = "x": the quote after the key ends
+			// a literal, and what the match ran over is code, maybe with
+			// another assignment in it.
+			if s := max(m[4], m[6]); s >= 0 && !src.inLiteral(s) {
+				ms = slices.Insert(ms, n+1, r.within(text, max(s, searched), m[1])...)
+				searched = max(searched, m[1])
+				continue
+			}
+		}
 		var s, e int
 		t := r.typ
 		if r.match != nil {
@@ -48,9 +65,45 @@ func (r *rule) apply(text, lower string, p Profile, out []Finding) []Finding {
 				continue
 			}
 		}
-		out = append(out, Finding{Start: s, End: e, Type: t, Rule: r.name, prio: r.prio})
+		weak := r.weak != nil && t == marker.Password && !src.starts(s) && r.weak(text, m[0], s, e)
+		out = append(out, Finding{Start: s, End: e, Type: t, Rule: r.name, prio: r.prio, weak: weak})
 	}
 	return out
+}
+
+// sentenceRE is what stands on a line before a directive of redis.conf that
+// the text only speaks of: a word ("with the requirepass option"), the end
+// of a sentence, the beginning of a comment in C.
+var sentenceRE = re(`(?i)(?:(?:^|[\s("'*/])([a-z]+)|[.,!?]|/\*+|//|^[ \t]*\*)[ \t]+$`)
+
+// inSentence reports whether the directive at i is only spoken of, and the
+// value a plain word. It is not at the beginning of a line, as an option
+// (--requirepass) or a value ({requirepass x}), nor after a command that sets
+// it or writes it to a file.
+func inSentence(text string, i, s, e int) bool {
+	m := sentenceRE.FindStringSubmatch(text[strings.LastIndexByte(text[:i], '\n')+1 : i])
+	return m != nil && !writers[strings.ToLower(m[1])] && wordOnly(strings.TrimRight(text[s:e], ".,;:!?)"))
+}
+
+var writers = words("set echo printf print")
+
+// within returns the matches of r that start in text[from:to].
+func (r *rule) within(text string, from, to int) [][]int {
+	var ms [][]int
+	for from < to {
+		m := r.re.FindStringSubmatchIndex(text[from:min(to+maxAssigned, len(text))])
+		if m == nil || from+m[0] >= to {
+			break
+		}
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += from
+			}
+		}
+		ms = append(ms, m)
+		from = m[1]
+	}
+	return ms
 }
 
 func containsAny(s string, subs []string) bool {
@@ -129,7 +182,7 @@ func builtinRules() []rule {
 			re: re(`\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+|\$[56]\$(?:rounds=\d+\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{43,86}|\$(?:1|apr1)\$[./A-Za-z0-9]{1,8}\$[./A-Za-z0-9]{22}|\$y\$[./A-Za-z0-9]+\$[./A-Za-z0-9]{1,86}\$[./A-Za-z0-9]{43}`)},
 		{name: "sql-identified-by", typ: marker.Password, prio: 72, keywords: []string{"identified"}, group: 1,
 			re: re(`(?i)\bidentified\s+(?:with\s+\S+\s+)?by\s+(?:password\s+)?'([^'\r\n]+)'`)},
-		{name: "redis-password", prio: 72, keywords: []string{"requirepass", "masterauth"}, match: bareMatch(marker.Password, "", 1),
+		{name: "redis-password", prio: 72, keywords: []string{"requirepass", "masterauth"}, match: bareMatch(marker.Password, "", 1), weak: inSentence,
 			re: re(`(?i)\b(?:requirepass|masterauth)\s+"?([^\s"]+)`)},
 		{name: "netrc-password", prio: 72, keywords: []string{"machine"},
 			match: func(text string, m []int) (int, int, marker.Type, bool) {
@@ -141,7 +194,7 @@ func builtinRules() []rule {
 			re: re(`\b(?:mysql(?:dump|admin)?|mariadb)\b[^\n|;&]*?\s(?:-p|--password=)([^\s\-][^\s]*)`)},
 		{name: "sshpass-password", prio: 72, keywords: []string{"sshpass"}, match: bareMatch(marker.Password, ";", 1),
 			re: re(`\bsshpass\b[^\n|;&]*?\s-p\s*(\S+)`)},
-		{name: "assignment", prio: 60, match: matchAssignment,
+		{name: "assignment", prio: 60, match: matchAssignment, weak: spokenOf,
 			keywords: []string{"pass", "pwd", "secret", "token", "key", "credential", "auth", "session", "device"},
 			re:       assignRE},
 		{name: "xml-element", prio: 60, match: matchXMLElement, keywords: []string{"</"},
@@ -211,6 +264,22 @@ func hostnameRules(declared []string) []rule {
 // other quote follows: then the "\" is the value's own (YAML's 'abc\').
 var assignRE = re(`(?i)([A-Za-z0-9_.\-]*` + secretKeyWord + `)["']?[ \t]*(?:=>|:=|=|:)[ \t]*(?:"((?:[^"\\\r\n]|\\.){1,512}|[^"\r\n]{1,512})"|'((?:[^'\\\r\n]|\\.){1,512}|[^'\r\n]{1,512})'|([^\s"'#;,&]{1,512}))`)
 
+// spokenOf reports whether the text names v = text[s:e] and sets nothing: a
+// colon follows it (password: pbkdf2: option 'variant' must be one of …), or
+// Markdown's quotes for code are around it (Pass: `aria-pressed` buttons). A
+// random value is no name, nor is a strong password that doesn't read as one.
+func spokenOf(text string, _, s, e int) bool {
+	v := text[s:e]
+	if (randomValue(v) || strongPassword(v)) && !textLike(v) {
+		return false
+	}
+	return strings.HasPrefix(text[e:], ":") || strings.HasSuffix(text[:s], "`")
+}
+
+// maxAssigned is longer than the longest value of assignRE with a key: 512
+// characters of up to four bytes, each with a backslash maybe.
+const maxAssigned = 4096
+
 // secretKeyWord is the secret-like word a key name ends in.
 const secretKeyWord = `(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|key_base|key-base|keybase|credentials?|auth|sessionid|session_id|session-id|device_code|device-code|devicecode)`
 
@@ -249,7 +318,7 @@ var (
 
 func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	t, ok := keyType(text[m[2]:m[3]])
-	if !ok {
+	if !ok || strings.HasSuffix(text[:m[3]], "--- PASS") { // go test's verdict: --- PASS: TestParse (0.00s)
 		return 0, 0, "", false
 	}
 	named := m[3] < len(text) && (text[m[3]] == '"' || text[m[3]] == '\'') // the key ends a name in quotes
@@ -276,9 +345,10 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 		for e > s && (text[e-1] == '}' || text[e-1] == ']') {
 			e--
 		}
-		// A ":" before a blank ends what the value stands in, a YAML key or
-		// a clause (mountain_pass=yes: ..., password=hunter22: denied).
-		if e > s+1 && text[e-1] == ':' && (e == len(text) || strings.IndexByte(" \t\r\n", text[e]) >= 0) {
+		// Nor is the colon of the sentence around it (invalid password:
+		// json: cannot unmarshal), nor what Markdown adds.
+		s, e = codeSpan(text, s, e)
+		for e > s && text[e-1] == ':' {
 			e--
 		}
 		e = beforeHost(text, m[2], s, e)
@@ -300,6 +370,54 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 		return 0, 0, "", false
 	}
 	return s, e, t, true
+}
+
+// maxSpanLine bounds how far before a value codeSpan reads its line: a
+// minified file is one line with thousands of values.
+const maxSpanLine = 4096
+
+// codeSpan returns the bare value text[s:e] without the backquotes of a code
+// span in Markdown and what stands behind it: `password: null`, password:
+// `admin`. In a template literal those of its text have a backslash.
+func codeSpan(text string, s, e int) (int, int) {
+	var quotes [2][][2]int // where each begins and ends: those with a backslash, plain ones
+	for i := s; i < e; i++ {
+		if text[i] != '`' {
+			continue
+		}
+		b, kind := i, 1
+		for b > s && text[b-1] == '\\' {
+			b, kind = b-1, 0
+		}
+		quotes[kind] = append(quotes[kind], [2]int{b, i + 1})
+	}
+	if quotes[0] == nil && quotes[1] == nil {
+		return s, e
+	}
+	from := max(0, s-maxSpanLine)
+	nl := strings.LastIndexByte(text[from:s], '\n')
+	line, known := text[from+nl+1:s], nl >= 0 || from == 0
+	escaped := strings.Count(line, "\\`")
+	for kind, before := range [2]int{escaped, strings.Count(line, "`") - escaped} {
+		q := quotes[kind]
+		if q == nil {
+			continue
+		}
+		first, last := q[0], q[len(q)-1]
+		opens := first[0] == s
+		closes := opens && len(q) > 1 || known && before%2 == 1
+		switch {
+		case closes && last[1] < e && isAlnum(text[last[1]]): // the value goes on
+			return s, e
+		case opens && len(q) > 1:
+			return first[1], last[0]
+		case closes:
+			return s, last[0]
+		case opens: // `it is a sentence`
+			return first[1], e
+		}
+	}
+	return s, e
 }
 
 // laravelKeyOK accepts a key that stands alone and is random: a longer
@@ -738,11 +856,12 @@ func Random(v string) bool { return randomValue(v) && !slug(v) }
 
 // wordLike reports whether letters, the letters of a piece of a name, can
 // be words: no run of six consonants, and a vowel in any run of six letters
-// or more of one case. "aaaabbbbccccdddd" and "kfjqwpdl" are no words.
+// or more of one case. "aaaabbbbccccdddd" and "kfjqwpdl" are no words. A
+// letter beyond ASCII ends a run as a vowel does: 密码 is a word.
 func wordLike(letters string) bool {
 	run := 0
 	for i := 0; i < len(letters); i++ {
-		if strings.IndexByte("aeiouyAEIOUY", letters[i]) >= 0 {
+		if strings.IndexByte("aeiouyAEIOUY", letters[i]) >= 0 || letters[i] >= utf8.RuneSelf {
 			run = 0
 			continue
 		}

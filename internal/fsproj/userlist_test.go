@@ -63,3 +63,27 @@ func TestPgBouncerUserListNamedLater(t *testing.T) {
 	r.sync()
 	testkit.AssertNoLeak(t, r.readProj("etc/users.txt"), "the list no longer named", pw, later)
 }
+
+// What the sandbox moves in such a list stays hidden there, as in any secret
+// file, so it is matched nowhere else: a word that is an ordinary password
+// would be a marker in every file (stayHidden).
+func TestPasswordMovedInUserList(t *testing.T) {
+	const word = "change" + "me"
+	r := newRig(t, false, map[string]string{"etc/pgbouncer.ini": "[pgbouncer]\nauth_file = users.txt\n",
+		"etc/users.txt": `"app" "` + word + `"` + "\n", "README.md": "Set it to " + word + " first.\n"})
+	mk := r.shownAs("etc/users.txt")
+	r.sandboxWrite("etc/users.txt", `"app" "`+mk+`"`+"\n"+`"report" "`+mk+`"`+"\n")
+	if got := r.readReal("etc/users.txt"); got != `"app" "`+word+`"`+"\n"+`"report" "`+word+`"`+"\n" {
+		t.Fatalf("on the real disk: %q", got)
+	}
+	for range 2 {
+		if es := r.bus.Recent(0); len(es) != 0 || r.entry(word).Everywhere != 0 {
+			t.Errorf("events: %+v; %+v", es, r.entry(word))
+		}
+		if got := r.readProj("README.md"); !strings.Contains(got, word) {
+			t.Errorf("the word elsewhere: %q", got)
+		}
+		testkit.AssertNoLeak(t, r.readProj("etc/users.txt"), "the list", word)
+		r.relaunch(nil)
+	}
+}

@@ -59,7 +59,9 @@ type Event struct {
 	// OfMarker: the sandbox wrote or sent the value's marker, not the
 	// value. Nothing in that says the value is no secret, so the console
 	// doesn't offer to exempt it: the sandbox holds a marker of every
-	// secret and could ask for each this way.
+	// secret and could ask for each this way. It is not set when the marker
+	// has the value matched in more places (fsproj, stayHidden): to exempt
+	// the value is what takes that back.
 	OfMarker bool `json:"of_marker,omitempty"`
 	// Approval is the request this event says is waiting (store.OnQueue).
 	Approval *store.Approval `json:"approval,omitempty"`

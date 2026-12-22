@@ -101,8 +101,17 @@ func inGUID(text string, s, e int) bool {
 	return guidRE.MatchString(text[s:e])
 }
 
+// inFraction reports whether text[s:e] is the digits on one side of a
+// decimal point: 0.442430344268235, 464269060800000.0.
+func inFraction(text string, s, e int) bool {
+	if digitsOnly(text[s:e]) != text[s:e] {
+		return false
+	}
+	return s > 1 && text[s-1] == '.' && isDigit(text[s-2]) || e+1 < len(text) && text[e] == '.' && isDigit(text[e+1])
+}
+
 func cardOK(text string, s, e int) bool {
-	if inGUID(text, s, e) {
+	if inGUID(text, s, e) || inFraction(text, s, e) {
 		return false
 	}
 	d := digitsOnly(text[s:e])

@@ -155,9 +155,9 @@ func TestLearnedValuesThatAreNone(t *testing.T) {
 		{"a name in capitals under a key (terraform-provider-aws)", `  kms_encryption_key          = "AWS_OWNED_KMS_KEY"`, `stringvalidator.OneOf("AWS_OWNED_KMS_KEY"),`, testkit.FalsePositive},
 		{"an example with a sign (terraform-provider-aws)", `    password = "test!"`, `value: "/test!/",`, testkit.FalsePositive},
 		{"words as a passphrase (crush)", `{"passphrase": "lorem ipsum dolor sit"}`, `strings.Repeat("lorem ipsum dolor sit amet ", 30)`, testkit.FalsePositive},
-		{"a header's syntax (packagist)", "  `Authorization: Bearer username:apiToken` (takes precedence)", "// Test with Bearer token in format username:apiToken", testkit.FalsePositive},
-		{"a sentence about the header (n8n)", "// - Authorization: Bearer provides the user identity", "The node provides two outputs.", testkit.FalsePositive},
-		{"a word behind Basic (n8n)", "scrubSecretsInText('Authorization: Basic authentication')", "if (authentication === 'googleVertexAiApi') {", testkit.FalsePositive},
+		{"a header's syntax (packagist)", "  `Authorization: Bearer username:apiToken` (takes precedence)", "// Test with Bearer token in format username:apiToken", testkit.Works},
+		{"a sentence about the header (n8n)", "// - Authorization: Bearer provides the user identity", "The node provides two outputs.", testkit.Works},
+		{"a word behind Basic (n8n)", "scrubSecretsInText('Authorization: Basic authentication')", "if (authentication === 'googleVertexAiApi') {", testkit.Works},
 		{"a sentence behind a key (chatwoot)", "    reset_password: 비밀번호 재설정 요청이 처리되었습니다.", "    reset_password: 비밀번호 재설정 요청이 처리되었습니다.", testkit.FalsePositive},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

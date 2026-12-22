@@ -180,6 +180,8 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 
 Karar gerektiriyor ama seçenekleri dar. Hiçbiri bir senaryoyu tek başına engellemiyor.
 
+- **Kodda ad olan tahmini değer:** uygulandı, onay bekliyor. Yalnızca anahtar adıyla ya da host biçimiyle bulunan, kelime gibi okunan ve oturum başlarken bir kaynak dosyanın kodunda da ad olarak geçen değer (`time.Local`, `string|null`) yalnızca bulunduğu yerde gizleniyor. Sandbox marker'ını başka bir yere yazarsa o andan sonra her yerde gizleniyor (`store.MatchEverywhere`, konsolda bildirimle). Bedeli: kodda ad olarak da geçen gerçek bir parola başka dosyada, git çıktısında ve yanıtta açık. Uygulanmazsa bu adlar kodda marker'a dönüyor ve derleme bozuluyor. Paranoid modda kapalı (`docs/opencode.md`, "A known value in clear"; `store.Names`).
+- **Oturumda yazılan kod, git çıktısında:** dosya adı olmadığı için `git diff` içindeki `clock.local` hâlâ host adı sanılıyor, bilinen değer oluyor ve agent'ın yeni yazdığı dosyada da marker'a dönüyor (bir alarmla). A. Store'da olmayan değeri oturum sırasında da ad saymak; bedeli: ad olup olmadığına o an sandbox'taki kod karar verir. B. git çıktısında bir dosyanın satırını projeksiyonunun gösterdiği gibi göstermek; daha çok iş. C. Böyle kalsın.
 - **Sandbox'ta docker** (37, 76-78, 112): daemon ve soket yok. Soketi vermek sandbox'ı host'a açar; sandbox içinde daemon privilege ister. Şu an: kapsam dışı.
 - **HMAC imzası** (89): imza marker ile hesaplanıyor. SigV4'teki gibi bir yeniden imzalama kuralı yok; hangi header'ın hangi secret ile imzalandığı sağlayıcıya göre değişiyor.
 - **SPDY:** reddediliyor. kubectl WebSocket'e düşüyor; eski istemciler çalışmıyor.

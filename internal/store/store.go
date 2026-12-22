@@ -49,7 +49,19 @@ type Origin struct {
 	// by its key's name alone, outside a secret file). A registration
 	// without it makes the value matched for good.
 	Unmatched bool
+	// Guess says that only the value's surroundings or its shape make it a
+	// secret: a key's name before it, a name that ends in .local. Code has
+	// such values too (Names).
+	Guess bool
 }
+
+// Matching says how a value that MatchEverywhere was called for is matched.
+type Matching uint8
+
+const (
+	AsWord  Matching = 1 + iota // where it stands as a whole word
+	AsBytes                     // wherever its bytes occur
+)
 
 // Entry is one marker↔value mapping.
 type Entry struct {
@@ -75,6 +87,13 @@ type Entry struct {
 	// since which it is matched more widely (learn). It is 0 for a value
 	// of an earlier run.
 	Learned uint64 `json:"-"`
+	// Guess: nothing but guesses speak for the value (Origin.Guess). Name:
+	// and it is a name in the code (Names).
+	Guess bool `json:"guess,omitempty"`
+	Name  bool `json:"name,omitempty"`
+	// Everywhere: matched in all text, whatever word it is, in the way
+	// given (MatchEverywhere).
+	Everywhere Matching `json:"everywhere,omitempty"`
 }
 
 // Marker returns the entry's marker.
@@ -506,7 +525,11 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 			e.InSandbox = true
 			s.dirty = true
 		}
-		if e.Unmatched && !o.Unmatched {
+		if e.Guess && !o.Guess {
+			e.Guess, e.Name = false, false
+			s.dirty = true
+		}
+		if e.Unmatched && !o.Unmatched && !e.Name {
 			e.Unmatched = false
 			s.learn(id)
 		}
@@ -527,11 +550,74 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 		ID: id, Type: t, Value: value,
 		Source: o.Source, Ref: o.Ref, Rule: o.Rule, InSandbox: o.InSandbox,
 		Containers: []string{s.container}, Created: time.Now().UTC(), Unmatched: o.Unmatched,
-		Settled: s.settled,
+		Settled: s.settled, Guess: o.Guess,
 	}
 	s.byID[id] = e
 	s.learn(id)
 	return e.Marker(), nil
+}
+
+// Names tells the store what the code of the workspace has as names, with
+// the type each would have as a secret. A value that nothing but guesses
+// speak for (Origin.Guess) is Unmatched from then on, whatever guess finds
+// it again: it is hidden where it was found, and the code stays as it is. So
+// is one that isn't registered yet. The IDs of the values that were matched
+// until now are returned.
+//
+// It is for the time before the sandbox starts, and does nothing after
+// Settle. A value settled in an earlier run is left alone as well: the
+// sandbox may have put it into the code itself, by its marker.
+func (s *Store) Names(names map[string]marker.Type, o Origin) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settled || len(names) == 0 {
+		return nil
+	}
+	var left []string
+	for v, t := range names {
+		id := s.minter.ID(v)
+		e := s.byID[id]
+		switch {
+		case e == nil:
+			e = &Entry{
+				ID: id, Type: t, Value: v, Source: o.Source, Ref: o.Ref, Rule: o.Rule, Guess: true,
+				Containers: []string{s.container}, Created: time.Now().UTC(),
+			}
+			s.byID[id] = e
+		case e.Settled || !e.Guess || e.Value != v:
+			continue
+		case !e.Unmatched:
+			left = append(left, id)
+		}
+		e.Name, e.Unmatched = true, true
+	}
+	// Since tells of values that came, not of one that left.
+	s.version++
+	s.base, s.learned, s.dirty = s.version, nil, true
+	return left
+}
+
+// Named reports whether value is a name in the code that nothing but
+// guesses speak for (Names).
+func (s *Store) Named(value string) bool {
+	e, ok := s.Find(value)
+	return ok && e.Name
+}
+
+// MatchEverywhere has the value with marker ID id matched in all text from
+// now on, as how says, in every later run too, and reports whether that is
+// new. It is for a value that is hidden only where a rule finds it, once the
+// sandbox has put it somewhere else by its marker. Only Exempt undoes it.
+func (s *Store) MatchEverywhere(id string, how Matching) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.byID[id]
+	if !ok || e.Everywhere >= how {
+		return false
+	}
+	e.Everywhere, e.Unmatched, e.Guess, e.Name = how, false, false, false
+	s.learn(id)
+	return true
 }
 
 // learn records that the value with marker ID id is new, or matched where

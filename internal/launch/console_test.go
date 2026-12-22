@@ -59,6 +59,16 @@ func TestDescribe(t *testing.T) {
 	if strings.Contains(got, "fp ") || !strings.Contains(got, `"show 6" prints the value (marker abc)`) {
 		t.Errorf("a marker's notice: %s", got)
 	}
+	// Unless the marker is the reason that the value is hidden in more places
+	// than before: "fp" is what takes that back.
+	got = Describe(alarm.Event{Seq: 7, Time: at, Severity: alarm.Notice, Face: "files", MarkerID: "abc", Type: "password", Path: "a.txt",
+		Kind: "a marker written where no rule would hide its value", Detail: "the value is hidden everywhere from now on, until you say it is no secret"})
+	want = `23:18:29 NOTICE #7 [files] a marker written where no rule would hide its value: a password value; path=a.txt; ` +
+		`the value is hidden everywhere from now on, until you say it is no secret. ` +
+		`"show 7" prints the value, "fp 7" says it is no secret (marker abc)`
+	if got != want {
+		t.Errorf("a marker moved:\n got %s\nwant %s", got, want)
+	}
 	// A path is the sandbox's text.
 	got = Describe(alarm.Event{Time: at, Severity: alarm.Notice, Face: "files", Kind: "k",
 		Path: "a\n23:18:30 ALARM  #9 forged\x1b[2J\r" + strings.Repeat("x", 1000)})

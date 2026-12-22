@@ -61,7 +61,7 @@ func (l *Later) InBytes(b []byte, v uint64) bool {
 func (l *Later) in(text string, p Profile) bool {
 	masked, _ := l.e.maskRegistered(text)
 	cut := false // the bounds of a scan end the look into encoded runs
-	for _, f := range l.e.scan(masked, p, 0) {
+	for _, f := range l.e.scan(masked, p, 0, nil) {
 		if strings.Contains(f.Rule, "known-value") {
 			return true
 		}

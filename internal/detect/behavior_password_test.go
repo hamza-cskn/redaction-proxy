@@ -366,7 +366,15 @@ func TestBehaviorPwValues(t *testing.T) {
 		tokKeep("f-string", `print(f"password: {pw}")`),
 		tokKeep("shell prompt", `read -s -p "Password: " DB_PW`),
 		tokKeep("command substitution", `PASSWORD="$(cat /run/pw)"`),
-		tokKeep("backtick substitution", "PASSWORD=`cat /run/pw`").gapped(testkit.FalsePositive),
+		tokKeep("backtick substitution", "PASSWORD=`cat /run/pw`"),
+		tokKeep("backtick substitution, a longer name", "PASSWORD=`openssl rand -hex 12`").gapped(testkit.FalsePositive),
+		tokKeep("pass, no password", "// Second pass: re-scan the files").gapped(testkit.FalsePositive),
+		// n8n-io/n8n, routing-node.test.ts: an expression of its own. Pieces
+		// of it are markers in 34 more lines.
+		tokKeep("n8n expression", `pass: "={{ $json.url.startsWith('https://example.com') && $json.age > 40 }}"`).gapped(testkit.FalsePositive),
+		// monicahq/monica: a table of checks. The file's name is a marker in
+		// 228 more lines.
+		tokKeep("pass, a verdict", "| API | Pass: contracts/api.md covers it |").gapped(testkit.FalsePositive),
 		// Debatable: unquoted snake_case reads as a variable in code and
 		// as a value in an env file.
 		tokKeep("snake_case variable", "password = form_value").gapped(testkit.FalsePositive),

@@ -47,6 +47,13 @@ type origin struct {
 // server. launch changes the configuration the server starts with.
 func newOrigin(t *testing.T, url string, launch func(o *origin, cfg *Config)) *origin {
 	t.Helper()
+	return newOriginAhead(t, url, nil, launch)
+}
+
+// newOriginAhead is newOrigin with local files, committed before the
+// sandbox starts, that the remote doesn't have.
+func newOriginAhead(t *testing.T, url string, local map[string]string, launch func(o *origin, cfg *Config)) *origin {
+	t.Helper()
 	backend := ""
 	if out, err := exec.Command("git", "--exec-path").Output(); err == nil {
 		backend = filepath.Join(strings.TrimSpace(string(out)), "git-http-backend")
@@ -63,6 +70,13 @@ func newOrigin(t *testing.T, url string, launch func(o *origin, cfg *Config)) *o
 			p.host("remote", "add", "origin", url)
 			p.host("update-ref", "refs/remotes/origin/main", "HEAD")
 			p.host("-C", o.bare, "config", "http.receivepack", "true")
+			if len(local) > 0 {
+				for f, c := range local {
+					p.write(p.real, f, c)
+				}
+				p.host("add", "-A")
+				p.host("commit", "-q", "-m", "local")
+			}
 		})
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pass, _ := r.BasicAuth()
@@ -247,6 +261,20 @@ func TestRemotePushCutRefused(t *testing.T) {
 	o.git("push", "origin", "main")
 	if got := o.remoteGit("show", "main:tests.py"); !strings.Contains(got, key) {
 		t.Errorf("the remote has %d bytes: %.200q", len(got), got)
+	}
+}
+
+// A guess takes a name in the code for a secret (docs/live-projects.md), in a
+// push too. That it does teaches the store nothing: the code stays code.
+func TestRemotePushOfCode(t *testing.T) {
+	code := "auth = cf_auth_type;\n" // pgbouncer/pgbouncer
+	o := newOriginAhead(t, httpsRemote, map[string]string{"client.c": code}, nil)
+	r := o.run("push", "origin", "main")
+	testkit.Check(t, testkit.FalsePositive, r.Code == 0, "the push of code waits for the user: %+v", r)
+	o.write(o.proj, "b.c", "x = 1;\n")
+	o.git("add", "-A")
+	if got := o.read(o.proj, "client.c"); got != code {
+		t.Errorf("client.c after the push: %q", got)
 	}
 }
 

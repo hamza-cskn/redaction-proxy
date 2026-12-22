@@ -228,7 +228,7 @@ func redactAnew(t *testing.T, e *Engine, text string, o store.Origin) string {
 	for i := 0; ; i++ {
 		v := e.store.Version()
 		e.known = nil
-		res, err := e.redactOnce(text, ProfileDefault, o)
+		res, err := e.redactOnce(text, ProfileDefault, o, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

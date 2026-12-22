@@ -159,7 +159,9 @@ The terminal `launch` runs in. It is quiet until something needs you:
   of your `-declared-file` is refused: take it out of the file and start
   again. A vendor's key is refused. A line about a marker the sandbox
   wrote offers `show` only: the sandbox holds a marker of every secret,
-  and nothing in such a line says the value is none.
+  and nothing in such a line says the value is none. The one that says a
+  value is hidden everywhere from now on offers `fp`, which takes that
+  back (see "A known value in clear").
 - **`list`** shows the requests that wait and the lines about values.
   **`approve N`**, **`deny N`** decide a request; its number stays its own
   while others are decided. Every new request is announced, whichever part
@@ -351,8 +353,9 @@ with the server in `allow` with its port and in `uninspected`:
 may reach uninspected (`uninspected`: raw TCP, passthrough TLS, binary
 responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
 Its `mode` is `default` or `paranoid`: in `paranoid` a plain word found
-as a password is matched everywhere (see "A known value in clear"), and
-nothing else differs. A host that is missing shows on the console when the
+as a password and a guessed value that is also a name in your code are
+matched everywhere (see "A known value in clear"), and nothing else
+differs. A host that is missing shows on the console when the
 sandbox dials it, and `allow HOST` there opens it without a restart
 ([The console](#the-console)); the other lists need the file and a new
 launch.
@@ -703,7 +706,7 @@ reason, counted after that),
 and the session goes on.
 
 **Which values are in the dictionary.** A value a detector found once is
-matched from then on wherever it occurs, with four exceptions that keep
+matched from then on wherever it occurs, with five exceptions that keep
 your own text from turning into markers:
 
 - **A plain word after a password-like name is hidden there only.** A
@@ -720,13 +723,20 @@ your own text from turning into markers:
   the way out, and a connection string binds it to its host. These are
   matched everywhere as before:
   - a password with a digit or a sign in it (`hunter2`, `kedi12`,
-    `correct-horse`), or with six consonants in a row;
+    `correct-horse`), or with six consonants in a row (a letter outside
+    ASCII is none, so `пароль` is a word). Not where the text only speaks
+    of something: before a colon (`password: pbkdf2: option 'variant' must
+    be …`) and in Markdown's quotes for code (``Pass: `aria-pressed`
+    buttons``) a value is matched everywhere only if it looks random. So a
+    password that a README gives as ``Password: `hunter2` `` is hidden
+    there and in clear elsewhere;
   - a word from a secret file (`.env`, `.npmrc`, `*.tfvars`, PgBouncer's
     `userlist.txt` or the file its settings name as `auth_file`, a mounted
     credential file, the environment), also when another file had it
     first, and after a restart;
   - a word that is the password of a URL, or that another rule finds by
-    its place (`requirepass`, `.netrc`, `IDENTIFIED BY`), or that a JSON
+    its place (`.netrc`; `requirepass sunshine` in a configuration or a
+    command, not `the requirepass option` in a sentence), or that a JSON
     document marks as sensitive (a Terraform output, a vault's secret);
   - a token or a key that looks random (one that reads as a name: see
     "A name under a token's key" below);
@@ -736,6 +746,20 @@ your own text from turning into markers:
   every such word is matched everywhere, and your code pays for it. A
   store from before this rule keeps the words it learned as known values;
   `fp` on the console lifts one.
+- **A name in your code is hidden only where it was found.** A comment
+  that says `time.Local`, or a docblock with `password: string|null`,
+  makes a host's name and a password of what the code next to it is made
+  of. So a value that nothing but a guess speaks for (its key's name, the
+  shape of a host's name), that reads as text (see "A name under a token's
+  key" below) and that also stands in the code of a source file when the
+  session starts is a name: it is hidden where the guess found it, matched
+  nowhere else, and shown in git's output and in other text that is no
+  file, as the code shows it. **So a real password that is also a name in
+  your code is in clear outside that place**, with no alarm. This is
+  settled before the sandbox starts: it can't make a password a name by
+  writing its marker into the code. A value from a secret file, a URL's
+  password (`user:password@`), a declared value and a random one are
+  matched in the code as well, and in `paranoid` mode every value is.
 - **Ordinary words are not matched.** A word that code, configuration and
   documentation are full of and that is also a typical example or default
   password (`password`, `secret`, `test`, `root`, `admin`, `user`, `guest`,
@@ -772,6 +796,19 @@ rest**; the whole password is matched as before.
 A value from `-declared-file` is matched wherever its bytes occur, however
 short and whatever word it is.
 
+**A marker put somewhere else ends these exceptions for its value.** The
+sandbox can write the marker of a value that is hidden in its place only
+where no rule finds the value: on another line, under another key, in code
+without its quotes, or by a new name of the file (`config.yml` becomes
+`config.go`). The next projection would show the value there. So from then
+on, in later sessions too, it is matched everywhere as a whole word, and
+between letters as well once its marker was put there. The console says so
+in a notice. For a test's password `test` or a name in your code
+(`time.Local`) this is a nuisance: the word is a marker in every file until
+you type `fp N`. Two things stay open. A value of one to three characters
+is not matched even then. And git can bring a plain word into a source file
+with no marker written, by a revert or a merge after a rename.
+
 An IP address or a host name has few forms, so the sandbox may hold the
 same one by chance. For these the handling is the same, but the console
 gets a **notice**, not an alarm (`alarm.InClear`). The exceptions are the
@@ -795,10 +832,52 @@ tripped it, and a guess kept in the conversation history blocked every
 later request. Redacting removes the second problem; `fp` on the
 console removes a false positive from the dictionary for good.
 
+## Code in a source file
+
+`password: String?`, `token := parser.Next()`, `time.Local` and
+`Rails.env.local?` are code, and read like a password after its key or like
+a host's name. In a language whose strings need quotes a secret stands in a
+string, in a comment, or in the text between tags. So in a source file what
+a rule finds by a name (a key's, a header's, a command's, or a service's:
+`dropbox` before 15 letters or digits) or by a shape (a host's name, an
+e-mail address, a phone number) counts only there. What is
+between them is code, and stays as it is. A string's own markup stays too:
+an expression in it (`${name}`) and its quotes. What the string says before
+an expression is judged alone: `session=` in `session=${token}` is a name
+and no secret.
+
+The file's name says the language: Go, JavaScript, TypeScript, Vue, Svelte,
+Python, Ruby, PHP, Java, Kotlin, Groovy, Scala, C#, C, C++, Rust, Swift,
+Dart, Elixir, GraphQL. It is the same in both modes. As before are:
+
+- files in which a bare word is a string: shell, YAML, TOML, `.env`, SQL, a
+  Dockerfile, templates such as Blade; and secret files of any kind;
+- a secret that a rule knows by its form (`ghp_…`, a private key, a JWT), a
+  URL's password, an IP address, a card number: hidden in the code too;
+- a value known from elsewhere: hidden in the code too, with the exceptions
+  under "A known value in clear";
+- a number of six digits or more after a password's name;
+- a source file the proxy does not understand, because a string has no end
+  or brackets don't pair: 24 of the 167,622 in 226 public projects.
+
+**What it costs:** a number of up to five digits that stands bare in the
+code (`pin = 4821`) is in clear. And only a file has a name: in git's
+output, in a response and in what you type, a guess still takes code for a
+secret, unless it is a name in your code already. What it finds there is a
+known value from then on, also in code that the agent has just written.
+
+**What no rule finds,** in a source file or anywhere else: a secret whose
+name does not stand right before it, as in `const password: string = "…"`,
+`#define WIFI_PASSWORD "…"`, `setPassword("…")` or
+`os.getenv("DB_PASSWORD", "…")`, unless it has a form of its own. The forms
+are in `internal/detect/behavior_source_test.go`.
+
 ## A name under a token's key
 
 A value under a key that names a key, a token or a secret (`token:`,
-`api_key=`, `<clientSecret>`, a `name:`/`value:` pair) is taken for one
+`api_key=`, `<clientSecret>`, a `name:`/`value:` pair, an `X-API-Key` or
+`Authorization` header, a service's name before a value as long as its
+token) is taken for one
 when it looks random, and is then matched wherever it occurs. Entropy
 alone can't tell what is random: `TransientService`,
 `meta.diff.header.to-file` and `cancellation-source` have as many

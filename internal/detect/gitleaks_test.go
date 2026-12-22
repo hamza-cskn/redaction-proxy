@@ -50,7 +50,7 @@ func gitleaksRule(id string) *rule {
 
 // ruleFinds runs one rule alone.
 func ruleFinds(r *rule, text string) []Finding {
-	return r.apply(text, strings.ToLower(text), ProfileDefault, nil)
+	return r.apply(text, strings.ToLower(text), ProfileDefault, nil, nil)
 }
 
 // Every imported rule is either in use, excluded with a reason, or a
@@ -317,6 +317,27 @@ func TestGitleaksBuiltinRuleNamesTheFinding(t *testing.T) {
 	}
 	if fs := e.Scan("token "+gh, ProfileDefault); len(fs) != 1 || fs[0].Rule != "github-token" {
 		t.Fatalf("finding %s", describe(fs))
+	}
+}
+
+// A rule that goes by a service's name and a length takes a name in the code
+// for a token (inCode, named). One whose token has a form of its own doesn't.
+func TestServiceRules(t *testing.T) {
+	m := serviceRules()
+	for id, want := range map[string]bool{
+		"dropbox-api-token": true, "linkedin-client-id": true, "atlassian-api-token": true, "netlify-access-token": true,
+		"dropbox-short-lived-api-token": false, "dropbox-long-lived-api-token": false, "beamer-api-token": false, "mapbox-api-token": false,
+		"heroku-api-key": false, "github-pat": false,
+	} {
+		if gitleaksRule(id) == nil {
+			t.Errorf("no rule %s", id)
+		}
+		if m["gitleaks:"+id] != want {
+			t.Errorf("%s goes by a service's name: %v, want %v", id, !want, want)
+		}
+	}
+	if len(m) < 50 {
+		t.Errorf("only %d rules: do they look different now?", len(m))
 	}
 }
 

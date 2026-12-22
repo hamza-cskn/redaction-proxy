@@ -32,6 +32,8 @@ var stopwords = words(
 	"string str required optional example redacted hidden empty default value",
 	"await async new this self function lambda return not and var let const",
 	"bool int any object bytes number boolean unknown",
+	// How a value is kept: Laravel's 'password' => 'hashed'.
+	"hashed encrypted",
 )
 
 // defaults are the passwords of examples and fresh installs that are
@@ -78,7 +80,7 @@ func wordOnly(v string) bool {
 
 // keyRules are the rules that take a value for a secret by the name of
 // its key alone, whatever the value looks like.
-var keyRules = map[string]bool{"assignment": true, "key-context": true, "xml-element": true, "env-pair": true}
+var keyRules = words("assignment key-context xml-element env-pair api-key-header authorization-header")
 
 // plainWord reports whether v, found by rule as a secret of type t, is a
 // plain word: a password by its key's name alone that is letters and

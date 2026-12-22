@@ -57,7 +57,7 @@ func (e *Engine) decoded(text string, p Profile, depth int) ([]Finding, []foldBl
 		// A marker in it is no finding, as in text (clipExempt): a value
 		// the sandbox encoded around a marker isn't redacted again.
 		inner, exempt := e.maskRegistered(string(dec))
-		fs := clipExempt(string(dec), e.scan(inner, p, depth+1), exempt)
+		fs := clipExempt(string(dec), e.scan(inner, p, depth+1, nil), exempt)
 		if plain := text[s:end]; strings.Contains(plain, "://") || len(dsnNetRE.FindString(plain)) > 0 {
 			// A plain URL whose password holds %XX escapes is already handled
 			// by the URL scanner, and so is a data source name whose options
@@ -355,7 +355,7 @@ func (e *Engine) folded(v string, p Profile, depth int) (Finding, bool) {
 		return Finding{}, false
 	}
 	// A known value is matched in the text as it stands, lines and all.
-	fs := slices.DeleteFunc(e.scan(v, p, depth), func(f Finding) bool { return strings.HasPrefix(f.Rule, "known-value") })
+	fs := slices.DeleteFunc(e.scan(v, p, depth, nil), func(f Finding) bool { return strings.HasPrefix(f.Rule, "known-value") })
 	if len(fs) == 0 {
 		if p == ProfileSecretHeavy && jsonB64(v) {
 			return Finding{Type: marker.Token, Rule: "secret-heavy-folded", prio: 65}, true

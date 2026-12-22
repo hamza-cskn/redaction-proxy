@@ -783,7 +783,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		if has(x.f.Value) {
 			continue
 		}
-		mk, err := s.cfg.Store.Register(x.f.Value, x.f.Type, store.Origin{Source: store.SourceFile, Ref: "git push", Rule: x.f.Rule})
+		mk, err := s.cfg.Store.Register(x.f.Value, x.f.Type, store.Origin{Source: store.SourceFile, Ref: "git push", Rule: x.f.Rule, Guess: x.f.Guess})
 		ms := marker.FindAll(mk)
 		if err != nil || len(ms) != 1 {
 			return nil, errors.New("the proxy could not register a value of the push")
