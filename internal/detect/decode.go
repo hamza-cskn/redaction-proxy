@@ -3,7 +3,6 @@ package detect
 import (
 	"encoding/base64"
 	"encoding/hex"
-
 	"slices"
 	"strconv"
 	"strings"
@@ -19,9 +18,11 @@ import (
 
 const (
 	maxDecodeDepth  = 2
-	maxDecodedBytes = 1 << 20 // per scan, to bound the work
-	maxCandidateLen = 1 << 16
-	printCheckLen   = 1024
+	maxDecodedBytes = 1 << 20 // per scan, to bound the work on many small runs
+	// longRun is the length from which a run is judged whatever the budget
+	// says: its work is no more than that of the text it stands in.
+	longRun       = 1 << 16
+	printCheckLen = 1024
 )
 
 // maxFoldedLen bounds a folded run judged as one value: a key, a
@@ -39,6 +40,7 @@ var (
 	blockOpen  = quickRE{re(`^(?:[A-Za-z0-9_.\-]+[ \t]*[:=][ \t]*|-[ \t]+|<[^<>]*>)?["']?`), nil, opens}
 	blockClose = quickRE{re(`(?:["']|</[^<>]*>)$`), nil, closes}
 	emptyRE    = re(`^[A-Za-z_][A-Za-z0-9_\-]{0,63}=$`) // a line that can be a setting without a value
+	wordRE     = re(`^(?:[A-Z]?[a-z]+|[A-Z]+)(?:[_-](?:[A-Z]?[a-z]+|[A-Z]+))*$`)
 )
 
 func (e *Engine) decoded(text string, p Profile, depth int) ([]Finding, []foldBlock) {
@@ -48,12 +50,14 @@ func (e *Engine) decoded(text string, p Profile, depth int) ([]Finding, []foldBl
 		if len(dec) < 8 || !printable(dec) {
 			return
 		}
-		if budget <= 0 {
-			// Past the budget a value isn't judged: it is cut, not let by.
-			out = append(out, Finding{Start: s, End: end, Type: marker.Token, Rule: "decode-budget", cut: true})
-			return
+		if end-s < longRun {
+			if budget <= 0 {
+				// Past the budget a value isn't judged: it is cut, not let by.
+				out = append(out, Finding{Start: s, End: end, Type: marker.Token, Rule: ruleBudget, cut: true})
+				return
+			}
+			budget -= len(dec)
 		}
-		budget -= len(dec)
 		// A marker in it is no finding, as in text (clipExempt): a value
 		// the sandbox encoded around a marker isn't redacted again.
 		inner, exempt := e.maskRegistered(string(dec))
@@ -87,7 +91,7 @@ func (e *Engine) decoded(text string, p Profile, depth int) ([]Finding, []foldBl
 	blocks := foldedBlocks(text)
 	for _, bl := range blocks {
 		if bl.n > maxFoldedLen || bl.n*3/4 > budget {
-			out = append(out, Finding{Start: bl.s, End: bl.e, Type: marker.Token, Rule: "folded-cut", cut: true})
+			out = append(out, Finding{Start: bl.s, End: bl.e, Type: marker.Token, Rule: ruleFolded, cut: true})
 			continue
 		}
 		budget -= bl.n * 3 / 4
@@ -114,9 +118,6 @@ func (e *Engine) decoded(text string, p Profile, depth int) ([]Finding, []foldBl
 		}
 	}
 	for _, m := range hexCand.FindAllStringIndex(text, -1) {
-		if m[1]-m[0] > maxCandidateLen {
-			continue
-		}
 		if dec, err := hex.DecodeString(text[m[0]:m[1]]); err == nil {
 			try(m[0], m[1], dec)
 		}
@@ -152,21 +153,42 @@ type foldBlock struct {
 // foldedBlocks returns the blocks of text: two or more lines in a row
 // that hold base64 or hex alphabet only, indented or not; the first may
 // follow what opens a value, the last end in what closes it. No widths,
-// no lengths: a word line next to one (EOF) is in it. A setting without a
-// value (emptySetting) is in none: it ends the one above it, and what
-// stands below it is judged under its name, as after KEY= on one line.
+// no lengths: a word line above one is in it. Words below it are not (EOF, a
+// list that follows), unless what closes the value is behind them. A block of
+// nothing but words is one. A setting without a value (emptySetting) is in
+// none: it ends the one above it, and what stands below it is judged under its
+// name, as after KEY= on one line.
 func foldedBlocks(text string) []foldBlock {
 	var out []foldBlock
 	var cur foldBlock
 	var b strings.Builder
+	var spans [][2]int   // the lines of cur in text
 	lines, width := 0, 0 // of cur; width: its last line's
 	flush := func() {
 		if lines >= 2 {
 			cur.joined = b.String()
 			out = append(out, cur)
 		}
-		lines = 0
+		lines, spans = 0, spans[:0]
 		b.Reset()
+	}
+	words := func() {
+		k, n := lines, cur.n
+		for ; k > 0 && wordBelow(text[spans[k-1][0]:spans[k-1][1]]); k-- {
+			n -= spans[k-1][1] - spans[k-1][0]
+		}
+		if k == lines || k == 0 || k == 1 && cur.named {
+			return
+		}
+		head := 0 // the name joined starts with
+		if cur.named {
+			head = spans[0][1] - spans[0][0]
+		}
+		l := spans[k-1]
+		lines, cur.n, cur.e, cur.last = k, n, l[1], head+n-(l[1]-l[0])
+		joined := b.String()[:min(b.Len(), head+n)]
+		b.Reset()
+		b.WriteString(joined)
 	}
 	for i := 0; i < len(text); {
 		j := strings.IndexByte(text[i:], '\n')
@@ -185,6 +207,7 @@ func foldedBlocks(text string) []foldBlock {
 		}
 		open := ""
 		if !blockAlpha(text[s:e]) {
+			words()
 			flush()
 			m := blockOpen.FindStringIndex(text[s:e])
 			if m[1] == 0 || !blockAlpha(text[s+m[1]:e]) {
@@ -194,10 +217,11 @@ func foldedBlocks(text string) []foldBlock {
 			s += m[1]
 		}
 		if open == "" && !closed && emptySetting(text[s:e], cur, lines, width) {
+			words()
 			flush()
 			cur = foldBlock{named: true}
 			b.WriteString(text[s:e])
-			lines, width = 1, 0
+			lines, width, spans = 1, 0, append(spans, [2]int{s, e})
 			continue
 		}
 		if lines == 0 {
@@ -213,11 +237,12 @@ func foldedBlocks(text string) []foldBlock {
 			b.WriteString(text[s:e])
 		}
 		cur.e, cur.n = e, cur.n+e-s
-		lines, width = lines+1, e-s
+		lines, width, spans = lines+1, e-s, append(spans, [2]int{s, e})
 		if closed {
 			flush()
 		}
 	}
+	words()
 	flush()
 	return out
 }
@@ -239,6 +264,13 @@ func emptySetting(line string, bl foldBlock, lines, width int) bool {
 	}
 	name := strings.TrimSuffix(line, "=")
 	return name == strings.ToUpper(name) || name == strings.ToLower(name) || textLike(name)
+}
+
+// wordBelow reports whether line, the last of a block, is a word or a number
+// rather than the end of its value. A random end reads as a word when it is
+// short; of those with eight characters one in five hundred does.
+func wordBelow(line string) bool {
+	return len(line) < 8 && wordy(line) || wordRE.MatchString(line)
 }
 
 func blockAlpha(s string) bool {
@@ -268,7 +300,7 @@ func wrappedB64(text string, s, e int) (ends []wrapEnd, joined string) {
 	var b strings.Builder
 	b.WriteString(text[s:e])
 	width, last := e-s, false
-	for i := e; !last && !strings.HasSuffix(b.String(), "=") && b.Len() <= maxCandidateLen; {
+	for i := e; !last && !strings.HasSuffix(b.String(), "=") && b.Len() <= longRun; {
 		// The rest of this line is blank, and the next line is base64.
 		for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r') {
 			i++
@@ -313,9 +345,6 @@ func wrappedB64(text string, s, e int) (ends []wrapEnd, joined string) {
 // decodeB64 decodes a base64 candidate, checking a prefix first so large
 // binary blobs (images) are rejected cheaply.
 func decodeB64(c string, enc *base64.Encoding) ([]byte, bool) {
-	if len(c) > maxCandidateLen {
-		return nil, false
-	}
 	c = strings.TrimRight(c, "=")
 	if len(c)%4 == 1 {
 		return nil, false

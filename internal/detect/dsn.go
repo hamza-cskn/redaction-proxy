@@ -34,9 +34,9 @@ var (
 	regexpEndRE = re(`^@/[dgimsuvy]{1,4}[),;.]`)
 )
 
-// maxDSNPart bounds how far before the "@" the user is looked for, and how
-// far behind it the address's end. An IAM token as the password is longer
-// than a kilobyte.
+// maxDSNPart bounds how far before the "@" the user is looked for in a text
+// with spaces or quotes, and how far behind it the address's end. An IAM token
+// as the password is longer than a kilobyte.
 const maxDSNPart = 4096
 
 func dsnPasswords(text string) []Finding {
@@ -67,7 +67,7 @@ func DSNPasswords(text string) [][2]int {
 			continue // in the address of the one before
 		}
 		end := dsnEnd(text, at)
-		if start := dsnStart(text, max(last, at-maxDSNPart), at); start >= 0 {
+		if start := dsnStart(text, last, at); start >= 0 {
 			v := text[start:end]
 			if pw := dsnPassword(v, at-start); pw != "" && (m[2] >= 0 || plainDSN(v, at-start, pw)) {
 				out = append(out, [2]int{at - len(pw), at})
@@ -83,7 +83,7 @@ func DSNPasswords(text string) [][2]int {
 // (DSNPasswords). Nothing else is around it, so spaces and quotes are the
 // password's.
 func WholeDSN(v string) (s, e int, ok bool) {
-	if len(v) > maxDSNPart || strings.ContainsAny(v, "\r\n") {
+	if strings.ContainsAny(v, "\r\n") || len(v) > maxDSNPart && !opaque(v) {
 		return 0, 0, false
 	}
 	ms := dsnNetRE.FindAllStringIndex(v, 2)
@@ -126,7 +126,7 @@ func dsnStart(text string, from, at int) int {
 	start := -1
 	bare := true             // no space and no quote from i to at
 	closed := map[byte]int{} // by quote: the fewest backslashes in front of one from i to at, plus one
-	for i := at; i >= from; i-- {
+	for i := at; i >= from && (bare || at-i <= maxDSNPart); i-- {
 		c := byte('\n')
 		if i > from {
 			c = text[i-1]

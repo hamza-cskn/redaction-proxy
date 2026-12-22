@@ -284,7 +284,7 @@ func (s *wsSession) outward(r *wsReader) bool {
 		case wsText:
 			text, hits := e.cfg.Engine.MaskKnown(string(p))
 			for i := range hits {
-				s.h.knownOut(&hits[i], "sent as its marker")
+				s.h.knownOut(&hits[i], hits[i].Sent())
 			}
 			err = s.toUp(wsText, []byte(text))
 		case wsBinary:

@@ -17,30 +17,52 @@ import (
 // can't be taken. A case says what should happen; the mark says that it
 // doesn't yet (testkit.Check).
 
-// A value over 8 KiB isn't in the store: what stands around it has to say
-// that it is a secret, every time anew. A smaller one is hidden wherever it
-// stands, once it was found.
+// A value over 8 KiB is no entry of the store, and what stands around it may
+// say no more that it is a secret. It is known by its pieces, as a smaller one
+// is by itself: at once, and in the next session.
 func TestLargeValueLosesItsPlace(t *testing.T) {
+	wrap := func(v string) string {
+		var b strings.Builder
+		for ; v != ""; v = v[min(76, len(v)):] {
+			b.WriteString("  " + v[:min(76, len(v))] + "\n")
+		}
+		return b.String()
+	}
+	plain := func(v string) string { return v }
 	for name, tc := range map[string]struct {
 		file, real string // §: the value
 		to, then   string // what the user makes of it, and its new name
+		form       func(string) string
 	}{
-		"a secret file gets an ordinary name": {".env.prod", "APP_BLOB=§\n", "notes.txt", "APP_BLOB=§\n"},
-		"a JSON file gets a syntax error":     {"conf.json", "{\n  \"password\": \"§\"\n}\n", "conf.json", "{\n  \"password\": \"§\",\n}\n"},
+		"a secret file gets an ordinary name": {".env.prod", "APP_BLOB=§\n", "notes.txt", "APP_BLOB=§\n", plain},
+		"a secret file becomes source code":   {".env.prod", "APP_BLOB=§\n", "env.go", "APP_BLOB=§\n", plain},
+		"a JSON file gets a syntax error":     {"conf.json", "{\n  \"password\": \"§\"\n}\n", "conf.json", "{\n  \"password\": \"§\",\n}\n", plain},
+		"a line of it is copied":              {".env.prod", "APP_BLOB=§\n", "notes.txt", "see §, it is new\n", plain},
+		"a wrapped one gets another name":     {".env.yaml", "blob: |\n§n: 1\n", "notes.txt", "blob: |\n§n: 1\n", wrap},
+		"it is wrapped and quoted":            {".env.prod", "APP_BLOB=§\n", "notes.md", "§\n", func(v string) string { return strings.ReplaceAll(wrap(v), "  ", "> ") }},
 	} {
-		for n, gap := range map[int]testkit.Gap{4000: testkit.Works, 9000: testkit.Leak} {
-			t.Run(fmt.Sprintf("%s, %d characters", name, n), func(t *testing.T) {
-				v := testkit.Entropy(n, 95)
-				r := newRig(t, false, map[string]string{tc.file: strings.Replace(tc.real, "§", v, 1)})
-				testkit.AssertNoLeak(t, r.readProj(tc.file), "the projection", v)
-				if err := os.Remove(filepath.Join(r.real, tc.file)); err != nil {
-					t.Fatal(err)
-				}
-				r.writeReal(tc.to, strings.Replace(tc.then, "§", v, 1))
-				r.sync()
-				_, shown := testkit.FindLeak(r.readProj(tc.to), v)
-				testkit.Check(t, gap, !shown, "%s shows the value", tc.to)
-			})
+		for _, n := range []int{4000, 9000} {
+			for _, next := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %d characters, next session %v", name, n, next), func(t *testing.T) {
+					v := testkit.Entropy(n, 95)
+					was := strings.Replace(tc.real, "§", v, 1)
+					if name == "a wrapped one gets another name" {
+						was = strings.Replace(tc.real, "§", wrap(v), 1)
+					}
+					r := newRig(t, false, map[string]string{tc.file: was})
+					testkit.AssertNoLeak(t, r.readProj(tc.file), "the projection", v)
+					if err := os.Remove(filepath.Join(r.real, tc.file)); err != nil {
+						t.Fatal(err)
+					}
+					r.writeReal(tc.to, strings.Replace(tc.then, "§", tc.form(v), 1))
+					if next {
+						r.relaunch(nil)
+					} else {
+						r.sync()
+					}
+					testkit.AssertNoLeak(t, r.readProj(tc.to), tc.to, v)
+				})
+			}
 		}
 	}
 }
@@ -146,15 +168,15 @@ func TestSandboxChangeArrivesOrIsKept(t *testing.T) {
 }
 
 // Words on lines of their own right below a secret without quotes read as
-// more of it, as wrapped Base64 does: they are hidden with it, and the
-// sandbox, which sees one line, deletes them all.
+// more of it, as wrapped Base64 does: they were hidden with it, and the
+// sandbox, which saw one line, deleted them all.
 func TestWordsBelowASecretStay(t *testing.T) {
 	for name, tc := range map[string]struct {
 		gap  testkit.Gap
 		line string
 	}{
 		"in quotes": {testkit.Works, `token = "` + testkit.GitHub(99) + `"`},
-		"without":   {testkit.Wrong, "token = " + testkit.GitHub(99)},
+		"without":   {testkit.Works, "token = " + testkit.GitHub(99)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, false, map[string]string{"f.txt": "one\n" + tc.line + "\ntwo\nthree\n"})

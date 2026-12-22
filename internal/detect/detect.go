@@ -73,6 +73,7 @@ type Config struct {
 // Engine runs every detector. It is safe for concurrent use.
 type Engine struct {
 	store    *store.Store
+	sums     *summer // of the pieces of large values
 	rules    []rule
 	paranoid bool
 	dry      bool // every finding is cut and none registered (dryRun)
@@ -88,7 +89,7 @@ func New(st *store.Store, cfg Config) *Engine {
 	rules = append(rules, formatRules()...)
 	rules = append(rules, gitleaksRules()...)
 	rules = append(rules, hostnameRules(cfg.DeclaredDomains)...)
-	return &Engine{store: st, rules: rules, paranoid: cfg.Paranoid}
+	return &Engine{store: st, sums: newSummer(st.SumKey()), rules: rules, paranoid: cfg.Paranoid}
 }
 
 // Scan returns the sensitive spans of text, merged so they don't overlap,
@@ -202,7 +203,7 @@ func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (Resul
 // dryRun is RedactFile for text the file name is about to hold: every finding
 // is cut, and none is registered.
 func (e *Engine) dryRun(name, text string, p Profile) (Result, error) {
-	dry := &Engine{store: e.store, rules: e.rules, paranoid: e.paranoid, known: e.knownValues(), dry: true}
+	dry := &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, known: e.knownValues(), dry: true}
 	return dry.RedactFile(name, text, p, store.Origin{Source: store.SourceFile})
 }
 
@@ -341,6 +342,9 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 		for _, s := range spans { // a cut names its text as it stands here, escapes and all
 			if c := enc[s.Start-b.Len() : s.End-b.Len()]; IsCut(string(c)) {
 				copy(c, e.cutOf(s.Real))
+				if strings.Contains(s.Real, `\/`) { // its other escapes are no part of a piece
+					e.learnLarge(s.Real, marker.Token, "escaped-json", o)
+				}
 			}
 		}
 		res.Spans = append(res.Spans, spans...)
@@ -552,6 +556,7 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 		return Result{Text: value}, nil
 	}
 	if e.dry || cut(value) {
+		e.learnLarge(value, t, rule, o)
 		text := e.cutOf(value)
 		return Result{Text: text, Findings: []Finding{{End: len(value), Type: t, Rule: rule, Value: value}},
 			Spans: []Span{{End: len(text), Real: value}}}, nil
@@ -636,7 +641,8 @@ func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Or
 // A value too large for the store, or one that can't be judged within the
 // bounds of a scan, is cut: replaced by a text that begins with cutText
 // (cutOf), which no marker resolves. Every value the store holds is matched
-// in every later scan, so a large one makes each slow.
+// in every later scan, so a large one makes each slow; it is known by sums of
+// its pieces instead (large.go).
 const (
 	maxStoredLen = 8 << 10
 	cutText      = "__redacted_cut__"
@@ -701,6 +707,7 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 	for i := range fs {
 		f := &fs[i]
 		if e.dry || f.cut || cut(f.Value) {
+			e.learnLarge(f.Value, f.Type, f.Rule, o)
 			replace(f, e.cutOf(f.Value))
 			continue
 		}
@@ -758,7 +765,9 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 		return e.scanLater(text, p, depth)
 	}
 	var out []Finding
-	out = append(out, e.knownValues().find(text)...)
+	known := e.knownValues()
+	large := known.largeFindings(text)
+	out = append(out, known.find(text)...)
 	out = append(out, keyBlocks(text)...)
 	out = append(out, urlPasswords(text)...)
 	out = append(out, dsnPasswords(text)...)
@@ -789,6 +798,7 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 				}
 			}
 		}
+		large = inBlocks(text, large, blocks)
 	}
 	out = sshTargets(text, out)
 	if p == ProfileAuthorship {
@@ -806,7 +816,7 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 			kept = append(kept, f)
 		}
 	}
-	return kept
+	return append(kept, beside(text, large, kept)...)
 }
 
 // wholeAddress returns what f found, or the address it is a half of: an

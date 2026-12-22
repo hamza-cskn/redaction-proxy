@@ -112,7 +112,8 @@ type entry struct {
 	// the proxy put in them. Values found there later that aren't among
 	// them are values the sandbox wrote in clear.
 	written    map[string]map[string]bool
-	quarantine bool // stopped: a conflict the user has to look at
+	told       map[string]bool // the large values the user was told of: line after line holds a part of one
+	quarantine bool            // stopped: a conflict the user has to look at
 	// cuts: the text behind each cut the file held when projected, as it
 	// stands in the file.
 	cuts map[string]string
@@ -905,14 +906,32 @@ func (p *Projector) merge(e *entry, p1 string, written map[string]map[string]boo
 	return out, len(dropped) == 0
 }
 
+// tell reports whether the user is still to be told of the large value id in e.
+func (e *entry) tell(id string) bool {
+	if e.told[id] {
+		return false
+	}
+	if e.told == nil {
+		e.told = map[string]bool{}
+	}
+	e.told[id] = true
+	return true
+}
+
 // mask turns the dictionary values in clear in a line the sandbox wrote
 // into their markers, and alarms each. It returns the IDs it alarmed.
 func (p *Projector) mask(e *entry, line string) (string, map[string]bool) {
-	out, hits := p.cfg.Engine.MaskKnown(line)
+	out, hits := p.cfg.Engine.MarkKnown(line)
 	var alarmed map[string]bool
 	for _, h := range hits {
-		p.raise(alarm.Event{Severity: alarm.InClear(h.Type), Kind: "known value written to a file", MarkerID: h.ID, Type: string(h.Type), Path: e.real,
-			Detail: "taken to the real disk as its marker"})
+		detail := "taken to the real disk as its marker"
+		if h.Large {
+			if !e.tell(h.ID) {
+				continue
+			}
+			detail = "taken to the real disk as it is: it is too large for a marker"
+		}
+		p.raise(alarm.Event{Severity: alarm.InClear(h.Type), Kind: "known value written to a file", MarkerID: h.ID, Type: string(h.Type), Path: e.real, Detail: detail})
 		if alarmed == nil {
 			alarmed = map[string]bool{}
 		}
@@ -975,7 +994,7 @@ func (p *Projector) reproject(e *entry) error {
 		return err
 	}
 	if ne := p.byReal[e.real]; ne != nil {
-		ne.written = old.written
+		ne.written, ne.told = old.written, old.told
 		if ne.proj != old.proj {
 			p.proj.Remove(old.proj)
 		}
@@ -993,7 +1012,7 @@ func (p *Projector) rescrub(e *entry) {
 	}
 	for line, ids := range e.written {
 		for _, h := range p.cfg.Engine.KnownHits(line) {
-			if !ids[h.ID] {
+			if !ids[h.ID] && (!h.Large || e.tell(h.ID)) {
 				p.raise(alarm.Event{Kind: "a value the sandbox wrote became known", MarkerID: h.ID, Type: string(h.Type), Path: e.real,
 					Detail: "redacted in the projection"})
 				if ids == nil {

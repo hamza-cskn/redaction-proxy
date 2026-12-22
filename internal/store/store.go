@@ -8,6 +8,7 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -124,9 +125,13 @@ type Store struct {
 	keyPairs  []KeyPair         // signing keys (keypair.go)
 	signed    map[string]string // host → the name a signature for it covers
 	settled   bool              // Settle was called: values are registered settled
+	large     []Large           // values too large to be entries (large.go)
+	largeAt   map[largeKey]int  // where each stands in large
+	sumKey    uint64
 	version   uint64
 	// learned lists the values registered or matched more widely since
-	// version base, one for each version after it: see Since.
+	// version base, one for each version after it: see Since. "" is a large
+	// value, which is no entry.
 	learned []string
 	base    uint64
 	dirty   bool
@@ -165,7 +170,12 @@ func Open(path string, masterKey []byte, containerID string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{path: path, aead: aead, minter: minter, container: containerID, byID: map[string]*Entry{}, relayed: map[[32]byte]struct{}{}, version: 1, base: 1}
+	sumKey, err := hkdf.Key(sha256.New, masterKey, nil, "redactproxy large value sums v1", 8)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{path: path, aead: aead, minter: minter, container: containerID, byID: map[string]*Entry{}, relayed: map[[32]byte]struct{}{}, version: 1, base: 1,
+		sumKey: binary.LittleEndian.Uint64(sumKey)}
 	if err := s.load(); err != nil {
 		return nil, err
 	}
@@ -202,6 +212,9 @@ func (s *Store) load() error {
 	}
 	s.queued = len(s.pending)
 	s.keyPairs, s.signed = c.KeyPairs, c.Signed
+	for _, l := range c.Large {
+		s.addLarge(l)
+	}
 	for id, a := range c.Aliases {
 		if s.aliases == nil {
 			s.aliases, s.byAlias = map[string]string{}, map[string]string{}
@@ -246,6 +259,7 @@ type contents struct {
 	Replaced map[string]string    `json:"replaced_aliases,omitempty"` // alias → marker ID (Realias)
 	KeyPairs []KeyPair            `json:"key_pairs,omitempty"`
 	Signed   map[string]string    `json:"signed_names,omitempty"` // host → name
+	Large    []Large              `json:"large,omitempty"`
 }
 
 // Exempt removes a value the user said is no secret (a detector's false
@@ -256,18 +270,21 @@ type contents struct {
 func (s *Store) Exempt(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.byID[id]
-	if !ok {
-		return fmt.Errorf("store: no value with marker ID %s", id)
-	}
-	if e.Rule == "vendor-key" {
+	var hash [32]byte
+	if e, ok := s.byID[id]; !ok {
+		if hash, ok = s.dropLarge(id); !ok {
+			return fmt.Errorf("store: no value with marker ID %s", id)
+		}
+	} else if e.Rule == "vendor-key" {
 		return errors.New("store: an LLM vendor's key stays a secret: the proxy holds it for the sandbox " +
 			"(to stop using it, start without it in the environment)")
+	} else {
+		hash = sha256.Sum256([]byte(e.Value))
 	}
 	if s.exempt == nil {
 		s.exempt = map[[32]byte]bool{}
 	}
-	s.exempt[sha256.Sum256([]byte(e.Value))] = true
+	s.exempt[hash] = true
 	delete(s.byID, id)
 	delete(s.bindings, id)
 	maps.DeleteFunc(s.byAlias, func(_, of string) bool { return of == id })
@@ -443,6 +460,8 @@ func (s *Store) queue(a Approval) (Approval, bool) {
 	}
 	if e, ok := s.byID[a.ID]; ok {
 		a.Type, a.Source, a.Rule = e.Type, e.Source, e.Rule
+	} else if i, ok := s.largeAt[largeKey{id: a.ID}]; ok {
+		a.Type, a.Source, a.Rule = s.large[i].Type, s.large[i].Source, s.large[i].Rule
 	}
 	a.Count, a.First, a.Last = 1, now, now
 	a.N = s.queued
@@ -625,7 +644,9 @@ func (s *Store) MatchEverywhere(id string, how Matching) bool {
 func (s *Store) learn(id string) {
 	s.version++
 	s.learned = append(s.learned, id)
-	s.byID[id].Learned = s.version
+	if e := s.byID[id]; e != nil { // none: a large value's (RegisterLarge)
+		e.Learned = s.version
+	}
 	s.dirty = true
 }
 
@@ -640,6 +661,9 @@ func (s *Store) Since(v uint64) ([]Entry, uint64, bool) {
 	}
 	var out []Entry
 	for _, id := range s.learned[v-s.base:] {
+		if id == "" {
+			continue
+		}
 		c := *s.byID[id]
 		c.Containers = slices.Clone(c.Containers)
 		out = append(out, c)
@@ -772,7 +796,7 @@ func (s *Store) Flush() error {
 	}
 	sort.Strings(exempt)
 	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
-		KeyPairs: s.keyPairs, Signed: s.signed})
+		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large})
 	if err != nil {
 		return err
 	}

@@ -35,6 +35,20 @@ var gitleaksExcluded = map[string]string{
 	"microsoft-teams-webhook": "the teams-webhook rule takes the secret part of the URL",
 }
 
+// gitleaksOpen are the rules that know a token by its provider's own prefix,
+// and whose longest one is only the longest that was seen: Vault's batch
+// tokens grow with the policies in them. The end of the token has to follow,
+// so a longer one was none at all. They are compiled without that bound.
+var gitleaksOpen = words(
+	"aws-amazon-bedrock-api-key-long-lived authress-service-client-access-key gitlab-pat-routable",
+	"gitlab-runner-authentication-token-routable grafana-api-key grafana-cloud-api-token hashicorp-tf-api-token",
+	"planetscale-api-token planetscale-oauth-token planetscale-password pypi-upload-token sentry-org-token",
+	"stripe-access-token vault-batch-token vault-service-token",
+)
+
+// upperBoundRE matches a repetition with a smallest and a largest number.
+var upperBoundRE = regexp.MustCompile(`\{([0-9]+),[0-9]+\}`)
+
 type glAllowlist struct {
 	Condition string   `json:"condition"`
 	Target    string   `json:"target"`
@@ -149,6 +163,9 @@ func compileGitleaks(data []byte) []rule {
 	for _, g := range set.Rules {
 		if g.Regex == "" || gitleaksExcluded[g.ID] != "" {
 			continue // a path-only rule: text has no path
+		}
+		if gitleaksOpen[g.ID] {
+			g.Regex = upperBoundRE.ReplaceAllString(g.Regex, "{$1,}")
 		}
 		r := rule{name: "gitleaks:" + g.ID, typ: gitleaksType(g.ID), prio: gitleaksPrio, re: regexp.MustCompile(g.Regex)}
 		for _, k := range g.Keywords {

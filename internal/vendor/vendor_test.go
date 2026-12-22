@@ -248,6 +248,30 @@ func TestKnownValueRedacted(t *testing.T) {
 	}
 }
 
+// A value over 8 KiB, or a part of it, goes out as a cut: no marker stands for
+// it. The alarm says so.
+func TestLargeKnownValueRedacted(t *testing.T) {
+	r := newRig(t)
+	v := testkit.Entropy(9000, 15)
+	if _, err := r.h.cfg.Engine.RedactAs(v, marker.Token, "dotenv", store.Origin{Source: store.SourceFile, Ref: ".env.prod"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"whole": "it is " + v + ", see", "a part": "it begins with " + v[:100] + ", see", "a diff's line": `+KEY=` + v[4000:4200] + `\n+A=1`} {
+		if resp := r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{"x":"`+text+`"}`); resp.StatusCode != http.StatusOK {
+			t.Errorf("%s: %d", name, resp.StatusCode)
+		}
+		got := r.up.body[len(r.up.body)-1]
+		testkit.AssertNoLeak(t, got, name, v)
+		if !strings.Contains(got, detect.CutText) || strings.HasSuffix(text, "see") != strings.HasSuffix(got, `see"}`) {
+			t.Errorf("%s: %.300q", name, got)
+		}
+	}
+	ev := r.bus.Recent(0)
+	if len(ev) != 1 || ev[0].Count != 3 || ev[0].Severity != alarm.Alarm || !strings.HasPrefix(ev[0].Detail, "sent as a cut") {
+		t.Errorf("events: %+v", ev)
+	}
+}
+
 // §9 test 1, vendor part: transformed markers are harmless text.
 func TestTransformedMarkersPass(t *testing.T) {
 	r := newRig(t)

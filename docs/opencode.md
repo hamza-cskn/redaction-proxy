@@ -151,11 +151,13 @@ The terminal `launch` runs in. It is quiet until something needs you:
 - **`show N`** prints the value of line `#N`, so you can judge it; `show
   approval N` that of a waiting request, `show MARKER` that of a marker or
   a stand-in, as the sandbox's files and the agent show it (`show
-  e3fa9c01b2d47@redacted.example.com`); a marker's ID will do.
+  e3fa9c01b2d47@redacted.example.com`); a marker's ID will do. A value over
+  8 KiB isn't kept: `show` says where it was found.
 - **`fp N`** (or `fp MARKER`) says the value is no secret, for good: it
   leaves the dictionary, is not hidden again, from the sandbox and the
   model either, and its markers stay as they are. It works on anything a
-  detector or `discover` found, a short password from `.env` too. A value
+  detector or `discover` found, a short password from `.env` too, and on a
+  value over 8 KiB, as it stands where it was found. A value
   of your `-declared-file` is refused: take it out of the file and start
   again. A vendor's key is refused. A line about a marker the sandbox
   wrote offers `show` only: the sandbox holds a marker of every secret,
@@ -598,15 +600,18 @@ completes the subcommands, their flags and the proxy's own flags.
     gets the escapes of the string it is put in.
   - **Text the store doesn't hold** (a value over 8 KiB, base64 in lines
     over 16 KiB, a value with `__redacted_` in it) shows as a cut,
-    `__redacted_cut__<12 hex>__`. Only the real file has that text, so
+    `__redacted_cut__<12 hex>__`. A value over 8 KiB is hidden wherever it
+    stands all the same: the store keeps keyed sums of its pieces, not its
+    text ("A large value" below). Only the real file has the text, so
     nothing the sandbox writes takes it away:
     - **Kept,** moved or doubled in its file, a cut comes back as its text.
       Around it the sandbox changes what it likes.
     - **Dropped,** its text stays in the real file, and the rest of the
       change is taken. Of a file written anew without it, nothing is.
-    - **Put where its text would show** (in a JSON file under a name that is
-      no secret's): the change isn't taken. To know that, every change of a
-      file with a cut scans the file once more.
+    - **Put where its text would show** (a text that is known only by what
+      stands around it, such as a value with `__redacted_` in it, under a name
+      that is no secret's): the change isn't taken. To know that, every change
+      of a file with a cut scans the file once more.
     - **In a new file,** a copy or one renamed in the sandbox, a cut stays a
       cut. `git mv` renames the real file, text and all.
     - **Not taken** means: a notice on the console once the file was left
@@ -704,6 +709,17 @@ them apart. Wherever it can, it **redacts** the value, turning it into its
 marker, raises an alarm on the console (one line per value, place and
 reason, counted after that),
 and the session goes on.
+
+**A large value**, over 8 KiB, has no marker. The store keeps sums of its
+pieces, 32 characters each, made with a key of the store's, and by them its
+text is hidden wherever it stands: a cut in what the sandbox reads and
+sends, with the same alarms. Written to a file in clear, it stays there as
+it is, with an alarm: as a cut it would be lost. These parts of it are not
+known: one that reads as text (a word list under a secret's name), less than
+32 characters alone (up to 63, depending on where they stand), and lines
+wrapped anew at less than 63. Base64 in lines over 16 KiB that no rule took
+for a secret, an image in a mail, is hidden where the same lines stand, a
+diff say, and is no known value otherwise.
 
 **Which values are in the dictionary.** A value a detector found once is
 matched from then on wherever it occurs, with five exceptions that keep

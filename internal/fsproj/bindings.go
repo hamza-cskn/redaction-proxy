@@ -344,7 +344,7 @@ func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, bs 
 	// none (a Secret's namespace or user name). Nothing is registered here.
 	known := func(v string) (string, bool) {
 		for _, h := range eng.KnownHits(v) {
-			if h.Start == 0 && h.End == len(v) {
+			if h.Start == 0 && h.End == len(v) && !h.Large {
 				return h.ID, true
 			}
 		}

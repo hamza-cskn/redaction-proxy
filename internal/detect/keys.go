@@ -282,6 +282,8 @@ func (s *keyScanner) glue() bool {
 		case c == '\\':
 			i := len(rest) - len(strings.TrimLeft(rest, `\`))
 			switch next := byteAt(rest, i); {
+			case next == '/' && i == 1:
+				return true // a line that begins with an escaped slash
 			case next == 'n' || next == 'r':
 				s.broken = true
 				i++

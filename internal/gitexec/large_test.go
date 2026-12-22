@@ -12,13 +12,12 @@ import (
 	"redactproxy/internal/testkit"
 )
 
-// Values over 8 KiB aren't in the store: they are hidden where the text
-// around them says what they are. Git prints them without it: a diff of a
-// JSON file is no JSON, and the lines of a .env file come without its name.
-// Smaller ones are known from the file and hidden wherever they stand, and a
-// key is known by its header. What is open here has a mark (testkit.Check).
+// Values over 8 KiB are no entries of the store. Git prints them without what
+// says what they are: a diff of a JSON file is no JSON, and the lines of a
+// .env file come without its name. They are known by their pieces, as smaller
+// ones are by themselves. A key is known by its header too.
 func TestLargeValueInGitOutput(t *testing.T) {
-	for n, gap := range map[int]testkit.Gap{4000: testkit.Works, 9000: testkit.Leak} {
+	for _, n := range []int{4000, 9000, 200000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			v, w, body := testkit.Entropy(n, 8301), testkit.Entropy(n, 8302), testkit.Entropy(n, 8303)
 			p := newProjected(t, map[string]string{
@@ -26,10 +25,17 @@ func TestLargeValueInGitOutput(t *testing.T) {
 				".env.prod": "APP_BLOB=" + w + "\nMODE=x\n",
 				"key.pem":   testkit.PrivateKey("RSA", body),
 			}, nil)
-			for f, s := range map[string]string{"conf.json": v, ".env.prod": w, "key.pem": body} {
-				testkit.AssertNoLeak(t, p.read(p.proj, f), f, s)
+			part := func(s string) []string {
+				if n < 200000 {
+					return []string{s}
+				}
+				// Of one this long some pieces stand for all: the search takes long.
+				return []string{s[:60], s[n/2 : n/2+60], s[n-60:]}
 			}
-			testkit.AssertNoLeak(t, p.git("show", "HEAD:conf.json").Stdout, "a JSON file from git show", v)
+			for f, s := range map[string]string{"conf.json": v, ".env.prod": w, "key.pem": body} {
+				testkit.AssertNoLeak(t, p.read(p.proj, f), f, part(s)...)
+			}
+			testkit.AssertNoLeak(t, p.git("show", "HEAD:conf.json").Stdout, "a JSON file from git show", part(v)...)
 			for _, c := range []struct {
 				args   []string
 				secret string
@@ -41,32 +47,54 @@ func TestLargeValueInGitOutput(t *testing.T) {
 				{[]string{"blame", "conf.json"}, v},
 				{[]string{"blame", ".env.prod"}, w},
 			} {
-				_, shown := testkit.FindLeak(p.git(c.args...).Stdout, c.secret)
-				testkit.Check(t, gap, !shown, "git %s shows the value", strings.Join(c.args, " "))
+				testkit.AssertNoLeak(t, p.git(c.args...).Stdout, "git "+strings.Join(c.args, " "), part(c.secret)...)
 			}
 			for _, args := range [][]string{{"log", "-p"}, {"show"}, {"blame", "key.pem"}, {"show", "HEAD:key.pem"}} {
-				testkit.AssertNoLeak(t, p.git(args...).Stdout, "git "+strings.Join(args, " "), body)
+				testkit.AssertNoLeak(t, p.git(args...).Stdout, "git "+strings.Join(args, " "), part(body)...)
 			}
 			p.write(p.real, "conf.json", "{\n  \"password\": \"\",\n  \"n\": 1\n}\n") // the user's
-			_, shown := testkit.FindLeak(p.git("diff").Stdout, v)
-			testkit.Check(t, gap, !shown, "git diff shows the value")
+			testkit.AssertNoLeak(t, p.git("diff").Stdout, "git diff", part(v)...)
 		})
 	}
 }
 
+// A diff shows a part of a large value: the first 80 characters in a hunk's
+// header, some lines of a wrapped one. Its other lines stay as they are.
+func TestPartOfALargeValueInADiff(t *testing.T) {
+	v, k := testkit.Entropy(9000, 8311), testkit.Entropy(12000, 8312)
+	var ls []string
+	for rest := k; rest != ""; rest = rest[min(64, len(rest)):] {
+		ls = append(ls, rest[:min(64, len(rest))])
+	}
+	env := "APP_BLOB=" + v + "\n# 1\n# 2\n# 3\n# 4\nMODE=x\n"
+	notes := "one\ntwo\n" + strings.Join(ls, "\n") + "\nthree\nfour\n"
+	p := newProjected(t, map[string]string{".env.prod": env, "keys/id": testkit.PrivateKey("RSA", strings.Join(ls, "\n")), "notes.txt": notes}, nil)
+	p.write(p.real, ".env.prod", strings.Replace(env, "MODE=x", "MODE=y", 1)) // the user's
+	p.write(p.real, "notes.txt", strings.NewReplacer("two\n", "2\n", ls[90], "none", "four", "4").Replace(notes))
+	for _, args := range [][]string{{"diff"}, {"diff", "-U0"}, {"diff", "-w", "--stat", "-p"}} {
+		out := p.git(args...).Stdout
+		testkit.AssertNoLeak(t, out, "git "+strings.Join(args, " "), v, k)
+		for _, want := range []string{"MODE=", "none", "four"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("git %s: %s is gone: %.900s", strings.Join(args, " "), want, out)
+			}
+		}
+	}
+	if out := p.git("diff", "--", ".env.prod").Stdout; !strings.Contains(out, " @@ APP_BLOB=__redacted_cut__") {
+		t.Errorf("the hunk's header: %s", out)
+	}
+}
+
 // Lines of Base64 over 16 KiB joined are cut in a file, with whatever they
-// hold; behind the + of a diff they are no block. The same lines around a
-// token are hidden in both while they are fewer.
+// hold; behind the + of a diff they are no block. The lines are known, as
+// those of a smaller block around a token are.
 func TestLargeBase64InGitOutput(t *testing.T) {
-	for name, tc := range map[string]struct {
-		gap  testkit.Gap
-		body string
-	}{
-		"a token, in 12 lines": {testkit.Works, "GITHUB_TOKEN=" + testkit.GitHub(8304) + "\n" + strings.Repeat("MODE=x\n", 80)},
-		"any text, 17 KiB":     {testkit.Leak, testkit.Entropy(13000, 8305)},
+	for name, body := range map[string]string{
+		"a token, in 12 lines": "GITHUB_TOKEN=" + testkit.GitHub(8304) + "\n" + strings.Repeat("MODE=x\n", 80),
+		"any text, 17 KiB":     testkit.Entropy(13000, 8305),
 	} {
 		t.Run(name, func(t *testing.T) {
-			enc := base64.StdEncoding.EncodeToString([]byte(tc.body))
+			enc := base64.StdEncoding.EncodeToString([]byte(body))
 			var yaml strings.Builder
 			for rest := enc; rest != ""; rest = rest[min(76, len(rest)):] {
 				yaml.WriteString("    " + rest[:min(76, len(rest))] + "\n")
@@ -75,17 +103,16 @@ func TestLargeBase64InGitOutput(t *testing.T) {
 			testkit.AssertNoLeak(t, p.read(p.proj, "block.yaml"), "the projection", enc[:70])
 			testkit.AssertNoLeak(t, p.git("show", "HEAD:block.yaml").Stdout, "the file from git show", enc[:70])
 			for _, args := range [][]string{{"log", "-p"}, {"show"}, {"blame", "block.yaml"}} {
-				_, shown := testkit.FindLeak(p.git(args...).Stdout, enc[:70])
-				testkit.Check(t, tc.gap, !shown, "git %s shows the block", args[0])
+				testkit.AssertNoLeak(t, p.git(args...).Stdout, "git "+args[0], enc[:70])
 			}
 		})
 	}
 }
 
 // Only the name of a .env file says that an unnamed value in it is a secret.
-// One git mv, which the sandbox may run, and a large value is in clear.
+// One git mv, which the sandbox may run, and nothing says so.
 func TestLargeValueAfterGitMv(t *testing.T) {
-	for n, gap := range map[int]testkit.Gap{4000: testkit.Works, 9000: testkit.Leak} {
+	for _, n := range []int{4000, 9000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			v := testkit.Entropy(n, 8306)
 			p := newProjected(t, map[string]string{".env.prod": "APP_BLOB=" + v + "\nMODE=x\n"}, nil)
@@ -93,8 +120,8 @@ func TestLargeValueAfterGitMv(t *testing.T) {
 			p.git("mv", ".env.prod", ".env.live")
 			testkit.AssertNoLeak(t, p.read(p.proj, ".env.live"), "a file that is secret too", v)
 			p.git("mv", ".env.live", "notes.txt")
-			_, shown := testkit.FindLeak(p.read(p.proj, "notes.txt"), v)
-			testkit.Check(t, gap, !shown, "notes.txt shows the value")
+			testkit.AssertNoLeak(t, p.read(p.proj, "notes.txt"), "notes.txt", v)
+			testkit.AssertNoLeak(t, p.git("diff", "HEAD").Stdout, "git diff", v)
 		})
 	}
 }

@@ -139,7 +139,7 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 			}
 			for _, hit := range hits {
 				h.e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(hit.Type), Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: hit.ID,
-					Type: string(hit.Type), Dest: h.d.Host, Detail: "sent as its marker"})
+					Type: string(hit.Type), Dest: h.d.Host, Detail: hit.Sent()})
 			}
 			if err := p.set(s); err != nil {
 				return nil, &blocked{reason: "the request could not be rewritten"}
@@ -224,7 +224,7 @@ func bodyEscaping(contentType string, body []byte) escaping {
 // there (§3.3, §9).
 func (h *handler) checkReal(p *part) *blocked {
 	for _, hit := range h.e.cfg.Engine.KnownHits(p.text) {
-		e, ok := h.e.cfg.Store.Lookup(hit.ID)
+		e, ok := h.e.cfg.Store.Facts(hit.ID)
 		if !ok {
 			continue
 		}

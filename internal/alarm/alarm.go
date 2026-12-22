@@ -63,6 +63,9 @@ type Event struct {
 	// has the value matched in more places (fsproj, stayHidden): to exempt
 	// the value is what takes that back.
 	OfMarker bool `json:"of_marker,omitempty"`
+	// TooLarge: the store doesn't keep the value, only what it knows it by.
+	// The console fills it in, as it does Origin.
+	TooLarge bool `json:"too_large,omitempty"`
 	// Approval is the request this event says is waiting (store.OnQueue).
 	Approval *store.Approval `json:"approval,omitempty"`
 	// ConsoleOnly: the raiser logs the event itself, with names hashed

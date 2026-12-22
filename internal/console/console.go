@@ -49,7 +49,7 @@ type Approvals interface {
 	Pending() []store.Approval
 	DecideNumber(n int, approve bool) error
 	Exempt(id string) error
-	Lookup(id string) (store.Entry, bool)
+	Facts(id string) (store.Entry, bool)
 	Flush() error
 }
 
@@ -149,6 +149,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "no value with that number, marker or stand-in", http.StatusNotFound)
 			return
 		}
+		if e.Value == "" {
+			http.Error(w, "the value is too large to be kept, look where it stands: a "+string(e.Type)+" value, "+origin(e), http.StatusNotFound)
+			return
+		}
 		json.NewEncoder(w).Encode(Value{Type: string(e.Type), Origin: origin(e), Value: e.Value})
 	case Prefix + "allow":
 		if r.Method != http.MethodPost || h.Allow == nil {
@@ -205,7 +209,7 @@ func (h *Handler) entry(r *http.Request) (store.Entry, bool) {
 	if id == "" {
 		return store.Entry{}, false
 	}
-	return h.Approvals.Lookup(id)
+	return h.Approvals.Facts(id)
 }
 
 // origin says where a value was first found, in the proxy's words around
@@ -234,11 +238,12 @@ func origin(e store.Entry) string {
 	return "first found in what the sandbox sent (" + e.Ref + ")" + rule
 }
 
-// withOrigin fills in where the value of e was first found.
+// withOrigin fills in where the value of e was first found, and whether it can
+// be shown.
 func (h *Handler) withOrigin(e alarm.Event) alarm.Event {
 	if e.MarkerID != "" && h.Approvals != nil {
-		if en, ok := h.Approvals.Lookup(e.MarkerID); ok {
-			e.Origin = origin(en)
+		if en, ok := h.Approvals.Facts(e.MarkerID); ok {
+			e.Origin, e.TooLarge = origin(en), en.Value == ""
 		}
 	}
 	return e

@@ -675,6 +675,8 @@ func Describe(e alarm.Event) string {
 	case e.MarkerID == "":
 	case e.OfMarker:
 		fmt.Fprintf(&b, ". \"show %d\" prints the value (marker %s)", e.Seq, clean(e.MarkerID))
+	case e.TooLarge:
+		fmt.Fprintf(&b, ". It is too large to show; \"fp %d\" says it is no secret (ID %s)", e.Seq, clean(e.MarkerID))
 	default:
 		fmt.Fprintf(&b, ". \"show %d\" prints the value, \"fp %d\" says it is no secret (marker %s)", e.Seq, e.Seq, clean(e.MarkerID))
 	}

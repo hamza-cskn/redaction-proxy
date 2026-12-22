@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -134,42 +135,104 @@ func TestBehaviorLimNesting(t *testing.T) {
 	}
 }
 
-// A value found by the name before it has at most 512 characters (assignRE,
-// xmlElementRE and maxUserinfo). A longer one stays in clear, and without
-// quotes only its first 512 are hidden. JSON strings and headers have no such
-// limit. A session token of AWS is longer than that.
+// A value found by the name before it has no longest length. The expressions
+// counted to 512 characters: a longer one stayed in clear between quotes, in
+// an element or in a URL, and without quotes behind its 512th. A session token
+// of AWS is longer than that. From 8 KiB on the value is cut.
 func TestBehaviorLimNamedValueLength(t *testing.T) {
+	e, _ := newEngine(t, Config{})
+	hexed := func(n int, seed uint64) string { return digits(n, seed, "0123456789abcdef") }
+	signs := func(n int, seed uint64) string { return digits(n, seed, `aB3dE5gH7jK9!*+-/:?@^_|~`) }
 	for _, c := range []struct {
 		name string
-		long testkit.Gap // with 900 characters; 500 are found everywhere
 		text string
+		make func(n int, seed uint64) string
 	}{
-		{"Python argument", testkit.Leak, "client = boto3.client(\n    \"s3\",\n    aws_session_token=\"§\",\n)\n"},
-		{"JavaScript object", testkit.Leak, "const creds = { accessKeyId: id, sessionToken: '§' };\n"},
-		{"YAML, in quotes", testkit.Leak, "aws_session_token: \"§\"\n"},
-		{"Terraform variables", testkit.Leak, "aws_session_token = \"§\"\n"},
-		{".env, in quotes", testkit.Leak, "AWS_SESSION_TOKEN=\"§\"\n"},
-		{"shell, in quotes", testkit.Leak, "export AWS_SESSION_TOKEN=\"§\"\n"},
-		{"XML element", testkit.Leak, "<sessionToken>§</sessionToken>\n"},
-		{"password in a URL", testkit.Leak, "postgres://app:§@db.example.com/app\n"},
-		{".env", testkit.Leak, "AWS_SESSION_TOKEN=§\n"},
-		{"shell", testkit.Leak, "export AWS_SESSION_TOKEN=§\n"},
-		{"AWS credentials file", testkit.Leak, "[default]\naws_session_token = §\n"},
-		{"header", testkit.Works, "X-Api-Key: §\n"},
-		{"JSON", testkit.Works, "{\"SessionToken\": \"§\"}\n"},
+		{"Python argument", "client = boto3.client(\n    \"s3\",\n    aws_session_token=\"§\",\n)\n", testkit.Entropy},
+		{"JavaScript object", "const creds = { accessKeyId: id, sessionToken: '§' };\n", testkit.Entropy},
+		{"YAML, in quotes", "aws_session_token: \"§\"\n", testkit.Entropy},
+		{"Terraform variables", "aws_session_token = \"§\"\n", testkit.Entropy},
+		{".env, in quotes", "AWS_SESSION_TOKEN=\"§\"\n", testkit.Entropy},
+		{"shell, in quotes", "export AWS_SESSION_TOKEN=\"§\"\n", testkit.Entropy},
+		{"an escaped quote in it", `password = "\"§\"";` + "\n", testkit.Entropy},
+		{"hex, in quotes", "encryption_key: '§'\n", hexed},
+		{"signs, in quotes", "password: '§'\n", signs},
+		{"XML element", "<sessionToken>§</sessionToken>\n", testkit.Entropy},
+		{"CDATA", "<password><![CDATA[§]]></password>\n", signs},
+		{"password in a URL", "postgres://app:§@db.example.com/app\n", testkit.Entropy},
+		{"password in a URL, in code", "const url = 'https://deploy:§@git.example.com/a.git';\n", testkit.Entropy},
+		{"password of a data source name", "db, err := sql.Open(\"mysql\", \"app:§@tcp(db.example.com:3306)/app?tls=true\")\n", testkit.Entropy},
+		{".env", "AWS_SESSION_TOKEN=§\n", testkit.Entropy},
+		{"shell", "export AWS_SESSION_TOKEN=§\n", testkit.Entropy},
+		{"AWS credentials file", "[default]\naws_session_token = §\n", testkit.Entropy},
+		{"hex", "API_KEY=§\n", hexed},
+		{"the target of a link", "[log in](https://app.example.com/login?token=§) today\n", testkit.Entropy},
+		{"header", "X-Api-Key: §\n", testkit.Entropy},
+		{"JSON", "{\"SessionToken\": \"§\"}\n", testkit.Entropy},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			for n, gap := range map[int]testkit.Gap{500: testkit.Works, 900: c.long} {
-				v := testkit.Entropy(n, 9205)
-				limGone(t, gap, strings.Replace(c.text, "§", v, 1), v)
+			before, after, _ := strings.Cut(c.text, "§")
+			for _, n := range []int{500, 513, 900, 5000, 9000, 70000} {
+				v := c.make(n, uint64(n))
+				res, err := e.Redact(before+v+after, ProfileDefault, store.Origin{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if piece, left := testkit.FindLeak(res.Text, v); left {
+					t.Errorf("of %d characters those from %d on are left", n, strings.Index(v, piece))
+				}
+				if !strings.HasPrefix(res.Text, before[:strings.IndexAny(before, "=:>[")]) || !strings.HasSuffix(res.Text, after[len(after)-1:]) || strings.Count(res.Text, "\n") != strings.Count(c.text, "\n") {
+					t.Errorf("%d characters: more than the value is hidden: %.300q", n, res.Text)
+				}
 			}
 		})
 	}
 }
 
+// What is longer than its name vouches for and reads as text or code stays:
+// minified code stands between the quotes of its strings, and a sentence has
+// a secret's name before it too. What is a secret in it is found.
+func TestBehaviorLimLongTextUnderAName(t *testing.T) {
+	tok := testkit.GitHub(9207)
+	// As jquery-3.5.1.min.js has it (go-gitea/gitea and others), with single
+	// quotes only.
+	code := `+encodeURIComponent(e)+r.join('&'),l=function(e,t){return new S.fn.init(e,t)};function p(e){var t=!!e&&'length'in e&&e.length,n=w(e);` +
+		`return!m(e)&&!x(e)&&('array'===n||0===t||'number'==typeof t&&0<t&&t-1 in e)}S.fn=S.prototype={jquery:f,constructor:S,length:0,toArray:function(){return s.call(this)},` +
+		`get:function(e){return null==e?s.call(this):e<0?this[e+this.length]:this[e]},pushStack:function(e){var t=S.merge(this.constructor(),e);return t.prevObject=this,t},` +
+		`each:function(e){return S.each(this,e)},map:function(n){return this.pushStack(S.map(this,function(e,t){return n.call(e,t,e)}))},slice:function(){return this.pushStack(s.apply(this,arguments))},first:function(){return this.eq(0)}};var q=`
+	prose := limProse(1200)
+	// chatwoot/chatwoot has its messages in Tamil and Malayalam.
+	foreign := strings.Repeat("பாஸ்வேர்டை மீட்டமைக்கும் ", 60)
+	for _, c := range []struct {
+		name string
+		gap  testkit.Gap
+		text string
+		stay string
+	}{
+		{"code between quotes", testkit.Works, `a.data="&password="` + code + `"&grant_type=password";`, code},
+		{"a sentence", testkit.Works, `"credentials": "` + prose + `",` + "\n", prose},
+		{"a sentence in single quotes", testkit.Works, `no_token: '` + prose + "'\n", prose},
+		{"a sentence in another script", testkit.Works, `no_token: "` + foreign + "\"\n", foreign},
+		{"a sentence in another script, without quotes and spaces", testkit.Works, "no_token: " + strings.ReplaceAll(foreign, " ", "") + "\n", strings.ReplaceAll(foreign, " ", "")[3000:]},
+		{"an element's text", testkit.Works, `<credentials>` + prose + `</credentials>`, prose},
+		{"a password between a scheme and an @", testkit.Works, "see http://a:" + strings.ReplaceAll(prose, " ", ".") + "@b.c", strings.ReplaceAll(prose, " ", ".")},
+		{"around a secret", testkit.Works, `"credentials": "` + prose + ` token=` + tok + ` ` + prose + `",` + "\n", prose},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, _ := limRedact(t, c.text)
+			testkit.AssertNoLeak(t, out, "the output", tok)
+			testkit.Check(t, c.gap, strings.Contains(out, c.stay), "the text is hidden: %.300q", out)
+		})
+	}
+	// The other side of it: a passphrase of a hundred words reads as text. Up
+	// to 512 characters it is hidden.
+	limGone(t, testkit.Leak, `password = "`+prose+`"`, prose)
+	limGone(t, testkit.Works, `password = "`+prose[:500]+`"`, prose[:500])
+}
+
 // Lines of one word right below a secret without quotes read as more of it,
-// as wrapped base64 does (foldedBlocks), and are hidden with it. Deleting the
-// line the sandbox sees deletes them (TestWordsBelowASecretStay, fsproj).
+// as wrapped base64 does (foldedBlocks), and were hidden with it. Deleting the
+// line the sandbox sees deleted them (TestWordsBelowASecretStay, fsproj).
 func TestBehaviorLimWordsBelowASecret(t *testing.T) {
 	tok, words := testkit.GitHub(9206), "\nprofile\nregion\n"
 	for _, c := range []struct {
@@ -180,8 +243,10 @@ func TestBehaviorLimWordsBelowASecret(t *testing.T) {
 		{"in quotes", testkit.Works, `token = "` + tok + `"` + words},
 		{"a blank line between", testkit.Works, "token = " + tok + "\n" + words},
 		{"words with a space in them", testkit.Works, "token = " + tok + "\nthe profile\nthe region\n"},
-		{"right below a token", testkit.FalsePositive, "token = " + tok + words},
-		{"right below a line of a .env file", testkit.FalsePositive, "GITHUB_TOKEN=" + tok + words},
+		{"right below a token", testkit.Works, "token = " + tok + words},
+		{"right below a line of a .env file", testkit.Works, "GITHUB_TOKEN=" + tok + words},
+		{"names and numbers", testkit.Works, "token = " + tok + "\ndb_password\nDevelopment\n5432\nPRODUCTION\nEOF\n"},
+		{"a name with a digit", testkit.FalsePositive, "token = " + tok + "\nserver2\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out, _ := limRedact(t, c.text)
@@ -191,34 +256,75 @@ func TestBehaviorLimWordsBelowASecret(t *testing.T) {
 	}
 }
 
-// One base64 or hex run longer than maxCandidateLen (65536 characters, 48
-// KiB of decoded text) is not decoded at all. Percent-encoded and
-// \u-escaped runs have no such limit.
+// An encoded run has no longest length. One of base64 or hex longer than 64
+// KiB (longRun) was not decoded at all.
 func TestBehaviorLimCandidateLength(t *testing.T) {
 	tok := testkit.GitHub(9203)
 	plain := func(n int) string { return limProse(n-len(tok)-1) + " " + tok }
 	b64 := func(n int) string { return encStd(plain(n)) }
 	hx := func(n int) string { return hex.EncodeToString([]byte(plain(n))) }
-	if len(b64(49152)) != maxCandidateLen || len(hx(32768)) != maxCandidateLen {
-		t.Fatal("bad fixture: the runs should be exactly maxCandidateLen long")
+	if len(b64(49152)) != longRun || len(hx(32768)) != longRun {
+		t.Fatal("bad fixture: the runs should be exactly longRun long")
 	}
 	tail := func(s string) string { return s[len(s)-48:] }
 	long := limProse(40000) + tok
 	cases := []struct {
 		name string
-		gap  testkit.Gap
 		run  string
 	}{
-		{"base64 run of 65536 characters", testkit.Works, b64(49152)},
-		{"base64 run of 65540 characters", testkit.Leak, b64(49155)},
-		{"base64 run of 1 MiB", testkit.Leak, b64(786432)},
-		{"hex run of 65536 characters", testkit.Works, hx(32768)},
-		{"hex run of 65538 characters", testkit.Leak, hx(32769)},
-		{"percent-encoded run of 120 000 characters", testkit.Works, "/?q=" + encEach(long, "%%%02X")},
-		{`\u-escaped run of 240 000 characters`, testkit.Works, encEach(long, `\u%04x`)},
+		{"base64 run of 65536 characters", b64(49152)},
+		{"base64 run of 65540 characters", b64(49155)},
+		{"base64 run of 1 MiB", b64(786432)},
+		{"base64 run of 2 MiB", b64(2 * 786432)},
+		{"hex run of 65536 characters", hx(32768)},
+		{"hex run of 65538 characters", hx(32769)},
+		{"hex run of 1 MiB", hx(524288)},
+		{"percent-encoded run of 120 000 characters", "/?q=" + encEach(long, "%%%02X")},
+		{`\u-escaped run of 240 000 characters`, encEach(long, `\u%04x`)},
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) { limGone(t, c.gap, "note "+c.run+" end", tail(c.run)) })
+		t.Run(c.name, func(t *testing.T) { limGone(t, testkit.Works, "note "+c.run+" end", tail(c.run)) })
+	}
+}
+
+// Long runs with nothing in them stay, one behind the other: each is judged,
+// also when the small ones before it have used up the budget. An image is
+// not decoded.
+func TestBehaviorLimLongRunsStay(t *testing.T) {
+	text := encStd(limProse(600000))
+	img := encStd("\x89PNG\r\n\x1a\n" + digits(300000, 9208, "\x00\x01\x7f\x80\xc3\xfe\xffaZ"))
+	for _, c := range []struct{ name, text, stay string }{
+		{"three texts", "a: " + text + "\n\n" + text + "\n\n" + text, ""},
+		{"an image", `<img src="data:image/png;base64,` + img + `">`, ""},
+		{"behind small runs that used the budget up", strings.Repeat(`"`+encStd(limProse(45000))+`",`, 25) + text, text},
+	} {
+		if out, _ := limRedact(t, c.text); !strings.HasSuffix(out, cmp.Or(c.stay, c.text)) {
+			t.Errorf("%s: something is hidden: %d bytes in, %d out", c.name, len(c.text), len(out))
+		}
+	}
+}
+
+// A provider's token is known by its prefix, and is one however long it is:
+// gitleaks' expressions have the length of the longest that was seen, and
+// behind it the token's end has to stand.
+func TestBehaviorLimProviderTokenLength(t *testing.T) {
+	for _, c := range []struct {
+		prefix string
+		n      int // within the expression's bound
+		longer int
+	}{
+		{"hvb.", 200, 700}, // a batch token of Vault, with its policies in it
+		{"hvs.", 95, 300},
+		{"glc_", 200, 900},
+		{"ABSK", 128, 600},
+		{"sk_prod_", 40, 200},
+		{"pscale_tkn_", 43, 120},
+		{testkit.Entropy(14, 9210) + ".atlasv1.", 67, 200},
+	} {
+		for _, n := range []int{c.n, c.longer, 9000} {
+			v := c.prefix + testkit.Entropy(n, uint64(n))
+			limGone(t, testkit.Works, "note "+v+" end", v)
+		}
 	}
 }
 

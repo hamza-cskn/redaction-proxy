@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"redactproxy/internal/detect"
 	"slices"
 	"strings"
 	"testing"
@@ -267,5 +268,29 @@ func TestFirstProjectionLooksBackInEveryTree(t *testing.T) {
 	}
 	if got := d.holding(pw); len(got) > 0 {
 		t.Errorf("in clear before the sandbox starts: %v", got)
+	}
+}
+
+// A copy of a large value in a file that comes before the one that tells what
+// it is: hidden before the sandbox starts, as a small one's.
+func TestFirstProjectionLooksBackForLargeValues(t *testing.T) {
+	v, key := testkit.Entropy(9000, 66), bigKey(9000, 67)
+	body := strings.Split(key, "\n")[1:]
+	copied := " one\n+" + strings.Join(body[:len(body)-1], "\n+") + "\n two\n"
+	r := newRig(t, false, map[string]string{
+		"a/copy.txt": "see " + v + ", it is new\n",
+		"a/copy.bin": "\x00\x01" + v + "\xff",
+		"a/key.diff": copied,
+		"b/.env":     "APP_BLOB=" + v + "\n",
+		"b/key.pem":  key + "\n",
+	})
+	if got := detect.CutPattern.ReplaceAllString(r.readProj("a/copy.txt"), "¶"); got != "see ¶, it is new\n" {
+		t.Errorf("a/copy.txt: %.200q", got)
+	}
+	if got := detect.CutPattern.ReplaceAllString(r.readProj("a/key.diff"), "¶"); got != " one\n"+strings.Repeat("+¶\n", len(body)-1)+" two\n" {
+		t.Errorf("a/key.diff: %.200q", got)
+	}
+	if _, err := os.Stat(filepath.Join(r.proj, "a/copy.bin")); err == nil {
+		t.Error("a/copy.bin is projected")
 	}
 }

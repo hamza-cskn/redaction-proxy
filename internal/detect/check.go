@@ -326,7 +326,7 @@ func jwtOK(text string, s, e int) bool {
 	}
 	tok := text[s:e]
 	header := strings.TrimRight(tok[:strings.IndexByte(tok, '.')], "=")
-	if header == "" || len(header) > 5464 {
+	if header == "" {
 		return false
 	}
 	b, err := base64.RawURLEncoding.DecodeString(header)

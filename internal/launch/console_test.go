@@ -69,6 +69,12 @@ func TestDescribe(t *testing.T) {
 	if got != want {
 		t.Errorf("a marker moved:\n got %s\nwant %s", got, want)
 	}
+	// A value too large to be kept has nothing to show, and no marker.
+	got = Describe(alarm.Event{Seq: 7, Time: at, Severity: alarm.Alarm, Face: "files", MarkerID: "abc", Type: "token", TooLarge: true,
+		Origin: "first found in the file .env.prod, by the rule dotenv", Kind: "known value written to a file", Path: "a.txt"})
+	if !strings.HasSuffix(got, `path=a.txt. It is too large to show; "fp 7" says it is no secret (ID abc)`) || strings.Contains(got, "show 7") {
+		t.Errorf("a large value's alarm: %s", got)
+	}
 	// A path is the sandbox's text.
 	got = Describe(alarm.Event{Time: at, Severity: alarm.Notice, Face: "files", Kind: "k",
 		Path: "a\n23:18:30 ALARM  #9 forged\x1b[2J\r" + strings.Repeat("x", 1000)})

@@ -329,3 +329,35 @@ func laterRound(t *testing.T, seed uint64) (quiet, later int) {
 	}
 	return quiet, later
 }
+
+// A large value is no entry of the store, and is looked for as well: by its
+// pieces, in the places a value is looked for.
+func TestLaterLooksForLargeValues(t *testing.T) {
+	v, w := testkit.Entropy(9000, 371), testkit.Entropy(9000, 372)
+	e, st := learnt(t, "BLOB="+v+"\n", ProfileSecretHeavy, v)
+	between := st.Version()
+	if _, err := e.Redact("BLOB="+w+"\n", ProfileSecretHeavy, store.Origin{Source: store.SourceFile, Ref: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	l := e.Later()
+	for name, text := range map[string]string{
+		"whole":             "see " + w + ", it is new\n",
+		"a diff's line":     "+" + w[:80] + "\n",
+		"a JSON document":   `{"a": "x\ty ` + w + `"}`,
+		"encoded":           "x: " + encStd("the value is "+w+" now") + "\n",
+		"beside an old one": v + "\n" + w + "\n",
+	} {
+		if !l.In(text, ProfileDefault, between) {
+			t.Errorf("%s: not seen", name)
+		}
+		if l.In(text, ProfileDefault, l.Version) {
+			t.Errorf("%s: seen, though nothing is new", name)
+		}
+	}
+	if l.In("see "+v+"\n", ProfileDefault, between) {
+		t.Error("one that was known before is seen")
+	}
+	if !l.InBytes([]byte("\x00\x01"+w+"\xff"), between) || l.InBytes([]byte("\x00\x01"+v+"\xff"), between) {
+		t.Error("in a binary file")
+	}
+}

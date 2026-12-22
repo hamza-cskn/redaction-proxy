@@ -1,0 +1,186 @@
+package detect
+
+import (
+	"strings"
+	"unicode/utf8"
+)
+
+// The key/value pairs of a text are read by hand: a value has no longest
+// length, and Go's regexp counts to a thousand. A session token of AWS is
+// longer than that, and so is a key in base64.
+
+// maxNamed is how many characters of a value its key's name alone vouches
+// for. A longer one has to look like one value too (opaque): what stands
+// between two quotes of a minified file is code.
+const maxNamed = 512
+
+// secretKeyWords are the secret-like words a key's name ends in.
+var secretKeyWords = strings.Fields("password passwd passphrase pwd pass secret token apikey api_key api-key key key_base key-base keybase " +
+	"credential credentials auth sessionid session_id session-id device_code device-code devicecode")
+
+// byLastLetter holds secretKeyWords by the letter they end in.
+var byLastLetter = func() (by [256][]string) {
+	for _, w := range secretKeyWords {
+		by[w[len(w)-1]] = append(by[w[len(w)-1]], w)
+	}
+	return by
+}()
+
+// assignments returns the key/value pairs whose key starts in text[from:to]
+// and ends in a secret-like word, each as a regexp's match is: groups 1 to 4
+// are the key and the value in double quotes, in single quotes or in none.
+// The operator is one of = : := =>, and the key may be in quotes too.
+func assignments(text string, from, to int) [][]int {
+	var ms [][]int
+	for i := from; i < len(text); i++ { // from: where the last value ends
+		n := strings.IndexAny(text[i:], "=:")
+		if n < 0 {
+			break
+		}
+		i += n
+		ke := i
+		for ke > from && isHSpace(text[ke-1]) {
+			ke--
+		}
+		if ke > from && (text[ke-1] == '"' || text[ke-1] == '\'') {
+			ke--
+		}
+		ks := ke
+		for ks > from && isKeyByte(text[ks-1]) {
+			ks--
+		}
+		if ks >= to {
+			break
+		}
+		if !secretKey(text[ks:ke]) {
+			continue
+		}
+		v := i + 1
+		if op := byteAt(text, v); text[i] == '=' && op == '>' || text[i] == ':' && op == '=' {
+			v++
+		}
+		v = skipHSpace(text, v)
+		m := []int{ks, 0, ks, ke, -1, -1, -1, -1, -1, -1}
+		group, s, e := assigned(text, v)
+		if group == 0 {
+			continue
+		}
+		m[2*group], m[2*group+1] = s, e
+		m[1] = e
+		if group != 4 {
+			m[1]++ // the quote
+		}
+		ms = append(ms, m)
+		from = m[1]
+		i = from - 1
+	}
+	return ms
+}
+
+func isKeyByte(c byte) bool { return isAlnum(c) || c == '_' || c == '.' || c == '-' }
+
+// secretKey reports whether the key k ends in a secret-like word.
+func secretKey(k string) bool {
+	if k == "" {
+		return false
+	}
+	for _, w := range byLastLetter[k[len(k)-1]|0x20] {
+		if len(k) >= len(w) && strings.EqualFold(k[len(k)-len(w):], w) {
+			return true
+		}
+	}
+	return false
+}
+
+// assigned returns the value that starts at i of text and the group that
+// holds it (assignments), 0 when none does. An escaped quote does not end a
+// quoted value, unless no other quote follows: then the "\" is the value's
+// own (YAML's 'abc\').
+func assigned(text string, i int) (group, s, e int) {
+	if i >= len(text) {
+		return 0, 0, 0
+	}
+	if q := text[i]; q == '"' || q == '\'' {
+		group, s = 2, i+1
+		if q == '\'' {
+			group = 3
+		}
+		for _, escapes := range []bool{true, false} {
+			if e, n := quoteEnd(text, s, q, escapes); n > 0 && (n <= maxNamed || opaque(text[s:e])) {
+				return group, s, e
+			}
+		}
+		return 0, 0, 0
+	}
+	if e = bareEnd(text, i); e == i {
+		return 0, 0, 0
+	}
+	return 4, i, e
+}
+
+// quoteEnd returns where the quote q ends the string that starts at s, on
+// its line, and how many characters it holds; none: 0. With escapes, a
+// character behind a "\" is part of the one before.
+func quoteEnd(text string, s int, q byte, escapes bool) (e, n int) {
+	for e = s; e < len(text); n++ {
+		switch c := text[e]; {
+		case c == q:
+			return e, n
+		case c == '\r' || c == '\n':
+			return e, 0
+		case c == '\\' && escapes:
+			e++
+			if e == len(text) || text[e] == '\n' {
+				return e, 0
+			}
+		}
+		_, w := utf8.DecodeRuneInString(text[e:])
+		e += w
+	}
+	return e, 0
+}
+
+// bareEnd returns where the value without quotes that starts at s ends: at a
+// space, a quote or a separator. Behind maxNamed characters it ends at a sign
+// of code too, or right there when it is no value of that length.
+func bareEnd(text string, s int) int {
+	const code = "()[]{}<>$%"
+	n, limit, isCode := 0, 0, false
+	e := len(text)
+loop:
+	for i, r := range text[s:] {
+		if n == maxNamed {
+			limit = s + i
+		}
+		n++
+		switch {
+		case strings.ContainsRune("\t\n\f\r \"'#;,&", r):
+			e = s + i
+			break loop
+		case strings.ContainsRune(code, r):
+			if isCode = true; limit > 0 {
+				e = s + i
+				break loop
+			}
+		}
+		if limit > 0 && isCode {
+			e = limit
+			break
+		}
+	}
+	if limit > 0 && !opaque(text[s:e]) {
+		return limit
+	}
+	return e
+}
+
+// long reports whether v is longer than what its key's name vouches for.
+func long(v string) bool {
+	return len(v) > maxNamed && utf8.RuneCountInString(v[:min(len(v), utf8.UTFMax*maxNamed+1)]) > maxNamed
+}
+
+// longText reports whether v is that long and code or text.
+func longText(v string) bool { return long(v) && !opaque(v) }
+
+// opaque reports whether v is that long and one value, a key or a token.
+func opaque(v string) bool { return long(v) && opaquePieces(v) }

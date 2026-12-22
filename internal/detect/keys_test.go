@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -143,6 +144,29 @@ func TestCutKeyIsHidden(t *testing.T) {
 				}
 				if !strings.HasSuffix(res.Text, after+"\n") {
 					t.Errorf("%s, %s: the code after the key is gone: %q", k.label, name, res.Text)
+				}
+			}
+		}
+	}
+}
+
+// Some JSON encoders escape a slash. One line of a key in 64 begins with one:
+// in text that is no JSON document the last, short line stayed in clear then.
+func TestKeyLineBeginsWithAnEscapedSlash(t *testing.T) {
+	for _, label := range []string{"PRIVATE KEY", "PUBLIC KEY", "CERTIFICATE"} {
+		for i := range 3 {
+			for _, last := range []int{64, 23} {
+				l := certLines(keyBytes("slash", 144))[:3]
+				l[i] = "/" + l[i][1:]
+				l[2] = l[2][:last]
+				const after = `const root = '\/srv\/www'; const web = "\/";` + "\n"
+				text := "key := '" + testkit.PEM("BEGIN "+label) + `\n` + strings.ReplaceAll(strings.Join(l, `\n`), "/", `\/`) + "'\n" + after
+				res, _ := redactFresh(t, Config{}, text, ProfileDefault)
+				for _, s := range l {
+					testkit.AssertNoLeak(t, res.Text, label+", line "+strconv.Itoa(i)+", "+strconv.Itoa(last)+" characters in the last", s[1:])
+				}
+				if !strings.HasSuffix(res.Text, after) {
+					t.Errorf("%s, line %d: what follows is hidden: %q", label, i, res.Text)
 				}
 			}
 		}

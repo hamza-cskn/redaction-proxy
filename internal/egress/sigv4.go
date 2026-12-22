@@ -734,7 +734,7 @@ func (h *handler) learnKeyPairs(text string) {
 	}
 	known := func(v string) (string, bool) {
 		for _, hit := range h.e.cfg.Engine.KnownHits(v) {
-			if hit.Start == 0 && hit.End == len(v) {
+			if hit.Start == 0 && hit.End == len(v) && !hit.Large {
 				return hit.ID, true
 			}
 		}

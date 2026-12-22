@@ -119,11 +119,12 @@ before a push. A remote command has ten minutes.
   large for the store ([opencode.md](opencode.md), The faces), and a file
   copied or renamed in the sandbox has the cut only. A push that adds one is
   refused. Rename such a file with `git mv`, not with `mv`.
-- **A large value shows in git's output.** One over 8 KiB isn't in the store:
-  it is hidden only where its file says that it is a secret, such as a `.env`
-  file, or a JSON document under a secret's name. `log -p`, `show`, `diff` and
-  `blame` print it in clear, and after `git mv .env.prod notes.txt` the sandbox
-  sees it. Smaller values and private keys stay hidden.
+- **A large value shows in small parts.** One over 8 KiB isn't in the store,
+  sums of its pieces are ([opencode.md](opencode.md), A known value in clear):
+  `log -p`, `show`, `diff` and `blame` have a cut in its place, each line of a
+  wrapped one its own, and so has the file after `git mv .env.prod notes.txt`.
+  Less than 32 characters of it stay in clear where they stand alone: the
+  short last line of a wrapped value in a diff without the line above it.
 - **No content search by pattern.** `git grep`, `log -S`, `log -G`,
   `log --grep` and `-L` are refused: a search tells what a hidden value is.
 - **No repository or configuration overrides.** `--git-dir`, `--work-tree`,

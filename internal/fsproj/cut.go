@@ -110,9 +110,10 @@ func (e *entry) holdsHidden(real string) bool {
 
 // shows reports whether real, which the sandbox sees as proj after a change
 // of e, has the text behind a cut where it would be in clear the next time
-// the file is projected. A marker's value is found wherever it stands. This
-// text isn't in the store: what stands around it says that it is a secret,
-// and the sandbox can write that ("password" to "note" in a JSON file).
+// the file is projected. A marker's value is found wherever it stands, and so
+// is most text that is too large for the store, by its pieces. Of the rest, a
+// short cut or one that reads as text, only what stands around it says that it
+// is a secret, and the sandbox can write that.
 func (p *Projector) shows(e *entry, proj, real string) bool {
 	var hidden [][2]int
 	for i, c := range e.hidden(proj) {

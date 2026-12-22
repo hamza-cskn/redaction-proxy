@@ -366,21 +366,39 @@ func TestHelmReleaseForeignMarker(t *testing.T) {
 		t.Errorf("the cluster got %s", js)
 	}
 
-	// A marker in a base64 run too long to be read, or under more base64 than is read, can't be put
-	// back: such a release isn't written. Nor is one whose base64 goes deeper than can be checked.
-	n := up.count()
 	b64 := func(s string, n int) string {
 		for ; n > 0; n-- {
 			s = base64.StdEncoding.EncodeToString([]byte(s))
 		}
 		return s
 	}
+	long := func(s string) string {
+		return b64(strings.Repeat("some text ", 6000)+"token: "+s+" and more", 1)
+	}
+	blobs := func(blob string) string {
+		return helmProtobuf(packRelease(t, map[string]any{"name": "web", "config": map[string]any{"blob": blob}}))
+	}
+	// A base64 run is read whatever its length.
+	body = blobs(long(mk))
+	if resp, reply := post(); resp.StatusCode != 200 {
+		t.Fatalf("a long run: %d %s", resp.StatusCode, reply)
+	}
+	got, _ = sentRelease(t, up)
+	if cfg, _ := got["config"].(map[string]any); cfg["blob"] != long(token) {
+		t.Error("the cluster didn't get the value in a long run")
+	}
+
+	// A marker that isn't approved for this cluster, in a run of any length, or one under more base64
+	// than is read, can't be put back: such a release isn't written. Nor is one whose base64 goes
+	// deeper than can be checked.
+	n := up.count()
+	_, other := bindToken(t, w, "third.test", 96)
 	for name, blob := range map[string]string{
-		"long run":     b64(strings.Repeat("some text ", 6000)+"token: "+mk+" and more", 1),
-		"three levels": b64("token: "+mk+" and more", 3),
-		"too deep":     b64("nothing here but text, and enough of it to be a run", 9),
+		"another one, in a long run": long(other),
+		"three levels":               b64("token: "+mk+" and more", 3),
+		"too deep":                   b64("nothing here but text, and enough of it to be a run", 9),
 	} {
-		body = helmProtobuf(packRelease(t, map[string]any{"name": "web", "config": map[string]any{"blob": blob}}))
+		body = blobs(blob)
 		if resp, reply := post(); resp.StatusCode != http.StatusForbidden || up.count() != n {
 			t.Errorf("%s: %d %s", name, resp.StatusCode, reply)
 		}

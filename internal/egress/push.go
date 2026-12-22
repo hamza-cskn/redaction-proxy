@@ -75,7 +75,7 @@ func (h *handler) checkObject(text string) *blocked {
 		}
 	}
 	for _, hit := range h.e.cfg.Engine.KnownHits(text) {
-		e, ok := h.e.cfg.Store.Lookup(hit.ID)
+		e, ok := h.e.cfg.Store.Facts(hit.ID)
 		if !ok {
 			continue
 		}

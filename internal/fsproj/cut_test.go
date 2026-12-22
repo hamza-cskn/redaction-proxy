@@ -3,6 +3,7 @@ package fsproj
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -587,18 +588,28 @@ func TestCutStaysHidden(t *testing.T) {
 	}
 	block := strings.TrimSpace(b.String())
 	js := "{\n  \"a\": 1,\n  \"password\": \"" + val + "\",\n  \"b\": 2\n}\n"
+	// Text that reads as such is known by its name only, not by its pieces.
+	words := strings.Repeat("The quick brown fox jumps over the lazy dog and keeps running. ", 150)
+	text := strings.Replace(js, val, words, 1)
 	yaml := "a: 1\ndata: |\n    " + block + "\nb: 2\n"
 	for name, tc := range map[string]struct {
 		file, real string
 		edit       func(*testing.T, string) string
 		taken      bool
 	}{
-		"a name that is no secret's": {"f.json", js, func(t *testing.T, s string) string { return swap(t, s, "password", "note") }, false},
+		"a name that is no secret's": {"f.json", js, func(t *testing.T, s string) string { return swap(t, s, "password", "note") }, true},
 		"a second one, under such a name": {"f.json", js, func(t *testing.T, s string) string {
-			return swap(t, s, "\"b\": 2", "\"note\": \""+detect.CutPattern.FindString(s)+"\"")
-		}, false},
-		"no JSON any more":                    {"f.json", js, func(t *testing.T, s string) string { return swap(t, s, "2\n}", "2\n") }, false},
+			c := detect.CutPattern.FindString(s)
+			if c == "" { // the real file, with the text
+				c = val
+			}
+			return swap(t, s, "\"b\": 2", "\"note\": \""+c+"\"")
+		}, true},
+		"no JSON any more":                    {"f.json", js, func(t *testing.T, s string) string { return swap(t, s, "2\n}", "2\n") }, true},
 		"the first line in the block no more": {"f.yaml", yaml, func(t *testing.T, s string) string { return swap(t, s, "    __", "    x.y __") }, false},
+		"text, under a name that is none":     {"f.json", text, func(t *testing.T, s string) string { return swap(t, s, "password", "note") }, false},
+		"text, in no JSON any more":           {"f.json", text, func(t *testing.T, s string) string { return swap(t, s, "\"password\": \"", "") }, false},
+		"text, under another secret's name":   {"f.json", text, func(t *testing.T, s string) string { return swap(t, s, "password", "db_password") }, true},
 		"another secret's name":               {"f.json", js, func(t *testing.T, s string) string { return swap(t, s, "password", "db_password") }, true},
 		"another member":                      {"f.json", js, func(t *testing.T, s string) string { return swap(t, s, "\"b\": 2", "\"b\": 3") }, true},
 		"a line above the block":              {"f.yaml", yaml, func(t *testing.T, s string) string { return swap(t, s, "data: |", "info: |") }, true},
@@ -609,7 +620,7 @@ func TestCutStaysHidden(t *testing.T) {
 			seen := r.readProj(tc.file)
 			hidden := func(when string) {
 				t.Helper()
-				testkit.AssertNoLeak(t, r.readProj(tc.file), when, val[100:140], val[8000:8040], block[10:50], block[9000:9040])
+				testkit.AssertNoLeak(t, r.readProj(tc.file), when, val[100:140], val[8000:8040], block[10:50], block[9000:9040], words[100:140])
 			}
 			hidden("the projection")
 			r.sandboxWrite(tc.file, tc.edit(t, seen))
@@ -822,5 +833,75 @@ func TestUserSavesMeanwhile(t *testing.T) {
 	r.sync()
 	if got := r.readReal("gone.py"); got != saved || r.readProj("gone.py") != saved {
 		t.Errorf("gone.py: %q, not what the user saved", got)
+	}
+}
+
+// A large value in clear in what the sandbox writes is told of once for a
+// file, however many lines hold a part of it, and stays: as a cut its text
+// would be lost, and no marker gives it back. The next session sees it cut.
+func TestLargeValueTheSandboxWrites(t *testing.T) {
+	v, made := testkit.Entropy(9000, 61), testkit.Entropy(9000, 62)
+	key := bigKey(9000, 63)
+	r := newRig(t, false, map[string]string{".env.prod": "APP_BLOB=" + v + "\n", "key.pem": key + "\n", "a.txt": "one\n"})
+	told := func(when string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, e := range r.events(alarm.Alarm) {
+			got = append(got, fmt.Sprintf("%s: %s, %d", e.Path, e.Kind, e.Count))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: alarms %q, want %q", when, got, want)
+		}
+	}
+	quoted := "> " + strings.ReplaceAll(key, "\n", "\n> ") + "\n"
+	a := "one\nsee " + v + "\nand " + v + "\n" + quoted
+	r.sandboxWrite("a.txt", a)
+	if got := r.readReal("a.txt"); got != a {
+		t.Errorf("the real file has %d bytes, want %d: %.200q", len(got), len(a), got)
+	}
+	want := slices.Repeat([]string{"a.txt: known value written to a file, 1"}, 2) // the value, the key
+	told("a copy of the file's", want...)
+	// One the sandbox made is known when it is seen elsewhere, in the output
+	// of a command, say: then the projection shows it no more.
+	r.sandboxWrite("made.txt", "see "+made+"\nand "+made+"\n")
+	told("one it made", want...)
+	if _, err := r.p.cfg.Engine.Redact(`{"password": "`+made+`"}`, detect.ProfileDefault, store.Origin{Source: store.SourceSandbox}); err != nil {
+		t.Fatal(err)
+	}
+	r.sync()
+	told("one it made, known now", append(want, "made.txt: a value the sandbox wrote became known, 1")...)
+	testkit.AssertNoLeak(t, r.readProj("made.txt"), "the projection", made)
+	if got := r.readReal("made.txt"); strings.Count(got, made) != 2 {
+		t.Errorf("the sandbox's own value is gone: %.200q", got)
+	}
+	r.relaunch(nil)
+	testkit.AssertNoLeak(t, r.readProj("made.txt")+r.readProj("a.txt"), "the next session's projection", made, v, key[2000:2060])
+}
+
+// A large value the user says is no secret is in the projection from the next
+// change on, and the sandbox can change it as any text.
+func TestLargeValueLifted(t *testing.T) {
+	v, w := testkit.Entropy(9000, 64), testkit.Entropy(9000, 65)
+	env, notes := "LOGO="+v+"\nBLOB="+w+"\n", "the logo is "+v+"\n"
+	r := newRig(t, false, map[string]string{".env.prod": env, "notes.txt": notes})
+	testkit.AssertNoLeak(t, r.readProj(".env.prod")+r.readProj("notes.txt"), "the projection", v, w)
+	if err := r.st.Exempt(r.st.ID(v)); err != nil {
+		t.Fatal(err)
+	}
+	r.sync()
+	if got := r.readProj("notes.txt"); got != notes {
+		t.Errorf("notes.txt: %.200q", got)
+	}
+	got := r.readProj(".env.prod")
+	if !strings.HasPrefix(got, "LOGO="+v+"\nBLOB="+detect.CutText) {
+		t.Errorf(".env.prod: %.200q", got)
+	}
+	testkit.AssertNoLeak(t, got, ".env.prod", w)
+	r.sandboxWrite(".env.prod", strings.Replace(got, v, "none", 1))
+	if real := r.readReal(".env.prod"); real != "LOGO=none\nBLOB="+w+"\n" {
+		t.Errorf("the real .env.prod: %.200q", real)
+	}
+	if ev := append(r.events(alarm.Alarm), r.events(alarm.Notice)...); len(ev) != 0 {
+		t.Errorf("events: %+v", ev)
 	}
 }

@@ -62,8 +62,7 @@ type B64Run struct {
 	Decoded    []byte
 }
 
-// B64Runs returns the runs of standard base64 in text that decode, within
-// the bounds detection decodes in: no run longer than 64 KiB, and a long
+// B64Runs returns the runs of standard base64 in text that decode, a long
 // one only if its start decodes to text.
 func B64Runs(text string) []B64Run {
 	var out []B64Run
@@ -211,7 +210,7 @@ func (e *Engine) knownRun(run string) bool {
 			return true
 		}
 	}
-	return false
+	return len(e.knownValues().large.find(run, false)) > 0
 }
 
 // wholeValue reports whether text[s:e], a base64 run, is a value of its own,

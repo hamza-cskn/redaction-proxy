@@ -176,6 +176,8 @@ func TestBehaviorTokJWT(t *testing.T) {
 
 	longJWT := testkit.JWT(hdr, `{"sub":"1","data":"`+testkit.Entropy(12000, 22)+`"}`, sig)
 	bigHeader := testkit.JWT(`{"alg":"RS256","x5c":["`+testkit.Entropy(6000, 23)+`"]}`, pay, sig)
+	bigJWE := testkit.JWT(`{"alg":"RSA-OAEP","enc":"A256GCM","x5c":["`+testkit.Entropy(6000, 24)+`"]}`, testkit.Entropy(256, 25), testkit.Entropy(16, 26)) +
+		"." + testkit.Entropy(300, 27) + "." + testkit.Entropy(22, 28)
 	half := len(p) / 2
 	mid := len(h) + 1 + half // inside the payload
 	inSig := len(h) + 1 + len(p) + 1 + 20
@@ -199,8 +201,10 @@ func TestBehaviorTokJWT(t *testing.T) {
 		// Debatable: without "alg" it is not a JWS (RFC 7515), but two base64url
 		// JSON objects and a signature are still someone's token.
 		tokRedact("header without alg", noAlg, noAlg, marker.JWT),
-		// A header with an x5c certificate chain is larger than the header limit.
+		// With a certificate chain in it a header has several kilobytes. In a
+		// JWE it was none from 4 kB on.
 		tokRedact("header of 8 kB (x5c chain)", bigHeader, bigHeader, marker.JWT),
+		tokRedact("header of 8 kB in five parts (JWE)", bigJWE, bigJWE, marker.JWT),
 		tokRedact("standard base64 in the signature", stdSig, stdSig, marker.JWT).gapped(testkit.Leak),
 		tokRedact("standard base64 in header and payload", stdBody, stdBody, marker.JWT).gapped(testkit.Leak),
 		// Header and payload alone carry the claims, and are what is left of
@@ -546,6 +550,7 @@ func TestBehaviorTokMangled(t *testing.T) {
 	teams := "https://acme.webhook.office.com/webhookb2/" + guid + "@3f2504e0-4f89-41d3-9a0c-0305e82c3301/IncomingWebhook/" + teamsKey
 	discordKey := testkit.Entropy(68, 208)
 	discord := "https://discord.com/api/webhooks/123456789012345678/" + discordKey
+	fly, fly2 := "fm2_"+testkit.Entropy(432, 209), "fm2_"+testkit.Entropy(281, 210)
 	tokRun(t, []tokCase{
 		// Debatable: a token in the wrong case isn't usable as it stands, but
 		// only one bit per letter is missing.
@@ -568,6 +573,11 @@ func TestBehaviorTokMangled(t *testing.T) {
 		tokRedact("slack webhook URL with a slash after it", "see "+hook+"/ for alerts", hookKey, marker.Token).keeping("https://hooks.slack.com/services/"),
 		tokRedact("teams webhook URL", "notify "+teams+" now", teamsKey, marker.Token).keeping("https://acme.webhook.office.com/webhookb2/", " now"),
 		tokRedact("discord webhook URL", `hook = "`+discord+`"`, discordKey, marker.Token).keeping("https://discord.com/api/webhooks/123456789012345678/"),
+		// A Fly.io token is two with a comma between, as gitleaks/gitleaks has
+		// one in a comment. The rule takes no comma for the end of a token.
+		tokRedact("the first of two Fly.io tokens", "# FLY_API_TOKEN: FlyV1 "+fly+","+fly2, fly, "").gapped(testkit.Leak),
+		tokRedact("the last of two Fly.io tokens", "# FLY_API_TOKEN: FlyV1 "+fly+","+fly2, fly2, ""),
+		tokRedact("two Fly.io tokens in quotes", `FLY_API_TOKEN="FlyV1 `+fly+","+fly2+`"`, fly+","+fly2, ""),
 	})
 }
 

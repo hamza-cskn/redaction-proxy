@@ -119,12 +119,13 @@ func TestRedactEncodedPEM(t *testing.T) {
 	}
 }
 
-// B64Runs decodes within detection's bounds: a run over 64 KiB is left
-// alone, so a large blob in a scrubbed file isn't decoded again whole.
+// B64Runs decodes what detection decodes: a run of any length, but of a long
+// one that starts as no text (an image) only the start.
 func TestB64RunsBound(t *testing.T) {
-	small := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("text ", 100)))
-	large := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("text ", 20000)))
-	if got := B64Runs("a: " + small + "\nb: " + large + "\n"); len(got) != 1 || got[0].Start != 3 || string(got[0].Decoded) != strings.Repeat("text ", 100) {
+	small, large := strings.Repeat("text ", 100), strings.Repeat("text ", 20000)
+	image := "\x89PNG\r\n\x1a\n" + large
+	got := B64Runs("a: " + encStd(small) + "\nb: " + encStd(large) + "\nc: " + encStd(image) + "\n")
+	if len(got) != 2 || got[0].Start != 3 || string(got[0].Decoded) != small || string(got[1].Decoded) != large {
 		t.Errorf("runs: %d", len(got))
 	}
 }
@@ -416,8 +417,8 @@ func TestFoldedBase64Bounded(t *testing.T) {
 			runtime.KeepAlive(eng)
 		}
 	}
-	// By any route: a value over maxStoredLen is cut, and the store gets
-	// nothing it would match again.
+	// By any route: a value over maxStoredLen is cut and no entry of the
+	// store. It is known by its pieces (large.go).
 	eng, st := newEngine(t, Config{})
 	big := testkit.Entropy(17000, 79)
 	for _, r := range []func() (Result, error){
@@ -432,8 +433,8 @@ func TestFoldedBase64Bounded(t *testing.T) {
 			t.Errorf("not cut: %.80q", res.Text)
 		}
 	}
-	if st.Version() != 0 && len(eng.KnownHits(big)) > 0 {
-		t.Errorf("a cut value is known")
+	if hits := eng.KnownHits(big); len(st.Entries()) > 0 || len(hits) != 1 || hits[0].End != len(big) {
+		t.Errorf("%d entries, known: %+v", len(st.Entries()), hits)
 	}
 }
 

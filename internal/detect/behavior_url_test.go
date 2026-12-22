@@ -218,10 +218,10 @@ func TestBehaviorURLPasswordCharacters(t *testing.T) {
 		urlRedact("password that is a provider token", "https://alice:"+testkit.GitHub(4111)+"@github.com/org/repo.git", testkit.GitHub(4111)).keeps("https://alice:", "@github.com/org/repo.git"),
 		urlRedact("password of 300 characters", urlDSN(long(300)), long(300)).span(long(300), marker.Password),
 		urlRedact("password of 500 characters", urlDSN(long(500)), long(500)).span(long(500), marker.Password),
-		// Beyond the 512-byte userinfo limit the URL scanner gives up.
-		urlRedact("password of 600 characters", urlDSN(long(600)), long(600)).leak(),
-		urlRedact("password of 5000 characters", urlDSN(long(5000)), long(5000)).leak(),
-		urlRedact("user name of 600 characters", "postgres://"+strings.Repeat("u", 600)+":"+urlPw+"@"+urlHost+"/app", urlPw).leak(),
+		// With more than 512 bytes before the "@" the URL scanner gave up.
+		urlRedact("password of 600 characters", urlDSN(long(600)), long(600)).span(long(600), marker.Password),
+		urlRedact("password of 5000 characters", urlDSN(long(5000)), long(5000)).span(long(5000), marker.Password),
+		urlRedact("user name of 600 characters", "postgres://"+strings.Repeat("u", 600)+":"+urlPw+"@"+urlHost+"/app", urlPw).span(urlPw, marker.Password),
 		// Once found, the same value is redacted wherever else it stands.
 		urlRedact("the same password again outside the URL", urlDSN(urlPw)+"\nretry with "+urlPw+" failed", urlPw),
 	)

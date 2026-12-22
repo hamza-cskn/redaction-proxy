@@ -556,8 +556,8 @@ func (h *handler) helmPutBackRelease(raw []byte) ([]byte, *blocked) {
 	if err != nil {
 		return raw, nil
 	}
-	// What is left would be written to the cluster as a marker: one in a
-	// base64 run too long to read, or under more base64 than is read.
+	// What is left would be written to the cluster as a marker: one under
+	// more base64 than is read.
 	left := false
 	eachString(out, func(s string) string {
 		left = left || b64MarkerLeft(s, helmScanDepth)

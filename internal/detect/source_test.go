@@ -331,6 +331,40 @@ func TestLongSecretAfterAPrompt(t *testing.T) {
 	}
 }
 
+// A secret of any length is one in a source file too: as a marker, or cut when
+// it is too large for the store. Code of that length behind a prompt, up to
+// the next quote, is none.
+func TestLongSecretInSource(t *testing.T) {
+	for _, n := range []int{700, 9000, 70000} {
+		v := testkit.Entropy(n, uint64(9400+n))
+		code := strings.Repeat("a.token||b.credentials,{withCredentials:!0,auth:n(7)},", n/50)
+		for _, c := range []struct{ name, text string }{
+			{"a.go", "var apiToken = \"VALUE\"\nvar x = 1\n"},
+			{"a.go", "// token: VALUE\nvar x = 1\n"},
+			{"a.py", "API_TOKEN = 'VALUE'\nx = 1\n"},
+			{"a.ts", "const apiToken = `VALUE`;\n"},
+			{"a.js", "f(\"Enter password: \",{password:\"VALUE\"})\n"},
+			{"a.js", "f(\"Enter password: \",g(\"x\"),{password:\"VALUE\"})\n"},
+			{"a.js", "f(\"Enter password: \"," + code + "{password:\"VALUE\"})\n"},
+		} {
+			e, _ := newEngine(t, Config{})
+			res, err := e.RedactFile(c.name, strings.Replace(c.text, "VALUE", v, 1), ProfileDefault, fromFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, after, _ := strings.Cut(c.text, "VALUE")
+			if _, left := testkit.FindLeak(res.Text, v); left || !strings.HasPrefix(res.Text, before) || !strings.HasSuffix(res.Text, after) {
+				t.Errorf("%s, %d characters: %.80q … (%d bytes)", c.name, n, res.Text, len(res.Text))
+			}
+		}
+		e, _ := newEngine(t, Config{})
+		text := "f(\"Enter password: \"," + code + "g(\"x\"))\n"
+		if res, err := e.RedactFile("a.js", text, ProfileDefault, fromFile); err != nil || res.Text != text {
+			t.Errorf("%d characters of code: %.120q %v", n, res.Text, err)
+		}
+	}
+}
+
 // What is replaced in a string leaves the code around it as it was.
 func TestSecretInSourceKeepsTheCode(t *testing.T) {
 	for _, c := range []struct{ name, text, want string }{

@@ -24,6 +24,8 @@ type rule struct {
 	// weak reports whether text[s:e], what a match at i takes for a
 	// password, is a word of the text's more often than not (Finding.weak).
 	weak func(text string, i, s, e int) bool
+	// find stands in for re: it returns the matches that start in text[from:to].
+	find func(text string, from, to int) [][]int
 	// match replaces group, typ and check for rules that need the whole match.
 	match func(text string, m []int) (s, e int, t marker.Type, ok bool)
 }
@@ -35,7 +37,7 @@ func (r *rule) apply(text, lower string, p Profile, src *source, out []Finding) 
 	if len(r.keywords) > 0 && !containsAny(lower, r.keywords) {
 		return out
 	}
-	ms := r.re.FindAllStringSubmatchIndex(text, -1)
+	ms := r.matches(text)
 	searched := 0
 	for n := 0; n < len(ms); n++ {
 		m := ms[n]
@@ -44,7 +46,7 @@ func (r *rule) apply(text, lower string, p Profile, src *source, out []Finding) 
 			// a literal, and what the match ran over is code, maybe with
 			// another assignment in it.
 			if s := max(m[4], m[6]); s >= 0 && !src.inLiteral(s) {
-				ms = slices.Insert(ms, n+1, r.within(text, max(s, searched), m[1])...)
+				ms = slices.Insert(ms, n+1, r.find(text, max(s, searched), m[1])...)
 				searched = max(searched, m[1])
 				continue
 			}
@@ -71,6 +73,14 @@ func (r *rule) apply(text, lower string, p Profile, src *source, out []Finding) 
 	return out
 }
 
+// matches returns the matches of r in text, each the offsets of its groups.
+func (r *rule) matches(text string) [][]int {
+	if r.find != nil {
+		return r.find(text, 0, len(text))
+	}
+	return r.re.FindAllStringSubmatchIndex(text, -1)
+}
+
 // sentenceRE is what stands on a line before a directive of redis.conf that
 // the text only speaks of: a word ("with the requirepass option"), the end
 // of a sentence, the beginning of a comment in C.
@@ -86,25 +96,6 @@ func inSentence(text string, i, s, e int) bool {
 }
 
 var writers = words("set echo printf print")
-
-// within returns the matches of r that start in text[from:to].
-func (r *rule) within(text string, from, to int) [][]int {
-	var ms [][]int
-	for from < to {
-		m := r.re.FindStringSubmatchIndex(text[from:min(to+maxAssigned, len(text))])
-		if m == nil || from+m[0] >= to {
-			break
-		}
-		for i := range m {
-			if m[i] >= 0 {
-				m[i] += from
-			}
-		}
-		ms = append(ms, m)
-		from = m[1]
-	}
-	return ms
-}
 
 func containsAny(s string, subs []string) bool {
 	for _, x := range subs {
@@ -196,7 +187,7 @@ func builtinRules() []rule {
 			re: re(`\bsshpass\b[^\n|;&]*?\s-p\s*(\S+)`)},
 		{name: "assignment", prio: 60, match: matchAssignment, weak: spokenOf,
 			keywords: []string{"pass", "pwd", "secret", "token", "key", "credential", "auth", "session", "device"},
-			re:       assignRE},
+			find:     assignments},
 		{name: "xml-element", prio: 60, match: matchXMLElement, keywords: []string{"</"},
 			re: xmlElementRE},
 
@@ -258,12 +249,6 @@ func hostnameRules(declared []string) []rule {
 	return rs
 }
 
-// assignRE finds key/value pairs whose key ends in a secret-like word.
-// Group 1 is the key; groups 2, 3 and 4 hold a double-quoted, single-quoted
-// or bare value. An escaped quote does not end a quoted value, unless no
-// other quote follows: then the "\" is the value's own (YAML's 'abc\').
-var assignRE = re(`(?i)([A-Za-z0-9_.\-]*` + secretKeyWord + `)["']?[ \t]*(?:=>|:=|=|:)[ \t]*(?:"((?:[^"\\\r\n]|\\.){1,512}|[^"\r\n]{1,512})"|'((?:[^'\\\r\n]|\\.){1,512}|[^'\r\n]{1,512})'|([^\s"'#;,&]{1,512}))`)
-
 // spokenOf reports whether the text names v = text[s:e] and sets nothing: a
 // colon follows it (password: pbkdf2: option 'variant' must be one of …), or
 // Markdown's quotes for code are around it (Pass: `aria-pressed` buttons). A
@@ -276,18 +261,14 @@ func spokenOf(text string, _, s, e int) bool {
 	return strings.HasPrefix(text[e:], ":") || strings.HasSuffix(text[:s], "`")
 }
 
-// maxAssigned is longer than the longest value of assignRE with a key: 512
-// characters of up to four bytes, each with a backslash maybe.
-const maxAssigned = 4096
-
 // secretKeyWord is the secret-like word a key name ends in.
-const secretKeyWord = `(?:password|passwd|passphrase|pwd|pass|secret|token|apikey|api_key|api-key|key|key_base|key-base|keybase|credentials?|auth|sessionid|session_id|session-id|device_code|device-code|devicecode)`
+var secretKeyWord = `(?:` + strings.Join(secretKeyWords, "|") + `)`
 
 // xmlElementRE finds an XML element whose name ends in a secret-like word
 // and whose content is text, maybe in a CDATA section: Maven's settings.xml
 // (<password>…</password>), Tomcat and .NET configs. Group 1 is the name,
 // group 2 the text, group 3 the name in the closing tag.
-var xmlElementRE = re(`(?i)<([A-Za-z0-9_.:\-]*` + secretKeyWord + `)(?:\s[^<>]*)?>\s*(?:<!\[CDATA\[)?([^<>\r\n]{1,512}?)(?:\]\]>)?\s*</([A-Za-z0-9_.:\-]+)\s*>`)
+var xmlElementRE = re(`(?i)<([A-Za-z0-9_.:\-]*` + secretKeyWord + `)(?:\s[^<>]*)?>\s*(?:<!\[CDATA\[)?([^<>\r\n]+?)(?:\]\]>)?\s*</([A-Za-z0-9_.:\-]+)\s*>`)
 
 func matchXMLElement(text string, m []int) (int, int, marker.Type, bool) {
 	name := text[m[2]:m[3]]
@@ -302,7 +283,7 @@ func matchXMLElement(text string, m []int) (int, int, marker.Type, bool) {
 		e--
 	}
 	t, ok := keyType(name)
-	if !ok || !keyedValueOK(name, unmasked(text[s:e]), true, t) {
+	if !ok || longText(text[s:e]) || !keyedValueOK(name, unmasked(text[s:e]), true, t) {
 		return 0, 0, "", false
 	}
 	return s, e, t, true
@@ -548,7 +529,7 @@ func plausibleValue(v string, quoted bool, t marker.Type) bool {
 	}
 	lv := strings.ToLower(v)
 	for _, w := range []string{"password", "passwd", "secret", "token", "apikey", "api_key", "api-key"} {
-		if strings.Contains(lv, w) {
+		if strings.Contains(lv, w) && !opaque(v) { // in a long random value it is there by chance
 			return false
 		}
 	}
@@ -561,7 +542,7 @@ func plausibleValue(v string, quoted bool, t marker.Type) bool {
 		// Keys, tokens and secrets are random: entropy, but only together
 		// with the key-name context (D-41). A class's name with its
 		// namespace is none ("JWTAuth": "Tymon\JWTAuth\Facades\JWTAuth").
-		if isPathLike(v) || len(v) < 8 || entropy(v) < 3.0 || namespacedRE.MatchString(v) {
+		if isPathLike(v) && !opaque(v) || len(v) < 8 || entropy(v) < 3.0 || namespacedRE.MatchString(v) {
 			return false
 		}
 	}

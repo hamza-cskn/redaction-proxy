@@ -30,6 +30,8 @@ var (
 	templateRE    = regexp.MustCompile(`^(?:[$#]\{|[$\\]\(|%\(|\{)`)
 )
 
+// maxUserinfo is how much of an address is read around what is judged in it.
+// A password in one has no longest length.
 const maxUserinfo = 512
 
 func isHSpace(c byte) bool { return c == ' ' || c == '\t' }
@@ -185,15 +187,12 @@ func portTemplate(v string) string {
 	return ""
 }
 
-func readPortOrPassword(text string, start, authStart int) (end, next int, ok bool) {
+func readPortOrPassword(text string, start int) (end, next int) {
 	end = start + len(portTemplate(text[start:]))
 	for end < len(text) && !isHSpace(text[end]) && !isAuthorityEnd(text[end]) {
-		if end-authStart >= maxUserinfo {
-			return 0, 0, false
-		}
 		end++
 	}
-	return end, skipHSpace(text, end), true
+	return end, skipHSpace(text, end)
 }
 
 func passwordSpan(text string, mStart, mEnd int, sep string) (int, int, bool) {
@@ -205,8 +204,8 @@ func passwordSpan(text string, mStart, mEnd int, sep string) (int, int, bool) {
 	if placeholderRE.MatchString(text[start:]) || endsAfterNumericPort(text, mStart, a, start) {
 		return 0, 0, false
 	}
-	end, next, ok := readPortOrPassword(text, start, a.start)
-	if !ok || byteAt(text, next) != '@' || start == end || next-a.start > maxUserinfo || !a.doubleSlash {
+	end, next := readPortOrPassword(text, start)
+	if byteAt(text, next) != '@' || start == end || !a.doubleSlash || longText(text[start:end]) {
 		return 0, 0, false
 	}
 	hostStart := skipHSpace(text, next+1)

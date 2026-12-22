@@ -66,7 +66,8 @@ type knownSet struct {
 	docs    []store.Entry // the JSON documents among entries matched in pieces
 	more    *knownSet     // the values learned after version built; nil: none
 	built   uint64
-	spent   int // states of every more since built
+	spent   int     // states of every more since built
+	large   *larges // the values that are no entries (large.go); nil: none
 }
 
 // knownValues returns the matcher for the store's current contents,
@@ -76,11 +77,21 @@ func (e *Engine) knownValues() *knownSet {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.known == nil || e.known.version != v {
+		var l *larges
+		n, from := 0, uint64(0)
+		if e.known != nil && e.known.large != nil {
+			l, n, from = e.known.large, len(e.known.large.vals), e.known.version
+		}
 		k := e.known.grow(e.store)
 		if k == nil {
 			k = buildKnown(e.store.Entries(), v)
 			k.built = v
 		}
+		vals, ok := e.store.Larges(n, from)
+		if !ok {
+			l = nil // one is no secret any more
+		}
+		k.large = l.with(e.sums, vals)
 		e.known = k
 	}
 	return e.known
@@ -730,6 +741,16 @@ type KnownHit struct {
 	Start, End int // in the scanned text; unset for streams
 	ID         string
 	Type       marker.Type
+	Large      bool // a part of a large value: ID is no entry's (store.Facts)
+}
+
+// Sent says, for an alarm, what went on in place of a value that MaskKnown
+// replaced.
+func (h KnownHit) Sent() string {
+	if h.Large {
+		return "sent as a cut: it is too large for a marker"
+	}
+	return "sent as its marker"
 }
 
 // KnownHits returns every known value in text, in any of its forms (D-79):
@@ -737,7 +758,7 @@ type KnownHit struct {
 func (e *Engine) KnownHits(text string) []KnownHit {
 	k := e.knownValues()
 	if k.empty() {
-		return nil
+		return k.largeHits(text, nil)
 	}
 	var out []KnownHit
 	k.each(text, func(en *store.Entry, p knownPat, end int) {
@@ -758,13 +779,20 @@ func (e *Engine) KnownHits(text string) []KnownHit {
 		}
 		merged = append(merged, h)
 	}
-	return merged
+	return k.largeHits(text, merged)
 }
 
 // MaskKnown replaces every known value in text, in any of its forms, with
 // its marker, and returns what it replaced. Markers already in text are
-// left alone: a marker never counts as the value it stands for.
-func (e *Engine) MaskKnown(text string) (string, []KnownHit) {
+// left alone: a marker never counts as the value it stands for. A part of a
+// large value is cut.
+func (e *Engine) MaskKnown(text string) (string, []KnownHit) { return e.maskKnown(text, true) }
+
+// MarkKnown is MaskKnown for text that goes to the real disk. A part of a
+// large value stays as it is, and is returned: no marker gives it back.
+func (e *Engine) MarkKnown(text string) (string, []KnownHit) { return e.maskKnown(text, false) }
+
+func (e *Engine) maskKnown(text string, cut bool) (string, []KnownHit) {
 	if text == "" {
 		return text, nil
 	}
@@ -787,7 +815,14 @@ func (e *Engine) MaskKnown(text string) (string, []KnownHit) {
 			continue // overlaps the one replaced before
 		}
 		b.WriteString(text[last:h.Start])
-		b.WriteString(marker.Format(h.Type, h.ID))
+		switch real := text[h.Start:h.End]; {
+		case !h.Large:
+			b.WriteString(marker.Format(h.Type, h.ID))
+		case cut:
+			b.WriteString(e.cutOf(real))
+		default:
+			b.WriteString(real)
+		}
 		last = h.End
 		done = append(done, h)
 	}
@@ -806,6 +841,8 @@ type KnownScanner struct {
 	// that ended at the latest one, to be decided by the next (or by End).
 	last [8]byte
 	wait *store.Entry
+
+	large largeScan
 }
 
 // NewKnownScanner returns a scanner over the values known now.
@@ -827,6 +864,11 @@ func hit(en *store.Entry) *KnownHit { return &KnownHit{ID: en.ID, Type: en.Type}
 // that ended the bytes before it and is a token only now that p's first
 // byte follows.
 func (s *KnownScanner) Write(p []byte) *KnownHit {
+	if s.k.large != nil {
+		if hit := s.large.write(s.k.large, p); hit != nil {
+			return hit
+		}
+	}
 	if s.k.empty() {
 		s.n += int64(len(p))
 		return nil
@@ -868,10 +910,11 @@ func (s *KnownScanner) End() *KnownHit {
 // Safe returns how many of the bytes scanned so far can be passed on: all
 // but those that could still be the start of a known value.
 func (s *KnownScanner) Safe() int64 {
+	held := int32(s.large.held())
 	if s.k.empty() {
-		return s.n
+		return s.n - int64(held)
 	}
-	held := s.k.ac.depth[s.at[0]]
+	held = max(held, s.k.ac.depth[s.at[0]])
 	if s.k.more != nil {
 		held = max(held, s.k.more.ac.depth[s.at[1]])
 	}

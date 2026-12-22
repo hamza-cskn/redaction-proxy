@@ -27,7 +27,12 @@ type Later struct {
 // Later returns a search for the values known now.
 func (e *Engine) Later() *Later {
 	k := e.knownValues()
-	l := &Later{Version: k.version, e: &Engine{store: e.store, paranoid: e.paranoid, known: k, later: new(uint64)}}
+	l := &Later{Version: k.version, e: &Engine{store: e.store, sums: e.sums, paranoid: e.paranoid, known: k, later: new(uint64)}}
+	if k.large != nil {
+		for i := range k.large.vals {
+			l.last = max(l.last, k.large.vals[i].Learned)
+		}
+	}
 	for ; k != nil; k = k.more {
 		for i := range k.entries {
 			if k.entries[i].Learned > l.last && matched(k.entries[i]) {
@@ -93,9 +98,15 @@ func (e *Engine) scanLater(text string, p Profile, depth int) []Finding {
 	return out
 }
 
-// findLater returns where a value learned after *e.later stands in text.
+// findLater returns where a value learned after *e.later stands in text, or a
+// part of a large one.
 func (e *Engine) findLater(text string) []Finding {
 	var out []Finding
+	for _, h := range e.known.large.find(text, true) {
+		if v := &e.known.large.vals[h.val]; v.Learned > *e.later {
+			out = append(out, Finding{Start: h.s, End: h.e, Type: v.Type, Rule: ruleLarge})
+		}
+	}
 	e.known.each(text, func(en *store.Entry, p knownPat, end int) {
 		if en.Learned > *e.later {
 			out = append(out, Finding{Start: end - p.n, End: end, Type: en.Type, Rule: "known-value", prio: 95})
