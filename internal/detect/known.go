@@ -971,7 +971,8 @@ type KnownScanner struct {
 	// A token pattern needs the byte before it and the byte after it:
 	// last are the latest bytes scanned, and wait is the entry of a token
 	// that ended at the latest one, to be decided by the next (or by End).
-	last [8]byte
+	// What stood before a longer token is forgotten: it counts as whole.
+	last [64]byte
 	wait *store.Entry
 	// drawn is set for what the sandbox sends: an address in a drawing is
 	// none there (drawable).
@@ -1038,7 +1039,8 @@ func (s *KnownScanner) Write(p []byte) *KnownHit {
 				return hit(en)
 			}
 			// The byte before the pattern, if the stream has one.
-			if before := s.n - int64(pat.n); s.wait == nil && (before < 0 || !isWordByte(s.last[before%int64(len(s.last))])) {
+			before, size := s.n-int64(pat.n), int64(len(s.last))
+			if s.wait == nil && (before < max(0, s.n-size) || !isWordByte(s.last[before%size])) {
 				s.wait = en
 			}
 		}

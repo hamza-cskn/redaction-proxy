@@ -369,3 +369,30 @@ func TestCommonWord(t *testing.T) {
 		}
 	}
 }
+
+// A word that the sandbox put elsewhere by its marker is known as a whole word,
+// however long it is. The scanner of a stream has to know what stands before the
+// word: it looked at one of the word's own letters when there were more than
+// eight, took the word for a piece of a longer one, and let a password through in
+// a request, a streamed answer and a binary file.
+func TestLongWordInAStream(t *testing.T) {
+	for _, v := range []string{"sunshine", "marigolds", "Registration", strings.Repeat("marigold", 9)} {
+		e, st := newEngine(t, Config{})
+		if _, err := st.Register(v, marker.Password, store.Origin{Source: store.SourceFile, Unmatched: true}); err != nil {
+			t.Fatal(err)
+		}
+		en, _ := st.Find(v)
+		st.MatchEverywhere(en.ID, store.AsWord)
+		for text, want := range map[string]bool{
+			v: true, "x = '" + v + "'": true, "a longer text before the word " + v + " and behind": true, "a-" + v + "-b": true,
+			v + "s": false, "a longer text before the word_" + v: false, "x = '" + v + "2'": false,
+		} {
+			if len(v) > 64 && strings.Contains(text, "_") {
+				continue // what stands before so long a word is not known any more: it counts
+			}
+			if got := everyPath(t, e, text); got != want {
+				t.Errorf("%q: known %v", text, got)
+			}
+		}
+	}
+}
