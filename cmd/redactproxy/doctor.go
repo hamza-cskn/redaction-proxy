@@ -22,11 +22,19 @@ func doctorCmd(args []string, out io.Writer, run launch.Runner) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	abs, err := filepath.Abs(*ws)
-	if err != nil {
-		return err
+	for _, p := range []*string{ws, state} {
+		if *p != "" {
+			abs, err := filepath.Abs(*p)
+			if err != nil {
+				return err
+			}
+			*p = abs
+		}
 	}
-	cs := launch.Preflight(context.Background(), launch.Config{Workspace: abs, StateDir: *state}, launch.Deps{Run: run, Getenv: os.Getenv})
+	cfg := launch.Config{Workspace: *ws, StateDir: *state}
+	home, _ := os.UserHomeDir()
+	cs := append([]launch.Check{launch.FolderCheck(cfg, home)},
+		launch.Preflight(context.Background(), cfg, launch.Deps{Run: run, Getenv: os.Getenv})...)
 	if problems, _ := printChecks(out, cs, true); problems > 0 {
 		return fmt.Errorf("%d problem(s) to fix", problems)
 	}

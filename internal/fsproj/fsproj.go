@@ -41,6 +41,7 @@ import (
 	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/standin"
+	"redactproxy/internal/statedir"
 	"redactproxy/internal/store"
 )
 
@@ -101,6 +102,8 @@ type Projector struct {
 	// byGit is what git did for the sandbox, until a pass has taken it over
 	// (WhileGit).
 	byGit *gitsWork
+	// own are the proxy's own directories in the workspace (workspaceSet).
+	own []string
 	// Withheld lists the real paths that were not projected and why.
 	Withheld map[string]string
 }
@@ -320,9 +323,9 @@ type fileInfo struct {
 	secret  bool // an untracked secret file
 }
 
-// workspaceSet lists the real paths to project: tracked files, untracked
-// files that aren't ignored, and ignored secret files.
-func (p *Projector) workspaceSet(ctx context.Context) (map[string]fileInfo, error) {
+// listed lists the real paths workspaceSet chooses from: tracked files,
+// untracked files that aren't ignored, and ignored secret files.
+func (p *Projector) listed(ctx context.Context) (map[string]fileInfo, error) {
 	set := map[string]fileInfo{}
 	if p.cfg.Git == nil {
 		err := fs.WalkDir(p.real.FS(), ".", func(f string, d fs.DirEntry, err error) error {
@@ -883,7 +886,7 @@ func (p *Projector) syncEntry(e *entry) error {
 			return nil
 		}
 		p1 = p.unstandin(p1)
-		if bytes.Equal(p1, e.p0) && pfi.Mode().Perm()&^0o200 == e.mode&^0o200 {
+		if bytes.Equal(p1, e.p0) && hostMode(pfi.Mode().Perm(), e.mode)&^0o200 == e.mode&^0o200 {
 			e.pKey, projChanged = keyOf(pfi), false
 		}
 	}
@@ -905,6 +908,11 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 	switch {
 	case !isText(p1) && len(e.hidden(string(e.p0))) > 0:
 		return p.refused(e, p1, pfi) // no text to put a cut's text back in
+	case statedir.Mark(path.Base(e.real), p1):
+		// It would make the directory it is in one of the proxy's own.
+		p.notice("a file that reads as the proxy's own; not written", e.real)
+		e.pKey = keyOf(pfi) // not retried until it changes again
+		return nil
 	case p.isWrapper(e.real) && !published(p1):
 		// The user's own ./gradlew runs it, and no diff shows what it does.
 		p.notice("a Gradle wrapper jar that is not in the list of published ones; not written", e.real)
@@ -930,7 +938,7 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 	for l, ids := range written {
 		e.written[l] = ids
 	}
-	mode := pfi.Mode().Perm()
+	mode := hostMode(pfi.Mode().Perm(), e.mode)
 	if whole || m.real != string(e.r0) || mode != e.mode {
 		if p.newer(e) {
 			return nil // the next pass sees what both sides did
@@ -1300,9 +1308,9 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 		if p.byReal[real] != nil {
 			continue // projected under another name meanwhile
 		}
-		if p.inGit(real) {
+		if p.barred(real) {
 			p.local[f] = true
-			p.notice("a file the sandbox created would land in .git or behind a link; not written", real)
+			p.notice("a file the sandbox created would land in .git, in the proxy's own directory or behind a link; not written", real)
 			continue
 		}
 		if ignored, err := p.ignored(ctx, real); err != nil {
@@ -1320,7 +1328,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		e := &entry{real: real, proj: f, kind: kindText, mode: pfi.Mode().Perm(), secret: scrub.SecretFile(real),
+		e := &entry{real: real, proj: f, kind: kindText, mode: hostMode(pfi.Mode().Perm(), 0), secret: scrub.SecretFile(real),
 			holders: map[string]bool{}, written: map[string]map[string]bool{}, cuts: p.deleted[f]}
 		if w := p.waiting[f]; w != nil {
 			e.waitKey, e.waitFrom = w.waitKey, w.waitFrom
@@ -1416,8 +1424,8 @@ func (p *Projector) newer(e *entry) bool {
 
 // writeReal writes a real file atomically, inside the workspace.
 func (p *Projector) writeReal(real string, b []byte, mode fs.FileMode) error {
-	if p.inGit(real) {
-		return fmt.Errorf("fsproj: %q is in .git or behind a link: not written", real)
+	if p.barred(real) {
+		return fmt.Errorf("fsproj: %q is in .git, in the proxy's own directory or behind a link: not written", real)
 	}
 	if dir := path.Dir(real); dir != "." {
 		if err := p.real.MkdirAll(dir, 0o755); err != nil {

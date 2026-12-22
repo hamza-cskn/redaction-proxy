@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"redactproxy/internal/statedir"
 )
 
 // Keystore keeps the launcher's secrets on the host between launches: the
@@ -25,7 +27,7 @@ const (
 	keystoreService = "redactproxy"
 	// StoreKeyAccount is the store key's item: one key for all of the
 	// user's projects.
-	StoreKeyAccount = "store-key"
+	StoreKeyAccount = statedir.KeyFile
 )
 
 // MacKeychain is the macOS login keychain, through the security tool.

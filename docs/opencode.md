@@ -27,6 +27,13 @@ cd your-project && redactproxy launch
 
 `launch` needs no flags:
 
+- **The folder you are in** is what the sandbox works on: `cd` into the
+  project first. Your home directory, what holds it, a system folder and a
+  folder with one of the proxy's own directories in it are refused, in one
+  sentence that says what to do. One that is hardly a project (Desktop,
+  Downloads, where programs keep their settings, three repositories or more
+  side by side) is asked about, and the answer is no unless you type yes;
+  that is remembered, and `-any-folder` says it beforehand.
 - **The store key** is made on the first launch and kept in the macOS login
   keychain, in the Linux secret service where `secret-tool` is installed,
   and otherwise in `~/.redactproxy/store-key` (mode 0600). One key serves
@@ -314,8 +321,9 @@ redactproxy launch -mount ../shared-lib:/mnt/shared-lib
   secrets at launch. The console names its files by the sandbox's path.
 - **Remembered** with the project's other mounts; a `-mount` given again
   replaces them all.
-- **Refused:** your home directory or anything that holds it, the state
-  directory, a directory that overlaps the workspace or another mounted
+- **Refused:** your home directory or anything that holds it, a system
+  folder, the proxy's own directories, what holds one and any file of them, a
+  directory that overlaps the workspace or another mounted
   one (two projections would write the same files), a linked worktree.
   In the sandbox: a path in `/workspace`, the sandbox's home itself, a
   system directory.
@@ -606,6 +614,16 @@ completes the subcommands, their flags and the proxy's own flags.
       of the workspace isn't known, and shows in it as in any binary file.
       Pictures, PDFs and programs stay out: they may hold the address a second
       time, packed.
+  - **The proxy's own directories never go in:** the state directory of this
+    project or of another (`~/.redactproxy`, or where `-state-dir` puts it),
+    and the store key's file. They are told by what is in them, so a link, a
+    bind mount, another case or a new name makes no difference. `launch`
+    refuses a workspace and a `-mount` that holds one. If one turns up while
+    the sandbox runs, it leaves the projection with the next pass, git in the
+    sandbox refuses every command until it is moved out, and the sandbox can
+    neither write into one nor make a directory look like one. The store key
+    itself is a known value: a copy of it, in the history too, shows its
+    marker.
   - **Dependency and cache directories are skipped, git or not:**
     `node_modules`, `bower_components`, `.npm`, `.pnpm-store`, `.yarn`,
     `.cache`, `.parcel-cache`, `.turbo`, `.next`, `.nuxt`, `.svelte-kit`,
@@ -631,6 +649,9 @@ completes the subcommands, their flags and the proxy's own flags.
     becomes its value only in a file that holds that value; a credential's
     marker written elsewhere stays a marker. In a JSON document the value
     gets the escapes of the string it is put in.
+  - **What the sandbox adds is yours alone to write:** whatever the umask in
+    there, a file it makes or changes gets no write bit for the group or for
+    everyone (0644, 0755) that the real file didn't have.
   - **A binary file with a covered address** gets it back in its place, byte
     for byte: the file changed elsewhere, a copy, a program it was built
     into. A text the sandbox read from it gets the address like any other.

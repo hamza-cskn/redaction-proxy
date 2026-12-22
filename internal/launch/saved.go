@@ -34,6 +34,9 @@ type Saved struct {
 	DeclaredDomains   string            `json:"declared_domains,omitempty"`
 	AllowedURL        string            `json:"allowed_url,omitempty"`
 	Agent             string            `json:"agent,omitempty"`
+	// AnyFolder: the user wants this folder for a workspace, though it is
+	// hardly a project (Folder).
+	AnyFolder bool `json:"any_folder,omitempty"`
 	// Files: host path of a credential file → what the user answered when
 	// the launcher offered it.
 	Files map[string]Answer `json:"files,omitempty"`
@@ -99,6 +102,9 @@ func remember(cfg *Config) (Saved, error) {
 		for t, h := range s.Mounts {
 			cfg.Mounts[t] = h
 		}
+	}
+	if cfg.Given["any-folder"] {
+		s.AnyFolder = cfg.AnyFolder
 	}
 	if cfg.Given["port"] {
 		s.HostPort = cfg.HostPort

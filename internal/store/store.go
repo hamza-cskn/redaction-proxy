@@ -268,11 +268,14 @@ type contents struct {
 	Sent     map[string][]Sent    `json:"sent,omitempty"` // host → values
 }
 
+// KeyRule is the rule of the entry that is the store's own key.
+const KeyRule = "store-key"
+
 // Exempt removes a value the user said is no secret (a detector's false
 // positive) and keeps it from being registered again. Its markers no longer
 // resolve: what holds them shows them as they are. A vendor's key is not
-// exempted; what the user declared isn't either, which the console sees to
-// (it knows the declared file).
+// exempted, nor the store's own; what the user declared isn't either, which
+// the console sees to (it knows the declared file).
 func (s *Store) Exempt(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -284,6 +287,8 @@ func (s *Store) Exempt(id string) error {
 	} else if e.Rule == "vendor-key" {
 		return errors.New("store: an LLM vendor's key stays a secret: the proxy holds it for the sandbox " +
 			"(to stop using it, start without it in the environment)")
+	} else if e.Rule == KeyRule {
+		return errors.New("store: that is the key of the store itself: it stays a secret")
 	} else {
 		hash = sha256.Sum256([]byte(e.Value))
 	}

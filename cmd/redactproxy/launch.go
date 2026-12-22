@@ -18,6 +18,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/launch"
+	"redactproxy/internal/statedir"
 )
 
 // launchFlags parses the launcher's command line.
@@ -46,6 +47,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.StringVar(&c.SandboxDockerfile, "sandbox-dockerfile", "", "Dockerfile lines (RUN, ENV) added to the sandbox's image: more tools; no secrets")
 	fs.StringVar(&c.SandboxMemory, "sandbox-memory", "", "the sandbox's memory limit, like 16g, for a build that needs more (default 8g)")
 	fs.BoolVar(&c.Forget, "forget", false, "forget the project's saved settings and answers before this launch")
+	fs.BoolVar(&c.AnyFolder, "any-folder", false, "work in this folder though it is hardly a project (Downloads, a folder with many repositories), without asking; remembered")
 	fs.BoolVar(&c.HomeCredentials, "home-credentials", false, "give the sandbox scrubbed copies of your home's credential files (~/.kube/config, ~/.npmrc, ...), and allow the hosts they name; remembered")
 	if err := parseFlags(fs, args); err != nil {
 		return c, err
@@ -96,6 +98,11 @@ func launchCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	// A folder the sandbox never gets: nothing else matters then.
+	home, _ := os.UserHomeDir()
+	if _, err := launch.Folder(c, home); err != nil {
+		return err
+	}
 	// What is missing is said before anything is asked or built.
 	cs := launch.Preflight(context.Background(), c, launch.Deps{Run: launch.Exec, Getenv: os.Getenv})
 	if _, fatal := printChecks(os.Stdout, cs, false); fatal > 0 {
@@ -105,10 +112,13 @@ func launchCmd(args []string) error {
 	// without its console.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	d := launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv, Kubectl: kubectl}
-	if home, err := os.UserHomeDir(); err == nil {
-		d.Home = home
-		d.Keys = launch.HostKeystore(runtime.GOOS, launch.Exec, filepath.Join(home, ".redactproxy"))
+	d := launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv, Kubectl: kubectl, Home: home}
+	if home != "" {
+		d.Keys = launch.HostKeystore(runtime.GOOS, launch.Exec, filepath.Join(home, statedir.Home))
+	}
+	typed := lines{bufio.NewReader(os.Stdin)}
+	if terminal(os.Stdin) {
+		d.Ask = func(q string) bool { return typed.yes(ctx, os.Stdout, q) }
 	}
 	r, err := launch.Launch(ctx, c, d)
 	if err != nil {
@@ -116,9 +126,8 @@ func launchCmd(args []string) error {
 	}
 	fmt.Printf("ready: %s. This terminal is the proxy's console; %s.\n", r.Project, launch.Commands)
 	go func() {
-		sc := bufio.NewScanner(os.Stdin)
-		for sc.Scan() {
-			if out := r.Command(sc.Text()); out != "" {
+		for line, ok := typed.next(ctx); ok; line, ok = typed.next(ctx) {
+			if out := r.Command(line); out != "" {
 				fmt.Println(out)
 			}
 		}

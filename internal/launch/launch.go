@@ -38,6 +38,7 @@ import (
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/sshagent"
 	"redactproxy/internal/standin"
+	"redactproxy/internal/statedir"
 	"redactproxy/internal/store"
 	"redactproxy/internal/vendor"
 )
@@ -85,6 +86,9 @@ type Config struct {
 	// first.
 	Given  map[string]bool
 	Forget bool
+	// AnyFolder takes a workspace that is hardly a project without asking
+	// (Folder).
+	AnyFolder bool
 	// HomeCredentials lets the sandbox have the credential files of the
 	// user's home (credentialFiles); without it, only those let in before.
 	HomeCredentials bool
@@ -115,6 +119,9 @@ type Deps struct {
 	// Kubectl runs kubectl for Config.KubeContext, its standard output
 	// only.
 	Kubectl discover.Runner
+	// Ask puts a question to the user that is answered with yes or no; nil:
+	// there is nobody to ask, which is a no.
+	Ask func(question string) bool
 }
 
 // Running describes a started sandbox.
@@ -139,7 +146,7 @@ func StateDir(workspace string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".redactproxy", projectName(workspace)), nil
+	return filepath.Join(home, statedir.Home, projectName(workspace)), nil
 }
 
 // Launch starts the sandbox (§3): the settings of the project's earlier
@@ -155,6 +162,11 @@ func Launch(ctx context.Context, cfg Config, d Deps) (*Running, error) {
 		if cfg.StateDir, err = StateDir(cfg.Workspace); err != nil {
 			return nil, err
 		}
+	}
+	// Before anything is made: a state directory in the workspace would be
+	// the sandbox's.
+	if err := cfg.folder(d); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, err
@@ -424,7 +436,7 @@ func Reset(ctx context.Context, workspace, stateDir string, d Deps) error {
 		if err != nil {
 			return err
 		}
-		stateDir = filepath.Join(home, ".redactproxy", project)
+		stateDir = filepath.Join(home, statedir.Home, project)
 	}
 	dc := docker{run: d.Run, project: project}
 	if out, err := dc.compose(ctx, nil, "down", "-v", "-t", "5"); err != nil {
@@ -768,7 +780,7 @@ func sandboxTag(id string) string { return "redactproxy-sandbox:" + id }
 
 // containerID is assigned once per state directory and kept (D-57, D-76).
 func containerID(stateDir string) (string, error) {
-	p := filepath.Join(stateDir, "container-id")
+	p := filepath.Join(stateDir, statedir.IDFile)
 	if b, err := os.ReadFile(p); err == nil {
 		if id := strings.TrimSpace(string(b)); idRE.MatchString(id) {
 			return id, nil
@@ -802,6 +814,9 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	// What an earlier launch mounted says nothing about this one: a signing
 	// key is a mounted file's only by the files below.
 	st.ResetMounted()
+	if err := app.HideKey(st, key); err != nil {
+		return sc, err
+	}
 	// The vendors' keys: the proxy gets them, the sandbox their markers.
 	for _, v := range vendor.Vendors {
 		k := strings.TrimSpace(getenv(v.Env))

@@ -66,6 +66,8 @@ const (
 // in the workspace is a shim that asks the proxy (internal/gitexec).
 var sandboxEntrypoint = `#!/bin/sh
 set -e
+# What the sandbox makes is the user's alone to write.
+umask 022
 # Credential files for the home directory: copied, so the tools that own
 # them can write them (kubectl config use-context) and their directories
 # are the user's. The next launch writes them afresh.

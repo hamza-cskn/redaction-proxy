@@ -370,6 +370,10 @@ func TestExemptRefusals(t *testing.T) {
 	}
 	vendor := idOf(s.Register("sk-vendor-key-000000000000", marker.APIKey, Origin{Source: SourceFile, Ref: "vendor:anthropic", Rule: "vendor-key"}))
 	found := idOf(s.Register("blue", marker.Password, Origin{Source: SourceFile, Ref: ".env", Rule: "discover"}))
+	own := idOf(s.Register(strings.Repeat("01", 32), marker.Declared, Origin{Source: SourceFile, Rule: KeyRule}))
+	if err := s.Exempt(own); err == nil || s.Exempted(strings.Repeat("01", 32)) {
+		t.Errorf("the store's own key: %v", err)
+	}
 	if err := s.Exempt(vendor); err == nil || !strings.Contains(err.Error(), "vendor") {
 		t.Errorf("a vendor's key: %v", err)
 	}

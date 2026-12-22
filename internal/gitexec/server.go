@@ -25,6 +25,7 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/fsproj"
+	"redactproxy/internal/statedir"
 	"redactproxy/internal/store"
 )
 
@@ -48,6 +49,8 @@ type Config struct {
 	// Secret, if set, reports whether the projection reads a file by the
 	// stricter rules, besides those that scrub.SecretFile names.
 	Secret func(file string) bool
+	// Barred, if set, says why no git may run now (fsproj.Projector.Own).
+	Barred func() error
 	Log    *slog.Logger
 
 	// The remotes (remote.go). Without Allowed and Dial no command reaches
@@ -156,6 +159,11 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 				s.cfg.Log.Error("the workspace was not synced after git", "err", err)
 			}
 		}()
+	}
+	if s.cfg.Barred != nil {
+		if err := s.cfg.Barred(); err != nil {
+			return refuse(err)
+		}
 	}
 	// After the sync: a directory the sandbox just made is there by now.
 	dir, err := s.dir(c.Dir, req.Dir)
@@ -338,7 +346,7 @@ func (s *Server) ignoredSecret(ctx context.Context, dir string, paths []string) 
 		return "", err
 	}
 	for _, f := range strings.Split(string(out), "\x00") {
-		if f != "" && s.secretFile(f) {
+		if f != "" && (s.secretFile(f) || statedir.Holds(os.DirFS(dir), f) != "") {
 			return f, nil
 		}
 	}

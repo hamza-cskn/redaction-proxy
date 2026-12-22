@@ -8,6 +8,7 @@ package app
 import (
 	"context"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -177,6 +178,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		defer aud.Close()
 	}
 	announceApprovals(st, bus, cfg.Log, aud)
+	if err := HideKey(st, cfg.StoreKey); err != nil {
+		return err
+	}
 	if err := registerDeclared(cfg.Log, st, cfg.Declared); err != nil {
 		return err
 	}
@@ -284,7 +288,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		}
 		if ls.Git != nil {
 			gc := *cfg.Git
-			gc.Sync, gc.WhileGit, gc.Secret, gc.Log, gc.Store = files.Sync, files.WhileGit, files.Secret, cfg.Log, st
+			gc.Sync, gc.WhileGit, gc.Secret, gc.Barred, gc.Log, gc.Store = files.Sync, files.WhileGit, files.Secret, files.Own, cfg.Log, st
 			if gw != nil {
 				// Its remotes are reached as the sandbox's destinations are:
 				// hosts of the allowlist, through the gateway's connection.
@@ -443,6 +447,14 @@ func ParseDeclared(b []byte) (values []string, short []int, err error) {
 		return nil, nil, errors.New("declared secrets must be a JSON array of strings")
 	}
 	return detect.ValidateDeclared(raw)
+}
+
+// HideKey makes the key that opens the store a value it hides, like any
+// other: a copy of it in the workspace, in the repository's history or in a
+// mounted file shows its marker.
+func HideKey(st *store.Store, key []byte) error {
+	_, err := st.Register(hex.EncodeToString(key), marker.Declared, store.Origin{Source: store.SourceFile, Ref: "the store's own key", Rule: store.KeyRule})
+	return err
 }
 
 func registerDeclared(log *slog.Logger, st *store.Store, values []string) error {
