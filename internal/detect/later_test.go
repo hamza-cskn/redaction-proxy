@@ -188,17 +188,16 @@ func TestJWTStandinHasAKnownValue(t *testing.T) {
 
 // Lines 60 and 64 of packages/api/src/channels/discord/webhook.spec.ts of
 // danny-avila/LibreChat. A webhook's token has 68 characters. This word in
-// its place is a known value all the same: it is hidden in every file that
-// has it, one in eight of that workspace, and an image with it in its
-// metadata is withheld.
+// its place once was a known value: it was hidden in every file that has it,
+// one in eight of that workspace, and an image with it in its metadata was
+// withheld.
 func TestWordInAWebhooksURL(t *testing.T) {
 	for _, c := range []struct {
 		name, token string
-		gap         testkit.Gap
 		hidden      bool // wherever it stands
 	}{
-		{"a token", testkit.Entropy(68, 71), testkit.Works, true},
-		{"a word", "changed", testkit.FalsePositive, false},
+		{"a token", testkit.Entropy(68, 71), true},
+		{"a word", "changed", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := engines(t)()
@@ -212,10 +211,11 @@ func TestWordInAWebhooksURL(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if c.hidden && strings.Contains(res[0].Text, c.token) {
-				t.Errorf("in clear in its URL: %q", res[0].Text)
+			for i, where := range []string{"in its URL", "elsewhere"} {
+				if hidden := !strings.Contains(res[i].Text, c.token); hidden != c.hidden {
+					t.Errorf("hidden %s: %v, want %v: %q", where, hidden, c.hidden, res[i].Text)
+				}
 			}
-			testkit.Check(t, c.gap, strings.Contains(res[1].Text, c.token) != c.hidden, "elsewhere: %q", res[1].Text)
 		})
 	}
 }

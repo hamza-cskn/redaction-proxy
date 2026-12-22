@@ -124,13 +124,17 @@ func builtinRules() []rule {
 		{name: "slack-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"xox", "xapp-"},
 			re: re(`xox[abposr]-[A-Za-z0-9_\-]{10,}|xapp-[A-Za-z0-9_\-]{10,}`)},
 		// A webhook URL: the secret is the end of its path. The scheme and
-		// the host stay, so the URL is still one with the marker in it.
+		// the host stay, so the URL is still one with the marker in it. The
+		// vendor gives it 24 or 32 characters at Slack, 32 and a GUID at
+		// Teams and 68 at Discord: a much shorter end is a word of a test
+		// or an example, and would be hidden wherever the code has it. The
+		// IDs in front of it have up to 18 digits.
 		{name: "slack-webhook", typ: marker.Token, prio: 90, keywords: []string{"hooks.slack.com"}, group: 1, check: notBeforeMarker,
-			re: re(`https://hooks\.slack\.com/(?:services|workflows|triggers)/(?:[A-Za-z0-9_\-]+/)*([A-Za-z0-9_\-]+)`)},
+			re: re(`https://hooks\.slack\.com/(?:services|workflows|triggers)/(?:[A-Za-z0-9_\-]+/)*([A-Za-z0-9_\-]{20,})`)},
 		{name: "teams-webhook", typ: marker.Token, prio: 90, keywords: []string{"webhook.office.com"}, group: 1,
-			re: re(`https://[A-Za-z0-9\-]+\.webhook\.office\.com/webhookb2/[0-9A-Za-z\-]+@[0-9A-Za-z\-]+/IncomingWebhook/([A-Za-z0-9/_\-]+)`)},
+			re: re(`https://[A-Za-z0-9\-]+\.webhook\.office\.com/webhookb2/[0-9A-Za-z\-]+@[0-9A-Za-z\-]+/IncomingWebhook/([A-Za-z0-9_\-]{20,}[A-Za-z0-9/_\-]*)`)},
 		{name: "discord-webhook", typ: marker.Token, prio: 90, keywords: []string{"/webhooks/"}, group: 1,
-			re: re(`https://(?:[a-z]+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/([A-Za-z0-9_\-]+)`)},
+			re: re(`https://(?:[a-z]+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/([A-Za-z0-9_\-]{20,})`)},
 		{name: "stripe-key", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"_live_", "_test_", "whsec_"},
 			re: re(`(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9_\-]{8,}|whsec_[A-Za-z0-9_\-]{8,}`)},
 		{name: "anthropic-key", typ: marker.APIKey, prio: 91, check: tokenOK, keywords: []string{"sk-ant-"},

@@ -581,6 +581,44 @@ func TestBehaviorTokMangled(t *testing.T) {
 	})
 }
 
+// A webhook's token has the length its vendor gives it: 24 characters at
+// Slack, 32 for a trigger, 68 at Discord, 32 and a GUID at Teams. A word in its
+// place is no token: as a known value it would be hidden wherever the code has
+// it. The words are from tests and examples of n8n-io/n8n, huginn/huginn,
+// danny-avila/LibreChat and other measured projects. A token that a log cut
+// short is hidden as long as it has 20 characters.
+func TestBehaviorTokWebhookLengths(t *testing.T) {
+	const slack, discord = "https://hooks.slack.com/", "https://discord.com/api/webhooks/123456789012345678/"
+	const teams = "https://acme.webhook.office.com/webhookb2/0f8fad5b-d9cb-469f-a165-70867728950e@3f2504e0-4f89-41d3-9a0c-0305e82c3301/IncomingWebhook/"
+	var cases []tokCase
+	for _, url := range []string{
+		slack + "services/some/random/characters", slack + "services/T0001A2B3/B0004C5D6/REDACTED", slack + "services/YOUR/WEBHOOK/URL", slack + "services/secret",
+		slack + "workflows/T016M3G1GHZ/A04J3BAF7AA/442660231806210747/webhook", slack + "triggers/T016M3G1GHZ/442660231806/trigger",
+		"https://discord.com/api/v10/webhooks/83/short-lived", "https://discord.com/api/webhooks/1153265494955135077/webhook-token",
+		"https://discordapp.com/api/webhooks/1/policy", teams + "identifier/guid",
+	} {
+		cases = append(cases, tokKeep(url, "post to "+url+" or not"))
+	}
+	for i, c := range []struct {
+		url string
+		n   int
+	}{
+		{slack + "services/T0001A2B3/B0004C5D6/|", 24}, {slack + "workflows/T016M3G1GHZ/A04J3BAF7AA/442660231806210747/|", 24},
+		{slack + "triggers/T016M3G1GHZ/442660231806/|", 32}, {slack + "services/T0001A2B3/B0004C5D6/|/more", 24},
+		{discord + "|", 68}, {discord + "|/slack", 68}, {discord + "|?wait=true", 68}, {"https://canary.discordapp.com/api/webhooks/548221675087462410/|", 68},
+		{slack + "services/T0001A2B3/B0004C5D6/|...", 20}, {discord + "|...", 20}, {teams + "|...", 20},
+	} {
+		key := testkit.Entropy(c.n, uint64(230+i))
+		url := strings.Replace(c.url, "|", key, 1)
+		cases = append(cases, tokRedact(c.url, "post to "+url+" or not", key, marker.Token).keeping(strings.Split("post to "+c.url+" or not", "|")...))
+	}
+	key := strings.ToLower(testkit.Entropy(32, 240))
+	for _, key := range []string{key, key + "/7c9e6679-7425-40de-944b-e07fc1f90ae7"} {
+		cases = append(cases, tokRedact(teams+strings.Replace(key, key[:32], "|", 1), "post to "+teams+key+" or not", key, marker.Token).keeping(teams, " or not"))
+	}
+	tokRun(t, cases)
+}
+
 func TestBehaviorTokPlaceholders(t *testing.T) {
 	x := func(n int) string { return strings.Repeat("x", n) }
 	awsDocID := "AKIA" + "IOSFODNN7" + "EXAMPLE"
