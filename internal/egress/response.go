@@ -49,6 +49,10 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		w.Header().Del("Content-Length")
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayLines(w, br, o, ct)
+	case h.published(resp):
+		setLength(w, resp)
+		w.WriteHeader(resp.StatusCode)
+		err = h.relayPublished(w, br)
 	case isText(ct, head) && h.publicRegistry():
 		// A public registry's metadata (an npm packument of 20 MB, a PyPI
 		// index) is public: the detectors find maintainers' e-mails and
@@ -377,6 +381,47 @@ var errKnownValue = errors.New("egress: known value in response")
 // of a larger one goes through the known-value scan, which refuses it on a
 // hit.
 const registryTextLimit = 64 << 20
+
+// published reports whether resp is a published file, as anyone gets it: from
+// a host that serves only those, to a request that says no more than which.
+//
+// It goes on as it is. pip, go and Bundler check its hash (.metadata, go.sum,
+// Repr-Digest), so a value masked in it or a cut stops the install, and tells the
+// sandbox which piece of a public text is the user's secret. The file itself
+// says nothing about the user.
+func (h *handler) published(resp *http.Response) bool {
+	r := resp.Request
+	return h.publicRegistry() && h.e.cfg.Policy.PublishedFiles(h.d.Host) && r != nil &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.RawQuery == "" &&
+		r.Header.Get("Authorization") == "" && r.Header.Get("Cookie") == "" &&
+		(resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent)
+}
+
+// relayPublished passes a published file on. A known value in it is logged:
+// the user may not know that it is public.
+func (h *handler) relayPublished(w http.ResponseWriter, r io.Reader) error {
+	_, err := io.Copy(w, io.TeeReader(r, &knownLog{h: h, s: h.e.cfg.Engine.NewKnownScanner()}))
+	return err
+}
+
+// knownLog logs the first known value in what is written to it.
+type knownLog struct {
+	h     *handler
+	s     *detect.KnownScanner
+	found bool
+}
+
+func (k *knownLog) Write(p []byte) (int, error) {
+	if k.found {
+		return len(p), nil
+	}
+	if hit := k.s.Write(p); hit != nil {
+		k.found = true
+		k.h.e.cfg.Log.Warn("known value in a published file, passed on", "type", string(hit.Type), "marker_id", hit.ID,
+			"host_sha256", hashed(k.h.d.Host))
+	}
+	return len(p), nil
+}
 
 // relayKnown passes a public registry's text on with the known values in it
 // masked, and nothing else redacted.

@@ -93,6 +93,14 @@ var publicRegistries = mustPatterns(
 	"binaries.prisma.sh", // Prisma's engines, which its npm package fetches on install and generate
 )
 
+// publishedFiles are the public registries that serve published files and
+// nothing else: the same bytes to everyone, which the installer checks
+// against a hash. The others answer with documents of their own as well.
+var publishedFiles = mustPatterns(
+	"files.pythonhosted.org", "proxy.golang.org", "sum.golang.org", "index.rubygems.org", "static.crates.io",
+	"repo.maven.apache.org", "repo1.maven.org",
+)
+
 // LoadPolicy reads and validates a policy file.
 func LoadPolicy(path string) (*Policy, error) {
 	c, err := ReadPolicyConfig(path)
@@ -326,6 +334,11 @@ func (p *Policy) Uninspected(host string) bool { return matchAny(p.uninspected, 
 
 // Registry reports whether host is a public package registry (§11).
 func (p *Policy) Registry(host string) bool { return matchAny(p.registries, normHost(host)) }
+
+// PublishedFiles reports whether host serves nothing but files published to
+// everyone. A registry that the user's policy adds never counts as one: it
+// may be the company's own.
+func (p *Policy) PublishedFiles(host string) bool { return matchAny(publishedFiles, normHost(host)) }
 
 // DataHost reports whether host holds the user's data (§11).
 func (p *Policy) DataHost(host string) bool { return matchAny(p.dataHosts, normHost(host)) }

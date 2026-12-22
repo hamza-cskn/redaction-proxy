@@ -269,7 +269,7 @@ Olağan dışı kodlamalar ve sızdırma biçimindeki veri.
 - Path / query içinde percent-encoded değer, header adı, özel HTTP metodu. **Kısmen:** kayıtlı kaçaklar var (`behavior_audit_request_test.go`).
 - Public'e dönüşebilen host'lar (github, slack, pastebin, s3...): marker yalnızca auth header'da çözülüyor. Webhook path'i onayla çözülüyor (88). **Yapılıyor** (`internal/gateway/policy.go`).
 - `git push` içeriği: push'un eklediği satırlar taranıyor, remote'ta olmayan secret onay bekliyor, marker içeren commit hiç gitmiyor. **Kısmen:** git'in binary saydığı dosyalar taranmıyor. Workspace dışındaki git'in pack'i açılıp taranıyor; repo içindeki gzip dosyası ve thin-pack delta kaçıyor.
-- Arşiv ve binary. **Kısmen:** strict'te reddediliyor. Registry'lerde bayt taraması var. İç içe arşiv, xz / bzip2 / zstd / 7z taranmıyor.
+- Arşiv ve binary. **Kısmen:** strict'te reddediliyor. Registry'lerde bayt taraması var. PyPI, Go, RubyGems, crates.io ve Maven Central'ın yayımlanmış dosyaları bilinen değer içerse de olduğu gibi geçiyor (`egress.published`): kurulum hash'lerini doğruluyor, içerik herkese açık. İç içe arşiv, xz / bzip2 / zstd / 7z taranmıyor.
 - Üst üste ya da bilinmeyen `Content-Encoding`. **Yapılıyor:** reddediliyor.
 - İmzayı tahmin edilen secret ile atma. **Yapılıyor:** marker'la atılmamış SigV4 imzası yeniden imzalanmıyor, istek gitmiyor [canlı test].
 - HTTP / TLS olmayan ham TCP. **Yapılıyor:** host `uninspected` değilse kapatılıyor. UDP, ICMP ve IPv6 düşürülüyor.
