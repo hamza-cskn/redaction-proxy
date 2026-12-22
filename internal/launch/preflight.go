@@ -273,8 +273,32 @@ func (d Deps) tryOutside(ctx context.Context, image string) Check {
 	if len(hosts) == 0 {
 		hosts = []string{"registry.npmjs.org:443"}
 	}
-	args := append([]string{"run", "--rm", "--entrypoint", "/usr/local/bin/redactproxy", image, "reach"}, hosts...)
-	if out, err := d.Run(ctx, nil, nil, "docker", args...); err != nil {
+	// It gets the way out that a launch gives the proxy.
+	dir, err := os.MkdirTemp("", "redactproxy-try-")
+	if err != nil {
+		c.Problem, c.Fix = clean(err.Error()), "see to it that your user can write there"
+		return c
+	}
+	defer os.RemoveAll(dir)
+	nw, err := d.hostNetwork(ctx, dir)
+	var t *Trouble
+	if errors.As(err, &t) || err == nil && len(nw.wrong) > 0 {
+		if err == nil {
+			t, c.Warning = nw.wrong[0], true
+			nw.close()
+		}
+		c.Problem, c.Fix = t.Cause, t.Fix
+		return c
+	} else if err != nil {
+		c.Problem, c.Fix = clean(err.Error()), "start again; if it stays so, unset HTTPS_PROXY for redactproxy"
+		return c
+	}
+	defer nw.close()
+	if nw.via != "" {
+		c.Note = "ok, through your network's proxy, " + nw.via
+	}
+	args := append([]string{"run", "--rm", "-i", "--mount", bindMount(dir, stateMount, "readonly"), "--entrypoint", "/usr/local/bin/redactproxy", image, "reach"}, nw.flags("/dev/stdin")...)
+	if out, err := d.Run(ctx, strings.NewReader(nw.Proxy), nil, "docker", append(args, hosts...)...); err != nil {
 		c.Problem = "inside a container: " + clean(strings.TrimPrefix(lastLine(string(out), err), "redactproxy: "))
 		c.Fix = "if a browser on this computer reaches it, restart Docker; a VPN or a firewall may shut containers out"
 		c.Warning = true // the sandbox works on without it, the model may not

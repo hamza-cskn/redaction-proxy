@@ -147,6 +147,9 @@ type Deps struct {
 	// Vault keeps a model's key that the user typed; nil: there is no
 	// keychain.
 	Vault Vault
+	// TryModel lets a launch connect to the model's host first, to explain
+	// a network that is in the way.
+	TryModel bool
 }
 
 // Running describes a started sandbox.
@@ -163,6 +166,7 @@ type Running struct {
 	Results  []selftest.Result
 	dc       docker
 	stateDir string // where "allow" is remembered (Saved)
+	network  *hostNetwork
 }
 
 // ErrNoStoreKey: the launcher's environment holds no store key.
@@ -314,6 +318,17 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err != nil {
 		return nil, otherKey(err)
 	}
+	nw, err := d.hostNetwork(ctx, cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	up := false
+	defer func() {
+		if !up {
+			nw.close()
+		}
+	}()
+	nw.tell(d.Log)
 	// Everything is asked and checked: what takes long comes now.
 	if err := cfg.images(ctx, d, own); err != nil {
 		return nil, err
@@ -402,7 +417,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Files: sc.files, Dirs: cfg.dirs, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], AnthropicKey: sc.vendorMarkers["anthropic"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
 		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, KubeAPIHosts: sc.kubeHosts,
-		Git: git, GitUserName: gitName, GitUserEmail: gitEmail, GitKnownHosts: gitKnownHosts, SandboxMemory: cfg.SandboxMemory,
+		Git: git, GitUserName: gitName, GitUserEmail: gitEmail, GitKnownHosts: gitKnownHosts, SandboxMemory: cfg.SandboxMemory, Network: *nw,
 	}.Compose()
 	if err != nil {
 		return nil, err
@@ -431,7 +446,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		return nil, err
 	}
 	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), ConsoleTokenEnv + "=" + token, VendorKeysEnv + "=" + string(vendorKeys),
-		faceEnv + "=" + uiPassword, SandboxPassEnv + "=" + sandboxPassword}
+		faceEnv + "=" + uiPassword, SandboxPassEnv + "=" + sandboxPassword, NetworkProxyEnv + "=" + nw.Proxy}
 	if out, err := dc.up(ctx, keys, cfg.StateDir, d.Log); err != nil {
 		// The proxy's log says why, and is gone once the containers are.
 		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "50", "proxy")
@@ -490,8 +505,9 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	} else {
 		tui = append([]string{"tui"}, Target(cfg.Workspace, cfg.StateDir)...)
 	}
+	up = true
 	return &Running{Project: project, TUI: tui, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc,
-		stateDir: cfg.StateDir}, nil
+		stateDir: cfg.StateDir, network: nw}, nil
 }
 
 // seq is the number of the proxy's last event; 0 if the console doesn't
@@ -511,6 +527,7 @@ var versionRE = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+`)
 
 // Down stops the sandbox. The projection and the sandbox's home stay.
 func (r *Running) Down() error {
+	defer r.network.close()
 	if out, err := r.dc.takeDown(context.Background(), "-t", "10"); err != nil {
 		return &Trouble{Cause: "Docker didn't stop the sandbox: " + clean(lastLine(out, err)), Fix: "redactproxy stop"}
 	}

@@ -169,7 +169,7 @@ func launchCmd(args []string) error {
 func deps(run launch.Runner, out io.Writer) launch.Deps {
 	home, _ := os.UserHomeDir()
 	d := launch.Deps{Run: run, Lines: launch.ExecLines, Log: out, Getenv: os.Getenv, Kubectl: kubectl, Home: home,
-		PortFree: launch.PortFree, LinuxBuild: linuxBuild, FreeSpace: freeSpace, Machine: machine(), Vault: launch.HostVault(runtime.GOOS, run)}
+		PortFree: launch.PortFree, LinuxBuild: linuxBuild, FreeSpace: freeSpace, Machine: machine(), Vault: launch.HostVault(runtime.GOOS, run), TryModel: tryModel}
 	if home != "" {
 		d.Keys = launch.HostKeystore(runtime.GOOS, run, filepath.Join(home, statedir.Home))
 	}
@@ -184,6 +184,8 @@ var (
 	freeSpace  func(dir string) (int64, bool)
 	// again is how long is waited before Docker is asked once more.
 	again = 2 * time.Second
+	// tryModel: a start looks from here whether the model can be reached.
+	tryModel = true
 )
 
 // checked prints what a launch misses here, all at once. A Docker that is

@@ -31,12 +31,16 @@ func fakeTools(t *testing.T, docker, opencode string) {
 	for _, v := range vendor.Vendors {
 		t.Setenv(v.Env, "")
 	}
+	for _, v := range []string{"HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"} {
+		t.Setenv(v, "")
+	}
 	// The program under test may or may not be linked to a C library.
-	old, om, of := linuxBuild, machine, freeSpace
+	old, om, of, ot := linuxBuild, machine, freeSpace, tryModel
 	linuxBuild = func() ([]byte, error) { return nil, linuxbuild.ErrNone }
 	machine = func() launch.Machine { return launch.Machine{OS: "linux"} }
 	freeSpace = func(string) (int64, bool) { return 1 << 40, true }
-	t.Cleanup(func() { linuxBuild, machine, freeSpace = old, om, of })
+	tryModel = false
+	t.Cleanup(func() { linuxBuild, machine, freeSpace, tryModel = old, om, of, ot })
 }
 
 // A Docker that answers and has the proxy's image only.

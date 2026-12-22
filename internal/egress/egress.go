@@ -42,6 +42,9 @@ type Config struct {
 	// Dial connects to a destination's real address; the gateway's
 	// DialDestination in the proxy.
 	Dial func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	// DialVerified is Dial for a connection that dialTLS verifies: the
+	// gateway's DialVerified. Nil: Dial.
+	DialVerified func(ctx context.Context, d gateway.Destination) (net.Conn, error)
 	// Unreached tells the console that d was not reached, and returns why
 	// in plain words, "" if it can't tell; the gateway's in the proxy.
 	Unreached     func(d gateway.Destination, err error) string
@@ -96,6 +99,9 @@ func New(cfg Config) *Egress {
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if cfg.DialVerified == nil {
+		cfg.DialVerified = cfg.Dial
 	}
 	return &Egress{cfg: cfg}
 }
@@ -299,7 +305,7 @@ func (e *Egress) transport(d gateway.Destination, standin *store.Standin, clearH
 
 // dialTLS connects to d over TLS, verified, offering protos.
 func (e *Egress) dialTLS(ctx context.Context, d gateway.Destination, standin *store.Standin, protos ...string) (*tls.Conn, error) {
-	c, err := e.cfg.Dial(ctx, d)
+	c, err := e.cfg.DialVerified(ctx, d)
 	if err != nil {
 		return nil, err
 	}

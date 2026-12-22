@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"redactproxy/deploy"
 	"redactproxy/internal/linuxbuild"
+	"redactproxy/internal/netutil"
 )
 
 // What BuildKit printed of a build of deploy/opencode.Dockerfile, shortened,
@@ -295,15 +297,15 @@ func TestExecLines(t *testing.T) {
 func TestReach(t *testing.T) {
 	srv := httptest.NewTLSServer(nil)
 	defer srv.Close()
-	at := srv.Listener.Addr().String()
-	if got := Reach(context.Background(), []string{at}); got != "can't reach 127.0.0.1: its certificate isn't trusted: a company proxy or a virus scanner seems to open the connection" {
+	at, dial := srv.Listener.Addr().String(), netutil.DialTLS((&net.Dialer{}).DialContext, nil, 5*time.Second)
+	if got := Reach(context.Background(), []string{at}, dial); got != "can't reach 127.0.0.1: its certificate isn't trusted: a company proxy or a virus scanner seems to open the connection" {
 		t.Errorf("a certificate of its own: %q", got)
 	}
 	srv.Close()
-	if got := Reach(context.Background(), []string{at}); got != "can't reach 127.0.0.1: the connection is refused" {
+	if got := Reach(context.Background(), []string{at}, dial); got != "can't reach 127.0.0.1: the connection is refused" {
 		t.Errorf("nobody there: %q", got)
 	}
-	if got := Reach(context.Background(), nil); got != "" {
+	if got := Reach(context.Background(), nil, dial); got != "" {
 		t.Errorf("nothing to reach: %q", got)
 	}
 }

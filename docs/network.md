@@ -142,7 +142,45 @@ named in clear by a value the dictionary knows is refused with an alarm
 `docs/opencode.md`),
 raw TCP and passthrough TLS go only to hosts the policy lists under
 `uninspected`, and loopback, link-local (the cloud metadata endpoint) and
-unspecified addresses are never dialed, whatever the policy says.
+unspecified addresses are never dialed, whatever the policy says. Behind a
+company's proxy, below, something else stands in for that last rule.
+
+## Behind a company's proxy
+
+Many a company's network has a proxy in front of the internet, and some
+open every encrypted connection there and sign it again with a CA of their
+own. The launcher finds both in its environment and passes them on to the
+proxy's container (`internal/launch/network.go`). Nothing has to be set for
+it, and the sandbox isn't told.
+
+| | Where it is found | How the container gets it |
+|---|---|---|
+| the network's proxy | `HTTPS_PROXY` and `NO_PROXY`, or the same in small letters | a Compose secret: a password may be in it |
+| one that listens on this computer's loopback | there too | through `network.sock` in the state directory, which the launcher hands on to it for as long as it runs; where Docker is in a virtual machine, as `host.docker.internal` |
+| the network's CAs | the files that `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE` and `REQUESTS_CA_BUNDLE` name; the CAs added to a Linux system's own; the one this computer accepts for the model's host | `network-ca.pem` in the state directory: the certificates, nothing else of those files |
+
+Through the network's proxy goes what the gateway verifies: requests to the
+model, the sandbox's HTTPS and WebSockets, git over HTTPS. The names are
+looked up by that proxy, so the gateway can't tell to which address a name
+leads, and its rule about addresses it never dials (Strict mode, above)
+can't hold for a name. The certificate takes its place. Wherever a name is
+pointed to, the server there has to prove that it is the host the policy
+allows, before a byte of the request is sent. A cloud's metadata endpoint,
+a service on somebody's loopback or the Docker host can't. An address
+written out is judged as ever, and so is a host in `NO_PROXY`.
+
+HTTP in clear, raw TCP (databases, SSH) and TLS that is passed through have
+no such proof. They go straight to an address the gateway has looked up and
+judged, and fail in a network that lets nothing out that way.
+
+Before it starts the containers, the launcher connects to the model's host
+itself, without a request, and says what is in the way: a proxy that wants a
+password or isn't there, a certificate this computer doesn't know. What the
+network's proxy refuses the sandbox later is shown on the console.
+
+Two things are the network's to answer for. One that opens the connections
+has to verify the real servers itself. And its CA counts for every host, the
+model's included, as it does for the other programs of this computer.
 
 ## Known limits
 

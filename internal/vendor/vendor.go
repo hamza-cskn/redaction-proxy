@@ -32,6 +32,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netproxy"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 )
@@ -308,8 +309,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp, err := h.cfg.Client.Do(out)
 	if err != nil {
 		reason := "upstream request failed"
-		if why := netutil.Why(err.Error()); why != "" && r.Context().Err() == nil {
-			h.tell(out.URL.Host, "the model can't be reached: "+why, "")
+		why, hint := netproxy.Why(err)
+		if why == "" {
+			why = netutil.Why(err.Error())
+		}
+		if why != "" && r.Context().Err() == nil {
+			h.tell(out.URL.Host, "the model can't be reached: "+why, hint)
 			reason = "can't reach " + out.URL.Host + ": " + why
 		}
 		h.refuse(w, http.StatusBadGateway, reason, id)

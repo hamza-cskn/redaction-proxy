@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -526,6 +527,7 @@ func TestRemoteSSH(t *testing.T) {
 			}
 			return net.Dial("tcp", l.Addr().String())
 		}
+		cfg.DialVerified = noDial(t, "SSH, whose server shows no certificate,")
 	})
 	o.write(o.proj, "README.md", "over ssh\n")
 	o.git("commit", "-am", "ssh")
@@ -546,6 +548,36 @@ func TestRemoteSSH(t *testing.T) {
 	os.WriteFile(known, []byte(knownhosts.Line([]string{"elsewhere.example"}, other.PublicKey())+"\n"), 0o644)
 	if r := o.run("fetch", "origin"); r.Code == 0 || !strings.Contains(r.Stderr, "no key for this host") {
 		t.Fatalf("fetch from a host the file doesn't know: %+v", r)
+	}
+}
+
+// noDial is a way out that what is not to take.
+func noDial(t *testing.T, what string) func(context.Context, string, uint16) (net.Conn, error) {
+	return func(_ context.Context, host string, _ uint16) (net.Conn, error) {
+		t.Errorf("%s went the wrong way out, to %s", what, host)
+		return nil, errors.New("not this way")
+	}
+}
+
+// An HTTPS remote takes the way out for verified connections, which may
+// lead through the network's proxy; one in clear doesn't.
+func TestRemoteWaysOut(t *testing.T) {
+	o := newOrigin(t, httpsRemote, func(_ *origin, cfg *Config) {
+		cfg.DialVerified, cfg.Dial = cfg.Dial, noDial(t, "HTTPS")
+	})
+	if r := o.run("ls-remote", "origin"); r.Code != 0 || !strings.Contains(r.Stdout, "refs/heads/main") {
+		t.Errorf("over HTTPS: %+v", r)
+	}
+	var dialed []uint16
+	o = newOrigin(t, "http://"+remoteHost+"/repo.git", func(_ *origin, cfg *Config) {
+		cfg.Dial = func(_ context.Context, _ string, port uint16) (net.Conn, error) {
+			dialed = append(dialed, port)
+			return nil, errors.New("nobody there")
+		}
+		cfg.DialVerified = noDial(t, "HTTP in clear")
+	})
+	if r := o.run("ls-remote", "origin"); r.Code == 0 || len(dialed) == 0 || dialed[0] != 80 {
+		t.Errorf("in clear: %+v, dialed %v", r, dialed)
 	}
 }
 

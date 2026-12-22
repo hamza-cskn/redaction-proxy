@@ -20,6 +20,7 @@ import (
 
 	"redactproxy/deploy"
 	"redactproxy/internal/linuxbuild"
+	"redactproxy/internal/netproxy"
 	"redactproxy/internal/netutil"
 )
 
@@ -312,15 +313,18 @@ func ExecLines(ctx context.Context, got func(string), name string, args ...strin
 	return err
 }
 
-// Reach tries to open an encrypted connection to each host:port, and
-// returns why one can't be reached; "" when all can. It is what doctor runs
-// in a container.
-func Reach(ctx context.Context, hosts []string) string {
+// Reach tries to open an encrypted connection to each host:port with
+// dialTLS, and returns why one can't be reached; "" when all can. It is what
+// doctor runs in a container.
+func Reach(ctx context.Context, hosts []string, dialTLS netproxy.Dialer) string {
 	for _, h := range hosts {
-		if err := netutil.Handshake(ctx, h); err != nil {
+		c, err := dialTLS(ctx, "tcp", h)
+		if err != nil {
 			name, _, _ := strings.Cut(h, ":")
-			return fmt.Sprintf("can't reach %s: %s", clean(name), cmp.Or(netutil.Why(err.Error()), clean(err.Error())))
+			why, _ := netproxy.Why(err)
+			return fmt.Sprintf("can't reach %s: %s", clean(name), cmp.Or(why, netutil.Why(err.Error()), clean(err.Error())))
 		}
+		c.Close()
 	}
 	return ""
 }
