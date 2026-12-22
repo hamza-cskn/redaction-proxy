@@ -89,6 +89,8 @@ type Config struct {
 	// AnyFolder takes a workspace that is hardly a project without asking
 	// (Folder).
 	AnyFolder bool
+	// NoWindow: OpenCode is not opened in a second window (Running.NoWindow).
+	NoWindow bool
 	// HomeCredentials lets the sandbox have the credential files of the
 	// user's home (credentialFiles); without it, only those let in before.
 	HomeCredentials bool
@@ -146,8 +148,9 @@ type Running struct {
 	ConsoleToken string
 	UIPassword   string // the TUI's, or the editor's link's
 	// TUI are redactproxy's arguments that open OpenCode on the sandbox;
-	// none: an editor connects to it.
+	// none: an editor connects to it. NoWindow: the user does that.
 	TUI      []string
+	NoWindow bool
 	Results  []selftest.Result
 	dc       docker
 	stateDir string // where "allow" is remembered (Saved)
@@ -475,7 +478,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	} else {
 		tui = append([]string{"tui"}, target(cfg.Workspace, cfg.StateDir)...)
 	}
-	return &Running{Project: project, TUI: tui, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc,
+	return &Running{Project: project, TUI: tui, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc,
 		stateDir: cfg.StateDir}, nil
 }
 

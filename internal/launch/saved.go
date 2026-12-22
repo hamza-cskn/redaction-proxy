@@ -37,6 +37,8 @@ type Saved struct {
 	// AnyFolder: the user wants this folder for a workspace, though it is
 	// hardly a project (Folder).
 	AnyFolder bool `json:"any_folder,omitempty"`
+	// NoWindow: the user opens OpenCode's window on their own.
+	NoWindow bool `json:"no_window,omitempty"`
 	// Files: host path of a credential file → what the user answered when
 	// the launcher offered it.
 	Files map[string]Answer `json:"files,omitempty"`
@@ -105,6 +107,11 @@ func remember(cfg *Config) (Saved, error) {
 	}
 	if cfg.Given["any-folder"] {
 		s.AnyFolder = cfg.AnyFolder
+	}
+	if cfg.Given["no-window"] {
+		s.NoWindow = cfg.NoWindow
+	} else {
+		cfg.NoWindow = s.NoWindow
 	}
 	if cfg.Given["port"] {
 		s.HostPort = cfg.HostPort

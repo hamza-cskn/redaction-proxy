@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"redactproxy/internal/launch"
 	"redactproxy/internal/linuxbuild"
 	"redactproxy/internal/statedir"
+	"redactproxy/internal/window"
 )
 
 // launchFlags parses the launcher's command line.
@@ -34,7 +34,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, uninspected, registries, data_hosts (default: the public package registries)")
 	fs.StringVar(&c.StateDir, "state-dir", "", "where the store, the CA and the compose file live (default ~/.redactproxy/<project>)")
 	fs.StringVar(&c.ProxyImage, "proxy-image", "", "the proxy's image (default: made of this very program; one built in a checkout that can't be: "+launch.CheckoutProxyImage+", from make images)")
-	fs.StringVar(&c.Agent, "agent", "", "the agent in the sandbox: opencode, with its TUI on this machine (default), or claude, Claude Code for an editor that speaks ACP (docs/acp.md)")
+	fs.StringVar(&c.Agent, "agent", "", "the agent in the sandbox: opencode, in a window of its own (default), or claude, Claude Code for an editor that speaks ACP (docs/acp.md)")
 	fs.StringVar(&c.SandboxBase, "sandbox-base", "", "the agent's image; the CA is added on top (default redactproxy-opencode-base:2.2.7 or redactproxy-claude-base:0.115.1, made at the first launch)")
 	fs.StringVar(&c.EnvFile, "env-file", "", "the sandbox's environment (NAME=value lines), scrubbed before use")
 	fs.IntVar(&c.HostPort, "port", 7100, "the host loopback port for the TUI and the console; without this flag the next free one when it is taken")
@@ -51,6 +51,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.StringVar(&c.SandboxMemory, "sandbox-memory", "", "the sandbox's memory limit, like 16g, for a build that needs more (default 8g)")
 	fs.BoolVar(&c.Forget, "forget", false, "forget the project's saved settings and answers before this launch")
 	fs.BoolVar(&c.AnyFolder, "any-folder", false, "work in this folder though it is hardly a project (Downloads, a folder with many repositories), without asking; remembered")
+	fs.BoolVar(&c.NoWindow, "no-window", false, "don't open OpenCode in a second window, only say how; remembered (-no-window=false opens it again)")
 	fs.BoolVar(&c.HomeCredentials, "home-credentials", false, "give the sandbox scrubbed copies of your home's credential files (~/.kube/config, ~/.npmrc, ...), and allow the hosts they name; remembered")
 	if err := parseFlags(fs, args); err != nil {
 		return c, err
@@ -130,7 +131,13 @@ func launchCmd(args []string) error {
 	} else if err != nil {
 		return err
 	}
-	fmt.Print(ready(r))
+	opened := ""
+	if len(r.TUI) > 0 && !r.NoWindow && person && terminal(os.Stdout) {
+		if w, err := window.Open(ctx, here(), append(append([]string{self()}, r.TUI...), "-hold")); err == nil {
+			opened = w.Name
+		}
+	}
+	fmt.Print(ready(r, opened))
 	go func() {
 		for line, ok := typed.next(ctx); ok; line, ok = typed.next(ctx) {
 			if slices.Contains([]string{"stop", "exit", "quit"}, strings.TrimSpace(line)) {
@@ -202,13 +209,23 @@ func checked(ctx context.Context, c launch.Config, d launch.Deps, typed lines, p
 }
 
 // ready is what the console says when the sandbox is up: what to do next,
-// and what this window is for.
-func ready(r *launch.Running) string {
-	s := "\nReady. Leave this window open: the proxy asks you here when it needs you. Ctrl-C stops everything.\n"
-	if len(r.TUI) > 0 {
-		s += "To work with OpenCode, open a new terminal window and type:\n\n  " + shellLine(self(), r.TUI) + "\n\n"
+// and what this window is for. opened is where OpenCode's was opened, if so.
+func ready(r *launch.Running, opened string) string {
+	const stay = "Leave this window open: the proxy asks you here when it needs you. Ctrl-C stops everything.\n"
+	line := "\n\n  " + window.ShellLine(append([]string{self()}, r.TUI...)) + "\n\n"
+	switch {
+	case len(r.TUI) == 0:
+		return "\nReady. " + stay
+	case opened == "":
+		return "\nReady. To work with OpenCode, open a new terminal window and type:" + line + stay
 	}
-	return s
+	return "\nReady. Work with OpenCode in " + opened + ", which opens now. " + stay + "If it doesn't, open a terminal window yourself and type:" + line
+}
+
+// here is what tells how to open a window on this computer.
+var here = func() window.Here {
+	m := machine()
+	return window.Here{OS: m.OS, WSL: m.WSL, Getenv: os.Getenv, Has: func(p string) bool { _, err := exec.LookPath(p); return err == nil }}
 }
 
 // self is this program's own path: a new window may not find it by name.
@@ -218,19 +235,6 @@ func self() string {
 		return "redactproxy"
 	}
 	return exe
-}
-
-var plainWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
-
-// shellLine is a command as one types it in a shell.
-func shellLine(name string, args []string) string {
-	words := append([]string{name}, args...)
-	for i, w := range words {
-		if !plainWord.MatchString(w) {
-			words[i] = "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
-		}
-	}
-	return strings.Join(words, " ")
 }
 
 // notify shows an alarm, or a request that waits for approval, as a

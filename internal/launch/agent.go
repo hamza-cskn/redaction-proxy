@@ -165,7 +165,7 @@ func ReadUI(workspace, stateDir string) (UI, error) {
 	}
 	b, err := os.ReadFile(filepath.Join(stateDir, uiPasswordFile))
 	if errors.Is(err, os.ErrNotExist) {
-		return UI{}, fmt.Errorf("no sandbox was started for %s; start it in another terminal, in this folder: redactproxy launch", workspace)
+		return UI{}, fmt.Errorf("no sandbox was started for %s; start it first, in another window, in that folder: redactproxy", workspace)
 	} else if err != nil {
 		return UI{}, err
 	}

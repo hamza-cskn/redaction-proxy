@@ -87,11 +87,14 @@ func TestResetAsks(t *testing.T) {
 func TestReadyLine(t *testing.T) {
 	r := &launch.Running{TUI: []string{"tui", "-workspace", "/home/me/my shop's"}}
 	exe, _ := os.Executable()
-	got := ready(r)
-	if want := "\n  " + exe + ` tui -workspace '/home/me/my shop'\''s'` + "\n"; !strings.Contains(got, want) || strings.Count(got, "\n") > 6 {
-		t.Errorf("said:%s\nwant the line%s", got, want)
+	for _, opened := range []string{"", "a new window of Terminal"} {
+		got := ready(r, opened)
+		if want := "\n  " + exe + ` tui -workspace '/home/me/my shop'\''s'` + "\n"; !strings.Contains(got, want) || strings.Count(got, "\n") > 6 ||
+			!strings.Contains(got, "Leave this window open") || opened != "" && !strings.Contains(got, "in "+opened+",") {
+			t.Errorf("said:%s\nwant the line%s", got, want)
+		}
 	}
-	if got := ready(&launch.Running{}); strings.Contains(got, "OpenCode") {
+	if got := ready(&launch.Running{}, ""); strings.Contains(got, "OpenCode") {
 		t.Errorf("an editor's agent: %s", got)
 	}
 }

@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/x509"
 	"encoding/hex"
@@ -87,31 +88,40 @@ func start(args []string, goos string) int {
 		// A person typed it: the reason in plain words, not a log line, nor
 		// the name of the package it comes from.
 		fmt.Fprintln(os.Stderr, "redactproxy:", strings.TrimPrefix(err.Error(), "launch: "))
+		if slices.ContainsFunc(args, isHold) {
+			fmt.Fprint(os.Stderr, "\nPress Enter to close this window. ")
+			bufio.NewReader(os.Stdin).ReadString('\n')
+		}
 	default:
 		log.Error("redactproxy failed", "err", err)
 	}
 	return 1
 }
 
-const usage = `redactproxy runs OpenCode in a sandbox that holds markers in place of your secrets.
+const usage = `redactproxy runs OpenCode in a sandbox that holds stand-ins in place of your secrets.
+
+How to start: open a terminal, go into your project's folder, type redactproxy:
+
+  cd my-project
+  redactproxy
+
+It needs Docker, and brings all the rest. "redactproxy doctor" says what is missing.
 
 usage: redactproxy <command> [flags]
 
-  launch      start the sandbox for the project in this directory, and stay as its console
-  tui         open OpenCode, in a second terminal, on the sandbox launch started here
+  launch      what the name alone does: start the sandbox for this folder, and stay as its console
+  tui         open OpenCode on the running sandbox, in another terminal window
+  stop        stop the sandbox of this folder, when its window is gone
+  reset       remove the sandbox of this folder, with its sessions and settings
+  doctor      check that this computer has what it needs, and say how to fix what's missing
   acp         what an editor starts as its agent: the link to the project's running sandbox (docs/acp.md)
-  reset       remove a project's sandbox, its volumes and its state
-  doctor      check that this machine has what launch needs, and say how to fix what's missing
   discover    list the secret values launch would find in a workspace, never the values
   approvals   list or decide the waiting approvals of a sandbox that is stopped
   audit       print what the proxy decided for the project in this directory (-verify checks the file)
   completion  print shell completion (bash, zsh)
   version     print this build's version
 
-"redactproxy <command> -h" lists a command's flags. First use: "make images build" in
-the redaction-proxy checkout, then "redactproxy launch" in your project, and
-"redactproxy tui" in a second terminal there. When something fails: "redactproxy doctor".
-README.md and docs/opencode.md have the rest.
+"redactproxy <command> -h" lists a command's flags.
 `
 
 // plainErrors are the commands a person types: their failure is printed

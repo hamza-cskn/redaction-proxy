@@ -12,10 +12,12 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
 	"redactproxy/internal/launch"
+	"redactproxy/internal/window"
 )
 
 // tuiCmd opens OpenCode's TUI on the project's running sandbox, with its
@@ -28,9 +30,11 @@ func tuiCmd(args []string) error {
 	arg := fs.String("workspace", ".", "the project whose sandbox the TUI opens")
 	state := fs.String("state-dir", "", "its state directory (default ~/.redactproxy/<project>)")
 	host := fs.Bool("host", false, "use the OpenCode installed on this computer, with your own settings and clipboard; it must be the sandbox's version")
+	fs.Bool("hold", false, "after an error, wait for Enter: for a window that closes when this ends (start)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	args = slices.DeleteFunc(slices.Clone(args), isHold)
 	ws, err := workspaceArg(*arg) // as the launcher told it to the proxy
 	if err != nil {
 		return err
@@ -63,9 +67,11 @@ func tuiCmd(args []string) error {
 		}
 		return err
 	}
-	fmt.Printf("OpenCode is closed. The sandbox still runs: open it again with\n\n  %s\n\nor stop the sandbox with Ctrl-C in its own window.\n", shellLine(self(), append([]string{"tui"}, args...)))
+	fmt.Printf("OpenCode is closed. The sandbox still runs: open it again with\n\n  %s\n\nor stop the sandbox with Ctrl-C in its own window.\n", window.ShellLine(append([]string{self(), "tui"}, args...)))
 	return nil
 }
+
+func isHold(arg string) bool { return arg == "-hold" }
 
 // errTold: the TUI ended because it was told to: its sandbox is stopped.
 var errTold = errors.New("told to end")
@@ -112,6 +118,7 @@ func boxedTUI(ui launch.UI, ws string) error {
 		return nil
 	}
 	exec.Command("docker", "rm", "-f", t.Name).Run()
+	cmd.Process.Kill() // no more than its window was: it ended with the container
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		switch exit.ExitCode() {

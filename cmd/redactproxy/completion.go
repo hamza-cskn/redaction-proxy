@@ -20,7 +20,7 @@ var completionFlags = map[string]string{
 		"-git-listen -git-worktree -git-user-name -git-user-email -git-known-hosts",
 	"launch": "-workspace -policy-file -state-dir -proxy-image -sandbox-base -env-file -port -mount -ssh-key " +
 		"-ssh-known-hosts -upstream-ca-file -declared-file -allowed-url -env -declared-domains -kube-context " +
-		"-sandbox-dockerfile -sandbox-memory -forget -any-folder -home-credentials -agent",
+		"-sandbox-dockerfile -sandbox-memory -forget -any-folder -no-window -home-credentials -agent",
 	"acp":        "-workspace -state-dir",
 	"acp-bridge": "-listen -one",
 	"stop":       "-workspace",
@@ -31,7 +31,7 @@ var completionFlags = map[string]string{
 	"version":    "",
 	"doctor":     "-workspace -state-dir",
 	"audit":      "-n -verify -state-dir",
-	"tui":        "-workspace -state-dir -host",
+	"tui":        "-workspace -state-dir -host -hold",
 	"selftest":   "-allowed-url -bridge",
 	"firewall":   "-service -port -dns-port -gateway-port -host-port",
 	"routes":     "-proxy",
