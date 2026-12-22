@@ -1,0 +1,247 @@
+package fsproj
+
+import (
+	"context"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
+)
+
+// A value is hidden wherever it occurs from the moment it is known. In these
+// tests a file that holds it was projected before that.
+
+// learn makes v known, as a file or a response with it does.
+func (r *rig) learn(v string) {
+	r.t.Helper()
+	if _, err := r.st.Register(v, marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env"}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// age gives the projected file f an old stat. Within racyWindow a stat
+// vouches for nothing, and the file is compared by its content.
+func (r *rig) age(f string) {
+	r.t.Helper()
+	at := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(r.proj, f), at, at); err != nil {
+		r.t.Fatal(err)
+	}
+	r.sync() // takes the stat
+}
+
+// holding lists the files of the projection with v in clear in their name,
+// their content or, for a link, its target.
+func (r *rig) holding(v string) []string {
+	r.t.Helper()
+	var out []string
+	err := filepath.WalkDir(r.proj, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		has, _ := os.Readlink(p)
+		if d.Type().IsRegular() {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			has = string(b)
+		}
+		if name, _ := filepath.Rel(r.proj, p); strings.Contains(name+"\n"+has, v) {
+			out = append(out, name)
+		}
+		return nil
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return out
+}
+
+// phpJWT is lines 127, 287, 288, 306, 322 and 338 of the README of
+// firebase/php-jwt, and one of its tests/Unit/JWTTest.php. The key begun in
+// line 306 never ends. The code behind it once counted as the key: a piece of
+// that is in the test, and a piece of what was hidden there is in line 287.
+func phpJWT(t *testing.T) map[string]string {
+	_, keyPEM, _ := tlsPair(t)
+	return map[string]string{
+		"README.md": "$privateKey = <<<EOD\n" + keyPEM + "EOD;\n\n" +
+			"$decoded1 = JWT::decode($jwt1, $keys);\n$decoded2 = JWT::decode($jwt2, $keys);\n\n" +
+			"$privateRsKey = '" + testkit.PEM("BEGIN RSA PRIVATE KEY") + " ...';\n" +
+			"$decoded = JWT::decode($jwt, new Key($publicKey, 'PS256'));\n" +
+			"$decoded = JWT::decode($jwt, JWK::parseKeySet($jwks));\n",
+		"tests/Unit/JWTTest.php": "        $decoded = JWT::decode($jwt, new Key($publicKey, 'RS256'));\n",
+	}
+}
+
+// A file is redacted with what is known later, however new it is. For the
+// key of line 127 the README is on disk with a stand-in, which once passed
+// for a change of the sandbox's.
+func TestLaterKnownValueBesideAKey(t *testing.T) {
+	pw := testkit.Entropy(20, 71)
+	seen := map[bool]string{}
+	for _, old := range []bool{true, false} {
+		files := phpJWT(t)
+		files["README.md"] = "// the account of the demo: " + pw + "\n" + files["README.md"]
+		r := newRig(t, false, files)
+		if old {
+			r.age("README.md")
+		}
+		r.learn(pw)
+		r.sync()
+		if got := r.holding(pw); len(got) > 0 {
+			t.Errorf("old %v: the known password is in clear in %v", old, got)
+		}
+		seen[old] = testkit.LegacyView(string(r.p.unstandin([]byte(r.readProj("README.md")))))
+	}
+	if seen[false] != seen[true] {
+		t.Errorf("a new file is not redacted as an old one is:\n%s\nwant\n%s", seen[false], seen[true])
+	}
+}
+
+// Only the text of a file is redacted again. Anywhere else a value that was
+// not known yet stays in clear until the next launch, which knows it when it
+// projects the file: then a binary file with it is withheld, and a name or a
+// link's target has its marker.
+func TestLaterKnownValueByPlace(t *testing.T) {
+	pw := testkit.Entropy(20, 71)
+	for _, c := range []struct {
+		name          string
+		gap           testkit.Gap
+		file, content string
+		link          string // its target, for a link
+	}{
+		{name: "text", file: "notes.txt", content: "the account of the shop: " + pw + "\n"},
+		{name: "binary file", gap: testkit.Leak, file: "shop.dump", content: "\x00\x01the account of the shop: " + pw + "\n"},
+		{name: "file name", gap: testkit.Leak, file: "backup-" + pw + ".txt", content: "of the shop\n"},
+		{name: "link target", gap: testkit.Leak, file: "latest", link: "backup-" + pw + ".txt"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, false, nil)
+			if c.link != "" {
+				if err := os.Symlink(c.link, filepath.Join(r.real, c.file)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				r.writeReal(c.file, c.content)
+			}
+			r.sync()
+			if len(r.holding(pw)) == 0 {
+				t.Fatal("the value is known before anything taught it")
+			}
+			r.learn(pw)
+			r.sync()
+			got := r.holding(pw)
+			testkit.Check(t, c.gap, len(got) == 0, "in clear although it is known: %q", got)
+			r.relaunch(nil)
+			if got := r.holding(pw); len(got) > 0 {
+				t.Errorf("in clear after the next launch: %q", got)
+			}
+		})
+	}
+}
+
+// The sandbox changes a file in the very pass that finds the dictionary
+// grown, between the file's turn and the re-scrub. The re-scrub leaves it to
+// the next pass, which takes the change over, and is made up for then.
+func TestLaterKnownValueInAFileJustChanged(t *testing.T) {
+	pw := testkit.Entropy(20, 71)
+	r := newRig(t, true, map[string]string{"a.txt": "one\nthe account of the shop: " + pw + "\nthree\n"})
+	git := r.p.cfg.Git
+	r.p.cfg.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+		if args[0] == "check-ignore" { // the turn of new.txt, after that of a.txt
+			b := strings.Replace(r.readProj("a.txt"), "three", "3", 1)
+			if err := os.WriteFile(filepath.Join(r.proj, "a.txt"), []byte(b), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return git(ctx, args...)
+	}
+	r.learn(pw)
+	r.sandboxWrite("new.txt", "hello\n")
+	for range 3 {
+		r.sync()
+	}
+	if got := r.holding(pw); len(got) > 0 {
+		t.Errorf("in clear although it is known: %v", got)
+	}
+	if got, want := r.readReal("a.txt"), "one\nthe account of the shop: "+pw+"\n3\n"; got != want {
+		t.Errorf("the sandbox's change did not reach the real file: %q, want %q", got, want)
+	}
+}
+
+// A file with a cut (cut.go) is projected again too when a value in it becomes
+// known later: at the start by a file after it, at run time in the pass in
+// which the sandbox changes it. The text behind the cut and the value come
+// back all the same.
+func TestCutFileProjectedAgain(t *testing.T) {
+	key, pw := bigKey(9000, 98), testkit.Entropy(20, 72)
+	real := "one\nKEY = \"" + key + "\"\nthe account of the shop: " + pw + "\nthree\n"
+	want := swap(t, real, "three", "3")
+	check := func(t *testing.T, r *rig) {
+		t.Helper()
+		seen := r.readProj("a.txt")
+		testkit.AssertNoLeak(t, seen, "the projection", key[40:120], pw)
+		if !detect.CutPattern.MatchString(seen) {
+			t.Errorf("no cut in the projection: %.200q", seen)
+		}
+	}
+	t.Run("at the start", func(t *testing.T) {
+		r := newRig(t, false, map[string]string{"a.txt": real, "b.yml": "password: " + pw + "\n"})
+		check(t, r)
+		r.sandboxWrite("a.txt", swap(t, r.readProj("a.txt"), "three", "3"))
+		if got := r.readReal("a.txt"); got != want {
+			t.Errorf("the real file has %d bytes, want %d", len(got), len(want))
+		}
+	})
+	t.Run("while the sandbox changes it", func(t *testing.T) {
+		r := newRig(t, true, map[string]string{"a.txt": real})
+		git, changed := r.p.cfg.Git, false
+		r.p.cfg.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+			if args[0] == "check-ignore" && !changed { // the turn of new.txt, after that of a.txt
+				changed = true
+				if err := os.WriteFile(filepath.Join(r.proj, "a.txt"), []byte(swap(t, r.readProj("a.txt"), "three", "3")), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return git(ctx, args...)
+		}
+		r.learn(pw)
+		r.sandboxWrite("new.txt", "hello\n")
+		for range 3 {
+			r.sync()
+		}
+		if check(t, r); !changed || r.readReal("a.txt") != want {
+			t.Errorf("changed: %v; the real file has %d bytes, want %d", changed, len(r.readReal("a.txt")), len(want))
+		}
+	})
+}
+
+// jhipster_family_member_1.svg of jhipster/jhipster-sample-app: a known
+// address is taken out of a longer dotted number as well (D-79), but its
+// stand-in isn't taken for one there (standin.FindAll). So an edit of the
+// line, which in an SVG can be all of it, writes the stand-in's numbers to
+// the real file; or half of them, when the first makes a known address of
+// the numbers before it.
+func TestEditBesideAnAddressInALongerNumber(t *testing.T) {
+	path := `<path d="m2 .5 3.1.7.23.94.71.18 1 .2 1"/>` + "\n"
+	for name, hosts := range map[string]string{
+		"an address":             "the shop is at 23.94.71.18\n",
+		"and the numbers before": "the shop is at 23.94.71.18 and at 3.1.7.1\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, false, map[string]string{"hosts.txt": hosts, "icon.svg": path})
+			edit := strings.NewReplacer("/>", ` fill="red"/>`)
+			r.sandboxWrite("icon.svg", edit.Replace(r.readProj("icon.svg")))
+			got, want := r.readReal("icon.svg"), edit.Replace(path)
+			testkit.Check(t, testkit.Wrong, got == want, "the real file has %q, want %q", got, want)
+		})
+	}
+}

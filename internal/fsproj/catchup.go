@@ -1,0 +1,105 @@
+package fsproj
+
+import (
+	"path"
+	"slices"
+	"strings"
+
+	"redactproxy/internal/detect"
+)
+
+// maxLooks is how often CatchUp goes through the files. Each look finds what
+// the one before it taught, and one or two do in nearly every workspace. Nine
+// is the most seen, in one where the rules took thousands of names and pieces
+// for secrets. A bound that is met costs the sandbox files that a workspace
+// has, so it is well above that.
+var maxLooks = 16
+
+// CatchUp hides what is known now and was not yet when a file was projected:
+// what a file after it taught, or one of another of the trees ps, which
+// share a store. Only a file with such a value in it is projected again, as
+// the next launch would (detect.Later says why that is enough). That can
+// teach new values itself, so it goes on until a look teaches nothing. A
+// file that has one all the same after maxLooks is withheld.
+//
+// It is for the time before the sandbox starts: afterwards Sync does it.
+func CatchUp(ps ...*Projector) error {
+	for look := 1; ; look++ {
+		more := false
+		for _, p := range ps {
+			learned, err := p.lookAgain(look > maxLooks)
+			if err != nil {
+				return err
+			}
+			more = more || learned
+		}
+		if !more {
+			break
+		}
+	}
+	for _, p := range ps {
+		p.version = p.cfg.Store.Version()
+	}
+	return nil
+}
+
+// lookAgain projects the files again that hold a value learned since they
+// were projected, or withholds them. It reports whether the store learned
+// more.
+func (p *Projector) lookAgain(withhold bool) (bool, error) {
+	later := p.cfg.Engine.Later()
+	for _, f := range sortedKeys(p.byReal) {
+		e := p.byReal[f]
+		switch {
+		case !p.holdsLater(e, later):
+			e.seen = later.Version
+		case withhold:
+			p.unproject(e.proj)
+			delete(p.byReal, e.real)
+			delete(p.byProj, e.proj)
+			p.Withheld[f] = "it still had a value found after it was projected; the next launch knows it"
+		default:
+			old := e.proj
+			if err := p.reproject(e); err != nil {
+				return false, err
+			}
+			if ne := p.byReal[f]; ne == nil || ne.proj != old { // withheld now, or under another name
+				p.unproject(old)
+			}
+		}
+		if why := p.Withheld[f]; why != "" {
+			p.cfg.Log.Info("not projected", "path", f, "reason", why)
+		}
+	}
+	return p.cfg.Store.Version() != later.Version, nil
+}
+
+// holdsLater reports whether e has a value in it that was learned since it
+// was projected: in its content, its link's target or its name.
+func (p *Projector) holdsLater(e *entry, later *detect.Later) bool {
+	switch e.kind {
+	case kindBinary:
+		if later.InBytes(e.r0, e.seen) {
+			return true
+		}
+	case kindLink:
+		if later.In(string(e.r0), detect.ProfileDefault, e.seen) {
+			return true
+		}
+	default:
+		if later.In(string(e.r0), p.profile(e.real), e.seen) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(strings.Split(e.real, "/"), func(name string) bool {
+		return later.In(name, detect.ProfileDefault, e.seen)
+	})
+}
+
+// unproject removes a file from the projection, and the directories it
+// leaves empty: a directory's name may be what has to go.
+func (p *Projector) unproject(proj string) {
+	p.proj.Remove(proj)
+	for d := path.Dir(proj); d != "." && p.proj.Remove(d) == nil; d = path.Dir(d) {
+	}
+}

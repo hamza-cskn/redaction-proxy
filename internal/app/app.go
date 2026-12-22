@@ -219,6 +219,15 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if err != nil {
 		return err
 	}
+	// The trees share what is known, and a vendor's key is known only now:
+	// nothing of it is in clear in what was projected before.
+	trees := dirs
+	if files != nil {
+		trees = append(trees, files)
+	}
+	if err := fsproj.CatchUp(trees...); err != nil {
+		return err
+	}
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 
 	errc := make(chan error, 8)

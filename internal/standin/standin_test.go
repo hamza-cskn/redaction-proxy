@@ -309,6 +309,56 @@ func TestJWTDecodes(t *testing.T) {
 	}
 }
 
+// The payload of a JWT's stand-in hides what is known by now, not what was
+// when the first one was made. The one before is found as the marker as well:
+// the sandbox may have it anywhere.
+func TestJWTFollowsWhatIsKnown(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s")
+	st := open(t, path)
+	real := b64(`{"alg":"HS256"}`) + "." + b64(`{"note":"the shop","exp":1900000000}`) + "." + strings.Repeat("s", 43)
+	mk, _ := st.Register(real, marker.JWT, store.Origin{})
+	id := marker.FindAll(mk)[0].ID
+	show := func(hidden string) string {
+		t.Helper()
+		a, ok := For(st, id, marker.JWT, real, func(p string) (string, bool) { return strings.ReplaceAll(p, hidden, "***"), true })
+		if !ok {
+			t.Fatal("no stand-in")
+		}
+		return a
+	}
+	first := show("nothing of it")
+	later := show("shop")
+	if want := b64(`{"note":"the ***","exp":1900000000}`); strings.Split(first, ".")[1] != strings.Split(real, ".")[1] || strings.Split(later, ".")[1] != want {
+		t.Fatalf("stand-ins %q and %q: want the payload %q in the second", first, later, want)
+	}
+	if again := show("shop"); again != later {
+		t.Errorf("another stand-in, %q, although nothing changed", again)
+	}
+	// Without a payload that can be shown the last one stays.
+	if a, ok := For(st, id, marker.JWT, real, func(string) (string, bool) { return "", false }); !ok || a != later {
+		t.Errorf("stand-in %q, %v: want %q", a, ok, later)
+	}
+	for _, when := range []string{"", " after a reload"} {
+		found := FindAll(st, first+" "+later)
+		if len(found) != 2 || found[0].ID != id || found[1].ID != id {
+			t.Errorf("found%s: %+v, want both", when, found)
+		}
+		if err := st.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		st = open(t, path)
+	}
+	if a := show("shop"); a != later {
+		t.Errorf("stand-in %q after a reload, want %q", a, later)
+	}
+	if err := st.Exempt(id); err != nil {
+		t.Fatal(err)
+	}
+	if found := FindAll(st, first+" "+later); len(found) > 0 {
+		t.Errorf("found although it is no secret: %+v", found)
+	}
+}
+
 // A stand-in is found as its marker wherever it is written, survives a
 // reload, and a password has none.
 func TestFindAll(t *testing.T) {

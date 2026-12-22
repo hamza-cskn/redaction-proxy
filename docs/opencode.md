@@ -562,6 +562,12 @@ completes the subcommands, their flags and the proxy's own flags.
   - **Going in:** files and names are redacted. The real `.git`, ignored
     paths (except secret files), archives, SQLite and binaries that hold a
     known value stay out.
+    - **What a file teaches is hidden in the files before it too**, and in
+      the directories beside the workspace, before the sandbox starts: a
+      password that only `docker-compose.yml` calls one is hidden in
+      `README.md` as well. A file that still has a value found after it was
+      projected when the files were gone through 16 times stays out; the
+      log names it, and the next launch, which knows the value, has it.
   - **Dependency and cache directories are skipped, git or not:**
     `node_modules`, `bower_components`, `.npm`, `.pnpm-store`, `.yarn`,
     `.cache`, `.parcel-cache`, `.turbo`, `.next`, `.nuxt`, `.svelte-kit`,

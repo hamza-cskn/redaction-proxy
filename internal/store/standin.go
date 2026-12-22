@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/base64"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -116,7 +117,23 @@ func (s *Store) SetAlias(id, alias string) (string, bool) {
 	if a, ok := s.aliases[id]; ok {
 		return a, true
 	}
-	if _, taken := s.byAlias[alias]; taken || alias == "" {
+	return s.alias(id, alias)
+}
+
+// Realias is SetAlias for an alias that follows what is known (a JWT's, with
+// its payload redacted): a new one takes the place of the one before. That
+// one stays the marker's too, for where the sandbox has it.
+func (s *Store) Realias(id, alias string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.aliases[id] == alias && alias != "" {
+		return alias, true
+	}
+	return s.alias(id, alias)
+}
+
+func (s *Store) alias(id, alias string) (string, bool) {
+	if of, taken := s.byAlias[alias]; taken && of != id || alias == "" {
 		return "", false
 	}
 	if s.aliases == nil {
@@ -125,4 +142,11 @@ func (s *Store) SetAlias(id, alias string) (string, bool) {
 	s.aliases[id], s.byAlias[alias] = alias, id
 	s.dirty = true
 	return alias, true
+}
+
+// replaced returns the aliases that another took the place of (Realias).
+func (s *Store) replaced() map[string]string {
+	old := maps.Clone(s.byAlias)
+	maps.DeleteFunc(old, func(a, id string) bool { return s.aliases[id] == a })
+	return old
 }

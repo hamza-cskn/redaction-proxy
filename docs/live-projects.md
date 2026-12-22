@@ -69,7 +69,7 @@ Düzeltmelerin bedeli, bilinerek: (a) `.env`'de adı sır demeyen bir anahtarın
 Hiçbiri bu dalda düzeltilmedi.
 
 1. **Projenin kendi Compose servisleri.** `.env` çoğunlukla `DB_HOST=db` diyor. Policy tek etiketli adı reddediyor (`"db": not a host pattern`), launch açılmıyor. Reddetmese de sandbox kullanıcının Compose ağındaki `db`'ye ulaşamaz. Bugünkü yol: servisi host'ta yayınlamak ve `host.docker.internal` yazmak, ya da tam adlı bir sunucu.
-2. **Store'a her yeni değer pahalı.** Registry'ler için kapandı, genel sorun duruyor: yeni bir değer bilinen-değer eşleştiricisini baştan kuruyor (`detect.knownValues`) ve projeksiyonun bütün dosyalarını baştan tarıyor (`fsproj.Sync` → `rescrub`). Her yanıtta yeni çerez ya da adres dönen herhangi bir host proxy'yi CPU'ya bağlar.
+2. **Store'a her yeni değer pahalı.** Registry'ler için kapandı, genel sorun duruyor: yeni bir değer projeksiyonun bütün dosyalarını baştan tarıyor (`fsproj.Sync` → `rescrub`). Bilinen-değer eşleştiricisi artık baştan kurulmuyor, yeni değerlerle büyüyor (`detect.knownSet.grow`). Her yanıtta yeni çerez ya da adres dönen herhangi bir host proxy'yi CPU'ya bağlar.
 3. **Strict modda reddedilen binary yanıt konsolda görünmüyor.** Agent 502 görüyor, kullanıcıya "registries'e ekle" denmiyor. `allow` dışında hiçbir policy listesi (`registries`, `uninspected`) çalışırken değişmiyor: SMTP gibi TLS'siz bir port için policy dosyası ve yeniden launch gerekiyor.
 4. **MongoDB yok** (`docs/database.md`): boilerplate login'de düşüyor.
 5. **`fp` sonrası projeksiyon dosyaları birkaç saniye içinde yeniden yazıyor.** Hemen tekrar denenen komut eski marker'ı görüyor (spring'de görüldü).

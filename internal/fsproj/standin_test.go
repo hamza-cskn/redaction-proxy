@@ -9,12 +9,15 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -100,5 +103,56 @@ func TestProjectsCertificateStandins(t *testing.T) {
 	}
 	if len(r.events(alarm.Notice)) == 0 {
 		t.Errorf("no notice for the key left as its marker")
+	}
+}
+
+// A file with a certificate or a key in it is on disk with their stand-ins,
+// not as the proxy keeps it. That is no change of the sandbox's, also while
+// the file is so new that its stat vouches for nothing (racyWindow): a value
+// that becomes known is hidden in it at once, and when the real file goes,
+// it goes without a conflict.
+func TestStandinIsNoChangeOfTheSandbox(t *testing.T) {
+	certPEM, keyPEM, _ := tlsPair(t)
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	files := map[string]string{
+		"plain.md":        "# Deploy\n\n",
+		"tls.pem":         certPEM + keyPEM,
+		"docs/README.md":  "# Deploy\n\n```\n" + keyPEM + "```\n\n",
+		"k8s/secret.yaml": "apiVersion: v1\nkind: Secret\ndata:\n  tls.crt: " + b64(certPEM) + "\n  tls.key: " + b64(keyPEM) + "\n",
+	}
+	pw := testkit.Entropy(20, 71)
+	for f := range files {
+		files[f] += "# the staging account of the shop: " + pw + "\n"
+	}
+	for _, old := range []bool{false, true} { // the stat of a file written long ago vouches for it
+		r := newRig(t, false, files)
+		for f := range files {
+			if got := r.readProj(f); !strings.Contains(got, pw) {
+				t.Fatalf("%s: the value is known before anything taught it:\n%s", f, got)
+			}
+			if old {
+				at := time.Now().Add(-time.Hour)
+				if err := os.Chtimes(filepath.Join(r.proj, f), at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		r.sync() // takes the files' stat anew
+		if _, err := r.st.Register(pw, marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env"}); err != nil {
+			t.Fatal(err)
+		}
+		r.sync()
+		for f := range files {
+			if got := r.readProj(f); strings.Contains(got, pw) || !strings.Contains(got, r.marker(pw)) {
+				t.Errorf("old %v: %s has the known value in clear:\n%s", old, f, got[max(0, len(got)-200):])
+			}
+			if err := os.Remove(filepath.Join(r.real, f)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.sync()
+		if kept, _ := filepath.Glob(filepath.Join(r.cfg.State, "conflicts", "*")); len(kept) > 0 || len(r.bus.Recent(0)) > 0 {
+			t.Errorf("old %v: a file nobody but the proxy wrote was taken for the sandbox's: %v %+v", old, kept, r.bus.Recent(0))
+		}
 	}
 }

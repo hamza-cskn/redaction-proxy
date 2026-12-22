@@ -29,15 +29,15 @@ const (
 const maxFoldedLen = 16 << 10
 
 var (
-	b64Cand    = re(`[A-Za-z0-9+/]{20,}={0,2}`)
-	b64URLCand = re(`[A-Za-z0-9_\-]{20,}={0,2}`)
-	hexCand    = re(`\b(?:[0-9a-fA-F]{2}){10,}\b`)
-	pctCand    = re(`[^\s"'<>]*%[0-9A-Fa-f]{2}[^\s"'<>]*%[0-9A-Fa-f]{2}[^\s"'<>]*`)
-	escCand    = re(`(?:\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}){4,}`)
+	b64Cand    = quickRE{re(`[A-Za-z0-9+/]{20,}={0,2}`), b64Runs(bytesOf("+/")), nil}
+	b64URLCand = quickRE{re(`[A-Za-z0-9_\-]{20,}={0,2}`), b64Runs(bytesOf("_-")), nil}
+	hexCand    = quickRE{re(`\b(?:[0-9a-fA-F]{2}){10,}\b`), hexRuns, nil}
+	pctCand    = quickRE{re(`[^\s"'<>]*%[0-9A-Fa-f]{2}[^\s"'<>]*%[0-9A-Fa-f]{2}[^\s"'<>]*`), pctRuns, nil}
+	escCand    = quickRE{re(`(?:\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}){4,}`), escRuns, nil}
 	// folded blocks: what opens a value on a block's first line (key:,
 	// KEY=, "- ", <cert>, a quote) and what closes it on its last.
-	blockOpen  = re(`^(?:[A-Za-z0-9_.\-]+[ \t]*[:=][ \t]*|-[ \t]+|<[^<>]*>)?["']?`)
-	blockClose = re(`(?:["']|</[^<>]*>)$`)
+	blockOpen  = quickRE{re(`^(?:[A-Za-z0-9_.\-]+[ \t]*[:=][ \t]*|-[ \t]+|<[^<>]*>)?["']?`), nil, opens}
+	blockClose = quickRE{re(`(?:["']|</[^<>]*>)$`), nil, closes}
 	emptyRE    = re(`^[A-Za-z_][A-Za-z0-9_\-]{0,63}=$`) // a line that can be a setting without a value
 )
 

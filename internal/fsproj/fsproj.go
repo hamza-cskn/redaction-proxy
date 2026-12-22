@@ -115,6 +115,10 @@ type entry struct {
 	// The sandbox's version that can't be taken, and since when (refused).
 	waitKey  statKey
 	waitFrom time.Time
+	behind   bool // not redacted with the grown dictionary yet (rescrub)
+	// seen is the store's version whose values were looked for in the file
+	// when it was projected, its name included (CatchUp).
+	seen uint64
 }
 
 type statKey struct {
@@ -189,13 +193,15 @@ func (p *Projector) Initial(ctx context.Context) error {
 			return err
 		}
 	}
-	p.version = p.cfg.Store.Version()
+	for _, f := range sortedKeys(p.Withheld) {
+		p.cfg.Log.Info("not projected", "path", f, "reason", p.Withheld[f])
+	}
+	if err := CatchUp(p); err != nil {
+		return err
+	}
 	p.cfg.Store.Settle()
 	if err := p.cfg.Store.Flush(); err != nil {
 		return err
-	}
-	for _, f := range sortedKeys(p.Withheld) {
-		p.cfg.Log.Info("not projected", "path", f, "reason", p.Withheld[f])
 	}
 	p.cfg.Log.Info("workspace projected", "files", len(p.byReal), "withheld", len(p.Withheld))
 	return nil
@@ -507,7 +513,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 		if err != nil {
 			return err
 		}
-		p0 = []byte(res.Text)
+		p0, e.seen = []byte(res.Text), res.Seen
 	case !fi.Mode().IsRegular():
 		p.Withheld[real] = "not a regular file"
 		return nil
@@ -523,6 +529,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 			return nil
 		}
 		if !isText(r0) {
+			e.seen = p.cfg.Store.Version()
 			if hit := p.cfg.Engine.ScanKnown(r0); hit != nil {
 				p.Withheld[real] = "binary file holding a known value"
 				return nil
@@ -535,7 +542,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 		if err != nil {
 			return err
 		}
-		p0 = []byte(res.Text)
+		p0, e.seen = []byte(res.Text), res.Seen
 		var ok bool
 		if e.ends, e.cuts, ok = align(string(r0), res); !ok {
 			p.Withheld[real] = "what the sandbox changed in it could not be brought back"
@@ -672,12 +679,13 @@ func (p *Projector) Sync(ctx context.Context) error {
 	}
 	// The dictionary grew, or a file turned out to be a list of users:
 	// re-scrub what the real side wrote.
-	if v := p.cfg.Store.Version(); v != p.version || named {
-		p.version = v
-		for _, f := range sortedKeys(p.byReal) {
-			p.rescrub(p.byReal[f])
+	v := p.cfg.Store.Version()
+	for _, f := range sortedKeys(p.byReal) {
+		if e := p.byReal[f]; v != p.version || named || e.behind {
+			p.rescrub(e)
 		}
 	}
+	p.version = v
 	return p.cfg.Store.Flush()
 }
 
@@ -938,6 +946,7 @@ func (p *Projector) reproject(e *entry) error {
 // a line the sandbox wrote is a value the sandbox wrote in clear: it is
 // alarmed, and redacted in the projection like any other.
 func (p *Projector) rescrub(e *entry) {
+	e.behind = false
 	if e.quarantine || e.kind != kindText {
 		return
 	}
@@ -963,8 +972,9 @@ func (p *Projector) rescrub(e *entry) {
 		return
 	}
 	if !e.pKey.is(pfi) {
-		if b, err := p.proj.ReadFile(e.proj); err != nil || !bytes.Equal(b, e.p0) {
-			return // the sandbox changed it meanwhile: the next pass merges
+		if b, err := p.proj.ReadFile(e.proj); err != nil || !bytes.Equal(p.unstandin(b), e.p0) {
+			e.behind = true // the sandbox changed it meanwhile: the next pass merges, then this
+			return
 		}
 	}
 	p.reproject(e)
@@ -1035,7 +1045,7 @@ func (p *Projector) trash(e *entry) error {
 // realGone: the real file was deleted. Its projection goes too.
 func (p *Projector) realGone(e *entry) {
 	if pfi, err := p.proj.Lstat(e.proj); err == nil && !e.pKey.is(pfi) {
-		if b, err := p.proj.ReadFile(e.proj); err == nil && !bytes.Equal(b, e.p0) {
+		if b, err := p.proj.ReadFile(e.proj); err == nil && !bytes.Equal(p.unstandin(b), e.p0) {
 			p.conflict(e, b, bothChanged)
 		}
 	}

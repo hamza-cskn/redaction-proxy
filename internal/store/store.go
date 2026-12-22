@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -70,6 +71,10 @@ type Entry struct {
 	// Settled: the sandbox may have been given the marker, so a file that
 	// puts the value next to a host may be the sandbox's work (see Settle).
 	Settled bool `json:"settled,omitempty"`
+	// Learned is the store's version that brought the value, or the one
+	// since which it is matched more widely (learn). It is 0 for a value
+	// of an earlier run.
+	Learned uint64 `json:"-"`
 }
 
 // Marker returns the entry's marker.
@@ -184,6 +189,11 @@ func (s *Store) load() error {
 		}
 		s.aliases[id], s.byAlias[a] = a, id
 	}
+	for a, id := range c.Replaced {
+		if _, ok := s.aliases[id]; ok {
+			s.byAlias[a] = id
+		}
+	}
 	for _, h := range c.Exempt {
 		b, err := hex.DecodeString(h)
 		if err != nil || len(b) != 32 {
@@ -213,7 +223,8 @@ type contents struct {
 	Bindings map[string][]Binding `json:"bindings,omitempty"`
 	Exempt   []string             `json:"exempt,omitempty"` // hex SHA-256 of values
 	Standins []Standin            `json:"standins,omitempty"`
-	Aliases  map[string]string    `json:"aliases,omitempty"` // marker ID → alias
+	Aliases  map[string]string    `json:"aliases,omitempty"`          // marker ID → alias
+	Replaced map[string]string    `json:"replaced_aliases,omitempty"` // alias → marker ID (Realias)
 	KeyPairs []KeyPair            `json:"key_pairs,omitempty"`
 	Signed   map[string]string    `json:"signed_names,omitempty"` // host → name
 }
@@ -240,7 +251,7 @@ func (s *Store) Exempt(id string) error {
 	s.exempt[sha256.Sum256([]byte(e.Value))] = true
 	delete(s.byID, id)
 	delete(s.bindings, id)
-	delete(s.byAlias, s.aliases[id])
+	maps.DeleteFunc(s.byAlias, func(_, of string) bool { return of == id })
 	delete(s.aliases, id)
 	s.version++
 	s.learned, s.base = nil, s.version
@@ -528,6 +539,7 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 func (s *Store) learn(id string) {
 	s.version++
 	s.learned = append(s.learned, id)
+	s.byID[id].Learned = s.version
 	s.dirty = true
 }
 
@@ -673,7 +685,7 @@ func (s *Store) Flush() error {
 		exempt = append(exempt, hex.EncodeToString(h[:]))
 	}
 	sort.Strings(exempt)
-	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases,
+	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
 		KeyPairs: s.keyPairs, Signed: s.signed})
 	if err != nil {
 		return err

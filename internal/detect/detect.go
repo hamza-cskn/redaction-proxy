@@ -76,6 +76,7 @@ type Engine struct {
 
 	mu    sync.Mutex
 	known *knownSet
+	later *uint64 // only for a Later: values learned after it are found, and nothing else
 }
 
 // New returns an engine that matches known values from st.
@@ -152,6 +153,10 @@ type Result struct {
 	// Spans are the places where Text isn't the text that was redacted, in
 	// order. RedactEncoded doesn't set them.
 	Spans []Span
+	// Seen is the store's version Redact ends with: every value known then
+	// was looked for in the text. A value learned after it, which may be
+	// one that Redact learned from the text itself, is Later's.
+	Seen uint64
 }
 
 // Span is a part of a redacted text and what stood there, as it stood
@@ -185,6 +190,7 @@ func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) 
 	for i := 0; ; i++ {
 		v := e.store.Version()
 		res, err := e.redactOnce(text, p, o)
+		res.Seen = v
 		if err != nil || e.store.Version() == v || i == 2 {
 			return res, err
 		}
@@ -713,6 +719,9 @@ func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 }
 
 func (e *Engine) scan(text string, p Profile, depth int) []Finding {
+	if e.later != nil {
+		return e.scanLater(text, p, depth)
+	}
 	var out []Finding
 	out = append(out, e.knownValues().find(text)...)
 	out = append(out, keyBlocks(text)...)

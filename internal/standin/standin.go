@@ -52,9 +52,11 @@ var hostRE = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.
 // For returns the stand-in of the value with marker ID id and type t,
 // making and recording one the first time. A value of a type without
 // stand-ins, or one that doesn't parse as its type, has none. payload
-// redacts the JSON of a JWT's payload.
+// redacts the JSON of a JWT's payload: by what is known now, so a JWT gets
+// another stand-in when a value in it has become known.
 func For(st *store.Store, id string, t marker.Type, value string, payload func(string) (string, bool)) (string, bool) {
-	if a, ok := st.Alias(id); ok {
+	a, ok := st.Alias(id)
+	if ok && t != marker.JWT {
 		return a, true
 	}
 	if laravelRE.MatchString(value) {
@@ -78,7 +80,10 @@ func For(st *store.Store, id string, t marker.Type, value string, payload func(s
 			return email(st, id, value)
 		}
 	case marker.JWT:
-		return jwt(st, id, value, payload)
+		if now, made := jwt(st, id, value, payload); made {
+			return now, true
+		}
+		return a, ok
 	}
 	return "", false
 }
@@ -220,7 +225,7 @@ func jwt(st *store.Store, id, value string, payload func(string) (string, bool))
 		sum := sha256.Sum256([]byte("jwt stand-in " + strconv.Itoa(i) + " " + id))
 		fake = append(fake, sum[:]...)
 	}
-	return st.SetAlias(id, parts[0]+"."+base64.RawURLEncoding.EncodeToString([]byte(red))+"."+
+	return st.Realias(id, parts[0]+"."+base64.RawURLEncoding.EncodeToString([]byte(red))+"."+
 		base64.RawURLEncoding.EncodeToString(fake[:len(sig)]))
 }
 
