@@ -285,14 +285,22 @@ func TestNonSecret(t *testing.T) {
 		"192.0.2.1", "192.0.2.0/24", "198.51.100.2", "203.0.113.7", "2001:db8::1", "2001:db8::/32",
 		"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112", "208.67.222.222", "208.67.220.220",
 		"2001:4860:4860::8888", "2001:4860:4860::8844", "2606:4700:4700::1111", "2606:4700:4700::1001", "2620:fe::fe",
-		"::ffff:8.8.8.8"} {
+		"::ffff:8.8.8.8",
+		// Networks larger than anybody's: the halves of a VPN's default route
+		// (netbox), the rest of the Internet as WireGuard's AllowedIPs lists
+		// it, IPv6's global unicast space.
+		"0.0.0.0/1", "128.0.0.0/1", "64.0.0.0/2", "32.0.0.0/3", "16.0.0.0/4", "240.0.0.0/4", "160.0.0.0/5", "12.0.0.0/6", "2000::/3", "::/0"} {
 		if !NonSecret(v) {
 			t.Errorf("%q is taken for a secret", v)
 		}
 	}
 	for _, v := range []string{"10.0.0.1", "172.17.0.2", "172.18.0.1", "192.168.1.1", "100.64.0.1", "fd12:3456::1", "fe80::1",
 		"169.254.10.20", "8.8.8.9", "1.1.1.2", "8.8.8.0/24", "198.19.4.5", "255.255.255.0", "192.0.3.1", "2001:db9::1",
-		"localhost.corp", "db.internal", "127.0.0.1:6443", "S3cretPassw0rd!", ""} {
+		"localhost.corp", "db.internal", "127.0.0.1:6443", "S3cretPassw0rd!", "",
+		// Private space as a whole is hidden like a part of it, and a short
+		// prefix length makes no network of an address (http://10.0.0.5/2).
+		"10.0.0.0/8", "10.0.0.0/7", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fd00::/8", "fe80::/10", "2a01:4f8::/32",
+		"10.0.0.5/2", "10.0.0.5/0", "fd12:3456::1/3"} {
 		if NonSecret(v) {
 			t.Errorf("%q is taken for no secret", v)
 		}

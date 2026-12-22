@@ -334,11 +334,19 @@ var wellKnown = func() (ps []netip.Prefix) {
 	return ps
 }()
 
+// widest is the prefix length of the largest network anyone calls their
+// own: fc00::/7, IPv6's private space. Public addresses are given out in
+// smaller parts, /8 in IPv4 and /12 in IPv6. A larger network (128.0.0.0/1,
+// half of a VPN's default route) is a part of the Internet, not of someone's
+// network. There are too few of its size for each to have a stand-in.
+const widest = 7
+
 // NonSecret reports whether value is no secret by its nature: a loopback
-// or unspecified address, the name localhost, or an address everyone
-// knows (wellKnown). Every machine has the first, the sandbox too, so one
-// found there says nothing about the one that was registered. Such a
-// value is not detected, not registered and not matched.
+// or unspecified address, the name localhost, an address everyone knows
+// (wellKnown), or a network too large to be anybody's (widest). Every
+// machine has the first, the sandbox too, so one found there says nothing
+// about the one that was registered. Such a value is not detected, not
+// registered and not matched.
 func NonSecret(value string) bool {
 	if strings.EqualFold(value, "localhost") {
 		return true
@@ -348,6 +356,9 @@ func NonSecret(value string) bool {
 		p, err := netip.ParsePrefix(value)
 		if err != nil {
 			return false
+		}
+		if p.Bits() < widest && p == p.Masked() {
+			return true
 		}
 		a = p.Addr()
 	}

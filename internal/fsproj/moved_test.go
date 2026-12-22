@@ -285,6 +285,49 @@ func TestMarkerInFileName(t *testing.T) {
 	}
 }
 
+// With a digit before it an address can read as one that is no secret, and
+// such a one stays as it is in a file of the project's. Where the sandbox puts
+// the digit before the marker, or a size behind it, it would see the address:
+// it is hidden there and everywhere else from then on, and a file's name with
+// it stays in the sandbox.
+func TestAddressPutIntoAnOpenOne(t *testing.T) {
+	for addr, c := range map[string][2]string{
+		"98.51.100.7": {"1", ""},  // an example's: 198.51.100.7
+		"27.34.12.9":  {"1", ""},  // the machine's own
+		"24.5.6.7":    {"2", ""},  // multicast
+		"64.0.0.0":    {"", "/2"}, // a quarter of the Internet
+	} {
+		open := c[0] + addr + c[1]
+		t.Run(open, func(t *testing.T) {
+			r := newRig(t, false, map[string]string{"hosts.txt": "host: " + addr + "\n", "docs.md": "See " + open + ".\n"})
+			if got := r.readProj("docs.md"); got != "See "+open+".\n" {
+				t.Errorf("the project's own file: %q", got)
+			}
+			seen, mk := strings.TrimSpace(strings.TrimPrefix(r.readProj("hosts.txt"), "host: ")), r.entry(addr).Marker()
+			r.sandboxWrite("old-"+seen+".txt", "x\n")
+			if _, err := os.Stat(filepath.Join(r.real, "old-"+addr+".txt")); err != nil {
+				t.Errorf("a file with the address in its name: %v", err)
+			}
+			if c[1] == "" {
+				r.sandboxWrite("new-"+c[0]+mk+".txt", "x\n")
+				if _, err := os.Lstat(filepath.Join(r.real, "new-"+open+".txt")); err == nil {
+					t.Error("a file with the open address in its name is on the real disk")
+				}
+			}
+			r.sandboxWrite("a.txt", "x: "+c[0]+mk+c[1]+"\n")
+			if got := r.readReal("a.txt"); got != "x: "+open+"\n" {
+				t.Fatalf("on the real disk: %q", got)
+			}
+			for range 2 {
+				if got := r.readProj("a.txt"); strings.Contains(got, addr) {
+					t.Errorf("the sandbox sees %q", got)
+				}
+				r.relaunch(nil)
+			}
+		})
+	}
+}
+
 // A word that was moved is hidden as a word. The sandbox copies a test's
 // password to another test, and "latest" and "testify" stay readable. One that
 // it puts between two letters after that is hidden there as well.

@@ -178,6 +178,8 @@ func TestBehaviorIPv4Context(t *testing.T) {
 		{name: "glued to letters", text: "host10.0.0.5port", want: []string{"ip=10.0.0.5"}, keep: []string{"host<ip>port"}},
 		{name: "key=value", text: "addr=10.0.0.5;", want: []string{"ip=10.0.0.5"}, keep: []string{"addr=<ip>;"}},
 		{name: "comma list", text: "10.0.0.5,10.0.0.6,10.0.0.7", want: []string{"ip=10.0.0.5", "ip=10.0.0.6", "ip=10.0.0.7"}},
+		{name: "a section's number", text: `0.0.0.0/32,"""This host on this network""","[RFC 1122, Section 3.2.1.3]",1981-09`, want: ipNone, gap: testkit.FalsePositive,
+			note: "plausible's registry of special networks; catchable: Section before four short numbers"},
 		{name: "range of two addresses", text: "10.0.0.1-10.0.0.9", want: []string{"ip=10.0.0.1", "ip=10.0.0.9"}, keep: []string{"<ip>-<ip>"}},
 		{name: "range with dots", text: "10.0.0.1..10.0.0.9", want: []string{"ip=10.0.0.1", "ip=10.0.0.9"}},
 		{name: "range with a short end", text: "10.0.0.1-9", want: []string{"ip=10.0.0.1"}, keep: []string{"<ip>-9"}},

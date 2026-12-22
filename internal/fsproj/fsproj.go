@@ -1190,24 +1190,37 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 // marker stays in the sandbox.
 func (p *Projector) realName(proj string) (string, bool) {
 	proj, _ = p.mask(&entry{real: proj}, proj) // a value in clear: as its marker
-	ms := standin.FindAll(p.cfg.Store, proj)
+	stays := func() (string, bool) {
+		p.notice("a file name with a marker that isn't put back in names stays in the sandbox", "")
+		return "", false
+	}
+	type value struct {
+		store.Entry
+		s, e int // where it is in the real name
+	}
+	var put []value
 	var b strings.Builder
 	last := 0
-	for _, m := range ms {
+	for _, m := range standin.FindAll(p.cfg.Store, proj) {
 		ent, ok := p.cfg.Store.InScope(m.ID)
 		if !ok || ent.Type != m.Type {
 			continue
 		}
-		// One that isn't matched everywhere could show in the name.
-		if !identifier(m.Type) || !p.held[m.ID] || !detect.Anywhere(ent) || strings.ContainsAny(ent.Value, "/\x00") {
-			p.notice("a file name with a marker that isn't put back in names stays in the sandbox", "")
-			return "", false
+		if !identifier(m.Type) || !p.held[m.ID] || strings.ContainsAny(ent.Value, "/\x00") {
+			return stays()
 		}
 		b.WriteString(proj[last:m.Start])
+		s := b.Len()
 		b.WriteString(standin.Spelled(proj[m.Start:m.End], ent.Value))
+		put = append(put, value{ent, s, b.Len()})
 		last = m.End
 	}
 	b.WriteString(proj[last:])
+	for _, v := range put {
+		if !detect.MatchedAt(v.Entry, b.String(), v.s, v.e) {
+			return stays() // the sandbox would see it in the name
+		}
+	}
 	return b.String(), true
 }
 

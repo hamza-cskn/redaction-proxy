@@ -722,7 +722,7 @@ for a secret, an image in a mail, is hidden where the same lines stand, a
 diff say, and is no known value otherwise.
 
 **Which values are in the dictionary.** A value a detector found once is
-matched from then on wherever it occurs, with five exceptions that keep
+matched from then on wherever it occurs, with six exceptions that keep
 your own text from turning into markers:
 
 - **A plain word after a password-like name is hidden there only.** A
@@ -799,6 +799,10 @@ your own text from turning into markers:
 - **A number of four or five digits is not matched** outside the place it
   was found in: it is a port, a year, a size. Under four characters
   nothing is matched.
+- **An address is not matched as a piece of an open one**: `128.0.0.0` in
+  `128.0.0.0/1`, or `24.0.0.2` in the multicast address `224.0.0.2`. Where the
+  sandbox wrote the digit or the size next to a marker, the address is hidden
+  there too, and everywhere from then on.
 
 A secret of 24 bytes or more is matched in pieces of 16 bytes too, so what
 is left of one that was cut (a log, `head -c`) is hidden as well. A piece
@@ -1112,8 +1116,16 @@ and two fake services; the unit tests cover the same rules in isolation.
   …), the documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`,
   `203.0.113.0/24`, `2001:db8::/32`), broadcast (`255.255.255.255`),
   multicast, and the clouds' metadata address (`169.254.169.254`, which the
-  gateway still never connects to). Private ranges stay secrets. The list
+  gateway still never connects to), and networks larger than anybody's
+  (`128.0.0.0/1`). Private ranges stay secrets. The list
   is `wellKnown` in `internal/store/store.go`.
+- **A network's stand-in** (`10.1.0.0/16`, `fc00::/7`) is a network of the
+  same size: code that reads a list of trusted or blocked networks takes it,
+  and a file the sandbox writes gets the real one back. A large one is from
+  `240.0.0.0/4` or `4000::/3`, space no host has. It is not related to other
+  stand-ins: the one of `10.1.2.3` is in no network, so in the sandbox a check
+  "is this address in that network" says no. The address of a network without
+  its size (`240.17.0.0`), or with a netmask, stays as the sandbox wrote it.
 - **An e-mail address's stand-in** is `e<12 hex>@redacted.example.com`,
   with an `E` for an address written with capitals. The checks of Composer,
   setuptools, Django, Laravel, Rails, npm's packages and the like take it,

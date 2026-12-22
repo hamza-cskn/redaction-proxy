@@ -58,7 +58,7 @@ func TestAddressParses(t *testing.T) {
 		}
 		real := netip.MustParseAddr(strings.FieldsFunc(v, func(r rune) bool { return r == '%' || r == '/' })[0])
 		got := netip.MustParseAddr(addr)
-		if got.Is4() != real.Is4() || !IPv4.Contains(got) && !IPv6.Contains(got) {
+		if got.Is4() != real.Is4() || !IPv4.Contains(got) && !IPv6.Contains(got) && !wide4.Contains(got) {
 			t.Errorf("%s: stand-in %q is outside the stand-in ranges or of the other family", v, a)
 		}
 		if want := v[len(real.String()):]; suffix != want {
@@ -71,7 +71,7 @@ func TestAddressParses(t *testing.T) {
 		}
 	}
 	// A network stays one: its host bits are zero.
-	for _, v := range []string{"10.4.8.0/24", "fd00:1:2::/48"} {
+	for _, v := range []string{"10.4.0.0/16", "10.4.8.0/24", "fd00:1:2::/48"} {
 		a, _ := st.Alias(markerID(t, st, v))
 		if p := netip.MustParsePrefix(a); p.Masked() != p {
 			t.Errorf("%s: stand-in %q is no network", v, a)

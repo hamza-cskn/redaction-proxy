@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"strings"
 	"testing"
 
 	"redactproxy/internal/marker"
@@ -34,6 +35,9 @@ func TestNonSecretValuesAreNotDetected(t *testing.T) {
 		"broadcast 255.255.255.255",
 		"mdns 224.0.0.251:5353 and [ff02::fb]:5353",
 		"curl http://169.254.169.254/latest/meta-data/",
+		// Networks larger than anybody's.
+		"AllowedIPs = 0.0.0.0/1, 128.0.0.0/1, ::/1, 8000::/1",
+		"route 64.0.0.0/2 via tun0; route 2000::/3 via tun0",
 	} {
 		e := engines(t)()
 		if fs := e.Scan(text, ProfileSecretHeavy); len(fs) != 0 {
@@ -69,11 +73,65 @@ func TestPrivateAddressesStaySecrets(t *testing.T) {
 		{"dns 8.8.8.9", "8.8.8.9"},
 		{"x 64:ff9b::192.0.2.33 y", "64:ff9b::192.0.2.33"},
 		{"x ::ffff:10.0.0.1 y", "::ffff:10.0.0.1"},
+		{"AllowedIPs = 128.0.0.0/1, 10.20.0.0/16", "10.20.0.0/16"},
+		{"GET http://10.0.0.5/2 HTTP/1.1", "10.0.0.5/2"},
 	} {
 		fs := e.Scan(c.text, ProfileDefault)
 		if len(fs) != 1 || fs[0].Value != c.ip || fs[0].Type != marker.IP {
 			t.Errorf("%q: %s, want %s", c.text, describe(fs), c.ip)
 		}
+	}
+}
+
+// An address or a network that is no secret stays as it is where a piece of
+// it is known: OpenVPN writes the halves of the default route by their first
+// address, and a translation of netbox-community/netbox has its example with
+// a blank in it ("2001: DB 8:1::/64"). With a stand-in for the piece it is no
+// network to code that reads a list of them. What is somebody's stays hidden,
+// next to more digits as anywhere.
+func TestKnownPieceOfAnOpenAddress(t *testing.T) {
+	e := engines(t)()
+	o := store.Origin{Source: store.SourceFile, Ref: "client.ovpn"}
+	if _, err := e.Redact("push \"route 128.0.0.0 128.0.0.0\"\nremote 10.0.0.5\nroute 24.0.0.2\nEx: 2001: DB 8:1::/64\n", ProfileDefault, o); err != nil {
+		t.Fatal(err)
+	}
+	for text, open := range map[string]bool{
+		"AllowedIPs = 128.0.0.0/1, ::/0":                true,
+		"[\"128.0.0.0/1\"]":                             true,
+		"<code>2001:db8:1::/64</code>, 2001:DB8:1::/64": true,
+		"For example 2001:db8:1::/64.":                  true,
+		"multicast 224.0.0.2, 224.0.0.251":              true,
+		"route 128.0.0.0":                               false,
+		"get 128.0.0.0/index":                           false,
+		"allow 128.0.0.0/16":                            false,
+		"allow 8:1::/64":                                false,
+		"allow 2001:db9:8:1::/64":                       false,
+		"route 24.0.0.2":                                false,
+		"http://10.0.0.5/1":                             false,
+		"http://10.0.0.5/":                              false,
+		"10.0.0.5/99999999999999999999/x":               false,
+		"::ffff:10.0.0.5":                               false,
+		"10.0.0.55":                                     false,
+	} {
+		red, err := e.Redact(text, ProfileDefault, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		masked, _ := e.MaskKnown(text)
+		if (red.Text == text) != open || (masked == text) != open {
+			t.Errorf("%q: the sandbox gets %q and %q, open: %v", text, red.Text, masked, open)
+		}
+	}
+	// An IPv4 address at the end of an IPv6 one is a whole one, not a piece.
+	if got, _ := e.MaskKnown("2001:db8::10.0.0.5"); strings.Contains(got, "10.0.0.5") {
+		t.Errorf("a known address is in clear: %q", got)
+	}
+	// One the user declared is hidden wherever its bytes occur.
+	if _, err := e.store.Register("24.0.0.2", marker.Declared, store.Origin{Source: store.SourceUser}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.MaskKnown("multicast 224.0.0.2"); strings.Contains(got, "24.0.0.2") {
+		t.Errorf("a declared address is in clear: %q", got)
 	}
 }
 

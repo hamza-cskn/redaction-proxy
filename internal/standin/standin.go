@@ -29,7 +29,17 @@ var (
 	// IPv6 holds the stand-ins of IPv6 addresses: the documentation range
 	// (RFC 3849).
 	IPv6 = netip.MustParsePrefix("2001:db8::/32")
+	// wide4 and wide6 hold the stand-ins of networks the ranges above have
+	// no room for: what IPv4 keeps for later (class E, RFC 1112) and a part
+	// of IPv6 nobody has been given (RFC 4291). No host has an address
+	// there, and to a program it is a network like any other.
+	wide4 = netip.MustParsePrefix("240.0.0.0/4")
+	wide6 = netip.MustParsePrefix("4000::/3")
 )
+
+// broadcast is in wide4, and so are the netmasks around it: a network that
+// holds them reads as one of those.
+var broadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
 
 // HostSuffix ends the stand-in of a host name: one label under a name
 // reserved for testing (RFC 6761), which no resolver treats specially.
@@ -56,7 +66,7 @@ var hostRE = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.
 // another stand-in when a value in it has become known.
 func For(st *store.Store, id string, t marker.Type, value string, payload func(string) (string, bool)) (string, bool) {
 	a, ok := st.Alias(id)
-	if ok && t != marker.JWT {
+	if ok && t != marker.JWT && !(t == marker.IP && outdated(value, a)) {
 		return a, true
 	}
 	if laravelRE.MatchString(value) {
@@ -89,8 +99,10 @@ func For(st *store.Store, id string, t marker.Type, value string, payload func(s
 }
 
 // address stands in for an address, keeping what follows it: a zone, a
-// prefix length. A network (10.1.2.0/24) gets a network where the range
-// has room for its prefix.
+// prefix length. A network (10.1.2.0/24) gets a network of the same size,
+// since code that reads a list of networks stops at one with host bits
+// (Python's ip_network, PostgreSQL's cidr): from the addresses' range where
+// that has enough of the size, else from the wide one.
 func address(st *store.Store, id, value string) (string, bool) {
 	addr, suffix := value, ""
 	if i := strings.IndexAny(value, "%/"); i >= 0 {
@@ -100,33 +112,75 @@ func address(st *store.Store, id, value string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	pool, bits := IPv6, -1
+	pools := []netip.Prefix{IPv6, wide6}
 	if a.Is4() {
-		pool = IPv4
+		pools = []netip.Prefix{IPv4, wide4}
 	}
-	if i := strings.LastIndexByte(suffix, '/'); i >= 0 {
-		if n, err := strconv.Atoi(suffix[i+1:]); err == nil && n >= pool.Bits() {
-			if p, err := a.Prefix(n); err == nil && p.Addr() == a {
-				bits = n
+	bits, isNet := network(value)
+	if !isNet {
+		pools = pools[:1]
+	}
+	for _, pool := range pools {
+		if isNet && (bits <= pool.Bits() || pool == IPv6 && bits < 48) {
+			continue // projects write those of the documentation range on their own (2001:db8::/36)
+		}
+		for try := 0; try < 64; try++ {
+			al := within(pool, sha256.Sum256([]byte("address stand-in "+strconv.Itoa(try)+" "+id)))
+			if isNet {
+				p, _ := al.Prefix(bits)
+				if p.Contains(broadcast) {
+					continue
+				}
+				al = p.Addr()
+			} else if b := al.AsSlice(); a.Is4() && (b[3] == 0 || b[3] == 255) {
+				continue // reads as a network or a broadcast address
+			}
+			if got, ok := st.Realias(id, al.String()+suffix); ok {
+				return got, true
 			}
 		}
 	}
-	for try := 0; try < 64; try++ {
-		sum := sha256.Sum256([]byte("address stand-in " + strconv.Itoa(try) + " " + id))
-		b := pool.Addr().AsSlice()
-		copy(b[pool.Bits()/8:], sum[:])
-		al, _ := netip.AddrFromSlice(b)
-		if bits >= 0 {
-			p, _ := al.Prefix(bits)
-			al = p.Addr()
-		} else if a.Is4() && (b[3] == 0 || b[3] == 255) {
-			continue // reads as a network or a broadcast address
-		}
-		if got, ok := st.SetAlias(id, al.String()+suffix); ok {
-			return got, true
-		}
-	}
 	return "", false
+}
+
+// network returns the prefix length of v if v is a network: an address
+// without host bits, maybe a zone, and a prefix length.
+func network(v string) (int, bool) {
+	addr, size, _ := strings.Cut(v, "/")
+	addr, _, _ = strings.Cut(addr, "%")
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(size)
+	if err != nil {
+		return 0, false
+	}
+	p, err := a.Prefix(n)
+	return n, err == nil && p.Addr() == a
+}
+
+// outdated reports whether al, the stand-in the store has for value, is from
+// before networks got networks: one with host bits, or the documentation
+// range itself, which projects write on their own.
+func outdated(value, al string) bool {
+	if _, ok := network(value); !ok {
+		return false
+	}
+	_, ok := network(al)
+	return !ok || al == IPv6.String()
+}
+
+// within returns the address of pool whose free bits are those of sum.
+func within(pool netip.Prefix, sum [sha256.Size]byte) netip.Addr {
+	b := pool.Addr().AsSlice()
+	free := byte(0xff) >> (pool.Bits() % 8)
+	for i, j := pool.Bits()/8, 0; i < len(b); i, j = i+1, j+1 {
+		b[i] |= sum[j] & free
+		free = 0xff
+	}
+	a, _ := netip.AddrFromSlice(b)
+	return a
 }
 
 // emailRE is one e-mail address, the whole value, as text or a URL has it.
@@ -272,12 +326,40 @@ func Markers(st *store.Store, s string) string {
 
 var (
 	ipv4RE = regexp.MustCompile(`198\.19\.\d{1,3}\.\d{1,3}(?:/\d{1,2})?`)
-	ipv6RE = regexp.MustCompile(`2001:db8:[0-9a-f:]*[0-9a-f](?:%[0-9A-Za-z]+)?(?:/\d{1,3})?`)
+	ipv6RE = regexp.MustCompile(`2001:db8:[0-9a-f:]*(?:[0-9a-f](?:%[0-9A-Za-z]+)?(?:/\d{1,3})?|:(?:%[0-9A-Za-z]+)?/\d{1,3})`)
 	nameRE = regexp.MustCompile(`(?i)h[0-9a-f]{16}` + regexp.QuoteMeta(HostSuffix))
 	mailRE = regexp.MustCompile(`(?i)e[0-9a-f]{` + strconv.Itoa(emailHex) + `}(?:@|%40)` + regexp.QuoteMeta(EmailDomain))
 	jwtRE  = regexp.MustCompile(`eyJ[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+`)
 	keyRE  = regexp.MustCompile(`base64:(?:[A-Za-z0-9]{43}=|[A-Za-z0-9]{22}==)`)
 )
+
+// wideNetworks calls add for each text in s that is written like a stand-in
+// from wide4 or wide6. A network that needed one is large enough to end in
+// ".0/16" or "::/32", which little else does.
+func wideNetworks(s string, add func(start, end int, alias string) bool) {
+	for _, c := range []struct{ tail, chars, first string }{
+		{".0/", "0123456789.", "2"},
+		{"::/", "0123456789abcdef:", "45"},
+	} {
+		for at := 0; ; {
+			i := strings.Index(s[at:], c.tail)
+			if i < 0 {
+				break
+			}
+			at += i + len(c.tail)
+			start, end := at-1, at
+			for start > 0 && strings.IndexByte(c.chars, s[start-1]) >= 0 {
+				start--
+			}
+			for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+				end++
+			}
+			if strings.IndexByte(c.first, s[start]) >= 0 {
+				add(start, end, s[start:end])
+			}
+		}
+	}
+}
 
 // FindAll returns every marker in s and every stand-in the store knows, in
 // order. A stand-in is found as its marker: with the marker's type and ID,
@@ -322,12 +404,13 @@ func FindAll(st *store.Store, s string) []marker.Match {
 			// As written, then without a prefix length or a zone that
 			// isn't the stand-in's own.
 			for end := m[1]; end > m[0]; end = m[0] + strings.LastIndexAny(s[m[0]:end], "%/") {
-				if add(m[0], end, s[m[0]:end]) {
+				if s[m[0]:end] != IPv6.String() && add(m[0], end, s[m[0]:end]) {
 					break
 				}
 			}
 		}
 	}
+	wideNetworks(s, add)
 	if len(s) > len(HostSuffix) {
 		lower := strings.ToLower(s)
 		if strings.Contains(lower, HostSuffix) {

@@ -312,7 +312,13 @@ func Matched(en store.Entry) bool { return matched(en) }
 
 // Anywhere reports whether en is matched wherever its bytes occur, so that
 // it is hidden whatever stands around it.
-func Anywhere(en store.Entry) bool { return howMatched(en) == matchAnywhere }
+func Anywhere(en store.Entry) bool { return howMatched(en) == matchAnywhere && !canBePiece(&en) }
+
+// MatchedAt reports whether en is matched where it is text[s:e].
+func MatchedAt(en store.Entry, text string, s, e int) bool {
+	how := howMatched(en)
+	return how != matchNowhere && (how != matchToken || whole(text, s, e)) && !inOpenAddress(&en, text, s, e)
+}
 
 // TooShort reports whether v is matched nowhere but where a rule finds it,
 // whatever becomes of it: as a word "on" is in half of a project's files.
@@ -334,6 +340,42 @@ func whole(text string, s, e int) bool {
 	return (s == 0 || !isWordByte(text[s-1])) && (e == len(text) || !isWordByte(text[e]))
 }
 
+// canBePiece reports whether en is left alone as a piece of an open address
+// (inOpenAddress). What the user declared is not (D-64), nor what the sandbox
+// put into one itself (store.MatchEverywhere): with a 1 before its marker
+// 98.51.100.7 would be in clear, as the example 198.51.100.7.
+func canBePiece(en *store.Entry) bool {
+	return en.Type == marker.IP && !en.Declared && en.Everywhere != store.AsBytes
+}
+
+// inOpenAddress reports whether the known address text[s:e] is only a piece
+// of an address or a network there that is no secret: the start of
+// 128.0.0.0/1, the end of 2001:db8:1::/64. With a stand-in for the piece it
+// would be none any more.
+func inOpenAddress(en *store.Entry, text string, s, e int) bool {
+	if !canBePiece(en) {
+		return false
+	}
+	of := "0123456789."
+	if strings.Contains(en.Value, ":") {
+		of = "0123456789abcdefABCDEF:"
+	}
+	const longest = 39 // an IPv6 address, all of it written out
+	from, to := s, e
+	for from > 0 && s-from < longest && strings.IndexByte(of, text[from-1]) >= 0 {
+		from--
+	}
+	for to < len(text) && to-e < longest && strings.IndexByte(of, text[to]) >= 0 {
+		to++
+	}
+	if to < len(text) && text[to] == '/' {
+		for to++; to < len(text) && '0' <= text[to] && text[to] <= '9'; to++ {
+		}
+	}
+	all := strings.TrimRight(text[from:to], ".") // the end of a sentence
+	return len(all) > e-s && store.NonSecret(all)
+}
+
 // each calls fn for every pattern in text, a token pattern only where it
 // stands as a token.
 func (k *knownSet) each(text string, fn func(en *store.Entry, p knownPat, end int)) {
@@ -342,8 +384,9 @@ func (k *knownSet) each(text string, fn func(en *store.Entry, p knownPat, end in
 		for a, b := k.step(&at, text[i]); len(a)+len(b) > 0; {
 			var en *store.Entry
 			var p knownPat
-			if en, p, a, b = k.first(a, b); !p.token || whole(text, i+1-p.n, i+1) {
-				fn(en, p, i+1)
+			en, p, a, b = k.first(a, b)
+			if s, e := i+1-p.n, i+1; (!p.token || whole(text, s, e)) && !inOpenAddress(en, text, s, e) {
+				fn(en, p, e)
 			}
 		}
 	}
