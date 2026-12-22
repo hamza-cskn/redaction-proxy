@@ -59,7 +59,7 @@ func TestLargeValueInGitOutput(t *testing.T) {
 }
 
 // A diff shows a part of a large value: some lines of a wrapped one. The first
-// 80 characters, in a hunk's header, are left out (cutLine). Its other lines
+// 80 characters, in a hunk's header, are left out (minCut). Its other lines
 // stay as they are.
 func TestPartOfALargeValueInADiff(t *testing.T) {
 	v, k := testkit.Entropy(9000, 8311), testkit.Entropy(12000, 8312)

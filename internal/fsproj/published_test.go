@@ -134,6 +134,27 @@ func TestWrapperJarWrittenBack(t *testing.T) {
 			t.Errorf("a planted jar went to the real disk, or nobody was told: %v", r.events(alarm.Notice))
 		}
 	})
+	// On the disks of macOS and Windows a file has more names than one.
+	t.Run("another, by a name in capitals", func(t *testing.T) {
+		r := newRig(t, false, map[string]string{wrapperPath: old})
+		name := "gradle/wrapper/GRADLE-WRAPPER.JAR"
+		r.sandboxWrite(name, planted)
+		if b, err := os.ReadFile(filepath.Join(r.real, name)); err == nil || len(r.events(alarm.Notice)) != 1 {
+			t.Errorf("a planted jar went to the real disk, or nobody was told: %q, %v", b, r.events(alarm.Notice))
+		}
+	})
+	t.Run("another, by its short name", func(t *testing.T) {
+		r := newRig(t, false, map[string]string{wrapperPath: old})
+		name := "gradle/wrapper/GRADLE~1.JAR"
+		if err := os.Link(filepath.Join(r.real, wrapperPath), filepath.Join(r.real, name)); err != nil {
+			t.Skip(err)
+		}
+		r.sync()
+		r.sandboxWrite(name, planted)
+		if r.readReal(name) != old || len(r.events(alarm.Notice)) != 1 {
+			t.Errorf("a planted jar went to the real disk (%v), or nobody was told: %v", r.readReal(name) != old, r.events(alarm.Notice))
+		}
+	})
 	t.Run("new", func(t *testing.T) {
 		r := newRig(t, false, map[string]string{"build.gradle": "plugins { id 'java' }\n"})
 		r.sandboxWrite("app/"+wrapperPath, next)

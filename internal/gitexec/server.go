@@ -25,7 +25,6 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/fsproj"
-	"redactproxy/internal/scrub"
 	"redactproxy/internal/store"
 )
 
@@ -88,6 +87,7 @@ type Server struct {
 	engine *detect.Engine
 	mu     sync.Mutex // one command at a time, between its two syncs
 	remotes
+	wrappers wrappers
 }
 
 func New(cfg Config, eng *detect.Engine) *Server {
@@ -134,6 +134,14 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	failed := func(what string, err error) Reply {
 		s.cfg.Log.Error(what, "err", err)
 		return Reply{Stderr: "fatal: the proxy could not run git\n", Code: refused}
+	}
+	// refuseNaming is refuse for a message that names files.
+	refuseNaming := func(err error) Reply {
+		res, rerr := s.engine.Redact(err.Error(), detect.ProfileDefault, store.Origin{Source: store.SourceSandbox, Ref: "git " + sub})
+		if rerr != nil {
+			return failed("git output not redacted", rerr)
+		}
+		return refuse(errors.New(res.Text))
 	}
 	if s.cfg.Sync != nil && req.Args[0] != "version" {
 		s.mu.Lock()
@@ -206,12 +214,7 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	}
 	if sub == "push" && !slices.Contains(req.Opts, "--dry-run") && !slices.Contains(req.Opts, "-n") {
 		if reply, err := s.pushCheck(ctx, dir, req, se); err != nil {
-			// The message names files.
-			res, rerr := s.engine.Redact(err.Error(), detect.ProfileDefault, store.Origin{Source: store.SourceSandbox, Ref: "git push"})
-			if rerr != nil {
-				return failed("git output not redacted", rerr)
-			}
-			return refuse(errors.New(res.Text))
+			return refuseNaming(err)
 		} else if reply != nil {
 			return s.reply(req, output{}, se, []byte(reply.Stdout), []byte(reply.Stderr), reply.Code)
 		}
@@ -224,8 +227,22 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	var stdout, stderr capped
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	run := cmd.Run
+	switch {
+	case sub == "clone":
+		run = func() error { return s.guardJars(ctx, s.cfg.WorkTree, true, cmd.Run, &stderr) }
+	case !slices.Contains(withoutFiles, sub):
+		onFiles, done, why, err := s.onFiles(ctx, dir, req, cmd, &stderr)
+		if err != nil {
+			return failed("git not run", err)
+		} else if why != nil {
+			return refuseNaming(why)
+		}
+		defer done()
+		run = onFiles
+	}
 	if s.cfg.WhileGit != nil && slices.Contains(writing, sub) {
-		run = func() error { return s.whileGit(ctx, dir, req, cmd) }
+		inside := run
+		run = func() error { return s.whileGit(ctx, dir, req, inside) }
 	}
 	code := 0
 	if err := run(); err != nil {
@@ -321,7 +338,7 @@ func (s *Server) ignoredSecret(ctx context.Context, dir string, paths []string) 
 		return "", err
 	}
 	for _, f := range strings.Split(string(out), "\x00") {
-		if f != "" && scrub.SecretFile(f) {
+		if f != "" && s.secretFile(f) {
 			return f, nil
 		}
 	}
@@ -371,8 +388,10 @@ func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []strin
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 		// Nor to check a signature that a commit in the history carries.
 		"-c", "gpg.program=false", "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
-		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "color.ui=never",
-		// Nor does git run in a repository the agent put in the workspace.
+		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "color.ui=never", "-c", "log.showSignature=false",
+		// What a push sends is what the scan reads, not what refs/replace has
+		// in its place; and no list is printed in columns.
+		"-c", "core.useReplaceRefs=false", "-c", "column.ui=never",
 		// Of a patch the names of the files are read, and a list of changes
 		// has them in full (with COLUMNS below).
 		"-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/",
@@ -380,6 +399,7 @@ func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []strin
 		// A conflict shows both sides, not what they come from as well
 		// (diff3), and a rebase keeps its list where sources looks.
 		"-c", "merge.conflictStyle=merge", "-c", "rebase.backend=merge",
+		// Nor does git run in a repository the agent put in the workspace.
 		"-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false",
 		"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no",
 		// Nor on the way to a remote, which a command that only reads can

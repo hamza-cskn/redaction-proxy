@@ -905,7 +905,7 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 	switch {
 	case !isText(p1) && len(e.hidden(string(e.p0))) > 0:
 		return p.refused(e, p1, pfi) // no text to put a cut's text back in
-	case path.Base(e.real) == wrapperJar && !published(p1):
+	case p.isWrapper(e.real) && !published(p1):
 		// The user's own ./gradlew runs it, and no diff shows what it does.
 		p.notice("a Gradle wrapper jar that is not in the list of published ones; not written", e.real)
 		e.pKey = keyOf(pfi) // not retried until it changes again
@@ -1143,6 +1143,15 @@ func (p *Projector) reproject(e *entry) error {
 		ne.written, ne.told = old.written, old.told
 		if ne.proj != old.proj {
 			p.proj.Remove(old.proj)
+		}
+		// What was hidden in a text can still be in the file when it is none
+		// any more, where no rule reads it: in another encoding, or packed.
+		if old.kind == kindText && ne.kind == kindBinary && !bytes.Equal(old.r0, old.p0) {
+			p.unproject(ne.proj)
+			delete(p.byReal, ne.real)
+			delete(p.byProj, ne.proj)
+			p.Withheld[ne.real] = "it was a text with hidden values, and is no UTF-8 text any more"
+			p.notice("was a text with hidden values, and is no UTF-8 text any more; the sandbox doesn't see it until the next launch", ne.real)
 		}
 	}
 	return nil

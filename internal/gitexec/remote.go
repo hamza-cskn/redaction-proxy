@@ -22,13 +22,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
-	"redactproxy/internal/scrub"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -625,6 +625,34 @@ var secretTypes = []marker.Type{marker.Password, marker.PasswordHash, marker.Pri
 
 var pushLine = regexp.MustCompile(`^([ +*=!-])\t([^\t]*):([^\t]*)\t`)
 
+// hunkAdds returns how many lines a hunk adds, by its first line. Up to that
+// number a line is a file's, also if it begins like the name of the next file.
+func hunkAdds(line string) int {
+	m := hunkPlace.FindStringSubmatch(line)
+	if m == nil {
+		return 0
+	}
+	if m[1] == "" {
+		return 1
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+var (
+	hunkPlace = regexp.MustCompile(`^@@ -[0-9,]+ \+[0-9]+(?:,([0-9]+))? @@`)
+	textRun   = regexp.MustCompile(`[^\x00-\x08\x0e-\x1f\x7f\x{fffd}]{8,}`)
+)
+
+// readable is a line of a file as the rules read it: of a photo or a font what
+// can be text in it, which takes a tenth of the time.
+func readable(line string) string {
+	if utf8.ValidString(line) && strings.IndexByte(line, 0) < 0 {
+		return line
+	}
+	return strings.Join(textRun.FindAllString(line, -1), "\n") + "\n"
+}
+
 // pushCheck scans what a push would add to the remote: the added lines of
 // the commits the remote does not have. A value of a secret type that the
 // remote's tree (as last fetched) does not hold stops the push and waits for
@@ -666,6 +694,20 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	if t == nil || t.name == "" {
 		return nil, errors.New("the proxy could not tell which remote the push goes to")
 	}
+	// A tag can be on a file or a directory. It takes that along, and git log
+	// says nothing of it.
+	kinds := s.command(ctx, dir, []string{"cat-file", "--batch-check=%(objecttype)"})
+	kinds.Stdin = strings.NewReader(strings.Join(srcs, "^{commit}\n") + "^{commit}\n")
+	list, err := kinds.Output()
+	if err != nil {
+		return nil, errors.New("the proxy could not run git")
+	}
+	for i, kind := range strings.Split(strings.TrimSuffix(string(list), "\n"), "\n") {
+		if kind != "commit" && i < len(srcs) {
+			return nil, fmt.Errorf("%s is not a commit, but a tag or a ref on a file or a directory: what the push would add "+
+				"can't be scanned in this sandbox. Push a branch, or the tag of a commit", srcs[i])
+		}
+	}
 	// The remote's tree, as last fetched: the branches pushed to, and its
 	// default branch.
 	var trees []string
@@ -676,7 +718,9 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 			trees = append(trees, ref)
 		}
 	}
-	log := s.command(ctx, dir, slices.Concat([]string{"log", "-p", "-m", "--no-color", "--no-ext-diff", "--no-textconv",
+	// As text: git prints nothing of a file that a .gitattributes calls binary
+	// (-diff), or that has a zero byte.
+	log := s.command(ctx, dir, slices.Concat([]string{"log", "-p", "-m", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
 		"--format=", "-U0", "--not", "--remotes=" + t.name, "--not"}, srcs))
 	out, err := log.StdoutPipe()
 	if err != nil {
@@ -685,8 +729,6 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	if err := log.Start(); err != nil {
 		return nil, errors.New("the proxy could not run git")
 	}
-	defer log.Wait()
-	defer out.Close()
 	type found struct {
 		f    detect.Finding
 		file string
@@ -709,7 +751,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 			}
 		}
 		p := detect.ProfileDefault
-		if scrub.SecretFile(file) {
+		if s.secretFile(file) {
 			p = detect.ProfileSecretHeavy
 		}
 		for _, f := range s.engine.Scan(text, p) {
@@ -724,28 +766,36 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 			marked = file
 		}
 	}
-	lines := bufio.NewReader(out)
-	for {
-		line, err := lines.ReadString('\n')
+	cut, left := "", 0 // lines that the hunk still adds
+	for lines := bufio.NewReader(out); cut == ""; {
+		line, rerr := lines.ReadString('\n')
 		switch {
+		case left > 0 && strings.HasPrefix(line, "+"):
+			left--
+			cut = detect.CutPattern.FindString(line)
+			added.WriteString(readable(line[1:]))
+			if added.Len() > 4<<20 {
+				scan()
+			}
+		case left > 0:
 		case strings.HasPrefix(line, "+++ "):
 			scan()
 			file = strings.TrimPrefix(strings.TrimSpace(line[4:]), "b/")
 		case strings.HasPrefix(line, "diff --git "):
 			scan()
-		case strings.HasPrefix(line, "+"):
-			if c := detect.CutPattern.FindString(line); c != "" {
-				return nil, fmt.Errorf("the push would send %s in place of the text it stands for (%s): only the file it was cut from holds that text. "+
-					"Rename that file with git mv, which works on the real files, and take the cut out of the commits", c, file)
-			}
-			added.WriteString(line[1:])
-			if added.Len() > 4<<20 {
-				scan()
-			}
+		case strings.HasPrefix(line, "@@ "):
+			left = hunkAdds(line)
 		}
-		if err != nil {
+		if err = rerr; err != nil {
 			break
 		}
+	}
+	out.Close() // git can still be writing
+	if ended := log.Wait(); cut != "" {
+		return nil, fmt.Errorf("the push would send %s in place of the text it stands for (%s): only the file it was cut from holds that text. "+
+			"Rename that file with git mv, which works on the real files, and take the cut out of the commits", cut, file)
+	} else if ended != nil || err != io.EOF {
+		return nil, errors.New("the proxy could not read all that the push would add, so nothing is pushed; try again")
 	}
 	scan()
 	if marked != "" {

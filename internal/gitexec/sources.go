@@ -6,7 +6,6 @@ import (
 	"context"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -28,12 +27,12 @@ import (
 var writing = []string{"switch", "checkout", "reset", "restore", "stash", "merge", "rebase", "cherry-pick", "revert", "rm", "mv",
 	"clean", "pull", "commit"}
 
-// whileGit runs cmd, one of these commands, while the projection waits.
-func (s *Server) whileGit(ctx context.Context, dir string, req Request, cmd *exec.Cmd) (err error) {
+// whileGit is run, which runs one of these commands, while the projection waits.
+func (s *Server) whileGit(ctx context.Context, dir string, req Request, run func() error) (err error) {
 	f := s.sourcesOf(ctx, dir, req)
 	ctx = context.WithoutCancel(ctx) // what git wrote until then is in the real files
 	serr := s.cfg.WhileGit(ctx, func() fsproj.GitsWork {
-		err = cmd.Run()
+		err = run()
 		if f == nil {
 			return fsproj.GitsWork{}
 		}

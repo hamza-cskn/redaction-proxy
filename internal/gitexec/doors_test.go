@@ -242,6 +242,13 @@ func TestDoorsOfNames(t *testing.T) {
 func TestDoorsOfHunks(t *testing.T) {
 	jwt := testkit.JWT(`{"alg":"HS256","typ":"JWT"}`, `{"sub":"1234567890","name":"app"}`, testkit.Entropy(32, 7))
 	rest := strings.Repeat("# more\n", 8)
+	for _, name := range []string{"link", "bağlantı_şğüöçıİŞĞÜÖÇ", "url_リンクのアドレスと", "k🔑🔑🔑🔑🔑🔑🔑🔑"} { // git counts bytes
+		p := newProjected(t, map[string]string{"a.yml": name + ": " + jwt + "\n" + rest + "a: 1\n"}, nil)
+		p.write(p.proj, "a.yml", p.read(p.proj, "a.yml")+"b: 1\n")
+		if out := p.git("diff").Stdout; strings.Contains(out, jwt[:20]) || !strings.Contains(out, "+b: 1") {
+			t.Errorf("below %s: %q", name, out)
+		}
+	}
 	p := newProjected(t, map[string]string{"a.yml": "link: " + jwt + "\n" + rest + "a: 1\n"}, nil)
 	shut := func(what, out, hunk string) {
 		t.Helper()

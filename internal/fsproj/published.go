@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"os"
+	"path"
 	"strings"
 	"sync"
 )
@@ -35,4 +37,24 @@ var wrappers = sync.OnceValue(func() map[string]bool {
 func published(b []byte) bool {
 	sum := sha256.Sum256(b)
 	return wrappers()[hex.EncodeToString(sum[:])]
+}
+
+// WrapperJar and PublishedWrapper are for gitexec: git writes such a jar too.
+const WrapperJar = wrapperJar
+
+func PublishedWrapper(b []byte) bool { return published(b) }
+
+// isWrapper reports whether a write to the real path goes into the jar that
+// ./gradlew runs: by its name, or because the disk takes the name for that of
+// the jar beside it (another case, a short name of Windows').
+func (p *Projector) isWrapper(real string) bool {
+	if strings.EqualFold(path.Base(real), wrapperJar) {
+		return true
+	}
+	fi, err := p.real.Lstat(real)
+	if err != nil {
+		return false
+	}
+	jar, err := p.real.Lstat(path.Join(path.Dir(real), wrapperJar))
+	return err == nil && os.SameFile(fi, jar)
 }

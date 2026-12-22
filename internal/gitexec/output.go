@@ -185,7 +185,13 @@ func (s *Server) redact(o output, sub, raw string) (string, int, error) {
 		n += len(res.Findings)
 		return res.Text, err
 	}
-	raw = cutLine.ReplaceAllString(raw, "$1$2")
+	raw = placeLine.ReplaceAllStringFunc(raw, func(l string) string {
+		m := placeLine.FindStringSubmatch(l)
+		if m[2] == "" && len(l) < len(m[1])+len(" ")+minCut {
+			return l // it is whole
+		}
+		return m[1] + m[2]
+	})
 	if o.setting != "" && raw != "" { // as the list of all prints it
 		text, err := read(o.setting+"="+raw, detect.ProfileDefault)
 		return strings.TrimPrefix(text, o.setting+"="), n, err
@@ -218,12 +224,15 @@ func (s *Server) redact(o output, sub, raw string) (string, int, error) {
 }
 
 var (
-	fileLine = regexp.MustCompile(`^diff --(?:git|cc|combined) (.*)`)
-	hunkLine = regexp.MustCompile(`^@@(@+) .*? @@+ ?|^@@() .*? @@ ?`)
-	// Behind a hunk's place git prints a line from above it: 80 bytes of it,
-	// or fewer where they end in a character, and 40 in a merge's.
-	cutLine = regexp.MustCompile(`(?m)^(?:(@@ -[0-9,]+ \+[0-9,]+ @@) .{77,}|(@@@+ [-+0-9, ]+ @@@+) .*)$`)
+	fileLine  = regexp.MustCompile(`^diff --(?:git|cc|combined) (.*)`)
+	hunkLine  = regexp.MustCompile(`^@@(@+) .*? @@+ ?|^@@() .*? @@ ?`)
+	placeLine = regexp.MustCompile(`(?m)^(?:(@@ -[0-9,]+ \+[0-9,]+ @@)|(@@@+ [-+0-9, ]+ @@@+)) .*$`)
 )
+
+// minCut is how many bytes git prints, at least, of a line that it cuts behind
+// a hunk's place: 80, or fewer where they end in a character. In a merge's diff
+// it is 40, and there none is left.
+const minCut = 77
 
 // secretLines redacts the lines of secret files in text: under any name a word
 // can be a password there. Git puts something before each line that no rule

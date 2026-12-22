@@ -77,6 +77,9 @@ makes the connection.
   without a question. A commit that holds a marker in place of its value, or
   an e-mail address's stand-in, is never pushed.
   The same holds for the stand-in of an IP address, a host name or a JWT.
+  A file that git takes for a binary one is read as well, whether by its bytes
+  or because a `.gitattributes` calls it so. A tag on a file or a directory
+  instead of a commit is refused, since no commit shows what it adds.
 - **A pull** writes the working tree on the real side; what it brought
   reaches the sandbox redacted.
 - **`git clone <url> [dir]`** inside the workspace runs in the proxy with
@@ -96,8 +99,7 @@ makes the connection.
 Not there: `--mirror`, `--recurse-submodules`, options that name the program
 on the other side (`--upload-pack`, `--receive-pack`), `git://` and local
 path remotes, redirects to another URL, a repository whose `.git/config`
-rewrites URLs (`url.*.insteadOf`). Files git calls binary are not scanned
-before a push. A remote command has ten minutes.
+rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
 
 ## Known limits
 
@@ -142,6 +144,20 @@ before a push. A remote command has ten minutes.
 - **Hooks don't run**, commits are not signed and signatures are not
   checked. The file system monitor, pager and editor of the repository's
   configuration are not used.
+- **An encoding that an attributes file gives a file doesn't hold** for the
+  proxy's git (`working-tree-encoding`), and neither does `ident`, which writes
+  a hash into the file. The sandbox writes `.gitattributes`, and in a file in
+  UTF-16 no rule finds the password. Nothing in your `.git` is changed for it:
+  your own git goes by your attributes as ever, also at the same moment. A file
+  that stands on your disk in such an encoding stays as it is: a command that
+  would take it into a commit, or write such files (`add -A`, `commit -a`,
+  `switch`, `merge`), is refused and names it, and you run it on the host. One
+  that a branch brings is written in UTF-8, and git says so.
+- **A `gradle-wrapper.jar` that git writes stays if Gradle published it**, or
+  if the same one was on your disk before. Your own `./gradlew` runs it, and no
+  diff shows what it does. Any other (`git mv` to that name, a branch, a clone)
+  is taken back, what was in its place is there again, and git says so. Check it
+  out on the host if you want it.
 - **A repository whose configuration includes a file of the workspace**
   (`include.path = ../.gitconfig`, `includeIf` too, whether its condition
   holds or not) has no git in the sandbox: the agent writes that file, and
@@ -175,7 +191,13 @@ before a push. A remote command has ten minutes.
 - **Some output differs from git's own.** `--stat=WIDTH` is `--stat`, `--graph`
   is left out beside a patch, and so is the line that git puts behind a hunk's
   place (`@@ -1,7 +1,7 @@ func main() {`) where git cuts it off: from 77
-  characters on, and always in a merge's.
+  bytes on, and always in a merge's.
+- **The hash of a file can tell a short value in it.** `git rev-parse
+  HEAD:config.yml` and the `index 1a2b..3c4d` line of a diff show the hash of
+  the file as it is. The sandbox knows the rest of the file. So it can try every
+  PIN, or every word of a list, until the hash is the same, and asks nobody for
+  it. A value that can't be guessed is safe (`hash` in
+  [open-decisions.md](open-decisions.md)).
 - **Every email in git's output is redacted**, authors' included. What the
   sandbox shows in its place is not put back in git's arguments: in a commit
   message (`Co-authored-by:`) it stays, after `--author` it finds nothing.
