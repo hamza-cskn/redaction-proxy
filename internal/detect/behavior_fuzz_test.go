@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +32,9 @@ import (
 //   - round trip: with every registered marker replaced by its stored
 //     value, output and input are the same bytes (for JSON: the same
 //     document, since changed strings are re-encoded);
+//   - the spans say exactly what changed: Real gives the input, byte for
+//     byte, for JSON too;
+//   - Hidden says what of it Redact hides, and registers nothing;
 //   - valid JSON stays valid JSON;
 //   - no registered value is left: see fuzzLeak for how much of one.
 //
@@ -235,6 +239,7 @@ func fuzzSeeds(tb testing.TB) []string {
 		`{"password": "` + other + `", "note": "` + other + ` again"}`,
 		`{"a": "\u0050w-` + pw[3:] + `", "b": [1, 2.50, null, "` + tok + `"]}`,
 		`{"arguments": "{\"content\": \"` + pw + `\"}"}`,
+		`{"caf\u00e9 \/ ` + pw + `": ["\ud83d\ude00 \ud800\u0041 ` + tok + ` \u000a\u0000\t` + pw + `\\", "\/"]}`,
 		`["` + pw + `", "` + mk(pw) + `"]`,
 		`"` + pw + `"`,
 		"postgres://app:" + other + "@db.internal:5432/x 10.20.30.40 a.b@example.org",
@@ -242,13 +247,17 @@ func fuzzSeeds(tb testing.TB) []string {
 		"jwt " + testkit.JWT(`{"alg":"HS256"}`, `{"sub":"1"}`, testkit.Entropy(43, 6)),
 		"caf\xc3\xa9 \xff\xfe " + pw + " \xe2\x82",
 		strings.Repeat("a ", 100) + pw + strings.Repeat(" b", 100),
+		// Values that are a part of a marker's text are cut, however short.
+		"pass: __re",
+		"{'password': 'redact'}\nmongodb+srv://c:d@cluster\npassword: __redacted__\n",
 	}
 }
 
 // fuzzCheck checks the invariants every redacted text shares.
 func fuzzCheck(t *testing.T, w *fuzzWorld, in, out, where string, document bool) {
 	t.Helper()
-	if !fuzzSame(w.st, in, out) {
+	// The store doesn't hold what was cut: only the spans give it back.
+	if !strings.Contains(out, cutText) && !fuzzSame(w.st, in, out) {
 		t.Fatalf("%s: restoring the markers doesn't give the input back\n in  %q\n out %q\n restored %q", where, in, out, fuzzRestore(w.st, out))
 	}
 	if document && json.Valid([]byte(in)) && !json.Valid([]byte(out)) {
@@ -266,12 +275,20 @@ func fuzzRedactOnce(t *testing.T, dir, text string, p Profile) {
 		t.Fatalf("Redact: %v", err)
 	}
 	fuzzCheck(t, w, text, res.Text, "Redact", true)
+	if got := res.Real(); got != text {
+		t.Fatalf("the spans don't give the input back\n in  %q\n out %q\n got %q", text, res.Text, got)
+	}
 	if fuzzSharedPieces(w.st) {
 		return
 	}
 	again, err := w.e.Redact(text, p, fuzzOrigin)
 	if err != nil || again.Text != res.Text {
 		t.Fatalf("the same engine gives another output the second time (%v)\n in  %q\n 1st %q\n 2nd %q", err, text, res.Text, again.Text)
+	}
+	v := w.st.Version()
+	hidden, err := w.e.Hidden(text, p)
+	if want := fuzzHides(again); err != nil || w.st.Version() != v || !slices.Equal(hidden, want) {
+		t.Fatalf("Hidden gives %v (%v), Redact hides %v\n in  %q\n out %q", hidden, err, want, text, again.Text)
 	}
 	idem, err := w.e.Redact(res.Text, p, fuzzOrigin)
 	if (err != nil || idem.Text != res.Text) && !fuzzOnlyAdds(w.st, res.Text, idem.Text) {
@@ -282,6 +299,29 @@ func fuzzRedactOnce(t *testing.T, dir, text string, p Profile) {
 	if err != nil || fresh.Text != res.Text {
 		t.Fatalf("a new engine gives another output (%v)\n in  %q\n 1st %q\n 2nd %q", err, text, res.Text, fresh.Text)
 	}
+}
+
+// fuzzHides returns the parts of its input that r hides: its spans, but for
+// parts of JSON strings that are only written in another way.
+func fuzzHides(r Result) [][2]int {
+	says := func(s string) string { // a part of a JSON string, with its quotes or not
+		for _, quoted := range []string{s, `"` + s, s + `"`, `"` + s + `"`} {
+			var text string
+			if json.Unmarshal([]byte(quoted), &text) == nil {
+				return text
+			}
+		}
+		return s
+	}
+	var out [][2]int
+	longer := 0
+	for _, s := range r.Spans {
+		if says(s.Real) != says(r.Text[s.Start:s.End]) {
+			out = append(out, [2]int{s.Start + longer, s.Start + longer + len(s.Real)})
+		}
+		longer += len(s.Real) - (s.End - s.Start)
+	}
+	return out
 }
 
 func FuzzRedact(f *testing.F) {
@@ -339,9 +379,12 @@ func fuzzFieldOnce(t *testing.T, dir, key, value string, p Profile) {
 		t.Fatalf("RedactField(%q, %q): %v", key, value, err)
 	}
 	// A field's value is one string: under a secret-like key a JSON document
-	// may become one marker (TestFuzzFoundCases has that case), so JSON
-	// validity is only wanted when the value wasn't taken whole.
-	whole := len(res.Findings) == 1 && res.Findings[0].End-res.Findings[0].Start == len(value)
+	// may become one marker, or one on each side of a marker it holds
+	// (TestFuzzFoundCases has both cases), so JSON validity is only wanted
+	// when the value wasn't taken like that.
+	_, named := keyType(key)
+	whole := len(res.Findings) == 1 && res.Findings[0].End-res.Findings[0].Start == len(value) ||
+		named && w.e.holdsRegisteredMarker(value)
 	fuzzCheck(t, w, value, res.Text, "RedactField under "+key, !whole)
 	if fuzzSharedPieces(w.st) {
 		return
@@ -377,8 +420,12 @@ func fuzzAfterOnce(t *testing.T, dir, prefix, text string, p Profile) {
 	if err != nil {
 		t.Fatalf("RedactAfter: %v", err)
 	}
-	// RedactAfter never takes the JSON path: the bytes must come back.
-	if got := fuzzRestore(w.st, res.Text); got != fuzzRestore(w.st, text) {
+	// RedactAfter never takes the JSON path: the bytes must come back. Those
+	// of a cut only the spans have.
+	if got := res.Real(); got != text {
+		t.Fatalf("the spans don't give the text back\n prefix %q\n in  %q\n out %q\n got %q", prefix, text, res.Text, got)
+	}
+	if got := fuzzRestore(w.st, res.Text); !strings.Contains(res.Text, cutText) && got != fuzzRestore(w.st, text) {
 		t.Fatalf("restoring the markers doesn't give the text back\n prefix %q\n in  %q\n out %q", prefix, text, res.Text)
 	}
 	if piece, ok := fuzzLeakPiece(w.st, res.Text, fuzzStrict); ok {
@@ -443,7 +490,7 @@ func fuzzStreamOnce(t *testing.T, dir, text string, sizes []byte, p Profile) {
 	pieces := fuzzChunks(text, sizes)
 	w := newFuzzWorld(t, dir)
 	out := fuzzStreamRun(t, w, pieces, p)
-	if got := fuzzRestore(w.st, out); got != fuzzRestore(w.st, text) {
+	if got := fuzzRestore(w.st, out); !strings.Contains(out, cutText) && got != fuzzRestore(w.st, text) {
 		t.Fatalf("restoring the markers doesn't give the text back\n pieces %q\n out %q", pieces, out)
 	}
 	if piece, ok := fuzzLeakPiece(w.st, out, fuzzStrict); ok {
@@ -471,7 +518,7 @@ func FuzzTextStream(f *testing.F) {
 }
 
 // TestFuzzFoundCases keeps the inputs the fuzz targets failed on, each with
-// the invariant in its wanted, strict form. All four are gaps in the
+// the invariant in its wanted, strict form. All but the first are gaps in the
 // product; the fuzz targets carry a narrow exemption for each so that they
 // keep running (fuzzSharedPieces, fuzzOnlyAdds, the whole-value rule in
 // fuzzFieldOnce, fuzzStrict).
@@ -544,6 +591,25 @@ func TestFuzzFoundCases(t *testing.T) {
 		out, _ := w.e.Redact(later, ProfileDefault, fuzzOrigin)
 		testkit.Check(t, testkit.Works, out.Text == later, "later prose became %q", out.Text)
 		fuzzFieldOnce(t, dir, "token", doc, ProfileDefault)
+	})
+
+	// The same with a marker in it already: what is left on each side of it
+	// is a value. Nothing leaks, and all of it comes back.
+	t.Run("JSON document with a marker under a secret-like key", func(t *testing.T) {
+		w := newFuzzWorld(t, dir)
+		m, _ := w.st.Register(pw, marker.Password, fuzzOrigin)
+		other := "Qw-" + testkit.Entropy(14, 9)
+		doc := `["` + other + `", "` + m + `"]`
+		res, err := w.e.RedactField("password", doc, ProfileDefault, fuzzOrigin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testkit.AssertNoLeak(t, res.Text, "the field", other, pw)
+		if got := fuzzRestore(w.st, res.Text); got != fuzzRestore(w.st, doc) {
+			t.Errorf("restored: %q", got)
+		}
+		testkit.Check(t, testkit.Wrong, json.Valid([]byte(res.Text)), "the document became %q", res.Text)
+		fuzzFieldOnce(t, dir, "password", doc, ProfileDefault)
 	})
 
 	// The strict leak invariant (FUZZ_STRICT=1) fails on the seeds at once:

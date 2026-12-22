@@ -10,7 +10,8 @@
 // a marker in them becomes its value only if the file holds that value
 // (invariant 4): the value was in the file when it was projected, the file
 // is an untracked secret file, or the value is an identifier the repository
-// already contains. Any other marker stays a marker on the real disk.
+// already contains. Any other marker stays a marker on the real disk. Text
+// too large for a marker is only in the real file, and stays there (cut.go).
 //
 // Every real-side path is opened through an os.Root: nothing the sandbox
 // names can lead out of the workspace, through ".." or a symlink.
@@ -30,6 +31,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -73,6 +75,11 @@ type Projector struct {
 	held    map[string]bool   // identifier marker IDs the repository contains
 	lists   map[string]bool   // files named as PgBouncer's list of users (findLists)
 	version uint64            // the store's version at the last re-scrub
+	// deleted: the text behind the cuts of files the sandbox deleted, by
+	// projected path. An editor may delete a file to write it anew.
+	deleted map[string]map[string]string
+	quiet   time.Duration // how long a change that can't be taken is left alone (refused)
+	due     chan struct{} // that time is over for one
 	// Withheld lists the real paths that were not projected and why.
 	Withheld map[string]string
 }
@@ -91,15 +98,23 @@ type entry struct {
 	kind       kind
 	mode       fs.FileMode
 	r0, p0     []byte          // real and projected content at the last sync
+	ends       []int           // where in r0 the text each line of p0 stands for ends; nil: p0 is r0
 	rKey, pKey statKey         // their stat at the last sync
 	holders    map[string]bool // marker IDs the file held when projected
 	secret     bool            // an untracked secret file: it holds every value
 	tracked    bool
+	json       bool // a JSON document: the store has its values without their escapes
 	// written: real-form lines the sandbox wrote, with the IDs of the values
 	// the proxy put in them. Values found there later that aren't among
 	// them are values the sandbox wrote in clear.
 	written    map[string]map[string]bool
 	quarantine bool // stopped: a conflict the user has to look at
+	// cuts: the text behind each cut the file held when projected, as it
+	// stands in the file.
+	cuts map[string]string
+	// The sandbox's version that can't be taken, and since when (refused).
+	waitKey  statKey
+	waitFrom time.Time
 }
 
 type statKey struct {
@@ -143,7 +158,8 @@ func New(cfg Config) (*Projector, error) {
 		return nil, fmt.Errorf("fsproj: projection: %w", err)
 	}
 	return &Projector{cfg: cfg, real: real, proj: proj, byReal: map[string]*entry{}, byProj: map[string]*entry{},
-		local: map[string]bool{}, held: map[string]bool{}, Withheld: map[string]string{}}, nil
+		local: map[string]bool{}, held: map[string]bool{}, deleted: map[string]map[string]string{},
+		quiet: racyWindow, due: make(chan struct{}, 1), Withheld: map[string]string{}}, nil
 }
 
 // Close releases both trees.
@@ -216,6 +232,8 @@ func (p *Projector) Run(ctx context.Context) error {
 			case <-changed:
 			default:
 			}
+			sync()
+		case <-p.due:
 			sync()
 		case <-t.C:
 			sync()
@@ -518,6 +536,11 @@ func (p *Projector) project(real string, info fileInfo) error {
 			return err
 		}
 		p0 = []byte(res.Text)
+		var ok bool
+		if e.ends, e.cuts, ok = align(string(r0), res); !ok {
+			p.Withheld[real] = "what the sandbox changed in it could not be brought back"
+			return nil
+		}
 		bindCredentials(p.cfg.Store, p.cfg.Engine, real, string(r0), bs, false)
 	}
 	for _, m := range standin.FindAll(p.cfg.Store, string(p0)) {
@@ -528,6 +551,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 			}
 		}
 	}
+	e.json = len(e.holders) > 0 && detect.JSONDocument(string(r0))
 	projName, err := p.projectName(real)
 	if err != nil {
 		return err
@@ -537,6 +561,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 		return err
 	}
 	p.byReal[real], p.byProj[projName] = e, e
+	delete(p.deleted, projName)
 	return nil
 }
 
@@ -699,7 +724,7 @@ func (p *Projector) syncEntry(e *entry) error {
 	}
 	switch {
 	case realChanged && projChanged:
-		return p.conflict(e, p1)
+		return p.conflict(e, p1, bothChanged)
 	case realChanged:
 		return p.reproject(e)
 	case projChanged:
@@ -710,9 +735,11 @@ func (p *Projector) syncEntry(e *entry) error {
 
 // writeBack takes the sandbox's change to e to the real disk.
 func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
-	var out []byte
+	m, whole := merged{real: string(p1), proj: string(p1)}, true
 	written := map[string]map[string]bool{}
 	switch {
+	case !isText(p1) && len(e.hidden(string(e.p0))) > 0:
+		return p.refused(e, p1, pfi) // no text to put a cut's text back in
 	case e.kind == kindBinary || !isText(p1):
 		if hit := p.cfg.Engine.ScanKnown(p1); hit != nil {
 			p.raise(alarm.Event{Severity: alarm.InClear(hit.Type), Kind: "known value written to a file", MarkerID: hit.ID, Type: string(hit.Type), Path: e.real,
@@ -720,114 +747,113 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 			e.pKey = keyOf(pfi) // not retried until it changes again
 			return nil
 		}
-		out = p1
 	default:
-		r, ok := p.merge(e, string(e.r0), string(e.p0), string(p1), written)
-		if !ok {
-			e.pKey = keyOf(pfi)
-			return nil
-		}
-		out = []byte(r)
-	}
-	mode := pfi.Mode().Perm()
-	if err := p.writeReal(e.real, out, mode); err != nil {
-		return err
-	}
-	rfi, err := p.real.Lstat(e.real)
-	if err != nil {
-		return err
+		m, whole = p.merge(e, string(p1), written)
 	}
 	for l, ids := range written {
 		e.written[l] = ids
 	}
-	e.r0, e.p0, e.rKey, e.pKey, e.mode = out, p1, keyOf(rfi), keyOf(pfi), mode
-	p.cfg.Log.Info("written back", "path", p.shown(e.real), "bytes", len(out))
+	mode := pfi.Mode().Perm()
+	if whole || m.real != string(e.r0) || mode != e.mode {
+		if p.newer(e) {
+			return nil // the next pass sees what both sides did
+		}
+		if err := p.writeReal(e.real, []byte(m.real), mode); err != nil {
+			return err
+		}
+		rfi, err := p.real.Lstat(e.real)
+		if err != nil {
+			return err
+		}
+		e.r0, e.p0, e.ends, e.rKey, e.mode = []byte(m.real), []byte(m.proj), m.ends, keyOf(rfi), mode
+		p.cfg.Log.Info("written back", "path", p.shown(e.real), "bytes", len(e.r0))
+	}
+	if !whole {
+		return p.refused(e, p1, pfi)
+	}
+	e.pKey = keyOf(pfi)
 	return nil
 }
 
-// merge applies the sandbox's edit of p0 (now p1) to r0. Lines kept from p0
-// come from r0 unchanged; a redaction that spans several lines comes back
-// whole only if the sandbox kept all of it. Lines the sandbox wrote are
-// checked for values in clear and get their markers resolved where the
-// file holds the value. written collects those lines in real form.
-func (p *Projector) merge(e *entry, r0, p0, p1 string, written map[string]map[string]bool) (string, bool) {
-	rl, pl, nl := splitLines(r0), splitLines(p0), splitLines(p1)
-	// Where p0 differs from r0, it is a redaction. Each p0 line belongs to a
-	// segment: an equal line, or a run of redacted lines with the r0 lines
-	// they stand for.
-	type segment struct {
-		p0, p1 int // p0 lines [p0, p1)
-		r0, r1 int // r0 lines [r0, r1)
-		equal  bool
+// merged is what a merge makes of a file: its real content, what the
+// projection shows of it, and the ends of its lines (entry.ends).
+type merged struct {
+	real, proj string
+	ends       []int
+}
+
+// merge applies the sandbox's edit of e's projection (now p1) to the real
+// content. A line kept from the projection comes back as the real text it
+// stands for, unchanged. Lines the sandbox wrote are checked for values in
+// clear and get their markers resolved where the file holds the value, and
+// the text behind their cuts. written collects those lines in real form,
+// but for that text. It reports false when p1 lacks text behind a cut: the
+// result then has the real lines where p1 drops it, and if the sandbox
+// changed more of the file than it kept, the result is the file as it was.
+// So it is when such text would show.
+func (p *Projector) merge(e *entry, p1 string, written map[string]map[string]bool) (merged, bool) {
+	unchanged := merged{string(e.r0), string(e.p0), e.ends}
+	if len(e.holders) == 0 { // what it gets is another file's
+		e.json = detect.JSONDocument(p1)
 	}
-	m1 := match(rl, pl, 4096)
-	var segs []segment
-	segOf := make([]int, len(pl))
-	lastR := -1
-	for j := 0; j < len(pl); {
-		if m1[j] >= 0 {
-			segs = append(segs, segment{j, j + 1, lastR + 1, m1[j] + 1, lastR+1 == m1[j]})
-			if lastR+1 != m1[j] {
-				// r0 lines with no p0 line: they go with this line.
-				segs[len(segs)-1].equal = false
-			}
-			segOf[j] = len(segs) - 1
-			lastR = m1[j]
-			j++
-			continue
-		}
-		k := j
-		for k < len(pl) && m1[k] < 0 {
-			k++
-		}
-		end := len(rl)
-		if k < len(pl) {
-			end = m1[k]
-		}
-		segs = append(segs, segment{j, k, lastR + 1, end, false})
-		for i := j; i < k; i++ {
-			segOf[i] = len(segs) - 1
-		}
-		lastR = end - 1
-		j = k
+	pl, rl := e.lines()
+	nl := splitLines(p1)
+	hs := hunks(match(pl, nl, 4096), len(pl))
+	dropped := e.dropped(p1)
+	drops := func(h hunk) bool {
+		return len(dropped) > 0 && slices.ContainsFunc(e.hidden(strings.Join(pl[h.j:h.nj], "")), func(c string) bool { return dropped[c] })
 	}
-	m2 := match(pl, nl, 4096)
-	var b strings.Builder
-	for i := 0; i < len(nl); {
-		j := m2[i]
-		if j < 0 {
+	kept, changed := len(pl), 0
+	for _, h := range hs {
+		kept -= h.nj - h.j
+		if h.i < h.ni || !drops(h) { // not a deletion that isn't taken
+			changed += h.nj - h.j
+		}
+	}
+	if len(dropped) > 0 && kept < changed {
+		return unchanged, false
+	}
+	var real, proj strings.Builder
+	var ends []int
+	put := func(r, l string) {
+		real.WriteString(r)
+		proj.WriteString(l)
+		ends = append(ends, real.Len())
+	}
+	foreign := false
+	j := 0
+	for _, h := range append(hs, hunk{len(nl), len(nl), len(pl), len(pl)}) {
+		for ; j < h.j; j++ {
+			put(rl[j], pl[j])
+		}
+		if drops(h) {
+			continue // its lines stay
+		}
+		for _, l := range nl[h.i:h.ni] {
 			// A line the sandbox wrote: a value in clear in it (a guess,
 			// or a leak) becomes its marker, which then resolves as any
 			// marker does, only in a file that holds the value.
-			masked, alarmed := p.mask(e, nl[i])
+			masked, alarmed := p.mask(e, l)
 			line, ids := p.resolve(e, masked, alarmed)
-			b.WriteString(line)
 			written[line] = ids
-			i++
-			continue
+			put(detect.CutPattern.ReplaceAllStringFunc(line, func(c string) string {
+				if text, ok := e.cuts[c]; ok {
+					return text
+				}
+				foreign = true
+				return c
+			}), l)
 		}
-		s := segs[segOf[j]]
-		if s.equal {
-			b.WriteString(strings.Join(rl[s.r0:s.r1], ""))
-			i++
-			continue
-		}
-		// A redacted run: whole and in order, or line by line.
-		n := s.p1 - s.p0
-		whole := j == s.p0 && i+n <= len(nl)
-		for d := 0; whole && d < n; d++ {
-			whole = m2[i+d] == s.p0+d
-		}
-		if whole {
-			b.WriteString(strings.Join(rl[s.r0:s.r1], ""))
-			i += n
-			continue
-		}
-		line, _ := p.resolve(e, nl[i], nil)
-		b.WriteString(line)
-		i++
+		j = h.nj
 	}
-	return b.String(), true
+	out := merged{real.String(), proj.String(), ends}
+	if !e.holdsHidden(out.real) || out.real != unchanged.real && p.shows(e, out.proj, out.real) {
+		return unchanged, false
+	}
+	if foreign {
+		p.notice("a cut written to a file that doesn't hold its text stays a cut", e.real)
+	}
+	return out, len(dropped) == 0
 }
 
 // mask turns the dictionary values in clear in a line the sandbox wrote
@@ -877,8 +903,12 @@ func (p *Projector) resolve(e *entry, line string, told map[string]bool) (string
 			}
 			continue
 		}
+		value := standin.Spelled(line[m.Start:m.End], ent.Value)
+		if e.json {
+			value = detect.InJSON(line, m.Start, value)
+		}
 		b.WriteString(line[last:m.Start])
-		b.WriteString(standin.Spelled(line[m.Start:m.End], ent.Value))
+		b.WriteString(value)
 		last = m.End
 		ids[m.ID] = true
 	}
@@ -940,35 +970,64 @@ func (p *Projector) rescrub(e *entry) {
 	p.reproject(e)
 }
 
-// conflict: both sides changed the file. The real side wins; the sandbox's
-// version is kept in the state directory.
-func (p *Projector) conflict(e *entry, p1 []byte) error {
-	name := path.Join("conflicts", time.Now().UTC().Format("20060102T150405"), p.cfg.Name, e.proj)
-	if err := os.MkdirAll(path.Join(p.cfg.State, path.Dir(name)), 0o700); err == nil {
-		os.WriteFile(path.Join(p.cfg.State, name), p1, 0o600)
+const bothChanged = "both sides changed the file: the real one was kept, the sandbox's is in the state directory"
+
+// conflict: the sandbox's version of the file, p1, can't be taken; why says
+// it to the user. The real side wins; p1 is kept in the state directory.
+func (p *Projector) conflict(e *entry, p1 []byte, why string) error {
+	if err := p.keep("conflicts", path.Join(p.cfg.Name, e.proj), p1); err != nil {
+		p.cfg.Log.Error("the sandbox's version was not kept", "path", p.shown(e.real), "err", err)
 	}
-	p.notice("both sides changed the file: the real one was kept, the sandbox's is in the state directory", e.real)
+	p.notice(why, e.real)
 	return p.reproject(e)
+}
+
+// keep writes b to dir in the state directory, as what the file f was just
+// now. It writes over nothing there: of two versions of f in one second,
+// the second goes to a directory of its own.
+func (p *Projector) keep(dir, f string, b []byte) error {
+	now := path.Join(p.cfg.State, dir, time.Now().UTC().Format("20060102T150405"))
+	for n, at := 2, now; ; n, at = n+1, fmt.Sprintf("%s-%d", now, n) {
+		dst := path.Join(at, f)
+		err := os.MkdirAll(path.Dir(dst), 0o700)
+		var w *os.File
+		if err == nil {
+			w, err = os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		}
+		switch {
+		case errors.Is(err, fs.ErrExist), errors.Is(err, syscall.ENOTDIR): // f, or a directory of it, was a file
+			continue
+		case err != nil:
+			return err
+		}
+		_, err = w.Write(b)
+		return errors.Join(err, w.Close())
+	}
 }
 
 // trash moves a real file the sandbox deleted into the state directory.
 func (p *Projector) trash(e *entry) error {
-	dst := path.Join(p.cfg.State, "trash", time.Now().UTC().Format("20060102T150405"), p.shown(e.real))
-	if err := os.MkdirAll(path.Dir(dst), 0o700); err != nil {
-		return err
-	}
 	b, err := p.real.ReadFile(e.real)
 	if err == nil {
-		err = os.WriteFile(dst, b, 0o600)
+		err = p.keep("trash", p.shown(e.real), b)
 	}
 	if err != nil && e.kind != kindLink {
 		return err
+	}
+	if e.kind != kindLink && p.newer(e) {
+		return nil // the next pass shows it to the sandbox again
 	}
 	if err := p.real.Remove(e.real); err != nil {
 		return err
 	}
 	delete(p.byReal, e.real)
 	delete(p.byProj, e.proj)
+	if len(e.cuts) > 0 {
+		p.deleted[e.proj] = e.cuts
+	}
+	if len(e.hidden(string(e.p0))) > 0 {
+		p.notice("a file with text the sandbox can't see was deleted: it is in the state directory's trash", e.real)
+	}
 	p.cfg.Log.Info("deleted by the sandbox; kept in the state directory's trash", "path", p.shown(e.real))
 	return nil
 }
@@ -977,7 +1036,7 @@ func (p *Projector) trash(e *entry) error {
 func (p *Projector) realGone(e *entry) {
 	if pfi, err := p.proj.Lstat(e.proj); err == nil && !e.pKey.is(pfi) {
 		if b, err := p.proj.ReadFile(e.proj); err == nil && !bytes.Equal(b, e.p0) {
-			p.conflict(e, b)
+			p.conflict(e, b, bothChanged)
 		}
 	}
 	p.proj.Remove(e.proj)
@@ -1037,9 +1096,15 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 			continue
 		}
 		e := &entry{real: real, proj: f, kind: kindText, mode: pfi.Mode().Perm(), secret: scrub.SecretFile(real),
-			holders: map[string]bool{}, written: map[string]map[string]bool{}}
+			holders: map[string]bool{}, written: map[string]map[string]bool{}, cuts: p.deleted[f]}
 		p.byReal[real], p.byProj[f] = e, e
-		if err := p.writeBack(e, p.unstandin(mustRead(p.proj, f)), pfi); err != nil {
+		p1 := p.unstandin(mustRead(p.proj, f))
+		err = p.writeBack(e, p1, pfi)
+		if err == nil && e.r0 == nil && e.cuts != nil {
+			e.cuts = nil // the text behind them would show: they stay cuts, as in any new file
+			err = p.writeBack(e, p1, pfi)
+		}
+		if err != nil {
 			return err
 		}
 		if e.r0 == nil { // refused: try again when it changes
@@ -1091,6 +1156,15 @@ func (p *Projector) ignored(ctx context.Context, real string) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("fsproj: git check-ignore: %w", err)
+}
+
+// newer reports whether the real file holds another text than e has of it:
+// the user saved it while the sandbox's change was worked on, which takes a
+// while in a large file (shows). To write or remove it now would take that
+// text away.
+func (p *Projector) newer(e *entry) bool {
+	b, err := p.real.ReadFile(e.real)
+	return err == nil && !bytes.Equal(b, e.r0)
 }
 
 // writeReal writes a real file atomically, inside the workspace.

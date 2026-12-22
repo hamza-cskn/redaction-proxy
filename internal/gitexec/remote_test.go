@@ -213,6 +213,43 @@ func TestRemoteHostNotAllowed(t *testing.T) {
 	}
 }
 
+// A commit that holds a cut in place of the text only the file it was cut
+// from holds is not pushed: a file the sandbox copied has it. The file
+// itself is, and one that git renamed.
+func TestRemotePushCutRefused(t *testing.T) {
+	o := newOrigin(t, httpsRemote, nil)
+	key := testkit.PrivateKey("RSA", testkit.Entropy(9000, 8105))
+	o.write(o.real, "keys.py", "KEY = \"\"\""+key+"\"\"\"\n")
+	o.host("add", "keys.py")
+	o.host("commit", "-q", "-m", "keys")
+	o.host("push", "-q", o.bare, "HEAD:main")
+	o.host("update-ref", "refs/remotes/origin/main", "HEAD")
+	o.git("status")
+	seen := o.read(o.proj, "keys.py")
+	if strings.Contains(seen, key[100:140]) || !strings.Contains(seen, "__redacted_cut__") {
+		t.Fatalf("no cut in the projection: %.200q", seen)
+	}
+	o.write(o.proj, "copy.py", seen)
+	o.git("add", "-A")
+	o.git("commit", "-m", "copy")
+	before := o.remoteGit("rev-parse", "main")
+	r := o.run("push", "origin", "main")
+	if r.Code != refused || !strings.Contains(r.Stderr, "__redacted_cut__") || !strings.Contains(r.Stderr, "copy.py") {
+		t.Errorf("push of a cut: %+v", r)
+	}
+	if got := o.remoteGit("rev-parse", "main"); got != before {
+		t.Errorf("the remote moved to %s", got)
+	}
+	o.git("reset", "--hard", "origin/main")
+	o.git("mv", "keys.py", "tests.py")
+	o.write(o.proj, "README.md", "A redaction reads __redacted_cut__ or so.\n") // no cut
+	o.git("commit", "-am", "renamed")
+	o.git("push", "origin", "main")
+	if got := o.remoteGit("show", "main:tests.py"); !strings.Contains(got, key) {
+		t.Errorf("the remote has %d bytes: %.200q", len(got), got)
+	}
+}
+
 // A push that adds a secret the remote does not hold waits for the user; a
 // value the remote holds already goes without a question.
 func TestRemotePushSecretNeedsApproval(t *testing.T) {

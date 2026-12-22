@@ -103,3 +103,27 @@ func match(a, b []string, maxCost int) []int {
 	}
 	return out
 }
+
+// hunk is a place where an edit changed a text: lines [i, ni) of the new
+// one stand where lines [j, nj) of the old one stood.
+type hunk struct{ i, ni, j, nj int }
+
+// hunks returns the changes between the lines kept, in order: from says of
+// each new line which of the n old ones it is (match).
+func hunks(from []int, n int) []hunk {
+	var out []hunk
+	i, j := 0, 0
+	add := func(ni, nj int) {
+		if i < ni || j < nj {
+			out = append(out, hunk{i, ni, j, nj})
+		}
+		i, j = ni+1, nj+1
+	}
+	for ni, nj := range from {
+		if nj >= 0 {
+			add(ni, nj)
+		}
+	}
+	add(len(from), n)
+	return out
+}

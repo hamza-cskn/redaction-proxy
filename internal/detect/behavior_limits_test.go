@@ -134,6 +134,63 @@ func TestBehaviorLimNesting(t *testing.T) {
 	}
 }
 
+// A value found by the name before it has at most 512 characters (assignRE,
+// xmlElementRE and maxUserinfo). A longer one stays in clear, and without
+// quotes only its first 512 are hidden. JSON strings and headers have no such
+// limit. A session token of AWS is longer than that.
+func TestBehaviorLimNamedValueLength(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		long testkit.Gap // with 900 characters; 500 are found everywhere
+		text string
+	}{
+		{"Python argument", testkit.Leak, "client = boto3.client(\n    \"s3\",\n    aws_session_token=\"§\",\n)\n"},
+		{"JavaScript object", testkit.Leak, "const creds = { accessKeyId: id, sessionToken: '§' };\n"},
+		{"YAML, in quotes", testkit.Leak, "aws_session_token: \"§\"\n"},
+		{"Terraform variables", testkit.Leak, "aws_session_token = \"§\"\n"},
+		{".env, in quotes", testkit.Leak, "AWS_SESSION_TOKEN=\"§\"\n"},
+		{"shell, in quotes", testkit.Leak, "export AWS_SESSION_TOKEN=\"§\"\n"},
+		{"XML element", testkit.Leak, "<sessionToken>§</sessionToken>\n"},
+		{"password in a URL", testkit.Leak, "postgres://app:§@db.example.com/app\n"},
+		{".env", testkit.Leak, "AWS_SESSION_TOKEN=§\n"},
+		{"shell", testkit.Leak, "export AWS_SESSION_TOKEN=§\n"},
+		{"AWS credentials file", testkit.Leak, "[default]\naws_session_token = §\n"},
+		{"header", testkit.Works, "X-Api-Key: §\n"},
+		{"JSON", testkit.Works, "{\"SessionToken\": \"§\"}\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for n, gap := range map[int]testkit.Gap{500: testkit.Works, 900: c.long} {
+				v := testkit.Entropy(n, 9205)
+				limGone(t, gap, strings.Replace(c.text, "§", v, 1), v)
+			}
+		})
+	}
+}
+
+// Lines of one word right below a secret without quotes read as more of it,
+// as wrapped base64 does (foldedBlocks), and are hidden with it. Deleting the
+// line the sandbox sees deletes them (TestWordsBelowASecretStay, fsproj).
+func TestBehaviorLimWordsBelowASecret(t *testing.T) {
+	tok, words := testkit.GitHub(9206), "\nprofile\nregion\n"
+	for _, c := range []struct {
+		name string
+		gap  testkit.Gap
+		text string
+	}{
+		{"in quotes", testkit.Works, `token = "` + tok + `"` + words},
+		{"a blank line between", testkit.Works, "token = " + tok + "\n" + words},
+		{"words with a space in them", testkit.Works, "token = " + tok + "\nthe profile\nthe region\n"},
+		{"right below a token", testkit.FalsePositive, "token = " + tok + words},
+		{"right below a line of a .env file", testkit.FalsePositive, "GITHUB_TOKEN=" + tok + words},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, _ := limRedact(t, c.text)
+			testkit.AssertNoLeak(t, out, "the output", tok)
+			testkit.Check(t, c.gap, strings.HasSuffix(out, c.text[strings.LastIndex(c.text, tok)+len(tok):]), "the words are hidden: %q", out)
+		})
+	}
+}
+
 // One base64 or hex run longer than maxCandidateLen (65536 characters, 48
 // KiB of decoded text) is not decoded at all. Percent-encoded and
 // \u-escaped runs have no such limit.

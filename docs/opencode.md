@@ -585,9 +585,27 @@ completes the subcommands, their flags and the proxy's own flags.
     are copied from the real file byte for byte. A known value in clear in
     a written line becomes its marker, with an alarm. A marker in them
     becomes its value only in a file that holds that value; a credential's
-    marker written elsewhere stays a marker.
-  - **Deletes and conflicts:** deletes go to `state/trash`; on a conflict
-    the real side wins.
+    marker written elsewhere stays a marker. In a JSON document the value
+    gets the escapes of the string it is put in.
+  - **Text the store doesn't hold** (a value over 8 KiB, base64 in lines
+    over 16 KiB, a value with `__redacted_` in it) shows as a cut,
+    `__redacted_cut__<12 hex>__`. Only the real file has that text, so
+    nothing the sandbox writes takes it away:
+    - **Kept,** moved or doubled in its file, a cut comes back as its text.
+      Around it the sandbox changes what it likes.
+    - **Dropped,** its text stays in the real file, and the rest of the
+      change is taken. Of a file written anew without it, nothing is.
+    - **Put where its text would show** (in a JSON file under a name that is
+      no secret's): the change isn't taken. To know that, every change of a
+      file with a cut scans the file once more.
+    - **In a new file,** a copy or one renamed in the sandbox, a cut stays a
+      cut. `git mv` renames the real file, text and all.
+    - **Not taken** means: a notice on the console once the file was left
+      alone for three seconds, the sandbox's version in `state/conflicts`,
+      and the real file again in the sandbox.
+  - **Deletes and conflicts:** deletes go to `state/trash`, with a notice for
+    a file with a cut. On a conflict the real side wins, and the sandbox's
+    version goes to `state/conflicts`.
   - **Git:** the sandbox has no `.git`. Its git commands run in the proxy
     on the real repository, their output redacted, the projection in step
     before and after ([git.md](git.md)). Its remotes are the ones of the

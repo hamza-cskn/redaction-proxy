@@ -64,3 +64,8 @@ Details: [git.md](git.md).
   (dots to spaces), it no longer maps back.
 - **Don't report a stand-in as the real value.** The user's TUI shows the
   real one; you only know the stand-in.
+- **`__redacted_cut__<id>__` is text too large to keep**: a long key, an
+  attachment. Change what you like around it, but leave it in its file: only
+  that file has the text, so a line you delete with it comes back, and a file
+  you write anew without it isn't taken. A copy has the cut, not the text.
+  Rename such a file with `git mv`.

@@ -9,8 +9,11 @@ import (
 	"net/netip"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/marker"
@@ -49,7 +52,7 @@ type Finding struct {
 	Rule       string
 	Value      string
 	prio       int
-	cut        bool // replaced by cutText, not stored
+	cut        bool // cut (cutOf), not stored
 	plain      bool // a plain word: registered Unmatched (plainWord)
 	weak       bool // a plain word of a secret file under a name that is no secret's: plain unless paranoid
 }
@@ -69,6 +72,7 @@ type Engine struct {
 	store    *store.Store
 	rules    []rule
 	paranoid bool
+	dry      bool // every finding is cut and none registered (Hidden)
 
 	mu    sync.Mutex
 	known *knownSet
@@ -131,6 +135,32 @@ type Result struct {
 	Text     string
 	Findings []Finding // their Value fields must never be logged
 	Personal int       // number of personal-data values (data dumps, D-72)
+	// Spans are the places where Text isn't the text that was redacted, in
+	// order. RedactEncoded doesn't set them.
+	Spans []Span
+}
+
+// Span is a part of a redacted text and what stood there, as it stood
+// there: in a JSON string with its escapes. Real must never be logged.
+type Span struct {
+	Start, End int
+	Real       string
+}
+
+// Real returns the text that was redacted, put together from the spans.
+func (r Result) Real() string {
+	if len(r.Spans) == 0 {
+		return r.Text
+	}
+	var b strings.Builder
+	last := 0
+	for _, s := range r.Spans {
+		b.WriteString(r.Text[last:s.Start])
+		b.WriteString(s.Real)
+		last = s.End
+	}
+	b.WriteString(r.Text[last:])
+	return b.String()
 }
 
 // Redact replaces every finding in text with its marker and registers the
@@ -154,6 +184,25 @@ func (e *Engine) redactOnce(text string, p Profile, o store.Origin) (Result, err
 	return e.apply(text, e.Scan(text, p), o)
 }
 
+// Hidden returns the parts of text that Redact would hide, as [start, end)
+// in text. It registers nothing.
+func (e *Engine) Hidden(text string, p Profile) ([][2]int, error) {
+	dry := &Engine{store: e.store, rules: e.rules, paranoid: e.paranoid, known: e.knownValues(), dry: true}
+	res, err := dry.redactOnce(text, p, store.Origin{})
+	if err != nil {
+		return nil, err
+	}
+	var out [][2]int
+	longer := 0 // the text before the redaction, up to here
+	for _, s := range res.Spans {
+		if IsCut(res.Text[s.Start:s.End]) { // not a string only written in another way
+			out = append(out, [2]int{s.Start + longer, s.Start + longer + len(s.Real)})
+		}
+		longer += len(s.Real) - (s.End - s.Start)
+	}
+	return out, nil
+}
+
 var jsonStringRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 // redactJSONText redacts a JSON document string by string, including JSON
@@ -162,8 +211,7 @@ var jsonStringRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 // changed strings are kept (ported from the legacy json-text.mjs). A value
 // is redacted with its key as context, so {"password": "…"} is still found.
 func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result, bool, error) {
-	t := strings.TrimLeft(text, " \t\r\n")
-	if t == "" || strings.IndexByte(`{["`, t[0]) < 0 || !json.Valid([]byte(text)) {
+	if !JSONDocument(text) {
 		return Result{}, false, nil
 	}
 	var b strings.Builder
@@ -232,12 +280,118 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 			return Result{}, true, err
 		}
 		b.WriteString(text[last:m[0]])
+		spans := jsonSpans(text[m[0]:m[1]], string(enc), r.Spans, b.Len())
+		for _, s := range spans { // a cut names its text as it stands here, escapes and all
+			if c := enc[s.Start-b.Len() : s.End-b.Len()]; IsCut(string(c)) {
+				copy(c, e.cutOf(s.Real))
+			}
+		}
+		res.Spans = append(res.Spans, spans...)
 		b.Write(enc)
 		last = m[1]
 	}
 	b.WriteString(text[last:])
 	res.Text = b.String()
 	return res, true, nil
+}
+
+// JSONDocument reports whether text is redacted as a JSON document: the
+// values found in it are what its strings say, without their escapes.
+func JSONDocument(text string) bool {
+	t := strings.TrimLeft(text, " \t\r\n")
+	return t != "" && strings.IndexByte(`{["`, t[0]) >= 0 && json.Valid([]byte(text))
+}
+
+// InJSON returns value as it has to stand at offset at of text, lines of a
+// JSON document: with the escapes of the string it is in, and with those of
+// each document that string holds in turn (a tool's arguments) before. In no
+// string it needs none.
+func InJSON(text string, at int, value string) string {
+	escaped, err := jsontree.Encode(value)
+	if err != nil || len(escaped) == len(value)+2 {
+		return value
+	}
+	quote := func(i, end int) int { // the next one of a string's quotes from i on
+		for ; i < end && text[i] != '"'; i++ {
+			if text[i] == '\\' {
+				i++
+			}
+		}
+		return i
+	}
+	open, in := -1, false
+	for i := quote(0, at); i < at; i = quote(i+1, at) {
+		open, in = i, !in
+	}
+	if !in {
+		return value
+	}
+	if end := quote(at, len(text)); end < len(text) {
+		var s, before string
+		if json.Unmarshal([]byte(text[open:end+1]), &s) == nil && JSONDocument(s) && json.Unmarshal([]byte(text[open:at]+`"`), &before) == nil {
+			escaped, _ = jsontree.Encode(InJSON(s, len(before), value))
+		}
+	}
+	return string(escaped[1 : len(escaped)-1])
+}
+
+// jsonSpans returns the spans of a redacted JSON string: lit is the string
+// as it stood in the document, enc the one written at offset at of the
+// result, and spans those of the text it holds. What Encode writes in
+// another way than lit did (\u00e9, \/) is a span too.
+func jsonSpans(lit, enc string, spans []Span, at int) []Span {
+	in, out := make([]int, 0, 2*len(spans)), make([]int, 0, 2*len(spans))
+	longer := 0 // the text before the redaction, up to here
+	for _, s := range spans {
+		in = append(in, s.Start+longer, s.Start+longer+len(s.Real))
+		out = append(out, s.Start, s.End)
+		longer += len(s.Real) - (s.End - s.Start)
+	}
+	in, out = append(rawOffsets(lit, in), len(lit)), append(rawOffsets(enc, out), len(enc))
+	var all []Span
+	i, o := 0, 0
+	for k := range in {
+		if lit[i:in[k]] != enc[o:out[k]] {
+			all = append(all, Span{Start: at + o, End: at + out[k], Real: lit[i:in[k]]})
+		}
+		i, o = in[k], out[k]
+	}
+	return all
+}
+
+// rawOffsets returns where in lit, a JSON string, the offsets at into the
+// text it holds are. They are in order.
+func rawOffsets(lit string, at []int) []int {
+	hex := func(i int) rune { // the \uXXXX at i, or -1
+		if i+6 > len(lit) || lit[i:i+2] != `\u` {
+			return -1
+		}
+		n, err := strconv.ParseUint(lit[i+2:i+6], 16, 16)
+		if err != nil {
+			return -1
+		}
+		return rune(n)
+	}
+	out := make([]int, 0, len(at))
+	i, n := 1, 0 // in lit, behind its quote, and in its text
+	for _, a := range at {
+		for n < a && i < len(lit)-1 {
+			switch r, size := utf8.DecodeRuneInString(lit[i:]); {
+			case r != '\\':
+				i, n = i+size, n+utf8.RuneLen(r)
+			case hex(i) < 0:
+				i, n = i+2, n+1
+			case utf16.DecodeRune(hex(i), hex(i+6)) != utf8.RuneError:
+				i, n = i+12, n+4
+			case utf16.IsSurrogate(hex(i)):
+				i, n = i+6, n+utf8.RuneLen(utf8.RuneError)
+			default:
+				i, n = i+6, n+utf8.RuneLen(hex(i))
+			}
+		}
+		out = append(out, i)
+	}
+	return out
 }
 
 // keyedSecret reports whether value, stored under key, is a secret by
@@ -337,11 +491,13 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 	if e.store.Exempted(value) {
 		return Result{Text: value}, nil
 	}
-	if value == cutText {
+	if m := cutRE.FindString(value); m != "" && m == value {
 		return Result{Text: value}, nil
 	}
-	if cut(value) {
-		return Result{Text: cutText, Findings: []Finding{{End: len(value), Type: t, Rule: rule, Value: value}}}, nil
+	if e.dry || cut(value) {
+		text := e.cutOf(value)
+		return Result{Text: text, Findings: []Finding{{End: len(value), Type: t, Rule: rule, Value: value}},
+			Spans: []Span{{End: len(text), Real: value}}}, nil
 	}
 	oo := o
 	oo.Rule = rule
@@ -350,7 +506,8 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 		return Result{}, err
 	}
 	f := Finding{Start: 0, End: len(value), Type: markerType(mk), Rule: rule, Value: value}
-	return Result{Text: e.shown(mk, value, o), Findings: []Finding{f}}, nil
+	text := e.shown(mk, value, o)
+	return Result{Text: text, Findings: []Finding{f}, Spans: []Span{{End: len(text), Real: value}}}, nil
 }
 
 // shown returns what the sandbox gets in place of value, whose marker is
@@ -420,16 +577,33 @@ func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Or
 }
 
 // A value too large for the store, or one that can't be judged within the
-// bounds of a scan, is cut: replaced by cutText, which no marker resolves.
-// Every value the store holds is matched in every later scan, so a large
-// one makes each slow.
+// bounds of a scan, is cut: replaced by a text that begins with cutText
+// (cutOf), which no marker resolves. Every value the store holds is matched
+// in every later scan, so a large one makes each slow.
 const (
 	maxStoredLen = 8 << 10
 	cutText      = "__redacted_cut__"
 	// CutText goes on egress where a marker goes, and is refused where
 	// one is: it is a marker with no value to put back.
 	CutText = cutText
+	// cutIDLen is short of what looks random (randomValue): a piece of a
+	// cut is no value.
+	cutIDLen = 12
 )
+
+// CutPattern matches a cut: cutText and the ID of what was cut. The ID
+// tells the cuts of a file apart, so that what the sandbox does to the
+// lines around them never puts one text where another stood.
+var CutPattern = regexp.MustCompile(cutText + `[0-9a-f]{` + strconv.Itoa(cutIDLen) + `}__`)
+
+// IsCut reports whether s is a cut and nothing else.
+func IsCut(s string) bool { return CutPattern.FindString(s) == s && s != "" }
+
+// cutRE matches cut text too that names nothing: one typed, or shortened.
+var cutRE = regexp.MustCompile(cutText + `(?:[0-9a-f]{` + strconv.Itoa(cutIDLen) + `}__)?`)
+
+// cutOf returns what stands in place of value, which is cut.
+func (e *Engine) cutOf(value string) string { return cutText + e.store.ID(value)[:cutIDLen] + "__" }
 
 // cut reports whether value is cut rather than stored: too large, or
 // holding cut text or the marker prefix, whole or in part, which no marker
@@ -455,13 +629,18 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 	}
 	var b strings.Builder
 	b.Grow(len(text))
+	spans := make([]Span, 0, len(fs))
 	last, personal := 0, 0
+	replace := func(f *Finding, by string) {
+		b.WriteString(text[last:f.Start])
+		spans = append(spans, Span{Start: b.Len(), End: b.Len() + len(by), Real: text[f.Start:f.End]})
+		b.WriteString(by)
+		last = f.End
+	}
 	for i := range fs {
 		f := &fs[i]
-		if f.cut || cut(f.Value) {
-			b.WriteString(text[last:f.Start])
-			b.WriteString(cutText)
-			last = f.End
+		if e.dry || f.cut || cut(f.Value) {
+			replace(f, e.cutOf(f.Value))
 			continue
 		}
 		oo := o
@@ -474,12 +653,10 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 		if markerType(mk).Personal() {
 			personal++
 		}
-		b.WriteString(text[last:f.Start])
-		b.WriteString(e.shown(mk, f.Value, o))
-		last = f.End
+		replace(f, e.shown(mk, f.Value, o))
 	}
 	b.WriteString(text[last:])
-	return Result{Text: b.String(), Findings: fs, Personal: personal}, nil
+	return Result{Text: b.String(), Findings: fs, Personal: personal, Spans: spans}, nil
 }
 
 // maskRegistered replaces registered markers, their stand-ins, base64
@@ -496,13 +673,8 @@ func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 	}
 	spans = append(spans, e.registeredB64(text)...)
 	// What was cut is no value either: redacted again it would be stored.
-	for i := 0; ; {
-		j := strings.Index(text[i:], cutText)
-		if j < 0 {
-			break
-		}
-		spans = append(spans, [2]int{i + j, i + j + len(cutText)})
-		i += j + len(cutText)
+	for _, m := range cutRE.FindAllStringIndex(text, -1) {
+		spans = append(spans, [2]int{m[0], m[1]})
 	}
 	var b []byte
 	for _, sp := range spans {

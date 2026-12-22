@@ -115,6 +115,15 @@ before a push. A remote command has ten minutes.
 - **Both sides changed a file** between two commands (you on the host, the
   agent in the sandbox): the real one is kept, as without git; the
   sandbox's is in the state directory.
+- **A cut is never pushed.** `__redacted_cut__<id>__` stands for text too
+  large for the store ([opencode.md](opencode.md), The faces), and a file
+  copied or renamed in the sandbox has the cut only. A push that adds one is
+  refused. Rename such a file with `git mv`, not with `mv`.
+- **A large value shows in git's output.** One over 8 KiB isn't in the store:
+  it is hidden only where its file says that it is a secret, such as a `.env`
+  file, or a JSON document under a secret's name. `log -p`, `show`, `diff` and
+  `blame` print it in clear, and after `git mv .env.prod notes.txt` the sandbox
+  sees it. Smaller values and private keys stay hidden.
 - **No content search by pattern.** `git grep`, `log -S`, `log -G`,
   `log --grep` and `-L` are refused: a search tells what a hidden value is.
 - **No repository or configuration overrides.** `--git-dir`, `--work-tree`,

@@ -1,0 +1,163 @@
+package fsproj
+
+import (
+	"io/fs"
+	"slices"
+	"strings"
+	"time"
+
+	"redactproxy/internal/detect"
+)
+
+// Cuts. A value too large for the store shows in the projection as a cut
+// (detect.CutPattern), which no marker resolves: the text behind it is
+// nowhere but in the real file. So a write of the sandbox never takes that
+// text away. A cut the sandbox kept, in a line of its own too, comes back as
+// its text. Where a change would drop one, the real lines stay and the rest
+// of the change is taken; of a file written anew without it, nothing is.
+// Nothing is taken either of a change after which the projection would show
+// such a text (shows, below). The sandbox's version then goes to the state
+// directory, and the user is told (refused, below).
+
+// align returns where in r0 each line of its redaction res ends, nil when
+// res is r0 itself, and the text behind each cut. It reports false if res
+// doesn't say exactly what it stands for.
+func align(r0 string, res detect.Result) (ends []int, cuts map[string]string, ok bool) {
+	if len(res.Spans) == 0 {
+		return nil, nil, res.Text == r0
+	}
+	if res.Real() != r0 {
+		return nil, nil, false
+	}
+	cuts = map[string]string{}
+	spans, at, longer := res.Spans, 0, 0
+	for _, l := range splitLines(res.Text) {
+		at += len(l)
+		for ; len(spans) > 0 && spans[0].Start < at; spans = spans[1:] {
+			s := spans[0]
+			if s.End > at {
+				return nil, nil, false // over a line's end
+			}
+			longer += len(s.Real) - (s.End - s.Start)
+			if t := res.Text[s.Start:s.End]; detect.IsCut(t) {
+				cuts[t] = s.Real
+			}
+		}
+		ends = append(ends, at+longer)
+	}
+	return ends, cuts, true
+}
+
+// lines returns the lines of e's projection and the real text each one
+// stands for, which may be many lines.
+func (e *entry) lines() (proj, real []string) {
+	proj = splitLines(string(e.p0))
+	if e.ends == nil {
+		return proj, proj
+	}
+	r0, at := string(e.r0), 0
+	for _, end := range e.ends {
+		real = append(real, r0[at:end])
+		at = end
+	}
+	return proj, real
+}
+
+// hidden returns the cuts in text, a version of e's projection, that stand
+// for text of the real file, in order.
+func (e *entry) hidden(text string) []string {
+	if len(e.cuts) == 0 {
+		return nil
+	}
+	var cs []string
+	for _, c := range detect.CutPattern.FindAllString(text, -1) {
+		if _, ok := e.cuts[c]; ok {
+			cs = append(cs, c)
+		}
+	}
+	return cs
+}
+
+// dropped returns the cuts of e's projection that p1, the sandbox's version
+// of it, has nowhere.
+func (e *entry) dropped(p1 string) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range e.hidden(string(e.p0)) {
+		out[c] = true
+	}
+	for _, c := range e.hidden(p1) {
+		delete(out, c)
+	}
+	return out
+}
+
+// holdsHidden reports whether real holds all the text behind the cuts of
+// e's projection.
+func (e *entry) holdsHidden(real string) bool {
+	at := 0
+	for _, c := range e.hidden(string(e.p0)) {
+		i := strings.Index(real[at:], e.cuts[c])
+		if i < 0 { // not behind the one before it
+			at, i = 0, strings.Index(real, e.cuts[c])
+		}
+		if i < 0 {
+			return false
+		}
+		at += i
+	}
+	return true
+}
+
+// shows reports whether real, which the sandbox sees as proj after a change
+// of e, has the text behind a cut where it would be in clear the next time
+// the file is projected. A marker's value is found wherever it stands. This
+// text isn't in the store: what stands around it says that it is a secret,
+// and the sandbox can write that ("password" to "note" in a JSON file).
+func (p *Projector) shows(e *entry, proj, real string) bool {
+	var hidden [][2]int
+	for i, c := range e.hidden(proj) {
+		if i == 0 {
+			var err error
+			if hidden, err = p.cfg.Engine.Hidden(real, p.profile(e.real)); err != nil {
+				return true
+			}
+		}
+		text := e.cuts[c]
+		if strings.Contains(proj, text) {
+			continue // the sandbox has it already: a word, say
+		}
+		for at := 0; ; at += len(text) {
+			j := strings.Index(real[at:], text)
+			if j < 0 {
+				break
+			}
+			at += j
+			if !slices.ContainsFunc(hidden, func(h [2]int) bool { return h[0] <= at && at+len(text) <= h[1] }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// refused ends a change of e that isn't taken as it is, because of text only
+// the real file holds: the sandbox's version is set aside, and it sees the
+// real file again. Not while that text may be yet to come: a shell empties a
+// file before the command that fills it runs (git show HEAD:f > f).
+func (p *Projector) refused(e *entry, p1 []byte, pfi fs.FileInfo) error {
+	k := keyOf(pfi)
+	k.racy = false
+	if k != e.waitKey {
+		e.waitKey, e.waitFrom = k, time.Now() // not the file's time: the sandbox sets that
+	}
+	if left := p.quiet - time.Since(e.waitFrom); left > 0 {
+		time.AfterFunc(left, func() {
+			select {
+			case p.due <- struct{}{}:
+			default:
+			}
+		})
+		return nil
+	}
+	return p.conflict(e, p1, "a change that would drop or show text the sandbox can't see was not taken: the sandbox's version is in the state directory")
+}

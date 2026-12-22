@@ -734,6 +734,10 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		case strings.HasPrefix(line, "diff --git "):
 			scan()
 		case strings.HasPrefix(line, "+"):
+			if c := detect.CutPattern.FindString(line); c != "" {
+				return nil, fmt.Errorf("the push would send %s in place of the text it stands for (%s): only the file it was cut from holds that text. "+
+					"Rename that file with git mv, which works on the real files, and take the cut out of the commits", c, file)
+			}
 			added.WriteString(line[1:])
 			if added.Len() > 4<<20 {
 				scan()

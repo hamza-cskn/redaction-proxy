@@ -104,7 +104,7 @@ func (s *Store) AliasID(alias string) (string, bool) {
 }
 
 // ID returns the ID value's marker has, or would have if value were
-// registered.
+// registered: the name of a value the store doesn't hold.
 func (s *Store) ID(value string) string { return s.minter.ID(value) }
 
 // SetAlias records alias as the alias of the marker with ID id and returns

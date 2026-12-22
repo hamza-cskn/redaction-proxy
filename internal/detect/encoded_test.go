@@ -2,8 +2,11 @@ package detect
 
 import (
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -440,35 +443,137 @@ func TestCutTextNotRedactedAgain(t *testing.T) {
 	eng, st := newEngine(t, Config{})
 	o := store.Origin{Source: store.SourceFile}
 	res, err := eng.Redact("password="+testkit.Entropy(17000, 96)+"\n", ProfileSecretHeavy, o)
-	if err != nil || res.Text != "password="+cutText+"\n" {
+	cut := CutPattern.FindString(res.Text)
+	if err != nil || cut == "" || res.Text != "password="+cut+"\n" {
 		t.Fatalf("%.80q %v", res.Text, err)
 	}
 	v := st.Version()
-	for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
-		for _, text := range []string{res.Text, "password: " + cutText + "\n", `{"password":"` + cutText + `"}`,
-			"Authorization: Bearer " + cutText, "token=" + cutText + "\n", `{"auths":{"r.example":{"auth":"` + cutText + `"}}}`} {
-			if again, err := eng.Redact(text, p, o); err != nil || again.Text != text {
-				t.Errorf("%s: %q redacted again: %q", p, text, again.Text)
+	for _, cut := range []string{cut, cutText} {
+		for _, p := range []Profile{ProfileDefault, ProfileSecretHeavy} {
+			for _, text := range []string{"password=" + cut + "\n", "password: " + cut + "\n", `{"password":"` + cut + `"}`,
+				"Authorization: Bearer " + cut, "token=" + cut + "\n", `{"auths":{"r.example":{"auth":"` + cut + `"}}}`} {
+				if again, err := eng.Redact(text, p, o); err != nil || again.Text != text {
+					t.Errorf("%s: %q redacted again: %q", p, text, again.Text)
+				}
+			}
+			if again, err := eng.RedactField("password", cut, p, o); err != nil || again.Text != cut {
+				t.Errorf("%s: RedactField: %q", p, again.Text)
 			}
 		}
-		if again, err := eng.RedactField("password", cutText, p, o); err != nil || again.Text != cutText {
-			t.Errorf("%s: RedactField: %q", p, again.Text)
+		if res, err := eng.RedactAs(cut, marker.Token, "cookie", o); err != nil || res.Text != cut {
+			t.Errorf("taken whole (a cookie, a Secret's data): %q %v", res.Text, err)
 		}
 	}
-	// Nor by a route that takes a value whole (a cookie, a Secret's data),
-	// nor cut short.
-	for _, f := range []func() (Result, error){
-		func() (Result, error) { return eng.RedactAs(cutText, marker.Token, "cookie", o) },
-		func() (Result, error) { return eng.Redact("password: __redacted_cut_\n", ProfileSecretHeavy, o) },
-		func() (Result, error) { return eng.Redact("password: _redacted_cut__\n", ProfileDefault, o) },
-		func() (Result, error) { return eng.RedactField("password", "x__redacted_cut", ProfileDefault, o) },
-	} {
-		if res, err := f(); err != nil || testkit.Markers(res.Text) != 0 {
-			t.Errorf("%q %v", res.Text, err)
+	// Nor cut short.
+	short := []string{"_redacted_cut__", "x__redacted_cut"}
+	for n := 1; n < len(cut); n++ {
+		short = append(short, cut[:n])
+	}
+	for _, s := range short {
+		for _, f := range []func() (Result, error){
+			func() (Result, error) { return eng.Redact("password: "+s+"\n", ProfileSecretHeavy, o) },
+			func() (Result, error) { return eng.Redact("password: "+s+"\n", ProfileDefault, o) },
+			func() (Result, error) { return eng.RedactField("password", s, ProfileDefault, o) },
+		} {
+			if res, err := f(); err != nil || testkit.Markers(res.Text) != 0 {
+				t.Errorf("%q: %q %v", s, res.Text, err)
+			}
 		}
 	}
-	if st.Version() != v || len(eng.KnownHits(cutText)) > 0 {
+	if st.Version() != v || len(eng.KnownHits(cut)) > 0 {
 		t.Errorf("the store learned the cut text")
+	}
+}
+
+// A cut says which text it stands for: the same one wherever the value
+// stands like that, another one for another value or for the same with other
+// escapes in a JSON document, and nothing of the value itself.
+func TestCutNamesItsValue(t *testing.T) {
+	eng, st := newEngine(t, Config{})
+	o := store.Origin{Source: store.SourceFile}
+	a, b := testkit.Entropy(9000, 971), testkit.Entropy(9000, 972)
+	res, err := eng.Redact("password="+a+"\npassword="+b+"\npassword="+a+"\n", ProfileSecretHeavy, o)
+	cuts := CutPattern.FindAllString(res.Text, -1)
+	if err != nil || len(cuts) != 3 || cuts[0] != cuts[2] || cuts[0] == cuts[1] {
+		t.Fatalf("%.300q %v", res.Text, err)
+	}
+	if doc, err := eng.Redact(`{"password":"`+a+`"}`, ProfileDefault, o); err != nil || doc.Text != `{"password":"`+cuts[0]+`"}` {
+		t.Errorf("in JSON: %.300q %v", doc.Text, err)
+	}
+	doc, err := eng.Redact(`{"password":"`+a+`\n","b":{"password":"`+a+`\u000a"},"c":{"password":"`+a+`\n"}}`, ProfileDefault, o)
+	if in := CutPattern.FindAllString(doc.Text, -1); err != nil || len(in) != 3 || in[0] == in[1] || in[0] != in[2] {
+		t.Errorf("with other escapes: %.300q %v", doc.Text, err)
+	}
+	if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(a))); strings.HasPrefix(sum, strings.TrimSuffix(strings.TrimPrefix(cuts[0], cutText), "__")) {
+		t.Error("the ID is the value's plain hash: who guesses the value can tell")
+	}
+	if len(st.Entries()) > 0 {
+		t.Errorf("a cut value was stored: %d entries", len(st.Entries()))
+	}
+}
+
+// A value goes back into a JSON document with the escapes of the string it
+// is put in, also where that string holds a document in turn.
+func TestInJSON(t *testing.T) {
+	quote := func(s string) string {
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	value := "a\"b\\c\n\td"
+	inner := `{"k": "§", "n": [1]}`
+	for name, text := range map[string]string{
+		"a string":                       `{"a": 1, "k": "§"}`,
+		"a key":                          `{"§": 1}`,
+		"a line of a document":           `  "k": "say \"§\" to \\§\\", "n": 1`,
+		"behind a quote and a backslash": `["\\\"§"]`,
+		"a document in a string":         `{"a": ` + quote(inner) + `, "k": "§"}`,
+		"one in one in one":              `{"a": ` + quote(`[`+quote(inner)+`, "§"]`) + `}`,
+		"no document in a string":        `{"a": "{§"}`,
+	} {
+		got, last := "", 0
+		for i := strings.Index(text, "§"); i >= 0; {
+			got += text[last:i] + InJSON(text, i, value)
+			last = i + len("§")
+			j := strings.Index(text[last:], "§")
+			if j < 0 {
+				break
+			}
+			i = last + j
+		}
+		got += text[last:]
+		// What each string says, down to the innermost, is what it said with
+		// the value in the place of the sign.
+		var says func(text, sign string) []string
+		says = func(text, sign string) []string {
+			var out []string
+			for _, lit := range jsonStringRE.FindAllString(text, -1) {
+				var s string
+				if err := json.Unmarshal([]byte(lit), &s); err != nil {
+					t.Fatalf("%s: %v in %q", name, err, text)
+				}
+				if JSONDocument(s) {
+					out = append(out, says(s, sign)...)
+					continue
+				}
+				out = append(out, strings.ReplaceAll(s, sign, value))
+			}
+			return out
+		}
+		if is, want := says(got, "§"), says(text, "§"); !reflect.DeepEqual(is, want) {
+			t.Errorf("%s: %q\n says %q\n want %q", name, got, is, want)
+		}
+	}
+	if got := InJSON(`k: §, "b": 1`, 3, value); got != value {
+		t.Errorf("in no string: %q", got)
+	}
+	if got := InJSON(`  "k": "§,`, 8, value); got != `a\"b\\c\n\td` {
+		t.Errorf("in a string without an end: %q", got)
+	}
+	if got := InJSON(`{"k": "§"}`, 7, "plain/value é"); got != "plain/value é" {
+		t.Errorf("a value without need of escapes: %q", got)
 	}
 }
 
@@ -825,7 +930,7 @@ func TestFoldedRunOneValueBehindBinary(t *testing.T) {
 				}
 				mid, ok := strings.CutPrefix(res.Text, "$ base64 x\n")
 				mid, ok2 := strings.CutSuffix(mid, "\n$ done\n")
-				if !ok || !ok2 || mid != cutText && (testkit.Markers(mid) != 1 || !marker.Pattern.MatchString(mid) || len(marker.Pattern.FindString(mid)) != len(mid)) {
+				if !ok || !ok2 || mid != CutPattern.FindString(mid) && (testkit.Markers(mid) != 1 || !marker.Pattern.MatchString(mid) || len(marker.Pattern.FindString(mid)) != len(mid)) {
 					t.Errorf("%d, %s, %s: not one value: %.300q", size, name, p, res.Text)
 				}
 			}
