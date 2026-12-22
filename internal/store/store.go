@@ -101,7 +101,11 @@ type Store struct {
 	signed    map[string]string // host → the name a signature for it covers
 	settled   bool              // Settle was called: values are registered settled
 	version   uint64
-	dirty     bool
+	// learned lists the values registered or matched more widely since
+	// version base, one for each version after it: see Since.
+	learned []string
+	base    uint64
+	dirty   bool
 }
 
 const fileMagic = "RPSTORE1"
@@ -137,7 +141,7 @@ func Open(path string, masterKey []byte, containerID string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{path: path, aead: aead, minter: minter, container: containerID, byID: map[string]*Entry{}, relayed: map[[32]byte]struct{}{}, version: 1}
+	s := &Store{path: path, aead: aead, minter: minter, container: containerID, byID: map[string]*Entry{}, relayed: map[[32]byte]struct{}{}, version: 1, base: 1}
 	if err := s.load(); err != nil {
 		return nil, err
 	}
@@ -239,6 +243,7 @@ func (s *Store) Exempt(id string) error {
 	delete(s.byAlias, s.aliases[id])
 	delete(s.aliases, id)
 	s.version++
+	s.learned, s.base = nil, s.version
 	s.dirty = true
 	return nil
 }
@@ -492,16 +497,14 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 		}
 		if e.Unmatched && !o.Unmatched {
 			e.Unmatched = false
-			s.version++ // matchers of known values rebuild with it
-			s.dirty = true
+			s.learn(id)
 		}
 		if t == marker.Declared && e.Type != marker.Declared && !e.Declared {
 			// A declaration wins over an earlier rule's or response's
 			// registration, as a matched one does over an unmatched one.
 			e.Declared, e.Unmatched = true, false
 			e.Source, e.Ref, e.Rule = o.Source, o.Ref, o.Rule
-			s.version++
-			s.dirty = true
+			s.learn(id)
 		}
 		if !slices.Contains(e.Containers, s.container) {
 			e.Containers = append(e.Containers, s.container)
@@ -516,9 +519,34 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 		Settled: s.settled,
 	}
 	s.byID[id] = e
-	s.version++
-	s.dirty = true
+	s.learn(id)
 	return e.Marker(), nil
+}
+
+// learn records that the value with marker ID id is new, or matched where
+// it wasn't: matchers of known values take it up with the new version.
+func (s *Store) learn(id string) {
+	s.version++
+	s.learned = append(s.learned, id)
+	s.dirty = true
+}
+
+// Since returns a copy of the entries learned after version v, and the
+// version they go up to. It reports false when the store changed in another
+// way since v: a value was taken out (Exempt).
+func (s *Store) Since(v uint64) ([]Entry, uint64, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if v < s.base || v > s.version {
+		return nil, s.version, false
+	}
+	var out []Entry
+	for _, id := range s.learned[v-s.base:] {
+		c := *s.byID[id]
+		c.Containers = slices.Clone(c.Containers)
+		out = append(out, c)
+	}
+	return out, s.version, true
 }
 
 // Settle marks every value as one the sandbox may hold the marker of, and

@@ -1,11 +1,14 @@
 package detect
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -49,35 +52,108 @@ type knownPat struct {
 	token bool
 }
 
+// knownSet matches the values of the store at a version. A build costs what
+// all of them are long together, and a workspace's first projection learns
+// thousands, a few in each file: so the values learned since the last build
+// of all have a small matcher of their own, more. It finds what one matcher
+// of all values finds, in the same order (first).
 type knownSet struct {
 	version uint64
 	entries []store.Entry
 	pats    []knownPat
 	ac      *automaton
+	docs    []store.Entry // the JSON documents among entries matched in pieces
+	more    *knownSet     // the values learned after version built; nil: none
+	built   uint64
+	spent   int // states of every more since built
 }
 
 // knownValues returns the matcher for the store's current contents,
-// rebuilding it when the store version changed.
+// bringing it up to date when the store version changed.
 func (e *Engine) knownValues() *knownSet {
 	v := e.store.Version()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.known == nil || e.known.version != v {
-		e.known = buildKnown(e.store.Entries(), v)
+		k := e.known.grow(e.store)
+		if k == nil {
+			k = buildKnown(e.store.Entries(), v)
+			k.built = v
+		}
+		e.known = k
 	}
 	return e.known
 }
+
+// grow returns k with the values st learned since k was built in a matcher
+// of their own. It returns nil when all have to be built anew: a value was
+// taken out, one is a JSON document or in one, whose pieces depend on the
+// others (wrapperDocs), the small builds have cost as much as that, or
+// most values are new (a response with a thousand) and it costs little more.
+func (k *knownSet) grow(st *store.Store) *knownSet {
+	if k == nil || k.spent > len(k.ac.by) {
+		return nil
+	}
+	learned, v, ok := st.Since(k.built)
+	if !ok || len(learned) >= len(k.entries) || len(jsonDocs(learned)) > 0 || len(wrapperDocs(append(slices.Clone(k.docs), learned...))) > 0 {
+		return nil
+	}
+	n := *k
+	n.version, n.more = v, buildKnown(learned, v)
+	n.spent += len(n.more.ac.by)
+	return &n
+}
+
+// before is the order buildKnown takes the entries in: a pattern two values
+// share is the first one's.
+func before(a, b *store.Entry) bool {
+	if len(a.Value) != len(b.Value) {
+		return len(a.Value) > len(b.Value)
+	}
+	return a.Value < b.Value
+}
+
+// step takes the states of k's matcher and more's from at over c, and
+// returns the patterns that end there, the longest first (first).
+func (k *knownSet) step(at *[2]int32, c byte) (a, b []int32) {
+	at[0] = k.ac.step(at[0], c)
+	a = k.ac.out[at[0]]
+	if k.more != nil {
+		at[1] = k.more.ac.step(at[1], c)
+		b = k.more.ac.out[at[1]]
+	}
+	return a, b
+}
+
+// first takes the first pattern off a and b, what step returned: the
+// longest. One of the same length in both is the same pattern, and is
+// the entry's that is before the other, as if one matcher held both.
+func (k *knownSet) first(a, b []int32) (en *store.Entry, p knownPat, _, _ []int32) {
+	if len(a) > 0 {
+		p = k.pats[a[0]]
+		en = &k.entries[p.entry]
+	}
+	if len(b) > 0 {
+		q := k.more.pats[b[0]]
+		if em := &k.more.entries[q.entry]; len(a) == 0 || q.n > p.n {
+			return em, q, a, b[1:]
+		} else if q.n == p.n {
+			if !before(en, em) {
+				en, p = em, q
+			}
+			b = b[1:]
+		}
+	}
+	return en, p, a[1:], b
+}
+
+func (k *knownSet) empty() bool { return len(k.pats) == 0 && k.more == nil }
 
 func buildKnown(entries []store.Entry, version uint64) *knownSet {
 	// The store's order is a map's. A piece two values share goes to the
 	// first: longer values first, then by value, so the matcher is the same
 	// on every build.
-	sort.Slice(entries, func(i, j int) bool {
-		if len(entries[i].Value) != len(entries[j].Value) {
-			return len(entries[i].Value) > len(entries[j].Value)
-		}
-		return entries[i].Value < entries[j].Value
-	})
+	sort.Slice(entries, func(i, j int) bool { return before(&entries[i], &entries[j]) })
 	k := &knownSet{version: version, entries: entries}
 	seen := map[string]bool{}
 	var strs []string
@@ -91,6 +167,11 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 		strs = append(strs, s)
 	}
 	wrappers := wrapperDocs(entries)
+	for _, d := range jsonDocs(entries) {
+		if !wrappers[d] {
+			k.docs = append(k.docs, entries[d])
+		}
+	}
 	for i, en := range entries {
 		v := en.Value
 		how := howMatched(en)
@@ -220,12 +301,29 @@ func whole(text string, s, e int) bool {
 
 // each calls fn for every pattern in text, a token pattern only where it
 // stands as a token.
-func (k *knownSet) each(text string, fn func(p knownPat, end int)) {
-	k.ac.match(text, func(pi, end int) {
-		if p := k.pats[pi]; !p.token || whole(text, end-p.n, end) {
-			fn(p, end)
+func (k *knownSet) each(text string, fn func(en *store.Entry, p knownPat, end int)) {
+	var at [2]int32
+	for i := 0; i < len(text); i++ {
+		for a, b := k.step(&at, text[i]); len(a)+len(b) > 0; {
+			var en *store.Entry
+			var p knownPat
+			if en, p, a, b = k.first(a, b); !p.token || whole(text, i+1-p.n, i+1) {
+				fn(en, p, i+1)
+			}
 		}
-	})
+	}
+}
+
+// jsonDocs returns the entries that are a JSON document long enough to be
+// matched in pieces.
+func jsonDocs(entries []store.Entry) []int {
+	var docs []int
+	for i, en := range entries {
+		if v := en.Value; len(v) >= partialMin && (v[0] == '{' || v[0] == '[') && matched(en) && json.Valid([]byte(v)) {
+			docs = append(docs, i)
+		}
+	}
+	return docs
 }
 
 // wrapperDocs returns the entries that are a JSON document holding
@@ -234,12 +332,7 @@ func (k *knownSet) each(text string, fn func(p knownPat, end int)) {
 // its registry's name, is in every document of its kind. Such an entry is
 // matched whole, not in pieces.
 func wrapperDocs(entries []store.Entry) map[int]bool {
-	var docs []int
-	for i, en := range entries {
-		if v := en.Value; len(v) >= partialMin && (v[0] == '{' || v[0] == '[') && matched(en) && json.Valid([]byte(v)) {
-			docs = append(docs, i)
-		}
-	}
+	docs := jsonDocs(entries)
 	if len(docs) == 0 {
 		return nil
 	}
@@ -315,12 +408,11 @@ func unarmored(v string) (lo, hi int) {
 }
 
 func (k *knownSet) find(text string) []Finding {
-	if len(k.pats) == 0 {
+	if k.empty() {
 		return nil
 	}
 	var out []Finding
-	k.each(text, func(p knownPat, end int) {
-		en := &k.entries[p.entry]
+	k.each(text, func(en *store.Entry, p knownPat, end int) {
 		f := Finding{Start: end - p.n, End: end, Type: en.Type, Rule: "known-value", prio: 95}
 		switch p.kind {
 		case kindEncoded:
@@ -457,54 +549,63 @@ func extendPartial(text string, s, e int, v string, off int) (int, int) {
 	return s, e
 }
 
-// automaton is an Aho-Corasick matcher over bytes.
+// automaton is an Aho-Corasick matcher over bytes. Its states are numbered
+// level by level, a state's children side by side, in arrays: a store of
+// thousands of values takes millions of states, and it is built anew for
+// every value learned.
 type automaton struct {
-	next  []map[byte]int32
+	by    []byte  // the byte that leads to a state
+	kids  []int32 // where a state's children start; they end where the next one's do
 	fail  []int32
 	out   [][]int32
 	depth []int32 // length of the pattern prefix a state stands for
 }
 
 func newAutomaton(pats []string) *automaton {
-	a := &automaton{next: []map[byte]int32{{}}, fail: []int32{0}, out: [][]int32{nil}, depth: []int32{0}}
-	for i, p := range pats {
-		cur := int32(0)
-		for j := 0; j < len(p); j++ {
-			nx, ok := a.next[cur][p[j]]
-			if !ok {
-				nx = int32(len(a.next))
-				a.next = append(a.next, map[byte]int32{})
-				a.fail = append(a.fail, 0)
-				a.out = append(a.out, nil)
-				a.depth = append(a.depth, a.depth[cur]+1)
-				a.next[cur][p[j]] = nx
-			}
-			cur = nx
+	order := make([]int32, len(pats)) // of pats, sorted
+	for i := range pats {
+		order[i] = int32(i)
+	}
+	slices.SortFunc(order, func(i, j int32) int { return cmp.Or(strings.Compare(pats[i], pats[j]), int(i-j)) })
+	// Every prefix is a state, and one that two patterns share is in both of
+	// two neighbours: the arrays take the room they need, not that of all
+	// patterns, which is three times as much.
+	size, last := 1, ""
+	for _, i := range order {
+		p, n := pats[i], 0
+		for n < min(len(p), len(last)) && p[n] == last[n] {
+			n++
 		}
-		a.out[cur] = append(a.out[cur], int32(i))
+		size, last = size+len(p)-n, p
 	}
-	queue := make([]int32, 0, len(a.next))
-	for _, v := range a.next[0] {
-		queue = append(queue, v)
-	}
-	for len(queue) > 0 {
-		u := queue[0]
-		queue = queue[1:]
-		for c, v := range a.next[u] {
-			f := a.fail[u]
-			for f != 0 {
-				if _, ok := a.next[f][c]; ok {
-					break
-				}
-				f = a.fail[f]
+	a := &automaton{by: make([]byte, 1, size), kids: make([]int32, 0, size+1), fail: make([]int32, 1, size),
+		out: make([][]int32, 1, size), depth: make([]int32, 1, size)}
+	from := make([]int32, 1, size) // the patterns that start with a state: order[from:to]
+	to := append(make([]int32, 0, size), int32(len(pats)))
+	for u := 0; u < len(a.by); u++ {
+		a.kids = append(a.kids, int32(len(a.by)))
+		i, d := from[u], int(a.depth[u])
+		for ; i < to[u] && len(pats[order[i]]) == d; i++ {
+			a.out[u] = append(a.out[u], order[i])
+		}
+		if u > 0 {
+			a.out[u] = append(a.out[u], a.out[a.fail[u]]...)
+		}
+		for i < to[u] {
+			c, n := pats[order[i]][d], i+1
+			for n < to[u] && pats[order[n]][d] == c {
+				n++
 			}
-			if w, ok := a.next[f][c]; ok && w != v {
-				a.fail[v] = w
+			f := int32(0)
+			if u > 0 {
+				f = a.step(a.fail[u], c)
 			}
-			a.out[v] = append(a.out[v], a.out[a.fail[v]]...)
-			queue = append(queue, v)
+			a.by, a.fail, a.out, a.depth = append(a.by, c), append(a.fail, f), append(a.out, nil), append(a.depth, int32(d+1))
+			from, to = append(from, i), append(to, n)
+			i = n
 		}
 	}
+	a.kids = append(a.kids, int32(len(a.by)))
 	return a
 }
 
@@ -520,8 +621,13 @@ func (a *automaton) match(text string, fn func(pat, end int)) {
 
 func (a *automaton) step(state int32, c byte) int32 {
 	for {
-		if nx, ok := a.next[state][c]; ok {
-			return nx
+		lo, hi := a.kids[state], a.kids[state+1]
+		if hi-lo == 1 {
+			if a.by[lo] == c {
+				return lo
+			}
+		} else if i := bytes.IndexByte(a.by[lo:hi], c); i >= 0 {
+			return lo + int32(i)
 		}
 		if state == 0 {
 			return 0
@@ -542,12 +648,11 @@ type KnownHit struct {
 // the gateway blocks requests that carry one (§3.3).
 func (e *Engine) KnownHits(text string) []KnownHit {
 	k := e.knownValues()
-	if len(k.pats) == 0 {
+	if k.empty() {
 		return nil
 	}
 	var out []KnownHit
-	k.each(text, func(p knownPat, end int) {
-		en := &k.entries[p.entry]
+	k.each(text, func(en *store.Entry, p knownPat, end int) {
 		out = append(out, KnownHit{Start: end - p.n, End: end, ID: en.ID, Type: en.Type})
 	})
 	// A value matches whole and in pieces: one hit per occurrence.
@@ -605,18 +710,18 @@ func (e *Engine) MaskKnown(text string) (string, []KnownHit) {
 // KnownScanner finds known values in a byte stream, such as a binary
 // response, without buffering it. It is not safe for concurrent use.
 type KnownScanner struct {
-	k     *knownSet
-	state int32
-	n     int64
+	k  *knownSet
+	at [2]int32 // the states of k's matchers
+	n  int64
 	// A token pattern needs the byte before it and the byte after it:
 	// last are the latest bytes scanned, and wait is the entry of a token
 	// that ended at the latest one, to be decided by the next (or by End).
 	last [8]byte
-	wait int
+	wait *store.Entry
 }
 
 // NewKnownScanner returns a scanner over the values known now.
-func (e *Engine) NewKnownScanner() *KnownScanner { return &KnownScanner{k: e.knownValues(), wait: -1} }
+func (e *Engine) NewKnownScanner() *KnownScanner { return &KnownScanner{k: e.knownValues()} }
 
 // ScanKnown returns the first known value in b, which is all there is to
 // scan: a file, a whole message.
@@ -628,35 +733,32 @@ func (e *Engine) ScanKnown(b []byte) *KnownHit {
 	return s.End()
 }
 
-func (s *KnownScanner) hit(entry int) *KnownHit {
-	en := &s.k.entries[entry]
-	return &KnownHit{ID: en.ID, Type: en.Type}
-}
+func hit(en *store.Entry) *KnownHit { return &KnownHit{ID: en.ID, Type: en.Type} }
 
 // Write scans p and returns the first known value that ends in it, or
 // that ended the bytes before it and is a token only now that p's first
 // byte follows.
 func (s *KnownScanner) Write(p []byte) *KnownHit {
-	if len(s.k.pats) == 0 {
+	if s.k.empty() {
 		s.n += int64(len(p))
 		return nil
 	}
 	for _, c := range p {
-		if s.wait >= 0 {
+		if s.wait != nil {
 			if !isWordByte(c) {
-				return s.hit(s.wait)
+				return hit(s.wait)
 			}
-			s.wait = -1
+			s.wait = nil
 		}
-		s.state = s.k.ac.step(s.state, c)
-		for _, pi := range s.k.ac.out[s.state] {
-			pat := s.k.pats[pi]
-			if !pat.token {
-				return s.hit(pat.entry)
+		for a, b := s.k.step(&s.at, c); len(a)+len(b) > 0; {
+			var en *store.Entry
+			var pat knownPat
+			if en, pat, a, b = s.k.first(a, b); !pat.token {
+				return hit(en)
 			}
 			// The byte before the pattern, if the stream has one.
-			if before := s.n - int64(pat.n); s.wait < 0 && (before < 0 || !isWordByte(s.last[before%int64(len(s.last))])) {
-				s.wait = pat.entry
+			if before := s.n - int64(pat.n); s.wait == nil && (before < 0 || !isWordByte(s.last[before%int64(len(s.last))])) {
+				s.wait = en
 			}
 		}
 		s.last[s.n%int64(len(s.last))] = c
@@ -669,17 +771,21 @@ func (s *KnownScanner) Write(p []byte) *KnownHit {
 // a token whose last byte was the stream's last. Every other value Write
 // has returned already.
 func (s *KnownScanner) End() *KnownHit {
-	if s.wait < 0 {
+	if s.wait == nil {
 		return nil
 	}
-	return s.hit(s.wait)
+	return hit(s.wait)
 }
 
 // Safe returns how many of the bytes scanned so far can be passed on: all
 // but those that could still be the start of a known value.
 func (s *KnownScanner) Safe() int64 {
-	if len(s.k.pats) == 0 {
+	if s.k.empty() {
 		return s.n
 	}
-	return s.n - int64(s.k.ac.depth[s.state])
+	held := s.k.ac.depth[s.at[0]]
+	if s.k.more != nil {
+		held = max(held, s.k.more.ac.depth[s.at[1]])
+	}
+	return s.n - int64(held)
 }
