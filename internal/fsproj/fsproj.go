@@ -92,7 +92,8 @@ type Projector struct {
 	// in the store at its version coversAt (covers).
 	coverOwner map[string]store.Entry
 	coversAt   uint64
-	// The covers that stand after some bytes, and before some (piece).
+	// What the covers that stand after some bytes begin with, and what those
+	// before some end with (piece).
 	coversAfter, coversBefore map[uint64]map[string]bool
 	// Withheld lists the real paths that were not projected and why.
 	Withheld map[string]string

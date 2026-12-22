@@ -161,7 +161,18 @@ type covered struct {
 // covers finds the covers in s. whole is false if only the beginning of one is
 // there.
 func (p *Projector) covers(s string) (found []covered, whole bool) {
-	at := coverRE.FindAllStringIndex(s, -1)
+	const n = len(coverLead) + coverOwn
+	var at []int
+	for i := 0; ; i += len(coverLead) { // the word can stand before a cover: "redactedredacted..."
+		next := strings.Index(s[i:], coverLead)
+		if next < 0 {
+			break
+		}
+		i += next
+		if i+n <= len(s) && coverRE.MatchString(s[i:i+n]) {
+			at = append(at, i)
+		}
+	}
 	if at == nil {
 		return nil, true
 	}
@@ -175,12 +186,12 @@ func (p *Projector) covers(s string) (found []covered, whole bool) {
 		}
 	}
 	whole = true
-	for _, m := range at {
-		ent, ok := p.coverOwner[s[m[0]:m[1]]]
+	for _, i := range at {
+		ent, ok := p.coverOwner[s[i:i+n]]
 		switch {
 		case !ok: // another word
-		case strings.HasPrefix(s[m[0]:], coverOf(ent.ID, len(ent.Value))):
-			found = append(found, covered{m[0], ent})
+		case strings.HasPrefix(s[i:], coverOf(ent.ID, len(ent.Value))):
+			found = append(found, covered{i, ent})
 		default:
 			whole = false
 		}
@@ -215,6 +226,7 @@ func (p *Projector) uncover(e *entry, b []byte) ([]byte, bool) {
 		return nil, false // a catalogue made anew from its source, with the stand-in in that
 	}
 	out := b
+	var put []span
 	for _, r := range readings {
 		found, whole := p.covers(r.of(b))
 		if !whole || len(found) > 0 && container(b) != "" {
@@ -228,14 +240,20 @@ func (p *Projector) uncover(e *entry, b []byte) ([]byte, bool) {
 				out = bytes.Clone(b)
 			}
 			r.write(out, c.at, c.ent.Value)
-			p.remember(b, r.span(c.at, len(c.ent.Value)))
+			s := r.span(c.at, len(c.ent.Value))
+			p.remember(b, s)
+			put = append(put, s)
 		}
 	}
-	return out, !p.piece(b)
+	return out, !p.piece(b, put)
 }
 
-// beside is how many bytes on either side of a cover are kept with it.
-const beside = 8
+// beside is how many bytes on either side of a cover are kept, with some of
+// those it begins or ends with.
+const (
+	beside = 8
+	some   = 5
+)
 
 // besideAt returns those of b from at on. Behind its end they are 0xff.
 func besideAt(b []byte, at int) uint64 {
@@ -244,68 +262,46 @@ func besideAt(b []byte, at int) uint64 {
 	return binary.LittleEndian.Uint64(k[:])
 }
 
-// remember keeps the cover s in b with what stands beside it, for piece.
+// remember keeps what the cover s in b begins and ends with, and what stands
+// beside it, for piece. Many can stand beside the same bytes: a catalogue has a
+// line per translator.
 func (p *Projector) remember(b []byte, s span) {
-	keep := func(covers map[uint64]map[string]bool, k uint64) {
-		if covers[k] == nil {
-			covers[k] = map[string]bool{}
+	keep := func(pieces map[uint64]map[string]bool, k uint64, piece func(n int) []byte) {
+		if pieces[k] == nil {
+			pieces[k] = map[string]bool{}
 		}
-		covers[k][string(b[s.lo:s.hi])] = true
+		for n := 1; n <= some; n++ {
+			pieces[k][string(piece(n))] = true
+		}
 	}
 	if s.lo >= beside {
-		keep(p.coversAfter, besideAt(b, s.lo-beside))
+		keep(p.coversAfter, besideAt(b, s.lo-beside), func(n int) []byte { return b[s.lo : s.lo+n] })
 	}
-	keep(p.coversBefore, besideAt(b, s.hi))
+	keep(p.coversBefore, besideAt(b, s.hi), func(n int) []byte { return b[s.hi-n : s.hi] })
 }
 
-// piece reports whether a piece of a cover is in b: the sandbox cut a covered
-// file, or changed a letter of the cover. Few letters don't say what they are,
-// so a piece is known by what stands beside it, on one side at least, in a file
-// of this launch.
-func (p *Projector) piece(b []byte) bool {
+// piece reports whether a piece of a cover is in b beside the whole ones: the
+// sandbox cut a covered file, or changed a letter of the cover. Few letters
+// don't say what they are, so a piece is known by what stands beside it, on one
+// side at least, in a file of this launch. At the end of the file one letter is
+// enough. Elsewhere it takes some: the sandbox may have put another address
+// there, which begins or ends as the cover does.
+func (p *Projector) piece(b []byte, whole []span) bool {
 	if len(p.coversBefore) == 0 {
 		return false
 	}
+	begins, ends := map[int]bool{}, map[int]bool{}
+	for _, s := range whole {
+		begins[s.lo], ends[s.hi] = true, true
+	}
 	for i := range len(b) + 1 {
-		k := besideAt(b, i)
-		if broken(p.coversAfter[k], b[min(i+beside, len(b)):], commonStart) || broken(p.coversBefore[k], b[:i], commonEnd) {
+		k, at := besideAt(b, i), min(i+beside, len(b))
+		if !begins[at] && p.coversAfter[k][string(b[at:min(at+some, len(b))])] ||
+			!ends[i] && p.coversBefore[k][string(b[max(i-some, 0):i])] {
 			return true
 		}
 	}
 	return false
-}
-
-// broken reports whether b has only a piece of one of the covers in the place
-// of it, which is where common counts from. If nothing is behind the piece, one
-// letter is enough. Otherwise it takes some: the sandbox may have put another
-// address there, which begins or ends as the cover does.
-func broken(covers map[string]bool, b []byte, common func(c string, b []byte) int) bool {
-	const some = 5
-	found := false
-	for c := range covers {
-		n := common(c, b)
-		if n == len(c) {
-			return false // a whole one, perhaps of another value
-		}
-		found = found || n > 0 && (n == len(b) || n >= some)
-	}
-	return found
-}
-
-// commonStart returns how many bytes c and b begin with in common.
-func commonStart(c string, b []byte) (n int) {
-	for n < min(len(c), len(b)) && c[n] == b[n] {
-		n++
-	}
-	return n
-}
-
-// commonEnd returns how many bytes c and b end with in common.
-func commonEnd(c string, b []byte) (n int) {
-	for n < min(len(c), len(b)) && c[len(c)-1-n] == b[len(b)-1-n] {
-		n++
-	}
-	return n
 }
 
 // stays leaves the sandbox's version of e, p1, where it is: the real disk can't
@@ -384,11 +380,15 @@ func catalogueFields(b []byte) (f fields, ok bool) {
 		if at+8*n > int64(len(b)) {
 			return nil
 		}
+		all := int64(0)
 		for ; n > 0; n, at = n-1, at+8 {
 			lo := int64(o.Uint32(b[at+4:]))
 			hi := lo + int64(o.Uint32(b[at:]))
 			if hi > int64(len(b)) {
 				return nil
+			}
+			if all += hi - lo; all > int64(len(b)) {
+				return nil // each text is there once: one that lies in others is no catalogue's
 			}
 			out = append(out, span{int(lo), int(hi)})
 		}

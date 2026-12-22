@@ -227,6 +227,11 @@ func TestCoveredComesBack(t *testing.T) {
 		"written anew, unchanged": {"de/messages.mo", func(mo, _ string) string { return mo }, mo},
 		"changed": {"de/messages.mo", func(mo, _ string) string { return strings.Replace(mo, "Warenkorb", "Einkaufen", 1) },
 			strings.Replace(mo, "Warenkorb", "Einkaufen", 1)},
+		"behind the word covers begin with": {"de/messages.mo",
+			func(mo, _ string) string {
+				return mo + "\x00by " + coverLead + mo[strings.Index(mo, coverLead):][:len(translator)] + " again"
+			},
+			mo + "\x00by " + coverLead + translator + " again"},
 		"part of a program": {"shop", func(mo, font string) string { return "\x7fELF\x00\x01" + mo + font + mo }, "\x7fELF\x00\x01" + mo + ttf + mo},
 		"without it":        {"de/messages.mo", func(_, _ string) string { return catalogue("", "cart", "Korb") }, catalogue("", "cart", "Korb")},
 		"a text over it":    {"de/messages.mo", func(_, _ string) string { return "none yet\n" }, "none yet\n"},
@@ -711,5 +716,67 @@ func TestBrokenBinariesAreRead(t *testing.T) {
 	}
 	if shown == 0 || !slices.ContainsFunc(sortedKeys(r.p.Withheld), func(f string) bool { return strings.HasSuffix(f, ".mo") }) {
 		t.Errorf("%d shown, %d withheld", shown, len(r.p.Withheld))
+	}
+}
+
+// A catalogue has a line per translator, each with the same words beside the
+// address: a check of every cover against every such place took the square of
+// them. The sandbox can write any file, too.
+func TestCoversAreLinear(t *testing.T) {
+	head, po := translated()
+	r := newRig(t, false, map[string]string{"a.po": po, "a.mo": catalogue(head, "cart", "Warenkorb")})
+	e, shown := r.p.byReal["a.mo"], r.readProj("a.mo")
+	cover := shown[strings.Index(shown, coverLead):][:len(translator)]
+	work := map[string]func(size int) func(){
+		"beside the same words": func(size int) func() {
+			lines := []string{"Content-Type: text/plain; charset=UTF-8\n"}
+			var addresses string
+			for i := range size / 24 {
+				a := fmt.Sprintf("ada.lovelace%d@corp-tools.io", i)
+				lines = append(lines, fmt.Sprintf("k%06d", i), "Translator: Ada <"+a+">, 2024")
+				addresses += a + "\n"
+			}
+			r := newRig(t, false, map[string]string{"a.txt": addresses, "a.mo": catalogue(lines[0], lines[1:]...)})
+			b := []byte(r.readProj("a.mo"))
+			return func() {
+				if real, ok := r.p.uncover(r.p.byReal["a.mo"], b); !ok || string(real) != r.readReal("a.mo") {
+					t.Fatal("not put back")
+				}
+			}
+		},
+	}
+	for name, unit := range map[string]string{"one": cover + " ", "the word they begin with": coverLead, "one and the word": cover + coverLead, "half of one": cover[:20], "none": "x\n"} {
+		work[name+", in a text"] = func(size int) func() {
+			s := strings.Repeat(unit, size/len(unit))
+			return func() { r.p.coverMarkers(s) }
+		}
+		work[name+", in a binary"] = func(size int) func() {
+			b := []byte("\x00" + strings.Repeat(unit, size/len(unit)))
+			return func() { r.p.uncover(e, b) }
+		}
+	}
+	// Each key is all that follows it: none was ever written so.
+	work["keys that lie in each other"] = func(size int) func() {
+		n := size / 16
+		b := make([]byte, 28+16*n+size)
+		for i, v := range []int{0x950412de, 0, n, 28, 28 + 8*n} {
+			binary.LittleEndian.PutUint32(b[4*i:], uint32(v))
+		}
+		for i := range 2 * n {
+			at := 28 + 16*n + i%n
+			binary.LittleEndian.PutUint32(b[28+8*i:], uint32(len(b)-at))
+			binary.LittleEndian.PutUint32(b[32+8*i:], uint32(at))
+		}
+		copy(b[28+16*n:], strings.Repeat("a", size-len(translator))+translator)
+		return func() {
+			if out, _ := r.p.cover(b); out != nil {
+				t.Fatal("taken for a catalogue")
+			}
+		}
+	}
+	for name, w := range work {
+		if by := testkit.Growth(64<<10, w); by >= testkit.MostGrowth {
+			t.Errorf("%s: four times as much takes %.0f times as long", name, by)
+		}
 	}
 }
