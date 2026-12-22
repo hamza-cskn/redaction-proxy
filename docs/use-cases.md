@@ -283,7 +283,7 @@ Alınmış ve kodda duran kararlar.
 | Sandbox dışarıya yalnızca proxy üzerinden çıkıyor. | macvlan internal ağ, `routes` yardımcısı, tüm TCP'nin gateway'e yönlenmesi, `ip_forward=0`. Her açılışta self-test doğruluyor. |
 | Sandbox'ta privilege yok. | `cap_drop: ALL`, `no-new-privileges`, root olmayan uid. Route ayarı ayrı, tek seferlik bir container'da. |
 | Proxy kurulumdan sonra yetkilerini bırakıyor. | `deploy/proxy-entrypoint.sh`: `setpriv` ile capability'siz kullanıcıya geçiş. |
-| Sandbox'taki kütüphanelere proxy CA'sı tanıtılıyor. Gerçek sunucuyu yalnızca proxy doğruluyor. | Sistem deposu, Java deposu, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `PIP_CERT`, `AWS_CA_BUNDLE` ve benzerleri (`internal/launch/sandbox.go`). |
+| Sandbox'taki kütüphanelere proxy CA'sı tanıtılıyor. Gerçek sunucuyu yalnızca proxy doğruluyor. | Sistem deposu, Java deposu, `NODE_EXTRA_CA_CERTS`, `NODE_OPTIONS=--use-openssl-ca` (Turborepo görevlere yalnızca bunu geçiriyor), `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `PIP_CERT`, `AWS_CA_BUNDLE` ve benzerleri (`internal/launch/sandbox.go`). |
 | DNS dışarı çıkmıyor, adlar sentetik adreslere eşleniyor. | `internal/sinkhole`, salt okunur `resolv.conf`. |
 | Varsayılan allowlist: public paket registry'leri. Anthropic host'larına gateway'den gidilmiyor. | `deploy/default-policy.json`, `internal/gateway/policy.go`. |
 | Loopback, link-local (metadata), proxy'nin kendi adresleri ve Docker host'u hiçbir policy ile aranmıyor. | `gateway.go`. |

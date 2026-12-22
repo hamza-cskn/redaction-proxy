@@ -324,6 +324,9 @@ func (p Project) Compose() ([]byte, error) {
 	}
 	for _, kv := range p.SandboxEnv {
 		k, v, _ := strings.Cut(kv, "=")
+		if k == "NODE_OPTIONS" {
+			v = strings.TrimSpace(v + " " + nodeCA) // takes the place of the image's
+		}
 		env[k] = v
 	}
 	// The agent's own, last: the user's environment doesn't stand in

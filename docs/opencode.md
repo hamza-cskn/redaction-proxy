@@ -74,7 +74,10 @@ More flags:
   to the image the launcher builds, as root, after the proxy's CA is
   installed: terraform, az, gcloud, dotnet. `FROM` is refused. The lines
   run at build time with Docker's own network and stay in the image:
-  no secrets in them.
+  no secrets in them. Java and Node.js they bring trust the proxy's CA; to
+  `NODE_OPTIONS` you set here or with `-env` the launcher adds
+  `--use-openssl-ca` for it, and Node.js refuses `--use-bundled-ca` next to
+  that.
 - **`-sandbox-memory 16g`** raises the sandbox's memory limit, 8g by
   default. The sandbox also stops at 4096 processes and threads, and at
   one CPU less than the machine has: a fork bomb or a runaway build ends

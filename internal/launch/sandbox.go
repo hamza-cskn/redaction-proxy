@@ -51,6 +51,13 @@ const (
 	// homeFiles is where the sandbox finds the scrubbed credential files
 	// of its home, read-only; its entrypoint copies them there.
 	homeFiles = "/run/redactproxy-home"
+	// nodeCA, in NODE_OPTIONS, makes Node read the system's certificate
+	// store, where OpenSSL finds it without a variable: Turborepo hands its
+	// tasks NODE_OPTIONS, but not NODE_EXTRA_CA_CERTS or SSL_CERT_FILE.
+	// Every Node with NODE_OPTIONS knows it (8.0). The newer --use-system-ca
+	// stops each Node before 22.15 that a project brings: an option it
+	// doesn't know is an error. So is --use-bundled-ca next to this one.
+	nodeCA = "--use-openssl-ca"
 )
 
 // sandboxEntrypoint starts the agent's server in the projection: its last
@@ -111,8 +118,9 @@ ENV NODE_EXTRA_CA_CERTS=%[7]s SSL_CERT_FILE=%[7]s REQUESTS_CA_BUNDLE=%[7]s CURL_
     PIP_CERT=%[7]s AWS_CA_BUNDLE=%[7]s DENO_CERT=%[7]s CARGO_HTTP_CAINFO=%[7]s \
     CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=%[7]s UV_NATIVE_TLS=1 \
     HOME=%[6]s
+ENV NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }%[10]s"
 USER %[4]d:%[5]d
-`, base, proxyImage, caFile, uid, gid, sandboxHome, bundle, gitRun, extra)
+`, base, proxyImage, caFile, uid, gid, sandboxHome, bundle, gitRun, extra, nodeCA)
 }
 
 var hostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
