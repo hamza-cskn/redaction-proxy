@@ -235,6 +235,45 @@ func TestFolderInDoubt(t *testing.T) {
 	}
 }
 
+// A folder whose history lies in another one is refused with the way there;
+// what npm and pip installed is said to stay out of the sandbox.
+func TestHistoryElsewhere(t *testing.T) {
+	_, home := folders(t)
+	main := filepath.Join(home, "work", "proj")
+	for _, d := range []string{main + "/.git/worktrees/fix", main + "/.git/modules/lib", main + "/lib", home + "/work/fix", home + "/work/apart"} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, home+"/work/fix/.git", "gitdir: "+main+"/.git/worktrees/fix\n")
+	write(t, main+"/lib/.git", "gitdir: ../.git/modules/lib\n")
+	write(t, home+"/work/apart/.git", "gitdir: "+home+"/histories/apart.git\n") // git clone --separate-git-dir
+	for dir, do := range map[string]string{
+		home + "/work/fix":   "cd " + main + " and start redactproxy there",
+		main + "/lib":        "cd " + main + " and start redactproxy there",
+		home + "/work/apart": "clone it into a folder of its own, and start redactproxy there",
+	} {
+		_, docker, err := tryLaunch(t, home, Config{Workspace: dir}, nil)
+		if err == nil || !strings.HasPrefix(err.Error(), dir+" keeps its git history in another folder") || !strings.HasSuffix(err.Error(), ": "+do) || len(docker.cmds) > 0 {
+			t.Errorf("%s: %v, ran %v", dir, err, docker.cmds)
+		}
+		if c := FolderCheck(Config{Workspace: dir}, home); c.Problem == "" || c.Fix != do || c.Warning {
+			t.Errorf("doctor in %s: %+v", dir, c)
+		}
+	}
+	if log, _, err := tryLaunch(t, home, Config{Workspace: main}, nil); err != nil || strings.Contains(log, "Not shared") {
+		t.Errorf("the main one: %v\n%s", err, log)
+	}
+	for _, d := range []string{"node_modules", ".venv"} {
+		if err := os.Mkdir(filepath.Join(main, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if log, _, err := tryLaunch(t, home, Config{Workspace: main}, nil); err != nil || !strings.Contains(log, "Not shared: node_modules and .venv. The agent installs its own") {
+		t.Errorf("installed packages: %v\n%s", err, log)
+	}
+}
+
 func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 
 // Nor does the sandbox get one of the proxy's own files with a flag: the

@@ -218,7 +218,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		return nil, d.failed(cfg.StateDir, "looking for a running sandbox", err, out, "")
 	} else if strings.TrimSpace(out) != "" {
 		return nil, &Trouble{Cause: "the sandbox of " + cfg.Workspace + " is running already",
-			Fix: "Ctrl-C in its window stops it; if that window is gone: redactproxy stop"}
+			Fix: "redactproxy tui opens OpenCode in it; Ctrl-C in its own window stops it, and so does: redactproxy stop"}
 	}
 	saved, err := remember(&cfg)
 	if err != nil {
@@ -814,9 +814,6 @@ func (c Config) check() (gateway.PolicyConfig, error) {
 	if fi, err := os.Stat(c.Workspace); err != nil || !fi.IsDir() {
 		return gateway.PolicyConfig{}, fmt.Errorf("launch: workspace %s is not a directory", c.Workspace)
 	}
-	if fi, err := os.Lstat(filepath.Join(c.Workspace, ".git")); err == nil && !fi.IsDir() {
-		return gateway.PolicyConfig{}, errors.New("launch: the workspace is a linked worktree (.git is a file); use the main worktree")
-	}
 	if c.SandboxBase == "" || c.ProxyImage == "" {
 		return gateway.PolicyConfig{}, errors.New("launch: the proxy image and the sandbox's base image are required")
 	}
@@ -1295,6 +1292,9 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 	}
 	if short > 0 {
 		fmt.Fprintf(d.Log, "Values shorter than four characters stay as they are, they would match everywhere: %d.\n", short)
+	}
+	if dirs := installed(cfg.Workspace); len(dirs) > 0 {
+		fmt.Fprintf(d.Log, "Not shared: %s. The agent installs its own in the sandbox, again after each start.\n", strings.Join(dirs, " and "))
 	}
 	names, err := discover.Names(cfg.Workspace)
 	if err != nil {

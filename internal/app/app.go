@@ -430,7 +430,8 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 	eg := egress.New(egress.Config{Policy: cfg.Policy, CA: authority, Engine: eng, Store: st,
 		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack, Strict: true, Alarms: bus, Audit: aud,
 		KubeAPI: func(host string) bool { return slices.Contains(cfg.KubeAPIHosts, strings.ToLower(host)) },
-		Dial:    dial, Redis: rd.ServeTLS})
+		Dial:    dial, Redis: rd.ServeTLS,
+		Unreached: func(d gateway.Destination, err error) string { return gw.Unreached(d, err) }})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
 		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Postgres: pg.Serve, Redis: rd.Serve, MySQL: my.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
 		Never: cfg.Never, Audit: aud})

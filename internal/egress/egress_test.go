@@ -27,6 +27,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
@@ -766,13 +767,26 @@ func TestUnsupportedRequests(t *testing.T) {
 // The upstream's certificate is verified against real roots: the proxy
 // never accepts a certificate it can't verify.
 func TestUpstreamCertificateVerified(t *testing.T) {
-	w := newWorld(t, allowAll, nil)
+	var told []string
+	w := newWorld(t, allowAll, func(c *Config) {
+		c.Unreached = func(d gateway.Destination, err error) string {
+			told = append(told, d.Host)
+			return netutil.Why(err.Error())
+		}
+	})
 	srv := httptest.NewTLSServer(jsonHandler(`{}`)) // a certificate no trusted root signed
 	t.Cleanup(srv.Close)
 	u := &upstream{port: srv.Listener.Addr().(*net.TCPAddr).Port}
-	resp, _, err := w.get(endpoint("https", "api.test", u, "/"), nil)
+	resp, body, err := w.get(endpoint("https", "api.test", u, "/"), nil)
 	if err != nil || resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("%v %v", resp, err)
+	}
+	// The sandbox is told why, and the console is told of which host.
+	if !strings.Contains(string(body), "the host can't be reached: its certificate isn't trusted") || strings.Contains(string(body), "api.test") || len(told) != 1 || told[0] != "api.test" {
+		t.Errorf("said %q, told of %q", body, told)
+	}
+	if strings.Contains(w.logs.String(), "api.test") {
+		t.Errorf("the log holds the host's name: %s", w.logs)
 	}
 }
 

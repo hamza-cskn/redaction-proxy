@@ -28,6 +28,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
@@ -129,6 +130,24 @@ const (
 // do about it, if anything. The log has the block already, with the name
 // hashed.
 func (g *Gateway) blocked(d Destination, reason, hint string) {
+	g.tell(d, "a connection from the sandbox was blocked: "+reason, hint)
+}
+
+// Unreached tells the console, in the same measure, that a host which the
+// sandbox may reach was not, and why. It returns the reason in plain words
+// and without the name; "" for one that isn't the network's.
+func (g *Gateway) Unreached(d Destination, err error) string {
+	if errors.Is(err, context.Canceled) { // the sandbox gave up
+		return ""
+	}
+	why := netutil.Why(err.Error())
+	if why != "" {
+		g.tell(d, "the sandbox can't reach a host: "+why, "")
+	}
+	return why
+}
+
+func (g *Gateway) tell(d Destination, kind, hint string) {
 	if g.cfg.Alarm == nil {
 		return
 	}
@@ -136,7 +155,7 @@ func (g *Gateway) blocked(d Destination, reason, hint string) {
 	if name := consoleName(d); name != "" {
 		dest = name + ":" + strconv.Itoa(int(d.Port))
 	}
-	e := alarm.Event{Severity: alarm.Notice, Face: "gateway", Kind: "a connection from the sandbox was blocked: " + reason, Dest: dest, Detail: hint, ConsoleOnly: true}
+	e := alarm.Event{Severity: alarm.Notice, Face: "gateway", Kind: kind, Dest: dest, Detail: hint, ConsoleOnly: true}
 	now := time.Now()
 	g.mu.Lock()
 	for k, t := range g.told {
@@ -144,7 +163,7 @@ func (g *Gateway) blocked(d Destination, reason, hint string) {
 			delete(g.told, k)
 		}
 	}
-	key := dest + " " + reason
+	key := dest + " " + kind
 	if _, ok := g.told[key]; ok || len(g.told) > maxTold {
 		g.mu.Unlock()
 		return
@@ -155,7 +174,7 @@ func (g *Gateway) blocked(d Destination, reason, hint string) {
 	if len(g.told) == maxTold {
 		key = "" // the last line: it takes the place that closes the list
 		e = alarm.Event{Severity: alarm.Notice, Face: "gateway", ConsoleOnly: true,
-			Kind: "more connections from the sandbox were blocked; further destinations are not shown for a while (the proxy's log has each, the name hashed)"}
+			Kind: "more connections from the sandbox were blocked or failed; further destinations are not shown for a while (the proxy's log has each, the name hashed)"}
 	}
 	g.told[key] = now
 	g.mu.Unlock()
@@ -492,8 +511,17 @@ func mysqlGreeting(r io.Reader) ([]byte, bool) {
 }
 
 // DialDestination connects to d's real address. A name is resolved by the
-// proxy itself; synthetic addresses are never dialed.
+// proxy itself; synthetic addresses are never dialed. The console is told
+// when d can't be reached.
 func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn, error) {
+	c, err := g.dial(ctx, d)
+	if err != nil {
+		g.Unreached(d, err)
+	}
+	return c, err
+}
+
+func (g *Gateway) dial(ctx context.Context, d Destination) (net.Conn, error) {
 	port := strconv.Itoa(int(d.Port))
 	if a, err := netip.ParseAddr(d.Host); err == nil {
 		if g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && g.never(a)) {

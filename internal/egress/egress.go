@@ -41,7 +41,10 @@ type Config struct {
 	Store  *store.Store
 	// Dial connects to a destination's real address; the gateway's
 	// DialDestination in the proxy.
-	Dial          func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	Dial func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	// Unreached tells the console that d was not reached, and returns why
+	// in plain words, "" if it can't tell; the gateway's in the proxy.
+	Unreached     func(d gateway.Destination, err error) string
 	UpstreamRoots *x509.CertPool // nil: the system roots
 	BodyLimit     int64          // largest request body accepted; default 64 MiB
 	BufferLimit   int            // text responses up to this size are redacted whole; default 8 MiB
@@ -507,8 +510,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	out.ContentLength = int64(len(body))
 	resp, err := h.transportFor(r).RoundTrip(out)
 	if err != nil {
-		e.cfg.Log.Warn("upstream request failed", "host_sha256", hashed(d.Host))
-		h.refuse(w, http.StatusBadGateway, "upstream request failed")
+		h.unreached(w, err)
 		return
 	}
 	defer resp.Body.Close()
@@ -561,8 +563,7 @@ func (h *handler) grpc(w http.ResponseWriter, r *http.Request) {
 	out.ContentLength = -1
 	resp, err := h.transportFor(r).RoundTrip(out)
 	if err != nil {
-		e.cfg.Log.Warn("upstream request failed", "host_sha256", hashed(d.Host))
-		h.refuse(w, http.StatusBadGateway, "upstream request failed")
+		h.unreached(w, err)
 		return
 	}
 	defer resp.Body.Close()
@@ -646,6 +647,18 @@ func (h *handler) knownOut(hit *detect.KnownHit, done string) {
 		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(hit.Type), Face: "egress", Kind: "known value in clear in a stream to a service", MarkerID: hit.ID,
 			Type: string(hit.Type), Dest: h.d.Host, Detail: done})
 	}
+}
+
+// unreached answers a request whose host was not reached, with the reason,
+// but not the name: that goes to the console only.
+func (h *handler) unreached(w http.ResponseWriter, err error) {
+	reason := "upstream request failed"
+	if h.e.cfg.Unreached != nil {
+		if why := h.e.cfg.Unreached(h.d, err); why != "" {
+			reason = "the host can't be reached: " + why
+		}
+	}
+	h.refuse(w, http.StatusBadGateway, reason)
 }
 
 // refuse answers with an error the agent can read. The reason names a

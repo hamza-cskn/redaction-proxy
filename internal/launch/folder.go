@@ -47,10 +47,51 @@ func Folder(cfg Config, home string) (doubt string, err error) {
 		}
 		return "", Unfit{cfg.Workspace + " " + why, do}
 	}
+	if u := historyElsewhere(cfg.Workspace); u != nil {
+		return "", *u
+	}
 	if cfg.AnyFolder {
 		return "", nil
 	}
 	return doubtful(cfg.Workspace, hs), nil
+}
+
+// historyElsewhere is what speaks against a folder whose .git is a file that
+// names another folder: a second working tree, or a submodule. The sandbox
+// would have no git in it. nil: it isn't one.
+func historyElsewhere(dir string) *Unfit {
+	file := filepath.Join(dir, ".git")
+	fi, err := os.Lstat(file)
+	if err != nil || fi.IsDir() {
+		return nil
+	}
+	u := &Unfit{dir + " keeps its git history in another folder (.git is a file here), and the sandbox would have none", "clone it into a folder of its own, and start redactproxy there"}
+	if !fi.Mode().IsRegular() {
+		return u
+	}
+	b, _ := os.ReadFile(file)
+	at := strings.TrimSpace(strings.TrimPrefix(string(b), "gitdir:"))
+	if !filepath.IsAbs(at) {
+		at = filepath.Join(dir, at)
+	}
+	if main, _, ok := strings.Cut(filepath.ToSlash(at), "/.git/"); ok {
+		if _, err := os.Stat(filepath.Join(main, ".git")); err == nil {
+			u.Do = "cd " + main + " and start redactproxy there"
+		}
+	}
+	return u
+}
+
+// installed names the folders of installed packages in the project. They are
+// made for this computer, and the sandbox doesn't get them (fsproj).
+func installed(dir string) []string {
+	var out []string
+	for _, n := range []string{"node_modules", ".venv", "venv"} {
+		if fi, err := os.Stat(filepath.Join(dir, n)); err == nil && fi.IsDir() {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // FolderCheck is Folder for doctor, which asks nothing.

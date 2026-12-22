@@ -175,7 +175,7 @@ func TestLaunchOverAnother(t *testing.T) {
 		}
 		return docker.run(ctx, in, env, name, args...)
 	}
-	if err := start(running, &memKeys{}); err == nil || err.Error() != "the sandbox of "+ws+" is running already\n  fix: Ctrl-C in its window stops it; if that window is gone: redactproxy stop" {
+	if err := start(running, &memKeys{}); err == nil || err.Error() != "the sandbox of "+ws+" is running already\n  fix: redactproxy tui opens OpenCode in it; Ctrl-C in its own window stops it, and so does: redactproxy stop" {
 		t.Errorf("running: %v", err)
 	}
 }
