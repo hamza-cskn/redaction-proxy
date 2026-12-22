@@ -70,8 +70,22 @@ var exemptions = []exemption{
 			addr, _, _ := strings.Cut(t.text[f.Start:f.End], "/")
 			return f.Rule == "ipv4" && versionContext(t.text, f.Start, f.Start+len(addr))
 		},
-		open:   true,
-		places: [][2]string{{"a.txt", "at v%s now\n"}, {"b.txt", "it is version %s now\n"}},
+		open: true,
+		places: [][2]string{
+			{"a.txt", "at v%s now\n"},
+			{"b.txt", "it is version %s now\n"},
+			// Another number (otherNumber, releaseHeading). A program's version
+			// in a user agent, a section and what a package was raised to are
+			// no such places for an address like the tests'.
+			{"c.txt", "Mozilla/5.0 (X11; en-US; rv:%s) Gecko/20100101\n"},
+			{"d.txt", "urn:oid:%s\n"},
+			{"e.yml", "image: apache/tika:%s\n"},
+			{"f.md", "https://x.org/a/releases/tag/%s\n"},
+			{"g.md", "[%s](https://x.org/a/releases/tag/%s)\n"},
+			{"h.md", "## %s - 2024-03-01\n"},
+			{"i.md", "## %s\n\n## 3.3.2\n"},
+			{"j.txt", "[GeneratedCode(\"tool\", \"%s\")]\n"},
+		},
 	},
 	{
 		name: "a version by its place in a manifest",

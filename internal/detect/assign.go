@@ -16,7 +16,8 @@ const maxNamed = 512
 
 // secretKeyWords are the secret-like words a key's name ends in.
 var secretKeyWords = strings.Fields("password passwd passphrase pwd pass secret token apikey api_key api-key key key_base key-base keybase " +
-	"credential credentials auth sessionid session_id session-id device_code device-code devicecode secret_string secret-string secretstring")
+	"credential credentials auth sessionid session_id session-id device_code device-code devicecode secret_string secret-string secretstring " +
+	"creds_iv creds-iv credsiv")
 
 // byLastLetter holds secretKeyWords by the letter they end in.
 var byLastLetter = func() (by [256][]string) {

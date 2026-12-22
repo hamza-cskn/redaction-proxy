@@ -809,8 +809,11 @@ your own text from turning into markers:
   the way out, and a connection string binds it to its host. These are
   matched everywhere as before:
   - a password with a digit or a sign in it (`hunter2`, `kedi12`,
-    `correct-horse`), or with six consonants in a row (a letter outside
-    ASCII is none, so `пароль` is a word). Not where the text only speaks
+    `correct-horse`), with six consonants in a row (a letter outside
+    ASCII is none, so `пароль` is a word), or of eight letters and more
+    that does not read as text by the measure of "A name under a token's
+    key" below (`kodylovesyou`, an app's password of 16 random letters:
+    two of 1000 such read as a word). Not where the text only speaks
     of something: before a colon (`password: pbkdf2: option 'variant' must
     be …`) and in Markdown's quotes for code (``Pass: `aria-pressed`
     buttons``) a value is matched everywhere only if it looks random. So a
@@ -827,6 +830,33 @@ your own text from turning into markers:
   - a token or a key that looks random (one that reads as a name: see
     "A name under a token's key" below);
   - what you declared.
+
+  Text is treated the same way where the place says that it is one, and
+  nothing but a key's name speaks for a secret. Language files have a page
+  of it under such names (`'password' => 'mot de passe'`, `"New password":
+  "Nuwe wagwoord"`, `"API key": "API-kulcs"`), and one of them made a marker
+  of the words for a password in every file. That is:
+  - in a language file one word or more, with numbers, slots (`{{min}}`) and
+    the signs of a sentence between them. Its path says what it is: a
+    directory (`lang/`, `locales/`, `i18n/`, `translations/`, `values-de/`),
+    a language with its country in the name (`messages_pt_BR.properties`), or
+    the format (`.po`, `.xlf`, `.resx`, `.arb`, `.strings`, `.ftl`). `ca.json`
+    and `config/app.yml` are none. Git shows such a line without its file;
+    what was read as text before is text there too;
+  - in a table's cell with a verdict, the word that starts the reason
+    (`| Pass: contracts/api.md covers it |`), where two more such cells are
+    close to it. A line `DB_PASS: …` or `pass: …` below the table is none;
+  - anywhere, a word in a URL to no machine: before `host`, or a host that
+    ends in `.example` or `.invalid` (`http://alice:port@host/path`).
+
+  Two words under `password:` in a configuration, in code or in a README are
+  a password, and so are `abcd1234`, `test-key` and `pass: "circle-check"`:
+  matched everywhere, though the same may be text or a part of a name
+  somewhere else (`shared-secret-token.ts`). A test that compares one with its
+  copy then has the marker on both sides. **What it costs:**
+  a password made of words that stands only in a language file
+  (`demo_password: "two words"` in `config/locales/en.yml`), or only in such a
+  cell of a table, is in clear outside that place.
 
   With `"mode": "paranoid"` in the policy there is no such exception:
   every such word is matched everywhere, and your code pays for it. A
@@ -894,8 +924,9 @@ your own text from turning into markers:
 A secret of 24 bytes or more is matched in pieces of 16 bytes too, so what
 is left of one that was cut (a log, `head -c`) is hidden as well. A piece
 that reads as text is left out: `https://github.` in an address with a
-token, `GetCallerIdentity` in a signed one, the `ENC[AES256_GCM,data:` that
-all of sops' values begin with, words of a sentence in any script. Every
+token, `GetCallerIdentity` and `AWS4-HMAC-SHA256` in a signed one, the
+`ENC[AES256_GCM,data:` that all of sops' values begin with, the alphabet in
+an example's key, words of a sentence in any script. Every
 file with the same words lost them. **So a cut-off part of a password made
 of words (`correct-horse-ba`) is in clear where it stands without the
 rest**; the whole password is matched as before.
@@ -1148,11 +1179,23 @@ so the place does: a package's line under `dependencies` or in a list of
 requirements, a gem's line, a Maven coordinate, a key that says version. An
 address anywhere else is hidden as before.
 
+**Four numbers in other places** say what they are too, and stay: a
+program's version in a user agent (`Chrome/141.0.0.0`), the number of an
+algorithm behind its word (`OID 1.3.6.1`, `urn:oid:2.5.4.42`) or X.509's own
+in quotes (`"2.5.29.17"`), a section (`RFC 6749 §4.1.2.1`), the tag of an
+image (`image: apache/tika:3.3.1.0`), and a release: a link to it, `bump tika
+from 3.2.3.0 to 3.3.1.0`, or a heading in a list of changes with a date behind
+it or another version beside it. An address stays hidden in a log
+(`kafka/10.4.8.15`), a setting, a path, a sentence (`update the proxy to …`) and
+a heading of its own, and so does a version that stands there.
+
 **What it costs:** a password in a version's form is in clear under a
 package-like name in such a block (`db_password = "1.2.3"` in
 `[dependencies]`), and so is a known address under a key that says version:
 in your files only, and not once the sandbox has put its stand-in there (see
-"A known value in clear"). Outside a secret file, a password that is nothing but a version is hidden
+"A known value in clear"). An address that is written like a release (`bump
+gateway to 52.14.23.67`) is in clear too, unless it is known from elsewhere.
+Outside a secret file, a password that is nothing but a version is hidden
 where it stands and matched nowhere else. So is the word behind a
 password's name in an error's path of keys (`file: password: argon2: option
 …`): it is the next key.

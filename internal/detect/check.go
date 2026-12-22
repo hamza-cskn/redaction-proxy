@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
@@ -58,6 +59,8 @@ func emailOK(text string, s, e int) bool {
 	switch domain {
 	case "example.com", "example.org", "example.net":
 		return false
+	case "li.org":
+		return local != "ll" // gettext's, in the head of every new translation
 	}
 	for _, suf := range []string{".example", ".invalid", ".test", ".localhost"} {
 		if strings.HasSuffix(domain, suf) {
@@ -268,7 +271,8 @@ func versionContext(text string, s, e int) bool {
 		return true
 	case gemNameRE.MatchString(before) && gemFileRE.MatchString(after):
 		return true
-	case start && gemDeclRE.MatchString(before):
+	case start && gemDeclRE.MatchString(before), otherNumber(before, text[s:e], after, start),
+		start && releaseHeading(text, s, e, before, after):
 		return true
 	case addressShaped(text[s:e]):
 		// From here on only the line's shape says "version".
@@ -389,6 +393,16 @@ func hostOK(text string, s, e int) bool {
 	if s > 0 && text[s-1] == '.' {
 		return false // a dotfile such as .env.local
 	}
+	if s > 0 && text[s-1] == '$' {
+		return false // a variable's field: $env.local
+	}
+	switch strings.ToLower(text[s:e]) {
+	case "cluster.local", "svc.cluster.local", "pod.cluster.local":
+		return false // the domain every cluster has, no machine in it
+	}
+	if s > 1 && text[s-1] == '/' && isAlnum(text[s-2]) && strings.HasPrefix(text[s:e], "vnd.") {
+		return false // a type of file: application/vnd.dtg.local
+	}
 	if e < len(text) {
 		c := text[e]
 		if c == '-' || c == '_' {
@@ -466,13 +480,10 @@ func hasSuffixAny(s string, sufs ...string) bool {
 	return false
 }
 
+// allSame reports whether s is one character repeated, or empty.
 func allSame(s string) bool {
-	for i := 1; i < len(s); i++ {
-		if s[i] != s[0] {
-			return false
-		}
-	}
-	return true
+	_, n := utf8.DecodeRuneInString(s)
+	return strings.Count(s, s[:n])*n == len(s)
 }
 
 func digitsOnly(s string) string {

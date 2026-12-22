@@ -121,18 +121,27 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 	fs = slices.DeleteFunc(fs, func(f Finding) bool { return f.spared && o.InFile || f.open && !o.Chosen })
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
-		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p)
+		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p, o)
 	}
 	return fs
 }
 
 // plain reports whether value, found by rule as a secret of type t in
-// text of profile p, is registered Unmatched: hidden where it was found
-// and matched nowhere else. That is a plain word (plainWord), a name
-// (named), and a version (versionOnly), outside a secret file, unless the
+// text of profile p and origin o, is registered Unmatched: hidden where it was
+// found and matched nowhere else. That is a plain word (plainWord), a name
+// (named), text in a file of texts or in an output that shows it again
+// (spokenText), and a version (versionOnly), outside a secret file, unless the
 // mode is paranoid.
-func (e *Engine) plain(rule string, t marker.Type, value string, p Profile) bool {
-	return !e.paranoid && p != ProfileSecretHeavy && (plainWord(rule, t, value) || named(rule, t, value) || versionOnly(rule, value))
+func (e *Engine) plain(rule string, t marker.Type, value string, p Profile, o store.Origin) bool {
+	return !e.paranoid && p != ProfileSecretHeavy && (plainWord(rule, t, value) || named(rule, t, value) || versionOnly(rule, value) ||
+		secretType(t) && keyRules[rule] && spokenText(value) && (o.InTexts || !o.InFile && e.inPlace(value)))
+}
+
+// inPlace reports whether value is known as one that is hidden only where it was
+// found.
+func (e *Engine) inPlace(value string) bool {
+	en, ok := e.store.Find(value)
+	return ok && en.Unmatched
 }
 
 // named reports whether value, found by rule as a secret of type t, is a
@@ -203,7 +212,7 @@ func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) 
 // code: in a string, a comment or text (source). And only in a file a known
 // value is none where what stands around it says so (exemptions).
 func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (Result, error) {
-	o.InFile = true
+	o.InFile, o.InTexts = true, languageFile(name)
 	var src *source
 	if p == ProfileDefault {
 		src = readSource(name, text)
@@ -516,9 +525,9 @@ var camelWords = regexp.MustCompile(`^(?:[A-Z]?[a-z]+)+$|^[A-Z]+$`)
 // jsonB64 reports whether v, a JSON string under the secret-heavy profile,
 // is base64 data (secretHeavyB64) that is plausibly base64 at all: it
 // decodes as its padding says, and it isn't letters that read as words
-// (DeploymentConfig).
+// (DeploymentConfig), or a name with a digit (googleDriveOAuth2Api).
 func jsonB64(v string) bool {
-	if !secretHeavyB64(v) || camelWords.MatchString(v) {
+	if !secretHeavyB64(v) || camelWords.MatchString(v) || textLike(v) {
 		return false
 	}
 	enc := base64.RawStdEncoding
@@ -583,7 +592,7 @@ func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule 
 	if fs := e.Scan(value, p); len(fs) == 1 && fs[0].Start == 0 && fs[0].End == len(value) {
 		return e.Redact(value, p, o)
 	}
-	o.Unmatched = o.Unmatched || e.plain(rule, t, value, p)
+	o.Unmatched = o.Unmatched || e.plain(rule, t, value, p, o)
 	return e.whole(value, t, rule, o)
 }
 

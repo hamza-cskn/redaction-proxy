@@ -148,7 +148,7 @@ func TestSandboxChangeArrivesOrIsKept(t *testing.T) {
 		// lines are from tests of RuoYi-Vue3-FastAPI and n8n.
 		"a line with a short cut deleted, a dict":  deleted(testkit.Wrong, "            detail={'password': 'redact'},"),
 		"a line with a short cut deleted, a URL":   deleted(testkit.Wrong, "const message = 'tried mongodb+srv://c:d@cluster, both failed';"),
-		"a line with a short cut deleted, a dummy": deleted(testkit.Wrong, "password: __redacted__"),
+		"a line with a short cut deleted, a dummy": deleted(testkit.Works, "password: __redacted__"),
 		"a value twice, one deleted":               twice(testkit.Works, v, v),
 		"a value in two spellings, one deleted":    twice(testkit.Wrong, v+`/`, v+`\/`),
 	} {

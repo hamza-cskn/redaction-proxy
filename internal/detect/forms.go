@@ -200,7 +200,7 @@ var (
 )
 
 // secretStems are in every word of secretKeyWords.
-var secretStems = strings.Fields("pass pwd secret token key credential auth session device")
+var secretStems = strings.Fields("pass pwd secret token key credential creds auth session device")
 
 // namedLiterals finds the secrets of a source file whose name stands before
 // the string in one of literalForms.

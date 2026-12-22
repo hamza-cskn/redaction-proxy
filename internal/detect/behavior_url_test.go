@@ -325,9 +325,9 @@ func TestBehaviorURLPasswordTemplates(t *testing.T) {
 		urlKeep("uppercase words as placeholders", "postgresql://USER:PASSWORD@HOST:PORT/DATABASE").fp(),
 		urlKeep("the words user and pass", "Use the form scheme://user:pass@host:port/db for the DSN.").fp(),
 		urlKeep("the words username and password", "DATABASE_URL=postgres://username:password@localhost:5432/mydb").fp(),
-		urlKeep("masked with asterisks", dsn("********")).fp(),
+		urlKeep("masked with asterisks", dsn("********")),
 		urlKeep("masked with x", dsn("xxxxxxxx")).fp(),
-		urlKeep("the word redacted", dsn("REDACTED")).fp(),
+		urlKeep("the word redacted", dsn("REDACTED")),
 		urlKeep("placeholder your_password", dsn("YOUR_PASSWORD")).fp(),
 		// The placeholder password is an ordinary word: it must not become a
 		// known value that is then redacted in the prose around it.

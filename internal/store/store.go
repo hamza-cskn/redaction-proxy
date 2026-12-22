@@ -58,6 +58,8 @@ type Origin struct {
 	// program's output. Chosen says that it is what a command prints that the
 	// sandbox gave: whatever stands around a value says nothing about it.
 	InFile, Chosen bool
+	// InTexts says that the file holds what a program says in some language.
+	InTexts bool
 }
 
 // Matching says how a value that MatchEverywhere was called for is matched.

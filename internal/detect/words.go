@@ -3,6 +3,7 @@ package detect
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
@@ -94,7 +95,9 @@ var keyRules = words("assignment key-context xml-element env-pair option-pair en
 // clear outside the place it was found in.
 //
 // One digit or sign makes it a password like any other (hunter2, kedi12,
-// correct-horse), and so does a run of six consonants (qkzjvhrmxwpt).
+// correct-horse), and so does a run of six consonants (qkzjvhrmxwpt). Of eight
+// letters and more it has to read as text as well (textLike): more than a third
+// of all random strings of 16 letters, an app's password, have no such run.
 // Tokens and keys are none: a rule takes only a random-looking value for
 // one, and what of those reads as a name is hidden the same way (named).
 // Neither is the password of a URL, or what another rule finds by
@@ -103,21 +106,22 @@ var keyRules = words("assignment key-context xml-element env-pair option-pair en
 // project's own scripts it is the application's name, which is its
 // database, its user and its package too.
 func plainWord(rule string, t marker.Type, v string) bool {
-	return t == marker.Password && (keyRules[rule] || rule == "sql-identified-by" || rule == "sql-password") && wordOnly(v)
+	return t == marker.Password && (keyRules[rule] || rule == "sql-identified-by" || rule == "sql-password") && wordOnly(v) &&
+		(len(v) < 8 || textLike(v) || strings.IndexFunc(v, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0)
 }
 
 // isPlaceholder reports values that stand in for a secret instead of being one:
-// template variables, masks, type names, and an address's stand-in the store
-// no longer knows.
+// template variables (={{ is n8n's), a style sheet's too, masks, type names, words
+// that say it was removed, and an address's stand-in the store no longer knows.
 func isPlaceholder(v string) bool {
-	lv := strings.ToLower(strings.TrimSpace(v))
+	lv := strings.TrimRight(strings.ToLower(strings.TrimSpace(v)), ".,;:")
 	if lv == "" {
 		return true
 	}
-	for _, p := range []string{"$", "%", "<", "{{", "#{", "={{"} {
+	for _, p := range []string{"$", "%", "<", "{{", "#{", "={{", "var(--"} {
 		if strings.HasPrefix(lv, p) {
 			return true
 		}
 	}
-	return allSame(lv) || stopwords[lv] || standin.EmailForm(lv)
+	return allSame(lv) || stopwords[lv] || saysRemoved(lv) || saysNothing(lv) || standin.EmailForm(lv)
 }

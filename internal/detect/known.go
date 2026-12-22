@@ -283,6 +283,12 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 				if armored(en.Type) && textLike(piece) || ordinary(v, off) {
 					continue
 				}
+				// Nor is what every program has that makes such secrets a
+				// piece of this one: the alphabet an example's key counts
+				// through, the head of an address that AWS signed.
+				if counts(piece) || strings.Contains(signedHead, piece) {
+					continue
+				}
 				// Mostly a run v repeats (a prefix on every line of a
 				// key printed by grep -n): it would match that run in
 				// other text, after any character it happens to follow.
@@ -302,6 +308,10 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 	k.ac = newAutomaton(strs)
 	return k
 }
+
+// signedHead begins what AWS adds to an address it signs. The address is hidden
+// as a whole, with the signature in it.
+const signedHead = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential="
 
 // How a registered value is matched outside the place it was found in.
 type matching uint8

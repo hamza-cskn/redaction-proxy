@@ -125,10 +125,11 @@ func TestPiecesKnownGaps(t *testing.T) {
 	got = shown(t, knowing(t, "Proširene informacije za WebAuthn vjerodajnicu {{description}}", marker.APIKey), again)
 	testkit.Check(t, testkit.FalsePositive, got == again, "got %s", got)
 
-	// The parameters of a signed address (terraform-provider-aws).
+	// No gaps any more (TestPublicPieceOfASecret has their counter-tests): the
+	// parameters of a signed address (terraform-provider-aws).
 	const query = "const q = \"X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=\"\n"
 	got = shown(t, knowing(t, "https://sts.amazonaws.com/?Version=2011-06-15&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature="+testkit.Entropy(64, 21), marker.APIKey), query)
-	testkit.Check(t, testkit.FalsePositive, got == query, "got %s", got)
+	testkit.Check(t, testkit.Works, got == query, "got %s", got)
 
 	// A made-up key of the alphabet, with a date behind it: the alphabet is
 	// in other files too (terraform-provider-aws).
@@ -136,7 +137,7 @@ func TestPiecesKnownGaps(t *testing.T) {
 	signed := "https://sts.amazonaws.com/?X-Amz-Credential=ASI" + abc[:17] + "%2F20191216%2Fus-west-2%2Fsts%2Faws4_request&X-Amz-Signature=" + testkit.Entropy(64, 13)
 	ascii := "in ASCII order: `<=>?@" + abc + "[]^`\n"
 	got = shown(t, knowing(t, signed, marker.APIKey), ascii)
-	testkit.Check(t, testkit.FalsePositive, got == ascii, "got %s", got)
+	testkit.Check(t, testkit.Works, got == ascii, "got %s", got)
 
 	// What sops encrypted is no secret, and sops can't read a marker.
 	sops := `{"db": {"password": "ENC[AES256_GCM,data:` + testkit.Entropy(24, 14) + `=,iv:` + testkit.Entropy(43, 15) + `=,tag:` + testkit.Entropy(22, 16) + `==,type:str]"}}`
@@ -181,11 +182,11 @@ func TestLearnedValuesThatAreNone(t *testing.T) {
 	}
 }
 
-// Known gap: a type's name in a secret file, with capitals and a digit in
-// it, looks random, and every file with the name loses it (n8n, whose
-// tests keep a credentials.json). A secret there stays hidden.
+// A type's name in a secret file, with capitals and a digit in it, looks
+// random, and every file with the name lost it (n8n, whose tests keep a
+// credentials.json; TestTypeNamesInASecretFile). A secret there stays hidden.
 func TestTypeNameInASecretFile(t *testing.T) {
-	expectKept(t, testkit.FalsePositive, Config{}, `{"type": "microsoftTeamsOAuth2Api", "name": "Teams"}`+"\n", ProfileSecretHeavy)
+	expectKept(t, testkit.Works, Config{}, `{"type": "microsoftTeamsOAuth2Api", "name": "Teams"}`+"\n", ProfileSecretHeavy)
 	pw := testkit.Entropy(20, 22)
 	expectRedacted(t, testkit.Works, Config{}, `{"type": "`+pw+`", "name": "Teams"}`+"\n", ProfileSecretHeavy, pw)
 }

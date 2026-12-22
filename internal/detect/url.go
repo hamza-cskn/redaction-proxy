@@ -244,14 +244,27 @@ func urlPasswords(text string) []Finding {
 		if !ok {
 			continue
 		}
-		if defaultPassword(userBefore(text, m[1], s), text[s:e]) || variable(text[s:e], text[m[1]:s]+addressRest(text[e:])) {
+		if defaultPassword(userBefore(text, m[1], s), text[s:e]) || variable(text[s:e], text[m[1]:s]+addressRest(text[e:])) || blanked(text[s:e]) {
 			cursor = e
 			continue
 		}
-		out = append(out, Finding{Start: s, End: e, Type: marker.Password, Rule: "url-password", prio: 92})
+		// A word before a host that no resolver may know is an example's.
+		weak := wordOnly(text[s:e]) && nowhereRE.MatchString(text[e:])
+		out = append(out, Finding{Start: s, End: e, Type: marker.Password, Rule: "url-password", prio: 92, weak: weak})
 		cursor = e
 	}
 	return out
+}
+
+// nowhereRE is the rest of an address whose host's last part RFC 6761 keeps free
+// of real ones, or whose host is the word for one: http://alice:port@host/path.
+// Not .test and not example.com, which people use for their own.
+var nowhereRE = re(`(?i)^[ \t]*@[ \t]*(?:(?:[A-Za-z0-9\-]+\.)*(?:example|invalid)|host(?:name)?)(?:[^A-Za-z0-9._\-]|\.?$)`)
+
+// blanked reports whether a program or a writer took out the password v and
+// left a sign for it: ***, …, REDACTED_PASSWORD.
+func blanked(v string) bool {
+	return allSame(v) && !isAlnum(v[0]) || saysRemoved(strings.ToLower(v))
 }
 
 // defaultPassword reports whether pw, given together with user, is no

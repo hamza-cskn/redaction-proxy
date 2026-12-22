@@ -241,7 +241,7 @@ func builtinRules() []rule {
 		{name: "sql-password", prio: 72, keywords: []string{"password"}, match: matchNamed("password"),
 			re: re(`(?i)\b(?:password[ \t]+|set[ \t]+password[ \t]+(?:for[ \t]+\S+[ \t]*)?=[ \t]*(?:password\()?)'([^'\r\n]+)'`)},
 		{name: "redis-password", prio: 72, keywords: []string{"requirepass", "masterauth"}, match: bareMatch(marker.Password, "", 1), weak: inSentence,
-			re: re(`(?i)\b(?:requirepass|masterauth)\s+"?([^\s"]+)`)},
+			re: re(`(?i)\b(?:requirepass|masterauth)[ \t]+"?([^\s"]+)`)},
 		{name: "netrc-password", prio: 72, keywords: []string{"machine"},
 			match: func(text string, m []int) (int, int, marker.Type, bool) {
 				s, e := bareValue(text, m[2], m[3], "")
@@ -263,7 +263,7 @@ func builtinRules() []rule {
 		{name: "env-statement", prio: 70, commands: []string{"ENV", "setenv", "setx", "set -", "config set", "configure set"}, match: matchStatement,
 			re: re(`(?:(?:^[+\-]?|[;&])[ \t]*(?:[$#>%][ \t]+)?(?:ENV|setenv|setx|set -[a-zA-Z]+)|\b\w+ config(?:ure)? set)[ \t]+(?:[^\s="']*[:/])?([\w.\-]+)[ \t]+([^\s=]\S*)`)},
 		{name: "assignment", prio: 60, match: matchAssignment, weak: spokenOf,
-			keywords: []string{"pass", "pwd", "secret", "token", "key", "credential", "auth", "session", "device"},
+			keywords: secretStems,
 			find:     assignments},
 		{name: "xml-element", prio: 60, match: matchXMLElement, keywords: []string{"</"},
 			re: xmlElementRE},
@@ -330,14 +330,15 @@ func hostnameRules(declared []string) []rule {
 
 // spokenOf reports whether the text names v = text[s:e] and sets nothing: a
 // colon follows it (password: pbkdf2: option 'variant' must be one of …), or
-// Markdown's quotes for code are around it (Pass: `aria-pressed` buttons). A
-// random value is no name, nor is a strong password that doesn't read as one.
+// Markdown's quotes for code are around it (Pass: `aria-pressed` buttons), or
+// it starts the reason for a verdict. A random value is no name, nor is a strong
+// password that doesn't read as one.
 func spokenOf(text string, _, s, e int) bool {
 	v := text[s:e]
 	if (randomValue(v) || strongPassword(v)) && !textLike(v) {
 		return false
 	}
-	return strings.HasPrefix(text[e:], ":") || strings.HasSuffix(text[:s], "`")
+	return strings.HasPrefix(text[e:], ":") || strings.HasSuffix(text[:s], "`") || verdict(text, s, e)
 }
 
 // secretKeyWord is the secret-like word a key name ends in.
@@ -591,13 +592,24 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 	if strings.EqualFold(key, "credentials") && fetchModes[value] {
 		return false
 	}
+	if publicTokenRE.MatchString(key + "=" + value) {
+		return false
+	}
 	if t == marker.PrivateKey || t == marker.PublicKey {
-		if vt, ok := keyType(value); ok && vt == t && nameRE.MatchString(value) {
-			return false // what the key is called where it is kept: PRIVATE_KEY = 'oauth_private_key'
+		if vt, ok := keyType(value); ok && vt == t && nameRE.MatchString(value) || keyFileRE.MatchString(value) {
+			return false // what the key is called where it is kept: PRIVATE_KEY = 'oauth_private_key', 'ca.pem'
 		}
 	}
 	return plausibleValue(value, quoted, t)
 }
+
+// publicTokenRE is what .NET names a library's publisher by, eight bytes of a
+// hash of its public key: PublicKeyToken=b03f5f7f11d50a3a is Microsoft's. Only
+// that name in one word, and only that length: PUBLIC_KEY_TOKEN may be anybody's.
+var publicTokenRE = re(`(?i)^(?:.*[.:])?publickeytoken=[0-9a-f]{16}$`)
+
+// keyFileRE is the name of a file that holds a key or a certificate.
+var keyFileRE = re(`(?i)^[A-Za-z0-9_.\-]+\.(?:pem|key|crt|cer|der|p12|pfx|pub|asc)$`)
 
 // fetchModes say whose cookies a browser's fetch sends, under "credentials".
 var fetchModes = words("omit same-origin include")
@@ -777,13 +789,15 @@ func keyType(key string) (marker.Type, bool) {
 		return marker.APIKey, true
 	case last == "key":
 		switch prev {
-		case "api", "access", "secret", "auth", "signing", "encryption", "master", "license", "app":
+		case "api", "access", "secret", "auth", "signing", "encryption", "master", "license", "app", "creds":
 			return marker.APIKey, true
 		case "private", "preshared":
 			return marker.PrivateKey, true
 		case "public":
 			return marker.PublicKey, true
 		}
+	case last == "iv" && prev == "creds":
+		return marker.APIKey, true // set beside CREDS_KEY
 	case last == "base" && prev == "key":
 		return marker.APIKey, true // Rails' and Phoenix's secret_key_base
 	case last == "id" && prev == "session":
