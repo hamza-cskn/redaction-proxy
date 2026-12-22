@@ -34,7 +34,7 @@ Uygulama `DATABASE_URL=postgres://app:__redacted_password_x__@db.internal:5432/a
 
 ## 5. Ertelenen: sonuçları gizlemek
 
-**Neden ertelendi:** Sonucu okuyan uygulama. `password_hash` marker gelirse login testi geçmez, e-posta stand-in gelirse uygulamanın attığı mail kimseye ulaşmaz. Gizlenen değerin sorguda geri konması, binary sonuçlar ve COPY için de ayrı kod gerekir. Ad ve adres gibi biçimsiz veriyi dedektörler zaten yakalamaz, SQL yazabilen agent da gizlemeyi aşar (`select reverse(email)`).
+**Neden ertelendi:** Sonucu okuyan uygulama. `password_hash` marker gelirse login testi geçmez, e-posta marker gelirse uygulama mail atamaz. Gizlenen değerin sorguda geri konması, binary sonuçlar ve COPY için de ayrı kod gerekir. Ad ve adres gibi biçimsiz veriyi dedektörler zaten yakalamaz, SQL yazabilen agent da gizlemeyi aşar (`select reverse(email)`).
 
 **Yeniden açılırsa:** seçenekler bu dosyanın ilk halinde (git geçmişi, "docs: Postgres face design and the decisions it needs").
 
