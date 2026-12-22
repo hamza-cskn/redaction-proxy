@@ -570,6 +570,15 @@ completes the subcommands, their flags and the proxy's own flags.
   - **Going in:** files and names are redacted. The real `.git`, ignored
     paths (except secret files), archives, SQLite and binaries that hold a
     known value stay out.
+    - **One archive goes in: `gradle-wrapper.jar`, as Gradle published it.**
+      `./gradlew` doesn't start without it. The proxy compares its SHA-256
+      with a list from gradle.org, which `tools/gradle/update.sh` refreshes;
+      any other jar stays out, one newer than the list too. The sandbox can
+      change the wrapper to another published one (`./gradlew wrapper`); a
+      jar that isn't on the list doesn't go back to your disk. The wrapper
+      then downloads Gradle itself, and services.gradle.org sends it on to
+      GitHub's releases: `github.com`, and the host that one sends it on to,
+      have to be in your policy's `allow` and `registries`.
     - **What a file teaches is hidden in the files before it too**, and in
       the directories beside the workspace, before the sandbox starts: a
       password that only `docker-compose.yml` calls one is hidden in

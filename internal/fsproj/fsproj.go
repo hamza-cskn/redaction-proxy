@@ -559,7 +559,7 @@ func (p *Projector) project(real string, info fileInfo) error {
 		if r0, err = p.real.ReadFile(real); err != nil {
 			return nil
 		}
-		if c := container(r0); c != "" {
+		if c := container(r0); c != "" && !published(r0) {
 			p.Withheld[real] = c + ": a scrubber can't see into it"
 			return nil
 		}
@@ -787,6 +787,11 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 	switch {
 	case !isText(p1) && len(e.hidden(string(e.p0))) > 0:
 		return p.refused(e, p1, pfi) // no text to put a cut's text back in
+	case path.Base(e.real) == wrapperJar && !published(p1):
+		// The user's own ./gradlew runs it, and no diff shows what it does.
+		p.notice("a Gradle wrapper jar that is not in the list of published ones; not written", e.real)
+		e.pKey = keyOf(pfi) // not retried until it changes again
+		return nil
 	case e.kind == kindBinary || !isText(p1):
 		if hit := p.cfg.Engine.ScanKnown(p1); hit != nil {
 			p.raise(alarm.Event{Severity: alarm.InClear(hit.Type), Kind: "known value written to a file", MarkerID: hit.ID, Type: string(hit.Type), Path: e.real,

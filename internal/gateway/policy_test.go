@@ -3,6 +3,8 @@ package gateway
 import (
 	"os"
 	"testing"
+
+	"redactproxy/internal/testkit"
 )
 
 func TestPolicyAllowlist(t *testing.T) {
@@ -165,4 +167,8 @@ func TestDefaultPolicyFile(t *testing.T) {
 			t.Errorf("%s is allowed", host)
 		}
 	}
+	// What ./gradlew downloads first: services.gradle.org sends each
+	// distribution on to GitHub's releases by now. Whether a git host belongs
+	// in the default is the user's decision (docs/open-decisions.md, 3).
+	testkit.Check(t, testkit.Wrong, p.Allowed("github.com", 443) && p.Registry("github.com"), "./gradlew can't download Gradle with the default policy")
 }
