@@ -3,9 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"redactproxy/internal/launch"
 	"redactproxy/internal/window"
 )
 
@@ -64,8 +66,12 @@ func TestLaunchOpensAWindow(t *testing.T) {
 		return said
 	}
 	line := exe + " tui -workspace " + ws
+	state, err := launch.StateDir(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
 	opened := func() string { b, _ := os.ReadFile(kitty); return string(b) }
-	if said := run(); !strings.Contains(said, "\nReady. Work with OpenCode in a new window of kitty, which opens now. ") || !strings.Contains(said, "\n\n  "+line+"\n\n") || opened() != line+" -hold\n" {
+	if said := run(); !strings.Contains(said, "\nReady. Work with OpenCode in a new window of kitty, which opens now. ") || !strings.Contains(said, "\n\n  "+line+"\n\n") || opened() != line+" -state-dir "+state+" -hold\n" {
 		t.Errorf("said:\n%s\nkitty was told: %q", said, opened())
 	}
 	for _, args := range [][]string{{"launch", "-no-window"}, nil} { // told once, and remembered
@@ -75,6 +81,24 @@ func TestLaunchOpensAWindow(t *testing.T) {
 	}
 	if run("launch", "-no-window=false"); opened() == "" {
 		t.Error("-no-window=false opens none")
+	}
+}
+
+// The new window has another environment: which Docker is meant goes along.
+func TestWindowKnowsTheDocker(t *testing.T) {
+	exe, _ := os.Executable()
+	r := &launch.Running{TUI: []string{"tui", "-workspace", "/w", "-state-dir", "/s"}}
+	for _, c := range []struct {
+		env  map[string]string
+		want []string
+	}{
+		{nil, []string{exe, "tui", "-workspace", "/w", "-state-dir", "/s", "-hold"}},
+		{map[string]string{"DOCKER_CONTEXT": "colima", "DOCKER_HOST": "unix:///run/x y.sock", "ANTHROPIC_API_KEY": "k"},
+			[]string{"env", "DOCKER_HOST=unix:///run/x y.sock", "DOCKER_CONTEXT=colima", exe, "tui", "-workspace", "/w", "-state-dir", "/s", "-hold"}},
+	} {
+		if got := forWindow(r, func(k string) string { return c.env[k] }); !slices.Equal(got, c.want) {
+			t.Errorf("%q, want %q", got, c.want)
+		}
 	}
 }
 

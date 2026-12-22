@@ -2,6 +2,7 @@ package window
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,46 @@ import (
 var command = []string{"/opt/red proxy/redactproxy", "tui", "-workspace", "/home/me/it's; mine"}
 
 const typed = `'/opt/red proxy/redactproxy' tui -workspace '/home/me/it'\''s; mine'`
+
+// The tmux that is installed splits the console's window, not the one that is
+// looked at, and runs the command in the larger, upper part. (tmux 3.4 of
+// Ubuntu 24.04 takes no "-p 75" any more, which other versions want.)
+func TestInTmux(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("no tmux here")
+	}
+	dir := t.TempDir()
+	t.Setenv("TMUX", "")
+	tmux := func(args ...string) string {
+		out, err := exec.Command("tmux", append([]string{"-S", filepath.Join(dir, "s"), "-f", os.DevNull}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %q: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	tmux("new-session", "-d", "-x", "120", "-y", "40", "sleep 60")
+	defer tmux("kill-server")
+	pane := tmux("display", "-p", "#{pane_id}")
+	tmux("new-window", "sleep 60")
+	t.Setenv("TMUX", filepath.Join(dir, "s")+",1,0")
+	t.Setenv("TMUX_PANE", pane)
+	said := filepath.Join(dir, "it's said")
+	h := Here{OS: "linux", Getenv: os.Getenv, Has: func(p string) bool { return p == "tmux" }}
+	if w, err := Open(context.Background(), h, []string{"sh", "-c", `echo "$1" > "$2"; sleep 60`, "sh", "a b; c", said}); err != nil || w.Name != "the upper part of this window" {
+		t.Fatalf("%q, %v", w, err)
+	}
+	var upper, under int
+	if _, err := fmt.Sscan(tmux("list-panes", "-t", pane, "-F", "#{pane_height}"), &upper, &under); err != nil || upper < 2*under {
+		t.Errorf("the parts are %d and %d lines high: %v", upper, under, err)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if b, _ := os.ReadFile(said); string(b) == "a b; c\n" {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("the command wrote %q", b)
+		}
+	}
+}
 
 // Each terminal is asked in its own way, the one the user is in first; the
 // command stays whole, whatever is in a path.
@@ -37,8 +78,8 @@ func TestWays(t *testing.T) {
 		has     []string
 		want    [][]string
 	}{
-		"tmux":                  {"linux", "", with(desktop, "TMUX", "/tmp/x,1,0"), []string{"tmux", "xterm"}, [][]string{{"tmux", "split-window", "-v", "-b", "-p", "75", typed}, args("xterm", "-e")}},
-		"tmux over SSH":         {"linux", "", map[string]string{"TMUX": "x", "SSH_CONNECTION": "1 2 3 4"}, []string{"tmux", "xterm"}, [][]string{{"tmux", "split-window", "-v", "-b", "-p", "75", typed}}},
+		"tmux":                  {"linux", "", with(desktop, "TMUX", "/tmp/x,1,0", "TMUX_PANE", "%7"), []string{"tmux", "xterm"}, [][]string{{"tmux", "split-window", "-v", "-b", "-t", "%7", "-l", "75%", typed}, {"tmux", "split-window", "-v", "-b", "-t", "%7", typed}, args("xterm", "-e")}},
+		"tmux over SSH":         {"linux", "", map[string]string{"TMUX": "x", "SSH_CONNECTION": "1 2 3 4"}, []string{"tmux", "xterm"}, [][]string{{"tmux", "split-window", "-v", "-b", "-l", "75%", typed}, {"tmux", "split-window", "-v", "-b", typed}}},
 		"screen":                {"linux", "", map[string]string{"STY": "1.pts"}, []string{"screen"}, [][]string{args("sh", "-c", `screen -X split && screen -X focus && screen -X screen "$@"`, "sh")}},
 		"SSH":                   {"linux", "", with(desktop, "SSH_TTY", "/dev/pts/1"), []string{"xterm"}, nil},
 		"SSH into a Mac":        {"darwin", "", map[string]string{"SSH_CONNECTION": "1 2 3 4"}, []string{"osascript"}, nil},

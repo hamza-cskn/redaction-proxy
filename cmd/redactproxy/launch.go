@@ -136,7 +136,7 @@ func launchCmd(args []string) error {
 	}
 	opened := ""
 	if len(r.TUI) > 0 && !r.NoWindow && person && terminal(os.Stdout) {
-		if w, err := window.Open(ctx, here(), append(append([]string{self()}, r.TUI...), "-hold")); err == nil {
+		if w, err := window.Open(ctx, here(), forWindow(r, os.Getenv)); err == nil {
 			opened = w.Name
 		}
 	}
@@ -223,6 +223,22 @@ func ready(r *launch.Running, opened string) string {
 		return "\nReady. To work with OpenCode, open a new terminal window and type:" + line + stay
 	}
 	return "\nReady. Work with OpenCode in " + opened + ", which opens now. " + stay + "If it doesn't, open a terminal window yourself and type:" + line
+}
+
+// forWindow is the command for the window that opens by itself: with where
+// the state is, and which Docker is meant, if this terminal's environment
+// says so and that one's may not.
+func forWindow(r *launch.Running, getenv func(string) string) []string {
+	var command []string
+	for _, v := range []string{"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"} {
+		if s := getenv(v); s != "" {
+			command = append(command, v+"="+s)
+		}
+	}
+	if len(command) > 0 {
+		command = append([]string{"env"}, command...)
+	}
+	return append(append(append(command, self()), r.Window()...), "-hold")
 }
 
 // here is what tells how to open a window on this computer.

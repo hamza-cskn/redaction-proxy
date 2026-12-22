@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -12,7 +13,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"syscall"
 	"time"
 
@@ -30,11 +30,10 @@ func tuiCmd(args []string) error {
 	arg := fs.String("workspace", ".", "the project whose sandbox the TUI opens")
 	state := fs.String("state-dir", "", "its state directory (default ~/.redactproxy/<project>)")
 	host := fs.Bool("host", false, "use the OpenCode installed on this computer, with your own settings and clipboard; it must be the sandbox's version")
-	fs.Bool("hold", false, "after an error, wait for Enter: for a window that closes when this ends (start)")
+	hold := fs.Bool("hold", false, "for a window that closes when this ends: wait for Enter after an error, and to open OpenCode again")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	args = slices.DeleteFunc(slices.Clone(args), isHold)
 	ws, err := workspaceArg(*arg) // as the launcher told it to the proxy
 	if err != nil {
 		return err
@@ -54,24 +53,56 @@ func tuiCmd(args []string) error {
 	}
 	// Ctrl-C is the TUI's to take. Not ignored: that would be handed down.
 	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
-	if *host {
-		err = hostTUI(ui, ws, addr)
-	} else {
-		err = boxedTUI(ui, ws)
-	}
-	if err != nil {
-		fmt.Print(sane)
-		if errors.Is(err, errTold) || !answers(addr) {
-			fmt.Println("The sandbox was stopped, and OpenCode with it. To start it again, in the project's folder: redactproxy")
-			return nil
+	for more := true; more; more = *hold && openAgain(addr) {
+		if *host {
+			err = hostTUI(ui, ws, addr)
+		} else {
+			err = boxedTUI(ui, ws)
 		}
-		return err
+		if err != nil {
+			fmt.Print(sane)
+			if errors.Is(err, errTold) || !answers(addr) {
+				fmt.Println("The sandbox was stopped, and OpenCode with it. To start it again, in the project's folder: redactproxy")
+				return nil
+			}
+			return err
+		}
 	}
-	fmt.Printf("OpenCode is closed. The sandbox still runs: open it again with\n\n  %s\n\nor stop the sandbox with Ctrl-C in its own window.\n", window.ShellLine(append([]string{self(), "tui"}, args...)))
+	if *hold {
+		return nil
+	}
+	again := append([]string{self(), "tui"}, launch.Target(ws, ui.StateDir)...)
+	if *host {
+		again = append(again, "-host")
+	}
+	fmt.Printf("OpenCode is closed. The sandbox still runs: open it again with\n\n  %s\n\nor stop the sandbox with Ctrl-C in its own window.\n", window.ShellLine(again))
 	return nil
 }
 
 func isHold(arg string) bool { return arg == "-hold" }
+
+// openAgain waits in a window that would close with OpenCode. One Ctrl-C too
+// many closes OpenCode, and with the window the way back would be gone. It
+// returns true when the user pressed Enter, false when there is nothing to
+// wait for any more: the sandbox was stopped.
+func openAgain(addr string) bool {
+	fmt.Print("OpenCode is closed. The sandbox still runs.\n\nPress Enter to open OpenCode again, or close this window. ")
+	enter := make(chan bool, 1)
+	go func() {
+		_, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		enter <- err == nil
+	}()
+	for {
+		select {
+		case ok := <-enter:
+			return ok
+		case <-time.After(time.Second):
+			if !answers(addr) {
+				return false
+			}
+		}
+	}
+}
 
 // errTold: the TUI ended because it was told to: its sandbox is stopped.
 var errTold = errors.New("told to end")

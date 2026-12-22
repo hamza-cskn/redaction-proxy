@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/acplink"
@@ -69,7 +70,7 @@ var agents = map[string]agent{
 			return env
 		},
 		ready: func(workspace, stateDir string, port int) string {
-			args := append([]string{"acp"}, target(workspace, stateDir)...)
+			args := append([]string{"acp"}, Target(workspace, stateDir)...)
 			exe, err := os.Executable()
 			if err != nil {
 				exe = "redactproxy"
@@ -91,14 +92,24 @@ the editor does not show them. Claude Code starts in its own "auto" mode, in whi
 	},
 }
 
-// target are the flags that name a workspace's sandbox to another command,
+// Target are the flags that name a workspace's sandbox to another command,
 // from any folder.
-func target(workspace, stateDir string) []string {
+func Target(workspace, stateDir string) []string {
 	args := []string{"-workspace", workspace}
 	if def, err := StateDir(workspace); err != nil || def != stateDir {
 		args = append(args, "-state-dir", stateDir)
 	}
 	return args
+}
+
+// Window are the arguments of TUI for a window that opens by itself. Its
+// environment is not this one but that of a running tmux, or of the desktop,
+// so they say in any case where the state is.
+func (r *Running) Window() []string {
+	if slices.Contains(r.TUI, "-state-dir") {
+		return r.TUI
+	}
+	return append(slices.Clone(r.TUI), "-state-dir", r.stateDir)
 }
 
 // StartForEditor is the command that starts a sandbox an editor can

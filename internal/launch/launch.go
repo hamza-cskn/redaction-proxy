@@ -488,7 +488,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if a.acp {
 		fmt.Fprintln(d.Log, a.ready(cfg.Workspace, cfg.StateDir, cfg.HostPort))
 	} else {
-		tui = append([]string{"tui"}, target(cfg.Workspace, cfg.StateDir)...)
+		tui = append([]string{"tui"}, Target(cfg.Workspace, cfg.StateDir)...)
 	}
 	return &Running{Project: project, TUI: tui, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc,
 		stateDir: cfg.StateDir}, nil

@@ -60,7 +60,15 @@ func Ways(h Here, command []string) []Way {
 	// Inside tmux or screen the window is split, also on another computer:
 	// the TUI above, and the console stays in sight below it.
 	if h.Getenv("TMUX") != "" && h.Has("tmux") {
-		add("the upper part of this window", append([]string{"tmux", "split-window", "-v", "-b", "-p", "75"}, one(command)...)...)
+		split := []string{"tmux", "split-window", "-v", "-b"}
+		if pane := h.Getenv("TMUX_PANE"); pane != "" {
+			split = append(split, "-t", pane) // the console's, whatever the user looks at meanwhile
+		}
+		// A share of the window is known since tmux 3.1. The older way to say
+		// it (-p 75) fails in 3.4, so where this one does it is halves.
+		for _, size := range [][]string{{"-l", "75%"}, nil} {
+			add("the upper part of this window", slices.Concat(split, size, one(command))...)
+		}
 	}
 	if h.Getenv("STY") != "" && h.Has("screen") {
 		add("the lower part of this window (Ctrl-A, Tab goes from one part to the other)",

@@ -103,8 +103,8 @@ split where the console runs in tmux or screen, a window of iTerm2 or macOS's
 Terminal, of `$TERMINAL` or another terminal program on Linux, a tab of
 Windows Terminal in WSL. Where it can't (a login over SSH without tmux, say),
 it prints the command with the program's full path. `-no-window` leaves it to
-you, and is remembered. `redactproxy tui`, in the project's folder, opens
-OpenCode at any time.
+you, and is remembered. When you close OpenCode, that window offers to open it
+again. `redactproxy tui`, in the project's folder, opens it at any time.
 
 The two windows stay apart on purpose. What the proxy asks has to be seen, and
 in OpenCode's window the agent has a say in what stands there.

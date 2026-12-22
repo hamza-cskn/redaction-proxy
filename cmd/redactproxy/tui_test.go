@@ -94,6 +94,36 @@ func TestTUI(t *testing.T) {
 	}
 }
 
+// In a window that opened by itself, a closed OpenCode is one Enter away. That
+// window goes when the sandbox does.
+func TestTUIOpensAgain(t *testing.T) {
+	fakeTools(t, `echo "$1" >> "$TUI_OUT"`, "")
+	out := filepath.Join(t.TempDir(), "out")
+	t.Setenv("TUI_OUT", out)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ws, state := openUI(t, l.Addr().(*net.TCPAddr).Port, map[string]string{"ui-password": "f00d"})
+	types(t, "\n")
+	code, said := atTerminal(t, true, "linux", "tui", "-workspace", ws, "-state-dir", state, "-hold")
+	if b, _ := os.ReadFile(out); code != 0 || string(b) != "run\nrun\n" || strings.Count(said, "Press Enter to open OpenCode again, or close this window. ") != 2 {
+		t.Errorf("exit %d, docker ran %q, said:\n%s", code, b, said)
+	}
+	r, w, err := os.Pipe() // nobody presses anything
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	defer func(f *os.File) { os.Stdin = f }(os.Stdin)
+	os.Stdin = r
+	time.AfterFunc(300*time.Millisecond, func() { l.Close() })
+	if code, said := atTerminal(t, true, "linux", "tui", "-workspace", ws, "-state-dir", state, "-hold"); code != 0 || strings.Count(said, "Press Enter to open") != 1 {
+		t.Errorf("exit %d\n%s", code, said)
+	}
+}
+
 // A window that is closed takes the TUI's container with it.
 func TestTUIWindowClosed(t *testing.T) {
 	open, _ := ports(t)
