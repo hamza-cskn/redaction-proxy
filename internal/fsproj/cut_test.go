@@ -905,3 +905,46 @@ func TestLargeValueLifted(t *testing.T) {
 		t.Errorf("events: %+v", ev)
 	}
 }
+
+// A file made to have a cut on every line takes no longer than another: from
+// some number on, a change of it is not taken. The user is told, and the text
+// behind the cuts stays where it was.
+func TestFileOfCuts(t *testing.T) {
+	file := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "password: redacted_cut%dx\n", i)
+		}
+		return b.String()
+	}
+	for _, c := range []struct {
+		n     int
+		taken bool
+	}{{mostCuts, true}, {mostCuts + 1, false}} {
+		r := newRig(t, false, map[string]string{"a.yml": file(c.n)})
+		r.p.quiet = 0
+		r.sandboxWrite("a.yml", "a: 1\n"+r.readProj("a.yml"))
+		want, aside := "a: 1\n"+file(c.n), 0
+		if !c.taken {
+			want, aside = file(c.n), 1
+		}
+		if got := r.readReal("a.yml"); got != want {
+			t.Errorf("%d cuts: the real file begins with %.40q", c.n, got)
+		}
+		if n := len(r.setAside("a.yml")); n != aside || len(r.events(alarm.Notice)) != aside {
+			t.Errorf("%d cuts: %d versions set aside, %+v", c.n, n, r.bus.Recent(0))
+		}
+		// The user turns the file round, and a line of the sandbox's is taken
+		// or not as before.
+		lines := strings.SplitAfter(strings.TrimSuffix(r.readReal("a.yml"), "\n"), "\n")
+		lines[len(lines)-1] += "\n"
+		slices.Reverse(lines)
+		turned := strings.Join(lines, "")
+		r.writeReal("a.yml", turned)
+		r.sync()
+		r.sandboxWrite("a.yml", r.readProj("a.yml")+"b: 1\n")
+		if got := r.readReal("a.yml"); (got == turned+"b: 1\n") != c.taken || !c.taken && got != turned {
+			t.Errorf("%d cuts, turned round: the real file ends with %q", c.n, got[max(0, len(got)-40):])
+		}
+	}
+}

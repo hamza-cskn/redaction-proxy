@@ -16,6 +16,7 @@ package leaf
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -77,9 +78,16 @@ func (t *Translator) Redact(s string) string {
 	if err != nil {
 		return "[redaction proxy: not sent]"
 	}
-	for _, m := range standin.FindAll(t.cfg.Store, res.Text) {
-		if strings.Contains(s, res.Text[m.Start:m.End]) {
-			continue // the user typed the marker itself
+	ms := standin.FindAll(t.cfg.Store, res.Text)
+	typed := map[string]bool{} // the markers the user typed
+	if len(ms) > 0 {
+		for _, m := range standin.FindAll(t.cfg.Store, s) {
+			typed[s[m.Start:m.End]] = true
+		}
+	}
+	for _, m := range ms {
+		if typed[res.Text[m.Start:m.End]] {
+			continue
 		}
 		t.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: t.cfg.Face, Kind: "a value you typed was redacted before the sandbox",
 			MarkerID: m.ID, Type: string(m.Type)}) // the console's line says how to exempt it
@@ -113,6 +121,8 @@ func (t *Translator) resolveAfter(before, s string) string {
 	}
 	full, off := before+s, len(before)
 	urls := urlSpans(full)
+	var at *urlSpan // the URL that host is of
+	host := ""
 	var b strings.Builder
 	last := 0
 	for _, m := range ms {
@@ -121,13 +131,16 @@ func (t *Translator) resolveAfter(before, s string) string {
 			continue
 		}
 		if u := within(urls, off+m.Start, off+m.End); u != nil && !(off+m.Start == u.hostStart && off+m.End == u.hostEnd) {
-			host := full[u.hostStart:u.hostEnd]
-			if hm := standin.FindAll(t.cfg.Store, host); len(hm) == 1 && hm[0].Start == 0 && hm[0].End == len(host) {
-				if he, ok := t.cfg.Store.InScope(hm[0].ID); ok {
-					host = he.Value
+			if at != u {
+				at, host = u, full[u.hostStart:u.hostEnd]
+				if hm := standin.FindAll(t.cfg.Store, host); len(hm) == 1 && hm[0].Start == 0 && hm[0].End == len(host) {
+					if he, ok := t.cfg.Store.InScope(hm[0].ID); ok {
+						host = he.Value
+					}
 				}
+				host = strings.ToLower(host)
 			}
-			if t.cfg.Bound == nil || !t.cfg.Bound(m.ID, strings.ToLower(host)) {
+			if t.cfg.Bound == nil || !t.cfg.Bound(m.ID, host) {
 				continue // shown as a marker: a click sends nothing (§5.1)
 			}
 		}
@@ -193,11 +206,11 @@ func urlSpans(s string) []urlSpan {
 	return out
 }
 
+// within returns the one of us, in order, that has all from start to end in it.
 func within(us []urlSpan, start, end int) *urlSpan {
-	for i := range us {
-		if start >= us[i].start && end <= us[i].end {
-			return &us[i]
-		}
+	i := sort.Search(len(us), func(i int) bool { return us[i].end >= end })
+	if i < len(us) && us[i].start <= start {
+		return &us[i]
 	}
 	return nil
 }

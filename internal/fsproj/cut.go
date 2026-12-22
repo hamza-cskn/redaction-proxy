@@ -2,7 +2,7 @@ package fsproj
 
 import (
 	"io/fs"
-	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -63,15 +63,22 @@ func (e *entry) lines() (proj, real []string) {
 	return proj, real
 }
 
+// mostCuts is how many texts behind cuts are searched for in a whole file, one
+// after the other. What is cut is too large for the store, or has cut text in
+// it: only a file made for it has more, and a change of that isn't taken.
+const mostCuts = 1000
+
 // hidden returns the cuts in text, a version of e's projection, that stand
-// for text of the real file, in order.
+// for text of the real file, each once, in order.
 func (e *entry) hidden(text string) []string {
 	if len(e.cuts) == 0 {
 		return nil
 	}
 	var cs []string
+	seen := map[string]bool{}
 	for _, c := range detect.CutPattern.FindAllString(text, -1) {
-		if _, ok := e.cuts[c]; ok {
+		if _, ok := e.cuts[c]; ok && !seen[c] {
+			seen[c] = true
 			cs = append(cs, c)
 		}
 	}
@@ -94,13 +101,14 @@ func (e *entry) dropped(p1 string) map[string]bool {
 // holdsHidden reports whether real holds all the text behind the cuts of
 // e's projection.
 func (e *entry) holdsHidden(real string) bool {
-	at := 0
+	at, again := 0, 0
 	for _, c := range e.hidden(string(e.p0)) {
 		i := strings.Index(real[at:], e.cuts[c])
 		if i < 0 { // not behind the one before it
+			again++
 			at, i = 0, strings.Index(real, e.cuts[c])
 		}
-		if i < 0 {
+		if i < 0 || again > mostCuts {
 			return false
 		}
 		at += i
@@ -116,7 +124,11 @@ func (e *entry) holdsHidden(real string) bool {
 // is a secret, and the sandbox can write that.
 func (p *Projector) shows(e *entry, proj, real string) bool {
 	var hidden [][2]int
-	for i, c := range e.hidden(proj) {
+	cs := e.hidden(proj)
+	if len(cs) > mostCuts {
+		return true
+	}
+	for i, c := range cs {
 		if i == 0 {
 			var err error
 			if hidden, err = p.cfg.Engine.Hidden(e.real, real, p.profile(e.real)); err != nil {
@@ -133,12 +145,19 @@ func (p *Projector) shows(e *entry, proj, real string) bool {
 				break
 			}
 			at += j
-			if !slices.ContainsFunc(hidden, func(h [2]int) bool { return h[0] <= at && at+len(text) <= h[1] }) {
+			if !within(hidden, at, at+len(text)) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// within reports whether one of spans, in order and apart, has all from lo to
+// hi in it.
+func within(spans [][2]int, lo, hi int) bool {
+	i := sort.Search(len(spans), func(i int) bool { return spans[i][1] >= hi })
+	return i < len(spans) && spans[i][0] <= lo
 }
 
 // refused ends a change of e that isn't taken as it is, because of text only

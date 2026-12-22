@@ -156,9 +156,11 @@ func connBindings(text string) []binding {
 // lower case and in order, each once.
 func KubeServers(text string) []string {
 	var out []string
+	seen := map[string]bool{"": true}
 	for _, b := range kubeItems(text, "clusters") {
-		if u, err := url.Parse(kubeField(b, "server")); err == nil && u.Hostname() != "" {
-			if h := strings.ToLower(u.Hostname()); !slices.Contains(out, h) {
+		if u, err := url.Parse(kubeField(b, "server")); err == nil {
+			if h := strings.ToLower(u.Hostname()); !seen[h] {
+				seen[h] = true
 				out = append(out, h)
 			}
 		}
@@ -178,8 +180,13 @@ func kubeBindings(text string) []binding {
 	}
 	creds := map[string][]string{}
 	for _, b := range kubeItems(text, "users") {
+		name := kubeField(b, "name")
 		for _, m := range kubeCredRE.FindAllStringSubmatch(b, -1) {
-			creds[kubeField(b, "name")] = append(creds[kubeField(b, "name")], m[1])
+			// A user has a token, a key or a password. Many more are no
+			// kubeconfig, and each would go with each of its contexts.
+			if len(creds[name]) < 16 {
+				creds[name] = append(creds[name], m[1])
+			}
 		}
 	}
 	var out []binding
@@ -267,7 +274,7 @@ var kubeTopRE = regexp.MustCompile(`^[A-Za-z]`)
 // kubeItems returns the list items under a top-level key of a kubeconfig,
 // one text block each.
 func kubeItems(text, key string) []string {
-	var items []string
+	var items []*strings.Builder
 	in, indent := false, -1
 	for _, line := range strings.Split(text, "\n") {
 		if kubeTopRE.MatchString(line) {
@@ -280,13 +287,17 @@ func kubeItems(text, key string) []string {
 		trimmed := strings.TrimLeft(line, " ")
 		if d := len(line) - len(trimmed); strings.HasPrefix(trimmed, "- ") && (indent < 0 || d == indent) {
 			indent = d
-			items = append(items, "")
+			items = append(items, &strings.Builder{})
 		}
 		if len(items) > 0 {
-			items[len(items)-1] += line + "\n"
+			items[len(items)-1].WriteString(line + "\n")
 		}
 	}
-	return items
+	out := make([]string, len(items))
+	for i, b := range items {
+		out[i] = b.String()
+	}
+	return out
 }
 
 // kubeField is the scalar value of key in a kubeconfig item, block or flow

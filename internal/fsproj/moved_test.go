@@ -2,6 +2,7 @@ package fsproj
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -536,5 +537,47 @@ func TestMovedValueExempted(t *testing.T) {
 			}
 		}
 		r.relaunch(nil)
+	}
+}
+
+// showing tells which values are hidden less often than their marker was put
+// in. With so many that each can't be looked for in each other, one inside a
+// longer one that is hidden counts as showing: too much is hidden then, never
+// too little.
+func TestShowing(t *testing.T) {
+	for name, c := range map[string]struct {
+		hidden, put, want string
+		many              string // what thousands of moved values change
+	}{
+		"as often":                       {"aa bb", "bb aa", "", ""},
+		"more often":                     {"aa aa bb", "aa bb", "", ""},
+		"once less":                      {"aa bb", "aa aa bb", "aa", "aa"},
+		"nowhere":                        {"", "aa bb", "aa bb", "aa bb"},
+		"in a longer one":                {"xaax bb", "aa bb", "", "aa"},
+		"twice in a longer one":          {"aa-aa", "aa aa", "", "aa"},
+		"in a longer one, and elsewhere": {"xaax", "aa aa", "aa", "aa"},
+		"in a longer one that shows":     {"", "xaax", "aa xaax", "xaax"},
+		"beside a longer one that is hidden as often": {"xaax", "xaax aa", "aa", "aa"},
+	} {
+		entries := map[string]store.Entry{}
+		for _, v := range []string{"aa", "bb", "xaax"} {
+			entries[v] = store.Entry{ID: v, Value: v}
+		}
+		check := func(hidden, put []string, want string) {
+			t.Helper()
+			ids := slices.DeleteFunc(showing(entries, hidden, put), func(id string) bool { return strings.HasPrefix(id, "moved") })
+			slices.Sort(ids)
+			if got := strings.Join(ids, " "); got != want {
+				t.Errorf("%s, with %d values put in: %q show, want %q", name, len(put), got, want)
+			}
+		}
+		check(strings.Fields(c.hidden), strings.Fields(c.put), c.want)
+		var moved []string
+		for i := range 1000 {
+			v := fmt.Sprintf("moved%04d", i)
+			moved = append(moved, v)
+			entries[v] = store.Entry{ID: v, Value: v}
+		}
+		check(strings.Fields(c.hidden), append(moved, strings.Fields(c.put)...), c.many)
 	}
 }

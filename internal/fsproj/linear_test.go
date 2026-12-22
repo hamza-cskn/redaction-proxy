@@ -1,0 +1,189 @@
+package fsproj
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"redactproxy/internal/leaf"
+	"redactproxy/internal/scrub"
+	"redactproxy/internal/standin"
+	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
+)
+
+// TestLinear holds the time that a text takes to the size of the text, in all
+// that reads one whole. The sandbox writes the files, the requests and the
+// answers, and a sync holds the lock of files and git: with the square of the
+// size, a file of a megabyte stops the proxy for hours. Each of the texts did
+// that somewhere, or is of the kind that would.
+func TestLinear(t *testing.T) {
+	pw := testkit.Entropy(24, 41)
+	r := newRig(t, false, map[string]string{
+		".env":       "DB_HOST=10.4.7.8\nDB6=fd12:3456:789a::5\nNET=82.0.0.0/8\nDB_PASSWORD=" + pw + "\n",
+		"config.yml": "password: sunshine\nhost: db7.corp-tools.internal\nmail: ada.lovelace@corp-tools.io\n",
+	})
+	spelled := func(value string) string {
+		if s, ok := r.st.Alias(r.entry(value).ID); ok {
+			return s
+		}
+		return r.marker(value)
+	}
+	ip, ip6, host, email := spelled("10.4.7.8"), spelled("fd12:3456:789a::5"), spelled("db7.corp-tools.internal"), spelled("ada.lovelace@corp-tools.io")
+
+	// In front of the text, and what it repeats.
+	const user = "clusters:\n- name: a\n  cluster: {server: https://10.4.7.8}\nusers:\n- name: a\n"
+	texts := map[string][2]string{
+		"beginnings of a stand-in address": {":", "2001:db8:"},
+		"stand-in addresses in a row":      {":", ip6 + ":"},
+		"numbers of one":                   {"", "1.198.19."},
+		"known networks in a row":          {"", "2.0.0.0/8"},
+		"stand-ins":                        {"", ip + " " + ip6 + " " + host + " " + email + " "},
+		"markers":                          {"", r.marker(pw) + " " + r.marker("sunshine") + " "},
+		"values":                           {"", "10.4.7.8 " + pw + " ada.lovelace@corp-tools.io "},
+		"URLs beside stand-ins":            {"", "http://a.b/ " + ip + " "},
+		"stand-ins in a URL":               {"http://a.b/", ip + "/"},
+		"a host as long as the text":       {"http://", ip + "."},
+		"settings without an end":          {"", "pwd="},
+		"quotes without an end":            {"", `password="`},
+		"passwords of a URL":               {"", "a://b:c@"},
+		"beginnings of a marker":           {"", "__redacted_"},
+		"beginnings of a token":            {"", "eyJa.b"},
+		"beginnings of a key":              {"", "-----BEGIN "},
+		"lines":                            {"", "x\n"},
+		"a user of many lines":             {user, "  a\n"},
+		"a user of many passwords":         {user, "  password: x\n"},
+		"a password without a user":        {strings.Replace(user, "- name: a\nx", "- x", 1), "- password: x\n"},
+		"users":                            {user, "- name: a\n  password: x\n"},
+		"contexts":                         {user + "  password: x\ncontexts:\n", "- context: {cluster: a, user: a}\n"},
+	}
+	text := func(name string, size int) string {
+		x := texts[name]
+		return x[0] + strings.Repeat(x[1], size/len(x[1]))
+	}
+	tr := leaf.New(leaf.Config{Face: "ui", Shown: "the TUI", Engine: r.eng, Store: r.st, Alarms: r.bus, Bound: func(string, string) bool { return true }})
+	reads := map[string]func(s string){
+		"standin.Markers":      func(s string) { standin.Markers(r.st, s) },
+		"scrub.StandinMarkers": func(s string) { scrub.StandinMarkers(r.st, s) },
+		"scrub.Data":           func(s string) { (&scrub.Standins{Store: r.st}).Data(s) },
+		"scrub.Apply":          func(s string) { (&scrub.Standins{Store: r.st}).Apply(s) },
+		"leaf.Resolve":         func(s string) { tr.Resolve(s) },
+		"leaf.Clear":           func(s string) { tr.Clear(s) },
+		"leaf.Chunk": func(s string) {
+			var st leaf.Stream
+			for c := range slices.Chunk([]byte(s), 4000) {
+				tr.Chunk(&st, string(c))
+			}
+			tr.Rest(&st)
+		},
+		"kubeconfig": func(s string) { inferBindings("kube.yml", s); KubeServers(s); eksClusters(s) },
+		"AWS":        func(s string) { awsKeys(s) },
+	}
+	for read, f := range reads {
+		for name := range texts {
+			by := testkit.Growth(64<<10, func(size int) func() {
+				s := text(name, size)
+				return func() { f(s) }
+			})
+			if by >= testkit.MostGrowth {
+				t.Errorf("%s, %s: four times the text takes %.0f times as long", read, name, by)
+			}
+		}
+	}
+
+	// These depend on what was read before.
+	work := map[string]func(size int) func(){
+		"values typed": func(size int) func() {
+			s := strings.Repeat("password="+pw+" 10.4.7.8 ", size/45)
+			return func() { tr.Redact(s) }
+		},
+		"a setting typed without an end": func(size int) func() {
+			s := strings.Repeat("pwd=", size) // as large as this, nothing of it is kept
+			return func() { tr.Redact(s) }
+		},
+		"values that moved": func(size int) func() {
+			var put []string
+			entries := map[string]store.Entry{}
+			for i := range size / 16 {
+				v := fmt.Sprintf("winter%dx", i)
+				put = append(put, v)
+				entries[v] = store.Entry{ID: v, Value: v}
+			}
+			return func() {
+				if n := len(showing(entries, nil, put)); n != len(put) {
+					t.Fatalf("%d of %d values show", n, len(put))
+				}
+			}
+		},
+		"values of which one moved": func(size int) func() {
+			var put []string
+			entries := map[string]store.Entry{}
+			for i := range size / 16 {
+				v := fmt.Sprintf("winter%dx", i)
+				put = append(put, v)
+				entries[v] = store.Entry{ID: v, Value: v}
+			}
+			return func() {
+				if ids := showing(entries, put[1:], put); len(ids) != 1 {
+					t.Fatalf("%d values show", len(ids))
+				}
+			}
+		},
+		"cuts": func(size int) func() {
+			var s strings.Builder
+			for i := range size / 32 {
+				fmt.Fprintf(&s, "password: redacted_cut%dx\n", i)
+			}
+			f := newRig(t, false, map[string]string{"a.yml": s.String()})
+			e, i := f.p.byReal["a.yml"], 0
+			if len(e.cuts) == 0 {
+				t.Fatal("no cut")
+			}
+			return func() {
+				i++
+				f.sandboxWrite("a.yml", fmt.Sprintf("n: %d\n", i)+f.readProj("a.yml"))
+			}
+		},
+	}
+	for file, unit := range map[string]string{".netrc": "machine a%d login b password c\n", ".npmrc": "//a%d/:_auth=b\n", "config.json": `"a%d":{"auth":"Yjpj"},`, "app.env": "DB=a://b:c@d%d/e\n"} {
+		work[file] = func(size int) func() {
+			var s strings.Builder
+			for i := 0; s.Len() < size; i++ {
+				fmt.Fprintf(&s, unit, i)
+			}
+			text := s.String()
+			if file == "config.json" {
+				text = `{"auths":{` + strings.TrimSuffix(text, ",") + "}}"
+			}
+			if n := len(inferBindings(file, text)); n < size/64 {
+				t.Fatalf("%s: %d bindings", file, n)
+			}
+			return func() { inferBindings(file, text) }
+		}
+	}
+	for name, w := range work {
+		if by := testkit.Growth(64<<10, w); by >= testkit.MostGrowth {
+			t.Errorf("%s: four times as many take %.0f times as long", name, by)
+		}
+	}
+}
+
+// One small file of the sandbox's stopped the sync for hours, and with it git
+// and what the user changes: a stand-in was looked for from every place in it.
+func TestOneFileDoesNotStopTheSync(t *testing.T) {
+	r := newRig(t, false, map[string]string{"a.txt": "one\n"})
+	by := testkit.Growth(16<<10, func(size int) func() {
+		s, i := ":"+strings.Repeat("2001:db8:", size/9)+"\n", 0
+		return func() {
+			i++
+			r.sandboxWrite("b.txt", fmt.Sprintf("%d %s", i, s))
+		}
+	})
+	if by >= testkit.MostGrowth {
+		t.Errorf("a file of four times the size takes %.0f times as long", by)
+	}
+	if got := r.readReal("b.txt"); !strings.Contains(got, ":2001:db8:2001:db8:") {
+		t.Errorf("the real file is %.40q", got)
+	}
+}

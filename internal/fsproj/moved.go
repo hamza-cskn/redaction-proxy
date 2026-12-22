@@ -2,6 +2,7 @@ package fsproj
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/alarm"
@@ -43,24 +44,14 @@ func (p *Projector) stayHidden(name, marked, real string) error {
 		if err != nil {
 			return err
 		}
-		shows := false
-		for id, ent := range inPlace {
-			// A longer value can hold this one, and be what is found there.
-			times := func(in []string) (n int) {
-				for _, v := range in {
-					n += strings.Count(v, ent.Value)
-				}
-				return n
-			}
-			if times(hidden) < times(put)-times(stay) {
-				shows = true
-				if p.cfg.Store.MatchEverywhere(id, how) {
-					moved[id] = true
-				}
-			}
-		}
-		if !shows {
+		ids := showing(inPlace, slices.Concat(hidden, stay), put)
+		if len(ids) == 0 {
 			break
+		}
+		for _, id := range ids {
+			if p.cfg.Store.MatchEverywhere(id, how) {
+				moved[id] = true
+			}
 		}
 	}
 	for _, id := range sortedKeys(moved) {
@@ -72,6 +63,42 @@ func (p *Projector) stayHidden(name, marked, real string) error {
 		})
 	}
 	return p.cfg.Store.Flush()
+}
+
+// showing returns the IDs of the entries whose value is hidden less often than
+// its marker was put in: hidden and put are all values, each as often as it is
+// there.
+func showing(entries map[string]store.Entry, hidden, put []string) (ids []string) {
+	more := map[string]int{} // how much more often each is hidden
+	for _, v := range hidden {
+		more[v]++
+	}
+	for _, v := range put {
+		more[v]--
+	}
+	var other []string // nearly all are hidden as often, and say nothing about another one
+	for v, n := range more {
+		if n != 0 {
+			other = append(other, v)
+		}
+	}
+	// A longer value can hold a shorter one, and be what is found there. In a
+	// change that moves thousands of them, one inside another is taken to show.
+	const mostPairs = 1 << 18
+	pairs := len(entries)*len(other) <= mostPairs
+	for id, ent := range entries {
+		n := more[ent.Value]
+		if pairs {
+			n = 0
+			for _, v := range other {
+				n += more[v] * strings.Count(v, ent.Value)
+			}
+		}
+		if n < 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // gone returns the projected files that aren't in the workspace any more.

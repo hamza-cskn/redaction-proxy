@@ -872,12 +872,13 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 // IPv6 address that ends in an IPv4 one (::ffff:127.0.0.1) is found in two
 // halves, and is a secret or none as a whole.
 func wholeAddress(text string, f Finding) string {
+	const longest = 45 // ::ffff:127.0.0.1, all of it written out
 	s, e := f.Start, f.End
 	if f.Type == marker.IP {
-		for s > 0 && (text[s-1] == ':' || isAlnum(text[s-1])) {
+		for s > 0 && f.Start-s <= longest && (text[s-1] == ':' || isAlnum(text[s-1])) {
 			s--
 		}
-		for e < len(text) && (text[e] == '.' || isDigit(text[e])) {
+		for e < len(text) && e-f.End <= longest && (text[e] == '.' || isDigit(text[e])) {
 			e++
 		}
 		if a, err := netip.ParseAddr(text[s:e]); err != nil || !a.Is6() {

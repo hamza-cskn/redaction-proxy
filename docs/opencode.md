@@ -657,6 +657,7 @@ completes the subcommands, their flags and the proxy's own flags.
       stands around it, such as a value with `__redacted_` in it, under a name
       that is no secret's): the change isn't taken. To know that, every change
       of a file with a cut scans the file once more.
+    - **In a file with over 1000 different ones,** no change is taken.
     - **In a new file,** a copy or one renamed in the sandbox, a cut stays a
       cut. `git mv` renames the real file, text and all.
     - **Not taken** means: a notice on the console once the file was left

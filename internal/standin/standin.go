@@ -413,8 +413,15 @@ func FindAll(st *store.Store, s string) []marker.Match {
 	}
 	if strings.Contains(s, "2001:db8:") {
 		each(ipv6RE, func(start, end int) int {
+			// What begins inside the same digits and colons is behind one of
+			// them, and is none. So it goes on behind those: from every
+			// beginning again to their end is the square of their length.
+			next := start
+			for next < len(s) && strings.IndexByte(":0123456789abcdef", s[next]) >= 0 {
+				next++
+			}
 			if start > 0 && (s[start-1] == ':' || strings.IndexByte("0123456789abcdefABCDEF", s[start-1]) >= 0) {
-				return start + 1
+				return next
 			}
 			// As written, then without a prefix length or a zone that
 			// isn't the stand-in's own.
@@ -423,7 +430,7 @@ func FindAll(st *store.Store, s string) []marker.Match {
 					return to
 				}
 			}
-			return end
+			return next // a zone or a length can have the beginning of one: "::1/2001:db8:..."
 		})
 	}
 	wideNetworks(s, add)

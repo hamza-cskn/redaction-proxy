@@ -15,6 +15,7 @@ import (
 
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 func open(t *testing.T, path string) *store.Store {
@@ -457,6 +458,63 @@ func TestFindAll(t *testing.T) {
 			t.Fatalf("stand-in %q given twice", a)
 		}
 		seen[a] = true
+	}
+}
+
+// An IPv6 stand-in is found right behind another address, in what looks like its
+// zone or its length. In the digits and colons of one it is none.
+func TestFindAllBehindAnAddress(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "s"))
+	_, a := register(t, st, "fd00::17", marker.IP)
+	_, b := register(t, st, "fd00::18", marker.IP)
+	for text, want := range map[string]string{
+		a + "/" + b:             a + " " + b,
+		"2001:db8::1/" + a:      a,
+		"2001:db8::1%en" + a:    a,
+		"2001:db8::1%en/" + a:   a,
+		"2001:db8::1/64 " + a:   a,
+		":2001:db8::1/" + a:     a,
+		":2001:db8:: " + a:      a,
+		"2001:db8:/" + a:        a,
+		"x" + a + "%eth0/64":    a,
+		":" + a + ":" + b:       "",
+		"f" + a:                 "",
+		"2001:db8:" + a:         "",
+		a + ":" + b:             "",
+		"2001:db8:0:" + a + "/": "",
+	} {
+		var got []string
+		for _, m := range FindAll(st, text) {
+			got = append(got, text[m.Start:m.End])
+		}
+		if s := strings.Join(got, " "); s != want {
+			t.Errorf("%s: found %q, want %q", text, s, want)
+		}
+	}
+}
+
+// A text of nothing but beginnings of stand-ins took the square of its length:
+// a megabyte of it four hours, and everything the sandbox writes, asks for or
+// is told is looked through.
+func TestFindAllIsLinear(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "s"))
+	_, a4 := register(t, st, "10.1.2.3", marker.IP)
+	_, a6 := register(t, st, "fd00::17", marker.IP)
+	_, wide := register(t, st, "10.0.0.0/8", marker.IP)
+	_, host := register(t, st, "db.corp.internal", marker.Hostname)
+	_, mail := register(t, st, "jane@acme-tools.io", marker.Email)
+	_, key := register(t, st, "base64:"+base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))), marker.APIKey)
+	for _, unit := range []string{"2001:db8:", "2001:db8::1%a", "2001:db8::/", a6, a6 + ":", a6 + "/", a6 + " ", a4, a4 + ".", a4 + " ", "198.19.", "1.198.19.",
+		wide, wide + "/", "252.", ".0/", "::/", host, host + ".", "h0123456789abcdef.", mail, mail + "@", "e0123456789ab@", "eyJ", "eyJa.", "eyJa.b.", "eyJa.b.c ", key, key[:20], "base64:", "__redacted_", "7", ":", "a"} {
+		for _, front := range []string{"", ":"} {
+			by := testkit.Growth(64<<10, func(size int) func() {
+				s := front + strings.Repeat(unit, size/len(unit))
+				return func() { FindAll(st, s) }
+			})
+			if by >= testkit.MostGrowth {
+				t.Errorf("%q and %q over and over: four times the text takes %.0f times as long", front, unit, by)
+			}
+		}
 	}
 }
 

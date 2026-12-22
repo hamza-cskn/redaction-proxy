@@ -745,6 +745,25 @@ current-context: ctx-a
 	}
 }
 
+// A user of a kubeconfig has a token, a key, a password. Of one made to have
+// thousands, each of which would go with each context, only the first ones may
+// go to its servers.
+func TestKubeconfigUserOfManyPasswords(t *testing.T) {
+	var kc strings.Builder
+	kc.WriteString("clusters:\n- name: a\n  cluster: {server: https://a.k8s.example}\nusers:\n- name: ua\n  user:\n")
+	for i := range 1000 {
+		fmt.Fprintf(&kc, "    password: p%d\n", i)
+	}
+	kc.WriteString("contexts:\n")
+	for range 1000 {
+		kc.WriteString("- context: {cluster: a, user: ua}\n")
+	}
+	bs := inferBindings("config", kc.String())
+	if len(bs) == 0 || len(bs) > 16*1000 || bs[0] != (binding{"p0", "a.k8s.example"}) {
+		t.Errorf("%d bindings, %+v", len(bs), bs[:min(1, len(bs))])
+	}
+}
+
 // A placeholder credential in a URL is no secret: it is neither bound nor
 // put in the dictionary, so the word stays usable everywhere.
 func TestPlaceholderCredentialsNotBound(t *testing.T) {

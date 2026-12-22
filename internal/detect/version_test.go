@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -310,6 +311,47 @@ func TestSecretsInManifestsStayHidden(t *testing.T) {
 			if got := redactAll(t, p, tc.text)[0]; strings.Contains(got, tc.secret) {
 				t.Errorf("%s, %s\nbecame %s", p, tc.text, got)
 			}
+		}
+	}
+}
+
+// What is asked about one finding takes no longer in a longer text, nor for a
+// longer finding: a line of the sandbox's can have one at every place, each up
+// to its end.
+func TestAFindingTakesTheSameTime(t *testing.T) {
+	address := func(before, behind string) func(size int) (string, Finding) {
+		return func(size int) (string, Finding) {
+			front := strings.Repeat(before, size/2)
+			return front + "10.4.7.8" + strings.Repeat(behind, size/2), Finding{Start: len(front), End: len(front) + 8, Type: marker.IP}
+		}
+	}
+	all := func(unit string, typ marker.Type) func(size int) (string, Finding) {
+		return func(size int) (string, Finding) {
+			s := strings.Repeat(unit, size/len(unit))
+			return s, Finding{Start: 0, End: len(s), Type: typ}
+		}
+	}
+	for name, c := range map[string]struct {
+		text func(size int) (string, Finding)
+		ask  func(text string, f Finding)
+	}{
+		"its whole address":           {address("a:", ".7"), func(text string, f Finding) { wholeAddress(text, f) }},
+		"a well-known one":            {all("pwd=", marker.Password), func(text string, f Finding) { store.NonSecret(text[f.Start:f.End]) }},
+		"a well-known one, a network": {all("10.4.7.8/", marker.IP), func(text string, f Finding) { store.NonSecret(text[f.Start:f.End]) }},
+		"a version":                   {address("a:", ".7"), func(text string, f Finding) { (&versions{text: text}).place(f) }},
+		"a version as long":           {all("1.198.19.", marker.IP), func(text string, f Finding) { (&versions{text: text}).place(f) }},
+		"a password as long":          {all("1.198.19.", marker.Password), func(text string, f Finding) { (&versions{text: text}).place(f) }},
+	} {
+		by := testkit.Growth(64<<10, func(size int) func() {
+			text, f := c.text(size)
+			return func() {
+				for range 200 {
+					c.ask(text, f)
+				}
+			}
+		})
+		if by > 2.5 { // 1, or 4 if all is read
+			t.Errorf("%s: in a text four times as long it takes %.1f times as long", name, by)
 		}
 	}
 }

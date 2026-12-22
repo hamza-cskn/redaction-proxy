@@ -354,6 +354,11 @@ func NonSecret(value string) bool {
 	if strings.EqualFold(value, "localhost") {
 		return true
 	}
+	// An address with its zone and its length is never this long. A finding
+	// can be the whole rest of a line, and be asked about at every place in it.
+	if len(value) > 128 {
+		return false
+	}
 	a, err := netip.ParseAddr(value)
 	if err != nil {
 		p, err := netip.ParsePrefix(value)

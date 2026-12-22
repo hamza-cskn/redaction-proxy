@@ -132,6 +132,9 @@ const (
 // it is the whole version.
 func (v *versions) place(f Finding) bool {
 	found := v.text[f.Start:f.End]
+	if len(found) > lineWindow {
+		return false // no version is that long, and reading its line would cost its length
+	}
 	if f.Type == marker.Email {
 		return packageAtRE.MatchString(found)
 	}
