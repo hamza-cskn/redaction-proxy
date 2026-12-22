@@ -554,7 +554,7 @@ func (h *handler) grpc(w http.ResponseWriter, r *http.Request) {
 	out.URL.Scheme = h.scheme
 	out.URL.Host = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
 	out.Host = out.URL.Host
-	out.Body = io.NopCloser(&knownReader{h: h, r: r.Body, s: e.cfg.Engine.NewKnownScanner()})
+	out.Body = io.NopCloser(&knownReader{h: h, r: r.Body, s: e.cfg.Engine.NewSentScanner()})
 	out.ContentLength = -1
 	resp, err := h.transportFor(r).RoundTrip(out)
 	if err != nil {

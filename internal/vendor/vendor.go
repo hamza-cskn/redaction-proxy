@@ -232,7 +232,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// console is told.
 	seen := map[string]bool{}
 	mask := func(s string) string {
-		out, hits := h.cfg.Engine.MaskKnown(s)
+		out, hits := h.cfg.Engine.MaskSent(s)
 		for _, hit := range hits {
 			if !seen[hit.ID] {
 				seen[hit.ID] = true

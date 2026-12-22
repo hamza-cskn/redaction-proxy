@@ -314,10 +314,11 @@ func Matched(en store.Entry) bool { return matched(en) }
 // it is hidden whatever stands around it.
 func Anywhere(en store.Entry) bool { return howMatched(en) == matchAnywhere && !canBePiece(&en) }
 
-// MatchedAt reports whether en is matched where it is text[s:e].
+// MatchedAt reports whether en is matched where it is text[s:e], in a file's
+// name.
 func MatchedAt(en store.Entry, text string, s, e int) bool {
 	how := howMatched(en)
-	return how != matchNowhere && (how != matchToken || whole(text, s, e)) && !inOpenAddress(&en, text, s, e)
+	return how != matchNowhere && (how != matchToken || whole(text, s, e))
 }
 
 // TooShort reports whether v is matched nowhere but where a rule finds it,
@@ -351,7 +352,10 @@ func canBePiece(en *store.Entry) bool {
 // inOpenAddress reports whether the known address text[s:e] is only a piece
 // of an address or a network there that is no secret: the start of
 // 128.0.0.0/1, the end of 2001:db8:1::/64. With a stand-in for the piece it
-// would be none any more.
+// would be none any more. As one in a drawing (drawing.go) it stays in a file
+// and is no known value in what the sandbox says. Everywhere else it is one:
+// the sandbox could have the rest of an open address put next to it
+// (git log --format=2%s, and 34.120.5.6 is in the multicast 234.120.5.6).
 func inOpenAddress(en *store.Entry, text string, s, e int) bool {
 	if !canBePiece(en) {
 		return false
@@ -385,7 +389,7 @@ func (k *knownSet) each(text string, fn func(en *store.Entry, p knownPat, end in
 			var en *store.Entry
 			var p knownPat
 			en, p, a, b = k.first(a, b)
-			if s, e := i+1-p.n, i+1; (!p.token || whole(text, s, e)) && !inOpenAddress(en, text, s, e) {
+			if s, e := i+1-p.n, i+1; !p.token || whole(text, s, e) {
 				fn(en, p, e)
 			}
 		}
@@ -551,6 +555,7 @@ func (k *knownSet) find(text string) []Finding {
 	var out []Finding
 	k.each(text, func(en *store.Entry, p knownPat, end int) {
 		f := Finding{Start: end - p.n, End: end, Type: en.Type, Rule: "known-value", prio: 95, Guess: en.Guess}
+		f.piece = inOpenAddress(en, text, f.Start, f.End)
 		switch p.kind {
 		case kindEncoded:
 			f.Rule = "known-value-encoded"
@@ -796,15 +801,27 @@ func (h KnownHit) Sent() string {
 	return "sent as its marker"
 }
 
-// KnownHits returns every known value in text, in any of its forms (D-79):
-// the gateway blocks requests that carry one (§3.3).
-func (e *Engine) KnownHits(text string) []KnownHit {
+// KnownHits returns every known value in text, in any of its forms (D-79).
+func (e *Engine) KnownHits(text string) []KnownHit { return e.knownHits(text, false) }
+
+// SentHits is KnownHits for what the sandbox says or writes: the gateway
+// blocks requests that carry one (§3.3). An address in a drawing or in an open
+// one is none (drawable, inOpenAddress), as the sandbox read it in a file. For
+// what goes to the sandbox it is KnownHits: that can have been put together to
+// look like these.
+func (e *Engine) SentHits(text string) []KnownHit { return e.knownHits(text, true) }
+
+func (e *Engine) knownHits(text string, sent bool) []KnownHit {
 	k := e.knownValues()
 	if k.empty() {
 		return k.largeHits(text, nil)
 	}
 	var out []KnownHit
+	d := drawings{text: text}
 	k.each(text, func(en *store.Entry, p knownPat, end int) {
+		if sent && (p.kind == kindRaw && drawable(en) && d.hold(end-p.n, end) || inOpenAddress(en, text, end-p.n, end)) {
+			return
+		}
 		out = append(out, KnownHit{Start: end - p.n, End: end, ID: en.ID, Type: en.Type})
 	})
 	// A value matches whole and in pieces: one hit per occurrence.
@@ -829,13 +846,22 @@ func (e *Engine) KnownHits(text string) []KnownHit {
 // its marker, and returns what it replaced. Markers already in text are
 // left alone: a marker never counts as the value it stands for. A part of a
 // large value is cut.
-func (e *Engine) MaskKnown(text string) (string, []KnownHit) { return e.maskKnown(text, true) }
+func (e *Engine) MaskKnown(text string) (string, []KnownHit) {
+	return e.maskKnown(text, e.KnownHits, true)
+}
 
-// MarkKnown is MaskKnown for text that goes to the real disk. A part of a
+// MaskSent is MaskKnown for what the sandbox says (SentHits).
+func (e *Engine) MaskSent(text string) (string, []KnownHit) {
+	return e.maskKnown(text, e.SentHits, true)
+}
+
+// MarkKnown is MaskSent for text that goes to the real disk. A part of a
 // large value stays as it is, and is returned: no marker gives it back.
-func (e *Engine) MarkKnown(text string) (string, []KnownHit) { return e.maskKnown(text, false) }
+func (e *Engine) MarkKnown(text string) (string, []KnownHit) {
+	return e.maskKnown(text, e.SentHits, false)
+}
 
-func (e *Engine) maskKnown(text string, cut bool) (string, []KnownHit) {
+func (e *Engine) maskKnown(text string, find func(string) []KnownHit, cut bool) (string, []KnownHit) {
 	if text == "" {
 		return text, nil
 	}
@@ -846,7 +872,7 @@ func (e *Engine) maskKnown(text string, cut bool) (string, []KnownHit) {
 			masked[i] = 0
 		}
 	}
-	hits := e.KnownHits(string(masked))
+	hits := find(string(masked))
 	if len(hits) == 0 {
 		return text, nil
 	}
@@ -884,6 +910,9 @@ type KnownScanner struct {
 	// that ended at the latest one, to be decided by the next (or by End).
 	last [8]byte
 	wait *store.Entry
+	// drawn is set for what the sandbox sends: an address in a drawing is
+	// none there (drawable).
+	drawn *drawnStream
 
 	large largeScan
 }
@@ -891,10 +920,18 @@ type KnownScanner struct {
 // NewKnownScanner returns a scanner over the values known now.
 func (e *Engine) NewKnownScanner() *KnownScanner { return &KnownScanner{k: e.knownValues()} }
 
+// NewSentScanner is NewKnownScanner for what the sandbox sends or writes
+// (SentHits).
+func (e *Engine) NewSentScanner() *KnownScanner {
+	return &KnownScanner{k: e.knownValues(), drawn: new(drawnStream)}
+}
+
 // ScanKnown returns the first known value in b, which is all there is to
 // scan: a file, a whole message.
-func (e *Engine) ScanKnown(b []byte) *KnownHit {
-	s := e.NewKnownScanner()
+func (e *Engine) ScanKnown(b []byte) *KnownHit { return e.NewKnownScanner().All(b) }
+
+// All returns the first known value in b, which is all there is to scan.
+func (s *KnownScanner) All(b []byte) *KnownHit {
 	if hit := s.Write(b); hit != nil {
 		return hit
 	}
@@ -923,10 +960,18 @@ func (s *KnownScanner) Write(p []byte) *KnownHit {
 			}
 			s.wait = nil
 		}
+		if s.drawn != nil {
+			if en := s.drawn.next(c); en != nil {
+				return hit(en)
+			}
+		}
 		for a, b := s.k.step(&s.at, c); len(a)+len(b) > 0; {
 			var en *store.Entry
 			var pat knownPat
 			if en, pat, a, b = s.k.first(a, b); !pat.token {
+				if s.drawn != nil && pat.kind == kindRaw && drawable(en) && s.drawn.hold(en) {
+					continue
+				}
 				return hit(en)
 			}
 			// The byte before the pattern, if the stream has one.
@@ -941,13 +986,17 @@ func (s *KnownScanner) Write(p []byte) *KnownHit {
 }
 
 // End says the stream is over: it returns the known value that ended it,
-// a token whose last byte was the stream's last. Every other value Write
-// has returned already.
+// a token whose last byte was the stream's last, or an address in what would
+// have been a drawing. Every other value Write has returned already.
 func (s *KnownScanner) End() *KnownHit {
-	if s.wait == nil {
+	en := s.wait
+	if en == nil && s.drawn != nil {
+		en = s.drawn.held
+	}
+	if en == nil {
 		return nil
 	}
-	return hit(s.wait)
+	return hit(en)
 }
 
 // Safe returns how many of the bytes scanned so far can be passed on: all

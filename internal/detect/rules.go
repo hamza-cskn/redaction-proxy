@@ -213,7 +213,7 @@ func builtinRules() []rule {
 		{name: "aws-hostname-ipv4", typ: marker.IP, prio: 40, keywords: []string{"ip-"}, group: 1, check: notFollowedByDigit,
 			re: re(`(?i)\bip-((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:-(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})`)},
 		{name: "ipv6", typ: marker.IP, prio: 41, keywords: []string{":"}, check: ipv6OK,
-			re: re(`(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%[0-9a-z]+)?(?:/\d{1,3})?`)},
+			re: re(`(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%[0-9a-z]+)?(?:/\d{1,3}\b)?`)},
 	}
 }
 

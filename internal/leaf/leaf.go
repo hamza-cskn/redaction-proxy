@@ -148,7 +148,7 @@ func (t *Translator) Clear(s string) {
 			masked[i] = 0
 		}
 	}
-	for _, h := range t.cfg.Engine.KnownHits(string(masked)) {
+	for _, h := range t.cfg.Engine.SentHits(string(masked)) {
 		t.InClear(h.ID, string(h.Type))
 	}
 }

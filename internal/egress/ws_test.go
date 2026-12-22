@@ -268,6 +268,21 @@ func TestWebSocketBinary(t *testing.T) {
 			t.Errorf("the upstream got the rest of the value: %q", m)
 		}
 	})
+	t.Run("an address's digits in a drawing are none", func(t *testing.T) {
+		w.store.Register("5.5.5.5", marker.IP, store.Origin{Source: store.SourceFile})
+		p, _, _ := w.wsDial("open.test", up, "/ws", nil)
+		for _, m := range []string{"\x00\xff<path d=\"M16 2c.6.2.7.5.5", ".5.5z\"/>"} {
+			p.send(wsBinary, m)
+			if up := <-got; up != m {
+				t.Errorf("the upstream got %q, want %q", up, m)
+			}
+		}
+		// What comes back is cut off: the upstream can have put it together.
+		p.read()
+		if op, m := p.read(); op != wsClose || strings.Contains(m, "5.5.5.5") {
+			t.Errorf("answer: %d %q", op, m)
+		}
+	})
 }
 
 const execPath = "/api/v1/namespaces/default/pods/web/exec?container=c&stdout=true&stderr=true"

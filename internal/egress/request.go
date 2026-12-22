@@ -133,7 +133,7 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	// What can't be rewritten (a binary body, a header name) is refused.
 	for _, p := range parts {
 		if h.e.cfg.Strict && p.esc != escNone {
-			s, hits := h.e.cfg.Engine.MaskKnown(p.text)
+			s, hits := h.e.cfg.Engine.MaskSent(p.text)
 			if len(hits) == 0 {
 				continue
 			}
@@ -223,7 +223,7 @@ func bodyEscaping(contentType string, body []byte) escaping {
 // checkReal blocks a known value in real form unless the rules allow it
 // there (§3.3, §9).
 func (h *handler) checkReal(p *part) *blocked {
-	for _, hit := range h.e.cfg.Engine.KnownHits(p.text) {
+	for _, hit := range h.e.cfg.Engine.SentHits(p.text) {
 		e, ok := h.e.cfg.Store.Facts(hit.ID)
 		if !ok {
 			continue

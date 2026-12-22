@@ -31,7 +31,7 @@ func (t *Translator) scanStream(st *Stream, chunk string) string {
 			masked[i] = 0
 		}
 	}
-	for _, h := range t.cfg.Engine.KnownHits(string(masked)) {
+	for _, h := range t.cfg.Engine.SentHits(string(masked)) {
 		if h.End > len(ctx) {
 			t.InClear(h.ID, string(h.Type))
 		}

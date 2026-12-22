@@ -74,7 +74,7 @@ func (h *handler) checkObject(text string) *blocked {
 			return &blocked{reason: "pushes containing markers are blocked: replace the marker with the real value in the sandbox, or remove it"}
 		}
 	}
-	for _, hit := range h.e.cfg.Engine.KnownHits(text) {
+	for _, hit := range h.e.cfg.Engine.SentHits(text) {
 		e, ok := h.e.cfg.Store.Facts(hit.ID)
 		if !ok {
 			continue

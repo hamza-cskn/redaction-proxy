@@ -383,7 +383,7 @@ func TestRemoteRunsNoConfiguredProgram(t *testing.T) {
 // programs that block 198.18.0.0/15 have it.
 func TestRemotePushStandinRefused(t *testing.T) {
 	jwt := testkit.JWT(`{"alg":"HS256","typ":"JWT"}`, `{"aud":"billing","exp":1900000000}`, testkit.Entropy(43, 8105))
-	for _, value := range []string{"10.4.7.2", "fd00:12::7", "db-1.corp.internal", jwt, ""} {
+	for _, value := range []string{"10.4.7.2", "fd00:12::7", "db-1.corp.internal", jwt, "", "1.3.6.1.10.4.7.9.443", `<path d="M10.4.7.9"/>`} {
 		o := newOrigin(t, httpsRemote, nil)
 		res, err := o.s.engine.Redact("seen at 10.4.7.9 "+value, detect.ProfileDefault, store.Origin{Source: store.SourceResponse, Ref: "api.test"})
 		if err != nil || testkit.Markers(res.Text) != 0 {

@@ -224,24 +224,59 @@ func TestCutFileProjectedAgain(t *testing.T) {
 	})
 }
 
-// jhipster_family_member_1.svg of jhipster/jhipster-sample-app: a known
-// address is taken out of a longer dotted number as well (D-79), but its
-// stand-in isn't taken for one there (standin.FindAll). So an edit of the
-// line, which in an SVG can be all of it, writes the stand-in's numbers to
-// the real file; or half of them, when the first makes a known address of
-// the numbers before it.
-func TestEditBesideAnAddressInALongerNumber(t *testing.T) {
-	path := `<path d="m2 .5 3.1.7.23.94.71.18 1 .2 1"/>` + "\n"
-	for name, hosts := range map[string]string{
-		"an address":             "the shop is at 23.94.71.18\n",
-		"and the numbers before": "the shop is at 23.94.71.18 and at 3.1.7.1\n",
+// An edit of a line writes back all of it as it was but for the edit, every
+// digit of it, whatever a known address stands beside. In
+// jhipster_family_member_1.svg of jhipster/jhipster-sample-app an address stood
+// inside longer dotted numbers. Its stand-in went there and was not found there
+// again (standin.FindAll), so the stand-in's numbers went to the real file; or
+// half of them, when the first made a known address of the numbers before it.
+func TestEditBesideAKnownAddress(t *testing.T) {
+	const v4, v6, net6 = "23.94.71.18", "2a01:4f8:9::5", "2a01:4f8:7::/48"
+	hosts := "the shop is at " + v4 + ", at " + v6 + " and at 3.1.7.1, others at " + net6 + "\n"
+	for _, c := range []struct {
+		name, line string
+		drawn      bool // in a drawing, where it is no address
+	}{
+		{"the path of an icon", `<path d="m2 .5 3.1.7.` + v4 + ` 1 .2 1"/>`, true},
+		{"the path of an icon, numbers behind it", `<path d="m` + v4 + `.3 1 .2 1"/>`, true},
+		{"the points of an icon", `<polyline points="` + v4 + ` 1 .2"/>`, true},
+		{"tcpdump, with its port", "<b>IP " + v4 + ".443 > 192.0.2.7.51234: Flags [S.]</b>", false},
+		{"netstat of macOS and the BSDs", "<b>tcp4       0      0  " + v4 + ".22         " + v4 + ".51234        ESTABLISHED</b>", false},
+		{"the index of a row in an SNMP MIB", "<b>iso.3.6.1.2.1.4.20.1.1." + v4 + " = IpAddress: " + v4 + "</b>", false},
+		{"the numbers before it are an address too", "<b>3.1.7." + v4 + "</b>", false},
+		{"digits on both sides", "<b>9" + v4 + "90</b>", false},
+		{"a digit before an IPv6 address", "<b>9" + v6 + "</b>", false},
+		{"IPv6 in tcpdump", "<b>IP6 " + v6 + ".443 > " + v6 + ".51234: Flags [.]</b>", false},
+		{"a port", "<b>http://" + v4 + ":8080/</b>", false},
+		{"a prefix length", "<b>" + v4 + "/32</b>", false},
+		{"a netmask", "<b>" + v4 + "/255.255.255.0</b>", false},
+		{"another address", "<b>" + v4 + "/" + v4 + ":9092</b>", false},
+		{"the end of a sentence", "<b>It is " + v4 + ". 5 of 7 know it.</b>", false},
+		{"letters and an underscore", "<b>x" + v4 + "y _" + v4 + "_</b>", false},
+		{"a host's name", "<b>app." + v4 + ".nip.io web1." + v4 + ".nip.io</b>", false},
+		{"an IPv6 address in brackets", "<b>http://[" + v6 + "]:8080/</b>", false},
+		{"an IPv6 address behind a word", "<b>v=spf1 ip6:" + v6 + " -all</b>", false},
+		{"an IPv6 address and letters", "<b>" + v6 + "xx" + v6 + "ff00f</b>", false},
+		{"the end of an IPv6 address, and a port", "<b>tcp ::ffff:" + v4 + ":8080</b>", false},
+		{"an IPv6 network", "<b>LinkLocal: '" + net6 + "', others: `" + net6 + "`.</b>", false}, // as ipv6.ts of faker-js/faker has one
 	} {
-		t.Run(name, func(t *testing.T) {
-			r := newRig(t, false, map[string]string{"hosts.txt": hosts, "icon.svg": path})
-			edit := strings.NewReplacer("/>", ` fill="red"/>`)
-			r.sandboxWrite("icon.svg", edit.Replace(r.readProj("icon.svg")))
-			got, want := r.readReal("icon.svg"), edit.Replace(path)
-			testkit.Check(t, testkit.Wrong, got == want, "the real file has %q, want %q", got, want)
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, false, map[string]string{"hosts.txt": hosts, "icon.svg": c.line + "\n"})
+			for range 2 {
+				seen, old := r.readProj("icon.svg"), r.readReal("icon.svg")
+				if shown := strings.Contains(seen, v4) || strings.Contains(seen, v6) || strings.Contains(seen, net6); shown != c.drawn {
+					t.Errorf("the sandbox sees %q", seen)
+				}
+				edit := strings.NewReplacer("/>", ` fill="red"/>`, "</b>", " <!-- 1.5 --></b>")
+				r.sandboxWrite("icon.svg", edit.Replace(seen))
+				if got, want := r.readReal("icon.svg"), edit.Replace(old); got != want {
+					t.Errorf("the real file has %q, want %q", got, want)
+				}
+				if es := r.bus.Recent(0); len(es) != 0 {
+					t.Errorf("events: %+v", es)
+				}
+				r.relaunch(nil)
+			}
 		})
 	}
 }

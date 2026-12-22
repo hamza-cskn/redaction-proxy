@@ -799,7 +799,7 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 		e.pKey = keyOf(pfi) // not retried until it changes again
 		return nil
 	case e.kind == kindBinary || !isText(p1):
-		if hit := p.cfg.Engine.ScanKnown(p1); hit != nil {
+		if hit := p.cfg.Engine.NewSentScanner().All(p1); hit != nil {
 			p.raise(alarm.Event{Severity: alarm.InClear(hit.Type), Kind: "known value written to a file", MarkerID: hit.ID, Type: string(hit.Type), Path: e.real,
 				Detail: "the write was not taken to the real disk"})
 			e.pKey = keyOf(pfi) // not retried until it changes again
@@ -1022,7 +1022,7 @@ func (p *Projector) rescrub(e *entry) {
 		return
 	}
 	for line, ids := range e.written {
-		for _, h := range p.cfg.Engine.KnownHits(line) {
+		for _, h := range p.cfg.Engine.SentHits(line) {
 			if !ids[h.ID] && (!h.Large || e.tell(h.ID)) {
 				p.raise(alarm.Event{Kind: "a value the sandbox wrote became known", MarkerID: h.ID, Type: string(h.Type), Path: e.real,
 					Detail: "redacted in the projection"})

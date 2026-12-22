@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,6 +135,129 @@ func TestMovedValueStaysHidden(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An address is none in a drawing, where the sandbox can write its stand-in
+// or its marker: from such a write on it is hidden in drawings too, however
+// the file says that it has one. The real file has the address. So it is with
+// a drawing that comes from git's output, where an address is always hidden.
+func TestAddressMovedIntoADrawing(t *testing.T) {
+	const v = "23.94.71.18"
+	for _, c := range []struct{ name, file, write, line string }{
+		{"a path", "a.svg", `<path d="M1 2.STANDIN.5z"/>`, `<path d="M1 2.` + v + `.5z"/>`},
+		{"a path, by the marker", "a.svg", `<path d="M1 2 MARKERz"/>`, `<path d="M1 2 ` + v + `z"/>`},
+		{"nothing but the address", "a.html", `<b d="MSTANDIN"></b>`, `<b d="M` + v + `"></b>`},
+		{"points", "a.html", `<polygon points="STANDIN 1,2"/>`, `<polygon points="` + v + ` 1,2"/>`},
+		{"beside the address in a text", "a.html", "<b>STANDIN</b>\n<path d=\"M1 STANDIN\"/>", `<path d="M1 ` + v + `"/>`},
+		{"JSON", "a.json", `{"a": "<path d=\"M1 STANDIN\"/>"}`, `{"a": "<path d=\"M1 ` + v + `\"/>"}`},
+		{"JSON, its quotes as other escapes", "a.json", `{"a": "<path d=\u0022M1 MARKER\u0022/>"}`, `{"a": "<path d=\u0022M1 ` + v + `\u0022/>"}`},
+		{"JSON in JSON", "a.json", `{"a": "{\"b\": \"\\u0064='M1 STANDIN'\"}"}`, `{"a": "{\"b\": \"\\u0064='M1 ` + v + `'\"}"}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			icon := `<path d="M3 4.` + v + `.5z"/>` + "\n"
+			r := newRig(t, false, map[string]string{"hosts.txt": "at " + v + "\n", "icon.svg": icon})
+			if got := r.readProj("icon.svg"); got != icon {
+				t.Fatalf("the icon, as the sandbox sees it: %q", got)
+			}
+			put := strings.NewReplacer("STANDIN", r.shownAs("hosts.txt"), "MARKER", r.entry(v).Marker())
+			r.sandboxWrite(c.file, put.Replace(c.write)+"\n")
+			if got := r.readReal(c.file); !strings.Contains(got, c.line) {
+				t.Fatalf("on the real disk: %q", got)
+			}
+			if es := r.bus.Recent(0); len(es) != 1 || es[0].Severity != alarm.Notice || es[0].MarkerID != r.entry(v).ID || es[0].Path != c.file {
+				t.Errorf("events: %+v", es)
+			}
+			for _, when := range []string{"in the same run", "in the next one", "in the one after"} {
+				r.sync()
+				if got := r.inClear(v, c.line); got != nil {
+					t.Errorf("%s the sandbox sees it: %q", when, got)
+				}
+				r.relaunch(nil)
+			}
+			r.sandboxWrite("icon.svg", strings.Replace(r.readProj("icon.svg"), "/>", " />", 1))
+			if got, want := r.readReal("icon.svg"), strings.Replace(icon, "/>", " />", 1); got != want {
+				t.Errorf("the icon on the real disk: %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Next to its other places an address stays as it is hidden: nothing changes
+// for the drawings of the project, and nobody is told.
+func TestAddressBesideADrawing(t *testing.T) {
+	const v = "23.94.71.18"
+	icon := `<path d="M3 4.` + v + `.5z"/>` + "\n"
+	r := newRig(t, false, map[string]string{"hosts.txt": "at " + v + "\n", "icon.svg": icon, "a.json": `{"a": "<path d=\"M1 2z\"/>"}`})
+	mk := r.shownAs("hosts.txt")
+	r.sandboxWrite("icon.svg", "<b>"+mk+".443</b>\n"+icon)
+	r.sandboxWrite("a.json", `{"a": "<path d=\"M1 2z\"/>", "b": "`+mk+`"}`)
+	for range 2 {
+		if got, want := r.readReal("icon.svg")+r.readReal("a.json"), "<b>"+v+".443</b>\n"+icon+`{"a": "<path d=\"M1 2z\"/>", "b": "`+v+`"}`; got != want {
+			t.Errorf("on the real disk: %q", got)
+		}
+		if got, want := r.readProj("icon.svg"), "<b>"+mk+".443</b>\n"+icon; got != want {
+			t.Errorf("the sandbox sees %q, want %q", got, want)
+		}
+		if es := r.bus.Recent(0); len(es) != 0 || r.entry(v).Everywhere != 0 {
+			t.Errorf("events: %+v; %+v", es, r.entry(v))
+		}
+		r.relaunch(nil)
+	}
+}
+
+// A line that the sandbox changes is looked at alone. Where the tag of points
+// began on a line before, they are not known for a drawing, and the user is told
+// of an address in clear. The real file has the numbers all the same.
+func TestPointsOnALineOfTheirOwn(t *testing.T) {
+	icon := "<polygon\n\tpoints=\"1 23.94.71.18\"\n/>\n"
+	r := newRig(t, false, map[string]string{"hosts.txt": "at 23.94.71.18\n", "icon.svg": icon})
+	if got := r.readProj("icon.svg"); got != icon {
+		t.Fatalf("the sandbox sees %q", got)
+	}
+	r.sandboxWrite("icon.svg", strings.Replace(icon, `"1 `, `"2 `, 1))
+	if got := r.readReal("icon.svg"); got != strings.Replace(icon, `"1 `, `"2 `, 1) {
+		t.Errorf("on the real disk: %q", got)
+	}
+	testkit.Check(t, testkit.FalsePositive, len(r.bus.Recent(0)) == 0, "events: %+v", r.bus.Recent(0))
+}
+
+// What the sandbox writes with a drawing in it goes to the real disk as it is,
+// whether an address with the same digits is known before or becomes known
+// after it.
+func TestDrawingTheSandboxWrites(t *testing.T) {
+	const v = "23.94.71.18"
+	r := newRig(t, false, map[string]string{"a.txt": "a\n"})
+	icon := `<path d="M3 4.` + v + `.5z"/>` + "\n"
+	r.sandboxWrite("before.svg", icon)
+	r.writeReal("hosts.txt", "at "+v+"\n")
+	r.sync()
+	r.entry(v)
+	r.sandboxWrite("after.svg", icon)
+	binary := "\x00\x01" + icon + "\xff"
+	r.sandboxWrite("app.wasm", binary)
+	if got := r.readReal("before.svg") + r.readReal("after.svg") + r.readReal("app.wasm"); got != icon+icon+binary {
+		t.Errorf("on the real disk: %q", got)
+	}
+	if got := r.readProj("before.svg") + r.readProj("after.svg"); got != icon+icon {
+		t.Errorf("the sandbox sees %q", got)
+	}
+	if es := r.bus.Recent(0); len(es) != 0 {
+		t.Errorf("events: %+v", es)
+	}
+	// Bytes that are no text are not looked at so closely (detect.ScanKnown):
+	// from the next run on the sandbox doesn't have the file.
+	r.relaunch(nil)
+	testkit.Check(t, testkit.FalsePositive, r.p.Withheld["app.wasm"] == "", "app.wasm: %s", r.p.Withheld["app.wasm"])
+}
+
+// Under a key that says version an address is shown (detect's versions), also
+// when it is the sandbox that wrote its stand-in there.
+func TestAddressMovedToAVersion(t *testing.T) {
+	r := newRig(t, false, map[string]string{"hosts.txt": "at 23.94.71.18\n"})
+	r.sandboxWrite("a.yml", "version: "+r.shownAs("hosts.txt")+"\n")
+	r.relaunch(nil)
+	got := r.readProj("a.yml")
+	testkit.Check(t, testkit.Leak, !strings.Contains(got, "23.94.71.18"), "%q", got)
 }
 
 // A rule finds the value where the sandbox put it: nothing changes for the
@@ -308,10 +432,10 @@ func TestAddressPutIntoAnOpenOne(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(r.real, "old-"+addr+".txt")); err != nil {
 				t.Errorf("a file with the address in its name: %v", err)
 			}
-			if c[1] == "" {
+			if c[1] == "" { // no size: a name has no slash
 				r.sandboxWrite("new-"+c[0]+mk+".txt", "x\n")
-				if _, err := os.Lstat(filepath.Join(r.real, "new-"+open+".txt")); err == nil {
-					t.Error("a file with the open address in its name is on the real disk")
+				if _, err := os.Lstat(filepath.Join(r.real, "new-"+open+".txt")); err != nil {
+					t.Errorf("a file with the open address in its name: %v", err)
 				}
 			}
 			r.sandboxWrite("a.txt", "x: "+c[0]+mk+c[1]+"\n")
@@ -322,9 +446,49 @@ func TestAddressPutIntoAnOpenOne(t *testing.T) {
 				if got := r.readProj("a.txt"); strings.Contains(got, addr) {
 					t.Errorf("the sandbox sees %q", got)
 				}
+				if in, _ := filepath.Glob(filepath.Join(r.proj, "*"+addr+"*")); len(in) > 0 {
+					t.Errorf("the sandbox sees the files %q", in)
+				}
 				r.relaunch(nil)
 			}
 		})
+	}
+}
+
+// An address is put back in a file's name, also inside a longer number and
+// where a name looks like a drawing, and is hidden there again.
+func TestAddressInFileName(t *testing.T) {
+	const v = "10.4.8.15"
+	r := newRig(t, false, map[string]string{"hosts/" + v + ".yml": "host: " + v + "\n"})
+	names := func(root string) []string {
+		fs, err := os.ReadDir(filepath.Join(root, "hosts"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, f := range fs {
+			out = append(out, f.Name())
+		}
+		return out
+	}
+	seen, mk := names(r.proj)[0], r.entry(v).Marker()
+	if seen == v+".yml" {
+		t.Fatalf("the sandbox sees %q", seen)
+	}
+	standin := strings.TrimSuffix(seen, ".yml")
+	for _, f := range []string{"old-" + seen, "3." + standin + ".443.log", mk + "2.yml", `d="M` + standin + `"`} {
+		r.sandboxWrite("hosts/"+f, "a\n")
+	}
+	if got, want := names(r.real), []string{v + ".yml", v + "2.yml", "3." + v + ".443.log", `d="M` + v + `"`, "old-" + v + ".yml"}; !slices.Equal(got, want) {
+		t.Errorf("on the real disk: %q, want %q", got, want)
+	}
+	for range 2 {
+		for _, n := range names(r.proj) {
+			if strings.Contains(n, v) {
+				t.Errorf("the sandbox sees the file %q", n)
+			}
+		}
+		r.relaunch(nil)
 	}
 }
 

@@ -241,7 +241,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 				b[i] = 0
 			}
 		}
-		if hits := eng.KnownHits(string(b)); len(hits) > 0 {
+		if hits := eng.SentHits(string(b)); len(hits) > 0 {
 			return hits[0].ID, string(hits[0].Type), true
 		}
 		return "", "", false

@@ -335,7 +335,8 @@ var (
 
 // wideNetworks calls add for each text in s that is written like a stand-in
 // from wide4 or wide6. A network that needed one is large enough to end in
-// ".0/16" or "::/32", which little else does.
+// ".0/16" or "::/32", which little else does. Of a longer dotted number it is
+// the last four groups.
 func wideNetworks(s string, add func(start, end int, alias string) bool) {
 	for _, c := range []struct{ tail, chars, first string }{
 		{".0/", "0123456789.", "2"},
@@ -348,8 +349,12 @@ func wideNetworks(s string, add func(start, end int, alias string) bool) {
 			}
 			at += i + len(c.tail)
 			start, end := at-1, at
-			for start > 0 && strings.IndexByte(c.chars, s[start-1]) >= 0 {
-				start--
+			for dots := 0; start > 0 && strings.IndexByte(c.chars, s[start-1]) >= 0; start-- {
+				if s[start-1] == '.' {
+					if dots++; dots == 4 {
+						break
+					}
+				}
 			}
 			for end < len(s) && s[end] >= '0' && s[end] <= '9' {
 				end++
@@ -379,36 +384,47 @@ func FindAll(st *store.Store, s string) []marker.Match {
 		return ok
 	}
 	digit := func(i int) bool { return i >= 0 && i < len(s) && s[i] >= '0' && s[i] <= '9' }
-	if strings.Contains(s, "198.19.") {
-		for _, m := range ipv4RE.FindAllStringIndex(s, -1) {
-			if digit(m[0]-1) || m[0] > 1 && s[m[0]-1] == '.' && digit(m[0]-2) {
-				continue // inside a longer dotted number
+	// each calls f for what looks like an address's stand-in, and goes on
+	// where f says.
+	each := func(re *regexp.Regexp, f func(start, end int) int) {
+		for at := 0; ; {
+			m := re.FindStringIndex(s[at:])
+			if m == nil {
+				return
 			}
-			end := m[1]
-			if i := strings.IndexByte(s[m[0]:end], '/'); i >= 0 {
-				if !digit(end) && add(m[0], end, s[m[0]:end]) {
-					continue
-				}
-				end = m[0] + i // a prefix length written after an address's stand-in
-			}
-			if !digit(end) && !(end < len(s) && s[end] == '.' && digit(end+1)) {
-				add(m[0], end, s[m[0]:end])
-			}
+			at = f(at+m[0], at+m[1])
 		}
 	}
+	if strings.Contains(s, "198.19.") {
+		// In a longer dotted number any four groups can be one: tcpdump
+		// writes a port behind a dot (198.19.0.5.443), and an SNMP table's
+		// index is numbers before an address.
+		each(ipv4RE, func(start, end int) int {
+			addr := start + strings.IndexByte(s[start:end]+"/", '/')
+			switch {
+			case digit(start - 1): // a part of a group: 1198.19.0.5
+			case addr < end && !digit(end) && add(start, end, s[start:end]):
+				return end
+			case !digit(addr) && add(start, addr, s[start:addr]):
+				return addr // a prefix length can follow it, or a slash and another one
+			}
+			return start + 1 // none, but its last groups may begin one
+		})
+	}
 	if strings.Contains(s, "2001:db8:") {
-		for _, m := range ipv6RE.FindAllStringIndex(s, -1) {
-			if m[0] > 0 && (s[m[0]-1] == ':' || strings.IndexByte("0123456789abcdefABCDEF", s[m[0]-1]) >= 0) {
-				continue
+		each(ipv6RE, func(start, end int) int {
+			if start > 0 && (s[start-1] == ':' || strings.IndexByte("0123456789abcdefABCDEF", s[start-1]) >= 0) {
+				return start + 1
 			}
 			// As written, then without a prefix length or a zone that
 			// isn't the stand-in's own.
-			for end := m[1]; end > m[0]; end = m[0] + strings.LastIndexAny(s[m[0]:end], "%/") {
-				if s[m[0]:end] != IPv6.String() && add(m[0], end, s[m[0]:end]) {
-					break
+			for to := end; to > start; to = start + strings.LastIndexAny(s[start:to], "%/") {
+				if s[start:to] != IPv6.String() && add(start, to, s[start:to]) {
+					return to
 				}
 			}
-		}
+			return end
+		})
 	}
 	wideNetworks(s, add)
 	if len(s) > len(HostSuffix) {

@@ -54,6 +54,9 @@ type Origin struct {
 	// secret: a key's name before it, a name that ends in .local. Code has
 	// such values too (Names).
 	Guess bool
+	// InFile says that the text is what a file holds, not its name or a
+	// program's output.
+	InFile bool
 }
 
 // Matching says how a value that MatchEverywhere was called for is matched.

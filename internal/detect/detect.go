@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,6 +56,7 @@ type Finding struct {
 	cut        bool // cut (cutOf), not stored
 	plain      bool // a plain word: registered Unmatched (plainWord)
 	weak       bool // on weak evidence, plain unless paranoid: a plain word in a secret file under a name that is no secret's, a word of the text's (rule.weak)
+	piece      bool // of an open address (inOpenAddress)
 	// Guess: only what stands around it, or its shape, says that it is a
 	// secret (guessed).
 	Guess bool
@@ -95,17 +97,20 @@ func New(st *store.Store, cfg Config) *Engine {
 // Scan returns the sensitive spans of text, merged so they don't overlap,
 // in order. Registered markers are never findings (D-80).
 func (e *Engine) Scan(text string, p Profile) []Finding {
-	return e.scanWith(text, p, nil)
+	return e.scanWith(text, p, false, nil)
 }
 
-// scanWith is Scan for the text of src, or with nil of no source file, with
-// extra findings besides the detectors' own.
-func (e *Engine) scanWith(text string, p Profile, src *source, extra ...Finding) []Finding {
+// scanWith is Scan for text that is inFile, what a file holds, of src, or with
+// nil of no source file, with extra findings besides the detectors' own.
+func (e *Engine) scanWith(text string, p Profile, inFile bool, src *source, extra ...Finding) []Finding {
 	if text == "" {
 		return nil
 	}
 	masked, exempt := e.maskRegistered(text)
 	fs := append(e.scan(masked, p, 0, src), extra...)
+	if inFile {
+		fs = slices.DeleteFunc(e.undrawn(text, fs), func(f Finding) bool { return f.piece })
+	}
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
 		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p)
@@ -187,8 +192,10 @@ func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) 
 
 // RedactFile is Redact for the content of the file name. In a source file
 // what a name or a shape alone makes a secret is one only outside of the
-// code: in a string, a comment or text (source).
+// code: in a string, a comment or text (source). An address in a drawing or in
+// an open one is none (drawable, inOpenAddress).
 func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (Result, error) {
+	o.InFile = true
 	var src *source
 	if p == ProfileDefault {
 		src = readSource(name, text)
@@ -233,7 +240,7 @@ func (e *Engine) redactOnce(text string, p Profile, o store.Origin, src *source)
 	if res, ok, err := e.redactJSONText(text, p, o); ok {
 		return res, err
 	}
-	return e.apply(text, e.scanWith(text, p, src), o)
+	return e.apply(text, e.scanWith(text, p, o.InFile, src), o)
 }
 
 // Hidden returns the parts of text, the content of the file name, that
@@ -521,7 +528,7 @@ func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule 
 		f := Finding{Start: 0, End: len(value), Type: t, Rule: rule, prio: 60}
 		for i := 0; ; i++ {
 			v := e.store.Version()
-			res, err := e.apply(value, e.scanWith(value, p, nil, f), o)
+			res, err := e.apply(value, e.scanWith(value, p, o.InFile, nil, f), o)
 			if err != nil || e.store.Version() == v || i == 2 {
 				return res, err
 			}
@@ -694,21 +701,14 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 	if len(fs) == 0 {
 		return Result{Text: text}, nil
 	}
-	var b strings.Builder
-	b.Grow(len(text))
-	spans := make([]Span, 0, len(fs))
-	last, personal := 0, 0
-	replace := func(f *Finding, by string) {
-		b.WriteString(text[last:f.Start])
-		spans = append(spans, Span{Start: b.Len(), End: b.Len() + len(by), Real: text[f.Start:f.End]})
-		b.WriteString(by)
-		last = f.End
-	}
+	by, mks := make([]string, len(fs)), make([]string, len(fs))
+	personal := 0
 	for i := range fs {
 		f := &fs[i]
 		if e.dry || f.cut || cut(f.Value) {
 			e.learnLarge(f.Value, f.Type, f.Rule, o)
-			replace(f, e.cutOf(f.Value))
+			mks[i] = e.cutOf(f.Value)
+			by[i] = mks[i]
 			continue
 		}
 		oo := o
@@ -722,10 +722,51 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 		if markerType(mk).Personal() {
 			personal++
 		}
-		replace(f, e.shown(mk, f.Value, o))
+		by[i], mks[i] = e.shown(mk, f.Value, o), mk
+	}
+	out, spans := replaced(text, fs, by)
+	for e.lost(out, spans, by, mks) {
+		out, spans = replaced(text, fs, by)
+	}
+	return Result{Text: out, Findings: fs, Personal: personal, Spans: spans}, nil
+}
+
+// replaced returns text with by[i] in the place of fs[i], and where they are.
+func replaced(text string, fs []Finding, by []string) (string, []Span) {
+	var b strings.Builder
+	b.Grow(len(text))
+	spans := make([]Span, 0, len(fs))
+	last := 0
+	for i := range fs {
+		f := &fs[i]
+		b.WriteString(text[last:f.Start])
+		spans = append(spans, Span{Start: b.Len(), End: b.Len() + len(by[i]), Real: text[f.Start:f.End]})
+		b.WriteString(by[i])
+		last = f.End
 	}
 	b.WriteString(text[last:])
-	return Result{Text: b.String(), Findings: fs, Personal: personal, Spans: spans}, nil
+	return b.String(), spans
+}
+
+// lost reports whether a stand-in in text is not found again where it is
+// (standin.FindAll), so that it could not be taken back, and gives its value the
+// marker, which is found anywhere. An address's is none with a digit beside it
+// (1198.19.0.5), nor behind what may be a group of an IPv6 address
+// (ip6:2001:db8:...).
+func (e *Engine) lost(text string, spans []Span, by, mks []string) bool {
+	if slices.Equal(by, mks) {
+		return false
+	}
+	found, lost := standin.FindAll(e.store, text), false
+	for i, sp := range spans {
+		for len(found) > 0 && found[0].Start < sp.Start {
+			found = found[1:]
+		}
+		if by[i] != mks[i] && (len(found) == 0 || found[0].Start != sp.Start || found[0].End != sp.End) {
+			by[i], lost = mks[i], true
+		}
+	}
+	return lost
 }
 
 // maskRegistered replaces registered markers, their stand-ins, base64

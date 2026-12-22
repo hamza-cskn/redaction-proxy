@@ -282,7 +282,7 @@ func (s *wsSession) outward(r *wsReader) bool {
 			s.toUp(wsClose, p[:min(len(p), 125)])
 			return true
 		case wsText:
-			text, hits := e.cfg.Engine.MaskKnown(string(p))
+			text, hits := e.cfg.Engine.MaskSent(string(p))
 			for i := range hits {
 				s.h.knownOut(&hits[i], hits[i].Sent())
 			}
@@ -300,7 +300,7 @@ func (s *wsSession) outward(r *wsReader) bool {
 			}
 			sc := s.ins[ch]
 			if sc == nil {
-				sc = e.cfg.Engine.NewKnownScanner()
+				sc = e.cfg.Engine.NewSentScanner()
 				s.ins[ch] = sc
 			}
 			if hit := sc.Write(data); hit != nil {

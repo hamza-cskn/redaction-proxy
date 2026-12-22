@@ -261,3 +261,20 @@ func TestProjectionForcedAddOfIgnoredSecret(t *testing.T) {
 		t.Fatalf("staged: %q", got)
 	}
 }
+
+// A format puts what the sandbox likes around a value. An address is hidden in
+// what git prints then, also as a piece of an open one (the multicast
+// 234.120.5.6) and where it would be a number of a drawing, which it is in a
+// file.
+func TestFormatAroundAnAddress(t *testing.T) {
+	const addr = "34.120.5.6"
+	p := newProjected(t, map[string]string{"hosts.txt": "db " + addr + "\n"}, func(p *projected) {
+		p.host("commit", "-q", "--allow-empty", "-m", addr, "-m", "is the new database")
+	})
+	for _, format := range []string{"%s %b", "2%s %b", "23%s %b", "%s/2 %b", "d=\"M%s\" %b", "<polygon points=\"1 %s\"/> %b"} {
+		out := p.git("log", "-1", "--format="+format).Stdout
+		if strings.Contains(out, addr) || !strings.Contains(out, "is the new database") {
+			t.Errorf("--format=%s prints %q", format, out)
+		}
+	}
+}

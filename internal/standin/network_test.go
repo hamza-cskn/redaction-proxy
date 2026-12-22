@@ -200,7 +200,8 @@ func TestNoStandinLikeAnExample(t *testing.T) {
 	}
 }
 
-// A network's stand-in is found as it was made and nowhere else.
+// A network's stand-in is found as it was made, at the end of a longer dotted
+// number too, as an address's is, and nowhere else.
 func TestFindNetworks(t *testing.T) {
 	st := open(t, filepath.Join(t.TempDir(), "s"))
 	id4, a4 := register(t, st, "10.4.0.0/16", marker.IP)
@@ -212,8 +213,10 @@ func TestFindNetworks(t *testing.T) {
 		"net=" + a4 + "," + a6:          id4 + " " + id6,
 		"[" + a6 + "]":                  id6,
 		"http://" + a4 + "/x":           id4,
-		"1." + a4:                       "", // a longer dotted number
+		"1." + a4:                       id4, // a longer dotted number
+		"3.6.1." + a4 + ".5":            id4,
 		"1" + a4:                        "",
+		"3.1" + a4:                      "",
 		a4 + "0":                        "", // another prefix length
 		a6 + "0":                        "",
 		"a" + a6:                        "",

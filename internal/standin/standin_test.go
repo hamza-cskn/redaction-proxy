@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,6 +76,59 @@ func TestAddressParses(t *testing.T) {
 		a, _ := st.Alias(markerID(t, st, v))
 		if p := netip.MustParsePrefix(a); p.Masked() != p {
 			t.Errorf("%s: stand-in %q is no network", v, a)
+		}
+	}
+}
+
+// Every address's stand-in is found again, with what may stand behind it: one
+// of an IPv6 network ends in "::", as link-local fe80::/64 does in ipv6.ts of
+// faker-js/faker.
+func TestAddressIsFoundAgain(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "s"))
+	for _, v := range []string{"10.1.2.3", "10.4.8.0/24", "10.4.0.0/16", "2a01:4f8:9::5", "fe80::/64", "fd00:1:2::/48", "2a01:4f8::/32", "2a01:4f9::/32", "fe80::/10",
+		"2a01:4f8:9::", "fe80::1%eth0", "fe80::1%eth0/64"} {
+		id, a := register(t, st, v, marker.IP)
+		for _, after := range []string{"", " x", "`.", "'", ": unreachable", ":\n", "::", ")", "]:80", "."} {
+			ms := FindAll(st, "to "+a+after)
+			if len(ms) != 1 || ms[0].ID != id || ms[0].Start != 3 || ms[0].End != 3+len(a) {
+				t.Errorf("%s: its stand-in is found as %+v in %q", v, ms, "to "+a+after)
+			}
+		}
+		if ms := FindAll(st, a+":5 "+a+":beef"); strings.Contains(v, ":") && !strings.ContainsAny(v, "%/") && len(ms) != 0 {
+			t.Errorf("%s: its stand-in is found as %+v in longer addresses", v, ms)
+		}
+	}
+	// Behind a slash stands another one, not its prefix length.
+	id, a := register(t, st, "10.1.2.3", marker.IP)
+	id6, a6 := register(t, st, "2a01:4f8:9::5", marker.IP)
+	for text, ids := range map[string][]string{
+		a + "/" + a: {id, id}, a + "/" + a6: {id, id6}, a6 + "/" + a6: {id6, id6}, a6 + "/64/" + a: {id6, id}, "ip6:" + a6 + "/" + a6: {id6},
+	} {
+		var found []string
+		for _, m := range FindAll(st, text) {
+			found = append(found, m.ID)
+		}
+		if !slices.Equal(found, ids) {
+			t.Errorf("%q: found %q, want %q", text, found, ids)
+		}
+	}
+	// In a longer number any four of its groups can be one, never a part of
+	// a group. The last groups of a number that is none may begin one.
+	id2, idn := markerID(t, st, "10.9.9.2"), markerID(t, st, "10.9.9.0/24")
+	st.SetAlias(id2, "198.19.0.7")
+	st.SetAlias(idn, "198.19.9.0/24")
+	for text, ids := range map[string][]string{
+		a + ".443 > 192.0.2.7.51234": {id}, "3.6.1.20.1.1." + a: {id}, "0." + a + ".0": {id}, a + "." + a: {id, id}, "3." + a + "/24.7": {id},
+		"web1." + a + ".nip.io": {id}, "3." + a + "/" + a + ".5": {id, id}, "3.198.19.9.0/24": {idn}, "3.198.19.9.0": nil,
+		"1" + a: nil, a + "1": nil, "3.1" + a + ".2": nil, "3." + a + "1.2": nil,
+		"198.19.198.19.0.7": {id2}, "198.19.0.198.19.0.7": {id2}, "198.19.0.7.198.19.0.7": {id2, id2}, "198.198.19.0.7": {id2}, "198.19.198.19.198.19.0.8": nil,
+	} {
+		var found []string
+		for _, m := range FindAll(st, text) {
+			found = append(found, m.ID)
+		}
+		if !slices.Equal(found, ids) {
+			t.Errorf("%q: found %q, want %q", text, found, ids)
 		}
 	}
 }
@@ -380,7 +434,7 @@ func TestFindAll(t *testing.T) {
 	}
 	st = open(t, path)
 	text := "server: https://" + ip + ":6443 allow " + cidr + " and [" + v6 + "]:53, " + ip + "/16 jdbc://" + strings.ToUpper(host) +
-		"/x Bearer " + jwt + " " + mk + " 198.19.0.1 " + ip + "9 1." + ip + " " + ip + ".7 h0000000000000000" + HostSuffix +
+		"/x Bearer " + jwt + " " + mk + " 198.19.0.1 " + ip + "9 1" + ip + " h0000000000000000" + HostSuffix +
 		" <mailto:" + address + "?subject=Hi> ssh " + address + ":/srv o'" + address + " " + strings.Replace(address, "@", "+tag@", 1) + " e000000000000@" + EmailDomain
 	var got []string
 	for _, m := range FindAll(st, text) {

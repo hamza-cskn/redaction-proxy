@@ -926,3 +926,28 @@ func TestKnownValueOfALowEntropyTypeIsANotice(t *testing.T) {
 		t.Errorf("severities: %v", sev)
 	}
 }
+
+// A file shows the numbers of a drawing as they are, also when an address of
+// the project's has the same digits (detect's drawable): the model reads what is
+// in the file, and no one is told. In an answer, which the vendor wrote, it is
+// an address.
+func TestAddressInADrawingGoesAsItIs(t *testing.T) {
+	r := newRig(t)
+	r.st.Register("5.5.5.5", marker.IP, store.Origin{Source: store.SourceFile, Ref: "hosts.txt"})
+	body := `{"x":"1\t<path\n\t\td=\"M16 2c.6.2.7.5.5.5.5z\"/>"}`
+	r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), body)
+	if got := r.up.body[0]; got != body || len(r.bus.Recent(0)) != 0 {
+		t.Errorf("the vendor got %s; %+v", got, r.bus.Recent(0))
+	}
+	r.respond = func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, body)
+	}
+	resp := r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{"x":"tcp4 0 0 5.5.5.5.22 *.*"}`)
+	if got := r.up.body[1]; strings.Contains(got, "5.5.5.5") || len(r.bus.Recent(0)) != 1 {
+		t.Errorf("the vendor got %s; %+v", got, r.bus.Recent(0))
+	}
+	if got, _ := io.ReadAll(resp.Body); strings.Contains(string(got), "5.5.5.5") || !strings.Contains(string(got), "__redacted_ip_") {
+		t.Errorf("the error answer: %s", got)
+	}
+}

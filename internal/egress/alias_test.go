@@ -83,6 +83,33 @@ func TestStandinAddressTarget(t *testing.T) {
 	}
 }
 
+// Programs write more around an address than a space: a port or an index with
+// nothing but a dot between them (tcpdump, an SNMP table), a drawing. Its
+// stand-in is told there too: upstream gets the address, and what it answers
+// has the stand-in where the sandbox wrote it, never the address.
+func TestStandinAddressInText(t *testing.T) {
+	w := newWorld(t, allowAll, nil)
+	const real = "23.94.71.18"
+	addr := w.alias(real, marker.IP)
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", r.Header.Get("Content-Type"))
+		io.Copy(rw, r.Body)
+	})
+	for typ, text := range map[string]string{
+		"text/plain":       "IP " + addr + ".443 > 192.0.2.7.51234: Flags [S.]\n",
+		"application/json": `{"index":"1.3.6.1.2.1.4.20.1.1.` + addr + `","icon":"<path d=\"M` + addr + `\"/>"}`,
+		"image/svg+xml":    `<path d="M1 2.` + addr + `.5z"/>`,
+	} {
+		resp, body, err := w.do("POST", endpoint("https", "api.test", up, "/"), map[string]string{"Content-Type": typ}, text)
+		if err != nil || resp.StatusCode != 200 || body != text {
+			t.Errorf("%s: the answer has %q, want %q (%v, %v)", typ, body, text, resp, err)
+		}
+		if _, got := up.last(t); got != strings.ReplaceAll(text, addr, real) {
+			t.Errorf("%s: upstream got %q", typ, got)
+		}
+	}
+}
+
 // A JWT from a response reaches the sandbox as a stand-in that decodes:
 // header, the claims a program reads, the personal one redacted. Sent
 // back, in a header or a body, the real JWT goes upstream.

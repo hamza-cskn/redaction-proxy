@@ -738,7 +738,7 @@ for a secret, an image in a mail, is hidden where the same lines stand, a
 diff say, and is no known value otherwise.
 
 **Which values are in the dictionary.** A value a detector found once is
-matched from then on wherever it occurs, with six exceptions that keep
+matched from then on wherever it occurs, with seven exceptions that keep
 your own text from turning into markers:
 
 - **A plain word after a password-like name is hidden there only.** A
@@ -816,9 +816,26 @@ your own text from turning into markers:
   was found in: it is a port, a year, a size. Under four characters
   nothing is matched.
 - **An address is not matched as a piece of an open one**: `128.0.0.0` in
-  `128.0.0.0/1`, or `24.0.0.2` in the multicast address `224.0.0.2`. Where the
-  sandbox wrote the digit or the size next to a marker, the address is hidden
-  there too, and everywhere from then on.
+  `128.0.0.0/1`, or `24.0.0.2` in the multicast address `224.0.0.2`. So it is
+  in your project's files and in what the sandbox sends. In git's output, in an
+  answer from outside and in a file's name the address is hidden there too: the
+  sandbox could have the rest put next to it (`git log --format=2%s`). Where it
+  wrote the digit or the size next to a marker itself, the address is hidden
+  everywhere from then on.
+- **In a drawing an IP address is a few numbers.** The path of an SVG icon
+  can write its numbers with nothing but their points between them
+  (`c0 .275.225.5.5.5h30`), and four of these may have the digits of an
+  address in another file. In your project's files such a drawing stays as
+  it is: a `d="M…"`, or the `points="…"` of a `<polygon>` or a
+  `<polyline>`, whole and on one line, with nothing in it but numbers and
+  the letters of a path, be it in an SVG, a page, JSX or a string that holds
+  one of these. The sandbox may write and send it, with no alarm. In git's
+  output and in an answer from outside an address is hidden there too: the
+  sandbox could have it put between the quotes
+  (`git log --format='d="M%an"'`). One that you declared is hidden in a
+  file's drawing as well. But for this and an open address, an address is
+  matched whatever stands next to it, in a longer number too: `tcpdump`
+  writes a port behind a dot (`10.0.0.5.443`).
 
 A secret of 24 bytes or more is matched in pieces of 16 bytes too, so what
 is left of one that was cut (a log, `head -c`) is hidden as well. A piece
@@ -841,7 +858,8 @@ on, in later sessions too, it is matched everywhere as a whole word, and
 between letters as well once its marker was put there. The console says so
 in a notice. For a test's password `test` or a name in your code
 (`time.Local`) this is a nuisance: the word is a marker in every file until
-you type `fp N`. Two things stay open. A value of one to three characters
+you type `fp N`. An address put into a drawing is hidden in every drawing
+from then on. Two things stay open. A value of one to three characters
 is not matched even then. And git can bring a plain word into a source file
 with no marker written, by a revert or a merge after a rename.
 
@@ -1124,7 +1142,10 @@ and two fake services; the unit tests cover the same rules in isolation.
   sandbox reads; the real key is back in the files that held it when the
   sandbox writes them, and in a request the stand-in goes where the key's
   marker would. An IPv6 stand-in parses but can't be connected to (the sandbox
-  drops IPv6). Loopback and unspecified addresses (`127.0.0.0/8`, `::1`,
+  drops IPv6). Where an address's stand-in would not be told from what is
+  around it (a digit next to it, `ip6:` before an IPv6 address, a port
+  behind one without brackets), its marker stands. Loopback and unspecified
+  addresses (`127.0.0.0/8`, `::1`,
   `0.0.0.0`, `::`), `localhost` and Docker's default bridge gateway
   (`172.17.0.1`) are no secrets: they are left as they are, also in a store
   that already holds one. Nor are the addresses everyone knows: the public

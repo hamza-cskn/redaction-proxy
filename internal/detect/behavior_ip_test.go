@@ -340,6 +340,10 @@ func TestBehaviorIPv6(t *testing.T) {
 		{name: "unbracketed port is swallowed", text: "2a01:4f8::1:8080", want: []string{"ip=2a01:4f8::1:8080"},
 			note: "accepted: without brackets the port is a valid last group"},
 		{name: "nine groups", text: "1:2:3:4:5:6:7:8:9", want: ipNone},
+		{name: "behind a word and a colon", text: "v=spf1 ip6:2a01:4f8::/32 -all", hide: []string{"2a01:4f8"}, gap: testkit.Leak,
+			note: "catchable: the word before the colon is no group; an address known from elsewhere is found"},
+		{name: "a colon behind it", text: "From 2a01:4f8::1: icmp_seq=1 Destination unreachable", hide: []string{"2a01:4f8"}, gap: testkit.Leak,
+			note: "catchable: what follows the colon is no group; an address known from elsewhere is found"},
 		{name: "not hex", text: "2a01:4f8::g", want: ipNone},
 		// Short forms are valid addresses, but in practice they are code.
 		{name: "short form 1::2", text: "1::2", want: ipNone, note: "accepted: Python slices look the same"},
@@ -391,8 +395,8 @@ func TestBehaviorIPKnownValues(t *testing.T) {
 	ipSeq(t, "address seen first", nil, []ipCase{
 		{name: "first sight", text: "10.0.0.5", want: []string{"ip=10.0.0.5"}},
 		{name: "same marker again", text: "ping 10.0.0.5", want: []string{"ip=10.0.0.5"}},
-		{name: "inside a five-part number", text: "110.0.0.5.2", want: ipNone, gap: testkit.Wrong,
-			note: "a fresh engine keeps this; the known address is cut out of the middle"},
+		{name: "inside a five-part number", text: "110.0.0.5.2", want: ipNone, gap: testkit.FalsePositive,
+			note: "a fresh engine keeps this; the known address is cut out of the middle, the safe side, and is put back there (address_test.go)"},
 		{name: "after the version prefix", text: "v10.0.0.5", want: ipNone, gap: testkit.FalsePositive,
 			note: "debatable: a fresh engine keeps it as a version; hiding a known address everywhere is the safe side"},
 		{name: "dashed form of a known address", text: "10-0-0-5.nip.io", hide: []string{"10-0-0-5"}, gap: testkit.Leak,
@@ -401,8 +405,9 @@ func TestBehaviorIPKnownValues(t *testing.T) {
 	})
 	ipSeq(t, "address inside a longer number", nil, []ipCase{
 		{name: "first sight", text: "192.168.1.10", want: []string{"ip=192.168.1.10"}},
-		{name: "digits on both sides", text: "2192.168.1.100", want: ipNone, gap: testkit.Wrong,
-			note: "the output is 2<ip>0: not an address, and the known one is cut out of a number"},
-		{name: "five-part build number", text: "build 192.168.1.10.7", want: ipNone, gap: testkit.Wrong, note: "debatable: safe side"},
+		{name: "digits on both sides", text: "2192.168.1.100", want: ipNone, gap: testkit.FalsePositive,
+			note: "the output is 2<ip>0: not an address, and the known one is cut out of a number, the safe side"},
+		{name: "a number behind it", text: "build 192.168.1.10.7", want: []string{"ip=192.168.1.10"},
+			note: "a build number to a fresh engine; tcpdump writes an address and its port so"},
 	})
 }

@@ -227,7 +227,9 @@ func matchIPv4(text string, m []int) (int, int, marker.Type, bool) {
 		for j < len(text) && j < e+3 && isDigit(text[j]) {
 			j++
 		}
-		if j > e+1 && (j >= len(text) || !isDigit(text[j])) {
+		// The start of another address is no prefix length: Java writes a
+		// host without a name as 10.4.8.15/10.4.8.15:9092.
+		if j > e+1 && !isDigit(byteAt(text, j)) && !(byteAt(text, j) == '.' && isDigit(byteAt(text, j+1))) {
 			if n, _ := strconv.Atoi(text[e+1 : j]); n <= 32 {
 				e = j
 			}

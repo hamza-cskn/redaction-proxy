@@ -113,24 +113,31 @@ func TestKnownPieceOfAnOpenAddress(t *testing.T) {
 		"::ffff:10.0.0.5":                               false,
 		"10.0.0.55":                                     false,
 	} {
-		red, err := e.Redact(text, ProfileDefault, o)
+		red, err := e.RedactFile("client.ovpn", text, ProfileDefault, o)
 		if err != nil {
 			t.Fatal(err)
 		}
-		masked, _ := e.MaskKnown(text)
-		if (red.Text == text) != open || (masked == text) != open {
-			t.Errorf("%q: the sandbox gets %q and %q, open: %v", text, red.Text, masked, open)
+		sent, _ := e.MaskSent(text)
+		if (red.Text == text) != open || (sent == text) != open {
+			t.Errorf("%q: the sandbox reads %q in a file and sends %q, open: %v", text, red.Text, sent, open)
+		}
+		// What is no file can have been put together so.
+		if red, err = e.Redact(text, ProfileDefault, o); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := e.MaskKnown(text); red.Text == text || got == text {
+			t.Errorf("%q: git prints %q, a response has %q", text, red.Text, got)
 		}
 	}
 	// An IPv4 address at the end of an IPv6 one is a whole one, not a piece.
-	if got, _ := e.MaskKnown("2001:db8::10.0.0.5"); strings.Contains(got, "10.0.0.5") {
+	if got, _ := e.MaskSent("2001:db8::10.0.0.5"); strings.Contains(got, "10.0.0.5") {
 		t.Errorf("a known address is in clear: %q", got)
 	}
 	// One the user declared is hidden wherever its bytes occur.
 	if _, err := e.store.Register("24.0.0.2", marker.Declared, store.Origin{Source: store.SourceUser}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := e.MaskKnown("multicast 224.0.0.2"); strings.Contains(got, "24.0.0.2") {
+	if got, _ := e.MaskSent("multicast 224.0.0.2"); strings.Contains(got, "24.0.0.2") {
 		t.Errorf("a declared address is in clear: %q", got)
 	}
 }

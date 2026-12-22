@@ -15,8 +15,12 @@ import (
 )
 
 func strictWorld(t *testing.T, policy gateway.PolicyConfig) (*world, *alarm.Bus) {
+	return alarmWorld(t, policy, true)
+}
+
+func alarmWorld(t *testing.T, policy gateway.PolicyConfig, strict bool) (*world, *alarm.Bus) {
 	bus := alarm.New(alarm.Config{FreezeAfter: 100, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	return newWorld(t, policy, func(c *Config) { c.Strict, c.Alarms = true, bus }), bus
+	return newWorld(t, policy, func(c *Config) { c.Strict, c.Alarms = strict, bus }), bus
 }
 
 func alarms(b *alarm.Bus, sev alarm.Severity) int {
@@ -148,6 +152,59 @@ func TestStrictClearValueAlarms(t *testing.T) {
 	}
 	if up.count() != 0 {
 		t.Fatalf("%d requests reached the service", up.count())
+	}
+}
+
+// A file shows the numbers of a drawing as they are, also when an address of
+// the project's has the same digits (detect's drawable). The sandbox can send
+// the icon on, and no one is told of it. Beside a drawing the address is one.
+func TestIconInARequest(t *testing.T) {
+	icon := `<path d="M16 2c.6.2.7.5.5.5.5z"/>`
+	for name, strict := range map[string]bool{"strict": true, "not strict": false} {
+		w, bus := alarmWorld(t, allowAll, strict)
+		w.store.Register("5.5.5.5", marker.IP, store.Origin{Source: store.SourceFile, Ref: "hosts.txt"})
+		up := w.serve(true, jsonHandler(`{}`))
+		for typ, text := range map[string]string{
+			"image/svg+xml":    icon,
+			"application/json": `{"icon":"` + strings.ReplaceAll(icon, `"`, `\"`) + `"}`,
+		} {
+			resp, _, err := w.do("POST", endpoint("https", "api.test", up, "/"), map[string]string{"Content-Type": typ}, text)
+			if err != nil || resp.StatusCode != 200 {
+				t.Errorf("%s, %s: %v %v", name, typ, resp, err)
+			} else if _, got := up.last(t); got != text {
+				t.Errorf("%s, %s: upstream got %q", name, typ, got)
+			}
+		}
+		if es := bus.Recent(0); len(es) != 0 {
+			t.Errorf("%s: %+v", name, es)
+		}
+		n := up.count()
+		resp, _, err := w.do("POST", endpoint("https", "api.test", up, "/"), map[string]string{"Content-Type": "text/plain"}, icon+"\nIP 5.5.5.5.443 > 192.0.2.7.51234: Flags [S.]\n")
+		if err != nil || resp.StatusCode != http.StatusForbidden || up.count() != n {
+			t.Errorf("%s: an address in clear: %v %v", name, resp, err)
+		}
+	}
+}
+
+// So it is with what is pushed. An address's stand-in is found in it next to a
+// port as well, and in a drawing.
+func TestIconInAPush(t *testing.T) {
+	w := newWorld(t, allowAll, nil)
+	const real = "5.5.5.5"
+	addr := w.alias(real, marker.IP)
+	e := New(w.limited)
+	h := &handler{e: e, rules: e.rules(), d: gateway.Destination{Host: "git.test"}}
+	for text, refused := range map[string]bool{
+		`<path d="M16 2c.6.2.7.` + real + `z"/>`:   false,
+		`<path d="M16 2c.6.2.7.` + addr + `z"/>`:   true,
+		"IP " + real + ".443 > 192.0.2.7.51234":    true,
+		"IP " + addr + ".443 > 192.0.2.7.51234":    true,
+		"iso.3.6.1.2.1.4.20.1.1." + addr + " = 1":  true,
+		"-<path d=\"M1 2z\"/>\n+at " + real + "\n": true,
+	} {
+		if blk := h.checkObject(text); (blk != nil) != refused {
+			t.Errorf("%q: refused %v, want %v", text, blk != nil, refused)
+		}
 	}
 }
 
