@@ -102,11 +102,11 @@ type Projector struct {
 	// byGit is what git did for the sandbox, until a pass has taken it over
 	// (WhileGit).
 	byGit *gitsWork
-	// own are the proxy's own directories in the workspace (workspaceSet).
-	own []string
 	// kept are the directories of the projection that outlived the last
 	// launch, until the sandbox starts (keptDirs).
 	kept []string
+	// own are the proxy's own directories in the workspace (workspaceSet).
+	own []string
 	// Withheld lists the real paths that were not projected and why.
 	Withheld map[string]string
 }
