@@ -52,6 +52,8 @@ func TestLineIsReadWithItsFile(t *testing.T) {
 		"secret.yaml":     {"apiVersion: v1\nkind: Secret\ndata:\n  tls.key: |\n" + wrapped(b64(key), "    ") + "  mode: YWJj\n", ProfileDefault, strings.Count(wrapped(b64(key), ""), "\n")},
 		"deploy.yaml":     {far("# more") + "env:\n  - name: DB_PASSWORD\n    value: " + v(6) + "\n  - name: MODE\n    value: fast\n", ProfileDefault, 1},
 		"conf.json":       {"{\n" + far(`  "note": "it is so",`) + "  \"smtp\": {\n    \"password\":\n      \"" + v(8) + "\",\n    \"port\": 25\n  }\n}\n", ProfileDefault, 1},
+		"bom.json":        {"\ufeff{\"smtp\": {\"password\": \"" + v(14) + "\"}, \"port\": 25}\n", ProfileDefault, 1},
+		"bom-lines.json":  {"\ufeff{\n" + far(`  "note": "it is so",`) + "  \"password\": \"" + v(15) + "\"\n}\n", ProfileDefault, 1},
 		"use.ipynb":       {"{\"cells\": [{\"source\": [\n" + far(`  "a = 1\n",`) + "  \"password = '" + v(9) + "'\\n\"\n]}]}\n", ProfileDefault, 1},
 		"dos.ts":          {strings.ReplaceAll(far("// one")+"const password: string = \""+v(10)+"\";\nlet a = 1;\n", "\n", "\r\n"), ProfileDefault, 1},
 		".env":            {far("MODE=fast") + "AUTH_ADMIN=" + testkit.Word(9411) + "\nPORT=25\n", ProfileSecretHeavy, 1},

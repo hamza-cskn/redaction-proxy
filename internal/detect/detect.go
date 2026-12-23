@@ -371,7 +371,9 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown []
 	if document, ok := strings.CutPrefix(text, byteOrderMark); ok {
 		shown = slices.Clone(shown)
 		for i := range shown {
-			shown[i][0], shown[i][1] = shown[i][0]-len(byteOrderMark), shown[i][1]-len(byteOrderMark)
+			for end := range shown[i] { // the first line begins with the mark
+				shown[i][end] = max(0, shown[i][end]-len(byteOrderMark))
+			}
 		}
 		res, _, err := e.redactJSONText(document, p, o, shown)
 		res.Text = byteOrderMark + res.Text

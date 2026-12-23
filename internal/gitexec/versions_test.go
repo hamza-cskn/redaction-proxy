@@ -239,6 +239,28 @@ func TestTurkishTextInHistory(t *testing.T) {
 	}
 }
 
+// Programs on Windows begin a JSON file with a byte order mark, as Visual Studio does
+// an appsettings.json. Git's output had none of its lines: the reader failed at the
+// mark.
+func TestJSONWithAByteOrderMark(t *testing.T) {
+	random := testkit.Entropy(24, 9380)
+	for name, text := range map[string]string{
+		"in lines":    "\ufeff{\n  \"Db\": {\n    \"Password\": \"V\"\n  },\n  \"Port\": 5432\n}\n",
+		"in one line": "\ufeff{\"Db\": {\"Password\": \"V\"}, \"Port\": 5432}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := oldVersion(t, "appsettings.json", strings.Replace(text, "V", random, 1), map[string]string{"a.txt": "a\n"})
+			for _, args := range []string{"log -p", "show HEAD~1", "show HEAD~1:appsettings.json", "diff HEAD~1 HEAD", "blame HEAD~1 -- appsettings.json"} {
+				p = p.first()
+				if r := p.git(strings.Fields(args)...); r.Code != 0 || strings.Contains(r.Stdout, random) || !strings.Contains(r.Stdout, `"Password": "__redacted_`) || !strings.Contains(r.Stdout, `"Port": 5432`) {
+					t.Errorf("git %s: %d, %s\n%s", args, r.Code, r.Stderr, r.Stdout)
+				}
+			}
+		})
+	}
+}
+
 // A script in UTF-16 to which a shell on Linux added a line is no text in one
 // encoding, and what that line says can't be hidden in it. The projection
 // withholds the file, and git's output only what is in that.
