@@ -33,7 +33,7 @@
 # mirotalk # without a call: that takes a browser
 # epic-stack
 # next-js-boilerplate
-awesome-nest-boilerplate
+# awesome-nest-boilerplate
 # nodejs-integration-tests-best-practices
 # microblog
 # sqlite-utils
@@ -43,7 +43,7 @@ awesome-nest-boilerplate
 # fastapi-boilerplate
 # tortoise-orm
 # bulldoggy-reminders-app
-healthchecks
+# healthchecks
 # niapi
 # ultrajson
 # msdocs-flask-postgresql-sample-app
@@ -94,10 +94,10 @@ healthchecks
 # google-java-format # download.eclipse.org
 # quarkus-monorepo # nodejs.org
 # jhipster-sample-app # nodejs.org
-filamentphp-demo # api.github.com, codeload.github.com
+# filamentphp-demo # api.github.com, codeload.github.com
 # laravel # api.github.com, codeload.github.com, fonts.bunny.net
 # slim-skeleton # api.github.com, codeload.github.com
-symfony-demo # api.github.com, cdn.jsdelivr.net, codeload.github.com, github.com, release-assets.githubusercontent.com
+# symfony-demo # api.github.com, cdn.jsdelivr.net, codeload.github.com, github.com, release-assets.githubusercontent.com
 laravel-io # api.github.com, api.pwnedpasswords.com, codeload.github.com
 # choosealicense-com # api.github.com, github.com
 # goose # storage.googleapis.com
