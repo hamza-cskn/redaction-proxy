@@ -492,8 +492,10 @@ func escape(v string, esc escaping) (string, bool) {
 }
 
 // logDecision records a rule decision: marker ID, type and position, never
-// a value (N2). A marker put back is in the audit trail too.
+// a value (N2). A marker put back is in the audit trail too, and a request
+// that got a value so isn't sent on (sendsOn).
 func (h *handler) logDecision(what, id string, t marker.Type, pos Position, v verdict) {
+	h.valued = h.valued || v.allow
 	attrs := []any{"marker_id", id, "type", string(t), "position", pos.String(), "host_sha256", hashed(h.d.Host)}
 	if v.allow && strings.HasPrefix(what, "marker in request") {
 		host := h.d.Host

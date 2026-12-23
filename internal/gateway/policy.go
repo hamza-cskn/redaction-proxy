@@ -101,6 +101,28 @@ var publishedFiles = mustPatterns(
 	"repo.maven.apache.org", "repo1.maven.org",
 )
 
+// sendingOn are the registries that keep files somewhere else and answer with
+// a redirect to them, where the operator alone decides where that leads: the
+// proxy follows it in the client's place (egress, sendon.go), so the host it
+// leads to needn't be allowed.
+//
+//   - proxy.golang.org, Google's mirror of Go modules, sends the larger ones on
+//     to its own bucket at storage.googleapis.com, with a URL that it signs. An
+//     author chooses a module's path and versions, which show in the object's
+//     name, and nothing of the host.
+//   - services.gradle.org, Gradle's own, sends every distribution on to the
+//     releases of its repository on GitHub, and GitHub to its host for them.
+//     Nobody but Gradle publishes there.
+//
+// Both send on to hosts where anybody can put files, or read what is asked of
+// them: a bucket, a repository. Allowing those would open them whole. The
+// other registries of the default policy send on to registries (crates.io,
+// plugins.gradle.org) or nowhere, and their redirects go to the client.
+//
+// It is a list of the program's, not of the policy's: a host that somebody
+// else can make redirect must not get on it by a line in a file.
+var sendingOn = mustPatterns("proxy.golang.org", "services.gradle.org")
+
 // LoadPolicy reads and validates a policy file.
 func LoadPolicy(path string) (*Policy, error) {
 	c, err := ReadPolicyConfig(path)
@@ -339,6 +361,9 @@ func (p *Policy) Registry(host string) bool { return matchAny(p.registries, norm
 // everyone. A registry that the user's policy adds never counts as one: it
 // may be the company's own.
 func (p *Policy) PublishedFiles(host string) bool { return matchAny(publishedFiles, normHost(host)) }
+
+// SendsOn reports whether the proxy follows host's redirects itself.
+func (p *Policy) SendsOn(host string) bool { return matchAny(sendingOn, normHost(host)) }
 
 // DataHost reports whether host holds the user's data (§11).
 func (p *Policy) DataHost(host string) bool { return matchAny(p.dataHosts, normHost(host)) }

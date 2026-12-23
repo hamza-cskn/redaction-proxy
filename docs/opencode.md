@@ -42,7 +42,13 @@ It needs Docker and a [key for a model](#the-models-key), and no flags:
   environment goes first, if you'd rather keep it yourself.
 - **The policy** is the public package registries
   ([default-policy.json](../deploy/default-policy.json)) until you give
-  your own with `-policy-file`.
+  your own with `-policy-file`. Two of them keep files on a host where
+  anybody can put some, and redirect to it: `proxy.golang.org` for a large
+  module (`storage.googleapis.com`), `services.gradle.org` for Gradle itself
+  (GitHub). The proxy follows these redirects in the sandbox's place, which
+  can't reach those hosts: only for a plain download without a login or a
+  value in it, over HTTPS, to an address of the public internet. Nobody
+  else's redirect is followed.
 - **The workspace's secrets** (what `discover` finds, below) go into the
   encrypted store before the sandbox starts, matched like declared values,
   each with the file it was found in. No file holds them in clear.
@@ -357,7 +363,9 @@ the next launch goes on with the same file:
 
 - **The events:** `session_start` and `session_stop`; `destination_allowed`
   (with the `allow` entry that let it through) and `destination_blocked`
-  (with the reason), for every connection the gateway takes;
+  (with the reason), for every connection the gateway takes, and once in a
+  run for a host that a registry's redirect led the proxy to (the entry is
+  the registry);
   `approval_asked`, `approval_granted` and `approval_denied`;
   `secret_swapped`, a marker put back for its value toward a host (HTTP,
   and the PostgreSQL, MySQL and Redis logins); `false_positive` (`fp`);
@@ -729,9 +737,9 @@ completes the subcommands, their flags and the proxy's own flags.
       any other jar stays out, one newer than the list too. The sandbox can
       change the wrapper to another published one (`./gradlew wrapper`); a
       jar that isn't on the list doesn't go back to your disk. The wrapper
-      then downloads Gradle itself, and services.gradle.org sends it on to
-      GitHub's releases: `github.com`, and the host that one sends it on to,
-      have to be in your policy's `allow` and `registries`.
+      then downloads Gradle itself from services.gradle.org, which has it on
+      GitHub: the proxy fetches it from there, and `github.com` needn't be in
+      your policy.
     - **A text needn't be in UTF-8.** One in UTF-16 or UTF-32, with a byte
       order mark or without, is read in that, and any other in Windows-1254,
       where old Turkish files have their `ş` and `ğ`. In Latin-1 or

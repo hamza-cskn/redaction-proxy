@@ -143,7 +143,9 @@ named in clear by a value the dictionary knows is refused with an alarm
 raw TCP and passthrough TLS go only to hosts the policy lists under
 `uninspected`, and loopback, link-local (the cloud metadata endpoint) and
 unspecified addresses are never dialed, whatever the policy says. Behind a
-company's proxy, below, something else stands in for that last rule.
+company's proxy, below, something else stands in for that last rule. Where the
+proxy follows a registry's redirect (`docs/opencode.md`, the policy), it dials
+addresses of the public internet and no others.
 
 ## Behind a company's proxy
 
@@ -168,7 +170,9 @@ can't hold for a name. The certificate takes its place. Wherever a name is
 pointed to, the server there has to prove that it is the host the policy
 allows, before a byte of the request is sent. A cloud's metadata endpoint,
 a service on somebody's loopback or the Docker host can't. An address
-written out is judged as ever, and so is a host in `NO_PROXY`.
+written out is judged as ever, and so is a host in `NO_PROXY`. A registry's
+redirect to a name that this computer's own resolver knows is judged by the
+address it has there too.
 
 HTTP in clear, raw TCP (databases, SSH) and TLS that is passed through have
 no such proof. They go straight to an address the gateway has looked up and

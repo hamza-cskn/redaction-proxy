@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -145,7 +146,11 @@ func (g *Gateway) Unreached(d Destination, err error) string {
 		return ""
 	}
 	why, hint := netproxy.Why(err)
-	if why == "" {
+	switch {
+	case why != "":
+	case errors.Is(err, errNotPublic):
+		why, hint = "its address isn't a public one", "a registry sent the request on to it"
+	default:
 		why = netutil.Why(err.Error())
 	}
 	if why != "" {
@@ -538,17 +543,18 @@ func mysqlGreeting(r io.Reader) ([]byte, bool) {
 // proxy itself; synthetic addresses are never dialed. The console is told
 // when d can't be reached.
 func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn, error) {
-	c, err := g.dial(ctx, d)
+	c, err := g.dial(ctx, d, func(a netip.Addr) bool { return !g.barred(a) })
 	if err != nil {
 		g.Unreached(d, err)
 	}
 	return c, err
 }
 
-func (g *Gateway) dial(ctx context.Context, d Destination) (net.Conn, error) {
+// dial connects to d at an address that may says yes to.
+func (g *Gateway) dial(ctx context.Context, d Destination, may func(netip.Addr) bool) (net.Conn, error) {
 	port := strconv.Itoa(int(d.Port))
 	if a, err := netip.ParseAddr(d.Host); err == nil {
-		if g.barred(a) {
+		if !may(a) {
 			return nil, errBarred
 		}
 		return g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
@@ -557,9 +563,9 @@ func (g *Gateway) dial(ctx context.Context, d Destination) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	var last error = errors.New("gateway: no address")
+	last := errNoAddress
 	for _, a := range addrs {
-		if g.barred(a) {
+		if !may(a) {
 			continue
 		}
 		c, err := g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
@@ -593,7 +599,46 @@ func (g *Gateway) DialVerified(ctx context.Context, d Destination) (net.Conn, er
 	return c, err
 }
 
+// DialPublic is DialVerified for a host that the policy doesn't have, where a
+// registry keeps a file (Policy.SendsOn). It connects to an address of the
+// public internet and to no other, judged once the name is looked up: no
+// redirect leads into the network this computer is in, whatever its name says.
+func (g *Gateway) DialPublic(ctx context.Context, d Destination) (net.Conn, error) {
+	c, err := g.dialPublic(ctx, d)
+	if err != nil {
+		g.Unreached(d, err)
+	}
+	return c, err
+}
+
+func (g *Gateway) dialPublic(ctx context.Context, d Destination) (net.Conn, error) {
+	if _, err := netip.ParseAddr(d.Host); err == nil {
+		return nil, errNotPublic // a registry names a host
+	}
+	may := func(a netip.Addr) bool { return public(a) && !g.cfg.Pool.Contains(a.Unmap()) && !g.never(a) }
+	if !g.cfg.Proxy.Covers(d.Host, d.Port) {
+		c, err := g.dial(ctx, d, may)
+		if err == errNoAddress {
+			err = errNotPublic
+		}
+		return c, err
+	}
+	// The network's proxy looks the name up and its certificate judges what
+	// it found (DialVerified). A name of this network's own is known here too.
+	look, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	addrs, _ := g.cfg.Resolve(look, d.Host)
+	if slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !may(a) }) {
+		return nil, errNotPublic
+	}
+	return g.DialVerified(ctx, d)
+}
+
 var errBarred = errors.New("gateway: refusing to dial a synthetic, local or link-local address")
+
+var errNoAddress = errors.New("gateway: no address")
+
+var errNotPublic = errors.New("gateway: refusing to follow a redirect to an address that isn't public")
 
 // barred reports whether the gateway refuses to dial a.
 func (g *Gateway) barred(a netip.Addr) bool {
@@ -624,7 +669,36 @@ func never(a netip.Addr) bool {
 		a.IsInterfaceLocalMulticast()
 }
 
+// public reports whether a is an address of the public internet. The rest
+// belongs to the network this computer is in or a provider's, to the computer
+// itself, to nobody (documentation, benchmarks), or leads to an IPv4 address
+// that can't be judged here (6to4, Teredo, NAT64).
+func public(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsGlobalUnicast() && !a.IsPrivate() && (a.Is4() || globalV6.Contains(a)) &&
+		!slices.ContainsFunc(notPublic, func(p netip.Prefix) bool { return p.Contains(a) })
+}
+
+// globalV6 are the IPv6 addresses given out for the public internet, and
+// notPublic what public takes out beyond the ranges that netip knows (IANA's
+// registries of special-purpose addresses).
+var (
+	globalV6  = netip.MustParsePrefix("2000::/3")
+	notPublic = func() (out []netip.Prefix) {
+		for _, p := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15",
+			"198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20"} {
+			out = append(out, netip.MustParsePrefix(p))
+		}
+		return out
+	}()
+)
+
 const dialTimeout = 15 * time.Second
+
+// lookupTimeout is how long DialPublic waits for a name that the network's
+// proxy looks up as well: where only that knows the names of the internet,
+// this computer's resolver may not answer.
+const lookupTimeout = 3 * time.Second
 
 // tunnel copies bytes both ways, uninspected. With watch set, the client
 // has sent nothing yet and the server may be a MySQL server, which speaks

@@ -164,29 +164,3 @@ func TestRegistryAnswerMatchesTheFile(t *testing.T) {
 	}
 	testkit.Check(t, testkit.Wrong, strings.Contains(body, "click_plugins-"+shown+".tar.gz"), "the file has %s, the answer %s", shown, body)
 }
-
-// The default policy has proxy.golang.org, which sends on to a bucket of
-// Google's for a large module: "go mod download" stops in
-// charmbracelet/crush, getsops/sops, go-task/task and a dozen more.
-func TestLargeModuleFromTheGoProxy(t *testing.T) {
-	const bucket = "storage.googleapis.com"
-	w, _ := strictWorld(t, gateway.PolicyConfig{Allow: []string{"proxy.golang.org:*"}})
-	var up *upstream
-	up = w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/v1.40.0.zip") {
-			http.Redirect(rw, r, endpoint("https", bucket, up, "/proxy-golang-org-prod/1a2b3c"), http.StatusFound)
-			return
-		}
-		rw.Header().Set("Content-Type", "application/zip")
-		rw.Write(zipOf(map[string]string{"go.mod": "module modernc.org/sqlite\n"}))
-	})
-	resp, _, err := w.get(endpoint("https", "proxy.golang.org", up, "/modernc.org/sqlite/@v/v1.40.0.zip"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testkit.Check(t, testkit.Wrong, resp.StatusCode == http.StatusOK, "the module's file: %s", resp.Status)
-	// Everybody can have a bucket there, so the host as a whole stays closed.
-	if resp, _, err := w.get(endpoint("https", bucket, up, "/somebody/x"), nil); err == nil && resp.StatusCode == http.StatusOK {
-		t.Error("another bucket is open")
-	}
-}

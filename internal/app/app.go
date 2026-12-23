@@ -492,6 +492,7 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 		KubeAPI: func(host string) bool { return slices.Contains(cfg.KubeAPIHosts, strings.ToLower(host)) },
 		Dial:    dial, Redis: rd.ServeTLS,
 		DialVerified: func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialVerified(ctx, d) },
+		DialPublic:   func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialPublic(ctx, d) },
 		Unreached:    func(d gateway.Destination, err error) string { return gw.Unreached(d, err) }})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
 		Resolve: cfg.Resolve, Dial: cfg.Dial, Proxy: cfg.NetworkProxy, Inspect: eg.Inspect, Postgres: pg.Serve, Redis: rd.Serve, MySQL: my.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,

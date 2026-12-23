@@ -3,8 +3,6 @@ package gateway
 import (
 	"os"
 	"testing"
-
-	"redactproxy/internal/testkit"
 )
 
 func TestPolicyAllowlist(t *testing.T) {
@@ -162,13 +160,17 @@ func TestDefaultPolicyFile(t *testing.T) {
 			t.Errorf("%s is no public registry for the gateway", host)
 		}
 	}
-	for _, host := range []string{"github.com", "example.com", "api.anthropic.com"} {
+	// ./gradlew downloads Gradle first, and go a large module: both registries
+	// send on to a host where anybody can put files. The proxy follows them
+	// there (egress, sendon.go), so that these stay closed to the sandbox.
+	for _, host := range []string{"services.gradle.org", "proxy.golang.org"} {
+		if !p.SendsOn(host) {
+			t.Errorf("%s: its redirects aren't followed", host)
+		}
+	}
+	for _, host := range []string{"github.com", "release-assets.githubusercontent.com", "storage.googleapis.com", "example.com", "api.anthropic.com"} {
 		if p.Allowed(host, 443) {
 			t.Errorf("%s is allowed", host)
 		}
 	}
-	// What ./gradlew downloads first: services.gradle.org sends each
-	// distribution on to GitHub's releases by now. Whether a git host belongs
-	// in the default is the user's decision (docs/open-decisions.md, 3).
-	testkit.Check(t, testkit.Wrong, p.Allowed("github.com", 443) && p.Registry("github.com"), "./gradlew can't download Gradle with the default policy")
 }

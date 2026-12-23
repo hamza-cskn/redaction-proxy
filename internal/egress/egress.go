@@ -45,6 +45,10 @@ type Config struct {
 	// DialVerified is Dial for a connection that dialTLS verifies: the
 	// gateway's DialVerified. Nil: Dial.
 	DialVerified func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	// DialPublic connects to a host that a registry sends a request on to
+	// (sendon.go); the gateway's DialPublic. Nil: every redirect goes to the
+	// client.
+	DialPublic func(ctx context.Context, d gateway.Destination) (net.Conn, error)
 	// Unreached tells the console that d was not reached, and returns why
 	// in plain words, "" if it can't tell; the gateway's in the proxy.
 	Unreached     func(d gateway.Destination, err error) string
@@ -80,7 +84,9 @@ type Config struct {
 // Egress inspects connections. It is safe for concurrent use.
 type Egress struct {
 	cfg     Config
-	answers sync.Map // host → the *detect.Engine for what it answers (handler.engine)
+	answers sync.Map        // host → the *detect.Engine for what it answers (handler.engine)
+	hops    *http.Transport // to where registries send on; nil: nowhere
+	sentOn  sync.Map        // what saySentOn has said
 }
 
 // New returns an inspector.
@@ -103,7 +109,11 @@ func New(cfg Config) *Egress {
 	if cfg.DialVerified == nil {
 		cfg.DialVerified = cfg.Dial
 	}
-	return &Egress{cfg: cfg}
+	e := &Egress{cfg: cfg}
+	if cfg.DialPublic != nil {
+		e.hops = e.hopTransport()
+	}
+	return e
 }
 
 func (e *Egress) unpack(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error {
@@ -379,6 +389,9 @@ type handler struct {
 	// plainValues are the values registered Unmatched in the body being
 	// redacted, checked for known values inside once it is done.
 	plainValues []string
+	// valued: a rule let a value into the request being served, put back or
+	// in clear.
+	valued bool
 }
 
 // reject refuses a blocked request with 403: an alarm for a real value
@@ -437,7 +450,7 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Connection", "Proxy
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// One handler per request: HTTP/2 serves several at a time.
 	one := *h
-	one.resolved, one.plainValues = nil, nil
+	one.resolved, one.plainValues, one.valued = nil, nil, false
 	one.serve(w, r)
 }
 
@@ -526,6 +539,10 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	resp, err := h.transportFor(r).RoundTrip(out)
 	if err != nil {
 		h.unreached(w, err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp = h.sendOn(w, out, resp); resp == nil {
 		return
 	}
 	defer resp.Body.Close()
@@ -666,11 +683,14 @@ func (h *handler) knownOut(hit *detect.KnownHit, done string) {
 
 // unreached answers a request whose host was not reached, with the reason,
 // but not the name: that goes to the console only.
-func (h *handler) unreached(w http.ResponseWriter, err error) {
+func (h *handler) unreached(w http.ResponseWriter, err error) { h.unreachedAt(w, h.d, "the host", err) }
+
+// unreachedAt is unreached for d, which is what to the client.
+func (h *handler) unreachedAt(w http.ResponseWriter, d gateway.Destination, what string, err error) {
 	reason := "upstream request failed"
 	if h.e.cfg.Unreached != nil {
-		if why := h.e.cfg.Unreached(h.d, err); why != "" {
-			reason = "the host can't be reached: " + why
+		if why := h.e.cfg.Unreached(d, err); why != "" {
+			reason = what + " can't be reached: " + why
 		}
 	}
 	h.refuse(w, http.StatusBadGateway, reason)
