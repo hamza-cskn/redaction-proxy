@@ -248,6 +248,23 @@ func TestSandboxLeavesAPlaceForALogin(t *testing.T) {
 	}
 }
 
+// In one string with its host a password binds whoever wrote the string, as it did before
+// logins on lines of their own were bound: a URL that the sandbox left with a place for the
+// password has the sandbox's host in it.
+func TestSandboxLeavesAPlaceInAURL(t *testing.T) {
+	const other = "db.other.internal"
+	pw := testkit.Entropy(24, 2342)
+	r := newRig(t, false, map[string]string{".env": "X=1\n"})
+	r.sandboxWrite("db.env", "DATABASE_URL=postgres://app:change"+"me@"+other+"/shop\n")
+	r.writeReal("db.env", "DATABASE_URL=postgres://app:"+pw+"@"+other+"/shop\n")
+	r.sync()
+	e, ok := r.st.Find(pw)
+	if !ok {
+		t.Fatal("the password isn't a known value")
+	}
+	testkit.Check(t, testkit.Leak, len(r.st.Bindings(e.ID)) == 0, "the password is bound to the host that the sandbox wrote")
+}
+
 // What the user writes later binds as at the first launch: a new server, and a new password
 // for the one that is there.
 func TestUserAddsALogin(t *testing.T) {
