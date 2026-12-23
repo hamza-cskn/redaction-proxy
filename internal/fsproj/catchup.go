@@ -108,6 +108,9 @@ func (p *Projector) holdsLater(e *entry, later *detect.Later) bool {
 // unproject removes a file from the projection, and the directories it
 // leaves empty: a directory's name may be what has to go.
 func (p *Projector) unproject(proj string) {
+	if _, ok := p.left[proj]; p.first && ok {
+		return // it may be the only copy of what the sandbox wrote (takeLeft)
+	}
 	p.proj.Remove(proj)
 	for d := path.Dir(proj); d != "." && p.proj.Remove(d) == nil; d = path.Dir(d) {
 	}

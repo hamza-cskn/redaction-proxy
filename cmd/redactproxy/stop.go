@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -41,6 +40,11 @@ func stopCmd(args []string) error {
 		return nil
 	}
 	fmt.Printf("Stopped the sandbox of %s. Its sessions are there again at the next start.\n", ws)
+	if state, err := launch.StateDir(ws); err == nil {
+		if left := launch.Left(state); left.Any() {
+			fmt.Println(left.Stopped())
+		}
+	}
 	return nil
 }
 
@@ -69,8 +73,11 @@ func resetCmd(args []string) error {
 		if k.Files > 0 {
 			fmt.Printf("In there are also %d of your files that the agent deleted or that both sides had changed (trash, conflicts). They go too.\n", k.Files)
 		}
+		if left := launch.Left(k.StateDir); left.Any() {
+			fmt.Println(left.Removed())
+		}
 		fmt.Println("The project itself stays as it is.")
-		if !(lines{bufio.NewReader(os.Stdin)}).yes(context.Background(), os.Stdout, "Remove it?") {
+		if !typedIn(os.Stdin).yes(context.Background(), os.Stdout, "Remove it?") {
 			return errors.New("nothing was removed")
 		}
 	}

@@ -181,6 +181,7 @@ func (p *Projector) waits(e *entry, pfi fs.FileInfo) bool {
 	}
 	left := p.quiet - time.Since(e.waitFrom)
 	if left > 0 {
+		p.unfinished[e.proj] = e
 		time.AfterFunc(left, func() {
 			select {
 			case p.due <- struct{}{}:

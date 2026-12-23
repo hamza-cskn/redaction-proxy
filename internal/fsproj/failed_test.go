@@ -160,7 +160,7 @@ func TestFailedWritesAreToldOnce(t *testing.T) {
 	}
 	r.block("a")
 	r.sandboxWrite("a", "edited\n")
-	if ev = r.events(alarm.Notice); len(ev) != 3 || ev[2].Path != "a" {
+	if ev = r.events(alarm.Notice); len(ev) != 4 || ev[2].Path != "a" || ev[2].Kind != arrivedLate || ev[3].Path != "a" {
 		t.Errorf("events after it failed anew: %+v", ev)
 	}
 	// A pass that doesn't get as far as them says so, and nothing of them.
@@ -175,7 +175,7 @@ func TestFailedWritesAreToldOnce(t *testing.T) {
 	}
 	r.must(os.WriteFile(index, good, 0o644))
 	r.sync()
-	if ev = r.events(alarm.Notice); len(ev) != 4 || ev[3].Path != "" || ev[3].Kind != notSynced {
+	if ev = r.events(alarm.Notice); len(ev) != 5 || ev[4].Path != "" || ev[4].Kind != notSynced {
 		t.Errorf("events after passes that ended early: %+v", ev)
 	}
 }
@@ -208,14 +208,14 @@ func TestFailedWriteAlarmsOnce(t *testing.T) {
 			t.Errorf("%s: the user has %.200q", f, got)
 		}
 		r.sandboxWrite(f, r.readProj(f)+"once more: "+pw+"\n")
-		if got := kinds(); len(got) != 4 {
+		if got := kinds(); len(got) != 5 || !slices.Contains(got, arrivedLate) {
 			t.Errorf("%s: told %q after the next time", f, got)
 		}
 	}
 }
 
 // The next launch begins with what the user has. The sandbox's version of a file
-// that could not be written until then is nowhere any more, and the user, who
+// that could not be written until then was nowhere any more, and the user, who
 // reads that the disk is full, may well end the session to make room.
 func TestFailedWriteAndTheNextLaunch(t *testing.T) {
 	r := newRig(t, false, map[string]string{"old": "one\n"})
@@ -227,9 +227,14 @@ func TestFailedWriteAndTheNextLaunch(t *testing.T) {
 	free()
 	r.relaunch(nil)
 	r.sync()
-	has, kept := r.files(r.proj), r.kept("conflicts")
+	has := r.files(r.proj)
 	for f, c := range map[string]string{"new": "an hour of work\n", "old": "one\nmore\n"} {
-		testkit.Check(t, testkit.Wrong, has[f] == c || kept[f] == c, "%s: the sandbox has %q, set aside is %q", f, has[f], kept)
+		if has[f] != c {
+			t.Errorf("%s: the sandbox has %q", f, has[f])
+		}
+	}
+	if got := r.readReal("new"); got != "an hour of work\n" {
+		t.Errorf("the user has %q", got)
 	}
 }
 

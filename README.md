@@ -88,6 +88,9 @@ policy file. [How to do that](docs/opencode.md#an-applications-postgres-connecti
 - **To stop it,** press Ctrl-C in the first window or close it. If that window
   is gone: `redactproxy stop`, in the project's folder. `redactproxy reset`
   removes the project's sandbox for good, with its sessions; it asks first.
+- **If your disk is full,** what the agent writes can't reach your project. You
+  are told which file it is, and again when you stop. Make room: it is written
+  then, at the next start if you have stopped.
 - **To open OpenCode again:** `redactproxy tui`, in the project's folder.
 - **What the agent installs is its own.** Your `node_modules` and `.venv` stay
   out of the sandbox, so the agent installs them there the first time. They

@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -359,6 +361,77 @@ func TestGatewayThroughApp(t *testing.T) {
 	pemBytes, err := os.ReadFile(caOut)
 	if err != nil || !bytes.HasPrefix(pemBytes, []byte("-----BEGIN CERTIFICATE-----")) {
 		t.Fatalf("CA certificate not written: %v", err)
+	}
+}
+
+// What the sandbox wrote just before the end reaches the user's disk: the files
+// were looked at a while after a change, and not at all once the proxy was told
+// to stop.
+func TestRunTakesTheLastWrites(t *testing.T) {
+	dir := t.TempDir()
+	at := func(d, f string) string { return filepath.Join(dir, d, f) }
+	for _, d := range []string{"real", "proj", "state", "lib", "libproj"} {
+		if err := os.Mkdir(at(d, ""), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ready := make(chan struct{})
+	var console string
+	r := startAppWith(t, func(cfg *Config, ls *Listeners) {
+		cfg.Files = &fsproj.Config{Real: at("real", ""), Proj: at("proj", ""), State: at("state", "")}
+		cfg.Dirs = []fsproj.Config{{Real: at("lib", ""), Proj: at("libproj", ""), State: at("state", ""), Name: "lib"}}
+		cfg.Ready = func() { close(ready) }
+		cfg.ConsoleToken = "tok"
+		var err error
+		if ls.Host, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		console = "http://" + ls.Host.Addr().String() + "/__redactproxy/unwritten"
+	})
+	<-ready
+	unwritten := func() string {
+		req, _ := http.NewRequest(http.MethodGet, console, nil)
+		req.Header.Set("Authorization", "Bearer tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return strings.TrimSpace(string(b))
+	}
+	if got := unwritten(); got != `{"files":{},"kept":true}` {
+		t.Errorf("at first: %s", got)
+	}
+	// One that can't be written, in the mounted directory: something is in the way
+	// of its temporary file.
+	sum := sha256.Sum256([]byte("stuck.txt"))
+	if err := os.MkdirAll(at("lib", fmt.Sprintf(".redactproxy-%x.tmp/x", sum[:6])), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at("libproj", "stuck.txt"), []byte("not yet\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for range 200 { // it isn't tried before it is finished
+		if got = unwritten(); got != `{"files":{},"kept":true}` {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got != `{"files":{"lib/stuck.txt":"is a directory"},"kept":true}` {
+		t.Errorf("with one that can't be written: %s", got)
+	}
+	for _, d := range []string{"proj", "libproj"} {
+		if err := os.WriteFile(at(d, "last.txt"), []byte("just now\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.stop(t)
+	for _, d := range []string{"real", "lib"} {
+		if b, err := os.ReadFile(at(d, "last.txt")); string(b) != "just now\n" {
+			t.Errorf("%s: the user has %q, %v", d, b, err)
+		}
 	}
 }
 

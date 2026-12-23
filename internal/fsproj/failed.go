@@ -20,9 +20,9 @@ import (
 
 // What can stay undone.
 const (
-	notWritten = "a file of the sandbox's can't be written to the real disk: the sandbox keeps it until the next launch, and it is tried again"
+	notWritten = "a file of the sandbox's can't be written to the real disk: the sandbox keeps it, and it is tried again"
 	notDeleted = "a file that the sandbox deleted stays on the real disk, as it can't be moved to the state directory's trash"
-	notKept    = "a file of the sandbox's can't be taken, and can't be kept in the state directory either: the sandbox keeps it until the next launch, and it is tried again"
+	notKept    = "a file of the sandbox's can't be taken, and can't be kept in the state directory either: the sandbox keeps it, and it is tried again"
 	notRead    = "a file of the sandbox's can't be read: it is tried again"
 	notShown   = "a file can't be brought into the sandbox: it is tried again"
 	notListed  = "a directory can't be read: the sandbox sees what it saw there before"
@@ -76,6 +76,8 @@ func (p *Projector) tellUndone() {
 			more[why]++
 		}
 	}
+	p.tellAll(arrivedLate, p.late)
+	p.late = nil
 	for _, f := range sortedKeys(p.undone) {
 		why := p.undone[f]
 		n := more[why] - 1

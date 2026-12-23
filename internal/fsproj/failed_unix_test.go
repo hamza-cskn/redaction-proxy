@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -34,6 +35,18 @@ func inChild(t *testing.T) bool {
 		t.Errorf("%v\n%s", err, out)
 	}
 	return false
+}
+
+// asOrdinaryUser gives up root's right to read and write everything, for all of the
+// process (inChild).
+func asOrdinaryUser(t *testing.T) {
+	if os.Getuid() != 0 {
+		return
+	}
+	t.Setenv("HOME", "/nonexistent")
+	if err := errors.Join(syscall.Setgid(65534), syscall.Setuid(65534)); err != nil {
+		t.Skip(err)
+	}
 }
 
 // limit sets one of the process's limits until the function it returns is called.
@@ -317,12 +330,7 @@ func TestNotPermitted(t *testing.T) {
 	if !inChild(t) {
 		return
 	}
-	if os.Getuid() == 0 {
-		t.Setenv("HOME", "/nonexistent")
-		if err := errors.Join(syscall.Setgid(65534), syscall.Setuid(65534)); err != nil {
-			t.Skip(err)
-		}
-	}
+	asOrdinaryUser(t)
 	type files = map[string]string
 	all := files{"d/a": "one\n", "d/b": "two\n", "z": "z\n"}
 	with := func(more files) files {
@@ -401,8 +409,8 @@ func TestNotPermitted(t *testing.T) {
 					t.Errorf("the sandbox has %q in %s", got, f)
 				}
 			}
-			if dirs, _ := filepath.Glob(filepath.Join(r.cfg.State, "*", "*")); len(dirs) > 0 {
-				t.Errorf("copies: %q", dirs)
+			if trash, aside := r.kept("trash"), r.kept("conflicts"); len(trash)+len(aside) > 0 {
+				t.Errorf("copies: %q %q", trash, aside)
 			}
 			var told []string
 			for _, ev := range r.events(alarm.Notice) {
@@ -504,4 +512,79 @@ func TestNotPermitted(t *testing.T) {
 			t.Errorf("events: %+v", ev)
 		}
 	})
+}
+
+// A file that the sandbox forbids to read is set aside like any other: it is this
+// user's. The launch would end there each time otherwise.
+func TestForbiddenFileIsSetAside(t *testing.T) {
+	if !inChild(t) {
+		return
+	}
+	asOrdinaryUser(t)
+	r := newRig(t, false, map[string]string{"a": "one\n", "z": "z\n"})
+	r.block("a")
+	r.put("a", "one\ntwo\n")
+	r.put("new", "an hour of work\n")
+	r.must(os.Chmod(r.at("new"), 0))
+	r.sync()
+	r.must(os.Chmod(r.at("a"), 0))
+	r.writeReal("a", "mine\n")
+	r.must(os.Remove(r.p.leftFile())) // so nobody knows what "new" is
+	r.relaunch(nil)
+	if got := r.kept("conflicts"); !same(got, map[string]string{"a": "one\ntwo\n", "new": "an hour of work\n"}) {
+		t.Errorf("set aside: %q", got)
+	}
+	if got := r.files(r.proj); !same(got, map[string]string{"a": "mine\n", "z": "z\n"}) {
+		t.Errorf("the sandbox has %q", got)
+	}
+}
+
+// Where the state directory takes no list no session begins: what can't be written
+// then would be lost with it, and nobody would know.
+func TestNoSessionWithoutTheList(t *testing.T) {
+	if !inChild(t) {
+		return
+	}
+	asOrdinaryUser(t)
+	r := newRig(t, false, map[string]string{"a": "one\n"})
+	r.must(os.RemoveAll(filepath.Join(r.cfg.State, leftDir)))
+	r.must(os.Chmod(r.cfg.State, 0o555))
+	t.Cleanup(func() { os.Chmod(r.cfg.State, 0o755) })
+	if err := r.tryRelaunch(nil); err == nil || !strings.Contains(err.Error(), "takes no list") || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("the launch: %v", err)
+	}
+}
+
+// Where a full disk takes nothing in place either, a small list is tried. If that
+// can't be, the list says that it is none, and the next launch looks for itself.
+func TestListOnAFullDisk(t *testing.T) {
+	if !inChild(t) {
+		return
+	}
+	why, work := syscall.EFBIG.Error(), strings.Repeat("an hour of work\n", 1000)
+	for _, room := range []uint64{4096, 0} {
+		r := newRig(t, false, map[string]string{"a": "one\n"})
+		r.p.quiet = 0
+		r.put("new", work)
+		more := limit(t, syscall.RLIMIT_FSIZE, room)
+		u := r.p.Unwritten(context.Background())
+		more()
+		if kept := room > 0; u.Files["new"] != why || len(u.Files) != 1 || u.Kept != kept {
+			t.Errorf("room for %d bytes: %+v", room, u)
+		} else if l := LeftIn(r.cfg.State); l.Kept != kept || len(l.Files) == 1 != kept {
+			t.Errorf("room for %d bytes: left: %+v", room, l)
+		}
+		r.relaunch(nil)
+		mine, aside := map[string]string{"a": "one\n", "new": work}, map[string]string{}
+		if room == 0 {
+			delete(mine, "new")
+			aside["new"] = work
+		}
+		if got := r.files(r.real); !same(got, mine) {
+			t.Errorf("room for %d bytes: the user has %.200q", room, got)
+		}
+		if got := r.kept("conflicts"); !same(got, aside) {
+			t.Errorf("room for %d bytes: set aside: %.200q", room, got)
+		}
+	}
 }

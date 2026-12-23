@@ -5,6 +5,7 @@
 package console
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
+	"redactproxy/internal/fsproj"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 )
@@ -41,6 +43,9 @@ type Handler struct {
 	Allow func(entry string) error
 	// Audit records the user's decisions.
 	Audit *audit.Log
+	// Unwritten says what the sandbox wrote that can't be written to the
+	// project; nil: there is no projection.
+	Unwritten func(context.Context) fsproj.Unwritten
 }
 
 // Approvals is the store: its approval queue, and the values the console's
@@ -166,6 +171,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.Audit.Record(audit.Event{Event: audit.PolicyAllow, Entry: entry, By: audit.ByUser})
 		w.WriteHeader(http.StatusNoContent)
+	case Prefix + "unwritten":
+		if h.Unwritten == nil {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(h.Unwritten(r.Context()))
 	case Prefix + "status":
 		json.NewEncoder(w).Encode(map[string]any{"frozen": h.Alarms.Frozen(), "seq": h.Alarms.Seq()})
 	default:

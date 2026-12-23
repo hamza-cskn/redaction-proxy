@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -323,6 +324,17 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			if gw != nil {
 				cons.Allow = cfg.Policy.Allow
 			}
+			if len(trees) > 0 {
+				cons.Unwritten = func(ctx context.Context) fsproj.Unwritten {
+					all := fsproj.Unwritten{Files: map[string]string{}, Kept: true}
+					for _, tree := range trees {
+						u := tree.Unwritten(ctx)
+						maps.Copy(all.Files, u.Files)
+						all.Kept = all.Kept && u.Kept
+					}
+					return all
+				}
+			}
 			mux := http.NewServeMux()
 			mux.Handle(console.Prefix, cons)
 			// A value inside a URL is shown toward a host it is bound to, in
@@ -354,6 +366,14 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		case err = <-errc:
 		case <-ctx.Done():
 		}
+		// The sandbox has stopped: it depends on the proxy, so compose stops it
+		// first. What it wrote last is taken before compose loses its patience,
+		// after ten seconds.
+		last, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		for _, tree := range trees {
+			tree.Last(last)
+		}
+		cancel()
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

@@ -125,7 +125,7 @@ func TestSandboxChangeArrivesOrIsKept(t *testing.T) {
 			r.sandboxWrite("f.txt", "the sandbox's\n")
 		}, aside("f.txt", "the sandbox's\n")},
 		// A change that isn't taken waits a while before it is set aside.
-		"the proxy stops while a change waits": {testkit.Wrong, map[string]string{"f.txt": "key = \"" + bigKey(9000, 97) + "\"\n"}, func(r *rig) {
+		"the proxy stops while a change waits": {testkit.Works, map[string]string{"f.txt": "key = \"" + bigKey(9000, 97) + "\"\n"}, func(r *rig) {
 			r.p.quiet = time.Hour
 			r.sandboxWrite("f.txt", "written anew\n")
 			r.relaunch(nil)

@@ -167,6 +167,10 @@ type Running struct {
 	dc       docker
 	stateDir string // where "allow" is remembered (Saved)
 	network  *hostNetwork
+	// What Watch has shown so far, for the next one: after is the last event,
+	// quiet the last of the self-test's.
+	watched      bool
+	after, quiet uint64
 }
 
 // ErrNoStoreKey: the launcher's environment holds no store key.
@@ -537,17 +541,19 @@ func (r *Running) Down() error {
 // Watch prints the proxy's alarms and notices until ctx is done, and calls
 // notify for each alarm and each request that waits for approval. It
 // reconnects when the stream drops. A sandbox that is gone ends it too, with
-// an error that says so: nothing would ever be printed here again.
+// an error that says so: nothing would ever be printed here again. A second
+// call goes on where the first one was.
 func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Event)) error {
 	// The connections the gateway blocked before the console opened are
 	// the self-test's, dialed on purpose: no news.
-	quiet := r.seq()
-	var after uint64
+	if !r.watched {
+		r.watched, r.quiet = true, r.seq()
+	}
 	var silent int
 	var said string
 	for ctx.Err() == nil {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
-			fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/events?after=%d", r.HostPort, after), nil)
+			fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/events?after=%d", r.HostPort, r.after), nil)
 		req.Header.Set("Authorization", "Bearer "+r.ConsoleToken)
 		resp, err := http.DefaultClient.Do(req)
 		if silent++; err == nil {
@@ -564,8 +570,8 @@ func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Ev
 				if json.Unmarshal([]byte(data), &e) != nil {
 					continue
 				}
-				after = e.Seq
-				if e.Face == "gateway" && e.Seq <= quiet {
+				r.after = e.Seq
+				if e.Face == "gateway" && e.Seq <= r.quiet {
 					continue
 				}
 				fmt.Fprintln(out, Describe(e))

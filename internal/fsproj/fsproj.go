@@ -90,6 +90,17 @@ type Projector struct {
 	// waiting has the new files of the sandbox's that may not be finished, or
 	// could not be written, by projected path (stays, sandboxNew).
 	waiting map[string]*entry
+	// unfinished has the changes that the last pass let wait, by the projection's
+	// file. left is what the list says of the files that the sandbox alone has
+	// (noteLeft), and leftErr why it could not be written. first: the session
+	// before wrote it, and Initial goes by it; aside are the files it has set
+	// aside until then, and why.
+	unfinished map[string]*entry
+	left       map[string]leftover
+	leftErr    error
+	first      bool
+	aside      map[string]string
+	late       []string // written in this pass, and not in one before
 	// undone is what failed in this pass and why, by real path, undoneBefore what
 	// did in the one before (tellUndone).
 	undone, undoneBefore map[string][2]string
@@ -221,10 +232,14 @@ func identifier(t marker.Type) bool {
 }
 
 // Initial empties the projection and projects the workspace. What the sandbox
-// installed there stays (keptDirs).
+// installed there stays (keptDirs), and so does what nobody could take yet (left).
 func (p *Projector) Initial(ctx context.Context) error {
 	set, err := p.workspaceSet(ctx)
 	if err != nil {
+		return err
+	}
+	p.first, p.aside = true, map[string]string{}
+	if err := p.readLeft(set); err != nil {
 		return err
 	}
 	if err := p.empty(set); err != nil {
@@ -242,6 +257,8 @@ func (p *Projector) Initial(ctx context.Context) error {
 			var u *undone
 			if !errors.As(err, &u) {
 				return err
+			} else if u.what == notKept {
+				return p.cantSetAside(f, err)
 			}
 			p.cfg.Log.Warn("not projected yet", "path", f, "err", err) // the first pass tries again
 		}
@@ -264,6 +281,9 @@ func (p *Projector) Initial(ctx context.Context) error {
 		}
 	}
 	p.cfg.Store.Settle()
+	if err := p.takeLeft(ctx); err != nil {
+		return err
+	}
 	if err := p.cfg.Store.Flush(); err != nil {
 		return err
 	}
@@ -809,10 +829,10 @@ func (p *Projector) project(real string, info fileInfo) error {
 		return err
 	}
 	e.proj, e.r0, e.p0 = projName, r0, p0
-	if err := p.room(e); err != nil {
+	if p.isLeft(e) { // e.pKey is none: the next pass sees a change
+	} else if err := p.room(e); err != nil {
 		return err
-	}
-	if err := p.writeProj(e); err != nil {
+	} else if err := p.writeProj(e); err != nil {
 		// Half of it, or nothing, is there now. It is a new file for the next
 		// pass, not one that the sandbox deleted or changed.
 		p.proj.RemoveAll(projName)
@@ -913,7 +933,7 @@ func (p *Projector) Sync(ctx context.Context) error {
 }
 
 func (p *Projector) sync(ctx context.Context) error {
-	p.undone = map[string][2]string{}
+	p.undone, p.unfinished = map[string][2]string{}, map[string]*entry{}
 	err := p.pass(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -926,6 +946,7 @@ func (p *Projector) sync(ctx context.Context) error {
 		}
 	}
 	p.tellUndone()
+	p.noteLeft(err)
 	return err
 }
 
@@ -1113,6 +1134,9 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 		real, _ := m.enc.bytes(m.real)
 		if err := p.writeReal(e.real, real, mode); err != nil {
 			return err
+		}
+		if p.left[e.proj].Why != "" {
+			p.late = append(p.late, e.real)
 		}
 		if stuck {
 			p.notice("a marker or a stand-in written to a binary file stays one: the file has no real value there", e.real)
@@ -1521,8 +1545,15 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 		}
 		if err := p.takeNew(ctx, f, real); err != nil {
 			p.fails(notWritten, real, err) // the others can be written all the same
+			if p.waiting[f] == nil {
+				p.waiting[f] = &entry{real: real, proj: f}
+			}
 		}
 	}
+	maps.DeleteFunc(p.waiting, func(f string, _ *entry) bool {
+		_, err := p.proj.Lstat(f)
+		return p.byProj[f] != nil || p.local[f] || isGone(err)
+	})
 	return nil
 }
 

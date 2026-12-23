@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"io"
 	"os"
@@ -41,11 +40,11 @@ func TestLaunchInTheHome(t *testing.T) {
 func TestYes(t *testing.T) {
 	for in, want := range map[string]bool{"y\n": true, "YES \n": true, "yes": true, "\n": false, "": false, "n\ny\n": false, "sure\n": false} {
 		var out strings.Builder
-		if got := (lines{bufio.NewReader(strings.NewReader(in))}).yes(context.Background(), &out, "Go on?"); got != want || !strings.HasPrefix(out.String(), "Go on? [y/N] ") {
+		if got := typedIn(strings.NewReader(in)).yes(context.Background(), &out, "Go on?"); got != want || !strings.HasPrefix(out.String(), "Go on? [y/N] ") {
 			t.Errorf("%q: %v, printed %q", in, got, out.String())
 		}
 	}
-	typed := lines{bufio.NewReader(strings.NewReader("y\nlist\napprove 1"))}
+	typed := typedIn(strings.NewReader("y\nlist\napprove 1"))
 	typed.yes(context.Background(), io.Discard, "")
 	for _, want := range []string{"list", "approve 1"} {
 		if got, ok := typed.next(context.Background()); got != want || !ok {
@@ -59,7 +58,7 @@ func TestYes(t *testing.T) {
 	defer w.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if (lines{bufio.NewReader(r)}).yes(ctx, io.Discard, "") {
+	if typedIn(r).yes(ctx, io.Discard, "") {
 		t.Error("Ctrl-C was a yes")
 	}
 }

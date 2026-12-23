@@ -90,25 +90,24 @@ func newRig(t *testing.T, git bool, files map[string]string) *rig {
 // registers what the launcher does ahead of the proxy.
 func (r *rig) relaunch(before func(*store.Store)) {
 	r.t.Helper()
-	if err := r.st.Flush(); err != nil {
-		r.t.Fatal(err)
-	}
+	r.must(r.tryRelaunch(before))
+}
+
+func (r *rig) tryRelaunch(before func(*store.Store)) error {
+	r.t.Helper()
+	r.must(r.st.Flush())
 	var err error
-	if r.st, err = store.Open(filepath.Join(r.cfg.State, "store.bin"), r.key, "rp-test"); err != nil {
-		r.t.Fatal(err)
-	}
+	r.st, err = store.Open(filepath.Join(r.cfg.State, "store.bin"), r.key, "rp-test")
+	r.must(err)
 	if before != nil {
 		before(r.st)
 	}
 	r.eng = detect.New(r.st, detect.Config{})
 	r.cfg.Store, r.cfg.Engine = r.st, r.eng
-	if r.p, err = New(r.cfg); err != nil {
-		r.t.Fatal(err)
-	}
+	r.p, err = New(r.cfg)
+	r.must(err)
 	r.t.Cleanup(r.p.Close)
-	if err := r.p.Initial(context.Background()); err != nil {
-		r.t.Fatal(err)
-	}
+	return r.p.Initial(context.Background())
 }
 
 func (r *rig) writeReal(f, c string) {

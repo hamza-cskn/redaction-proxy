@@ -3,12 +3,9 @@ package fsproj
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io/fs"
 	"path"
 	"syscall"
-
-	"redactproxy/internal/alarm"
 )
 
 // A file can become a directory of the same name, foo then foo/index, and a
@@ -34,7 +31,7 @@ func (p *Projector) room(e *entry) error {
 	case !fi.IsDir() && p.byProj[f] != nil && p.byProj[f].real == e.real:
 		return nil // what the sandbox has of it
 	}
-	first, n := "", 0
+	var made []string
 	aside := func(f string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
@@ -46,31 +43,25 @@ func (p *Projector) room(e *entry) error {
 		case p.byProj[f] != nil:
 			return p.realGone(p.byProj[f])
 		}
-		b, err := p.proj.ReadFile(f)
+		b, err := p.readLast(f)
 		if err != nil {
 			return err
 		}
 		if b = p.unstandin(&entry{}, b); len(b) == 0 || f == e.proj && bytes.Equal(b, e.file(e.p0)) {
 			return nil // it wrote nothing, or the same
 		}
-		if n++; n == 1 {
-			first = f
-		}
+		made = append(made, f)
 		_, err = p.keep("conflicts", path.Join(p.cfg.Name, f), b)
 		return err
 	}
 	if err := fs.WalkDir(p.proj.FS(), f, aside); err != nil {
 		return staysUndone(notKept, err)
 	}
-	if n > 0 {
-		p.notice("both sides made a file here: the real one was kept, the sandbox's is in the state directory", first, func(ev *alarm.Event) {
-			if n > 1 {
-				ev.Detail = fmt.Sprintf("and %d more files", n-1)
-			}
-		})
-	}
+	p.tellAside(bothMade, made...)
 	return p.proj.RemoveAll(f)
 }
+
+const bothMade = "both sides made a file here: the real one was kept, the sandbox's is in the state directory"
 
 // makeWay removes the real directory dir, in whose place the sandbox has a file,
 // if there is no file in it any more. The sandbox can't see all there are.

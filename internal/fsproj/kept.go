@@ -3,6 +3,7 @@ package fsproj
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 )
@@ -17,11 +18,14 @@ var keptDirs = map[string]bool{"node_modules": true, ".pnpm-store": true, ".venv
 // empty empties the projection but for the keptDirs in it, each where the
 // workspace has a directory around it. One that a file of the workspace
 // belongs into goes too: the others in it may be of another time. set are
-// the files that will be projected.
+// the files that will be projected. What the session before left to this one
+// stays as well.
 func (p *Projector) empty(set map[string]fileInfo) error {
 	p.kept = nil
 	p.proj.Chmod(".", 0o755)
-	_, err := p.wipe(p.proj, ".", set, dirsOf(set))
+	dirs := dirsOf(set)
+	maps.Copy(dirs, dirsOf(p.left))
+	_, err := p.wipe(p.proj, ".", set, dirs)
 	return err
 }
 
@@ -37,6 +41,10 @@ func (p *Projector) wipe(r *os.Root, dir string, set map[string]fileInfo, dirs m
 		_, file := set[f]
 		if d.IsDir() && keptDirs[d.Name()] && !file && !dirs[f] {
 			p.kept = append(p.kept, f)
+			left = true
+			continue
+		}
+		if _, ok := p.left[f]; ok && d.Type().IsRegular() {
 			left = true
 			continue
 		}

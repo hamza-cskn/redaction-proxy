@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -111,11 +110,13 @@ func launchCmd(args []string) error {
 	// A closed terminal stops it as Ctrl-C does: no sandbox is left up
 	// without its console. Nor does a pipe that is closed first end the
 	// launcher before it has: "launch | tee log", stopped with Ctrl-C.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	closed, release := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
+	defer release()
+	ctx, stop := signal.NotifyContext(closed, os.Interrupt)
 	defer stop()
 	signal.Ignore(syscall.SIGPIPE)
 	d := deps(launch.Exec, os.Stdout)
-	typed := lines{bufio.NewReader(os.Stdin)}
+	typed := typedIn(os.Stdin)
 	person := terminal(os.Stdin)
 	if person {
 		d.Ask = func(q string) bool { return typed.yes(ctx, os.Stdout, q) }
@@ -141,29 +142,64 @@ func launchCmd(args []string) error {
 		}
 	}
 	fmt.Print(ready(r, opened))
-	go func() {
-		for line, ok := typed.next(ctx); ok; line, ok = typed.next(ctx) {
-			if slices.Contains([]string{"stop", "exit", "quit"}, strings.TrimSpace(line)) {
-				stop()
-				return
-			}
-			if out := r.Command(line); out != "" {
-				fmt.Println(out)
-			}
-		}
-	}()
-	gone := r.Watch(ctx, os.Stdout, notify)
+	left, gone := attend(ctx, stop, closed, r, typed, person)
 	if gone == nil {
 		fmt.Println("\nStopping the sandbox ...")
 	}
 	if err := r.Down(); err != nil {
 		return err
 	}
-	if gone == nil {
+	switch left = r.Left(left); {
+	case left.Any():
+		fmt.Println("Stopped. " + left.Stopped())
+	case gone == nil:
 		fmt.Println("Stopped. Your project stays as it is.")
 	}
 	return gone
 }
+
+// attend is the console's time. It ends when the user stops the sandbox, or with
+// the reason why that is gone. closed: this program has to end, whoever is there.
+// A stop that would lose what the sandbox wrote is asked about first, where
+// somebody can answer. left is what can't be written at the end.
+func attend(ctx context.Context, stop func(), closed context.Context, r *launch.Running, typed *lines, person bool) (left launch.Unwritten, gone error) {
+	for {
+		heard := make(chan struct{})
+		go func() {
+			defer close(heard)
+			for line, ok := typed.next(ctx); ok; line, ok = typed.next(ctx) {
+				if slices.Contains([]string{"stop", "exit", "quit"}, strings.TrimSpace(line)) {
+					stop()
+					return
+				}
+				if out := r.Command(line); out != "" {
+					fmt.Println(out)
+				}
+			}
+		}()
+		if gone = r.Watch(ctx, os.Stdout, notify); gone != nil {
+			return left, gone
+		}
+		select {
+		case <-heard:
+		case <-time.After(patience): // the proxy doesn't answer what was typed last
+			return left, nil
+		}
+		left = r.Unwritten()
+		if !left.Lost() || !person || closed.Err() != nil {
+			return left, nil
+		}
+		ctx, stop = signal.NotifyContext(closed, os.Interrupt)
+		defer stop()
+		if !typed.stay(ctx, os.Stdout, "\n"+left.Question()) {
+			return left, nil
+		}
+		fmt.Println("It goes on. You are told here when it is written.")
+	}
+}
+
+// patience is how long a stop waits for the last command that was typed.
+var patience = 5 * time.Second
 
 // deps is what the launcher's commands work with on this computer.
 func deps(run launch.Runner, out io.Writer) launch.Deps {
@@ -190,7 +226,7 @@ var (
 
 // checked prints what a launch misses here, all at once. A Docker that is
 // only not started is started, if the user says so.
-func checked(ctx context.Context, c launch.Config, d launch.Deps, typed lines, person bool) error {
+func checked(ctx context.Context, c launch.Config, d launch.Deps, typed *lines, person bool) error {
 	cs := launch.Preflight(ctx, c, d, false)
 	if start := cs[0].Start; start != nil && person && typed.fine(ctx, os.Stdout, cs[0].Problem+". Start it now?") {
 		fmt.Println("Waiting for Docker, which can take a minute ...")

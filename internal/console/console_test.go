@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/fsproj"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
@@ -192,5 +193,29 @@ func TestConsoleValues(t *testing.T) {
 	}
 	if code, _ := call(http.MethodPost, "allow?entry=example.com:8443", "tok"); code != http.StatusNoContent || len(allowed) != 1 || allowed[0] != "example.com:8443" {
 		t.Errorf("allow: %d %v", code, allowed)
+	}
+}
+
+// The launcher asks before a stop what isn't in the project yet. Without a
+// projection there is nothing to ask.
+func TestUnwritten(t *testing.T) {
+	bus := alarm.New(alarm.Config{FreezeAfter: 2, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	for _, c := range []struct {
+		says func(context.Context) fsproj.Unwritten
+		code int
+		want string
+	}{
+		{nil, http.StatusNotFound, "404 page not found"},
+		{func(context.Context) fsproj.Unwritten {
+			return fsproj.Unwritten{Files: map[string]string{"big.txt": "no space left on device"}, Kept: true}
+		}, http.StatusOK, `{"files":{"big.txt":"no space left on device"},"kept":true}`},
+	} {
+		req := httptest.NewRequest(http.MethodGet, Prefix+"unwritten", nil)
+		req.Header.Set("Authorization", "Bearer tok")
+		w := httptest.NewRecorder()
+		(&Handler{Token: "tok", Alarms: bus, Unwritten: c.says}).ServeHTTP(w, req)
+		if got := strings.TrimSpace(w.Body.String()); w.Code != c.code || got != c.want {
+			t.Errorf("%d %s, want %d %s", w.Code, got, c.code, c.want)
+		}
 	}
 }

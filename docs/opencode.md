@@ -171,6 +171,17 @@ lost or changed: the store can't be opened with another one. An older redactprox
 refuses a store that a newer one wrote: it would take the stand-ins it doesn't
 know for the sandbox's own text and write them over your values.
 
+**What the sandbox wrote and your disk didn't take** (it is full, a directory is
+read-only) isn't lost with the stop. The last line names the files and why; they
+stay in the sandbox's volume, and the next launch writes them, and says so. Of a
+file that you changed or deleted in the meantime yours stands, and the sandbox's
+version goes to `state/conflicts`. Which files these are is in `state/left`, in a
+list that has its room on the disk from the start on. If it can't be written all
+the same, the console asks before it stops ("Stop anyway? [y/N]"; without a
+terminal it doesn't), and the next launch sets aside whatever differs from your
+project. A launch that can't set a file aside ends, and names it: it would delete
+the only copy. `redactproxy reset` says what goes with it.
+
 ### With a Claude subscription (Pro, Max)
 
 OpenCode's **Claude Agent** provider runs Claude Code, which uses the
@@ -801,9 +812,14 @@ completes the subcommands, their flags and the proxy's own flags.
     files are open: the sandbox keeps what it wrote, you keep what you have, and
     the other files go on. Each pass tries again; you are told once, with the
     reason. Only a file of yours with a value in it that has to be hidden from
-    now on, and can't be, goes out of the sandbox's sight until it can. **The
-    next launch begins with your files:** what could not be written until then
-    is gone. Make room before you end the session.
+    now on, and can't be, goes out of the sandbox's sight until it can. The
+    next launch tries again as well ("Stopping, and starting over").
+  - **A session's last pass comes after the sandbox has stopped**, and takes
+    what it wrote just before that. If it can't get through (git can't read the
+    index, Docker kills the proxy after ten seconds), the next launch sets aside
+    in `state/conflicts` whatever differs from your project. If there is no last
+    pass, because the machine goes off, the last second or so of the sandbox's
+    work can be gone.
   - **Git:** the sandbox has no `.git`. Its git commands run in the proxy
     on the real repository, their output redacted, the projection in step
     before and after ([git.md](git.md)). Its remotes are the ones of the
