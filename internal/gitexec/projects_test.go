@@ -12,32 +12,22 @@ import (
 // What the tools of real projects ask git for, where the policy or the shape
 // of the repository stops them. The commands come from 226 public
 // repositories: each stands with its tool and with projects that use it.
-// What those projects' files show is in internal/launch/projects_test.go.
+// What those projects' files show is in internal/launch/projects_test.go. What
+// has nothing to do with the user's repository never gets here: TestWhoseGit.
 //
 // To add a case: the command as the tool runs it, broken with the reason or
 // works. One that the policy has to refuse belongs in behaviorDangerous.
 func TestCommandsOfProjects(t *testing.T) {
 	const lib = "https://github.com/acme/lib.git"
-	const outside = "forced: this git has the user's keys and writes into the workspace only (the sandbox's own git could do it)"
 	const nested = "debatable: a repository of the tool's own in a folder of the workspace"
 	behaviorRun(t, "package managers", []behaviorCase{
-		// Bundler, for a gem from git: github/choosealicense.com, mastodon/mastodon,
-		// openstreetmap/openstreetmap-website, pglombardo/PasswordPusher.
-		broken("clone --bare --no-hardlinks --quiet "+lib+" /usr/local/bundle/cache/bundler/git/lib-1a2b", outside),
-		// pip, and pipenv through it: django/djangoproject.com, outreachy/website.
-		broken("clone --filter=blob:none --quiet "+lib+" /tmp/pip-req-build", outside),
 		// Composer, when it can't fetch the zip.
-		broken("clone --mirror -- "+lib+" /tmp/cache/vcs/lib", outside),
 		broken("remote add composer -- "+lib, nested),
 		// Mix, in deps/<name>: thechangelog/changelog.com, hexpm/hexpm, plausible/analytics.
 		broken("-c core.hooksPath='' init --quiet", nested),
 		broken("--git-dir=.git remote add origin "+lib, nested),
-		// npm, before it fetches a package from git.
-		broken("--no-replace-objects ls-remote "+lib, "forced: asks a server the user didn't name, with the user's keys"),
 	})
 	behaviorRun(t, "programs", []behaviorCase{
-		// dbt debug takes a git that fails here for none: dbt-labs/jaffle_shop_duckdb.
-		broken("--help", "accidental: git's own text"),
 		// pnpm build: faker-js/faker.
 		broken("clean -fX dist", "debatable: -X takes what git ignores, a .env too"),
 		// pdm-backend, for the version: pdm-project/pdm.
@@ -47,28 +37,7 @@ func TestCommandsOfProjects(t *testing.T) {
 		broken("rev-parse --git-path hooks", "debatable: a path the agent can't read"),
 		// lefthook install: authelia/authelia.
 		broken("rev-parse --path-format=absolute --show-toplevel --git-path hooks --git-path info --git-dir", "debatable: same"),
-		// Tests that make a repository of their own: git-bug/git-bug, helix-editor/helix, rust-lang/crates.io.
-		broken("init /tmp/repo", outside),
-		broken("--git-dir /tmp/repo/.git log", outside),
 	})
-}
-
-// go-gitea/gitea reads its global settings at start. Git says 1 for one that
-// isn't set, and Gitea goes on; any other code stops it.
-func TestGlobalSettingThatIsNotSet(t *testing.T) {
-	s, root, _ := repo(t)
-	r := s.git(t, root, "config", "--global", "--get", "core.quotepath")
-	testkit.Check(t, testkit.Wrong, r.Code == 1 && r.Stdout == "", "git config --global --get: %+v", r)
-}
-
-// The tests of git-bug/git-bug and rust-lang/crates.io work in a repository
-// under /tmp, from a directory in the workspace.
-func TestRepositoryOutsideTheWorkspace(t *testing.T) {
-	s, root, _ := repo(t)
-	other := t.TempDir()
-	behaviorHost(t, other, "init", "-q")
-	r := s.git(t, root, "-C", other, "status", "--porcelain")
-	testkit.Check(t, testkit.Wrong, r.Code == 0, "git -C: %+v", r)
 }
 
 // github/choosealicense.com has a submodule. Git would run the configuration

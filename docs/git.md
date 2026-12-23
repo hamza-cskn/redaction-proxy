@@ -1,9 +1,9 @@
 # Git in the sandbox
 
 The sandbox has no `.git`: the real one is never projected. `git` there is a
-shim: inside `/workspace` the command goes to the proxy, which runs the real
-git on the real repository and returns the output redacted. Outside
-`/workspace` the sandbox image's own git runs (a clone in `/tmp`).
+shim: what concerns the user's repository goes to the proxy, which runs the real
+git on the real repository and returns the output redacted. For all else the
+sandbox image's own git runs ([Two gits](#two-gits)).
 
 The sandbox reads a projection of the working tree, so the proxy brings the
 two in step before and after each command:
@@ -26,6 +26,34 @@ commit made in the sandbox is an ordinary commit on the host, by the host's
 
 The launcher turns this on when the workspace's `.git` is a directory. The
 code is in `internal/gitexec`; the allowlist is `policy.go`.
+
+## Two gits
+
+- **The proxy's git** has the user's repository: every command given in
+  `/workspace`, or for it from elsewhere (`git -C /workspace log`), and a clone
+  into it.
+- **The image's own git** has what isn't about that repository. Package managers
+  need it: Bundler, pip, Composer and npm clone a package into a cache from the
+  project's folder, and go on in there. It is taken for
+  - a command whose repository is another one: by the current folder, `-C`,
+    `--git-dir` or `GIT_DIR`, or since the sandbox's git made it in `/workspace`;
+  - `git clone` of a URL, or of a folder outside `/workspace`, to a place outside
+    it; `git init` of such a place; `git ls-remote <url>`;
+  - `git config --global` and `--system`, which are the sandbox's own settings;
+  - `git help`, `git --help` and `git <command> --help`.
+
+  It has no key of the user's, and the network through the gateway only, like every
+  program there. An image without git says so where one is needed (add it with
+  `launch -sandbox-dockerfile`). What it commits stays in the sandbox, also in a
+  clone that was moved into `/workspace`: you get the files, not its `.git`. A
+  clone made there (`git clone <url> libs/x`) is yours with its history.
+
+What can't be told goes to the proxy, and is refused there if it isn't on the list.
+The shim makes the choice (`internal/gitexec/route.go`). It runs in the sandbox,
+where the image's git can be called without it: no rule rests on the choice, and the
+proxy asks the same of what it gets. A repository of the user's with the files of
+another folder (`GIT_WORK_TREE=/srv/release git checkout -f`) is refused: the proxy
+would write the user's own.
 
 ## What works
 
@@ -128,8 +156,7 @@ makes the connection.
 - **`git clone <url> [dir]`** inside the workspace runs in the proxy with
   the same checks (https or ssh, host in `allow`, the bound token or the
   proxy's key). The files arrive redacted; the clone's `.git` stays on the
-  real side. A clone outside `/workspace` runs the image's own git through
-  the gateway.
+  real side. A clone to a place outside `/workspace` is the image's own git's.
 - **Git inside a repository of the workspace** (such a clone, or one the
   user keeps there: a directory with its own `.git` directory) runs on that
   repository, under the same rules as the workspace's own. Its remotes are
@@ -198,8 +225,9 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   `log --grep` and `-L` are refused: a search tells what a hidden value is.
   Whether a commit comes or none is the answer already, whatever is hidden in
   it. `grep` in the sandbox searches the files, with their markers.
-- **No repository or configuration overrides.** `--git-dir`, `--work-tree`,
-  and every option that names a file or a program are refused. So is `-c`,
+- **No repository or configuration overrides** for the user's repository.
+  `--git-dir`, `--work-tree`, and every option that names a file or a program are
+  refused. So is `-c`,
   except for the hardening settings Claude Code puts before each call
   (`hook.*`, `core.hooksPath`, `core.fsmonitor` and a few more): those are
   accepted and dropped, because the proxy sets its own. No setting of the

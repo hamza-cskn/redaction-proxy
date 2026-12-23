@@ -5,7 +5,7 @@ topic; the details are in the linked docs.
 
 ## Git
 
-- **Inside `/workspace`, `git` is a shim.** The command runs in the proxy
+- **`git` is a shim.** In `/workspace` the command runs in the proxy
   on the user's real repository; you get its output redacted. There is no
   `/workspace/.git`, so tools that read `.git` themselves (libgit2, go-git,
   cargo git dependencies, `.git/HEAD` in build scripts) find no
@@ -24,9 +24,12 @@ topic; the details are in the linked docs.
   `log --grep`, `-L`, `clean -x`, `stash -a`, `add -f` of an ignored secret
   file, `--git-dir`, `--work-tree`, `-c`, submodules. Don't work around
   them.
-- **Outside `/workspace`, `git` is the image's own git.** A clone in
-  `/tmp` works through the gateway (host must be in the policy's `allow`
-  list). It has no access to the user's repository or credentials.
+- **What isn't about the user's repository runs with the image's own git**:
+  outside `/workspace`, and also from inside it `git clone <url> /tmp/x`,
+  `git -C /tmp/x ...`, `git init /tmp/y`, `git config --global`. A clone goes
+  through the gateway (host must be in the policy's `allow` list). This git has
+  no access to the user's repository or credentials, and what it commits stays
+  in the sandbox: clone into `/workspace` directly, don't move a clone there.
 - **Don't call `/usr/bin/git` in `/workspace`.** It bypasses the shim and
   sees only the sandbox's copy: a `.git` it makes there stays in the
   sandbox, never reaches the user's repository, and hides nothing from

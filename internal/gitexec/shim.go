@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 )
 
@@ -18,9 +17,9 @@ const (
 	WorkTreeEnv = "REDACTPROXY_GIT_WORKTREE" // the workspace whose .git the proxy holds
 )
 
-// Shim is "git" in the agent container. Inside the workspace the command
-// goes to the proxy; anywhere else (a clone in /tmp) the real git runs. It
-// returns the exit code.
+// Shim is "git" in the agent container. A command that concerns the user's
+// repository goes to the proxy. For any other (a clone in /tmp) the image's own
+// git runs (route). It returns the exit code.
 func Shim(args []string, stdout, stderr io.Writer) int {
 	url, tree := os.Getenv(URLEnv), os.Getenv(WorkTreeEnv)
 	dir, err := os.Getwd()
@@ -28,10 +27,15 @@ func Shim(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "git:", err)
 		return refused
 	}
-	if url == "" || tree == "" || (dir != tree && !strings.HasPrefix(dir, tree+"/")) {
-		return realGit(args, stderr)
+	if url == "" || tree == "" {
+		return realGit(args, stderr, "git: not installed in this container")
 	}
-	body, _ := json.Marshal(Call{Args: args, Dir: dir})
+	call, own := route(args, dir, tree, os.Getenv)
+	if own {
+		return realGit(args, stderr, "git: this command isn't about the repository in "+tree+", which the proxy has a git for. "+
+			"It needs one of the sandbox's own, and the sandbox's image has none: add git to it (launch -sandbox-dockerfile)")
+	}
+	body, _ := json.Marshal(call)
 	resp, err := http.Post(url, "application/json", bytes.NewReader(body))
 	if err != nil {
 		fmt.Fprintln(stderr, "git: the proxy doesn't answer:", err)
@@ -48,8 +52,9 @@ func Shim(args []string, stdout, stderr io.Writer) int {
 	return r.Code
 }
 
-// realGit replaces the shim with the next git on PATH.
-func realGit(args []string, stderr io.Writer) int {
+// realGit replaces the shim with the next git on PATH, or says that there is
+// none.
+func realGit(args []string, stderr io.Writer, none string) int {
 	self, _ := os.Executable()
 	self, _ = filepath.EvalSymlinks(self)
 	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
@@ -61,6 +66,6 @@ func realGit(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "git:", err)
 		return refused
 	}
-	fmt.Fprintln(stderr, "git: not installed in this container")
+	fmt.Fprintln(stderr, none)
 	return 127
 }

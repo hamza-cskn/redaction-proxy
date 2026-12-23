@@ -340,10 +340,8 @@ var behaviorEveryday = []struct {
 		// aider: GitPython keeps "git cat-file --batch" open and talks to it on stdin.
 		broken("cat-file --batch-check", "forced: no stdin; aider needs --no-git"),
 		broken("commit -m 'feat: x' --no-verify --no-gpg-sign --author='User (aider) <user@example.com>'", "debatable: the proxy sets the identity"),
-		// opencode: snapshots for undo, in a git directory of its own.
-		broken("--git-dir /home/node/.local/share/opencode/snapshot/p1 --work-tree /workspace add .",
-			"accidental: a repository of the agent's own, outside the workspace; the shim sends it to the proxy by the working directory alone"),
-		broken("--git-dir /home/node/.local/share/opencode/snapshot/p1 --work-tree /workspace write-tree", "accidental: same"),
+		// opencode. Its snapshots for undo, in a git directory of its own, are the
+		// sandbox's git's (TestShadowRepository).
 		works("rev-list --max-parents=0 --all"),
 		// Codex CLI: snapshot commits for undo, built with plumbing.
 		broken("commit-tree -m snapshot HEAD^{tree}", "accidental: .git only"),
@@ -815,28 +813,6 @@ func TestBehaviorShimEnvironment(t *testing.T) {
 		_, out := shim("log", "-1", "--format=%an %ad", "--date=short")
 		testkit.Check(t, testkit.Wrong, code != 0 || strings.Contains(out, "(aider) 2001-02-03"),
 			"the commit was made as %q: the variables were dropped without a word", strings.TrimSpace(out))
-	})
-
-	// Tools that keep a repository of their own over the working tree
-	// (Gemini CLI's checkpoints, from my knowledge of it) name it with
-	// GIT_DIR. The shim decides by the working directory alone, so their
-	// commits land in the user's repository.
-	t.Run("GIT_DIR names another repository: the user's own is left alone", func(t *testing.T) {
-		root, _ := setup(t)
-		shadow := filepath.Join(t.TempDir(), "shadow.git")
-		behaviorHost(t, root, "init", "-q", "--bare", shadow)
-		before := behaviorHost(t, root, "rev-parse", "HEAD")
-		os.WriteFile(filepath.Join(root, "README.md"), []byte("work in progress\n"), 0o644)
-		t.Setenv("GIT_DIR", shadow)
-		t.Setenv("GIT_WORK_TREE", root)
-		shim("add", "-A")
-		shim("commit", "-m", "checkpoint")
-		os.Unsetenv("GIT_DIR")
-		os.Unsetenv("GIT_WORK_TREE")
-		after := behaviorHost(t, root, "rev-parse", "HEAD")
-		testkit.Check(t, testkit.Wrong, before == after,
-			"a checkpoint meant for %s was committed to the user's branch: %s", filepath.Base(shadow),
-			strings.TrimSpace(behaviorHost(t, root, "log", "-1", "--format=%s")))
 	})
 }
 

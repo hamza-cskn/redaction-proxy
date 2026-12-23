@@ -101,8 +101,8 @@ USER root
 COPY redactproxy-ca.crt %[3]s
 RUN update-ca-certificates
 %[8]sCOPY --from=proxy /usr/local/bin/redactproxy /usr/local/bin/redactproxy-selftest
-# Git in the workspace is the proxy's (gitexec.Shim): /usr/local/bin comes
-# first on PATH. Anywhere else the shim runs the image's own.
+# Git on the user's repository is the proxy's (gitexec.Shim): /usr/local/bin
+# comes first on PATH. For all else the shim runs the image's own.
 RUN ln -sf redactproxy-selftest /usr/local/bin/git
 COPY entrypoint.sh /usr/local/bin/redactproxy-sandbox
 RUN chmod 755 /usr/local/bin/redactproxy-sandbox && mkdir -p %[6]s && chown %[4]d:%[5]d %[6]s
