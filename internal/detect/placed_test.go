@@ -104,7 +104,8 @@ func TestWordInAPlace(t *testing.T) {
 // Kubernetes' secrets, Ansible's password.
 func TestFileThatIsASecret(t *testing.T) {
 	random, chosen := testkit.Entropy(32, 9202), "Zeytin"+"-Kapi-"+"4817"
-	for _, name := range []string{"secrets/db_password.txt", "secrets/db_password", "db-password", ".vault_pass.txt", "ansible/.vault-password", "MYSQL_ROOT_PASSWORD", "password.txt"} {
+	for _, name := range []string{"secrets/db_password.txt", "secrets/db_password", "db-password", ".vault_pass.txt", "ansible/.vault-password", "MYSQL_ROOT_PASSWORD", "password.txt",
+		"secrets/db_sifresi.txt", "secrets/db_şifresi", "mot-de-passe.txt"} {
 		for _, pw := range []string{random, chosen} {
 			for _, format := range []string{"PW", "PW\n", "PW\r\n", "PW\n\n"} {
 				if text := projected(t, name, strings.Replace(format, "PW", pw, 1)); strings.Contains(text, pw) || strings.TrimLeft(strings.Replace(format, "PW", "", 1), "\r\n") != "" || !strings.HasSuffix(text, strings.Replace(format, "PW", "", 1)) {
@@ -113,7 +114,7 @@ func TestFileThatIsASecret(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"secrets/api_key", "api-key.txt", "run/secrets/jwt_secret", ".github_token", "token"} {
+	for _, name := range []string{"secrets/api_key", "api-key.txt", "run/secrets/jwt_secret", ".github_token", "token", "secrets/api_anahtari"} {
 		if text := projected(t, name, random+"\n"); strings.Contains(text, random) {
 			t.Errorf("%s: %q", name, text)
 		}
@@ -121,6 +122,7 @@ func TestFileThatIsASecret(t *testing.T) {
 	for _, tc := range [][2]string{
 		{"version.txt", "Zeytin-4817\n"}, {".node-version", "v22.4.817\n"}, {"db_user.txt", "Zeytin-4817\n"}, {"password.txt", "********\n"}, {"db_password.txt", "${DB_PASSWORD_4817}\n"}, {"password.txt", "\n"},
 		{"passwords.txt", "sunshine4817\nZeytin4817\n"}, {"password.md", "# Password 4817\n"}, {"token", "string\n"}, {"api_key.txt", "your-api-key\n"},
+		{"db_kullanici.txt", "Zeytin-4817\n"}, {"sifre.txt", "parola\n"},
 	} {
 		if text := projected(t, tc[0], tc[1]); text != tc[1] {
 			t.Errorf("%s: %q became %q", tc[0], tc[1], text)
@@ -132,7 +134,7 @@ func TestFileThatIsASecret(t *testing.T) {
 // push the lines that are new in it. They are read as the file is.
 func TestLineOfAFileThatIsASecret(t *testing.T) {
 	o := store.Origin{Source: store.SourceFile, Ref: "git"}
-	for _, name := range []string{"secrets/db_password.txt", "secrets/db_password", "ansible/.vault-password", "MYSQL_ROOT_PASSWORD", "password.txt"} {
+	for _, name := range []string{"secrets/db_password.txt", "secrets/db_password", "ansible/.vault-password", "MYSQL_ROOT_PASSWORD", "password.txt", "secrets/db_şifresi.txt"} {
 		for _, pw := range []string{testkit.Entropy(32, 9205), "Zeytin" + "-Kapi-" + "4817", "sunshine"} {
 			text := pw + "\n\n"
 			e, st := newEngine(t, Config{})
@@ -146,7 +148,7 @@ func TestLineOfAFileThatIsASecret(t *testing.T) {
 				t.Errorf("%s in git's output: %v, %v", name, cuts, err)
 			}
 			fs := e.ScanFile(name, pw+"\n", ProfileDefault)
-			if !slices.ContainsFunc(fs, func(f Finding) bool { return f.Value == pw }) {
+			if !slices.ContainsFunc(fs, func(f Finding) bool { return f.Value == pw && f.Type.Valid() }) {
 				t.Errorf("%s in a push: %v", name, fs)
 			}
 			if en, ok := st.Find(pw); !ok || Matched(en) != (pw != "sunshine") { // a word stays one elsewhere

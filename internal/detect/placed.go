@@ -168,17 +168,19 @@ func valueBelow(text string, k, i int) int {
 }
 
 // namedByFile returns the name of the secret that text, what the file called name
-// holds, is by itself: secrets/db_password.txt.
-func namedByFile(name, text string) (key, value string) {
+// holds, is by itself, and its type: secrets/db_password.txt.
+func namedByFile(name, text string) (key, value string, t marker.Type) {
 	value = strings.TrimRight(strings.TrimPrefix(text, byteOrderMark), " \t\r\n")
 	if value == "" || long(value) || strings.ContainsAny(value, " \t\r\n") {
-		return "", ""
+		return "", "", ""
 	}
 	key, _, _ = strings.Cut(bareName(name), ".")
-	if _, ok := formValue(key, value); !ok || !secretKey(key) {
-		return "", ""
+	key, judged := inKeysEnglish(key, value)
+	t, ok := formValue(key, judged)
+	if !ok || !secretKey(key) {
+		return "", "", ""
 	}
-	return key, value
+	return key, value, t
 }
 
 // soleLine is what namedByFile finds in the lines that somebody adds to the file
@@ -186,11 +188,10 @@ func namedByFile(name, text string) (key, value string) {
 // password-reset.blade.php). Only a name with no ending, or with .txt, says that
 // there is no other.
 func soleLine(name, text string) []Finding {
-	key, value := namedByFile(name, text)
+	key, value, t := namedByFile(name, text)
 	if ext := path.Ext(bareName(name)); key == "" || ext != "" && ext != ".txt" {
 		return nil
 	}
-	t, _ := formValue(key, value)
 	s := strings.Index(text, value)
 	return []Finding{{Start: s, End: s + len(value), Type: t, Rule: "key-context", prio: 60}}
 }

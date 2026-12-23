@@ -72,6 +72,22 @@ func TestDir(t *testing.T) {
 	}
 }
 
+// What is declared under a name in another language is declared as well, and what
+// is none in English is none there: a colour, the user's name as a password.
+func TestNamesInOtherLanguages(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, ".env"), []byte("DB_KULLANICI=dukkan\nDB_SIFRESI=hunter22\nSMTP_KULLANICI=postaci\nSMTP_SIFRE=postaci\nRENK=turkuaz\nCLÉ_API=quoted-token-1\n"), 0o600)
+	os.WriteFile(filepath.Join(root, "appsettings.json"), []byte(`{"Eposta":{"Sunucu":"mail","Şifre":"smtp-pass-9"},"Şifreleme":{"Etkin":"evet-lutfen"}}`), 0o600)
+	fs, err := Dir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{".env CLÉ_API=quoted-token-1", ".env DB_SIFRESI=hunter22", "appsettings.json Eposta:Şifre=smtp-pass-9"}
+	if got := found(fs); !slices.Equal(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // direnv's .envrc is a script that sets the environment of the workspace: what
 // it sets is a dotenv file's, and the rest of it is none. The lines without a
 // value are from helix-editor/helix, orhun/git-cliff and hexpm/hexpm.

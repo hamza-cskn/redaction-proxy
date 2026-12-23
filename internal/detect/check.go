@@ -74,7 +74,7 @@ func emailOK(text string, s, e int) bool {
 // address. A password or a key may have the form of one: there the name
 // says what it is.
 func IsAddress(key, v string) bool {
-	t, ok := keyType(key)
+	t, ok := keyType(EnglishName(key))
 	return (!ok || t == marker.Token) && standin.IsEmail(v)
 }
 

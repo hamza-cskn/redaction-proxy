@@ -20,6 +20,13 @@ type sourceCase struct {
 
 func sourceRun(t *testing.T, cases []sourceCase, values ...string) {
 	t.Helper()
+	for _, c := range cases[:len(cases):len(cases)] {
+		for language, names := range otherLanguages {
+			if text := names.Replace(c.text); text != c.text {
+				cases = append(cases, sourceCase{c.name + ", in " + language, c.file, text, c.gap})
+			}
+		}
+	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var shown []string

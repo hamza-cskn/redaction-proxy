@@ -37,11 +37,12 @@ func TestLineIsReadWithItsFile(t *testing.T) {
 		}
 		return b.String()
 	}
-	for name, f := range map[string]struct {
+	type file struct {
 		text   string
 		p      Profile
 		hidden int // how many of the lines have something hidden
-	}{
+	}
+	files := map[string]file{
 		"mail.ts":         {far("// the server wants it so") + "const password: string = \"" + v(0) + "\";\nconst port: number = 25;\n" + far("// that is all"), ProfileDefault, 1},
 		"Mail.java":       {far("// it's the server's") + "    mail.setPassword(\"" + v(1) + "\");\n    mail.setUser(\"app\");\n", ProfileDefault, 1},
 		"login.go":        {"package a\n\nvar conf = `\n" + far("port = 25") + "password = \"" + v(2) + "\"\n" + far("retries = 3") + "`\n\nvar b = []byte(\"" + v(3) + "\")\n", ProfileDefault, 1},
@@ -65,7 +66,14 @@ func TestLineIsReadWithItsFile(t *testing.T) {
 		"keys.sh":         {far("a=1") + each("printf '%%d %%s' %d '%s' | tee -a /tmp/of-the-server >&2") + far("b=1"), ProfileDefault, lines},
 		"tail.sh":         {strings.SplitN(each("printf '%%d %%s' %d '%s' | tee -a /tmp/of-the-server >&2"), "\n", 2)[1] + far("b=1"), ProfileDefault, lines - 2},
 		"minified.min.js": {strings.Repeat("a(1);", 1000) + "b({password:\"" + v(11) + "\"});" + strings.Repeat("c(2);", 1000) + "\nd()\n", ProfileDefault, 1},
-	} {
+		"settings.ini":    {far("mode = fast") + "password = " + testkit.Word(9412) + "XkTr" + testkit.Word(9413) + "\nport = 25\n", ProfileDefault, 1},
+	}
+	for _, name := range []string{"mail.ts", "Mail.java", "login.go", "doc.py", "above.js", "deploy.yaml", "conf.json", "next.ipynb", "next.py", "settings.ini"} {
+		f := files[name]
+		f.text = strings.ReplaceAll(otherLanguages["Turkish"].Replace(f.text), "PASSWORD", "SIFRE")
+		files["in Turkish/"+name] = f
+	}
+	for name, f := range files {
 		if name == "old.pem" {
 			f.hidden = lines
 		}
@@ -121,25 +129,32 @@ func TestOnlyShownLinesAreLearned(t *testing.T) {
 // A line far below uses the value, in a form that says nothing of what it is: the
 // file says it where the value has its name.
 func TestValueNamedFarAbove(t *testing.T) {
-	value, word := testkit.Entropy(20, 9430), "Sunshine"
-	text := fmt.Sprintf("const password: string = %q;\nconst passphrase: string = %q;\n%slogin(\"bob\", %q);\nshow(%q);\n", value, word, strings.Repeat("// more\n", 600), value, word)
-	at := strings.Index(text, "login(")
-	e, _ := newEngine(t, Config{})
-	res, err := e.RedactShown("a.ts", text, [][2]int{{at, len(text)}}, Nearby, ProfileDefault, store.Origin{Source: store.SourceFile})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// It is known from now on, and hidden where it is known.
-	after, err := e.Redact(text[at:], ProfileDefault, store.Origin{Source: store.SourceSandbox})
-	if err != nil || strings.Contains(after.Text, value) || !strings.Contains(after.Text, "show(\""+word+"\")") {
-		t.Errorf("%v: %v: %s", res, err, after.Text)
+	for _, name := range []string{"password", "sifre", "motDePasse"} {
+		value, word := testkit.Entropy(20, 9430), "Sunshine"
+		for file, text := range map[string]string{
+			"a.ts":   fmt.Sprintf("const %s: string = %q;\nconst passphrase: string = %q;\n%slogin(\"bob\", %q);\nshow(%q);\n", name, value, word, strings.Repeat("// more\n", 600), value, word),
+			"a.json": fmt.Sprintf("{%q: %q, \"passphrase\": %q,\n%s\"login(\": [%q, %q]}\n", name, value, word, strings.Repeat("\"more\": 1,\n", 600), value, word),
+		} {
+			at := startOfLine(text, strings.Index(text, "login("))
+			e, _ := newEngine(t, Config{})
+			res, err := e.RedactShown(file, text, [][2]int{{at, len(text)}}, Nearby, ProfileDefault, store.Origin{Source: store.SourceFile})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// It is known from now on, and hidden where it is known.
+			after, err := e.Redact(text[at:], ProfileDefault, store.Origin{Source: store.SourceSandbox})
+			if err != nil || strings.Contains(after.Text, value) || !strings.Contains(after.Text, word) {
+				t.Errorf("%s, %s: %v: %v: %s", name, file, res, err, after.Text)
+			}
+		}
 	}
 }
 
 // Of a file without a name every language is tried, and what is no code in any of
 // them stays as it is.
 func TestFileWithoutAName(t *testing.T) {
-	for i, line := range []string{"const password: string = \"%s\";\n", "    mail.setPassword(\"%s\");\n", "$cfg->setPassword('%s');\n", "var password: String = \"%s\"\n", "password := []byte(\"%s\")\n"} {
+	for i, line := range []string{"const password: string = \"%s\";\n", "    mail.setPassword(\"%s\");\n", "$cfg->setPassword('%s');\n", "var password: String = \"%s\"\n", "password := []byte(\"%s\")\n",
+		"const sifre: string = \"%s\";\n", "    posta.setParola(\"%s\");\n"} {
 		value := testkit.Entropy(20, 9440+uint64(i))
 		text := fmt.Sprintf("a();\n"+line, value)
 		e, _ := newEngine(t, Config{})

@@ -127,8 +127,8 @@ func (e *Engine) Scan(text string, p Profile) []Finding {
 // language that it is in (namedLiterals), by the file's own name (soleLine), and by
 // its place in one of files (MovedIn).
 func (e *Engine) ScanFile(name, text string, p Profile, files ...string) []Finding {
-	fs := e.scanWith(text, p, store.Origin{}, nil, soleLine(name, text)...)
-	if src := readSource(name, text); p == ProfileDefault && src != nil && len(namedLiterals(text, src)) > 0 {
+	fs := e.scanWith(text, p, store.Origin{InSettings: settingsFileRE.MatchString(name)}, nil, soleLine(name, text)...)
+	if src := readSource(name, text); p == ProfileDefault && src != nil && len(namedInAny(text, src)) > 0 {
 		fs = append(fs, e.scanWith(text, p, store.Origin{InFile: true}, src)...)
 	}
 	for _, v := range e.movedIn(text, everything, true, files...) {
@@ -146,6 +146,9 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 		return nil
 	}
 	masked, exempt := e.maskRegistered(text)
+	if o.InSettings {
+		extra = append(extra, inAnyLanguage(masked, barePasswords)...)
+	}
 	fs := append(e.scan(masked, p, 0, src), extra...)
 	fs = slices.DeleteFunc(fs, func(f Finding) bool { return f.spared && o.InFile || f.open && !o.Chosen })
 	fs = merge(text, clipExempt(text, fs, exempt))
@@ -244,8 +247,8 @@ func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) 
 // file's name (Origin.Ref) and the place (moved.go).
 func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res Result, err error) {
 	defer caught(&err)
-	o.InFile, o.InTexts = true, languageFile(name)
-	if key, value := namedByFile(name, text); key != "" {
+	o = ofFile(name, o)
+	if key, value, _ := namedByFile(name, text); key != "" {
 		return e.redactNamedFile(key, value, text, p, o)
 	}
 	var src *source
@@ -260,6 +263,12 @@ func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res R
 		res = e.hideMoved(text, res, e.byPlace(text, everything, false, o.Ref), o)
 	}
 	return res, err
+}
+
+// ofFile is o for the content of the file name.
+func ofFile(name string, o store.Origin) store.Origin {
+	o.InFile, o.InTexts, o.InSettings = true, languageFile(name), settingsFileRE.MatchString(name)
+	return o
 }
 
 // dryRun is e for a text that isn't there yet: every finding is cut, and none
@@ -381,6 +390,12 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown []
 	for _, v := range pairsOf(text, true) {
 		paired[v.at] = v
 	}
+	pairedInEnglish := map[int]namedValue{}
+	if r := inEnglish(text); r != nil {
+		for _, v := range pairsOf(r.text, true) {
+			pairedInEnglish[r.other(1, v.at, false)] = v
+		}
+	}
 	// Members whose type follows from their object, not from the string alone.
 	byObject := map[int]Finding{}
 	for _, f := range jwkMembers(text) {
@@ -426,7 +441,7 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown []
 		if json.Unmarshal([]byte(text[m[0]:m[1]]), &s) != nil {
 			continue
 		}
-		if shown != nil && !meets(shown, m[0], m[1]) && !(same[text[m[0]:m[1]]] && containsAny(strings.ToLower(key), secretStems)) {
+		if shown != nil && !meets(shown, m[0], m[1]) && !(same[text[m[0]:m[1]]] && containsAny(strings.ToLower(EnglishName(key)), secretStems)) {
 			if prev = s; nextNonSpace(text, m[1]) == ':' {
 				key = s
 			}
@@ -441,7 +456,9 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown []
 		case declared[m[1]]: // a secret by its object's word: as under a secret's key
 			r, err = e.redactField("password", s, p, o, "sensitive-json")
 		case nextNonSpace(text, m[1]) == ':': // an object key
-			key = s
+			if key = s; isParola(s) && otherWord(text, span{m[0] + 1, m[1] - 1}) {
+				key = ""
+			}
 			r, err = e.Redact(s, p, o)
 		case prevNonSpace(text, m[0]) == ':': // the value of key
 			if place.version(key, s) && e.stays(s, o) {
@@ -449,6 +466,8 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown []
 			}
 			k := key
 			if v := paired[m[0]]; v.name != "" && v.says(s) {
+				k = v.name
+			} else if v := pairedInEnglish[m[0]]; v.name != "" && v.says(EnglishName(s)) {
 				k = v.name
 			}
 			if p == ProfileSecretHeavy && !keyedSecret(k, s) && jsonB64(s) && !e.holdsRegisteredMarker(s) {
@@ -619,6 +638,7 @@ func rawOffsets(lit string, at []int) []int {
 // keyedSecret reports whether value, stored under key, is a secret by
 // its key alone (RedactField).
 func keyedSecret(key, value string) bool {
+	key, value = inKeysEnglish(key, value)
 	t, ok := typeOf(key, value)
 	return ok && keyedValueOK(key, value, true, t)
 }
@@ -669,6 +689,7 @@ func (e *Engine) RedactField(key, value string, p Profile, o store.Origin) (Resu
 // redactField is RedactField for a value that rule takes as a whole.
 func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule string) (_ Result, err error) {
 	defer caught(&err)
+	key, judged := inKeysEnglish(key, value)
 	t, ok := typeOf(key, value)
 	if ok && e.holdsRegisteredMarker(value) {
 		// The markers stay; what is left besides them is the value.
@@ -689,7 +710,7 @@ func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule 
 			}
 		}
 	}
-	if !ok || !keyedValueOK(key, value, true, t) {
+	if !ok || !keyedValueOK(key, judged, true, t) {
 		return e.Redact(value, p, o)
 	}
 	// A recognizable value keeps its own, more specific type.
@@ -972,6 +993,10 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 	if e.later != nil {
 		return e.scanLater(text, p, depth)
 	}
+	return append(e.scanText(text, p, depth, src), e.scanInEnglish(text, p, depth, src)...)
+}
+
+func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Finding {
 	var out []Finding
 	known := e.knownValues()
 	large := known.largeFindings(text)

@@ -36,11 +36,11 @@ type Cut struct {
 // the store has learned.
 func (e *Engine) RedactShown(name, text string, shown [][2]int, near int, p Profile, o store.Origin) (_ []Cut, err error) {
 	defer caught(&err)
-	o.InFile, o.InTexts = true, languageFile(name)
+	o = ofFile(name, o)
 	if len(shown) == 0 {
 		return nil, nil
 	}
-	if key, value := namedByFile(name, text); key != "" {
+	if key, value, _ := namedByFile(name, text); key != "" {
 		if s := strings.Index(text, value); !meets(shown, s, s+len(value)) {
 			return nil, nil // a blank line
 		}
@@ -97,7 +97,7 @@ func (e *Engine) RedactUnnamed(text string, o store.Origin) (_ [][]Cut, err erro
 	all := [][2]int{{0, len(text)}}
 	var out [][]Cut
 	for _, name := range inEach {
-		if src := readSource(name, text); src == nil || len(namedLiterals(text, src)) == 0 {
+		if src := readSource(name, text); src == nil || len(namedInAny(text, src)) == 0 {
 			continue
 		}
 		cuts, err := e.RedactShown(name, text, all, Nearby, ProfileDefault, o)
@@ -128,7 +128,7 @@ func again(text string, shown [][2]int) [][2]int {
 		if !ok || n == 4 || meets(shown, s, s+len(v)) {
 			return
 		}
-		if looked[v] = n + 1; containsAny(strings.ToLower(text[max(0, s-formWindow):s]), secretStems) {
+		if looked[v] = n + 1; containsAny(strings.ToLower(EnglishName(text[max(0, s-formWindow):s])), secretStems) {
 			out = append(out, [2]int{s, s + len(v)})
 		}
 	})

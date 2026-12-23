@@ -59,6 +59,7 @@ func TestPasswordOfLettersInSettings(t *testing.T) {
 	}{
 		{"password: V\n", testkit.Works},
 		{"password: \"V\"\n", testkit.Works},
+		{"db_şifresi: V\n", testkit.Works},
 	} {
 		eng, _ := newEngine(t, Config{})
 		shown := 0

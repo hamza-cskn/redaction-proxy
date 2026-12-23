@@ -1337,6 +1337,26 @@ line, `["CMD", "redis-cli", "-a", "…"]`), in a pair of options
 of letters counts behind an option only where the command ends or its next
 option stands: `the --password flag` is a sentence.
 
+**In another language** a name counts where it does in English, with the same
+exceptions: `şifre`, `parola`, `gizli anahtar` with their endings
+(`DB_ŞİFRESİ`, `parolanız`), and the words for a password, a secret, private,
+API or access key and a token in German, French, Spanish, Catalan, Portuguese,
+Italian, Dutch, Polish, Czech, the languages of the north, Russian, Ukrainian,
+Greek, Chinese, Japanese, Korean, Vietnamese, Indonesian and Arabic. They count
+with their accents or without, in capitals, in one word or several. Left out is
+what means something else too often: the words for a key alone (`anahtar`,
+`clave`, `chiave`, `Schlüssel`), `gizli`, `geheim`, `κωδικός`, `sandi`. Italian
+`parola` is any word: beside others of a dictionary or a game (`definizione`,
+`lettere`) only `parola d'ordine` and a longer name (`db_parola`) count. In a
+script without blanks four letters or more without a number are a sentence
+(`密码：请联系管理员`), so a password written in such letters is in clear. The names
+are in `languages.go` in `internal/detect`.
+
+**In a file of settings** (`.ini`, `.conf`, `.cfg`, `.cnf`, `.properties`,
+`.toml`, `.yaml`, `.env`) what a password's name is given without quotes is a
+value, though it would be a variable in code: `password=sunshineState`,
+`password: tiger.moon`.
+
 **A place that takes a secret** says so without a name: the password's
 argument of a call (`new PDO(dsn, "app", "…")`, `DriverManager.getConnection`,
 `smtp.PlainAuth`, `SetBasicAuth("app", "…")`, `auth=("app", "…")`), the key's of
@@ -1386,8 +1406,8 @@ So the marks are the whole list, and this is what they say:
   `…_creds`, `JSESSIONID`; `key`, `aes_key` and `hmac_key` before anything but
   32 or 64 bytes in base64; a name with more behind the word (`password1`,
   `DB_PASSWORD_PROD`); a label of several words in an object
-  (`name: Database password`); another language's word (`şifre`, `Passwort`,
-  `contraseña`, `密码`).
+  (`name: Database password`); in another language than English what the names
+  there leave out (`anahtar`, `clave`, `Schlüssel` alone).
 - **Its name is a string like any other:** in a call (`form.append("password",
   "…")`, `os.environ.get("API_KEY") or "…"`), in a list or a map
   (`["password", "…"]`, `mapOf("DB_PASSWORD" to "…")`), at the head of a

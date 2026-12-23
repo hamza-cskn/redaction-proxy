@@ -62,6 +62,22 @@ func tokRun(t *testing.T, cases []tokCase) {
 		}
 		seen[c.name] = true
 		t.Run(c.name, func(t *testing.T) { tokCheck(t, c) })
+		for language, names := range otherLanguages { // a name counts there as it does in English, gaps and all
+			o := c
+			if o.text = names.Replace(c.text); o.text == c.text || names.Replace(c.secret) != c.secret ||
+				language == "French" && c.profile == ProfileSecretHeavy { // there its "passe" always said something
+				continue
+			}
+			o.teach, o.keep = names.Replace(c.teach), nil
+			for _, k := range c.keep {
+				text, marker, found := strings.Cut(k, "__redacted_") // its type stays
+				if text = names.Replace(text); found {
+					text += "__redacted_" + marker
+				}
+				o.keep = append(o.keep, text)
+			}
+			t.Run(c.name+", in "+language, func(t *testing.T) { tokCheck(t, o) })
+		}
 	}
 }
 

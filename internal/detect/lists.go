@@ -141,7 +141,7 @@ func (e *Engine) acrossStrings(text string, lits [][2]int, p Profile, o store.Or
 		var named []Finding
 		if code != "" && len(list.at) > 0 {
 			if src := readSource(code, list.String()); src != nil {
-				named = namedLiterals(list.String(), src)
+				named = namedInAny(list.String(), src)
 			}
 		}
 		if len(list.at) > 1 || len(named) > 0 {

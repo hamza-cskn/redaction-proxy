@@ -28,7 +28,10 @@ var optionRE = re(`^(?:--?[A-Za-z_][A-Za-z_\-]*[0-9]?(?:=.*)?|-[A-Za-z][0-9]+)$`
 func secretOption(word string) string {
 	name := strings.TrimLeft(word, "-")
 	d := len(word) - len(name)
-	if d < 1 || d > 2 || !secretKey(name) || strings.IndexFunc(name, func(r rune) bool { return r > 0x7f || !isKeyByte(byte(r)) }) >= 0 {
+	if d < 1 || d > 2 {
+		return ""
+	}
+	if name = EnglishName(name); !secretKey(name) || strings.IndexFunc(name, func(r rune) bool { return r > 0x7f || !isKeyByte(byte(r)) }) >= 0 {
 		return ""
 	}
 	// mysql's -p has its password right behind it: -pmysecretpassword.

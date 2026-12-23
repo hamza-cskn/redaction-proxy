@@ -200,6 +200,26 @@ func TestValueInTwoEncodings(t *testing.T) {
 	}
 }
 
+// An old program's settings have the names of its passwords in Turkish: in
+// Windows-1254, şifre is a byte of its own and "ifre". The name is read there too,
+// and what the sandbox changes beside it comes back byte for byte.
+func TestTurkishNameInEachEncoding(t *testing.T) {
+	pw := testkit.Entropy(20, 9605)
+	const before, after = "; Ayarlar, Iğdır şubesi\r\n[veritabanı]\r\nşifre = ", "\r\nport = 5432\r\n"
+	for name, enc := range encodings {
+		r := newRig(t, false, map[string]string{"ayarlar.ini": in(t, enc, before+pw+after)})
+		m := r.marker(pw)
+		if got, want := r.readProj("ayarlar.ini"), in(t, enc, before+m+after); got != want {
+			t.Errorf("%s: the sandbox gets %q, want %q", name, got, want)
+		}
+		const more = "\r\nport = 5433\r\nkullanıcı = ayşe\r\n"
+		r.sandboxWrite("ayarlar.ini", in(t, enc, before+m+more))
+		if got, want := r.readReal("ayarlar.ini"), in(t, enc, before+pw+more); got != want {
+			t.Errorf("%s: the real file has %q, want %q", name, got, want)
+		}
+	}
+}
+
 // The counter-test: what is no text is shown as it is, byte for byte, and with a
 // known value in it not at all.
 func TestBinaryIsNoText(t *testing.T) {

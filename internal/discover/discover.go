@@ -244,7 +244,8 @@ func value(src, key, v string) []Finding {
 	if parts := connection(src, key, v); len(parts) > 0 {
 		return parts
 	}
-	if placeholder(v) || !secretName.MatchString(key) && !(keyName.MatchString(key) && detect.Random(v)) {
+	name := detect.EnglishName(key)
+	if placeholder(v) || !secretName.MatchString(name) && !(keyName.MatchString(name) && detect.Random(v)) {
 		return nil
 	}
 	var out []Finding

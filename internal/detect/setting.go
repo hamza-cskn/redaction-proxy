@@ -463,6 +463,7 @@ func SettingValue(line string, at int) string {
 // in URLs and connection strings and for default credentials
 // (DefaultCredential).
 func SettingSecrets(key, v string) []string {
+	key = EnglishName(key)
 	t, ok := keyType(key)
 	switch {
 	case ok && (t == marker.Password || !fileForm(v)):
@@ -502,6 +503,10 @@ func urlSecrets(key, v string, off int) (fs []Finding, ok bool) {
 // text[ks:ke], is the name of its service or of its user: no secret, and as
 // a known value a marker in every name that holds the word.
 func DefaultCredential(text string, ks, ke int, value string) bool {
+	from := max(0, ks-2*userWindow)
+	if r := inEnglish(text[from:min(len(text), ke+2*userWindow)]); r != nil {
+		text, ks, ke = r.text, r.other(0, ks-from, false), r.other(0, ke-from, true)
+	}
 	t, ok := keyType(text[ks:ke])
 	return ok && t == marker.Password && (namedInKey(text[ks:ke], value) || userNamed(text, ks, ke, value))
 }
@@ -539,4 +544,27 @@ func settingSpan(text string, s, e int) (int, int) {
 		return s, s + m[0]
 	}
 	return trimQuotes(text, s, e)
+}
+
+// settingsFileRE is the name of a file of settings.
+var settingsFileRE = re(`(?i)\.(?:ini|conf|config|cfg|cnf|properties|toml|ya?ml|env)$`)
+
+// barePasswords finds the passwords in text, what a file of settings holds, that
+// read as a name in code: db.password=sunshineState, password: tiger.moon. In code
+// and in a sentence such a value without quotes is a variable (plausibleValue).
+func barePasswords(text string) []Finding {
+	var out []Finding
+	for _, m := range assignments(text, 0, len(text)) {
+		if m[8] < 0 {
+			continue
+		}
+		name := text[m[2]:m[3]]
+		s, e := bareValue(text, m[8], m[9], "")
+		v := unmasked(text[s:e])
+		if t, ok := keyType(name); ok && t == marker.Password && (camelIdentifier(v) || dottedIdent.MatchString(v)) &&
+			keyedValueOK(name, v, true, t) && !userNamed(text, m[2], m[3], v) {
+			out = append(out, Finding{Start: s, End: e, Type: t, Rule: "assignment", prio: 60})
+		}
+	}
+	return out
 }

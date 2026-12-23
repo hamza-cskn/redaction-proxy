@@ -52,6 +52,10 @@ func TestTextUnderAKeyTeachesNothing(t *testing.T) {
 		// The sentence goes on behind a colon (pypi/warehouse, monicahq/monica).
 		{"Czech, in a sentence", "warehouse/locale/cs/LC_MESSAGES/messages.po", `msgstr "Expirovaný token: požádejte o novou adresu pro reset hesla"` + "\n", "požádejte o novou pozvánku"},
 		{"a hyphen in a sentence", "docs/portal/tl_PH/your-account-and-security/3-sign-in-with-a-link.md", "Mag-sign in nang walang password: ini-email sa iyo ang link.\n", "ang ini-email sa iyo"},
+		// The key is in the language of the text (danny-avila/LibreChat, monicahq/monica).
+		{"a sentence in Dutch", "client/src/locales/nl/translation.json", `{"com_ui_keys": "Behandel ze als een wachtwoord: iedereen die er een heeft"}`, "iedereen kan het lezen"},
+		{"a sentence in Danish", "docs/portal/da_DK/10-your-account-and-security/3-sign-in-with-a-link.md", "Log ind uden adgangskode: Monica sender dig et link\n", "Monica er et program"},
+		{"a sentence in Turkish", "config/locales/tr.yml", "tr:\n  yardim: \"Şifreniz: harflerden ve rakamlardan oluşur\"\n", "harflerden bir kelime"},
 		// An example's password before a host that can't be (redact-proxy's tests).
 		{"a word before no host", "url_test.go", "var dsn = \"postgres://alice:first@one.example/app\"\n", "the first of them"},
 		{"the same before a port", "url.test.ts", "const url = 'https://app:port@db.invalid:5432/app';\n", "port: 8080"},

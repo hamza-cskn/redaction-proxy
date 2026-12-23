@@ -50,6 +50,9 @@ type Origin struct {
 	// by its key's name alone, outside a secret file). A registration
 	// without it makes the value matched for good.
 	Unmatched bool
+	// InSettings says that the text is a file of settings: what stands there
+	// without quotes is a value and no code.
+	InSettings bool
 	// Guess says that only the value's surroundings or its shape make it a
 	// secret: a key's name before it, a name that ends in .local. Code has
 	// such values too (Names).
