@@ -80,27 +80,26 @@ func optionSecrets(text string) []Finding {
 	return out
 }
 
-// optionNameRE is the name of a pair that a command's options are:
-// aws ssm put-parameter --name /prod/db_password --value "…".
-var optionNameRE = re(`(?:\s--(?:name|key|secret-name|parameter-name)(?:[ \t]+|=)|\bsecret set[ \t]+|\bvariable set[ \t]+)["']?(/?\w[\w./\-]*)`)
+// The options of a command that are a pair, a name and its value, in either order:
+// aws ssm put-parameter --name /prod/db_password --type SecureString --value "…".
+const (
+	optionName   = `(?:\s--(?:name|key|secret-name|parameter-name)(?:[ \t]+|=)|\bsecret set[ \t]+|\bvariable set[ \t]+)["']?(/?\w[\w./\-]*)`
+	optionValued = `\s(?:--(?:value|body|plaintext|secret-value)|-b)(?:[ \t]+|=)(\S+)`
+	// restOfCommand is what stands between two words of a command, however long: what
+	// ends it (|, ;, &) does so in quotes neither, where a URL has one.
+	restOfCommand = `(?:(?:[^|;&"']|"[^"]*"|'[^']*')*?|[^|;&]*?)`
+)
 
-// matchOptionPair takes the value of such a pair, group 1, if its command names
-// a secret.
+// matchOptionPair takes the value of such a pair if its name is a secret's: groups 1
+// and 2, or 4 and 3.
 func matchOptionPair(text string, m []int) (int, int, marker.Type, bool) {
-	s, e := m[0], m[1]
-	for s > 0 && m[0]-s < formWindow && strings.IndexByte("|;&", text[s-1]) < 0 && (text[s-1] != '\n' || s > 1 && text[s-2] == '\\') {
-		s--
+	n, v := m[2:4], m[4:6]
+	if n[0] < 0 {
+		n, v = m[8:10], m[6:8]
 	}
-	for e < len(text) && e-m[1] < formWindow && strings.IndexByte("|;&", text[e]) < 0 && (text[e] != '\n' || text[e-1] == '\\') {
-		e++
-	}
-	n := optionNameRE.FindStringSubmatchIndex(spaced(text[s:e]))
-	if n == nil {
-		return 0, 0, "", false
-	}
-	name := text[s+n[2] : s+n[3]]
+	name := text[n[0]:n[1]]
 	name = name[strings.LastIndexByte(name, '/')+1:]
-	vs, ve, _, ok := matchFlag(text, m)
+	vs, ve, _, ok := matchFlag(text, []int{m[0], m[1], v[0], v[1]})
 	if !ok || !secretKey(name) {
 		return 0, 0, "", false
 	}

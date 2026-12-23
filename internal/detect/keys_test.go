@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -144,6 +145,16 @@ func TestCutKeyIsHidden(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// One line in 64 begins with a "+". It reads as one with a sign in front of it, so the
+// next one has other code around it than the last, and a key that is cut ends there.
+func TestCutKeyWithAPlus(t *testing.T) {
+	body := testkit.Entropy(151, 9990)
+	for _, format := range []string{"const key = [\n  '%s',\n  '%s',\n  '+%s',\n  '%s',\n].join('\\n');\n", "echo '%s' >> key.pem\necho '%s' >> key.pem\necho '+%s' >> key.pem\necho '%s' >> key.pem\n"} {
+		res, _ := redactFresh(t, Config{}, fmt.Sprintf(format, testkit.PEM("BEGIN PRIVATE KEY"), body[:64], body[65:128], body[128:]), ProfileDefault)
+		testkit.Check(t, testkit.Leak, !strings.Contains(res.Text, body[128:136]), "the last line is shown: %q", res.Text)
 	}
 }
 

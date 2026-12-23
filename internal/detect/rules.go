@@ -266,7 +266,7 @@ func builtinRules() []rule {
 			re: re(`\b(?:(?:(?:docker|podman|nerdctl|buildah|skopeo|oc|registry) +login|mongo(?:sh|dump|restore|export|import)?|twine +upload)\b[^|;&]*?\s-p[ \t]+` +
 				`|redis-cli\b[^|;&]*?\s-a[ \t]+|(?:sqlcmd|bcp)\b[^|;&]*?\s-P[ \t]*|ldap(?:search|add|modify|delete|passwd|whoami|compare)\b[^|;&]*?\s-w[ \t]+)(\S+)`)},
 		{name: "option-pair", prio: 70, commands: []string{"--value", "--body", "--plaintext", "--secret-value", " set "}, match: matchOptionPair,
-			re: re(`\s(?:--(?:value|body|plaintext|secret-value)|-b)(?:[ \t]+|=)(\S+)`)},
+			re: re(optionName + restOfCommand + optionValued + `|` + optionValued + restOfCommand + optionName)},
 		// A statement that sets a variable without "=": Dockerfile's old ENV,
 		// csh, fish, cmd, and "aws configure set".
 		{name: "env-statement", prio: 70, commands: []string{"ENV", "setenv", "setx", "set -", "config set", "configure set"}, match: matchStatement,

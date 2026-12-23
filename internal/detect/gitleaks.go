@@ -178,6 +178,11 @@ func compileGitleaks(data []byte) []rule {
 		if gitleaksOpen[g.ID] {
 			g.Regex = upperBoundRE.ReplaceAllString(g.Regex, "{$1,}")
 		}
+		if strings.HasPrefix(g.ID, "curl-auth-") {
+			// They read five lines. A command has as many as end with a "\", or
+			// with what Windows has for it.
+			g.Regex = strings.Replace(g.Regex, `{1,5})`, `{1,5}|(?:.*[\\^\x60]\r?\n)+.*)`, 1)
+		}
 		if !serviceRE.MatchString(g.Regex) {
 			g.Regex = strings.ReplaceAll(g.Regex, listedEnd, tokenEnd)
 		}

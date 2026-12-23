@@ -35,7 +35,7 @@ func placedRules() []rule {
 		// What stands behind it is curlLogin's.
 		{name: "curl-key", typ: marker.APIKey, prio: 80, commands: []string{"curl"}, group: 1,
 			check: func(text string, s, e int) bool { return Random(text[s:e]) },
-			re:    re(`\bcurl\b[^|;&]*?\s(?:-u|--user)(?:=|[ \t]*)["'{]{0,2}([\w.~+/=\-]{16,})["'}]{0,2}:`)},
+			re:    re(`\bcurl\b` + restOfCommand + `\s(?:-u|--user)(?:=|[ \t]*)["'{]{0,2}([\w.~+/=\-]{16,})["'}]{0,2}:`)},
 		// nginx, Apache, Caddy, HAProxy.
 		{name: "header-statement", prio: 75, keywords: []string{"_set_header", "i_param", "header set", "header add", "header always", "header append", "header merge", "requestheader", "header_up", "header_down", "set-header", "add-header", "add_header", "more_set_", "setenv"}, match: matchHeaderStatement,
 			re: re(`\b(?:(?:proxy|grpc|uwsgi|scgi)_set_header|(?:fastcgi|uwsgi|scgi)_param|(?:Request)?Header[ \t]+(?:always[ \t]+)?(?:set|add|append|merge|setifempty)|header_up|header_down|(?:set|add)-header|add_header|more_set_(?:input_)?headers|SetEnv)` +
@@ -56,7 +56,12 @@ func matchArgument(at int, name string) func(string, []int) (int, int, marker.Ty
 	}
 }
 
-const maxArguments = 2048 // bytes of a call's arguments
+// What a call takes before its secret may be long, a token's payload of any length. So
+// that is no limit, but a call in a call in a call: each is read by all around it.
+const (
+	maxDeep     = 32   // brackets in brackets
+	maxCallLine = 2048 // bytes of a call without brackets
+)
 
 // stringStartRE is what may stand before a string that is an argument: b"V", $"V",
 // []byte("V").
@@ -66,8 +71,11 @@ var stringStartRE = re(`^\s*(?:new\s+Key\(|\[\]byte\(|[bruf@$])?`)
 // whose arguments start at i of text, or nothing. Without brackets they end with
 // their line.
 func argument(text string, i, n int, brackets bool) (s, e int) {
-	end := min(len(text), i+maxArguments)
-	for depth := 0; i < end; {
+	end := len(text)
+	if !brackets {
+		end = min(end, i+maxCallLine)
+	}
+	for depth := 0; i < end && depth <= maxDeep; {
 		if depth == 0 && n == 1 {
 			s = i + len(stringStartRE.FindString(text[i:end]))
 			if q := byteAt(text, s); q == '"' || q == '\'' || q == '`' {
@@ -168,10 +176,11 @@ func valueBelow(text string, k, i int) int {
 }
 
 // namedByFile returns the name of the secret that text, what the file called name
-// holds, is by itself, and its type: secrets/db_password.txt.
+// holds, is by itself, and its type: secrets/db_password.txt. What is encrypted, as
+// Rails' credentials.yml.enc, is none.
 func namedByFile(name, text string) (key, value string, t marker.Type) {
 	value = strings.TrimRight(strings.TrimPrefix(text, byteOrderMark), " \t\r\n")
-	if value == "" || long(value) || strings.ContainsAny(value, " \t\r\n") {
+	if value == "" || longText(value) || strings.ContainsAny(value, " \t\r\n") || strings.HasSuffix(name, ".enc") {
 		return "", "", ""
 	}
 	key, _, _ = strings.Cut(bareName(name), ".")

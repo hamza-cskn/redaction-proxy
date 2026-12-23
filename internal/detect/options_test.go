@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"strings"
 	"testing"
 
 	"redactproxy/internal/testkit"
@@ -23,6 +24,7 @@ func TestSecretOfAnOption(t *testing.T) {
 		// A pair of options.
 		{"", "run.sh", "aws ssm put-parameter --name /prod/db_password --type SecureString --value 'PW'"}, {"", "run.sh", "az keyvault secret set --value PW \\\n  --vault-name v \\\n  --name db-password"},
 		{"", "run.sh", `gh secret set DB_PASSWORD --body "PW" -R o/r`},
+		{"", "run.sh", "aws ssm put-parameter \\\n  --name /prod/db_password \\\n  --description \"" + strings.Repeat("Of the shop & its jobs; ", 40) + "\" \\\n  --value PW"}, {"", "run.sh", "az keyvault secret set --value PW --tags " + strings.Repeat("team=shop ", 40) + "--name db-password"},
 		// A list of its words.
 		{"", "Dockerfile", `CMD ["serve", "--password", "PW"]`}, {"", "compose.yml", `    command: ["redis-server", "--requirepass", "PW"]`},
 		{"", "compose.yml", `    command: redis-server --requirepass PW`}, {"", "compose.yml", `command: [ "-user", "app", "-pass", "PW" ]`}, // bxcodec/go-clean-arch
@@ -46,7 +48,7 @@ func TestSecretOfAnOption(t *testing.T) {
 		{"", "run.sh", "docker login -u app --password-stdin registry.example.com"}, {"", "run.sh", `deploy --password "$DB_PASSWORD" --region eu`},
 		{"", "run.sh", "deploy --password $DB_PASSWORD"}, {"", "run.sh", "deploy --password ${{ secrets.DB_PASSWORD }}"}, {"", "run.sh", "deploy --password $(cat pw)"},
 		{"", "run.sh", "openssl pkcs12 -export -password env:PFX_4817"}, {"", "run.sh", "openssl pkcs12 -export -password file:pw-4817"},
-		{"", "run.sh", "aws ssm put-parameter --name /prod/db_password --value \"$X\""}, {"", "run.sh", "aws ssm put-parameter --name /prod/host --value db-host-4817"},
+		{"", "run.sh", "aws ssm put-parameter --name /prod/db_password --value \"$X\""}, {"", "run.sh", "aws ssm put-parameter --name /prod/host --value db-host-4817"}, {"", "run.sh", "echo --name db_password; deploy --value db-host-4817"},
 		{"", "run.sh", "echo --name db_password; echo --value db-host-4817\nput --name db_password\nput --value db-host-4817"},
 		{"", "options.md", "### `--api-key PROVIDER=KEY`"}, // Aider-AI/aider
 		{"", "run.sh", "deploy --token-file token-4817.txt"}, {"", "run.sh", "deploy --password --user app-4817"}, {"", "run.sh", "deploy --password - --region eu4817"}, {"", "run.sh", "deploy --password -j4 -it x4817"}, {"", "run.sh", "deploy --password\nsleep 4817"},

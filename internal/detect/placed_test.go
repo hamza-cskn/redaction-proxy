@@ -43,6 +43,10 @@ func TestSecretByItsPlace(t *testing.T) {
 		{"", "auth.js", "const t = jwt.sign(payload, 'PW')"}, {"", "auth.js", "const t = jwt.sign({ id: user.id, roles: ['a', 'b'] }, \"PW\", { expiresIn: '1h' })"}, {"", "auth.js", "jwt.verify(token, 'PW', (err, user) => {})"},
 		{"", "auth.py", "t = jwt.encode({\"sub\": \"a\"}, \"PW\", algorithm=\"HS256\")"}, {"", "auth.py", "t = jwt.decode(t, \"PW\", algorithms=[\"HS256\"])"}, {"", "auth.php", "<?php\n$t = JWT::encode($payload, 'PW', 'HS256');"},
 		{"", "sign.js", "const h = crypto.createHmac('sha256', 'PW').update(body)"}, {"", "sign.php", "<?php\n$h = hash_hmac('sha256', $body, 'PW');"}, {"", "Jwt.java", "class A { Object a = Algorithm.HMAC256(\"PW\"); }"},
+		// Before the key stands a payload of any length, with up to 32 brackets in each
+		// other. Without brackets a line of 2 KB is read.
+		{"", "auth.js", "const t = jwt.sign({ " + strings.Repeat("claim: ['value'], ", 200) + "}, 'PW')"}, {testkit.Leak, "auth.rb", "t = JWT.encode payload, " + strings.Repeat(" ", 2048) + "'PW'"},
+		{"", "deep.js", "const t = jwt.sign({ a: " + strings.Repeat("[", 30) + strings.Repeat("]", 30) + " }, 'PW')"}, {testkit.Leak, "deeper.js", "const t = jwt.sign({ a: " + strings.Repeat("[", 32) + strings.Repeat("]", 32) + " }, 'PW')"},
 		// The same of the services' own constructors.
 		{"", "s3.go", "package a\n\nvar a = credentials.NewStaticCredentialsProvider(\"app-4817\", \"PW\", \"\")"}, {"", "s3.go", "package a\n\nvar a = credentials.NewStaticV4(\"minio\", \"PW\", \"\")"},
 		{"", "S3.java", "class A { Object a = AwsBasicCredentials.create(\"app-4817\", \"PW\"); }"}, {"", "S3.java", "class A { Object a = new BasicAWSCredentials(\"app-4817\", \"PW\"); }"}, {"", "s3.rb", "a = Aws::Credentials.new('app-4817', 'PW')"},
@@ -119,7 +123,19 @@ func TestFileThatIsASecret(t *testing.T) {
 			t.Errorf("%s: %q", name, text)
 		}
 	}
+	// AWS' session tokens and Azure's refresh tokens have some thousand characters.
+	long := ""
+	for i := range uint64(20) {
+		long += testkit.Entropy(60, 9210+i)
+	}
+	for _, name := range []string{"secrets/aws_session_token", ".refresh_token", "api-key.txt"} {
+		if text := projected(t, name, long+"\n"); strings.Contains(text, long[:60]) || strings.Contains(text, long[1140:]) {
+			t.Errorf("%s: %.200q", name, text)
+		}
+	}
 	for _, tc := range [][2]string{
+		{"config/credentials.yml.enc", long[:640] + "--" + testkit.Entropy(16, 9240) + "--" + testkit.Entropy(22, 9241) + "==\n"}, // TheOdinProject/theodinproject
+		{"token.css", strings.Repeat(".token.comment,.token.prolog{color:gray}", 30) + "\n"},
 		{"version.txt", "Zeytin-4817\n"}, {".node-version", "v22.4.817\n"}, {"db_user.txt", "Zeytin-4817\n"}, {"password.txt", "********\n"}, {"db_password.txt", "${DB_PASSWORD_4817}\n"}, {"password.txt", "\n"},
 		{"passwords.txt", "sunshine4817\nZeytin4817\n"}, {"password.md", "# Password 4817\n"}, {"token", "string\n"}, {"api_key.txt", "your-api-key\n"},
 		{"db_kullanici.txt", "Zeytin-4817\n"}, {"sifre.txt", "parola\n"},
@@ -180,13 +196,14 @@ func TestLineOfAFileThatIsASecret(t *testing.T) {
 // without the user.
 func TestPasswordOfCurl(t *testing.T) {
 	random, chosen := testkit.Entropy(12, 9203), "Zeytin"+"-Kapi-"+"4817"
+	headers := strings.Repeat("  -H 'Accept: a/b' \\\n", 12) // gitleaks reads five lines
 	// One in sixty begins with an x, and gitleaks took each of these for none.
 	for _, pw := range []string{random, chosen, "x" + random, "pass" + random, "test-" + random, "token" + random, "pwd" + random, "changeme" + random, "*" + random} {
 		for _, text := range []string{
 			"curl -u admin:PW https://api.shop.com/", "curl -u 'admin:PW' https://api.shop.com/", `curl --user "admin:PW" https://api.shop.com/`, "curl --user=admin:PW https://api.shop.com/", `curl -u admin:"PW" https://api.shop.com/`,
-			"curl -s \\\n  -u admin:PW \\\n  https://api.shop.com/",
+			"curl -s \\\n  -u admin:PW \\\n  https://api.shop.com/", "curl -s \\\n" + headers + "  -u admin:PW \\\n  https://api.shop.com/", "curl -s ^\r\n" + strings.ReplaceAll(headers, "\\\n", "^\r\n") + "  -u admin:PW ^\r\n  https://api.shop.com/",
 		} {
-			if pw[0] == '*' && !strings.ContainsAny(text, `'"`) {
+			if pw[0] == '*' && !strings.Contains(text, "PW'") && !strings.Contains(text, `PW"`) {
 				continue // the shell's own sign
 			}
 			e, _ := newEngine(t, Config{})
@@ -201,9 +218,11 @@ func TestPasswordOfCurl(t *testing.T) {
 	}
 	// A key with no password behind it is known without its colon.
 	key := testkit.Entropy(32, 9204)
-	e, _ := newEngine(t, Config{})
-	if res, err := e.RedactFile("run.sh", "curl -u "+key+": https://api.shop.com/\n", ProfileDefault, fromFile); err != nil || strings.Contains(res.Text, key) || len(e.KnownHits("key "+key+" was used")) == 0 {
-		t.Errorf("a key as the user: %q %v", res.Text, err)
+	for _, text := range []string{"curl -u KEY: https://api.shop.com/", "curl \\\n" + headers + "  -u KEY: https://api.shop.com/", `curl "https://api.shop.com/?a=1&b=2" -u KEY:`, "curl -d 'a;b|c' -u 'KEY:' https://api.shop.com/", "curl https://api.shop.com/it's -u KEY:"} {
+		e, _ := newEngine(t, Config{})
+		if res, err := e.RedactFile("run.sh", strings.ReplaceAll(text, "KEY", key)+"\n", ProfileDefault, fromFile); err != nil || strings.Contains(res.Text, key) || len(e.KnownHits("key "+key+" was used")) == 0 {
+			t.Errorf("a key as the user: %q %v", res.Text, err)
+		}
 	}
 	// So is one with a password behind it, or with what a service wants to see
 	// there, and the password (Twilio's token behind the account's number).

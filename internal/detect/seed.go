@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"redactproxy/internal/marker"
 )
@@ -35,9 +37,6 @@ var seedNumbers = sync.OnceValue(func() map[string]int {
 const (
 	minSeed = 12 // words of a phrase; each longer one has three more
 	maxSeed = 24
-	// maxSeedRun is how many words of the list stand behind each other where
-	// a phrase is among them. More are a list of words.
-	maxSeedRun = 40
 )
 
 // publicSeeds are the phrases that tools give everybody for tests: Ganache's,
@@ -57,48 +56,43 @@ func publicSeed(ws []string) bool {
 	return 4*len(distinct) <= 3*len(ws) || publicSeeds[strings.Join(ws, " ")]
 }
 
+// seedWord is a word of the list in a text: its span, and its number in the list.
+type seedWord struct{ s, e, n int }
+
 // seedPhrases finds the phrases in text, by their words and their checksum, and
 // by their name.
 func seedPhrases(text string) (out []Finding) {
-	var run []span // words of the list, with nothing but signs between them
+	var run []seedWord // with nothing but signs between them
 	end := func() {
-		if len(run) >= minSeed && len(run) <= maxSeedRun {
+		if len(run) >= minSeed {
 			out = append(out, seedsIn(text, run)...)
 		}
 		run = run[:0]
 	}
 	for i := 0; i < len(text); {
-		if !seedByte(text[i]) {
-			if strings.IndexByte(" \t\r\n,.:;\"'`*|-#/()[]\\0123456789", text[i]) < 0 {
-				end()
-			}
-			i++
-			continue
+		s, e := nextWord(text, i)
+		if strings.ContainsFunc(text[i:s], noSeedSign) {
+			end()
 		}
-		s := i
-		for i < len(text) && seedByte(text[i]) {
-			i++
-		}
-		if s > 0 && text[s-1] == '\\' && strings.IndexByte("nrt", text[s]) >= 0 {
+		i = e
+		if s < e && s > 0 && text[s-1] == '\\' && strings.IndexByte("nrt", text[s]) >= 0 {
 			s++ // a line break that a string writes out
 		}
-		if s == i {
+		if s == e {
 			continue
 		}
-		if c := text[i-1] | 0x20; c == 'c' || c == 'd' || c == 'e' || c == 's' { // as seedEnds do
-			if from, to := namedSeed(text, i); from < to {
-				out = append(out, Finding{Start: from, End: to, Type: marker.PrivateKey, Rule: "seed-phrase", prio: 95})
-				end()
-				i = to
-				continue
+		if c := text[e-1] | 0x20; c == 'c' || c == 'd' || c == 'e' || c == 's' { // as seedEnds do
+			// Its words are looked at all the same: they may go on in the next line.
+			if from, to := namedSeed(text, e); from < to {
+				out = append(out, seedFinding(from, to))
 			}
 		}
-		known := false
-		if n := i - s; n >= 3 && n <= 8 { // as all of the list have
-			_, known = seedNumbers()[strings.ToLower(text[s:i])]
+		n, known := 0, false
+		if e-s >= 3 && e-s <= 8 { // as all of the list have
+			n, known = seedNumbers()[strings.ToLower(text[s:e])]
 		}
 		if known {
-			run = append(run, span{s, i})
+			run = append(run, seedWord{s, e, n})
 		} else {
 			end()
 		}
@@ -107,67 +101,147 @@ func seedPhrases(text string) (out []Finding) {
 	return out
 }
 
-// seedByte reports whether c is a letter, in any language.
-func seedByte(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' || c >= 0x80 }
+func seedFinding(s, e int) Finding {
+	return Finding{Start: s, End: e, Type: marker.PrivateKey, Rule: "seed-phrase", prio: 95}
+}
 
-// seedsIn finds the phrases among the words of the list at run. By chance one in
-// sixteen has its checksum, so those count that begin and end where the signs
-// between the words change, as at a quote, or else at one end, and so on.
-func seedsIn(text string, run []span) (out []Finding) {
-	words, gaps := make([]string, len(run)), make([]string, len(run)+1) // gaps[i] is before words[i]
+// noSeedSign reports whether r stands between the words of code (snake_case, a {)
+// rather than of a phrase. What isn't ASCII, as a typographic quote or a bullet, may
+// stand there.
+func noSeedSign(r rune) bool {
+	return r < utf8.RuneSelf && strings.IndexByte(" \t\r\n,.:;\"'`*|-+#>/()[]\\0123456789", byte(r)) < 0
+}
+
+// letterAt returns how many bytes the character at i of text has, and whether it is
+// a letter, of any language, or an accent on one.
+func letterAt(text string, i int) (size int, ok bool) {
+	if c := text[i]; c < utf8.RuneSelf {
+		return 1, c|0x20 >= 'a' && c|0x20 <= 'z'
+	}
+	r, size := utf8.DecodeRuneInString(text[i:])
+	return size, r == utf8.RuneError || unicode.IsLetter(r) || unicode.IsMark(r)
+}
+
+// nextWord returns the span of the first word in text[i:], or an empty one at the
+// end of text.
+func nextWord(text string, i int) (s, e int) {
+	s = len(text)
+	for e = i; e < len(text); {
+		n, letter := letterAt(text, e)
+		if letter {
+			s = min(s, e)
+		} else if s < e {
+			break
+		}
+		e += n
+	}
+	return s, e
+}
+
+// seedsIn finds the phrases among the words at run. Every twelve to 24 of them are
+// judged by themselves, however many stand around them: whoever writes a text could
+// fill any limit, and two phrases below each other would do so too.
+//
+// One in sixteen twelve words have a right checksum by chance, and so a phrase often
+// has one that lies over its end. Where a phrase stands alone, with other signs around
+// it than between its words, that one goes, and a label in front (cash: …) stays
+// readable. But it only goes if no more than a third of its words are left in clear,
+// for it could be the phrase, and the other one be there by chance.
+func seedsIn(text string, run []seedWord) (out []Finding) {
+	ns, gaps := make([]int, len(run)), make([]string, len(run)) // gaps[i] is before word i
 	for i, w := range run {
-		words[i] = strings.ToLower(text[w.s:w.e])
-		if i > 0 {
-			gaps[i] = strings.Trim(text[run[i-1].e:w.s], "0123456789") // the numbers of a list
+		if ns[i] = w.n; i > 0 {
+			gaps[i] = strings.Map(noDigit, text[run[i-1].e:w.s]) // the numbers of a list
 		}
 	}
-	best := 0
+	hidden := make([]bool, len(run)) // by a phrase that stands alone
+	var others [][2]int
 	for i := range run {
-		for e := i + minSeed; e <= min(i+maxSeed, len(run)); e += 3 {
-			if !seedOK(words[i:e]) {
+		falls, rises := 0, 0 // in the order of the alphabet
+		for e := i + 2; e <= min(i+maxSeed, len(run)); e++ {
+			if ns[e-1] < ns[e-2] {
+				falls++
+			} else if ns[e-1] > ns[e-2] {
+				rises++
+			}
+			if e-i < minSeed || (e-i)%3 != 0 || !seedOK(ns[i:e], min(falls, rises)) || publicSeed(wordsAt(text, run[i:e])) {
 				continue
 			}
-			ends := 0
-			if i == 0 || gaps[i] != gaps[i+1] || seedNameRE.MatchString(text[max(0, run[i-1].e-24):run[i-1].e]) {
-				ends++
+			between := gaps[i+1 : e]
+			if e < len(run) && slices.Contains(between, gaps[e]) || !alike(between) ||
+				i > 0 && slices.Contains(between, gaps[i]) && !seedNameRE.MatchString(text[max(0, run[i-1].e-24):run[i-1].e]) {
+				others = append(others, [2]int{i, e})
+				continue
 			}
-			if e == len(run) || gaps[e] != gaps[e-1] {
-				ends++
+			out = append(out, seedFinding(run[i].s, run[e-1].e))
+			for k := range hidden[i:e] {
+				hidden[i+k] = true
 			}
-			if ends > best {
-				best, out = ends, nil
+		}
+	}
+	for _, o := range others {
+		clear := 0
+		for _, h := range hidden[o[0]:o[1]] {
+			if !h {
+				clear++
 			}
-			if ends == best {
-				out = append(out, Finding{Start: run[i].s, End: run[e-1].e, Type: marker.PrivateKey, Rule: "seed-phrase", prio: 95})
-			}
+		}
+		if 3*clear > o[1]-o[0] {
+			out = append(out, seedFinding(run[o[0]].s, run[o[1]-1].e))
 		}
 	}
 	return out
 }
 
-// seedOK reports whether ws, as many words of the list as a phrase has, have its
-// checksum. Words in the order of the alphabet are a list.
-func seedOK(ws []string) bool {
-	bits, falls := make([]byte, 0, maxSeed*11), 0 // one bit in each
-	for i, w := range ws {
-		for n, b := seedNumbers()[w], 10; b >= 0; b-- {
-			bits = append(bits, byte(n>>b&1))
-		}
-		if i > 0 && w < ws[i-1] {
-			falls++
+func wordsAt(text string, run []seedWord) (ws []string) {
+	for _, w := range run {
+		ws = append(ws, strings.ToLower(text[w.s:w.e]))
+	}
+	return ws
+}
+
+func noDigit(r rune) rune {
+	if r >= '0' && r <= '9' {
+		return -1
+	}
+	return r
+}
+
+// alike reports whether the same signs stand in all gaps, but for the white space.
+func alike(gaps []string) bool {
+	first := strings.Fields(gaps[0])
+	return !slices.ContainsFunc(gaps[1:], func(g string) bool { return !slices.Equal(strings.Fields(g), first) })
+}
+
+// seedOK reports whether the words with the numbers ns, as many as a phrase has, are
+// one: they have its checksum, the last bits of the last word, and are no list. What is
+// in the order of the alphabet, either way, but for breaks places, is one. So is a table
+// of our list, which breaks the order at the end of each line: at least as many of its
+// words have their next one below them.
+func seedOK(ns []int, breaks int) bool {
+	if breaks < 2 {
+		return false
+	}
+	var key [maxSeed / 3 * 4]byte
+	size, bits, have, at := len(ns)/3*4, uint64(0), 0, 0
+	for _, n := range ns {
+		bits, have = bits<<11|uint64(n), have+11
+		for ; have >= 8 && at < size; have -= 8 {
+			key[at] = byte(bits >> (have - 8))
+			at++
 		}
 	}
-	key := make([]byte, len(ws)/3*4)
-	for i := range len(key) * 8 {
-		key[i/8] |= bits[i] << (7 - i%8)
+	sum, check := sha256.Sum256(key[:size]), len(ns)/3
+	if sum[0]>>(8-check) != byte(bits)&(1<<check-1) {
+		return false
 	}
-	sum := sha256.Sum256(key)
-	for i, b := range bits[len(key)*8:] {
-		if sum[0]>>(7-i)&1 != b {
-			return false
+	ns = slices.Sorted(slices.Values(ns))
+	for i := range ns[1:] {
+		if ns[i+1] == ns[i]+1 {
+			breaks--
 		}
 	}
-	return falls > 1 && !publicSeed(ws)
+	return breaks > 0
 }
 
 // seedNameRE is what a phrase is called. A processor's instruction is a mnemonic
@@ -212,16 +286,20 @@ func seedWords(text string, i int) (ws []string, e int) {
 	e = i
 	for len(ws) <= maxSeed {
 		s := i
-		for i < len(text) && seedByte(text[i]) {
-			i++
+		for i < len(text) {
+			n, letter := letterAt(text, i)
+			if !letter {
+				break
+			}
+			i += n
 		}
 		if i == s {
 			break
 		}
 		ws, e = append(ws, text[s:i]), i
-		for i < len(text) && isHSpace(text[i]) {
-			i++
-		}
+		i = len(text) - len(strings.TrimLeftFunc(text[i:], func(r rune) bool {
+			return unicode.IsSpace(r) && r != '\r' && r != '\n' // Japanese has a wide one
+		}))
 	}
 	return ws, e
 }

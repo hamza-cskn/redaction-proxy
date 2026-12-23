@@ -1382,12 +1382,15 @@ any name that ends in `key` (`FERNET_KEY`), with its `=`.
 
 **A wallet's seed phrase** is known by its words: 12, 15, 18, 21 or 24 of the
 English list of BIP39 whose last bits are the right checksum, whatever stands
-between them (numbers, commas, a table's lines), in any file. By chance one of
-sixteen runs of 12 such words has a right one, but text has hardly any such
-run: in 226 public repositories one was found, a phrase in a test. Behind a
-name (`MNEMONIC`, `SEED_PHRASE`, `recovery phrase:`) neither the checksum nor
-the language counts. The phrases that everybody has stay: Hardhat's
-`test test … junk`, Ganache's, Truffle's, Substrate's.
+between them (numbers, commas, a table's lines), in any file, and however many
+such words or phrases stand beside it. By chance one of sixteen runs of 12 such
+words has a right one, but text has hardly any such run: in 226 public
+repositories one was found, a phrase in a test. Words in the order of the
+alphabet, or in a table of it, are a list and stay; the list in no order is
+hidden in parts. Behind a name on the same line (`MNEMONIC`, `SEED_PHRASE`,
+`recovery phrase:`) neither the checksum nor the language counts. The phrases
+that everybody has stay: Hardhat's `test test … junk`, Ganache's, Truffle's,
+Substrate's.
 
 ## What no rule finds
 
@@ -1420,7 +1423,8 @@ So the marks are the whole list, and this is what they say:
   (`setPassword("root", "…")`), an expression in the same string
   (`${prefix}…`, `${KEY:-…}` in a header), a string's prefix (`b"…"`, `r#"…"#`,
   `@"…"`), a terminal's colour, a type outside a source file, and Python's
-  `"""` or a C macro's name with the bare value behind it.
+  `"""` or a C macro's name with the bare value behind it. In a call that takes a
+  key: 32 open brackets, or 2 KB if it has none.
 - **A program has its own order of words:** `vault login …`, `htpasswd -nb
   admin …`, `sqlplus app/…@db`, `zip -P …`, `smbclient -U app%…`, `skopeo copy
   --src-creds app:…`, `echo … | docker login --password-stdin`, `AUTH …` typed
@@ -1452,8 +1456,10 @@ So the marks are the whole list, and this is what they say:
   in small letters or typographic dashes, the numbers that `openssl … -text`
   prints, a JWK in YAML or in a script's object, `wg genkey` alone, OpenVPN's
   static key.
-- **A wallet's phrase** has no name and is in another language or has a wrong
-  word, or JSON has it as a list of words.
+- **A wallet's phrase** is in another language or has a wrong word, and no
+  English name stands in front of it on its line: none at all, one in that
+  language, or one above it; of two lines only the first is hidden. Or a tag, an
+  object or a string of JSON holds each of its words, or `_` joins them.
 - **It isn't text any more:** an archive, a picture, UTF-16 inside of another
   text (a file in UTF-16 is read), three layers of base64 or percent signs, hex
   with a sign between the bytes, base32 and the like, HTML's numbers for
