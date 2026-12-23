@@ -1246,6 +1246,7 @@ const DefaultPolicy = `{
   "allow": [
     "registry.npmjs.org",
     "registry.yarnpkg.com",
+    "nodejs.org",
     "pypi.org",
     "files.pythonhosted.org",
     "proxy.golang.org",

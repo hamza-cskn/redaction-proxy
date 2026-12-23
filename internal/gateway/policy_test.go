@@ -152,7 +152,11 @@ func TestDefaultPolicyFile(t *testing.T) {
 	}
 	for _, host := range []string{"registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "index.crates.io", "services.gradle.org",
 		// Gradle's hosts redirect here: distributions and plugin artifacts.
-		"downloads.gradle.org", "plugins-artifacts.gradle.org"} {
+		"downloads.gradle.org", "plugins-artifacts.gradle.org",
+		// Node for a Maven build (jhipster/jhipster-sample-app), its headers for
+		// node-gyp (RobinBlomberg/kysely-codegen), the list of its versions
+		// (semantic-release/semantic-release).
+		"nodejs.org"} {
 		if !p.Allowed(host, 443) {
 			t.Errorf("%s is not allowed", host)
 		}

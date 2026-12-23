@@ -91,6 +91,7 @@ var publicRegistries = mustPatterns(
 	"ports.ubuntu.com", "dl-cdn.alpinelinux.org", "packages.microsoft.com", "nuget.org", "api.nuget.org",
 	"repo.anaconda.com", "conda.anaconda.org", "pkg.go.dev", "hex.pm", "repo.hex.pm", "packagist.org", "repo.packagist.org",
 	"binaries.prisma.sh", // Prisma's engines, which its npm package fetches on install and generate
+	"nodejs.org",         // Node and its headers, which Maven and Gradle builds and node-gyp fetch
 )
 
 // publishedFiles are the public registries that serve published files and
