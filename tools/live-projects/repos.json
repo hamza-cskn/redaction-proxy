@@ -770,10 +770,6 @@
     "pnpm install"
    ],
    [
-    "check",
-    "pnpm check"
-   ],
-   [
     "write",
     "pnpm new-post rplive && echo 'hello from rplive' >> src/content/posts/rplive.md"
    ],
@@ -2909,7 +2905,7 @@
    ],
    [
     "test",
-    ".venv/bin/python manage.py test"
+    "SECRET_KEY=dummy-key .venv/bin/python manage.py test"
    ]
   ]
  },
@@ -3241,7 +3237,7 @@
   "steps": [
    [
     "install",
-    "PIPENV_VENV_IN_PROJECT=1 pipenv install"
+    "PIPENV_VENV_IN_PROJECT=1 pipenv install && .venv/bin/pip install -q 'setuptools<81'"
    ],
    [
     "assets",
@@ -3735,7 +3731,7 @@
   "steps": [
    [
     "build",
-    "dotnet build src/Clean.Architecture.Web/Clean.Architecture.Web.csproj"
+    "dotnet build src/Clean.Architecture.Web/Clean.Architecture.Web.csproj -p:NuGetAudit=false"
    ],
    [
     "serve",
@@ -3782,7 +3778,7 @@
    ],
    [
     "test",
-    "dotnet test Clean.Architecture.slnx"
+    "dotnet test Clean.Architecture.slnx -p:NuGetAudit=false"
    ]
   ]
  },
@@ -5207,7 +5203,7 @@
    "redis": "alnum24"
   },
   "files": {
-   ".env": "SPRING_DATASOURCE_DRUID_URL=\"jdbc:p6spy:mysql://@@h_db@@:3306/eladmin?serverTimezone=Asia/Shanghai&characterEncoding=utf8&useSSL=false\"\nSPRING_DATASOURCE_DRUID_USERNAME=root\nSPRING_DATASOURCE_DRUID_PASSWORD=@@db@@\nREDIS_HOST=@@h_redis@@\nREDIS_PWD=@@redis@@\n"
+   ".env": "SPRING_DATASOURCE_DRUID_URL=\"jdbc:p6spy:mysql://@@h_db@@:3306/eladmin?serverTimezone=Asia/Shanghai&characterEncoding=utf8&useSSL=false\"\nSPRING_DATASOURCE_DRUID_USERNAME=root\nSPRING_DATASOURCE_DRUID_PASSWORD=@@db@@\nREDIS_HOST=@@h_redis@@\nREDIS_PWD=@@redis@@\nDB_HOST=@@h_db@@\n"
   },
   "db_hosts": [
    "@@h_db@@:3306",
@@ -5217,16 +5213,17 @@
    "COPY --from=maven:3-eclipse-temurin-8 /opt/java/openjdk /opt/java/openjdk",
    "COPY --from=maven:3-eclipse-temurin-8 /usr/share/maven /usr/share/maven",
    "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:/usr/share/maven/bin:$PATH",
+   "ENV LANG=C.UTF-8",
    "RUN apt-get update && apt-get install -y --no-install-recommends default-mysql-client fontconfig && rm -rf /var/lib/apt/lists/*"
   ],
   "steps": [
    [
     "import",
-    "set -a && . ./.env && set +a && MYSQL_PWD=\"$SPRING_DATASOURCE_DRUID_PASSWORD\" mariadb --ssl -h @@h_db@@ -u root eladmin < sql/eladmin.sql"
+    "set -a && . ./.env && set +a && MYSQL_PWD=\"$SPRING_DATASOURCE_DRUID_PASSWORD\" mariadb --ssl -h \"$DB_HOST\" -u root eladmin < sql/eladmin.sql"
    ],
    [
     "config",
-    "set -a && . ./.env && set +a && MYSQL_PWD=\"$SPRING_DATASOURCE_DRUID_PASSWORD\" mariadb --ssl -h @@h_db@@ -u root eladmin -e \"UPDATE sys_config SET config_value='false' WHERE config_key='sys.account.captchaEnabled'\""
+    "set -a && . ./.env && set +a && MYSQL_PWD=\"$SPRING_DATASOURCE_DRUID_PASSWORD\" mariadb --ssl -h \"$DB_HOST\" -u root eladmin -e \"UPDATE sys_config SET config_value='false' WHERE config_key='sys.account.captchaEnabled'\""
    ],
    [
     "build",

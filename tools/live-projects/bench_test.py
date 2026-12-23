@@ -84,6 +84,43 @@ class Bench(unittest.TestCase):
         r.__dict__.update(fields)
         return r
 
+    def test_what_a_step_wrote(self):
+        def docker(args, **kw):
+            self.assertIn('timeout', args)
+            self.assertEqual(kw['stderr'], run.subprocess.STDOUT)
+            return run.subprocess.CompletedProcess(args, 0, b'\x1f\x8b gem\r\n200')
+
+        real, run.subprocess.run = run.subprocess.run, docker
+        try:
+            self.assertEqual(self.runner(box='b', seen=[]).exec('cat a.gem'), (0, '\x1f\ufffd gem\n200'))
+        finally:
+            run.subprocess.run = real
+
+    def test_a_step_that_hangs(self):
+        def docker(args, **kw):
+            raise run.subprocess.TimeoutExpired(args, kw['timeout'], output=b'booting')
+
+        real, run.subprocess.run = run.subprocess.run, docker
+        clock, run.time.time = run.time.time, iter([0, 900]).__next__
+        try:
+            rc, out = self.runner(box='b', seen=[]).exec('test', timeout=900)
+        finally:
+            run.subprocess.run, run.time.time = real, clock
+        self.assertEqual((rc, out.splitlines()), (124, ['booting', '[stopped after 900 s]', '[timeout]']))
+        self.assertEqual((run.limit('test'), run.limit('build')), (900, 1800))
+
+    def test_the_server_is_asked(self):
+        r = self.runner(mode='baseline', p={'steps': [['serve', 'start', 's', 'true'], ['write', 'w']]},
+                        exec=lambda cmd, timeout=0, detach=False, env=(): (int(cmd == 'w'), 'Error: no table' if 'server.log' in cmd else ''))
+        self.assertFalse(r.steps())
+        self.assertEqual((r.result['steps'][1]['exit'], r.result['steps'][1]['server_log']), (1, 'Error: no table'))
+
+    def test_the_log(self):
+        text = run.block('a-proxy', json.dumps({'tail': '=== rplive result a-proxy end ==='}, indent=2))
+        lines = text.splitlines()
+        self.assertEqual(json.loads('\n'.join(lines[1:-1]))['tail'], lines[-1])
+        self.assertEqual(run.last_lines('a\n' * 9 + 'why\n' + 'x' * 999, 2, 5), 'why\nxxxxx')
+
     def test_a_step_that_ends_with_0(self):
         said = {'curl -o /tmp/a x': (0, '500'), 'cat /tmp/a': (0, '{"error": "no database"}')}
         r = self.runner(exec=lambda cmd, timeout=0: said[cmd])

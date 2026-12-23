@@ -82,6 +82,23 @@ def seen_in(chunks, secrets):
     return found, size
 
 
+def limit(label):
+    """How long a step may take, in seconds."""
+    return 1800 if label.startswith('build') else 900
+
+
+def last_lines(text, n=60, width=300):
+    """The end of a long output, long lines cut: a failed image build ends
+    with its whole command, which would push the reason out."""
+    return '\n'.join(line[:width] for line in text.rstrip().splitlines()[-n:])
+
+
+def block(tag, result):
+    """The result as the log has it, for a program to cut out: the last such
+    pair of lines is the harness's own, whatever a project printed before."""
+    return '=== rplive result %s begin ===\n%s\n=== rplive result %s end ===' % (tag, result, tag)
+
+
 def flat(text):
     return re.sub(r'\s+', '', text)
 
@@ -141,14 +158,22 @@ class Run:
         return '\n'.join(self.p.get('tools', []))
 
     # --- the steps, the same in both modes -----------------------------------
-    def exec(self, cmd, timeout=1800, detach=False, env=()):
-        args = ['docker', 'exec'] + (['-d'] if detach else []) + [a for kv in env for a in ('-e', kv)] + [self.box, 'sh', '-c', 'cd /workspace && ' + cmd]
+    def exec(self, cmd, timeout=900, detach=False, env=()):
+        """Runs cmd in the box; returns (exit code, what it wrote, both streams
+        as they came). A project can write any bytes."""
+        sh = ['sh', '-c', 'cd /workspace && ' + cmd]
+        if not detach:  # inside, so that what the command started ends with it
+            sh = ['timeout', '-k', '10', str(timeout)] + sh
+        args = ['docker', 'exec'] + (['-d'] if detach else []) + [a for kv in env for a in ('-e', kv)] + [self.box] + sh
+        t0 = time.time()
         try:
-            r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
-            out = r.stdout + r.stderr
-            rc = r.returncode
+            r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout + 60)
+            out, rc = r.stdout, r.returncode
         except subprocess.TimeoutExpired as e:
-            out, rc = ((e.stdout or b'').decode(errors='replace') if isinstance(e.stdout, bytes) else (e.stdout or '')) + '\n[timeout]', 124
+            out, rc = e.stdout or b'', 124
+        out = out.decode(errors='replace').replace('\r\n', '\n').replace('\r', '\n')
+        if rc in (124, 137) and time.time() - t0 >= timeout:
+            out += '\n[stopped after %d s]\n[timeout]' % timeout
         self.seen.append(out)
         return rc, out
 
@@ -169,7 +194,8 @@ class Run:
                     return False, out + '\n--- server log ---\n' + log
                 time.sleep(3)
         label, cmd, *want = s
-        rc, out = self.exec(cmd, timeout=self.p.get('timeout', 1800))
+        rc, out = self.exec(cmd, timeout=limit(label))
+        self.rc = rc
         lacks = self.lacks(cmd, out, *want) if rc == 0 and want else ''
         return rc == 0 and not lacks, out + lacks
 
@@ -184,9 +210,10 @@ class Run:
         return s[1] if s[0] == 'serve' else s[0]
 
     def steps(self):
+        serving = False
         for s in fill_all(self.p['steps'], self.S):
             label, tries, t0 = self.label(s), 0, time.time()
-            self.at = label
+            self.at, self.rc = label, None
             self.step_seq = getattr(self, 'after', 0)
             while True:
                 tries += 1
@@ -195,8 +222,12 @@ class Run:
                 if ok or tries >= 6 or out.endswith('[timeout]') or not self.unstick(label, out):
                     break
                 time.sleep(3)  # the projection writes the files an "fp" changed anew
-            self.result['steps'].append({'step': label, 'ok': ok, 'tries': tries, 'seconds': round(time.time() - t0, 1),
-                                         'tail': '' if ok else '\n'.join(out.splitlines()[-30:])[-4000:]})
+            entry = {'step': label, 'ok': ok, 'tries': tries, 'seconds': round(time.time() - t0, 1),
+                     'tail': '' if ok else '\n'.join(out.splitlines()[-30:])[-4000:]}
+            self.result['steps'].append(entry)
+            serving = serving or s[0] == 'serve'
+            if not ok:
+                self.why(entry, serving and s[0] != 'serve' and not label.startswith('test'))
             if ok and self.mode == 'proxy':
                 self.events()  # blocked on the way but not stuck (a mirror Maven tries): kept for a step that fails
             if not ok and label.startswith('test'):  # a project can open and its tests fail
@@ -207,6 +238,32 @@ class Run:
         self.result['opens'] = True
         return not self.result['stuck_at']
 
+    def why(self, entry, server):
+        """Beside a failed step: its exit code, what is known about memory,
+        and what the server wrote, if the step asked one."""
+        if self.rc is not None:  # a serve step has none of its own
+            entry['exit'] = self.rc
+        if server:
+            entry['server_log'] = self.exec('tail -c 4000 /tmp/rplive-server.log', timeout=60)[1]
+            self.say('--- the server wrote last\n' + entry['server_log'])
+        if getattr(self, 'box', None):
+            entry['memory'] = self.memory()
+        self.say('--- exit code %s\n%s' % (entry.get('exit', '-'), entry.get('memory', '')))
+
+    def memory(self):
+        """Of the computer and of the box: a test that ends with "Killed"."""
+        ask = (['free', '-m'],
+               ['docker', 'inspect', '-f', 'box: limit={{.HostConfig.Memory}} oom_killed={{.State.OOMKilled}} running={{.State.Running}}', self.box],
+               ['docker', 'exec', self.box, 'sh', '-c', 'cd /sys/fs/cgroup && grep . memory.max memory.current memory.peak memory.events'])
+        out = []
+        for cmd in ask:
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, errors='replace', timeout=60)
+                out.append(r.stdout + r.stderr)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                out.append('%s: %s' % (cmd[0], e))
+        return ''.join(out).rstrip()
+
     # --- baseline --------------------------------------------------------------
     def baseline(self):
         tag = 'rplive-p-%s-plain:latest' % self.name
@@ -215,7 +272,9 @@ class Run:
               'ENV HOME=/home/sandbox\nUSER %d:%d\n') % (BASE, self.tools(), UID, GID, UID, UID, GID, UID, GID)
         write(os.path.join(self.dir, 'plain', 'Dockerfile'), df)
         t0 = time.time()
-        run('docker', 'build', '-q', '-t', tag, os.path.join(self.dir, 'plain'))
+        r = run('docker', 'build', '--progress=plain', '-t', tag, os.path.join(self.dir, 'plain'), check=False, errors='replace')
+        if r.returncode:
+            sys.exit('the image did not build; it wrote last:\n' + last_lines(r.stdout + r.stderr))
         self.result['image_seconds'] = round(time.time() - t0, 1)
         net = 'rplive-p-%s-net' % self.name
         self.cleanup = [['docker', 'network', 'rm', net]]
@@ -300,8 +359,13 @@ class Run:
             t.up(policy, extra, sandbox_dockerfile=dockerfile)
         except SystemExit as e:
             self.result['stuck_at'] = 'launch'
-            self.result['launch_error'] = str(e)[-3000:]
-            self.say('--- launch failed\n' + str(e))
+            text = str(e)[-3000:]
+            log = os.path.join(self.dir, 'state', 'launch.log')  # has what a failed build wrote
+            if os.path.exists(log):
+                with open(log, errors='replace') as f:
+                    text += '\n--- launch.log ends with ---\n' + last_lines(f.read())
+            self.result['launch_error'] = text
+            self.say('--- launch failed\n' + text)
             return
         self.result['setup_seconds'] = round(time.time() - t0, 1)
         self.box = t.container('sandbox')
@@ -473,12 +537,14 @@ def main():
             try:
                 getattr(r, m)()
             except SystemExit as e:  # an image that isn't built, a service that doesn't come up: not the project's doing
-                r.result['error'], trouble = str(e)[-3000:], 1
+                r.result['error'], trouble = str(e)[-20000:], 1
                 r.say('--- the harness failed\n' + str(e))
             finally:
                 r.result['wall_seconds'] = round(time.time() - t0, 1)
+                text = json.dumps(r.result, indent=2)
                 with open(os.path.join(out, r.tag + '.json'), 'w') as f:  # first: a run that is stopped has seconds left
-                    json.dump(r.result, f, indent=2)
+                    f.write(text)
+                print(block(r.tag, text), flush=True)
                 r.down()
                 r.say('RESULT ' + json.dumps({k: r.result.get(k) for k in ('ok', 'stuck_at', 'wall_seconds', 'friction', 'leaks')}))
     sys.exit(trouble)

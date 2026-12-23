@@ -64,13 +64,13 @@ jobs:
       - run: python3 tools/live-projects/bench.py clone "$PROJECT" "$RUNNER_TEMP/src"
       # What a project prints is no command to GitHub's runner.
       - name: Without redaction proxy
-        timeout-minutes: 75
+        timeout-minutes: 40
         run: |
           echo "::stop-commands::$(openssl rand -hex 16)"
           exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=baseline
       - name: With it, and nobody at the console
         if: ${{ !cancelled() }}
-        timeout-minutes: 90
+        timeout-minutes: 50
         run: |
           echo "::stop-commands::$(openssl rand -hex 16)"
           exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=proxy
