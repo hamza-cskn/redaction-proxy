@@ -138,7 +138,8 @@ func TestTUIWindowClosed(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		syscall.Kill(os.Getpid(), syscall.SIGHUP)
+		me, _ := os.FindProcess(os.Getpid())
+		me.Signal(syscall.SIGHUP) // syscall.Kill isn't there on Windows, where this is only compiled
 	}()
 	if code, said := atTerminal(t, true, "linux", "tui", "-workspace", ws, "-state-dir", state); code != 1 || !strings.Contains(said, "this window was closed") {
 		t.Errorf("exit %d\n%s", code, said)
