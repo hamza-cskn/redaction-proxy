@@ -53,18 +53,21 @@ It needs Docker and a [key for a model](#the-models-key), and no flags:
   is never used. `"public_github": true` in the policy says so: the default
   policy has it, one of your own only if you write it there. Open are a
   release's files, archives of a repository (Composer installs from them), raw
-  files, and what an installer finds the latest release by. GitHub keeps some
-  of these on another host; the proxy follows it there. Such a request may have
-  what a download needs and nothing else: a login, a cookie, a token, a header
-  that the proxy doesn't know, a body, a value of yours or its stand-in, and it
-  is refused. So is everything else at GitHub (pages, issues, gists, GraphQL,
-  uploads, a push), until you type `allow github.com` or `allow api.github.com`:
-  then your rule decides about it, and the downloads go on working. What a
-  malicious package still can do is fetch code from there, as it can from npm,
-  and spell something out by what it fetches: GitHub sees the path of each
-  request, everybody sees how often a release's file was downloaded, and a
-  repository's owner how often its pages were visited. npm and PyPI count
-  downloads too.
+  files, what an installer finds the latest release by, and `git clone` and
+  `git fetch` over HTTPS. GitHub keeps some of these on another host; the proxy
+  follows it there. Such a request may have what a download needs and nothing
+  else: a login, a cookie, a token, a header that the proxy doesn't know, a
+  body that isn't git's, a value of yours or its stand-in, and it is refused. So
+  is everything else at GitHub (pages, issues, gists, GraphQL, uploads, a push,
+  a private repository), until you type `allow github.com` or `allow
+  api.github.com`: then your rule decides about it, and the downloads go on
+  working. What comes back is searched for your values as a registry's package
+  is, but what git reads arrives as it is: one that is public there already
+  isn't hidden in a clone. What a malicious package still can do is fetch code
+  from there, as it can from npm, and spell something out by what it fetches:
+  GitHub sees the path of each request, everybody sees how often a release's
+  file was downloaded, and a repository's owner how often it was visited and
+  cloned. npm and PyPI count downloads too.
 - **The workspace's secrets** (what `discover` finds, below) go into the
   encrypted store before the sandbox starts, matched like declared values,
   each with the file it was found in. No file holds them in clear.

@@ -13,8 +13,8 @@ import (
 )
 
 // GitHub gives to everybody what is public there: the archive of a package
-// that Composer installs, a prebuilt file, a script. The policy can open that
-// (public_github) without opening GitHub.
+// that Composer installs, a prebuilt file, a script, a repository to clone. The
+// policy can open that (public_github) without opening GitHub.
 //
 // What must stay out is a login. With one of an attacker's own in a malicious
 // package, GitHub would take whatever the sandbox can read, as a push, a gist
@@ -31,7 +31,7 @@ const (
 )
 
 // githubDownloads are what a GET or a HEAD may ask for, by host: path and
-// query as they are sent.
+// query as they are sent. gitReads is besides.
 var githubDownloads = map[string]*regexp.Regexp{
 	// A release's files, archives of the source and single files, with what an
 	// installer finds the latest release by.
@@ -47,18 +47,31 @@ var githubDownloads = map[string]*regexp.Regexp{
 	"raw.githubusercontent.com": regexp.MustCompile(`^` + githubRepo + `/[^?/]+/` + githubName + `$`),
 }
 
+// gitReads are the two requests of a clone or a fetch, both to github.com: a GET
+// for what the repository has, and a POST, the only one that is a download's,
+// in which git says what it has and wants of that.
+var gitReads = map[string]*regexp.Regexp{
+	http.MethodGet:  regexp.MustCompile(`^` + githubRepo + `/info/refs\?service=git-upload-pack$`),
+	http.MethodPost: regexp.MustCompile(`^` + githubRepo + `/git-upload-pack$`),
+}
+
+// uploadPack begins the types of what git says there, and is answered.
+const uploadPack = "application/x-git-upload-pack-"
+
 // githubHeaders are the headers that such a request may have, and whether they
 // go on: the rest is of no use to GitHub.
 var githubHeaders = map[string]bool{
 	"Accept": true, "Accept-Language": true, "Cache-Control": true, "Pragma": true, "Range": true, "User-Agent": true,
 	"If-Modified-Since": true, "If-None-Match": true, // npm, pip and uv, about what they have
 	"X-Github-Api-Version": true, // in GitHub's own examples
+	"Git-Protocol":         true, "Content-Type": true,
 
-	"Accept-Encoding": false, "Connection": false, "Content-Length": false, "Content-Type": false, "Keep-Alive": false,
-	"Te":             false, // Erlang's httpc
-	"Referer":        false, // Go's client after a redirect; a repository's owner sees where its visitors come from
-	"Sec-Fetch-Mode": false, // fetch in Node
-	"Npm-Auth-Type":  false, "Npm-Command": false, "Pacote-Integrity": false, "Pacote-Pkg-Id": false, "Pacote-Req-Type": false,
+	"Accept-Encoding": false, "Connection": false, "Content-Length": false, "Keep-Alive": false,
+	"Content-Encoding": false, // git's, for a longer request, which goes on decoded
+	"Te":               false, // Erlang's httpc
+	"Referer":          false, // Go's client after a redirect; a repository's owner sees where its visitors come from
+	"Sec-Fetch-Mode":   false, // fetch in Node
+	"Npm-Auth-Type":    false, "Npm-Command": false, "Pacote-Integrity": false, "Pacote-Pkg-Id": false, "Pacote-Req-Type": false,
 	"Pacote-Version": false, // npm, to every host
 }
 
@@ -83,7 +96,9 @@ func (h *handler) notADownload(r *http.Request) string {
 	if r.URL.User != nil || !cleanPath(r.URL) || strings.HasPrefix(uri, "/gist/") {
 		return none
 	}
-	if re := githubDownloads[host]; r.Method != http.MethodGet && r.Method != http.MethodHead || re == nil || !re.MatchString(uri) {
+	re := githubDownloads[host]
+	file := re != nil && re.MatchString(uri) && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+	if !file && !gitRead(host, r) {
 		return none
 	}
 	for k := range r.Header {
@@ -92,6 +107,14 @@ func (h *handler) notADownload(r *http.Request) string {
 		}
 	}
 	return ""
+}
+
+// gitRead reports whether r, a request to host, is one with which git reads a
+// repository.
+func gitRead(host string, r *http.Request) bool {
+	re := gitReads[r.Method]
+	return host == "github.com" && re != nil && re.MatchString(r.URL.RequestURI()) &&
+		(r.Method != http.MethodPost || slices.Equal(r.Header["Content-Type"], []string{uploadPack + "request"}))
 }
 
 // cleanPath reports whether u's path means what it says: no way up, nothing
@@ -107,11 +130,11 @@ func cleanPath(u *url.URL) bool {
 // saysMore returns why r, whose head is a download's, isn't one after all: it
 // holds a value of the user's, or what stands for one. nil: it doesn't.
 func (h *handler) saysMore(r *http.Request, body []byte) *blocked {
-	if len(body) > 0 || len(r.Trailer) > 0 {
+	if len(body) > 0 && r.Method != http.MethodPost || len(r.Trailer) > 0 {
 		return &blocked{reason: "this request says more than they do"}
 	}
 	path, _ := url.PathUnescape(r.URL.EscapedPath())
-	texts := []string{r.URL.EscapedPath(), path}
+	texts := []string{r.URL.EscapedPath(), path, string(body)}
 	for _, vs := range r.Header {
 		texts = append(texts, vs...)
 	}
@@ -157,4 +180,20 @@ func (h *handler) sayDownload() {
 	}
 	h.e.cfg.Log.Info("a download from GitHub without a login", "host_sha256", hashed(h.d.Host))
 	h.e.cfg.Audit.Record(audit.Event{Event: audit.Allowed, Face: "egress", Host: h.d.Host, Port: 443, Entry: "public_github", Reason: "a download without a login"})
+}
+
+// clone reports whether resp is what git reads of a public repository.
+//
+// It goes on as it is. Whoever asks without a login gets the same, so a known
+// value in it is public already, and the answer says nothing about the user.
+// Masking one is no way: git counts the bytes and checks the hash of each
+// object. Cutting the answer off would stop the clone, and tell the sandbox
+// which piece of it is the secret. And a search of its bytes would miss most of
+// what is there: a pack is compressed.
+//
+// The request tells, not the answer's type alone: whoever puts a file into a
+// release says of what type it is.
+func (h *handler) clone(resp *http.Response, contentType string) bool {
+	return h.github && resp.StatusCode == http.StatusOK && strings.HasPrefix(contentType, uploadPack) &&
+		resp.Request != nil && gitRead(strings.ToLower(h.d.Host), resp.Request)
 }

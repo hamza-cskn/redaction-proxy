@@ -135,7 +135,7 @@ var sendingOn = mustPatterns("proxy.golang.org", "services.gradle.org")
 var publicGitHub = mustPatterns("github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com")
 
 // OnlyDownloads says what public_github opens, to the user and to the client.
-const OnlyDownloads = "GitHub is open for downloads without a login only (release files, archives, raw files), over HTTPS"
+const OnlyDownloads = "GitHub is open for downloads without a login only (release files, archives, raw files, git clone and fetch), over HTTPS"
 
 // githubFiles are where GitHub sends such a download on to. The proxy follows,
 // so the ones that hold a release's files stay closed to the sandbox: no

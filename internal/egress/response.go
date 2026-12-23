@@ -49,6 +49,10 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		w.Header().Del("Content-Length")
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayLines(w, br, o, ct)
+	case h.clone(resp, ct):
+		setLength(w, resp)
+		w.WriteHeader(resp.StatusCode)
+		_, err = io.Copy(w, br)
 	case h.published(resp):
 		setLength(w, resp)
 		w.WriteHeader(resp.StatusCode)

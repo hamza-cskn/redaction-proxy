@@ -2,12 +2,15 @@ package egress
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,7 +48,7 @@ func githubIs(content http.HandlerFunc) http.HandlerFunc {
 		case r.Host == github && strings.HasSuffix(p, "/releases/latest"):
 			to = "https://" + github + strings.Replace(p, "/releases/latest", "/releases/tag/v1", 1)
 		case r.Host == github && strings.Contains(p, "/releases/download/"), r.Host == githubAPI && strings.Contains(p, "/releases/assets/"):
-			to = "https://" + assets + "/github-production-release-asset/1?sig=x%2By"
+			to = "https://" + assets + "/github-production-release-asset/1?sig=x%2By&filename=" + path.Base(p)
 		case r.Host == github && strings.Contains(p, "/archive/"), r.Host == githubAPI && strings.Contains(p, "ball/"):
 			to = "https://" + codeload + "/o/r/legacy.zip/1"
 		case r.Host == github && strings.Contains(p, "/raw/"):
@@ -194,7 +197,17 @@ func TestGitHubRefuses(t *testing.T) {
 	for _, host := range []string{github, githubAPI} { // even one that may go there: not from here
 		n.decide(mk, host, PosAuth, true)
 	}
-	const file, zipball = "/o/r/releases/download/v1/x", "/repos/o/r/zipball/v1"
+	const (
+		file, zipball = "/o/r/releases/download/v1/x", "/repos/o/r/zipball/v1"
+		want, wants   = "/o/r.git/git-upload-pack", "application/x-git-upload-pack-request"
+	)
+	gz := func(s string) string {
+		var b bytes.Buffer
+		w := gzip.NewWriter(&b)
+		io.WriteString(w, s)
+		w.Close()
+		return b.String()
+	}
 	for _, c := range []struct {
 		name, method, host, path string
 		hdr                      map[string]string
@@ -236,6 +249,24 @@ func TestGitHubRefuses(t *testing.T) {
 		{name: "a DELETE for a file", method: "DELETE"},
 		{name: "a method in a header", hdr: map[string]string{"X-Http-Method-Override": "POST"}},
 		{name: "a body", body: "x"},
+		// What git does besides reading, and what only looks like that.
+		{name: "git's request with a login", method: "POST", path: want, hdr: map[string]string{"Content-Type": wants, "Authorization": "Basic eDp5"}, body: "0000"},
+		{name: "git's beginning with a login", path: "/o/r.git/info/refs?service=git-upload-pack", hdr: map[string]string{"Authorization": "Basic eDp5"}},
+		{name: "the user's token in what git wants", method: "POST", path: want, hdr: map[string]string{"Content-Type": wants}, body: "0032want " + ours, real: true},
+		{name: "the user's token in what git wants, compressed", method: "POST", path: want, hdr: map[string]string{"Content-Type": wants, "Content-Encoding": "gzip"}, body: gz("0032want " + ours), real: true},
+		{name: "a stand-in in what git wants", method: "POST", path: want, hdr: map[string]string{"Content-Type": wants}, body: "0032want " + mk},
+		{name: "a form for git's address", method: "POST", path: want, hdr: map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, body: "x=1"},
+		{name: "a text without a type for it", method: "POST", path: want, body: "x"},
+		{name: "git's request with a query", method: "POST", path: want + "?x=1", hdr: map[string]string{"Content-Type": wants}, body: "0000"},
+		{name: "git's request for a file that is called so", method: "POST", path: "/o/r/releases/download/v1/git-upload-pack", hdr: map[string]string{"Content-Type": wants}, body: "0000"},
+		{name: "git's request to another host", method: "POST", host: codeload, path: "/o/r/git-upload-pack", hdr: map[string]string{"Content-Type": wants}, body: "0000"},
+		{name: "git's request as a GET", path: want},
+		{name: "git's beginning with a body", path: "/o/r.git/info/refs?service=git-upload-pack", body: "x"},
+		{name: "git's beginning with more in the query", path: "/o/r.git/info/refs?service=git-upload-pack&x=1"},
+		{name: "a clone of the old kind", path: "/o/r.git/info/refs"},
+		{name: "a push that says it reads", method: "POST", path: "/o/r.git/git-receive-pack", hdr: map[string]string{"Content-Type": wants}, body: "0000"},
+		{name: "a push's beginning after a clone's", path: "/o/r.git/info/refs?service=git-receive-pack&service=git-upload-pack"},
+		{name: "Git LFS", method: "POST", path: "/o/r.git/info/lfs/objects/batch", hdr: map[string]string{"Content-Type": "application/vnd.git-lfs+json"}, body: "{}"},
 		// What is no download.
 		{name: "a page", path: "/o/r"},
 		{name: "a new issue, filled in", path: "/o/r/issues/new?title=x&body=y"},
@@ -324,7 +355,7 @@ func TestGitHubRefuses(t *testing.T) {
 	}
 	// Not in clear, not elsewhere, and not at another host of GitHub's.
 	for _, u := range []string{"http://" + github + file, "http://" + github + ":443" + file, "https://" + github + ":8443" + file, "https://uploads.github.com/repos/o/r/releases/1/assets?name=x",
-		"https://gist.github.com/1", "https://gist.githubusercontent.com/o/1/raw/x", "https://ghcr.io/v2/o/r/manifests/1", "https://www.github.com" + file, "https://github.com.evil.example.com" + file} {
+		"https://gist.github.com/1", "https://gist.github.com/1.git/info/refs?service=git-upload-pack", "https://gist.githubusercontent.com/o/1/raw/x", "https://ghcr.io/v2/o/r/manifests/1", "https://www.github.com" + file, "https://github.com.evil.example.com" + file} {
 		if resp, _, err := n.get(u, nil); err == nil {
 			t.Errorf("%s: %s", u, resp.Status)
 		}
@@ -453,13 +484,17 @@ func TestGitHubThatTheUserAllows(t *testing.T) {
 func TestGitHubAnswers(t *testing.T) {
 	ours, theirs := testkit.GitHub(914), testkit.GitHub(915)
 	n := newInternet(t, openGitHub, nil, githubIs(func(rw http.ResponseWriter, r *http.Request) {
+		noise := strings.Repeat("\x00", 64<<10)
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/gone"):
 			http.Error(rw, "404: Not Found", http.StatusNotFound)
 		case r.Host == rawFiles:
 			io.WriteString(rw, "a="+ours+"\nb="+theirs+"\n")
+		case r.URL.Query().Get("filename") == "typed":
+			rw.Header().Set("Content-Type", uploadPack+"result")
+			io.WriteString(rw, "PACK"+noise+ours+noise)
 		default:
-			file("PK\x03\x04\x00"+strings.Repeat("\x00", 64<<10)+ours+strings.Repeat("\x00", 64<<10))(rw, r)
+			file("PK\x03\x04\x00"+noise+ours+noise)(rw, r)
 		}
 	}))
 	mk, err := n.store.Register(ours, marker.Token, store.Origin{Source: store.SourceFile, Ref: ".env"})
@@ -471,6 +506,11 @@ func TestGitHubAnswers(t *testing.T) {
 	}
 	if _, body, err := n.get("https://"+github+"/o/r/releases/download/v1/x", nil); err == nil || strings.Contains(body, ours) {
 		t.Errorf("a file with a known value: %d bytes, %v", len(body), err)
+	}
+	// Who puts a file into a release says of what type it is: git's changes
+	// nothing for one that git didn't ask for.
+	if _, body, err := n.get("https://"+github+"/o/r/releases/download/v1/typed", nil); err == nil || strings.Contains(body, ours) {
+		t.Errorf("a file with a known value and git's type: %d bytes, %v", len(body), err)
 	}
 	if resp, body, err := n.get("https://"+rawFiles+"/o/r/main/gone", nil); err != nil || resp.StatusCode != http.StatusNotFound || body != "404: Not Found\n" {
 		t.Errorf("a file that isn't there: %q, %v", body, err)
