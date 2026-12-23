@@ -7,9 +7,12 @@ machine. Nothing here publishes by itself. You push a tag, and later you press
 
 ## Once, before the first one
 
-1. **A tap for Homebrew:** a public repository `homebrew-tap` in your account,
+1. **This repository is public.** While it is private, the lines below answer
+   "404", and the workflow stops where it signs the files: GitHub does that for
+   private repositories only in its Enterprise plan.
+2. **A tap for Homebrew:** a public repository `homebrew-tap` in your account,
    with an empty folder `Formula/`.
-2. **Who may push a tag:** on GitHub, Settings > Rules > New tag ruleset, for
+3. **Who may push a tag:** on GitHub, Settings > Rules > New tag ruleset, for
    `v*`, so that only you can start a release.
 
 ## Each time
