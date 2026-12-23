@@ -34,6 +34,13 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: make test
+      # The rules that close the sandbox's network need root: the test makes
+      # network namespaces of its own. Without root it skips.
+      - if: runner.os == 'Linux'
+        run: |
+          go test -c -o "$RUNNER_TEMP/firewall.test" ./internal/firewall
+          sudo "$RUNNER_TEMP/firewall.test" -test.v -test.run '^TestRulesInNamespace$' | tee "$RUNNER_TEMP/firewall.txt"
+          grep -q '^--- PASS' "$RUNNER_TEMP/firewall.txt"
 
   # Nobody runs redactproxy on Windows itself, only in WSL (docs/opencode.md,
   # Platforms). That it builds keeps the way there open.
