@@ -42,7 +42,8 @@ func TestLaravelAppKeyIsAStandin(t *testing.T) {
 		if !strings.HasPrefix(s, "base64:") || err != nil || len(got) != n {
 			t.Fatalf("APP_KEY in the sandbox is %q: want base64: and %d bytes (%v)", s, n, err)
 		}
-		testkit.AssertNoLeak(t, s, "the stand-in", key, key[7:], key[7:19])
+		// Both begin with base64:, and one more letter is the same now and then.
+		testkit.AssertNoLeak(t, s, "the stand-in", key[7:], key[7:19])
 		for f, want := range files(s) {
 			if got := r.readProj(f); got != want {
 				t.Errorf("%s as the sandbox sees it: %q", f, got)
