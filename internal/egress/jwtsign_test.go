@@ -102,7 +102,7 @@ func TestServiceAccountAssertion(t *testing.T) {
 	if err := json.Unmarshal([]byte(mountKey(t, w, "/home/sandbox/sa.json", string(file), "oauth2.test")), &sa); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(sa["private_key"], realPEM[40:80]) || !strings.HasSuffix(sa["client_email"], "@"+standin.EmailDomain) || !strings.HasPrefix(sa["private_key_id"], "__redacted_") {
+	if strings.Contains(sa["private_key"], realPEM[200:240]) || !strings.HasSuffix(sa["client_email"], "@"+standin.EmailDomain) || !strings.HasPrefix(sa["private_key_id"], "__redacted_") {
 		t.Fatalf("the sandbox's copy: %v", sa)
 	}
 	access := "ya29." + testkit.Entropy(60, 7)
