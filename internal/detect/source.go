@@ -189,7 +189,7 @@ var cookieValueRE = re(`=(?:[^\s;%]|%[0-9A-Fa-f]{2})`)
 func alone(rule string, t marker.Type, v string) bool {
 	switch rule {
 	case "assignment", "env-pair", "xml-element":
-		return plausibleValue(v, true, t)
+		return plausibleValue("", v, true, t)
 	case "api-key-header", "authorization-header":
 		return len(v) >= 8
 	case "cookie-header":

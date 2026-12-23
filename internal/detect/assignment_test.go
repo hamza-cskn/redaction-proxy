@@ -47,16 +47,17 @@ func TestRandomSecretsInAssignments(t *testing.T) {
 	t.Logf("%d values in identifier shape kept in general text (known limit)", limit)
 }
 
-// The same limit in a file that says by its name that nothing in it is code: what
-// stands behind a colon in YAML is a string, with quotes or without. A password of
-// letters alone, as many generators make them, reads as a name of the code's often.
+// So in a file that says by its name that nothing in it is code: what stands behind
+// a colon in YAML is a string, with quotes or without. A password of letters alone,
+// as many generators make them, has the shape of a name of the code's often, but
+// its parts read as no text.
 func TestPasswordOfLettersInSettings(t *testing.T) {
 	const n = 300
 	for _, c := range []struct {
 		line string
 		gap  testkit.Gap
 	}{
-		{"password: V\n", testkit.Leak},
+		{"password: V\n", testkit.Works},
 		{"password: \"V\"\n", testkit.Works},
 	} {
 		eng, _ := newEngine(t, Config{})

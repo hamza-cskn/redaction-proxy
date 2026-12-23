@@ -187,6 +187,11 @@ func compileGitleaks(data []byte) []rule {
 		}
 		// A rule bound to a file path (*.tf, *.yaml) applies to all text:
 		// redacting more is the safe direction.
+		if g.ID == "curl-auth-user" {
+			// What is no password behind a user (pass, test, x+) has no end
+			// there, so every password that begins like it was none.
+			g.Allowlists[0].Regexes[0] += `['"]?$`
+		}
 		lists := append(compileAllowlists(g.Allowlists), global...)
 		group, minEntropy := g.SecretGroup, g.Entropy
 		r.match = func(text string, m []int) (int, int, marker.Type, bool) {
@@ -217,8 +222,9 @@ func compileGitleaks(data []byte) []rule {
 			}
 			// A secret group that includes its quotes ("…") is redacted
 			// without them.
-			if e-s >= 2 && (text[s] == '"' || text[s] == '\'') && text[e-1] == text[s] {
-				s, e = s+1, e-1
+			s, e = unquoted(text, s, e)
+			if g.ID == "curl-auth-user" {
+				return curlLogin(text, s, e)
 			}
 			return s, e, r.typ, true
 		}
@@ -226,6 +232,43 @@ func compileGitleaks(data []byte) []rule {
 	}
 	return out
 }
+
+// unquoted returns the span without the quotes around it.
+func unquoted(text string, s, e int) (int, int) {
+	if e-s >= 2 && (text[s] == '"' || text[s] == '\'') && text[e-1] == text[s] {
+		return s + 1, e - 1
+	}
+	return s, e
+}
+
+// curlLogin returns what is secret in text[s:e], a user and a password as curl
+// takes them. A log has the password without the user, so that is a value of its
+// own. What reads as no password (admin:admin, user:password) stays a pair: by
+// itself it is a word. A random user is a value of its own too (curl-key), and the
+// only one where nothing stands behind it, or what a service wants to see there
+// (KEY:x-oauth-basic, KEY:X).
+func curlLogin(text string, s, e int) (int, int, marker.Type, bool) {
+	user, pw, found := strings.Cut(text[s:e], ":")
+	if !found || curlVariableRE.MatchString(user) && pw == "" || curlVariableRE.MatchString(pw) {
+		return 0, 0, "", false
+	}
+	if (len(pw) < 4 || defaults[strings.ToLower(pw)]) && Random(user) {
+		return s, s + len(user), marker.APIKey, true
+	}
+	ps, pe := unquoted(text, s+len(user)+1, e)
+	if user != "" && pw != "" && pw[0] == '"' && user[len(user)-1] == '"' { // "user":"pw", without the first and the last
+		ps++
+	}
+	v := unmasked(text[ps:pe])
+	if pw == "" || !keyedValueOK("password", v, true, marker.Password) || defaultName(v) && strings.EqualFold(user, v) {
+		return s, e, marker.APIKey, true
+	}
+	return ps, pe, marker.Password, true
+}
+
+// curlVariableRE is what a shell, a workflow or a build puts a value in place of:
+// $$DB_PASSWORD in a file of Compose, "${{ secrets.KEY }}", %system.password%.
+var curlVariableRE = re(`^["']?(?:\$\$?(?:[A-Z_][A-Z0-9_]*|\{[^{}]*\}|\{\{[^{}]*\}\})|%[\w.\-]+%)["']?$`)
 
 var kubeYAMLKeyRE = regexp.MustCompile(`^[\w.-]+:(?:[ \t]*(?:\||>[-+]?)\s+)?[ \t]*`)
 

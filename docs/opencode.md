@@ -1327,14 +1327,110 @@ line, `["CMD", "redis-cli", "-a", "…"]`), in a pair of options
 of letters counts behind an option only where the command ends or its next
 option stands: `the --password flag` is a sentence.
 
-**What no rule finds,** in a source file or anywhere else, is a secret without
-a form of its own whose name is a string like any other: in a call or a list
-(`form.append("password", "…")`), or at the head of a table's column (CSV,
-SQL's `INSERT`). Nor is one in a program's own order of its words: `vault login
-…`, `htpasswd -nb admin …`, `sqlplus app/…@db`, a line `password …` of
-`.msmtprc`; or behind a short flag in a list with one word a line. The forms, found or not, are in `behavior_source_test.go`,
-`forms_test.go`, `pairs_test.go`, `options_test.go` and `wrap_test.go` in
-`internal/detect`.
+**A place that takes a secret** says so without a name: the password's
+argument of a call (`new PDO(dsn, "app", "…")`, `DriverManager.getConnection`,
+`smtp.PlainAuth`, `SetBasicAuth("app", "…")`, `auth=("app", "…")`), the key's of
+one that signs (`jwt.sign(payload, "…")`, `createHmac("sha256", "…")`) or that
+logs in to a cloud (`NewStaticCredentials("AKIA…", "…", "")`), what a server is
+told to put into a header (`proxy_set_header Authorization "Bearer …"`,
+`RequestHeader set X-Api-Key "…"`), and a file that is called what it holds
+(`secrets/db_password.txt` with the value and nothing else). The same values
+count there as behind the name, so a plain word (`.auth("app", "wrong")`) is
+hidden in its place only. Of `curl -u app:…` the password is a value of its
+own, so it is known in the log too; where nothing stands behind the colon, or
+only `x-oauth-basic`, the user is the key.
+
+**What has a form of its own** needs neither: a private key, a JWT, and what
+gitleaks' rules and those in `formats.go` know of some hundred providers, from
+`ghp_…` to a Notion, Supabase, Braintree, Doppler or Discord token and Azure's
+`AccountKey=…` and `sig=…`. Mapbox's `pk.…`, which every page with a map has,
+is none by its form, only behind a token's name. The keys that Azure's
+emulators (Azurite, Cosmos DB) have built in stay even there, as a test in the
+sandbox has to sign with them. A key of 32 or 64 bytes in base64 counts under
+any name that ends in `key` (`FERNET_KEY`), with its `=`.
+
+**A wallet's seed phrase** is known by its words: 12, 15, 18, 21 or 24 of the
+English list of BIP39 whose last bits are the right checksum, whatever stands
+between them (numbers, commas, a table's lines), in any file. By chance one of
+sixteen runs of 12 such words has a right one, but text has hardly any such
+run: in 226 public repositories one was found, a phrase in a test. Behind a
+name (`MNEMONIC`, `SEED_PHRASE`, `recovery phrase:`) neither the checksum nor
+the language counts. The phrases that everybody has stay: Hardhat's
+`test test … junk`, Ganache's, Truffle's, Substrate's.
+
+## What no rule finds
+
+A secret file (`.env`, `*.tfvars`, a mounted credential) is read more strictly,
+see "A setting beside a secret". In any other file, in git's output, in an
+answer and in what you type, a secret stays in clear in the forms below. Each
+has its cases in the tests of `internal/detect`, marked as a known leak
+(`testkit.Leak`); one that no longer leaks fails there until its mark is gone.
+So the marks are the whole list, and this is what they say:
+
+- **Nothing says what it is**, or a sentence does: `use … to get in`, `the
+  password is …`, `log in with app / …`, `password -> …`, `Password (prod): …`,
+  `(password: …)`, ``set `X` to `…` ``, `Bearer …` without a header,
+  `Authorization: …` without a scheme, the arguments of a function of your own
+  (`login("app", "…")`).
+- **Its name isn't known for one:** `pw`, `pswd`, `passcode`, `bearer`,
+  `…_creds`, `JSESSIONID`; `key`, `aes_key` and `hmac_key` before anything but
+  32 or 64 bytes in base64; a name with more behind the word (`password1`,
+  `DB_PASSWORD_PROD`); a label of several words in an object
+  (`name: Database password`); another language's word (`şifre`, `Passwort`,
+  `contraseña`, `密码`).
+- **Its name is a string like any other:** in a call (`form.append("password",
+  "…")`, `os.environ.get("API_KEY") or "…"`), in a list or a map
+  (`["password", "…"]`, `mapOf("DB_PASSWORD" to "…")`), at the head of a
+  table's column (CSV, `INSERT`, `COPY`, Markdown), and in the lines that a
+  diff adds or takes out (`+  - name: DB_PASSWORD`, `+    value: …`).
+- **More than a sign stands between them:** a list or an object
+  (`"passwords": ["…"]`, `"secrets": {"database": "…"}`), a call or a choice
+  (`load("…")`, `dev ? "…" : …`), a comparison, another argument
+  (`setPassword("root", "…")`), an expression in the same string
+  (`${prefix}…`, `${KEY:-…}` in a header), a string's prefix (`b"…"`, `r#"…"#`,
+  `@"…"`), a terminal's colour, a type outside a source file, and Python's
+  `"""` or a C macro's name with the bare value behind it.
+- **A program has its own order of words:** `vault login …`, `htpasswd -nb
+  admin …`, `sqlplus app/…@db`, `zip -P …`, `smbclient -U app%…`, `skopeo copy
+  --src-creds app:…`, `echo … | docker login --password-stdin`, `AUTH …` typed
+  into `redis-cli`, `ConvertTo-SecureString '…'`, a line of `.msmtprc`, of
+  HAProxy or of a router (`user app password …`, `enable secret …`), and a
+  short flag in a list with one word a line.
+- **A sign cuts it, or makes it code.** A bare value with `$`, `%`, `(` or `[`
+  in it is code (`DB_PASSWORD=aB3$x…`), and so is one in quotes that starts
+  with `$` or `%`. Behind `&`, `#`, `;`, `,`, a blank and YAML's `''` the rest of
+  a password is in clear, and all of it before a bracket that ends the
+  sentence (`password: …)`).
+- **It reads like something else:** one to three characters; a number under a
+  secret's name in JSON, or of up to five digits in code; `MyPassword12` in
+  code, a value with the word password, secret or token in it whose other parts
+  are words, short or in its name too; a version number in a manifest.
+- **An address is broken or says less:** a raw `@`, `/`, `#`, `?`, quote or
+  blank in the password; no scheme, no host, or an e-mail address as the user;
+  a token of no known form as the user (`https://…@host`); `key=`, `code=`,
+  `jwt=`, `signature=` and `X-Amz-Signature=` in a query; a webhook whose path is the
+  secret; ODBC's `Pwd={…}`, Oracle's `thin:app/…@`.
+- **Something is in a token, or on it:** a letter, a digit or a colour's code
+  right in front of it, a zero-width space, a blank or a line break in the middle, all
+  capitals; two strings that code puts together; a JWT that is cut or wrapped;
+  AWS' secret key without a name (the console's CSV file).
+- **It is a hash** without a known sign: `md5…` of Postgres, MySQL's `*…`,
+  Windows' `pwdump`, `$7$`, `pbkdf2`, passlib's scrypt.
+- **A private key has no armour**, or another one: the lines without `BEGIN`
+  that code puts together or that end early, a bare OpenSSH body, `-----begin`
+  in small letters or typographic dashes, the numbers that `openssl … -text`
+  prints, a JWK in YAML or in a script's object, `wg genkey` alone, OpenVPN's
+  static key.
+- **A wallet's phrase** has no name and is in another language or has a wrong
+  word, or JSON has it as a list of words.
+- **It isn't text any more:** an archive, a picture, UTF-16, three layers of
+  base64 or percent signs, hex with a sign between the bytes, base32 and the
+  like, HTML's numbers for letters, ROT13.
+
+A host's name, an address and an e-mail address have limits of their own:
+`behavior_host_test.go`, `behavior_cloud_test.go`, `behavior_ip_test.go` and
+`behavior_email_test.go`. How much of a value that is known already is found
+in another form is in `behavior_identity_test.go`.
 
 ## A name under a token's key
 
@@ -1361,6 +1457,13 @@ hidden as before (1.58 findings per 1000 lines, unchanged). As known
 values the same names were markers in 4230 other places, in 464 other
 files (1.97 per 1000 lines); now in none. Of 10,800 generated secrets
 under secret-like keys, the same 9556 are found as before.
+
+**A value that says password, secret or token itself** is a name too, and
+isn't hidden at all: `my-client-secret`, `KEYCLOAK_CLIENT_SECRET`,
+`session.accessToken`. That is so while each of its parts reads as text, has
+no more than four characters, or is in the key's name as well (`TAVILY_KEY:
+system-tavily-api-key`). One other part makes it a value like any
+(`secret_8Kd…`, `db-password-x7Kq2m`).
 
 **What it costs:** a secret that a person chose and that reads as words
 (`keyboard cat`, `correct-horse-battery-staple`, `Summer2024!`) under a
@@ -1483,10 +1586,9 @@ and two fake services; the unit tests cover the same rules in isolation.
   alarm (brief §7).
 - **What the dictionary doesn't know crosses.** A secret no detector
   recognises, typed by you or present in a file, reaches the sandbox and the
-  vendor. Two forms, outside a secret file: a name and its value as two
-  strings that no setting ties together (`form.append("password", "...")`),
-  and a table whose first line names the column (`user,password` in a CSV
-  file).
+  vendor. "What no rule finds" lists the forms that we know of. A value that
+  you declare (`-declared-file`, see "Finding secrets beforehand") is hidden
+  wherever it stands.
 - **Credential brokers:** SSH keys, TLS client certificates from mounted
   files, AWS Signature Version 4 (header, presigned URL, EKS token),
   RS256 assertion JWTs of a mounted service account, and OAuth refresh and

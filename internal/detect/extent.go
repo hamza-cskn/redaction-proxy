@@ -84,7 +84,7 @@ func beforeLineBreak(text string, s, e int) int {
 }
 
 // closeTagRE matches the end of the element around a value, to the end.
-var closeTagRE = re(`</[A-Za-z][A-Za-z0-9:.\-]*>(?:</[A-Za-z][A-Za-z0-9:.\-]*>|[^A-Za-z0-9])*$`)
+var closeTagRE = re(`(?:</[A-Za-z][A-Za-z0-9:.\-]*>|<br/?>?)(?:</[A-Za-z][A-Za-z0-9:.\-]*>|<br/?>?|[^A-Za-z0-9])*$`)
 
 // openQuote reports whether line, the text in front of a value, leaves a
 // string open that q closes, in a string of its own when escaped (\").

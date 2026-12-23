@@ -73,6 +73,42 @@ func textLike(v string) bool {
 	return n > 0 && 2*len(v) >= 5*n
 }
 
+// keyPart reports whether v, the value of name, is one word and a part of it no
+// text: what a provider makes, behind the prefix that says what it is (secret_…,
+// dp.st.prd.…). Every part of a name reads as text (user.session,
+// my-client-secret), but for some that say nothing: short ones and numbers, what
+// name has too (TAVILY_KEY: system-tavily-api-key), and a word for a secret in
+// another language (Zugriffstoken). A constant's name is one as a whole.
+func keyPart(name, v string) bool {
+	if len(v) > maxTextLike || !oneWordRE.MatchString(v) || constantNameRE.MatchString(v) {
+		return false
+	}
+	name = strings.ToLower(name)
+	for part := range strings.FieldsFuncSeq(v, func(r rune) bool { return !isAlnum(byte(r)) }) {
+		if len(part) <= maxShort || strings.IndexFunc(part, unicode.IsLetter) < 0 || readsAsText(part) {
+			continue
+		}
+		lower := strings.ToLower(part)
+		if !strings.Contains(name, lower) && (!lettersOnly(part) || !saysSecret(lower)) {
+			return true
+		}
+	}
+	return false
+}
+
+const maxShort = 4 // characters of a part that says nothing
+
+// constantNameRE is the name of a constant or of an environment's variable, of two
+// words and more: AWS_FOURTH_SECRET_ACCESS_KEY, __E2E_USER_PASSWORD__.
+var constantNameRE = re(`^_*(?:[A-Z]+[0-9]{0,2}|[A-Z0-9]{1,4})(?:_+(?:[A-Z]+[0-9]{0,2}|[A-Z0-9]{1,4}))+_*$`)
+
+func lettersOnly(v string) bool {
+	return strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }) < 0
+}
+
+// oneWordRE is what keys and names are made of, and no document, list or command.
+var oneWordRE = re(`^[A-Za-z0-9_.~$:+/=\-]+$`)
+
 // tokenCount returns the number of cl100k_base tokens of text.
 func tokenCount(text string) int {
 	ranks := cl100kRanks()

@@ -115,8 +115,8 @@ func TestBehaviorPwSyntax(t *testing.T) {
 		// Debatable: -p is a password for docker login and a port for ssh.
 		r("docker login -p", "docker login -u app -p "+v+" registry.example.com"),
 		r("mongosh -p", "mongosh -u app -p "+v),
-		r("curl -u", "curl -u app:"+v+" https://api.example.com/x").keeping("https://api.example.com/x").gapped(testkit.Wrong),
-		r("curl --user", "curl --user app:"+v+" https://api.example.com/x").gapped(testkit.Wrong),
+		r("curl -u", "curl -u app:"+v+" https://api.example.com/x").keeping("https://api.example.com/x"),
+		r("curl --user", "curl --user app:"+v+" https://api.example.com/x"),
 		r("wget --password", "wget --user=app --password="+v+" https://example.com/f"),
 		r("htpasswd -b", "htpasswd -b /etc/nginx/.htpasswd app "+v).gapped(testkit.Leak),
 		r("sshpass -p", "sshpass -p "+v+" ssh app@example.com"),

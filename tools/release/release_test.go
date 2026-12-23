@@ -111,7 +111,7 @@ func TestThirdParty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for want, times := range map[string]int{"The Go programming language": 1, "golang.org/x/crypto v": 1, "golang.org/x/sys v": 1, "internal/detect/gitleaks": 1, "LICENSE.tiktoken": 1, "Redistributions in binary form must reproduce": 3, "Permission is hereby granted, free of charge": 3} {
+	for want, times := range map[string]int{"The Go programming language": 1, "golang.org/x/crypto v": 1, "golang.org/x/sys v": 1, "internal/detect/bip39": 1, "internal/detect/gitleaks": 1, "LICENSE.tiktoken": 1, "Redistributions in binary form must reproduce": 3, "Permission is hereby granted, free of charge": 4} {
 		if n := strings.Count(string(b), want); n < times {
 			t.Errorf("%q %d times, want %d", want, n, times)
 		}

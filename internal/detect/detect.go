@@ -109,6 +109,7 @@ type Engine struct {
 func New(st *store.Store, cfg Config) *Engine {
 	rules := builtinRules()
 	rules = append(rules, formatRules()...)
+	rules = append(rules, placedRules()...)
 	rules = append(rules, gitleaksRules()...)
 	rules = append(rules, hostnameRules(cfg.DeclaredDomains)...)
 	e := &Engine{store: st, sums: newSummer(st.SumKey()), rules: rules, paranoid: cfg.Paranoid, also: cfg.Also}
@@ -183,7 +184,7 @@ func (e *Engine) inPlace(value string) bool {
 // file that is no secret file, is in clear outside that place. A password
 // is judged by plainWord alone.
 func named(rule string, t marker.Type, value string) bool {
-	return t != marker.Password && (keyRules[rule] || serviceRules()[rule]) && textLike(value)
+	return t != marker.Password && (keyRules[rule] || serviceRules()[rule]) && textLike(value) && !seedNamed("seed", value)
 }
 
 // Result is the outcome of redacting one text.
@@ -243,6 +244,9 @@ func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) 
 func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res Result, err error) {
 	defer caught(&err)
 	o.InFile, o.InTexts = true, languageFile(name)
+	if key, value := namedByFile(name, text); key != "" {
+		return e.redactNamedFile(key, value, text, p, o)
+	}
 	var src *source
 	if p == ProfileDefault {
 		src = readSource(name, text)
@@ -602,7 +606,7 @@ func rawOffsets(lit string, at []int) []int {
 // keyedSecret reports whether value, stored under key, is a secret by
 // its key alone (RedactField).
 func keyedSecret(key, value string) bool {
-	t, ok := keyType(key)
+	t, ok := typeOf(key, value)
 	return ok && keyedValueOK(key, value, true, t)
 }
 
@@ -652,7 +656,7 @@ func (e *Engine) RedactField(key, value string, p Profile, o store.Origin) (Resu
 // redactField is RedactField for a value that rule takes as a whole.
 func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule string) (_ Result, err error) {
 	defer caught(&err)
-	t, ok := keyType(key)
+	t, ok := typeOf(key, value)
 	if ok && e.holdsRegisteredMarker(value) {
 		// The markers stay; what is left besides them is the value.
 		_, exempt := e.maskRegistered(value)
@@ -966,6 +970,8 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 	out = append(out, pairedSecrets(text, src != nil)...)
 	out = append(out, namedPairs(text)...)
 	out = append(out, optionSecrets(text)...)
+	out = append(out, seedPhrases(text)...)
+	out = append(out, discordTokens(text)...)
 	lower := strings.ToLower(text)
 	for i := range e.rules {
 		out = e.rules[i].apply(text, lower, p, src, out)

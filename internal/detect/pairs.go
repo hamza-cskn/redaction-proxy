@@ -471,7 +471,7 @@ func pairedSecrets(text string, inSource bool) []Finding {
 			t, ok = formValue(p.name, text[s:e])
 		default:
 			v := unmasked(text[s:e])
-			t, ok = keyType(p.name)
+			t, ok = typeOf(p.name, v)
 			ok = ok && !longText(v) && keyedValueOK(p.name, v, group != 4, t) &&
 				!(p.tag && t != marker.Password && textLike(v) && !strings.ContainsAny(v, "0123456789")) // a form shows it
 		}

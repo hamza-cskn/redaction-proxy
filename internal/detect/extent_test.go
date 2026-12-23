@@ -47,7 +47,7 @@ func TestValueEndsWhereItEnds(t *testing.T) {
 
 		// Known gaps. The value takes the next line of the string along: it is
 		// not known without that line.
-		{"a mask and the next line (atuin)", `r#"{"patchText":"*** Begin Patch\n+password: ****\n*** End Patch"}"#`, `r#"{"patchText":"*** Begin Patch\n+password: ****\n*** End Patch"}"#`, testkit.FalsePositive},
+		{"a mask and the next line (atuin)", `r#"{"patchText":"*** Begin Patch\n+password: ****\n*** End Patch"}"#`, `r#"{"patchText":"*** Begin Patch\n+password: ****\n*** End Patch"}"#`, ""},
 		// So it does in a diff, whose + is one of base64's signs.
 		{"a password taken out, in a diff", "-DB_PASSWORD=PW\n+DB_PASSWORD=", "-DB_PASSWORD=<password>\n+DB_PASSWORD=", testkit.FalsePositive},
 		// What is open is read in the last 4 KiB before the value.

@@ -866,6 +866,6 @@ func TestBehaviorTokHeaders(t *testing.T) {
 		tokRedact("bare key= in a URL query", "https://maps.example.com/api?key="+opaque+"&zoom=3", opaque, "").keeping("&zoom=3").gapped(testkit.Leak),
 		// A presigned URL's signature is the credential for that object.
 		tokRedact("S3 presigned URL signature", "https://bucket.s3.amazonaws.com/file.zip?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=3600&X-Amz-Signature="+sig, sig, "").gapped(testkit.Leak),
-		tokRedact("Azure SAS signature", "https://acct.blob.core.windows.net/c/b.txt?sv=2022-11-02&sr=b&sig="+strings.ReplaceAll(sas, "=", "%3D"), sas[:40], "").gapped(testkit.Leak),
+		tokRedact("Azure SAS signature", "https://acct.blob.core.windows.net/c/b.txt?sv=2022-11-02&sr=b&sig="+strings.ReplaceAll(sas, "=", "%3D"), sas[:40], ""),
 	})
 }

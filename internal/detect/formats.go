@@ -15,6 +15,31 @@ import (
 
 func formatRules() []rule {
 	return []rule{
+		// Providers' keys that gitleaks has no rule for, or only under the
+		// provider's name. Mapbox's pk.… is public: a page has it.
+		{name: "notion-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"secret_", "ntn_"},
+			re: re(`secret_[A-Za-z0-9]{43}|ntn_[A-Za-z0-9]{40,}`)},
+		{name: "supabase-key", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"sb_secret_", "sbp_"},
+			re: re(`sb_secret_[A-Za-z0-9_\-]{20,}|sbp_[0-9a-f]{40}`)},
+		{name: "braintree-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"access_token$"},
+			re: re(`access_token\$(?:production|sandbox)\$[0-9a-z]{16}\$[0-9a-f]{32}`)},
+		{name: "mapbox-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"k.eyj"},
+			re: re(`[st]k\.eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}`)},
+		{name: "doppler-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"dp."},
+			re: re(`dp\.(?:pt|ct|sa|scim|audit|st(?:\.[a-z0-9_\-]{2,35})?)\.[A-Za-z0-9]{40,44}`)},
+		// Azure: a personal access token of DevOps says so near its end, and
+		// a storage account's or a database's key stands in a connection
+		// string. The signature of a shared URL opens what the URL names.
+		{name: "azure-devops-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"azdo"},
+			re: re(`[A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4}`)},
+		{name: "azure-account-key", typ: marker.APIKey, prio: 90, keywords: []string{"key="}, group: 1,
+			check: func(text string, s, e int) bool { return !isPlaceholder(text[s:e]) },
+			re:    re(`(?i)\b(?:Account|SharedAccess|Primary|Secondary)Key=([A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)`)},
+		{name: "azure-signature", typ: marker.APIKey, prio: 90, keywords: []string{"sig="}, group: 1,
+			re: re(`[?&;]sig=((?:[A-Za-z0-9_\-+/]|%2[BbFf]){40,}(?:%3[Dd]|=)?)`)},
+		{name: "fernet-key", typ: marker.APIKey, prio: 90, keywords: []string{"fernet("}, group: 1,
+			re: re(`\bFernet\(\s*(?:key\s*=\s*)?b?["']([A-Za-z0-9_\-]{43}=)["']`)},
+
 		// .pgpass: host:port:database:user:password, one entry per line. The
 		// host must hold a letter or a dot, so times like 12:30:45 don't match.
 		{name: "pgpass", typ: marker.Password, prio: 72, keywords: []string{":"}, group: 1, check: notWildcard,
@@ -364,4 +389,31 @@ func markStrings(v any, out map[int]bool) {
 			markStrings(m.val, out)
 		}
 	}
+}
+
+// discordTokens finds Discord's tokens of a bot: its number in base64, a time in
+// six characters and a signature. No rule, as there is no word to look for first.
+func discordTokens(text string) (out []Finding) {
+	inToken := func(c byte) bool { return isAlnum(c) || c == '_' || c == '-' }
+	for i := 0; i < len(text); i++ {
+		n := strings.IndexByte(text[i:], '.')
+		if n < 0 {
+			break
+		}
+		if i += n; byteAt(text, i+7) != '.' {
+			continue
+		}
+		s, e := i, i+8
+		for s > 0 && i-s <= 28 && inToken(text[s-1]) {
+			s--
+		}
+		for e < len(text) && inToken(text[e]) {
+			e++
+		}
+		id, err := base64.RawStdEncoding.DecodeString(text[s:i])
+		if err == nil && len(id) >= 17 && strings.Trim(string(id), "0123456789") == "" && e-i >= 8+27 && strings.IndexFunc(text[i+1:i+7], func(r rune) bool { return !inToken(byte(r)) }) < 0 {
+			out = append(out, Finding{Start: s, End: e, Type: marker.Token, Rule: "discord-token", prio: 90})
+		}
+	}
+	return out
 }

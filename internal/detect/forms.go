@@ -95,7 +95,8 @@ func headerValue(name, value string) (from int, t marker.Type, ok bool) {
 	switch {
 	case cookieRE.MatchString(name): // most cookies in code are "foo=bar"
 		for _, c := range strings.Split(value, ";") {
-			if _, v, _ := strings.Cut(c, "="); Random(strings.TrimSpace(v)) {
+			_, v, _ := strings.Cut(c, "=")
+			if v = strings.TrimSpace(v); Random(v) && !isPlaceholder(v) { // sid=#{token}
 				return 0, marker.Token, true
 			}
 		}
@@ -200,7 +201,7 @@ var (
 )
 
 // secretStems are in every word of secretKeyWords.
-var secretStems = strings.Fields("pass pwd secret token key credential creds auth session device")
+var secretStems = strings.Fields("pass pwd secret token key credential creds auth session device pat mnemonic seed phrase")
 
 // namedLiterals finds the secrets of a source file whose name stands before
 // the string in one of literalForms.
@@ -257,8 +258,8 @@ var addressRE = re(`^[0-9]{1,3}(?:\.[0-9]{1,3}){3}:[0-9]+$`)
 // sentence is none: OPENAI_API_KEY is "test-openai-key" in a test, and
 // "user_provided" where the user gives it.
 func formValue(name, value string) (marker.Type, bool) {
-	t, ok := keyType(name)
 	v := unmasked(value)
+	t, ok := typeOf(name, v)
 	if !ok || longText(value) || !keyedValueOK(name, v, true, t) || addressRE.MatchString(v) || constantRE.MatchString(v) ||
 		strings.HasPrefix(v, "{") && strings.HasSuffix(v, "}") { // a template: {csrf_hash}
 		return "", false

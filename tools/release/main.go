@@ -287,7 +287,7 @@ func thirdParty() ([]byte, error) {
 			}
 		}
 	}
-	for _, dir := range []string{"internal/detect/cl100k", "internal/detect/gitleaks"} {
+	for _, dir := range []string{"internal/detect/bip39", "internal/detect/cl100k", "internal/detect/gitleaks"} {
 		parts["The data in "+dir] = glob(dir, "LICENSE*", "NOTICE*")
 	}
 	var names []string

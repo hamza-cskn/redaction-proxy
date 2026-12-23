@@ -372,8 +372,9 @@ func matchStatement(text string, m []int) (int, int, marker.Type, bool) {
 	if !ok || !quoted && optionRE.MatchString(text[s:e]) {
 		return 0, 0, "", false
 	}
-	t, ok := keyType(name) // of STRIPE_KEY and SSH_KEY no more is known than that they are keys
-	return s, e, t, ok && keyedValueOK(name, unmasked(text[s:e]), quoted, t)
+	v := unmasked(text[s:e])
+	t, ok := typeOf(name, v) // of STRIPE_KEY and SSH_KEY no more is known than that they are keys
+	return s, e, t, ok && keyedValueOK(name, v, quoted, t)
 }
 
 // matchFlag takes the word at group 1, which a command's flag has for its
@@ -416,8 +417,9 @@ func matchXMLElement(text string, m []int) (int, int, marker.Type, bool) {
 	for e > s && isSpace(text[e-1]) {
 		e--
 	}
-	t, ok := keyType(name)
-	if !ok || longText(text[s:e]) || !keyedValueOK(name, unmasked(text[s:e]), true, t) {
+	v := unmasked(text[s:e])
+	t, ok := typeOf(name, v)
+	if !ok || longText(text[s:e]) || !keyedValueOK(name, v, true, t) {
 		return 0, 0, "", false
 	}
 	return s, e, t, true
@@ -443,12 +445,14 @@ var (
 	rubySymbolRE = re(`^:[A-Za-z_][A-Za-z0-9_]*[?!]?$`)
 	// namespacedRE is a class's name with its namespace, as PHP writes it
 	// and as JSON escapes it: \App\Http\Middleware\Authenticate::class.
-	namespacedRE = re(`^\\{0,2}[A-Za-z_][A-Za-z0-9_]*(?:\\{1,2}[A-Za-z_][A-Za-z0-9_]*)+(?:::class)?$`)
+	// Or a package's with its owner, as npm does: @nestjs/authentication.
+	namespacedRE = re(`^\\{0,2}[A-Za-z_][A-Za-z0-9_]*(?:\\{1,2}[A-Za-z_][A-Za-z0-9_]*)+(?:::class)?$|^@[a-z0-9\-]+/[a-z\-]+$`)
+	// escapedRE is one to three characters as code writes them: "\ufffd".
+	escapedRE = re(`^(?:\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}){1,3}$`)
 )
 
 func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
-	t, ok := keyType(text[m[2]:m[3]])
-	if !ok || strings.HasSuffix(text[:m[3]], "--- PASS") { // go test's verdict: --- PASS: TestParse (0.00s)
+	if strings.HasSuffix(text[:m[3]], "--- PASS") { // go test's verdict: --- PASS: TestParse (0.00s)
 		return 0, 0, "", false
 	}
 	named := m[3] < len(text) && strings.IndexByte("\"'\\", text[m[3]]) >= 0 // the key ends a name in quotes
@@ -460,9 +464,6 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	switch {
 	case m[4] >= 0:
 		s, e = m[4], m[5]
-		if t != marker.Password && spokenAsCode(text, s) && strings.Contains(text[s:e], " ") {
-			return 0, 0, "", false // no passphrase: PEMBlockTypePrivateKey = `RSA PRIVATE KEY`
-		}
 	case m[6] >= 0:
 		s, e = m[6], m[7]
 	default:
@@ -484,14 +485,22 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 		// Nor is the colon of the sentence around it (invalid password:
 		// json: cannot unmarshal), nor what Markdown adds.
 		s, e, quoted = codeSpan(text, s, e)
+		if i := closeTagRE.FindStringIndex(text[s:e]); i != nil { // <code>API_KEY=V</code>
+			e = s + i[0]
+		}
 		for e > s && text[e-1] == ':' {
 			e--
 		}
 		e = beforeHost(text, m[2], s, e)
 	}
 	// Judged as it stands: a bracket at its end is a sign of code.
-	if !keyedValueOK(text[m[2]:m[3]], unmasked(text[s:e]), quoted, t) {
+	name, v := text[m[2]:m[3]], unmasked(text[s:e])
+	t, ok := typeOf(name, v)
+	if !ok || !keyedValueOK(name, v, quoted, t) {
 		return 0, 0, "", false
+	}
+	if t != marker.Password && spokenAsCode(text, s) && strings.Contains(v, " ") {
+		return 0, 0, "", false // no passphrase: PEMBlockTypePrivateKey = `RSA PRIVATE KEY`
 	}
 	if bare {
 		s, e = bareValue(text, s, e, "")
@@ -611,7 +620,7 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 			return false // what the key is called where it is kept: PRIVATE_KEY = 'oauth_private_key', 'ca.pem'
 		}
 	}
-	return plausibleValue(value, quoted, t)
+	return plausibleValue(key, value, quoted, t)
 }
 
 // publicTokenRE is what .NET names a library's publisher by, eight bytes of a
@@ -699,20 +708,25 @@ func userNamed(text string, ks, ke int, value string) bool {
 // one or in its place.
 const signsOfCode = "()[]{}<>$%"
 
+// saysSecret reports whether lv, in lower case, holds a word for a secret, as names
+// do: user_password, refreshToken.
+func saysSecret(lv string) bool {
+	return slices.ContainsFunc(secretWords, func(w string) bool { return strings.Contains(lv, w) })
+}
+
+var secretWords = strings.Fields("password passwd secret token apikey api_key api-key")
+
 // plausibleValue filters out placeholders and code that sit where a secret
-// would, such as `password = getPassword()`.
-func plausibleValue(v string, quoted bool, t marker.Type) bool {
-	if len(v) < 4 || isPlaceholder(v) {
+// would, behind name, such as `password = getPassword()`.
+func plausibleValue(name, v string, quoted bool, t marker.Type) bool {
+	if len(v) < 4 || isPlaceholder(v) || escapedRE.MatchString(v) {
 		return false
 	}
-	lv := strings.ToLower(v)
-	for _, w := range []string{"password", "passwd", "secret", "token", "apikey", "api_key", "api-key"} {
-		if strings.Contains(lv, w) && !opaque(v) { // in a long random value it is there by chance
-			return false
-		}
+	if saysSecret(strings.ToLower(v)) && !opaque(v) && !keyPart(name, v) { // in a long random value it is there by chance
+		return false
 	}
 	if !quoted {
-		if strings.ContainsAny(v, signsOfCode) || dottedIdent.MatchString(v) || camelIdentifier(v) {
+		if strings.ContainsAny(v, signsOfCode) || (dottedIdent.MatchString(v) || camelIdentifier(v)) && !keyPart(name, v) {
 			return false
 		}
 	}
@@ -766,6 +780,36 @@ func camelIdentifier(v string) bool {
 	}
 	return words >= 2
 }
+
+// typeOf is keyType for a name whose value is known. Some names say too little by
+// themselves, and enough before a value of the right form: a key of 32 or 64
+// bytes under one that ends in "key" (FERNET_KEY, Azure's AccountKey), a personal
+// access token under PAT, which is a pattern's name too, and a wallet's seed
+// phrase under "mnemonic", which is what a processor's instruction is called.
+func typeOf(key, value string) (marker.Type, bool) {
+	if t, ok := keyType(key); ok {
+		return t, true
+	}
+	if seedNamed(key, value) {
+		return marker.PrivateKey, true
+	}
+	toks := splitIdent(key)
+	if len(toks) == 0 {
+		return "", false
+	}
+	switch last := toks[len(toks)-1]; {
+	case last == "key" && wholeKeyRE.MatchString(value) && randomValue(value):
+		return marker.APIKey, true
+	case last == "pat" && patRE.MatchString(value) && randomValue(value) && !textLike(value):
+		return marker.Token, true
+	}
+	return "", false
+}
+
+var (
+	wholeKeyRE = re(`^(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9_\-]{43}=|[A-Za-z0-9+/]{86}==|[A-Za-z0-9_\-]{86}==)$`)
+	patRE      = re(`^[A-Za-z0-9_\-]{20,}$`)
+)
 
 // keyType decides from a key name whether its value is a secret, and which type.
 func keyType(key string) (marker.Type, bool) {
@@ -864,7 +908,7 @@ func secretHeavy(text string) []Finding {
 			key == "type" && kubeSecretTypes[v] {
 			continue
 		}
-		t, ok := keyType(key)
+		t, ok := typeOf(key, bare)
 		if ok && t == marker.Password && (namedInKey(key, bare) || userNamed(text, m[2], m[3], bare)) {
 			continue // a default credential: see namedInKey
 		}

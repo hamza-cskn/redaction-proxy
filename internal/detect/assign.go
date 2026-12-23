@@ -17,7 +17,8 @@ const maxNamed = 512
 // secretKeyWords are the secret-like words a key's name ends in.
 var secretKeyWords = strings.Fields("password passwd passphrase pwd pass secret token apikey api_key api-key key key_base key-base keybase " +
 	"credential credentials auth sessionid session_id session-id device_code device-code devicecode secret_string secret-string secretstring " +
-	"creds_iv creds-iv credsiv")
+	"creds_iv creds-iv credsiv pat mnemonic mnemonics seed phrase " +
+	"seed_words seed-words seedwords")
 
 // byLastLetter holds secretKeyWords by the letter they end in.
 var byLastLetter = func() (by [256][]string) {
@@ -52,7 +53,7 @@ func assignments(text string, from, to int) [][]int {
 		if ks >= to {
 			break
 		}
-		if !secretKey(text[ks:ke]) || !quotedAlike(text, ks, ke) {
+		if !secretKey(text[ks:ke]) || !quotedAlike(text, ks, ke) || ks > from && text[ks-1] == ':' && arnRE.MatchString(text[max(from, ks-100):ks]) {
 			continue
 		}
 		v := i + 1
@@ -68,9 +69,18 @@ func assignments(text string, from, to int) [][]int {
 			}
 		}
 		v = skipHSpace(text, v)
+		stressed := strings.IndexByte("*<`", byteAt(text, ke)) >= 0 // **Password**: V
+		if text[i] == ':' {
+			if p := pastStress(text, i, v); p > v { // **Password:** V
+				v, stressed = skipHSpace(text, p), true
+			}
+			if below := valueBelow(text, ks, v); below > 0 {
+				v = below
+			}
+		}
 		m := []int{ks, 0, ks, ke, -1, -1, -1, -1, -1, -1}
 		group, s, e := assigned(text, v, &run)
-		if group == 0 {
+		if group == 0 || stressed && !saidSo(text[s:e], group == 4) {
 			continue
 		}
 		m[2*group], m[2*group+1] = s, e
@@ -86,12 +96,23 @@ func assignments(text string, from, to int) [][]int {
 }
 
 // unquotedKey returns where the key that ends at e of text ends without the
-// quote behind it: a language's, one in a string ({\"password\": …}) or a page's.
+// quote behind it: a language's, one in a string ({\"password\": …}) or a page's,
+// or the sign of a mark-up.
 func unquotedKey(text string, from, e int) int {
 	if e == from {
 		return e
 	}
 	switch c := text[e-1]; {
+	case c == '*':
+		return from + len(strings.TrimRight(text[from:e], "*"))
+	case c == '`': // and nothing but the name behind the other one: not `method: password`: `refused`
+		in := strings.TrimRight(text[from:e], "`")
+		if i := strings.LastIndexAny(in, "` \t\r\n"); i < 0 || in[i] != '`' {
+			return e
+		}
+		return from + len(in)
+	case c == '>':
+		return e - len(keyTagRE.FindString(text[max(from, e-16):e]))
 	case c == '"' || c == '\'':
 		for e--; e > from && text[e-1] == '\\'; {
 			e--
@@ -105,6 +126,26 @@ func unquotedKey(text string, from, e int) int {
 	}
 	return e
 }
+
+// arnRE is what stands before a secret's name in AWS' name for it, which is none:
+// arn:aws:secretsmanager:eu-west-1:123456789012:secret:prod/db-AbCdEf.
+var arnRE = re(`\barn:[a-z\-]+:secretsmanager:[a-z0-9\-]*:[0-9]*:$`)
+
+// saidSo reports whether v, behind a name that a text stresses, can be its value,
+// and is none of what a text says about it: **Password:** at least 8 characters,
+// **Token:** `config.auth.current`, requests.auth: :class:`HTTPBasicAuth`.
+func saidSo(v string, bare bool) bool {
+	if bare && strings.IndexByte(v, '`') >= 0 {
+		return false
+	}
+	if randomValue(v) || strongPassword(v) {
+		return !textLike(v) || !dottedIdent.MatchString(v)
+	}
+	return !bare && !dottedIdent.MatchString(v) && !camelIdentifier(v)
+}
+
+// keyTagRE ends an element that a name stands in: <b>Password</b>: V.
+var keyTagRE = re(`</(?:code|kbd|samp|tt|b|strong|em|i|u|s|mark|span|font|big|small)>$`)
 
 // quotedAlike reports whether the quote behind the key text[s:e] stands in front
 // of it too, if it has backslashes: a name can end in one itself
@@ -178,8 +219,8 @@ func blockLine(text string, i int) (s, e int) {
 }
 
 // nextSettingRE is a line break in a string with another setting behind it,
-// "A=x\nB=y\n", or another document of YAML.
-var nextSettingRE = re(`^\\[nr](?:[A-Za-z_][A-Za-z0-9_.\-]{0,200}[=:]|---)`)
+// "A=x\nB=y\n", another document of YAML, or the next file of a patch.
+var nextSettingRE = re(`^\\[nr](?:[A-Za-z_][A-Za-z0-9_.\-]{0,200}[=:]|---|\*\*\* )`)
 
 // quoteEnd returns where the quote q ends the string that starts at s, on
 // its line, and how many characters it holds; none: 0. With escapes, a

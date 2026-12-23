@@ -123,6 +123,7 @@ func TestLinear(t *testing.T) {
 		"backquotes": {"", "`"}, "double quotes": {"", `"`}, "single quotes": {"", "'"}, "quotes in a string without an end": {`"`, `\"`},
 		"directives": {"", "requirepass "}, "names in brackets": {"", "{name:"}, "names of a pair": {"{", "name:"}, "settings in one string": {"", `PASSWORD=x\n`},
 		"settings that a tag opens": {"", "pwd=<b>"}, "settings that a quote opens": {"", "pwd=«"}, "settings of a string in a string": {"", `pwd=\"x`},
+		"names that a text stresses": {"", "**password:**"}, "names over their values": {"", "password:\n x\n"}, "calls in calls": {"", "jwt.sign("}, "words of a wallet": {"", "mnemonic: zebra "},
 	} {
 		work["scan of "+name] = func(size int) func() {
 			s := x[0] + strings.Repeat(x[1], size/len(x[1]))

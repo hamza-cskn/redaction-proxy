@@ -363,7 +363,7 @@ func TestBehaviorURLQueryCredentials(t *testing.T) {
 		q("client_secret").span(urlTok, marker.APIKey),
 		q("auth"),
 		q("key").leak(),             // Google style ?key=
-		q("sig").leak(),             // Azure SAS
+		q("sig"),                    // Azure SAS
 		q("signature").leak(),       // signed URLs
 		q("X-Amz-Signature").leak(), // S3 presigned URLs
 		q("X-Amz-Credential"),
@@ -536,9 +536,9 @@ func TestBehaviorURLOtherConnectionStrings(t *testing.T) {
 		urlRedact("kafka jaas config", `sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="app" password="`+pw+`";`, pw).span(pw, marker.Password).keeps(`required username="app" password="`),
 
 		// Azure.
-		urlRedact("azure storage AccountKey", "DefaultEndpointsProtocol=https;AccountName=acct1;AccountKey="+b64key+";EndpointSuffix=core.windows.net", b64key).keeps("DefaultEndpointsProtocol=https;AccountName=acct1;AccountKey=", ";EndpointSuffix=core.windows.net").leak(),
+		urlRedact("azure storage AccountKey", "DefaultEndpointsProtocol=https;AccountName=acct1;AccountKey="+b64key+";EndpointSuffix=core.windows.net", b64key).keeps("DefaultEndpointsProtocol=https;AccountName=acct1;AccountKey=", ";EndpointSuffix=core.windows.net"),
 		urlRedact("azure service bus SharedAccessKey", "Endpoint=sb://ns1.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey="+b64key, b64key).keeps("Endpoint=sb://ns1.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey="),
-		urlRedact("azure SAS signature", "BlobEndpoint=https://acct1.blob.core.windows.net/;SharedAccessSignature=sv=2022-11-02&ss=b&sig="+url.QueryEscape(b64key), b64key[:40]).leak(),
+		urlRedact("azure SAS signature", "BlobEndpoint=https://acct1.blob.core.windows.net/;SharedAccessSignature=sv=2022-11-02&ss=b&sig="+url.QueryEscape(b64key), b64key[:40]),
 
 		// .pgpass.
 		urlRedact("pgpass line", urlHost+":5432:app:app:"+pw, pw).span(pw, marker.Password).keeps(urlHost + ":5432:app:app:"),

@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -44,6 +45,8 @@ var defaults = words(
 	// More words for a secret, and what examples put in its place.
 	"passphrase passwords secrets tokens credentials apikey api_key key auth login",
 	"changeme change-me change_me changeit replaceme placeholder sample dummy fake foobar",
+	// What GitHub takes for the password where the user is a token.
+	"x-oauth-basic",
 	// Accounts and roles: the default password is the account's name.
 	"root admin administrator superuser sysadmin user username guest anonymous nobody",
 	"test tests testing tester demo temp local dev development staging prod production",
@@ -81,7 +84,7 @@ func wordOnly(v string) bool {
 
 // keyRules are the rules that take a value for a secret by the name of
 // its key alone, whatever the value looks like.
-var keyRules = words("assignment key-context xml-element env-pair option-pair env-statement login-password-flag api-key-header authorization-header")
+var keyRules = words("assignment key-context xml-element env-pair option-pair env-statement login-password-flag api-key-header authorization-header argument header-statement curl-key")
 
 // plainWord reports whether v, found by rule as a secret of type t, is a
 // plain word: a password by its key's name alone that is letters and
@@ -95,7 +98,8 @@ var keyRules = words("assignment key-context xml-element env-pair option-pair en
 // clear outside the place it was found in.
 //
 // One digit or sign makes it a password like any other (hunter2, kedi12,
-// correct-horse), and so does a run of six consonants (qkzjvhrmxwpt). Of eight
+// correct-horse; a hyphen at its end only says that more comes: pypi-), and so
+// does a run of six consonants (qkzjvhrmxwpt). Of eight
 // letters and more it has to read as text as well (textLike): more than a third
 // of all random strings of 16 letters, an app's password, have no such run.
 // Tokens and keys are none: a rule takes only a random-looking value for
@@ -106,13 +110,15 @@ var keyRules = words("assignment key-context xml-element env-pair option-pair en
 // project's own scripts it is the application's name, which is its
 // database, its user and its package too.
 func plainWord(rule string, t marker.Type, v string) bool {
-	return t == marker.Password && (keyRules[rule] || rule == "sql-identified-by" || rule == "sql-password") && wordOnly(v) &&
+	v = strings.TrimRight(v, "-_")
+	return t == marker.Password && (keyRules[rule] || rule == "sql-identified-by" || rule == "sql-password" || rule == "gitleaks:curl-auth-user") && wordOnly(v) &&
 		(len(v) < 8 || textLike(v) || strings.IndexFunc(v, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0)
 }
 
 // isPlaceholder reports values that stand in for a secret instead of being one:
 // template variables (={{ is n8n's), a style sheet's too, masks, type names, words
-// that say it was removed, and an address's stand-in the store no longer knows.
+// that say it was removed, a key that everybody has, and an address's stand-in the
+// store no longer knows.
 func isPlaceholder(v string) bool {
 	lv := strings.TrimRight(strings.ToLower(strings.TrimSpace(v)), ".,;:")
 	if lv == "" {
@@ -123,5 +129,11 @@ func isPlaceholder(v string) bool {
 			return true
 		}
 	}
-	return allSame(lv) || stopwords[lv] || saysRemoved(lv) || saysNothing(lv) || standin.EmailForm(lv)
+	return allSame(lv) || stopwords[lv] || saysRemoved(lv) || saysNothing(lv) || standin.EmailForm(lv) ||
+		slices.ContainsFunc(emulatorKeys, func(k string) bool { return strings.HasPrefix(lv, k) })
 }
+
+// emulatorKeys are how the keys begin that Azurite and the emulator of Cosmos DB
+// have built in, in lower case. Everybody has them, and what signs with a marker
+// instead can't reach its emulator.
+var emulatorKeys = []string{"eby8vdm02xnocqflquwjpllmetlcdxj1ouzft50u", "c2y6ydjf5/r+ob0n8a7cgv30vrdjiwehlm+4qdu5"}
