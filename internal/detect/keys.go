@@ -45,7 +45,9 @@ func armorLines(text string) []armorLine {
 
 const (
 	// keyGap is how far from an armor line, or from the last line of the
-	// key, the next line of a key can be when code stands between them.
+	// key, the next line of a key can be when code stands between them, if
+	// nothing but its look tells that it is one (linesOf). As far from two
+	// lines is compared what stands beside them (sameBeside).
 	keyGap = 200
 	// keyLineLen is the shortest run of base64 characters that is a line of
 	// a key with code around it. PEM wraps at 64, OpenSSH at 70 characters.
@@ -55,6 +57,17 @@ const (
 	minKeyRun = 16
 )
 
+// keyWidths are how many characters programs put in a line of a key: OpenPGP.js 60,
+// PEM 64, OpenSSH 70, MIME 76. A longer line is a key that is not wrapped.
+var keyWidths = []int{60, 64, 70, 76}
+
+// asWide reports whether run, a line of a key by its look, is as long as that. The
+// base64 of an armor has no "-" and no "_".
+func asWide(run string) bool {
+	n := len(b64EscapedRE.ReplaceAllString(run, "+"))
+	return (n > keyWidths[len(keyWidths)-1] || slices.Contains(keyWidths, n)) && !strings.ContainsAny(run, "-_")
+}
+
 // keyBlocks finds keys and certificates by their armor. A block is one
 // value, from its BEGIN to its END line (D-75). An armor line alone is no
 // secret: code, tests, error messages and documents name it. So a line
@@ -62,6 +75,10 @@ const (
 // nothing else. A key that is cut short is hidden as far as it goes, and
 // the code after a BEGIN line in an error message stays. As a part of a
 // "key" that code would be a known value too, and markers everywhere.
+//
+// A log says more than the key in each of its lines, as much as it likes and
+// each time something else. So a line as long as programs make a key's is one
+// up to the other half of the armor, whatever stands around it (linesOf).
 func keyBlocks(text string) []Finding {
 	lines := armorLines(text)
 	var out []Finding
@@ -83,13 +100,21 @@ func keyBlocks(text string) []Finding {
 				from = lines[i-1].end
 			}
 			ts, tail := keyTexts(text, from, a.start, linePrefix(text, a.start), false, true)
-			edge, frame := a.start, frameOf(text, a.start, a.end)
+			end := [2]int{a.start, a.end}
 			if tail {
-				edge, frame = ts[len(ts)-1].start, ""
-				add(edge, a.end, 100)
+				end[0] = ts[len(ts)-1].start
+				add(end[0], a.end, 100)
 				ts = ts[:len(ts)-1]
 			}
-			addLines(linesAbove(text, ts, edge, a.start, frame))
+			slices.Reverse(ts)
+			key := linesOf(text, end, ts)
+			for j, t := range key {
+				add(t.start, t.end, 50)
+				if j == 0 && !tail {
+					t.same = key[len(key)-1].same
+					addLines(lastLine(text, t, a.start, true))
+				}
+			}
 			i++
 			continue
 		}
@@ -117,19 +142,17 @@ func keyBlocks(text string) []Finding {
 			}
 			// Code stands between the armor line and the key: each stretch
 			// of the key is a value of its own, and the code stays.
-			edge, frame := max(end, from), frameOf(text, a.start, a.end)
-			for j, t := range ts {
-				if j == len(ts)-1 && tail && closes {
-					add(t.start, lines[i].end, 100)
-				} else if t.line {
-					f := frameOf(text, t.start, t.end)
-					if t.start-edge > keyGap && (f == "" || f != frame) {
-						break
-					}
-					add(t.start, t.end, 50)
-					if edge, frame = t.end, f; j == len(ts)-1 || !ts[j+1].line {
-						addLines(lastLine(text, t, to, closes))
-					}
+			if n := len(ts) - 1; tail && closes {
+				add(ts[n].start, lines[i].end, 100)
+				ts = ts[:n]
+			}
+			key := linesOf(text, [2]int{a.start, max(end, from)}, ts)
+			for j, t := range key {
+				add(t.start, t.end, 50)
+				if j < len(key)-1 {
+					addLines(lastLine(text, t, key[j+1].start, false))
+				} else {
+					addLines(lastLine(text, t, to, closes))
 				}
 			}
 			if closes {
@@ -141,50 +164,56 @@ func keyBlocks(text string) []Finding {
 	return out
 }
 
-// linesAbove returns the lines of the key that ends at end, at an END line whose
-// BEGIN line is missing: those of ts that are long enough, whatever stands around
-// them. The next one is near, or has the same around it. edge is where the key
-// goes on below ts, and frame what is around that.
-func linesAbove(text string, ts []keyText, edge, end int, frame string) (out [][2]int) {
-	for i := len(ts) - 1; i >= 0; i-- {
-		t := ts[i]
+// linesOf returns those of ts that are lines of the key whose armor line is at last:
+// they are as long as programs make a key's lines, or long enough and near the one
+// before, or with the same beside them. ts are in the order away from there.
+func linesOf(text string, last [2]int, ts []keyText) (out []keyText) {
+	same := [2]int{allBeside, allBeside}
+	for _, t := range ts {
 		if !t.line {
 			continue
 		}
-		f := frameOf(text, t.start, t.end)
-		if edge-t.end > keyGap && (f == "" || f != frame) {
-			break
+		at := [2]int{t.start, t.end}
+		with := sameBeside(text, last, at)
+		if !t.wide && max(at[0]-last[1], last[0]-at[1]) > keyGap && with != [2]int{allBeside, allBeside} {
+			continue
 		}
-		if len(out) == 0 && edge == end {
-			out = lastLine(text, t, end, true)
+		if len(out) > 0 { // last is a line of the key
+			same = [2]int{min(same[0], with[0]), min(same[1], with[1])}
 		}
-		out = append(out, [2]int{t.start, t.end})
-		edge, frame = t.start, f
+		t.same = same
+		out, last = append(out, t), at
 	}
 	return out
 }
 
 // lastLine returns the last line of a key with code around each line, where t is the
-// one above it: it is shorter, as a rule, and by itself no key material. It is
-// the next line of text[:to] and has the same around it. Without an END line
-// below, a word is none.
-func lastLine(text string, t keyText, to int, closes bool) [][2]int {
-	frame := frameOf(text, t.start, t.end)
-	nl := strings.IndexByte(text[t.end:to], '\n')
-	if frame == "" || nl < 0 {
+// one above it: it is shorter, as a rule, and by itself no key material. But it has
+// beside it what all lines of the key have. It is on the next line of text[:to], or
+// further down if closes says that the END line is at to: others can write to a log
+// too. A word is none, but for one on the next line with the END line below.
+func lastLine(text string, t keyText, to int, closes bool) (out [][2]int) {
+	next := t.end + 1 + strings.IndexByte(text[t.end:to], '\n')
+	if next == t.end || t.same == [2]int{} {
 		return nil
 	}
-	from := t.end + nl + 1
-	if nl = strings.IndexByte(text[from:to], '\n'); nl >= 0 {
-		to = from + nl
+	after := to
+	if i := strings.IndexByte(text[next:to], '\n'); i >= 0 {
+		after = next + i
 	}
-	for _, m := range keyRunRE.FindAllStringIndex(text[from:to], -1) {
-		s, e := from+m[0], from+m[1]
-		if frameOf(text, s, e) == frame && (closes || !wordy(text[s:e])) {
-			return [][2]int{{s, e}}
+	if !closes {
+		to = after
+	}
+	for _, m := range keyRunRE.FindAllStringIndex(text[next:to], -1) {
+		l := [2]int{next + m[0], next + m[1]}
+		if l[1]-l[0] < 4 || wordy(text[l[0]:l[1]]) && !(closes && l[0] < after) {
+			continue
+		}
+		if same := sameBeside(text, [2]int{t.start, t.end}, l); same[0] >= t.same[0] && same[1] >= t.same[1] {
+			out = append(out, l)
 		}
 	}
-	return nil
+	return out
 }
 
 // keyLines returns the lines of the key text[from:to], a block of keyBlocks, each
@@ -212,7 +241,8 @@ func keyLines(text string, from, to int) (out [][2]int) {
 			s.skip(end)
 		}
 		if n := len(out); n > found {
-			out = append(out, lastLine(text, keyText{start: out[n-1][0], end: out[n-1][1]}, len(s.text), true)...)
+			t := keyText{start: out[n-1][0], end: out[n-1][1], same: [2]int{allBeside, allBeside}}
+			out = append(out, lastLine(text, t, len(s.text), true)...)
 		}
 	}
 	return out
@@ -225,31 +255,62 @@ func (s *keyScanner) alone(i int) bool {
 	return rest == "" || more && strings.Trim(strings.NewReplacer(`\n`, "", `\r`, "").Replace(rest), " \t\r,;+"+quotes) == ""
 }
 
-var (
-	keyRunRE = re(`(?:[A-Za-z0-9+/_\-]|\\/)+={0,2}`)
-	// countRE is what differs between the lines of a log or a listing: numbers,
-	// times and ids.
-	countRE = re(` *[A-Za-z_\-]*[0-9][A-Za-z0-9_\-]*`)
-)
+// keyRunRE is a run of base64 characters. Its padding is escaped by Gson.
+var keyRunRE = re(`(?:[A-Za-z0-9+/_\-]|` + b64Escaped + `)+(?:=|\\+u003[dD]){0,2}`)
 
-// maxFrame is the most that stands before or after a key's line in frameOf.
-const maxFrame = 1000
+// allBeside is what sameBeside says when all of it is the same.
+const allBeside = keyGap + 1
 
-// frameOf returns what stands on its line before and after text[s:e], with one
-// sign for each number, or "" if that is long.
-func frameOf(text string, s, e int) string {
-	from, to := max(0, s-maxFrame), min(len(text), e+maxFrame)
-	if i := strings.LastIndexByte(text[from:s], '\n'); i >= 0 {
-		from += i + 1
-	} else if from > 0 {
-		return ""
+// sameBeside returns how much stands beside both a and b, two lines of a key, on their
+// lines of text: how many words and signs next to them are the same, before them
+// and behind them, as far as keyGap. The lines of a log or a listing differ in their
+// numbers, times and ids.
+func sameBeside(text string, a, b [2]int) (same [2]int) {
+	for k, step := range [2]int{-1, 1} {
+		i, j := a[k]+min(step, 0), b[k]+min(step, 0)
+		for from := i; ; same[k]++ {
+			var x, y string
+			x, i = besideAt(text, i, step)
+			y, j = besideAt(text, j, step)
+			if x != y {
+				break
+			}
+			if x == "" || (i-from)*step > keyGap {
+				same[k] = allBeside
+				break
+			}
+		}
 	}
-	if i := strings.IndexByte(text[e:to], '\n'); i >= 0 {
-		to = e + i
-	} else if to < len(text) {
-		return ""
+	return same
+}
+
+// besideAt returns the word or the sign at i on a line of text, and where the next one
+// is, read forwards or, with -1 for step, backwards. Blanks are none, a word with a
+// digit in it is "0", and the end of the line "".
+func besideAt(text string, i, step int) (string, int) {
+	at := func(i int) byte {
+		if i < 0 || i >= len(text) {
+			return '\n'
+		}
+		return text[i]
 	}
-	return countRE.ReplaceAllString(text[from:s], "0") + "\n" + countRE.ReplaceAllString(strings.TrimSuffix(text[e:to], "\r"), "0")
+	for at(i) == ' ' || at(i) == '\t' || at(i) == '\r' {
+		i += step
+	}
+	from, digit := i, false
+	for c := at(i); (isAlnum(c) || c == '_' || c == '-') && (i-from)*step <= keyGap; c = at(i) {
+		digit = digit || isDigit(c)
+		i += step
+	}
+	switch {
+	case digit:
+		return "0", i
+	case i == from && at(i) == '\n':
+		return "", i
+	case i == from:
+		i += step
+	}
+	return text[min(from, i-step) : max(from, i-step)+1], i
 }
 
 // holdsKey reports whether region, all that stands between a BEGIN and an
@@ -277,17 +338,18 @@ func holdsKey(region string, ts []keyText, tail bool) bool {
 // code puts there (keyScanner.glue).
 type keyText struct {
 	start, end int
-	head       bool // it follows the BEGIN line the same way
-	line       bool // it has a line as long as a key's
-	size       int  // of its lines that no word is as long and random as
+	head       bool   // it follows the BEGIN line the same way
+	line       bool   // it has a line as long as a key's
+	wide       bool   // it has one as long as programs make them (keyWidths)
+	same       [2]int // how much it and the lines before it have beside them alike (sameBeside)
+	size       int    // of its lines that no word is as long and random as
 }
 
 // keyTexts returns the key material of text[from:to], which ends at an
 // armor line or at the end of the text. opens says that it starts at a
 // BEGIN line, closes that it ends at an END line, and prefix is what may
 // stand before each line of the key. tail reports whether the last stretch
-// reaches the end. Without an END line nothing is looked for further from the
-// BEGIN line and the last line of a key than the next one can be: see frameOf.
+// reaches the end.
 func keyTexts(text string, from, to int, prefix string, opens, closes bool) (ts []keyText, tail bool) {
 	for from < to && text[from] == '-' { // six dashes
 		from++
@@ -298,7 +360,7 @@ func keyTexts(text string, from, to int, prefix string, opens, closes bool) (ts 
 	s := keyScanner{text: text[:to], pos: from, prefix: prefix, broken: from == 0}
 	glued := opens // nothing but glue since the BEGIN line or the last of ts
 	short := false // the last of ts ends in a short line, as a key does
-	for edge := from; closes || s.pos <= edge+2*maxFrame; {
+	for {
 		clean := s.glue()
 		glued = glued && clean && !s.code
 		if s.pos == to {
@@ -330,15 +392,13 @@ func keyTexts(text string, from, to int, prefix string, opens, closes bool) (ts 
 		t.end = end
 		if strong {
 			t.size += len(run)
-			t.line = t.line || len(run) >= keyLineLen && !textLike(run) && strings.Trim(run, "0123456789abcdefABCDEF") != ""
-		}
-		if t.head || t.line {
-			edge = end
+			if len(run) >= keyLineLen && !textLike(run) && strings.Trim(run, "0123456789abcdefABCDEF") != "" {
+				t.line, t.wide = true, t.wide || asWide(run)
+			}
 		}
 		s.skip(end)
 		glued, short = true, !strong
 	}
-	return ts, false
 }
 
 // keyRun reports whether s, a run of base64 characters, is key material by
@@ -402,18 +462,18 @@ func (s *keyScanner) glue() bool {
 			}
 			s.broken = true
 			s.pos += 1 + n
-		case isSpace(c), s.code && strings.IndexByte("+.&|<>", c) >= 0:
+		case isSpace(c), s.code && strings.IndexByte("+.&|<>", c) >= 0 && !plusLineRE.MatchString(rest):
 			s.pos++
 		case strings.IndexByte(quotes, c) >= 0:
 			quote()
 			s.pos++
 		case s.code && literalStartRE.MatchString(rest):
 			s.pos++
+		case b64Escape(rest) > 0:
+			return true // a line that begins with a slash or a plus
 		case c == '\\':
-			i := len(rest) - len(strings.TrimLeft(rest, `\`))
+			i := backslashes(rest)
 			switch next := byteAt(rest, i); {
-			case next == '/' && i == 1:
-				return true // a line that begins with an escaped slash
 			case next == 'n' || next == 'r':
 				s.broken = true
 				i++
@@ -438,6 +498,35 @@ func (s *keyScanner) glue() bool {
 
 const quotes = "\"'`"
 
+// b64Escaped is a character of base64 that a JSON encoder escapes: PHP's the slash,
+// .NET's the plus. In a string in a string it has more backslashes.
+const b64Escaped = `\\+(?:/|u002[bBfF])`
+
+var (
+	b64EscapedRE = re(b64Escaped)
+	// plusLineRE is a line of a key that begins with a plus. Behind a quote that ends a
+	// string literal a plus is an operator, and what follows it a quote or a name.
+	plusLineRE = re(`^\+(?:[A-Za-z0-9+/]|` + b64Escaped + `){39}`)
+)
+
+// b64Escape returns the length of such a character at the start of s, or 0.
+func b64Escape(s string) int {
+	n := backslashes(s)
+	for _, x := range [3]string{"/", "u002b", "u002f"} {
+		if n > 0 && len(s) >= n+len(x) && strings.EqualFold(s[n:n+len(x)], x) {
+			return n + len(x)
+		}
+	}
+	return 0
+}
+
+// backslashes returns how many s begins with, up to those of a string that is in
+// five others.
+func backslashes(s string) int {
+	s = s[:min(len(s), 63)]
+	return len(s) - len(strings.TrimLeft(s, `\`))
+}
+
 // colourRE is how a program colours what it prints to a terminal.
 var colourRE = re(`^\x1b\[[0-9;]*[A-Za-z]`)
 
@@ -445,15 +534,16 @@ var colourRE = re(`^\x1b\[[0-9;]*[A-Za-z]`)
 var literalStartRE = re(`^[bBfFrRuU]["']`)
 
 // run returns the end of the run of base64 characters at pos, with its
-// padding: standard base64, with "/" written as \/ too, or URL-safe.
+// padding: standard base64, as JSON escapes it too (b64Escape), or URL-safe.
 func (s *keyScanner) run() int {
 	i := s.pos
 	if s.text[i] == '=' {
 		return i + checksumLen
 	}
 	for ; i < len(s.text); i++ {
-		c, next := s.text[i], byteAt(s.text, i+1)
-		if !isStdB64(c) && c != '_' && !(c == '-' && isAlnum(next)) && !(c == '\\' && next == '/') {
+		if n := b64Escape(s.text[i:]); n > 0 {
+			i += n - 1
+		} else if c := s.text[i]; !isStdB64(c) && c != '_' && !(c == '-' && isAlnum(byteAt(s.text, i+1))) {
 			break
 		}
 	}

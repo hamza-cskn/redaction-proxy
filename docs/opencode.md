@@ -1329,7 +1329,9 @@ template's `Fn::Join`, an `echo` each. Each line is hidden by itself, with a
 marker of its own, so the rest of the file can be edited, and the lines come
 back as they were. A key that is cut is hidden too, its end without the BEGIN
 line or its beginning without the END, with code, a log's time or a tag around
-each line. The short last line of such a key is hidden in its place only.
+each line. However much a log says beside a line, and other things each time, a
+line of 60, 64, 70 or 76 characters, or of more, is the key's. The short last
+line of such a key is hidden in its place only.
 
 **In a command** a secret stands behind the option that takes it (`--password
 …`, as two strings of a list too: `["--password", "…"]`), behind the short
@@ -1460,7 +1462,8 @@ So the marks are the whole list, and this is what they say:
   that code puts together or that end early, a bare OpenSSH body, `-----begin`
   in small letters or typographic dashes, the numbers that `openssl … -text`
   prints, a JWK in YAML or in a script's object, `wg genkey` alone, OpenVPN's
-  static key.
+  static key; in a log with other words beside each line, lines of a length that
+  no known program gives them.
 - **A wallet's phrase** is in another language or has a wrong word, and no
   English name stands in front of it on its line: none at all, one in that
   language, or one above it; of two lines only the first is hidden. Or a tag, an

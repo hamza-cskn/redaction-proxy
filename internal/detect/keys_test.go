@@ -109,6 +109,12 @@ func TestCutKeyIsHidden(t *testing.T) {
 		},
 	}
 	f := keyFix()
+	// One line in 64 begins with a plus. In quotes it was taken for an operator, so the
+	// line had other code beside it than the next one, and the last line stayed.
+	pluses := keyBytes("pluses", 300)
+	for i := 0; i < len(pluses); i += 48 {
+		pluses[i] = 62 << 2
+	}
 	for _, k := range []struct {
 		label  string
 		fields string
@@ -119,6 +125,7 @@ func TestCutKeyIsHidden(t *testing.T) {
 		{"PGP PRIVATE KEY BLOCK", "Version: GnuPG v2.0.22 (GNU/Linux)\nComment: it's the build server's\n\n", keyBytes("pgp", 300)},
 		{"CERTIFICATE", "", f.cert},
 		{"PUBLIC KEY", "", f.rsaPKIX},
+		{"EC PRIVATE KEY", "", pluses},
 	} {
 		lines := certLines(k.der)[:3]
 		for name, form := range forms {
@@ -148,13 +155,13 @@ func TestCutKeyIsHidden(t *testing.T) {
 	}
 }
 
-// One line in 64 begins with a "+". It reads as one with a sign in front of it, so the
-// next one has other code around it than the last, and a key that is cut ends there.
+// One line in 64 begins with a "+". It was read as one with a sign in front of it, so the
+// next one had other code around it than the last, and a key that is cut ended there.
 func TestCutKeyWithAPlus(t *testing.T) {
 	body := testkit.Entropy(151, 9990)
 	for _, format := range []string{"const key = [\n  '%s',\n  '%s',\n  '+%s',\n  '%s',\n].join('\\n');\n", "echo '%s' >> key.pem\necho '%s' >> key.pem\necho '+%s' >> key.pem\necho '%s' >> key.pem\n"} {
 		res, _ := redactFresh(t, Config{}, fmt.Sprintf(format, testkit.PEM("BEGIN PRIVATE KEY"), body[:64], body[65:128], body[128:]), ProfileDefault)
-		testkit.Check(t, testkit.Leak, !strings.Contains(res.Text, body[128:136]), "the last line is shown: %q", res.Text)
+		testkit.Check(t, testkit.Works, !strings.Contains(res.Text, body[128:136]), "the last line is shown: %q", res.Text)
 	}
 }
 
