@@ -86,6 +86,57 @@ func TestBlockedNotice(t *testing.T) {
 	}
 }
 
+// Where GitHub is open for downloads, TLS to port 443 goes to the inspector,
+// which looks at each request, and nothing else gets anywhere: what is blocked
+// says what is open there. Without an inspector nobody could look, so all is.
+func TestOnlyTLSToGitHub(t *testing.T) {
+	for _, c := range []struct {
+		name, host string
+		port       uint16
+		sent       string
+		blind, in  bool
+		hint       string
+	}{
+		{name: "TLS", host: "github.com", port: 443, sent: clientHello, in: true},
+		{name: "TLS to the API", host: "api.github.com", port: 443, sent: clientHello, in: true},
+		{name: "nobody looks", host: "github.com", port: 443, sent: clientHello, blind: true, hint: "allow github.com"},
+		{name: "in clear", host: "github.com", port: 80, sent: "GET / HTTP/1.1\r\n\r\n", hint: "allow github.com"},
+		{name: "in clear on the port for TLS", host: "github.com", port: 443, sent: "GET / HTTP/1.1\r\n\r\n", hint: "allow github.com"},
+		{name: "a protocol that nobody knows", host: "github.com", port: 443, sent: "\x01\x02\x03 binary", hint: "allow github.com"},
+		{name: "SSH", host: "github.com", port: 22, sent: "SSH-2.0-OpenSSH_9.6\r\n", hint: "allow github.com:22"},
+		{name: "TLS on another port", host: "github.com", port: 8443, sent: clientHello, hint: "allow github.com:8443"},
+		{name: "another host of GitHub's", host: "uploads.github.com", port: 443, sent: clientHello, hint: "allow uploads.github.com"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var ev events
+			inspected := make(chan Destination, 1)
+			o := harnessOpts{strict: true, alarm: ev.raise, policy: PolicyConfig{PublicGitHub: true},
+				inspect: func(c net.Conn, d Destination, _ Kind) { inspected <- d; c.Close() }}
+			if c.blind {
+				o.inspect = nil
+			}
+			h := newGW(t, o)
+			h.realHost(c.host)
+			conn := h.connect(t, netip.AddrPortFrom(h.lookup(t, c.host), c.port))
+			io.WriteString(conn, c.sent)
+			closedWithoutData(t, conn)
+			if got := len(inspected) == 1; got != c.in {
+				t.Errorf("inspected: %v", got)
+			}
+			es := ev.all()
+			if c.in {
+				if len(es) != 0 {
+					t.Errorf("the console is told %+v", es)
+				}
+				return
+			}
+			if len(es) != 1 || es[0].Detail != "to allow it, type: "+c.hint || strings.HasSuffix(es[0].Kind, OnlyDownloads) != (c.host == "github.com") {
+				t.Errorf("the console is told %+v", es)
+			}
+		})
+	}
+}
+
 // A client that is only slow, as on a busy machine, is not taken for one that
 // waits for the server to speak, and blocked with a word about databases.
 // Where such a one is let through, it doesn't pay for that.

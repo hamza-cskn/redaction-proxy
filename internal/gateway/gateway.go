@@ -232,10 +232,29 @@ func (g *Gateway) record(event string, d Destination, entry, reason string) {
 	g.cfg.Audit.Record(audit.Event{Event: event, Face: "gateway", Host: host, Port: d.Port, Entry: entry, Reason: reason})
 }
 
+// NotADownload tells the console of a request to a host of GitHub's that is
+// open for downloads without a login only (Policy.PublicGitHub), and that
+// this was none.
+func (g *Gateway) NotADownload(d Destination) {
+	g.record(audit.Blocked, d, "", "not a download without a login")
+	g.blocked(d, OnlyDownloads, "to allow everything there, type: allow "+d.Host)
+}
+
+// notListed writes down that a connection to d was blocked because the allow
+// list doesn't hold it.
+func (g *Gateway) notListed(d Destination) {
+	g.cfg.Log.Warn("connection blocked", "reason", "not allowlisted", "host_sha256", hashed(d.Host), "port", d.Port)
+	g.record(audit.Blocked, d, "", "not allowlisted")
+	g.notAllowed(d)
+}
+
 // notAllowed tells the console of a destination the allow list doesn't
 // hold, with the console command that allows it where one would.
 func (g *Gateway) notAllowed(d Destination) {
-	const reason = "the destination is not in the policy's allow list"
+	reason := "the destination is not in the policy's allow list"
+	if g.cfg.Policy.PublicGitHub(d.Host) {
+		reason = OnlyDownloads
+	}
 	a, err := netip.ParseAddr(d.Host)
 	switch {
 	case d.Marker:
@@ -323,10 +342,11 @@ func (g *Gateway) handle(c net.Conn) {
 		}
 	}
 	entry, ok := g.cfg.Policy.AllowedBy(d.Host, d.Port)
-	if !ok {
-		g.cfg.Log.Warn("connection blocked", "reason", "not allowlisted", "host_sha256", hashed(d.Host), "port", d.Port)
-		g.record(audit.Blocked, d, "", "not allowlisted")
-		g.notAllowed(d)
+	// GitHub can be open for downloads without a login. Which request is one
+	// only the inspector sees, so nothing goes there but through it.
+	github := !ok && !d.Marker && d.Port == 443 && g.cfg.Inspect != nil && g.cfg.Policy.PublicGitHub(d.Host)
+	if !ok && !github {
+		g.notListed(d)
 		c.Close()
 		return
 	}
@@ -341,6 +361,15 @@ func (g *Gateway) handle(c net.Conn) {
 		wait = max(wait, patience)
 	}
 	pc, kind, quiet := g.sniff(c, wait)
+	if github {
+		if kind != KindTLS {
+			g.notListed(d)
+			pc.Close()
+			return
+		}
+		g.cfg.Inspect(pc, d, kind) // which records what becomes of it
+		return
+	}
 	// A database connection is raw TCP that a handler logs in first.
 	var login func(net.Conn, Destination, string)
 	switch kind {

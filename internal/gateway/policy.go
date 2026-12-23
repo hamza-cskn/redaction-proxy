@@ -41,6 +41,10 @@ type PolicyConfig struct {
 	// are not redacted (brief §5.3); strict mode refuses all of these
 	// for any other host.
 	Uninspected []string `json:"uninspected"`
+	// PublicGitHub opens GitHub for what it gives to everybody: downloads
+	// without a login (egress, github.go). Anything else there takes an allow
+	// entry, as on every host.
+	PublicGitHub bool `json:"public_github"`
 }
 
 // Policy decides where connections may go. It is safe for concurrent use.
@@ -53,6 +57,7 @@ type Policy struct {
 	registries  []*regexp.Regexp
 	dataHosts   []*regexp.Regexp
 	uninspected []*regexp.Regexp
+	github      bool // PolicyConfig.PublicGitHub
 }
 
 type allowRule struct {
@@ -124,6 +129,19 @@ var publishedFiles = mustPatterns(
 // else can make redirect must not get on it by a line in a file.
 var sendingOn = mustPatterns("proxy.golang.org", "services.gradle.org")
 
+// publicGitHub are the hosts that public_github opens, each for downloads
+// without a login only. npm, pnpm and Yarn ask codeload themselves, for a
+// dependency that is a repository on GitHub.
+var publicGitHub = mustPatterns("github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com")
+
+// OnlyDownloads says what public_github opens, to the user and to the client.
+const OnlyDownloads = "GitHub is open for downloads without a login only (release files, archives, raw files), over HTTPS"
+
+// githubFiles are where GitHub sends such a download on to. The proxy follows,
+// so the ones that hold a release's files stay closed to the sandbox: no
+// program asks them on its own, GitHub signs each of their addresses.
+var githubFiles = mustPatterns("codeload.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
+
 // LoadPolicy reads and validates a policy file.
 func LoadPolicy(path string) (*Policy, error) {
 	c, err := ReadPolicyConfig(path)
@@ -151,7 +169,7 @@ func ReadPolicyConfig(path string) (PolicyConfig, error) {
 
 // ParsePolicy validates a policy.
 func ParsePolicy(c PolicyConfig) (*Policy, error) {
-	p := &Policy{Mode: c.Mode, public: publicSurface, registries: slices.Clone(publicRegistries)}
+	p := &Policy{Mode: c.Mode, public: publicSurface, registries: slices.Clone(publicRegistries), github: c.PublicGitHub}
 	switch p.Mode {
 	case "":
 		p.Mode = ModeDefault
@@ -365,6 +383,19 @@ func (p *Policy) PublishedFiles(host string) bool { return matchAny(publishedFil
 
 // SendsOn reports whether the proxy follows host's redirects itself.
 func (p *Policy) SendsOn(host string) bool { return matchAny(sendingOn, normHost(host)) }
+
+// PublicGitHub reports whether host is one of GitHub's that is open for
+// downloads without a login. A host that the policy says something about
+// itself (it holds the user's data, or nobody looks into its connections) is
+// what the policy says, and not this.
+func (p *Policy) PublicGitHub(host string) bool {
+	return p.github && matchAny(publicGitHub, normHost(host)) &&
+		!p.DataHost(host) && !p.Passthrough(host) && !p.Uninspected(host)
+}
+
+// GitHubFiles reports whether GitHub keeps on host what it sends a download
+// on to.
+func GitHubFiles(host string) bool { return matchAny(githubFiles, normHost(host)) }
 
 // DataHost reports whether host holds the user's data (§11).
 func (p *Policy) DataHost(host string) bool { return matchAny(p.dataHosts, normHost(host)) }

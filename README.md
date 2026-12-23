@@ -59,7 +59,7 @@ Most of the time the first window is quiet. These are the moments it isn't:
 
 | What happened | What you type |
 |---|---|
-| The agent wants a site that isn't allowed. Only package registries are at first, so `github.com` is blocked too. | `allow github.com` |
+| The agent wants a site that isn't allowed. At first only package registries are, and GitHub for downloads that need no login. | `allow example.com` |
 | `QUESTION 0`: a secret is about to go to a host the proxy doesn't know it belongs to. | `deny 0` if you are not sure, `approve 0` if it belongs there. `yes` or Enter decides nothing |
 | The proxy hid something that is no secret. | `show 4` to look at it, then `fp 4` to stop hiding it. An address or host name in a file has no number: `fp 198.19.136.180`, with what the sandbox shows in its place |
 

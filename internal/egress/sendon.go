@@ -72,7 +72,7 @@ func (e *Egress) hopTransport() *http.Transport {
 // registry's answer from here on. It returns nil once it has refused.
 func (h *handler) sendOn(w http.ResponseWriter, out *http.Request, resp *http.Response) *http.Response {
 	to := h.sentTo(resp)
-	if to == nil || !h.sendsOn(out) || h.clientReaches(to.Host) {
+	if to == nil || !h.sendsOn(out) || !h.mayLead(to.Host) || h.clientReaches(to.Host) {
 		return resp
 	}
 	for range maxHops {
@@ -95,7 +95,7 @@ func (h *handler) sendOn(w http.ResponseWriter, out *http.Request, resp *http.Re
 			resp.Header.Del("Set-Cookie") // the client would send it to the registry
 			return resp
 		}
-		if to = h.sentTo(resp); to == nil {
+		if to = h.sentTo(resp); to == nil || !h.mayLead(to.Host) {
 			resp.Body.Close()
 			h.refuse(w, http.StatusBadGateway, "the registry's redirect leads to a host that the proxy doesn't go to")
 			return nil
@@ -137,9 +137,13 @@ func (h *handler) sentTo(resp *http.Response) *url.URL {
 // and nobody else's.
 func (h *handler) sendsOn(r *http.Request) bool {
 	p := h.e.cfg.Policy
-	return h.e.hops != nil && h.scheme == "https" && h.d.Port == 443 && p.SendsOn(h.d.Host) && p.Registry(h.d.Host) &&
-		!h.valued && plainRequest(r)
+	return h.e.hops != nil && (h.github || h.scheme == "https" && h.d.Port == 443 && p.SendsOn(h.d.Host) && p.Registry(h.d.Host) &&
+		!h.valued && plainRequest(r))
 }
+
+// mayLead reports whether the proxy follows a redirect to host. GitHub's lead
+// to hosts of its own that are named; any other is for the client.
+func (h *handler) mayLead(host string) bool { return !h.github || gateway.GitHubFiles(host) }
 
 // plainRequest reports whether r, as it went to the registry, asks for a file
 // and says nothing else.

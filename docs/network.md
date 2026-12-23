@@ -147,6 +147,13 @@ company's proxy, below, something else stands in for that last rule. Where the
 proxy follows a registry's redirect (`docs/opencode.md`, the policy), it dials
 addresses of the public internet and no others.
 
+GitHub is the one place that can be open in part. With `public_github` in the
+policy, as in the default one, a connection to four of its hosts goes to the
+proxy's inspection without an `allow` entry, over TLS on port 443 only, and of
+the requests in it only downloads that need no login go on (`docs/opencode.md`,
+the policy). Its other hosts, other ports and other protocols are blocked like
+anything that isn't allowed.
+
 ## Behind a company's proxy
 
 Many a company's network has a proxy in front of the internet, and some

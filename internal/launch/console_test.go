@@ -279,7 +279,7 @@ func TestLaunchRemembersAllow(t *testing.T) {
 	ws, state, dir := filepath.Join(t.TempDir(), "proj"), filepath.Join(t.TempDir(), "state"), t.TempDir()
 	write(t, ws+"/README.md", "x\n")
 	own := filepath.Join(dir, "policy.json")
-	write(t, own, `{"allow":["example.com"]}`)
+	write(t, own, `{"allow":["example.com"],"public_github":true}`)
 	docker := &fakeDocker{}
 	d := Deps{Run: docker.run, Log: io.Discard, Getenv: func(string) string { return "" }, Keys: &memKeys{}}
 	cfg := Config{Workspace: ws, StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t", PolicyFile: own, Given: map[string]bool{"policy-file": true}}
@@ -296,10 +296,10 @@ func TestLaunchRemembersAllow(t *testing.T) {
 		t.Fatal(err)
 	}
 	pc, err := gateway.ReadPolicyConfig(filepath.Join(state, "policy.json"))
-	if err != nil || strings.Join(pc.Allow, " ") != "example.com github.com" {
-		t.Fatalf("the launch's policy: %v %v", pc.Allow, err)
+	if err != nil || strings.Join(pc.Allow, " ") != "example.com github.com" || !pc.PublicGitHub {
+		t.Fatalf("the launch's policy: %+v %v", pc, err)
 	}
-	if b, _ := os.ReadFile(own); string(b) != `{"allow":["example.com"]}` {
+	if b, _ := os.ReadFile(own); string(b) != `{"allow":["example.com"],"public_github":true}` {
 		t.Errorf("the user's policy file was written to: %s", b)
 	}
 	cfg.Forget = true

@@ -859,7 +859,8 @@ func (c Config) check() (gateway.PolicyConfig, error) {
 			return gateway.PolicyConfig{}, err
 		}
 	}
-	// Without a policy file: the public package registries.
+	// Without a policy file: the public package registries, and what GitHub
+	// gives to everybody.
 	var pc gateway.PolicyConfig
 	err := json.Unmarshal([]byte(DefaultPolicy), &pc)
 	if c.PolicyFile != "" {
@@ -1240,7 +1241,8 @@ func checkDeclared(f string) error {
 }
 
 // DefaultPolicy is the policy of a launch without -policy-file: the public
-// package registries (deploy/default-policy.json).
+// package registries, and GitHub for downloads without a login
+// (deploy/default-policy.json).
 const DefaultPolicy = `{
   "mode": "default",
   "allow": [
@@ -1270,7 +1272,8 @@ const DefaultPolicy = `{
   ],
   "passthrough": [],
   "registries": ["services.gradle.org", "downloads.gradle.org", "plugins-artifacts.gradle.org"],
-  "data_hosts": []
+  "data_hosts": [],
+  "public_github": true
 }
 `
 

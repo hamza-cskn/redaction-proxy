@@ -76,12 +76,12 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		// Values just put back could come back in it unseen.
 		h.refuse(w, http.StatusBadGateway, "a binary response to a request with values put back can't be checked")
 		return
-	case e.cfg.Strict && !e.cfg.Policy.Registry(h.d.Host) && !e.cfg.Policy.Uninspected(h.d.Host):
+	case e.cfg.Strict && !h.publicFiles() && !e.cfg.Policy.Uninspected(h.d.Host):
 		// Binary and archives can't be redacted: what they hold that the
 		// dictionary doesn't know would reach the sandbox in clear.
 		h.refuse(w, http.StatusBadGateway, "a binary or archive response can't be redacted")
 		return
-	case isArchive(ct, head) && !e.cfg.Policy.Registry(h.d.Host):
+	case isArchive(ct, head) && !h.publicFiles():
 		err = h.relayArchive(w, resp, br)
 	default:
 		// Public registries' archives, and other binaries, stream through
@@ -190,8 +190,12 @@ func (h *handler) redactHeader(k, v string, o store.Origin) (string, error) {
 
 // publicRegistry: the host serves public packages (the policy's registries)
 // and the request had no value put back.
-func (h *handler) publicRegistry() bool {
-	return len(h.resolved) == 0 && h.e.cfg.Policy != nil && h.e.cfg.Policy.Registry(h.d.Host)
+func (h *handler) publicRegistry() bool { return len(h.resolved) == 0 && h.publicFiles() }
+
+// publicFiles: what the host answers is public, a package of a registry's or
+// a download that GitHub gives to everybody.
+func (h *handler) publicFiles() bool {
+	return h.github || h.e.cfg.Policy != nil && h.e.cfg.Policy.Registry(h.d.Host)
 }
 
 // plausibleCookie: session identifiers are long and random; short values

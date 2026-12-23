@@ -49,6 +49,10 @@ type Config struct {
 	// (sendon.go); the gateway's DialPublic. Nil: every redirect goes to the
 	// client.
 	DialPublic func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	// NotADownload tells the console that a request to d, a host of GitHub's
+	// that is open for downloads without a login only, was none (github.go);
+	// the gateway's in the proxy.
+	NotADownload func(d gateway.Destination)
 	// Unreached tells the console that d was not reached, and returns why
 	// in plain words, "" if it can't tell; the gateway's in the proxy.
 	Unreached     func(d gateway.Destination, err error) string
@@ -87,6 +91,7 @@ type Egress struct {
 	answers sync.Map        // host → the *detect.Engine for what it answers (handler.engine)
 	hops    *http.Transport // to where registries send on; nil: nowhere
 	sentOn  sync.Map        // what saySentOn has said
+	github  sync.Map        // what sayDownload has said
 }
 
 // New returns an inspector.
@@ -392,6 +397,9 @@ type handler struct {
 	// valued: a rule let a value into the request being served, put back or
 	// in clear.
 	valued bool
+	// github: the request being served is a download from GitHub that needs
+	// no login (github.go).
+	github bool
 }
 
 // reject refuses a blocked request with 403: an alarm for a real value
@@ -450,7 +458,7 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Connection", "Proxy
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// One handler per request: HTTP/2 serves several at a time.
 	one := *h
-	one.resolved, one.plainValues, one.valued = nil, nil, false
+	one.resolved, one.plainValues, one.valued, one.github = nil, nil, false, false
 	one.serve(w, r)
 }
 
@@ -460,10 +468,16 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	if hh, _, err := net.SplitHostPort(host); err == nil {
 		host = hh
 	}
-	switch {
-	case !sameName(host, d):
+	if !sameName(host, d) {
 		h.refuse(w, http.StatusMisdirectedRequest, "host header differs from the name the client resolved")
 		return
+	}
+	why := h.notADownload(r)
+	if h.github = why == ""; !h.github && h.closed() {
+		h.refuseClosed(w, &blocked{reason: why})
+		return
+	}
+	switch {
 	case isWebSocket(r):
 		h.upgrade(w, r)
 		return
@@ -501,6 +515,15 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.github {
+		if blk := h.saysMore(r, body); blk != nil {
+			if h.github = false; h.closed() {
+				h.refuseClosed(w, blk)
+				return
+			}
+		}
+	}
+
 	out := r.Clone(r.Context())
 	out.RequestURI = ""
 	// The body goes on buffered, with a length, and without the trailer.
@@ -515,7 +538,11 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 			blk = h.checkPush(r, body)
 		}
 		b := body
-		if blk == nil {
+		switch {
+		case h.github: // it holds nothing to put back
+			h.sayDownload()
+			asAnybody(out)
+		case blk == nil:
 			b, blk = h.prepare(out, body)
 		}
 		if blk != nil {
@@ -544,6 +571,9 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 	if resp = h.sendOn(w, out, resp); resp == nil {
 		return
+	}
+	if h.github {
+		resp.Header.Del("Set-Cookie") // with it, the client's next request would be no such download
 	}
 	defer resp.Body.Close()
 	h.relay(w, resp)

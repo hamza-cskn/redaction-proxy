@@ -27,5 +27,6 @@
   ],
   "passthrough": [],
   "registries": ["services.gradle.org", "downloads.gradle.org", "plugins-artifacts.gradle.org"],
-  "data_hosts": []
+  "data_hosts": [],
+  "public_github": true
 }

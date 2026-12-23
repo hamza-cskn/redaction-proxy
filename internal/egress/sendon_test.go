@@ -71,9 +71,10 @@ func newInternet(t *testing.T, policy gateway.PolicyConfig, addrs map[string]str
 		c.DialVerified = func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialVerified(ctx, d) }
 		c.DialPublic = func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialPublic(ctx, d) }
 		c.Unreached = func(d gateway.Destination, err error) string { return gw.Unreached(d, err) }
+		c.NotADownload = func(d gateway.Destination) { gw.NotADownload(d) }
 	})
 	n.up = n.serve(true, answer)
-	gw = gateway.New(gateway.Config{Strict: true, Log: quiet,
+	gw = gateway.New(gateway.Config{Strict: true, Log: quiet, Audit: aud,
 		Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
 			a, ok := addrs[host]
 			if !ok {

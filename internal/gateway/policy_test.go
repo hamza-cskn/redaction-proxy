@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -143,8 +144,8 @@ func TestLoadPolicy(t *testing.T) {
 	}
 }
 
-// deploy/default-policy.json, the policy to start from: package
-// registries only, so installs work and nothing else is reachable.
+// deploy/default-policy.json, the policy to start from: package registries
+// and GitHub's downloads, so installs work and nothing else is reachable.
 func TestDefaultPolicyFile(t *testing.T) {
 	p, err := LoadPolicy("../../deploy/default-policy.json")
 	if err != nil {
@@ -175,6 +176,53 @@ func TestDefaultPolicyFile(t *testing.T) {
 	for _, host := range []string{"github.com", "release-assets.githubusercontent.com", "storage.googleapis.com", "example.com", "api.anthropic.com"} {
 		if p.Allowed(host, 443) {
 			t.Errorf("%s is allowed", host)
+		}
+	}
+	// Composer, prebuilt files and install scripts: GitHub is open for what
+	// needs no login (egress, github.go), which is no allow entry.
+	for _, host := range []string{"github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com"} {
+		if !p.PublicGitHub(host) || p.Registry(host) {
+			t.Errorf("%s: open for downloads %v, a registry %v", host, p.PublicGitHub(host), p.Registry(host))
+		}
+	}
+}
+
+// Only what the program names of GitHub's hosts, only if the policy says so,
+// and never what the policy says something else about.
+func TestPublicGitHub(t *testing.T) {
+	hosts := []string{"github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com", "GitHub.com."}
+	others := []string{"gist.github.com", "uploads.github.com", "gist.githubusercontent.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+		"ghcr.io", "npm.pkg.github.com", "www.github.com", "o.github.io", "github.com.evil.example", "xgithub.com", "gitlab.com", "github.corp.example", ""}
+	for _, c := range []struct {
+		policy string
+		open   bool
+	}{
+		{`{"public_github": true}`, true},
+		{`{"public_github": true, "allow": ["github.com"]}`, true},
+		{`{"public_github": false}`, false},
+		{`{}`, false}, // a policy file from before it had the key, or that leaves it out
+		{`{"allow": ["github.com", "api.github.com"]}`, false},
+		{`{"public_github": true, "data_hosts": ["github.com", "*.github.com", "*.githubusercontent.com"]}`, false},
+		{`{"public_github": true, "passthrough": ["github.com", "*.github.com", "*.githubusercontent.com"]}`, false},
+		{`{"public_github": true, "uninspected": ["github.com", "*.github.com", "*.githubusercontent.com"]}`, false},
+	} {
+		path := filepath.Join(t.TempDir(), "policy.json")
+		if err := os.WriteFile(path, []byte(c.policy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p, err := LoadPolicy(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range hosts {
+			if got := p.PublicGitHub(h); got != c.open {
+				t.Errorf("%s: %s is open: %v", c.policy, h, got)
+			}
+		}
+		for _, h := range others {
+			if p.PublicGitHub(h) {
+				t.Errorf("%s: %s is open", c.policy, h)
+			}
 		}
 	}
 }

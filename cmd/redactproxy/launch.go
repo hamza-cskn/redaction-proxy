@@ -32,7 +32,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	var c launch.Config
 	var mounts, sshKeys, env stringList
 	fs.StringVar(&c.Workspace, "workspace", ".", "the workspace OpenCode works in; the sandbox sees a projection of it")
-	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, uninspected, registries, data_hosts (default: the public package registries)")
+	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, passthrough, uninspected, registries, data_hosts, public_github (default: the public package registries, and GitHub for downloads without a login)")
 	fs.StringVar(&c.StateDir, "state-dir", "", "where the store, the CA and the compose file live (default ~/.redactproxy/<project>)")
 	fs.StringVar(&c.ProxyImage, "proxy-image", "", "the proxy's image (default: made of this very program; one built in a checkout that can't be: "+launch.CheckoutProxyImage+", from make images)")
 	fs.StringVar(&c.Agent, "agent", "", "the agent in the sandbox: opencode, in a window of its own (default), or claude, Claude Code for an editor that speaks ACP (docs/acp.md)")

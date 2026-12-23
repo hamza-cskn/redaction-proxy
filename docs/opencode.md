@@ -49,6 +49,22 @@ It needs Docker and a [key for a model](#the-models-key), and no flags:
   can't reach those hosts: only for a plain download without a login or a
   value in it, over HTTPS, to an address of the public internet. Nobody
   else's redirect is followed.
+- **GitHub is open for downloads that need no login**, and your account there
+  is never used. `"public_github": true` in the policy says so: the default
+  policy has it, one of your own only if you write it there. Open are a
+  release's files, archives of a repository (Composer installs from them), raw
+  files, and what an installer finds the latest release by. GitHub keeps some
+  of these on another host; the proxy follows it there. Such a request may have
+  what a download needs and nothing else: a login, a cookie, a token, a header
+  that the proxy doesn't know, a body, a value of yours or its stand-in, and it
+  is refused. So is everything else at GitHub (pages, issues, gists, GraphQL,
+  uploads, a push), until you type `allow github.com` or `allow api.github.com`:
+  then your rule decides about it, and the downloads go on working. What a
+  malicious package still can do is fetch code from there, as it can from npm,
+  and spell something out by what it fetches: GitHub sees the path of each
+  request, everybody sees how often a release's file was downloaded, and a
+  repository's owner how often its pages were visited. npm and PyPI count
+  downloads too.
 - **The workspace's secrets** (what `discover` finds, below) go into the
   encrypted store before the sandbox starts, matched like declared values,
   each with the file it was found in. No file holds them in clear.
@@ -258,7 +274,7 @@ OpenCode's. It is quiet until something needs you:
 
 ```
 00:48:13 ALARM  #4 [files] known value written to a file: a password value, first found in the file .env, by the rule discover; path=colour.txt; taken to the real disk as its marker. "show 4" prints the value, "fp 4" says it is no secret (marker 77bd…)
-00:48:32 NOTICE [gateway] a connection from the sandbox was blocked: the destination is not in the policy's allow list; destination=github.com:443; to allow it, type: allow github.com
+00:48:32 NOTICE [gateway] a connection from the sandbox was blocked: the destination is not in the policy's allow list; destination=fonts.googleapis.com:443; to allow it, type: allow fonts.googleapis.com
 
 QUESTION 0: may the agent send your secret STRIPE_API_KEY (in .env) to registry.npmjs.org?
 It looks like a Stripe key: those belong to api.stripe.com, not there.
@@ -356,16 +372,18 @@ directory (`~/.redactproxy/<project>`, 0600), one JSON line per event, and
 the next launch goes on with the same file:
 
 ```
-{"seq":12,"time":"2026-12-18T09:14:03.2Z","prev":"4f1c…","event":"destination_blocked","face":"gateway","host":"github.com","port":443,"reason":"not allowlisted"}
-{"seq":13,"time":"2026-12-18T09:14:09.8Z","prev":"a07e…","event":"policy_allow","entry":"github.com","by":"user"}
-{"seq":14,"time":"2026-12-18T09:14:11.0Z","prev":"91d2…","event":"secret_swapped","face":"egress","host":"api.github.com","port":443,"marker_id":"77bd…","type":"token","position":"auth"}
+{"seq":12,"time":"2026-12-18T09:14:03.2Z","prev":"4f1c…","event":"destination_blocked","face":"gateway","host":"api.stripe.com","port":443,"reason":"not allowlisted"}
+{"seq":13,"time":"2026-12-18T09:14:09.8Z","prev":"a07e…","event":"policy_allow","entry":"api.stripe.com","by":"user"}
+{"seq":14,"time":"2026-12-18T09:14:11.0Z","prev":"91d2…","event":"secret_swapped","face":"egress","host":"api.stripe.com","port":443,"marker_id":"77bd…","type":"token","position":"auth"}
 ```
 
 - **The events:** `session_start` and `session_stop`; `destination_allowed`
   (with the `allow` entry that let it through) and `destination_blocked`
   (with the reason), for every connection the gateway takes, and once in a
-  run for a host that a registry's redirect led the proxy to (the entry is
-  the registry);
+  run for a host that a registry's or GitHub's redirect led the proxy to (the
+  entry is who sent it on) and for each host of GitHub's that the sandbox
+  downloaded from (the entry is `public_github`; a request there that is no
+  such download is a `destination_blocked`);
   `approval_asked`, `approval_granted` and `approval_denied`;
   `secret_swapped`, a marker put back for its value toward a host (HTTP,
   and the PostgreSQL, MySQL and Redis logins); `false_positive` (`fp`);
@@ -514,7 +532,9 @@ with the server in `allow` with its port and in `uninspected`:
 
 `policy.json` lists the hosts the sandbox may reach (`allow`), and those it
 may reach uninspected (`uninspected`: raw TCP, passthrough TLS, binary
-responses), e.g. `{"allow": ["registry.npmjs.org", "api.github.com"]}`.
+responses), e.g. `{"allow": ["registry.npmjs.org", "api.stripe.com"]}`.
+`"public_github": true` opens GitHub for downloads without a login; leave it
+out, or write `false`, and GitHub is blocked like any other host.
 Its `mode` is `default` or `paranoid`: in `paranoid` a plain word found
 as a password and a guessed value that is also a name in your code are
 matched everywhere (see "A known value in clear"), and nothing else
