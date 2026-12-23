@@ -17,7 +17,7 @@ func dirRig(t *testing.T, files map[string]string) (r, d *rig) {
 	t.Helper()
 	r = newRig(t, false, map[string]string{"main.txt": "main\n"})
 	dir := t.TempDir()
-	d = &rig{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(dir, "proj"), st: r.st, eng: r.eng, bus: r.bus}
+	d = &rig{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(testkit.Volume(t), "proj"), st: r.st, eng: r.eng, bus: r.bus}
 	for _, p := range []string{d.real, d.proj} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			t.Fatal(err)

@@ -144,7 +144,11 @@ func TestConflictHasTheUsualMarks(t *testing.T) {
 // either is refused, and says so. All others run.
 func TestFilesInTheirEncodingAreLeft(t *testing.T) {
 	const script = "Write-Output 'Ünal'\r\n"
-	for where, f := range map[string]string{"committed": ".gitattributes", "not committed yet": ".gitattributes", "the user's alone": ".git/info/attributes"} {
+	in := map[string]string{"committed": ".gitattributes", "not committed yet": ".gitattributes", "the user's alone": ".git/info/attributes"}
+	if testkit.AnyCase(t, t.TempDir()) {
+		in["by a name that git finds on a Mac"] = ".GitAttributes"
+	}
+	for where, f := range in {
 		p := newProjected(t, map[string]string{"main.go": "package main\n", "README.md": "hi\n"}, func(p *projected) {
 			p.write(p.real, f, "*.ps1 text working-tree-encoding=UTF-16LE eol=crlf\n*.md working-tree-encoding=UTF-8\n")
 			p.write(p.real, "tools/run.ps1", inUTF16(script))

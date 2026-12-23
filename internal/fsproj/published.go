@@ -8,6 +8,8 @@ import (
 	"path"
 	"strings"
 	"sync"
+
+	"redactproxy/internal/anycase"
 )
 
 // wrapperJar is what ./gradlew starts Gradle with: the one archive that
@@ -46,9 +48,9 @@ func PublishedWrapper(b []byte) bool { return published(b) }
 
 // isWrapper reports whether a write to the real path goes into the jar that
 // ./gradlew runs: by its name, or because the disk takes the name for that of
-// the jar beside it (another case, a short name of Windows').
+// the jar beside it (a short name of Windows').
 func (p *Projector) isWrapper(real string) bool {
-	if strings.EqualFold(path.Base(real), wrapperJar) {
+	if anycase.Is(path.Base(real), wrapperJar) {
 		return true
 	}
 	fi, err := p.real.Lstat(real)

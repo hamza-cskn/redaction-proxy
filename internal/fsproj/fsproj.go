@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/anycase"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
@@ -77,7 +78,7 @@ type Projector struct {
 	local   map[string]bool   // projected paths that stay in the sandbox
 	held    map[string]bool   // identifier marker IDs the repository contains
 	clear   map[string]bool   // marker IDs of stale values: whether the sandbox reads them (readInClear)
-	lists   map[string]bool   // files named as PgBouncer's list of users (findLists); false: not any more
+	lists   map[string]bool   // files named as PgBouncer's list of users (findLists), by anycase.Fold; false: not any more
 	version uint64            // the store's version at the last re-scrub
 	moves   uint64            // and Store.Moves when all files were settled
 	// names is what guesses took in the code, during the first projection
@@ -135,8 +136,9 @@ type Projector struct {
 	// and whether the user knows that something stays out of one (staysOut).
 	repos map[string]bool
 	// folds says of the repositories asked so far whether case tells names apart
-	// (foldsCase).
-	folds map[string]bool
+	// (foldsCase), noCase whether it does on the user's disk (anyCase).
+	folds  map[string]bool
+	noCase *bool
 	// Withheld lists the real paths that were not projected and why.
 	Withheld map[string]string
 }
@@ -404,7 +406,7 @@ func (p *Projector) listed(ctx context.Context) (map[string]fileInfo, error) {
 				return err
 			}
 			if d.IsDir() {
-				if gitName(d.Name()) || skipDirs[d.Name()] {
+				if gitName(d.Name()) || p.skips(d.Name()) {
 					return fs.SkipDir
 				}
 				return nil
@@ -446,12 +448,12 @@ func (p *Projector) listed(ctx context.Context) (map[string]fileInfo, error) {
 		}
 		for _, f := range untracked {
 			if strings.HasSuffix(f, "/") {
-				if !skipped(f) && depth < 8 {
+				if !p.skipped(f) && depth < 8 {
 					if err := add(f, depth+1); err != nil {
 						p.keepKnown(set, strings.TrimSuffix(f, "/"), err)
 					}
 				}
-			} else if !skipped(f) {
+			} else if !p.skipped(f) {
 				set[f] = fileInfo{secret: scrub.SecretFile(f)}
 			}
 		}
@@ -460,7 +462,7 @@ func (p *Projector) listed(ctx context.Context) (map[string]fileInfo, error) {
 			return err
 		}
 		for _, f := range ignored {
-			if scrub.SecretFile(f) && !skipped(f) && !strings.HasSuffix(f, "/") {
+			if scrub.SecretFile(f) && !p.skipped(f) && !strings.HasSuffix(f, "/") {
 				set[f] = fileInfo{secret: true}
 			}
 		}
@@ -562,26 +564,10 @@ func hasGitDir(f string) bool {
 	return slices.ContainsFunc(strings.Split(f, "/"), gitName)
 }
 
-// gitName reports whether a path component is .git on some filesystem: in
-// any case, with the code points HFS+ ignores, or in one of NTFS's spellings
-// (trailing dots and spaces, a stream name, the short name git~1). These are
-// the names git itself refuses to check out (core.protectHFS, protectNTFS).
+// gitName reports whether a path component is .git on some disk. git~1 is its
+// short name on Windows'.
 func gitName(c string) bool {
-	return Named(c, ".git", "git~1")
-}
-
-// plainName is a path component without what some filesystem ignores in it.
-func plainName(c string) string {
-	c = strings.Map(func(r rune) rune {
-		if r >= 0x200c && r <= 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x206a && r <= 0x206f || r == 0xfeff {
-			return -1
-		}
-		return r
-	}, c)
-	if i := strings.IndexByte(c, ':'); i >= 0 {
-		c = c[:i]
-	}
-	return strings.TrimRight(c, ". ")
+	return anycase.Is(c, ".git", "git~1")
 }
 
 // inGit reports whether writing the real path would write into a .git: by
@@ -621,15 +607,18 @@ var skipDirs = map[string]bool{
 	".mypy_cache": true, ".pytest_cache": true, ".ruff_cache": true,
 }
 
-// skipped reports whether f lies in one of skipDirs.
-func skipped(f string) bool {
+// skips reports whether a directory of this name is one of skipDirs on the
+// user's disk. Where that takes Node_Modules for node_modules, both are.
+func (p *Projector) skips(name string) bool {
+	return skipDirs[name] || anycase.Is(name, skipNames...) && p.anyCase()
+}
+
+var skipNames = slices.Collect(maps.Keys(skipDirs))
+
+// skipped reports whether f lies in one of these.
+func (p *Projector) skipped(f string) bool {
 	dirs := strings.Split(f, "/")
-	for _, d := range dirs[:len(dirs)-1] {
-		if skipDirs[d] {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(dirs[:len(dirs)-1], p.skips)
 }
 
 // Containers a text scrubber can't see into (§5.3), by their magic.
@@ -659,7 +648,7 @@ func container(b []byte) string {
 
 // profile: secret files are scanned with the stricter rules.
 func (p *Projector) profile(real string) detect.Profile {
-	if _, list := p.lists[real]; list {
+	if _, list := p.lists[anycase.Fold(real)]; list {
 		return detect.ProfileSecretHeavy
 	}
 	return p.nextProfile(real)
@@ -672,7 +661,7 @@ func (p *Projector) Secret(file string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for list := range p.lists {
-		if path.Base(list) == path.Base(file) {
+		if path.Base(list) == anycase.Fold(path.Base(file)) {
 			return true
 		}
 	}
@@ -682,7 +671,7 @@ func (p *Projector) Secret(file string) bool {
 // nextProfile is the profile of real in the next run, by the settings as they
 // are now.
 func (p *Projector) nextProfile(real string) detect.Profile {
-	if scrub.SecretFile(real) || p.lists[real] {
+	if scrub.SecretFile(real) || p.lists[anycase.Fold(real)] {
 		return detect.ProfileSecretHeavy
 	}
 	return detect.ProfileDefault
@@ -704,7 +693,7 @@ func (p *Projector) findLists(set map[string]fileInfo) (found bool, err error) {
 	}
 	now := map[string]bool{}
 	for f := range set {
-		dir, base := path.Split(f)
+		dir, base := path.Split(anycase.Fold(f))
 		if !strings.HasPrefix(base, "pgbouncer") || !strings.HasSuffix(base, ".ini") {
 			continue
 		}
@@ -714,7 +703,7 @@ func (p *Projector) findLists(set map[string]fileInfo) (found bool, err error) {
 		}
 		for _, m := range authFileRE.FindAllStringSubmatch(string(b), -1) {
 			for _, name := range []string{m[1], path.Base(m[1])} {
-				name = path.Join(dir, name)
+				name = path.Join(dir, anycase.Fold(name))
 				if _, list := p.lists[name]; !list {
 					found = true
 				}
@@ -727,7 +716,10 @@ func (p *Projector) findLists(set map[string]fileInfo) (found bool, err error) {
 			continue
 		}
 		p.lists[f] = false
-		if e := p.byReal[f]; e != nil {
+		for _, e := range p.byReal {
+			if anycase.Fold(e.real) != f {
+				continue
+			}
 			if err := alone(func() error { return p.keepHidden(e.real, e) }); unsearched(err) {
 				p.hide(e, err) // project does it when the sandbox can have the file again
 			} else if err != nil {
@@ -1610,7 +1602,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 			return nil
 		}
 		if d.IsDir() {
-			if gitName(d.Name()) || skipDirs[d.Name()] || p.local[f+"/"] {
+			if gitName(d.Name()) || p.skips(d.Name()) || p.local[f+"/"] {
 				return fs.SkipDir
 			}
 			return nil
@@ -1623,11 +1615,12 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	names := &diskNames{p.real, map[string]map[string]string{}}
 	for _, f := range fresh {
 		real, ok := f, false
 		err := alone(func() error { real, ok = p.realName(f); return nil })
 		if err == nil && ok {
-			err = alone(func() error { return p.takeNew(ctx, f, real) })
+			err = alone(func() error { return p.takeNew(ctx, names, f, real) })
 		} else if err == nil {
 			p.local[f] = true
 		}
@@ -1646,7 +1639,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 }
 
 // takeNew writes f, a file that the sandbox created, to the real disk as real.
-func (p *Projector) takeNew(ctx context.Context, f, real string) error {
+func (p *Projector) takeNew(ctx context.Context, names *diskNames, f, real string) error {
 	if p.byReal[real] != nil {
 		return nil // projected under another name meanwhile
 	}
@@ -1655,7 +1648,7 @@ func (p *Projector) takeNew(ctx context.Context, f, real string) error {
 		p.notice("a file the sandbox created would land in .git, in the proxy's own directory or behind a link; not written", real)
 		return nil
 	}
-	if ignored, err := p.ignored(ctx, real); err != nil {
+	if ignored, err := p.ignored(ctx, names.path(real)); err != nil {
 		return err
 	} else if ignored && !scrub.SecretFile(real) {
 		p.local[f] = true
@@ -1751,7 +1744,7 @@ func (p *Projector) realName(proj string) (string, bool) {
 }
 
 func (p *Projector) ignored(ctx context.Context, real string) (bool, error) {
-	if skipped(real) {
+	if p.skipped(real) {
 		return true, nil
 	}
 	if p.cfg.Git == nil {

@@ -254,7 +254,7 @@ func (p *Projector) files() map[string]bool {
 	fs.WalkDir(p.proj.FS(), ".", func(f string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
-		case d.IsDir() && skipDirs[d.Name()]:
+		case d.IsDir() && p.skips(d.Name()):
 			return fs.SkipDir
 		case d.Type().IsRegular():
 			out[f] = true

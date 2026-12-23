@@ -133,7 +133,9 @@ func TestSecretFileNames(t *testing.T) {
 		".netrc", ".pgpass", ".git-credentials", "id_rsa", "id_ed25519", "server.key", "tls.pem", "client.p12", "store.pfx",
 		"terraform.tfvars", "prod.tfstate", "secrets.yaml", "secret.yml", "service-account.json", ".aws/credentials",
 		".docker/config.json", "kubeconfig", ".kube/config", ".htpasswd", "keystore.jks", ".vault-token",
-		"userlist.txt", "docker/pgbouncer/userlist.txt"} {
+		"userlist.txt", "docker/pgbouncer/userlist.txt",
+		// As the disks of a Mac and of Windows find them.
+		".ENV", "app/.Env.Local", ".Kube/Config", "home/.AWS/credentials", ".Docker/config.json", ".config/GH/Hosts.yml"} {
 		if !SecretFile(p) {
 			t.Errorf("%s not recognized as a secret file", p)
 		}
@@ -150,7 +152,7 @@ func TestSecretFileNames(t *testing.T) {
 // A path from a directory that nobody knows can be that of a secret file: "config" of
 // .kube/config.
 func TestSecretFileSomewhere(t *testing.T) {
-	for _, p := range []string{".env", "app/.env", "config", "credentials", "config.json", "hosts.yml", "gh/hosts.yml", ".kube/config", "id_rsa"} {
+	for _, p := range []string{".env", "app/.env", "config", "credentials", "config.json", "hosts.yml", "gh/hosts.yml", ".kube/config", "id_rsa", "Config", "GH/hosts.yml"} {
 		if !SecretSomewhere(p) {
 			t.Errorf("%s can't be a secret file", p)
 		}

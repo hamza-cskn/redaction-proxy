@@ -110,7 +110,7 @@ func (s *Server) encoded(ctx context.Context, root string, list *exec.Cmd) (in, 
 	own, _ := os.ReadFile(filepath.Join(root, ".git", "info", "attributes"))
 	const attribute = "working-tree-encoding"
 	if !bytes.Contains(own, []byte(attribute)) &&
-		s.command(ctx, root, []string{"grep", "-q", "--untracked", "-F", "-e", attribute, "--", ":(glob)**/.gitattributes"}).Run() != nil {
+		s.command(ctx, root, []string{"grep", "-q", "--untracked", "-F", "-e", attribute, "--", ":(glob,icase)**/.gitattributes"}).Run() != nil {
 		return nil, nil, nil
 	}
 	files, err := list.Output()

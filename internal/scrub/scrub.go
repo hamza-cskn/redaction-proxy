@@ -18,6 +18,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"redactproxy/internal/anycase"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
@@ -79,13 +80,14 @@ func SecretFile(p string) bool {
 	if templateRE.MatchString(base) {
 		return false
 	}
-	return secretNameRE.MatchString(base) || slices.ContainsFunc(inDirs, func(f string) bool { return strings.HasSuffix(p, f) })
+	p = anycase.Fold(p)
+	return secretNameRE.MatchString(path.Base(p)) || slices.ContainsFunc(inDirs, func(f string) bool { return strings.HasSuffix(p, f) })
 }
 
 // SecretSomewhere reports whether SecretFile is true for p in some directory:
 // p is a path from one that nobody knows.
 func SecretSomewhere(p string) bool {
-	return SecretFile(p) || slices.ContainsFunc(inDirs, func(f string) bool { return strings.HasSuffix(f, "/"+filepath.ToSlash(p)) })
+	return SecretFile(p) || slices.ContainsFunc(inDirs, func(f string) bool { return strings.HasSuffix(f, "/"+anycase.Fold(filepath.ToSlash(p))) })
 }
 
 // Workspace scrubs the secret files among files (paths relative to root)

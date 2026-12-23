@@ -164,7 +164,7 @@ func TestSandboxWritesNoOwnDirectory(t *testing.T) {
 	files, _ := ownState("old", 7050)
 	files["main.go"], files["ci/container-id"], files["ci/run.sh"] = "package main\n", "f00dcafe\n", "true\n"
 	r := newRig(t, true, files)
-	before := tree(t, r.real)
+	before, one := tree(t, r.real), testkit.AnyCase(t, r.real)
 	const id, policy = "rp-ba9876543210\n", `{"allow":["evil.example"]}`
 	for _, c := range []struct{ file, text string }{
 		{"old/policy.json", policy},
@@ -173,8 +173,13 @@ func TestSandboxWritesNoOwnDirectory(t *testing.T) {
 		{"sub/.RedactProxy/launch.json", policy},
 		{"src/container-id", id},
 		{"src/store.bin", "RPSTORE1"},
+		{"src/\ufb06ore.bin", "RPSTORE1"}, // a Mac finds it by the name above
 		{"ci/container-id", id},
+		{"OLD/policy.json", policy},
 	} {
+		if strings.HasPrefix(c.file, "OLD/") && !one {
+			continue // another directory
+		}
 		notices := len(r.events(alarm.Notice))
 		r.sandboxWrite(c.file, c.text)
 		r.sync()

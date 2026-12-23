@@ -20,6 +20,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"redactproxy/internal/anycase"
 	"redactproxy/internal/detect"
 )
 
@@ -138,6 +139,7 @@ var readers = map[string]func(rel string, b []byte) []Finding{
 }
 
 func fileKind(name string) string {
+	name = anycase.Fold(name)                                       // a program on a Mac finds .ENV by .env
 	envrc := name == ".envrc" || strings.HasPrefix(name, ".envrc.") // direnv's
 	switch {
 	case envrc || name == ".env" || strings.HasPrefix(name, ".env.") || strings.HasSuffix(name, ".env"):

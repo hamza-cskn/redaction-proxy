@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"redactproxy/internal/anycase"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 )
@@ -51,7 +52,7 @@ var noValues = buildKnown(nil, 0)
 
 // HasPlaces reports whether a value can be hidden in file by its place.
 func HasPlaces(file string) bool {
-	return file != NoPlaces && file != RulesOnly && !slices.Contains(gitReads, path.Base(file))
+	return file != NoPlaces && file != RulesOnly && !anycase.Is(path.Base(file), gitReads...)
 }
 
 // PlaceOf returns where text[s:t] is, and how it stands there.

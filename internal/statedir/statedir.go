@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+
+	"redactproxy/internal/anycase"
 )
 
 const (
@@ -49,8 +51,18 @@ const longest = 256
 // Mark reports whether a file of this name and content makes the directory
 // it lies in one of the proxy's own.
 func Mark(name string, b []byte) bool {
-	is := marks[strings.ToLower(name)]
+	is := mark(name)
 	return is != nil && is(b[:min(len(b), longest)])
+}
+
+// mark is that of marks which some disk finds by name.
+func mark(name string) func(b []byte) bool {
+	for n, is := range marks {
+		if anycase.Is(name, n) {
+			return is
+		}
+	}
+	return nil
 }
 
 // Key reports whether it is the store key's file. That alone says nothing
@@ -62,8 +74,8 @@ func Key(name string, b []byte) bool {
 // Marked reports whether f, a file in fsys, makes the directory it lies in
 // one of the proxy's own. Only a file with a mark's name is read.
 func Marked(fsys fs.FS, f string) bool {
-	name := strings.ToLower(path.Base(f))
-	return marks[name] != nil && Mark(name, head(fsys, f))
+	name := path.Base(f)
+	return mark(name) != nil && Mark(name, head(fsys, f))
 }
 
 // Named reports whether a directory of this name is the one in the user's

@@ -393,7 +393,8 @@ func doubtful(dir string, homes []string) Unfit {
 				return Unfit{"is your " + filepath.Base(f) + " folder, hardly a project", elsewhere}
 			}
 		}
-		if n := filepath.Base(resolve(dir)); same(h, parent) && (strings.HasPrefix(n, ".") || n == "Library" || n == "AppData") {
+		if same(h, parent) && strings.HasPrefix(filepath.Base(resolve(dir)), ".") ||
+			slices.ContainsFunc([]string{"Library", "AppData"}, func(n string) bool { return same(filepath.Join(h, n), dir) }) {
 			return Unfit{"is where programs keep their settings and logins, hardly a project", elsewhere}
 		}
 	}

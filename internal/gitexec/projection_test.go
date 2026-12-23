@@ -38,7 +38,7 @@ func newProjected(t *testing.T, tree map[string]string, prepare func(p *projecte
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &projected{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(dir, "proj")}
+	p := &projected{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(testkit.Volume(t), "proj")}
 	for _, d := range []string{p.proj, filepath.Join(dir, "state")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -113,7 +113,7 @@ func (p *projected) launch() {
 
 // relaunch is the next run: another process, with the store from the disk.
 func (p *projected) relaunch() *projected {
-	n := &projected{t: p.t, real: p.real, proj: p.t.TempDir()}
+	n := &projected{t: p.t, real: p.real, proj: testkit.Volume(p.t)}
 	n.launch()
 	return n
 }

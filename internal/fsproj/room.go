@@ -36,7 +36,7 @@ func (p *Projector) room(e *entry) error {
 		switch {
 		case err != nil:
 			return err
-		case d.IsDir() && (gitName(d.Name()) || skipDirs[d.Name()]):
+		case d.IsDir() && (gitName(d.Name()) || p.skips(d.Name())):
 			return fs.SkipDir // what tools put there
 		case !d.Type().IsRegular():
 			return nil

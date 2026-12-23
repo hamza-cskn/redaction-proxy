@@ -39,6 +39,7 @@ func TestDir(t *testing.T) {
 			"MYSQL_DSN=app:Go-Driver-1@tcp(db:3306)/app?parseTime=true\nTEST_DSN=root@tcp(db:3306)/app\nCI_DSN='root:${DB_PASS}@tcp(db:3306)/app'\n",
 		".env.example":                     "DB_PASSWORD=changeme-not-real\n",
 		".env.dev-sample":                  "SQL_PASSWORD=hello_django\n",
+		"web/.ENV":                         "WEB_PASSWORD=as-on-a-Mac-1\n",
 		"svc/appsettings.json":             `{"ConnectionStrings":{"Main":"Server=db;Database=x;User Id=sa;Password=Mssql!Pass1;"},"Jwt":{"Secret":"jwt-signing-key"},"Logging":{"Level":"Info"}}`,
 		"svc/appsettings.Development.json": `{"Smtp":{"Host":"mail","Password":"smtp-pass-9"},"Feature":{"Enabled":true}}`,
 		"node_modules/x/.env":              "DB_PASSWORD=not-ours-dependency\n",
@@ -66,6 +67,7 @@ func TestDir(t *testing.T) {
 		"svc/appsettings.Development.json Smtp:Password=smtp-pass-9",
 		"svc/appsettings.json ConnectionStrings:Main (password)=Mssql!Pass1",
 		"svc/appsettings.json Jwt:Secret=jwt-signing-key",
+		"web/.ENV WEB_PASSWORD=as-on-a-Mac-1",
 	}
 	if got := found(fs); !slices.Equal(got, want) {
 		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

@@ -27,13 +27,15 @@ func TestPgBouncerUserListProjected(t *testing.T) {
 		"etc/words.txt":                      "\"left\" \"right\"\n",
 		"missing/pgbouncer.ini":              "[pgbouncer]\nauth_file = ../../../../etc/passwd\n",
 		"docker/pgbouncer/userlist.txt.dist": "\"user\" \"your password\"\n",
+		"mac/PgBouncer.ini":                  "[pgbouncer]\nauth_file = /etc/pgbouncer/Users.txt\n",
+		"mac/users.TXT":                      line(5), // which its disk finds by that name
 	}
 	for name, git := range map[string]bool{"git": true, "no git": false} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, git, files)
 			for f, text := range files {
 				got := r.readProj(f)
-				for i := range uint64(5) {
+				for i := range uint64(6) {
 					testkit.AssertNoLeak(t, got, f, pw(i))
 				}
 				if !strings.Contains(text, `"app"`) && got != text {

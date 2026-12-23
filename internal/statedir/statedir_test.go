@@ -62,7 +62,7 @@ func TestHolds(t *testing.T) {
 	}
 	// A filesystem that folds case finds the file under its own name; one
 	// that doesn't has another name for it. Mark takes both.
-	if !Mark("CONTAINER-ID", []byte("rp-0123456789ab\n")) || !Mark("Store.bin", []byte("RPSTORE1")) || Mark("container-id", []byte("rp-0123456789ab and more")) {
+	if !Mark("CONTAINER-ID", []byte("rp-0123456789ab\n")) || !Mark("Store.bin", []byte("RPSTORE1")) || !Mark("\ufb06ore.bin", []byte("RPSTORE1")) || Mark("container-id", []byte("rp-0123456789ab and more")) {
 		t.Error("a mark by its name")
 	}
 }

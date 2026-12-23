@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"redactproxy/internal/anycase"
 	"redactproxy/internal/fsproj"
 )
 
@@ -54,7 +55,7 @@ func (j jar) sum() [sha256.Size]byte { return sha256.Sum256(append([]byte(j.link
 // The others, of a directory that a .gitignore names, are looked for once, or now
 // (all).
 func (s *Server) jars(ctx context.Context, root string, all bool) (jars map[string]jar, repos map[string]bool) {
-	isJar := func(p string) bool { return strings.EqualFold(filepath.Base(p), fsproj.WrapperJar) } // some disks don't tell the case
+	isJar := func(p string) bool { return anycase.Is(filepath.Base(p), fsproj.WrapperJar) }
 	w := &s.wrappers
 	if _, looked := w.known[root]; all || !looked {
 		var found []string
@@ -63,7 +64,7 @@ func (s *Server) jars(ctx context.Context, root string, all bool) (jars map[stri
 			case err != nil:
 			case d.IsDir() && d.Name() == ".git":
 				return filepath.SkipDir
-			case fsproj.Named(d.Name(), "HEAD"):
+			case anycase.Is(d.Name(), "HEAD"):
 				found = append(found, filepath.Dir(p)) // a repository, perhaps
 			case !d.IsDir() && isJar(p):
 				found = append(found, p)
@@ -117,7 +118,7 @@ func (s *Server) jars(ctx context.Context, root string, all bool) (jars map[stri
 		}
 		for at := f; !looked[at]; at = path.Dir(at) {
 			looked[at] = true
-			if fsproj.Named(path.Base(at), fsproj.InRepository...) {
+			if anycase.Is(path.Base(at), fsproj.InRepository...) {
 				look(filepath.Join(root, path.Dir(at)))
 			}
 		}

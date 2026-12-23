@@ -134,13 +134,13 @@ func TestWrapperJarWrittenBack(t *testing.T) {
 			t.Errorf("a planted jar went to the real disk, or nobody was told: %v", r.events(alarm.Notice))
 		}
 	})
-	// On the disks of macOS and Windows a file has more names than one.
+	// On the disks of macOS and Windows a file has more names than one, and this one
+	// is there.
 	t.Run("another, by a name in capitals", func(t *testing.T) {
 		r := newRig(t, false, map[string]string{wrapperPath: old})
-		name := "gradle/wrapper/GRADLE-WRAPPER.JAR"
-		r.sandboxWrite(name, planted)
-		if b, err := os.ReadFile(filepath.Join(r.real, name)); err == nil || len(r.events(alarm.Notice)) != 1 {
-			t.Errorf("a planted jar went to the real disk, or nobody was told: %q, %v", b, r.events(alarm.Notice))
+		r.sandboxWrite("gradle/wrapper/GRADLE-WRAPPER.JAR", planted)
+		if got := tree(t, r.real); len(got) != 1 || got[wrapperPath] != old || len(r.events(alarm.Notice)) != 1 {
+			t.Errorf("a planted jar went to the real disk, or nobody was told: %q, %v", got, r.events(alarm.Notice))
 		}
 	})
 	t.Run("another, by its short name", func(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/anycase"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
@@ -42,11 +43,12 @@ type rig struct {
 var readers detect.Config
 
 // newRig projects files into a fresh projection. With git, the workspace is
-// a repository and the files are committed.
+// a repository and the files are committed. The projection is on a disk like
+// that of Docker's volumes; the workspace may be on a Mac's (testkit.Volume).
 func newRig(t *testing.T, git bool, files map[string]string) *rig {
 	t.Helper()
 	dir := t.TempDir()
-	r := &rig{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(dir, "proj")}
+	r := &rig{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(testkit.Volume(t), "proj")}
 	for _, d := range []string{r.real, r.proj, filepath.Join(dir, "state")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -867,8 +869,8 @@ func TestGitName(t *testing.T) {
 		}
 	}
 	for _, n := range []string{"HEAD", "head", "HE\u200cAD", "HEAD.", "HEAD::$DATA"} {
-		if !Named(n, "config", "HEAD") || Named("A"+n, "config", "HEAD") {
-			t.Errorf("%q: HEAD %v, with an A before it %v", n, Named(n, "config", "HEAD"), Named("A"+n, "config", "HEAD"))
+		if !anycase.Is(n, "config", "HEAD") || anycase.Is("A"+n, "config", "HEAD") {
+			t.Errorf("%q: HEAD %v, with an A before it %v", n, anycase.Is(n, "config", "HEAD"), anycase.Is("A"+n, "config", "HEAD"))
 		}
 	}
 	for _, f := range []string{".GIT/config", "a/.Git/hooks/x", "a/.git", ".git", "sub/GIT~1/config"} {

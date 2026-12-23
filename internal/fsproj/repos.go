@@ -3,8 +3,9 @@ package fsproj
 import (
 	"io/fs"
 	"path"
-	"slices"
 	"strings"
+
+	"redactproxy/internal/anycase"
 )
 
 // A repository needn't be called .git. Git takes any directory for one by what
@@ -38,18 +39,12 @@ var (
 	InRepository = append([]string{"HEAD", "objects", "refs"}, RunByGit...)
 )
 
-// Named reports whether a path component is one of names on some filesystem.
-func Named(c string, names ...string) bool {
-	c = plainName(c)
-	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(c, n) })
-}
-
 // staysOut reports whether e would make a directory a repository, or change what
 // git runs in one. The user is told once for each.
 func (p *Projector) staysOut(e *entry) bool {
 	dir := p.repoOf(e)
-	if dir != "" && !p.repos[dir] {
-		p.repos[dir] = true
+	if at := anycase.Fold(dir); dir != "" && !p.repos[at] {
+		p.repos[at] = true
 		p.notice("a folder that git takes for a repository, where your own git would run what its config and hooks name; not written", dir)
 	}
 	return dir != ""
@@ -62,15 +57,16 @@ func (p *Projector) repoOf(e *entry) string {
 	real, proj := strings.Split(e.real, "/"), strings.Split(e.proj, "/")
 	for i, name := range real {
 		dir, shown := path.Join(".", path.Join(real[:i]...)), path.Join(proj[:i]...)
-		is := func(n string) bool { return Named(name, n) }
+		is := func(n string) bool { return anycase.Is(name, n) }
 		there, comes := Has(p.real.Lstat, dir), Has(p.proj.Lstat, shown)
 		whole := Repository(func(n string) bool { return is(n) || there(n) })
-		_, was := p.repos[dir]
+		at := anycase.Fold(dir)
+		_, was := p.repos[at]
 		if whole && !was {
-			p.repos[dir], was = false, true
+			p.repos[at], was = false, true
 		}
 		switch {
-		case was && Named(name, RunByGit...) && (i == len(real)-1 || is("hooks")), // a directory is no config
+		case was && anycase.Is(name, RunByGit...) && (i == len(real)-1 || is("hooks")), // a directory is no config
 			whole && !Repository(there),
 			!there("") && Repository(comes): // none of it is on the disk yet: nor will be
 			return dir

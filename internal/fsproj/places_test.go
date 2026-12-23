@@ -365,7 +365,8 @@ func TestMovedWordOfAnotherPassword(t *testing.T) {
 // or in an error, where no place can be told. A value put into one of them is
 // hidden in the whole project, as all were.
 func TestMovedWordInAFileThatGitReads(t *testing.T) {
-	for file, line := range map[string]string{".gitattributes": "*.lock merge=%\n", "sub/.mailmap": "Someone % <a@b.example> <c@d.example>\n"} {
+	const names, attributes = "Someone % <a@b.example> <c@d.example>\n", "*.lock merge=%\n"
+	for file, line := range map[string]string{".gitattributes": attributes, "sub/.mailmap": names, ".GitAttributes": attributes, ".MAILMAP": names} { // as on a Mac
 		r := newRig(t, false, map[string]string{file: "# password: sunshine\n", "b.yml": "motto: sunshine\n"})
 		mk := r.shownAs(file)
 		text := r.readProj(file) + strings.ReplaceAll(line, "%", mk)
@@ -432,7 +433,7 @@ func TestMovedWordInTwoTrees(t *testing.T) {
 	mk := r.shownAs("a.yml")
 	dir := t.TempDir()
 	cfg := r.cfg
-	cfg.Real, cfg.Proj, cfg.State, cfg.Name = filepath.Join(dir, "real"), filepath.Join(dir, "proj"), filepath.Join(dir, "state"), "two"
+	cfg.Real, cfg.Proj, cfg.State, cfg.Name = filepath.Join(dir, "real"), filepath.Join(testkit.Volume(t), "proj"), filepath.Join(dir, "state"), "two"
 	for _, d := range []string{cfg.Real, cfg.Proj} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)

@@ -134,8 +134,8 @@ func listing(t *testing.T, dir string) string {
 // it are told all the same, as the workspace and as a mounted directory.
 func TestFolderInAnotherCase(t *testing.T) {
 	base, home := folders(t)
-	for _, d := range []string{"lib", "keep"} {
-		if err := os.MkdirAll(filepath.Join(home, "work", d), 0o755); err != nil {
+	for _, d := range []string{"work/lib", "work/keep", "library"} {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -162,6 +162,9 @@ func TestFolderInAnotherCase(t *testing.T) {
 			t.Errorf("%s: %q, want %q", dir, why, want)
 		}
 	}
+	if d := doubtful(home+"/LIBRARY", hs); !strings.Contains(d.Why, "settings and logins") {
+		t.Errorf("the folder Library: %+v", d)
+	}
 	if !holds(home+"/WORK/Proj", home+"/work/proj/sub") || holds(home+"/WORK/Lib", home+"/work/proj") {
 		t.Error("an overlap is told by names")
 	}
@@ -174,7 +177,7 @@ func TestFolderInAnotherCase(t *testing.T) {
 func TestFolderInDoubt(t *testing.T) {
 	_, home := folders(t)
 	write(t, home+"/.config/user-dirs.dirs", "# made by xdg-user-dirs\nXDG_DOWNLOAD_DIR=\"$HOME/İndirilenler\"\nXDG_PUBLICSHARE_DIR=\"$HOME/\"\nXDG_MUSIC_DIR=\"$HOME/Belgeler/Ses/\"\n")
-	for _, d := range []string{"Desktop", "İndirilenler/proj", "Belgeler/Ses", ".ssh", "src/a/.git", "src/b/.git", "src/c/.git", "two/a/.git", "two/b/.git", "Documents/.git", "Documents/lib/.git", "work/dots/.git", "work/guest/.ssh"} {
+	for _, d := range []string{"Desktop", "İndirilenler/proj", "Belgeler/Ses", ".ssh", "src/a/.git", "src/b/.git", "src/c/.git", "two/a/.git", "two/b/.git", "Documents/.git", "Documents/lib/.git", "work/dots/.git", "work/guest/.ssh", "Library"} {
 		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -188,6 +191,7 @@ func TestFolderInDoubt(t *testing.T) {
 		"İndirilenler": "is your İndirilenler folder",
 		"Belgeler/Ses": "is your Ses folder",
 		".ssh":         "settings and logins",
+		"Library":      "settings and logins",
 		"src":          "holds 3 repositories",
 		"work/guest":   "somebody's home folder",
 	} {
