@@ -18,9 +18,8 @@ import (
 // and by the rules what stands around the lines that somebody sees.
 
 // Nearby is how much text before a value and behind it is read with it. No rule
-// looks further (tableWindow, maxApart), but for the blocks that go on over
-// lines, which are read whole.
-const Nearby = 2 << 10
+// looks further, but for the blocks that go on over lines, which are read whole.
+const Nearby = max(2*maxApart, tableWindow)
 
 // Cut is a part of a text, text[Start:End], and what the sandbox gets for it.
 type Cut struct {
@@ -34,7 +33,7 @@ type Cut struct {
 // nobody sees it. Of a value that stands in one of them more than once, or
 // elsewhere too, a rule may find one place alone: who shows them looks for what
 // the store has learned.
-func (e *Engine) RedactShown(name, text string, shown [][2]int, near int, p Profile, o store.Origin) (_ []Cut, err error) {
+func (e *Engine) RedactShown(name, text string, shown [][2]int, p Profile, o store.Origin) (_ []Cut, err error) {
 	defer caught(&err)
 	o = ofFile(name, o)
 	if len(shown) == 0 {
@@ -54,31 +53,22 @@ func (e *Engine) RedactShown(name, text string, shown [][2]int, near int, p Prof
 	if p == ProfileDefault {
 		src = readSource(name, text)
 	}
-	return e.redactAround(text, shown, near, p, o, src)
+	return e.redactAround(text, shown, p, o, src)
 }
 
-func (e *Engine) redactAround(text string, shown [][2]int, near int, p Profile, o store.Origin, src *source) ([]Cut, error) {
+func (e *Engine) redactAround(text string, shown [][2]int, p Profile, o store.Origin, src *source) ([]Cut, error) {
 	var out []Cut
 	if more := again(text, shown); len(more) > 0 {
 		shown = append(more, shown...)
 		slices.SortFunc(shown, func(a, b [2]int) int { return a[0] - b[0] })
 	}
-	keys := keyBlocks(text)
-	for _, w := range readFor(text, keys, shown, near) {
-		part, in := text[w.s:w.e], src.within(w)
-		var lines []Finding // of keys: with code around each, the armor line can be far
-		for _, f := range keys {
-			if w.s <= f.Start && f.End <= w.e {
-				f.Start, f.End = f.Start-w.s, f.End-w.s
-				lines = append(lines, f)
-			}
-		}
+	for _, w := range windows(text, shown, src) {
 		var res Result
 		for i := 0; i < 3; i++ { // as redact does
 			v := e.store.Version()
-			fs := slices.DeleteFunc(e.scanWith(part, p, o, in, lines...), func(f Finding) bool { return !meets(shown, w.s+f.Start, w.s+f.End) })
+			fs := slices.DeleteFunc(e.scanWith(w.text, p, o, w.src, w.keys...), func(f Finding) bool { return !meets(shown, w.s+f.Start, w.s+f.End) })
 			var err error
-			if res, err = e.apply(part, fs, o); err != nil {
+			if res, err = e.apply(w.text, fs, o); err != nil {
 				return nil, err
 			}
 			if e.store.Version() == v {
@@ -88,6 +78,36 @@ func (e *Engine) redactAround(text string, shown [][2]int, near int, p Profile, 
 		out = append(out, res.cuts(w.s)...)
 	}
 	return out, nil
+}
+
+// window is a part of a text that is read for what is shown in it.
+type window struct {
+	span
+	text string
+	src  *source
+	keys []Finding // lines of keys: with code around each, the armor line can be far
+}
+
+func windows(text string, shown [][2]int, src *source) []window {
+	var out []window
+	keys := keyBlocks(text)
+	for _, s := range readFor(text, keys, shown) {
+		w := window{span: s, text: text[s.s:s.e], src: src.within(s)}
+		w.keys = w.within(keys)
+		out = append(out, w)
+	}
+	return out
+}
+
+// within returns those of fs that are in w, counted from its start.
+func (w window) within(fs []Finding) (in []Finding) {
+	for _, f := range fs {
+		if w.s <= f.Start && f.End <= w.e {
+			f.Start, f.End = f.Start-w.s, f.End-w.s
+			in = append(in, f)
+		}
+	}
+	return in
 }
 
 // RedactUnnamed is RedactShown for a file whose name nobody knows, all of which
@@ -100,7 +120,7 @@ func (e *Engine) RedactUnnamed(text string, o store.Origin) (_ [][]Cut, err erro
 		if src := readSource(name, text); src == nil || len(namedInAny(text, src)) == 0 {
 			continue
 		}
-		cuts, err := e.RedactShown(name, text, all, Nearby, ProfileDefault, o)
+		cuts, err := e.RedactShown(name, text, all, ProfileDefault, o)
 		if err != nil {
 			return nil, err
 		}
@@ -114,21 +134,17 @@ func (e *Engine) RedactUnnamed(text string, o store.Origin) (_ [][]Cut, err erro
 // call is the password at the top of the file. A plain word is one of the code's
 // by far the most often, and is not looked for.
 func again(text string, shown [][2]int) [][2]int {
-	looked := map[string]int{} // how often, for each piece of them
+	looked := map[string]bool{} // for, of the pieces of them
 	for _, p := range shown {
 		pieces(text[p[0]:p[1]], func(v string, _ int) {
-			if !plainWord("assignment", marker.Password, v) {
-				looked[v] = 0
+			if _, ok := looked[v]; !ok {
+				looked[v] = !plainWord("assignment", marker.Password, v)
 			}
 		})
 	}
 	var out [][2]int
 	pieces(text, func(v string, s int) {
-		n, ok := looked[v]
-		if !ok || n == 4 || meets(shown, s, s+len(v)) {
-			return
-		}
-		if looked[v] = n + 1; containsAny(strings.ToLower(EnglishName(text[max(0, s-formWindow):s])), secretStems) {
+		if looked[v] && !meets(shown, s, s+len(v)) && containsAny(strings.ToLower(EnglishName(text[max(0, s-maxApart):s])), secretStems) {
 			out = append(out, [2]int{s, s + len(v)})
 		}
 	})
@@ -193,14 +209,18 @@ func meets(parts [][2]int, s, e int) bool {
 
 // readFor returns what of text has to be read for the parts of it that are
 // shown, in order: whole lines, and whole blocks, keys among them.
-func readFor(text string, keys []Finding, shown [][2]int, near int) []span {
+func readFor(text string, keys []Finding, shown [][2]int) []span {
 	var ws []span
 	add := func(s, e int) {
-		s, e = max(s-near, 0), min(e+near, len(text))
-		ws = append(ws, span{max(startOfLine(text, s), s-near), min(endOfLine(text, e), e+near)})
+		s, e = max(s-Nearby, 0), min(e+Nearby, len(text))
+		ws = append(ws, span{max(startOfLine(text, s), s-Nearby), min(endOfLine(text, e), e+Nearby)})
 	}
+	last := [2]int{-1, -1}
 	for _, p := range shown {
-		add(foldedAbove(text, p[0]), foldedBelow(text, p[1]))
+		if p[1] > last[1] { // else it is in the same block as the one before
+			last = [2]int{foldedAbove(text, p[0]), foldedBelow(text, p[1])}
+			add(last[0], last[1])
+		}
 	}
 	for _, f := range keys {
 		if meets(shown, f.Start, f.End) {
@@ -244,9 +264,9 @@ func foldedAbove(text string, i int) int {
 	return i
 }
 
-// foldedBelow returns where that block ends.
+// foldedBelow returns where that block ends, for text[:i] that ends in a line of it.
 func foldedBelow(text string, i int) int {
-	for e := i; e < len(text); {
+	for e := endOfLine(text, max(i-1, 0)); e < len(text); {
 		end := endOfLine(text, e)
 		if l := strings.TrimSpace(text[e:end]); !blockAlpha(l) {
 			return e

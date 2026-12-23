@@ -67,6 +67,7 @@ func TestLineIsReadWithItsFile(t *testing.T) {
 		"list.yaml":       {far("# more") + "lines:\n" + each("  - \"%[2]s\"") + "mode: fast\n", ProfileDefault, lines},
 		"keys.sh":         {far("a=1") + each("printf '%%d %%s' %d '%s' | tee -a /tmp/of-the-server >&2") + far("b=1"), ProfileDefault, lines},
 		"tail.sh":         {strings.SplitN(each("printf '%%d %%s' %d '%s' | tee -a /tmp/of-the-server >&2"), "\n", 2)[1] + far("b=1"), ProfileDefault, lines - 2},
+		"mail.eml":        {far("X-Note: more") + "\n" + wrapped(testkit.Entropy(2*maxFoldedLen, 9414), "") + "\n" + far("the end"), ProfileDefault, (2*maxFoldedLen + 59) / 60}, // too much to be judged
 		"minified.min.js": {strings.Repeat("a(1);", 1000) + "b({password:\"" + v(11) + "\"});" + strings.Repeat("c(2);", 1000) + "\nd()\n", ProfileDefault, 1},
 		"settings.ini":    {far("mode = fast") + "password = " + testkit.Word(9412) + "XkTr" + testkit.Word(9413) + "\nport = 25\n", ProfileDefault, 1},
 	}
@@ -97,12 +98,10 @@ func TestLineIsReadWithItsFile(t *testing.T) {
 				if n%30 != 0 && (hidden > 2 || len(want) == 0) { // each costs a reading of the file
 					continue
 				}
-				for _, near := range []int{Nearby, 256} {
-					e, _ := newEngine(t, Config{})
-					cuts, err := e.RedactShown(name, f.text, [][2]int{{s, end}}, near, f.p, o)
-					if got := positions(cuts, s, end); err != nil || !slices.Equal(got, want) {
-						t.Errorf("line %d, with %d bytes around it: %v is hidden, in the file %v: %.90q %v", n+1, near, got, want, l, err)
-					}
+				e, _ := newEngine(t, Config{})
+				cuts, err := e.RedactShown(name, f.text, [][2]int{{s, end}}, f.p, o)
+				if got := positions(cuts, s, end); err != nil || !slices.Equal(got, want) {
+					t.Errorf("line %d: %v is hidden, in the file %v: %.90q %v", n+1, got, want, l, err)
 				}
 			}
 			if hidden != f.hidden {
@@ -119,7 +118,7 @@ func TestOnlyShownLinesAreLearned(t *testing.T) {
 	line := "const password: string = \"" + here + "\";\n"
 	text := line + strings.Repeat("// more\n", 600) + strings.Replace(line, here, there, 1)
 	e, st := newEngine(t, Config{})
-	cuts, err := e.RedactShown("a.ts", text, [][2]int{{0, len(line)}}, Nearby, ProfileDefault, store.Origin{Source: store.SourceFile})
+	cuts, err := e.RedactShown("a.ts", text, [][2]int{{0, len(line)}}, ProfileDefault, store.Origin{Source: store.SourceFile})
 	if err != nil || len(cuts) != 1 || text[cuts[0].Start:cuts[0].End] != here {
 		t.Fatalf("%v, %v", cuts, err)
 	}
@@ -136,10 +135,11 @@ func TestValueNamedFarAbove(t *testing.T) {
 		for file, text := range map[string]string{
 			"a.ts":   fmt.Sprintf("const %s: string = %q;\nconst passphrase: string = %q;\n%slogin(\"bob\", %q);\nshow(%q);\n", name, value, word, strings.Repeat("// more\n", 600), value, word),
 			"a.json": fmt.Sprintf("{%q: %q, \"passphrase\": %q,\n%s\"login(\": [%q, %q]}\n", name, value, word, strings.Repeat("\"more\": 1,\n", 600), value, word),
+			"a.tf":   fmt.Sprintf("variable %q {\n  description = %q\n  default = %q\n}\n%slogin(%q, %q)\n", name, strings.Repeat("of the shop ", 60), value, strings.Repeat("# more\n", 600), value, word),
 		} {
 			at := startOfLine(text, strings.Index(text, "login("))
 			e, _ := newEngine(t, Config{})
-			res, err := e.RedactShown(file, text, [][2]int{{at, len(text)}}, Nearby, ProfileDefault, store.Origin{Source: store.SourceFile})
+			res, err := e.RedactShown(file, text, [][2]int{{at, len(text)}}, ProfileDefault, store.Origin{Source: store.SourceFile})
 			if err != nil {
 				t.Fatal(err)
 			}

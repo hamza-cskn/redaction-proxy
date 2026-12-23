@@ -98,6 +98,8 @@ type Server struct {
 	remotes
 	wrappers wrappers
 	names    names
+	forText  time.Duration // of a command's time (forText)
+	pushPart int           // of a file that is pushed: so much is read as one
 }
 
 func New(cfg Config, eng *detect.Engine) *Server {
@@ -107,7 +109,7 @@ func New(cfg Config, eng *detect.Engine) *Server {
 	if cfg.Sandbox == "" {
 		cfg.Sandbox = cfg.WorkTree
 	}
-	s := &Server{cfg: cfg, engine: eng, names: names{wait: time.Minute}}
+	s := &Server{cfg: cfg, engine: eng, names: names{wait: time.Minute}, forText: forText, pushPart: 4 << 20}
 	s.startRemotes()
 	return s
 }
@@ -259,7 +261,8 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 		}
 		// What is left is a command like the others.
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
+		limit = timeout
+		ctx, cancel = context.WithTimeout(ctx, limit)
 		defer cancel()
 	}
 	o := s.outputOf(ctx, dir, req)
@@ -303,6 +306,10 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 			return Reply{Stderr: "fatal: the proxy could not run git\n", Code: refused}
 		}
 		code = exit.ExitCode()
+	}
+	if code < 0 { // the output ends anywhere, and can end in the middle of a value
+		return refuse(fmt.Errorf("git was stopped before it had ended: a command has %.0f minutes. What it has done until then stays, and what it has said isn't shown; "+
+			"ask for fewer files or commits", limit.Minutes()))
 	}
 	if stdout.over || stderr.over {
 		return refuse(fmt.Errorf("the output is larger than %d MiB; narrow the command", maxOutput>>20))

@@ -123,7 +123,8 @@ type Projector struct {
 	unasked bool
 	// byGit is what git did for the sandbox, until a pass has taken it over
 	// (WhileGit).
-	byGit *gitsWork
+	byGit       *gitsWork
+	forVersions time.Duration // forVersions, but for tests
 	// kept are the directories of the projection that outlived the last
 	// launch, until the sandbox starts (keptDirs).
 	kept []string
@@ -217,7 +218,7 @@ func New(cfg Config) (*Projector, error) {
 		return nil, fmt.Errorf("fsproj: projection: %w", err)
 	}
 	return &Projector{cfg: cfg, real: real, proj: proj, byReal: map[string]*entry{}, byProj: map[string]*entry{},
-		undone: map[string][2]string{}, failures: map[string]failure{}, told: map[[3]string]bool{}, folds: map[string]bool{},
+		forVersions: forVersions, undone: map[string][2]string{}, failures: map[string]failure{}, told: map[[3]string]bool{}, folds: map[string]bool{},
 		local: map[string]bool{}, held: map[string]bool{}, deleted: map[string]map[string]string{},
 		quiet: racyWindow, due: make(chan struct{}, 1), waiting: map[string]*entry{}, coverOwner: map[string][]store.Entry{},
 		coversAfter: map[uint64]map[string]bool{}, coversBefore: map[uint64]map[string]bool{}, Withheld: map[string]string{}}, nil

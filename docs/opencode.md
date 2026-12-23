@@ -1195,9 +1195,10 @@ back, by a revert or a merge. So a value that was hidden in a line stays hidden
 wherever git puts that line: in your files, and in the commits that git makes
 on the way. If it would show there, it is hidden at that place from then on, as
 above. In a line that no version of a file has (`$Id$`, or how a conflict was
-solved before, `rerere`) every known value is looked for, a plain word too. The
-projection waits until git has ended. Your own git changes your files as you
-do: what it brings is read like any other text.
+solved before, `rerere`) every known value is looked for, a plain word too. If one
+of the versions can't be read, for it is over 16 MiB or two minutes are up, all of
+such a line is hidden. The projection waits until git has ended. Your own git
+changes your files as you do: what it brings is read like any other text.
 
 Two things stay open. A version of a file that a service put together, with a
 button that merges a branch, comes whole, and if this session hasn't seen the

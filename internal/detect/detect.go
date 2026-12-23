@@ -123,20 +123,38 @@ func (e *Engine) Scan(text string, p Profile) []Finding {
 	return e.scanWith(text, p, store.Origin{}, nil)
 }
 
-// ScanFile is Scan for lines of the file name, with what is a secret there by the
-// language that it is in (namedLiterals), by the file's own name (soleLine), and by
-// its place in one of files (MovedIn).
-func (e *Engine) ScanFile(name, text string, p Profile, files ...string) []Finding {
-	fs := e.scanWith(text, p, store.Origin{InSettings: settingsFileRE.MatchString(name)}, nil, soleLine(name, text)...)
-	if src := readSource(name, text); p == ProfileDefault && src != nil && len(namedInAny(text, src)) > 0 {
-		fs = append(fs, e.scanWith(text, p, store.Origin{InFile: true}, src)...)
+// ScanFile is Scan for lines that somebody adds to the file name: each part of text
+// that is added, in order, is read with what stands around it (RedactShown). It
+// finds too what is a secret there by the language that the file is in
+// (namedLiterals), by the file's own name (soleLine), and by its place in one of
+// files (MovedIn).
+func (e *Engine) ScanFile(name, text string, added [][2]int, p Profile, files ...string) []Finding {
+	if len(added) == 0 {
+		return nil
 	}
-	for _, v := range e.movedIn(text, everything, true, files...) {
-		if v.Seen != store.InClear {
-			fs = append(fs, Finding{Start: v.Start, End: v.End, Type: v.Type, Rule: "moved-value", Value: v.Value, plain: true})
+	var src *source
+	if p == ProfileDefault {
+		src = readSource(name, text)
+	}
+	var out []Finding
+	sole := soleLine(name, text, added)
+	for _, w := range windows(text, added, src) {
+		fs := e.scanWith(w.text, p, store.Origin{InSettings: settingsFileRE.MatchString(name)}, nil, append(w.within(sole), w.keys...)...)
+		if w.src != nil && len(namedInAny(w.text, w.src)) > 0 {
+			fs = append(fs, e.scanWith(w.text, p, store.Origin{InFile: true}, w.src)...)
+		}
+		for _, v := range e.movedIn(w.text, everything, true, files...) {
+			if v.Seen != store.InClear {
+				fs = append(fs, Finding{Start: v.Start, End: v.End, Type: v.Type, Rule: "moved-value", Value: v.Value, plain: true})
+			}
+		}
+		for _, f := range fs {
+			if f.Start, f.End = f.Start+w.s, f.End+w.s; meets(added, f.Start, f.End) {
+				out = append(out, f)
+			}
 		}
 	}
-	return fs
+	return out
 }
 
 // scanWith is Scan for text of o, what the file of src holds, or with nil no

@@ -763,9 +763,15 @@ var secretTypes = []marker.Type{marker.Password, marker.PasswordHash, marker.Pri
 
 var pushLine = regexp.MustCompile(`^([ +*=!-])\t([^\t]*):([^\t]*)\t`)
 
-// hunkAdds returns how many lines a hunk adds, by its first line. Up to that
-// number a line is a file's, also if it begins like the name of the next file.
-func hunkAdds(line string) int {
+// beside is how many lines git prints on either side of those that a push adds: the
+// name of a value can stand on one that was there before. That is as far as the rules
+// look, for a line has its line break at least.
+const beside = detect.Nearby
+
+// hunkLines returns how many lines a hunk has of the new version, by its first line.
+// Up to that number a line is a file's, also if it begins like the name of the next
+// file.
+func hunkLines(line string) int {
 	m := hunkPlace.FindStringSubmatch(line)
 	if m == nil {
 		return 0
@@ -802,9 +808,9 @@ func readable(line string) string {
 
 // scan is the engine's ScanFile, with an error if a reader fails. at is where the
 // file is in the workspace.
-func (s *Server) scan(file, at, text string, p detect.Profile) (fs []detect.Finding, err error) {
+func (s *Server) scan(file, at, text string, added [][2]int, p detect.Profile) (fs []detect.Finding, err error) {
 	defer detect.Caught(&err)
-	return s.engine.ScanFile(file, text, p, s.refs(at)...), nil
+	return s.engine.ScanFile(file, text, added, p, s.refs(at)...), nil
 }
 
 // pushCheck scans what a push would add to the remote: the added lines of
@@ -875,7 +881,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	// As text: git prints nothing of a file that a .gitattributes calls binary
 	// (-diff), or that has a zero byte.
 	log := s.command(ctx, dir, slices.Concat([]string{"log", "-p", "-m", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
-		"--format=", "-U0", "--not", "--remotes=" + t.name, "--not"}, srcs))
+		"--format=", "-U" + strconv.Itoa(beside), "--not", "--remotes=" + t.name, "--not"}, srcs))
 	out, err := log.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -891,16 +897,32 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	var failed error // of a file that can't be searched
 	repo, _ := filepath.Rel(s.cfg.WorkTree, s.repoOf(dir))
 	file, marked := "", ""
-	var added strings.Builder
-	scan := func() {
-		text := added.String()
-		added.Reset()
-		if text == "" {
+	var text strings.Builder // of the file: the lines that it gets, and those beside them
+	var added [][2]int       // where the first are in it
+	scan := func(more bool) {
+		part, lines := text.String(), added
+		added = nil
+		if text.Reset(); more { // what comes now is read with the end of this
+			from := len(part) - min(len(part)/2, 64<<10)
+			from += strings.IndexByte(part[from:], '\n') + 1
+			text.WriteString(part[from:])
+			for _, l := range lines {
+				if l[1] > from {
+					added = append(added, [2]int{max(l[0]-from, 0), l[1] - from})
+				}
+			}
+		}
+		if len(lines) == 0 {
 			return
 		}
+		var b strings.Builder
+		for _, l := range lines {
+			b.WriteString(part[l[0]:l[1]])
+		}
+		sent := b.String()
 		if s.cfg.Store != nil && marked == "" {
-			for _, m := range standin.FindAll(s.cfg.Store, text) {
-				held := text[m.Start:m.End]
+			for _, m := range standin.FindAll(s.cfg.Store, sent) {
+				held := sent[m.Start:m.End]
 				if s.cfg.Store.Registered(m.ID) && (strings.HasPrefix(held, "__redacted_") || standin.EmailForm(held)) {
 					marked = file
 				}
@@ -910,7 +932,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		if s.secretFile(file) {
 			p = detect.ProfileSecretHeavy
 		}
-		in, err := s.scan(file, filepath.ToSlash(filepath.Join(repo, file)), text, p)
+		in, err := s.scan(file, filepath.ToSlash(filepath.Join(repo, file)), part, lines, p)
 		if err != nil && failed == nil {
 			failed = fmt.Errorf("%s can't be searched for secrets, so nothing is pushed: %w. Take it out of the commits", file, err)
 		}
@@ -920,32 +942,42 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 			}
 		}
 		// The stand-ins of what is no email address read as real ones too.
-		if s.cfg.Store != nil && marked == "" && slices.ContainsFunc(standin.FindAll(s.cfg.Store, text), func(m marker.Match) bool {
+		if s.cfg.Store != nil && marked == "" && slices.ContainsFunc(standin.FindAll(s.cfg.Store, sent), func(m marker.Match) bool {
 			return m.Type == marker.IP || m.Type == marker.Hostname || m.Type == marker.JWT
 		}) {
 			marked = file
 		}
 	}
-	cut, left := "", 0 // lines that the hunk still adds
+	cut, left := "", 0 // lines of the new version that the hunk still has
 	for lines := bufio.NewReader(out); cut == ""; {
 		line, rerr := lines.ReadString('\n')
 		switch {
-		case left > 0 && strings.HasPrefix(line, "+"):
+		case left > 0 && line != "" && strings.Contains("+ \n", line[:1]):
 			left--
-			text := readable(line[1:])
-			cut = detect.CutPattern.FindString(text)
-			added.WriteString(text)
-			if added.Len() > 4<<20 {
-				scan()
+			l, at := line[1:], text.Len()
+			if l == "" { // an empty line can come without its blank (diff.suppressBlankEmpty)
+				l = line
+			}
+			l = readable(l)
+			if text.WriteString(l); line[0] == '+' {
+				cut = detect.CutPattern.FindString(l)
+				if n := len(added); n > 0 && added[n-1][1] == at {
+					added[n-1][1] = text.Len()
+				} else {
+					added = append(added, [2]int{at, text.Len()})
+				}
+			}
+			if text.Len() > s.pushPart {
+				scan(true)
 			}
 		case left > 0:
 		case strings.HasPrefix(line, "+++ "):
-			scan()
+			scan(false)
 			file = patchName(strings.TrimSuffix(line[4:], "\n"))
 		case strings.HasPrefix(line, "diff --git "):
-			scan()
+			scan(false)
 		case strings.HasPrefix(line, "@@ "):
-			left = hunkAdds(line)
+			left = hunkLines(line)
 		}
 		if err = rerr; err != nil {
 			break
@@ -958,7 +990,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	} else if ended != nil || err != io.EOF {
 		return nil, errors.New("the proxy could not read all that the push would add, so nothing is pushed; try again")
 	}
-	if scan(); failed != nil {
+	if scan(false); failed != nil {
 		return nil, failed
 	}
 	if marked != "" {

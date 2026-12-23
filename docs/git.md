@@ -72,9 +72,15 @@ if it still stands somewhere.
   50 commits one or two seconds of a processor more than without (3.3 instead of
   2.2, and 2.9 instead of 1.0 where large files changed in a line or two). A long
   output takes less than it did, 1,000 commits 41 seconds instead of 146, for it
-  is no longer read in one piece. Of one command at most 1 GiB is read like this,
-  and no version over 16 MiB. What is behind that is read by the lines of its hunk
-  alone: with the language, but without a name that stands above them.
+  is no longer read in one piece.
+- **What can't be read like this isn't shown.** The sandbox chooses what else a
+  command prints, so nothing may be read with less care because there is much of
+  it. Git and the reading have a minute and a half together. Files are read in
+  the order in which git prints them, and those that come later than that are
+  left out. A line in their place says so, and to ask for fewer files or
+  commits. It takes megabytes of patches: `log -p` over all of a long history. A
+  version over 16 MiB is left out too, and one that git doesn't have (a file on
+  your disk that changed just then).
 
 ## Remotes
 
@@ -109,9 +115,10 @@ makes the connection.
   The same holds for the stand-in of an IP address, a host name or a JWT.
   A file that git takes for a binary one is read as well, whether by its bytes
   or because a `.gitattributes` calls it so, and so is a text in UTF-16 or
-  UTF-32. The lines are read by the language of their file, and without what
-  stands above them. A tag on a file or a directory instead of a commit is
-  refused, since no commit shows what it adds.
+  UTF-32. The lines are read by the language of their file, and with the lines
+  around them that the remote has long since: the name of a value can stand on one
+  of these. A tag on a file or a directory instead of a commit is refused, since no
+  commit shows what it adds.
 - **A pull** writes the working tree on the real side; what it brought
   reaches the sandbox redacted. A merge names the remote in its message as
   your own git does (`Merge branch 'main' of github.com:you/app`), without
@@ -235,7 +242,9 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   the sandbox: the shim has no endpoint, and the sandbox's own git finds no
   repository.
 - **No formats that pad or truncate** (`%<`, `%>` in `--format`), wrap lines
-  (`%w(…)`) or make a file's name of a subject (`%f`, `:sanitize`): a value is
+  (`%w(…)`), make a file's name of a subject (`%f`, `:sanitize`) or print the
+  value of a trailer without its key (`valueonly`, or a `key_value_separator`
+  other than `:` and `=`; keys like `Reviewed-by` can go without): a value is
   not recognized in what is left of it. And no revisions looked up by message
   text (`:/text`, `rev^{/text}`).
 - **What stands around a text says nothing about it**, since the sandbox
@@ -281,6 +290,7 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
 - **The proxy's git can be older than the host's** (alpine 3.22's in the
   proxy image): a repository that uses a newer format extension is refused.
 - Output over 16 MiB and binary output are refused. A command has two minutes.
+  Git is stopped then, and what it has printed until then isn't shown.
 
 A refused command exits with 128 and says why; the proxy logs it as
 `git refused` with the subcommand's name.

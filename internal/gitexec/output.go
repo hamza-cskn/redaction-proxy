@@ -32,6 +32,10 @@ var (
 	around = regexp.MustCompile(`\b((?:key_value_)?separator|prefix|suffix|pointer|tag)=([^,)]*)`)
 	// Those that change the characters of what they print.
 	rewriting = regexp.MustCompile(`^%[-+ ]?[wf]|:sanitize\b`)
+	// What can stand between a trailer's key and its value, and the keys whose
+	// values are no secret: people, and what a commit belongs to.
+	keyValue = regexp.MustCompile(`^(?: |%x20)*(?:[:=]|%x3[ADad])(?: |%x20)*$`)
+	openKey  = regexp.MustCompile(`(?i)^(?:[a-z]+(?:-[a-z]+)*-by|change-id|fixes|closes|refs|cc|link|issue|bug):?$`)
 )
 
 // eachFormat puts what f returns for a format in its place among the
@@ -61,15 +65,40 @@ func options(args []string) []string {
 }
 
 // plainFormat refuses a format that wraps lines or makes a file's name of a
-// subject: a value is not recognized in what is left of it.
+// subject, or that leaves out what a value is called: a value is not recognized in
+// what is left of it.
 func plainFormat(args []string) (err error) {
 	eachFormat(args, func(format string, placeholder, _ *regexp.Regexp) string {
-		if slices.ContainsFunc(placeholder.FindAllString(format, -1), rewriting.MatchString) {
-			err = fmt.Errorf("argument %q: formats that wrap lines or write a file name are not available in this sandbox", format)
+		for _, ph := range placeholder.FindAllString(format, -1) {
+			if rewriting.MatchString(ph) {
+				err = fmt.Errorf("argument %q: formats that wrap lines or write a file name are not available in this sandbox", format)
+			} else if nameless(ph) {
+				err = fmt.Errorf("argument %q: in this sandbox a trailer is printed with its key, and with : or = between the two; only those like key=Reviewed-by can go without", format)
+			}
 		}
 		return format
 	})
 	return err
+}
+
+// nameless reports whether ph prints the values of trailers, and not that they are
+// theirs.
+func nameless(ph string) bool {
+	_, opts, _ := strings.Cut(ph, "trailers:")
+	keys, open, apart := 0, 0, false
+	for _, opt := range strings.Split(strings.TrimSuffix(opts, ")"), ",") {
+		switch name, v, _ := strings.Cut(opt, "="); name {
+		case "key":
+			if keys++; openKey.MatchString(v) {
+				open++
+			}
+		case "valueonly":
+			apart = true
+		case "key_value_separator":
+			apart = apart || !keyValue.MatchString(v)
+		}
+	}
+	return apart && (keys == 0 || open < keys)
 }
 
 // output is how to run a command, and to read what git prints.

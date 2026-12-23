@@ -48,11 +48,11 @@ func TestLinesOfAVersion(t *testing.T) {
 					if utf8.Valid(b) && !utf8.Valid(line[:i]) {
 						continue
 					}
-					if end, ok := v.Begins(n, line[:i]); !ok || v.Text[s:end] != v.enc.text(line[:i]) {
-						t.Errorf("%s: %q ends at %q", name, line[:i], v.Text[s:end])
+					if from, end, ok := v.Begins(n, line[:i]); !ok || from != s || v.Text[s:end] != v.enc.text(line[:i]) {
+						t.Errorf("%s: %q is at %q", name, line[:i], v.Text[from:end])
 					}
 				}
-				if _, ok := v.Begins(n, append(bytes.Clone(line), 'x')); ok || v.Text[s:e] != v.enc.text(line) {
+				if _, _, ok := v.Begins(n, append(bytes.Clone(line), 'x')); ok || v.Text[s:e] != v.enc.text(line) {
 					t.Errorf("%s: line %d is %q in the text, %q in the file", name, n, v.Text[s:e], line)
 				}
 			}

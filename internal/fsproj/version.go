@@ -80,16 +80,21 @@ func (v *Version) Line(n int) (raw []byte, start, end int) {
 	return raw, start, end
 }
 
-// Begins reports whether the line n begins with raw, and where that ends in Text.
-func (v *Version) Begins(n int, raw []byte) (end int, ok bool) {
+// Begins reports whether the line n begins with raw, or does behind blanks, and
+// where that is in Text.
+func (v *Version) Begins(n int, raw []byte) (start, end int, ok bool) {
 	line, start, end := v.Line(n)
-	if !bytes.HasPrefix(line, raw) {
-		return 0, false
-	}
 	w := v.enc.width()
+	if !bytes.HasPrefix(line, raw) {
+		blanks := len(line) - len(bytes.TrimLeft(line, " \t"))
+		if w > 1 || !bytes.HasPrefix(line[blanks:], raw) {
+			return 0, 0, false
+		}
+		start += blanks
+	}
 	from := min((w-v.lines[n]%w)%w, len(raw)) // behind what is left of the line break above
 	size := len(raw) - from
-	return min(start+len(v.enc.text(raw[from:from+size-size%w])), end), true
+	return start, min(start+len(v.enc.text(raw[from:from+size-size%w])), end), true
 }
 
 // InTheOpen reports whether text, lines of v with what is hidden in them, shows

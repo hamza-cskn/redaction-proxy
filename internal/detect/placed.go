@@ -183,16 +183,24 @@ func namedByFile(name, text string) (key, value string, t marker.Type) {
 	return key, value, t
 }
 
-// soleLine is what namedByFile finds in the lines that somebody adds to the file
-// name. One line can be all that is new in a long file (@endcomponent, in
+// soleLine is what namedByFile finds in the parts of text that somebody adds to the
+// file name. One line can be all that is new in a long file (@endcomponent, in
 // password-reset.blade.php). Only a name with no ending, or with .txt, says that
 // there is no other.
-func soleLine(name, text string) []Finding {
-	key, value, t := namedByFile(name, text)
-	if ext := path.Ext(bareName(name)); key == "" || ext != "" && ext != ".txt" {
+func soleLine(name, text string, added [][2]int) []Finding {
+	if ext := path.Ext(bareName(name)); len(added) == 0 || ext != "" && ext != ".txt" {
 		return nil
 	}
-	s := strings.Index(text, value)
+	var lines strings.Builder
+	for _, a := range added {
+		lines.WriteString(text[a[0]:a[1]])
+	}
+	key, value, t := namedByFile(name, lines.String())
+	if key == "" {
+		return nil
+	}
+	s := added[0][0]
+	s += strings.Index(text[s:], value)
 	return []Finding{{Start: s, End: s + len(value), Type: t, Rule: "key-context", prio: 60}}
 }
 

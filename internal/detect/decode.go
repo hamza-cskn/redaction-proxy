@@ -45,7 +45,7 @@ var (
 )
 
 func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]Finding, []foldBlock) {
-	budget, lone := maxDecodedBytes, maxDecodedBytes/4
+	budget := maxDecodedBytes
 	var out []Finding
 	try := func(s, end int, dec []byte) {
 		if len(dec) < 8 || !printable(dec) {
@@ -89,10 +89,9 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 	for _, bl := range foldedBlocks(text) {
 		h := bl.read(text, own)
 		switch {
-		case bl.lone && (bl.rows || bl.n > lone):
-			continue // a value without the word below it, or one line too many
-		case bl.lone:
-			lone -= bl.n
+		case bl.lone && bl.rows:
+			continue // a value without the word below it
+		case bl.lone: // not from the budget: what is behind it would be let by
 		case bl.rows:
 			blocks = append(blocks, bl)
 			continue

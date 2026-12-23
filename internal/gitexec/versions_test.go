@@ -498,38 +498,33 @@ func TestBlameOfAnOddName(t *testing.T) {
 	}
 }
 
-// There can be more versions than are read for one command, and what git compares
-// isn't always what it has or what is on the disk (ident, autocrlf). Then the
-// lines of a hunk are a text of their own, in the file's language: that finds
-// what a form in one of them says, and not a name above them.
-func TestLinesWithoutTheirVersion(t *testing.T) {
-	value, below := testkit.Entropy(20, 9360), testkit.Entropy(20, 9361)
-	code := func(n int) string {
-		return fmt.Sprintf("const password: string = \"%s\"; // number %d\nconnect({\n  password:\n    \"%s\",\n});\n", value, n, below)
-	}
-	p := newProjected(t, map[string]string{"mail.ts": code(1)}, func(p *projected) {
-		p.write(p.real, "mail.ts", strings.Replace(code(2), below, "none", 1))
-		p.host("commit", "-aqm", "other")
-		p.host("rm", "-q", "mail.ts")
-		p.host("commit", "-qm", "gone")
-	})
-	for _, limit := range []int64{maxBlobs, -1} {
-		p = p.first()
-		args := []string{"show", "-U0", "HEAD~1"}
-		g := &gitLines{s: p.s, ctx: t.Context(), dir: p.real, root: p.real, repo: ".", out: []byte(p.host(args...)), byID: map[string]*version{}, limit: limit}
-		g.patches(Request{Args: args}, output{})
-		if err := g.read(); err != nil {
-			t.Fatal(err)
-		}
-		out, _, why := g.print()
-		if testkit.AssertNoLeak(t, string(out), "git show", value); why != nil || !strings.Contains(string(out), "; // number 2\n") {
-			t.Errorf("git show: %v: %s", why, out)
-		}
-		name := "git show, a name above the hunk"
-		if limit < 0 {
-			testkit.Check(t, testkit.Leak, !strings.Contains(string(out), below), "%s: %s", name, out)
-		} else {
-			testkit.AssertNoLeak(t, string(out), name, below)
+// Git compares a file on the disk without the line breaks that the user's git writes
+// there, and with the hash that it writes: the lines are found in the file all the
+// same.
+func TestFileOnTheDiskAsTheUsersGitWritesIt(t *testing.T) {
+	for i, c := range []struct{ config, attributes, line string }{
+		{"core.autocrlf=true", "", "1,\r\n"}, {"core.autocrlf=input", "", "1,\n"}, {"core.eol=crlf", "*.js text=auto\n", "1,\r\n"},
+		{"core.eol=lf", "*.js text eol=crlf\n", "1,\r\n"}, {"core.eol=lf", "*.js ident\n", "$Id: "},
+	} {
+		value := testkit.Entropy(20, 9360+uint64(i))
+		code := fmt.Sprintf("connect({\n  // $Id$\n  password:\n    \"%s\",\n  port: 1,\n});\n", value)
+		p := newProjected(t, map[string]string{"mail.js": code, ".gitattributes": c.attributes}, func(p *projected) {
+			key, to, _ := strings.Cut(c.config, "=")
+			p.host("config", key, to)
+			os.Remove(filepath.Join(p.real, "mail.js"))
+			p.host("checkout", "--", "mail.js")
+			had := p.read(p.real, "mail.js")
+			if !strings.Contains(had, c.line) {
+				t.Fatalf("%s %s: git wrote %q", c.config, c.attributes, had)
+			}
+			p.write(p.real, "mail.js", strings.Replace(had, "port: 1", "port: 2", 1))
+		})
+		for _, args := range []string{"diff", "diff -U0", "blame mail.js", "diff HEAD"} {
+			out := p.git(strings.Fields(args)...).Stdout
+			testkit.AssertNoLeak(t, out, c.config+" "+c.attributes+args, value)
+			if strings.Contains(out, "not shown") || !strings.Contains(out, "port: 2,") {
+				t.Errorf("%s %s git %s: %s", c.config, c.attributes, args, out)
+			}
 		}
 	}
 }

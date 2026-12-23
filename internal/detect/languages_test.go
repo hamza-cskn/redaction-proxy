@@ -357,7 +357,7 @@ func TestPasswordLikeANameInSettings(t *testing.T) {
 				t.Errorf("%s: %q is shown as %q", file, v, got)
 			}
 			// A push that adds the line asks for it.
-			if fs := e.ScanFile(file, strings.ReplaceAll(text, "V", v), ProfileDefault); len(fs) != 1 || fs[0].Value != v {
+			if fs := allOf(e, file, strings.ReplaceAll(text, "V", v)); len(fs) != 1 || fs[0].Value != v {
 				t.Errorf("%s: of %q is found %v", file, v, fs)
 			}
 		}
@@ -372,7 +372,7 @@ func TestPasswordLikeANameInSettings(t *testing.T) {
 		// A key's name before the name of a file (n8n-io/n8n).
 		"promotionApplyCheck.generated.yml": "credential: promotionMissingCredentialBinding.generated.yml\n",
 	} {
-		if got, fs := shownFile(t, file, text), e.ScanFile(file, text, ProfileDefault); got != text || len(fs) > 0 {
+		if got, fs := shownFile(t, file, text), allOf(e, file, text); got != text || len(fs) > 0 {
 			t.Errorf("%s: %q is shown as %q, and found is %v", file, text, got, fs)
 		}
 	}
@@ -406,7 +406,7 @@ func TestCodeBehindANameInOtherLanguages(t *testing.T) {
 	// Lines of a file that is only looked at (ScanFile), in a form that says something in code alone.
 	value := testkit.Entropy(20, 9790)
 	text := "    posta.setParola(\"" + value + "\");\n"
-	fs := e.ScanFile("Posta.java", text, ProfileDefault)
+	fs := allOf(e, "Posta.java", text)
 	if len(e.Scan(text, ProfileDefault)) > 0 || !slices.ContainsFunc(fs, func(f Finding) bool { return f.Value == value }) {
 		t.Errorf("%s: found is %v", text, fs)
 	}

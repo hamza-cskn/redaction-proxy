@@ -342,6 +342,16 @@ func TestLastPieceReadsAsAWord(t *testing.T) {
 	testkit.Check(t, testkit.Leak, got == "#\n", "the end of a token is left: %q", got)
 }
 
+// That goes for every line above a word, however many there are.
+func TestLastPieceBehindManyLines(t *testing.T) {
+	acc := iban("TR", "0006100519786457841326")
+	line := "c29tZXRoaW5n\nend\n\n"
+	many := strings.Repeat(line, maxDecodedBytes/len(line))
+	if got, _ := rowsScan(t, many+acc[:20]+"\n"+acc[20:]+"\n", ProfileDefault); got != many+"#\n" {
+		t.Errorf("%q behind %d bytes", strings.TrimPrefix(got, many), len(many))
+	}
+}
+
 // A line above a value or between two that can be a secret is no name: it stays
 // hidden with the value, as a line that nobody knows does. Letters that read as
 // no text and a passphrase stay hidden below one too.

@@ -1,16 +1,12 @@
 package gitexec
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"redactproxy/internal/fsproj"
@@ -31,6 +27,7 @@ var writing = []string{"switch", "checkout", "reset", "restore", "stash", "merge
 func (s *Server) whileGit(ctx context.Context, dir string, req Request, run func() error) (err error) {
 	f := s.sourcesOf(ctx, dir, req)
 	ctx = context.WithoutCancel(ctx) // what git wrote until then is in the real files
+	blobs := s.blobsOf(ctx, dir)
 	serr := s.cfg.WhileGit(ctx, func() fsproj.GitsWork {
 		err = run()
 		if f == nil {
@@ -38,7 +35,10 @@ func (s *Server) whileGit(ctx context.Context, dir string, req Request, run func
 		}
 		f.after(ctx)
 		return fsproj.GitsWork{Repo: f.repo, From: f.taken(ctx), Made: f.made(ctx), Labels: f.labels(ctx),
-			Read: func(hashes []string) (map[string]string, error) { return f.texts(ctx, hashes) }}
+			Read: func(hash string) (string, bool) {
+				b, why := blobs.get(hash)
+				return string(b), why == ""
+			}, End: blobs.end}
 	})
 	if serr != nil {
 		s.cfg.Log.Error("the workspace was not synced after git", "err", serr)
@@ -60,10 +60,6 @@ type sources struct {
 	names                 []string // of the sides, as the command has them
 	pull, index           bool     // its other side is known afterwards; it writes the index by itself
 }
-
-// maxPicks bounds the commits whose versions are looked at. The lines of the
-// others are read as those that no version has.
-const maxPicks = "2000"
 
 // sourcesOf returns what a command takes lines from, nil for one that brings
 // whole versions only. It is asked before the command runs: afterwards HEAD~1
@@ -166,7 +162,7 @@ func (f *sources) git(ctx context.Context, stdin string, args ...string) ([]byte
 
 // commits is what rev-list says of args: nothing if one is no revision.
 func (f *sources) commits(ctx context.Context, args ...string) []string {
-	out, _ := f.git(ctx, "", slices.Concat([]string{"rev-list", "--max-count=" + maxPicks}, args, []string{"--"})...)
+	out, _ := f.git(ctx, "", slices.Concat([]string{"rev-list"}, args, []string{"--"})...)
 	return strings.Fields(string(out))
 }
 
@@ -282,7 +278,7 @@ func (f *sources) made(ctx context.Context) versions {
 	for _, id := range f.sides {
 		old += "^" + id + "\n" // a pull brought it
 	}
-	out, _ := f.git(ctx, old, "rev-list", "--stdin", "--max-count="+maxPicks, "HEAD")
+	out, _ := f.git(ctx, old, "rev-list", "--stdin", "HEAD")
 	f.changed(made, false, f.changes(ctx, strings.Fields(string(out))))
 	if f.index {
 		out, _ := f.git(ctx, "", slices.Concat([]string{"diff", "--cached"}, raw, []string{"HEAD", "--"})...)
@@ -308,39 +304,3 @@ func (f *sources) labels(ctx context.Context) []string {
 
 // maxVersion is how large a version is read: no larger file is projected.
 const maxVersion = 16 << 20
-
-// texts returns the content of blobs by their hash.
-func (f *sources) texts(ctx context.Context, hashes []string) (map[string]string, error) {
-	texts := map[string]string{}
-	if len(hashes) == 0 {
-		return texts, nil
-	}
-	cmd := f.s.command(ctx, f.root, []string{"cat-file", "--batch"})
-	cmd.Stdin = strings.NewReader(strings.Join(hashes, "\n") + "\n")
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	for r := bufio.NewReader(out); ; {
-		head, err := r.ReadString('\n') // <hash> blob <size>, or <hash> missing
-		if err != nil {
-			break
-		}
-		h := strings.Fields(head)
-		if len(h) != 3 {
-			continue
-		}
-		size, _ := strconv.ParseInt(h[2], 10, 64)
-		var b bytes.Buffer
-		if size > maxVersion {
-			io.CopyN(io.Discard, r, size)
-		} else if _, err := io.CopyN(&b, r, size); err == nil {
-			texts[h[0]] = b.String()
-		}
-		r.Discard(1) // a line break
-	}
-	return texts, cmd.Wait()
-}

@@ -12,9 +12,13 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
+	"unicode"
 
 	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
+	"redactproxy/internal/store"
 )
 
 // Git changes the user's files for the sandbox. It brings other versions of
@@ -29,6 +33,8 @@ import (
 //   - In a line that none of them has every known value is hidden, a plain word
 //     too, which elsewhere is only where a rule finds it. Git changes a line's
 //     $Id$, and puts in how somebody solved the same conflict before (rerere).
+//     But if one of them can't be read, or not in time, it can be that one's
+//     line, with a value that nobody knows: then all of the line is one.
 //
 // A whole version that git brings, and whose lines the sandbox hasn't seen, is
 // taken for what it is: the user's file. Those that git made for the sandbox
@@ -51,9 +57,16 @@ type GitsWork struct {
 	// Labels are what it writes itself behind the marks of a conflict: a
 	// branch's name, a commit's subject.
 	Labels []string
-	// Read returns the content of versions, by their hash.
-	Read func(hashes []string) (map[string]string, error)
+	// Read returns the content of a version by its hash, and false if it can't be
+	// read. End is called when no other is asked for now.
+	Read func(hash string) (text string, ok bool)
+	End  func()
 }
+
+// forVersions is how long the versions are searched that git took lines from: a
+// command can take them from thousands. Those that it made are read whatever it
+// takes, as git shows them later on.
+const forVersions = 2 * time.Minute
 
 // gitsWork is one whose files aren't projected yet.
 type gitsWork struct {
@@ -150,11 +163,12 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 	if w.From == nil {
 		return // whole versions only
 	}
+	defer w.End()
 	type file struct {
 		name, text string
 		enc        encoding
 	}
-	var joined, made []file
+	var joined []file
 	was := slices.Clone(gone)
 	for f, hs := range w.Made {
 		w.Made[f] = slices.DeleteFunc(slices.Clone(hs), func(h string) bool { return slices.Contains(w.From[f], h) })
@@ -184,83 +198,109 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 			}
 		}
 	}
-	p.versions(w.Made, func(string) bool { return true }, func(f, text string, enc encoding) { made = append(made, file{f, text, enc}) })
-	all := slices.Concat(joined, made)
-	if len(all) == 0 {
-		return
-	}
 	names := map[string]bool{}
-	for _, f := range all {
-		names[f.name] = true
-		eachLine(f.text, nil, func(l string, _ int, _ []value) {
+	asks := func(f, text string, _ encoding) error {
+		names[f] = true
+		eachLine(text, nil, func(l string, _ int, _ []value) {
 			if _, seen := p.lines[l]; !seen && !w.label(l, set) {
-				w.lines[l] = nil
+				w.lines[strings.Clone(l)] = nil
 			}
 		})
+		return nil
+	}
+	for _, f := range joined {
+		asks(f.name, f.text, f.enc)
+	}
+	every := func(string) bool { return true }
+	if p.versions(w.Made, every, asks); len(names) == 0 {
+		return
 	}
 	for _, e := range was {
 		w.lines.note(string(e.r0), e.vals)
 	}
 	// Most lines are of a version with the file's own name. Those of a file
 	// that got another one are in the others.
+	all, until := true, time.Now().Add(p.forVersions)
 	for _, own := range []bool{true, false} {
 		if !w.lines.unknown() {
 			break
 		}
-		p.versions(w.From, func(f string) bool { return names[f] == own }, func(f, text string, _ encoding) {
-			if w.lines.about(text) {
-				if res, err := p.cfg.Engine.RedactFile(f, text, p.profile(f), p.origin(f)); err == nil {
-					w.lines.note(text, p.valuesIn(standin.FindAll(p.cfg.Store, res.Text), res.Spans))
-				}
+		read := p.versions(w.From, func(f string) bool { return names[f] == own }, func(f, text string, _ encoding) error {
+			if !w.lines.about(text) {
+				return nil
+			} else if time.Now().After(until) {
+				return context.DeadlineExceeded
 			}
+			res, err := p.cfg.Engine.RedactFile(f, text, p.profile(f), p.origin(f))
+			if err == nil {
+				w.lines.note(text, p.valuesIn(standin.FindAll(p.cfg.Store, res.Text), res.Spans))
+			}
+			return err
 		})
+		all = all && read
 	}
 	known := p.cfg.Engine.MatchingAll()
 	for l, vals := range w.lines {
-		if vals == nil {
+		switch {
+		case vals != nil:
+		case !all:
+			w.lines[l] = p.lineAsValue(l)
+		default:
 			for _, h := range known.KnownHits(l) {
 				w.lines[l] = append(w.lines[l], value{s: h.Start, e: h.End, id: h.ID})
 			}
 		}
 	}
-	for _, f := range made {
+	p.versions(w.Made, every, func(f, text string, enc encoding) error {
 		if err := alone(func() error {
-			m := &merged{real: f.text, enc: f.enc, vals: p.staysHidden(f.text, true)}
-			if _, err := p.stayHidden(f.name, &merged{}, m); err != nil {
+			m := &merged{real: text, enc: enc, vals: p.staysHidden(text, true)}
+			if _, err := p.stayHidden(f, &merged{}, m); err != nil {
 				return err
 			}
-			if err := p.noteMoved(f.name, &merged{}, m, nil); err != nil {
+			if err := p.noteMoved(f, &merged{}, m, nil); err != nil {
 				return err
 			}
 			return p.cfg.Store.Flush()
 		}); err != nil {
-			p.cfg.Log.Error("a version that git made was not looked at", "path", p.shown(f.name), "err", err)
+			p.cfg.Log.Error("a version that git made was not looked at", "path", p.shown(f), "err", err)
 		}
+		return nil
+	})
+}
+
+// lineAsValue is all of a line as one value, which is hidden in its place alone. One
+// of nothing but signs has none.
+func (p *Projector) lineAsValue(l string) []value {
+	if strings.IndexFunc(l, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) < 0 {
+		return nil
 	}
+	s, e := len(l)-len(strings.TrimLeft(l, " \t")), len(strings.TrimRight(l, " \t"))
+	mk, err := p.cfg.Store.Register(l[s:e], marker.Token, store.Origin{Source: store.SourceFile, Rule: "git", Unmatched: true})
+	if err != nil {
+		p.cfg.Log.Error("a line of a version that can't be read is not hidden", "err", err)
+		return nil
+	}
+	return []value{{s: s, e: e, id: marker.FindAll(mk)[0].ID}}
 }
 
 // versions calls f with the texts of versions, those of the files with one of
-// the names. What can't be read is as if nobody had it.
-func (p *Projector) versions(versions map[string][]string, names func(name string) bool, f func(name, text string, enc encoding)) {
-	var hashes []string
-	for _, name := range sortedKeys(versions) {
-		if names(name) {
-			hashes = append(hashes, versions[name]...)
-		}
-	}
-	texts, err := p.byGit.Read(hashes)
-	if err != nil {
-		p.cfg.Log.Error("the versions that git put together were not read", "err", err)
-	}
+// the names. It reports whether all of them could be read, by f too.
+func (p *Projector) versions(versions map[string][]string, names func(name string) bool, f func(name, text string, enc encoding) error) bool {
+	all := true
 	for _, name := range sortedKeys(versions) {
 		for _, h := range versions[name] {
-			if b, ok := texts[h]; ok && names(name) {
-				if text, enc, ok := readText([]byte(b)); ok {
-					f(name, text, enc)
-				}
+			if !names(name) {
+				break
+			}
+			b, ok := p.byGit.Read(h)
+			if !ok {
+				all = false
+			} else if text, enc, ok := readText([]byte(b)); ok && f(name, text, enc) != nil {
+				all = false
 			}
 		}
 	}
+	return all
 }
 
 // conflict starts the line above the first side of a conflict, and its end the

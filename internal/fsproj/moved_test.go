@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
@@ -750,6 +751,33 @@ func TestShortValueBehindCuts(t *testing.T) {
 	}
 }
 
+// Git takes a line from a version that can't be read, or for which no time is left:
+// what is in it nobody knows, and all of it is hidden.
+func TestLineOfAVersionThatIsNotRead(t *testing.T) {
+	const line = "  the shop is open"
+	for name, c := range map[string]struct {
+		ok   bool
+		left time.Duration
+		sees string
+	}{
+		"in time":      {true, time.Minute, line + "\n"},
+		"late":         {true, 0, "  __redacted_token_"},
+		"git has none": {false, time.Minute, "  __redacted_token_"},
+	} {
+		r := newRig(t, false, map[string]string{"a.txt": "one\n"})
+		r.p.forVersions = c.left
+		if err := r.p.WhileGit(context.Background(), func() GitsWork {
+			r.writeReal("a.txt", "one\n"+line+"\n---\n")
+			return GitsWork{From: map[string][]string{"a.txt": {"1"}}, Read: func(string) (string, bool) { return "two\n" + line + "\n", c.ok }, End: func() {}}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if sees := r.readProj("a.txt"); !strings.HasPrefix(sees, "one\n"+c.sees) || !strings.HasSuffix(sees, "\n---\n") || strings.Contains(sees, "shop") != strings.Contains(c.sees, "shop") {
+			t.Errorf("%s: the sandbox sees %q", name, sees)
+		}
+	}
+}
+
 // The sandbox writes the files, and a sync holds the lock of files and git. So
 // its time grows with the size of what was written, not with the square: many
 // values in one line, one value many times, lines that git joined.
@@ -839,7 +867,7 @@ func TestGuardTakesLinearTime(t *testing.T) {
 				i++
 				err := r.p.WhileGit(context.Background(), func() GitsWork {
 					r.writeReal("run.go", strings.Repeat(fmt.Sprintf("it is sunshine %d\n", i), n)+strings.Repeat("sunshine ", n)+"\n")
-					return GitsWork{From: map[string][]string{}, Read: func([]string) (map[string]string, error) { return nil, nil }}
+					return GitsWork{From: map[string][]string{}, Read: func(string) (string, bool) { return "", false }, End: func() {}}
 				})
 				if err != nil || strings.Contains(r.readProj("run.go"), "sunshine") {
 					t.Fatal("not hidden", err)

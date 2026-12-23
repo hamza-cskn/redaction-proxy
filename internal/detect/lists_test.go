@@ -293,7 +293,7 @@ func TestTimeOfALineOfANotebook(t *testing.T) {
 		for range 5 {
 			e, _ := newEngine(t, Config{})
 			start := testkit.Spent()
-			if _, err := e.RedactShown("a.ipynb", text, shown, Nearby, ProfileDefault, fromFile); err != nil {
+			if _, err := e.RedactShown("a.ipynb", text, shown, ProfileDefault, fromFile); err != nil {
 				t.Fatal(err)
 			}
 			best = min(best, testkit.Spent()-start)

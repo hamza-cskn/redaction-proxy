@@ -342,6 +342,7 @@ func TestFormatsPrintWhatGitPrints(t *testing.T) {
 		{"log", "--graph", "--format=%h %s%n%b"}, {"log", "-p", "--format=%s"}, {"show", "-s", "--format=%B"}, {"log", "--date=format:%Y-%m %H", "--format=%ad %s"},
 		{"log", "--date=format:%Y"}, {"log", "--date=format-local:%Y"}, {"log", "--date=short", "--format=%cd"},
 		{"log", "--format=%(trailers:key=Reviewed-by,valueonly,separator=%x2C )|%(trailers:key_value_separator=%x3D,unfold)|%(trailers)"},
+		{"log", "--format=%(trailers:key=reviewed-by:,key=Change-Id,key_value_separator=%x20)|%(trailers:key_value_separator= : )"},
 		{"log", "--format=%(decorate:prefix=<,suffix=>,separator= + ,tag=t:)"},
 		{"branch", "--format=%(if)%(HEAD)%(then)* %(else)  %(end)%(align:20,right)%(refname:short)%(end)|%(objectname:short)%0a%%"},
 		{"branch", "--format", "%(refname) %(contents:subject)"}, {"branch", "--format=%(if:equals=main)%(refname:short)%(then)here%(else)%(refname:lstrip=1)%(end)", "-a"},
@@ -354,7 +355,9 @@ func TestFormatsPrintWhatGitPrints(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"log", "--format=%f"}, {"log", "--format=%+f"}, {"log", "--pretty=format:%h %w(10,2)%s"}, {"branch", "--format=%(contents:subject:sanitize)"},
-		{"branch", "--format", "%(subject:sanitize)"}} {
+		{"branch", "--format", "%(subject:sanitize)"}, {"log", "--format=%(trailers:key=DB-Password,valueonly)"}, {"log", "--format=%h %(trailers:valueonly=yes,key=Cc,key=DB-Password)"},
+		{"branch", "--format=%(contents:trailers:valueonly)"}, {"log", "--format=%(trailers:valueonly,separator=key=Cc)"}, {"log", "--format=%(trailers:key_value_separator=%x20)"},
+		{"branch", "--format=%(trailers:key_value_separator=%x0Aversion:)"}, {"branch", "--format=%(*trailers:key_value_separator)"}} {
 		if r := p.s.git(t, p.proj, args...); r.Code != refused {
 			t.Errorf("git %v: %+v", args, r)
 		}
