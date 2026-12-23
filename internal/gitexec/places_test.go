@@ -356,3 +356,50 @@ func TestPushOfAMovedWord(t *testing.T) {
 		}
 	}
 }
+
+// Git puts the line of a password back into a file that has another name by now,
+// or gives the file that name. No rule finds it there, so from then on only the
+// store knows it, and it has to know that for a reset (store.Carry), as with what
+// the sandbox writes itself.
+func TestGitMovesAValueForAReset(t *testing.T) {
+	random := testkit.Entropy(24, 81)
+	const config = "name: shop\nport: 8080\nlevel: info\npassword: V\nhost: localhost\npath: /srv\nworkers: 4\n"
+	for _, c := range []struct {
+		name    string
+		reverts []string
+		last    bool // the file has it at the end
+	}{
+		{"it is in the file", []string{"HEAD~1"}, true},
+		{"it is in a commit on the way", []string{"HEAD~1", "HEAD~2"}, false},
+	} {
+		p := newProjected(t, map[string]string{"config.yml": strings.Replace(config, "V", random, 1)}, func(p *projected) {
+			p.write(p.real, "config.yml", strings.Replace(config, "password: V\n", "", 1))
+			p.host("commit", "-qam", "out")
+			p.write(p.real, "config.yml", strings.Replace(config, "V", random, 1))
+			p.host("commit", "-qam", "in again")
+		})
+		p.write(p.proj, "config.yml", strings.Replace(p.read(p.proj, "config.yml"), "password: "+p.seen(random, p.read(p.proj, "config.yml"))+"\n", "", 1))
+		p.git("commit", "-am", "out")
+		p.git("mv", "config.yml", "config.go")
+		p.git("commit", "-m", "renamed")
+		if n := p.st.Carried(); n != 0 {
+			t.Errorf("%s: %d values are the store's alone before git moved any", c.name, n)
+		}
+		p.git(append([]string{"revert", "--no-edit"}, c.reverts...)...)
+		if got := p.read(p.real, "config.go"); strings.Contains(got, random) != c.last {
+			t.Fatalf("%s: the user's file is %q", c.name, got)
+		}
+		if n := p.st.Carried(); n != 1 {
+			t.Errorf("%s: a reset would keep %d values", c.name, n)
+		}
+	}
+	p := newProjected(t, map[string]string{"config.yml": strings.Replace(config, "V", random, 1)}, nil)
+	p.git("mv", "config.yml", "conf.yml")
+	if n := p.st.Carried(); n != 0 {
+		t.Errorf("a name under which rules find it: a reset would keep %d values", n)
+	}
+	p.git("mv", "conf.yml", "config.go")
+	if n := p.st.Carried(); n != 1 {
+		t.Errorf("another name: a reset would keep %d values", n)
+	}
+}

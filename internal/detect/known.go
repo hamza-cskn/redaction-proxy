@@ -125,6 +125,9 @@ func (e *Engine) answered() *knownSet {
 // knownValues returns the matcher for the store's current contents,
 // bringing it up to date when the store version changed.
 func (e *Engine) knownValues() *knownSet {
+	if e.blind {
+		return noValues
+	}
 	if e.base != nil {
 		return e.answered()
 	}

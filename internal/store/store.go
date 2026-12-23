@@ -109,6 +109,9 @@ type Entry struct {
 	// Everywhere: matched in all text, whatever word it is, in the way
 	// given (MatchEverywhere).
 	Everywhere Matching `json:"everywhere,omitempty"`
+	// Moved: the sandbox put the value, by its marker, where no rule finds it
+	// (SetMoved). What is hidden in its place only has its places instead (Move).
+	Moved bool `json:"moved,omitempty"`
 	// Stale: other rules took the value for a secret, and the rules of today
 	// have not yet (SetRules). Its marker stands for it, and it is matched
 	// nowhere.

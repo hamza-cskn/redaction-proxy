@@ -50,13 +50,15 @@ func stopCmd(args []string) error {
 
 // resetCmd removes a sandbox's containers, volumes and state: to start it
 // over, or for a store key that is lost or changed. It asks where somebody
-// can answer.
+// can answer. What nobody else would know of the project's files stays, and it
+// says so, or that it is lost.
 func resetCmd(args []string) error {
 	fs := flag.NewFlagSet("reset", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	arg := fs.String("workspace", ".", "the project whose sandbox is removed")
 	state := fs.String("state-dir", "", "its state directory (default ~/.redactproxy/<project>)")
 	yes := fs.Bool("yes", false, "remove it without asking")
+	forget := fs.Bool("forget", false, "forget the values too that the agent put where no rule finds them")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -64,9 +66,14 @@ func resetCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	k, err := launch.WhatIsKept(ws, *state)
+	d := deps(launch.Exec, os.Stdout)
+	k, err := launch.WhatIsKept(ws, *state, d)
 	if err != nil {
 		return err
+	}
+	if k.Shut != nil && !*forget {
+		fmt.Fprintf(screen{os.Stdout}, "The store can't be opened: %v\nWhere the agent put a secret of yours in a place that no rule finds, only the store knows it, and the next sandbox will read it there. "+
+			"Look at what the agent changed (git diff), and declare such a value (launch -declared-file).\n", k.Shut)
 	}
 	if !*yes && terminal(os.Stdin) {
 		fmt.Fprintf(screen{os.Stdout}, "This removes the sandbox of %s: the agent's sessions, your approvals and settings, and the stand-ins for its secrets (%s).\n", ws, k.StateDir)
@@ -81,9 +88,13 @@ func resetCmd(args []string) error {
 			return errors.New("nothing was removed")
 		}
 	}
-	if err := launch.Reset(context.Background(), ws, *state, launch.Deps{Run: launch.Exec, Log: screen{os.Stdout}, Getenv: os.Getenv}); err != nil {
+	stay, err := launch.Reset(context.Background(), ws, *state, *forget, d)
+	if err != nil {
 		return err
 	}
 	fmt.Fprintf(screen{os.Stdout}, "Removed the sandbox of %s, with its sessions and settings.\n", ws)
+	if stay > 0 {
+		fmt.Fprintf(screen{os.Stdout}, "Values that the agent put where no rule finds them, and that stay hidden there: %d (redactproxy reset -forget: no longer).\n", stay)
+	}
 	return nil
 }

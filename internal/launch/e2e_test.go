@@ -480,7 +480,7 @@ func TestEndToEnd(t *testing.T) {
 	t.Cleanup(func() {
 		if os.Getenv("REDACTPROXY_E2E_KEEP") == "" {
 			id := strings.TrimSpace(readFile(filepath.Join(state, "container-id"))) // before Reset removes the state
-			Reset(context.Background(), ws, state, deps)
+			Reset(context.Background(), ws, state, true, deps)
 			if id != "" {
 				exec.Command("docker", "image", "rm", "-f", sandboxTag(id)).Run()
 			}

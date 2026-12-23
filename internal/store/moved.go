@@ -235,6 +235,93 @@ func (s *Store) unmove(id string) {
 	}
 }
 
+// SetMoved notes that the sandbox put the value with marker ID id, one that is
+// matched everywhere, by its marker where no rule finds it. When the line is gone
+// that a rule finds it in, nothing but this store knows it, so a reset takes it
+// over (Carry).
+func (s *Store) SetMoved(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e := s.byID[id]; e != nil && !e.Moved {
+		e.Moved, s.dirty = true, true
+	} else if i, ok := s.largeAt[largeKey{id: id}]; ok && !s.large[i].Moved {
+		s.large[i].Moved, s.dirty = true, true
+	}
+}
+
+// onlyHere reports whether nothing but this store says that e is a secret where
+// the sandbox put it, by its marker.
+func (s *Store) onlyHere(e *Entry) bool {
+	return e.Moved && !e.Stale || e.Everywhere != 0 || s.moved[e.ID] != nil
+}
+
+// Carried returns how many values Carry would take over from s.
+func (s *Store) Carried() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	n := 0
+	for _, e := range s.byID {
+		if s.onlyHere(e) {
+			n++
+		}
+	}
+	for _, l := range s.large {
+		if l.Moved && !l.Stale {
+			n++
+		}
+	}
+	return n
+}
+
+// Carry takes over from another store with the same key what nothing else knows:
+// the values that the sandbox put where no rule finds them, and those places. It
+// returns how many values these are.
+func (s *Store) Carry(from *Store) int {
+	from.mu.RLock()
+	defer from.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for id, e := range from.byID {
+		if !from.onlyHere(e) {
+			continue
+		}
+		c := *e
+		c.Containers, c.InSandbox, c.earlier = nil, false, true
+		s.byID[id] = &c
+		if places := from.moved[id]; places != nil {
+			if s.moved == nil {
+				s.moved = map[string]*moved{}
+			}
+			s.moved[id] = places
+		}
+		n++
+	}
+	for _, l := range from.large {
+		if l.Moved && !l.Stale {
+			l.InSandbox = false
+			s.addLarge(l)
+			n++
+		}
+	}
+	s.rules = from.rules                // others will ask about them (SetRules)
+	s.ran, s.gone = from.ran, from.gone // what a sandbox wrote is no word of the user's
+	s.version++
+	s.base, s.learned, s.dirty = s.version, nil, true
+	s.matchers++
+	return n
+}
+
+// Share says that this sandbox has the marker of the value with marker ID id
+// (InScope), as Register does of one that it finds.
+func (s *Store) Share(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e := s.byID[id]; e != nil && !slices.Contains(e.Containers, s.container) {
+		e.Containers, s.dirty = append(e.Containers, s.container), true
+	}
+}
+
 func (s *Store) loadMoved(values map[string]movedValue) error {
 	for id, v := range values {
 		if s.byID[id] == nil {

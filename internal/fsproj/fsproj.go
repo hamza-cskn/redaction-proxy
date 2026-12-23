@@ -1164,6 +1164,8 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 			return err
 		} else if !ok {
 			return p.refused(e, p1, pfi)
+		} else if err := p.noteMoved(e.real, e.merged(), &m, e.cuts); err != nil {
+			return err
 		}
 		if newer, err := p.newer(e); newer || err != nil { // that took a while too
 			return err

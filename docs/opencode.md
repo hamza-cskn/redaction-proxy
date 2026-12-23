@@ -191,6 +191,14 @@ terminal it doesn't), and the next launch sets aside whatever differs from your
 project. A launch that can't set a file aside ends, and names it: it would delete
 the only copy. `redactproxy reset` says what goes with it.
 
+One thing outlives a reset: the values that the agent put where no rule finds
+them, a password that went from `MYSQL_PASSWORD:` into the arguments of a command,
+say. They are in your files, and only the store knows them there. `reset` takes them
+over into a new one by itself and says how many there are; `-forget` drops them
+too. **Where the store can't be opened, they are lost with it, and the next sandbox
+reads them.** `reset` says so before it asks. Then look at what the agent changed
+(`git diff`) and declare such a value (`-declared-file`).
+
 ### With a Claude subscription (Pro, Max)
 
 OpenCode's **Claude Agent** provider runs Claude Code, which uses the
@@ -1147,6 +1155,9 @@ hidden from then on, in later sessions too:
   sandbox takes its line out again, as git can bring it back. `fp N` ends it.
 - **In what git prints of both.**
 
+Any other value is matched everywhere, so also where the sandbox put it. The store
+remembers that it did, for the day when the line that gave the value away is gone.
+
 Every other file stays as it is, and so do the names of files and directories.
 With `MYSQL_PASSWORD: admin` in `compose.yml` and its marker in a health check
 there, `from django.contrib import admin` is what it was. The console says where
@@ -1162,6 +1173,16 @@ these too.
 
 What you write is yours: a line that you take to another file and rewrite on
 both sides of the word is in clear there, as if you had written the word anew.
+
+**Only this project's store knows all that.** It holds in later sessions and after
+`redactproxy reset`, for this folder on this computer. Another clone, a second work
+tree, the project under another path and a colleague's computer begin with an empty
+store. There a value that the sandbox moved is in clear if no rule finds it in some
+other place, and a plain word also if one does. So are, after a reset, a password
+that the agent moved before the version that remembers it, and a copy of your own
+that was hidden only because of a line that the agent took out. A value that has to
+stay hidden everywhere belongs where the rules find it (`.env`) or into your
+declared ones.
 
 Where a value can't be hidden, the marker stays in your file, with a notice: for a
 value of one to three characters, which is matched nowhere, and for a number

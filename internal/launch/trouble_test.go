@@ -217,14 +217,14 @@ func TestStop(t *testing.T) {
 func TestWhatIsKept(t *testing.T) {
 	_, home := folders(t)
 	ws := home + "/work/proj"
-	if k, err := WhatIsKept(ws, ""); err != nil || k.There || k.StateDir != filepath.Join(home, statedir.Home, projectName(ws)) {
+	if k, err := WhatIsKept(ws, "", Deps{}); err != nil || k.There || k.StateDir != filepath.Join(home, statedir.Home, projectName(ws)) {
 		t.Errorf("nothing there: %+v, %v", k, err)
 	}
-	if k, err := WhatIsKept(ws, home+"/moved"); err != nil || !k.There || k.Files != 1 {
+	if k, err := WhatIsKept(ws, home+"/moved", Deps{}); err != nil || !k.There || k.Files != 1 {
 		t.Errorf("a state directory: %+v, %v", k, err)
 	}
 	write(t, home+"/early/launch.json", "{}")
-	if _, err := WhatIsKept(ws, home+"/early"); err != nil {
+	if _, err := WhatIsKept(ws, home+"/early", Deps{}); err != nil {
 		t.Errorf("a launch that didn't get far: %v", err)
 	}
 	for _, wrong := range []string{ws, home + "/work", home} {
@@ -232,7 +232,7 @@ func TestWhatIsKept(t *testing.T) {
 			t.Errorf("%s: Docker was called", wrong)
 			return nil, nil
 		}
-		if err := Reset(context.Background(), ws, wrong, Deps{Run: run}); err == nil || !strings.Contains(err.Error(), "is no state directory of redactproxy's, and stays as it is") {
+		if _, err := Reset(context.Background(), ws, wrong, false, Deps{Run: run}); err == nil || !strings.Contains(err.Error(), "is no state directory of redactproxy's, and stays as it is") {
 			t.Errorf("%s: %v", wrong, err)
 		}
 		if !exists(ws + "/main.go") {

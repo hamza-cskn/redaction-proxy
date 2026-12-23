@@ -8,7 +8,151 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 )
+
+// hasMoved writes a store with two values, of which one was put where no rule
+// finds it if moved is set.
+func hasMoved(t *testing.T, file string, key []byte, moved bool) {
+	t.Helper()
+	st, err := store.Open(file, key, "rp-abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"where a rule finds it", "in a command"} {
+		mk, err := st.Register(v, marker.Password, store.Origin{Source: store.SourceFile, Ref: "compose.yml"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if moved && v == "in a command" {
+			st.SetMoved(marker.FindAll(mk)[0].ID)
+		}
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A project that was started by way of a link has its state under that name. The
+// store that stays is found from the folder itself as well, as the old one was.
+func TestResetKeepsTheName(t *testing.T) {
+	_, home := folders(t)
+	link := home + "/link/proj"
+	if err := os.Symlink(home+"/work", home+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	p := project()
+	p.Workspace = link
+	b, err := p.Compose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := StateDir(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(state, composeFile), string(b))
+	keys := &memKeys{}
+	key, err := storeKey(func(string) string { return "" }, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasMoved(t, filepath.Join(state, storeFile), key, true)
+	run := func(context.Context, io.Reader, []string, string, ...string) ([]byte, error) { return nil, nil }
+	for _, ws := range []string{link, home + "/work/proj"} {
+		if n, err := Reset(context.Background(), ws, "", false, Deps{Run: run, Getenv: func(string) string { return "" }, Keys: keys}); n != 1 || err != nil {
+			t.Errorf("%s: %d values stay, %v", ws, n, err)
+		}
+	}
+}
+
+// What the agent put where no rule finds it is in clear for the next one, if
+// the store goes that knows it. So a reset leaves a store with that, where it can
+// open the old one, and says beforehand where it can't. It makes no key.
+func TestResetKeepsWhatWasMoved(t *testing.T) {
+	none := func(string) string { return "" }
+	kept := &memKeys{}
+	key, err := storeKey(none, kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		moved  bool
+		spoil  bool // the store's file
+		keys   *memKeys
+		forget bool
+		fails  bool // docker doesn't remove the image
+		stays  int
+		shut   bool
+	}{
+		{name: "a value was moved", moved: true, keys: kept, stays: 1},
+		{name: "forgotten", moved: true, keys: kept, forget: true},
+		{name: "none was", keys: kept},
+		{name: "the key is gone", moved: true, keys: &memKeys{}, shut: true},
+		{name: "the key is another", moved: true, keys: &memKeys{items: map[string]string{StoreKeyAccount: strings.Repeat("ab", 32)}}, shut: true},
+		{name: "the store is spoilt", moved: true, spoil: true, keys: kept, shut: true},
+		{name: "the image stays", moved: true, keys: kept, fails: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			state := filepath.Join(t.TempDir(), "state")
+			for _, f := range []string{"container-id", "launch.json", "trash/shop/a.txt", "store.next"} {
+				write(t, filepath.Join(state, f), "rp-abc123\n")
+			}
+			file := filepath.Join(state, storeFile)
+			hasMoved(t, file, key, c.moved)
+			if c.spoil {
+				write(t, file, readFile(file)+"x")
+			}
+			before, sets := readFile(file), c.keys.sets
+			run := func(_ context.Context, _ io.Reader, _ []string, _ string, args ...string) ([]byte, error) {
+				if args[0] == "image" && c.fails {
+					return []byte("conflict: image is being used"), errors.New("exit status 1")
+				}
+				return nil, nil
+			}
+			d, ws := Deps{Run: run, Log: io.Discard, Getenv: none, Keys: c.keys}, t.TempDir()
+			k, err := WhatIsKept(ws, state, d)
+			if err != nil || (k.Shut != nil) != c.shut || readFile(file) != before {
+				t.Fatalf("%+v, %v", k, err)
+			}
+			n, err := Reset(context.Background(), ws, state, c.forget, d)
+			if n != c.stays || (err != nil) != c.fails || c.keys.sets != sets {
+				t.Fatalf("%d values stay, %v, %d keys were made", n, err, c.keys.sets-sets)
+			}
+			left, _ := os.ReadDir(state)
+			switch {
+			case c.fails:
+				if len(left) != 5 || readFile(file) != before {
+					t.Errorf("what is left when Docker fails: %v", left)
+				}
+			case c.stays == 0:
+				if exists(state) {
+					t.Errorf("left: %v", left)
+				}
+			default:
+				if len(left) != 1 || !exists(file) {
+					t.Fatalf("left: %v", left)
+				}
+				st, err := store.Open(file, key, "rp-def456")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if es := st.Entries(); len(es) != c.stays || es[0].Value != "in a command" {
+					t.Errorf("the new store has %v", es)
+				}
+				if k, err := WhatIsKept(ws, state, d); err != nil || !k.There || k.Shut != nil {
+					t.Errorf("the next reset: %+v, %v", k, err)
+				}
+				if n, err := Reset(context.Background(), ws, state, true, d); n != 0 || err != nil || exists(state) {
+					t.Errorf("forgotten later: %d, %v", n, err)
+				}
+			}
+		})
+	}
+}
 
 // Reset removes the sandbox image the launcher built, named after the
 // state's container ID, before the state goes; an image already gone is
@@ -43,7 +187,7 @@ func TestResetRemovesSandboxImage(t *testing.T) {
 				}
 				return nil, nil
 			}
-			err := Reset(context.Background(), t.TempDir(), state, Deps{Run: run, Log: io.Discard})
+			_, err := Reset(context.Background(), t.TempDir(), state, false, Deps{Run: run, Log: io.Discard})
 			if (err != nil) != c.wantErr {
 				t.Fatalf("err %v", err)
 			}

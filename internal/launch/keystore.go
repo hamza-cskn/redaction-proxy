@@ -160,6 +160,19 @@ func HostKeystore(goos string, run Runner, dir string) Keystore {
 // storeKey returns the store key: the launcher's environment has the first
 // word, then the keystore, where a new key is put on the first launch.
 func storeKey(getenv func(string) string, keys Keystore) ([]byte, error) {
+	key, err := keptKey(getenv, keys)
+	if !errors.Is(err, ErrNotFound) {
+		return key, err
+	}
+	v := randomHex(32)
+	if err := keys.Set(StoreKeyAccount, v); err != nil {
+		return nil, err
+	}
+	return hex.DecodeString(v)
+}
+
+// keptKey is storeKey for one that must be there: ErrNotFound if there is none.
+func keptKey(getenv func(string) string, keys Keystore) ([]byte, error) {
 	v := strings.TrimSpace(getenv(StoreKeyEnv))
 	if v != "" {
 		key, err := hex.DecodeString(v)
@@ -172,10 +185,6 @@ func storeKey(getenv func(string) string, keys Keystore) ([]byte, error) {
 		return nil, ErrNoStoreKey
 	}
 	v, err := keys.Get(StoreKeyAccount)
-	if errors.Is(err, ErrNotFound) {
-		v = randomHex(32)
-		err = keys.Set(StoreKeyAccount, v)
-	}
 	if err != nil {
 		return nil, err
 	}

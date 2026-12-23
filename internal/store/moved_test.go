@@ -2,10 +2,101 @@ package store
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"redactproxy/internal/marker"
 )
+
+// A reset begins with a new store. What the sandbox put where no rule finds it
+// goes along, with its places, and nothing else.
+func TestCarry(t *testing.T) {
+	dir := t.TempDir()
+	open := func(name, container string) *Store {
+		s, err := Open(filepath.Join(dir, name), key(1), container)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	old := open("old", "c")
+	old.SetRules("1")
+	reg := func(value string, o Origin) string {
+		o.Source, o.Ref = SourceFile, "a"
+		mk, err := old.Register(value, marker.Password, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return marker.FindAll(mk)[0].ID
+	}
+	found, moved := reg("found by a rule", Origin{}), reg("moved", Origin{InSandbox: true})
+	word, everywhere := reg("sunshine", Origin{Unmatched: true}), reg("butterfly", Origin{Unmatched: true})
+	if old.Carried() != 0 {
+		t.Error("nothing was moved yet")
+	}
+	for _, large := range []string{"a large one", "a large one that was moved"} {
+		old.RegisterLarge(large, marker.Token, false, Origin{Source: SourceFile, Ref: "a", InSandbox: true}, func() Sums { return Sums{uint64(len(large))} })
+	}
+	at := Place{1, []uint64{2}, []uint64{0}, nil, nil}
+	old.SetMoved(moved)
+	old.SetMoved(old.ID("a large one that was moved"))
+	old.SetMoved("no such value")
+	old.Move(word, "a", AsWord, at)
+	old.MatchEverywhere(everywhere, AsWord)
+	old.Settle()
+	ran := time.Now().Add(time.Minute)
+	old.SandboxGone(ran.Add(time.Minute))
+	if n := old.Carried(); n != 4 {
+		t.Errorf("%d values were moved", n)
+	}
+	from := old
+	for _, name := range []string{"next", "the one after it"} {
+		next := open(name, "reset")
+		if n := next.Carry(from); n != 4 {
+			t.Errorf("%s took over %d values", name, n)
+		}
+		if err := next.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		s := open(name, name)
+		if _, ok := s.Find("found by a rule"); ok || len(s.Entries()) != 3 {
+			t.Errorf("%s has %d values", name, len(s.Entries()))
+		}
+		for _, id := range []string{moved, word, everywhere} {
+			if e, ok := s.InScope(id); ok {
+				t.Errorf("%s: a new sandbox has the marker of %q", name, e.Value)
+			}
+			s.Share(id)
+			if e, ok := s.InScope(id); !ok || e.InSandbox {
+				t.Errorf("%s: %q, in scope %v", name, e.Value, ok)
+			}
+		}
+		s.Share(found) // no such value here
+		if at := (Changed{ran, ran}); !s.BySandbox(at) || s.BySandbox(Changed{ran.Add(time.Hour), ran.Add(time.Hour)}) {
+			t.Errorf("%s doesn't know when a sandbox could write", name)
+		}
+		// The same rules leave it alone. Others ask, as they do of the first one,
+		// and then what they wouldn't hide has no need of the next one.
+		if got := s.SetRules("1"); got != nil {
+			t.Errorf("%s: stale for its own rules: %+v", name, got)
+		}
+		var stale []string
+		for _, e := range s.SetRules("2") {
+			stale = append(stale, e.ID)
+		}
+		if slices.Sort(stale); !slices.Equal(stale, slices.Sorted(slices.Values([]string{moved, word}))) || s.Carried() != 3 {
+			t.Errorf("%s: stale for other rules: %q, and %d to take over", name, stale, s.Carried())
+		}
+		if s.SeenAt(word, "b", at) != ByPlace {
+			t.Errorf("%s: the place is lost", name)
+		}
+		if ls, _ := s.Larges(0, 0); len(ls) != 1 || len(ls[0].Sums) != 1 || ls[0].Sums[0] != 26 || ls[0].InSandbox {
+			t.Errorf("%s: the large values are %+v", name, ls)
+		}
+		from = open(name, "reset")
+	}
+}
 
 // A value that was moved is hidden at its places in every file, and in the
 // files that hold it at those that nobody knows. What a file shows is shown.

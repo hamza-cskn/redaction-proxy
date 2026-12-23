@@ -93,6 +93,7 @@ type Engine struct {
 	mu    sync.Mutex
 	known *knownSet
 	moved *movedValues
+	blind bool    // only for Hidden, with RulesOnly
 	later *uint64 // only for a Later: values learned after it are found, and nothing else
 
 	// Only for what a host answers (ForAnswers), or if all is matched
@@ -285,7 +286,9 @@ func (e *Engine) redactOnce(text string, p Profile, o store.Origin, src *source)
 // RedactFile would hide, as [start, end) in text. ref is the file's Origin.Ref.
 // It registers nothing.
 func (e *Engine) Hidden(name, text string, p Profile, ref string) ([][2]int, error) {
-	return hidden(e.dryRun().RedactFile(name, text, p, store.Origin{Source: store.SourceFile, Ref: ref}))
+	dry := e.dryRun()
+	dry.blind = ref == RulesOnly
+	return hidden(dry.RedactFile(name, text, p, store.Origin{Source: store.SourceFile, Ref: ref}))
 }
 
 // HiddenInOutput is Hidden for a text that is no file's: what git prints.

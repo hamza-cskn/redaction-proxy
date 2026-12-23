@@ -57,7 +57,7 @@ func main() {
 		d.Keys = launch.KeyFile{Dir: *keyDir}
 	}
 	if flag.Arg(0) == "down" {
-		if err := launch.Reset(context.Background(), c.Workspace, c.StateDir, d); err != nil {
+		if _, err := launch.Reset(context.Background(), c.Workspace, c.StateDir, true, d); err != nil {
 			fmt.Println(err)
 			os.Exit(1)
 		}

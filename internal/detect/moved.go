@@ -43,12 +43,15 @@ func InPlaceOnly(en store.Entry) bool {
 	return !matched(en)
 }
 
-// NoPlaces is the name of no file, for Hidden: only the rules hide anything.
-const NoPlaces = "\x00"
+// Names of no file, for Hidden. With NoPlaces nothing is hidden by its place, and
+// with RulesOnly no value is known either: a store that is empty hides that.
+const NoPlaces, RulesOnly = "\x00", "\x00rules"
+
+var noValues = buildKnown(nil, 0)
 
 // HasPlaces reports whether a value can be hidden in file by its place.
 func HasPlaces(file string) bool {
-	return file != NoPlaces && !slices.Contains(gitReads, path.Base(file))
+	return file != NoPlaces && file != RulesOnly && !slices.Contains(gitReads, path.Base(file))
 }
 
 // PlaceOf returns where text[s:t] is, and how it stands there.
@@ -316,7 +319,11 @@ func (e *Engine) hideMoved(text string, res Result, at []MovedValue, o store.Ori
 		if mks[i] = marker.Format(v.Type, v.ID); e.dry {
 			mks[i] = e.cutOf(v.Value)
 		}
-		if by[i] = mks[i]; !e.dry && text[v.Start:v.End] == v.Value {
+		if by[i] = mks[i]; e.dry {
+			continue
+		}
+		e.store.Share(v.ID)
+		if text[v.Start:v.End] == v.Value {
 			by[i] = e.shown(mks[i], v.Value, o)
 		}
 	}

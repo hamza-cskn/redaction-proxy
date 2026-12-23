@@ -130,6 +130,55 @@ func (p *Projector) newly(name string, old, m *merged, ref string) ([]value, err
 	return slices.DeleteFunc(open, func(v value) bool { return v.as == "" && same[v.s] }), nil
 }
 
+// noteMoved is told of what stayHidden let pass, the sandbox's work or git's for
+// it. A value of m that is matched everywhere can stand there where no rule finds
+// it. Then this store alone knows it, once the line is gone that gave it away
+// (store.SetMoved). cuts are those that the sandbox has of the file (entry.cuts).
+func (p *Projector) noteMoved(name string, old, m *merged, cuts map[string]string) error {
+	if large := p.behindCuts(m, cuts); len(large) > 0 {
+		hidden, at, err := p.nextHidden(name, m, detect.RulesOnly)
+		if err != nil {
+			return err
+		}
+		for _, v := range large {
+			if !hides(hidden, at(v.s), at(v.e)) {
+				p.cfg.Store.SetMoved(v.id)
+			}
+		}
+	}
+	strong := *m
+	strong.vals = slices.DeleteFunc(slices.Clone(m.vals), func(v value) bool {
+		ent, ok := p.cfg.Store.InScope(v.id)
+		return !ok || ent.Moved || detect.InPlaceOnly(ent)
+	})
+	if len(strong.vals) == 0 {
+		return nil
+	}
+	open, err := p.newly(name, old, &strong, detect.RulesOnly)
+	for _, v := range open {
+		p.cfg.Store.SetMoved(v.id)
+	}
+	return err
+}
+
+// behindCuts returns where in m the values are that are too large for a marker
+// (store.Large).
+func (p *Projector) behindCuts(m *merged, cuts map[string]string) (out []value) {
+	if len(cuts) == 0 || m.ends == nil {
+		return nil
+	}
+	from := 0
+	for j, line := range splitLines(m.proj) {
+		for _, c := range detect.CutPattern.FindAllString(line, -1) {
+			if at := strings.Index(m.real[from:m.ends[j]], cuts[c]); at >= 0 && cuts[c] != "" {
+				out = append(out, value{s: from + at, e: from + at + len(cuts[c]), id: p.cfg.Store.ID(cuts[c])})
+			}
+		}
+		from = m.ends[j]
+	}
+	return out
+}
+
 // place has those of vals that are hidden only where a rule finds them hidden
 // where they stand in m too, and reports whether that is new. The file name is
 // then one that holds them at places of its own: what is said there besides
@@ -281,6 +330,11 @@ func (p *Projector) brought(real, text string, enc encoding) error {
 	if _, err := p.stayHidden(real, &merged{}, m); err != nil {
 		return err
 	}
+	if p.byGit.joined[real] {
+		if err := p.noteMoved(real, &merged{}, m, nil); err != nil {
+			return err
+		}
+	}
 	now, err := p.byPlace(p.shown(real), text, false)
 	if err != nil {
 		return err
@@ -353,6 +407,9 @@ func (p *Projector) nextHidden(name string, m *merged, ref string) ([][2]int, fu
 		return hidden, func(at int) int { return at }, err
 	}
 	if !ok {
+		if ref == detect.RulesOnly { // which read no such file
+			return nil, m.enc.offsets(m.real), nil
+		}
 		hidden, err := p.byPlace(ref, string(b), false)
 		for _, h := range p.cfg.Engine.KnownHits(string(b)) {
 			hidden = append(hidden, [2]int{h.Start, h.End})
@@ -594,6 +651,12 @@ func (p *Projector) arrived(real string, info fileInfo, moved map[int64]map[stri
 	if same := moved[fi.Size()]; same != nil {
 		for _, e := range same[string(mustRead(p.real, real))] {
 			if err := p.keepHidden(real, e); err != nil {
+				return err
+			}
+			if p.byGit == nil {
+				continue // the user's work
+			}
+			if err := p.noteMoved(real, &merged{}, e.merged(), e.cuts); err != nil {
 				return err
 			}
 		}

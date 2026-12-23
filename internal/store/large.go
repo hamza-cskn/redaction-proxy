@@ -34,6 +34,7 @@ type Large struct {
 	// Learned is the store's version that brought the value (Entry.Learned).
 	Learned uint64 `json:"-"`
 	Stale   bool   `json:"stale,omitempty"` // Entry.Stale
+	Moved   bool   `json:"moved,omitempty"` // Entry.Moved
 }
 
 // Sums are written as one string: as numbers they take twice the room.

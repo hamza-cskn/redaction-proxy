@@ -24,7 +24,7 @@ var completionFlags = map[string]string{
 	"acp":        "-workspace -state-dir",
 	"acp-bridge": "-listen -one",
 	"stop":       "-workspace",
-	"reset":      "-workspace -state-dir -yes",
+	"reset":      "-workspace -state-dir -yes -forget",
 	"key":        "",
 	"approvals":  "-store -store-key-file -container-id",
 	"discover":   "-workspace -kube-context -out",

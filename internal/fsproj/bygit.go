@@ -225,7 +225,11 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 	}
 	for _, f := range made {
 		if err := alone(func() error {
-			if _, err := p.stayHidden(f.name, &merged{}, &merged{real: f.text, enc: f.enc, vals: p.staysHidden(f.text, true)}); err != nil {
+			m := &merged{real: f.text, enc: f.enc, vals: p.staysHidden(f.text, true)}
+			if _, err := p.stayHidden(f.name, &merged{}, m); err != nil {
+				return err
+			}
+			if err := p.noteMoved(f.name, &merged{}, m, nil); err != nil {
 				return err
 			}
 			return p.cfg.Store.Flush()

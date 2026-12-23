@@ -169,7 +169,7 @@ func TestCompletionBash(t *testing.T) {
 		{[]string{"redactproxy", "la"}, []string{"launch"}},
 		{[]string{"redactproxy", "launch", "-pol"}, []string{"-policy-file"}},
 		{[]string{"redactproxy", "launch", "-ssh"}, []string{"-ssh-key", "-ssh-known-hosts"}},
-		{[]string{"redactproxy", "reset", "-"}, []string{"-state-dir", "-workspace", "-yes"}},
+		{[]string{"redactproxy", "reset", "-"}, []string{"-forget", "-state-dir", "-workspace", "-yes"}},
 		{[]string{"redactproxy", "approvals", ""}, []string{"approve", "deny", "list"}},
 		{[]string{"redactproxy", "completion", ""}, []string{"bash", "zsh"}},
 		{[]string{"redactproxy", "unpack", ""}, []string{"gitpack", "gzip", "zip"}},

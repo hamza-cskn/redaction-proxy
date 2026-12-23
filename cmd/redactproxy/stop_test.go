@@ -1,12 +1,15 @@
 package main
 
 import (
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"redactproxy/internal/launch"
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 )
 
 // types answers what a command asks: its standard input is what is typed.
@@ -105,5 +108,67 @@ func TestReadyLine(t *testing.T) {
 	}
 	if got := ready(&launch.Running{}, ""); strings.Contains(got, "OpenCode") {
 		t.Errorf("an editor's agent: %s", got)
+	}
+}
+
+// reset says in one line what stays hidden of what the agent moved, and where
+// the store can't be opened what that means, whether or not it asks.
+func TestResetSaysWhatStays(t *testing.T) {
+	const stays, lost = "and that stay hidden there: 2 (redactproxy reset -forget: no longer).\n", "the next sandbox will read it there"
+	key := strings.Repeat("0a", 32)
+	for _, c := range []struct {
+		name, key string
+		args      []string
+		says      string
+		kept      bool
+	}{
+		{"the store can be opened", key, []string{"-yes"}, stays, true},
+		{"it is to be forgotten", key, []string{"-yes", "-forget"}, "", false},
+		{"with another key", strings.Repeat("0b", 32), []string{"-yes"}, lost, false},
+		{"with another key, asked", strings.Repeat("0b", 32), nil, lost, false},
+		{"with another key, to be forgotten", strings.Repeat("0b", 32), []string{"-yes", "-forget"}, "", false},
+	} {
+		fakeTools(t, "exit 0", "")
+		t.Setenv(launch.StoreKeyEnv, c.key)
+		ws := launch.OnDisk(t.TempDir())
+		t.Chdir(ws)
+		state, err := launch.StateDir(ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(state, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := hex.DecodeString(key)
+		st, err := store.Open(filepath.Join(state, "store.bin"), b, "rp-abc123")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range []string{"one of them", "the other one", "a third one"} {
+			mk, err := st.Register(v, marker.Password, store.Origin{Source: store.SourceFile, Ref: "compose.yml"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v != "a third one" {
+				st.SetMoved(marker.FindAll(mk)[0].ID)
+			}
+		}
+		if err := st.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		types(t, "y\n")
+		code, said := atTerminal(t, true, "linux", append([]string{"reset"}, c.args...)...)
+		_, gone := os.Stat(state)
+		if code != 0 || os.IsNotExist(gone) == c.kept {
+			t.Errorf("%s: exit %d, %v\n%s", c.name, code, gone, said)
+		}
+		for _, line := range []string{stays, lost} {
+			if strings.Contains(said, line) != (line == c.says) {
+				t.Errorf("%s: it said\n%s", c.name, said)
+			}
+		}
+		if at := strings.Index(said, "Remove it?"); (at >= 0) != (c.args == nil) || at >= 0 && strings.Index(said, lost) > at {
+			t.Errorf("%s: it asked\n%s", c.name, said)
+		}
 	}
 }
