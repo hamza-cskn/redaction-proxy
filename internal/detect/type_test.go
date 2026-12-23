@@ -51,7 +51,8 @@ func TestEveryFindingHasAType(t *testing.T) {
 	}
 
 	// And every reader written by hand, on what people write.
-	readers := []func(text string) []Finding{keyBlocks, urlPasswords, dsnPasswords, jwkMembers, namedPairs, optionSecrets, secretHeavy,
+	readers := []func(text string) []Finding{keyBlocks, urlPasswords, dsnPasswords, jwkMembers, optionSecrets, secretHeavy,
+		func(text string) []Finding { return namedPairs(text, nil) }, func(text string) []Finding { return namedLines(text, nil) },
 		func(text string) []Finding { return pairedSecrets(text, true) }, func(text string) []Finding { return pairedSecrets(text, false) }}
 	for _, form := range []string{
 		"NAME=VALUE", "NAME: VALUE", `"NAME": "VALUE"`, `{\"NAME\": \"VALUE\"}`, "`NAME=VALUE`", "NAME: `VALUE`", "export NAME='VALUE'", "NAME => 'VALUE'", "NAME: |\n  VALUE\n",

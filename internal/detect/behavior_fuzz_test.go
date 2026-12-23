@@ -125,7 +125,8 @@ func fuzzSame(st *store.Store, in, out string) bool {
 // complete values count.
 //
 // Wanted is the strict form (no 8-character piece). The code promises
-// less: values under minKnownLen are never matched again, and only secret
+// less: values under minKnownLen are never matched again, nor those that are
+// hidden in their place only (Unmatched), and only secret
 // types of partialMin characters or more are matched in pieces, of
 // partialChunk characters. TestFuzzFoundCases records that difference as
 // gaps; the fuzz targets check what the code promises, so they keep
@@ -148,7 +149,7 @@ func fuzzLeakPiece(st *store.Store, out string, strict bool) (string, bool) {
 			}
 			continue
 		}
-		if len(v) >= minKnownLen && strings.Contains(visible, v) {
+		if len(v) >= minKnownLen && !en.Unmatched && strings.Contains(visible, v) {
 			return v, true
 		}
 	}

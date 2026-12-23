@@ -37,6 +37,13 @@ func TestLineIsReadWithItsFile(t *testing.T) {
 		}
 		return b.String()
 	}
+	rows := func(indent string) string { // a value of 200 lines, 6 KB
+		var b strings.Builder
+		for i := range 200 {
+			fmt.Fprintf(&b, "%shorse %s!\n", indent, testkit.Entropy(24, 9440+uint64(i))) // no base64
+		}
+		return b.String()
+	}
 	type file struct {
 		text   string
 		p      Profile
@@ -71,6 +78,10 @@ func TestLineIsReadWithItsFile(t *testing.T) {
 		"tail.sh":         {strings.SplitN(each("printf '%%d %%s' %d '%s' | tee -a /tmp/of-the-server >&2"), "\n", 2)[1] + far("b=1"), ProfileDefault, lines - 2},
 		"mail.eml":        {far("X-Note: more") + "\n" + wrapped(testkit.Entropy(2*maxFoldedLen, 9414), "") + "\n" + far("the end"), ProfileDefault, (2*maxFoldedLen + 59) / 60}, // too much to be judged
 		"minified.min.js": {strings.Repeat("a(1);", 1000) + "b({password:\"" + v(11) + "\"});" + strings.Repeat("c(2);", 1000) + "\nd()\n", ProfileDefault, 1},
+		"value.yaml":      {far("# more") + "smtp:\n  password: |\n" + rows("    ") + "  port: 25\n", ProfileDefault, 200},
+		"value.env":       {far("# more") + "SMTP_PASSWORD='" + rows("") + "'\nPORT=25\n", ProfileSecretHeavy, 200},
+		"value.tf":        {far("# more") + "  smtp_password = <<EOT\n" + rows("") + "EOT\n", ProfileDefault, 200},
+		"value.py":        {far("# more") + "SMTP_PASSWORD = \"\"\"" + rows("") + "\"\"\"\nPORT = 25\n", ProfileDefault, 200},
 		"settings.ini":    {far("mode = fast") + "password = " + testkit.Word(9412) + "XkTr" + testkit.Word(9413) + "\nport = 25\n", ProfileDefault, 1},
 	}
 	for _, name := range []string{"mail.ts", "Mail.java", "login.go", "doc.py", "above.js", "deploy.yaml", "conf.json", "next.ipynb", "next.py", "settings.ini"} {

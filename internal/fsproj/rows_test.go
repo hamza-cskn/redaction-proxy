@@ -124,3 +124,61 @@ func TestEditAroundAWrappedValue(t *testing.T) {
 		}
 	}
 }
+
+// A value over several lines has a stand-in for each, where the line was. What the
+// sandbox changes around one is changed in the real file, and every other byte of it
+// stays: the indents, the line ends, the quotes.
+func TestEditAroundAValueOverLines(t *testing.T) {
+	a, b, c := testkit.Entropy(24, 71), testkit.Entropy(24, 72), "Zeytin"+"Kapi"+"4817"
+	for name, f := range map[string]string{
+		"a block/app.yaml":          "- name: ACME_DB_PASSWORD\n  value: |\n    §a\n    §b\n    §c\n- name: LOG\n  value: debug\n",
+		"a folded block/app.yaml":   "ACME_DB_PASSWORD: >-\n    §a\n\n    §b\n    §c\nlog: debug\n",
+		"quotes/app.yaml":           "ACME_DB_PASSWORD: \"§a\\\n    §b\\\n    §c\"\nlog: debug\n",
+		"no quotes/app.yaml":        "- name: ACME_DB_PASSWORD\n  value:\n     §a\n     §b  \n     §c\n",
+		"a document/main.tf":        "ACME_DB_PASSWORD = <<-EOT\n    §a\n    §b\n\t§c\n  EOT\nlog = 1\n",
+		"a .env file/.env":          "ACME_DB_PASSWORD=\"§a\n§b\n§c\"\nLOG=debug\n",
+		"a template/config.js":      "const ACME_DB_PASSWORD = `§a\n  §b\n§c`\nconst log = 1\n",
+		"strings/config.js":         "const ACME_DB_PASSWORD = '§a' +\n  '§b' +\n  '§c'\nconst log = 1\n",
+		"three quotes/settings.py":  "ACME_DB_PASSWORD = \"\"\"\n§a\n§b\n§c\n\"\"\"\nLOG = 1\n",
+		"three quotes/config.toml":  "ACME_DB_PASSWORD = \"\"\"\n§a\n§b\n§c\"\"\"\nlog = 1\n",
+		"a shell's document/run.sh": "export ACME_DB_PASSWORD=\"$(cat <<'EOF'\n§a\n§b\n§c\nEOF\n)\"\n",
+	} {
+		for _, eol := range []string{"\n", "\r\n"} {
+			_, file, _ := strings.Cut(name, "/")
+			real := strings.NewReplacer("§a", a, "§b", b, "§c", c, "\n", eol).Replace(f)
+			r := newRig(t, false, map[string]string{file: real})
+			shown := r.readProj(file)
+			if want := strings.NewReplacer("§a", r.marker(a), "§b", r.marker(b), "§c", r.marker(c), "\n", eol).Replace(f); shown != want {
+				t.Errorf("%s, %q: the sandbox has %q, want %q", name, eol, shown, want)
+				continue
+			}
+			edits := map[string]func(s, second string) string{
+				"none":             func(s, _ string) string { return s },
+				"a line below":     func(s, _ string) string { return s + "# text" + eol },
+				"a line above":     func(s, _ string) string { return "# text" + eol + s },
+				"the second again": func(s, second string) string { return s + "# " + second + eol },
+				"without it":       func(s, second string) string { return strings.Replace(s, second, "x", 1) },
+			}
+			for edit, do := range edits {
+				r := newRig(t, false, map[string]string{file: real})
+				r.sandboxWrite(file, do(r.readProj(file), r.marker(b)))
+				if got, want := r.readReal(file), do(real, b); got != want {
+					t.Errorf("%s, %s, %q: the real file is %q, want %q", name, edit, eol, got, want)
+				}
+			}
+		}
+	}
+}
+
+// A cluster's password over several lines goes to the cluster alone, each of its lines.
+func TestPasswordOverLinesIsBound(t *testing.T) {
+	a, b := testkit.Entropy(24, 73), testkit.Entropy(24, 74)
+	for name, value := range map[string]string{"a block": "|\n      " + a + "\n      " + b, "folded": ">-\n      " + a + "\n      " + b, "without quotes": a + "\n      " + b} {
+		r := newRig(t, false, map[string]string{"kubeconfig": "clusters:\n- cluster:\n    server: https://k8s.example:6443\n  name: c\nusers:\n- name: u\n  user:\n    username: app\n    password: " + value + "\n"})
+		for _, line := range []string{a, b} {
+			if bs := r.st.Bindings(r.entry(line).ID); len(bs) != 1 || bs[0].Host != "k8s.example" {
+				t.Errorf("%s: a line is bound to %+v", name, bs)
+			}
+		}
+	}
+}

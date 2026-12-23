@@ -162,33 +162,33 @@ func fileKind(name string) string {
 // no value: the shell makes one of it.
 var shellSettingRE = regexp.MustCompile(`(?:^|[\s;])([A-Za-z_]\w*=(?:"[^"$\x60\\]*"|'[^']*'|[^\s"'$\x60\\;&|()<>]+))(?:$|[\s;&|)])`)
 
-// shellSettings returns the settings of a script as the lines of a dotenv file.
+// shellSettings returns the settings of a script as those of a dotenv file.
 func shellSettings(text string) string {
-	var out strings.Builder
+	var script, out strings.Builder
 	for line := range strings.Lines(text) {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		for {
-			m := shellSettingRE.FindStringSubmatchIndex(line)
-			if m == nil {
-				break
-			}
-			out.WriteString(line[m[2]:m[3]] + "\n")
-			line = line[m[3]:]
+		if !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			script.WriteString(line)
 		}
 	}
-	return out.String()
+	for rest := script.String(); ; {
+		m := shellSettingRE.FindStringSubmatchIndex(rest)
+		if m == nil {
+			return out.String()
+		}
+		out.WriteString(rest[m[2]:m[3]] + "\n")
+		rest = rest[m[3]:]
+	}
 }
 
-// dotenv reads NAME=value lines.
+// dotenv reads NAME=value lines. In quotes a value can have several.
 func dotenv(src, text string) []Finding {
 	var out []Finding
-	at := 0 // where the line starts in text
+	at, end := 0, 0 // where the line starts in text, and where the last value of several lines ends
 	for _, line := range strings.SplitAfter(text, "\n") {
 		start := at + len(line) - len(strings.TrimLeft(line, " \t"))
-		at += len(line)
+		if at += len(line); start < end {
+			continue
+		}
 		line = strings.TrimSpace(line)
 		if rest, ok := strings.CutPrefix(line, "export "); ok {
 			start += len(line) - len(strings.TrimLeft(rest, " \t"))
@@ -199,6 +199,9 @@ func dotenv(src, text string) []Finding {
 			continue
 		}
 		key, v := strings.TrimSpace(line[:i]), detect.SettingValue(line, i+1)
+		if lines, e := detect.SettingLines(text, start+i+1); e > 0 {
+			v, end = lines, e
+		}
 		if !detect.DefaultCredential(text, start, start+len(key), v) {
 			out = append(out, value(src, key, v)...)
 		}

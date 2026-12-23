@@ -1301,6 +1301,30 @@ and in an element (`<add key="DbPassword" value="…" />`). Behind a key's or
 token's name a value that is made of words stays in clear in all of these but
 the first: `os.Setenv("OPENAI_API_KEY", "test-openai-key")`.
 
+**A value of several lines** is the name's to its end: a block of YAML
+(`password: |`, `>-`), quotes with line breaks in them or with a `\` where a line
+ends, a value that starts below its name, three quotes in TOML, Python or Java, a
+template of JavaScript, strings with a `+` between them, a here-document of a
+shell, of Terraform or of PHP, an element. It is judged as if it stood on one line,
+and each line has a marker of its own. So the file keeps its lines and indents, and a
+program in the sandbox puts them together as it does the real ones. In other texts
+the value is known as a program reads it (in the output of `printenv`, in JSON with
+`\n`, in a request), and so is a line of it that is a secret by itself. One of words
+(`correct horse`) is hidden where it stands and nowhere else. Below the name of a key
+or a token several words are a text and stay in clear, but not in a secret file. If the
+text ends before the value does (`head -n 20`, an answer that is still coming), what
+there is of it is hidden up to the next setting.
+
+**A file below such a name** (`credentials: |` over a document of JSON, or over a
+profile of AWS) has names of its own on most of its lines. It is read by them, as a file
+is, because a program in the sandbox has to be able to read it. The same document on one
+line is hidden as a whole.
+
+**The name of a connection string** (`SHOP_DSN`, `DB_CONN_STR`,
+`connectionString`) stands before an address most of the time, and of that only the
+password is hidden, on one line or on several. Another value counts there if it looks
+random. A host, a path and the name of a service stay.
+
 **What stands around a value** is no part of it and stays: a text's quotes
 (`“…”`, `«…»`), those of a string in another one (`"{\"password\": \"…\"}"`)
 and of a page (`&quot;…&quot;`), Markdown's signs (`` `…` ``, `**…**`) and a
@@ -1428,12 +1452,17 @@ So the marks are the whole list, and this is what they say:
   (`"passwords": ["…"]`, `"secrets": {"database": "…"}`), a call or a choice
   (`load("…")`, `dev ? "…" : …`), a comparison, another argument
   (`setPassword("root", "…")`), an expression in the same string
-  (`${prefix}…`, `${KEY:-…}` in a header), a string's prefix (`b"…"`, `r#"…"#`,
-  `@"…"`), a terminal's colour, a type outside a source file, and Python's
-  `"""` or a C macro's name with the bare value behind it. In a call that takes a
+  (`${prefix}…`, `${KEY:-…}` in a header), a terminal's colour, a type or a string's
+  prefix (`b"…"`, `r#"…"#`, `@"…"`) in a text or a notebook, and a C macro's name with
+  the bare value behind it. In a call that takes a
   key: 32 open brackets, or 2 KB if it has none. In an object: 65,536 open
   brackets; another element between `<name>…</name>` and `<value>…</value>`, or
   the value first.
+- **Nothing says that its lines are one value:** only their indent in a file of
+  settings (`setup.cfg`), Lua's `[[…]]`, a Makefile's `define`. Or nothing says where
+  it ends: `<password>` without `</password>`, code that is cut inside a string, an
+  open quote on the only line or with other quotes below. In a file below a secret's
+  name: a member whose own name says nothing (`"user": "…"`).
 - **A program has its own order of words:** `vault login …`, `htpasswd -nb
   admin …`, `sqlplus app/…@db`, `zip -P …`, `smbclient -U app%…`, `skopeo copy
   --src-creds app:…`, `echo … | docker login --password-stdin`, `AUTH …` typed
@@ -1468,8 +1497,9 @@ So the marks are the whole list, and this is what they say:
   no known program gives them.
 - **A wallet's phrase** is in another language or has a wrong word, and no
   English name stands in front of it on its line: none at all, one in that
-  language, or one above it; of two lines only the first is hidden. Or a tag, an
-  object or a string of JSON holds each of its words, or `_` joins them.
+  language, or one above it; and the second line of one that a text or a string of
+  JSON breaks in two (in a block of YAML or in quotes over lines both are hidden). Or
+  a tag, an object or a string of JSON holds each of its words, or `_` joins them.
 - **It isn't text any more:** an archive, a picture, UTF-16 inside of another
   text (a file in UTF-16 is read), three layers of base64 or percent signs, hex
   with a sign between the bytes, base32 and the like, HTML's numbers for

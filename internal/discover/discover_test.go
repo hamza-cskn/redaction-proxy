@@ -143,6 +143,33 @@ curl --token=not-a-setting-2 "$URL?token=not-a-setting-3"
 	}
 }
 
+// In quotes a setting goes on over the line's end, and is declared as the program gets
+// it. It was declared as the rest of its first line, with the quote before it, and a line
+// inside as a setting of its own. A quote that nothing closes is a sign of the value.
+func TestSettingOverLines(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, ".env"), []byte("DB_PASSWORD=\"correct horse\nbattery staple\"\nexport API_TOKEN='first-1\n  A_SECRET=inside-2\nlast-3' # the shop's\nAPP_NAME=\"the\nshop\"\n"+
+		"DB_CONN=\"Server=db;\nPassword=first-Pass1;\nDatabase=shop\"\nDATABASE_URL=\"\npostgres://app:Sup3rSecret@db:5432/app\n\"\nB_SECRET=\"never-closed-4\nC_SECRET=after-5\n"), 0o600)
+	os.WriteFile(filepath.Join(root, ".envrc"), []byte("echo \"don't\"\nexport DB_PASSWORD='correct horse\nbattery\nstaple' APP=shop # it's ours\nexport X_TOKEN=\"$(cat\nx-token)\"\nexport Y_TOKEN=\"first-6\nlast-7\"\n"), 0o600)
+	fs, err := Dir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		".env API_TOKEN=first-1\n  A_SECRET=inside-2\nlast-3",
+		".env B_SECRET=\"never-closed-4",
+		".env C_SECRET=after-5",
+		".env DATABASE_URL (password)=Sup3rSecret",
+		".env DB_CONN (password)=first-Pass1",
+		".env DB_PASSWORD=correct horse\nbattery staple",
+		".envrc DB_PASSWORD=correct horse\nbattery\nstaple",
+		".envrc Y_TOKEN=first-6\nlast-7",
+	}
+	if got := found(fs); !slices.Equal(got, want) {
+		t.Fatalf("got\n%q\nwant\n%q", got, want)
+	}
+}
+
 // The sandbox can make a settings file longer, by a comment or a member with nothing in
 // it. A word in it that was left out is in clear wherever else it stands, and under some
 // names in the file too (AuthToken in secrets.json): it is found, or the user is told.

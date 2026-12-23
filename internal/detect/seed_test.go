@@ -110,9 +110,9 @@ func TestSeedPhraseOverTwoLines(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			gap := testkit.Leak
-			if kind == "right" {
-				gap = testkit.Works
+			gap := testkit.Works
+			if kind != "right" && (f[0] == "a.md" || f[0] == "a.json") {
+				gap = testkit.Leak // no line of it says that it goes on, or none is there
 			}
 			testkit.Check(t, gap, shownOf(res.Text, ws) == "", "%s, %s: %q", f[0], kind, res.Text)
 		}

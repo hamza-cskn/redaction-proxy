@@ -18,7 +18,8 @@ const maxNamed = 512
 var secretKeyWords = strings.Fields("password passwd passphrase pwd pass secret token apikey api_key api-key key key_base key-base keybase " +
 	"credential credentials auth sessionid session_id session-id device_code device-code devicecode secret_string secret-string secretstring " +
 	"creds_iv creds-iv credsiv pat mnemonic mnemonics seed phrase " +
-	"seed_words seed-words seedwords")
+	"seed_words seed-words seedwords " +
+	"dsn conn_str conn-str connstr conn_string conn-string connstring connection_string connection-string connectionstring")
 
 // byLastLetter holds secretKeyWords by the letter they end in.
 var byLastLetter = func() (by [256][]string) {
@@ -41,19 +42,11 @@ func assignments(text string, from, to int) [][]int {
 			break
 		}
 		i += n
-		ke := i
-		for ke > from && isHSpace(text[ke-1]) {
-			ke--
-		}
-		ke = unquotedKey(text, from, ke)
-		ks := ke
-		for ks > from && isKeyByte(text[ks-1]) {
-			ks--
-		}
+		ks, ke, ok := keyAt(text, from, i)
 		if ks >= to {
 			break
 		}
-		if !secretKey(text[ks:ke]) || !quotedAlike(text, ks, ke) || ks > from && text[ks-1] == ':' && arnRE.MatchString(text[max(from, ks-100):ks]) {
+		if !ok {
 			continue
 		}
 		v := i + 1
@@ -80,7 +73,7 @@ func assignments(text string, from, to int) [][]int {
 		}
 		m := []int{ks, 0, ks, ke, -1, -1, -1, -1, -1, -1}
 		group, s, e := assigned(text, v, &run)
-		if group == 0 || stressed && !saidSo(text[s:e], group == 4) {
+		if group == 0 || stressed && !saidSo(text[s:e], group == 4) || connectionNamed(splitIdent(text[ks:ke])) && !opaqueToken(text[s:e]) {
 			continue
 		}
 		m[2*group], m[2*group+1] = s, e
@@ -93,6 +86,21 @@ func assignments(text string, from, to int) [][]int {
 		i = from - 1
 	}
 	return ms
+}
+
+// keyAt returns where the key stands whose "=" or ":" is at i of text, in no text
+// before from, and whether it is a secret's.
+func keyAt(text string, from, i int) (ks, ke int, ok bool) {
+	ke = i
+	for ke > from && isHSpace(text[ke-1]) {
+		ke--
+	}
+	ke = unquotedKey(text, from, ke)
+	ks = ke
+	for ks > from && isKeyByte(text[ks-1]) {
+		ks--
+	}
+	return ks, ke, secretKey(text[ks:ke]) && quotedAlike(text, ks, ke) && !(ks > from && text[ks-1] == ':' && arnRE.MatchString(text[max(from, ks-100):ks]))
 }
 
 // unquotedKey returns where the key that ends at e of text ends without the

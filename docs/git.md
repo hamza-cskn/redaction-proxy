@@ -65,7 +65,9 @@ if it still stands somewhere.
   text, the lines are left out, and one in their place says why. The rest of the
   output comes. If there is nothing else in it (`show HEAD:setup.ps1`), the
   command is refused.
-- **A value of several lines** has its marker in the first line that is shown.
+- **A value of several lines** has a marker in each of them if its name says what it
+  is. One that is known by its form (a private key, a block of base64) has its marker
+  in the first line that is shown.
   Where two versions have the same line in two values (the last line of a key
   that was replaced), it is shown as one that changed.
 - **It takes time**, by the size of the files and not of the patch: for the last

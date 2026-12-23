@@ -110,7 +110,7 @@ func (c *source) name(v string, t marker.Type) {
 func (c *source) fit(text string, fs []Finding) []Finding {
 	var out []Finding
 	for _, f := range fs {
-		if inCode(f.Rule) {
+		if inCode(f.Rule) && f.line == nil { // a line comes from a literal
 			out = append(out, c.fitOne(text, f)...)
 		} else {
 			out = append(out, f)

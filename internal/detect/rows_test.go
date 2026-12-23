@@ -406,7 +406,7 @@ func TestPassphraseBehindANameGoesOnBelow(t *testing.T) {
 		"wrapped below its name":      {"PASSWORD=\n" + whole[:17] + "\n" + whole[17:] + "\n", "PASSWORD=\n#\n"},
 		"of a header":                 {"X-Api-Key: " + whole[:17] + "\n" + whole[17:] + "\n", "X-Api-Key: #\n"},
 		"broken at a hyphen":          {"password = " + whole[:14] + "\n" + whole[14:] + "\nend\n", "password = #\nend\n"},
-		"broken in a list of YAML":    {"password: " + whole[:14] + "\n  " + whole[14:] + "\n", "password: #\n"},
+		"broken in a list of YAML":    {"password: " + whole[:14] + "\n  " + whole[14:] + "\n", "password: #\n  #\n"}, // it is one of two lines there (lines.go)
 		"broken below its name":       {"PASSWORD=\n" + whole[:14] + "\n" + whole[14:] + "\n", "PASSWORD=\n#\n"},
 		"broken behind a number":      {"password = Winter2024-\nPasswort\nend\n", "password = #\nend\n"},
 		"above a token":               {"KEY=" + whole[:17] + "\n" + whole[17:] + "\n" + testkit.GitHub(62) + "\n", "KEY=#\n"},

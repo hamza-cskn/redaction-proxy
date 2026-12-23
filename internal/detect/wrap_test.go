@@ -161,6 +161,6 @@ func TestOtherWraps(t *testing.T) {
 		{testkit.Leak, "README.md", "Set `DB_PASSWORD` to `PW`."}, {testkit.Leak, "README.md", "The password is PW."},
 		{testkit.Leak, "a.log", "password: \x1b[33mPW\x1b[0m"}, {"", "a.log", "GET /?q=%7B%22password%22%3A%22PW%22%7D"},
 		{testkit.Leak, "run.sh", `aws ecs run-task --overrides "{\"environment\": [{\"name\": \"DB_PASSWORD\", \"value\": \"PW\"}]}"`},
-		{testkit.Leak, "a.py", "password = \"\"\"\nPW\n\"\"\""},
+		{"", "a.py", "password = \"\"\"\nPW\n\"\"\""},
 	}, testkit.Entropy(24, 9345))
 }

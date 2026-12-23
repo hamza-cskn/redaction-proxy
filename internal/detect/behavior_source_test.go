@@ -94,9 +94,10 @@ func TestBehaviorSourceForms(t *testing.T) {
 		{name: "a template literal after an expression", file: "a.ts", text: "const password = `${prefix}VALUE`", gap: testkit.Leak},
 		{name: "three quotes, Python", file: "a.py", text: `password = """VALUE"""`},
 		{name: "three quotes, Kotlin", file: "a.kt", text: `val password = """VALUE"""`},
-		{name: "bytes, Python", file: "a.py", text: `password = b"VALUE"`, gap: testkit.Leak},
-		{name: "raw, Rust", file: "a.rs", text: `let password = r#"VALUE"#;`, gap: testkit.Leak},
-		{name: "verbatim, C#", file: "a.cs", text: `var password = @"VALUE";`, gap: testkit.Leak},
+		{name: "bytes, Python", file: "a.pyi", text: `password = b"VALUE"`},
+		{name: "bytes, in a notebook too", file: "a.py", text: `password = b"VALUE"`, gap: testkit.Leak}, // which isn't read as code
+		{name: "raw, Rust", file: "a.rs", text: `let password = r#"VALUE"#;`},
+		{name: "verbatim, C#", file: "a.cs", text: `var password = @"VALUE";`},
 		{name: "raw, Go", file: "a.go", text: "password := `VALUE`"},
 
 		// A call.

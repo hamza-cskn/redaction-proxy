@@ -40,6 +40,8 @@ const (
 type namedValue struct {
 	name  string
 	under bool // the name is what the object stands under
+	key   int  // where the name of the member starts that holds it
+	colon bool // what stands behind that
 	at    int  // where it starts, or its quote
 	bare  int  // what it is without quotes
 	tag   bool // in an element's attribute
@@ -89,7 +91,7 @@ var pairSigns = func() (stop [256]bool) {
 
 // pairsOf returns the values that text gives a secret's name in a pair.
 func pairsOf(text string, json bool) []namedValue {
-	r := pairReader{text: text, json: json, diff: strings.HasPrefix(text, "@@ -") || strings.Contains(text, "\n@@ -")}
+	r := pairReader{text: text, json: json, diff: isDiff(text)}
 	i, indent := 0, 0
 	if !json {
 		i, indent = r.startLine(0)
@@ -283,7 +285,7 @@ func (r *pairReader) member(i int) int {
 			o.name, o.nameAt = n, ks
 		}
 	} else {
-		n := namedValue{at: in}
+		n := namedValue{key: ks, colon: t[i] == ':', at: in}
 		if o.open == 0 && in == v {
 			n.bare = bareLine
 		} else if o.open == '{' && t[i] == ':' && in == v {
@@ -462,11 +464,33 @@ func (r *pairReader) emit(o *pairObject) {
 	}
 }
 
-// pairedSecrets finds the secrets of text that have their name in a pair.
+// pairedSecrets finds the secrets of text that have their name in a pair. inSource says
+// that it is a source file's.
 func pairedSecrets(text string, inSource bool) []Finding {
+	if inSource {
+		return pairedIn(text, &source{})
+	}
+	return pairedIn(text, nil)
+}
+
+// pairedIn is pairedSecrets for the text of a source file, src, or with nil of none.
+func pairedIn(text string, src *source) []Finding {
 	var out []Finding
-	run := 0
+	run, inSource := 0, src != nil
+	lines := newLineReader(text, src)
 	for _, p := range pairsOf(text, false) {
+		if ls, bare := lines.read(p.key, p.at, p.colon, p.bare == bareLine); len(ls) > 0 && secretKey(p.name) {
+			is := setting(bare)
+			if inSource {
+				is = formValue
+			}
+			if v := lines.onOneLine(ls); p.says(v) && labelSays(p.name, v) {
+				if fs := lines.judge(p.name, ls, is, Finding{Rule: "env-pair", prio: 70}); fs != nil {
+					out = append(out, fs...)
+					continue
+				}
+			}
+		}
 		group, s, e := assigned(text, p.at, &run)
 		if text[p.at] == '`' {
 			if n := strings.IndexByte(text[p.at+1:], '`'); n > 0 {

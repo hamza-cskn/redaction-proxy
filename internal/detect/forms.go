@@ -46,9 +46,10 @@ var (
 
 // namedPairs finds the secrets of text whose name is a string of its own, or a
 // symbol of Ruby's: config[:api_token] = "…".
-func namedPairs(text string) []Finding {
+func namedPairs(text string, src *source) []Finding {
 	var out []Finding
 	run := 0
+	lines := newLineReader(text, src)
 	for i := 0; i < len(text); i++ {
 		n := strings.IndexAny(text[i:], `"']`)
 		if n < 0 {
@@ -75,6 +76,10 @@ func namedPairs(text string) []Finding {
 		v, instead := pairedValue(text, s, e, header)
 		if v < 0 {
 			continue
+		}
+		if !header {
+			ls, _ := lines.read(s, v, false, false)
+			out = append(out, lines.judge(name, ls, formValue, Finding{Rule: "env-pair", prio: 70})...)
 		}
 		group, vs, ve := assigned(text, v, &run)
 		if group != 2 && group != 3 || instead && comparedRE.MatchString(text[ve+1:min(len(text), ve+1+formWindow)]) {
@@ -172,7 +177,7 @@ func inSettingCall(before string) bool {
 const stringType = `(?:[\w.]+[\[<]\s*)?&?(?:'\w+\s+)?(?:\w+(?:\.|::))*(?:SecretStr|[sS]tr(?:ing)?|CharSequence|Final|any)\b[\]>]?[?!]?(?:\s*\|\s*(?:null|undefined|None))*`
 
 // conversion is a call that makes another type of a string.
-const conversion = `&?(?:\w+::)*\w+::(?:from|new)|\[\](?:byte|rune)|(?:\w+\.)*(?:Some|SecretStr|SecretString|String|str|bytes|bytearray|Buffer\.from|TEXT|_T|F|strdup)|Hash::make|bcrypt|new\s+\w*(?:Secret|String)\w*`
+const conversion = `&?(?:\w+::)*\w+::(?:from|new)|\[\](?:byte|rune)|(?:\w+\.)*(?:Some|SecretStr|SecretString|String|str|bytes|bytearray|Buffer\.from|TEXT|_T|F|strdup|dedent)|Hash::make|bcrypt|new\s+\w*(?:Secret|String)\w*`
 
 // literalForms are what stands before a string in a source file, from its name
 // (group 1) on.
@@ -203,12 +208,13 @@ var (
 )
 
 // secretStems are in every word of secretKeyWords.
-var secretStems = strings.Fields("pass pwd secret token key credential creds auth session device pat mnemonic seed phrase")
+var secretStems = strings.Fields("pass pwd secret token key credential creds auth session device pat mnemonic seed phrase dsn conn")
 
 // namedLiterals finds the secrets of a source file whose name stands before
 // the string in one of literalForms.
 func namedLiterals(text string, src *source) []Finding {
 	var out []Finding
+	lines := newLineReader(text, src)
 	for i, l := range src.lits {
 		if l.s < 0 || l.in.s == l.s || strings.IndexByte("\"'`", text[l.in.s-1]) < 0 {
 			continue // it began above (within), a comment, or what stands behind an expression in a string
@@ -240,7 +246,9 @@ func namedLiterals(text string, src *source) []Finding {
 			if !src.code(named, l.s) || f.behind != nil && !f.behind.MatchString(behind) || f.not != nil && f.not.MatchString(behind) {
 				continue
 			}
-			if t, ok := formValue(before[m[2]:m[3]], text[l.in.s:l.in.e]); ok {
+			if ls := lines.literals(i, named); len(ls) > 0 && !lines.oneLiner(l.s, ls) {
+				out = append(out, lines.judge(before[m[2]:m[3]], ls, formValue, Finding{Rule: "assignment", prio: 60})...)
+			} else if t, ok := formValue(before[m[2]:m[3]], text[l.in.s:l.in.e]); ok {
 				out = append(out, Finding{Start: l.in.s, End: l.in.e, Type: t, Rule: "assignment", prio: 60})
 			}
 			break

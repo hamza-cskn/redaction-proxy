@@ -419,7 +419,7 @@ func TestBehaviorEncAcceptedLeaks(t *testing.T) {
 		{name: "string concatenation in the middle", gap: testkit.Leak, text: `token = "` + tok[:20] + `" + "` + tok[20:] + `"`, gone: []string{tok[:20], tok[20:]}},
 		{name: "two JSON strings", gap: testkit.Leak, text: `["` + tok[:20] + `","` + tok[20:] + `"]`, gone: []string{tok[:20], tok[20:]}},
 		{name: "two lines", gap: testkit.Leak, text: "note " + tok[:20] + "\n" + tok[20:] + " end", gone: []string{tok[:20], tok[20:]}},
-		{name: "backslash line continuation", gap: testkit.Leak, text: "TOKEN=" + tok[:20] + "\\\n" + tok[20:] + "\n", gone: []string{tok[20:]}},
+		{name: "backslash line continuation", text: "TOKEN=" + tok[:20] + "\\\n" + tok[20:] + "\n", gone: []string{tok[20:]}},
 
 		// Other characters that look the same: no longer the secret's bytes.
 		{name: "homoglyph in the prefix (Cyrillic h)", gap: testkit.Leak, text: "note gһp_" + body + " end", gone: []string{body}},

@@ -92,9 +92,14 @@ type window struct {
 func windows(text string, shown [][2]int, p Profile, src *source) []window {
 	known := keyBlocks(text)
 	ws := readFor(text, known, shown)
+	var whole []span
+	for _, w := range ws {
+		whole = append(whole, valuesAround(text, w, p, src)...)
+	}
+	ws = readFor(text, known, shown, whole...)
 	if slices.ContainsFunc(ws, func(w span) bool { return w.e-w.s < len(text) && saysValue(text[w.s:w.e]) }) {
 		known = append(known, pairedInFile(text, p, src)...)
-		ws = readFor(text, known, shown)
+		ws = readFor(text, known, shown, whole...)
 	}
 	var out []window
 	for _, s := range ws {
@@ -116,12 +121,37 @@ func (w window) within(fs []Finding) (in []Finding) {
 	return in
 }
 
+// valuesAround returns where the values with several lines stand that can reach into w:
+// the name of one can be far above it, and its end far below.
+func valuesAround(text string, w span, p Profile, src *source) []span {
+	s := span{startOfLine(text, max(0, w.s-maxLines)), endOfLine(text, min(len(text), w.e+maxLines))}
+	if w == s {
+		return nil // all of the text
+	}
+	find := func(text string, src *source) []Finding {
+		if p == ProfileSecretHeavy {
+			return append(namedLines(text, src), secretHeavy(text)...)
+		}
+		return namedLines(text, src)
+	}
+	part, src := text[s.s:s.e], src.within(s)
+	fs := find(part, src)
+	if r := inEnglish(part); r != nil {
+		fs = append(fs, r.back(find(r.text, r.source(src)))...)
+	}
+	vs := namedSpans(fs)
+	for i, v := range vs {
+		vs[i] = span{v.s + s.s, v.e + s.s}
+	}
+	return vs
+}
+
 // pairedInFile returns what a file's pairs say are secrets: the name of a value may
 // stand far above it, or below.
 func pairedInFile(text string, p Profile, src *source) []Finding {
-	fs := pairedSecrets(text, src != nil)
+	fs := pairedIn(text, src)
 	if r := inEnglish(text); r != nil {
-		fs = append(fs, slices.DeleteFunc(r.back(pairedSecrets(r.text, src != nil)), func(f Finding) bool { return sentence(text[f.Start:f.End]) })...)
+		fs = append(fs, slices.DeleteFunc(r.back(pairedIn(r.text, r.source(src))), func(f Finding) bool { return f.isSentence(text) })...)
 	}
 	if src != nil {
 		fs = src.fit(text, fs)
@@ -232,8 +262,9 @@ func meets(parts [][2]int, s, e int) bool {
 }
 
 // readFor returns what of text has to be read for the parts of it that are
-// shown, in order: whole lines, and whole blocks, and what is known to be in it.
-func readFor(text string, known []Finding, shown [][2]int) []span {
+// shown, in order: whole lines, and whole blocks and values, and what is known to be in
+// it.
+func readFor(text string, known []Finding, shown [][2]int, values ...span) []span {
 	var ws []span
 	add := func(s, e int) {
 		s, e = max(s-Nearby, 0), min(e+Nearby, len(text))
@@ -249,6 +280,11 @@ func readFor(text string, known []Finding, shown [][2]int) []span {
 	for _, f := range known {
 		if meets(shown, f.Start, f.End) {
 			add(f.Start, f.End)
+		}
+	}
+	for _, v := range values {
+		if meets(shown, v.s, v.e) {
+			add(v.s, v.e)
 		}
 	}
 	slices.SortFunc(ws, func(a, b span) int { return a.s - b.s })

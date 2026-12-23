@@ -619,7 +619,7 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 	if strings.EqualFold(key, "credentials") && fetchModes[value] {
 		return false
 	}
-	if publicTokenRE.MatchString(key + "=" + value) {
+	if publicTokenRE.MatchString(key+"="+value) || handlerRE.MatchString(value) {
 		return false
 	}
 	if t == marker.PrivateKey || t == marker.PublicKey {
@@ -634,6 +634,10 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 // hash of its public key: PublicKeyToken=b03f5f7f11d50a3a is Microsoft's. Only
 // that name in one word, and only that length: PUBLIC_KEY_TOKEN may be anybody's.
 var publicTokenRE = re(`(?i)^(?:.*[.:])?publickeytoken=[0-9a-f]{16}$`)
+
+// handlerRE is code in a page's attribute, which has the name of an event:
+// @change-password="(user) => open(user)", @toggle-token="shown = !shown".
+var handlerRE = re(`^\s*(?:\([\w\s,:?{}]*\)\s*=>\s|[\w.]+\s*=\s*![\w.]+\s*$)`)
 
 // keyFileRE is the name of a file that holds a key or a certificate.
 var keyFileRE = re(`(?i)^[A-Za-z0-9_.\-]+\.(?:pem|key|crt|cer|der|p12|pfx|pub|asc)$`)
@@ -809,6 +813,8 @@ func typeOf(key, value string) (marker.Type, bool) {
 		return marker.APIKey, true
 	case last == "pat" && patRE.MatchString(value) && randomValue(value) && !textLike(value):
 		return marker.Token, true
+	case connectionNamed(toks) && opaqueToken(value):
+		return marker.Token, true
 	}
 	return "", false
 }
@@ -904,8 +910,18 @@ var kubeSecretTypes = map[string]bool{
 // and base64 values in YAML (kubectl get secret -o yaml).
 func secretHeavy(text string) []Finding {
 	var out []Finding
+	lines, end := newLineReader(text, nil), 0 // of the last secret over several lines
 	for _, m := range envLineRE.FindAllStringSubmatchIndex(text, -1) {
+		if m[5] <= end {
+			continue
+		}
 		key := text[m[2]:m[3]]
+		if ls, _ := lines.read(m[2], m[4], text[skipHSpace(text, m[3])] == ':', true); ls != nil {
+			if fs := lines.heavy(key, ls); fs != nil {
+				out, end = append(out, fs...), ls[len(ls)-1].e
+			}
+			continue
+		}
 		s, e := settingSpan(text, m[4], m[5])
 		v := text[s:e]
 		// A registered marker is masked with NUL bytes: the value is
@@ -1048,6 +1064,38 @@ func connSecrets(v string, off int) []Finding {
 	}
 	return out
 }
+
+// connectionNamed reports whether toks, the words of a name, say that the value is what
+// a program connects with: DB_CONN_STR, ConnectionString, SENTRY_DSN. That is an
+// address more often than not, with a password that other rules find.
+func connectionNamed(toks []string) bool {
+	last, prev := "", ""
+	if n := len(toks); n > 0 {
+		last = toks[n-1]
+		if n > 1 {
+			prev = toks[n-2]
+		}
+	}
+	switch last {
+	case "dsn", "connstr", "connstring", "connectionstring":
+		return true
+	case "str", "string":
+		return prev == "conn" || prev == "connection"
+	}
+	return false
+}
+
+// opaqueToken reports whether v is random and nothing that a program could connect to: no
+// host, path or name, and nothing with names in it.
+func opaqueToken(v string) bool {
+	return tokenRE.MatchString(v) && (Random(v) || hexRE.MatchString(v) && entropy(v) >= 3) && opaquePieces(v) && !pathForm(v, true) && !plainWords(v, "-_/+", 4, 8)
+}
+
+// tokenRE is one run of what base64, hex or a password has.
+var tokenRE = re(`^[A-Za-z0-9+/_\-!@#%^&*?~]+={0,2}$`)
+
+// hexRE is a key in hex. With 16 signs it is less random than others.
+var hexRE = re(`^[0-9a-fA-F]{32,}$`)
 
 // unmasked returns v without the NUL bytes that mask registered markers
 // in scanned text (maskRegistered).

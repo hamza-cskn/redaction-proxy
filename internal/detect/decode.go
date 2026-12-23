@@ -85,7 +85,7 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 	// marker, or one cut when it can't be judged within the bounds of the
 	// scan. Never a part of it.
 	var blocks []foldBlock
-	own := ownValues(text, found)
+	own, named := ownValues(text, found), namedSpans(found)
 	for _, bl := range foldedBlocks(text) {
 		h := bl.read(text, own)
 		switch {
@@ -104,6 +104,11 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 		}
 		f, ok := e.foldedValue(bl, h, p, depth)
 		if !ok && bl.lone {
+			continue
+		}
+		if (!ok || looksRandom(f) && bl.heads[0] < wrapWidth) && inSpan(named, bl.s, bl.e) { // each of its lines is hidden (namedLines)
+			bl.rows = true
+			blocks = append(blocks, bl)
 			continue
 		}
 		if s, ok := h.start(f); ok {
@@ -152,6 +157,10 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 	}
 	return out, blocks
 }
+
+// wrapWidth is the least width that programs wrap base64 at: PEM's 64, MIME's 76, 60 of
+// GNU's. A value of such lines was one, and is again when a program has read it.
+const wrapWidth = 60
 
 // foldBlock is a value folded over lines: text[s:e], n characters of base64
 // or hex alphabet, joined (up to maxFoldedLen).

@@ -59,6 +59,8 @@ type Finding struct {
 	of         *store.Entry // the known value it is, nil for what a rule found
 	spared     bool         // none in a file, by what stands around it (exemptions)
 	open       bool         // nor in another text, as nobody knows it, unless the sandbox chose what stands around it
+	line       *valueLine   // the line that it is of a value over several (lines.go)
+	whole      string       // of the first of them: the value as a program reads it, if it is known everywhere
 	// Guess: only what stands around it, or its shape, says that it is a
 	// secret (guessed).
 	Guess bool
@@ -172,6 +174,9 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
 		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p, o)
+		if l := fs[i].line; l != nil && l.whole != "" && !e.plain(fs[i].Rule, fs[i].Type, l.whole, p, o) {
+			fs[i].whole = l.whole
+		}
 	}
 	return fs
 }
@@ -933,6 +938,12 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 			personal++
 		}
 		by[i], mks[i] = e.shown(mk, f.Value, o), mk
+		if f.whole != "" && !cut(f.whole) {
+			oo.Unmatched, oo.Kept = o.Unmatched, false
+			if _, err := e.store.Register(f.whole, f.Type, oo); err != nil {
+				return Result{}, err
+			}
+		}
 	}
 	out, spans := replaced(text, fs, by)
 	for e.lost(out, spans, by, mks) {
@@ -1013,7 +1024,7 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 	if e.later != nil {
 		return e.scanLater(text, p, depth)
 	}
-	return append(e.scanText(text, p, depth, src), e.scanInEnglish(text, p, depth, src)...)
+	return inTheirLines(text, append(e.scanText(text, p, depth, src), e.scanInEnglish(text, p, depth, src)...))
 }
 
 func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Finding {
@@ -1026,14 +1037,17 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 	out = append(out, dsnPasswords(text)...)
 	out = append(out, jwkMembers(text)...)
 	out = append(out, derBlocks(text)...)
-	out = append(out, pairedSecrets(text, src != nil)...)
-	out = append(out, namedPairs(text)...)
+	out = append(out, pairedIn(text, src)...)
+	out = append(out, namedPairs(text, src)...)
 	out = append(out, optionSecrets(text)...)
 	out = append(out, seedPhrases(text)...)
 	out = append(out, discordTokens(text)...)
 	lower := strings.ToLower(text)
 	for i := range e.rules {
 		out = e.rules[i].apply(text, lower, p, src, out)
+	}
+	if containsAny(lower, secretStems) {
+		out = append(out, namedLines(text, src)...)
 	}
 	if src != nil {
 		out = src.fit(text, append(out, namedLiterals(text, src)...))
@@ -1044,15 +1058,17 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 	if p == ProfileSecretHeavy {
 		out = append(out, secretHeavy(text)...)
 	}
+	out = inTheirLines(text, out)
 	if depth < maxDecodeDepth {
 		fs, blocks := e.decoded(text, p, depth, out)
 		out = append(out, fs...)
 		// What is found in a line of a folded block makes the whole block
 		// one value: never markers per line with lines in clear between.
 		// Not in a list, where each line stands for itself.
+		one := slices.DeleteFunc(slices.Clone(blocks), func(bl foldBlock) bool { return bl.rows })
 		for i := range out {
-			for _, bl := range blocks {
-				if !bl.rows && out[i].Start < bl.e && bl.s < out[i].End {
+			for _, bl := range one {
+				if out[i].Start < bl.e && bl.s < out[i].End {
 					out[i].Start, out[i].End = min(out[i].Start, bl.s), max(out[i].End, bl.e)
 				}
 			}
@@ -1287,10 +1303,13 @@ func merge(text string, fs []Finding) []Finding {
 			if f.End > last.End {
 				last.End = f.End
 			}
-			if f.prio > last.prio {
+			if f.prio > last.prio || f.prio == last.prio && f.line != nil && last.line == nil { // of a longer value, it says less by itself
 				last.Type, last.Rule, last.prio, last.weak = f.Type, f.Rule, f.prio, f.weak
 			}
 			last.cut, last.Guess = last.cut || f.cut, last.Guess && f.Guess
+			if last.line == nil {
+				last.line = f.line
+			}
 			continue
 		}
 		out = append(out, f)

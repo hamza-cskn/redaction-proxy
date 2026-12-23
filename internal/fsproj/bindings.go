@@ -37,7 +37,8 @@ var (
 	npmrcRE = regexp.MustCompile(`(?m)^//([^/:\s]+)[^\s]*:_(?:authToken|password|auth)\s*=\s*(\S+)`)
 	// kubeconfig: a user's credentials (see kubeBindings).
 	// A value folded over lines (a block scalar, a wrapped plain value) is
-	// taken with the lines of base64 below it, as detection registers it.
+	// taken with the lines of base64 below it: detection registers it so if it
+	// knows its form, and else each of its lines.
 	kubeCredRE = regexp.MustCompile(`(?m)^\s*(?:token|client-key-data|password):[ \t]*(?:[|>][+\-0-9]*[ \t]*\n)?\s*["']?([^\s"']+(?:[ \t]*\n[ \t]+[A-Za-z0-9+/]+={0,2}[ \t]*$)*)`)
 	// docker config.json: "host": {"auth": "secret"}
 	dockerRE = regexp.MustCompile(`"([^"]+)"\s*:\s*\{\s*"auth"\s*:\s*"([^"]+)"`)
@@ -178,14 +179,18 @@ func kubeBindings(text string) []binding {
 			servers[kubeField(b, "name")] = strings.ToLower(u.Hostname())
 		}
 	}
-	creds := map[string][]string{}
+	creds, had := map[string][]string{}, map[string]int{}
 	for _, b := range kubeItems(text, "users") {
 		name := kubeField(b, "name")
 		for _, m := range kubeCredRE.FindAllStringSubmatch(b, -1) {
 			// A user has a token, a key or a password. Many more are no
 			// kubeconfig, and each would go with each of its contexts.
-			if len(creds[name]) < 16 {
-				creds[name] = append(creds[name], m[1])
+			if had[name]++; had[name] > 16 {
+				break
+			}
+			creds[name] = append(creds[name], m[1])
+			if lines := strings.Fields(m[1]); len(lines) > 1 && len(lines) <= 64 {
+				creds[name] = append(creds[name], lines...)
 			}
 		}
 	}

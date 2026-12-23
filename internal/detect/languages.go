@@ -461,7 +461,7 @@ func (e *Engine) scanInEnglish(text string, p Profile, depth int, src *source) [
 	}
 	return slices.DeleteFunc(r.back(fs), func(f Finding) bool {
 		return strings.HasPrefix(f.Rule, "known-value") || // they are looked for in text as it is
-			sentence(text[f.Start:f.End])
+			f.isSentence(text)
 	})
 }
 
@@ -508,4 +508,9 @@ var unspacedRE = re(`[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}ー]{4,}`)
 // what is said about it: 密码：请联系管理员.
 func sentence(value string) bool {
 	return unspacedRE.MatchString(value) && !strings.ContainsAny(value, "0123456789")
+}
+
+// isSentence reports whether f found one in text, or a line of one.
+func (f Finding) isSentence(text string) bool {
+	return f.line != nil && f.line.said || f.line == nil && sentence(text[f.Start:f.End])
 }

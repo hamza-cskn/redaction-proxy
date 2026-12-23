@@ -57,6 +57,7 @@ func TestLinear(t *testing.T) {
 		"a password without a user":        {strings.Replace(user, "- name: a\nx", "- x", 1), "- password: x\n"},
 		"users":                            {user, "- name: a\n  password: x\n"},
 		"contexts":                         {user + "  password: x\ncontexts:\n", "- context: {cluster: a, user: a}\n"},
+		"contexts of a value over lines":   {user + "  password: |\n" + strings.Repeat("    YWJj\n", 60) + "contexts:\n", "- context: {cluster: a, user: a}\n"},
 	}
 	text := func(name string, size int) string {
 		x := texts[name]
@@ -127,6 +128,9 @@ func TestLinear(t *testing.T) {
 		"long calls in calls": {"", "jwt.sign({" + strings.Repeat("a ", 200)}, "words of a wallet's list in no order": {"", "zoo able yard acid wolf also vote area unit army type away tree baby toy ball "},
 		"options of a pair": {"gh secret set A --body ", "--name a "}, "lines of a command": {"curl ", "-H 'a: b' \\\n"},
 		"objects without an end": {"", "{name: password,\n"}, "attributes over lines": {"", "<a name=\"\n"},
+		"blocks without an end": {"", "password: |\n"}, "a block of many lines": {"password: |\n", "  a1\n"}, "a block of words": {"password: |\n", "  ab 1\n"}, "blocks in blocks": {"", "password: |\n password: |\n  "},
+		"documents without an end": {"", "password=<<EOF\n"}, "strings of three quotes": {"", "password=\"\"\"\na\n"}, "strings over lines": {"", "password=\"a\nb\"\n"}, "strings that end nowhere": {"", "password=\"\n'"},
+		"lines that go on": {"password=", "a1\\\n"}, "elements without an end": {"", "<password>\na\n"}, "values below their names": {"", "- name: password\n  value:\n    a1\n    b2\n"},
 	} {
 		work["scan of "+name] = func(size int) func() {
 			s := x[0] + strings.Repeat(x[1], size/len(x[1]))
