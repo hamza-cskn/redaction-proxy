@@ -602,8 +602,10 @@ func settingSpan(text string, s, e int) (int, int) {
 	return trimQuotes(text, s, e)
 }
 
-// settingsFileRE is the name of a file of settings.
-var settingsFileRE = re(`(?i)\.(?:ini|conf|config|cfg|cnf|properties|toml|ya?ml|env)$`)
+// settingsFileRE is the name of a file of settings, or of a copy of one. A Dockerfile
+// is one too: what ENV and ARG give is a value, and no code.
+var settingsFileRE = re(`(?i)\.(?:ini|conf|config|cfg|cnf|properties|toml|ya?ml|env)(?:\.(?:bak|backup|old|orig|save|local|prod|production|dev|development|staging|test|example|sample|dist))?$|` +
+	`(?:^|[/.])(?:Dockerfile|Containerfile)(?:\.[A-Za-z0-9_\-]+)?$`)
 
 // barePasswords finds the passwords in text, what a file of settings holds, that
 // read as a name in code: db.password=sunshineState, password: tiger.moon. In code

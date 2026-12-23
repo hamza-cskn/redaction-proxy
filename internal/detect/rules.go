@@ -390,6 +390,12 @@ func matchStatement(text string, m []int) (int, int, marker.Type, bool) {
 	}
 	run := 0
 	s, e, quoted, ok := commandWord(text, m[4], &run)
+	if (!quoted || !ok) && strings.HasSuffix(strings.TrimRight(text[m[0]:m[2]], " \t"), "ENV") {
+		// Of Docker's all of the word is the value, any sign in it too.
+		if end := settingEnd(text, m[4], 0); signIn(unmasked(text[m[4]:end]), false) {
+			s, e, quoted, ok = m[4], end, true, true
+		}
+	}
 	if !ok || !quoted && optionRE.MatchString(text[s:e]) {
 		return 0, 0, "", false
 	}
@@ -490,6 +496,9 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	default:
 		s, e = m[8], beforeLineBreak(text, m[8], m[9])
 		bare = true
+		if text[s] == '!' && taggedRE.MatchString(text[s:min(len(text), s+maxValueLine)]) && colonBefore(text, s) {
+			return 0, 0, "", false // what YAML makes of the rest: password: !Ref DBPassword
+		}
 		if text[s] == ':' && (text[s-1] == ':' || rubySymbolRE.MatchString(text[s:e])) {
 			// A scope, no assignment (RequirePassword::class), or a
 			// Ruby symbol (task check_user_auth: :environment).
@@ -540,6 +549,10 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	}
 	return s, e, t, true
 }
+
+// taggedRE is a value with a tag of YAML before it: CloudFormation's !Ref and !Sub, !secret
+// of Home Assistant, !vault of Ansible.
+var taggedRE = re(`^!{1,2}[A-Za-z][A-Za-z0-9_:.\-]*[ \t]+[^\s#]`)
 
 // maxSpanLine bounds how far before a value codeSpan reads its line: a
 // minified file is one line with thousands of values.

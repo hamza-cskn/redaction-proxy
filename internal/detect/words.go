@@ -126,7 +126,7 @@ func isPlaceholder(v string) bool {
 	}
 	for _, p := range []string{"$", "%", "<", "{{", "#{", "={{", "var(--"} {
 		if strings.HasPrefix(lv, p) {
-			return true
+			return !signFirst(v)
 		}
 	}
 	return allSame(lv) || stopwords[lv] || saysRemoved(lv) || saysNothing(lv) || standin.EmailForm(lv) ||

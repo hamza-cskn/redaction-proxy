@@ -309,24 +309,23 @@ func TestValueWithoutItsEnd(t *testing.T) {
 		})
 	}
 	pw := testkit.Entropy(24, 8171)
-	for _, c := range []struct {
-		gap        testkit.Gap
-		file, text string
-	}{
+	for _, c := range []struct{ file, text string }{
 		{file: "app.yaml", text: "- name: ACME_DB_PASSWORD\n  value: \"PW"},
 		{file: "app.yaml", text: "- name: ACME_DB_PASSWORD\n  value: \"PW\n- name: LOG\n  value: debug\n"},
 		{file: "secret.yaml", text: "stringData:\n  password: 'PW\n  log: debug\nkind: Secret\n"},
 		{file: ".env", text: "ACME_DB_PASSWORD=\"PW\nLOG=debug\nPORT=25\n"},
 		{file: "run.sh", text: "export ACME_DB_PASSWORD='PW\nexport LOG=debug\n"},
 		{file: "run.sh", text: "ACME_DB_PASSWORD=$(cat <<EOF\nPW\nLOG=debug\n"},
-		// Open, as it was: no line tells of the end.
-		{gap: testkit.Leak, file: ".env", text: "ACME_DB_PASSWORD=\"PW"},
-		{gap: testkit.Leak, file: ".env", text: "ACME_DB_PASSWORD=\"PW\nLOG=\"debug\"\n"},
+		// No line tells of the end.
+		{file: ".env", text: "ACME_DB_PASSWORD=\"PW"},
+		{file: ".env", text: "ACME_DB_PASSWORD=\"PW\nLOG=\"debug\"\n"},
 	} {
 		e, _ := newEngine(t, Config{})
 		res, _ := e.RedactFile(c.file, strings.ReplaceAll(c.text, "PW", pw), ProfileDefault, fromFile)
 		want := strings.ReplaceAll(c.text, "PW", "#")
-		testkit.Check(t, c.gap, asMarked(res.Text) == want, "%s: %q, want %q", c.file, asMarked(res.Text), want)
+		if got := asMarked(res.Text); got != want {
+			t.Errorf("%s: %q, want %q", c.file, got, want)
+		}
 	}
 	// No C++, whose "<<" begins no document, and no search for a setting.
 	expectReadable(t, []inFile{

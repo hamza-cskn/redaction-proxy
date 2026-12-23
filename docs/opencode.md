@@ -1422,8 +1422,8 @@ and of a page (`&quot;…&quot;`), Markdown's signs (`` `…` ``, `**…**`) and
 page's tags (`<code>…</code>`, `<b>…</b>`). The value in them is judged as one
 in quotes, so it counts even where it could be a name in code
 (``Password: `Tfqrzn.gzotzr` ``). When they are around the whole setting,
-`` `KEY=…` ``, a value with a sign of code in it (`$`, `%`, a bracket) is taken
-for code and stays in clear.
+`` `KEY=…` ``, a value with words and a bracket in it is taken for code and stays in
+clear.
 
 **A name and a value in one object** say what `NAME = value` says:
 `{"name": "DB_PASSWORD", "value": "…"}`, in either order and however much
@@ -1476,9 +1476,12 @@ script without blanks four letters or more without a number are a sentence
 are in `languages.go` in `internal/detect`.
 
 **In a file of settings** (`.ini`, `.conf`, `.cfg`, `.cnf`, `.properties`,
-`.toml`, `.yaml`, `.env`) what a password's name is given without quotes is a
-value, though it would be a variable in code: `password=sunshineState`,
-`password: tiger.moon`.
+`.toml`, `.yaml`, `.env`, a copy such as `db.yml.bak`, a `Dockerfile`) what a
+password's name is given without quotes is a value, though it would be a
+variable in code: `password=sunshineState`, `password: tiger.moon`. So are the
+signs in it, where a text or a script would end the value or run it:
+`password: Zq7#kP2m$v9(x`. A reference stays as it is (`${DB_PASSWORD}`,
+`{{ .Values.password }}`, `!Ref DBPassword`, `lookup('env', …)`).
 
 **A place that takes a secret** says so without a name: the password's
 argument of a call (`new PDO(dsn, "app", "…")`, `DriverManager.getConnection`,
@@ -1560,11 +1563,14 @@ So the marks are the whole list, and this is what they say:
   into `redis-cli`, `ConvertTo-SecureString '…'`, a line of `.msmtprc`, of
   HAProxy or of a router (`user app password …`, `enable secret …`), and a
   short flag in a list with one word a line.
-- **A sign cuts it, or makes it code.** A bare value with `$`, `%`, `(` or `[`
-  in it is code (`DB_PASSWORD=aB3$x…`), and so is one in quotes that starts
-  with `$` or `%`. Behind `&`, `#`, `;`, `,`, a blank and YAML's `''` the rest of
-  a password is in clear, and all of it before a bracket that ends the
-  sentence (`password: …)`).
+- **A sign cuts it, or makes it code.** In a file of settings (below, a Dockerfile
+  too) all behind the name up to a blank is the value, with any sign in it. In
+  other text, a script or a README, so is a value that looks random: eight
+  characters or more, small and capital letters, and digits or no word. One with
+  words in it ends there at a quote or a bracket (`PASSWORD=Sunshine(2024)`), and
+  with `$` or `%` in it it can be code. A value that starts with `$`, `%` or `<`
+  names another one, in quotes too, unless what follows looks random. Behind a
+  blank the rest of a password is in clear.
 - **It reads like something else:** one to three characters; a number under a
   secret's name in JSON, or of up to five digits in code; `MyPassword12` in
   code, a value with the word password, secret or token in it whose other parts

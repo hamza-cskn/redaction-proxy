@@ -149,10 +149,10 @@ func TestSignsOfTheValueStayHidden(t *testing.T) {
 	pw := testkit.Entropy(20, 1741)
 	for _, text := range []string{
 		// The sign is the password's: nothing is open in front of it.
-		"password: PW`", "requirepass PW)", "requirepass PW`", `mysql -u root -pPW) db`, "sshpass -p PW] ssh host",
+		"password: PW`", "password: PW)", "password: PW>", "requirepass PW)", "requirepass PW`", `mysql -u root -pPW) db`, "sshpass -p PW] ssh host",
 		"machine example.com login bob password PW)", "X-API-Key: PW)", "Authorization: Bearer PW)",
 		// Brackets and quotes inside.
-		"(X-API-Key: PW(x))", "(Authorization: Bearer PW[x])", "run(`mysql -pPW(x) db`)", `sh -c "mysql -pPW'x db"`,
+		"(X-API-Key: PW(x))", "(Authorization: Bearer PW[x])", "{password: PW(x)}", "(password=PW(x))", "run(`mysql -pPW(x) db`)", `sh -c "mysql -pPW'x db"`,
 		`password = "PW\"x"`, `password = 'PW\'x'`, `password = "x\\PW"`, `'password' => 'x\'PW',`,
 		// A backslash is no escape in these: the value ends in one.
 		`password: 'PW\'`, `password: 'PW\' # it's fine`,
@@ -185,8 +185,6 @@ func TestSignsOfTheValueStayHidden(t *testing.T) {
 func TestSignsThatLeak(t *testing.T) {
 	pw := testkit.Entropy(20, 1742)
 	for _, text := range []string{
-		// Without quotes, a bracket in or behind the value reads as code.
-		"password: PW)", "password: PW>", "{password: PW(x)}", "(password=PW(x))",
 		// A cookie has a name. This one is the token alone.
 		"Cookie: PW",
 	} {

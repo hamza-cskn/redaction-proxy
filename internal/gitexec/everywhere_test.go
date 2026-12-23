@@ -50,7 +50,6 @@ var secretWays = []string{"disk", "log", "show", "push"}
 var openSecrets = []struct{ kinds, names, forms, ways, why string }{
 	{"", "DB_PASSWORD_2", "-.env", "", "a number ends the name"},
 	{"token, token of hex digits, UUID", "STRIPE_KEY", "-.env", "", "a key can be anything, and so can the value"},
-	{"password with signs", "", "properties, yaml, comment", "", "$ is a sign of code where no quotes are"},
 	{"passphrase", "", "properties, yaml, comment", "-push", "there it ends at the first blank"},
 	{"key of few digits", "", "-.env", "", "16 hex digits look random only if most differ: one key in seven is shown"},
 }

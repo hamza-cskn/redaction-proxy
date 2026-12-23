@@ -168,6 +168,7 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 	masked, exempt := e.maskRegistered(text)
 	if o.InSettings {
 		extra = append(extra, inAnyLanguage(masked, barePasswords)...)
+		extra = append(extra, inAnyLanguage(masked, func(text string) []Finding { return signedValues(text, true) })...)
 	}
 	fs := append(e.scan(masked, p, 0, src), extra...)
 	fs = slices.DeleteFunc(fs, func(f Finding) bool { return f.spared && o.InFile || f.open && !o.Chosen })
@@ -1050,7 +1051,7 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 		out = e.rules[i].apply(text, lower, p, src, out)
 	}
 	if containsAny(lower, secretStems) {
-		out = append(out, namedLines(text, src)...)
+		out = append(append(out, namedLines(text, src)...), signedValues(text, false)...)
 	}
 	if src != nil {
 		out = src.fit(text, append(out, namedLiterals(text, src)...))

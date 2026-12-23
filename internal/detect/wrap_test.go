@@ -87,13 +87,11 @@ func TestSettingInsideOfAWrap(t *testing.T) {
 		"const env = `USER=x\nDB_PASSWORD=VALUE`;\n", "var env = `DB_PASSWORD=VALUE`\n",
 	} {
 		for kind, v := range wrappedKeys(9341) {
-			gap := testkit.Works
-			if kind == "signs of code in it" {
-				gap = testkit.Leak
-			}
 			e, _ := newEngine(t, Config{})
 			res, err := e.Redact(strings.ReplaceAll(text, "VALUE", v), ProfileDefault, fromFile)
-			testkit.Check(t, gap, err == nil && !strings.Contains(res.Text, v), "%s: %q %v", kind, res.Text, err)
+			if err != nil || strings.Contains(res.Text, v) {
+				t.Errorf("%s: %q %v", kind, res.Text, err)
+			}
 		}
 	}
 }
@@ -159,7 +157,7 @@ func TestOtherWraps(t *testing.T) {
 	expectHidden(t, []inFile{
 		{testkit.Leak, "README.md", "Log in as admin (password: PW)."}, {testkit.Leak, "a.log", "Config(user=x, password=PW)"}, {testkit.Leak, "a.log", "password=[PW]"},
 		{testkit.Leak, "README.md", "Set `DB_PASSWORD` to `PW`."}, {testkit.Leak, "README.md", "The password is PW."},
-		{testkit.Leak, "a.log", "password: \x1b[33mPW\x1b[0m"}, {"", "a.log", "GET /?q=%7B%22password%22%3A%22PW%22%7D"},
+		{"", "a.log", "password: \x1b[33mPW\x1b[0m"}, {"", "a.log", "GET /?q=%7B%22password%22%3A%22PW%22%7D"},
 		{testkit.Leak, "run.sh", `aws ecs run-task --overrides "{\"environment\": [{\"name\": \"DB_PASSWORD\", \"value\": \"PW\"}]}"`},
 		{"", "a.py", "password = \"\"\"\nPW\n\"\"\""},
 	}, testkit.Entropy(24, 9345))
