@@ -1,0 +1,109 @@
+# Real projects, each opened without and with redaction proxy, and nobody at
+# its console: which of them open with no help. A push to claude/bench runs
+# those that tools/live-projects/bench.txt names; the run's page gets one
+# table (docs/live-projects.md).
+#
+# This runs the projects' own code. The computer it runs on is GitHub's and
+# gone afterwards, there is no secret on it, and nothing here may write to
+# this repository.
+name: bench
+
+on:
+  push:
+    branches: [claude/bench]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with this named, a pipe fails when its first command does
+
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      projects: ${{ steps.list.outputs.projects }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/live-projects/bench_test.py
+      - id: list
+        run: python3 tools/live-projects/bench.py list | tee -a "$GITHUB_OUTPUT"
+
+  # A job is green when it has a result, whatever the result is. Red: the
+  # harness had trouble, and the project counts for nothing.
+  open:
+    needs: list
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.list.outputs.projects) }}
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      PROJECT: ${{ matrix.project }}
+      PROJECTS: tools/live-projects/repos.json
+      SKIP_PROXY_BUILD: 1 # "make images" did
+      UNATTENDED: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Room for the images
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup
+      - name: The images of the proxy and the sandbox
+        run: make images PROXY_IMAGE=rplive-proxy:latest
+      - run: python3 tools/live-projects/bench.py clone "$PROJECT" "$RUNNER_TEMP/src"
+      # What a project prints is no command to GitHub's runner.
+      - name: Without redaction proxy
+        timeout-minutes: 75
+        run: |
+          echo "::stop-commands::$(openssl rand -hex 16)"
+          exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=baseline
+      - name: With it, and nobody at the console
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
+        run: |
+          echo "::stop-commands::$(openssl rand -hex 16)"
+          exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=proxy
+      - if: always()
+        run: df -h /
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.project }}
+          path: ${{ runner.temp }}/out/*.json
+          retention-days: 1
+          overwrite: true
+
+  table:
+    needs: [list, open]
+    if: ${{ !cancelled() && needs.list.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: results
+          merge-multiple: true
+      - run: |
+          mkdir -p results
+          echo "::stop-commands::$(openssl rand -hex 16)"
+          python3 tools/live-projects/bench.py table results | tee "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench
+          path: results/bench.json
+          retention-days: 14
+          overwrite: true

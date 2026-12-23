@@ -1,0 +1,141 @@
+"""A hundred real projects (repos.json), each opened in GitHub Actions without
+and with redaction proxy, and nobody at its console: which of them open with no
+help (.github/workflows/bench.yml, docs/live-projects.md).
+
+    bench.py list               the projects of bench.txt, as the workflow takes them
+    bench.py clone PROJECT SRC  its repository at its commit, as SRC/PROJECT/repo
+    bench.py table OUT          what run.py left in OUT, as Markdown; all of it in OUT/bench.json"""
+import json, os, re, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def listed(text, repos):
+    names = [n for n in (line.split('#')[0].strip() for line in text.splitlines()) if n]
+    wrong = [n for n in names if n not in repos]
+    if wrong or not 0 < len(names) <= 256 or len(set(names)) < len(names):  # GitHub runs 256 jobs of a kind
+        sys.exit('bench.txt: 1 to 256 names of repos.json, each once; not one of them: %s' % (', '.join(wrong) or '-'))
+    return names
+
+
+def clone(repo, commit, to):
+    # All of it, as a user has it: some projects take their version from the tags.
+    subprocess.run(['git', 'clone', '-q', repo, to], check=True, timeout=900)
+    subprocess.run(['git', '-C', to, 'fetch', '-q', 'origin', commit], check=True, timeout=300)
+    subprocess.run(['git', '-C', to, 'reset', '-q', '--hard', commit], check=True, timeout=300)
+
+
+# --- the table ------------------------------------------------------------------
+def opens(r):
+    """True, False, or None: the harness had trouble of its own, or the job was stopped."""
+    if r.get('opens') or r.get('error') or not r.get('stuck_at'):
+        return True if r.get('opens') else None
+    return False
+
+
+def state(r):
+    return {True: 'opens', None: '**no result**'}.get(opens(r)) or 'stuck at `%s`' % r['stuck_at']
+
+
+def tests(r):
+    ts = [s['ok'] for s in r.get('steps', []) if s['step'].startswith('test')]
+    return '-' if not ts else 'pass' if all(ts) else 'fail'
+
+
+def leaks(r):
+    if 'leaks' not in r:
+        return '-'
+    if not r['searched'].get('sandbox files'):
+        return '**not searched**'
+    return ', '.join('**%s: %s**' % (k, '/'.join(v)) for k, v in sorted(r['leaks'].items())) or 'none'
+
+
+def cell(text):
+    return text.replace('|', '\\|').replace('\n', ' ')
+
+
+def code(text):
+    """Any text as a block of code: it can't end the block or be Markdown."""
+    text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', text)
+    return '\n'.join('    ' + re.sub(r'[^\t -~\u00a0-\uffff]', '?', line)[:400] for line in text.splitlines())
+
+
+def failure(r):
+    """The step it was stuck at, and what that wrote last."""
+    for s in r.get('steps', []):
+        if not s['ok'] and s['step'] == r['stuck_at']:
+            return s['step'], s['tail']
+    text = r.get('launch_error') or r.get('error') or ''
+    return r.get('stuck_at') or 'setup', '\n'.join(text.splitlines()[-30:])
+
+
+def details(name, b, p):
+    """Why a project isn't open, or its tests fail: for each way it was run."""
+    out = []
+    for how, r in (('Without redaction proxy', b), ('With it', p)):
+        if r and not r.get('ok'):
+            step, text = failure(r)
+            out += ['', '%s, `%s` failed:' % (how, step), '', code(text) or '    (it wrote nothing)']
+    hidden = ['%s stands for %s (%s, %s)' % (f['marker'], f['value'], f['type'], f['origin']) for f in p.get('friction', []) if f['kind'] == 'fp']
+    if hidden:
+        out += ['', 'What was hidden and stands in that:', '', code('\n'.join(hidden[:15]))]
+    said = ['[%s] %s' % (c['step'], c['text'].strip()) for c in p.get('console', [])]
+    if said:
+        out += ['', 'What the console said, word for word (the first 15 of %d):' % len(said), '', code('\n'.join(said[:15]))]
+    return '\n'.join(['<details><summary>%s</summary>' % name] + out + ['', '</details>', '']) if out else ''
+
+
+def table(names, repos, results):
+    """results: project -> (without, with); an empty one is a job that left none."""
+    kinds = {'open': [], 'stuck': [], 'own': [], 'none': []}
+    rows, more = [], []
+    for n in names:
+        b, p = results.get(n, ({}, {}))
+        kind = 'none' if opens(b) is None or opens(b) and opens(p) is None else 'own' if not opens(b) else 'open' if opens(p) else 'stuck'
+        kinds[kind].append(n)
+        asked = {}
+        for f in p.get('friction', []):
+            asked[f['kind']] = asked.get(f['kind'], 0) + 1
+        took = [str(round(sum(s['seconds'] for s in r['steps']))) if r.get('steps') else '-' for r in (b, p)]
+        rows.append('| [%s](%s) | %s | %s | %s / %s | %s | %s | %s | %s | %s / %s |' % (
+            n, repos[n]['repo'], state(b), state(p), tests(b), tests(p), cell('; '.join(p.get('setup', []))) or '-',
+            ', '.join('%s x%d' % kv for kv in sorted(asked.items()) if kv[0] != 'blocked') or '-', ', '.join(re.sub(r'[^\w.:\[\]-]', '?', h) for h in p.get('refused', [])) or '-', leaks(p), *took))
+        more.append(details(n, b, p))
+    # Whose tests pass without it, and with it too.
+    fair = [n for n in kinds['open'] if tests(results[n][0]) == 'pass']
+    head = ['**%d of %d open behind redaction proxy with nobody at the console.** %d open only without it. %d don\'t open without it either, '
+            'which says nothing about it. %d gave no result.' % (len(kinds['open']), len(kinds['open']) + len(kinds['stuck']), len(kinds['stuck']), len(kinds['own']), len(kinds['none'])),
+            '', 'Of those that open, %d had nothing set up by hand before the start either. The tests of %d pass without it, and of %d of these with it too.' % (
+                sum(not results[n][1].get('setup') for n in kinds['open']), len(fair), sum(tests(results[n][1]) == 'pass' for n in fair)), '',
+            '| project | without | with | tests: without / with | by hand before the start | not answered | hosts refused | leaks | seconds of the steps: without / with |',
+            '|---|---|---|---|---|---|---|---|---|']
+    text = '\n'.join(head + rows + ['', ''])
+    for m in more:
+        if len((text + m).encode()) > 900000:  # GitHub shows no summary beyond 1 MiB
+            return text + 'The others are in bench.json.'
+        text += m + '\n' if m else ''
+    return text
+
+
+def main():
+    repos = json.load(open(os.path.join(HERE, 'repos.json')))
+    names = listed(open(os.path.join(HERE, 'bench.txt')).read(), repos)
+    what = sys.argv[1:]
+    if what == ['list']:
+        print('projects=' + json.dumps(names))
+    elif what[:1] == ['clone'] and len(what) == 3:
+        clone(repos[what[1]]['repo'], repos[what[1]]['commit'], os.path.join(what[2], what[1], 'repo'))
+    elif what[:1] == ['table'] and len(what) == 2:
+        def load(n, mode):
+            f = os.path.join(what[1], '%s-%s.json' % (n, mode))
+            return json.load(open(f)) if os.path.exists(f) else {}
+        results = {n: (load(n, 'baseline'), load(n, 'proxy')) for n in names}
+        json.dump([{'project': n, 'repo': repos[n]['repo'], 'commit': repos[n]['commit'], 'not_allowed': repos[n].get('registries', []),
+                    'without': b, 'with': p} for n, (b, p) in results.items()], open(os.path.join(what[1], 'bench.json'), 'w'), indent=1)
+        print(table(names, repos, results))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main()

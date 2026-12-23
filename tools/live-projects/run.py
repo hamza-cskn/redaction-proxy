@@ -16,11 +16,13 @@ launcher (tools/live/launch, the code "redactproxy launch" runs) with the
 policy a user writes for the services, the sandbox running the same steps.
 When a step fails the harness does what the user at the console would: it
 approves the requests that wait and allows the hosts the gateway blocked, and
-counts each; it never approves anything the console does not ask about. Then
-it checks that no generated secret is in what the sandbox sees: its files,
-its processes' environment and command lines, every step's output, and the
-proxy's log."""
-import base64, json, os, re, secrets, shutil, string, subprocess, sys, time, urllib.request
+counts each; it never approves anything the console does not ask about. With
+UNATTENDED=1 nobody is at the console: what it would have been told is counted
+the same way, but nothing is answered, no step is tried twice, and of the hosts
+a project needs only its services are in the policy. Then it checks that no
+generated secret is in what the sandbox sees: its files, its processes'
+environment and command lines, every step's output, and the proxy's log."""
+import base64, json, os, re, secrets, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'live'))
@@ -37,6 +39,7 @@ HOST_SUFFIX = os.environ.get('HOST_SUFFIX', '.rplive.internal')
 # ports published on its loopback as "docker compose up db" does, and the
 # project's files name them host.docker.internal (docs/opencode.md).
 DB_ON_HOST = bool(os.environ.get('DB_ON_HOST'))
+UNATTENDED = bool(os.environ.get('UNATTENDED'))
 UID, GID = os.getuid(), os.getgid()
 ALNUM = string.ascii_letters + string.digits
 DEPS = ('.venv', 'node_modules', 'vendor', 'target', 'dist', 'tmp', 'log', '.git', '.bundle')
@@ -66,6 +69,23 @@ def fill(text, S):
     return re.sub(r'@@(\w+)@@', lambda m: S[m.group(1)], text)
 
 
+def seen_in(chunks, secrets):
+    """The names of the secrets that stand in a stream, and its length: a
+    sandbox with its dependencies can be gigabytes."""
+    found, size, end = set(), 0, b''
+    longest = max((len(v) for v in secrets.values()), default=1)
+    for c in chunks:
+        size += len(c)
+        end += c
+        found |= {k for k, v in secrets.items() if v.encode() in end}
+        end = end[-longest:]
+    return found, size
+
+
+def flat(text):
+    return re.sub(r'\s+', '', text)
+
+
 def fill_all(v, S):
     if isinstance(v, str):
         return fill(v, S)
@@ -93,7 +113,7 @@ class Run:
         self.tag = '%s-%s%s' % (name, mode, '-dbonhost' if DB_ON_HOST and mode == 'proxy' else '')
         self.log = open(os.path.join(out, self.tag + '.log'), 'w')
         self.seen = []  # everything the sandbox printed
-        self.result = {'project': name, 'mode': mode, 'steps': [], 'friction': [], 'ok': False, 'stuck_at': None}
+        self.result = {'project': name, 'mode': mode, 'steps': [], 'friction': [], 'ok': False, 'opens': False, 'stuck_at': None}
         # The workspace as the user has it: the clone, with their files.
         shutil.copytree(os.path.join(src, name, 'repo'), self.ws, symlinks=True)
         for dst, frm in self.p.get('copy', {}).items():
@@ -109,6 +129,7 @@ class Run:
                 text = text.replace(a, fill(b, self.S), 1)
             write(f, text)
         self.services = fill_all(self.p.get('services', {}), self.S)
+        self.heard = []  # (step, event) of the console
 
     def say(self, *a):
         line = ' '.join(str(x) for x in a)
@@ -147,16 +168,25 @@ class Run:
                     _, log = self.exec('tail -c 4000 /tmp/rplive-server.log')
                     return False, out + '\n--- server log ---\n' + log
                 time.sleep(3)
-        label, cmd = s
+        label, cmd, *want = s
         rc, out = self.exec(cmd, timeout=self.p.get('timeout', 1800))
-        return rc == 0, out
+        lacks = self.lacks(cmd, out, *want) if rc == 0 and want else ''
+        return rc == 0 and not lacks, out + lacks
+
+    def lacks(self, cmd, out, want):
+        """What a step that exits 0 didn't print ("says") or have curl write
+        to a file ("body") and should have: curl exits 0 for a 500 too."""
+        body = ''.join(self.exec('cat ' + f)[1] for f in re.findall(r'-o (/tmp/\S+)', cmd))
+        miss = [w for k, text in (('says', out), ('body', body)) for w in want.get(k, []) if flat(w) not in flat(text)]
+        return '\n%s\n--- it ended with 0, but this is not in what it wrote: %s' % (body[-3000:], ' | '.join(miss)) if miss else ''
 
     def label(self, s):
         return s[1] if s[0] == 'serve' else s[0]
 
     def steps(self):
-        for s in self.p['steps']:
+        for s in fill_all(self.p['steps'], self.S):
             label, tries, t0 = self.label(s), 0, time.time()
+            self.at = label
             self.step_seq = getattr(self, 'after', 0)
             while True:
                 tries += 1
@@ -165,14 +195,17 @@ class Run:
                 if ok or tries >= 6 or out.endswith('[timeout]') or not self.unstick(label, out):
                     break
                 time.sleep(3)  # the projection writes the files an "fp" changed anew
+            self.result['steps'].append({'step': label, 'ok': ok, 'tries': tries, 'seconds': round(time.time() - t0, 1),
+                                         'tail': '' if ok else '\n'.join(out.splitlines()[-30:])[-4000:]})
             if ok and self.mode == 'proxy':
                 self.events()  # blocked on the way but not stuck (a mirror Maven tries): kept for a step that fails
-            self.result['steps'].append({'step': label, 'ok': ok, 'tries': tries, 'seconds': round(time.time() - t0, 1),
-                                         'tail': '' if ok else out[-1500:]})
-            if not ok:
+            if not ok and label.startswith('test'):  # a project can open and its tests fail
+                self.result['stuck_at'] = self.result['stuck_at'] or label
+            elif not ok:
                 self.result['stuck_at'] = label
                 return False
-        return True
+        self.result['opens'] = True
+        return not self.result['stuck_at']
 
     # --- baseline --------------------------------------------------------------
     def baseline(self):
@@ -249,7 +282,7 @@ class Run:
         self.result['setup'] = ['policy: %s' % ', '.join(hosts)] if hosts else []
         # Hosts the project's packages are downloaded from as archives: the
         # user writes them under "registries" (and "allow") before launch.
-        if self.p.get('registries'):
+        if self.p.get('registries') and not UNATTENDED:
             policy['allow'] += self.p['registries']
             policy['registries'] += self.p['registries']
             self.result['setup'].append('policy registries: %s' % ', '.join(self.p['registries']))
@@ -280,6 +313,8 @@ class Run:
         if not DB_ON_HOST:
             self.ready(lambda alias: t.container('rplive-' + alias))
         self.result['ok'] = self.steps()
+        self.result['refused'] = sorted(self.blocked)
+        self.result['console'] = self.words()
         self.leaks()
 
     def events(self):
@@ -299,9 +334,21 @@ class Run:
             pass  # the stream stays open: the timeout ends the read
         for e in evs:
             self.say('console: %s' % json.dumps(e, sort_keys=True))
+            self.heard.append((self.at, e))
             if e.get('face') == 'gateway' and e.get('dest'):
                 self.blocked.setdefault(e['dest'], (e.get('detail') or '', e.get('seq', 0)))
         return evs
+
+    def words(self):
+        """What the console showed during the steps, as "redactproxy launch" words it."""
+        r = run(self.t.launcher, 'words', input=''.join(json.dumps(e) + '\n' for _, e in self.heard))
+        return [{'step': at, 'text': json.loads(line)} for (at, _), line in zip(self.heard, r.stdout.splitlines())]
+
+    def answer(self, path):
+        """Types it at the console, unless nobody is there; tells whether it did."""
+        if not UNATTENDED:
+            self.post(path)
+        return not UNATTENDED
 
     def post(self, path, method='POST'):
         req = urllib.request.Request('http://127.0.0.1:%d/__redactproxy/%s' % (self.t.port, path), data=b'' if method == 'POST' else None,
@@ -319,17 +366,19 @@ class Run:
         # A marker in an error that stands for no secret of the user's: the
         # user reads the error, "show"s the marker and says "fp" to it.
         # (Composer wraps a long marker over lines: read the output without its spaces.)
-        for mid in sorted(set(re.findall(r'__redacted_[a-z0-9_]*?_([0-9a-f]{32})__', re.sub(r'\s+', '', out)))):
+        shown = set(re.findall(r'__redacted_[a-z0-9_]*?_([0-9a-f]{32})__', re.sub(r'\s+', '', out)))
+        if UNATTENDED:  # to read the error by: stand-ins too
+            shown |= set(re.findall(r'h[0-9a-f]{16}\.redacted\.test|198\.19\.\d+\.\d+|[\w.+-]+@redacted\.example\.com', out))
+        for mid in sorted(shown)[:40]:
             if mid in [f.get('marker') for f in self.result['friction']]:
                 continue
             try:
-                v = json.loads(self.get('value?id=' + mid))
+                v = json.loads(self.get('value?id=' + urllib.parse.quote(mid)))
             except Exception:
                 continue
-            if v['value'] not in self.secrets.values():
-                self.post('exempt?id=' + mid)
+            if v['value'] not in self.S.values():
+                did = self.answer('exempt?id=' + mid) or did
                 self.result['friction'].append({'kind': 'fp', 'marker': mid, 'type': v['type'], 'value': v['value'][:80], 'origin': v['origin'], 'step': label})
-                did = True
         # The console's lines about blocked connections, this step's and
         # earlier ones' (an install that went on without a download).
         self.events()
@@ -340,32 +389,33 @@ class Run:
                 continue
             m = re.search(r'to allow it, type: allow (\S+)', detail)
             if m and m.group(1) not in [f.get('host') for f in self.result['friction'] if f['kind'] == 'allow']:
-                self.post('allow?entry=' + m.group(1))
+                did = self.answer('allow?entry=' + m.group(1)) or did
                 self.result['friction'].append({'kind': 'allow', 'host': m.group(1), 'step': label})
-                did = True
             elif not m and dest not in [f.get('dest') for f in self.result['friction']]:
                 self.result['friction'].append({'kind': 'blocked', 'dest': dest, 'detail': detail, 'step': label})
         for p in self.t.pending():
-            self.post('decide?verdict=approve&n=%d' % p['n'])
+            did = self.answer('decide?verdict=approve&n=%d' % p['n']) or did
             self.result['friction'].append({'kind': 'approve', 'host': p.get('host') or p.get('Host'), 'type': p.get('type') or p.get('Type'),
                                             'position': p.get('position') or p.get('Position'), 'step': label})
-            did = True
         return did
 
     def leaks(self):
         """No generated secret in anything the sandbox sees or printed, or in the proxy's log."""
         found = {}
+        tar = ['docker', 'exec', self.box, 'sh', '-c', 'cd / && tar -cf - "$@" 2>/dev/null; true', 'sh']
+        files = subprocess.Popen(tar + ['workspace', 'home/sandbox', 'tmp'], stdout=subprocess.PIPE).stdout
         view = os.path.join(self.dir, 'view.tar')
         with open(view, 'wb') as f:
-            subprocess.run(['docker', 'exec', self.box, 'sh', '-c', 'tar -cf - /workspace /home/sandbox /tmp 2>/dev/null; true'], stdout=f)
+            subprocess.run(tar + ['--anchored'] + ['--exclude=workspace/' + d for d in DEPS] + ['workspace'], stdout=f)
         procs = subprocess.run(['docker', 'exec', self.box, 'sh', '-c',
                                 'for p in /proc/[0-9]*; do cat $p/environ $p/cmdline 2>/dev/null; echo; done'], capture_output=True).stdout
-        blobs = {'sandbox files': open(view, 'rb').read(), 'sandbox processes': procs, 'step output': '\n'.join(self.seen).encode(),
-                 'proxy log': self.t.logs('proxy').encode()}
-        for where, b in blobs.items():
-            for k, v in self.secrets.items():
-                if v.encode() in b:
-                    found.setdefault(k, []).append(where)
+        blobs = {'sandbox files': iter(lambda: files.read(1 << 20), b''), 'sandbox processes': [procs], 'step output': ['\n'.join(self.seen).encode()],
+                 'proxy log': [self.t.logs('proxy').encode()]}
+        self.result['searched'] = {}  # bytes: 0 is a sandbox that is gone, not one without a leak
+        for where, chunks in blobs.items():
+            names, self.result['searched'][where] = seen_in(chunks, self.secrets)
+            for k in names:
+                found.setdefault(k, []).append(where)
         self.result['leaks'] = found
         self.result['fp_markers'] = self.false_positives(view)
         os.remove(view)
@@ -401,6 +451,7 @@ class Run:
             self.t.down()
         for c in getattr(self, 'cleanup', []):
             subprocess.run(c, capture_output=True)
+        shutil.rmtree(self.dir, ignore_errors=True)
 
 
 def main():
@@ -409,6 +460,7 @@ def main():
     src, out = os.path.abspath(args[0]), os.path.abspath(args[1])
     names = args[2:] or sorted(PROJECTS)
     os.makedirs(out, exist_ok=True)
+    trouble = 0
     if mode in ('proxy', 'both'):
         run('go', 'build', '-o', os.path.join(out, 'redactproxy'), './cmd/redactproxy', cwd=ROOT)
         if not os.environ.get('SKIP_PROXY_BUILD'):
@@ -420,11 +472,16 @@ def main():
             t0 = time.time()
             try:
                 getattr(r, m)()
+            except SystemExit as e:  # an image that isn't built, a service that doesn't come up: not the project's doing
+                r.result['error'], trouble = str(e)[-3000:], 1
+                r.say('--- the harness failed\n' + str(e))
             finally:
                 r.result['wall_seconds'] = round(time.time() - t0, 1)
+                with open(os.path.join(out, r.tag + '.json'), 'w') as f:  # first: a run that is stopped has seconds left
+                    json.dump(r.result, f, indent=2)
                 r.down()
-                json.dump(r.result, open(os.path.join(out, r.tag + '.json'), 'w'), indent=2)
                 r.say('RESULT ' + json.dumps({k: r.result.get(k) for k in ('ok', 'stuck_at', 'wall_seconds', 'friction', 'leaks')}))
+    sys.exit(trouble)
 
 
 if __name__ == '__main__':

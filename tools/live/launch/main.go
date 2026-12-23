@@ -2,7 +2,9 @@
 // code "redactproxy launch" runs) with extra Compose files, writes what the
 // test needs to run.json and leaves the containers up. "down" is Reset.
 // -home, -yes and -key-dir stand in for what "redactproxy launch" takes
-// from the user's home directory, terminal and keychain.
+// from the user's home directory, terminal and keychain. "words" reads the
+// console's events, one a line, and writes each as "redactproxy launch"
+// words it, as a JSON string.
 package main
 
 import (
@@ -10,11 +12,14 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 
+	"redactproxy/internal/alarm"
+	"redactproxy/internal/console"
 	"redactproxy/internal/launch"
 )
 
@@ -23,7 +28,29 @@ type list []string
 func (l *list) String() string     { return strings.Join(*l, ",") }
 func (l *list) Set(s string) error { *l = append(*l, s); return nil }
 
+func words() {
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	for {
+		var e alarm.Event
+		if err := in.Decode(&e); err == io.EOF {
+			return
+		} else if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		text := launch.Describe(e)
+		if e.Approval != nil {
+			text = console.Question(*e.Approval, "")
+		}
+		out.Encode(text)
+	}
+}
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "words" {
+		words()
+		return
+	}
 	var c launch.Config
 	var mounts, keys, extra list
 	out := flag.String("out", "run.json", "")

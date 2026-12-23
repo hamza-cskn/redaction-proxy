@@ -6,7 +6,13 @@ its image, and the steps an agent would run.
 
 A step is (label, shell command) and must exit 0; a ('serve', label, command,
 probe) step starts a server in the background and then runs the probe until it
-exits 0. Commands run in /workspace as the sandbox's user."""
+exits 0. Commands run in /workspace as the sandbox's user.
+
+A step can say more than that it exits 0, in a third place: {'says': [...]} is
+what it prints, {'body': [...]} what stands in the file that its curl writes
+(-o); spaces don't count. PROJECTS=file.json takes other projects, in the same
+shape: repos.json has a hundred, for bench.py."""
+import json, os
 
 PG = 'postgres:18-alpine'
 REDIS = 'redis:8-bookworm'
@@ -200,3 +206,6 @@ PROJECTS = {
         ],
     },
 }
+
+if os.environ.get('PROJECTS'):
+    PROJECTS = json.load(open(os.environ['PROJECTS']))

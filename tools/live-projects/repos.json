@@ -1,0 +1,6470 @@
+{
+ "conduit-realworld-example-app": {
+  "repo": "https://github.com/TonyMckes/conduit-realworld-example-app",
+  "commit": "5e127d8569b300e0a21dc2c20ea680da4967b1aa",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "conduit",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "database_development"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "conduit",
+     "-d",
+     "database_development"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "jwt": "alnum48"
+  },
+  "files": {
+   "backend/.env": "PORT=3001\nJWT_KEY=@@jwt@@\nDEV_DB_USERNAME=conduit\nDEV_DB_PASSWORD=@@db@@\nDEV_DB_NAME=database_development\nDEV_DB_HOSTNAME=@@h_db@@\nDEV_DB_DIALECT=postgres\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "steps": [
+   [
+    "install",
+    "npm ci"
+   ],
+   [
+    "migrate",
+    "cd backend && node -e \"require('dotenv').config(); require('./models').sequelize.sync({ alter: true }).then(() => process.exit(0), (e) => { console.error(e.message); process.exit(1); })\""
+   ],
+   [
+    "seed",
+    "npm run sqlz -- db:seed:all"
+   ],
+   [
+    "serve",
+    "start",
+    "npm run start -w backend",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3001), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:3001/api/articles",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"articlesCount\":55"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{\"user\":{\"username\":\"rplive\",\"email\":\"rplive@example.com\",\"password\":\"pw-rplive\"}}' http://127.0.0.1:3001/api/users",
+    {
+     "says": [
+      "201"
+     ]
+    }
+   ],
+   [
+    "test",
+    "npx vitest run --environment node"
+   ]
+  ]
+ },
+ "examples-next-prisma-starter": {
+  "repo": "https://github.com/trpc/examples-next-prisma-starter",
+  "commit": "e2c2cab740f258d66f91b45d5f37fa7fc335e05f",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "next-prisma-starter-new"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "next-prisma-starter-new"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "DATABASE_URL=postgresql://postgres:@@db@@@@@h_db@@:5432/next-prisma-starter-new\nDIRECT_URL=postgresql://postgres:@@db@@@@@h_db@@:5432/next-prisma-starter-new\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "RUN npm install -g --force pnpm@10.34.10"
+  ],
+  "steps": [
+   [
+    "install",
+    "pnpm install"
+   ],
+   [
+    "migrate",
+    "pnpm run migrate"
+   ],
+   [
+    "seed",
+    "pnpm run db-seed"
+   ],
+   [
+    "serve",
+    "start",
+    "pnpm exec next dev",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' 'http://127.0.0.1:3000/api/trpc/post.list?input=%7B%22json%22%3A%7B%7D%7D'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "First Post"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{\"json\":{\"title\":\"rplive\",\"text\":\"hello from rplive\"}}' http://127.0.0.1:3000/api/trpc/post.add",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "test",
+    "pnpm exec vitest run"
+   ]
+  ]
+ },
+ "django-locallibrary-tutorial": {
+  "repo": "https://github.com/mdn/django-locallibrary-tutorial",
+  "commit": "e93dc17a6528dccec47117d01c31825062338c2a",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "locallibrary",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "locallibrary"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "locallibrary",
+     "-d",
+     "locallibrary"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "django": "alnum50"
+  },
+  "files": {
+   ".env": "DATABASE_URL=postgresql://locallibrary:@@db@@@@@h_db@@:5432/locallibrary\nDJANGO_SECRET_KEY=@@django@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3.12 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt"
+   ],
+   [
+    "migrate",
+    ".venv/bin/python manage.py migrate --noinput"
+   ],
+   [
+    "static",
+    ".venv/bin/python manage.py collectstatic --noinput"
+   ],
+   [
+    "user",
+    "DJANGO_SUPERUSER_PASSWORD=pw-rplive .venv/bin/python manage.py createsuperuser --noinput --username rplive --email rplive@example.com"
+   ],
+   [
+    "serve",
+    "start",
+    ".venv/bin/python manage.py runserver 127.0.0.1:8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/catalog/",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "J=/tmp/jar; t() { awk '/csrftoken/{print $7}' $J; }; curl -s -c $J -o /dev/null http://127.0.0.1:8000/accounts/login/ && curl -s -b $J -c $J -o /dev/null -d \"csrfmiddlewaretoken=$(t)&username=rplive&password=pw-rplive\" http://127.0.0.1:8000/accounts/login/ && curl -s -b $J -o /dev/null -w '%{http_code}' -d \"csrfmiddlewaretoken=$(t)&first_name=Ada&last_name=Rplive\" http://127.0.0.1:8000/catalog/author/create/",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python manage.py test"
+   ]
+  ]
+ },
+ "bakerydemo": {
+  "repo": "https://github.com/wagtail/bakerydemo",
+  "commit": "b9db42707b62473786a4583d491ecb36aa327972",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "app_user",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "app_db"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "app_user",
+     "-d",
+     "app_db"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "DATABASE_URL=postgres://app_user:@@db@@@@@h_db@@:5432/app_db\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3.12 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements/development.txt 'psycopg[binary]>=3.3.3,<3.4'"
+   ],
+   [
+    "migrate",
+    ".venv/bin/python manage.py migrate --noinput"
+   ],
+   [
+    "seed",
+    ".venv/bin/python manage.py load_initial_data"
+   ],
+   [
+    "serve",
+    "start",
+    ".venv/bin/python manage.py runserver 127.0.0.1:8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/breads/",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -c /tmp/jar -o /dev/null http://127.0.0.1:8000/contact-us/ && curl -s -b /tmp/jar -d \"csrfmiddlewaretoken=$(awk '/csrftoken/{print $7}' /tmp/jar)&subject=rplive&your_name=rplive&your_email=rplive@example.com&purpose=Comment&body=hello\" http://127.0.0.1:8000/contact-us/ | grep 'Thanks!'",
+    {
+     "says": [
+      "Thanks!"
+     ]
+    }
+   ],
+   [
+    "login",
+    "curl -s -c /tmp/jar -o /dev/null http://127.0.0.1:8000/admin/login/ && curl -s -b /tmp/jar -o /dev/null -w '%{http_code}' -d \"csrfmiddlewaretoken=$(awk '/csrftoken/{print $7}' /tmp/jar)&username=admin&password=changeme&next=/admin/\" http://127.0.0.1:8000/admin/login/",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "test",
+    "DJANGO_SETTINGS_MODULE=bakerydemo.settings.test .venv/bin/python manage.py test"
+   ]
+  ]
+ },
+ "cleanarchitecturewithblazorserver": {
+  "repo": "https://github.com/neozhu/CleanArchitectureWithBlazorServer",
+  "commit": "ed364662212a65cbe9825a618a170a77f3d37730",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "blazor"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "blazor"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "ASPNETCORE_ENVIRONMENT=Development\nASPNETCORE_URLS=http://127.0.0.1:5056\nDatabaseSettings__DBProvider=postgresql\nDatabaseSettings__ConnectionString=\"Host=@@h_db@@;Port=5432;Database=blazor;Username=postgres;Password=@@db@@\"\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=mcr.microsoft.com/dotnet/sdk:11.0 /usr/share/dotnet /usr/share/dotnet",
+   "ENV PATH=/usr/share/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libicu72 && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "dotnet build src/Server.UI/Server.UI.csproj"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && exec dotnet run --project src/Server.UI --no-build --no-launch-profile",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5056), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:5056/account/login",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -c /tmp/jar -o /tmp/login.html http://127.0.0.1:5056/account/login && curl -s -b /tmp/jar -o /dev/null -w '%{http_code} %{redirect_url}' -e http://127.0.0.1:5056/account/login --data-urlencode \"__RequestVerificationToken=$(sed -n 's/.*name=\"xsrf-token\" content=\"\\([^\"]*\\)\".*/\\1/p' /tmp/login.html)\" -d 'userName=Demo&password=wrong' http://127.0.0.1:5056/pages/authentication/login",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "test",
+    "dotnet test tests/Application.UnitTests/Application.UnitTests.csproj"
+   ]
+  ]
+ },
+ "go-backend-clean-architecture": {
+  "repo": "https://github.com/amitshekhariitbhu/go-backend-clean-architecture",
+  "commit": "8a8bf00d4936b325baed89ceb631faae3122d1b5",
+  "services": {
+   "db": {
+    "image": "mongo:7.0",
+    "ready": [
+     "mongosh",
+     "--quiet",
+     "--eval",
+     "db.runCommand({ping: 1})"
+    ]
+   }
+  },
+  "secrets": {
+   "access": "alnum48",
+   "refresh": "alnum48"
+  },
+  "files": {
+   ".env": "APP_ENV=development\nSERVER_ADDRESS=:8080\nCONTEXT_TIMEOUT=2\nDB_HOST=@@h_db@@\nDB_PORT=27017\nDB_USER=\nDB_PASS=\nDB_NAME=go-backend-clean-architecture-db\nACCESS_TOKEN_EXPIRY_HOUR=2\nREFRESH_TOKEN_EXPIRY_HOUR=168\nACCESS_TOKEN_SECRET=@@access@@\nREFRESH_TOKEN_SECRET=@@refresh@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:27017"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.26-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -o /tmp/app ./cmd"
+   ],
+   [
+    "serve",
+    "start",
+    "exec /tmp/app",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -d 'name=Rplive&email=rplive@example.com&password=pw-rplive' http://127.0.0.1:8080/signup",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "accessToken"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "T=$(curl -s -d 'email=rplive@example.com&password=pw-rplive' http://127.0.0.1:8080/login | jq -r .accessToken) && curl -s -o /tmp/probe.out -w '%{http_code}' -H \"Authorization: Bearer $T\" http://127.0.0.1:8080/profile",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./..."
+   ]
+  ]
+ },
+ "spring-petclinic-rest": {
+  "repo": "https://github.com/spring-petclinic/spring-petclinic-rest",
+  "commit": "476026ae8bc519b197bc70d55f936b3c6449972d",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "petclinic",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "petclinic"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "petclinic",
+     "-d",
+     "petclinic"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "SPRING_DOCKER_COMPOSE_ENABLED=false\nPOSTGRES_URL=jdbc:postgresql://@@h_db@@:5432/petclinic\nPOSTGRES_USER=petclinic\nPOSTGRES_PASS=@@db@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-17 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "install",
+    "./mvnw -B -q -DskipTests package"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && exec java -jar target/*.jar --spring.profiles.active=postgres,spring-data-jpa",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 9966), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:9966/petclinic/api/owners",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Franklin"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{\"firstName\":\"Ada\",\"lastName\":\"Rplive\",\"address\":\"1 Main St.\",\"city\":\"Madison\",\"telephone\":\"6085550000\"}' http://127.0.0.1:9966/petclinic/api/owners",
+    {
+     "says": [
+      "201"
+     ]
+    }
+   ],
+   [
+    "test",
+    "./mvnw -B test"
+   ]
+  ]
+ },
+ "roda-sequel-stack": {
+  "repo": "https://github.com/jeremyevans/roda-sequel-stack",
+  "commit": "7442c7d2ff53fccf4458bd4384973b3293ae0a12",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "my_app",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "my_app_development"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "my_app",
+     "-d",
+     "my_app_development"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "MY_APP_DATABASE_URL=postgres://my_app:@@db@@@@@h_db@@:5432/my_app_development\nTEST_DATABASE_URL=postgres://my_app:@@db@@@@@h_db@@:5432/my_app_test\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=ruby:4.0-bookworm /usr/local /usr/local",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev libyaml-dev libffi-dev && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "bundle config set --global path \"$HOME/.gems\" && bundle install"
+   ],
+   [
+    "setup",
+    "bundle exec rake 'setup[MyApp]'"
+   ],
+   [
+    "migrate",
+    "set -a && . ./.env && set +a && bundle exec rake dev_up"
+   ],
+   [
+    "route",
+    "mkdir -p views/prefix1 && echo '<p>Model1 rows: <%= Model1.count %></p>' > views/prefix1/p1.erb && sed -i \"s|# /prefix1 branch handling|r.get{view 'p1'}|\" routes/prefix1.rb"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && export MY_APP_SESSION_SECRET=$(openssl rand -hex 32) && exec bundle exec puma -b tcp://127.0.0.1:9292",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 9292), 5)\""
+   ],
+   [
+    "write",
+    "set -a && . ./.env && set +a && bundle exec sequel \"$MY_APP_DATABASE_URL\" -c 'p DB[:model1s].insert'"
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:9292/prefix1",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Model1 rows: 1"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a && . ./.env && set +a && export MY_APP_SESSION_SECRET=$(openssl rand -hex 32) && bundle exec sequel \"$MY_APP_DATABASE_URL\" -c 'DB.run(\"CREATE DATABASE my_app_test\")' && export MY_APP_DATABASE_URL=$TEST_DATABASE_URL && bundle exec rake test_up default"
+   ]
+  ]
+ },
+ "rustapi": {
+  "repo": "https://github.com/ndelvalle/rustapi",
+  "commit": "bea52e0b06c9c5c33f2d8da8bf1fb65754d2d7a8",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "rustapi",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "rustapi"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "rustapi",
+     "-d",
+     "rustapi"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "DATABASE__URI=postgres://rustapi:@@db@@@@@h_db@@:5432/rustapi\nDATABASE_URL=postgres://rustapi:@@db@@@@@h_db@@:5432/postgres\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=rust:1-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "install",
+    "cargo build --locked"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && exec cargo run --locked",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/status",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{\"status\":\"ok\"}"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{\"name\":\"Ada\",\"email\":\"ada@example.com\",\"password\":\"pw-rplive-1\"}' http://127.0.0.1:8080/users",
+    {
+     "says": [
+      "201"
+     ]
+    }
+   ],
+   [
+    "read",
+    "T=$(curl -s -X POST -H 'Content-Type: application/json' -d '{\"email\":\"ada@example.com\",\"password\":\"pw-rplive-1\"}' http://127.0.0.1:8080/users/authenticate | jq -r .access_token) && curl -s -o /tmp/probe.out -w '%{http_code}' -H \"Authorization: Bearer $T\" http://127.0.0.1:8080/v1/cats",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "[]"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a && . ./.env && set +a && cargo test --locked"
+   ]
+  ]
+ },
+ "typescript-starter": {
+  "repo": "https://github.com/nestjs/typescript-starter",
+  "commit": "3096ee7ccefed9afab2835f903ea9ad0956d62c5",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "npm ci --no-audit --no-fund"
+   ],
+   [
+    "build",
+    "npm run build"
+   ],
+   [
+    "serve",
+    "start",
+    "exec npm run start:prod",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:3000/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Hello World!"
+     ]
+    }
+   ],
+   [
+    "test",
+    "npm test && npm run test:e2e"
+   ]
+  ]
+ },
+ "fuwari": {
+  "repo": "https://github.com/saicaca/fuwari",
+  "commit": "6d39b0dec41282e7852e23e032998a5789abee28",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "RUN npm install -g --force pnpm@9.14.4"
+  ],
+  "steps": [
+   [
+    "install",
+    "pnpm install"
+   ],
+   [
+    "check",
+    "pnpm check"
+   ],
+   [
+    "write",
+    "pnpm new-post rplive && echo 'hello from rplive' >> src/content/posts/rplive.md"
+   ],
+   [
+    "build",
+    "pnpm build"
+   ],
+   [
+    "serve",
+    "start",
+    "pnpm preview",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 4321), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://localhost:4321/posts/rplive/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "hello from rplive"
+     ]
+    }
+   ],
+   [
+    "probe search",
+    "curl -s -o /dev/null -w '%{http_code}' http://localhost:4321/pagefind/pagefind.js",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ]
+  ]
+ },
+ "json-server": {
+  "repo": "https://github.com/typicode/json-server",
+  "commit": "7c75c9f8b7ddcb96049149f2c96547330d550538",
+  "secrets": {},
+  "files": {
+   "db.json": "{\n  \"$schema\": \"./node_modules/json-server/schema.json\",\n  \"posts\": [\n    { \"id\": \"1\", \"title\": \"a title\", \"views\": 100 },\n    { \"id\": \"2\", \"title\": \"another title\", \"views\": 200 }\n  ],\n  \"comments\": [\n    { \"id\": \"1\", \"text\": \"a comment about post 1\", \"postId\": \"1\" },\n    { \"id\": \"2\", \"text\": \"another comment about post 1\", \"postId\": \"1\" }\n  ],\n  \"profile\": {\n    \"name\": \"typicode\"\n  }\n}\n"
+  },
+  "db_hosts": [],
+  "tools": [
+   "RUN npm install -g --force pnpm@10.34.10"
+  ],
+  "steps": [
+   [
+    "install",
+    "pnpm install --frozen-lockfile"
+   ],
+   [
+    "build",
+    "pnpm run build"
+   ],
+   [
+    "serve",
+    "start",
+    "exec node lib/bin.js db.json",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:3000/posts/1",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"title\": \"a title\""
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"title\":\"rplive\"}' http://127.0.0.1:3000/posts",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "\"title\": \"rplive\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "pnpm run lint && pnpm run typecheck && pnpm test"
+   ]
+  ]
+ },
+ "hono-open-api-starter": {
+  "repo": "https://github.com/w3cj/hono-open-api-starter",
+  "commit": "0d5f3bf523f525667d58edb38011e377e5898fc4",
+  "secrets": {},
+  "files": {
+   ".env": "NODE_ENV=development\nPORT=9999\nLOG_LEVEL=debug\nDATABASE_URL=file:dev.db\n"
+  },
+  "db_hosts": [],
+  "tools": [
+   "RUN npm install -g --force pnpm@10.34.10"
+  ],
+  "steps": [
+   [
+    "install",
+    "pnpm install --frozen-lockfile"
+   ],
+   [
+    "migrate",
+    "pnpm drizzle-kit push"
+   ],
+   [
+    "serve",
+    "start",
+    "exec pnpm dev",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 9999), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:9999/tasks",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "[]"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"name\":\"rplive\",\"done\":false}' http://127.0.0.1:9999/tasks",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"id\":1,\"name\":\"rplive\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "pnpm run test --run"
+   ]
+  ]
+ },
+ "bee-queue": {
+  "repo": "https://github.com/bee-queue/bee-queue",
+  "commit": "31337aca81446859070d07f1e8b73df1d2fbc97a",
+  "services": {
+   "redis": {
+    "image": "redis:8-bookworm",
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ],
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ]
+   }
+  },
+  "secrets": {
+   "redis": "alnum24"
+  },
+  "files": {
+   ".env": "BEE_QUEUE_TEST_REDIS=redis://:@@redis@@@@@h_redis@@:6379\n"
+  },
+  "db_hosts": [
+   "@@h_redis@@:6379"
+  ],
+  "steps": [
+   [
+    "install",
+    "npm ci --no-audit --no-fund"
+   ],
+   [
+    "use",
+    "set -a; . ./.env; set +a; node -e \"const Queue=require('.'); const q=new Queue('addition',{redis:process.env.BEE_QUEUE_TEST_REDIS}); q.process(async j=>j.data.x+j.data.y); const job=q.createJob({x:2,y:3}); job.on('succeeded',r=>{console.log('result',r); q.close().then(()=>process.exit(0))}); job.save()\"",
+    {
+     "says": [
+      "result 5"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env; set +a; npm test -- --match='!*passed redis settings*'"
+   ]
+  ]
+ },
+ "nodejs-express-sequelize-mysql": {
+  "repo": "https://github.com/bezkoder/nodejs-express-sequelize-mysql",
+  "commit": "21fa29590170a29292796b48201f2493d16dc084",
+  "services": {
+   "db": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_DATABASE": "testdb",
+     "MYSQL_USER": "bezkoder",
+     "MYSQL_PASSWORD": "@@db@@",
+     "MYSQL_RANDOM_ROOT_PASSWORD": "1"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "bezkoder",
+     "-p@@db@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   "app/config/db.config.js": "module.exports = {\n  HOST: \"@@h_db@@\",\n  USER: \"bezkoder\",\n  PASSWORD: \"@@db@@\",\n  DB: \"testdb\",\n  dialect: \"mysql\",\n  pool: {\n    max: 5,\n    min: 0,\n    acquire: 30000,\n    idle: 10000\n  }\n};\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:3306"
+  ],
+  "steps": [
+   [
+    "install",
+    "npm install"
+   ],
+   [
+    "serve",
+    "start",
+    "node server.js",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{\"title\":\"rplive\",\"description\":\"hello from rplive\"}' http://127.0.0.1:8080/api/tutorials",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "id"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/api/tutorials",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ]
+  ]
+ },
+ "dotenv": {
+  "repo": "https://github.com/motdotla/dotenv",
+  "commit": "4c5450405612e4368e0d46d44da01942cf22a707",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "npm install"
+   ],
+   [
+    "build",
+    "npm run build"
+   ],
+   [
+    "use",
+    "node -e \"const d=require('/workspace');console.log(d.parse('A=1\\nB=two'))\"",
+    {
+     "says": [
+      "A: '1', B: 'two'"
+     ]
+    }
+   ],
+   [
+    "use the command",
+    "node dist/cli.cjs run -f tests/.env -- node -e \"console.log(process.env.BASIC,process.env.AFTER_LINE)\"",
+    {
+     "says": [
+      "basic after_line"
+     ]
+    }
+   ],
+   [
+    "test",
+    "npm test"
+   ]
+  ]
+ },
+ "kysely-codegen": {
+  "repo": "https://github.com/RobinBlomberg/kysely-codegen",
+  "commit": "dacb4faaec98061a1946ffac96347b9d5f4fb63d",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "app",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "app"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "app",
+     "-d",
+     "app"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "DATABASE_URL=postgres://app:@@db@@@@@h_db@@:5432/app\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "github.com",
+   "release-assets.githubusercontent.com"
+  ],
+  "tools": [
+   "RUN npm install -g --force pnpm@10.29.3"
+  ],
+  "steps": [
+   [
+    "install",
+    "pnpm install --frozen-lockfile"
+   ],
+   [
+    "build",
+    "pnpm build"
+   ],
+   [
+    "tables",
+    "node -e \"require('dotenv').config({quiet:true}); const f=require('./dist/introspector/introspector.fixtures'), p=require('./dist/introspector/dialects/postgres/postgres-dialect'); f.migrate(new p.PostgresIntrospectorDialect(), process.env.DATABASE_URL).then(db=>db.destroy()).then(()=>console.log('tables created'))\""
+   ],
+   [
+    "start",
+    "node dist/cli/bin.js --out-file /tmp/db.d.ts"
+   ],
+   [
+    "probe",
+    "grep -n 'fooBar: FooBar;' /tmp/db.d.ts"
+   ],
+   [
+    "test",
+    "pnpm run test --exclude src/cli/cli.test.ts --exclude src/generator/generator/generate.test.ts --exclude src/introspector/introspector.test.ts"
+   ]
+  ]
+ },
+ "checkout-one-time-payments": {
+  "repo": "https://github.com/stripe-samples/checkout-one-time-payments",
+  "commit": "54366875481aa6e17d0e61fd376761e5894a7a39",
+  "secrets": {
+   "stripe": "stripe",
+   "publishable": "alnum90",
+   "webhook": "alnum32"
+  },
+  "files": {
+   "server/node/.env": "# Stripe API keys\nSTRIPE_PUBLISHABLE_KEY=pk_test_51@@publishable@@\nSTRIPE_SECRET_KEY=@@stripe@@\n\n# Required to run webhook\n# See README on how to use the Stripe CLI to setup\nSTRIPE_WEBHOOK_SECRET=whsec_@@webhook@@\n\nSTATIC_DIR=../../client/html\n\n# Create a Price on Stripe using the Dashboard or API\nPRICE=price_abc123...\nDOMAIN=http://localhost:4242\n\n# When using the React client\n# DOMAIN=http://localhost:3000\n\n# Supported payment methods for the store.\n# Some payment methods support only a subset of currencies.\n\nPAYMENT_METHOD_TYPES=\"card\"\n\n\n# Requires CURRENCY=eur\n# PAYMENT_METHOD_TYPES=\"card,ideal\"\n\n\n# Requires CURRENCY=myr\n# PAYMENT_METHOD_TYPES=\"card,fpx\"\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "api.stripe.com"
+  ],
+  "steps": [
+   [
+    "install",
+    "cd server/node && npm install"
+   ],
+   [
+    "serve",
+    "start",
+    "cd server/node && npm start",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 4242), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:4242/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Stripe Checkout Sample"
+     ]
+    }
+   ],
+   [
+    "webhook",
+    "cd server/node && node -e \"require('dotenv').config({quiet:true});const s=require('stripe')('sk_test_x');const p=JSON.stringify({id:'evt_rplive',object:'event',type:'checkout.session.completed',data:{object:{}}});fetch('http://127.0.0.1:4242/webhook',{method:'POST',headers:{'content-type':'application/json','stripe-signature':s.webhooks.generateTestHeaderString({payload:p,secret:process.env.STRIPE_WEBHOOK_SECRET})},body:p}).then(async r=>console.log(r.status,await r.text()))\"",
+    {
+     "says": [
+      "200 OK"
+     ]
+    }
+   ]
+  ]
+ },
+ "validator-js": {
+  "repo": "https://github.com/validatorjs/validator.js",
+  "commit": "9ff342479591ca5a43cb30000195bcf55c1bbed9",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "npm install"
+   ],
+   [
+    "build",
+    "npm run build"
+   ],
+   [
+    "use",
+    "node -e \"const v=require('/workspace');console.log(v.isEmail('rplive@example.com'),v.isEmail('foo'))\"",
+    {
+     "says": [
+      "true false"
+     ]
+    }
+   ],
+   [
+    "test",
+    "npm test"
+   ]
+  ]
+ },
+ "tablecn": {
+  "repo": "https://github.com/sadmann7/tablecn",
+  "commit": "feba9243cb9360a9f9f641033fbc674556856657",
+  "services": {
+   "db": {
+    "image": "postgres:17-alpine",
+    "environment": {
+     "POSTGRES_USER": "tablecn",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "tablecn"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "tablecn",
+     "-d",
+     "tablecn"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "# Database\n# If not using docker, set DATABASE_URL to hosted postgres url and ignore the other database variables.\nDATABASE_URL=\"postgresql://tablecn:@@db@@@@@h_db@@:5432/tablecn\"\n\nDATABASE_HOST=\"localhost\"\nDATABASE_USER=\"tablecn\"\nDATABASE_PASSWORD=\"securepassword\"\nDATABASE_NAME=\"tablecn\"\nDATABASE_PORT=\"5432\"\n\n# Storage (optional for data-grid-multiplayer)\nUPLOADTHING_TOKEN=\"\"\n\n# Rate limiter (optional for data-grid-multiplayer uploads)\nUPSTASH_REDIS_REST_URL=\"\"\nUPSTASH_REDIS_REST_TOKEN=\"\"\n\n# Multiplayer (optional for data-grid-multiplayer)\nNEXT_PUBLIC_PARTYKIT_HOST=\"localhost:1999\"\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "RUN npm install -g --force pnpm@12.6.0"
+  ],
+  "steps": [
+   [
+    "install",
+    "pnpm install"
+   ],
+   [
+    "migrate and seed",
+    "pnpm db:setup",
+    {
+     "says": [
+      "Seed completed"
+     ]
+    }
+   ],
+   [
+    "serve",
+    "start",
+    "pnpm dev",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:3000/ && grep -oE 'TASK-[0-9]{4}' /tmp/probe.out | head -1",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "TASK-"
+     ]
+    }
+   ],
+   [
+    "test",
+    "pnpm test"
+   ]
+  ]
+ },
+ "ai-chatbot": {
+  "repo": "https://github.com/vercel/ai-chatbot",
+  "commit": "a8989b522fa3672a2ae52f053105e40993b36ca1",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "chatbot",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "chatbot"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "chatbot",
+     "-d",
+     "chatbot"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "auth": "alnum32",
+   "gateway": "alnum32",
+   "blob": "alnum32"
+  },
+  "files": {
+   ".env.local": "AUTH_SECRET=@@auth@@\nAI_GATEWAY_API_KEY=@@gateway@@\nBLOB_READ_WRITE_TOKEN=@@blob@@\nPOSTGRES_URL=postgres://chatbot:@@db@@@@@h_db@@:5432/chatbot\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "RUN npm install -g --force pnpm@12.17.0"
+  ],
+  "steps": [
+   [
+    "install",
+    "pnpm install"
+   ],
+   [
+    "migrate",
+    "pnpm db:migrate",
+    {
+     "says": [
+      "Migrations completed in"
+     ]
+    }
+   ],
+   [
+    "serve",
+    "start",
+    "pnpm dev",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 3000), 5)\""
+   ],
+   [
+    "login",
+    "curl -s -L -c /tmp/jar -b /tmp/jar -o /dev/null -w '%{http_code}' http://localhost:3000/",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -b /tmp/jar -o /tmp/write.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{\"content\":\"hello from rplive\",\"kind\":\"text\",\"title\":\"rplive\"}' 'http://localhost:3000/api/document?id=7f1f3c52-6d0b-4e0e-9a52-0c5f4d1f2a11'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "curl -s -b /tmp/jar -o /tmp/probe.out -w '%{http_code}' 'http://localhost:3000/api/document?id=7f1f3c52-6d0b-4e0e-9a52-0c5f4d1f2a11'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "hello from rplive"
+     ]
+    }
+   ]
+  ]
+ },
+ "adocasts": {
+  "repo": "https://github.com/adocasts/adocasts",
+  "commit": "20260849102b2404e440a3e4c8800793f47b28c2",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "root",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "app"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "root",
+     "-d",
+     "app"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ],
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24",
+   "appkey": "alnum32",
+   "identity": "alnum32"
+  },
+  "files": {
+   ".env": "TZ=UTC\nPORT=3333\nHOST=0.0.0.0\nLOG_LEVEL=debug\nNODE_ENV=development\nIDENTITY_SECRET=@@identity@@\nSESSION_DRIVER=cookie\nCACHE_VIEWS=false\n\n# app and domain settings\nAPP_KEY=@@appkey@@\nAPP_BRAND=Adocasts\nAPP_CONTACT_EMAIL=contact@test.com\nAPP_HOSTNAME=localhost\nAPP_DOMAIN=http://localhost:${PORT}\nASSET_DOMAIN=http://localhost:${PORT}\nCMS_SESSION_DOMAIN=.localhost\nVIDEO_DOMAIN=required\n\n# database connection\nDB_CONNECTION=postgres\nDB_HOST=@@h_db@@\nDB_PORT=5432\nDB_USER=root\nDB_PASSWORD=@@db@@\nDB_DATABASE=app\n\n# ally social logins\nGITHUB_CLIENT_ID=required\nGITHUB_CLIENT_SECRET=required\nGITHUB_PAT=required\nGOOGLE_CLIENT_ID=required\nGOOGLE_CLIENT_SECRET=required\n\n# mail smtp connection\nSMTP_HOST=required\nSMTP_PORT=required\nSMTP_USERNAME=required\nSMTP_PASSWORD=required\n\n# rate limiter settings\nLIMITER_STORE=database\n\n# redis connection\nREDIS_ENABLED=true\nREDIS_CONNECTION=local\nREDIS_HOST=@@h_redis@@\nREDIS_PORT=6379\nREDIS_PASSWORD=@@redis@@\n\n# drive settings\nDRIVE_DISK=fs\nGCS_KEY=file://./gcs_key.json\nGCS_BUCKET=required_gcs_bucket_name\n\n# cloudflare r2 settings\nR2_KEY=required_if_diskdrive_is_r2\nR2_SECRET=required_if_diskdrive_is_r2\nR2_BUCKET=required_if_diskdrive_is_r2\nR2_ENDPOINT=required_if_diskdrive_is_r2\nR2_SIGNING_KEY=required_signs_access_to_r2_videos\n\n# cloudflare turnstile settings\nTURNSTILE_ENABLED=false\nTURNSTILE_SITE_KEY=required\nTURNSTILE_SECRET_KEY=required\n\n# stripe settings\nSTRIPE_ENABLED=false\nSTRIPE_CTA_ENABLED=false\nSTRIPE_PUBLISHABLE_KEY=required\nSTRIPE_SECRET_KEY=required\nSTRIPE_WEBHOOK_SECRET=required\n\n# other settings\nDISCORD_WEBHOOK=\nPLAUSIBLE_API_KEY=\nHYPERDX_INTEGESTION_KEY=\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "steps": [
+   [
+    "install",
+    "npm install"
+   ],
+   [
+    "migrate",
+    "node ace migration:run"
+   ],
+   [
+    "seed",
+    "NODE_ENV=production node ace db:seed"
+   ],
+   [
+    "serve",
+    "start",
+    "npm run dev",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3333), 5)\""
+   ],
+   [
+    "write",
+    "curl -s -c /tmp/jar -o /tmp/signup.html http://127.0.0.1:3333/signup && T=$(sed -n \"s/.*name='_csrf' value='\\([^']*\\)'.*/\\1/p\" /tmp/signup.html | head -1) && curl -s -b /tmp/jar -c /tmp/jar -o /dev/null -w '%{http_code} %{redirect_url}' -e http://127.0.0.1:3333/signup --data-urlencode \"_csrf=$T\" -d 'username=rplive&email=rplive@example.com&password=pw-rplive1' http://127.0.0.1:3333/signup",
+    {
+     "says": [
+      "302",
+      "http://127.0.0.1:3333/"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:3333/@rplive",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "@rplive"
+     ]
+    }
+   ],
+   [
+    "probe redis",
+    "curl -s -o /dev/null http://127.0.0.1:3333/ && node --env-file=.env -e \"const R=require('ioredis');const r=new R({host:process.env.REDIS_HOST,port:+process.env.REDIS_PORT,password:process.env.REDIS_PASSWORD});r.dbsize().then(n=>{console.log('redis keys',n);r.disconnect()})\"",
+    {
+     "says": [
+      "redis keys"
+     ]
+    }
+   ],
+   [
+    "test database",
+    "node --env-file=.env -e \"const{Client}=require('pg');const c=new Client({host:process.env.DB_HOST,port:+process.env.DB_PORT,user:process.env.DB_USER,password:process.env.DB_PASSWORD,database:process.env.DB_DATABASE});c.connect().then(()=>c.query('CREATE DATABASE adocasts_test')).then(()=>c.end())\""
+   ],
+   [
+    "test",
+    "node ace test"
+   ]
+  ]
+ },
+ "node-saml": {
+  "repo": "https://github.com/node-saml/node-saml",
+  "commit": "3d083fb2e55765c1e1dcbc853f99ffbb498bb2e4",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "npm ci"
+   ],
+   [
+    "use",
+    "node -e \"const{SAML}=require('/workspace');new SAML({callbackUrl:'https://sp.example.com/login/callback',issuer:'https://sp.example.com/metadata',idpCert:require('fs').readFileSync('test/static/cert.pem','utf8'),entryPoint:'https://idp.example.com/sso'}).getAuthorizeUrlAsync('',{}).then(u=>console.log(u.split('=')[0]))\"",
+    {
+     "says": [
+      "https://idp.example.com/sso?SAMLRequest"
+     ]
+    }
+   ],
+   [
+    "test",
+    "npm test",
+    {
+     "says": [
+      "0 failing"
+     ]
+    }
+   ]
+  ]
+ },
+ "atidone": {
+  "repo": "https://github.com/atinux/atidone",
+  "commit": "a6d849d97ade519f58ce9370bd211ed54c252ff7",
+  "secrets": {
+   "app": "alnum44",
+   "gh": "hex40"
+  },
+  "files": {
+   ".env": "NUXT_OAUTH_GITHUB_CLIENT_ID=rplive\nNUXT_OAUTH_GITHUB_CLIENT_SECRET=@@gh@@\nNUXT_APP_SECRET=@@app@@\n",
+   "session.mjs": "import { hkdfSync, randomUUID } from 'node:crypto'\nimport { seal } from './node_modules/nuxt/dist/server/iron.mjs'\n\n// prints a session cookie for a made-up user, sealed the way nuxt/server does it\nconst name = 'nuxt-auth-session'\nconst key = Buffer.from(hkdfSync('sha256', process.env.NUXT_APP_SECRET, 'nuxt', 'nuxt-session:' + name, 32)).toString('hex')\nconst data = { user: { id: 1, login: 'rplive' } }\nconsole.log(name + '=' + await seal({ nuxt: 1, id: randomUUID(), data }, key))\n"
+  },
+  "db_hosts": [],
+  "tools": [
+   "RUN npm install -g --force pnpm@12.16.1"
+  ],
+  "steps": [
+   [
+    "install",
+    "pnpm install --frozen-lockfile"
+   ],
+   [
+    "build",
+    "NUXT_TELEMETRY_DISABLED=1 pnpm run build"
+   ],
+   [
+    "serve",
+    "start",
+    "exec env HOST=127.0.0.1 PORT=3000 node --env-file=.env .output/server/index.mjs",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -H \"Cookie: $(node --env-file=.env session.mjs)\" http://127.0.0.1:3000/_functions/yPfOJ2A2/listTodos",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "[[]]"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H \"Cookie: $(node --env-file=.env session.mjs)\" -H 'Sec-Fetch-Site: same-origin' -d 'title=rplive' http://127.0.0.1:3000/_functions/yPfOJ2A2/createTodo",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "pnpm run lint && pnpm run typecheck"
+   ]
+  ]
+ },
+ "fastify-demo": {
+  "repo": "https://github.com/fastify/demo",
+  "commit": "d4ee38fa6bac369cddda762110b90829381ed7da",
+  "services": {
+   "db": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_DATABASE": "test_db",
+     "MYSQL_USER": "test_user",
+     "MYSQL_PASSWORD": "@@db@@",
+     "MYSQL_RANDOM_ROOT_PASSWORD": "1"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "test_user",
+     "-p@@db@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "cookie": "alnum48"
+  },
+  "files": {
+   ".env": "# Must always set to production\n# @see {@link https://www.youtube.com/watch?v=HMM7GJC5E2o}\nNODE_ENV=production\n\nCAN_CREATE_DATABASE=1\nCAN_DROP_DATABASE=0\nCAN_SEED_DATABASE=1\n\n# Database\nMYSQL_HOST=@@h_db@@\nMYSQL_PORT=3306\nMYSQL_DATABASE=test_db\nMYSQL_USER=test_user\nMYSQL_PASSWORD=@@db@@\n\n# Server\nFASTIFY_CLOSE_GRACE_DELAY=1000\nLOG_LEVEL=info\n\n# Security\nCOOKIE_SECRET=@@cookie@@\nCOOKIE_NAME=session_id\nCOOKIE_SECURED=false\nRATE_LIMIT_MAX=100\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:3306"
+  ],
+  "steps": [
+   [
+    "install",
+    "npm install"
+   ],
+   [
+    "create",
+    "npm run db:create",
+    {
+     "says": [
+      "Database test_db created or already exists."
+     ]
+    }
+   ],
+   [
+    "migrate",
+    "npm run db:migrate",
+    {
+     "says": [
+      "Migration completed!"
+     ]
+    }
+   ],
+   [
+    "seed",
+    "npm run db:seed",
+    {
+     "says": [
+      "Users have been seeded successfully."
+     ]
+    }
+   ],
+   [
+    "serve",
+    "start",
+    "npm run dev",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "login",
+    "curl -s -c /tmp/jar -o /tmp/login.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{\"email\":\"basic@example.com\",\"password\":\"Password123$\"}' http://127.0.0.1:3000/api/auth/login",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{\"success\":true}"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -b /tmp/jar -o /tmp/write.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{\"name\":\"rplive\"}' http://127.0.0.1:3000/api/tasks",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "id"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "curl -s -b /tmp/jar -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:3000/api/tasks",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "SHELL=/bin/sh RATE_LIMIT_MAX=4 npm test"
+   ]
+  ]
+ },
+ "mirotalk": {
+  "repo": "https://github.com/miroslavpejic85/mirotalk",
+  "commit": "03c8c4683ad91e11ad74c34afc9ced29dca2200c",
+  "secrets": {
+   "jwt": "hex64"
+  },
+  "files": {},
+  "copy": {
+   ".env": ".env.template"
+  },
+  "edit": {
+   ".env": [
+    [
+     "JWT_KEY= # REQUIRED: min 32 chars (openssl rand -hex 32), server won't start without it",
+     "JWT_KEY=@@jwt@@"
+    ]
+   ]
+  },
+  "db_hosts": [],
+  "steps": [
+   [
+    "config",
+    "cp app/src/config.template.js app/src/config.js"
+   ],
+   [
+    "install",
+    "npm install"
+   ],
+   [
+    "serve",
+    "start",
+    "npm start",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://localhost:3000/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "MiroTalk P2P"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -X POST -H \"authorization: $(sed -n 's/^API_KEY_SECRET=//p' .env)\" http://localhost:3000/api/v1/meeting",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "http://localhost:3000/join/"
+     ]
+    }
+   ],
+   [
+    "test",
+    "npm test"
+   ]
+  ]
+ },
+ "epic-stack": {
+  "repo": "https://github.com/epicweb-dev/epic-stack",
+  "commit": "1b0bf39785545136971523622891b27db2654850",
+  "secrets": {
+   "session": "alnum32",
+   "honeypot": "alnum32",
+   "internal": "alnum32"
+  },
+  "files": {
+   ".env": "LITEFS_DIR=\"/litefs/data\"\nDATABASE_PATH=\"./prisma/data.db\"\nDATABASE_URL=\"file:./data.db?connection_limit=1\"\nCACHE_DATABASE_PATH=\"./other/cache.db\"\nSESSION_SECRET=\"@@session@@\"\nHONEYPOT_SECRET=\"@@honeypot@@\"\nRESEND_API_KEY=\"re_blAh_blaHBlaHblahBLAhBlAh\"\nINTERNAL_COMMAND_TOKEN=\"@@internal@@\"\nGITHUB_CLIENT_ID=\"MOCK_GITHUB_CLIENT_ID\"\nGITHUB_CLIENT_SECRET=\"MOCK_GITHUB_CLIENT_SECRET\"\nGITHUB_TOKEN=\"MOCK_GITHUB_TOKEN\"\nGITHUB_REDIRECT_URI=\"https://example.com/auth/github/callback\"\nALLOW_INDEXING=\"true\"\nAWS_ACCESS_KEY_ID=\"mock-access-key\"\nAWS_SECRET_ACCESS_KEY=\"mock-secret-key\"\nAWS_REGION=\"auto\"\nAWS_ENDPOINT_URL_S3=\"https://fly.storage.tigris.dev\"\nBUCKET_NAME=\"mock-bucket\"\n"
+  },
+  "db_hosts": [],
+  "tools": [
+   "RUN rm -rf /usr/local/lib/node_modules",
+   "COPY --from=node:22-bookworm-slim /usr/local /usr/local"
+  ],
+  "steps": [
+   [
+    "install",
+    "npm ci --no-audit --no-fund"
+   ],
+   [
+    "build",
+    "npm run build"
+   ],
+   [
+    "migrate",
+    "npx prisma migrate deploy"
+   ],
+   [
+    "generate",
+    "npx prisma generate --sql"
+   ],
+   [
+    "seed",
+    "npx prisma db seed"
+   ],
+   [
+    "serve",
+    "start",
+    "exec env PORT=3000 npm start",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:3000/users",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Kody profile"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -d 'username=kody&password=kodylovesyou' http://127.0.0.1:3000/login",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "test",
+    "npx vitest run"
+   ]
+  ]
+ },
+ "next-js-boilerplate": {
+  "repo": "https://github.com/ixartz/Next-js-Boilerplate",
+  "commit": "67daa8bf7abe0712c246a8425d30e5edc158a066",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "npm install --no-audit --no-fund"
+   ],
+   [
+    "build",
+    "npm run build-local"
+   ],
+   [
+    "serve",
+    "start",
+    "exec npm run dev",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:3000/counter",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Count: 0"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -X PUT -H 'Content-Type: application/json' -d '{\"increment\":2}' -w ' %{http_code}' http://127.0.0.1:3000/api/counter",
+    {
+     "says": [
+      "200",
+      "{\"count\":2}"
+     ]
+    }
+   ],
+   [
+    "sign-in page",
+    "curl -s -o /tmp/signin.out -w '%{http_code}' http://127.0.0.1:3000/sign-in",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "test",
+    "npx vitest run --project unit"
+   ]
+  ]
+ },
+ "awesome-nest-boilerplate": {
+  "repo": "https://github.com/NarHakobyan/awesome-nest-boilerplate",
+  "commit": "28bc9bb2940a3409c852ae69b29e28c8b095f414",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "nest",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "awesome_nest_db"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "nest",
+     "-d",
+     "awesome_nest_db"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   "nest-cli.run.json": "{\n  \"$schema\": \"https://json.schemastore.org/nest-cli\",\n  \"language\": \"ts\",\n  \"collection\": \"@nestjs/schematics\",\n  \"sourceRoot\": \"src\",\n  \"compilerOptions\": {\n    \"builder\": {\n      \"type\": \"swc\",\n      \"options\": {\n        \"swcrcPath\": \".swcrc\"\n      }\n    },\n    \"deleteOutDir\": true,\n    \"typeCheck\": false,\n    \"assets\": [\n      {\n        \"include\": \"i18n/**/*\",\n        \"outDir\": \"dist\"\n      }\n    ]\n  }\n}\n"
+  },
+  "copy": {
+   ".env": ".env.example"
+  },
+  "edit": {
+   ".env": [
+    [
+     "NODE_ENV=development",
+     "NODE_ENV=production"
+    ],
+    [
+     "ENABLE_ORM_LOGS=true",
+     "ENABLE_ORM_LOGS=false"
+    ],
+    [
+     "ENABLE_DOCUMENTATION=true",
+     "ENABLE_DOCUMENTATION=false"
+    ],
+    [
+     "DB_HOST=127.0.0.1",
+     "DB_HOST=@@h_db@@"
+    ],
+    [
+     "DB_USERNAME=postgres\nDB_PASSWORD=postgres",
+     "DB_USERNAME=nest\nDB_PASSWORD=@@db@@"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "RUN rm -rf /usr/local/lib/node_modules",
+   "COPY --from=node:26-bookworm-slim /usr/local /usr/local",
+   "RUN npm install -g --force pnpm@10.26.2"
+  ],
+  "steps": [
+   [
+    "install",
+    "pnpm install --frozen-lockfile"
+   ],
+   [
+    "build",
+    "pnpm exec nest build -c nest-cli.run.json"
+   ],
+   [
+    "serve",
+    "start",
+    "exec node --input-type=module -e \"const { viteNodeApp } = await import('./dist/main.js'); await (await viteNodeApp).listen(3000, '127.0.0.1')\"",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:3000/health",
+    {
+     "says": [
+      "503"
+     ],
+     "body": [
+      "\"database\":{\"status\":\"up\"}"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"firstName\":\"Rp\",\"lastName\":\"Live\",\"email\":\"rplive@example.com\",\"password\":\"pwRplive1\"}' http://127.0.0.1:3000/auth/register",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"firstName\":\"Rp\""
+     ]
+    }
+   ],
+   [
+    "login",
+    "curl -s -o /tmp/login.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password\":\"pwRplive1\"}' http://127.0.0.1:3000/auth/login",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{}"
+     ]
+    }
+   ],
+   [
+    "test",
+    "pnpm test"
+   ]
+  ]
+ },
+ "node-express-boilerplate": {
+  "repo": "https://github.com/hagopj13/node-express-boilerplate",
+  "commit": "179ae84efec61b14206d0305d941daed6c6d07f9",
+  "services": {
+   "db": {
+    "image": "mongo:7.0",
+    "ready": [
+     "mongosh",
+     "--quiet",
+     "--eval",
+     "db.runCommand({ping: 1})"
+    ]
+   }
+  },
+  "secrets": {
+   "jwt": "alnum48",
+   "smtp": "alnum20"
+  },
+  "files": {
+   ".env": "# Port number\nPORT=3000\n\n# URL of the Mongo DB\nMONGODB_URL=mongodb://@@h_db@@:27017/node-boilerplate\n\n# JWT\n# JWT secret key\nJWT_SECRET=@@jwt@@\n# Number of minutes after which an access token expires\nJWT_ACCESS_EXPIRATION_MINUTES=30\n# Number of days after which a refresh token expires\nJWT_REFRESH_EXPIRATION_DAYS=30\n# Number of minutes after which a reset password token expires\nJWT_RESET_PASSWORD_EXPIRATION_MINUTES=10\n# Number of minutes after which a verify email token expires\nJWT_VERIFY_EMAIL_EXPIRATION_MINUTES=10\n\n# SMTP configuration options for the email service\n# For testing, you can use a fake SMTP service like Ethereal: https://ethereal.email/create\nSMTP_HOST=email-server\nSMTP_PORT=587\nSMTP_USERNAME=email-server-username\nSMTP_PASSWORD=@@smtp@@\nEMAIL_FROM=support@yourapp.com\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:27017"
+  ],
+  "tools": [
+   "RUN npm install -g --force yarn@1.22.22"
+  ],
+  "steps": [
+   [
+    "install",
+    "yarn install"
+   ],
+   [
+    "serve",
+    "start",
+    "yarn dev",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{\"name\":\"rplive\",\"email\":\"rplive@example.com\",\"password\":\"pw-rplive1\"}' http://127.0.0.1:3000/v1/auth/register",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "rplive@example.com"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/login.out -X POST -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password\":\"pw-rplive1\"}' http://127.0.0.1:3000/v1/auth/login && curl -s -o /tmp/probe.out -w '%{http_code}' -H \"Authorization: Bearer $(jq -r .tokens.access.token /tmp/login.out)\" http://127.0.0.1:3000/v1/users/$(jq -r .user.id /tmp/login.out)",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive@example.com"
+     ]
+    }
+   ],
+   [
+    "test",
+    "yarn test"
+   ]
+  ]
+ },
+ "semantic-release": {
+  "repo": "https://github.com/semantic-release/semantic-release",
+  "commit": "a6eb42f4e775fa6661195559c53c74c5f5c422b5",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "nodejs.org"
+  ],
+  "tools": [
+   "RUN rm -rf /usr/local/lib/node_modules",
+   "COPY --from=node:26-bookworm-slim /usr/local /usr/local"
+  ],
+  "steps": [
+   [
+    "install",
+    "npm ci --no-audit --no-fund"
+   ],
+   [
+    "git identity",
+    "cd /tmp && git config --global user.name rplive && git config --global user.email rplive@example.com"
+   ],
+   [
+    "start",
+    "cd /tmp && rm -rf demo && git init -q --bare -b master demo/origin.git && git init -q -b master demo/app && cd demo/app && git commit -q --allow-empty -m 'feat: first feature' && git push -q file:///tmp/demo/origin.git master && node /workspace/bin/semantic-release.js --dry-run --no-ci -b master -r file:///tmp/demo/origin.git -p @semantic-release/commit-analyzer",
+    {
+     "says": [
+      "There is no previous release, the next release version is 1.0.0",
+      "Release 1.0.0 would be published on default channel"
+     ]
+    }
+   ],
+   [
+    "lint",
+    "npx npm-run-all --print-label --parallel 'lint:*'"
+   ],
+   [
+    "test",
+    "npm run test:unit && npm run test:integration"
+   ]
+  ]
+ },
+ "nodejs-integration-tests-best-practices": {
+  "repo": "https://github.com/testjavascript/nodejs-integration-tests-best-practices",
+  "commit": "21178757151ffa91bc126150b2b2d079304730ef",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "myuser",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "shop"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "myuser",
+     "-d",
+     "shop"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   "example-application/data-access/config/config.js": "module.exports = {\n  username: \"myuser\",\n  password: \"@@db@@\",\n  database: \"shop\",\n  host: \"@@h_db@@\",\n  port: 5432,\n  logging: false,\n  dialect: \"postgres\",\n  pool: {\n    max: 10,\n    min: 0,\n    acquire: 30000,\n    idle: 10000,\n  },\n};\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "RUN rm -rf /usr/local/lib/node_modules",
+   "COPY --from=node:22.11-bookworm-slim /usr/local /usr/local"
+  ],
+  "steps": [
+   [
+    "install",
+    "npm ci --no-audit --no-fund"
+   ],
+   [
+    "config",
+    "sed -i \"s/'myuserpassword'/sequelizeConfig.password/\" example-application/data-access/order-repository.js && sed -i 's/await isPortReachable(54310)/true/' example-application/test/setup/global-setup.js"
+   ],
+   [
+    "migrate",
+    "npm run db:migrate"
+   ],
+   [
+    "seed",
+    "npm run db:seed"
+   ],
+   [
+    "write",
+    "node -e \"const R=require('./example-application/data-access/order-repository');(async()=>{const r=new R();const a=await r.addOrder({userId:1,productId:2,mode:'approved'});const b=await r.getOrderById(a.id);console.log('order '+b.id+' '+b.mode);process.exit(0)})().catch((e)=>{console.error(e.message);process.exit(1)})\"",
+    {
+     "says": [
+      "approved"
+     ]
+    }
+   ],
+   [
+    "test",
+    "npm test"
+   ]
+  ]
+ },
+ "microblog": {
+  "repo": "https://github.com/miguelgrinberg/microblog",
+  "commit": "a975ef64864354867c88e0ed3a17ba7d17dca752",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "microblog",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "microblog"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "microblog",
+     "-d",
+     "microblog"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ],
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24",
+   "flask": "hex32"
+  },
+  "files": {
+   ".env": "SECRET_KEY=@@flask@@\nDATABASE_URL=postgresql://microblog:@@db@@@@@h_db@@:5432/microblog\nREDIS_URL=redis://:@@redis@@@@@h_redis@@:6379/0\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt"
+   ],
+   [
+    "migrate",
+    ".venv/bin/flask db upgrade"
+   ],
+   [
+    "translate",
+    "PATH=\"$PWD/.venv/bin:$PATH\" .venv/bin/flask translate compile"
+   ],
+   [
+    "serve",
+    "start",
+    "exec .venv/bin/gunicorn -b 127.0.0.1:5000 microblog:app",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5000), 5)\""
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"username\":\"rplive\",\"email\":\"rplive@example.com\",\"password\":\"pw-rplive\"}' http://127.0.0.1:5000/api/users",
+    {
+     "says": [
+      "201"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "T=$(curl -s -u rplive:pw-rplive -X POST http://127.0.0.1:5000/api/tokens | jq -r .token) && curl -s -o /tmp/probe.out -w '%{http_code}' -H \"Authorization: Bearer $T\" http://127.0.0.1:5000/api/users",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "redis",
+    ".venv/bin/python -c \"from app import create_app; print('redis ping', create_app().redis.ping())\"",
+    {
+     "says": [
+      "True"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python tests.py"
+   ]
+  ]
+ },
+ "fastapi-nano": {
+  "repo": "https://github.com/rednafi/fastapi-nano",
+  "commit": "376b40fe86d6bf32bcbb4d59e664b6f61524510c",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=python:3.14-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.14 -m pip install --no-cache-dir uv==0.14.0"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync --locked"
+   ],
+   [
+    "serve",
+    "start",
+    "exec make run-local",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5002), 5)\""
+   ],
+   [
+    "probe",
+    "T=$(. ./.env; curl -s -d \"username=$API_USERNAME&password=$API_PASSWORD\" http://127.0.0.1:5002/token | jq -r .access_token) && curl -s -o /tmp/probe.out -w '%{http_code}' -H \"Authorization: Bearer $T\" http://127.0.0.1:5002/api_a/22",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"seed\":22"
+     ]
+    }
+   ],
+   [
+    "test",
+    "make test"
+   ]
+  ]
+ },
+ "sqlite-utils": {
+  "repo": "https://github.com/simonw/sqlite-utils",
+  "commit": "ede1f8ff4d8b0c3de3559bebe92ee57c2d2bc564",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q -U pip && .venv/bin/pip install -q -e . --group dev"
+   ],
+   [
+    "version",
+    ".venv/bin/sqlite-utils --version",
+    {
+     "says": [
+      "version 4.4"
+     ]
+    }
+   ],
+   [
+    "call",
+    "printf 'id,age,name\\n1,4,Cleo\\n2,2,Pancakes\\n' > /tmp/dogs.csv && .venv/bin/sqlite-utils memory /tmp/dogs.csv \"select * from t\"",
+    {
+     "says": [
+      "\"id\": 1, \"age\": 4, \"name\": \"Cleo\"",
+      "\"id\": 2, \"age\": 2, \"name\": \"Pancakes\""
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/dogs.db && .venv/bin/sqlite-utils insert /tmp/dogs.db dogs /tmp/dogs.csv --csv && .venv/bin/sqlite-utils tables /tmp/dogs.db --counts",
+    {
+     "says": [
+      "\"table\": \"dogs\", \"count\": 2"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/pytest -q"
+   ]
+  ]
+ },
+ "django-htmx-patterns": {
+  "repo": "https://github.com/spookylukey/django-htmx-patterns",
+  "commit": "63cb7c594f5f9a3cf16788c3005ab939cce34076",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "cd code && python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt"
+   ],
+   [
+    "migrate",
+    "cd code && .venv/bin/python manage.py migrate --noinput"
+   ],
+   [
+    "serve",
+    "start",
+    "cd code && exec .venv/bin/python manage.py runserver 127.0.0.1:8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "J=/tmp/jar; curl -s -c $J -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/modals-main/",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "J=/tmp/jar; curl -s -b $J -D /tmp/write.head -o /dev/null -w '%{http_code}' -d \"csrfmiddlewaretoken=$(awk '/csrftoken/{print $7}' $J)&name=rplive&is_happy=on\" http://127.0.0.1:8000/modals-create-monster/ && grep -i '^hx-trigger' /tmp/write.head",
+    {
+     "says": [
+      "200",
+      "monsterCreated"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s http://127.0.0.1:8000/modals-main/ | grep -c rplive"
+   ]
+  ]
+ },
+ "llm-examples": {
+  "repo": "https://github.com/streamlit/llm-examples",
+  "commit": "7cf260745675e41f92e7436d3777aafdab9dad9f",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt"
+   ],
+   [
+    "serve",
+    "start",
+    "exec .venv/bin/streamlit run Chatbot.py --server.headless true --server.scriptHealthCheckEnabled true",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8501), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8501/_stcore/script-health-check",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "ok"
+     ]
+    }
+   ],
+   [
+    "pages",
+    ".venv/bin/python -c \"import glob, os; from streamlit.testing.v1 import AppTest; print({os.path.basename(f): [e.value for e in AppTest.from_file(os.path.abspath(f), default_timeout=60).run().exception] for f in ['Chatbot.py', *sorted(glob.glob('pages/*.py'))]})\""
+   ],
+   [
+    "test",
+    ".venv/bin/pip install -q --disable-pip-version-check 'pytest<9.2' && .venv/bin/pytest -v app_test.py"
+   ]
+  ]
+ },
+ "python-stdnum": {
+  "repo": "https://github.com/arthurdejong/python-stdnum",
+  "commit": "52f8b9a1ac68ea821567e4b1f22036e454b68f44",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -e . pytest pytest-cov"
+   ],
+   [
+    "call",
+    ".venv/bin/python -c \"from stdnum import isbn; print(isbn.validate('978-9024538270'))\"",
+    {
+     "says": [
+      "9789024538270"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/pytest"
+   ]
+  ]
+ },
+ "llm": {
+  "repo": "https://github.com/simonw/llm",
+  "commit": "57caccaf48cd7cac0db6b8c20d38d2d24bb1e077",
+  "secrets": {
+   "openai": "alnum48"
+  },
+  "files": {
+   ".env": "OPENAI_API_KEY=sk-proj-@@openai@@\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "api.openai.com"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q -U pip && .venv/bin/pip install -q -e . --group dev"
+   ],
+   [
+    "call",
+    ".venv/bin/llm -m echo 'Say hi'",
+    {
+     "says": [
+      "\"prompt\": \"Say hi\""
+     ]
+    }
+   ],
+   [
+    "read back",
+    ".venv/bin/llm logs list -n 1 --json",
+    {
+     "says": [
+      "\"model\": \"echo\"",
+      "\"prompt\": \"Say hi\""
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python -m pytest -q"
+   ]
+  ]
+ },
+ "bolt-python-starter-template": {
+  "repo": "https://github.com/slack-samples/bolt-python-starter-template",
+  "commit": "62905fd1b79ff6bbbe8454f44d1b77f7efcc98b2",
+  "secrets": {
+   "bot": "alnum48",
+   "app": "alnum48"
+  },
+  "files": {
+   ".env": "SLACK_BOT_TOKEN=xoxb-@@bot@@\nSLACK_APP_TOKEN=xapp-@@app@@\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "slack.com",
+   "wss-primary.slack.com"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -e \".[dev]\""
+   ],
+   [
+    "test",
+    ".venv/bin/pytest . -v"
+   ]
+  ]
+ },
+ "fastapi-boilerplate": {
+  "repo": "https://github.com/teamhide/fastapi-boilerplate",
+  "commit": "df4e6d4f817ec187eeaf2d1c5a877b27c06bb77b",
+  "services": {
+   "db": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_DATABASE": "fastapi",
+     "MYSQL_ROOT_PASSWORD": "@@db@@"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "root",
+     "-p@@db@@"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "ready": [
+     "redis-cli",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "jwt": "alnum48"
+  },
+  "files": {
+   ".env": "WRITER_DB_URL=mysql+aiomysql://root:@@db@@@@@h_db@@:3306/fastapi\nREADER_DB_URL=mysql+aiomysql://root:@@db@@@@@h_db@@:3306/fastapi\nREDIS_HOST=@@h_redis@@\nJWT_SECRET_KEY=@@jwt@@\n",
+   ".env.test": "WRITER_DB_URL=mysql+aiomysql://root:@@db@@@@@h_db@@:3306/fastapi_test\nREADER_DB_URL=mysql+aiomysql://root:@@db@@@@@h_db@@:3306/fastapi_test\nREDIS_HOST=@@h_redis@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:3306",
+   "@@h_redis@@:6379"
+  ],
+  "tools": [
+   "COPY --from=python:3.11.7-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.11 -m pip install --no-cache-dir poetry==2.5.3"
+  ],
+  "steps": [
+   [
+    "install",
+    "poetry install --no-root"
+   ],
+   [
+    "migrate",
+    "set -a && . ./.env && set +a && poetry run alembic upgrade head"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && exec poetry run python3 main.py --env local --debug",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password1\":\"pw-rplive\",\"password2\":\"pw-rplive\",\"nickname\":\"rplive\",\"lat\":37.5,\"lng\":127.0}' http://127.0.0.1:8000/api/v1/user",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"nickname\":\"rplive\""
+     ]
+    }
+   ],
+   [
+    "make admin",
+    "set -a && . ./.env && set +a && poetry run python -c \"import os, pymysql; from sqlalchemy.engine import make_url; u = make_url(os.environ['WRITER_DB_URL']); c = pymysql.connect(host=u.host, port=u.port, user=u.username, password=u.password, database=u.database, autocommit=True); print(c.cursor().execute(\\\"UPDATE user SET is_admin = 1 WHERE nickname = 'rplive'\\\"))\""
+   ],
+   [
+    "probe",
+    "T=$(curl -s -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password\":\"pw-rplive\"}' http://127.0.0.1:8000/api/v1/user/login | jq -r .token) && curl -s -o /tmp/probe.out -w '%{http_code}' -H \"Authorization: Bearer $T\" http://127.0.0.1:8000/api/v1/user",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive@example.com"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a && . ./.env.test && set +a && poetry run python -c \"import os, pymysql; from sqlalchemy.engine import make_url; u = make_url(os.environ['WRITER_DB_URL']); pymysql.connect(host=u.host, port=u.port, user=u.username, password=u.password).cursor().execute('CREATE DATABASE IF NOT EXISTS fastapi_test')\" && poetry run make test"
+   ]
+  ]
+ },
+ "tortoise-orm": {
+  "repo": "https://github.com/tortoise/tortoise-orm",
+  "commit": "d5fd96b41f239b2f178cb1747e58f574de536d73",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "postgres"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "postgres"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "DB_URL=asyncpg://postgres:@@db@@@@@h_db@@:5432/postgres\nTORTOISE_TEST_DB=asyncpg://postgres:@@db@@@@@h_db@@:5432/test_{}\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "RUN pip install --no-cache-dir --break-system-packages uv==0.14.0"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync --reinstall-package tortoise-orm --frozen --all-groups --extra asyncpg --extra accel --extra psycopg --extra aiomysql"
+   ],
+   [
+    "migrate",
+    "set -a && . ./.env && set +a && cd examples/fastapi && uv run --frozen python -m tortoise -c config.TORTOISE_ORM migrate"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && cd examples/fastapi && exec uv run --frozen --with uvicorn uvicorn main:app --host 127.0.0.1 --port 8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"username\":\"rplive\"}' http://127.0.0.1:8000/users",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/users",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a && . ./.env && set +a && uv run --frozen pytest -n auto -q -m 'not benchmark'"
+   ]
+  ]
+ },
+ "bulldoggy-reminders-app": {
+  "repo": "https://github.com/AutomationPanda/bulldoggy-reminders-app",
+  "commit": "32449e91e7c8ff062efbd8bc9cf0688bfaeca15f",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt"
+   ],
+   [
+    "serve",
+    "start",
+    "exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "login",
+    "curl -s -c /tmp/jar -o /dev/null -w '%{http_code} %{redirect_url}' --data-urlencode username=pythonista --data-urlencode \"password=$(jq -r .users.pythonista config.json)\" http://127.0.0.1:8000/login",
+    {
+     "says": [
+      "302",
+      "http://127.0.0.1:8000/reminders"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -b /tmp/jar -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"name\":\"rplive\"}' http://127.0.0.1:8000/api/reminders",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "curl -s -b /tmp/jar -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/api/reminders",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "ui",
+    "curl -s http://127.0.0.1:8000/static/js/htmx.min.js | grep -c 'withCredentials:i.credentials||P.credentials'"
+   ],
+   [
+    "test",
+    ".venv/bin/python -m pytest tests/test_unit.py tests/test_api.py"
+   ]
+  ]
+ },
+ "jaffle-shop-duckdb": {
+  "repo": "https://github.com/dbt-labs/jaffle_shop_duckdb",
+  "commit": "20cc904370818ceab08cf19f8fd196e9e81def88",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "github.com",
+   "release-assets.githubusercontent.com"
+  ],
+  "tools": [
+   "COPY --from=python:3.13-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3.13 -m venv venv && . venv/bin/activate && python3 -m pip install -q --upgrade pip && python3 -m pip install -q -r requirements.txt"
+   ],
+   [
+    "debug",
+    "venv/bin/dbt debug",
+    {
+     "says": [
+      "All checks passed!"
+     ]
+    }
+   ],
+   [
+    "build",
+    "venv/bin/dbt build",
+    {
+     "says": [
+      "PASS=28",
+      "ERROR=0"
+     ]
+    }
+   ],
+   [
+    "check",
+    "venv/bin/python -c \"import duckdb; print(duckdb.connect('jaffle_shop.duckdb').sql('select * from customers where customer_id = 42').fetchall())\"",
+    {
+     "says": [
+      "(42, 'Diana', 'S.'"
+     ]
+    }
+   ],
+   [
+    "docs",
+    "venv/bin/dbt docs generate"
+   ],
+   [
+    "serve",
+    "start",
+    "exec venv/bin/dbt docs serve --no-browser",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/catalog.json",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "model.jaffle_shop.customers"
+     ]
+    }
+   ]
+  ]
+ },
+ "healthchecks": {
+  "repo": "https://github.com/healthchecks/healthchecks",
+  "commit": "628e07b5513933d6baa66a007dcc462e839d054a",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt -r requirements-dev.txt"
+   ],
+   [
+    "migrate",
+    ".venv/bin/python manage.py migrate --noinput"
+   ],
+   [
+    "user",
+    ".venv/bin/python manage.py createsuperuser --email rplive@example.com --password pw-rplive"
+   ],
+   [
+    "serve",
+    "start",
+    "exec .venv/bin/python manage.py runserver 127.0.0.1:8000",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "J=/tmp/jar; curl -s -c $J -o /dev/null http://localhost:8000/accounts/login/ && curl -s -L -b $J -c $J -o /tmp/probe.out -w '%{http_code}' -d \"csrfmiddlewaretoken=$(awk '/csrftoken/{print $7}' $J)&action=login&email=rplive@example.com&password=pw-rplive\" http://localhost:8000/accounts/login/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "My First Check"
+     ]
+    }
+   ],
+   [
+    "write",
+    "J=/tmp/jar; P=$(curl -s -b $J -o /dev/null -w '%{redirect_url}' http://localhost:8000/accounts/login/) && curl -s -b $J -o /tmp/write.out -w '%{http_code}' -d \"csrfmiddlewaretoken=$(awk '/csrftoken/{print $7}' $J)&name=rplive&kind=simple&timeout=3600&grace=300&tz=UTC\" \"${P}add/\"",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python manage.py test"
+   ]
+  ]
+ },
+ "niapi": {
+  "repo": "https://github.com/JacobCoffee/niapi",
+  "commit": "5e7cdb9c454840a58bf5c6a0f4f87d3e2905df17",
+  "secrets": {
+   "app": "alnum32"
+  },
+  "files": {
+   ".env": "NIAPI_URL=https://niapi.app/\nLITESTAR_APP=app.asgi:create_app\nLOG_LEVEL=10\nSERVER_HOST=0.0.0.0\nSERVER_PORT=8000\nSERVER_HTTP_WORKERS=1\nAPP_ENVIRONMENT=dev\nAPP_SECRET_KEY=@@app@@\nAPP_DEBUG=True\nAPP_RELOAD=True\n"
+  },
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && pip install --no-cache-dir pdm==2.29.8"
+  ],
+  "steps": [
+   [
+    "install",
+    "pdm install"
+   ],
+   [
+    "serve",
+    "start",
+    "exec .venv/bin/app run --host 127.0.0.1 --port 8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' 'http://127.0.0.1:8000/calculator/ip?ip=4.8.15.16&prefix=23'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"network_ip\":\"4.8.14.0\""
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/pytest"
+   ]
+  ]
+ },
+ "ultrajson": {
+  "repo": "https://github.com/ultrajson/ultrajson",
+  "commit": "191765b67539039b3086cdb2669ba71b2cdac1e4",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends python3-dev && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/python -m pip install -q -U pip pytest && .venv/bin/python -m pip install -q ."
+   ],
+   [
+    "call",
+    ".venv/bin/python -c 'import ujson; print(ujson.dumps([{\"key\": \"value\"}, 81, True]))'",
+    {
+     "says": [
+      "[{\"key\":\"value\"},81,true]"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python -m pytest --capture=no"
+   ]
+  ]
+ },
+ "msdocs-flask-postgresql-sample-app": {
+  "repo": "https://github.com/Azure-Samples/msdocs-flask-postgresql-sample-app",
+  "commit": "671b76f310cf93e628273320c12d5dd496d815f8",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "app_user",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "app"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "app_user",
+     "-d",
+     "app"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "FLASK_DEBUG=True\nDBNAME=app\nDBHOST=@@h_db@@\nDBUSER=app_user\nDBPASS=@@db@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev python3-dev && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt"
+   ],
+   [
+    "migrate",
+    ".venv/bin/python -m flask db upgrade"
+   ],
+   [
+    "serve",
+    "start",
+    "exec .venv/bin/python -m flask run",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:5000/",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -d 'restaurant_name=Rplive' -d 'street_address=Main Street 1' -d 'description=hello' http://127.0.0.1:5000/add",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/pip install -q --disable-pip-version-check flake8 && .venv/bin/flake8 . --exclude .venv --count --select=E9,F63,F7,F82 --show-source --statistics"
+   ]
+  ]
+ },
+ "djangogirls": {
+  "repo": "https://github.com/DjangoGirls/djangogirls",
+  "commit": "8b0041360df16d0df0e5060d15ca149788d714ef",
+  "services": {
+   "db": {
+    "image": "postgres:15-alpine",
+    "environment": {
+     "POSTGRES_USER": "djangogirls",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "djangogirls"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "djangogirls",
+     "-d",
+     "djangogirls"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".environment": "# copy this file's contents into .environment and amend as required\n\nexport DJANGO_SETTINGS_MODULE=\"djangogirls.settings\"\nexport CLEAN_PYC=\"TRUE\"\nexport COVERAGE=\"TRUE\"\nexport DJANGO_DEBUG=\"TRUE\"\nexport DEBUG_TOOLBAR=\"no\"\n\nexport POSTGRES_USER=\"djangogirls\"\nexport POSTGRES_PASSWORD=\"@@db@@\"\nexport POSTGRES_HOST=\"@@h_db@@\"\n\nexport DISABLE_RECAPTCHA=\"yes\"\nexport RECAPTCHA_USE_SSL=\"no\"\n\nexport MAILCHIMP_APIKEY=\"\"\n\nexport SENDGRID_API_KEY=\"\"\nexport DEFAULT_FROM_EMAIL=\"hello@djangogirls.org\"\nexport PASSWORD_CHARACTERS=\"abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789\"\n\nexport RECAPTCHA_PUBLIC_KEY=\"\"\nexport RECAPTCHA_PRIVATE_KEY=\"\"\n\nexport SLACK_API_KEY=\"\"\n\nexport STORE_DISCOUNT_CODE=\"\"\n\nexport SENTRY_DSN=\"\"\n\nexport GAPPS_PRIVATE_KEY_ID=\"\"\nexport GAPPS_PRIVATE_KEY=\"\"\n\nexport STRIPE_PUBLIC_KEY=\"\"\nexport STRIPE_SECRET_KEY=\"\"\n\nexport FLICKR_DJANGO_GIRLS_USER_ID=\"128162583@N08\"\nexport FLICKR_API_KEY=\"\"\n\nexport TUMBLR_API_KEY=\"\"\nexport TUMBLR_API_BASE_URL=\"https://api.tumblr.com/v2\"\nexport TUMBLR_BLOG_HOSTNAME=\"blog.djangogirls.org\"\n\nexport MAPBOX_ACCESS_TOKEN=\"\"\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt"
+   ],
+   [
+    "assets",
+    "npm install && npm run build:local"
+   ],
+   [
+    "migrate",
+    ".venv/bin/python manage.py migrate --noinput"
+   ],
+   [
+    "seed",
+    ".venv/bin/python manage.py loaddata sample_db.json"
+   ],
+   [
+    "serve",
+    "start",
+    "exec .venv/bin/python manage.py runserver 127.0.0.1:8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/en/events/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Amsterdam"
+     ]
+    }
+   ],
+   [
+    "write",
+    "J=/tmp/jar; curl -s -c $J -o /dev/null http://127.0.0.1:8000/en/contact/ && curl -s -b $J -o /tmp/write.out -w '%{http_code}' -d \"csrfmiddlewaretoken=$(awk '/csrftoken/{print $7}' $J)&name=rplive&email=rplive@example.com&contact_type=support&message=hello&g-recaptcha-response=PASSED\" http://127.0.0.1:8000/en/contact/",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python -m pytest"
+   ]
+  ]
+ },
+ "django-styleguide-example": {
+  "repo": "https://github.com/HackSoftware/Django-Styleguide-Example",
+  "commit": "a70ef43d7df03706c1211d4fcfd70b4b0120ba1e",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "styleguide",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "styleguide_example"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "styleguide",
+     "-d",
+     "styleguide_example"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "DATABASE_URL=postgres://styleguide:@@db@@@@@h_db@@:5432/styleguide_example\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3.12 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements/local.txt"
+   ],
+   [
+    "migrate",
+    ".venv/bin/python manage.py migrate --noinput"
+   ],
+   [
+    "serve",
+    "start",
+    "exec .venv/bin/python manage.py runserver 127.0.0.1:8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/api/users/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"count\":0"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password\":\"pw-rplive\"}' http://127.0.0.1:8000/api/users/create/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"email\":\"rplive@example.com\""
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/pytest"
+   ]
+  ]
+ },
+ "website": {
+  "repo": "https://github.com/outreachy/website",
+  "commit": "ce043be8254d24a5ff77eab58801b2f23fe61b41",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "github.com"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev python3-dev && rm -rf /var/lib/apt/lists/*",
+   "RUN pip install --no-cache-dir --break-system-packages pipenv==2026.14.3"
+  ],
+  "steps": [
+   [
+    "install",
+    "PIPENV_VENV_IN_PROJECT=1 pipenv install"
+   ],
+   [
+    "assets",
+    "npm install"
+   ],
+   [
+    "migrate",
+    ".venv/bin/python manage.py migrate --noinput"
+   ],
+   [
+    "seed",
+    ".venv/bin/python manage.py shell -c \"from home import scenarios; scenarios.InitialApplicationsUnderwayScenario(community__name='Rplive')\""
+   ],
+   [
+    "serve",
+    "start",
+    "exec env PATH=\"$PWD/node_modules/.bin:$PATH\" .venv/bin/python manage.py runserver 127.0.0.1:8000",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://localhost:8000/apply/project-selection/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Rplive"
+     ]
+    }
+   ],
+   [
+    "write",
+    "J=/tmp/jar; curl -s -c $J -o /dev/null http://localhost:8000/register/ && curl -s -b $J -o /tmp/write.out -w '%{http_code} %{redirect_url}' -d \"csrfmiddlewaretoken=$(awk '/csrftoken/{print $7}' $J)&username=rplive&email=rplive@example.com&password1=pw-rplive&password2=pw-rplive&next=/\" http://localhost:8000/register/",
+    {
+     "says": [
+      "302",
+      "http://localhost:8000/register/sent/"
+     ]
+    }
+   ],
+   [
+    "test",
+    "PATH=\"$PWD/node_modules/.bin:$PATH\" .venv/bin/python manage.py test"
+   ]
+  ]
+ },
+ "tozo": {
+  "repo": "https://github.com/pgjones/tozo",
+  "commit": "9cc3a6e2a6aeab7f882df1f1204577c323ba64b4",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "tozo",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "tozo"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "tozo",
+     "-d",
+     "tozo"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "key": "alnum48"
+  },
+  "files": {
+   "backend/development.env": "TOZO_BASE_URL=\"localhost:5050\"\nTOZO_DEBUG=true\nTOZO_QUART_AUTH_COOKIE_SAMESITE=\"Strict\"\nTOZO_QUART_AUTH_COOKIE_SECURE=false\nTOZO_QUART_DB_DATABASE_URL=\"postgresql://tozo:@@db@@@@@h_db@@:5432/tozo\"\nTOZO_QUART_DB_DATA_PATH=\"migrations/data.py\"\nTOZO_SECRET_KEY=\"@@key@@\"\n",
+   "backend/testing.env": "TOZO_BASE_URL=\"localhost:5050\"\nTOZO_DEBUG=true\nTOZO_QUART_AUTH_COOKIE_SAMESITE=\"Strict\"\nTOZO_QUART_AUTH_COOKIE_SECURE=false\nTOZO_QUART_DB_DATABASE_URL=\"postgresql://tozo:@@db@@@@@h_db@@:5432/tozo_test\"\nTOZO_QUART_DB_DATA_PATH=\"migrations/data.py\"\nTOZO_SECRET_KEY=\"@@key@@\"\nTOZO_TESTING=true\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.12 -m pip install --no-cache-dir pdm==2.29.8"
+  ],
+  "steps": [
+   [
+    "install",
+    "cd backend && pdm sync --no-self"
+   ],
+   [
+    "serve",
+    "start",
+    "cd backend && exec pdm run start",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5050), 5)\""
+   ],
+   [
+    "register",
+    "curl -s -o /tmp/register.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password\":\"rplive-horse-battery-42\"}' http://127.0.0.1:5050/members/",
+    {
+     "says": [
+      "201"
+     ]
+    }
+   ],
+   [
+    "log in",
+    "curl -s -o /tmp/login.out -w '%{http_code}' -c /tmp/jar -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password\":\"rplive-horse-battery-42\"}' http://127.0.0.1:5050/sessions/",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -b /tmp/jar http://127.0.0.1:5050/todos/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{\"todos\":[]}"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -b /tmp/jar -H 'Content-Type: application/json' -d '{\"complete\":false,\"due\":null,\"task\":\"Rplive\"}' http://127.0.0.1:5050/todos/",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "\"task\":\"Rplive\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "cd backend && pdm run --env-file development.env python -c \"import asyncio, asyncpg, os; l = asyncio.new_event_loop(); c = l.run_until_complete(asyncpg.connect(os.environ['TOZO_QUART_DB_DATABASE_URL'])); l.run_until_complete(c.execute('DROP DATABASE IF EXISTS tozo_test')); l.run_until_complete(c.execute('CREATE DATABASE tozo_test'))\" && pdm run --env-file testing.env pytest tests/"
+   ]
+  ]
+ },
+ "python-discord-bot-template": {
+  "repo": "https://github.com/kkrypt0nn/Python-Discord-Bot-Template",
+  "commit": "043fa1d64bd4595170ad86044ab2ee80369bc4df",
+  "secrets": {
+   "token": "alnum72"
+  },
+  "files": {
+   ".env": "TOKEN=@@token@@\nPREFIX=!\nINVITE_LINK=https://discord.com/oauth2/authorize\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "discord.com",
+   "gateway.discord.gg"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt"
+   ],
+   [
+    "offline check",
+    ".venv/bin/python -c \"import asyncio, sqlite3, discord; discord.Client.run = lambda *a, **k: None; import bot; asyncio.run(bot.bot.init_db()); asyncio.run(bot.bot.load_cogs()); print(sorted(bot.bot.cogs), sqlite3.connect('database/database.db').execute('select count(*) from warns').fetchone())\"",
+    {
+     "says": [
+      "['fun', 'general', 'moderation', 'owner', 'template']"
+     ]
+    }
+   ]
+  ]
+ },
+ "mongodb-with-fastapi": {
+  "repo": "https://github.com/mongodb-developer/mongodb-with-fastapi",
+  "commit": "7cfd30a842066960a062a08c87b0b07a962780fc",
+  "services": {
+   "db": {
+    "image": "mongo:7.0",
+    "environment": {
+     "MONGO_INITDB_ROOT_USERNAME": "app",
+     "MONGO_INITDB_ROOT_PASSWORD": "@@db@@"
+    },
+    "ready": [
+     "mongosh",
+     "--quiet",
+     "--eval",
+     "db.runCommand({ping: 1})"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "MONGODB_URL=\"mongodb://app:@@db@@@@@h_db@@:27017/?authSource=admin\"\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:27017"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && exec .venv/bin/uvicorn app:app --reload",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/students/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{\"students\":[]}"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"name\":\"Ada Rplive\",\"email\":\"ada@example.com\",\"course\":\"Experiments\",\"gpa\":3.0}' http://127.0.0.1:8000/students/",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "id"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/pip install -q --disable-pip-version-check pytest requests && .venv/bin/pytest -q"
+   ]
+  ]
+ },
+ "lz4": {
+  "repo": "https://github.com/lz4/lz4",
+  "commit": "dbf3c319f9f8afafc1ce69c56ba5f5040aef04d4",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "build",
+    "make"
+   ],
+   [
+    "version",
+    "./lz4 --version",
+    {
+     "says": [
+      "lz4 v1.12.0"
+     ]
+    }
+   ],
+   [
+    "call",
+    "./lz4 -f README.md /tmp/README.md.lz4 && ./lz4 -dc /tmp/README.md.lz4 | cmp - README.md && echo same",
+    {
+     "says": [
+      "same"
+     ]
+    }
+   ],
+   [
+    "test",
+    "make check"
+   ],
+   [
+    "test",
+    "make -C tests test-unittest",
+    {
+     "says": [
+      "[==========]",
+      "0 failed"
+     ]
+    }
+   ]
+  ]
+ },
+ "trurl": {
+  "repo": "https://github.com/curl/trurl",
+  "commit": "c51fb10c9335bd6f496890e5e14abbadc19f3617",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libcurl4-openssl-dev && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "build",
+    "make"
+   ],
+   [
+    "version",
+    "./trurl --version",
+    {
+     "says": [
+      "trurl version 0.16.2"
+     ]
+    }
+   ],
+   [
+    "call",
+    "./trurl --url https://curl.se/we/are.html --redirect here.html",
+    {
+     "says": [
+      "https://curl.se/we/here.html"
+     ]
+    }
+   ],
+   [
+    "call",
+    "./trurl 'https://curl.se?search=hey&utm_source=tracker' --qtrim 'utm_*'",
+    {
+     "says": [
+      "https://curl.se/?search=hey"
+     ]
+    }
+   ],
+   [
+    "test",
+    "python3 test.py \"$(seq -s, 0 119),$(seq -s, 121 350)\"",
+    {
+     "says": [
+      "Failed: 0"
+     ]
+    }
+   ]
+  ]
+ },
+ "ninja": {
+  "repo": "https://github.com/ninja-build/ninja",
+  "commit": "936d322f8da93e9fa3a9988f89c124044bac5521",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "RUN curl -fsSLo /tmp/gtest.tar.gz https://github.com/google/googletest/releases/download/v1.16.0/googletest-1.16.0.tar.gz && echo \"78c676fc63881529bf97bf9d45948d905a66833fbfa5318ea2cd7478cb98f399  /tmp/gtest.tar.gz\" | sha256sum -c && mkdir -p /opt/googletest && tar xzf /tmp/gtest.tar.gz -C /opt/googletest --strip-components=1 && chmod -R a+rX /opt/googletest && rm /tmp/gtest.tar.gz"
+  ],
+  "steps": [
+   [
+    "build",
+    "./configure.py --bootstrap --gtest-source-dir=/opt/googletest"
+   ],
+   [
+    "version",
+    "./ninja --version",
+    {
+     "says": [
+      "1.14.0"
+     ]
+    }
+   ],
+   [
+    "call",
+    "mkdir -p /tmp/demo && printf 'rule cat\\n  command = cat $in > $out\\nbuild out.txt: cat in.txt\\n' > /tmp/demo/build.ninja && echo hello > /tmp/demo/in.txt && ./ninja -C /tmp/demo && cat /tmp/demo/out.txt",
+    {
+     "says": [
+      "hello"
+     ]
+    }
+   ],
+   [
+    "build",
+    "./ninja all"
+   ],
+   [
+    "test",
+    "./ninja_test",
+    {
+     "says": [
+      "PASSED"
+     ]
+    }
+   ]
+  ]
+ },
+ "pgbouncer": {
+  "repo": "https://github.com/pgbouncer/pgbouncer",
+  "commit": "edbf639307eaa27dcf1ae38363f7032baaaed920",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "app",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "app"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "app",
+     "-d",
+     "app"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   "pgbouncer.ini": "[databases]\napp = host=@@h_db@@ port=5432 dbname=app\n\n[pgbouncer]\nlisten_port = 6432\nlisten_addr = localhost\nauth_type = md5\nauth_file = userlist.txt\nlogfile = pgbouncer.log\npidfile = pgbouncer.pid\nadmin_users = app\n",
+   "userlist.txt": "\"app\" \"@@db@@\"\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libevent-dev libssl-dev pkg-config meson ninja-build postgresql socat && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv env && . env/bin/activate && pip install ."
+   ],
+   [
+    "build",
+    ". env/bin/activate && meson setup build && meson compile -C build"
+   ],
+   [
+    "version",
+    "./build/pgbouncer --version",
+    {
+     "says": [
+      "PgBouncer 1.26.2"
+     ]
+    }
+   ],
+   [
+    "serve",
+    "start",
+    "./build/pgbouncer pgbouncer.ini",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 6432), 5)\""
+   ],
+   [
+    "probe",
+    "PGPASSWORD=$(sed -n 's/^\"app\" \"\\(.*\\)\"$/\\1/p' userlist.txt) psql -h localhost -p 6432 -U app -d app -Atc \"select current_user, split_part(version(), ' ', 2)\"",
+    {
+     "says": [
+      "app|18"
+     ]
+    }
+   ],
+   [
+    "write",
+    "PGPASSWORD=$(sed -n 's/^\"app\" \"\\(.*\\)\"$/\\1/p' userlist.txt) psql -h localhost -p 6432 -U app -d app -qAt -c 'create table if not exists notes (id serial primary key, body text)' -c \"insert into notes (body) values ('rplive') returning id, body\"",
+    {
+     "says": [
+      "1|rplive"
+     ]
+    }
+   ],
+   [
+    "read",
+    "PGPASSWORD=$(sed -n 's/^\"app\" \"\\(.*\\)\"$/\\1/p' userlist.txt) psql -h localhost -p 6432 -U app -d app -Atc 'select count(*) from notes'"
+   ],
+   [
+    "admin",
+    "PGPASSWORD=$(sed -n 's/^\"app\" \"\\(.*\\)\"$/\\1/p' userlist.txt) psql -h localhost -p 6432 -U app -d pgbouncer -Atc 'show version'",
+    {
+     "says": [
+      "PgBouncer 1.26.2"
+     ]
+    }
+   ],
+   [
+    "test",
+    "PATH=/usr/lib/postgresql/15/bin:$PATH meson test -C build --print-errorlogs"
+   ]
+  ]
+ },
+ "ardalis-cleanarchitecture": {
+  "repo": "https://github.com/ardalis/CleanArchitecture",
+  "commit": "8956739b6fcc7449a3f5dafacabf065479a24775",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libicu72 && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=mcr.microsoft.com/dotnet/sdk:11.0 /usr/share/dotnet /usr/share/dotnet",
+   "ENV PATH=/usr/share/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1"
+  ],
+  "steps": [
+   [
+    "build",
+    "dotnet build src/Clean.Architecture.Web/Clean.Architecture.Web.csproj"
+   ],
+   [
+    "serve",
+    "start",
+    "exec env ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://127.0.0.1:5000 dotnet run --project src/Clean.Architecture.Web --no-build --no-launch-profile",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:5000/Contributors",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Ardalis",
+      "Ilyana"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"name\":\"rplive\"}' http://127.0.0.1:5000/Contributors",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/back.out -w '%{http_code}' 'http://127.0.0.1:5000/Contributors?per_page=100'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "dotnet test Clean.Architecture.slnx"
+   ]
+  ]
+ },
+ "aspnetcore-realworld-example-app": {
+  "repo": "https://github.com/gothinkster/aspnetcore-realworld-example-app",
+  "commit": "0b3599256ed4acbf839f10d5cc265f09f942135e",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libicu72 && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=mcr.microsoft.com/dotnet/sdk:10.0.403 /usr/share/dotnet /usr/share/dotnet",
+   "ENV PATH=/usr/share/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1"
+  ],
+  "steps": [
+   [
+    "build",
+    "NuGetAudit=false dotnet build src/Conduit/Conduit.csproj"
+   ],
+   [
+    "serve",
+    "start",
+    "exec env NuGetAudit=false make run-local",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5050), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:5050/api/tags",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{\"tags\":[]}"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"user\":{\"username\":\"rplive\",\"email\":\"rplive@example.com\",\"password\":\"pw-rplive\"}}' http://127.0.0.1:5050/api/users",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "token"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/back.out -w '%{http_code}' http://127.0.0.1:5050/api/profiles/rplive",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"username\":\"rplive\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "NuGetAudit=false dotnet run --project build/build.csproj -- test"
+   ]
+  ]
+ },
+ "todoapi": {
+  "repo": "https://github.com/davidfowl/TodoApi",
+  "commit": "307a1eadbbd77a3004c318f2377e4818bc400af6",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libicu72 && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=mcr.microsoft.com/dotnet/sdk:9.0 /usr/share/dotnet /usr/share/dotnet",
+   "ENV PATH=/usr/share/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1"
+  ],
+  "steps": [
+   [
+    "build",
+    "dotnet build Todo.Api/Todo.Api.csproj"
+   ],
+   [
+    "tool",
+    "dotnet tool update --global dotnet-ef --version 9.0.8"
+   ],
+   [
+    "migrate",
+    "mkdir -p Todo.Api/.db && cd Todo.Api && \"$HOME/.dotnet/tools/dotnet-ef\" database update --no-build"
+   ],
+   [
+    "serve",
+    "start",
+    "exec dotnet run --project Todo.Api --no-build --launch-profile http",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' 'http://127.0.0.1:5000/users/confirmEmail?userId=rplive&code=rplive'",
+    {
+     "says": [
+      "401"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password\":\"Passw0rd!x\"}' http://127.0.0.1:5000/users/register",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "T=$(curl -s -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password\":\"Passw0rd!x\"}' http://127.0.0.1:5000/users/login | jq -r .accessToken); curl -s -o /dev/null -w '%{http_code} ' -H \"Authorization: Bearer $T\" -H 'Content-Type: application/json' -d '{\"title\":\"rplive\"}' http://127.0.0.1:5000/todos; curl -s -H \"Authorization: Bearer $T\" http://127.0.0.1:5000/todos",
+    {
+     "says": [
+      "201",
+      "\"title\":\"rplive\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "dotnet test Todo.Api.Tests/Todo.Api.Tests.csproj"
+   ]
+  ]
+ },
+ "eshoponweb": {
+  "repo": "https://github.com/NimblePros/eShopOnWeb",
+  "commit": "d7f51f72e2f267589a6440c7a5653c3829f9d2a9",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "api.cdnjs.com",
+   "cdnjs.cloudflare.com"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libicu72 && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=mcr.microsoft.com/dotnet/sdk:11.0 /usr/share/dotnet /usr/share/dotnet",
+   "ENV PATH=/usr/share/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1"
+  ],
+  "steps": [
+   [
+    "build",
+    "dotnet build src/Web/Web.csproj"
+   ],
+   [
+    "serve",
+    "start",
+    "exec env ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://127.0.0.1:5000 dotnet run --project src/Web --no-build --no-launch-profile -- --UseOnlyInMemoryDatabase=true",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:5000/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      ".NET Bot Black Sweatshirt"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -c /tmp/jar -o /tmp/page.html http://127.0.0.1:5000/ && T=$(grep -o 'name=\"__RequestVerificationToken\" type=\"hidden\" value=\"[^\"]*\"' /tmp/page.html | head -1 | sed 's/.*value=\"//;s/\"$//') && curl -s -b /tmp/jar -c /tmp/jar -o /dev/null -w '%{http_code}' --data-urlencode \"__RequestVerificationToken=$T\" -d id=2 http://127.0.0.1:5000/Basket/Index",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -b /tmp/jar -o /tmp/back.out -w '%{http_code}' http://127.0.0.1:5000/Basket",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      ".NET Black &amp; White Mug"
+     ]
+    }
+   ],
+   [
+    "login",
+    "curl -s -b /tmp/jar -c /tmp/jar -o /tmp/page.html http://127.0.0.1:5000/Identity/Account/Login && T=$(grep -o 'name=\"__RequestVerificationToken\" type=\"hidden\" value=\"[^\"]*\"' /tmp/page.html | head -1 | sed 's/.*value=\"//;s/\"$//') && curl -s -b /tmp/jar -c /tmp/jar -o /tmp/login.out -w '%{http_code}' --data-urlencode \"__RequestVerificationToken=$T\" --data-urlencode 'Input.Email=demouser@eshop.test' --data-urlencode 'Input.Password=Pass@word1' http://127.0.0.1:5000/Identity/Account/Login",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "test",
+    "s=0; for p in UnitTests FunctionalTests PublicApiUnitTests PublicApiIntegrationTests AppHostTests; do dotnet test --project tests/$p/$p.csproj || s=1; done; exit $s"
+   ]
+  ]
+ },
+ "elixir-boilerplate": {
+  "repo": "https://github.com/mirego/elixir-boilerplate",
+  "commit": "e58dc77dbe6eb57838dea65e51a1a8a631dc0fe3",
+  "services": {
+   "db": {
+    "image": "postgres:14-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "elixir_boilerplate_dev"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "elixir_boilerplate_dev"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "keybase": "alnum64",
+   "salt": "alnum64",
+   "sharekey": "alnum15"
+  },
+  "files": {
+   ".env.dev.local": "SECRET_KEY_BASE=@@keybase@@\nSESSION_SIGNING_SALT=@@salt@@\nTELEMETRY_UI_SHARE_KEY=@@sharekey@@\nDATABASE_URL=postgres://postgres:@@db@@@@@h_db@@:5432/elixir_boilerplate_dev\n",
+   ".env.test.local": "DATABASE_URL=postgres://postgres:@@db@@@@@h_db@@:5432/elixir_boilerplate_test\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "github.com",
+   "hex.pm",
+   "release-assets.githubusercontent.com",
+   "repo.hex.pm"
+  ],
+  "tools": [
+   "COPY --from=elixir:1.18.3 /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 MIX_HOME=/opt/mix HEX_CACERTS_PATH=/etc/ssl/certs/ca-certificates.crt",
+   "RUN mix local.hex --force && mix local.rebar --force && chmod -R a+rX /opt/mix"
+  ],
+  "steps": [
+   [
+    "install",
+    "make dependencies"
+   ],
+   [
+    "migrate",
+    "set -a; . ./.env.dev; . ./.env.dev.local; set +a; mix ecto.setup"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./.env.dev; . ./.env.dev.local; set +a; exec mix phx.server",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 4000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/home.html -w '%{http_code}' http://localhost:4000/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Hello, world!"
+     ]
+    }
+   ],
+   [
+    "write",
+    "set -a; . ./.env.dev; . ./.env.dev.local; set +a; curl -s -o /dev/null http://localhost:4000/; sleep 35; mix run --no-start -e '{:ok, r, _} = Ecto.Migrator.with_repo(ElixirBoilerplate.Repo, & &1.query!(\"select name, sum(count)::int from telemetry_ui_events group by name order by name\")); IO.inspect(r.rows)'",
+    {
+     "says": [
+      "phoenix.router_dispatch.stop.duration"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env.test; . ./.env.test.local; set +a; make test"
+   ]
+  ]
+ },
+ "godotenv": {
+  "repo": "https://github.com/joho/godotenv",
+  "commit": "97a2850142438b3c357c1d3439e325181afdcc1d",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=golang:1.26-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "go build ./..."
+   ],
+   [
+    "start",
+    "go run ./cmd/godotenv -f fixtures/plain.env env | grep '^OPTION_' | sort",
+    {
+     "says": [
+      "OPTION_A=1",
+      "OPTION_H=1 2"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./..."
+   ]
+  ]
+ },
+ "huma": {
+  "repo": "https://github.com/danielgtaylor/huma",
+  "commit": "938f1356b0211d314ef960c0672792a133b55acd",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.26-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build ./..."
+   ],
+   [
+    "serve",
+    "start",
+    "cd examples && exec go run ./greet",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8888), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8888/greeting/world",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"message\":\"Hello, world!\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./..."
+   ]
+  ]
+ },
+ "git-bug": {
+  "repo": "https://github.com/git-bug/git-bug",
+  "commit": "890105628b776b45c226852c292981493d37c1d4",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "make build/noweb"
+   ],
+   [
+    "scratch repository",
+    "rm -rf /tmp/bugrepo && mkdir /tmp/bugrepo && cd /tmp/bugrepo && git init -q"
+   ],
+   [
+    "start",
+    "cd /tmp/bugrepo && /workspace/git-bug user new -n t -e t@example.com --non-interactive && /workspace/git-bug bug new -t hello -m body --non-interactive",
+    {
+     "says": [
+      "created"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "cd /tmp/bugrepo && /workspace/git-bug bug",
+    {
+     "says": [
+      "open",
+      "hello"
+     ]
+    }
+   ],
+   [
+    "test",
+    "CI=true go test ./..."
+   ]
+  ]
+ },
+ "golang-gin-realworld-example-app": {
+  "repo": "https://github.com/gothinkster/golang-gin-realworld-example-app",
+  "commit": "de2be2ab883217c609a22b3872f200d9fad9cfb9",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=golang:1.26-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build ./..."
+   ],
+   [
+    "serve",
+    "start",
+    "exec go run hello.go",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/api/articles",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{\"articles\":[],\"articlesCount\":0}"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"user\":{\"username\":\"rplive\",\"email\":\"rplive@example.com\",\"password\":\"pw-rplive-1\"}}' http://127.0.0.1:8080/api/users",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "token"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./..."
+   ]
+  ]
+ },
+ "pagoda": {
+  "repo": "https://github.com/mikestefanello/pagoda",
+  "commit": "b409a09614ff08b63caa6abb65a3f0d40dd5ea78",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=golang:1.26-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build ./..."
+   ],
+   [
+    "serve",
+    "start",
+    "exec go run cmd/web/main.go",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "write",
+    "rm -f /tmp/pagoda.jar; C=$(curl -s -c /tmp/pagoda.jar http://127.0.0.1:8000/user/register | sed -n 's/.*name=\"csrf\" value=\"\\([^\"]*\\)\".*/\\1/p') && curl -s -o /tmp/write.out -w '%{http_code}' -b /tmp/pagoda.jar -c /tmp/pagoda.jar -d \"csrf=$C&name=Rplive&email=rplive@example.com&password=pw-rplive-1&password-confirm=pw-rplive-1\" http://127.0.0.1:8000/user/register",
+    {
+     "says": [
+      "307"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -b /tmp/pagoda.jar http://127.0.0.1:8000/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./..."
+   ]
+  ]
+ },
+ "dbmate": {
+  "repo": "https://github.com/amacneil/dbmate",
+  "commit": "10b8a439e87b3e05d32d388a223817b28c90d3f5",
+  "services": {
+   "db": {
+    "image": "postgres:15-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "dbmate_test"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "dbmate_test"
+    ]
+   },
+   "mysql": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_DATABASE": "dbmate_test",
+     "MYSQL_ROOT_PASSWORD": "@@mysql@@"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "root",
+     "-p@@mysql@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "mysql": "alnum24"
+  },
+  "files": {
+   ".env": "DATABASE_URL=\"postgres://postgres:@@db@@@@@h_db@@:5432/myapp_development?sslmode=disable\"\nPOSTGRES_TEST_URL=\"postgres://postgres:@@db@@@@@h_db@@:5432/dbmate_test?sslmode=disable\"\nMYSQL_TEST_URL=\"mysql://root:@@mysql@@@@@h_mysql@@:3306/dbmate_test\"\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_mysql@@:3306"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH",
+   "RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client mariadb-client sqlite3 && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "make build"
+   ],
+   [
+    "wait",
+    "dist/dbmate -e POSTGRES_TEST_URL wait && dist/dbmate -e MYSQL_TEST_URL wait"
+   ],
+   [
+    "new migration",
+    "rm -rf db && dist/dbmate new create_users_table && printf '%s\\n' '-- migrate:up' 'create table users (id integer, name varchar(255), email varchar(255) not null);' '' '-- migrate:down' 'drop table users;' > \"$(ls db/migrations/*_create_users_table.sql)\""
+   ],
+   [
+    "start",
+    "dist/dbmate up",
+    {
+     "says": [
+      "Creating: myapp_development",
+      "_create_users_table.sql",
+      "Writing: ./db/schema.sql"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "dist/dbmate status",
+    {
+     "says": [
+      "Applied: 1",
+      "Pending: 0"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env; set +a; make test"
+   ]
+  ]
+ },
+ "riverui": {
+  "repo": "https://github.com/riverqueue/riverui",
+  "commit": "f8c828f06d758f48197d694aede585b3785ab68b",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "river_dev"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "river_dev"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "DATABASE_URL=postgres://postgres:@@db@@@@@h_db@@:5432/river_dev\nTEST_DATABASE_URL=postgres://postgres:@@db@@@@@h_db@@:5432/river_test\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.26-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH",
+   "RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download && npm ci"
+   ],
+   [
+    "install river CLI",
+    "go install github.com/riverqueue/river/cmd/river@v0.51.3"
+   ],
+   [
+    "migrate",
+    "set -a; . ./.env; set +a; \"$HOME/go/bin/river\" migrate-up --database-url \"$DATABASE_URL\" --line main"
+   ],
+   [
+    "test database",
+    "set -a; . ./.env; set +a; createdb --maintenance-db=\"$DATABASE_URL\" river_test && \"$HOME/go/bin/river\" migrate-up --database-url \"$TEST_DATABASE_URL\" --line main"
+   ],
+   [
+    "seed",
+    "set -a; . ./.env; set +a; \"$HOME/go/bin/river\" bench --database-url \"$DATABASE_URL\" -n 100",
+    {
+     "says": [
+      "total jobs worked [ 100 ]"
+     ]
+    }
+   ],
+   [
+    "build",
+    "npm run build && go build -o /tmp/riverui ./cmd/riverui"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./.env.local; . ./.env; set +a; exec /tmp/riverui",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/api/states",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"count\":100"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -X PUT http://127.0.0.1:8080/api/queues/default/pause",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{\"status\":\"ok\"}"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env; set +a; go test ./... && npm run test:once"
+   ]
+  ]
+ },
+ "jwt": {
+  "repo": "https://github.com/golang-jwt/jwt",
+  "commit": "fbcecfe98dc2c57aade2cf21eea0ff1e757ae201",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "go build ./... && go build -o bin/jwt ./cmd/jwt"
+   ],
+   [
+    "start",
+    "echo '{\"foo\":\"bar\"}' | bin/jwt -key test/sample_key -alg RS256 -sign - | bin/jwt -key test/sample_key.pub -alg RS256 -verify -",
+    {
+     "says": [
+      "\"foo\": \"bar\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./..."
+   ]
+  ]
+ },
+ "sqlc": {
+  "repo": "https://github.com/sqlc-dev/sqlc",
+  "commit": "2f3020603c46f727de05b307e148e4b2e40e7d1a",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "postgres"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "postgres"
+    ]
+   },
+   "mysql": {
+    "image": "mysql:26.7",
+    "environment": {
+     "MYSQL_DATABASE": "dinotest",
+     "MYSQL_ROOT_PASSWORD": "@@mysql@@"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "root",
+     "-p@@mysql@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "mysql": "alnum24"
+  },
+  "files": {
+   ".env": "POSTGRESQL_SERVER_URI=\"postgres://postgres:@@db@@@@@h_db@@:5432/postgres?sslmode=disable\"\nMYSQL_SERVER_URI=\"root:@@mysql@@@tcp(@@h_mysql@@:3306)/mysql?multiStatements=true&parseTime=true\"\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_mysql@@:3306"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "CGO_ENABLED=0 go build -o /tmp/sqlc ./cmd/sqlc && mkdir -p $HOME/go/bin && CGO_ENABLED=0 go build -o $HOME/go/bin/ ./cmd/sqlc-gen-json ./scripts/test-json-process-plugin"
+   ],
+   [
+    "start",
+    "set -a; . ./.env; set +a; rm -rf /tmp/sqlcdemo && mkdir /tmp/sqlcdemo && cp examples/authors/postgresql/schema.sql examples/authors/postgresql/query.sql /tmp/sqlcdemo/ && cd /tmp/sqlcdemo && printf '%s\\n' 'version: \"2\"' 'servers:' '- engine: postgresql' '  uri: ${POSTGRESQL_SERVER_URI}' 'sql:' '- schema: schema.sql' '  queries: query.sql' '  engine: postgresql' '  database:' '    managed: true' '  rules:' '  - sqlc/db-prepare' '  gen:' '    go:' '      package: authors' '      sql_package: pgx/v5' '      out: db' > sqlc.yaml && /tmp/sqlc generate"
+   ],
+   [
+    "probe",
+    "grep -c '^func (q \\*Queries)' /tmp/sqlcdemo/db/query.sql.go",
+    {
+     "says": [
+      "4"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env; set +a; PATH=$HOME/go/bin:$PATH CGO_ENABLED=0 go test -timeout 20m -skip 'TestReplay/.*/wasm_plugin' ./..."
+   ]
+  ]
+ },
+ "go-base": {
+  "repo": "https://github.com/dhax/go-base",
+  "commit": "5f852fdb86c05bb2dac20627dc99135abd819e3a",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "gobase",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "gobase"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "gobase",
+     "-d",
+     "gobase"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "jwt": "alnum64"
+  },
+  "files": {
+   ".env": "PORT=3000\r\nLOG_LEVEL=DEBUG\r\nLOG_TEXTLOGGING=false\r\n\r\nDB_DSN=postgres://gobase:@@db@@@@@h_db@@:5432/gobase?sslmode=disable\r\n\r\nAUTH_LOGIN_URL=http://localhost:3000/login\r\nAUTH_LOGIN_TOKEN_LENGTH=8\r\nAUTH_LOGIN_TOKEN_EXPIRY=11m\r\n# Generate: openssl rand -base64 64\r\nAUTH_JWT_SECRET=@@jwt@@\r\nAUTH_JWT_EXPIRY=15m\r\nAUTH_JWT_REFRESH_EXPIRY=1h\r\n\r\nEMAIL_SMTP_HOST=\r\nEMAIL_SMTP_PORT=\r\nEMAIL_SMTP_USER=\r\nEMAIL_SMTP_PASSWORD=\r\nEMAIL_FROM_ADDRESS=\r\nEMAIL_FROM_NAME=\r\n\r\nENABLE_CORS=false\r\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=golang:1.26-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "migrate",
+    "go run main.go migrate"
+   ],
+   [
+    "serve",
+    "start",
+    "exec go run main.go serve > /tmp/app.log 2>&1",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"email\":\"admin@example.com\"}' http://127.0.0.1:3000/auth/login",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "L=$(sed -n 's/.*Token:\"\\([^\"]*\\)\".*/\\1/p' /tmp/app.log | tail -1) && A=$(curl -s -H 'Content-Type: application/json' -d \"{\\\"token\\\":\\\"$L\\\"}\" http://127.0.0.1:3000/auth/token | jq -r .access_token) && curl -s -o /tmp/write.out -w '%{http_code}' -H \"Authorization: Bearer $A\" http://127.0.0.1:3000/admin/accounts",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"count\":2"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./..."
+   ]
+  ]
+ },
+ "gin-boilerplate": {
+  "repo": "https://github.com/Massad/gin-boilerplate",
+  "commit": "d2c2a413df2a6ba9c9f97029278b8cc52231d7fa",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "golang_gin_db"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "golang_gin_db"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ],
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24",
+   "access": "hex64",
+   "refresh": "hex64"
+  },
+  "files": {
+   ".env": "ENV=LOCAL\nPORT=9000\nSSL=FALSE\nAPI_VERSION=2.0\nDB_USER=\"postgres\"\nDB_PASS=\"@@db@@\"\nDB_NAME=\"golang_gin_db\"\nDB_HOST=\"@@h_db@@\"\nDB_PORT=\"5432\"\n# Generate each signing key separately with: openssl rand -hex 32\nACCESS_SECRET=@@access@@\nREFRESH_SECRET=@@refresh@@\nREDIS_HOST=@@h_redis@@:6379\nREDIS_PASSWORD=@@redis@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.26-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH",
+   "RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client poppler-utils && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -v"
+   ],
+   [
+    "migrate",
+    "set -a && . ./.env && set +a && PGPASSWORD=\"$DB_PASS\" psql -h \"$DB_HOST\" -p \"$DB_PORT\" -U \"$DB_USER\" -d postgres -v ON_ERROR_STOP=1 -f db/database.sql"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./gin-boilerplate",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 9000), 5)\""
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"name\":\"Rplive\",\"email\":\"rplive@example.com\",\"password\":\"pw-rplive-1\"}' http://127.0.0.1:9000/v1/user/register",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Successfully registered"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "T=$(curl -s -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password\":\"pw-rplive-1\"}' http://127.0.0.1:9000/v1/user/login | jq -r .token.access_token) && curl -s -o /tmp/probe.out -w '%{http_code}' -H \"Authorization: Bearer $T\" http://127.0.0.1:9000/v1/articles",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"total\":0"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a && . ./.env && set +a && unset DB_HOST && go test -mod=readonly -count=1 -tags=all ./..."
+   ]
+  ]
+ },
+ "spring-petclinic": {
+  "repo": "https://github.com/spring-projects/spring-petclinic",
+  "commit": "3be767b4d6ebde5e331302c546d31a3e6884737c",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "petclinic",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "petclinic"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "petclinic",
+     "-d",
+     "petclinic"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "SPRING_PROFILES_ACTIVE=postgres\nPOSTGRES_URL=jdbc:postgresql://@@h_db@@:5432/petclinic\nPOSTGRES_USER=petclinic\nPOSTGRES_PASS=@@db@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-21 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "./mvnw -B -DskipTests package"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && exec java -jar target/*.jar",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s http://127.0.0.1:8080/actuator/env | jq -c .activeProfiles; curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/owners/1",
+    {
+     "says": [
+      "postgres",
+      "200"
+     ],
+     "body": [
+      "George Franklin"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -d 'firstName=Ada&lastName=Rplive&address=1+Main+St.&city=Madison&telephone=6085550000' http://127.0.0.1:8080/owners/new",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -sL -o /tmp/back.out -w '%{http_code}' 'http://127.0.0.1:8080/owners?lastName=Rplive'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Ada Rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "./mvnw -B test"
+   ]
+  ]
+ },
+ "google-java-format": {
+  "repo": "https://github.com/google/google-java-format",
+  "commit": "918d852746a43cc084003e60ed7784e78b8613c8",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "download.eclipse.org"
+  ],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-21 /opt/java/openjdk /opt/java/openjdk",
+   "COPY --from=maven:3-eclipse-temurin-21 /usr/share/maven /usr/share/maven",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:/usr/share/maven/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "mvn -B install -DskipTests=true -Dmaven.javadoc.skip=true"
+   ],
+   [
+    "start",
+    "printf 'class A{int x;}' > /tmp/A.java && java -jar core/target/google-java-format-HEAD-SNAPSHOT-all-deps.jar /tmp/A.java",
+    {
+     "says": [
+      "class A {",
+      "  int x;",
+      "}"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "java -jar core/target/google-java-format-HEAD-SNAPSHOT-all-deps.jar --dry-run --set-exit-if-changed util/HelloWorld.java"
+   ],
+   [
+    "write",
+    "java -jar core/target/google-java-format-HEAD-SNAPSHOT-all-deps.jar --replace /tmp/A.java && cat /tmp/A.java"
+   ],
+   [
+    "test",
+    "mvn -B test"
+   ]
+  ]
+ },
+ "realworld-backend-micronaut": {
+  "repo": "https://github.com/alexey-lapin/realworld-backend-micronaut",
+  "commit": "7687abbea9be3f70c5aa1609b6575ddc3d8b17d1",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-21 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "./gradlew --no-daemon --console=plain :service:classes"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./gradlew --no-daemon --console=plain run",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/api/tags",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{\"tags\":[]}"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"user\":{\"username\":\"rplive\",\"email\":\"rplive@example.com\",\"password\":\"pw-rplive\"}}' http://127.0.0.1:8080/api/users",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "token"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/back.out -w '%{http_code}' http://127.0.0.1:8080/api/profiles/rplive",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"username\":\"rplive\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "PORT=8081 ./gradlew --no-daemon --console=plain :service:test :service:intTest"
+   ]
+  ]
+ },
+ "spring-boot-realworld-example-app": {
+  "repo": "https://github.com/gothinkster/spring-boot-realworld-example-app",
+  "commit": "ee17e31aafe733d98c4853c8b9a74d7f2f6c924a",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-11 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "./gradlew --no-daemon --console=plain bootJar"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./gradlew --no-daemon --console=plain bootRun",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/tags",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{\"tags\":[]}"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"user\":{\"email\":\"rplive@example.com\",\"username\":\"rplive\",\"password\":\"pw-rplive-1\"}}' http://127.0.0.1:8080/users",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "token"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/back.out -w '%{http_code}' http://127.0.0.1:8080/profiles/rplive",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"username\":\"rplive\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "./gradlew --no-daemon --console=plain test"
+   ]
+  ]
+ },
+ "tut-spring-boot-kotlin": {
+  "repo": "https://github.com/spring-guides/tut-spring-boot-kotlin",
+  "commit": "b6639747418edff7cd16078bfcd74039e2968508",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-17 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "./gradlew --no-daemon --console=plain bootJar"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./gradlew --no-daemon --console=plain bootRun",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/api/article/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "johnDoe"
+     ]
+    }
+   ],
+   [
+    "test",
+    "./gradlew --no-daemon --console=plain test"
+   ]
+  ]
+ },
+ "quarkus-monorepo": {
+  "repo": "https://github.com/melloware/quarkus-monorepo",
+  "commit": "8c341a3be2a4c50c0580c1f76027ae0f826e11e3",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "nodejs.org"
+  ],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-21 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "./mvnw -B clean package"
+   ],
+   [
+    "serve",
+    "start",
+    "exec java -jar ./target/quarkus-app/quarkus-run.jar",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/entity/cars/1",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "1FTEW1C81AF511630"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"vin\":\"RPLIVE00000000001\",\"make\":\"Rplive\",\"model\":\"One\",\"year\":2024,\"color\":\"891d4c\",\"price\":9999.99}' http://127.0.0.1:8080/entity/cars",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "RPLIVE00000000001"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/back.out -w '%{http_code}' http://127.0.0.1:8080/entity/cars",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "RPLIVE00000000001"
+     ]
+    }
+   ]
+  ]
+ },
+ "eladmin": {
+  "repo": "https://github.com/elunez/eladmin",
+  "commit": "37d4382f5bae7c80400aa291637d7f3e862a8cf5",
+  "services": {
+   "db": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_DATABASE": "eladmin",
+     "MYSQL_ROOT_PASSWORD": "@@db@@"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "root",
+     "-p@@db@@"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ],
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24"
+  },
+  "files": {
+   ".env": "SPRING_DATASOURCE_DRUID_URL=\"jdbc:p6spy:mysql://@@h_db@@:3306/eladmin?serverTimezone=Asia/Shanghai&characterEncoding=utf8&useSSL=false\"\nSPRING_DATASOURCE_DRUID_USERNAME=root\nSPRING_DATASOURCE_DRUID_PASSWORD=@@db@@\nREDIS_HOST=@@h_redis@@\nREDIS_PWD=@@redis@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:3306",
+   "@@h_redis@@:6379"
+  ],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-8 /opt/java/openjdk /opt/java/openjdk",
+   "COPY --from=maven:3-eclipse-temurin-8 /usr/share/maven /usr/share/maven",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:/usr/share/maven/bin:$PATH",
+   "RUN apt-get update && apt-get install -y --no-install-recommends default-mysql-client fontconfig && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "import",
+    "set -a && . ./.env && set +a && MYSQL_PWD=\"$SPRING_DATASOURCE_DRUID_PASSWORD\" mariadb --ssl -h @@h_db@@ -u root eladmin < sql/eladmin.sql"
+   ],
+   [
+    "config",
+    "set -a && . ./.env && set +a && MYSQL_PWD=\"$SPRING_DATASOURCE_DRUID_PASSWORD\" mariadb --ssl -h @@h_db@@ -u root eladmin -e \"UPDATE sys_config SET config_value='false' WHERE config_key='sys.account.captchaEnabled'\""
+   ],
+   [
+    "build",
+    "cd eladmin && mvn -B package"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && exec java -jar eladmin/eladmin-server/target/*.jar",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/auth/code",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{\"captchaEnabled\":false}"
+     ]
+    }
+   ],
+   [
+    "login",
+    "{ echo '-----BEGIN PUBLIC KEY-----'; grep -o '[A-Za-z0-9+/=]\\{60,\\}' eladmin-web/src/utils/rsaEncrypt.js; echo '-----END PUBLIC KEY-----'; } > /tmp/pub.pem && P=$(printf 123456 | openssl pkeyutl -encrypt -pubin -inkey /tmp/pub.pem -pkeyopt rsa_padding_mode:pkcs1 | base64 -w0) && curl -s -o /tmp/login.out -w '%{http_code}' -H 'Content-Type: application/json' -d \"{\\\"username\\\":\\\"admin\\\",\\\"password\\\":\\\"$P\\\"}\" http://127.0.0.1:8000/auth/login",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "token"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H \"Authorization: $(jq -r .token /tmp/login.out)\" -H 'Content-Type: application/json' -d '{\"name\":\"rplive\",\"description\":\"rplive\"}' http://127.0.0.1:8000/api/dict",
+    {
+     "says": [
+      "201"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/back.out -w '%{http_code}' -H \"Authorization: $(jq -r .token /tmp/login.out)\" http://127.0.0.1:8000/api/dict/all",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cd eladmin && mvn -B -DskipTests=false test"
+   ]
+  ]
+ },
+ "jhipster-sample-app": {
+  "repo": "https://github.com/jhipster/jhipster-sample-app",
+  "commit": "cd6f935f6733d51b7051d1f50d418263ebc0dcd2",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "jhipsterSampleApplication",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "jhipsterSampleApplication"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "jhipsterSampleApplication",
+     "-d",
+     "jhipsterSampleApplication"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "SPRING_DATASOURCE_URL=jdbc:postgresql://@@h_db@@:5432/jhipsterSampleApplication\nSPRING_DATASOURCE_USERNAME=jhipsterSampleApplication\nSPRING_DATASOURCE_PASSWORD=@@db@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "nodejs.org"
+  ],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-21 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "CYPRESS_INSTALL_BINARY=0 ./mvnw -ntp verify -DskipTests --batch-mode -Pprod"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && exec java -jar target/*.jar --spring.profiles.include=secret-samples",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "TOKEN=$(curl -s -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"admin\"}' http://127.0.0.1:8080/api/authenticate | jq -r .id_token) && curl -s -o /tmp/probe.out -w '%{http_code}' -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:8080/management/health",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "PostgreSQL"
+     ]
+    }
+   ],
+   [
+    "write",
+    "TOKEN=$(curl -s -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"admin\"}' http://127.0.0.1:8080/api/authenticate | jq -r .id_token) && curl -s -o /tmp/write.out -w '%{http_code}' -H \"Authorization: Bearer $TOKEN\" -H 'Content-Type: application/json' -d '{\"label\":\"rplive\"}' http://127.0.0.1:8080/api/labels",
+    {
+     "says": [
+      "201"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "TOKEN=$(curl -s -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"admin\"}' http://127.0.0.1:8080/api/authenticate | jq -r .id_token) && curl -s -o /tmp/back.out -w '%{http_code}' -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:8080/api/labels",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "npm run backend:unit:test && npm test"
+   ]
+  ]
+ },
+ "filamentphp-demo": {
+  "repo": "https://github.com/filamentphp/demo",
+  "commit": "c2e48081a5462083f2f8c6e84420374395360e96",
+  "secrets": {
+   "appkey": "laravelkey"
+  },
+  "files": {
+   ".env": "APP_NAME=\"Filament Demo\"\nAPP_ENV=local\nAPP_KEY=@@appkey@@\nAPP_DEBUG=true\nAPP_URL=http://127.0.0.1:8000\n\nLOG_CHANNEL=stack\nLOG_DEPRECATIONS_CHANNEL=null\nLOG_LEVEL=debug\n\nDB_CONNECTION=sqlite\n\nBROADCAST_DRIVER=log\nCACHE_DRIVER=file\nFILESYSTEM_DRIVER=local\nQUEUE_CONNECTION=sync\nSESSION_DRIVER=file\nSESSION_LIFETIME=120\n\nMEMCACHED_HOST=127.0.0.1\n\nREDIS_HOST=127.0.0.1\nREDIS_PASSWORD=null\nREDIS_PORT=6379\n\nMAIL_MAILER=smtp\nMAIL_HOST=mailhog\nMAIL_PORT=1025\nMAIL_USERNAME=null\nMAIL_PASSWORD=null\nMAIL_ENCRYPTION=null\nMAIL_FROM_ADDRESS=null\nMAIL_FROM_NAME=\"${APP_NAME}\"\n\nAWS_ACCESS_KEY_ID=\nAWS_SECRET_ACCESS_KEY=\nAWS_DEFAULT_REGION=us-east-1\nAWS_BUCKET=\nAWS_USE_PATH_STYLE_ENDPOINT=false\n\nFLARE_KEY=\n\nPUSHER_APP_ID=\nPUSHER_APP_KEY=\nPUSHER_APP_SECRET=\nPUSHER_APP_CLUSTER=mt1\n\nVITE_PUSHER_APP_KEY=\"${PUSHER_APP_KEY}\"\nVITE_PUSHER_APP_CLUSTER=\"${PUSHER_APP_CLUSTER}\"\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com"
+  ],
+  "tools": [
+   "COPY --from=php:8.4-cli-bookworm /usr/local /usr/local",
+   "COPY --from=php:8.4-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 intl zip gd exif pcntl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress"
+   ],
+   [
+    "assets",
+    "npm ci && npm run build"
+   ],
+   [
+    "migrate",
+    "touch database/database.sqlite && php artisan migrate --force --seed && php artisan storage:link"
+   ],
+   [
+    "serve",
+    "start",
+    "exec php artisan serve --host=127.0.0.1 --port=8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -H 'Accept: application/json' -H 'Authorization: Bearer 1|rplive' http://127.0.0.1:8000/api/user",
+    {
+     "says": [
+      "401"
+     ],
+     "body": [
+      "{\"message\":\"Unauthenticated.\"}"
+     ]
+    }
+   ],
+   [
+    "signin",
+    "cat > /tmp/signin.py <<'E'\nimport html, http.cookiejar, json, re, sys, urllib.request as u\nB = 'http://127.0.0.1:8000'\nweb = u.build_opener(u.ProxyHandler({}), u.HTTPCookieProcessor(http.cookiejar.CookieJar()))\npage = web.open(B + '/login').read().decode()\nsnap = next(s for s in map(html.unescape, re.findall(r'wire:snapshot=\"([^\"]*)\"', page)) if '\"remember\"' in s)\ncall = {'snapshot': snap, 'updates': dict(zip(('data.email', 'data.password'), sys.argv[2:])),\n        'calls': [{'path': '', 'method': 'authenticate', 'params': []}]}\nbody = {'_token': re.search(r'data-csrf=\"([^\"]+)\"', page)[1], 'components': [call]}\nweb.open(u.Request(re.search(r'data-update-uri=\"([^\"]+)\"', page)[1], json.dumps(body).encode(),\n                   {'Content-Type': 'application/json', 'X-Livewire': '1'})).read()\nhome = web.open(B + '/').read().decode()\nsys.exit(0 if sys.argv[1] in home else 'not signed in: %s is not on the start page' % sys.argv[1])\nE\npython3 /tmp/signin.py 'Demo User'"
+   ],
+   [
+    "write",
+    "php artisan make:filament-user --panel=admin --name='Ada Rplive' --email=ada@example.com --password=pw-rplive-1 && python3 /tmp/signin.py 'Ada Rplive' ada@example.com pw-rplive-1"
+   ],
+   [
+    "test",
+    "vendor/bin/pest --parallel"
+   ]
+  ]
+ },
+ "laravel": {
+  "repo": "https://github.com/laravel/laravel",
+  "commit": "238e7861b16b8ee97a20488fc239e4c614e2793e",
+  "secrets": {
+   "appkey": "laravelkey"
+  },
+  "files": {
+   ".env": "APP_NAME=Laravel\nAPP_ENV=local\nAPP_KEY=@@appkey@@\nAPP_DEBUG=true\nAPP_URL=http://localhost:8000\n\nAPP_LOCALE=en\nAPP_FALLBACK_LOCALE=en\nAPP_FAKER_LOCALE=en_US\n\nAPP_MAINTENANCE_DRIVER=file\n# APP_MAINTENANCE_STORE=database\n\n# PHP_CLI_SERVER_WORKERS=4\n\nBCRYPT_ROUNDS=12\n\nLOG_CHANNEL=stack\nLOG_STACK=single\nLOG_DEPRECATIONS_CHANNEL=null\nLOG_LEVEL=debug\n\nDB_CONNECTION=sqlite\n# DB_HOST=127.0.0.1\n# DB_PORT=3306\n# DB_DATABASE=laravel\n# DB_USERNAME=root\n# DB_PASSWORD=\n\nSESSION_DRIVER=database\nSESSION_LIFETIME=120\nSESSION_ENCRYPT=false\nSESSION_PATH=/\nSESSION_DOMAIN=null\n\nBROADCAST_CONNECTION=log\nFILESYSTEM_DISK=local\nQUEUE_CONNECTION=database\n\nCACHE_STORE=database\n# CACHE_PREFIX=\n\nMEMCACHED_HOST=127.0.0.1\n\nREDIS_CLIENT=phpredis\nREDIS_HOST=127.0.0.1\nREDIS_PASSWORD=null\nREDIS_PORT=6379\n\nMAIL_MAILER=log\nMAIL_SCHEME=null\nMAIL_HOST=127.0.0.1\nMAIL_PORT=2525\nMAIL_USERNAME=null\nMAIL_PASSWORD=null\nMAIL_FROM_ADDRESS=\"hello@example.com\"\nMAIL_FROM_NAME=\"${APP_NAME}\"\n\nAWS_ACCESS_KEY_ID=\nAWS_SECRET_ACCESS_KEY=\nAWS_DEFAULT_REGION=us-east-1\nAWS_BUCKET=\nAWS_USE_PATH_STYLE_ENDPOINT=false\n\nVITE_APP_NAME=\"${APP_NAME}\"\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com",
+   "fonts.bunny.net"
+  ],
+  "tools": [
+   "COPY --from=php:8.4-cli-bookworm /usr/local /usr/local",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress"
+   ],
+   [
+    "migrate",
+    "php artisan migrate --force"
+   ],
+   [
+    "assets",
+    "npm install --ignore-scripts && npm run build"
+   ],
+   [
+    "serve",
+    "start",
+    "exec php artisan serve --host=127.0.0.1 --port=8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "/build/assets/"
+     ]
+    }
+   ],
+   [
+    "write",
+    "php artisan db:seed --force && php artisan tinker --execute=\"echo App\\Models\\User::first()->email;\"",
+    {
+     "says": [
+      "test@example.com"
+     ]
+    }
+   ],
+   [
+    "test",
+    "php artisan test"
+   ]
+  ]
+ },
+ "slim-skeleton": {
+  "repo": "https://github.com/slimphp/Slim-Skeleton",
+  "commit": "0ef01549870b3234a3a9f602904a39c3ed73f44c",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends php8.2-cli php8.2-xml php8.2-mbstring php8.2-curl php8.2-zip unzip && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress"
+   ],
+   [
+    "serve",
+    "start",
+    "exec composer start",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -w ' %{http_code}' http://localhost:8080/",
+    {
+     "says": [
+      "Hello world!",
+      "200"
+     ]
+    }
+   ],
+   [
+    "users",
+    "curl -s -o /tmp/users.json -w '%{http_code}' http://localhost:8080/users",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"username\": \"bill.gates\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "composer test"
+   ]
+  ]
+ },
+ "symfony-demo": {
+  "repo": "https://github.com/symfony/demo",
+  "commit": "2057831c670e25acfd093d3bf07ed4646f0f37fd",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "api.github.com",
+   "cdn.jsdelivr.net",
+   "codeload.github.com",
+   "github.com",
+   "release-assets.githubusercontent.com"
+  ],
+  "tools": [
+   "COPY --from=php:8.4-cli-bookworm /usr/local /usr/local",
+   "COPY --from=php:8.4-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev && docker-php-ext-install -j4 intl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress"
+   ],
+   [
+    "serve",
+    "start",
+    "exec php -S localhost:8000 -t public/",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://localhost:8000/en/blog/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Pellentesque vitae velit ex"
+     ]
+    }
+   ],
+   [
+    "signin",
+    "curl -s -o /dev/null -c /tmp/jar -w '%{http_code} %{redirect_url}' -H 'Sec-Fetch-Site: same-origin' -d _username=john_user -d _password=kitten -d _csrf_token=csrf-token http://localhost:8000/en/login",
+    {
+     "says": [
+      "302",
+      "http://localhost:8000/en/blog/"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /dev/null -b /tmp/jar -c /tmp/jar -w '%{http_code} %{redirect_url}' -H 'Sec-Fetch-Site: same-origin' --data-urlencode 'comment[content]=Written by the setup card' -d 'comment[_token]=csrf-token' http://localhost:8000/en/blog/comment/pellentesque-vitae-velit-ex/new",
+    {
+     "says": [
+      "303",
+      "http://localhost:8000/en/blog/posts/pellentesque-vitae-velit-ex"
+     ]
+    }
+   ],
+   [
+    "test",
+    "./bin/phpunit"
+   ]
+  ]
+ },
+ "laravel-io": {
+  "repo": "https://github.com/laravelio/laravel.io",
+  "commit": "1a8753342bfd992e77056268eba21878ab1c4187",
+  "services": {
+   "db": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_DATABASE": "laravel",
+     "MYSQL_ROOT_PASSWORD": "@@db@@"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "root",
+     "-p@@db@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "appkey": "laravelkey"
+  },
+  "files": {
+   ".env": "APP_NAME=\"Laravel.io\"\nAPP_ENV=local\nAPP_KEY=@@appkey@@\nAPP_DEBUG=true\nAPP_TIMEZONE=UTC\nAPP_HOST=localhost\nAPP_URL=http://${APP_HOST}:8000\n\nAPP_MAINTENANCE_DRIVER=file\nAPP_MAINTENANCE_STORE=database\n\nCACHE_STORE=file\nSESSION_DRIVER=file\n\nAUTH_PASSWORD_RESET_TOKEN_TABLE=password_resets\n\nBCRYPT_ROUNDS=12\n\nDB_CONNECTION=mysql\nDB_HOST=@@h_db@@\nDB_DATABASE=laravel\nDB_USERNAME=root\nDB_PASSWORD=@@db@@\n\nMAIL_MAILER=smtp\nMAIL_HOST=127.0.0.1\nMAIL_PORT=2525\nMAIL_USERNAME=Inbox-Name\nMAIL_PASSWORD=null\nMAIL_ENCRYPTION=null\nMAIL_FROM_NAME=\"${APP_NAME}\"\n\nGITHUB_ID=\nGITHUB_SECRET=\nGITHUB_URL=http://localhost:8000/auth/github\n\nALGOLIA_APP_ID=\nALGOLIA_SECRET=\nVITE_ALGOLIA_APP_ID=\"${ALGOLIA_APP_ID}\"\nVITE_ALGOLIA_SECRET=\nVITE_ALGOLIA_THREADS_INDEX=threads\nVITE_ALGOLIA_ARTICLES_INDEX=articles\n\nBLUESKY_USERNAME=\nBLUESKY_PASSWORD=\n\nTELEGRAM_BOT_TOKEN=\nTELEGRAM_CHANNEL=\n\nFATHOM_SITE_ID=\nFATHOM_TOKEN=\n\nUNSPLASH_ACCESS_KEY=\n\nLOG_STACK=single\nSESSION_ENCRYPT=false\nSESSION_PATH=/\nSESSION_DOMAIN=null\n\nLARAVEL_CLOUD_MODEL_GATEWAY_API_KEY=\nLARAVEL_CLOUD_MODEL_GATEWAY_MODEL=\nAI_MODERATION_PROVIDER=laravel-cloud\nAI_MODERATION_MODEL=\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:3306"
+  ],
+  "registries": [
+   "api.github.com",
+   "api.pwnedpasswords.com",
+   "codeload.github.com"
+  ],
+  "tools": [
+   "COPY --from=php:8.5-cli-bookworm /usr/local /usr/local",
+   "COPY --from=php:8.5-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev default-mysql-client && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 pdo_mysql intl zip gd bcmath exif pcntl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress"
+   ],
+   [
+    "assets",
+    "npm ci && npm run build"
+   ],
+   [
+    "migrate",
+    "php artisan migrate --force --seed"
+   ],
+   [
+    "serve",
+    "start",
+    "exec php artisan serve --host=127.0.0.1 --port=8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/user/testing",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Test User"
+     ]
+    }
+   ],
+   [
+    "signin",
+    "curl -s -c /tmp/jar -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Sec-Fetch-Site: same-origin' -d 'username=testing' -d 'password=password' http://127.0.0.1:8000/login",
+    {
+     "says": [
+      "302",
+      "http://127.0.0.1:8000/user"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -b /tmp/jar -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Sec-Fetch-Site: same-origin' -d 'subject=Rplive thread' -d 'body=Written by the setup check' http://127.0.0.1:8000/forum/create-thread",
+    {
+     "says": [
+      "302",
+      "http://127.0.0.1:8000/forum/rplive-thread"
+     ]
+    }
+   ],
+   [
+    "test",
+    "php artisan tinker --execute=\"DB::statement('CREATE DATABASE IF NOT EXISTS testing')\" && vendor/bin/pest -p"
+   ]
+  ]
+ },
+ "sqlpage": {
+  "repo": "https://github.com/sqlpage/SQLPage",
+  "commit": "0696b6424f1a12e4a754e80bcc1ed7799a3109ef",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "root",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "sqlpage"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "root",
+     "-d",
+     "sqlpage"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   "examples/todo application (PostgreSQL)/.env": "DATABASE_URL=postgres://root:@@db@@@@@h_db@@:5432/sqlpage\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=rust:1.99.1-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.99.1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH",
+   "RUN rustup component add clippy rust-analyzer rust-src rustfmt",
+   "RUN apt-get update && apt-get install -y --no-install-recommends unixodbc-dev && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "build",
+    "npm run build:rust"
+   ],
+   [
+    "serve",
+    "start",
+    "cd 'examples/todo application (PostgreSQL)' && exec ../../target/debug/sqlpage",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Todo list (0)"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -d 'todo=Rplive' http://127.0.0.1:8080/todo_form.sql",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "read",
+    "curl -s -o /tmp/read.out -w '%{http_code}' http://127.0.0.1:8080/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Todo list (1)",
+      "Rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a && . './examples/todo application (PostgreSQL)/.env' && set +a && cargo test --locked"
+   ]
+  ]
+ },
+ "choosealicense-com": {
+  "repo": "https://github.com/github/choosealicense.com",
+  "commit": "123b52f40b410e9b0f9b15763373ef263a9c7284",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "api.github.com",
+   "github.com"
+  ],
+  "tools": [
+   "COPY --from=ruby:4.0-bookworm /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 GEM_HOME=/usr/local/bundle BUNDLE_APP_CONFIG=/usr/local/bundle PATH=/usr/local/bundle/bin:$PATH",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libyaml-dev libffi-dev && chmod 1777 /usr/local/bundle && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "script/bootstrap",
+    {
+     "says": [
+      "You're all set."
+     ]
+    }
+   ],
+   [
+    "build",
+    "bundle exec jekyll build"
+   ],
+   [
+    "serve",
+    "start",
+    "exec script/server",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 4000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://localhost:4000/licenses/mit/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Permission is hereby granted, free of charge",
+      "https://github.com/github/choosealicense.com/edit/gh-pages/_licenses/mit.txt"
+     ]
+    }
+   ],
+   [
+    "translation",
+    "curl -s -o /tmp/fr.out -w '%{http_code}' http://localhost:4000/fr/licenses/mit/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Aidez à améliorer cette page"
+     ]
+    }
+   ],
+   [
+    "test",
+    "bundle exec rspec --exclude-pattern 'spec/license_spec.rb,spec/license_meta_spec.rb'"
+   ]
+  ]
+ },
+ "gemstash": {
+  "repo": "https://github.com/rubygems/gemstash",
+  "commit": "923b978af5269321da5b5823330f37cbb32e7ea1",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=ruby:4.0-bookworm /usr/local /usr/local",
+   "ENV LANG=C.UTF-8",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev libyaml-dev zlib1g-dev libsqlite3-dev default-libmysqlclient-dev libpq-dev && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "bundle config set --local path \"$HOME/.gems\" && bin/setup"
+   ],
+   [
+    "serve",
+    "start",
+    "exec bin/gemstash start",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 9292), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://localhost:9292/health",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"db_read\":\"OK\"",
+      "\"db_write\":\"OK\""
+     ]
+    }
+   ],
+   [
+    "mirror",
+    "curl -s -o /tmp/rubywarrior.gem -w '%{http_code}' http://localhost:9292/gems/rubywarrior-0.1.3.gem",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "authorize",
+    "bin/gemstash authorize > /tmp/key.out && mkdir -p ~/.gem && { echo '---'; sed -n 's/^Your new key is: /:test_key: /p' /tmp/key.out; } > ~/.gem/credentials && chmod 0600 ~/.gem/credentials && grep -c '^:test_key: ' ~/.gem/credentials"
+   ],
+   [
+    "write",
+    "rm -rf /tmp/private-example && mkdir -p /tmp/private-example/lib && cd /tmp/private-example && echo 'module PrivateExample; end' > lib/private-example.rb && printf '%s\\n' 'Gem::Specification.new do |s|' '  s.name = %q(private-example); s.version = %q(0.1.0); s.summary = %q(Test gem); s.authors = [%q(rplive)]; s.files = [%q(lib/private-example.rb)]' 'end' > private-example.gemspec && gem build private-example.gemspec && gem push --key test_key --host http://localhost:9292/private private-example-0.1.0.gem"
+   ],
+   [
+    "read",
+    "curl -s -o /tmp/read.out -w '%{http_code}' 'http://localhost:9292/private/api/v1/dependencies.json?gems=private-example'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "[{\"name\":\"private-example\",\"number\":\"0.1.0\",\"platform\":\"ruby\",\"dependencies\":[]}]"
+     ]
+    }
+   ],
+   [
+    "test",
+    "bundle exec rspec --exclude-pattern \"spec/integration_spec.rb\""
+   ],
+   [
+    "test-integration",
+    "bundle exec rspec ./spec/integration_spec.rb"
+   ]
+  ]
+ },
+ "human-essentials": {
+  "repo": "https://github.com/rubyforgood/human-essentials",
+  "commit": "8bea86f617077e1fc95682ee6daf00a4eec4166e",
+  "services": {
+   "db": {
+    "image": "postgres:16",
+    "environment": {
+     "POSTGRES_USER": "diaper",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "diaper_dev"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "diaper",
+     "-d",
+     "diaper_dev"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {},
+  "copy": {
+   ".env": ".env.example"
+  },
+  "edit": {
+   ".env": [
+    [
+     "PG_USERNAME=\nPG_PASSWORD=",
+     "PG_HOST=@@h_db@@\nPG_USERNAME=diaper\nPG_PASSWORD=@@db@@"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=ruby:3.4.13-bookworm /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 GEM_HOME=/usr/local/bundle BUNDLE_APP_CONFIG=/usr/local/bundle PATH=/usr/local/bundle/bin:$PATH",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libyaml-dev libffi-dev libpq-dev && chmod 1777 /usr/local/bundle && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "setup",
+    "bin/setup",
+    {
+     "says": [
+      "Done! Run bin/start to run the application locally"
+     ]
+    }
+   ],
+   [
+    "serve",
+    "start",
+    "exec bin/start",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://localhost:3000/users/sign_in",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Sign in to start your session"
+     ]
+    }
+   ],
+   [
+    "signin",
+    "rm -f /tmp/jar; T=$(curl -s -b /tmp/jar -c /tmp/jar http://localhost:3000/users/sign_in | grep -o 'name=\"csrf-token\" content=\"[^\"]*' | cut -d'\"' -f4); curl -s -o /dev/null -b /tmp/jar -c /tmp/jar -w '%{http_code} %{redirect_url}' --data-urlencode \"authenticity_token=$T\" -d 'user[email]=org_admin1@example.com' --data-urlencode 'user[password]=password!' http://localhost:3000/users/sign_in",
+    {
+     "says": [
+      "302",
+      "http://localhost:3000/"
+     ]
+    }
+   ],
+   [
+    "write",
+    "T=$(curl -s -b /tmp/jar -c /tmp/jar http://localhost:3000/manufacturers/new | grep -o 'name=\"csrf-token\" content=\"[^\"]*' | cut -d'\"' -f4); curl -s -o /dev/null -b /tmp/jar -c /tmp/jar -w '%{http_code} %{redirect_url}' --data-urlencode \"authenticity_token=$T\" --data-urlencode 'manufacturer[name]=Rplive Paper' http://localhost:3000/manufacturers",
+    {
+     "says": [
+      "302",
+      "http://localhost:3000/manufacturers"
+     ]
+    }
+   ],
+   [
+    "test",
+    "bundle exec rspec --exclude-pattern 'spec/system/**/*_spec.rb'"
+   ]
+  ]
+ },
+ "mini-redis": {
+  "repo": "https://github.com/tokio-rs/mini-redis",
+  "commit": "3d93b42bc363220f85af4fc9e1bebd35b588a4a3",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=rust:1.94-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.94-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "cargo build --locked --bins"
+   ],
+   [
+    "serve",
+    "start",
+    "RUST_LOG=debug cargo run --bin mini-redis-server",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 6379), 5)\""
+   ],
+   [
+    "probe",
+    "cargo run -q --bin mini-redis-cli ping",
+    {
+     "says": [
+      "PONG"
+     ]
+    }
+   ],
+   [
+    "write",
+    "cargo run -q --bin mini-redis-cli set foo bar",
+    {
+     "says": [
+      "OK"
+     ]
+    }
+   ],
+   [
+    "read",
+    "cargo run -q --bin mini-redis-cli get foo",
+    {
+     "says": [
+      "bar"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cargo test --locked"
+   ]
+  ]
+ },
+ "ripgrep": {
+  "repo": "https://github.com/BurntSushi/ripgrep",
+  "commit": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=rust:1.100.1-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.100.1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "cargo build --release"
+   ],
+   [
+    "version",
+    "./target/release/rg --version",
+    {
+     "says": [
+      "ripgrep 16.0.0"
+     ]
+    }
+   ],
+   [
+    "call",
+    "./target/release/rg -n --no-heading 'pub const SHERLOCK' tests",
+    {
+     "says": [
+      "pub const SHERLOCK:",
+      "pub const SHERLOCK_CRLF:"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cargo test --all"
+   ]
+  ]
+ },
+ "bat": {
+  "repo": "https://github.com/sharkdp/bat",
+  "commit": "b6818f5a163832963cb0b9ce928c12c41956333a",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=rust:1.100.1-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.100.1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "build",
+    "cargo build --bins"
+   ],
+   [
+    "version",
+    "./target/debug/bat --version",
+    {
+     "says": [
+      "bat 0.27.0"
+     ]
+    }
+   ],
+   [
+    "call",
+    "./target/debug/bat -f --theme 'Monokai Extended' -p 'tests/examples/test.json~'",
+    {
+     "says": [
+      "38;5;208mtest",
+      "38;5;186mvalue"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cargo test"
+   ]
+  ]
+ },
+ "git-cliff": {
+  "repo": "https://github.com/orhun/git-cliff",
+  "commit": "39ddd9234954db36a1eedcba2233392c1d07b619",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=rust:1.100.1-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.100.1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH",
+   "ENV RUSTUP_TOOLCHAIN=1.100.1"
+  ],
+  "steps": [
+   [
+    "build",
+    "cargo build"
+   ],
+   [
+    "version",
+    "./target/debug/git-cliff --version",
+    {
+     "says": [
+      "git-cliff 2.14.2"
+     ]
+    }
+   ],
+   [
+    "call",
+    "./target/debug/git-cliff --offline --no-exec --unreleased",
+    {
+     "says": [
+      "## [unreleased]",
+      "Support named changelog styles"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cargo test"
+   ]
+  ]
+ },
+ "node-express-realworld-example-app": {
+  "repo": "https://github.com/gothinkster/node-express-realworld-example-app",
+  "commit": "30b68e1e881462b2f4164ea09ab4c4f5699c7b0b",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "realworld",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "realworld"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "realworld",
+     "-d",
+     "realworld"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "jwt": "alnum48"
+  },
+  "files": {
+   ".env": "DATABASE_URL=postgresql://realworld:@@db@@@@@h_db@@:5432/realworld?schema=public\nJWT_SECRET=@@jwt@@\nNODE_ENV=production\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "steps": [
+   [
+    "install",
+    "npm ci --no-audit --no-fund"
+   ],
+   [
+    "generate",
+    "npx prisma generate"
+   ],
+   [
+    "migrate",
+    "npx prisma migrate deploy"
+   ],
+   [
+    "build",
+    "NX_DAEMON=false NX_NO_CLOUD=true npx nx build api --skip-nx-cache"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && exec node dist/api/main.js",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:3000/api/tags",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "{\"tags\":[]}"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"user\":{\"username\":\"rplive\",\"email\":\"rplive@example.com\",\"password\":\"pw-rplive\"}}' http://127.0.0.1:3000/api/users",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "token"
+     ]
+    }
+   ],
+   [
+    "test",
+    "NX_DAEMON=false NX_NO_CLOUD=true npx nx test api --skip-nx-cache"
+   ]
+  ]
+ },
+ "jasontaylordev-cleanarchitecture": {
+  "repo": "https://github.com/jasontaylordev/CleanArchitecture",
+  "commit": "daf46a6d250f85cf27e0489229f05cd3ccdde891",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libicu72 && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=mcr.microsoft.com/dotnet/sdk:10.0 /usr/share/dotnet /usr/share/dotnet",
+   "ENV PATH=/usr/share/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1"
+  ],
+  "steps": [
+   [
+    "build",
+    "NuGetAudit=false dotnet build src/Web/Web.csproj"
+   ],
+   [
+    "serve",
+    "start",
+    "exec env NuGetAudit=false dotnet run --project src/Web --launch-profile http",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /dev/null -c /tmp/ca.jar -H 'Content-Type: application/json' -d '{\"email\":\"administrator@localhost\",\"password\":\"Administrator1!\"}' 'http://127.0.0.1:5000/api/Users/login?useCookies=true'; curl -s -b /tmp/ca.jar -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:5000/api/TodoLists",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Make a todo list"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -b /tmp/ca.jar -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"title\":\"rplive\"}' http://127.0.0.1:5000/api/TodoLists",
+    {
+     "says": [
+      "201"
+     ]
+    }
+   ],
+   [
+    "test",
+    "NuGetAudit=false dotnet test tests/Domain.UnitTests/Domain.UnitTests.csproj && NuGetAudit=false dotnet test tests/Application.UnitTests/Application.UnitTests.csproj"
+   ]
+  ]
+ },
+ "goose": {
+  "repo": "https://github.com/pressly/goose",
+  "commit": "816f48e95a58777a2344de1e253b94e262b184a9",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.26-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -o /tmp/goose ./cmd/goose"
+   ],
+   [
+    "start",
+    "cd examples/sql-migrations && rm -f foo.db && /tmp/goose sqlite3 ./foo.db up",
+    {
+     "says": [
+      "successfully migrated database to version: 3"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "cd examples/sql-migrations && /tmp/goose sqlite3 ./foo.db status"
+   ],
+   [
+    "write",
+    "rm -rf /tmp/goosedemo && mkdir -p /tmp/goosedemo/migrations && cd /tmp/goosedemo && /tmp/goose -dir migrations create init sql",
+    {
+     "says": [
+      "Created new file"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test -count=1 ./..."
+   ]
+  ]
+ },
+ "slim4-skeleton": {
+  "repo": "https://github.com/odan/slim4-skeleton",
+  "commit": "62141d4ef297680a186b50fca4829d9fcc281d12",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends php8.2-cli php8.2-xml php8.2-mbstring php8.2-curl php8.2-zip unzip && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress"
+   ],
+   [
+    "config",
+    "cp config/env.example.php config/env.php"
+   ],
+   [
+    "serve",
+    "start",
+    "exec composer start",
+    "python3 -c \"import socket; socket.create_connection(('localhost', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -w ' %{http_code}' http://localhost:8080/ping",
+    {
+     "says": [
+      "{\"success\":true}",
+      "200"
+     ]
+    }
+   ],
+   [
+    "page",
+    "curl -s -w ' %{http_code}' http://localhost:8080/",
+    {
+     "says": [
+      "Welcome!",
+      "200"
+     ]
+    }
+   ],
+   [
+    "test",
+    "composer test"
+   ]
+  ]
+ }
+}
