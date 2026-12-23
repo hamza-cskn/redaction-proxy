@@ -1143,6 +1143,7 @@
  "checkout-one-time-payments": {
   "repo": "https://github.com/stripe-samples/checkout-one-time-payments",
   "commit": "54366875481aa6e17d0e61fd376761e5894a7a39",
+  "published": ["publishable"],
   "secrets": {
    "stripe": "stripe",
    "publishable": "alnum90",

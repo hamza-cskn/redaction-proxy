@@ -122,7 +122,8 @@ class Run:
         os.makedirs(self.dir)
         self.ws = os.path.join(self.dir, 'rplive-%s-ws' % name)
         self.S = {k: fake(v) for k, v in self.p['secrets'].items()}
-        self.secrets = dict(self.S)
+        # A key that every browser gets (Stripe's pk_test_) is none either.
+        self.secrets = {k: v for k, v in self.S.items() if k not in self.p.get('published', ())}
         # Not secrets: a path and the services' host names, for the templates.
         self.S['ws'] = self.ws
         for alias in self.p.get('services', {}):
