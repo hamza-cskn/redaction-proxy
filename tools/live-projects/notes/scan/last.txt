@@ -1,0 +1,8 @@
+waveF against /tmp/claude-0/s/845954175119/scratchpad/scan/kept/live: 226 of 226 repos compared; failed/not run: {}
+a. 78 free of 144 scanned projection_breaks repos (144 in all); deciding breaks: {'hidden': 38, 'back': 183, 'other': 48, 'standin': 28}; all judged lines fixed but 'other' left: 16
+   left, cause repos/only one (not judgeable by a line): key 17/11, gitdir 9/7 (9), shim 9/6 (9), jar 8/6 (8), name 8/5 (7), hash 6/3, ignored 3/1 (3), lex 3/2 (1), net 3/0, piece 3/1 (1), reg 3/1, email 2/1 (2), other 2/1 (2), speed 2/1 (2), trim 2/1, ca 1/1 (1), launch 1/1 (1), pem 1/1
+b. hidden before, readable now: 1438292 lines in 180 repos -> /tmp/claude-0/s/845954175119/scratchpad/fix/measure/waveF/visible.tsv
+c. readable before, hidden now (regression): 1908 lines in 82 repos -> /tmp/claude-0/s/845954175119/scratchpad/fix/measure/waveF/hidden.tsv
+   hidden both times, differently: 26785 lines in 196 repos -> /tmp/claude-0/s/845954175119/scratchpad/fix/measure/waveF/changed.tsv
+   files differing after normalising: 45213 in 210 repos -> /tmp/claude-0/s/845954175119/scratchpad/fix/measure/waveF/diff.tsv
+d. canary: 0 visible of 226 placed in 102 repos; scan failures {}
