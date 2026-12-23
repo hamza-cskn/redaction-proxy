@@ -219,7 +219,8 @@ class Run:
             while True:
                 tries += 1
                 ok, out = self.step(s)
-                self.say('--- step %s (try %d): %s\n%s' % (label, tries, 'ok' if ok else 'FAILED', out[-6000:]))
+                keep = 6000 if ok or not label.startswith('test') else 400000  # which tests failed, and how
+                self.say('--- step %s (try %d): %s\n%s' % (label, tries, 'ok' if ok else 'FAILED', out[-keep:]))
                 if ok or tries >= 6 or out.endswith('[timeout]') or not self.unstick(label, out):
                     break
                 time.sleep(3)  # the projection writes the files an "fp" changed anew
