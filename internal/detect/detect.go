@@ -1025,6 +1025,7 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 	out = append(out, urlPasswords(text)...)
 	out = append(out, dsnPasswords(text)...)
 	out = append(out, jwkMembers(text)...)
+	out = append(out, derBlocks(text)...)
 	out = append(out, pairedSecrets(text, src != nil)...)
 	out = append(out, namedPairs(text)...)
 	out = append(out, optionSecrets(text)...)
