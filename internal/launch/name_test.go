@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/statedir"
+	"redactproxy/internal/testkit"
 )
 
 // anyCase makes the test's disk find what lies below base by its name in any
@@ -48,7 +49,12 @@ func TestOneFolderOneProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	shop := home + "/Code/Shop"
-	if got := projectOf(home + "/code/shop"); got == projectOf(shop) || OnDisk(home+"/code/shop") != home+"/code/shop" {
+	typed := home + "/code/shop"
+	if testkit.AnyCase(t, home) { // a Mac's
+		if got := OnDisk(typed); got != shop || projectOf(typed) != projectOf(shop) {
+			t.Errorf("this disk takes both for one: %s", got)
+		}
+	} else if got := projectOf(typed); got == projectOf(shop) || OnDisk(typed) != typed {
 		t.Errorf("a disk that tells case apart: %s", got)
 	}
 	anyCase(t, base)

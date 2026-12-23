@@ -62,7 +62,7 @@ func TestFolderRefused(t *testing.T) {
 	write(t, home+"/work/windows/NTUSER.DAT", "")
 	write(t, home+"/work/b/x/store.bin", "RPSTORE1"+testkit.Entropy(40, 7102))
 	write(t, home+"/work/c/ca.bin", "RPCA0001"+testkit.Entropy(40, 7103))
-	for link, target := range map[string]string{"home-link": home, "state-link": home + "/.redactproxy", "moved-link": home + "/moved"} {
+	for link, target := range map[string]string{"home-link": home, "state-link": home + "/.redactproxy", "moved-link": home + "/moved", "system-link": "/etc"} {
 		if err := os.Symlink(target, filepath.Join(base, link)); err != nil {
 			t.Fatal(err)
 		}
@@ -75,7 +75,7 @@ func TestFolderRefused(t *testing.T) {
 		"what holds the home":           {ws: base, why: "holds your home folder", do: cd},
 		"the root":                      {ws: "/", why: "is the whole disk", do: cd},
 		"a system folder":               {ws: "/etc", why: "is a system folder", do: cd},
-		"a system folder by a link":     {ws: "/proc/self", why: "is a system folder", do: cd},
+		"a system folder by a link":     {ws: base + "/system-link", why: "is a system folder", do: cd},
 		"a Windows home":                {ws: home + "/work/windows", why: "is your home folder", do: cd},
 		"every project's state":         {ws: home + "/.redactproxy", why: "keeps its keys", do: cd},
 		"a state directory":             {ws: home + "/.redactproxy/rp-old-1a2b3c", why: "keeps its keys", do: cd},

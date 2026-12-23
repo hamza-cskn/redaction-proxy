@@ -51,7 +51,7 @@ func TestNodeReadsTheSystemStore(t *testing.T) {
 	if got := nodeOptions(t, "--max-old-space-size=4096 --conditions=x"); got != "--max-old-space-size=4096 --conditions=x --use-openssl-ca" {
 		t.Errorf("NODE_OPTIONS=%q next to the user's", got)
 	}
-	node, err := exec.LookPath("node")
+	bin, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("no node here")
 	}
@@ -63,6 +63,22 @@ func TestNodeReadsTheSystemStore(t *testing.T) {
 	if err := os.WriteFile(store, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	node := func(options string) string {
+		cmd := exec.Command(bin, "-e", `require("https").get(process.argv[1], r => { console.log(r.statusCode); r.resume() }).on("error", e => console.log(e.code))`, srv.URL)
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "NODE_") || strings.HasPrefix(kv, "SSL_") })
+		// The system's store of this test, where OpenSSL looks for it.
+		cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+store, "NODE_OPTIONS="+options)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Errorf("node: %v: %s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	// The image has nodejs.org's node. Homebrew's reads the system's store unasked.
+	unasked := testkit.Wrong
+	if node("") == "200" {
+		unasked = testkit.Works
+	}
 	for _, c := range []struct {
 		name, options string
 		want          string
@@ -72,14 +88,10 @@ func TestNodeReadsTheSystemStore(t *testing.T) {
 		{"next to the user's", nodeOptions(t, "--max-old-space-size=4096"), "200", testkit.Works},
 		// A script that sets its own (vite build with a larger heap) in a
 		// task of Turborepo has neither the option nor the variables.
-		{"a task's own options", "--max-old-space-size=4096", "200", testkit.Wrong},
+		{"a task's own options", "--max-old-space-size=4096", "200", unasked},
 	} {
-		cmd := exec.Command(node, "-e", `require("https").get(process.argv[1], r => { console.log(r.statusCode); r.resume() }).on("error", e => console.log(e.code))`, srv.URL)
-		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "NODE_") || strings.HasPrefix(kv, "SSL_") })
-		// The system's store of this test, where OpenSSL looks for it.
-		cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+store, "NODE_OPTIONS="+c.options)
-		out, err := cmd.CombinedOutput()
-		testkit.Check(t, c.gap, err == nil && strings.TrimSpace(string(out)) == c.want, "%s: node says %q (%v), want %s", c.name, out, err, c.want)
+		got := node(c.options)
+		testkit.Check(t, c.gap, got == c.want, "%s: node says %q, want %s", c.name, got, c.want)
 	}
 }
 

@@ -47,7 +47,10 @@ var readers detect.Config
 // that of Docker's volumes; the workspace may be on a Mac's (testkit.Volume).
 func newRig(t *testing.T, git bool, files map[string]string) *rig {
 	t.Helper()
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // git says where it really is, and a Mac's is behind a link
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := &rig{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(testkit.Volume(t), "proj")}
 	for _, d := range []string{r.real, r.proj, filepath.Join(dir, "state")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -59,7 +62,6 @@ func newRig(t *testing.T, git bool, files map[string]string) *rig {
 	}
 	key := make([]byte, 32)
 	rand.Read(key)
-	var err error
 	if r.st, err = store.Open(filepath.Join(dir, "state", "store.bin"), key, "rp-test"); err != nil {
 		t.Fatal(err)
 	}

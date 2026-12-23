@@ -208,10 +208,11 @@ var patience = 5 * time.Second
 // deps is what the launcher's commands work with on this computer.
 func deps(run launch.Runner, out io.Writer) launch.Deps {
 	home, _ := os.UserHomeDir()
+	here := machine()
 	d := launch.Deps{Run: run, Lines: launch.ExecLines, Log: out, Getenv: os.Getenv, Kubectl: kubectl, Home: home,
-		PortFree: launch.PortFree, LinuxBuild: linuxBuild, FreeSpace: freeSpace, Machine: machine(), Vault: launch.HostVault(runtime.GOOS, run), TryModel: tryModel}
+		PortFree: launch.PortFree, LinuxBuild: linuxBuild, FreeSpace: freeSpace, Machine: here, Vault: launch.HostVault(here.OS, run), TryModel: tryModel}
 	if home != "" {
-		d.Keys = launch.HostKeystore(runtime.GOOS, run, filepath.Join(home, statedir.Home))
+		d.Keys = launch.HostKeystore(here.OS, run, filepath.Join(home, statedir.Home))
 	}
 	return d
 }

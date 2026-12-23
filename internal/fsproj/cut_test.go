@@ -303,8 +303,7 @@ func TestCutDroppedIsToldSoon(t *testing.T) {
 	r := newRig(t, false, map[string]string{"f.txt": "one = 1\n" + bigKey(9000, 7) + "\n"})
 	r.p.cfg.Every, r.p.quiet = time.Hour, 500*time.Millisecond
 	r.run()
-	time.Sleep(200 * time.Millisecond)
-	os.WriteFile(filepath.Join(r.proj, "f.txt"), []byte("one = 1\n"), 0o644)
+	r.sandboxWrite("f.txt", "one = 1\n") // with a pass that sees it: nothing watches the files on a Mac
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if len(r.events(alarm.Notice)) > 0 {
 			return
