@@ -51,16 +51,18 @@ func TestGrowth(t *testing.T) {
 
 // Work that is over before the processor's clock ticks once is told apart too. What
 // takes as long with any size came out as anything from 0.1 to 2.7 times as long.
+//
+// Both are timed for the whole three seconds, and the best times count: on GitHub's
+// virtual Mac a loop takes up to three times as long from one moment to the next.
 func TestGrowthOfShortWork(t *testing.T) {
 	sum := 0
-	for range 5 {
-		if by := Growth(4000, MostGrowth, func(int) func() { return func() { sum++ } }); by < 0.25 || by > 2.5 {
-			t.Errorf("always the same: %.2f", by)
-		}
+	if by := Growth(4000, 0, func(int) func() { return func() { sum++ } }); by < 0.25 || by > 2.5 {
+		t.Errorf("always the same: %.2f", by)
 	}
 	// Still far below a tick, but no longer so little that calling it takes as long
-	// as what it does: with 64 rounds a fast processor came out at 2.47.
-	if by := Growth(1024, 2.5, func(n int) func() {
+	// as what it does: with 64 rounds a fast processor came out at 2.47, and with 1024
+	// a Mac's at 2.3, which goes on faster after some thousand of them.
+	if by := Growth(1<<14, 0, func(n int) func() {
 		return func() {
 			for i := range n {
 				sum += i & 3
