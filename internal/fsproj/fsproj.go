@@ -104,6 +104,8 @@ type Projector struct {
 	// undone is what failed in this pass and why, by real path, undoneBefore what
 	// did in the one before (tellUndone).
 	undone, undoneBefore map[string][2]string
+	// failures are the files that a reader fails on (search).
+	failures map[string]failure
 	// told has the events of this pass: the file, the kind and the marker.
 	// toldBefore those of the passes before it for what is undone since then.
 	told, toldBefore map[[3]string]bool
@@ -213,7 +215,7 @@ func New(cfg Config) (*Projector, error) {
 		return nil, fmt.Errorf("fsproj: projection: %w", err)
 	}
 	return &Projector{cfg: cfg, real: real, proj: proj, byReal: map[string]*entry{}, byProj: map[string]*entry{},
-		undone: map[string][2]string{}, told: map[[3]string]bool{}, folds: map[string]bool{},
+		undone: map[string][2]string{}, failures: map[string]failure{}, told: map[[3]string]bool{}, folds: map[string]bool{},
 		local: map[string]bool{}, held: map[string]bool{}, deleted: map[string]map[string]string{},
 		quiet: racyWindow, due: make(chan struct{}, 1), waiting: map[string]*entry{}, coverOwner: map[string][]store.Entry{},
 		coversAfter: map[uint64]map[string]bool{}, coversBefore: map[uint64]map[string]bool{}, Withheld: map[string]string{}}, nil
@@ -233,7 +235,8 @@ func identifier(t marker.Type) bool {
 
 // Initial empties the projection and projects the workspace. What the sandbox
 // installed there stays (keptDirs), and so does what nobody could take yet (left).
-func (p *Projector) Initial(ctx context.Context) error {
+func (p *Projector) Initial(ctx context.Context) (err error) {
+	defer detect.Caught(&err)
 	set, err := p.workspaceSet(ctx)
 	if err != nil {
 		return err
@@ -260,7 +263,7 @@ func (p *Projector) Initial(ctx context.Context) error {
 			} else if u.what == notKept {
 				return p.cantSetAside(f, err)
 			}
-			p.cfg.Log.Warn("not projected yet", "path", f, "err", err) // the first pass tries again
+			p.fails(notShown, f, err) // the first pass tries again
 		}
 	}
 	p.step("projecting %s", len(set), len(set))
@@ -281,6 +284,7 @@ func (p *Projector) Initial(ctx context.Context) error {
 		}
 	}
 	p.cfg.Store.Settle()
+	p.tellUndone()
 	if err := p.takeLeft(ctx); err != nil {
 		return err
 	}
@@ -302,7 +306,9 @@ func (p *Projector) learnNames() {
 	for i, f := range files {
 		p.step("reading the names in %s", i, len(files))
 		if e := p.byReal[f]; e.kind == kindText {
-			p.cfg.Engine.NamesIn(e.real, string(e.r0), names)
+			if err := alone(func() error { p.cfg.Engine.NamesIn(e.real, string(e.r0), names); return nil }); err != nil {
+				p.cfg.Log.Error("the names in a file are not known", "path", f, "err", err) // more stays hidden
+			}
 		}
 	}
 	left := map[string]bool{}
@@ -465,9 +471,12 @@ func (p *Projector) listed(ctx context.Context) (map[string]fileInfo, error) {
 	// git lists deleted tracked files until the change is staged.
 	missing := map[string]string{} // and whose
 	for f, info := range set {
-		if _, err := p.real.Lstat(f); isGone(err) || err != nil && p.byReal[f] == nil {
+		if _, err := p.real.Lstat(f); isGone(err) {
 			delete(set, f)
 			missing[f] = info.repo
+		} else if err != nil && p.byReal[f] == nil {
+			delete(set, f)
+			p.fails(notShown, f, err)
 		}
 	}
 	return set, p.otherCase(ctx, missing, set)
@@ -700,7 +709,9 @@ func (p *Projector) findLists(set map[string]fileInfo) (found bool, err error) {
 		}
 		p.lists[f] = false
 		if e := p.byReal[f]; e != nil {
-			if err := p.keepHidden(e.real, e); err != nil {
+			if err := p.keepHidden(e.real, e); unsearched(err) {
+				p.hide(e, err) // project does it when the sandbox can have the file again
+			} else if err != nil {
 				return found, err
 			}
 		}
@@ -725,12 +736,22 @@ func (p *Projector) shown(real string) string {
 	return path.Join(p.cfg.Name, real)
 }
 
-// project projects one real path, or records why it is withheld.
+// project projects one real path, or records why it is withheld. Of one that can't
+// be searched for secrets (detect.Failed) the sandbox has nothing.
 func (p *Projector) project(real string, info fileInfo) error {
 	fi, err := p.real.Lstat(real)
 	if err != nil {
 		return nil // gone meanwhile
 	}
+	err = p.search(real, fi, notShownYet, func() error { return p.projectFile(real, fi, info) })
+	if e := p.byReal[real]; e != nil && unsearched(err) {
+		p.unproject(e.proj)
+		p.forget(e)
+	}
+	return err
+}
+
+func (p *Projector) projectFile(real string, fi fs.FileInfo, info fileInfo) (err error) {
 	e := &entry{real: real, mode: fi.Mode().Perm(), rKey: keyOf(fi), tracked: info.tracked, secret: info.secret,
 		holders: map[string]bool{}, written: map[string]map[string]bool{}}
 	var r0, p0 []byte
@@ -954,7 +975,8 @@ func (p *Projector) sync(ctx context.Context) error {
 	return err
 }
 
-func (p *Projector) pass(ctx context.Context) error {
+func (p *Projector) pass(ctx context.Context) (err error) {
+	defer detect.Caught(&err)
 	set, err := p.workspaceSet(ctx)
 	if err != nil {
 		return err
@@ -980,19 +1002,20 @@ func (p *Projector) pass(ctx context.Context) error {
 			if _, withheld := p.Withheld[f]; withheld {
 				continue
 			}
-			if err := p.arrived(f, set[f], moved); err != nil {
+			if err := alone(func() error { return p.arrived(f, set[f], moved) }); err != nil {
 				p.fails(notShown, f, err)
 				taken = false
 			}
 			continue
 		}
-		if err := p.syncEntry(e); err != nil {
-			taken = p.fails(notWritten, f, err) != notShown && taken
+		if err := alone(func() error { return p.syncEntry(e) }); err != nil {
+			what := p.fails(notWritten, f, err)
+			taken = taken && what != notShown && what != notShownYet
 		}
 	}
 	for f, e := range p.byReal {
 		if _, ok := set[f]; !ok {
-			if err := p.realGone(e); err != nil {
+			if err := alone(func() error { return p.realGone(e) }); err != nil {
 				p.fails(notKept, f, err)
 			}
 		}
@@ -1072,7 +1095,7 @@ func (p *Projector) syncEntry(e *entry) error {
 	case realChanged:
 		return p.reproject(e)
 	case projChanged:
-		return p.writeBack(e, p1, pfi)
+		return p.search("/"+e.proj, pfi, notTakenYet, func() error { return p.writeBack(e, p1, pfi) })
 	}
 	return nil
 }
@@ -1372,9 +1395,15 @@ func (p *Projector) forget(e *entry) {
 // a line the sandbox wrote is a value the sandbox wrote in clear: it is
 // alarmed, and redacted in the projection like any other.
 func (p *Projector) rescrub(e *entry) {
+	if err := alone(func() error { return p.scrubAgain(e) }); err != nil {
+		p.hide(e, err)
+	}
+}
+
+func (p *Projector) scrubAgain(e *entry) error {
 	e.behind = false
 	if e.quarantine || e.kind != kindText {
-		return
+		return nil
 	}
 	for line, ids := range e.written {
 		for _, h := range p.cfg.Engine.SentHits(line) {
@@ -1391,25 +1420,19 @@ func (p *Projector) rescrub(e *entry) {
 	}
 	res, err := p.cfg.Engine.RedactFile(e.real, string(e.r0), p.profile(e.real), p.origin(e.real))
 	if err != nil || res.Text == string(e.p0) {
-		return
+		return err
 	}
 	pfi, err := p.proj.Lstat(e.proj)
 	if err != nil {
-		return
+		return nil
 	}
 	if !e.pKey.is(pfi) {
 		if b, err := p.proj.ReadFile(e.proj); err != nil || !bytes.Equal(p.unstandin(e, b), e.file(e.p0)) {
 			e.behind = true // the sandbox changed it meanwhile: the next pass merges, then this
-			return
+			return nil
 		}
 	}
-	if err := p.reproject(e); err != nil {
-		p.fails(notShown, e.real, err)
-		if p.byReal[e.real] == e { // it has in clear what is hidden from now on
-			p.unproject(e.proj)
-			p.forget(e)
-		}
-	}
+	return p.reproject(e)
 }
 
 const bothChanged = "both sides changed the file: the real one was kept, the sandbox's is in the state directory"
@@ -1542,12 +1565,14 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 		return err
 	}
 	for _, f := range fresh {
-		real, ok := p.realName(f)
-		if !ok {
+		real, ok := f, false
+		err := alone(func() error { real, ok = p.realName(f); return nil })
+		if err == nil && ok {
+			err = alone(func() error { return p.takeNew(ctx, f, real) })
+		} else if err == nil {
 			p.local[f] = true
-			continue
 		}
-		if err := p.takeNew(ctx, f, real); err != nil {
+		if err != nil {
 			p.fails(notWritten, real, err) // the others can be written all the same
 			if p.waiting[f] == nil {
 				p.waiting[f] = &entry{real: real, proj: f}
@@ -1603,11 +1628,13 @@ func (p *Projector) takeNew(ctx context.Context, f, real string) error {
 		delete(p.waiting, f)
 	}
 	p.byReal[real], p.byProj[f] = e, e
-	p1 := p.unstandin(e, b)
-	err = p.writeBack(e, p1, pfi)
+	write := func() error {
+		return p.search("/"+f, pfi, notTakenYet, func() error { return p.writeBack(e, p.unstandin(e, b), pfi) })
+	}
+	err = write()
 	if err == nil && e.r0 == nil && e.cuts != nil {
 		e.cuts = nil // the text behind them would show: they stay cuts, as in any new file
-		err = p.writeBack(e, p1, pfi)
+		err = write()
 	}
 	if e.r0 != nil {
 		return err

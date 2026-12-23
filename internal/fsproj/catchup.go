@@ -49,35 +49,43 @@ func CatchUp(ps ...*Projector) error {
 
 // lookAgain projects the files again that hold a value learned since they
 // were projected, or withholds them. It reports whether the store learned
-// more.
+// more. One that a reader fails on now goes: it may have such a value in clear.
 func (p *Projector) lookAgain(withhold bool) (bool, error) {
 	later, files := p.cfg.Engine.Later(), sortedKeys(p.byReal)
 	defer p.step("checking %s again", len(files), len(files))
 	for i, f := range files {
 		p.step("checking %s again", i, len(files))
 		e := p.byReal[f]
-		switch {
-		case !p.holdsLater(e, later):
-			e.seen = later.Version
-		case withhold:
-			p.unproject(e.proj)
-			delete(p.byReal, e.real)
-			delete(p.byProj, e.proj)
-			p.Withheld[f] = "it still had a value found after it was projected; the next launch knows it"
-		default:
-			old := e.proj
-			if err := p.reproject(e); err != nil {
-				return false, err
-			}
-			if ne := p.byReal[f]; ne == nil || ne.proj != old { // withheld now, or under another name
-				p.unproject(old)
-			}
+		if err := alone(func() error { return p.lookAt(e, later, withhold) }); unsearched(err) {
+			p.hide(e, err)
+		} else if err != nil {
+			return false, err
 		}
 		if why := p.Withheld[f]; why != "" {
 			p.cfg.Log.Info("not projected", "path", f, "reason", why)
 		}
 	}
 	return p.cfg.Store.Version() != later.Version, nil
+}
+
+func (p *Projector) lookAt(e *entry, later *detect.Later, withhold bool) error {
+	switch {
+	case !p.holdsLater(e, later):
+		e.seen = later.Version
+	case withhold:
+		p.unproject(e.proj)
+		p.forget(e)
+		p.Withheld[e.real] = "it still had a value found after it was projected; the next launch knows it"
+	default:
+		old := e.proj
+		if err := p.reproject(e); err != nil {
+			return err
+		}
+		if ne := p.byReal[e.real]; ne == nil || ne.proj != old { // withheld now, or under another name
+			p.unproject(old)
+		}
+	}
+	return nil
 }
 
 // holdsLater reports whether e has a value in it that was learned since it

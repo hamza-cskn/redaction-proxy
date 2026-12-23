@@ -37,6 +37,10 @@ type rig struct {
 	key        []byte
 }
 
+// readers is the detector's configuration in every rig: a test can put a reader in
+// that fails (failing).
+var readers detect.Config
+
 // newRig projects files into a fresh projection. With git, the workspace is
 // a repository and the files are committed.
 func newRig(t *testing.T, git bool, files map[string]string) *rig {
@@ -57,7 +61,7 @@ func newRig(t *testing.T, git bool, files map[string]string) *rig {
 	if r.st, err = store.Open(filepath.Join(dir, "state", "store.bin"), key, "rp-test"); err != nil {
 		t.Fatal(err)
 	}
-	r.eng = detect.New(r.st, detect.Config{})
+	r.eng = detect.New(r.st, readers)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	r.bus = alarm.New(alarm.Config{FreezeAfter: 100, Log: quiet})
 	cfg := Config{Real: r.real, Proj: r.proj, State: filepath.Join(dir, "state"), Engine: r.eng, Store: r.st, Alarms: r.bus, Log: quiet}
@@ -102,7 +106,7 @@ func (r *rig) tryRelaunch(before func(*store.Store)) error {
 	if before != nil {
 		before(r.st)
 	}
-	r.eng = detect.New(r.st, detect.Config{})
+	r.eng = detect.New(r.st, readers)
 	r.cfg.Store, r.cfg.Engine = r.st, r.eng
 	r.p, err = New(r.cfg)
 	r.must(err)

@@ -81,6 +81,7 @@ type output struct {
 	content bool   // a secret file's content is printed as it is
 	blame   bool   // or line by line, by blame
 	unnamed bool   // a file's content is printed under another name or none
+	file    bool   // a file's content is printed as it is
 	setting string // the one whose value is printed, without its name
 }
 
@@ -148,6 +149,7 @@ func (s *Server) outputOf(ctx context.Context, dir string, req Request) output {
 		case sub == "blame":
 			o.blame = o.blame || s.secretFile(a)
 		case sub == "show" && named:
+			o.file = true
 			o.content = o.content || s.secretFile(file)
 		case (sub == "show" || sub == "diff") && !named:
 			objects = append(objects, a+"^{}\n")
@@ -175,8 +177,64 @@ func (s *Server) secretFile(file string) bool {
 	return scrub.SecretFile(file) || s.cfg.Secret != nil && s.cfg.Secret(file)
 }
 
-// redact returns what the sandbox sees of raw, and the number of its findings.
+// redact returns what the sandbox sees of raw, and the number of its findings. If a
+// reader fails on one file of a patch, or on what stands above it, that alone is left
+// out, and a sentence says so in its place.
 func (s *Server) redact(o output, sub, raw string) (string, int, error) {
+	text, n, err := s.read(o, sub, raw)
+	if err == nil {
+		return text, n, nil
+	}
+	parts := o.parts(raw)
+	if len(parts) < 2 {
+		return "", 0, err
+	}
+	var out strings.Builder
+	for range 2 { // what the last part teaches is hidden in the first one too
+		out.Reset()
+		n = 0
+		for _, part := range parts {
+			text, found, err := s.read(o, sub, part)
+			if err != nil {
+				head, _, _ := strings.Cut(part, "\n")
+				text, found, _ = s.read(o, sub, head+"\n")
+				text += fmt.Sprintf("redactproxy: the rest isn't shown, as it can't be searched for secrets: %v\n", err)
+			}
+			out.WriteString(text)
+			n += found
+		}
+	}
+	return out.String(), n, nil
+}
+
+// partLine begins what git prints of a commit, and in a patch of a file. In a file's
+// lines there is always something before it.
+var partLine = regexp.MustCompile(`(?m)^(?:commit [0-9a-f]{7,64}\b|diff --(?:git|cc|combined) )`)
+
+// parts takes git's output apart where a commit or a file begins: neither says anything
+// on how to read the other. A file that is printed as it is has no parts.
+func (o output) parts(raw string) []string {
+	if o.file || o.unnamed {
+		return nil
+	}
+	var parts []string
+	from, seen, inside := 0, 0, false // of a value that a format prints
+	for _, m := range partLine.FindAllStringIndex(raw, -1) {
+		if o.fence != "" {
+			inside = inside != (strings.Count(raw[seen:m[0]], o.fence)%2 == 1)
+			seen = m[0]
+		}
+		if !inside && m[0] > from {
+			parts = append(parts, raw[from:m[0]])
+			from = m[0]
+		}
+	}
+	return append(parts, raw[from:])
+}
+
+// read is redact for all of raw at once.
+func (s *Server) read(o output, sub, raw string) (_ string, _ int, err error) {
+	defer detect.Caught(&err)
 	n := 0
 	read := func(text string, p detect.Profile) (string, error) {
 		// The default profile, for log and blame too: the authorship one

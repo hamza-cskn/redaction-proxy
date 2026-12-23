@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -44,43 +45,84 @@ var secretName = regexp.MustCompile(`(?i)(pass(word|wd|phrase)?|pwd|secret|token
 // (SORT_KEY=created_at).
 var keyName = regexp.MustCompile(`(?i)key$`)
 
+// Unread is a directory or a configuration file under a root that Search leaves out,
+// and why.
+type Unread struct {
+	Path string // relative to the root
+	Err  error
+}
+
 // Dir finds secrets in the configuration files under root.
 func Dir(root string) ([]Finding, error) {
-	var out []Finding
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	found, _, err := Search(root)
+	return found, err
+}
+
+// Search is Dir, and says what it leaves out. The data of a database in a container
+// (./data/postgres) belongs to another user than the project: nothing stops for it.
+// The proxy, which is this user too, can't read it either, so the sandbox doesn't get
+// it.
+func Search(root string) (found []Finding, unread []Unread, err error) {
+	err = walk(root, func(path, rel string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if path != root && slices.Contains(skipped, d.Name()) {
-				return filepath.SkipDir
-			}
+			unread = append(unread, Unread{rel, reason(err)})
 			return nil
 		}
-		kind := fileKind(d.Name())
-		if kind == "" || !d.Type().IsRegular() {
+		if d.IsDir() {
+			return nil
+		}
+		read := readers[fileKind(d.Name())]
+		if read == nil || !d.Type().IsRegular() {
 			return nil
 		}
 		if fi, err := d.Info(); err != nil || fi.Size() > maxFile {
 			return nil
 		}
 		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
+		if err == nil {
+			err = func() (err error) {
+				defer detect.Caught(&err)
+				found = append(found, read(rel, b)...)
+				return nil
+			}()
 		}
-		rel, _ := filepath.Rel(root, path)
-		rel = filepath.ToSlash(rel)
-		switch kind {
-		case "dotenv":
-			out = append(out, dotenv(rel, string(b))...)
-		case "envrc":
-			out = append(out, dotenv(rel, shellSettings(string(b)))...)
-		case "json":
-			out = append(out, settings(rel, b)...)
+		if err != nil {
+			unread = append(unread, Unread{rel, reason(err)})
 		}
 		return nil
 	})
-	return out, err
+	return found, unread, err
+}
+
+// reason is err without the path it was for.
+func reason(err error) error {
+	if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
+}
+
+// walk calls do for what is below root, but for what skipped leaves out. rel is the
+// path from root on, with slashes. For what can't be listed there is an err, and it
+// goes on beside it. Without root itself there is nothing to go on with.
+func walk(root string, do func(path, rel string, d fs.DirEntry, err error) error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if path == root {
+			return err
+		}
+		if d != nil && d.IsDir() && slices.Contains(skipped, d.Name()) {
+			return filepath.SkipDir
+		}
+		rel, _ := filepath.Rel(root, path)
+		return do(path, filepath.ToSlash(rel), d, err)
+	})
+}
+
+// readers find the settings in a file, by its kind (fileKind).
+var readers = map[string]func(rel string, b []byte) []Finding{
+	"dotenv": func(rel string, b []byte) []Finding { return dotenv(rel, string(b)) },
+	"envrc":  func(rel string, b []byte) []Finding { return dotenv(rel, shellSettings(string(b))) },
+	"json":   settings,
 }
 
 func fileKind(name string) string {
@@ -315,16 +357,9 @@ var migrationTime = regexp.MustCompile(`^(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[
 // is told, nothing more.
 func Names(root string) ([]string, error) {
 	var out []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && path != root && slices.Contains(skipped, d.Name()) {
-			return filepath.SkipDir
-		}
-		if path != root && sensitiveName.MatchString(migrationTime.ReplaceAllString(d.Name(), "")) {
-			rel, _ := filepath.Rel(root, path)
-			out = append(out, filepath.ToSlash(rel))
+	err := walk(root, func(_, rel string, d fs.DirEntry, err error) error {
+		if err == nil && sensitiveName.MatchString(migrationTime.ReplaceAllString(d.Name(), "")) {
+			out = append(out, rel)
 		}
 		return nil
 	})

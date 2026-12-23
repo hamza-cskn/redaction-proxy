@@ -332,7 +332,10 @@ func (s *Server) reply(req Request, o output, se *session, stdout, stderr []byte
 		text, found, err := s.redact(o, req.Args[0], string(stream.raw))
 		if err != nil {
 			s.cfg.Log.Error("git output not redacted", "err", err)
-			return Reply{Stderr: "fatal: the proxy could not redact git's output\n", Code: refused}
+			if stream.out == &reply.Stdout { // nothing at all would read as an empty file
+				return refuse(fmt.Errorf("git has run, but its output isn't shown, as it can't be searched for secrets: %w", err))
+			}
+			text = fmt.Sprintf("redactproxy: what git says here isn't shown, as it can't be searched for secrets: %v\n", err)
 		}
 		*stream.out = text
 		n += found

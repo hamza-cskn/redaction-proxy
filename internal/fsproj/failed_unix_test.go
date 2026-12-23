@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -23,31 +22,7 @@ import (
 	"redactproxy/internal/testkit"
 )
 
-// inChild runs the test in a process of its own, as it sets limits for all of the
-// process. It reports whether this is that one.
-func inChild(t *testing.T) bool {
-	if os.Getenv("FSPROJ_CHILD") != "" {
-		return true
-	}
-	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
-	cmd.Env = append(os.Environ(), "FSPROJ_CHILD=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Errorf("%v\n%s", err, out)
-	}
-	return false
-}
-
-// asOrdinaryUser gives up root's right to read and write everything, for all of the
-// process (inChild).
-func asOrdinaryUser(t *testing.T) {
-	if os.Getuid() != 0 {
-		return
-	}
-	t.Setenv("HOME", "/nonexistent")
-	if err := errors.Join(syscall.Setgid(65534), syscall.Setuid(65534)); err != nil {
-		t.Skip(err)
-	}
-}
+var inChild, asOrdinaryUser = testkit.InChild, testkit.AsOrdinaryUser
 
 // limit sets one of the process's limits until the function it returns is called.
 func limit(t *testing.T, what int, n uint64) func() {
@@ -585,6 +560,55 @@ func TestListOnAFullDisk(t *testing.T) {
 		}
 		if got := r.kept("conflicts"); !same(got, aside) {
 			t.Errorf("room for %d bytes: set aside: %.200q", room, got)
+		}
+	}
+}
+
+// A container keeps its database in the project, ./data/postgres, and it belongs to
+// another user (the second review's finding 2). It stays out of the sandbox, and so
+// does a file that only another user reads. The start says so, once, and all else goes
+// on. As soon as they can be read they are there.
+func TestStartBesideWhatCannotBeRead(t *testing.T) {
+	type files = map[string]string
+	if !inChild(t) {
+		return
+	}
+	asOrdinaryUser(t)
+	all := files{"main.go": "package main\n", "data/postgres/base/1": "17\n", "data/postgres/PG_VERSION": "17\n", "key.txt": "theirs\n", "z": "z\n"}
+	for git, want := range map[bool][]string{
+		false: {"data/postgres " + notEntered, "key.txt " + notShown},
+		true:  {"data/postgres/PG_VERSION " + notShown}, // and two more: git names the files, if it has them
+	} {
+		r := newRig(t, git, all)
+		closed := []string{filepath.Join(r.real, "data/postgres"), filepath.Join(r.real, "key.txt")}
+		open := func() { r.must(errors.Join(os.Chmod(closed[0], 0o755), os.Chmod(closed[1], 0o644))) }
+		t.Cleanup(open)
+		r.must(errors.Join(os.Chmod(closed[0], 0), os.Chmod(closed[1], 0)))
+		seen := r.bus.Seq()
+		r.relaunch(nil)
+		told := func() (out []string) {
+			for _, ev := range r.bus.Recent(seen) {
+				if out = append(out, ev.Path+" "+ev.Kind); !strings.HasPrefix(ev.Detail, syscall.EACCES.Error()) || git != strings.HasSuffix(ev.Detail, "(and 2 more files)") {
+					t.Errorf("git %v: why: %q", git, ev.Detail)
+				}
+			}
+			return out
+		}
+		if got := told(); !slices.Equal(got, want) {
+			t.Errorf("git %v: the start says %q, want %q", git, got, want)
+		}
+		if got := r.files(r.proj); !same(got, files{"main.go": "package main\n", "z": "z\n"}) {
+			t.Errorf("git %v: the sandbox has %q", git, got)
+		}
+		r.sandboxWrite("z", "z\nmore\n")
+		r.sync()
+		if got := told(); r.readReal("z") != "z\nmore\n" || len(got) != len(want) {
+			t.Errorf("git %v: then it says %q", git, got)
+		}
+		open()
+		r.sync()
+		if got := r.files(r.proj); len(got) != len(all) || got["data/postgres/base/1"] != "17\n" || got["key.txt"] != "theirs\n" {
+			t.Errorf("git %v: readable again, the sandbox has %q", git, got)
 		}
 	}
 }

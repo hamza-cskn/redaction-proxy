@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/detect"
 )
 
 // The disk is full, a directory is read-only, a name is none on the user's file
@@ -17,6 +18,10 @@ import (
 // then. It stays there, nothing is deleted for it, and each pass tries again. A
 // file that can't be read isn't gone, and no empty one either. The user is told
 // once, what stays undone and why.
+//
+// So it is with a file that a reader fails on, which nobody expected: what may be
+// seen of it nobody can say, so the sandbox doesn't get it. But it is one file, and
+// all others go their way.
 
 // What can stay undone.
 const (
@@ -25,9 +30,13 @@ const (
 	notKept    = "a file of the sandbox's can't be taken, and can't be kept in the state directory either: the sandbox keeps it, and it is tried again"
 	notRead    = "a file of the sandbox's can't be read: it is tried again"
 	notShown   = "a file can't be brought into the sandbox: it is tried again"
-	notListed  = "a directory can't be read: the sandbox sees what it saw there before"
-	notSynced  = "the workspace can't be read: nothing gets to the sandbox or back until it can"
-	notSaved   = "what is hidden can't be saved in the state directory: it is tried again"
+	// Trying again changes nothing in these until somebody changes the file (search).
+	notShownYet = "a file stays out of the sandbox until it changes: it can't be searched for secrets"
+	notTakenYet = "a file of the sandbox's can't be written to the real disk until it changes: it can't be searched for secrets"
+	notListed   = "a directory can't be read: the sandbox sees what it saw there before"
+	notEntered  = "a directory can't be read: it stays out of the sandbox"
+	notSynced   = "the workspace can't be read: nothing gets to the sandbox or back until it can"
+	notSaved    = "what is hidden can't be saved in the state directory: it is tried again"
 )
 
 // undone is an error that says what stays undone.
@@ -61,6 +70,62 @@ func (p *Projector) fails(what, real string, err error) string {
 	}
 	p.undone[real] = why
 	return what
+}
+
+// alone runs do, which reads one file. A panic in it is an error of that file's.
+func alone(do func() error) (err error) {
+	defer detect.Caught(&err)
+	return do()
+}
+
+// unsearched reports whether err says that a reader failed.
+func unsearched(err error) bool {
+	var f *detect.Failed
+	return errors.As(err, &f)
+}
+
+// failure is what a reader failed with on a file as it was then.
+type failure struct {
+	key statKey
+	err error
+}
+
+// search runs do, which searches the file at for secrets. A reader that failed on it
+// fails each time, so it isn't asked again before the file has changed: what stays
+// undone until then. at is a real path, or one in the projection with a slash before
+// it.
+func (p *Projector) search(at string, fi fs.FileInfo, what string, do func() error) error {
+	if f, ok := p.failures[at]; ok && f.key.is(fi) {
+		return f.err
+	}
+	delete(p.failures, at)
+	err := alone(do)
+	var u *undone
+	if unsearched(err) && !errors.As(err, &u) {
+		err = &undone{what, err}
+		p.failures[at] = failure{keyOf(fi), err}
+	}
+	return err
+}
+
+// hide takes e out of the projection, as err keeps it from being projected again: it
+// may have in clear what is hidden from now on. What only the sandbox has of it is
+// set aside.
+func (p *Projector) hide(e *entry, err error) {
+	what := notShown
+	if unsearched(err) {
+		what = notShownYet
+	}
+	if p.fails(what, e.real, err); p.byReal[e.real] != e {
+		return // it is out already
+	}
+	if p.first { // what the sandbox left there is takeLeft's
+		p.unproject(e.proj)
+		p.forget(e)
+	} else if err := p.realGone(e); err != nil {
+		p.fails(notKept, e.real, err)
+		e.behind = true
+	}
 }
 
 // tellUndone tells the user what failed in this pass and not in the one before
@@ -110,7 +175,10 @@ func (p *Projector) unshown() bool {
 // reason is why err is there, in words that have no name of a file in them.
 func reason(err error) string {
 	var no syscall.Errno
+	var f *detect.Failed
 	switch {
+	case errors.As(err, &f):
+		return f.Error()
 	case !errors.As(err, &no):
 		return "see the proxy's log"
 	case slices.Contains([]syscall.Errno{syscall.EINVAL, syscall.EILSEQ, syscall.ENAMETOOLONG}, no):
@@ -137,10 +205,12 @@ func unlessGone(what string, err error) error {
 // keepKnown adds to set what the sandbox sees in dir, a directory that could not
 // be listed: err. Its files aren't gone.
 func (p *Projector) keepKnown(set map[string]fileInfo, dir string, err error) {
-	p.fails(notListed, dir, err)
+	what := notEntered
 	for f, e := range p.byReal {
 		if strings.HasPrefix(f, dir+"/") {
 			set[f] = fileInfo{tracked: e.tracked, secret: e.secret}
+			what = notListed
 		}
 	}
+	p.fails(what, dir, err)
 }

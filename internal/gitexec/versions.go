@@ -119,6 +119,7 @@ var (
 // Why a file's lines are not shown.
 const (
 	mixedText = "a text in more than one encoding, with a value in it that can't be hidden"
+	unread    = "one that can't be searched for secrets"
 	noText    = "no text; it can't be redacted"
 )
 
@@ -444,7 +445,7 @@ func (g *gitLines) read() error {
 		}
 		rest := v.uses
 		if ok {
-			if rest, err = g.show(v, v.uses, b, near); err != nil {
+			if rest, err = g.shows(v, v.uses, b, near); err != nil {
 				return err
 			}
 		}
@@ -464,7 +465,7 @@ func (g *gitLines) read() error {
 			if rest = rest[n:]; hunk[0].hunk < 0 || v.uses[0].n == whole {
 				continue // a hunk's place, which names one line; nothing that git printed
 			}
-			if _, err := g.show(v, hunk, bytes.Join(lines, []byte("\n")), near); err != nil {
+			if _, err := g.shows(v, hunk, bytes.Join(lines, []byte("\n")), near); err != nil {
 				return err
 			}
 		}
@@ -532,6 +533,22 @@ func (g *gitLines) onDisk(v *version) ([]byte, bool) {
 type place struct {
 	shownAt
 	s, e int
+}
+
+// shows is show. If a reader fails on b, the file that the lines are of is left out,
+// and no other.
+func (g *gitLines) shows(v *version, uses []shownAt, b []byte, near int) (not []shownAt, err error) {
+	not, err = func() (_ []shownAt, err error) {
+		defer detect.Caught(&err)
+		return g.show(v, uses, b, near)
+	}()
+	if f := (*detect.Failed)(nil); !errors.As(err, &f) {
+		return not, err
+	}
+	for _, u := range uses {
+		g.files[g.lines[u.line].file].why = unread + ": " + err.Error()
+	}
+	return nil, nil
 }
 
 // show reads b, the content of v, and notes what is hidden in the lines that uses

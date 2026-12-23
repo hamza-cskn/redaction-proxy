@@ -98,6 +98,8 @@ type Config struct {
 	// found in the home directory: the sandbox gets its current context
 	// only.
 	currentContext []string
+	// also is the detector's Also: a test puts a reader in that fails.
+	also func(text string) []detect.Finding
 	// discovered are the values discover found, each once, with the
 	// place it was first found in, for the store.
 	discovered []discover.Finding
@@ -1010,7 +1012,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 			return sc, err
 		}
 	}
-	eng := detect.New(st, detect.Config{DeclaredDomains: splitDomains(cfg.DeclaredDomains)})
+	eng := detect.New(st, detect.Config{DeclaredDomains: splitDomains(cfg.DeclaredDomains), Also: cfg.also})
 	standins := &scrub.Standins{CA: authority, Store: st}
 	mounts := filepath.Join(cfg.StateDir, "mounts")
 	if err := os.RemoveAll(mounts); err != nil { // copies from an earlier launch
@@ -1045,7 +1047,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		}
 		real := b
 		if b, err = scrub.File(target, b, eng); err != nil {
-			return sc, err
+			return sc, fmt.Errorf("launch: %s can't be searched for secrets, and the sandbox may not have it as it is: %w", cfg.Mounts[target], err)
 		}
 		text, placed, err := standins.Apply(string(b))
 		if err != nil {
@@ -1285,7 +1287,7 @@ func splitDomains(s string) []string {
 // A value under five characters would match widely and is left to the
 // detectors.
 func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, error) {
-	found, err := discover.Dir(cfg.Workspace)
+	found, err := d.search(cfg.Workspace, "")
 	if err != nil {
 		return nil, err
 	}
@@ -1299,7 +1301,7 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 		}
 		found = append(found, k...)
 	}
-	more, moreNames, err := cfg.discoverDirs()
+	more, moreNames, err := cfg.discoverDirs(d)
 	if err != nil {
 		return nil, err
 	}

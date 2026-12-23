@@ -112,8 +112,9 @@ func (p *Projector) leftFile() string {
 func (p *Projector) leftNow() map[string]leftover {
 	left := map[string]leftover{}
 	note := func(f string, e *entry) { left[f] = leftover{Was: p.was(e), Why: p.undoneBefore[e.real][1]} }
+	alone := []string{notWritten, notTakenYet, notKept, notRead}
 	for real, why := range p.undoneBefore {
-		if e := p.byReal[real]; e != nil && (why[0] == notWritten || why[0] == notKept || why[0] == notRead) {
+		if e := p.byReal[real]; e != nil && slices.Contains(alone, why[0]) {
 			note(e.proj, e)
 		}
 	}

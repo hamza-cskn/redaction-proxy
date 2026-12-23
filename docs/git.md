@@ -167,6 +167,12 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   wrapped one its own, and so has the file after `git mv .env.prod notes.txt`.
   Less than 32 characters of it stay in clear where they stand alone: the
   short last line of a wrapped value in a diff without the line above it.
+- **A file that can't be searched for secrets isn't shown**, and the others
+  are. `log -p`, `diff` and `show` have its first line (`diff --git a/x b/x`) and
+  the reason in its place; the same for a commit whose message can't be searched.
+  Where nothing says what belongs to which file (`show REV:file`,
+  `log --format=%s`), the output is refused as a whole; the command has run all
+  the same. A push that adds such a file is refused and names it.
 - **No content search by pattern.** `git grep`, `log -S`, `log -G`,
   `log --grep` and `-L` are refused: a search tells what a hidden value is.
   Whether a commit comes or none is the answer already, whatever is hidden in

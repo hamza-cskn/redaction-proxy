@@ -34,7 +34,8 @@ type Cut struct {
 // nobody sees it. Of a value that stands in one of them more than once, or
 // elsewhere too, a rule may find one place alone: who shows them looks for what
 // the store has learned.
-func (e *Engine) RedactShown(name, text string, shown [][2]int, near int, p Profile, o store.Origin) ([]Cut, error) {
+func (e *Engine) RedactShown(name, text string, shown [][2]int, near int, p Profile, o store.Origin) (_ []Cut, err error) {
+	defer caught(&err)
 	o.InFile, o.InTexts = true, languageFile(name)
 	if len(shown) == 0 {
 		return nil, nil
@@ -76,7 +77,8 @@ func (e *Engine) redactAround(text string, shown [][2]int, near int, p Profile, 
 
 // RedactUnnamed is RedactShown for a file whose name nobody knows, all of which
 // is shown: what is a secret in one of the languages that it can be in is one.
-func (e *Engine) RedactUnnamed(text string, o store.Origin) ([][]Cut, error) {
+func (e *Engine) RedactUnnamed(text string, o store.Origin) (_ [][]Cut, err error) {
+	defer caught(&err)
 	all := [][2]int{{0, len(text)}}
 	var out [][]Cut
 	for _, name := range inEach {

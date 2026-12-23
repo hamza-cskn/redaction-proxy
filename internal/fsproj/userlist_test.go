@@ -69,7 +69,7 @@ func TestPgBouncerUserListNamedLater(t *testing.T) {
 // The next run doesn't know the list any more. A word in it, that only the
 // list's name had hidden, stays hidden all the same, and one that comes later.
 func TestPgBouncerUserListNoLongerNamed(t *testing.T) {
-	word, later := testkit.Word(1), testkit.Word(2)
+	word, later := testkit.Word(1), "change"+"me"
 	line := func(w string) string { return `"app" "` + w + `"` + "\n" }
 	for what, change := range map[string]func(ini string){
 		"another setting": func(ini string) { os.WriteFile(ini, []byte("[pgbouncer]\nauth_file = other.txt\n"), 0o644) },

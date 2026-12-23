@@ -458,7 +458,8 @@ redactproxy launch -mount ../shared-lib:/mnt/shared-lib
   own: everything outside the dependency directories is projected. The
   sandbox's `git` works in `/workspace` only.
 - **A file** given to `-mount` is a credential file, as before: the sandbox
-  gets a scrubbed copy.
+  gets a scrubbed copy. If it can't be searched for secrets, the launch ends and
+  names it, as it does for a variable given to `-env`.
 
 ### SSH keys
 
@@ -677,7 +678,7 @@ direnv's `.envrc`, `appsettings*.json` and `secrets.json` (passwords in connecti
 too) and, with `-kube-context`, that context's Secrets through `kubectl`.
 It prints source, key and length, never the value, and warns about file
 names that hold an e-mail address, an IP address or a long number: the
-agent sees names as they are.
+agent sees names as they are. What it can't read or search, it names.
 
 - **`-out`** writes the values as a declared-secrets file, the JSON array
   the proxy's `-declared-file` reads, mode 0600; an existing file is never
@@ -730,6 +731,13 @@ completes the subcommands, their flags and the proxy's own flags.
       it. A PDF, and what has bytes that no text has, is a binary file.
     - **A file the sandbox has already goes out of its sight** when it becomes
       one that stays out, and you are told why.
+    - **What can't be read stays out, and nothing else.** That is a directory
+      or a file of another user's (`./data/postgres` of a database's
+      container), and a file on which the proxy's search for secrets fails. The
+      console names it with the reason, once. The other way it is the same: a
+      file that the sandbox writes and that can't be searched isn't written to
+      your disk. Such a file is tried again when it changes and at the next
+      launch, a directory on every pass.
     - **What a file teaches is hidden in the files before it too**, and in
       the directories beside the workspace, before the sandbox starts: a
       password that only `docker-compose.yml` calls one is hidden in

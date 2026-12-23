@@ -800,6 +800,12 @@ func readable(line string) string {
 	return strings.Join(textRun.FindAllString(line, -1), "\n") + "\n"
 }
 
+// scan is the engine's ScanFile, with an error if a reader fails.
+func (s *Server) scan(file, text string, p detect.Profile) (fs []detect.Finding, err error) {
+	defer detect.Caught(&err)
+	return s.engine.ScanFile(file, text, p), nil
+}
+
 // pushCheck scans what a push would add to the remote: the added lines of
 // the commits the remote does not have. A value of a secret type that the
 // remote's tree (as last fetched) does not hold stops the push and waits for
@@ -881,6 +887,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		file string
 	}
 	var all []found
+	var failed error // of a file that can't be searched
 	file, marked := "", ""
 	var added strings.Builder
 	scan := func() {
@@ -901,7 +908,11 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		if s.secretFile(file) {
 			p = detect.ProfileSecretHeavy
 		}
-		for _, f := range s.engine.ScanFile(file, text, p) {
+		in, err := s.scan(file, text, p)
+		if err != nil && failed == nil {
+			failed = fmt.Errorf("%s can't be searched for secrets, so nothing is pushed: %w. Take it out of the commits", file, err)
+		}
+		for _, f := range in {
 			if slices.Contains(secretTypes, f.Type) && !slices.ContainsFunc(all, func(x found) bool { return x.f.Value == f.Value }) {
 				all = append(all, found{f, file})
 			}
@@ -945,7 +956,9 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	} else if ended != nil || err != io.EOF {
 		return nil, errors.New("the proxy could not read all that the push would add, so nothing is pushed; try again")
 	}
-	scan()
+	if scan(); failed != nil {
+		return nil, failed
+	}
 	if marked != "" {
 		return nil, fmt.Errorf("the push would send a marker or a stand-in in place of a value (%s): the commit holds it as it is. "+
 			"Write the file again and commit, or take it out of the commits", marked)

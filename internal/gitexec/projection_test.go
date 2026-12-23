@@ -93,7 +93,7 @@ func (p *projected) launch() {
 		t.Fatal(err)
 	}
 	p.st = st
-	eng := detect.New(st, detect.Config{})
+	eng := detect.New(st, readers)
 	quiet := slog.New(slog.DiscardHandler)
 	files, err := fsproj.New(fsproj.Config{Real: p.real, Proj: p.proj, State: state, Engine: eng, Store: st,
 		Alarms: alarm.New(alarm.Config{Log: quiet}), Log: quiet,

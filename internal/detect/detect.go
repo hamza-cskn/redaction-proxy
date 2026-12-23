@@ -72,6 +72,9 @@ type Config struct {
 	// Paranoid is the policy's paranoid mode: a plain word found as a
 	// password is a known value like any other (plainWord).
 	Paranoid bool
+	// Also is asked too what is a secret in a text, behind all readers: what it
+	// says is taken as it is. Tests give one that fails.
+	Also func(text string) []Finding
 }
 
 // Engine runs every detector. It is safe for concurrent use.
@@ -80,6 +83,7 @@ type Engine struct {
 	sums     *summer // of the pieces of large values
 	rules    []rule
 	paranoid bool
+	also     func(string) []Finding
 	dry      bool // every finding is cut and none registered (dryRun)
 
 	mu    sync.Mutex
@@ -101,7 +105,7 @@ func New(st *store.Store, cfg Config) *Engine {
 	rules = append(rules, formatRules()...)
 	rules = append(rules, gitleaksRules()...)
 	rules = append(rules, hostnameRules(cfg.DeclaredDomains)...)
-	e := &Engine{store: st, sums: newSummer(st.SumKey()), rules: rules, paranoid: cfg.Paranoid}
+	e := &Engine{store: st, sums: newSummer(st.SumKey()), rules: rules, paranoid: cfg.Paranoid, also: cfg.Also}
 	e.takeOver()
 	return e
 }
@@ -223,13 +227,14 @@ func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) 
 // what a name or a shape alone makes a secret is one only outside of the
 // code: in a string, a comment or text (source). And only in a file a known
 // value is none where what stands around it says so (exemptions).
-func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (Result, error) {
+func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res Result, err error) {
+	defer caught(&err)
 	o.InFile, o.InTexts = true, languageFile(name)
 	var src *source
 	if p == ProfileDefault {
 		src = readSource(name, text)
 	}
-	res, err := e.redact(text, p, o, src)
+	res, err = e.redact(text, p, o, src)
 	if src != nil && !e.paranoid {
 		res.Names = src.names
 	}
@@ -239,10 +244,11 @@ func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (Resul
 // dryRun is e for a text that isn't there yet: every finding is cut, and none
 // is registered.
 func (e *Engine) dryRun() *Engine {
-	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, known: e.knownValues(), dry: true}
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, known: e.knownValues(), dry: true}
 }
 
-func (e *Engine) redact(text string, p Profile, o store.Origin, src *source) (Result, error) {
+func (e *Engine) redact(text string, p Profile, o store.Origin, src *source) (_ Result, err error) {
+	defer caught(&err)
 	for i := 0; ; i++ {
 		v := e.store.Version()
 		res, err := e.redactOnce(text, p, o, src)
@@ -625,7 +631,8 @@ func (e *Engine) RedactField(key, value string, p Profile, o store.Origin) (Resu
 }
 
 // redactField is RedactField for a value that rule takes as a whole.
-func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule string) (Result, error) {
+func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule string) (_ Result, err error) {
+	defer caught(&err)
 	t, ok := keyType(key)
 	if ok && e.holdsRegisteredMarker(value) {
 		// The markers stay; what is left besides them is the value.
@@ -736,7 +743,8 @@ func (e *Engine) RedactAfter(prefix, text string, p Profile, o store.Origin) (Re
 // what a stream holds back. A value at the end of text is judged with what
 // comes after it, as it would be in the whole text: a short known value
 // is none when the next byte continues its token.
-func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Origin) (Result, error) {
+func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Origin) (_ Result, err error) {
+	defer caught(&err)
 	full, off := prefix+text+after, len(prefix)
 	for i := 0; ; i++ {
 		v := e.store.Version()
@@ -984,7 +992,11 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 			own = append(own, out[i])
 		}
 	}
-	return typed(append(out, beside(text, large, own)...))
+	out = typed(append(out, beside(text, large, own)...))
+	if e.also != nil {
+		out = append(out, e.also(text)...)
+	}
+	return out
 }
 
 // typed gives what a rule found without saying what it is the type of a key. The

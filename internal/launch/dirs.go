@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/discover"
 	"redactproxy/internal/store"
 )
@@ -116,13 +117,32 @@ func (cfg Config) changed(source string) store.Changed {
 	return store.Changed{cfg.stopped, cfg.stopped}
 }
 
-// discoverDirs is discover.Dir and discover.Names for the mounted
-// directories, each path named as the sandbox knows it.
-func (cfg Config) discoverDirs() ([]discover.Finding, []string, error) {
+// search is discover.Search for dir, which the sandbox knows as target.
+func (d Deps) search(dir, target string) ([]discover.Finding, error) {
+	found, unread, err := discover.Search(dir)
+	d.unread(target, unread)
+	return found, err
+}
+
+// unread tells the user what was not searched in the directory that the sandbox knows
+// as target. What can't be opened isn't in the sandbox either, and the proxy says so.
+// A file that a reader fails on is: its secrets are hidden where the proxy's rules find
+// them.
+func (d Deps) unread(target string, unread []discover.Unread) {
+	for _, u := range unread {
+		if f := (*detect.Failed)(nil); errors.As(u.Err, &f) {
+			fmt.Fprintf(d.Log, "warning: %s can't be searched before the start (%v): what is secret in it may show in other files.\n", path.Join(target, u.Path), f)
+		}
+	}
+}
+
+// discoverDirs is search and discover.Names for the mounted directories,
+// each path named as the sandbox knows it.
+func (cfg Config) discoverDirs(d Deps) ([]discover.Finding, []string, error) {
 	var found []discover.Finding
 	var names []string
 	for _, t := range sortedIDs(cfg.dirs) {
-		f, err := discover.Dir(cfg.dirs[t])
+		f, err := d.search(cfg.dirs[t], t)
 		if err != nil {
 			return nil, nil, err
 		}

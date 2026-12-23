@@ -42,7 +42,8 @@ func (s *TextStream) Close() (string, error) { return s.drain(true) }
 
 // drain redacts and returns the part of the pending text that can be passed
 // on. A value is never split: the cut moves before any finding crossing it.
-func (s *TextStream) drain(final bool) (string, error) {
+func (s *TextStream) drain(final bool) (_ string, err error) {
+	defer caught(&err)
 	p := s.pending
 	cut := len(p)
 	if !final {

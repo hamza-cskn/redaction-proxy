@@ -150,7 +150,7 @@ func Env(env []string, eng *detect.Engine) ([]string, error) {
 		}
 		res, err := eng.RedactField(name, val, detect.ProfileSecretHeavy, store.Origin{Source: store.SourceFile, Ref: "env:" + name})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scrub: %s can't be searched for secrets, and the sandbox may not have it as it is: %w", name, err)
 		}
 		out[i] = name + "=" + res.Text
 	}

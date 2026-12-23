@@ -28,7 +28,7 @@ func discoverCmd(args []string, out io.Writer, run discover.Runner) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	found, err := discover.Dir(*workspace)
+	found, unread, err := discover.Search(*workspace)
 	if err != nil {
 		return err
 	}
@@ -45,6 +45,9 @@ func discoverCmd(args []string, out io.Writer, run discover.Runner) error {
 		values = append(values, f.Value)
 	}
 	fmt.Fprintf(out, "%d values\n", len(found))
+	for _, u := range unread {
+		fmt.Fprintf(out, "warning: not searched: %s (%v)\n", u.Path, u.Err)
+	}
 	names, err := discover.Names(*workspace)
 	if err != nil {
 		return err
