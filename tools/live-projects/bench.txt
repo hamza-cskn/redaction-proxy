@@ -19,7 +19,7 @@
 # spring-petclinic-rest
 # rustapi
 # typescript-starter
-fuwari
+# fuwari
 # hono-open-api-starter
 # bee-queue
 # nodejs-express-sequelize-mysql
@@ -54,7 +54,7 @@ healthchecks
 # trurl
 # ninja
 # pgbouncer
-ardalis-cleanarchitecture
+# ardalis-cleanarchitecture
 # aspnetcore-realworld-example-app
 # todoapi
 # godotenv
@@ -64,9 +64,9 @@ ardalis-cleanarchitecture
 # realworld-backend-micronaut
 # spring-boot-realworld-example-app
 # tut-spring-boot-kotlin
-eladmin
+# eladmin
 # sqlpage
-gemstash
+# gemstash
 # human-essentials
 # ripgrep
 # bat
@@ -76,12 +76,12 @@ gemstash
 # Need a host more than the default policy has, which nobody allows here.
 # kysely-codegen # github.com, release-assets.githubusercontent.com
 # checkout-one-time-payments # api.stripe.com; without the request to Stripe
-adocasts # storage.googleapis.com
+# adocasts # storage.googleapis.com
 # semantic-release # nodejs.org
 # llm # api.openai.com; without the request to OpenAI
 # bolt-python-starter-template # slack.com, wss-primary.slack.com; without the start: it wants a Slack account
 # jaffle-shop-duckdb # github.com, release-assets.githubusercontent.com
-website # github.com
+# website # github.com
 # python-discord-bot-template # discord.com, gateway.discord.gg; without the start: it wants a Discord account
 # eshoponweb # api.cdnjs.com, cdnjs.cloudflare.com
 # elixir-boilerplate # github.com, hex.pm, release-assets.githubusercontent.com, repo.hex.pm

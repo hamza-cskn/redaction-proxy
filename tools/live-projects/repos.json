@@ -1985,7 +1985,7 @@
    ],
    [
     "write",
-    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"firstName\":\"Rp\",\"lastName\":\"Live\",\"email\":\"rplive@example.com\",\"password\":\"pwRplive1\"}' http://127.0.0.1:3000/auth/register",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"firstName\":\"Rp\",\"lastName\":\"Live\",\"email\":\"rplive@example.com\",\"password\":\"pwRplive1\",\"phone\":\"+12025550123\"}' http://127.0.0.1:3000/auth/register",
     {
      "says": [
       "200"
@@ -5392,6 +5392,7 @@
   "tools": [
    "COPY --from=php:8.4-cli-bookworm /usr/local /usr/local",
    "COPY --from=php:8.4-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "ENV PHP_INI_DIR=/usr/local/etc/php",
    "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 intl zip gd exif pcntl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
    "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
   ],
@@ -5573,6 +5574,7 @@
   "tools": [
    "COPY --from=php:8.4-cli-bookworm /usr/local /usr/local",
    "COPY --from=php:8.4-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "ENV PHP_INI_DIR=/usr/local/etc/php",
    "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev && docker-php-ext-install -j4 intl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
    "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
   ],
@@ -5664,6 +5666,7 @@
   "tools": [
    "COPY --from=php:8.5-cli-bookworm /usr/local /usr/local",
    "COPY --from=php:8.5-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "ENV PHP_INI_DIR=/usr/local/etc/php",
    "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev default-mysql-client && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 pdo_mysql intl zip gd bcmath exif pcntl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
    "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
   ],
@@ -5869,7 +5872,7 @@
       "200"
      ],
      "body": [
-      "Aidez à améliorer cette page"
+      "Aidez \u00e0 am\u00e9liorer cette page"
      ]
     }
    ],

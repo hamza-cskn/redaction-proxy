@@ -285,6 +285,7 @@ class Run:
         run('docker', 'run', '-d', '--name', self.box, '--network', net, '-v', self.ws + ':/workspace', '-w', '/workspace', tag, 'sleep', 'infinity')
         self.result['setup_seconds'] = round(time.time() - t0, 1)
         self.result['ok'] = self.steps()
+        self.result['memory'] = self.memory()  # memory.peak: the most the steps took
 
     def run_services(self, net=None, ports=None):
         """The services as containers of their own: on net under their
@@ -377,6 +378,7 @@ class Run:
         if not DB_ON_HOST:
             self.ready(lambda alias: t.container('rplive-' + alias))
         self.result['ok'] = self.steps()
+        self.result['memory'] = self.memory()  # memory.peak: the most the steps took
         self.result['refused'] = sorted(self.blocked)
         self.result['console'] = self.words()
         self.leaks()
