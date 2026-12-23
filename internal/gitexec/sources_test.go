@@ -351,6 +351,7 @@ func TestDoorsOfCombinedVersions(t *testing.T) {
 // the line back. By a merge, from before the user wrote it, or by a revert of
 // the sandbox's own commit that took it out.
 func TestLineThatGitPutsBack(t *testing.T) {
+	t.Parallel()
 	const yaml = "name: shop\nregion: eu\nlevel: info\nworkers: four\nretries: three\nmode: fast\ncolor: blue\nshape: round\n"
 	const hosts = "Our machines\nservers:\n    web-1 (first)\n    web-2 (second)\n    web-3 (third)\n    web-4 (fourth)\n"
 	word, number, address := "sun"+"shine", "482"+"13", "10.4.8"+".15"

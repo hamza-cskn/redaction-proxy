@@ -29,6 +29,7 @@ func inUTF16(s string) string {
 // is a plain word is known nowhere but in its place, so nothing else would hide
 // it in another encoding.
 func TestEncodingOfTheSandboxIsOff(t *testing.T) {
+	t.Parallel()
 	const word = "sunshine"
 	secret := testkit.Entropy(24, 8701)
 	conf := "db:\n  password: \"" + secret + "\"\n  user: app\nmail:\n  password: " + word + "\n"

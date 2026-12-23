@@ -362,6 +362,7 @@ func TestRandomMoves(t *testing.T) {
 	from, _ := strconv.Atoi(os.Getenv("PLACES_FROM"))
 	for seed := from; seed < from+seeds; seed++ {
 		t.Run(strconv.Itoa(seed), func(t *testing.T) {
+			t.Parallel()
 			r := rand.New(rand.NewPCG(uint64(seed), 7))
 			m := &moves{r: r, word: []string{"admin", "sunshine", "postgres", "48213", "root"}[r.IntN(5)],
 				hidden: map[string]bool{}, open: map[string]bool{}, frail: map[string]string{}, twice: map[string]bool{}}

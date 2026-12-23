@@ -301,8 +301,10 @@ func TestMixedTextIsLeftOut(t *testing.T) {
 }
 
 // Files with no secret in them come as git prints them, to the last byte: with
-// the ends of lines, names and changes that a patch can have.
+// the ends of lines, names and changes that a patch can have. Only the time that
+// blame gives a line without a commit is another one, a second later.
 func TestPatchesWithoutSecrets(t *testing.T) {
+	now := regexp.MustCompile(`(\(Not Committed Yet) [0-9-]+ [0-9:]+`)
 	code := func(n string) string {
 		return "package main\n\nimport \"os\"\n\n// Limit is how many come at once.\nconst Limit = " + n + "\n\nfunc main() {\n\tpassword := os.Getenv(\"PASSWORD\")\n\n\trun(password, Limit)\n}\n"
 	}
@@ -333,7 +335,7 @@ func TestPatchesWithoutSecrets(t *testing.T) {
 	for _, args := range []string{"log -p", "log -p -U0", "log -p -w -b --stat --no-renames", "log -p -z", "log -p --format=%B%h -U1", "log -p --first-parent", "show", "show HEAD~1", "show HEAD~1 -U100",
 		"diff", "diff HEAD~1", "diff --stat -p HEAD~2", "blame main.go", "blame HEAD~1 -- main.go", "blame --porcelain HEAD~1 dos.txt", "show HEAD:main.go", "show HEAD:dos.txt HEAD:patch.diff", "show HEAD:./şeker.txt"} {
 		got, want := p.git(strings.Fields(args)...), p.host(strings.Fields(args)...)
-		if got.Stdout == want && got.Stderr == "" {
+		if got.Stdout, want = now.ReplaceAllString(got.Stdout, "$1"), now.ReplaceAllString(want, "$1"); got.Stdout == want && got.Stderr == "" {
 			continue
 		}
 		i := 0

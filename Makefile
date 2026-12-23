@@ -11,8 +11,10 @@ else
 	CGO_ENABLED=0 go build -o bin/redactproxy ./cmd/redactproxy
 endif
 
+# internal/gitexec starts git 67,000 times. On GitHub's Mac that takes up to half
+# an hour beside the other packages, and go test gives a package ten minutes.
 test:
-	go test ./...
+	go test -timeout 60m ./...
 
 # The test suite on Linux, in a container: SO_ORIGINAL_DST and the firewall
 # only exist there.

@@ -210,6 +210,7 @@ func TestPullIsGits(t *testing.T) {
 		{name: "all, of a repository that has all", args: "pull --unshallow origin main"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			o := newOrigin(t, httpsRemote, func(o *origin, _ *Config) {
 				if c.prepare != nil {
 					c.prepare(o.projected)

@@ -125,6 +125,7 @@ func secretCases() (all []*secretCase) {
 }
 
 func TestSecretsEverywhere(t *testing.T) {
+	t.Parallel()
 	o := newOrigin(t, httpsRemote, nil)
 	all := secretCases()
 	show := map[string][]*secretCase{} // by form

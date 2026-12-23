@@ -20,6 +20,7 @@ import (
 // from repositories with several worktrees. Whatever the user's repository is
 // like, a command leaves behind what his own git would.
 func TestCommandsLeaveWhatGitLeaves(t *testing.T) {
+	t.Parallel()
 	put := func(p *projected, text string) { p.write(p.real, "a.txt", text) }
 	mine := func(p *projected) { put(p, "one\nmine\nthree\n"); p.host("commit", "-q", "-am", "mine") }
 	for _, c := range []struct {
