@@ -6,12 +6,15 @@ topic; the details are in the linked docs.
 ## Git
 
 - **`git` is a shim.** In `/workspace` the command runs in the proxy
-  on the user's real repository; you get its output redacted. There is no
-  `/workspace/.git`, so tools that read `.git` themselves (libgit2, go-git,
-  cargo git dependencies, `.git/HEAD` in build scripts) find no
-  repository. Only the `git` command works.
-- **No `.git` doesn't mean no repository.** Ask `git status`, don't look
-  for `.git`. Don't run `git init` in `/workspace`.
+  on the user's real repository; you get its output redacted.
+  `/workspace/.git` is an empty folder, so tools that read `.git` themselves
+  (libgit2, go-git, cargo git dependencies, `.git/HEAD` in build scripts) find
+  no repository. Only the `git` command works. If a tool stops at the empty
+  folder, remove it: `rmdir /workspace/.git`.
+- **An empty or missing `.git` doesn't mean no repository.** Ask `git status`,
+  don't look into `.git`. Don't run `git init` in `/workspace`.
+- **Hooks don't run.** `git config core.hooksPath` is answered with a warning
+  and changes nothing.
 - **Your commits are real.** They land in the user's repository, by the
   user's name and email, with real values where the files hold them. A
   commit message is not translated: a stand-in in it stays one, also the

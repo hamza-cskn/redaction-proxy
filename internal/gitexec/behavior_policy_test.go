@@ -125,7 +125,7 @@ var behaviorEveryday = []struct {
 		works("rev-parse --show-toplevel"), works("rev-parse --is-inside-work-tree"),
 		works("rev-parse --verify --quiet refs/heads/main"), works("rev-parse HEAD^{commit}"),
 		works("rev-parse --abbrev-ref origin/HEAD"),
-		broken("rev-parse --git-dir", "debatable: the answer is a directory the agent can't read, and most tools ask first"),
+		works("rev-parse --git-dir"),
 		works("rev-parse --show-cdup"),
 		works("rev-parse --abbrev-ref --symbolic-full-name @{u}"),
 		works("rev-parse --is-bare-repository"),
@@ -308,8 +308,8 @@ var behaviorEveryday = []struct {
 		works("describe --tags --always"),
 		works("rev-list --count HEAD"),
 		// pre-commit, lint-staged, gh, lazygit and tig all start by asking where .git is.
-		broken("rev-parse --git-dir", "debatable: the directory is empty for them anyway"),
-		broken("rev-parse --git-common-dir", "debatable: same"),
+		works("rev-parse --git-dir"),
+		works("rev-parse --git-common-dir"),
 		works("diff --staged --name-only --diff-filter=ACMR -z"),
 		broken("stash create", "accidental: lint-staged's backup; .git only"),
 		broken("write-tree", "accidental: pre-commit's check for a changed index; .git only"),
@@ -331,7 +331,7 @@ var behaviorEveryday = []struct {
 		works("show-ref --verify --quiet refs/remotes/origin/main"), works("show-ref --exists refs/heads/main"),
 		works("rev-parse --is-shallow-repository"), works("rev-parse --show-object-format"),
 		works("rev-parse --verify --quiet HEAD^{commit}"),
-		broken("rev-parse --absolute-git-dir --git-common-dir", "debatable: the directory is empty for the agent"),
+		works("rev-parse --absolute-git-dir --git-common-dir"),
 		broken("worktree list --porcelain -z", "accidental: reading; but its answer names the proxy's paths"),
 		broken("for-each-ref --count=1 refs/", "accidental: reading; its formats can pad and truncate (%(align))"),
 		works("push -u origin feature"),
@@ -477,8 +477,8 @@ func behaviorRun(t *testing.T, group string, cases []behaviorCase) {
 	t.Run(group, func(t *testing.T) {
 		works, reasons := 0, map[string]int{}
 		for i, c := range cases {
-			_, err := Check(behaviorSplit(c.line))
-			allowed := err == nil
+			req, err := Check(behaviorSplit(c.line))
+			allowed := err == nil && req.Dropped == ""
 			if allowed == c.want {
 				works++
 			} else {

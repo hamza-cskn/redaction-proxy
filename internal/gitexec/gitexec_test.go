@@ -79,8 +79,8 @@ func TestCheckRefuses(t *testing.T) {
 		// Programs and configuration of the agent's choosing.
 		"-c core.pager=sh status", "-c alias.x=!sh x", "--exec-path=/tmp status", "--git-dir=/tmp/x status",
 		"--work-tree=/ status", "--namespace=x status", "--bare status", "--super-prefix=x status",
-		"-P status", "rev-parse --git-dir", "rev-parse --git-common-dir",
-		"rev-parse --absolute-git-dir", "rev-parse --resolve-git-dir x", "-p log", "--config-env=a=b status", "log --ext-diff", "show --textconv",
+		"-P status",
+		"rev-parse --resolve-git-dir x", "-p log", "--config-env=a=b status", "log --ext-diff", "show --textconv",
 		"diff --output=/var/lib/redactproxy/store.bin", "log --output=x", "commit -m x -S", "tag -s v1", "tag -v v1",
 		"commit -e", "add -p", "add -i", "add -e", "blame --contents x a.go", "config --global --list",
 		"config --file /etc/passwd --list", "config user.name mallory", "config --local core.pager sh",

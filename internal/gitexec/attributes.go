@@ -37,8 +37,9 @@ const noAttributes = "\n* !working-tree-encoding !ident !conflict-marker-size\n"
 
 // withoutFiles are the commands that neither read nor write files of the
 // workspace. They get no such directory: git doesn't know there that HEAD is on
-// a branch, and would rename that branch without HEAD, or fetch into it.
-var withoutFiles = []string{"branch", "fetch", "push", "clone", "version"}
+// a branch, and would rename that branch without HEAD, or fetch into it. And
+// rev-parse says where the common directory is.
+var withoutFiles = []string{"branch", "fetch", "push", "clone", "version", "rev-parse"}
 
 // commonDir makes the directory for the repository in root. done takes it away
 // again.

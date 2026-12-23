@@ -204,21 +204,14 @@ func TestKeyMadeInTheSandboxStays(t *testing.T) {
 	}
 }
 
-// Programs that look for .git themselves and stop without it, although the
-// git command works: husky 7 (chatwoot/chatwoot, excalidraw/excalidraw,
-// hagopj13/node-express-boilerplate), setuptools-scm and hatch-vcs
-// (Aider-AI/aider, holoviz/lumen, pyauth/pyotp, ultrajson/ultrajson),
-// graphile/starter, Grgit (lavalink-devs/Lavalink), libgit2 (orhun/git-cliff).
-func TestProgramsThatLookForGit(t *testing.T) {
+// Programs that read the .git themselves find no repository, although the git
+// command works: Grgit (lavalink-devs/Lavalink), libgit2 (orhun/git-cliff). For
+// them it would have to be made up, from files with their values hidden. What only
+// looks whether there is a .git is in gitdir_test.go.
+func TestProgramsThatReadGit(t *testing.T) {
 	r := newRig(t, true, map[string]string{"README.md": "hi\n"})
-	testkit.Check(t, testkit.Wrong, r.inSandbox(".git"), "the sandbox has no .git")
-	if fs, _ := os.ReadDir(filepath.Join(r.proj, ".git")); len(fs) > 0 {
-		for _, f := range fs {
-			if f.Name() == "config" || f.Name() == "objects" {
-				t.Errorf("the sandbox sees .git/%s", f.Name())
-			}
-		}
-	}
+	r.must(r.p.GitDir())
+	testkit.Check(t, testkit.Wrong, Repository(Has(os.Lstat, filepath.Join(r.proj, ".git"))), "the sandbox's .git is no repository")
 }
 
 // A line that sets a key, and doesn't say of what, had no type for the store:

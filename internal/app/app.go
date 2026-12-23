@@ -315,6 +315,14 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			}
 			gitSrv := gitexec.New(gc, eng)
 			defer gitSrv.Close()
+			// Before the sandbox starts, and only where git answers there: "go build"
+			// asks the repository that it finds for its commit, and stops if every
+			// command is refused, as with a submodule.
+			if gitSrv.Answers(ctx) {
+				if err := files.GitDir(); err != nil {
+					cfg.Log.Warn("the sandbox has no .git", "err", err)
+				}
+			}
 			git = &http.Server{Handler: gitSrv, ReadHeaderTimeout: 10 * time.Second}
 			go func() { errc <- git.Serve(ls.Git) }()
 			cfg.Log.Info("git endpoint listening", "addr", ls.Git.Addr().String())

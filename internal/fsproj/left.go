@@ -248,13 +248,14 @@ func (p *Projector) readLeft(set map[string]fileInfo) error {
 	return nil
 }
 
-// files are the files in the projection, except those that tools put there.
+// files are the files in the projection, except those that tools put there, and
+// what is in a .git.
 func (p *Projector) files() map[string]bool {
 	out := map[string]bool{}
 	fs.WalkDir(p.proj.FS(), ".", func(f string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
-		case d.IsDir() && p.skips(d.Name()):
+		case d.IsDir() && (gitName(d.Name()) || p.skips(d.Name())):
 			return fs.SkipDir
 		case d.Type().IsRegular():
 			out[f] = true

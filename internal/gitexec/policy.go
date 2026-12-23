@@ -1,6 +1,7 @@
-// Package gitexec runs git for the sandbox. The sandbox has no .git: a shim
-// sends each git command to the proxy, which runs the real git on the real
-// repository and returns the output redacted. The sandbox reads a projection
+// Package gitexec runs git for the sandbox. The sandbox's .git is empty: a shim
+// sends each git command that concerns the user's repository to the proxy
+// (route.go), which runs the real git on the real repository and returns the
+// output redacted. The sandbox reads a projection
 // of the working tree (internal/fsproj), so the server syncs it before and
 // after each command: git sees the sandbox's edits with their real values,
 // and what git writes into the working tree reaches the sandbox redacted.
@@ -108,7 +109,9 @@ var (
 			"-fd", "-df", "-nd", "-dn")}},
 		"rev-parse": {opts: []map[string]kind{set(flag, "--abbrev-ref", "--short", "--show-toplevel",
 			"--is-inside-work-tree", "--show-prefix", "--verify", "-q", "--quiet", "--show-cdup", "--symbolic-full-name",
-			"--symbolic", "--is-bare-repository", "--is-shallow-repository", "--show-object-format")}},
+			"--symbolic", "--is-bare-repository", "--is-shallow-repository", "--show-object-format",
+			// Where the .git is: the sandbox has an empty one there.
+			"--git-dir", "--absolute-git-dir", "--git-common-dir", "--git-path", "--path-format", "--is-inside-git-dir")}},
 		// Names and hashes of refs and commits: build scripts' version
 		// strings and counts, Claude Code's branch checks.
 		"describe": {opts: []map[string]kind{set(flag, "--tags", "--all", "--always", "--dirty", "--long", "--abbrev",
@@ -232,12 +235,34 @@ func configRead(opts, rest []string) error {
 	return fmt.Errorf("only --list, or one name to read")
 }
 
+// setsHooksPath reports whether the arguments of "git config" change
+// core.hooksPath for the repository. That is how the installers of hooks begin
+// (husky, lefthook), and what many a package.json has under "prepare".
+func setsHooksPath(args []string) bool {
+	var rest []string
+	change := false
+	for i, a := range args {
+		switch {
+		case slices.Contains([]string{"--add", "--replace-all", "--unset", "--unset-all"}, a), i == 0 && (a == "set" || a == "unset"):
+			change = true
+		case strings.HasPrefix(a, "-") && a != "--local":
+			return false
+		case a != "--local":
+			rest = append(rest, a)
+		}
+	}
+	return len(rest) > 0 && strings.EqualFold(rest[0], "core.hooksPath") && (change || len(rest) == 2)
+}
+
 // Request is a git command the policy allows.
 type Request struct {
-	Dir   string   // from "-C": absolute, or relative to the caller's directory; "" for none
-	Args  []string // the subcommand and its arguments
-	Opts  []string // its options, without their values
-	Paths []string // its other arguments: revisions and paths
+	// Dropped, if set, says why the command isn't run although nothing is wrong
+	// with it: the caller goes on without what it would have done.
+	Dropped string
+	Dir     string   // from "-C": absolute, or relative to the caller's directory; "" for none
+	Args    []string // the subcommand and its arguments
+	Opts    []string // its options, without their values
+	Paths   []string // its other arguments: revisions and paths
 }
 
 // Check applies the policy to a git command line (without "git"). Errors
@@ -281,6 +306,12 @@ sub:
 		return req, fmt.Errorf("no git command given")
 	}
 	name := argv[i]
+	if name == "config" && setsHooksPath(argv[i+1:]) {
+		// To refuse it would stop an "npm install", and to do it would have the
+		// user's git run what the sandbox writes.
+		return Request{Dropped: "core.hooksPath is not changed: hooks don't run for the git of this sandbox, " +
+			"and the setting is the user's repository's"}, nil
+	}
 	c, ok := commands[name]
 	if !ok {
 		return req, fmt.Errorf("git %s is not available in this sandbox: this directory is a git repository "+

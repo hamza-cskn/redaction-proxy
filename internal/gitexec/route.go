@@ -69,15 +69,18 @@ func route(args []string, dir, tree string, env func(string) string) (call Call,
 	}
 
 	// The repository, as git finds it: the one that is named, or the next one up
-	// from where git is. One in the workspace that can be seen here is the
-	// sandbox's: it sees no .git of the user's, nor of a clone the proxy made.
+	// from where git is. The workspace's .git stands for the user's, which the
+	// sandbox doesn't have, whatever it has written there. Any other that can be
+	// seen here is the sandbox's: it sees no .git of a clone that the proxy made.
 	users, top := inside(g.at), root // top is of the work tree
 	switch named := follow(g.at, g.gitDir); {
 	case g.line[0] == "clone": // it makes its own
 	case g.gitDir == "":
-		for d := g.at; users && d != root; d = filepath.Dir(d) {
+		for d := g.at; users && d != root && d != root+"/.git"; d = filepath.Dir(d) {
 			users = !repository(d) && !repository(d+"/.git")
 		}
+	case named == root+"/.git":
+		users, top = true, g.at // where nobody names a work tree, git takes the folder it is in
 	case !inside(named) || repository(named):
 		users = false
 	case g.byOption || named != g.at+"/.git": // a hook has GIT_DIR=.git, and can go to another folder

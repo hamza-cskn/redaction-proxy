@@ -33,10 +33,10 @@ func TestCommandsOfProjects(t *testing.T) {
 		// pdm-backend, for the version: pdm-project/pdm.
 		broken("-c core.abbrev=auto describe --dirty --tags --long --match *.*", "accidental: how many digits a hash has"),
 		// pre-commit, before each of its commands: Aider-AI/aider, dani-garcia/vaultwarden, django/djangoproject.com and more.
-		broken("rev-parse --is-inside-git-dir", "accidental: yes or no"),
-		broken("rev-parse --git-path hooks", "debatable: a path the agent can't read"),
+		works("rev-parse --is-inside-git-dir"),
+		works("rev-parse --git-path hooks"),
 		// lefthook install: authelia/authelia.
-		broken("rev-parse --path-format=absolute --show-toplevel --git-path hooks --git-path info --git-dir", "debatable: same"),
+		works("rev-parse --path-format=absolute --show-toplevel --git-path hooks --git-path info --git-dir"),
 	})
 }
 

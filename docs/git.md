@@ -1,9 +1,9 @@
 # Git in the sandbox
 
-The sandbox has no `.git`: the real one is never projected. `git` there is a
-shim: what concerns the user's repository goes to the proxy, which runs the real
-git on the real repository and returns the output redacted. For all else the
-sandbox image's own git runs ([Two gits](#two-gits)).
+The sandbox's `.git` is an empty folder: the real one is never projected. `git`
+there is a shim: what concerns the user's repository goes to the proxy, which
+runs the real git on the real repository and returns the output redacted. For
+all else the sandbox image's own git runs ([Two gits](#two-gits)).
 
 The sandbox reads a projection of the working tree, so the proxy brings the
 two in step before and after each command:
@@ -26,6 +26,32 @@ commit made in the sandbox is an ordinary commit on the host, by the host's
 
 The launcher turns this on when the workspace's `.git` is a directory. The
 code is in `internal/gitexec`; the allowlist is `policy.go`.
+
+## The empty `.git`
+
+Many programs look whether there is a `.git` before they ask git anything, and stop
+without one (husky, setuptools-scm), or want to put hooks there (yorkie, lefthook).
+So `/workspace/.git` is there and has nothing in it: no history, no setting, no
+name of a branch.
+
+- **A command that points at it is about your repository**:
+  `git --git-dir /workspace/.git describe --tags` gives your tag, and
+  `git rev-parse --git-dir` answers `/workspace/.git`.
+- **What the sandbox writes in it stays there.** Nothing of a `.git`, hooks and
+  settings included, gets to your disk, by any name that a disk takes for it. The
+  proxy never runs git on it. It is empty again at the next start.
+- **`git config core.hooksPath` is dropped with a warning.** Installers of hooks
+  begin with it, and an error would stop an `npm install`. Your setting stays as it
+  is: it would have your git run files that the sandbox writes.
+- **Some projects have none**: a folder that is no repository, of course; one where
+  git answers nothing (a submodule, a filter or an include, below), since `go build`
+  asks the repository that it finds and stops at the refusal; and one with a
+  `pom.xml`, since the Maven plugin for the commit's id goes on without a `.git` but
+  not with an empty one.
+
+A program that reads the `.git` itself can take it for a broken repository, where it
+would go on without one (Nerdbank.GitVersioning). `rmdir /workspace/.git` in the
+sandbox helps, and the git command goes on as before.
 
 ## Two gits
 
@@ -174,7 +200,7 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
 ## Known limits
 
 - **Tools that read `.git` themselves break.** Anything built on libgit2 or
-  its own git implementation finds no repository: cargo (git dependencies,
+  its own git implementation finds no repository in the empty one: cargo (git dependencies,
   `cargo package`), go-git and JGit based tools, IDE git integrations,
   build scripts that read `.git/HEAD`. Only programs that call the `git`
   command work.
@@ -226,8 +252,8 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   Whether a commit comes or none is the answer already, whatever is hidden in
   it. `grep` in the sandbox searches the files, with their markers.
 - **No repository or configuration overrides** for the user's repository.
-  `--git-dir`, `--work-tree`, and every option that names a file or a program are
-  refused. So is `-c`,
+  `--git-dir` and `--work-tree` may name `/workspace` and its `.git`; every other
+  option that names a file or a program is refused. So is `-c`,
   except for the hardening settings Claude Code puts before each call
   (`hook.*`, `core.hooksPath`, `core.fsmonitor` and a few more): those are
   accepted and dropped, because the proxy sets its own. No setting of the

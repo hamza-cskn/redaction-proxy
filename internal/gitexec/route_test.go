@@ -121,9 +121,9 @@ func (g *twoGits) library() string {
 }
 
 // Which git runs a command. $WS is the workspace. In the sandbox it has a
-// repository that its own git made (node_modules/dep). $OUT has a clone, a bare
-// repository, and "in", a link to $WS/src. The projects are from the 226 public
-// ones of projects_test.go.
+// repository that its own git made (node_modules/dep), and has made one of its .git
+// too. $OUT has a clone, a bare repository, and "in", a link to $WS/src. The
+// projects are from the 226 public ones of projects_test.go.
 func TestWhoseGit(t *testing.T) {
 	const lib = "https://github.com/acme/lib.git"
 	const own = "own"
@@ -132,7 +132,7 @@ func TestWhoseGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws, out := filepath.Join(top, "workspace"), filepath.Join(top, "tmp")
-	for _, repo := range []string{ws + "/node_modules/dep/.git", out + "/clone/.git", out + "/lib.git"} {
+	for _, repo := range []string{ws + "/.git", ws + "/node_modules/dep/.git", out + "/clone/.git", out + "/lib.git"} {
 		for _, d := range []string{"objects", "refs"} {
 			os.MkdirAll(filepath.Join(repo, d), 0o755)
 		}
@@ -224,6 +224,14 @@ func TestWhoseGit(t *testing.T) {
 		{dir: "$OUT/in", line: "status", want: "$WS/src $ status"},
 		{dir: "$WS", line: "status", env: "GIT_WORK_TREE=$WS"},
 		{dir: "$WS/src", line: "status", env: "GIT_DIR=.git"},
+		{dir: "$WS/.git", line: "log"},
+		// By its .git: setuptools-scm (ultrajson/ultrajson, Aider-AI/aider), pbr.
+		{dir: "$WS", line: "--git-dir $WS/.git describe --tags --long", want: "$WS $ describe --tags --long"},
+		{dir: "$WS", line: "--git-dir=.git log -1", want: "$WS $ log -1"},
+		{dir: "$OUT", line: "--git-dir $WS/.git describe --tags", want: "$WS $ describe --tags"},
+		{dir: "$WS", line: "status", env: "GIT_DIR=$WS/.git"},
+		{dir: "$WS/src", line: "--git-dir=$WS/.git --work-tree=$WS status", want: "$WS/src $ status"},
+		{dir: "$OUT", line: "--git-dir=$WS/.git --work-tree=$WS add -A", want: "$WS $ add -A"},
 		{dir: "$WS", line: "config user.name"},
 		{dir: "$WS", line: "config user.name --global"},
 		{dir: "$WS", line: "remote -v"},
@@ -259,6 +267,9 @@ func TestWhoseGit(t *testing.T) {
 		// The files of another folder, for the user's repository.
 		{dir: "$WS", line: "checkout -f main", env: "GIT_WORK_TREE=$OUT/release", want: "$WS $ --work-tree=$OUT/release checkout -f main"},
 		{dir: "$WS", line: "--work-tree $OUT/release log", want: "$WS $ log"},
+		{dir: "$WS", line: "--git-dir=$WS/.git --work-tree=$OUT/release checkout -f", want: "$WS $ --work-tree=$OUT/release checkout -f"},
+		{dir: "$OUT", line: "--git-dir=$WS/.git checkout -f", want: "$OUT $ --work-tree=$OUT checkout -f"},
+		{dir: "$WS/src", line: "--git-dir=$WS/.git status", want: "$WS/src $ --work-tree=$WS/src status"},
 	} {
 		t.Run(strings.TrimSpace(c.env+" git "+c.line)+" in "+c.dir, func(t *testing.T) {
 			env := map[string]string{}

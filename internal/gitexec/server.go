@@ -137,6 +137,9 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	req, err := Check(c.Args)
 	if err != nil {
 		return refuse(err)
+	} else if req.Dropped != "" {
+		s.cfg.Log.Info("git dropped", "command", first(c.Args))
+		return Reply{Stderr: "warning: " + req.Dropped + "\n"}
 	}
 	sub := req.Args[0]
 	far := slices.Contains(remoteCommands, sub)
@@ -269,6 +272,15 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	}
 	o := s.outputOf(ctx, dir, req)
 	cmd := s.command(ctx, dir, o.args)
+	// The proxy's git looks for hooks in a place where none are. A tool that asks
+	// for theirs gets the one that the sandbox has, not a folder of the user's that
+	// hooks run from; and the setting is told as the user has it.
+	at := slices.Index(cmd.Args, sub)
+	if slices.Contains(req.Opts, "--git-path") {
+		cmd.Args = slices.Insert(cmd.Args, at, "-c", "core.hooksPath="+filepath.Join(s.repoOf(dir), ".git", "hooks"))
+	} else if sub == "config" && len(req.Paths) == 1 && strings.EqualFold(req.Paths[0], "core.hooksPath") {
+		cmd.Args = slices.Insert(cmd.Args, at+1, "--local")
+	}
 	if sub == "clone" {
 		cmd = s.gitCmd(ctx, dir, false, slices.Concat([]string{"clone", "--template=", "--no-recurse-submodules"}, req.Args[1:]))
 	}
@@ -368,6 +380,20 @@ func (s *Server) reply(req Request, o output, se *session, stdout, stderr []byte
 	return reply
 }
 
+// Answers reports whether git answers for the workspace's repository, or refuses
+// all but a few commands for what the repository holds.
+func (s *Server) Answers(ctx context.Context) bool {
+	dir, err := s.dir(s.cfg.Sandbox, "")
+	if err != nil || s.cfg.Barred != nil && s.cfg.Barred() != nil {
+		return false
+	}
+	if why, _, err := s.agentConfig(ctx, dir); err != nil || why != "" {
+		return false
+	}
+	path, err := s.submodule(ctx, dir)
+	return err == nil && path == ""
+}
+
 // submodule returns the path of a submodule entry in the index, "" if it
 // has none. With one, add and commit run git inside that directory, under
 // the configuration found there: programs of the agent's choosing, and no
@@ -410,8 +436,8 @@ func (s *Server) told(err error) string {
 	return res.Text
 }
 
-// sandboxPaths gives the lines that name the working tree ("rev-parse
-// --show-toplevel") the path the sandbox knows it by.
+// sandboxPaths gives the lines that name the working tree or its .git ("rev-parse
+// --show-toplevel", "--git-dir") the path the sandbox knows it by.
 func (s *Server) sandboxPaths(out string) string {
 	lines := strings.Split(out, "\n")
 	for i, l := range lines {

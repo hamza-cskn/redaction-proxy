@@ -62,8 +62,9 @@ const (
 
 // sandboxEntrypoint starts the agent's server in the projection: its last
 // line is the agent's (agent.start). The sandbox
-// has no repository: the real one is never projected (brief §5.3), and git
-// in the workspace is a shim that asks the proxy (internal/gitexec).
+// has no repository: the real one is never projected (brief §5.3), its .git
+// is empty, and git in the workspace is a shim that asks the proxy
+// (internal/gitexec).
 var sandboxEntrypoint = `#!/bin/sh
 set -e
 # What the sandbox makes is the user's alone to write.

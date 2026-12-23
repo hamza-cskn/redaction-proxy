@@ -67,7 +67,7 @@ type Project struct {
 	// read on the real side: the proxy streams their watches event by
 	// event. The sandbox can't add one.
 	KubeAPIHosts []string
-	// Git: the workspace is a repository. The sandbox has no .git; its git
+	// Git: the workspace is a repository. The sandbox's .git is empty; its git
 	// commands run in the proxy on the real one (internal/gitexec), and
 	// commit as GitUserName.
 	Git                       bool
