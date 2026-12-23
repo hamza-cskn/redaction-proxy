@@ -22,7 +22,7 @@ type took struct {
 }
 
 // updated starts anew, as after an update: with the store of a program from
-// before a store said its rules (1a13531), which took these values for secrets.
+// before a store said its rules (dataloss-2), which took these values for secrets.
 func (r *rig) updated(values ...took) {
 	r.t.Helper()
 	r.updatedFrom("", values...)
