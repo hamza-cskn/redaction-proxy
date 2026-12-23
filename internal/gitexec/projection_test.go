@@ -121,7 +121,10 @@ func (p *projected) relaunch() *projected {
 // host runs the user's own git on the real repository.
 func (p *projected) host(args ...string) string {
 	p.t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=Host", "-c", "user.email=host@example.com"}, args...)...)
+	// Without what a commit starts in the background: its lock comes and goes
+	// in .git/objects while the test looks.
+	cmd := exec.Command("git", append([]string{"-c", "user.name=Host", "-c", "user.email=host@example.com",
+		"-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
 	cmd.Dir = p.real
 	out, err := cmd.CombinedOutput()
 	if err != nil {
