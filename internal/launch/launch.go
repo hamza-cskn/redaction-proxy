@@ -1256,6 +1256,8 @@ const DefaultPolicy = `{
     "static.crates.io",
     "rubygems.org",
     "index.rubygems.org",
+    "repo.hex.pm",
+    "builds.hex.pm",
     "repo.maven.apache.org",
     "repo1.maven.org",
     "plugins.gradle.org",

@@ -89,7 +89,7 @@ var publicRegistries = mustPatterns(
 	"registry-1.docker.io", "production.cloudflare.docker.com", "auth.docker.io",
 	"deb.debian.org", "security.debian.org", "archive.ubuntu.com", "security.ubuntu.com",
 	"ports.ubuntu.com", "dl-cdn.alpinelinux.org", "packages.microsoft.com", "nuget.org", "api.nuget.org",
-	"repo.anaconda.com", "conda.anaconda.org", "pkg.go.dev", "hex.pm", "repo.hex.pm", "packagist.org", "repo.packagist.org",
+	"repo.anaconda.com", "conda.anaconda.org", "pkg.go.dev", "hex.pm", "repo.hex.pm", "builds.hex.pm", "packagist.org", "repo.packagist.org",
 	"binaries.prisma.sh", // Prisma's engines, which its npm package fetches on install and generate
 	"nodejs.org",         // Node and its headers, which Maven and Gradle builds and node-gyp fetch
 )
