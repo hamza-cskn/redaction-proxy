@@ -21,10 +21,13 @@ import (
 	"strings"
 	"testing"
 
+	"redactproxy/internal/ca"
 	"redactproxy/internal/firewall"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netproxy"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 func write(t *testing.T, dir, name, content string) string {
@@ -348,6 +351,76 @@ func TestParseUpstreamCA(t *testing.T) {
 	}
 }
 
+// The model is asked through the network's proxy, over HTTP/2, and the CA of
+// that network counts for it as for every host. The CA of one of the user's
+// own hosts or clusters counts for those hosts, never for the model.
+func TestParseNetworkProxy(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, r.Proto) }))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	login := "me:" + testkit.Entropy(12, 6)
+	np := testkit.StartNetProxy(t, map[string]string{"example.com": srv.Listener.Addr().String()}, login)
+	settings := func(url string) string {
+		b, _ := json.Marshal(netproxy.Settings{URL: url})
+		return write(t, dir, "proxy.json", string(b))
+	}
+	through := strings.Replace(np.URL, "http://", "http://"+login+"@", 1)
+	netCA := write(t, dir, "ca.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+	other, err := ca.LoadOrCreate(filepath.Join(dir, "other.bin"), bytes.Repeat([]byte{5}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"-store-key-file", write(t, dir, "store.key", strings.Repeat("ab", 32)), "-gateway-listen", "127.0.0.1:0",
+		"-policy-file", write(t, dir, "policy.json", `{"allow":["example.com"]}`)}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, c := range []struct {
+		name    string
+		flags   []string
+		ok      bool
+		gateway bool // the CA counts for the sandbox's hosts
+	}{
+		{"the network's CA", []string{"-network-proxy-file", settings(through), "-network-ca-file", netCA}, true, true},
+		{"a host's CA", []string{"-network-proxy-file", settings(through), "-upstream-ca-file", netCA}, false, true},
+		{"both", []string{"-network-proxy-file", settings(through), "-network-ca-file", netCA, "-upstream-ca-file", write(t, dir, "other.pem", string(other.CertPEM()))}, true, true},
+	} {
+		cfg, _, err := parse(quiet, append(slices.Clone(base), c.flags...))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		asked := len(np.Asked())
+		resp, err := cfg.Client.Get("https://example.com/v1/messages")
+		if (err == nil) != c.ok {
+			t.Errorf("%s: asking the model: %v", c.name, err)
+		}
+		if err == nil {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if string(b) != "HTTP/2.0" {
+				t.Errorf("%s: spoke %s", c.name, b)
+			}
+		}
+		if got := np.Asked()[asked:]; len(got) != 1 || got[0] != "example.com:443" {
+			t.Errorf("%s: the proxy was asked for %q", c.name, got)
+		}
+		if _, err := srv.Certificate().Verify(x509.VerifyOptions{Roots: cfg.UpstreamRoots}); (err == nil) != c.gateway {
+			t.Errorf("%s: for the sandbox's hosts: %v", c.name, err)
+		}
+		if cfg.NetworkProxy == nil {
+			t.Errorf("%s: the gateway has no network proxy", c.name)
+		}
+	}
+	for name, file := range map[string]string{"not JSON": write(t, dir, "bad.json", through), "another kind of proxy": settings("socks5://" + login + "@proxy.example:1080")} {
+		if _, _, err := parse(quiet, append(slices.Clone(base), "-network-proxy-file", file)); err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if strings.Contains(err.Error(), login) {
+			t.Errorf("%s: the error shows the password: %v", name, err)
+		}
+	}
+}
+
 func TestHealthCommand(t *testing.T) {
 	dir := t.TempDir()
 	ready := filepath.Join(dir, "ready")
@@ -549,6 +622,31 @@ func TestParseDir(t *testing.T) {
 	for _, bad := range []string{"/real-1=/projection-1", "/real-1=/projection-1=lib", "/real-1=/projection-1=/", "=/projection-1=/mnt/a", "/real-1=/projection-1=/mnt/../a"} {
 		if _, _, err := parse(quiet, []string{"-store-key-file", key, "-dir", bad}); err == nil {
 			t.Errorf("-dir %s: accepted", bad)
+		}
+	}
+}
+
+// The doctor's look out of a container goes the proxy's way: through the
+// network's proxy, trusting the network's CA.
+func TestReachBehindAProxy(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	login := "me:" + testkit.Entropy(12, 7)
+	np := testkit.StartNetProxy(t, map[string]string{"example.com": srv.Listener.Addr().String()}, login)
+	dir := t.TempDir()
+	proxy := write(t, dir, "proxy.json", `{"https_proxy":"`+strings.Replace(np.URL, "http://", "http://"+login+"@", 1)+`"}`)
+	netCA := write(t, dir, "ca.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+	for _, c := range []struct {
+		args []string
+		want string // in the error; "": none
+	}{
+		{[]string{"-network-proxy-file", proxy, "-network-ca-file", netCA, "example.com:443"}, ""},
+		{[]string{"-network-proxy-file", proxy, "example.com:443"}, "can't reach example.com: its certificate isn't trusted"},
+		{[]string{"-network-proxy-file", proxy, "-network-ca-file", netCA, "forbidden.example.com:443"}, "can't reach forbidden.example.com: the network's proxy (HTTPS_PROXY) refused it: 403 Forbidden"},
+	} {
+		err := reachCmd(c.args)
+		if (err == nil) != (c.want == "") || err != nil && (!strings.HasPrefix(err.Error(), c.want) || strings.Contains(err.Error(), login)) {
+			t.Errorf("%q: %v, want %q", c.args, err, c.want)
 		}
 	}
 }

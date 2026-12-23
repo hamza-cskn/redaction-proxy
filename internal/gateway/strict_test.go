@@ -24,8 +24,13 @@ func TestNeverDialed(t *testing.T) {
 }
 
 func TestNeverExtra(t *testing.T) {
-	g := New(Config{Strict: true, Never: []netip.Addr{v4(172, 20, 0, 1)}})
+	own := []netip.Addr{v4(172, 20, 0, 1)}
+	g := New(Config{Strict: true, Never: func() []netip.Addr { return own }})
 	if !g.never(v4(172, 20, 0, 1)) || g.never(v4(172, 20, 0, 9)) {
 		t.Fatal("the extra never-dial list is wrong")
+	}
+	own = append(own, v4(172, 20, 0, 9)) // a network that joins later
+	if !g.never(v4(172, 20, 0, 9)) {
+		t.Fatal("an address the proxy got after its start may be dialed")
 	}
 }

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,8 +14,8 @@ import (
 )
 
 // doctorCmd checks what a launch of the project needs, as launch does
-// before it starts, and says for each problem what fixes it. It changes
-// nothing and asks nothing.
+// before it starts, and tries what only trying tells. It says for each
+// problem what fixes it, leaves nothing changed and asks nothing.
 func doctorCmd(args []string, out io.Writer, run launch.Runner) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -33,10 +35,16 @@ func doctorCmd(args []string, out io.Writer, run launch.Runner) error {
 	}
 	cfg := launch.Config{Workspace: *ws, StateDir: *state}
 	home, _ := os.UserHomeDir()
-	cs := append([]launch.Check{launch.FolderCheck(cfg, home)},
-		launch.Preflight(context.Background(), cfg, launch.Deps{Run: run, Getenv: os.Getenv})...)
+	d := deps(run, out)
+	if terminal(os.Stdin) { // a launch would ask; this doesn't
+		d.Secret = func(context.Context, string) (string, error) { return "", nil }
+	}
+	cs := append([]launch.Check{launch.FolderCheck(cfg, home)}, launch.Preflight(context.Background(), cfg, d, true)...)
 	if problems, _ := printChecks(out, cs, true); problems > 0 {
-		return fmt.Errorf("%d problem(s) to fix", problems)
+		if problems == 1 {
+			return errors.New("one thing to fix")
+		}
+		return fmt.Errorf("%d things to fix", problems)
 	}
 	return nil
 }
@@ -48,7 +56,7 @@ func printChecks(w io.Writer, cs []launch.Check, all bool) (problems, fatal int)
 	for _, c := range cs {
 		if c.Problem == "" {
 			if all {
-				fmt.Fprintf(w, "%-10s ok\n", c.Name)
+				fmt.Fprintf(w, "%-10s %s\n", c.Name, cmp.Or(c.Note, "ok"))
 			}
 			continue
 		}

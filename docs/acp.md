@@ -20,12 +20,13 @@ proxy ── ACP face ─────▶ sandbox: bridge ──stdio──▶ cl
 ## Running it
 
 ```
-make images image-claude         # once: the proxy, OpenCode's base, and Claude Code's on top of it
 export CLAUDE_CODE_OAUTH_TOKEN=… # a Claude subscription token (claude setup-token), or ANTHROPIC_API_KEY
 cd your-project && redactproxy launch -agent claude
 ```
 
-Without one of the two variables the launcher says so and starts nothing.
+The first start makes the images, OpenCode's and Claude Code's on top of it:
+some minutes, about 5.5 GB together. Without one of the two variables the
+launcher asks for a key, as it does for OpenCode.
 The sandbox gets the key's marker and the vendor face's address
 (`ANTHROPIC_BASE_URL`), and Claude Code runs with its updates, telemetry and
 error reports off. The agent is remembered for the project like the other

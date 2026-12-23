@@ -109,6 +109,9 @@ type Projector struct {
 	// byGit is what git did for the sandbox, until a pass has taken it over
 	// (WhileGit).
 	byGit *gitsWork
+	// kept are the directories of the projection that outlived the last
+	// launch, until the sandbox starts (keptDirs).
+	kept []string
 	// own are the proxy's own directories in the workspace (workspaceSet).
 	own []string
 	// folds says of the repositories asked so far whether case tells names apart
@@ -217,13 +220,14 @@ func identifier(t marker.Type) bool {
 	return t == marker.IP || t == marker.Hostname || t == marker.Email
 }
 
-// Initial empties the projection and projects the workspace.
+// Initial empties the projection and projects the workspace. What the sandbox
+// installed there stays (keptDirs).
 func (p *Projector) Initial(ctx context.Context) error {
-	if err := clear(p.proj); err != nil {
-		return err
-	}
 	set, err := p.workspaceSet(ctx)
 	if err != nil {
+		return err
+	}
+	if err := p.empty(set); err != nil {
 		return err
 	}
 	if _, err := p.findLists(set); err != nil {
@@ -1702,25 +1706,6 @@ func (p *Projector) notice(kind, real string, set ...func(*alarm.Event)) {
 func mustRead(r *os.Root, f string) []byte {
 	b, _ := r.ReadFile(f)
 	return b
-}
-
-// clear empties a tree.
-func clear(r *os.Root) error {
-	f, err := r.Open(".")
-	if err != nil {
-		return err
-	}
-	names, err := f.Readdirnames(-1)
-	f.Close()
-	if err != nil {
-		return err
-	}
-	for _, n := range names {
-		if err := r.RemoveAll(n); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func sortedKeys[V any](m map[string]V) []string {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/acplink"
@@ -31,14 +32,15 @@ type agent struct {
 	keys []string
 	// env is the agent's own environment in the sandbox.
 	env func(p Project) map[string]string
-	// ready is what the launcher prints once the sandbox runs: how the
-	// user gets to the agent.
+	// ready is what the launcher prints once the sandbox runs: how an
+	// editor gets to the agent. OpenCode's TUI is the caller's to open
+	// (Running.TUI).
 	ready func(workspace, stateDir string, port int) string
 }
 
 var agents = map[string]agent{
 	"opencode": {
-		name: "OpenCode", base: "redactproxy-opencode-base:2.2.7",
+		name: "OpenCode", base: opencodeBase,
 		start: fmt.Sprintf("exec opencode serve --hostname 0.0.0.0 --port %d", sandboxPort),
 		env: func(p Project) map[string]string {
 			return map[string]string{
@@ -52,19 +54,12 @@ var agents = map[string]agent{
 				"OPENCODE_DISABLE_PROJECT_CONFIG": "1",
 			}
 		},
-		ready: func(workspace, stateDir string, _ int) string {
-			tui := "redactproxy tui"
-			if def, err := StateDir(workspace); err != nil || def != stateDir {
-				tui += " -state-dir " + stateDir
-			}
-			return fmt.Sprintf("Open the TUI in another terminal, in %s:\n  %s", workspace, tui)
-		},
 	},
 	// Claude Code, through the adapter that speaks ACP for it. It takes
 	// its key and the model's address from its environment: the key's
 	// marker and the vendor face.
 	"claude": {
-		name: "Claude Code", base: "redactproxy-claude-base:0.115.1", acp: true,
+		name: "Claude Code", base: claudeBase, acp: true,
 		start: fmt.Sprintf("exec redactproxy-selftest acp-bridge -listen 0.0.0.0:%d -- claude-agent-acp", sandboxPort),
 		keys:  []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"},
 		env: func(p Project) map[string]string {
@@ -75,10 +70,7 @@ var agents = map[string]agent{
 			return env
 		},
 		ready: func(workspace, stateDir string, port int) string {
-			args := []string{"acp", "-workspace", workspace}
-			if def, err := StateDir(workspace); err != nil || def != stateDir {
-				args = append(args, "-state-dir", stateDir)
-			}
+			args := append([]string{"acp"}, Target(workspace, stateDir)...)
 			exe, err := os.Executable()
 			if err != nil {
 				exe = "redactproxy"
@@ -98,6 +90,26 @@ the editor does not show them. Claude Code starts in its own "auto" mode, in whi
 				command, quoted, workspace)
 		},
 	},
+}
+
+// Target are the flags that name a workspace's sandbox to another command,
+// from any folder.
+func Target(workspace, stateDir string) []string {
+	args := []string{"-workspace", workspace}
+	if def, err := StateDir(workspace); err != nil || def != stateDir {
+		args = append(args, "-state-dir", stateDir)
+	}
+	return args
+}
+
+// Window are the arguments of TUI for a window that opens by itself. Its
+// environment is not this one but that of a running tmux, or of the desktop,
+// so they say in any case where the state is.
+func (r *Running) Window() []string {
+	if slices.Contains(r.TUI, "-state-dir") {
+		return r.TUI
+	}
+	return append(slices.Clone(r.TUI), "-state-dir", r.stateDir)
 }
 
 // StartForEditor is the command that starts a sandbox an editor can
@@ -142,11 +154,13 @@ func ReadLink(workspace, stateDir string) (Link, error) {
 
 // UI is what "redactproxy tui" needs of a project's sandbox: the port of
 // its UI face, the TUI's password, and the sandbox's base image, whose
-// OpenCode the TUI must match.
+// OpenCode the TUI runs or must match.
 type UI struct {
 	Port     int
 	Password string
 	Base     string
+	Project  string
+	StateDir string
 }
 
 // ReadUI reads what the project's last launch kept for the TUI.
@@ -162,7 +176,7 @@ func ReadUI(workspace, stateDir string) (UI, error) {
 	}
 	b, err := os.ReadFile(filepath.Join(stateDir, uiPasswordFile))
 	if errors.Is(err, os.ErrNotExist) {
-		return UI{}, fmt.Errorf("no sandbox was started for %s; start it in another terminal, in this folder: redactproxy launch", workspace)
+		return UI{}, fmt.Errorf("no sandbox was started for %s; start it first, in another window, in that folder: redactproxy", workspace)
 	} else if err != nil {
 		return UI{}, err
 	}
@@ -170,7 +184,8 @@ func ReadUI(workspace, stateDir string) (UI, error) {
 	if err != nil {
 		return UI{}, err
 	}
-	return UI{Port: cmp.Or(s.HostPort, 7100), Password: strings.TrimSpace(string(b)), Base: cmp.Or(s.SandboxBase, agents["opencode"].base)}, nil
+	return UI{Port: cmp.Or(s.HostPort, 7100), Password: strings.TrimSpace(string(b)), Base: cmp.Or(s.SandboxBase, agents["opencode"].base),
+		Project: projectOf(workspace), StateDir: stateDir}, nil
 }
 
 // announces checks that the agent answers an editor: one initialize, the

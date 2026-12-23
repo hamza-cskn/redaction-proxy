@@ -118,7 +118,7 @@ RUN if command -v keytool >/dev/null 2>&1; then \
     && keytool -importcert -noprompt -keystore "$home/lib/security/cacerts" -storepass changeit -alias redactproxy -file %[3]s; fi
 ENV NODE_EXTRA_CA_CERTS=%[7]s SSL_CERT_FILE=%[7]s REQUESTS_CA_BUNDLE=%[7]s CURL_CA_BUNDLE=%[7]s GIT_SSL_CAINFO=%[7]s \
     PIP_CERT=%[7]s AWS_CA_BUNDLE=%[7]s DENO_CERT=%[7]s CARGO_HTTP_CAINFO=%[7]s \
-    CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=%[7]s UV_NATIVE_TLS=1 \
+    CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=%[7]s UV_SYSTEM_CERTS=1 \
     HOME=%[6]s
 ENV NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }%[10]s"
 USER %[4]d:%[5]d
@@ -170,7 +170,7 @@ func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage, start 
 		}
 	}
 	if out, err := run(ctx, nil, nil, "docker", "build", "-q", "-t", tag, dir); err != nil {
-		return fmt.Errorf("launch: building %s: %v: %s", tag, err, strings.TrimSpace(string(out)))
+		return &commandError{step: "building the sandbox's image", out: string(out), err: err}
 	}
 	return nil
 }

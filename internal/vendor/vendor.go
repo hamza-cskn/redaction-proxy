@@ -26,10 +26,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netproxy"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 )
 
@@ -127,6 +131,27 @@ type bound struct {
 type Handler struct {
 	cfg     Config
 	vendors map[string]*bound
+	mu      sync.Mutex
+	told    map[string]time.Time // what the console was told of a vendor, and when
+}
+
+// retell is how long the console isn't told the same again: the agent tries
+// a model that doesn't answer over and over.
+const retell = 10 * time.Minute
+
+// tell puts a line about a vendor's host on the console. The log has the
+// matter already.
+func (h *Handler) tell(host, kind, detail string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if t, ok := h.told[host+" "+kind]; ok && time.Since(t) < retell {
+		return
+	}
+	if h.told == nil {
+		h.told = map[string]time.Time{}
+	}
+	h.told[host+" "+kind] = time.Now()
+	h.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "vendor", Kind: kind, Dest: host, Detail: detail, ConsoleOnly: true})
 }
 
 // New registers each key and returns the face. Vendors without a key are
@@ -283,10 +308,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out.ContentLength = int64(len(body))
 	resp, err := h.cfg.Client.Do(out)
 	if err != nil {
-		h.refuse(w, http.StatusBadGateway, "upstream request failed", id)
+		reason := "upstream request failed"
+		why, hint := netproxy.Why(err)
+		if why == "" {
+			why = netutil.Why(err.Error())
+		}
+		if why != "" && r.Context().Err() == nil {
+			h.tell(out.URL.Host, "the model can't be reached: "+why, hint)
+			reason = "can't reach " + out.URL.Host + ": " + why
+		}
+		h.refuse(w, http.StatusBadGateway, reason, id)
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		h.tell(out.URL.Host, "the model's maker doesn't take your key (401)",
+			"is it whole, and still valid? With another one, start again; one that is kept in the keychain goes with: redactproxy key forget")
+	}
 	for k, vs := range resp.Header {
 		switch strings.ToLower(k) {
 		case "connection", "transfer-encoding", "keep-alive", "set-cookie":

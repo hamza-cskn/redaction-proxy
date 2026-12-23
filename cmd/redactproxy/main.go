@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/x509"
 	"encoding/hex"
@@ -23,6 +24,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -36,6 +38,7 @@ import (
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/gitexec"
 	"redactproxy/internal/launch"
+	"redactproxy/internal/netproxy"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/sshagent"
@@ -47,63 +50,94 @@ func main() {
 	if filepath.Base(os.Args[0]) == "git" { // the sandbox's git (gitexec.Shim)
 		os.Exit(gitexec.Shim(os.Args[1:], os.Stdout, os.Stderr))
 	}
-	if helpAsked(os.Args[1:]) {
+	os.Exit(start(os.Args[1:], runtime.GOOS))
+}
+
+// start runs the command line on the operating system goos, and returns the
+// exit status.
+func start(args []string, goos string) int {
+	switch {
+	case helpAsked(args):
 		fmt.Print(usage)
-		return
-	}
-	if len(os.Args) > 1 && (os.Args[1] == "-version" || os.Args[1] == "--version") {
-		os.Args[1] = "version"
-	}
-	if len(os.Args) == 1 { // the proxy itself never starts without flags
+		return 0
+	case len(args) > 0 && (args[0] == "-version" || args[0] == "--version"):
+		args = []string{"version"}
+	case len(args) == 0 && terminal(os.Stdin) && terminal(os.Stdout):
+		// The name alone, typed in a project: what everybody wants first.
+		args = []string{"launch"}
+	case len(args) == 0: // the proxy itself never starts without flags
 		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		return 2
+	}
+	if goos == "windows" && hostCommands[args[0]] {
+		fmt.Fprintln(os.Stderr, "redactproxy:", onWindows)
+		return 1
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	var unknown unknownCommand
-	if err := run(log, os.Args[1:]); errors.Is(err, flag.ErrHelp) {
-		return // a command's -h: parseFlags has printed its flags
-	} else if errors.As(err, &unknown) {
+	switch err := run(log, args); {
+	case err == nil, errors.Is(err, flag.ErrHelp): // a command's -h: parseFlags has printed its flags
+		return 0
+	case errors.As(err, &unknown):
 		fmt.Fprintf(os.Stderr, "redactproxy: %s\n\n%s", err, usage)
-		os.Exit(2)
-	} else if err != nil && os.Args[1] == "acp" {
+		return 2
+	case args[0] == "acp":
 		// An editor started this and shows its standard error: the reason
 		// in plain words.
 		fmt.Fprintln(os.Stderr, "redactproxy acp:", err)
-		os.Exit(1)
-	} else if err != nil && plainErrors[os.Args[1]] {
-		// A person typed it: the reason in plain words, not a log line.
-		fmt.Fprintln(os.Stderr, "redactproxy:", err)
-		os.Exit(1)
-	} else if err != nil {
+	case plainErrors[args[0]] || terminal(os.Stderr):
+		// A person typed it: the reason in plain words, not a log line, nor
+		// the name of the package it comes from.
+		fmt.Fprintln(os.Stderr, "redactproxy:", strings.TrimPrefix(err.Error(), "launch: "))
+		if slices.ContainsFunc(args, isHold) {
+			fmt.Fprint(os.Stderr, "\nPress Enter to close this window. ")
+			bufio.NewReader(os.Stdin).ReadString('\n')
+		}
+	default:
 		log.Error("redactproxy failed", "err", err)
-		os.Exit(1)
 	}
+	return 1
 }
 
-const usage = `redactproxy runs OpenCode in a sandbox that holds markers in place of your secrets.
+const usage = `redactproxy runs OpenCode in a sandbox that holds stand-ins in place of your secrets.
+
+How to start: open a terminal, go into your project's folder, type redactproxy:
+
+  cd my-project
+  redactproxy
+
+It needs Docker, and brings all the rest. "redactproxy doctor" says what is missing.
 
 usage: redactproxy <command> [flags]
 
-  launch      start the sandbox for the project in this directory, and stay as its console
-  tui         open OpenCode, in a second terminal, on the sandbox launch started here
+  launch      what the name alone does: start the sandbox for this folder, and stay as its console
+  tui         open OpenCode on the running sandbox, in another terminal window
+  stop        stop the sandbox of this folder, when its window is gone
+  reset       remove the sandbox of this folder, with its sessions and settings
+  key forget  take the model's key out of this computer's keychain, if you let it be kept there
+  doctor      check that this computer has what it needs, and say how to fix what's missing
   acp         what an editor starts as its agent: the link to the project's running sandbox (docs/acp.md)
-  reset       remove a project's sandbox, its volumes and its state
-  doctor      check that this machine has what launch needs, and say how to fix what's missing
   discover    list the secret values launch would find in a workspace, never the values
   approvals   list or decide the waiting approvals of a sandbox that is stopped
   audit       print what the proxy decided for the project in this directory (-verify checks the file)
   completion  print shell completion (bash, zsh)
   version     print this build's version
 
-"redactproxy <command> -h" lists a command's flags. First use: "make images build" in
-the redaction-proxy checkout, then "redactproxy launch" in your project, and
-"redactproxy tui" in a second terminal there. When something fails: "redactproxy doctor".
-README.md and docs/opencode.md have the rest.
+"redactproxy <command> -h" lists a command's flags.
 `
 
 // plainErrors are the commands a person types: their failure is printed
 // in plain words. The proxy and the commands of the containers log JSON.
-var plainErrors = map[string]bool{"launch": true, "discover": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true}
+var plainErrors = map[string]bool{"launch": true, "discover": true, "stop": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true, "key": true, "reach": true}
+
+// hostCommands are those that need the sandbox, or this machine's Docker.
+var hostCommands = map[string]bool{"launch": true, "tui": true, "acp": true, "stop": true, "reset": true, "doctor": true}
+
+// onWindows is what they say there. The proxy's launcher is Linux's: it
+// starts containers as the user, and keeps to the paths and modes of Linux.
+const onWindows = "on Windows redactproxy runs inside WSL2, the Linux that comes with Windows: type \"wsl --install\" in PowerShell and restart, " +
+	"install Docker Desktop and switch on its WSL integration (Settings > Resources), " +
+	"then open Ubuntu from the start menu, install redactproxy in that window, and start it there in your project's folder"
 
 // unknownCommand is a first word that is no command and no flag.
 type unknownCommand string
@@ -159,6 +193,9 @@ func run(log *slog.Logger, args []string) error {
 	if len(args) > 0 && args[0] == "acp-bridge" {
 		return acpBridgeCmd(args[1:])
 	}
+	if len(args) > 0 && args[0] == "stop" {
+		return stopCmd(args[1:])
+	}
 	if len(args) > 0 && args[0] == "reset" {
 		return resetCmd(args[1:])
 	}
@@ -176,6 +213,12 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "routes" {
 		return routesCmd(args[1:], dockerLookup, runCommand)
+	}
+	if len(args) > 0 && args[0] == "key" {
+		return keyCmd(args[1:], os.Stdout, launch.HostVault(runtime.GOOS, launch.Exec))
+	}
+	if len(args) > 0 && args[0] == "reach" { // doctor's, in a container
+		return reachCmd(args[1:])
 	}
 	if len(args) > 0 && args[0] == "tui" {
 		return tuiCmd(args[1:])
@@ -266,6 +309,8 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		debugVendor  = fs.Bool("debug-vendor", false, "log what the sandbox sends the vendor face: paths, header and body key names, the model, the credential's kind, and the start of a vendor's error answer, masked; no secret value (testing only)")
 		readyFile    = fs.String("ready-file", "", "file written once the proxy serves; the container's health check looks for it")
 		upstreamCA   = fs.String("upstream-ca-file", "", "PEM certificates trusted for allowlisted hosts besides the system roots (private CAs)")
+		networkProxy = fs.String("network-proxy-file", "", "the proxy the host's network has in front of the internet (JSON, internal/netproxy)")
+		networkCA    = fs.String("network-ca-file", "", "PEM certificates of the CAs of the host's network, trusted for every host besides the system roots")
 	)
 	hostListen := fs.String("host-listen", "", "address of the console and UI face, published on the host's loopback; empty disables it")
 	consoleFile := fs.String("console-token-file", "", "file holding the console's token (with -host-listen)")
@@ -399,6 +444,11 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			KnownHosts: *gitKnownHosts}
 	}
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	through, networkRoots, err := hostNetwork(*networkProxy, *networkCA, dialer.DialContext)
+	if err != nil {
+		return app.Config{}, addrs{}, err
+	}
+	cfg.NetworkProxy, cfg.UpstreamRoots = through, networkRoots
 	if *gwListen != "" {
 		if cfg.Policy, err = readPolicy(*policyFile); err != nil {
 			return app.Config{}, addrs{}, err
@@ -409,7 +459,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		}
 		cfg.Dial = dialer.DialContext
-		cfg.Never = ownAddrs(os.ReadFile)
+		cfg.Never = func() []netip.Addr { return ownAddrs(os.ReadFile) }
 		cfg.OrigDst = netutil.OriginalDst
 		cfg.CAPath, cfg.CACertOut = *caFile, *caCertOut
 		self, err := os.Executable()
@@ -418,20 +468,23 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		}
 		cfg.Unpack = unpackProcess(self).Each
 		if *upstreamCA != "" {
-			if cfg.UpstreamRoots, err = readRoots(*upstreamCA); err != nil {
+			if cfg.UpstreamRoots, err = readRoots("-upstream-ca-file", *upstreamCA, *networkCA); err != nil {
 				return app.Config{}, addrs{}, err
 			}
 		}
 	}
 	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, host: *hostListen, git: *gitListen, ready: *readyFile}
-	cfg.Client = &http.Client{Transport: &http.Transport{
+	tr := &http.Transport{
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
-		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Minute,
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
-	}}
+	}
+	// The model goes the way the sandbox's HTTPS goes, and trusts the
+	// network's CAs too, but not those of the user's own hosts and clusters.
+	tr.DialTLSContext = verifiedDial(cfg.NetworkProxy, networkRoots, dialer.DialContext, "h2", "http/1.1")
+	cfg.Client = &http.Client{Transport: tr}
 	return cfg, at, nil
 }
 
@@ -554,20 +607,79 @@ func defaultGateways(readFile func(string) ([]byte, error)) []netip.Addr {
 	return out
 }
 
-// readRoots returns the system roots plus the certificates in path.
-func readRoots(path string) (*x509.CertPool, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("-upstream-ca-file: %w", err)
-	}
+// readRoots returns the system roots plus the certificates in the files; an
+// empty name is no file. flag is the one the first comes from.
+func readRoots(flag string, files ...string) (*x509.CertPool, error) {
 	pool, err := x509.SystemCertPool()
 	if err != nil {
 		pool = x509.NewCertPool()
 	}
-	if !pool.AppendCertsFromPEM(b) {
-		return nil, errors.New("-upstream-ca-file holds no PEM certificate")
+	for _, f := range files {
+		if f == "" {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", flag, err)
+		}
+		if !pool.AppendCertsFromPEM(b) {
+			return nil, errors.New(flag + " holds no PEM certificate")
+		}
 	}
 	return pool, nil
+}
+
+// hostNetwork reads what the launcher found of the network this computer is
+// in: its proxy, nil for none, and what is trusted there, nil for the
+// system's own CAs.
+func hostNetwork(proxyFile, caFile string, dial netproxy.Dialer) (*netproxy.Proxy, *x509.CertPool, error) {
+	var roots *x509.CertPool
+	if caFile != "" {
+		var err error
+		if roots, err = readRoots("-network-ca-file", caFile); err != nil {
+			return nil, nil, err
+		}
+	}
+	if proxyFile == "" {
+		return nil, roots, nil
+	}
+	b, err := os.ReadFile(proxyFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("-network-proxy-file: %w", err)
+	}
+	var s netproxy.Settings
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, nil, errors.New("-network-proxy-file is malformed") // it may hold a password
+	}
+	p, err := netproxy.New(s, dial, roots)
+	return p, roots, err
+}
+
+// verifiedDial opens TLS connections in that network.
+func verifiedDial(p *netproxy.Proxy, roots *x509.CertPool, dial netproxy.Dialer, protos ...string) netproxy.Dialer {
+	if p != nil {
+		dial = p.DialContext
+	}
+	return netutil.DialTLS(dial, roots, 15*time.Second, protos...)
+}
+
+// reachCmd looks out of a container, the way the proxy in one goes.
+func reachCmd(args []string) error {
+	fs := flag.NewFlagSet("reach", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	proxyFile, caFile := fs.String("network-proxy-file", "", ""), fs.String("network-ca-file", "", "")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	dial := (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	p, roots, err := hostNetwork(*proxyFile, *caFile, dial)
+	if err != nil {
+		return err
+	}
+	if why := launch.Reach(context.Background(), fs.Args(), verifiedDial(p, roots, dial)); why != "" {
+		return errors.New(why)
+	}
+	return nil
 }
 
 // runCommand runs a tool with stdin (the firewall's iptables and ip commands).

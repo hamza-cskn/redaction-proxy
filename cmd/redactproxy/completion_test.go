@@ -165,11 +165,11 @@ func TestCompletionBash(t *testing.T) {
 		words []string
 		want  []string
 	}{
-		{[]string{"redactproxy", ""}, []string{"acp", "acp-bridge", "approvals", "audit", "completion", "discover", "doctor", "firewall", "health", "launch", "reset", "routes", "selftest", "tui", "unpack", "version"}},
+		{[]string{"redactproxy", ""}, []string{"acp", "acp-bridge", "approvals", "audit", "completion", "discover", "doctor", "firewall", "health", "key", "launch", "reach", "reset", "routes", "selftest", "stop", "tui", "unpack", "version"}},
 		{[]string{"redactproxy", "la"}, []string{"launch"}},
 		{[]string{"redactproxy", "launch", "-pol"}, []string{"-policy-file"}},
 		{[]string{"redactproxy", "launch", "-ssh"}, []string{"-ssh-key", "-ssh-known-hosts"}},
-		{[]string{"redactproxy", "reset", "-"}, []string{"-state-dir", "-workspace"}},
+		{[]string{"redactproxy", "reset", "-"}, []string{"-state-dir", "-workspace", "-yes"}},
 		{[]string{"redactproxy", "approvals", ""}, []string{"approve", "deny", "list"}},
 		{[]string{"redactproxy", "completion", ""}, []string{"bash", "zsh"}},
 		{[]string{"redactproxy", "unpack", ""}, []string{"gitpack", "gzip", "zip"}},

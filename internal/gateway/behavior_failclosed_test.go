@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"redactproxy/internal/netproxy"
 	"redactproxy/internal/testkit"
 )
 
@@ -38,6 +39,7 @@ type rigOpts struct {
 	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	reply   string // what the upstream answers once the client is done
+	proxy   *netproxy.Proxy
 }
 
 func newRig(t *testing.T, o rigOpts) *rig {
@@ -80,6 +82,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 			return upAddr, nil
 		},
 		Resolve: o.resolve,
+		Proxy:   o.proxy,
 		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			r.mu.Lock()
 			r.dials = append(r.dials, addr)

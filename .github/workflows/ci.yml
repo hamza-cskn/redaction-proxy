@@ -1,0 +1,142 @@
+# Tests on Linux and macOS, a build on Windows, and on each of the three a
+# first run: redactproxy is started on two real repositories, as a user does.
+# Each first run leaves a table of what held and how long it took on the
+# run's page.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: make test
+      # The rules that close the sandbox's network need root: the test makes
+      # network namespaces of its own. Without root it skips.
+      - if: runner.os == 'Linux'
+        run: |
+          go test -c -o "$RUNNER_TEMP/firewall.test" ./internal/firewall
+          sudo "$RUNNER_TEMP/firewall.test" -test.v -test.run '^TestRulesInNamespace$' | tee "$RUNNER_TEMP/firewall.txt"
+          grep -q '^--- PASS' "$RUNNER_TEMP/firewall.txt"
+
+  # Nobody runs redactproxy on Windows itself, only in WSL (docs/opencode.md,
+  # Platforms). That it builds keeps the way there open.
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go build -o bin/redactproxy.exe ./cmd/redactproxy
+      - run: bin/redactproxy.exe version
+
+  first-run:
+    if: github.event_name != 'pull_request' # the images take minutes to build
+    strategy:
+      fail-fast: false
+      matrix:
+        # On GitHub's Macs with Apple's processor no virtual machine starts,
+        # so there is no Docker. On those with Intel's one does.
+        os: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Homebrew builds nothing for Intel any more, and Docker Desktop wants
+      # somebody to click, so these are the projects' own files. The folder
+      # shared with the virtual machine is the home.
+      - name: Docker on a Mac, with colima
+        if: runner.os == 'macOS'
+        run: |
+          get() {
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/file" "$3"
+            echo "$1  $RUNNER_TEMP/file" | shasum -a 256 -c -
+            mkdir -p "$(dirname "$2")"
+            mv "$RUNNER_TEMP/file" "$2"
+          }
+          tools="$HOME/mac-tools"
+          plugins="$HOME/.docker/cli-plugins"
+          get 3082737fe8a98afda11cba7d9a20b6e56fe80c6153464beda04bec630758770b "$tools/bin/colima" https://github.com/abiosoft/colima/releases/download/v0.10.3/colima-Darwin-x86_64
+          get 56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf "$tools/lima.tgz" https://github.com/lima-vm/lima/releases/download/v2.3.1/lima-2.3.1-Darwin-x86_64.tar.gz
+          get 9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d "$tools/docker.tgz" https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz
+          get 59ddcb7f6a077b2b11b361fca4c62a1de20fd44054ec6c98188c9bb993db4fbb "$plugins/docker-compose" https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-darwin-x86_64
+          get 52f6c18ba57d1d103aaaecd9c38087af124909c83aa8aa66fd6f130fc6c0619d "$plugins/docker-buildx" https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.darwin-amd64
+          tar -xzf "$tools/lima.tgz" -C "$tools"
+          tar -xzf "$tools/docker.tgz" -C "$tools/bin" --strip-components 1
+          chmod +x "$tools/bin/"* "$plugins/"*
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          PATH="$tools/bin:$PATH" colima start --vm-type vz --mount-type virtiofs --cpu 4 --memory 8 --disk 40
+      - run: docker version
+      - run: make build
+      - name: Two simple repositories
+        run: tools/first-run/get.sh "$HOME/repositories"
+      - name: The first run
+        run: REDACTPROXY="$PWD/bin/redactproxy" tools/first-run/run.sh "$HOME"/repositories/*
+
+  first-run-windows:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      WSLENV: GITHUB_STEP_SUMMARY/p # WSL gets it, as a path of its own
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: The program for Linux
+        shell: bash
+        env:
+          CGO_ENABLED: 0
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -trimpath -o bin/redactproxy ./cmd/redactproxy
+      - name: Two simple repositories
+        shell: bash
+        run: tools/first-run/get.sh bin/repositories
+      - name: Ubuntu in WSL 2
+        shell: pwsh
+        run: |
+          wsl --version
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl --list --verbose
+      # One command: WSL stops a Linux in which nothing was started from
+      # outside any more, and Docker with it.
+      - name: The first run, in Linux's disk and on C
+        shell: pwsh
+        run: wsl -d Ubuntu-24.04 -u root -- bash tools/first-run/wsl.sh bin/repositories/webapp bin/repositories/clitool

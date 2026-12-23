@@ -12,7 +12,9 @@ COPY claude/package.json claude/package-lock.json /opt/acp/
 # tested with, in place of the base's older one. npm also brings the build
 # for musl, which Debian can't run.
 ARG TARGETARCH
-RUN cd /opt/acp && npm ci --ignore-scripts --no-fund --no-audit --update-notifier=false \
+RUN --mount=type=bind,source=network-ca.pem,target=/tmp/network-ca.pem \
+    if [ -s /tmp/network-ca.pem ]; then export NODE_EXTRA_CA_CERTS=/tmp/network-ca.pem; fi \
+ && cd /opt/acp && npm ci --ignore-scripts --no-fund --no-audit --update-notifier=false \
  && npm audit signatures \
  && ln -s /opt/acp/node_modules/.bin/claude-agent-acp /usr/local/bin/claude-agent-acp \
  && rm -rf /root/.npm \

@@ -1,0 +1,40 @@
+#!/bin/bash
+# Tries redactproxy in WSL 2, as root of a fresh Ubuntu there:
+#
+#   wsl -d Ubuntu-24.04 -u root -- bash tools/first-run/wsl.sh DIR...
+#
+# run.sh goes over the repositories DIR twice, as an ordinary user: once in
+# Ubuntu's own disk, once on C:, where Windows programs would change them.
+# Docker comes from Ubuntu's packages. Docker Desktop, which users have, wants
+# a person at the screen and a licence; it runs on the same WSL kernel, so the
+# sandbox's network is tried all the same, its file sharing is not.
+#
+# bin/redactproxy is the program for Linux, built before.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+echo "WSL kernel $(uname -r)"
+for m in macvlan dummy; do
+	if modprobe "$m"; then echo "$m: there"; else echo "$m: MISSING, the sandbox's network needs it"; fi
+done
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -qy docker.io docker-buildx docker-compose-v2
+systemctl start docker || service docker start
+for _ in $(seq 30); do
+	if docker info >/dev/null 2>&1; then break; fi
+	sleep 1
+done
+docker info --format 'Docker {{.ServerVersion}}'
+
+install -m 755 bin/redactproxy /usr/local/bin/redactproxy
+id trial >/dev/null 2>&1 || useradd -m -s /bin/bash -G docker trial
+
+status=0
+for work in /home/trial/redactproxy-first-run /mnt/c/redactproxy-first-run; do
+	echo "== in $work"
+	runuser -u trial -- env HOME=/home/trial WORK="$work" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" \
+		tools/first-run/run.sh "$@" || status=1
+done
+exit $status

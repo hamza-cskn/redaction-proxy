@@ -28,6 +28,8 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netproxy"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
@@ -73,6 +75,9 @@ type Config struct {
 	// the rules match the agent's traffic only (§3.1).
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Proxy is the proxy the host's network has in front of the internet;
+	// nil: none. Only DialVerified goes through it.
+	Proxy   *netproxy.Proxy
 	Inspect Inspector // nil: HTTP and TLS are refused (fail closed, N4)
 	// Postgres handles a Postgres connection, and must close it: one to a
 	// host the policy lets go uninspected, to log in for the sandbox, or,
@@ -100,8 +105,9 @@ type Config struct {
 	Known func(s string) (id, typ string, ok bool)
 	Alarm func(alarm.Event)
 	// Never are more addresses never dialed in strict mode: the proxy's own
-	// and its default gateway (the Docker host).
-	Never []netip.Addr
+	// and its default gateway (the Docker host). It is asked each time: the
+	// network for the TUI joins the proxy after its start.
+	Never func() []netip.Addr
 	// Audit records each connection's destination, let through or blocked.
 	Audit *audit.Log
 }
@@ -128,6 +134,27 @@ const (
 // do about it, if anything. The log has the block already, with the name
 // hashed.
 func (g *Gateway) blocked(d Destination, reason, hint string) {
+	g.tell(d, "a connection from the sandbox was blocked: "+reason, hint)
+}
+
+// Unreached tells the console, in the same measure, that a host which the
+// sandbox may reach was not, and why. It returns the reason in plain words
+// and without the name; "" for one that isn't the network's.
+func (g *Gateway) Unreached(d Destination, err error) string {
+	if errors.Is(err, context.Canceled) { // the sandbox gave up
+		return ""
+	}
+	why, hint := netproxy.Why(err)
+	if why == "" {
+		why = netutil.Why(err.Error())
+	}
+	if why != "" {
+		g.tell(d, "the sandbox can't reach a host: "+why, hint)
+	}
+	return why
+}
+
+func (g *Gateway) tell(d Destination, kind, hint string) {
 	if g.cfg.Alarm == nil {
 		return
 	}
@@ -135,7 +162,7 @@ func (g *Gateway) blocked(d Destination, reason, hint string) {
 	if name := consoleName(d); name != "" {
 		dest = name + ":" + strconv.Itoa(int(d.Port))
 	}
-	e := alarm.Event{Severity: alarm.Notice, Face: "gateway", Kind: "a connection from the sandbox was blocked: " + reason, Dest: dest, Detail: hint, ConsoleOnly: true}
+	e := alarm.Event{Severity: alarm.Notice, Face: "gateway", Kind: kind, Dest: dest, Detail: hint, ConsoleOnly: true}
 	now := time.Now()
 	g.mu.Lock()
 	for k, t := range g.told {
@@ -143,7 +170,7 @@ func (g *Gateway) blocked(d Destination, reason, hint string) {
 			delete(g.told, k)
 		}
 	}
-	key := dest + " " + reason
+	key := dest + " " + kind
 	if _, ok := g.told[key]; ok || len(g.told) > maxTold {
 		g.mu.Unlock()
 		return
@@ -154,7 +181,7 @@ func (g *Gateway) blocked(d Destination, reason, hint string) {
 	if len(g.told) == maxTold {
 		key = "" // the last line: it takes the place that closes the list
 		e = alarm.Event{Severity: alarm.Notice, Face: "gateway", ConsoleOnly: true,
-			Kind: "more connections from the sandbox were blocked; further destinations are not shown for a while (the proxy's log has each, the name hashed)"}
+			Kind: "more connections from the sandbox were blocked or failed; further destinations are not shown for a while (the proxy's log has each, the name hashed)"}
 	}
 	g.told[key] = now
 	g.mu.Unlock()
@@ -292,9 +319,12 @@ func (g *Gateway) handle(c net.Conn) {
 	// A MySQL client waits for the server's greeting. On MySQL's port,
 	// toward a host that is reached uninspected anyway, the client is not
 	// waited for: each new connection would pay the whole wait.
-	wait := g.cfg.SniffTimeout
-	if d.Port == mysqlPort && g.cfg.MySQL != nil && g.cfg.Policy.Uninspected(d.Host) {
+	wait, uninspected := g.cfg.SniffTimeout, g.cfg.Policy.Uninspected(d.Host)
+	switch mysql := d.Port == mysqlPort && g.cfg.MySQL != nil; {
+	case mysql && uninspected:
 		wait = 0
+	case !mysql && !uninspected && g.cfg.Strict:
+		wait = max(wait, patience)
 	}
 	pc, kind, quiet := g.sniff(c, wait)
 	// A database connection is raw TCP that a handler logs in first.
@@ -464,6 +494,11 @@ func (g *Gateway) sniff(c net.Conn, wait time.Duration) (pc net.Conn, kind Kind,
 
 const mysqlPort = 3306
 
+// patience is the wait for a client where strict mode refuses the one that
+// speaks second. Its refusal has time; a client that is only slow, as each is
+// on a busy machine, would be refused with it.
+const patience = 3 * time.Second
+
 // mysqlGreeting reads a server's first bytes for as long as they may begin
 // the greeting of a MySQL or MariaDB server: a packet's header (the length
 // of a greeting in three bytes, then sequence number 0) and protocol
@@ -491,12 +526,21 @@ func mysqlGreeting(r io.Reader) ([]byte, bool) {
 }
 
 // DialDestination connects to d's real address. A name is resolved by the
-// proxy itself; synthetic addresses are never dialed.
+// proxy itself; synthetic addresses are never dialed. The console is told
+// when d can't be reached.
 func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn, error) {
+	c, err := g.dial(ctx, d)
+	if err != nil {
+		g.Unreached(d, err)
+	}
+	return c, err
+}
+
+func (g *Gateway) dial(ctx context.Context, d Destination) (net.Conn, error) {
 	port := strconv.Itoa(int(d.Port))
 	if a, err := netip.ParseAddr(d.Host); err == nil {
-		if g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && g.never(a)) {
-			return nil, errors.New("gateway: refusing to dial a synthetic, local or link-local address")
+		if g.barred(a) {
+			return nil, errBarred
 		}
 		return g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
 	}
@@ -506,7 +550,7 @@ func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn,
 	}
 	var last error = errors.New("gateway: no address")
 	for _, a := range addrs {
-		if g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && g.never(a)) {
+		if g.barred(a) {
 			continue
 		}
 		c, err := g.cfg.Dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
@@ -518,11 +562,43 @@ func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn,
 	return nil, last
 }
 
+// DialVerified is DialDestination for a caller that verifies the server's
+// certificate for d.Host before it sends anything. Where the host's network
+// has a proxy in front of the internet, the connection goes through that,
+// and the proxy looks the name up: the address isn't seen here, and can't
+// be judged. The certificate does it instead. Wherever a name is pointed to,
+// a server has to prove there that it is d.Host, which no metadata
+// endpoint, service on a loopback or Docker host can. Traffic without that
+// proof (HTTP in clear, raw TCP, TLS passed through) never goes this way.
+func (g *Gateway) DialVerified(ctx context.Context, d Destination) (net.Conn, error) {
+	if !g.cfg.Proxy.Covers(d.Host, d.Port) {
+		return g.DialDestination(ctx, d)
+	}
+	if a, err := netip.ParseAddr(d.Host); err == nil && g.barred(a) {
+		return nil, errBarred
+	}
+	c, err := g.cfg.Proxy.DialContext(ctx, "tcp", net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port))))
+	if err != nil {
+		g.Unreached(d, err)
+	}
+	return c, err
+}
+
+var errBarred = errors.New("gateway: refusing to dial a synthetic, local or link-local address")
+
+// barred reports whether the gateway refuses to dial a.
+func (g *Gateway) barred(a netip.Addr) bool {
+	return g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && g.never(a))
+}
+
 func (g *Gateway) never(a netip.Addr) bool {
 	if never(a) {
 		return true
 	}
-	for _, n := range g.cfg.Never {
+	if g.cfg.Never == nil {
+		return false
+	}
+	for _, n := range g.cfg.Never() {
 		if n.Unmap() == a.Unmap() {
 			return true
 		}

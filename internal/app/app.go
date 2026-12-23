@@ -38,6 +38,7 @@ import (
 	"redactproxy/internal/gitexec"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/mysql"
+	"redactproxy/internal/netproxy"
 	"redactproxy/internal/postgres"
 	"redactproxy/internal/redis"
 	"redactproxy/internal/sinkhole"
@@ -71,8 +72,11 @@ type Config struct {
 	OrigDst func(net.Conn) (netip.AddrPort, error)                       // SO_ORIGINAL_DST in the container
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error) // real DNS, not the sinkhole
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
-	Never   []netip.Addr // addresses never dialed: the proxy's own, its gateway
-	CAPath  string       // the proxy CA, encrypted with a key derived from StoreKey (§12)
+	// NetworkProxy is the proxy of the host's network, or nil; Client goes
+	// through it of its own.
+	NetworkProxy *netproxy.Proxy
+	Never        func() []netip.Addr // addresses never dialed: the proxy's own, its gateway
+	CAPath       string              // the proxy CA, encrypted with a key derived from StoreKey (§12)
 	// CACertOut, if set, receives the CA certificate (PEM) for the agent
 	// container's trust stores.
 	CACertOut     string
@@ -299,6 +303,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 				gc.Dial = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
 					return gw.DialDestination(ctx, gateway.Destination{Host: host, Port: port})
 				}
+				gc.DialVerified = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+					return gw.DialVerified(ctx, gateway.Destination{Host: host, Port: port})
+				}
 				for _, k := range cfg.SSHKeys { // the ssh-agent's keys; sshagent.New has parsed them
 					if signer, err := ssh.ParsePrivateKey(k.PEM); err == nil {
 						gc.SSHKeys = append(gc.SSHKeys, signer)
@@ -433,9 +440,11 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 	eg := egress.New(egress.Config{Policy: cfg.Policy, CA: authority, Engine: eng, Store: st,
 		UpstreamRoots: cfg.UpstreamRoots, Log: cfg.Log, Unpack: cfg.Unpack, Strict: true, Alarms: bus, Audit: aud,
 		KubeAPI: func(host string) bool { return slices.Contains(cfg.KubeAPIHosts, strings.ToLower(host)) },
-		Dial:    dial, Redis: rd.ServeTLS})
+		Dial:    dial, Redis: rd.ServeTLS,
+		DialVerified: func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialVerified(ctx, d) },
+		Unreached:    func(d gateway.Destination, err error) string { return gw.Unreached(d, err) }})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
-		Resolve: cfg.Resolve, Dial: cfg.Dial, Inspect: eg.Inspect, Postgres: pg.Serve, Redis: rd.Serve, MySQL: my.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
+		Resolve: cfg.Resolve, Dial: cfg.Dial, Proxy: cfg.NetworkProxy, Inspect: eg.Inspect, Postgres: pg.Serve, Redis: rd.Serve, MySQL: my.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
 		Never: cfg.Never, Audit: aud})
 	return gw, nil
 }
