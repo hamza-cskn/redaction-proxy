@@ -1590,7 +1590,7 @@ So the marks are the whole list, and this is what they say:
   capitals; two strings that code puts together; a JWT that is cut or wrapped;
   AWS' secret key without a name (the console's CSV file).
 - **It is a hash** without a known sign: `md5…` of Postgres, MySQL's `*…`,
-  Windows' `pwdump`, `$7$`, `pbkdf2`, passlib's scrypt.
+  Windows' `pwdump`.
 - **A private key has no armour**, or another one: the lines without `BEGIN`
   that code puts together or that end early, a bare OpenSSH body, `-----begin`
   in small letters or typographic dashes, the numbers that `openssl … -text`

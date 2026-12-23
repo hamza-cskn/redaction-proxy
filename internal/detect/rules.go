@@ -243,8 +243,12 @@ func builtinRules() []rule {
 			re: re(`(?i)\b(?:x-api-key|api-key|x-auth-token|x-access-token|private-token|x-goog-api-key)["']?\s*:\s*["']?([^\s"',;]{8,})`)},
 		{name: "cookie-header", prio: 75, keywords: []string{"cookie"}, match: matchCookie,
 			re: re(`(?i)\b(?:set-)?cookie\s*:\s*([^\s=;,"']+=[^\r\n"']*)`)},
-		{name: "password-hash", typ: marker.PasswordHash, prio: 70, keywords: []string{"$2", "$argon2", "$5$", "$6$", "$1$", "$apr1$", "$y$"},
-			re: re(`\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+|\$[56]\$(?:rounds=\d+\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{43,86}|\$(?:1|apr1)\$[./A-Za-z0-9]{1,8}\$[./A-Za-z0-9]{22}|\$y\$[./A-Za-z0-9]+\$[./A-Za-z0-9]{1,86}\$[./A-Za-z0-9]{43}`)},
+		{name: "password-hash", typ: marker.PasswordHash, prio: 70, keywords: []string{"$2", "$argon2", "$5$", "$6$", "$1$", "$apr1$", "$y$", "$gy$", "$7$", "$scrypt$", "$pbkdf2", "pbkdf2_sha", "pbkdf2:sha", "scrypt$", "scrypt:"},
+			re: re(`\$(?:pbkdf2(?:-sha\d+)?\$\d+|scrypt\$ln=\d+,r=\d+,p=\d+)\$[./A-Za-z0-9+]*\$[./A-Za-z0-9+]{27,}|` + // passlib, Authelia
+				`\b(?:pbkdf2_sha\d+\$\d+\$[^\s$"']+|scrypt\$\d+\$[^\s$"']+\$\d+\$\d+)\$[A-Za-z0-9+/]{27,}={0,2}|` + // Django
+				`\b(?:pbkdf2:sha\d+(?::\d+)?|scrypt:\d+:\d+:\d+)\$[A-Za-z0-9]+\$[0-9a-f]{40,}|` + // Werkzeug
+				`\$7\$[./A-Za-z0-9]{11,97}(?:\$[./A-Za-z0-9]{1,97})?\$[./A-Za-z0-9]{43}|` +
+				`\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+|\$[56]\$(?:rounds=\d+\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{43,86}|\$(?:1|apr1)\$[./A-Za-z0-9]{1,8}\$[./A-Za-z0-9]{22}|\$g?y\$[./A-Za-z0-9]+\$[./A-Za-z0-9]{1,86}\$[./A-Za-z0-9]{43}`)},
 		{name: "sql-identified-by", typ: marker.Password, prio: 72, keywords: []string{"identified"}, group: 1,
 			re: re(`(?i)\bidentified\s+(?:with\s+\S+\s+)?by\s+(?:password\s+)?'([^'\r\n]+)'`)},
 		{name: "sql-password", prio: 72, keywords: []string{"password"}, match: matchNamed("password"),

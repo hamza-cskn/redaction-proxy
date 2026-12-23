@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"redactproxy/internal/testkit"
 )
 
 // signsInPasswords are all that a generator of passwords puts beside letters and digits.
@@ -156,17 +154,15 @@ func TestSentenceWithoutBlanks(t *testing.T) {
 	}
 }
 
-// A hash is what the rule for hashes says it is. Left open: one of PBKDF2 (passlib, Authelia)
-// isn't among those it knows, and stays in clear.
+// A hash begins with a sign as well, and is what the rule for hashes says it is.
 func TestHashBeginsWithASign(t *testing.T) {
-	const argon2, pbkdf2 = "$argon2id$v=19$m=1024,t=6,p=6$EiLE2Nsbo9S6N+acs/beGw$ccyZDCZstr1/+Y/1s3BVZHOJaqfBroT0JCieHug281c",
-		"$pbkdf2-sha512$310000$c8p78n7pUMln0jzvd4aK4Q$JNRBzwAo0ek5qKn50cFzzvE9RXV88h1wJn5KGiHrD0YKtZaR"
-	for _, form := range []string{"client_secret: '%s'\n", "client_secret: %s\n", "UPDATE users SET password = '%s';\n", "USER_PASSWORD=%s\n"} {
-		if got, want := shownFile(t, "configuration.yml", fmt.Sprintf(form, argon2)), fmt.Sprintf(form, "<passwordhash>"); got != want {
-			t.Errorf("%q, want %q", got, want)
+	for _, hash := range []string{"$argon2id$v=19$m=1024,t=6,p=6$EiLE2Nsbo9S6N+acs/beGw$ccyZDCZstr1/+Y/1s3BVZHOJaqfBroT0JCieHug281c",
+		"$pbkdf2-sha512$310000$c8p78n7pUMln0jzvd4aK4Q$JNRBzwAo0ek5qKn50cFzzvE9RXV88h1wJn5KGiHrD0YKtZaR"} {
+		for _, form := range []string{"client_secret: '%s'\n", "client_secret: %s\n", "UPDATE users SET password = '%s';\n", "USER_PASSWORD=%s\n"} {
+			if got, want := shownFile(t, "configuration.yml", fmt.Sprintf(form, hash)), fmt.Sprintf(form, "<passwordhash>"); got != want {
+				t.Errorf("%q, want %q", got, want)
+			}
 		}
-		got := shownFile(t, "configuration.yml", fmt.Sprintf(form, pbkdf2))
-		testkit.Check(t, testkit.Leak, !strings.Contains(got, "JNRBzwAo0ek5"), "%q", got)
 	}
 }
 
