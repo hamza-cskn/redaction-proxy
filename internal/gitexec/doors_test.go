@@ -376,7 +376,13 @@ func TestDoorsThatGitKeepsShut(t *testing.T) {
 		// A patch that says in another way which file its lines are from.
 		"diff --no-index a b", "diff --no-prefix", "diff --relative", "diff -R", "diff -W", "diff --function-context", "diff --binary", "diff --full-index", "diff --text", "diff -a",
 		"diff --submodule=diff", "diff --raw", "diff -c HEAD", "diff --cc HEAD", "log -p -c", "log -p --cc", "log -p -m", "log --diff-merges=on", "log -p --remerge-diff", "log --textconv",
-		"show --ext-diff", "blame -M .env", "blame -C .env", "blame --incremental .env", "blame --reverse HEAD~1..HEAD .env", "blame -S x .env", "rev-list --objects HEAD", "ls-tree -r HEAD"} {
+		"show --ext-diff", "blame -M .env", "blame -C .env", "blame --incremental .env", "blame --reverse HEAD~1..HEAD .env", "blame -S x .env", "rev-list --objects HEAD", "ls-tree -r HEAD",
+		// A pattern that is read in another way than byKnownNames reads it.
+		"ls-files -- :(glob)certs/**", "ls-files -- :(literal)certs/*", "ls-files -- :(top)certs", "ls-files -- :(exclude)certs", "ls-files -- :(attr:binary)", "ls-files -- :(icase,glob)a*",
+		"ls-files -x *.pem -o", "ls-files --exclude=*.pem -o", "add --pathspec-from-file=x", "log --glob=refs/tags/*", "log --exclude=v* --tags", "rev-list --glob=heads/*",
+		// Behind the dashes git takes the words for files, and stashes them.
+		"stash -- show certs/a*", "stash -- list a.txt", "stash -q -- pop a.txt", "stash -u -- a.txt",
+		"tag --sort=refname -l --points-at=v*", "name-rev --refs=v* HEAD", "log --decorate-refs=v*"} {
 		if _, err := Check(strings.Fields(args)); err == nil {
 			t.Errorf("git %s is allowed", args)
 		}

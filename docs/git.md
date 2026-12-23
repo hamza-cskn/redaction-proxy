@@ -151,7 +151,19 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   `checkout -- file` don't go through the proxy's trash.
 - **A file or directory whose name is redacted** can't be named to git: the
   sandbox knows it by its marker, git by its real name. `add -A` and
-  `commit -a` take it along.
+  `commit -a` take it along, and so does a pattern (`add 'certs/*'`).
+- **A pattern is matched with the names that the sandbox sees**
+  (`ls-files 'certs/8*'`, `log -- ':!certs/8*'`, `tag -l`, `branch --list`,
+  `describe --match`, `ls-remote origin 'v*'`). With the real ones, git's answer
+  would tell a hidden name a character at a time. A name with nothing hidden in it
+  is matched as ever. Where git can't be told so, the command is refused: `clean`
+  with a pattern that takes a redacted name, `log --follow` with one that could, a
+  star for a part of a name in a refspec (`refs/heads/deploy-8*`; `refs/heads/*`
+  is taken), and a pattern that could match more than about 5,000 redacted names.
+  The first pattern given to `log`, `show` or `rev-list` has the names of all files
+  in the history read, once: about a second for 12,000 of them. If that takes a
+  minute, it is refused. What stays open: the patterns in a `.gitignore` or
+  `.gitattributes` are matched with the real names, and git sorts its lists by them.
 - **A directory with no file in it** is not in the real workspace: run git
   one level up.
 - **Both sides changed a file** between two commands (you on the host, the

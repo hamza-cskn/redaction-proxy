@@ -94,6 +94,7 @@ type Server struct {
 	mu     sync.Mutex // one command at a time, between its two syncs
 	remotes
 	wrappers wrappers
+	names    names
 }
 
 func New(cfg Config, eng *detect.Engine) *Server {
@@ -103,7 +104,7 @@ func New(cfg Config, eng *detect.Engine) *Server {
 	if cfg.Sandbox == "" {
 		cfg.Sandbox = cfg.WorkTree
 	}
-	s := &Server{cfg: cfg, engine: eng}
+	s := &Server{cfg: cfg, engine: eng, names: names{wait: time.Minute}}
 	s.startRemotes()
 	return s
 }
@@ -173,13 +174,6 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	if err != nil {
 		return refuse(err)
 	}
-	if req.Args[0] == "add" && (slices.Contains(req.Opts, "-f") || slices.Contains(req.Opts, "--force")) {
-		if path, err := s.ignoredSecret(ctx, dir, req.Paths); err != nil {
-			return failed("git not run", err)
-		} else if path != "" {
-			return refuse(fmt.Errorf("%s is a secret file the repository ignores; it is not added by force in this sandbox", path))
-		}
-	}
 	var se *session
 	var held *pin // the repository's remotes
 	if sub != "version" {
@@ -219,8 +213,22 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 			s.cfg.Log.Error("git not run", "err", err)
 			return Reply{Stderr: "fatal: the proxy could not run git\n", Code: refused}
 		} else if path != "" {
-			return refuse(fmt.Errorf("the index holds a repository inside the workspace (%s), and git would run that "+
+			return refuseNaming(fmt.Errorf("the index holds a repository inside the workspace (%s), and git would run that "+
 				"repository's own configuration; unstage it with: git reset -- %s", path, path))
+		}
+	}
+	req, why, err := s.byKnownNames(ctx, dir, req)
+	if err != nil {
+		return failed("git not run", err)
+	} else if why != nil {
+		return refuseNaming(why)
+	}
+	req, asked := farPatterns(req)
+	if sub == "add" && (slices.Contains(req.Opts, "-f") || slices.Contains(req.Opts, "--force")) {
+		if path, err := s.ignoredSecret(ctx, dir, req.Paths); err != nil {
+			return failed("git not run", err)
+		} else if path != "" {
+			return refuseNaming(fmt.Errorf("%s is a secret file the repository ignores; it is not added by force in this sandbox", path))
 		}
 	}
 	if sub == "push" && !slices.Contains(req.Opts, "--dry-run") && !slices.Contains(req.Opts, "-n") {
@@ -302,7 +310,7 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	} else if why != nil {
 		return refuseNaming(why)
 	}
-	return s.reply(req, o, se, out, []byte(fetched+newLines(stderr.String(), fetched)+said), code)
+	return onlyRefs(s.reply(req, o, se, out, []byte(fetched+newLines(stderr.String(), fetched)+said), code), req, asked)
 }
 
 // reply is git's output for the sandbox: redacted, and with the remotes'

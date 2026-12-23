@@ -301,6 +301,11 @@ sub:
 			}
 			rest = append(rest, a)
 		case a == "--":
+			// Git stashes the files "list" and "x" then, and what is checked here
+			// is a list.
+			if name == "stash" && len(rest) == 0 {
+				return req, fmt.Errorf("git stash: name the command first (git stash push -- file)")
+			}
 			paths = true
 		default:
 			opt, _, attached := strings.Cut(a, "=")
