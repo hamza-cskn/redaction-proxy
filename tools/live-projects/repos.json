@@ -2905,7 +2905,7 @@
    ],
    [
     "test",
-    "SECRET_KEY=dummy-key .venv/bin/python manage.py test"
+    "SECRET_KEY=dummy-key .venv/bin/python manage.py test -v 2"
    ]
   ]
  },
