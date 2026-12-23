@@ -133,7 +133,7 @@ func TestTUIWindowClosed(t *testing.T) {
 	ws, state := openUI(t, open, map[string]string{"ui-password": "f00d"})
 	go func() {
 		for range 200 {
-			if _, err := os.Stat(out); err == nil {
+			if b, _ := os.ReadFile(out); len(b) > 0 { // the shell makes the file before it writes
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
