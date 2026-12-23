@@ -149,6 +149,14 @@ func TestRulesInNamespace(t *testing.T) {
 		}
 		return
 	}
+	// Where nothing is forwarded, no rule can drop it. The namespace has the setting
+	// that the machine has: on where Docker runs or ran, and off after a restart.
+	const forwards = "/proc/sys/net/ipv4/ip_forward"
+	if b, err := os.ReadFile(forwards); err != nil || strings.TrimSpace(string(b)) != "1" {
+		if err := os.WriteFile(forwards, []byte("1"), 0o644); err != nil {
+			t.Fatalf("the test's namespace doesn't forward: %v", err)
+		}
+	}
 	must(t, "ip", "link", "set", "lo", "up")
 	agent, outside := newNamespace(t), newNamespace(t)
 	proxyAddr := netip.MustParseAddr("10.207.0.1")
@@ -205,6 +213,43 @@ func TestRulesInNamespace(t *testing.T) {
 	}()
 	service := netip.MustParseAddr("192.0.2.1")
 	cfg := Config{Interface: "rpagent", Service: service, Ports: []uint16{llm}, DNSPort: dnsPort, GatewayPort: gw}
+
+	// The other network's far end is one hop past the proxy, and answers. It has to
+	// without the rules: then it is they that keep its answer from the agent.
+	const farEnd = "10.207.1.2:123"
+	var far net.PacketConn
+	outside.do(func() { far, err = net.ListenPacket("udp4", farEnd) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { far.Close() })
+	go func() {
+		buf := make([]byte, 8)
+		for {
+			n, from, err := far.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			far.WriteTo(buf[:n], from)
+		}
+	}()
+	// ask returns how long the answer is that the agent gets from there.
+	ask := func(wait time.Duration) (n int) {
+		agent.do(func() {
+			c, err := net.Dial("udp4", farEnd)
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(wait))
+			c.Write([]byte("ntp"))
+			n, _ = c.Read(make([]byte, 8))
+		})
+		return n
+	}
+	if ask(5*time.Second) == 0 {
+		t.Fatal("without the rules nothing is forwarded either")
+	}
 	if err := Apply(cfg, command); err != nil {
 		t.Fatal(err)
 	}
@@ -279,18 +324,7 @@ func TestRulesInNamespace(t *testing.T) {
 	})
 
 	t.Run("nothing is forwarded", func(t *testing.T) {
-		// The other network's far end is one hop past the proxy.
-		var reply int
-		agent.do(func() {
-			c, err := net.Dial("udp4", "10.207.1.2:123")
-			if err != nil {
-				return
-			}
-			defer c.Close()
-			c.SetDeadline(time.Now().Add(500 * time.Millisecond))
-			c.Write([]byte("ntp"))
-			reply, _ = c.Read(make([]byte, 8))
-		})
+		reply := ask(500 * time.Millisecond)
 		out, err := command("", "iptables", "-nvxL", forward)
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
