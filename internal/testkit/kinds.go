@@ -31,6 +31,7 @@ func Kinds(seed int) []Kind {
 		{"token", "api_token", Entropy(32, 30000+s)},
 		{"token with dots", "api_token", "SG." + Entropy(22, 40000+s) + "." + Entropy(43, 50000+s)},
 		{"token of hex digits", "api_token", hexDigits(s)},
+		{"key for browsers", "api_key", "pk_test_" + Entropy(40, 90000+s)},
 		{"JWT", "token", JWT(`{"alg":"HS256","typ":"JWT"}`, fmt.Sprintf(`{"sub":"%d","iat":1516239022}`, seed), Entropy(43, 60000+s))},
 		{"private key", "key", PrivateKey("RSA", Entropy(64, 70000+s)+"\n"+Entropy(64, 80000+s))},
 		{"card number", "card", card + luhn(card)},

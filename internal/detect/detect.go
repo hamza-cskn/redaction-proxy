@@ -489,6 +489,9 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown []
 			if place.version(key, s) && e.stays(s, o) {
 				continue
 			}
+			if published(key, s) && e.stays(s, o) {
+				continue // on a page, for everybody
+			}
 			k := key
 			if v := paired[m[0]]; v.name != "" && v.says(s) {
 				k = v.name

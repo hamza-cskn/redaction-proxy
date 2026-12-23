@@ -123,11 +123,42 @@ var exemptions = []exemption{
 		places: [][2]string{{"a.json", "{\"version\": \"%s\"}\n"}, {"b.json", "{\"dependencies\": {\"a/b\": \"%s\"}}\n"}, {"c.json", "{\"a\": \"{\\\"version\\\": \\\"%s\\\"}\"}\n"}},
 	},
 	{
+		// Every page of the app shows it: Clerk's, Stripe's and Paystack's key
+		// for browsers, Supabase's, Mapbox's and Flutterwave's. The name in
+		// front has to say so and the form as well, so that no other value is
+		// let through, and none that a program holds by a silent name.
+		name: "a key that is published by its name and its form",
+		at: func(t *surroundings, f Finding) bool {
+			return publicNameRE.MatchString(t.text[max(0, f.Start-maxPublicName):f.Start]) && publicKeyRE.MatchString(t.text[f.Start:f.End])
+		},
+		open: true,
+		places: [][2]string{
+			{"v.env", "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=%s\n"}, {"k.txt", "const o = { publishableKey: '%s' };\n"},
+			{"g.json", "{\"publishableKey\": \"%s\"}\n"},
+		},
+	},
+	{
 		// With a marker in its place the document would be none any more.
 		name:   "a number of a JSON document",
 		always: true,
 		places: [][2]string{{"d.json", "{\"a\": %s}\n"}, {"e.json", "{\"a\": [1, %s]}\n"}, {"f.json", "{\"a\": \"{\\\"b\\\": %s}\"}\n"}},
 	},
+}
+
+var (
+	publicKeyRE = re(`^(?:pk_(?:test|live|dev|prod)_|sb_publishable_|pk\.eyJ|FLWPUBK(?:_TEST)?-)[A-Za-z0-9_.\-]+[$=]*$`)
+	// publicNameRE matches the name of a setting that is published, up to its
+	// value: NEXT_PUBLIC_STRIPE_KEY=, publishableKey: ', ${PUBLISHABLE_KEY:-.
+	publicNameRE = re(`(?i)publi(?:c|shable)[A-Za-z0-9_.\-]*\\?["'\x60\]]?(?:\s+value)?\s*(?:=>|:=|:-|\|\||\?\?|[=:(,>])?\s*\\?["'\x60]?$`)
+)
+
+// maxPublicName is how much is read before a key for the name that has it.
+const maxPublicName = 96
+
+// published reports whether v, the value of the setting key, is a key that is
+// meant for everybody who looks at a page.
+func published(key, v string) bool {
+	return publicKeyRE.MatchString(v) && publicNameRE.MatchString(key)
 }
 
 // ExemptPlaces returns the texts of all exemptions, each with the name of a

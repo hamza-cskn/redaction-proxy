@@ -284,25 +284,66 @@ func TestWordsStayHiddenUnderSilentNames(t *testing.T) {
 // (TestWordsStayHiddenUnderSilentNames): nothing in the line tells them
 // from a password, and the user has not decided yet whether they may open.
 func TestSettingsLeftHidden(t *testing.T) {
-	const words, address, public = "words under a silent name", "an address like any other", "a key that is meant to be public"
+	const words, address = "words under a silent name", "an address like any other"
 	const long = "a number long enough to be matched in the code as well"
-	clerk := base64.StdEncoding.EncodeToString([]byte("example-app-12.clerk.accounts.dev$"))
 	for _, tc := range []struct{ line, note string }{
-		{`APP_SWITCHER_APPS=sfu,p2p,c2c,bro,cme,cloud # Apps to show, in order`, words},    // miroslavpejic85/mirotalk
-		{`SENTRY_DSN="your-dsn"`, words},                                                   // epicweb-dev/epic-stack
-		{`SESSION_KEY=elixir_boilerplate`, "the application's name, under a key's"},        // mirego/elixir-boilerplate
-		{`LOG_STREAM_KEY = 'log:stream'`, "the name of a stream, under a key's"},           // insistence/RuoYi-Vue3-FastAPI
-		{`WINDOWS_SSO_KEY=AUTH_USER`, "the name of a variable, under a key's"},             // firefly-iii/firefly-iii
-		{`OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800`, long},                                 // insistence/RuoYi-Vue3-FastAPI
-		{`SESSION_RETENTION_PERIOD=31556952`, long},                                        // mastodon/mastodon
-		{`DOCKER_COMPOSE_APP_MW_AI_TOKEN_LIMIT_DAILY=1000000`, long},                       // mindwendel/mindwendel
-		{`EMAILS_FROM_EMAIL=info@example.com`, address},                                    // fastapi/full-stack-fastapi-template
-		{`EMAIL_FROM=no-reply@localhost`, address},                                         // igorbenav/FastAPI-boilerplate
-		{`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_` + clerk, public},                     // ixartz/Next-js-Boilerplate
-		{`SAAS_STAGING_PUBLISHABLE_KEY=sb_publishable_` + testkit.Entropy(31, 37), public}, // Stirling-Tools/Stirling-PDF
+		{`APP_SWITCHER_APPS=sfu,p2p,c2c,bro,cme,cloud # Apps to show, in order`, words}, // miroslavpejic85/mirotalk
+		{`SENTRY_DSN="your-dsn"`, words},                                                // epicweb-dev/epic-stack
+		{`SESSION_KEY=elixir_boilerplate`, "the application's name, under a key's"},     // mirego/elixir-boilerplate
+		{`LOG_STREAM_KEY = 'log:stream'`, "the name of a stream, under a key's"},        // insistence/RuoYi-Vue3-FastAPI
+		{`WINDOWS_SSO_KEY=AUTH_USER`, "the name of a variable, under a key's"},          // firefly-iii/firefly-iii
+		{`OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800`, long},                              // insistence/RuoYi-Vue3-FastAPI
+		{`SESSION_RETENTION_PERIOD=31556952`, long},                                     // mastodon/mastodon
+		{`DOCKER_COMPOSE_APP_MW_AI_TOKEN_LIMIT_DAILY=1000000`, long},                    // mindwendel/mindwendel
+		{`EMAILS_FROM_EMAIL=info@example.com`, address},                                 // fastapi/full-stack-fastapi-template
+		{`EMAIL_FROM=no-reply@localhost`, address},                                      // igorbenav/FastAPI-boilerplate
 	} {
 		got := redactEnv(t, tc.line)
 		testkit.Check(t, testkit.FalsePositive, got == tc.line, "%s became %s (%s)", tc.line, got, tc.note)
+	}
+}
+
+// A key that its name and its form both call publishable stands in every page
+// of the app, and the vendor's program refuses anything else in its place.
+func TestPublishableKey(t *testing.T) {
+	clerk := "pk_test_" + base64.StdEncoding.EncodeToString([]byte("example-app-12.clerk.accounts.dev$"))
+	stripe, supabase := "pk_live_"+testkit.Entropy(24, 36), "sb_publishable_"+testkit.Entropy(31, 37)
+	mapbox := "pk." + base64.RawURLEncoding.EncodeToString([]byte(`{"u":"acme","a":"`+testkit.Entropy(20, 38)+`"}`)) + "." + testkit.Entropy(22, 39)
+	for _, tc := range [][2]string{
+		{".env", "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=" + clerk + "\n"},                                   // ixartz/Next-js-Boilerplate
+		{".env", "SAAS_STAGING_PUBLISHABLE_KEY=" + supabase + " # gitleaks:allow\n"},                    // Stirling-Tools/Stirling-PDF
+		{"a.properties", "supabase.publishable-key=${SAAS_STAGING_PUBLISHABLE_KEY:" + supabase + "}\n"}, // Stirling-Tools/Stirling-PDF
+		{"a.yml", "KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY || '" + supabase + "' }}\n"},  // Stirling-Tools/Stirling-PDF
+		{".env.local", "NEXT_PUBLIC_STRIPE_KEY=\"" + stripe + "\"\nNEXT_PUBLIC_MAPBOX_TOKEN=" + mapbox + "\n"},
+		{"a.tsx", "const app = <ClerkProvider publishableKey=\"" + clerk + "\">{children}</ClerkProvider>;\n"},
+		{"a.ts", "export const options = { publishableKey: '" + clerk + "' };\n"},
+		{"a.py", "STRIPE_PUBLISHABLE_KEY = '" + stripe + "'\n"},
+		{"a.yml", "env:\n  - name: STRIPE_PUBLISHABLE_KEY\n    value: " + stripe + "\n"},
+		{"a.json", "{\"publishableKey\": \"" + stripe + "\", \"a\": [1]}\n"},
+		{"a.html", "<script data-clerk-publishable-key=\"" + clerk + "\"></script>\n"},
+		{"Dockerfile", "ENV STRIPE_PUBLISHABLE_KEY " + stripe + "\n"},
+	} {
+		if got := redactNamed(t, tc[0], tc[1]); got != tc[1] {
+			t.Errorf("%s\n%s\nbecame\n%s", tc[0], tc[1], got)
+		}
+	}
+	secret, random := "sk_live_"+testkit.Entropy(24, 40), testkit.Entropy(32, 41)
+	for _, tc := range [][3]string{
+		{".env", "STRIPE_PUBLISHABLE_KEY=%s\n", secret},
+		{".env", "STRIPE_PUBLISHABLE_KEY=%s\n", random},
+		{".env", "SUPABASE_PUBLISHABLE_KEY=%s\n", "sb_secret_" + random},
+		{".env", "CLERK_SECRET_KEY=%s\n", clerk},
+		{".env", "STRIPE_KEY=%s\n", stripe},
+		{"a.ts", "const stripe = Stripe('%s');\n", stripe},
+		{"a.ts", "const o = { publishableKey: '" + stripe + "', secretKey: '%s' };\n", secret},
+		{"a.json", "{\"publishableKey\": \"%s\"}\n", secret},
+		{"a.json", "{\"secretKey\": \"%s\"}\n", stripe},
+		{"a.txt", "the key is %s\n", stripe},
+	} {
+		text := strings.ReplaceAll(tc[1], "%s", tc[2])
+		if got := redactNamed(t, tc[0], text); strings.Contains(got, tc[2]) {
+			t.Errorf("%s\n%s\nbecame\n%s", tc[0], text, got)
+		}
 	}
 }
 

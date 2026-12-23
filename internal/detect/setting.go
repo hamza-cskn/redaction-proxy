@@ -520,6 +520,8 @@ func SettingSecrets(key, v string) []string {
 	switch {
 	case chosen(key, v):
 		return nil
+	case published(key, v):
+		return nil
 	case ok && (t == marker.Password || !fileForm(v)):
 		return []string{v}
 	case ok:
