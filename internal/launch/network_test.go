@@ -392,6 +392,10 @@ func TestDoctorBehindAProxy(t *testing.T) {
 			t.Errorf("%s: %+v by %s", k.name, got, line)
 		}
 	}
+	d = Deps{Getenv: c.env("NO_PROXY=.anthropic.com"), Run: func(context.Context, io.Reader, []string, string, ...string) ([]byte, error) { return nil, nil }}
+	if got := d.tryOutside(context.Background(), "proxy:t"); got.Problem != "" || got.Note != "" {
+		t.Errorf("a host that goes past the proxy: %+v", got)
+	}
 }
 
 // The images are made behind the company's proxy too: each step that

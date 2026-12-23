@@ -30,9 +30,9 @@ import (
 // as a company's often has both. The proxy's container gets them; the
 // sandbox hears of neither.
 type hostNetwork struct {
-	Proxy string     // netproxy.Settings (JSON); "": none. A password may be in it.
-	CA    bool       // networkCA holds CAs
-	via   string     // the proxy's host and port, which can be shown
+	Proxy string // netproxy.Settings (JSON); "": none. A password may be in it.
+	CA    bool   // networkCA holds CAs
+	proxy *netproxy.Proxy
 	wrong []*Trouble // what this computer found in the way
 	relay io.Closer  // leads to a proxy on this computer's loopback
 }
@@ -72,14 +72,13 @@ func (d Deps) hostNetwork(ctx context.Context, stateDir string) (*hostNetwork, e
 			return nil
 		})
 	}
-	var proxy *netproxy.Proxy
 	dial := (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 	if s := netproxy.FromEnv(d.Getenv); s.URL != "" {
-		var err error
-		if proxy, err = netproxy.New(s, dial, cas.pool()); err != nil {
+		proxy, err := netproxy.New(s, dial, cas.pool())
+		if err != nil {
 			return nil, &Trouble{Cause: err.Error(), Fix: "correct HTTPS_PROXY in this terminal's environment, then start again"}
 		}
-		nw.via = proxy.Addr()
+		nw.proxy = proxy
 		if proxy.Loopback() {
 			// No container reaches this computer's loopback, and a port for
 			// them would be open to others too.
@@ -124,8 +123,8 @@ func (nw *hostNetwork) flags(proxyFile string) []string {
 
 // tell says what is out of the ordinary.
 func (nw *hostNetwork) tell(w io.Writer) {
-	if nw.via != "" {
-		fmt.Fprintf(w, "The internet is reached through your network's proxy, %s (HTTPS_PROXY).\n", nw.via)
+	if nw.proxy != nil {
+		fmt.Fprintf(w, "The internet is reached through your network's proxy, %s (HTTPS_PROXY).\n", nw.proxy.Addr())
 	}
 	for _, t := range nw.wrong {
 		fmt.Fprintf(w, "warning: %v\n", t)

@@ -294,8 +294,10 @@ func (d Deps) tryOutside(ctx context.Context, image string) Check {
 		return c
 	}
 	defer nw.close()
-	if nw.via != "" {
-		c.Note = "ok, through your network's proxy, " + nw.via
+	for _, h := range hosts {
+		if name, _, err := net.SplitHostPort(h); err == nil && nw.proxy.Covers(name, 443) {
+			c.Note = "ok, through your network's proxy, " + nw.proxy.Addr()
+		}
 	}
 	args := append([]string{"run", "--rm", "-i", "--mount", bindMount(dir, stateMount, "readonly"), "--entrypoint", "/usr/local/bin/redactproxy", image, "reach"}, nw.flags("/dev/stdin")...)
 	if out, err := d.Run(ctx, strings.NewReader(nw.Proxy), nil, "docker", append(args, hosts...)...); err != nil {
