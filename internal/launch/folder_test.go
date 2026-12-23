@@ -269,7 +269,7 @@ func TestHistoryElsewhere(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if log, _, err := tryLaunch(t, home, Config{Workspace: main}, nil); err != nil || !strings.Contains(log, "Not shared: node_modules and .venv. The agent installs its own") {
+	if log, _, err := tryLaunch(t, home, Config{Workspace: main}, nil); err != nil || !strings.Contains(log, "Not shared: node_modules and .venv. The agent installs its own in the sandbox, the first time; they stay there.") {
 		t.Errorf("installed packages: %v\n%s", err, log)
 	}
 }

@@ -90,7 +90,8 @@ policy file. [How to do that](docs/opencode.md#an-applications-postgres-connecti
   removes the project's sandbox for good, with its sessions; it asks first.
 - **To open OpenCode again:** `redactproxy tui`, in the project's folder.
 - **What the agent installs is its own.** Your `node_modules` and `.venv` stay
-  out of the sandbox, so the agent installs them there, after each start.
+  out of the sandbox, so the agent installs them there the first time. They
+  are still there at the next start.
 - **To copy text out of OpenCode,** hold a key while you select it: fn in
   macOS's Terminal, Option in iTerm2, Shift in the terminals of Linux and
   Windows. Then copy as usual.

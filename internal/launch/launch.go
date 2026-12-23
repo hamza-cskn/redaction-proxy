@@ -1311,7 +1311,7 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 		fmt.Fprintf(d.Log, "Values shorter than four characters stay as they are, they would match everywhere: %d.\n", short)
 	}
 	if dirs := installed(cfg.Workspace); len(dirs) > 0 {
-		fmt.Fprintf(d.Log, "Not shared: %s. The agent installs its own in the sandbox, again after each start.\n", strings.Join(dirs, " and "))
+		fmt.Fprintf(d.Log, "Not shared: %s. The agent installs its own in the sandbox, the first time; they stay there.\n", strings.Join(dirs, " and "))
 	}
 	names, err := discover.Names(cfg.Workspace)
 	if err != nil {
