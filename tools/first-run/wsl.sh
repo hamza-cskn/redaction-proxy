@@ -20,7 +20,7 @@ done
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -qy docker.io docker-buildx docker-compose-v2 make
+apt-get install -qy docker.io docker-buildx docker-compose-v2
 systemctl start docker || service docker start
 for _ in $(seq 30); do
 	if docker info >/dev/null 2>&1; then break; fi
@@ -30,9 +30,6 @@ docker info --format 'Docker {{.ServerVersion}}'
 
 install -m 755 bin/redactproxy /usr/local/bin/redactproxy
 id trial >/dev/null 2>&1 || useradd -m -s /bin/bash -G docker trial
-from=$(date +%s)
-make images
-echo "| WSL | make images | $(($(date +%s) - from)) s |"
 
 status=0
 for work in /home/trial/redactproxy-first-run /mnt/c/redactproxy-first-run; do

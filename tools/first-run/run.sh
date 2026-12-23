@@ -8,7 +8,8 @@
 # Each DIR is copied first, into a folder that is removed at the end, so
 # nothing of yours is written to. The copy gets an invented password in its
 # .env. For every repository it looks whether
-#   - the sandbox comes up, and what it sees in place of the password
+#   - the sandbox comes up, and what it sees in place of the password; the
+#     first start on a computer makes the images, which takes minutes
 #   - a change of yours reaches it, and one of the sandbox's reaches you
 #   - a package registry answers in there
 #   - a closed console leaves nothing running
@@ -18,7 +19,7 @@
 # WORK=/a/folder          where the copies go (default: in your home)
 # OFFLINE=1               this computer has no internet: no registry is asked
 #
-# It needs Docker and the images (make images). It asks no model anything.
+# It needs Docker. It asks no model anything.
 set -eu
 
 bin=${REDACTPROXY:-redactproxy}

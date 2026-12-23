@@ -94,11 +94,6 @@ jobs:
           PATH="$tools/bin:$PATH" colima start --vm-type vz --mount-type virtiofs --cpu 4 --memory 8 --disk 40
       - run: docker version
       - run: make build
-      - name: The images
-        run: |
-          from=$(date +%s)
-          make images
-          echo "\`make images\` took $(($(date +%s) - from)) s." >> "$GITHUB_STEP_SUMMARY"
       - name: Two simple repositories
         run: tools/first-run/get.sh "$HOME/repositories"
       - name: The first run
