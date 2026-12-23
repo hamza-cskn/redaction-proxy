@@ -155,3 +155,27 @@ gap: false positive, nothing in the line tells it from one
 		`{"passphrase": "lorem ipsum dolor sit"}`:        `{"passphrase": "[REDACTED:secret]"}`,
 -- charmbracelet/crush: internal/agent/tools/view_perf_test.go --
 		fmt.Fprintf(&sb, "line %d: lorem ipsum dolor sit amet, func err return nil\n", i)
+
+=== a password that a test has too short on purpose
+gap: false positive, a short password of a real login looks the same
+-- ndelvalle/rustapi: tests/api/user.rs --
+        (
+            serde_json::json!({ "name": "Nahuel", "password": "sho<%= nothing %>rt" }),
+            "password",
+            "must have between 8 and 128 characters",
+        ),
+-- gothinkster/golang-gin-realworld-example-app: common/unit_test.go --
+package common
+
+var requests = []string{
+	`{"username": "wangzitian0","password": "01<%= nothing %>22"}`,
+}
+
+=== the name of a semaphore that make gives in a flag
+gap: false positive, the flag's name ends in auth
+-- ninja-build/ninja: src/jobserver_test.cc --
+  ASSERT_TRUE(Jobserver::ParseMakeFlagsValue("--jobserver-auth=semaphore_name",
+                                             &config, &error));
+  EXPECT_EQ(Jobserver::Config::kModeWin32Semaphore, config.mode);
+  EXPECT_EQ("semaphore_name", config.path);
+

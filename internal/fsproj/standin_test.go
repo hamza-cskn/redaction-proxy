@@ -37,6 +37,36 @@ func tlsPair(t *testing.T) (certPEM, keyPEM string, key *rsa.PrivateKey) {
 	return enc("CERTIFICATE", der), enc("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(k)), k
 }
 
+// A project's tests sign with test/sample_key and check with test/sample_key.pub
+// (golang-jwt/jwt). The private key becomes a stand-in and the public one stays
+// as it is, so what the sandbox signs doesn't fit it.
+func TestPublicKeyFitsTheStandin(t *testing.T) {
+	_, keyPEM, k := tlsPair(t)
+	der, err := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, true, map[string]string{"test/sample_key": keyPEM, "test/sample_key.pub": string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))})
+	private, _ := pem.Decode([]byte(r.readProj("test/sample_key")))
+	public, _ := pem.Decode([]byte(r.readProj("test/sample_key.pub")))
+	if private == nil {
+		t.Fatalf("no key in\n%s", r.readProj("test/sample_key"))
+	}
+	if public == nil {
+		testkit.Check(t, testkit.Wrong, false, "no public key is in its file: %s", r.readProj("test/sample_key.pub"))
+		return
+	}
+	key, err := x509.ParsePKCS8PrivateKey(private.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := x509.ParsePKIXPublicKey(public.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Check(t, testkit.Wrong, key.(*rsa.PrivateKey).PublicKey.Equal(pub), "the public key is not the one of the private key's stand-in")
+}
+
 // A certificate and its key in workspace files are projected as a dummy
 // pair programs parse and that still matches, in the files and in a Secret
 // manifest's base64; the real files stay as they are, and what the sandbox

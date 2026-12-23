@@ -1,6 +1,8 @@
 package detect
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -141,6 +143,25 @@ func TestEmailStandinOnlyForAddresses(t *testing.T) {
 			t.Errorf("profile %v: a stand-in the store no longer knows becomes %q (%v)", p, res.Text, err)
 		}
 	}
+}
+
+// A project's tests check tokens that are committed with them, by a key that
+// stands in the code as it is, JWT_SECRET_KEY: str = "fastapi"
+// (teamhide/fastapi-boilerplate). A token's stand-in has another signature.
+func TestTokenFitsAKeyInTheCode(t *testing.T) {
+	b64 := base64.RawURLEncoding.EncodeToString
+	sign := func(s string) string {
+		m := hmac.New(sha256.New, []byte("fastapi"))
+		m.Write([]byte(s))
+		return b64(m.Sum(nil))
+	}
+	signed := b64([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + b64([]byte(`{"sub":"refresh","user_id":1}`))
+	got := redactNamed(t, "tests/support/token.py", `USER_ID_1_TOKEN = "`+signed+"."+sign(signed)+"\"\n")
+	token := strings.Split(strings.Split(got, `"`)[1], ".")
+	if len(token) != 3 {
+		t.Fatalf("no token in %q", got)
+	}
+	testkit.Check(t, testkit.Wrong, token[2] == sign(token[0]+"."+token[1]), "the token in %q isn't signed with the key", got)
 }
 
 // A test that logs in with NAHUEL@GMAIL.COM after nahuel@gmail.com has signed up
