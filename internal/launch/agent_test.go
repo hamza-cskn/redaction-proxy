@@ -156,6 +156,9 @@ func TestLaunchClaude(t *testing.T) {
 	if fi, _ := os.Stat(filepath.Join(state, linkFile)); fi.Mode().Perm() != 0o600 {
 		t.Errorf("the link's file is %v", fi.Mode())
 	}
+	if strings.Contains(strings.Join(docker.cmds, "\n"), "network create") {
+		t.Error("an editor's sandbox has a network for the TUI")
+	}
 	if _, err := os.Stat(filepath.Join(state, uiPasswordFile)); err == nil {
 		t.Error("a TUI password was written")
 	}
@@ -165,7 +168,7 @@ func TestLaunchClaude(t *testing.T) {
 	}
 	grepState(t, state, token)
 	exe, _ := os.Executable()
-	for _, want := range []string{"self-test ok\n", `"agent_servers": {`, fmt.Sprintf(`"command": %q,`, exe),
+	for _, want := range []string{"Self-test passed: 2 checks.\n", `"agent_servers": {`, fmt.Sprintf(`"command": %q,`, exe),
 		fmt.Sprintf(`"args": ["acp","-workspace",%q,"-state-dir",%q]`, ws, state), "stay in this terminal", `"auto" mode`} {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("the launcher did not print %s:\n%s", want, log.String())
@@ -183,14 +186,15 @@ func TestLaunchClaude(t *testing.T) {
 	}
 	// An agent that doesn't answer stops the launch.
 	cfg.HostPort = fakeEditorPort(t, t.TempDir())
-	if _, err := Launch(context.Background(), cfg, d); err == nil || !strings.Contains(err.Error(), "agent-initialize") || !strings.HasSuffix(docker.cmds[len(docker.cmds)-1], " down -t 5") {
-		t.Fatalf("an agent that doesn't answer: %v; %s", err, docker.cmds[len(docker.cmds)-1])
+	if _, err := Launch(context.Background(), cfg, d); err == nil || !strings.Contains(err.Error(), "Claude Code in it doesn't answer: ") || !strings.Contains(strings.Join(docker.cmds, "\n"), " down -t 5") {
+		t.Fatalf("an agent that doesn't answer: %v; %s", err, strings.Join(docker.cmds, "\n"))
 	}
 
 	// OpenCode again: its own image, its TUI's password, and no link.
 	cfg.Agent, cfg.Given = "opencode", map[string]bool{"agent": true}
 	log.Reset()
-	if _, err := Launch(context.Background(), cfg, d); err != nil {
+	r, err := Launch(context.Background(), cfg, d)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(docker.dockerfile, "FROM redactproxy-opencode-base:2.2.7\n") || !strings.HasSuffix(docker.entrypoint, "\nexec opencode serve --hostname 0.0.0.0 --port 4096\n") {
@@ -199,7 +203,7 @@ func TestLaunchClaude(t *testing.T) {
 	if _, err := ReadLink(ws, state); err == nil || !strings.Contains(err.Error(), StartForEditor) {
 		t.Errorf("the link after a launch of OpenCode: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(state, uiPasswordFile)); err != nil || !strings.Contains(log.String(), "redactproxy tui -state-dir "+state) {
+	if _, err := os.Stat(filepath.Join(state, uiPasswordFile)); err != nil || strings.Join(r.TUI, " ") != "tui -workspace "+ws+" -state-dir "+state {
 		t.Errorf("OpenCode's launch: %v\n%s", err, log.String())
 	}
 

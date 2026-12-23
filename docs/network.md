@@ -29,6 +29,12 @@ The code is in `internal/firewall` (rules and routes), `internal/launch`
 - **`default`** is an ordinary Compose network. Only the proxy is on it, and
   the proxy's own connections leave through it.
 
+OpenCode's TUI, which runs in a container of its own
+([opencode.md](opencode.md#opencodes-window)), reaches the proxy on a third
+one, `<project>-tui`: macvlan and internal like `sandbox`, with the TUIs and the
+proxy on it. The proxy joins it once its rules stand, and they treat it as they
+treat `default`: the UI face's port, and nothing else. The sandbox is not on it.
+
 `sandbox` is a macvlan network, not a bridge. On an internal bridge network
 the host drops packets for addresses outside the network's subnet before
 they reach the proxy, so only the proxy's own address would be reachable.
@@ -68,8 +74,8 @@ The sandbox reaches the proxy's own endpoints at `192.0.2.1`:
 | DNS sinkhole | `192.0.2.1:53` | `/etc/resolv.conf` |
 
 The host-facing port (UI face and console) is published on
-`127.0.0.1` only. A filter rule accepts it on the proxy's other network
-and nowhere else; from the sandbox it is not reachable.
+`127.0.0.1` only. A filter rule accepts it on every network of the proxy but
+the sandbox's; from the sandbox it is not reachable.
 
 No interface has this address. It is from a range reserved for
 documentation (192.0.2.0/24, RFC 5737), so no real host has it either. It
@@ -136,7 +142,58 @@ named in clear by a value the dictionary knows is refused with an alarm
 `docs/opencode.md`),
 raw TCP and passthrough TLS go only to hosts the policy lists under
 `uninspected`, and loopback, link-local (the cloud metadata endpoint) and
-unspecified addresses are never dialed, whatever the policy says.
+unspecified addresses are never dialed, whatever the policy says. Behind a
+company's proxy, below, something else stands in for that last rule.
+
+## Behind a company's proxy
+
+Many a company's network has a proxy in front of the internet, and some
+open every encrypted connection there and sign it again with a CA of their
+own. The launcher finds both in its environment and passes them on to the
+proxy's container (`internal/launch/network.go`). Nothing has to be set for
+it. The sandbox gets neither; only when the network's proxy refuses it a host
+does the answer say that there is one.
+
+| | Where it is found | How the container gets it |
+|---|---|---|
+| the network's proxy | `HTTPS_PROXY` and `NO_PROXY`, or the same in small letters | a Compose secret: a password may be in it |
+| one that listens on this computer's loopback | there too | through `network.sock` in the state directory, which the launcher hands on to it for as long as it runs; where Docker is in a virtual machine, as `host.docker.internal` |
+| the network's CAs | the files that `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE` and `REQUESTS_CA_BUNDLE` name; the CAs added to a Linux system's own; the one this computer accepts for the model's host | `network-ca.pem` in the state directory: the certificates, nothing else of those files |
+
+Through the network's proxy goes what the gateway verifies: requests to the
+model, the sandbox's HTTPS and WebSockets, git over HTTPS. The names are
+looked up by that proxy, so the gateway can't tell to which address a name
+leads, and its rule about addresses it never dials (Strict mode, above)
+can't hold for a name. The certificate takes its place. Wherever a name is
+pointed to, the server there has to prove that it is the host the policy
+allows, before a byte of the request is sent. A cloud's metadata endpoint,
+a service on somebody's loopback or the Docker host can't. An address
+written out is judged as ever, and so is a host in `NO_PROXY`.
+
+HTTP in clear, raw TCP (databases, SSH) and TLS that is passed through have
+no such proof. They go straight to an address the gateway has looked up and
+judged, and fail in a network that lets nothing out that way.
+
+Before it starts the containers, the launcher connects to the model's host
+itself, without a request, and says what is in the way: a proxy that wants a
+password or isn't there, a certificate this computer doesn't know. What the
+network's proxy refuses the sandbox later is shown on the console.
+
+Two things are the network's to answer for. One that opens the connections
+has to verify the real servers itself. And its CA counts for every host, the
+model's included, as it does for the other programs of this computer.
+
+The images are made through the same proxy: each step that downloads knows it
+(build arguments that Docker keeps out of the image and its history) and trusts
+the network's CAs (a mount, so no image does). `HTTP_PROXY` counts there too,
+since Debian's packages come over HTTP. What the images begin with, Docker
+fetches by itself, with the proxy of its own settings. A network that allows
+hosts one by one has to allow these: Docker Hub (`registry-1.docker.io`,
+`auth.docker.io` and where they send the download), `deb.debian.org`,
+`dl-cdn.alpinelinux.org`, `registry.npmjs.org`, `nodejs.org`, `dl.k8s.io`,
+`get.helm.sh`, `github.com` and where it sends the download,
+`files.pythonhosted.org`, `awscli.amazonaws.com`; for Claude Code in an editor
+also `tuf-repo-cdn.sigstore.dev`.
 
 ## Known limits
 

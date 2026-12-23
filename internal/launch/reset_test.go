@@ -31,6 +31,7 @@ func TestResetRemovesSandboxImage(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
 			os.MkdirAll(state, 0o700)
+			os.WriteFile(filepath.Join(state, "launch.json"), []byte("{}"), 0o600)
 			if c.id != "" {
 				os.WriteFile(filepath.Join(state, "container-id"), []byte(c.id), 0o600)
 			}
@@ -55,7 +56,8 @@ func TestResetRemovesSandboxImage(t *testing.T) {
 			if c.wantRm == "" && rm != nil || c.wantRm != "" && strings.Join(rm, " ") != "docker image rm "+c.wantRm {
 				t.Fatalf("commands %q", cmds)
 			}
-			if len(cmds) == 0 || strings.Join(cmds[0][:2], " ") != "docker compose" {
+			// The TUIs are asked for first, then all else goes before the image.
+			if len(cmds) < 2 || strings.Join(cmds[0][:2], " ") != "docker ps" || strings.Join(cmds[1][:2], " ") != "docker compose" {
 				t.Fatalf("compose down didn't run first: %q", cmds)
 			}
 			if _, err := os.Stat(state); os.IsNotExist(err) == c.wantErr {

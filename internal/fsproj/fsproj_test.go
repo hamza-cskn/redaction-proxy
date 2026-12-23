@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -784,8 +785,12 @@ func TestPlaceholderCredentialsNotBound(t *testing.T) {
 	}
 }
 
-// Run picks a change up through inotify well before the slow poll.
+// Run picks a change up through inotify well before the slow poll. Only
+// Linux has it, and only there a projection is run: in the proxy's container.
 func TestRunWatches(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("no inotify")
+	}
 	r := newRig(t, false, map[string]string{"a.txt": "a\n"})
 	r.p.cfg.Every = 30 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())

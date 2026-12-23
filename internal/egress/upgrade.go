@@ -121,8 +121,7 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 		up, err = e.cfg.Dial(ctx, d)
 	}
 	if err != nil {
-		e.cfg.Log.Warn("upstream request failed", "host_sha256", hashed(d.Host))
-		h.refuse(w, http.StatusBadGateway, "upstream request failed")
+		h.unreached(w, err)
 		return
 	}
 	defer up.Close()
@@ -133,8 +132,7 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 		resp, err = http.ReadResponse(ubr, out)
 	}
 	if err != nil {
-		e.cfg.Log.Warn("upstream request failed", "host_sha256", hashed(d.Host))
-		h.refuse(w, http.StatusBadGateway, "upstream request failed")
+		h.unreached(w, err)
 		return
 	}
 	up.SetDeadline(time.Time{})

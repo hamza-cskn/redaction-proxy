@@ -1,15 +1,15 @@
 # OpenCode in the sandbox
 
 OpenCode's server and every tool it runs live in a sandbox that holds
-markers only, never real values. The stock OpenCode TUI runs on the host and
-shows real values. The proxy is the only part that holds both: it sits
-between the TUI and the server, between the sandbox and the LLM vendors, and
-between the sandbox and everything else.
+markers only, never real values. The stock OpenCode TUI runs outside of it, in
+a container of its own or on the host, and shows real values. The proxy is the
+only part that holds both: it sits between the TUI and the server, between the
+sandbox and the LLM vendors, and between the sandbox and everything else.
 
 ```
-host: you ── opencode --server http://127.0.0.1:7100 (stock TUI)
-      redactproxy launch            (console: alarms, approvals; Ctrl-C stops)
-              │ loopback only
+you ── redactproxy tui              (stock OpenCode TUI, in a second window)
+       redactproxy launch           (console: alarms, approvals; Ctrl-C stops)
+              │ the UI face's port only
 proxy ── UI face ───────────────► sandbox: opencode serve (OpenCode 2.2.7)
   real workspace  ⇄  projection volume (markers only) = /workspace
   vendor face  ◄── the sandbox's LLM traffic
@@ -19,13 +19,11 @@ proxy ── UI face ───────────────► sandbox: o
 ## Running it
 
 ```
-make images                      # once: the proxy and OpenCode's pinned image
-export ANTHROPIC_API_KEY=…       # and/or OPENAI_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY,
-                                 # XAI_API_KEY, OPENROUTER_API_KEY, CLAUDE_CODE_OAUTH_TOKEN
-cd your-project && redactproxy launch
+cd your-project
+redactproxy          # in a terminal the same as: redactproxy launch
 ```
 
-`launch` needs no flags:
+It needs Docker and a [key for a model](#the-models-key), and no flags:
 
 - **The folder you are in** is what the sandbox works on: `cd` into the
   project first. Your home directory, what holds it, a system folder and a
@@ -67,10 +65,15 @@ cd your-project && redactproxy launch
   `-env` names, SSH keys, images, port, and the hosts you allowed on the
   console. Paths and names only. A flag given again replaces its saved
   value; `-forget` starts anew.
-- **OpenCode on your machine** is the TUI, and should be the version the
-  sandbox's image is tagged with (2.2.7): the UI face knows that version's
-  requests and refuses others. The launcher runs `opencode --version` and
-  warns when they differ; it starts all the same.
+- **The images** are made at the first start, from files inside the program:
+  the sandbox's (a small Debian with OpenCode and the tools below: some
+  minutes, about 2.5 GB, once) and the proxy's, of the very program that runs,
+  so that the two always fit. The launcher says which part it is at. A build
+  that was cut off goes on where it stopped, and a host that is out of reach
+  or refuses is named with the reason. A new version of the program makes the
+  proxy's image anew and removes the one before. `make images` makes both
+  beforehand.
+- **The port** is 7100, or the next free one; the project keeps it.
 
 More flags:
 
@@ -84,7 +87,9 @@ More flags:
   to the image the launcher builds, as root, after the proxy's CA is
   installed: terraform, az, gcloud, dotnet. `FROM` is refused. The lines
   run at build time with Docker's own network and stay in the image:
-  no secrets in them. Java and Node.js they bring trust the proxy's CA; to
+  no secrets in them. Behind a company's proxy they have the one of Docker's
+  own settings (`proxies` in `~/.docker/config.json`), and a CA of that network
+  is theirs to bring. Java and Node.js they bring trust the proxy's CA; to
   `NODE_OPTIONS` you set here or with `-env` the launcher adds
   `--use-openssl-ca` for it, and Node.js refuses `--use-bundled-ca` next to
   that.
@@ -92,6 +97,79 @@ More flags:
   default. The sandbox also stops at 4096 processes and threads, and at
   one CPU less than the machine has: a fork bomb or a runaway build ends
   there, and the proxy and your machine go on.
+
+### OpenCode's window
+
+When the sandbox is ready the launcher opens OpenCode in a second window: a
+split where the console runs in tmux or screen, a window of iTerm2 or macOS's
+Terminal, of `$TERMINAL` or another terminal program on Linux, a tab of
+Windows Terminal in WSL. Where it can't (a login over SSH without tmux, say),
+it prints the command with the program's full path. `-no-window` leaves it to
+you, and is remembered. When you close OpenCode, that window offers to open it
+again. `redactproxy tui`, in the project's folder, opens it at any time.
+
+The two windows stay apart on purpose. What the proxy asks has to be seen, and
+in OpenCode's window the agent has a say in what stands there.
+
+- **OpenCode comes from the sandbox's own image,** in a container that is
+  thrown away with the window. So its version always fits, and nothing has to
+  be installed. That container has no workspace and no secret but the UI
+  face's password; it is read-only, has no capabilities, and reaches the UI
+  face and nothing else ([network.md](network.md)). It is no program in the
+  sandbox (`docker exec`): the agent could change what that shows.
+- **Its settings are the project's:** the model you picked, the theme and the
+  prompts you typed lie in `~/.redactproxy/<project>/tui` until `reset`. Your
+  own OpenCode configuration isn't read.
+- **Copying:** OpenCode hands the copied text to the terminal program (OSC 52).
+  kitty, WezTerm and Windows Terminal take it, iTerm2 if its settings allow
+  it, macOS's Terminal and GNOME's don't. There, hold fn (macOS) or Shift
+  (Linux) while you select, and copy as usual.
+- **`redactproxy tui -host`** runs the OpenCode that is installed on your
+  computer, with your own settings and clipboard. It must be the sandbox's
+  version (2.2.7): the UI face knows that version's requests and refuses
+  others.
+
+### The model's key
+
+A key in the environment goes first: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`,
+`CLAUDE_CODE_OAUTH_TOKEN`; several work side by side. Then one that is kept in
+the keychain. With neither, the launcher asks, and shows nothing of what you
+paste: the key alone, or `NAME=key`. It tells the maker by the first letters,
+or asks for it.
+
+Then it offers to keep the key, for all your projects, in the macOS login
+keychain or in the Linux secret service (`secret-tool`). Where there is neither
+it keeps nothing, and prints the `export` line. The key is never in a file or
+a log. `redactproxy key forget` takes it out of the keychain.
+
+The sandbox has the key's marker only. The console says so when the maker
+doesn't take the key.
+
+### When something is missing
+
+`launch` looks before it starts, and says everything at once, each with one
+line to type: Docker isn't there, isn't running (on macOS it offers to start
+Docker Desktop), or your user may not use it; rootless Docker or Podman; no
+Compose or buildx; too little disk for the images; a folder the sandbox can't
+have. `redactproxy doctor` does the same and tries what takes longer: a network
+of the sandbox's kind, whether a container sees the project's folder, and
+whether one reaches the model's maker.
+
+What fails later is one cause and one remedy too. All that Docker and the proxy
+said of it is in `~/.redactproxy/<project>/launch.log`; the proxy's log never
+holds a value.
+
+### Stopping, and starting over
+
+Ctrl-C in the console's window stops everything, and so does closing it;
+`redactproxy stop`, in the project's folder, does it from another window. The
+agent's sessions stay for the next start. `redactproxy reset` removes the
+sandbox with its sessions, settings and store, after a question (`-yes`: none);
+your project and the images stay. It is also the way out when the store key was
+lost or changed: the store can't be opened with another one. An older redactproxy
+refuses a store that a newer one wrote: it would take the stand-ins it doesn't
+know for the sandbox's own text and write them over your values.
 
 ### With a Claude subscription (Pro, Max)
 
@@ -122,16 +200,6 @@ In the TUI: `/connect`, **Claude Agent**, then a model under Claude Agent in
   in transit. Whether that is within the terms is not settled; the risk is
   your account's.
 
-The launcher prints the TUI command for a second terminal and then stays in
-the foreground as the console: alarms and notices appear there, never in the
-TUI; Ctrl-C stops the sandbox ([The console](#the-console) has its lines and
-commands). Vendor keys come from the environment only; nothing of
-them is written to disk. With a different store key the store can't be opened,
-and an older redactproxy refuses one that a newer one wrote: it would take the
-stand-ins it doesn't know for the sandbox's own text and write them over your
-values. `redactproxy reset -workspace .` removes the sandbox, its volumes and
-its state.
-
 **What the sandbox has:** OpenCode 2.2.7, Claude Code 2.1.323, kubectl
 1.37.2, Node.js 24.22.3 LTS with npm, Python 3.11 with pip and venv, gcc and make
 (build-essential), git, ssh, ripgrep, curl, wget, jq, zip, unzip and xz;
@@ -139,15 +207,19 @@ helm 4.2.2, gh 2.95.0 and the AWS CLI v2 once their hashes are pinned in
 [opencode.Dockerfile](../deploy/opencode.Dockerfile) (an unpinned one is
 left out). Git
 in the workspace runs in the proxy on the real repository; fetch, pull and
-push go to the remotes it had at the start ([git.md](git.md)). pnpm and
-yarn come through corepack and need their registries in `allow`
-(`registry.npmjs.org`, `repo.yarnpkg.com`). Installs need the registry in
-`allow`: `registry.npmjs.org` for npm, `pypi.org` and
-`files.pythonhosted.org` for pip.
+push go to the remotes it had at the start ([git.md](git.md)). uv is 0.13.17.
+pnpm and yarn come through Corepack: the first use fetches the version that
+`packageManager` in `package.json` names, or else pnpm 11.24.0 and yarn
+1.22.22, from npm's registry. Installs need the registry in `allow`, and the
+default policy has them: `registry.npmjs.org` for npm, pnpm and yarn,
+`pypi.org` and `files.pythonhosted.org` for pip and uv. A project that wants a
+newer Python than 3.11 gets one from uv once you type
+`allow releases.astral.sh` on the console.
 
 ### The console
 
-The terminal `launch` runs in. It is quiet until something needs you:
+The window `launch` runs in. Alarms and notices appear there, never in
+OpenCode's. It is quiet until something needs you:
 
 ```
 00:48:13 ALARM  #4 [files] known value written to a file: a password value, first found in the file .env, by the rule discover; path=colour.txt; taken to the real disk as its marker. "show 4" prints the value, "fp 4" says it is no secret (marker 77bd…)
@@ -205,6 +277,9 @@ The terminal `launch` runs in. It is quiet until something needs you:
   that stands for a value of the store shows as its stand-in. The log has
   every block, the name hashed. What the self-test dials at the start is
   not printed.
+- **A host that can't be reached** is named with the reason, in the same
+  measure: its name isn't found, it doesn't answer, its certificate isn't
+  trusted. The sandbox hears the reason too; in the log the name is hashed.
 - **`resume`** lifts a freeze, where one is configured.
 - **Desktop notifications** come for each alarm line and each request that
   waits: `notify-send` on Linux, `osascript` on macOS. Without either,
@@ -649,6 +724,10 @@ completes the subcommands, their flags and the proxy's own flags.
     - **Not projected:** the sandbox doesn't see them. It installs its own
       dependencies (the registry must be in `allow`), and its copies are
       never written back.
+    - **Kept:** the sandbox's own `node_modules`, `.pnpm-store`, `.venv` and
+      `venv` are there again at the next launch; the other caches aren't.
+      One goes when the workspace no longer has the directory around it, or
+      git tracks a file in it. `reset` removes them all.
     - **Exception:** a file git tracks is projected wherever it lies.
     - **Build output** (`dist`, `build`, `target`) isn't in the list. Without
       git (next item) it is scanned and projected.
@@ -1267,8 +1346,12 @@ and two fake services; the unit tests cover the same rules in isolation.
   (`make e2e`, `make test-linux`; [network.md](network.md)).
 - **Windows:** only through WSL2 with Docker Desktop, running the Linux
   binary inside WSL. Documented, not tested. The store key falls back to
-  `~/.redactproxy/store-key` there. Native Windows is not supported.
+  `~/.redactproxy/store-key` there. The program for Windows itself starts
+  nothing, and says so.
 - **Rootless Docker and Podman** don't work: the sandbox network is macvlan.
+- **A program built from a checkout** makes the proxy's image of itself if it
+  was built with `make build`. One of a plain `go build` on macOS, or with cgo,
+  runs `redactproxy-proxy:latest`, from `make images`.
 
 ## Known limits
 
@@ -1430,8 +1513,11 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Sync** follows inotify on Linux; on Docker Desktop for macOS changes on
   the host side may only be seen by the ten-second poll.
 - **The projection is rebuilt at every launch.** The sandbox's ignored
-  paths (`node_modules`, build output) don't survive a restart. A host
-  that is missing from `allow` needs none: `allow` on the console.
+  paths (build output) don't survive a restart; the packages it installed do
+  (see "The faces"), and its home. What was copied into those from a file of
+  the workspace stays as it was: a value that nobody knew then is in it in
+  clear. A host that is missing from `allow` needs no restart: `allow` on the
+  console.
 - **A secret inside a skipped directory** (a key in `node_modules/.env`) is
   never scanned, so it isn't in the dictionary. It doesn't reach the
   sandbox either, since the directory isn't projected. A file git tracks

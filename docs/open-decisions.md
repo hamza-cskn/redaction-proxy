@@ -199,13 +199,13 @@ Onaylanan satır yukarıdaki listeye geçer, geri alınanınki silinir.
 
 ## 11. Hazır imaj yayınlamak
 
-**Şu an:** Kullanıcı `make images` ile proxy ve sandbox imajını kendi derliyor. Yayın için ayrı bir onay gerekiyor (D6), verilmedi.
+**Şu an:** `launch`, proxy ve sandbox imajını ilk açılışta kullanıcının bilgisayarında kendisi derliyor. Yayın için ayrı bir onay gerekiyor (D6), verilmedi. B için gereken dosyalar hazır, hiçbiri yayınlanmadı: [releasing.md](releasing.md).
 
-**Sorun:** Kurulum "hızlı" değil: Go ve Docker build gerekiyor, sandbox imajı helm, gh ve AWS CLI'ı indiriyor.
+**Sorun:** Kurulum "hızlı" değil: yayın çıkana kadar Go gerekiyor; ilk açılışta sandbox imajı derleniyor ve helm, gh, AWS CLI gibi araçları indiriyor.
 
 **Seçenekler:**
 - **A. İmajları bir registry'de yayınlamak** (imzalı, digest ile pinli). Artısı: `launch` tek komut. Eksisi: yayın ve güncelleme sorumluluğu; içindeki OpenCode ve Claude Code'un yeniden dağıtım şartları; kullanıcı derlemediği bir proxy'ye secret emanet ediyor.
-- **B. Yalnızca launcher binary'sini yayınlamak, imajları ilk açılışta yerelde derletmek.** Artısı: imaj dağıtımı yok. Eksisi: ilk açılış uzun, build ağa çıkıyor.
+- **B. Yalnızca launcher binary'sini yayınlamak, imajları ilk açılışta yerelde derletmek.** Artısı: imaj dağıtımı yok. Eksisi: ilk açılış uzun, build ağa çıkıyor. **İmaj kısmı yapıldı:** `launch` eksik imajları kendi içindeki dosyalardan derliyor, `make images` gerekmiyor (`docs/opencode.md`, "Running it"). Binary'yi yayınlamak karar bekliyor.
 - **C. Olduğu gibi kalsın.** Kaynak koddan kurulum.
 
 ---
@@ -241,4 +241,3 @@ Karar gerektiriyor ama seçenekleri dar. Hiçbiri bir senaryoyu tek başına eng
 - **Önbellek dizinlerinde dosya adı uyarısı:** `.gocache` gibi skip listesinde olmayan önbellek dizinleri launch'ta her dosya için bir uyarı basıyor (canlı denemede yüzlerce satır).
 - **`.env`'de parola da olabilecek ayarlar:** gizli kalıyor. (a) Adı sır demeyen ya da yalnızca girişle ilgili bir ayarın altındaki kelimeler (`AUTH_ADMIN=sunshine`, `COOKIE_SAMESITE=strict`): ne adı ne biçimi paroladan ayırıyor; açmak ad listesi ister. (b) Altı ve daha çok basamaklı sayı (`604800`), kodda da değişiyor (D-64); açmak `internal/detect/setting.go`'da `maxNumber`. Bedeli 226 projenin env dosyalarında 16 ve 7 satır; (b) RuoYi-Vue3-FastAPI'yi açılışta durduruyor. Testlerde işaretli: `TestSettingsLeftHidden`, `TestSettingsInCode`.
 - **Düz kelime parola, bulunduğu yerin dışında:** 2026-12-09 kararı gereği yalnızca bulunduğu yerde gizli (`docs/use-cases.md`). Sandbox başka bir çıktıda da okuyabiliyor: `kubectl exec -- env` (değeri proxy göndermediyse), `git diff -U0`'da adı üst satırda kalan değer, kullanıcının sohbette alıntıladığı satır. A. Böyle kalsın. B. Cluster'daki komutların çıktısında bu kelimeler de eşleşsin; bedeli: log'daki sıradan kelimeler marker olur.
-- **macOS'ta iki test:** `fsproj TestRunWatches` (inotify) geçmiyor, `gitexec TestRunCancelledLeavesNoLock` kararsız. Linux'ta ikisi de geçiyor.

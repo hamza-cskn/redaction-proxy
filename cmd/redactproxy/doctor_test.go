@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"redactproxy/internal/launch"
+	"redactproxy/internal/linuxbuild"
 	"redactproxy/internal/vendor"
 )
 
@@ -29,65 +31,70 @@ func fakeTools(t *testing.T, docker, opencode string) {
 	for _, v := range vendor.Vendors {
 		t.Setenv(v.Env, "")
 	}
+	for _, v := range []string{"HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"} {
+		t.Setenv(v, "")
+	}
+	// The program under test may or may not be linked to a C library.
+	old, om, of, ot := linuxBuild, machine, freeSpace, tryModel
+	linuxBuild = func() ([]byte, error) { return nil, linuxbuild.ErrNone }
+	machine = func() launch.Machine { return launch.Machine{OS: "linux"} }
+	freeSpace = func(string) (int64, bool) { return 1 << 40, true }
+	tryModel = false
+	t.Cleanup(func() { linuxBuild, machine, freeSpace, tryModel = old, om, of, ot })
 }
 
 // A Docker that answers and has the proxy's image only.
 const dockerUp = `case "$*" in
-"version --format {{.Server.Version}}") echo 27.3.1 ;;
-"compose version") echo v2.30.0 ;;
+"info --format {{json .}}") echo '{"ServerVersion":"29.0.1","OSType":"linux","DockerRootDir":"/","ClientInfo":{"Plugins":[{"Name":"buildx"},{"Name":"compose"}]}}' ;;
 "compose -p "*) ;;
-"image inspect --format {{.Id}} redactproxy-proxy:latest") echo sha256:1 ;;
+"image inspect --format {{json .Config.Labels}} redactproxy-proxy:latest") echo null ;;
 "image inspect"*) echo "Error: No such image" >&2; exit 1 ;;
+*"-A /try") echo main.go ;;
 esac`
 
-// doctor names each missing piece with the line that fixes it: an image
-// not built, the wrong OpenCode, no key, a port in use; Docker not
-// running or not there; and says ok to each that is there.
+// doctor names each missing piece with the line that fixes it, says what
+// the launch sees to by itself, and ok to each that is there.
 func TestDoctor(t *testing.T) {
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer busy.Close()
+	taken := busy.Addr().(*net.TCPAddr).Port
 	free, _ := net.Listen("tcp", "127.0.0.1:0")
 	freePort := free.Addr().(*net.TCPAddr).Port
 	free.Close()
-	state := func(port int) string {
-		dir := t.TempDir()
-		os.WriteFile(filepath.Join(dir, "launch.json"), []byte(fmt.Sprintf(`{"port":%d}`, port)), 0o600)
-		return dir
-	}
 	for _, c := range []struct {
-		name, docker, opencode, key string
-		port                        int
-		want                        []string
-		ok                          bool
+		name, docker, key string
+		port              int
+		want              []string
+		last              string
 	}{
-		{"missing pieces", dockerUp, "echo 2.3.1", "", busy.Addr().(*net.TCPAddr).Port, []string{
-			"docker     ok\n", "compose    ok\n",
-			"images     redactproxy-opencode-base:2.2.7 not built\n           fix: in the redaction-proxy checkout: make images\n",
-			"opencode   OpenCode on this machine is 2.3.1; the sandbox's is 2.2.7, and the TUI must be the same\n           fix: npm install -g @opencode/cli@2.2.7\n",
+		{"missing pieces", dockerUp, "", taken, []string{
+			"docker     ok\n", "compose    ok\n", "network    ok\n", "files      ok\n", "internet   ok\n",
+			"images     the next start makes them: some minutes, about 2.5 GB, once\n",
 			"model key  no model key in this terminal's environment\n           fix: export one of ANTHROPIC_API_KEY, ",
-			fmt.Sprintf("%-10s in use, by another project's sandbox or another program\n", fmt.Sprint("port ", busy.Addr().(*net.TCPAddr).Port)),
-			"fix: redactproxy launch -port ",
-		}, false},
-		{"all there", strings.Replace(dockerUp, `"image inspect"*) echo "Error: No such image" >&2; exit 1 ;;`, "", 1), "echo 2.2.7", "k", freePort,
-			[]string{"docker     ok\n", "compose    ok\n", "images     ok\n", "opencode   ok\n", "model key  ok\n", fmt.Sprintf("%-10s ok\n", fmt.Sprint("port ", freePort))}, true},
-		{"Docker not running", "echo 'Cannot connect to the Docker daemon. Is the docker daemon running?' >&2; exit 1", "echo 2.2.7", "k", freePort, []string{
-			"docker     Docker doesn't answer: Cannot connect to the Docker daemon. Is the docker daemon running?\n           fix: start Docker Desktop, or on Linux: sudo systemctl start docker\n",
-		}, false},
-		{"nothing installed", "", "", "k", freePort, []string{
-			"docker     Docker is not installed\n           fix: install Docker Desktop (macOS) or Docker Engine (Linux)",
-			"opencode   OpenCode is not installed on this machine; the TUI needs 2.2.7\n           fix: npm install -g @opencode/cli@2.2.7\n",
-		}, false},
+			fmt.Sprintf("%-10s in use by another program or project: ", fmt.Sprint("port ", taken)),
+		}, "one thing to fix"},
+		{"all there", strings.Replace(dockerUp, `"image inspect"*) echo "Error: No such image" >&2; exit 1 ;;`, `"image inspect"*) echo null ;;`, 1), "k", freePort,
+			[]string{"docker     ok\n", "compose    ok\n", "images     ok\n", "network    ok\n", "model key  ok\n", fmt.Sprintf("%-10s ok\n", fmt.Sprint("port ", freePort))}, ""},
+		{"Docker not running", "echo 'Cannot connect to the Docker daemon. Is the docker daemon running?' >&2; exit 1", "k", freePort, []string{
+			"docker     Docker is not running\n           fix: sudo systemctl start docker",
+		}, "one thing to fix"},
+		{"Docker not there, nor a key", "", "", freePort, []string{
+			"docker     Docker is not installed\n           fix: install Docker Engine: https://docs.docker.com/engine/install/\n",
+			"model key  no model key",
+		}, "2 things to fix"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			fakeTools(t, c.docker, c.opencode)
+			fakeTools(t, c.docker, "")
 			t.Setenv("ANTHROPIC_API_KEY", c.key)
+			state, ws := t.TempDir(), t.TempDir()
+			os.WriteFile(filepath.Join(state, "launch.json"), fmt.Appendf(nil, `{"port":%d}`, c.port), 0o600)
 			var out strings.Builder
-			err := doctorCmd([]string{"-workspace", t.TempDir(), "-state-dir", state(c.port)}, &out, launch.Exec)
-			if (err == nil) != c.ok {
-				t.Errorf("error: %v", err)
+			err := doctorCmd([]string{"-workspace", ws, "-state-dir", state}, &out, launch.Exec)
+			if (err == nil) != (c.last == "") || err != nil && err.Error() != c.last {
+				t.Errorf("error: %v, want %q", err, c.last)
 			}
 			for _, w := range c.want {
 				if !strings.Contains(out.String(), w) {
@@ -97,20 +104,56 @@ func TestDoctor(t *testing.T) {
 			if strings.Contains(c.name, "not") && strings.Contains(out.String(), "compose") {
 				t.Errorf("checks Compose without Docker:\n%s", out.String())
 			}
+			if left, _ := os.ReadDir(ws); len(left) > 0 {
+				t.Errorf("left in the workspace: %v", left)
+			}
 		})
 	}
 }
 
-// launch runs the same checks first: with an image missing it stops before
-// it asks, builds or writes anything.
+// launch runs the same checks first: with Docker stopped it ends before it
+// asks, makes or writes anything.
 func TestLaunchChecksFirst(t *testing.T) {
-	fakeTools(t, dockerUp, "echo 2.2.7")
+	fakeTools(t, "echo 'Cannot connect to the Docker daemon' >&2; exit 1", "")
 	t.Setenv("ANTHROPIC_API_KEY", "k")
-	err := launchCmd([]string{"-workspace", t.TempDir(), "-port", "0"})
-	if err == nil || !strings.Contains(err.Error(), "redactproxy doctor") {
-		t.Fatalf("launch: %v", err)
+	code, said := atTerminal(t, false, "linux", "launch", "-workspace", t.TempDir())
+	if code != 1 || !strings.HasPrefix(said, "docker     Docker is not running\n           fix: ") || !strings.HasSuffix(said, "type the same again\n") {
+		t.Fatalf("exit %d\n%s", code, said)
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".redactproxy")); !os.IsNotExist(err) {
 		t.Errorf("launch wrote its state: %v", err)
+	}
+}
+
+// On a Mac, launch offers to start Docker Desktop, waits for it, and goes on;
+// whoever says no is told how.
+func TestLaunchStartsDocker(t *testing.T) {
+	defer func(d time.Duration) { again = d }(again)
+	again = time.Millisecond
+	for _, c := range []struct {
+		typed string
+		opens bool
+	}{{"\n", true}, {"y\n", true}, {"n\n", false}, {"", false}} {
+		mark := filepath.Join(t.TempDir(), "up")
+		// Docker answers from its third question on.
+		docker := `if [ ! -e ` + mark + ` ] || [ $(/usr/bin/wc -c < ` + mark + `) -lt 3 ]; then
+	[ -e ` + mark + ` ] && printf x >> ` + mark + `
+	echo 'Cannot connect to the Docker daemon' >&2; exit 1
+fi
+` + dockerUp
+		fakeTools(t, docker, "")
+		os.WriteFile(filepath.Join(os.Getenv("PATH"), "open"), []byte("#!/bin/sh\n[ \"$*\" = '-a Docker' ] && : > "+mark+"\n"), 0o755)
+		machine = func() launch.Machine { return launch.Machine{OS: "darwin", Desktop: true} }
+		t.Setenv("ANTHROPIC_API_KEY", "")
+		types(t, c.typed)
+		code, said := atTerminal(t, true, "darwin", "launch", "-workspace", t.TempDir())
+		_, err := os.Stat(mark)
+		if opened := err == nil; opened != c.opens || code != 1 || !strings.HasPrefix(said, "Docker is not running. Start it now? [Y/n] ") {
+			t.Errorf("%q: exit %d, opened %v\n%s", c.typed, code, opened, said)
+		}
+		if c.opens && (!strings.Contains(said, "Waiting for Docker") || strings.Contains(said, "fix: open -a Docker") || !strings.Contains(said, "there is no key")) ||
+			!c.opens && !strings.Contains(said, "docker     Docker is not running\n           fix: open -a Docker") {
+			t.Errorf("%q said:\n%s", c.typed, said)
+		}
 	}
 }

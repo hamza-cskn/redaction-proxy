@@ -3,9 +3,12 @@ package launch
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -14,21 +17,97 @@ import (
 	"redactproxy/internal/vendor"
 )
 
-// DefaultProxyImage is the proxy's image, from make images.
-const DefaultProxyImage = "redactproxy-proxy:latest"
-
 // Check is one thing a launch needs of this machine. Problem is "" when it
 // is there; Fix says in one line what to do when it isn't. A launch goes on
-// past a problem that is only a warning.
+// past a problem that is only a warning. Note says what the launch itself
+// does about it: nothing is left to the user.
 type Check struct {
 	Name, Problem, Fix string
 	Warning            bool
+	Note               string
+	// Start is the command that brings Docker up, where one does it
+	// without asking for a password.
+	Start []string
 }
 
+// dockerInfo is what "docker info" tells, as far as a launch asks.
+type dockerInfo struct {
+	ServerVersion, OperatingSystem, OSType, DockerRootDir string
+	SecurityOptions                                       []string
+	ClientInfo                                            struct {
+		Plugins []struct {
+			Name string
+			Err  any
+		}
+	}
+}
+
+// has reports whether Docker's command has this plugin, in working order.
+func (i dockerInfo) has(plugin string) bool {
+	for _, p := range i.ClientInfo.Plugins {
+		if p.Name == plugin && p.Err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Docker is why Docker can't be used, no Problem when it can.
+func (d Deps) Docker(ctx context.Context) Check {
+	_, c := d.docker(ctx)
+	return c
+}
+
+func (d Deps) docker(ctx context.Context) (dockerInfo, Check) {
+	m := d.machine()
+	c := Check{Name: "docker"}
+	var info dockerInfo
+	out, err := d.Run(ctx, nil, nil, "docker", "info", "--format", "{{json .}}")
+	if errors.Is(err, exec.ErrNotFound) {
+		c.Problem, c.Fix = "Docker is not installed", m.getDocker()
+		return info, c
+	}
+	// The answer is one line; an error stands beside it.
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "{") {
+			json.Unmarshal([]byte(line), &info)
+		}
+	}
+	switch t := m.explain(string(out)); {
+	case info.ServerVersion != "" && info.OSType == "windows":
+		c.Problem, c.Fix = "Docker Desktop is set to Windows containers", "right-click the whale in Windows' taskbar, then: Switch to Linux containers"
+	case info.ServerVersion != "" && slices.Contains(info.SecurityOptions, "name=rootless"):
+		// The containers' user is another one than the user's own there: the
+		// proxy couldn't open its state, or write the project.
+		c.Problem = "Docker runs rootless, and the proxy can't use the project's files then"
+		c.Fix = "use the Docker of the whole system: docker context use default (if it isn't there, " + m.getDocker() + ")"
+	case info.ServerVersion != "" && strings.Contains(info.DockerRootDir, "containers/storage"):
+		c.Problem, c.Fix, c.Warning = "this is Podman under Docker's name: redactproxy is made for Docker only", m.getDocker(), true
+	case info.ServerVersion != "" && err == nil:
+	case t != nil:
+		c.Problem, c.Fix = t.Cause, t.Fix
+		if t.Cause == notRunning && m.OS == "darwin" {
+			c.Start = []string{"open", "-a", "Docker"}
+		}
+	case strings.Contains(string(out), `"host":{`) || strings.Contains(strings.ToLower(string(out)), "podman"):
+		c.Problem, c.Fix = "this is Podman under Docker's name: redactproxy is made for Docker only", m.getDocker()
+	default:
+		c.Problem, c.Fix = "Docker doesn't answer: "+clean(lastLine(string(out), cmp.Or(err, errors.New("no word")))), m.startDocker()
+	}
+	return info, c
+}
+
+// needed is the disk space that making the images takes, for a moment more
+// than they keep.
+const needed = 4 << 30
+
 // Preflight checks what a launch of the workspace needs, with the
-// project's saved settings: Docker and its compose, the images, the
-// host's OpenCode for its TUI, a model key, the port. It changes nothing.
-func Preflight(ctx context.Context, cfg Config, d Deps) []Check {
+// project's saved settings: Docker and its plugins, the images, a model
+// key, the port. Before the images are made, which takes long, and when full
+// is asked for (doctor), it also tries what only trying tells: the sandbox's
+// network, the project's folder in a container, a way out from one. It says
+// all that is wrong at once, and leaves nothing changed.
+func Preflight(ctx context.Context, cfg Config, d Deps, full bool) []Check {
 	if cfg.StateDir == "" {
 		cfg.StateDir, _ = StateDir(cfg.Workspace)
 	}
@@ -39,56 +118,22 @@ func Preflight(ctx context.Context, cfg Config, d Deps) []Check {
 	if !ok {
 		return []Check{{Name: "agent", Problem: fmt.Sprintf("there is no agent %q", cfg.Agent), Fix: "use -agent opencode or -agent claude"}}
 	}
-	base := cmp.Or(cfg.SandboxBase, a.base)
-	var cs []Check
-	running := false
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	cfg.SandboxBase = cmp.Or(cfg.SandboxBase, a.base)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if out, err := d.Run(ctx, nil, nil, "docker", "version", "--format", "{{.Server.Version}}"); errors.Is(err, exec.ErrNotFound) {
-		cs = append(cs, Check{Name: "docker", Problem: "Docker is not installed",
-			Fix: "install Docker Desktop (macOS) or Docker Engine (Linux): https://docs.docker.com/get-docker/"})
-	} else if err != nil {
-		cs = append(cs, Check{Name: "docker", Problem: "Docker doesn't answer: " + firstLine(out),
-			Fix: "start Docker Desktop, or on Linux: sudo systemctl start docker"})
-	} else {
-		cs = append(cs, Check{Name: "docker"})
-		if _, err := d.Run(ctx, nil, nil, "docker", "compose", "version"); err != nil {
-			cs = append(cs, Check{Name: "compose", Problem: "docker compose is missing",
-				Fix: "install the Compose plugin: https://docs.docker.com/compose/install/"})
-		} else {
-			cs = append(cs, Check{Name: "compose"})
-			out, _ := d.Run(ctx, nil, nil, "docker", "compose", "-p", projectName(cfg.Workspace), "ps", "-q")
-			running = strings.TrimSpace(string(out)) != ""
-		}
-		missing := Check{Name: "images"}
-		for _, img := range []string{cmp.Or(cfg.ProxyImage, DefaultProxyImage), base} {
-			if _, err := d.Run(ctx, nil, nil, "docker", "image", "inspect", "--format", "{{.Id}}", img); err != nil {
-				missing.Problem = strings.TrimPrefix(missing.Problem+", "+img, ", ")
-			}
-		}
-		if missing.Problem != "" {
-			missing.Problem += " not built"
-			missing.Fix = "in the redaction-proxy checkout: make images"
-			if a.acp {
-				missing.Fix = "in the redaction-proxy checkout: make images image-claude"
-			}
-		}
-		cs = append(cs, missing)
+	running := false
+	info, c := d.docker(ctx)
+	cs := []Check{c}
+	if c.Problem == "" || c.Warning {
+		more, up := cfg.withDocker(ctx, d, info, full)
+		cs, running = append(cs, more...), up
 	}
-	if !a.acp {
-		if c := OpenCodeCheck(ctx, d.Run, base); c.Name != "" {
-			c.Warning = true // the sandbox works without it; tui says so again
-			cs = append(cs, c)
-		}
-	}
-	keys := a.keys
-	if len(keys) == 0 {
-		for _, v := range vendor.Vendors {
-			keys = append(keys, v.Env)
-		}
-	}
-	key := Check{Name: "model key"}
-	if !slices.ContainsFunc(keys, func(k string) bool { return strings.TrimSpace(d.Getenv(k)) != "" }) {
+	keys, key := a.modelKeys(), Check{Name: "model key"}
+	if kept, _ := d.keptModelKey(); slices.Contains(keys, kept) {
+		key.Note = "in the keychain (" + makerOf(kept) + ")"
+	} else if !d.hasModelKey(keys) && d.Secret != nil {
+		key.Note = "the start asks for it"
+	} else if !d.hasModelKey(keys) {
 		key.Problem = "no model key in this terminal's environment"
 		key.Fix = "export one of " + strings.Join(keys, ", ") + ", then run this again"
 	}
@@ -96,13 +141,171 @@ func Preflight(ctx context.Context, cfg Config, d Deps) []Check {
 	// A running sandbox holds its own port; launch says it runs.
 	if port := cmp.Or(cfg.HostPort, 7100); !running {
 		c := Check{Name: fmt.Sprintf("port %d", port)}
-		if !portFree(port) {
-			c.Problem = "in use, by another project's sandbox or another program"
-			c.Fix = "redactproxy launch -port " + freePortAfter(port)
+		if !PortFree(port) {
+			if next := freePortAfter(port); cfg.Given["port"] || next == 0 {
+				c.Problem, c.Fix = "another program, or another project's sandbox, uses it", "leave -port out: a free one is taken then"
+			} else {
+				c.Note = fmt.Sprintf("in use by another program or project: %d is taken instead", next)
+			}
 		}
 		cs = append(cs, c)
 	}
 	return cs
+}
+
+// withDocker are the checks that ask Docker, and whether the project's
+// sandbox runs already.
+func (cfg Config) withDocker(ctx context.Context, d Deps, info dockerInfo, full bool) (cs []Check, running bool) {
+	m := d.machine()
+	if !info.has("compose") {
+		return []Check{{Name: "compose", Problem: "Docker's part \"compose\" is missing", Fix: m.plugin("compose")}}, false
+	}
+	cs = append(cs, Check{Name: "compose"})
+	out, _ := d.Run(ctx, nil, nil, "docker", "compose", "-p", projectOf(cfg.Workspace), "ps", "-q")
+	running = strings.TrimSpace(string(out)) != ""
+
+	images := Check{Name: "images"}
+	proxy, own, err := d.proxyImage(cfg.ProxyImage)
+	if err != nil {
+		images.Problem, images.Fix = "this program can't be read: "+clean(err.Error()), "install it again"
+		return append(cs, images), running
+	}
+	_, there := d.madeOf(ctx, proxy)
+	first := false // the big one is to be made
+	if base := madeImages[cfg.SandboxBase]; base != nil {
+		_, ok := d.madeOf(ctx, base.tag)
+		first = !ok
+	}
+	switch {
+	case !there && own == nil && proxy == CheckoutProxyImage:
+		images.Problem = "the proxy's image is not made, and this build of redactproxy can't make it"
+		images.Fix = "in the redaction-proxy checkout: make build (or install a release)"
+	case !there && own == nil:
+		images.Problem, images.Fix = "there is no image "+clean(proxy)+" on this computer", "leave -proxy-image out, or name one that is there"
+	case first:
+		images.Note = "the next start makes them: some minutes, about 2.5 GB, once"
+	case !there:
+		images.Note = "the next start makes the proxy's: some seconds"
+	}
+	cs = append(cs, images)
+	if first || !there && own != nil {
+		if !info.has("buildx") {
+			cs = append(cs, Check{Name: "buildx", Problem: "Docker's part \"buildx\", which makes images, is missing", Fix: m.plugin("buildx")})
+		}
+	}
+	if first {
+		disk := info.DockerRootDir
+		if m.OS == "darwin" || m.WSL != "" || disk == "" {
+			disk = d.Home // Docker Desktop's disk is a file in there
+		}
+		if free, ok := d.free(disk); ok && free < needed {
+			cs = append(cs, Check{Name: "disk", Problem: fmt.Sprintf("only %.1f GB are free, and the images need %d", float64(free)/(1<<30), needed>>30),
+				Fix: "free some space; docker system df shows what Docker's own images take, docker image prune removes those that nothing uses"})
+		} else {
+			cs = append(cs, Check{Name: "disk"})
+		}
+	}
+	if full || first {
+		cs = append(cs, d.tryNetwork(ctx, projectOf(cfg.Workspace)+"-try"))
+	}
+	if full && there {
+		cs = append(cs, d.tryFolder(ctx, proxy, cfg.Workspace), d.tryOutside(ctx, proxy))
+	}
+	return cs, running
+}
+
+func (d Deps) free(dir string) (int64, bool) {
+	if d.FreeSpace != nil {
+		return d.FreeSpace(dir)
+	}
+	return freeSpace(dir)
+}
+
+// tryNetwork makes a network as the sandbox's and removes it: whether this
+// kernel, or the one of Docker's own machine, has what it takes shows only
+// then.
+func (d Deps) tryNetwork(ctx context.Context, name string) Check {
+	c := Check{Name: "network"}
+	// One of a check that was cut off would be in the way.
+	d.Run(ctx, nil, nil, "docker", "network", "rm", name)
+	out, err := d.Run(ctx, nil, nil, "docker", "network", "create", "-d", "macvlan", "--internal", name)
+	if err == nil {
+		out, err = d.Run(context.WithoutCancel(ctx), nil, nil, "docker", "network", "rm", name)
+	}
+	if err == nil {
+		return c
+	}
+	if t := d.machine().explain(string(out)); t != nil {
+		c.Problem, c.Fix = t.Cause, t.Fix
+	} else {
+		c.Problem, c.Fix = "Docker can't make the sandbox's network: "+clean(lastLine(string(out), err)), "restart Docker, then run redactproxy doctor"
+	}
+	return c
+}
+
+// tryFolder looks whether a container sees the project's folder: Docker
+// Desktop shares some of the disk only.
+func (d Deps) tryFolder(ctx context.Context, image, workspace string) Check {
+	c := Check{Name: "files"}
+	out, err := d.Run(ctx, nil, nil, "docker", "run", "--rm", "--network", "none", "--mount", bindMount(workspace, "/try", "readonly"), "--entrypoint", "/bin/ls", image, "-A", "/try")
+	t := d.machine().explain(string(out))
+	switch entries, rerr := os.ReadDir(workspace); {
+	case err != nil && t != nil:
+		c.Problem, c.Fix = t.Cause, t.Fix
+	case err != nil:
+		c.Problem, c.Fix = "a container can't open the project's folder: "+clean(lastLine(string(out), err)), "restart Docker, then run redactproxy doctor"
+	case rerr == nil && len(entries) > 0 && strings.TrimSpace(string(out)) == "":
+		c.Problem, c.Fix = "a container sees the project's folder empty", d.machine().shareFolder()
+	}
+	return c
+}
+
+// tryOutside looks whether a container reaches the model's maker: the proxy
+// is in one, and a firewall may treat it otherwise than this computer.
+func (d Deps) tryOutside(ctx context.Context, image string) Check {
+	c := Check{Name: "internet"}
+	hosts := []string{}
+	for _, v := range vendor.Vendors {
+		if u, err := url.Parse(v.Upstream); err == nil && strings.TrimSpace(d.Getenv(v.Env)) != "" && !slices.Contains(hosts, u.Host+":443") {
+			hosts = append(hosts, u.Host+":443")
+		}
+	}
+	if len(hosts) == 0 {
+		hosts = []string{"registry.npmjs.org:443"}
+	}
+	// It gets the way out that a launch gives the proxy.
+	dir, err := os.MkdirTemp("", "redactproxy-try-")
+	if err != nil {
+		c.Problem, c.Fix = clean(err.Error()), "see to it that your user can write there"
+		return c
+	}
+	defer os.RemoveAll(dir)
+	nw, err := d.hostNetwork(ctx, dir)
+	var t *Trouble
+	if errors.As(err, &t) || err == nil && len(nw.wrong) > 0 {
+		if err == nil {
+			t, c.Warning = nw.wrong[0], true
+			nw.close()
+		}
+		c.Problem, c.Fix = t.Cause, t.Fix
+		return c
+	} else if err != nil {
+		c.Problem, c.Fix = clean(err.Error()), "start again; if it stays so, unset HTTPS_PROXY for redactproxy"
+		return c
+	}
+	defer nw.close()
+	for _, h := range hosts {
+		if name, _, err := net.SplitHostPort(h); err == nil && nw.proxy.Covers(name, 443) {
+			c.Note = "ok, through your network's proxy, " + nw.proxy.Addr()
+		}
+	}
+	args := append([]string{"run", "--rm", "-i", "--mount", bindMount(dir, stateMount, "readonly"), "--entrypoint", "/usr/local/bin/redactproxy", image, "reach"}, nw.flags("/dev/stdin")...)
+	if out, err := d.Run(ctx, strings.NewReader(nw.Proxy), nil, "docker", append(args, hosts...)...); err != nil {
+		c.Problem = "inside a container: " + clean(strings.TrimPrefix(lastLine(string(out), err), "redactproxy: "))
+		c.Fix = "if a browser on this computer reaches it, restart Docker; a VPN or a firewall may shut containers out"
+		c.Warning = true // the sandbox works on without it, the model may not
+	}
+	return c
 }
 
 // OpenCodeCheck says when the host's OpenCode, the TUI, is missing or not
@@ -134,7 +337,8 @@ func OpenCodeCheck(ctx context.Context, run Runner, sandboxBase string) Check {
 	return c
 }
 
-func portFree(port int) bool {
+// PortFree reports whether nobody listens on this computer's port.
+func PortFree(port int) bool {
 	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return false
@@ -143,19 +347,12 @@ func portFree(port int) bool {
 	return true
 }
 
-// freePortAfter is the first free port after port, as the -port value.
-func freePortAfter(port int) string {
+// freePortAfter is the first free port after port; 0: none.
+func freePortAfter(port int) int {
 	for p := port + 1; p < port+100 && p < 65536; p++ {
-		if portFree(p) {
-			return fmt.Sprint(p)
+		if PortFree(p) {
+			return p
 		}
 	}
-	return "PORT"
-}
-
-// firstLine is the first line of a command's output, without control
-// characters, for a one-line message.
-func firstLine(out []byte) string {
-	s, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	return clean(s)
+	return 0
 }

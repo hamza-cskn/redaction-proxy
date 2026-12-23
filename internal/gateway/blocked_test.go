@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
@@ -81,6 +83,41 @@ func TestBlockedNotice(t *testing.T) {
 	// What the hint says to type is taken, and opens the destination.
 	if err := h.gw.cfg.Policy.Allow("github.test:8443"); err != nil || !h.gw.cfg.Policy.Allowed("github.test", 8443) {
 		t.Fatalf("the hinted entry: %v", err)
+	}
+}
+
+// A client that is only slow, as on a busy machine, is not taken for one that
+// waits for the server to speak, and blocked with a word about databases.
+// Where such a one is let through, it doesn't pay for that.
+func TestSlowClientIsNotBlocked(t *testing.T) {
+	var ev events
+	inspected := make(chan Kind, 1)
+	mail := startUpstream(t, greeter)
+	h := newGW(t, harnessOpts{strict: true, alarm: ev.raise, sniff: time.Millisecond,
+		policy:  PolicyConfig{Allow: []string{"web.test:*", "mail.test:*"}, Uninspected: []string{"mail.test"}},
+		inspect: func(c net.Conn, _ Destination, k Kind) { inspected <- k; c.Close() },
+		dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, fmt.Sprintf("127.0.0.1:%d", mail.port))
+		}})
+	h.mu.Lock() // strict mode dials no loopback address
+	h.hosts["web.test"], h.hosts["mail.test"] = v4(10, 9, 9, 9), v4(10, 9, 9, 9)
+	h.mu.Unlock()
+	c := h.connect(t, netip.AddrPortFrom(h.lookup(t, "web.test"), 443))
+	time.Sleep(200 * time.Millisecond)
+	io.WriteString(c, clientHello)
+	select {
+	case k := <-inspected:
+		if k != KindTLS || len(ev.all()) != 0 {
+			t.Errorf("inspected as %v; the console was told %+v", k, ev.all())
+		}
+	case <-time.After(5 * time.Second):
+		t.Errorf("not inspected; the console was told %+v", ev.all())
+	}
+
+	c = h.connect(t, netip.AddrPortFrom(h.lookup(t, "mail.test"), 25))
+	c.SetDeadline(time.Now().Add(patience / 2))
+	if b, err := io.ReadAll(io.LimitReader(c, 3)); string(b) != "220" {
+		t.Errorf("the server's greeting: %q, %v", b, err)
 	}
 }
 

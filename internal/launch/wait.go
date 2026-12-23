@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +18,9 @@ import (
 // workspace and the machine; it says how far it is (fsproj.ProgressFile),
 // which is looked at every look and shown every show.
 var patience, look, show = 10 * time.Minute, time.Second, 10 * time.Second
+
+// errStuck: the first projection stood still.
+var errStuck = errors.New("it made no progress")
 
 // up starts the containers and waits until the proxy serves: as long as it
 // gets on. When it doesn't, the proxy is stopped, which ends Compose's wait.
@@ -52,7 +56,7 @@ func (d docker) up(ctx context.Context, env []string, stateDir string, log io.Wr
 	out, err := d.compose(ctx, env, "up", "-d", "--wait")
 	close(done)
 	if <-stuck && err != nil {
-		err = fmt.Errorf("no progress for %v, stopped (%w)", patience, err)
+		err = fmt.Errorf("%w for %v", errStuck, patience)
 	}
 	return out, err
 }

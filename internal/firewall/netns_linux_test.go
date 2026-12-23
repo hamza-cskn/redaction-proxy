@@ -106,17 +106,50 @@ func (ns *namespace) link(t *testing.T, name string, addr netip.Addr) {
 	}
 }
 
-// The rules and the routes in real network namespaces: the test container's
-// own is the proxy's, and two new ones are the agent's and the proxy's other
+// jumps counts what leads to the proxy's rules in the firewall of the
+// namespace the test runs in.
+func jumps() int {
+	n := 0
+	for _, tool := range []string{"iptables-save", "ip6tables-save"} {
+		out, _ := command("", tool)
+		n += strings.Count(string(out), " -j REDACTPROXY")
+	}
+	return n
+}
+
+// The rules and the routes in real network namespaces, all of the test's own:
+// one is the proxy's, the others are the agent's and the proxy's other
 // network. It needs root with NET_ADMIN and SYS_ADMIN, and iptables (make
 // test-linux runs it so); elsewhere it skips.
+//
+// The rules drop what reaches a machine from outside and what Docker forwards,
+// and nothing takes them away. So the test runs itself again in a namespace
+// that goes with its process, and the machine's own rules stay as they were.
 func TestRulesInNamespace(t *testing.T) {
+	const inside = "REDACTPROXY_TEST_NETNS"
 	if os.Getuid() != 0 {
-		t.Skip("needs root with NET_ADMIN and SYS_ADMIN in a throwaway container (make test-linux)")
+		t.Skip("needs root with NET_ADMIN and SYS_ADMIN (make test-linux)")
 	}
 	if _, err := exec.LookPath("iptables-restore"); err != nil {
 		t.Skip("iptables not installed")
 	}
+	if os.Getenv(inside) == "" {
+		before := jumps()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRulesInNamespace$", "-test.v")
+		cmd.Env = append(os.Environ(), inside+"=1")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET}
+		out, err := cmd.CombinedOutput()
+		if after := jumps(); after != before {
+			t.Errorf("this machine's own firewall has %d jumps to the proxy's rules, before the test %d", after, before)
+		}
+		if out := string(out); err != nil && !strings.Contains(out, "--- FAIL") || strings.Contains(out, "--- SKIP") {
+			t.Skipf("no new network namespace (needs SYS_ADMIN, make test-linux): %v\n%s", err, out)
+		} else if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	must(t, "ip", "link", "set", "lo", "up")
 	agent, outside := newNamespace(t), newNamespace(t)
 	proxyAddr := netip.MustParseAddr("10.207.0.1")
 	agent.link(t, "rpagent", proxyAddr)

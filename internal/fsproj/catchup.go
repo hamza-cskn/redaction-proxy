@@ -40,6 +40,9 @@ func CatchUp(ps ...*Projector) error {
 	}
 	for _, p := range ps {
 		p.version = p.cfg.Store.Version()
+		if err := p.dropStray(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
