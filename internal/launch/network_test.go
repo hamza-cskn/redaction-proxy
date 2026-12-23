@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -228,9 +229,36 @@ func TestTryModel(t *testing.T) {
 	}
 }
 
+// Each system says in its own way that it doesn't know who signed a certificate.
+// macOS does it without a type, and the user wasn't told what to do.
+func TestUnknownCA(t *testing.T) {
+	mac := func(why string) error { return errors.New("x509: “api.anthropic.com” certificate " + why) }
+	for _, c := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"Go's own check", x509.UnknownAuthorityError{}, true},
+		{"macOS, the CA isn't sent along", mac("is not trusted"), true},
+		{"macOS, one that runs for years, as companies make them", mac("is not standards compliant"), true},
+		{"another host's", x509.HostnameError{Certificate: &x509.Certificate{}, Host: "api.anthropic.com"}, false},
+		{"run out, or this computer's clock is wrong", x509.CertificateInvalidError{Reason: x509.Expired}, false},
+	} {
+		if got := unknownCA(fmt.Errorf("dial: %w", &tls.CertificateVerificationError{Err: c.err})); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+	if unknownCA(io.ErrUnexpectedEOF) || unknownCA(tls.AlertError(40)) {
+		t.Error("a connection that ended for another reason")
+	}
+}
+
 // A CA this computer trusts, from a place the launcher doesn't read, is
 // found with the connection to the model. Go reads the system's CAs once in
 // a process, so the test runs itself again.
+//
+// On a Mac that place is the keychain, which no test may change, and Go doesn't
+// look at SSL_CERT_FILE: the CA in there isn't known, and the user is told so.
 func TestCAOfTheSystem(t *testing.T) {
 	if os.Getenv("REDACTPROXY_TEST_SYSTEM_CA") == "" {
 		c := newCompany(t)
@@ -250,6 +278,12 @@ func TestCAOfTheSystem(t *testing.T) {
 	}
 	nw, said := readHost(t, getenv, true, state)
 	want, _ := os.ReadFile(os.Getenv("SSL_CERT_FILE"))
+	if runtime.GOOS == "darwin" {
+		if !strings.Contains(said, "opens the encrypted connection") || nw.CA || given(state) != "" {
+			t.Errorf("said %q; the container gets:\n%s", said, given(state))
+		}
+		return
+	}
 	if strings.Contains(said, "warning") || !nw.CA || given(state) != string(want) {
 		t.Errorf("said %q; the container gets:\n%s", said, given(state))
 	}

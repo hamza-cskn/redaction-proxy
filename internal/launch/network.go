@@ -220,19 +220,32 @@ func (d Deps) tryModel(ctx context.Context, dial netproxy.Dialer, cas *caList) (
 			c.Close()
 			continue
 		}
-		var unknown x509.UnknownAuthorityError
 		why, hint := netproxy.Why(err)
 		switch {
 		case errors.Is(err, netproxy.ErrGone):
 			return append(wrong, &Trouble{Cause: why, Fix: "in another network now? Then start without it: HTTPS_PROXY= redactproxy"})
 		case why != "":
 			wrong = append(wrong, &Trouble{Cause: u.Hostname() + ": " + why, Fix: hint})
-		case errors.As(err, &unknown):
+		case unknownCA(err):
 			wrong = append(wrong, &Trouble{Cause: u.Hostname() + ": something on the way opens the encrypted connection, your company's network or a virus scanner, and this computer's programs don't know its certificate",
 				Fix: "ask for the file with its CA, then start again with: NODE_EXTRA_CA_CERTS=/path/to/that/file redactproxy"})
 		}
 	}
 	return wrong
+}
+
+// unknownCA reports whether err says that this computer doesn't know who signed
+// the server's certificate. macOS checks it itself, and says so in words alone
+// unless the server sends its CA along, which few do: "x509: “api.anthropic.com”
+// certificate is not trusted". What it says by a type is about something else.
+func unknownCA(err error) bool {
+	var failed *tls.CertificateVerificationError
+	if !errors.As(err, &failed) {
+		return false
+	}
+	var host x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	return !errors.As(err, &host) && !errors.As(err, &invalid)
 }
 
 // caList is a list of certificates, each once.
