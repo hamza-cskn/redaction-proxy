@@ -1,6 +1,10 @@
 package testkit
 
-import "time"
+import (
+	"runtime"
+	"runtime/debug"
+	"time"
+)
 
 // MostGrowth is between what Growth returns for work whose time grows with its
 // size, and for one that grows with the square of it. A pattern is matched
@@ -16,17 +20,27 @@ const MostGrowth = 10
 // more often. So the time is the processor's (Spent), and the small one is timed
 // four times over, which is as long. Each counts with its best time, and what is
 // not below most is measured again.
+//
+// The garbage collector waits meanwhile. In a small program it starts whenever
+// a few megabytes are used, and goes through all that is in use then: a list
+// that grows with the size makes it do so more often, and with more each time.
 func Growth(size int, most float64, work func(size int) func()) (by float64) {
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(1 << 30)) // it works again above that
 	took := func(f func(), times int) time.Duration {
+		runtime.GC()
 		start := Spent()
 		for range times {
 			f()
 		}
 		return max(Spent()-start, time.Microsecond)
 	}
+	slow := func(f func(), n int) bool {
+		return min(took(f, 1), took(f, 1), took(f, 1)) >= time.Duration(n)*3*time.Microsecond
+	}
 	n := size / 16
 	small := work(n)
-	for ; n < size && took(small, 1) < time.Duration(n)*3*time.Microsecond; small = work(n) {
+	for ; n < size && !slow(small, n); small = work(n) {
 		n *= 4
 	}
 	large := work(4 * n)
