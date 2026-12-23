@@ -717,7 +717,7 @@ func (h *handler) helmPutBack(text string, esc escaping, depth int) (string, *bl
 				return "", &blocked{reason: "a helm release isn't written with a marker in it: " + v.reason, queue: v.queue, id: m.ID, pos: PosBody}
 			}
 		}
-		val, ok := escape(e.Value, esc)
+		val, ok := escape(sentAs(e, text, m.Start, m.End), esc)
 		if !ok {
 			return "", &blocked{reason: "the value can't be placed in this field safely"}
 		}

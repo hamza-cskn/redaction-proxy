@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -711,6 +712,28 @@ func TestPasswordBesideItsHost(t *testing.T) {
 	if got := r.dial(false).do("AUTH", r.marker); got != "+OK" || len(r.st.Pending()) != 0 {
 		t.Fatalf("%q, pending %+v\n%s", got, r.st.Pending(), r.logs)
 	}
+}
+
+// A URL has a password with signs in escapes, redis://:Zq7%2FkP2m@db.test, and so has the
+// marker's value. The program reads the marker and logs in with the password itself.
+func TestPasswordOfAURL(t *testing.T) {
+	r := newRig(t, noTLS)
+	secret := "Zq7/" + testkit.Entropy(12, 78) + "@%4"
+	mk, err := r.st.Register(url.PathEscape(secret), marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "url-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.st.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: "db.test", Position: "auth", Ref: ".env"})
+	r.srv.set(func(k *conf) { k.pass = secret })
+	cl := r.dial(false)
+	if got := cl.do("AUTH", mk); got != "+OK" {
+		t.Fatalf("%q\n%s", got, r.logs)
+	}
+	// An answer with the password as the server has it ends the connection.
+	if got := cl.do("CONFIG", "GET", "requirepass"); got != "closed" || len(r.alarms()) != 1 {
+		t.Errorf("the server's own password is read as %q, alarms %+v", got, r.alarms())
+	}
+	testkit.AssertNoLeak(t, r.logs.String(), "the proxy's log", secret)
 }
 
 // What a password may not be.

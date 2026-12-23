@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1068,6 +1069,23 @@ func TestPasswordBesideItsHost(t *testing.T) {
 	if res := r.connect(opts{tls: true, password: r.marker}); !res.ok || len(r.pending()) != 0 {
 		t.Fatalf("%+v, pending %+v\n%s", res, r.pending(), r.logs)
 	}
+}
+
+// A URL has a password with signs in escapes, postgres://app:Zq7%2FkP2m@db.test, and so has
+// the marker's value. The program reads the marker and logs in with the password itself.
+func TestPasswordOfAURL(t *testing.T) {
+	r := newRig(t, tlsVerified)
+	secret := "Zq7/" + testkit.Entropy(12, 78) + "@%4"
+	mk, err := r.st.Register(url.PathEscape(secret), marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "url-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.st.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: "db.test", Position: "auth", Ref: ".env"})
+	r.srv.set(func(k *conf) { k.pass = secret })
+	if res := r.connect(opts{tls: true, password: mk}); !res.ok {
+		t.Fatalf("%+v\n%s", res, r.logs)
+	}
+	testkit.AssertNoLeak(t, r.logs.String(), "the proxy's log", secret)
 }
 
 // What a password may not be: the client's answer is the scramble of it.

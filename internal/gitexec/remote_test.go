@@ -1,12 +1,14 @@
 package gitexec
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/cgi"
@@ -634,5 +636,23 @@ func TestRemoteNestedRepository(t *testing.T) {
 	}
 	if r := o.git("fetch", "origin"); r.Code != 0 {
 		t.Fatalf("the workspace's own remote: %+v", r)
+	}
+}
+
+// A token or a password with signs has them in escapes in .git-credentials, and goes to the
+// server without them.
+func TestPasswordOfAURL(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk, err := st.Register("Zq7%2FkP2m%21x", marker.Password, store.Origin{Source: store.SourceFile, Ref: ".git-credentials", Rule: "url-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: remoteHost, Position: "auth", Ref: ".git-credentials"})
+	s := New(Config{WorkTree: t.TempDir(), Store: st, Log: slog.New(slog.DiscardHandler)}, detect.New(st, detect.Config{}))
+	if got := s.credentials(target{host: remoteHost, user: "bot"}); len(got) != 1 || got[0] != [2]string{"bot", "Zq7/kP2m!x"} {
+		t.Errorf("the server gets %q", got)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	neturl "net/url"
 	"path/filepath"
 	"strconv"
@@ -562,6 +563,36 @@ func TestMarkerTarget(t *testing.T) {
 func echoHandler(rw http.ResponseWriter, r *http.Request) {
 	rw.Header().Set("Content-Type", "text/plain")
 	io.WriteString(rw, "auth="+r.Header.Get("Authorization")+"\nquery="+r.URL.Query().Get("q")+"\npath="+r.URL.Path+"\n")
+}
+
+// A password found in a URL has its signs in escapes there, and so has the marker's value.
+// A program takes it from the URL and sends it without them; in a URL it keeps them.
+func TestPasswordOfAURL(t *testing.T) {
+	w := newWorld(t, allowAll, nil)
+	up := w.serve(true, echoHandler)
+	pw := "Zq7/" + testkit.Entropy(12, 50) + "@%4"
+	inURL := url.PathEscape(pw)
+	mk, _ := w.store.Register(inURL, marker.Password, store.Origin{Source: store.SourceFile, Rule: "url-password"})
+	at := endpoint("https", "api.test", up, "/a?plain="+mk+"&db="+url.QueryEscape("postgres://app:")+mk+url.QueryEscape("@db.test/app"))
+	resp, body, err := w.do("POST", at, map[string]string{
+		"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("app:"+mk)), "Content-Type": "application/json"},
+		`{"password":"`+mk+`","url":"postgres://app:`+mk+`@db.test/app"}`)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	r, sent := up.last(t)
+	if _, got, _ := r.BasicAuth(); got != pw {
+		t.Errorf("Basic: %q", got)
+	}
+	if q := r.URL.Query(); q.Get("plain") != pw || q.Get("db") != "postgres://app:"+inURL+"@db.test/app" {
+		t.Errorf("query: %q", r.URL.RawQuery)
+	}
+	var got struct{ Password, URL string }
+	if err := json.Unmarshal([]byte(sent), &got); err != nil || got.Password != pw || got.URL != "postgres://app:"+inURL+"@db.test/app" {
+		t.Errorf("body %q: %v", sent, err)
+	}
+	testkit.AssertNoLeak(t, body, "echoed response", pw, inURL)
+	testkit.AssertNoLeak(t, w.logs.String(), "logs", pw, inURL)
 }
 
 // Markers are de-redacted at egress (§3.3, R4): the upstream gets the real

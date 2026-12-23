@@ -616,6 +616,11 @@ The server goes in `allow` with its port, and in `uninspected`:
     its host, unless the sandbox writes that host from now on.
   - *The price:* if the address in your file is wrong, the password goes
     there unasked.
+- **A password with signs has them in escapes in a URL**
+  (`postgres://app:Zq7%2FkP2m@…`), and the marker stands for it as it is there.
+  The proxy takes the escapes off where the marker isn't in a URL: in this
+  login and in those below, in `git push`, in a header, a field or a body. In
+  a URL the agent sends, they stay.
 - **TLS toward the sandbox** is the proxy's, with its CA, as for HTTPS:
   `sslmode=verify-full` works with `sslrootcert=system`, not with a CA
   file of the server's. A client that connects in clear is taken too.

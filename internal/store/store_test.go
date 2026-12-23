@@ -446,3 +446,21 @@ func TestExemptRefusals(t *testing.T) {
 		t.Errorf("a value found in a file: %v", err)
 	}
 }
+
+// The password of a URL is read without its escapes, once for each time they were made, and
+// nothing else is: not a URL as a whole, nor text that only looks like an escape.
+func TestAsRead(t *testing.T) {
+	for _, c := range []struct{ rule, value, want string }{
+		{"url-password", "Zq7%2FkP2m%21x", "Zq7/kP2m!x"},
+		{"url-password", "Zq7+kP2m", "Zq7+kP2m"},
+		{"url-password", "Zq7%kP2m%2F", "Zq7%kP2m%2F"}, // no program reads this one
+		{Escaped + "url-password", "Zq7%252FkP2m", "Zq7/kP2m"},
+		{"assignment", "Zq7%2FkP2m", "Zq7%2FkP2m"},
+		{"decoded/url-password", "https%3A%2F%2Fapp%3AZq7", "https%3A%2F%2Fapp%3AZq7"},
+		{"url-password", "https://app:Zq7%2FkP2m@db", "https://app:Zq7%2FkP2m@db"},
+	} {
+		if got := AsRead(c.rule, c.value); got != c.want {
+			t.Errorf("%s: %q is read as %q", c.rule, c.value, got)
+		}
+	}
+}

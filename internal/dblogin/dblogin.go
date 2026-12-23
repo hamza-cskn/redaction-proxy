@@ -84,7 +84,7 @@ func (p Passwords) Resolve(sent, host string) (Password, error) {
 		return Password{}, Refusal("the password's marker is not bound to this host: the login waits for approval on the redactproxy console, then connect again")
 	}
 	p.Audit.Record(audit.Event{Event: audit.Swapped, Face: p.Face, Host: host, MarkerID: e.ID, Type: string(e.Type), Position: position})
-	return Password{Value: e.Value, Secret: true, ID: e.ID, Type: e.Type}, nil
+	return Password{Value: e.AsRead(), Secret: true, ID: e.ID, Type: e.Type}, nil
 }
 
 // Hashed is how a host name appears in logs: it may be a secret (an

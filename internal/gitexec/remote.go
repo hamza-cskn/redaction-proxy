@@ -423,7 +423,7 @@ func (s *Server) credentials(t target) [][2]string {
 	}
 	for _, e := range s.cfg.Store.Entries() {
 		if s.cfg.Store.Bound(e.ID, t.host, "auth") {
-			out = append(out, [2]string{user, e.Value})
+			out = append(out, [2]string{user, e.AsRead()})
 		}
 	}
 	return out

@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -281,7 +282,7 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		if !v.allow {
 			return "", &blocked{reason: v.reason, queue: v.queue, id: m.ID, pos: p.pos}
 		}
-		real := e.Value
+		real := sentAs(e, text, m.Start, m.End)
 		if p.esc != escQuery && p.esc != escPath { // a URL within the text: these two escape it
 			real = standin.Spelled(text[m.Start:m.End], real)
 		}
@@ -322,6 +323,24 @@ func formSpans(form string, names map[string]bool) [][2]int {
 	}
 	return spans
 }
+
+// sentAs returns e's value as it is where text[s:end] has its marker: as a program reads
+// it (store.Entry.AsRead), or as the URL has it whose password it is.
+func sentAs(e store.Entry, text string, s, end int) string {
+	if loginRE.MatchString(text[max(0, s-maxLogin):s]) && atRE.MatchString(text[end:min(len(text), end+3)]) {
+		return e.Value
+	}
+	return e.AsRead()
+}
+
+// maxLogin is how long the scheme and the user of a URL can be, loginRE what stands
+// before its password, and atRE what stands behind it, in a query with escapes too.
+const maxLogin = 512
+
+var (
+	loginRE = regexp.MustCompile(`(?i)(?::|%3A)(?:/|%2F){2}[^\s"'<>/?#&=]*(?::|%3A)$`)
+	atRE    = regexp.MustCompile(`^(?:@|%40)`)
+)
 
 // learnedInURL reports whether e's value was taken out of a URL by a rule
 // that reads URLs (slack-webhook, secret-heavy-url): a "/" in it is then
@@ -444,7 +463,7 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 			h.resolveSwept(e)
 			h.sent(e, dec, m.Start, m.End)
 			db.WriteString(dec[dl:m.Start])
-			db.WriteString(standin.Spelled(dec[m.Start:m.End], e.Value))
+			db.WriteString(standin.Spelled(dec[m.Start:m.End], sentAs(e, dec, m.Start, m.End)))
 			dl, changed = m.End, true
 		}
 		if !changed {
@@ -521,6 +540,9 @@ func (h *handler) logDecision(what, id string, t marker.Type, pos Position, v ve
 func (h *handler) resolveSwept(e store.Entry) {
 	if !e.Unmatched {
 		h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: e.Marker()})
+		if v := e.AsRead(); v != e.Value {
+			h.resolved = append(h.resolved, resolvedValue{value: v, marker: e.Marker()})
+		}
 		return
 	}
 	for _, hit := range h.e.cfg.Engine.KnownHits(e.Value) {

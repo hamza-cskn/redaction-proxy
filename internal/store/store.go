@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/netip"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -136,6 +137,31 @@ type Entry struct {
 
 // Marker returns the entry's marker.
 func (e Entry) Marker() string { return marker.Format(e.Type, e.ID) }
+
+// AsRead returns the entry's value as a program reads it, and sends it on.
+func (e Entry) AsRead() string { return AsRead(e.Rule, e.Value) }
+
+// Escaped stands before the rule of a value that was found in a URL which is escaped as
+// a whole, ?next=https%3A%2F%2Fapp%3AZq7%252FkP2m%40host, and is escaped once more there.
+const Escaped = "decoded/escaped/"
+
+// AsRead returns value, which rule found, as a program reads it. A URL has its password
+// in escapes, postgres://app:Zq7%2FkP2m@db, and the program logs in without them. One
+// that is hidden with its URL stays as it is.
+func AsRead(rule, value string) string {
+	times := 1 + strings.Count(rule, Escaped)
+	if strings.ReplaceAll(rule, Escaped, "") != "url-password" || strings.Contains(value, "://") {
+		return value
+	}
+	for range times {
+		v, err := url.PathUnescape(value)
+		if err != nil {
+			break
+		}
+		value = v
+	}
+	return value
+}
 
 // Store holds every registered value. It is safe for concurrent use.
 type Store struct {
