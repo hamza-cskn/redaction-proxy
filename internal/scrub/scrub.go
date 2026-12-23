@@ -68,6 +68,8 @@ var (
 		`service[-_]?account.*\.json|kubeconfig|\.htpasswd|\.vault-token|\.dockercfg|userlist\.txt)$`)
 	// Examples and templates hold placeholders, not secrets.
 	templateRE = regexp.MustCompile(`(?i)\.(?:example|sample|template|dist|tmpl)$`)
+	// What has an ordinary name, and is known by the directory that it is in.
+	inDirs = []string{".aws/credentials", ".aws/config", ".docker/config.json", ".kube/config", ".config/gh/hosts.yml"}
 )
 
 // SecretFile reports whether a path names a file that holds secrets.
@@ -77,13 +79,13 @@ func SecretFile(p string) bool {
 	if templateRE.MatchString(base) {
 		return false
 	}
-	switch {
-	case strings.HasSuffix(p, ".aws/credentials"), strings.HasSuffix(p, ".aws/config"),
-		strings.HasSuffix(p, ".docker/config.json"), strings.HasSuffix(p, ".kube/config"),
-		strings.HasSuffix(p, ".config/gh/hosts.yml"):
-		return true
-	}
-	return secretNameRE.MatchString(base)
+	return secretNameRE.MatchString(base) || slices.ContainsFunc(inDirs, func(f string) bool { return strings.HasSuffix(p, f) })
+}
+
+// SecretSomewhere reports whether SecretFile is true for p in some directory:
+// p is a path from one that nobody knows.
+func SecretSomewhere(p string) bool {
+	return SecretFile(p) || slices.ContainsFunc(inDirs, func(f string) bool { return strings.HasSuffix(f, "/"+filepath.ToSlash(p)) })
 }
 
 // Workspace scrubs the secret files among files (paths relative to root)

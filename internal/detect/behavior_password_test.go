@@ -39,6 +39,7 @@ func TestBehaviorPwSyntax(t *testing.T) {
 		r("yaml nested", "database:\n  user: app\n  password: "+v+"\n").keeping("user: app"),
 		r("yaml single quoted", `  password: '`+v+`'`),
 		r("yaml block scalar", "password: |\n  "+v+"\n"),
+		r("yaml list below the name", "passwords:\n  - "+v).gapped(testkit.Leak),
 		r("yaml flow mapping", "db: {user: app, password: "+v+"}\n").keeping("{user: app, password: ", "}\n"),
 		r("yaml flow mapping in a flow sequence", "dbs: [{user: app, password: "+v+"}]\n").keeping("}]\n"),
 		r("yaml flow mapping without spaces", "db: {user: app,password:"+v+"}"),

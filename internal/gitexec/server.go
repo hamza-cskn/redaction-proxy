@@ -52,6 +52,9 @@ type Config struct {
 	// Ref, if set, returns the name that the store has of a workspace file
 	// (fsproj.Projector.Ref).
 	Ref func(file string) string
+	// Reads, if set, returns what the sandbox has of a workspace file, as a text
+	// (fsproj.Projector.Reads).
+	Reads func(file string) string
 	// Barred, if set, says why no git may run now (fsproj.Projector.Own).
 	Barred func() error
 	Log    *slog.Logger

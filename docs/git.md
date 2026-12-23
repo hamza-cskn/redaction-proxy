@@ -256,7 +256,21 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
 - **A file by its hash has no name.** `git show 1a2b3c4` reads it as one full of
   secrets, in each language that it can be in. One that only its name makes a
   secret, a lone password in `secrets/db_password.txt`, is in clear there.
-  `git show HEAD~1:secrets/db_password.txt` hides it.
+  `git show HEAD~1:secrets/db_password.txt` hides it. A plain word under a
+  password's name there is hidden everywhere from then on, like one in a secret file.
+- **What git calls a file isn't always its path.** `git diff HEAD~1:conf HEAD:conf`
+  says `compose.yml` of `conf/compose.yml`, and the proxy reads it as what it is.
+  If nothing says the directory (a tree by its hash or its tag: `git diff 1a2b3c4
+  5d6e7f8`), more is hidden than in the file: `config` can be `.kube/config`, and a
+  plain word that is hidden somewhere is hidden in all of them. A file of the
+  sandbox's by the name that git prints takes nothing away from that.
+- **By an ordinary name an old version of a secret file is an ordinary file.** You
+  can have renamed it before a merge, whose diff says the new name of both
+  versions. The sandbox can give it one itself (`git checkout OLD:.kube -- config`;
+  `git reset OLD -- .env`, then `git mv .env plain.txt`). What only the rules for a
+  secret file find there is in clear, unless the sandbox had that version as a file:
+  a value under a name that says nothing (`MY_THING=...`), also a random one.
+  `git show OLD:.env` hides it.
 - **Some output differs from git's own.** `--stat=WIDTH` is `--stat`, `--graph`
   is left out beside a patch, and so is the line that git puts behind a hunk's
   place (`@@ -1,7 +1,7 @@ func main() {`) where git cuts it off: from 77
@@ -270,7 +284,9 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
 - **A version that the sandbox doesn't have** (an old commit's, a file that is
   gone) can have a line that is the same as one that the sandbox put a plain word
   into (see "A known value in clear" in [opencode.md](opencode.md)). The word is
-  hidden there too: only you could have copied it.
+  hidden there too: only you could have copied it. It makes no difference if the
+  sandbox has made a file of that name since. But a line that it reads in clear in
+  the file as it is now stays so in the old versions.
 - **Every email in git's output is redacted**, authors' included. What the
   sandbox shows in its place is not put back in git's arguments: in a commit
   message (`Co-authored-by:`) it stays, after `--author` it finds nothing.

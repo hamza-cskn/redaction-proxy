@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -114,6 +112,7 @@ type output struct {
 	unnamed bool   // a file's content is printed under another name or none
 	file    bool   // a file's content is printed as it is
 	setting string // the one whose value is printed, without its name
+	from    naming
 }
 
 func newFence() string {
@@ -173,24 +172,18 @@ func (s *Server) outputOf(ctx context.Context, dir string, req Request) output {
 	if sub == "config" && len(req.Paths) == 1 {
 		o.setting = req.Paths[0]
 	}
-	var objects []string
+	if sub == "show" || sub == "diff" {
+		s.objects(ctx, dir, req, &o)
+	}
 	for _, a := range req.Paths {
-		_, file, named := cutLast(a, ":")
+		_, file, named := inTree(a)
 		switch {
 		case sub == "blame":
 			o.blame = o.blame || s.secretFile(a)
 		case sub == "show" && named:
 			o.file = true
-			o.content = o.content || s.secretFile(file)
-		case (sub == "show" || sub == "diff") && !named:
-			objects = append(objects, a+"^{}\n")
+			o.content = o.content || s.secretFile(file) || o.from.lost && scrub.SecretSomewhere(file)
 		}
-	}
-	if len(objects) > 0 {
-		cmd := s.command(ctx, dir, []string{"cat-file", "--batch-check=%(objecttype)"})
-		cmd.Stdin = strings.NewReader(strings.Join(objects, ""))
-		types, err := cmd.Output()
-		o.unnamed = err != nil || slices.Contains(strings.Fields(string(types)), "blob")
 	}
 	return o
 }
@@ -206,19 +199,6 @@ func cutLast(s, sep string) (before, after string, found bool) {
 // projection.
 func (s *Server) secretFile(file string) bool {
 	return scrub.SecretFile(file) || s.cfg.Secret != nil && s.cfg.Secret(file)
-}
-
-// refs are the names by which the store can have the places in a file of the
-// workspace: its own, and store.LostFile if it isn't there.
-func (s *Server) refs(file string) []string {
-	names := []string{file}
-	if s.cfg.Ref != nil {
-		names[0] = s.cfg.Ref(file)
-	}
-	if _, err := os.Lstat(filepath.Join(s.cfg.WorkTree, filepath.FromSlash(file))); err != nil {
-		names = append(names, store.LostFile)
-	}
-	return names
 }
 
 // redact returns what the sandbox sees of raw, and the number of its findings. If a

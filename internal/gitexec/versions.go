@@ -52,6 +52,8 @@ type gitLines struct {
 	files    []gitFile // in the order in which they are printed
 	versions map[string]*version
 	blobs    *blobs
+	from     naming
+	has      map[string]map[string]bool // the lines that the sandbox has, by file
 }
 
 // gitLine is a line of a file, out[s:e], or all of one. What git puts before it
@@ -146,7 +148,7 @@ func (s *Server) readFiles(ctx context.Context, dir string, req Request, o outpu
 	g := &gitLines{s: s, ctx: ctx, dir: dir, root: s.repoOf(dir), versions: map[string]*version{}, blobs: s.blobsOf(ctx, dir)}
 	defer g.blobs.end()
 	rel, _ := filepath.Rel(s.cfg.WorkTree, g.root)
-	g.repo = filepath.ToSlash(rel)
+	g.repo, g.from = filepath.ToSlash(rel), o.from
 	if req.Args[0] == "blame" {
 		g.out = out
 		g.blame(req)
@@ -162,7 +164,7 @@ func (s *Server) readFiles(ctx context.Context, dir string, req Request, o outpu
 		}
 		from := len(g.out)
 		g.out = append(g.out, wholePlaces(out)...)
-		g.patches(req, o, from)
+		g.patches(o, from)
 		for _, c := range last {
 			g.whole(c)
 		}
@@ -183,7 +185,7 @@ func lineAt(b []byte, i int) (line []byte, next int) {
 }
 
 // patches notes the lines in patches, from out[i] on.
-func (g *gitLines) patches(req Request, o output, i int) {
+func (g *gitLines) patches(o output, i int) {
 	var ids, names []string // of the versions: the old ones, then the new one
 	var vs []*version
 	skip, quoted, seen := true, false, i // up to where the fences are counted
@@ -208,7 +210,7 @@ func (g *gitLines) patches(req Request, o output, i int) {
 				ids = append(strings.Split(string(m[1]), ","), string(m[2]))
 			}
 		case vs == nil && (bytes.HasPrefix(l, []byte("--- ")) || bytes.HasPrefix(l, []byte("+++ "))):
-			names = append(names, patchName(string(l[4:])))
+			names = append(names, g.from.path(len(names), patchName(string(l[4:]))))
 		case bytes.HasPrefix(l, []byte("@@")):
 			m := hunkRE.FindSubmatchIndex(l)
 			if m == nil {
@@ -217,7 +219,7 @@ func (g *gitLines) patches(req Request, o output, i int) {
 			if vs == nil {
 				vs = make([]*version, m[3]-m[2]) // git says of which files: this is somebody else's
 				if len(names) == 2 && len(ids) == len(vs) {
-					vs = g.sides(req, o, ids, names)
+					vs = g.sides(o, ids, names)
 				}
 				names = append(names, "", "")
 				g.files = append(g.files, gitFile{name: cmp(names[1], names[0]), from: i, of: vs, quoted: quoted})
@@ -270,31 +272,26 @@ func unquoted(s string) string {
 // sides returns the versions of a patch by their ids, nil for one that is none.
 // If one name asks for the stricter rules, they are for all: a line that is the
 // same in both versions has the values of both.
-func (g *gitLines) sides(req Request, o output, ids, names []string) []*version {
+func (g *gitLines) sides(o output, ids, names []string) []*version {
 	heavy := o.unnamed || g.secret(names[0]) || g.secret(names[1])
+	g.from.renamed = g.from.renamed || len(ids) > 2 // a merge's
 	vs := make([]*version, len(ids))
 	for i, id := range ids {
-		name := cmp(names[0], names[1])
+		name, of := cmp(names[0], names[1]), g.from.sides[0]
 		if i == len(ids)-1 {
-			name = names[1]
+			name, of = names[1], g.from.sides[1]
 		}
 		if name == "" || i < len(ids)-1 && noFile.MatchString(id) {
 			continue
 		}
 		file := name
-		if o.unnamed && slices.Contains(req.Paths, name) {
-			name = "" // git calls a blob by what the command calls it
+		if of.unnamed {
+			name = "" // git calls a blob by what the command calls it, or its other file
 		}
 		vs[i] = g.version(name, id, heavy)
 		vs[i].file = path.Join(g.repo, file)
 	}
 	return vs
-}
-
-// secret reports whether the file name of the repository is read by the stricter
-// rules.
-func (g *gitLines) secret(name string) bool {
-	return name != "" && g.s.secretFile(path.Join(g.repo, name))
 }
 
 // version returns the version id of the file name of the repository.
@@ -368,13 +365,6 @@ func (g *gitLines) hunk(l []byte, m []int, at int, vs []*version) int {
 	return at
 }
 
-// inRepo is a file of a command's, which names it from where it runs, as the
-// repository has it.
-func (g *gitLines) inRepo(file string) string {
-	rel, _ := filepath.Rel(g.root, filepath.Join(g.dir, filepath.FromSlash(file)))
-	return filepath.ToSlash(rel)
-}
-
 // blame notes the lines of the file that blame was asked for.
 func (g *gitLines) blame(req Request) {
 	args := slices.DeleteFunc(slices.Clone(req.Paths), func(a string) bool { return strings.HasPrefix(a, "^") }) // where it stops
@@ -392,7 +382,7 @@ func (g *gitLines) blame(req Request) {
 			rev = cmp(end, "HEAD")
 		}
 	}
-	name, id := g.inRepo(file), ""
+	name, id := g.s.inRepo(g.dir, file), ""
 	if rev != "" {
 		id, _ = g.object(rev + ":./" + file)
 	}
@@ -440,12 +430,9 @@ func (g *gitLines) contents(req Request, out []byte) (first, last []content, res
 		if paths >= 0 && slices.Index(req.Args, a) > paths {
 			break
 		}
-		_, file, named := strings.Cut(a, ":")
-		if n := strings.TrimLeft(file, "0123"); strings.HasPrefix(a, ":") && len(n) < len(file) && strings.HasPrefix(n, ":") {
-			file = n[1:] // :0:file
-		}
+		_, file, named := inTree(a)
 		if strings.HasPrefix(file, "./") {
-			file = g.inRepo(file)
+			file = g.s.inRepo(g.dir, file)
 		}
 		id, kind := g.object(a)
 		if kind == "tag" { // git prints what it says, and then what it is on
@@ -787,15 +774,6 @@ func (g *gitLines) profile(v *version) detect.Profile {
 	return detect.ProfileDefault
 }
 
-// refs are the names by which the store can have the places in v. It has none of
-// a file whose name nothing says.
-func (g *gitLines) refs(v *version) []string {
-	if v.name == "" {
-		return []string{""}
-	}
-	return g.s.refs(v.name)
-}
-
 // readings returns what is hidden in the shown parts of text, by each of the ways
 // in which v is read, and by the place where the sandbox put it.
 func (g *gitLines) readings(v *version, text string, shown [][2]int) ([][]detect.Cut, error) {
@@ -807,8 +785,9 @@ func (g *gitLines) readings(v *version, text string, shown [][2]int) ([][]detect
 	cuts, err := g.s.engine.RedactShown(v.name, text, shown, p, o)
 	out := [][]detect.Cut{cuts}
 	if err == nil {
-		cuts, err = g.s.engine.MovedShown(text, shown, v.apart, g.refs(v)...)
-		out = append(out, cuts)
+		var moved [][]detect.Cut
+		moved, err = g.moved(v, text, shown)
+		out = append(out, moved...)
 	}
 	if err == nil && v.heavy && p != detect.ProfileSecretHeavy {
 		cuts, err = g.s.engine.RedactShown(v.name, text, shown, detect.ProfileSecretHeavy, o)

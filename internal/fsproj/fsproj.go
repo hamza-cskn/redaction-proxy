@@ -733,6 +733,17 @@ func (p *Projector) origin(real string) store.Origin {
 // Ref is the name of a workspace file in the store (store.Origin.Ref).
 func (p *Projector) Ref(real string) string { return p.shown(real) }
 
+// Reads returns what the sandbox has of a workspace file, as a text. Of one that it
+// doesn't have that is nothing.
+func (p *Projector) Reads(real string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e := p.byReal[real]; e != nil {
+		return string(e.p0)
+	}
+	return ""
+}
+
 // shown is a real path as the user is told it: under the root's name.
 func (p *Projector) shown(real string) string {
 	if p.cfg.Name == "" || real == "" {

@@ -219,6 +219,7 @@ func TestSameLineInAnOldVersion(t *testing.T) {
 	for _, c := range []struct{ name, line, left string }{
 		{"the file is gone", "- admin\n", ""},
 		{"the line is gone, with much around the word", "http://localhost:8080/admin/index.html\n", "a: 1\n"},
+		{"the line is gone, with nothing around the word", "- admin\n", "a: 1\n"},
 	} {
 		p := newProjected(t, map[string]string{"compose.yml": compose, "urls.txt": "a: 1\n" + c.line}, func(p *projected) {
 			if c.left == "" {

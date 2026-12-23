@@ -147,6 +147,21 @@ func TestSecretFileNames(t *testing.T) {
 	}
 }
 
+// A path from a directory that nobody knows can be that of a secret file: "config" of
+// .kube/config.
+func TestSecretFileSomewhere(t *testing.T) {
+	for _, p := range []string{".env", "app/.env", "config", "credentials", "config.json", "hosts.yml", "gh/hosts.yml", ".kube/config", "id_rsa"} {
+		if !SecretSomewhere(p) {
+			t.Errorf("%s can't be a secret file", p)
+		}
+	}
+	for _, p := range []string{"", "README.md", "app/config", "xconfig", "kube/config", "config.jso", "my-hosts.yml", ".env.example"} {
+		if SecretSomewhere(p) {
+			t.Errorf("%s can be a secret file", p)
+		}
+	}
+}
+
 // A mounted Maven settings.xml: the password is an XML element's text.
 func TestFileXMLElement(t *testing.T) {
 	eng, st := engine(t)
