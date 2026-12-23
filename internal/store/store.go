@@ -60,6 +60,9 @@ type Origin struct {
 	InFile, Chosen bool
 	// InTexts says that the file holds what a program says in some language.
 	InTexts bool
+	// Kept says that it was found through a value that is Kept: a piece of it,
+	// or the value in another form.
+	Kept bool
 }
 
 // Matching says how a value that MatchEverywhere was called for is matched.
@@ -105,9 +108,15 @@ type Entry struct {
 	// have not yet (SetRules). Its marker stands for it, and it is matched
 	// nowhere.
 	Stale bool `json:"stale,omitempty"`
-	// earlier: of an earlier run, and not registered in this one yet. again:
-	// registered in this one, after it was stale.
-	earlier, again bool
+	// Kept: they have not either, but would hide it in all text if they were
+	// shown it, so it is known all the same (Keep). So is what was found
+	// through it.
+	Kept bool `json:"kept,omitempty"`
+	// Again: the code may still have it as a name (Names), though it is settled:
+	// these rules found it as if it were new, or those before never asked.
+	Again bool `json:"again,omitempty"`
+	// earlier: of an earlier run, and not registered in this one yet.
+	earlier bool
 }
 
 // Marker returns the entry's marker.
@@ -235,6 +244,7 @@ func (s *Store) load() error {
 	}
 	for _, e := range c.Entries {
 		s.byID[e.ID], e.earlier = e, true
+		e.Stale = e.Stale && !e.Kept // it ended before its projection was done (Recall)
 	}
 	s.rules = c.Rules
 	s.pending, s.approved, s.bindings, s.standins = c.Pending, c.Approved, c.Bindings, c.Standins
@@ -300,9 +310,10 @@ const KeyRule = "store-key"
 
 // Exempt removes a value the user said is no secret (a detector's false
 // positive) and keeps it from being registered again. Its markers no longer
-// resolve: what holds them shows them as they are. A vendor's key is not
-// exempted, nor the store's own; what the user declared isn't either, which
-// the console sees to (it knows the declared file).
+// resolve: what holds them shows them as they are. So do the pieces of it that
+// were found in other text: another value that has one too finds it again. A
+// vendor's key is not exempted, nor the store's own; what the user declared
+// isn't either, which the console sees to (it knows the declared file).
 func (s *Store) Exempt(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -318,19 +329,29 @@ func (s *Store) Exempt(id string) error {
 		return errors.New("store: that is the key of the store itself: it stays a secret")
 	} else {
 		hash = sha256.Sum256([]byte(e.Value))
+		for _, piece := range s.byID {
+			if ofAnother(piece.Rule) && piece != e && piece.byRules() && strings.Contains(e.Value, piece.Value) {
+				s.drop(piece.ID)
+			}
+		}
 	}
 	if s.exempt == nil {
 		s.exempt = map[[32]byte]bool{}
 	}
 	s.exempt[hash] = true
-	delete(s.byID, id)
-	delete(s.bindings, id)
-	maps.DeleteFunc(s.byAlias, func(_, of string) bool { return of == id })
-	delete(s.aliases, id)
+	s.drop(id)
 	s.version++
 	s.learned, s.base = nil, s.version
 	s.dirty = true
 	return nil
+}
+
+// drop takes the value with this ID out. s.mu is held.
+func (s *Store) drop(id string) {
+	delete(s.byID, id)
+	delete(s.bindings, id)
+	maps.DeleteFunc(s.byAlias, func(_, of string) bool { return of == id })
+	delete(s.aliases, id)
 }
 
 // Exempted reports whether value is no secret: by its nature (NonSecret),
@@ -600,11 +621,16 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 		}
 		e.earlier = false
 		if e.Stale { // what these rules say of it counts, as if it were new
-			e.Stale, e.Unmatched, e.Guess, e.Name, e.again = false, o.Unmatched, o.Guess, false, true
+			e.Stale, e.Unmatched, e.Guess, e.Name = false, o.Unmatched, o.Guess, false
+			e.Again, e.Kept = e.Again || !e.Kept, o.Kept || e.Kept && o.Unmatched
 			s.learn(id)
 		}
 		if e.Guess && !o.Guess {
 			e.Guess, e.Name = false, false
+			s.dirty = true
+		}
+		if ofAnother(e.Rule) && !ofAnother(o.Rule) && o.Rule != "" && !o.Unmatched { // a secret of its own
+			e.Source, e.Ref, e.Rule = o.Source, o.Ref, o.Rule
 			s.dirty = true
 		}
 		if e.Unmatched && !o.Unmatched && !e.Name {
@@ -614,7 +640,7 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 		if t == marker.Declared && e.Type != marker.Declared && !e.Declared {
 			// A declaration wins over an earlier rule's or response's
 			// registration, as a matched one does over an unmatched one.
-			e.Declared, e.Unmatched = true, false
+			e.Declared, e.Unmatched, e.Kept = true, false, false
 			e.Source, e.Ref, e.Rule = o.Source, o.Ref, o.Rule
 			s.learn(id)
 		}
@@ -628,7 +654,7 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 		ID: id, Type: t, Value: value,
 		Source: o.Source, Ref: o.Ref, Rule: o.Rule, InSandbox: o.InSandbox,
 		Containers: []string{s.container}, Created: time.Now().UTC(), Unmatched: o.Unmatched,
-		Settled: s.settled, Guess: o.Guess,
+		Settled: s.settled, Guess: o.Guess, Kept: o.Kept,
 	}
 	s.byID[id] = e
 	s.learn(id)
@@ -668,12 +694,12 @@ func (s *Store) Names(names map[string]marker.Type, o Origin) []string {
 			continue
 		case e.Stale: // as if it weren't registered yet
 			e.Stale, e.Guess = false, true
-		case e.Settled && !e.again || !e.Guess:
+		case e.Settled && !e.Again || !e.Guess:
 			continue
 		case !e.Unmatched:
 			left = append(left, id)
 		}
-		e.Name, e.Unmatched = true, true
+		e.Name, e.Unmatched, e.Kept = true, true, false
 	}
 	// Since tells of values that came, not of one that left.
 	s.version++
@@ -699,7 +725,7 @@ func (s *Store) MatchEverywhere(id string, how Matching) bool {
 	if !ok || e.Everywhere >= how {
 		return false
 	}
-	e.Everywhere, e.Unmatched, e.Guess, e.Name, e.Stale = how, false, false, false, false
+	e.Everywhere, e.Unmatched, e.Guess, e.Name, e.Stale, e.Kept = how, false, false, false, false, false
 	s.learn(id)
 	return true
 }
@@ -744,8 +770,8 @@ func (s *Store) Settle() {
 	defer s.mu.Unlock()
 	s.settled = true
 	for _, e := range s.byID {
-		if !e.Settled {
-			e.Settled = true
+		if !e.Settled || e.Again {
+			e.Settled, e.Again = true, false
 			s.dirty = true
 		}
 	}

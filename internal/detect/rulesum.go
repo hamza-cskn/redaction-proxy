@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"slices"
+	"strings"
 	"sync"
 
 	"redactproxy/internal/marker"
@@ -41,14 +42,16 @@ var ruleSet = sync.OnceValue(func() string {
 	return hex.EncodeToString(sum.Sum(nil))[:16]
 })
 
-// takeOver has e's store read by the rules of this program. What says by itself
-// what it is stays known: its place may be gone, a file or an answer of an
-// earlier run.
+// takeOver has e's store read by the rules of this program. What others found
+// goes stale only if these would not hide it everywhere.
 func (e *Engine) takeOver() {
 	var ids []string
 	for _, en := range e.store.SetRules(ruleSet()) {
-		if e.bySelf(en) {
+		switch {
+		case e.bySelf(en):
 			ids = append(ids, en.ID)
+		case e.wouldHide(en):
+			e.store.Keep(en.ID, en.Guess || en.Again && guessed(en.Rule))
 		}
 	}
 	e.store.Renew(ids...)
@@ -59,10 +62,44 @@ func (e *Engine) takeOver() {
 // name is found by its form too, but where that stands can say that it is none
 // (a version, a drawing), and then these rules are to have their way.
 func (e *Engine) bySelf(en store.Entry) bool {
-	if en.Type.Personal() || en.Type == marker.IP || en.Type == marker.Hostname {
-		return false
-	}
-	return slices.ContainsFunc(e.scan(en.Value, ProfileDefault, 0, nil), func(f Finding) bool {
-		return f.Start == 0 && f.End == len(en.Value) && f.Rule != "known-value" && !f.Guess && !f.weak
+	return !byForm(en.Type) && slices.ContainsFunc(e.formOf(en.Value), func(f Finding) bool { return !f.Guess && !f.weak })
+}
+
+// byForm reports whether a value of type t is one by its form: a person's, an
+// address, a host's name. A password can have any.
+func byForm(t marker.Type) bool {
+	return t.Personal() || t == marker.IP || t == marker.Hostname
+}
+
+// formOf returns what the rules take all of v for with nothing around it.
+func (e *Engine) formOf(v string) []Finding {
+	return slices.DeleteFunc(e.scan(v, ProfileDefault, 0, nil), func(f Finding) bool {
+		return f.Start != 0 || f.End != len(v) || f.of != nil
 	})
+}
+
+// wouldHide reports whether the rules hide the value of en in all text once they
+// are shown it: one that has a form of its own as it is, any other one as a
+// password in a file of settings. There a number of five digits, a plain word
+// and what says that something is to be filled in are none (howMatched, plain,
+// keyedValueOK), and a name of the code's is one there only (store.Names). In a
+// secret file a plain word is a password too.
+func (e *Engine) wouldHide(en store.Entry) bool {
+	if en.Stale = false; !matched(en) {
+		return false // nor did those who found it
+	}
+	switch lines := armorLines(en.Value); {
+	case strings.HasPrefix(en.Rule, "known-value"):
+		return false // a piece of another value, or that in another form: found again with it
+	case byForm(en.Type):
+		return len(e.formOf(en.Value)) > 0
+	case len(lines) > 0 && lines[0].rule == en.Rule: // by its armor
+		return len(keyBlocks(en.Value)) > 0
+	}
+	p := ProfileDefault
+	if strings.HasPrefix(en.Rule, "secret-heavy") || en.Rule == "discover" {
+		p = ProfileSecretHeavy
+	}
+	return keyedValueOK("password", en.Value, true, marker.Password) &&
+		!e.plain("key-context", marker.Password, en.Value, p, store.Origin{InFile: true})
 }

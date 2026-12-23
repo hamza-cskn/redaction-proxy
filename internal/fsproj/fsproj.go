@@ -234,6 +234,8 @@ func (p *Projector) Initial(ctx context.Context) error {
 		return err
 	}
 	p.names = map[string]marker.Type{}
+	back := p.cfg.Store.Recall()
+	defer back()
 	for i, f := range sortedKeys(set) {
 		p.step("projecting %s", i, len(set))
 		if err := p.project(f, set[f]); err != nil {
@@ -245,6 +247,8 @@ func (p *Projector) Initial(ctx context.Context) error {
 		}
 	}
 	p.step("projecting %s", len(set), len(set))
+	found := p.keptPlaces()
+	back()
 	p.learnNames()
 	for _, f := range sortedKeys(p.Withheld) {
 		p.cfg.Log.Info("not projected", "path", f, "reason", p.Withheld[f])
@@ -252,6 +256,7 @@ func (p *Projector) Initial(ctx context.Context) error {
 	if err := CatchUp(p); err != nil {
 		return err
 	}
+	p.tellKept(found)
 	p.lines = lines{}
 	for range 2 { // to find the lines with a value, and then where else they are
 		for _, e := range p.byReal {

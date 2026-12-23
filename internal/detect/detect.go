@@ -793,6 +793,7 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 		oo.Rule = f.Rule
 		oo.Unmatched = oo.Unmatched || f.plain || f.of != nil && f.of.Unmatched
 		oo.Guess = f.Guess
+		oo.Kept = f.of != nil && f.of.Kept
 		mk, err := e.store.Register(f.Value, f.Type, oo)
 		if err != nil {
 			return Result{}, err

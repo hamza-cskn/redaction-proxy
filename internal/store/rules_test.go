@@ -248,18 +248,20 @@ func TestNamesAfterOtherRules(t *testing.T) {
 	}
 }
 
-// A large value is known by the sums of its pieces, and is as stale as an
-// entry: matchers get none of them until a rule finds it again.
+// A value too large to be an entry is no word, number or name: one that a rule
+// took for a secret stays known. What was only too much to judge is stale until it
+// is seen again.
 func TestLargeAfterOtherRules(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.bin")
 	s := openStore(t, path)
 	s.SetRules("before")
-	large := []string{strings.Repeat("a1", 5000), strings.Repeat("b2", 5000)}
-	reg := func(v string, sum uint64) {
-		s.RegisterLarge(v, marker.Token, false, Origin{Source: SourceFile}, func() Sums { return Sums{sum} })
+	large := []string{strings.Repeat("a1", 5000), strings.Repeat("b2", 5000), strings.Repeat("c3", 5000)}
+	reg := func(i int, sum uint64) {
+		s.RegisterLarge(large[i], marker.Token, i > 0, Origin{Source: SourceFile}, func() Sums { return Sums{sum} })
 	}
-	reg(large[0], 1)
-	reg(large[1], 2)
+	for i := range large {
+		reg(i, uint64(i+1))
+	}
 	s.Flush()
 
 	s = openStore(t, path)
@@ -271,21 +273,222 @@ func TestLargeAfterOtherRules(t *testing.T) {
 		}
 		return out, ok
 	}
-	if got, _ := sums(0, 0); len(got) != 0 {
-		t.Errorf("sums before a rule found one: %v", got)
+	if got, _ := sums(0, 0); !slices.Equal(got, []uint64{1}) {
+		t.Errorf("sums before one is seen again: %v", got)
 	}
 	v := s.Version()
-	reg(large[1], 99)
-	if got, ok := sums(2, v); !ok || !slices.Equal(got, []uint64{2}) {
+	reg(1, 99)
+	if got, ok := sums(3, v); !ok || !slices.Equal(got, []uint64{2}) {
 		t.Errorf("what came since: %v, %v", got, ok)
 	}
 	if _, ok := s.Facts(s.ID(large[0])); !ok {
-		t.Error("nothing is known of a stale one")
+		t.Error("nothing is known of what a rule found")
 	}
 	s.Flush()
 	s = openStore(t, path)
 	s.SetRules("today")
-	if got, _ := sums(0, 0); !slices.Equal(got, []uint64{2}) {
+	if got, _ := sums(0, 0); !slices.Equal(got, []uint64{1, 2}) {
 		t.Errorf("read again: %v", got)
 	}
+}
+
+// A value that the rules of today would hide, were they shown it, is known though
+// they haven't found it (Keep). They have their say first in each run (Recall):
+// what they find for sure is theirs, what they would hide in one place only stays
+// known everywhere, and so does what they don't find.
+func TestKeptValue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s := openStore(t, path)
+	s.SetRules("before")
+	values := []string{"sure-9Kq2", "weak-9Kq2", "gone-9Kq2", "user-9Kq2"}
+	reg := func(v string, typ marker.Type, o Origin) {
+		t.Helper()
+		if _, err := s.Register(v, typ, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, v := range values {
+		reg(v, marker.Password, Origin{Source: SourceFile, Ref: "a.yml", Rule: "key-context"})
+	}
+	s.Flush()
+	is := func(when string, want ...string) {
+		t.Helper()
+		for i, v := range values {
+			e, ok := s.Find(v)
+			got := "known"
+			switch {
+			case !ok:
+				got = "no secret"
+			case e.Stale:
+				got = "stale"
+			case e.Unmatched:
+				got = "in its place"
+			}
+			if e.Kept {
+				got += ", kept"
+			}
+			if got != want[i] {
+				t.Errorf("%s: %s is %s, want %s", when, v, got, want[i])
+			}
+		}
+	}
+
+	s = openStore(t, path)
+	left := s.SetRules("today")
+	is("other rules", "stale", "stale", "stale", "stale")
+	v := s.Version()
+	for _, e := range left {
+		s.Keep(e.ID, false)
+	}
+	is("they would hide them", "known, kept", "known, kept", "known, kept", "known, kept")
+	if learned, _, ok := s.Since(v); !ok || len(learned) != len(values) {
+		t.Errorf("learned: %d values, %v", len(learned), ok)
+	}
+	s.Keep(s.ID("nobody has it"), false)
+
+	reg("user-9Kq2", marker.Declared, Origin{Source: SourceFile, Ref: "declared"})
+	back := s.Recall()
+	is("they have their say", "stale, kept", "stale, kept", "stale, kept", "known")
+	reg("sure-9Kq2", marker.Password, Origin{Source: SourceFile, Ref: "b.yml"})
+	reg("weak-9Kq2", marker.Password, Origin{Source: SourceFile, Ref: "b.go", Unmatched: true, Guess: true})
+	v = s.Version()
+	for range 2 { // the second one does nothing
+		back()
+		is("and after it", "known", "known, kept", "known, kept", "known")
+	}
+	if learned, _, ok := s.Since(v); !ok || len(learned) != 2 {
+		t.Errorf("learned after it: %d values, %v", len(learned), ok)
+	}
+
+	// The next run, which ends before they have had their say.
+	s.Flush()
+	s = openStore(t, path)
+	s.SetRules("today")
+	s.Recall()
+	s.Flush()
+	s = openStore(t, path)
+	s.SetRules("today")
+	is("ended too early", "known", "known, kept", "known, kept", "known")
+
+	// The user says that one is none.
+	back = s.Recall()
+	if err := s.Exempt(s.ID("gone-9Kq2")); err != nil {
+		t.Fatal(err)
+	}
+	v = s.Version()
+	back()
+	is("the user says it is none", "known", "known, kept", "no secret", "known")
+	if learned, _, ok := s.Since(v); !ok || len(learned) != 1 {
+		t.Errorf("learned then: %d values, %v", len(learned), ok)
+	}
+	s.Flush()
+
+	// A third set of rules is asked about all of them again.
+	s = openStore(t, path)
+	s.SetRules("tomorrow")
+	is("a third set of rules", "stale", "stale", "no secret", "known")
+	s.Keep(s.ID("weak-9Kq2"), false)
+	s.MatchEverywhere(s.ID("weak-9Kq2"), AsWord) // the sandbox put it where no rule finds it: no rule is asked any more
+	is("matched everywhere", "stale", "known", "no secret", "known")
+}
+
+// What stays known can be a name of the code's for once, if it is from a store
+// from before the code was asked. Later the sandbox could have put the value
+// there itself, by its marker, to read it wherever it stands.
+func TestKeptNames(t *testing.T) {
+	guess := Origin{Source: SourceFile, Ref: "README.md", Guess: true}
+	for _, tc := range []struct {
+		name, rules string
+		asked       bool // the run ended after it asked the code
+		want        bool
+	}{
+		{"a store from before", "", false, true},
+		{"the run after the update ended too early", "", true, false},
+		{"a store that says its rules", "before", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "store.bin")
+			s := openStore(t, path)
+			s.SetRules(tc.rules)
+			s.Register("cf_auth_type", marker.Token, guess) // esphome
+			s.Settle()
+			s.Flush()
+
+			s = openStore(t, path)
+			for _, e := range s.SetRules("today") {
+				s.Keep(e.ID, true)
+			}
+			if tc.asked {
+				s.Settle()
+			}
+			s.Flush()
+			s = openStore(t, path)
+			s.SetRules("today")
+			left := s.Names(map[string]marker.Type{"cf_auth_type": marker.Token}, Origin{Rule: "name"})
+			e, _ := s.Find("cf_auth_type")
+			if s.Named("cf_auth_type") != tc.want || e.Unmatched != tc.want || e.Kept == tc.want || (len(left) == 1) != tc.want {
+				t.Errorf("a name: %+v, left %v, want %v", e, left, tc.want)
+			}
+		})
+	}
+}
+
+// What was found through a value goes with it: it is kept while that is, and is
+// no secret once the user says that of it. One that a rule has found for itself
+// since is a secret of its own.
+func TestPieceOfAValue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s := openStore(t, path)
+	s.SetRules("before")
+	reg := func(v, rule string, kept bool) string {
+		t.Helper()
+		if _, err := s.Register(v, marker.Password, Origin{Source: SourceFile, Ref: "a.txt", Rule: rule, Kept: kept}); err != nil {
+			t.Fatal(err)
+		}
+		return s.ID(v)
+	}
+	whole := reg("one-two-three-four-five", "key-context", false)
+	reg("three-four", "known-value-partial", false)
+	s.Flush()
+	s = openStore(t, path)
+	s.SetRules("today")
+	s.Keep(whole, false)
+	reg("one-two", "known-value-partial", true)
+	reg("two-three", "known-value-partial", true)
+	reg("two-three", "assignment", false)
+	reg("three-four", "known-value-partial", true) // found before too
+	reg("four-five", "assignment", false)
+	reg("six-seven", "known-value-partial", true) // of another one
+	is := func(when, want string) {
+		t.Helper()
+		var got []string
+		for _, e := range s.Entries() {
+			if got = append(got, e.Value); e.Kept {
+				got[len(got)-1] += " kept"
+			}
+			if e.Stale {
+				got[len(got)-1] += " stale"
+			}
+		}
+		if slices.Sort(got); strings.Join(got, ", ") != want {
+			t.Errorf("%s:\n%s, want\n%s", when, strings.Join(got, ", "), want)
+		}
+	}
+	is("found through it", "four-five, one-two kept, one-two-three-four-five kept, six-seven kept, three-four kept, two-three kept")
+	back := s.Recall()
+	is("the rules have their say", "four-five, one-two kept stale, one-two-three-four-five kept stale, six-seven kept stale, three-four kept stale, two-three kept stale")
+	reg("two-three", "assignment", false)
+	back()
+	is("and after it", "four-five, one-two kept, one-two-three-four-five kept, six-seven kept, three-four kept, two-three")
+	// One that a rule hides only where it stands is no secret of its own, but one
+	// that the sandbox has put somewhere by its marker is, or that marker would
+	// come to the user's file as it is.
+	if _, err := s.Register("one-two", marker.Password, Origin{Source: SourceFile, Ref: "a.go", Rule: "assignment", Unmatched: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.MatchEverywhere(s.ID("three-four"), AsWord)
+	if err := s.Exempt(whole); err != nil {
+		t.Fatal(err)
+	}
+	is("the user says it is none", "four-five, six-seven kept, three-four, two-three")
 }

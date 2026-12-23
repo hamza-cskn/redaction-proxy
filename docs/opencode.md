@@ -245,7 +245,8 @@ OpenCode's. It is quiet until something needs you:
   leaves the dictionary, is not hidden again, from the sandbox and the
   model either, and its markers stay as they are. It works on anything a
   detector or `discover` found, a short password from `.env` too, and on a
-  value over 8 KiB, as it stands where it was found. A value
+  value over 8 KiB, as it stands where it was found. The pieces of a long
+  value that other text has go with it. A value
   of your `-declared-file` is refused: take it out of the file and start
   again. A vendor's key is refused. A line about a marker the sandbox
   wrote offers `show` only: the sandbox holds a marker of every secret,
@@ -1031,19 +1032,27 @@ your own text from turning into markers:
   file's drawing as well. But for this and an open address, an address is
   matched whatever stands next to it, in a longer number too: `tcpdump`
   writes a port behind a dot (`10.0.0.5.443`).
-- **What only an earlier version found counts again once this one finds it.**
-  The store says which rules wrote it. After an update what those took for a
-  secret by mistake is in clear again from the first start on, with no reset.
-  What today's rules find in your files at that start, or later in an answer
-  or in git's output, is a known value as ever. So are, without being found
-  again, what you declared, a vendor's key, a value whose marker the sandbox
-  put where no rule finds it, and a token or a private key whose form alone
-  says what it is. Every marker and stand-in from before goes on standing for
-  its value: in files, in git, and in a session that is older than the update.
-  **So a password that only its name gave away, and whose place is gone** (you
-  deleted the file, an answer brought it in an earlier session), **is in clear
-  where it stands without that name**, until a rule finds it again. Declare it
-  if it has to stay hidden.
+- **What only an earlier version found stays known if this one would hide it.**
+  The store says which rules wrote it. After an update today's rules are asked
+  about each value that only earlier ones found: would they hide it everywhere,
+  if it stood under a password's name in a file of settings? (In a secret file,
+  if it stood in one. A key, an address or a card's number is asked by its form,
+  and a piece of a value goes with that value.) What they would not hide is in
+  clear again from the first start on, with no reset: a number of up to five
+  digits, a plain word, a placeholder, and once, in the first update from a
+  version whose store doesn't name its rules, a name that your code has. What
+  they find in your files at that start, or later in an answer or in git's
+  output, is a known value as ever. Every marker and stand-in from before goes on
+  standing for its value: in files, in git, and in a session that is older than
+  the update.
+  **The rest stays hidden though no rule finds it**: a password whose line is
+  gone. You may have deleted the file; the sandbox may have deleted the line, to
+  read the password in your README after the next update. It can be a mistake of
+  the earlier version too, and only you can tell. So each start names the ten
+  such values that hide the most, with one place of each, and `fp N` drops one.
+  **What is open**: a password that is a plain word, outside of a secret file,
+  and whose line is gone (`password: sunshine`) is in clear after an update
+  wherever it stands without that name. Declare it if it has to stay hidden.
 
 A secret of 24 bytes or more is matched in pieces of 16 bytes too, so what
 is left of one that was cut (a log, `head -c`) is hidden as well. A piece
