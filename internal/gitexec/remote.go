@@ -202,7 +202,7 @@ func (s *Server) startRemotes() {
 	defer cancel()
 	_, pinned, err := s.agentConfig(ctx, s.cfg.WorkTree)
 	if err != nil {
-		s.cfg.Log.Error("git remotes are off: the repository's configuration was not read", "err", err)
+		s.cfg.Log.Error("git remotes are off: the repository's configuration was not read", "err", s.told(err))
 		return
 	}
 	r := &s.remotes
@@ -374,7 +374,7 @@ func (s *Server) ownAddresses(ctx context.Context, root string) {
 		}
 	}
 	if err := s.reword(ctx, root, own); err != nil {
-		s.cfg.Log.Error("a merge names an address of the proxy's", "err", err)
+		s.cfg.Log.Error("a merge names an address of the proxy's", "err", s.told(err))
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 
 	"redactproxy/internal/ca"
 	"redactproxy/internal/firewall"
+	"redactproxy/internal/gitexec"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/netproxy"
 	"redactproxy/internal/selftest"
@@ -37,6 +39,55 @@ func write(t *testing.T, dir, name, content string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// The projection's git opens a repository of another user, which the user's own git
+// was asked about before the launch, and no other one. If it can't work, what it
+// says is in the error, not its exit status alone.
+func TestProjectionsGit(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, other := filepath.Join(dir, "real"), filepath.Join(dir, "other")
+	for _, d := range []string{real, other} {
+		if out, err := exec.Command("/usr/bin/git", "init", "-q", d).CombinedOutput(); err != nil {
+			t.Skipf("no git here: %v: %s", err, out)
+		}
+		write(t, d, "main.go", "package main\n")
+	}
+	ctx, list := context.Background(), []string{"ls-files", "--others"}
+	for args, want := range map[string]string{"": "main.go\n", other: ""} {
+		cmd := gitIn(ctx, real, list)
+		if args != "" {
+			cmd = gitIn(ctx, real, append([]string{"-C", args}, list...))
+		}
+		// So git's own tests have it take a repository for somebody else's.
+		cmd.Env = append(cmd.Env, "GIT_TEST_ASSUME_DIFFERENT_OWNER=1")
+		if out, err := cmd.Output(); string(out) != want || (err == nil) != (want != "") {
+			t.Errorf("git -C %q in another user's: %q, %v", args, out, gitexec.Said(err))
+		}
+	}
+	cfg, _, err := parse(slog.New(slog.DiscardHandler), []string{"-store-key-file", write(t, dir, "store.key", strings.Repeat("ab", 32)+"\n"),
+		"-workspace-real", real, "-projection", filepath.Join(dir, "proj")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getuid() == 0 { // really another user's
+		for _, p := range []string{real, filepath.Join(real, ".git")} {
+			if err := os.Chown(p, 54321, 54321); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if out, err := cfg.Files.Git(ctx, list...); err != nil || string(out) != "main.go\n" {
+		t.Errorf("%q, %v", out, err)
+	}
+	write(t, filepath.Join(real, ".git"), "HEAD", "")
+	var exit *exec.ExitError
+	if _, err := cfg.Files.Git(ctx, list...); err == nil || !strings.HasPrefix(err.Error(), "exit status 128: fatal: not a git repository") || !errors.As(err, &exit) {
+		t.Errorf("a broken repository: %v", err)
+	}
 }
 
 // The vendors' keys come as one JSON object; a malformed file is refused.

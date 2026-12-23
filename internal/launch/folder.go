@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"redactproxy/internal/statedir"
+	"redactproxy/internal/window"
 )
 
 // Unfit is the error for a folder the sandbox doesn't get: why, and what the
@@ -30,8 +33,9 @@ const (
 
 // Folder checks the folder the sandbox would work in. The error is for one
 // it never gets: the home directory, a system folder, what holds the proxy's
-// own directory or lies in it. doubt is what speaks against one it gets if
-// the user says so, because it is hardly a project; zero when nothing does.
+// own directory or lies in it, a repository that the user's git doesn't trust.
+// doubt is what speaks against one it gets if the user says so, because it is
+// hardly a project; zero when nothing does.
 //
 // Directories are compared by what they are, not by their names: a link, a
 // bind mount and a filesystem that folds case give one directory several.
@@ -52,6 +56,9 @@ func Folder(cfg Config, home string) (doubt Unfit, err error) {
 		return doubt, Unfit{cfg.Workspace + " " + why, do}
 	}
 	if u := historyElsewhere(cfg.Workspace); u != nil {
+		return doubt, *u
+	}
+	if u := somebodyElses(cfg.Workspace); u != nil {
 		return doubt, *u
 	}
 	if cfg.AnyFolder {
@@ -84,6 +91,50 @@ func historyElsewhere(dir string) *Unfit {
 		}
 	}
 	return u
+}
+
+// somebodyElses is what speaks against a repository of another user: a
+// colleague's, or one on a disk or a share that is mounted for somebody else.
+// Its settings can name programs, so git opens none before the user has said
+// that they trust it (safe.directory). They say so to their own git, and that
+// one is asked here. The proxy's git reads no settings of theirs and goes by
+// this answer (-c safe.directory=). nil: git opens it, or it is no repository.
+func somebodyElses(dir string) *Unfit {
+	if fi, err := os.Lstat(filepath.Join(dir, ".git")); err != nil || !fi.IsDir() {
+		return nil
+	}
+	cmd := exec.Command("git", "-C", dir, "rev-parse", "--git-dir")
+	// A git that is told where its repository is doesn't ask whose this one is.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_DIR=") })
+	out, err := cmd.CombinedOutput()
+	at, name := whose(dir)
+	refused := strings.Contains(string(out), "safe.directory") // in every language
+	// What else git finds wrong is no question of trust, and the proxy's git says
+	// it too. Without a git here nobody has said anything.
+	var ran *exec.ExitError
+	if err == nil || !refused && (name == "" || errors.As(err, &ran)) {
+		return nil
+	}
+	return &Unfit{at + " belongs to " + cmp.Or(name, "somebody else") + ", not to you, and your git doesn't work there until you tell it that you trust the folder",
+		"if you do, type this, then start again:\n  " + window.ShellLine([]string{"git", "config", "--global", "--add", "safe.directory", resolve(dir)})}
+}
+
+// whose names the user that the repository dir belongs to, or its .git, whichever
+// at is; "" if both are this user's. With sudo that is also who typed it, as git
+// has it.
+func whose(dir string) (at, name string) {
+	for _, p := range []string{dir, filepath.Join(dir, ".git")} {
+		uid, ok := owner(p)
+		id := strconv.Itoa(uid)
+		if !ok || uid == os.Geteuid() || os.Geteuid() == 0 && id == os.Getenv("SUDO_UID") {
+			continue
+		}
+		if u, err := user.LookupId(id); err == nil {
+			return p, u.Username
+		}
+		return p, "user " + id
+	}
+	return dir, ""
 }
 
 // installed names the folders of installed packages in the project. They are

@@ -147,7 +147,7 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	failed := func(what string, err error) Reply {
-		s.cfg.Log.Error(what, "err", err)
+		s.cfg.Log.Error(what, "err", s.told(err))
 		return Reply{Stderr: "fatal: the proxy could not run git\n", Code: refused}
 	}
 	// refuseNaming is refuse for a message that names files.
@@ -218,8 +218,7 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	}
 	if sub != "reset" && sub != "restore" && sub != "version" {
 		if path, err := s.submodule(ctx, dir); err != nil {
-			s.cfg.Log.Error("git not run", "err", err)
-			return Reply{Stderr: "fatal: the proxy could not run git\n", Code: refused}
+			return failed("git not run", err)
 		} else if path != "" {
 			return refuseNaming(fmt.Errorf("the index holds a repository inside the workspace (%s), and git would run that "+
 				"repository's own configuration; unstage it with: git reset -- %s", path, path))
@@ -385,6 +384,30 @@ func (s *Server) submodule(ctx context.Context, dir string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// Said is err, of a git command's Output, with the reason that git wrote.
+func Said(err error) error {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return err
+	}
+	why := strings.TrimSpace(string(exit.Stderr))
+	why = why[max(0, strings.LastIndex(why, "fatal: ")):] // after its warnings
+	if why, _, _ = strings.Cut(why, "\n"); why == "" {
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, why)
+}
+
+// told is err for the log, with what git said. That can name a file or quote a
+// setting, and the log holds no secret.
+func (s *Server) told(err error) string {
+	res, rerr := s.engine.Redact(Said(err).Error(), detect.ProfileDefault, store.Origin{Source: store.SourceSandbox, Ref: "git"})
+	if rerr != nil {
+		return err.Error()
+	}
+	return res.Text
 }
 
 // sandboxPaths gives the lines that name the working tree ("rev-parse

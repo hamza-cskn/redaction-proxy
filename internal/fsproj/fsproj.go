@@ -54,7 +54,8 @@ type Config struct {
 	// (launch -mount), it is the path the sandbox knows it by: its files
 	// are named under it in events, origins, the trash and the conflicts.
 	Name string
-	// Git runs git in the real workspace; nil when it is not a repository.
+	// Git runs git in the real workspace, and no program that a repository's
+	// settings name; nil when it is not a repository.
 	Git     func(ctx context.Context, args ...string) ([]byte, error)
 	Engine  *detect.Engine
 	Store   *store.Store
@@ -418,12 +419,7 @@ func (p *Projector) listed(ctx context.Context) (map[string]fileInfo, error) {
 	// and its own git lists its files (a clone the agent asked the proxy
 	// for, internal/gitexec).
 	list := func(dir string, args ...string) ([]string, error) {
-		if dir != "" {
-			args = append([]string{"-C", dir, "ls-files", "-z"}, args...)
-		} else {
-			args = append([]string{"ls-files", "-z"}, args...)
-		}
-		out, err := p.cfg.Git(ctx, args...)
+		out, err := p.gitIn(ctx, dir, append([]string{"ls-files", "-z"}, args...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -487,6 +483,20 @@ func (p *Projector) listed(ctx context.Context) (map[string]fileInfo, error) {
 	return set, p.otherCase(ctx, missing, set)
 }
 
+// gitIn runs git in dir, a repository inside the workspace with its slash, or in
+// the workspace's own for "". One inside can be another user's for git too, and on
+// a disk that is mounted for somebody else each is, a clone of the sandbox's as
+// well. The user trusts the workspace (launch.Folder), and to list what is in it
+// opens nothing more: this git runs no program that a repository's settings name
+// (Config.Git), and internal/gitexec, which works in those repositories, refuses
+// one that names any.
+func (p *Projector) gitIn(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	if dir != "" {
+		args = append([]string{"-c", "safe.directory=" + path.Join(p.cfg.Real, dir), "-C", "./" + dir}, args...)
+	}
+	return p.cfg.Git(ctx, args...)
+}
+
 // otherCase adds to set the files, of those missing, that are there under a name
 // with other case. On the disks of a Mac and of Windows
 // both names are one file's for git (core.ignorecase), and it lists a file that
@@ -538,7 +548,7 @@ func (p *Projector) otherCase(ctx context.Context, missing map[string]string, se
 func (p *Projector) foldsCase(ctx context.Context, repo string) bool {
 	is, asked := p.folds[repo]
 	if !asked {
-		out, err := p.cfg.Git(ctx, "-C", "./"+repo, "config", "--type=bool", "core.ignorecase")
+		out, err := p.gitIn(ctx, repo, "config", "--type=bool", "core.ignorecase")
 		var ee interface{ ExitCode() int }
 		if is = strings.TrimSpace(string(out)) == "true"; err == nil || errors.As(err, &ee) && ee.ExitCode() == 1 { // or it isn't set
 			p.folds[repo] = is

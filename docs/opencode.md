@@ -26,8 +26,9 @@ redactproxy          # in a terminal the same as: redactproxy launch
 It needs Docker and a [key for a model](#the-models-key), and no flags:
 
 - **The folder you are in** is what the sandbox works on: `cd` into the
-  project first. Your home directory, what holds it, a system folder and a
-  folder with one of the proxy's own directories in it are refused, in one
+  project first. Your home directory, what holds it, a system folder, a
+  folder with one of the proxy's own directories in it and a repository of
+  another user that your git doesn't trust yet are refused, in one
   sentence that says what to do. One that is hardly a project (Desktop,
   Downloads, where programs keep their settings, three repositories or more
   side by side) is asked about, and the answer is no unless you type yes;
@@ -458,7 +459,8 @@ redactproxy launch -mount ../shared-lib:/mnt/shared-lib
 - **Refused:** your home directory or anything that holds it, a system
   folder, the proxy's own directories, what holds one and any file of them, a
   directory that overlaps the workspace or another mounted
-  one (two projections would write the same files), a linked worktree.
+  one (two projections would write the same files), a linked worktree, a
+  repository of another user that your git doesn't trust yet.
   In the sandbox: a path in `/workspace`, the sandbox's home itself, a
   system directory.
 - **Git:** a directory that is a repository is listed by its own git, so

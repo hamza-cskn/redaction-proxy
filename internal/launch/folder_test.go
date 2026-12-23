@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -282,6 +283,88 @@ func TestHistoryElsewhere(t *testing.T) {
 	}
 	if log, _, err := tryLaunch(t, home, Config{Workspace: main}, nil); err != nil || !strings.Contains(log, "Not shared: node_modules and .venv. The agent installs its own in the sandbox, the first time; they stay there.") {
 		t.Errorf("installed packages: %v\n%s", err, log)
+	}
+}
+
+// A repository of another user (a colleague's, a USB disk, C: in WSL for whoever
+// isn't its default user) opens once the user's own git does, and not before. The
+// proxy's git stopped there with "exit status 128", whatever the user told theirs.
+func TestSomebodyElsesRepository(t *testing.T) {
+	base, home := folders(t)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1") // GitHub's machines trust every folder in it
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	ws, lib := filepath.Join(home, "work", "Ayşe's shop"), filepath.Join(base, "lib")
+	for _, d := range []string{ws, lib} {
+		if out, err := exec.Command("git", "init", "-q", d).CombinedOutput(); err != nil {
+			t.Skipf("no git here: %v: %s", err, out)
+		}
+	}
+	both := Config{Workspace: ws, Mounts: map[string]string{"/srv/lib": lib}}
+	if log, _, err := tryLaunch(t, home, both, nil); err != nil {
+		t.Fatalf("the user's own: %v\n%s", err, log)
+	}
+	// So git's own tests have it take a repository for somebody else's.
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+	t.Setenv("GIT_DIR", filepath.Join(lib, ".git"))
+	if somebodyElses(ws) == nil {
+		t.Error("the user's GIT_DIR answers for the folder")
+	}
+	os.Unsetenv("GIT_DIR")
+	for _, c := range []struct {
+		cfg Config
+		dir string
+	}{{Config{Workspace: ws}, ws}, {both, lib}} {
+		_, docker, err := tryLaunch(t, home, c.cfg, nil)
+		if err == nil || len(docker.cmds) > 0 && c.dir == ws {
+			t.Fatalf("%s: %v, ran %v", c.dir, err, docker.cmds)
+		}
+		said, typed, _ := strings.Cut(err.Error(), ": if you do, type this, then start again:\n  ")
+		if want := c.dir + " belongs to somebody else, not to you, and your git doesn't work there until you tell it that you trust the folder"; !strings.HasSuffix(said, want) {
+			t.Errorf("said\n%s\nwant\n%s", said, want)
+		}
+		if fc := FolderCheck(c.cfg, home); c.dir == ws && (fc.Problem == "" || fc.Warning || !strings.HasSuffix(fc.Fix, "\n  "+typed)) {
+			t.Errorf("doctor: %+v", fc)
+		}
+		// Typed as it stands there, it opens this folder and no other.
+		if out, err := exec.Command("sh", "-c", typed).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v: %s", typed, err, out)
+		}
+	}
+	if log, _, err := tryLaunch(t, home, both, nil); err != nil {
+		t.Errorf("after the command: %v\n%s", err, log)
+	}
+	if _, _, err := tryLaunch(t, home, Config{Workspace: filepath.Join(home, "work", "proj")}, nil); err != nil {
+		t.Errorf("a folder that is no repository: %v", err)
+	}
+
+	theirs, name := "/", "root"
+	if os.Getuid() == 0 {
+		theirs, name = lib, "user 54321"
+		if err := os.Lchown(filepath.Join(lib, ".git"), 54321, 54321); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(lib, ".git/HEAD"), "")
+		if u := somebodyElses(lib); u != nil {
+			t.Errorf("trusted, and broken: %v", u)
+		}
+	}
+	// With no git here nobody was asked: the user's own opens all the same.
+	t.Setenv("PATH", base)
+	if u := somebodyElses(ws); u != nil {
+		t.Errorf("without a git, the user's own: %v", u)
+	}
+	if os.Getuid() == 0 {
+		if u := somebodyElses(lib); u == nil || !strings.HasPrefix(u.Why, lib+"/.git belongs to user 54321, not to you") {
+			t.Errorf("without a git, another user's: %v", u)
+		}
+		t.Setenv("SUDO_UID", "54321")
+		if u := somebodyElses(lib); u != nil {
+			t.Errorf("with sudo, of who typed it: %v", u)
+		}
+		t.Setenv("SUDO_UID", "")
+	}
+	if _, got := whose(theirs); got != name {
+		t.Errorf("%s belongs to %q, want %q", theirs, got, name)
 	}
 }
 

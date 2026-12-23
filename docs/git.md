@@ -304,6 +304,11 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
 - **None of the user's own git configuration applies**, only the
   repository's `.git/config`: the proxy's git runs with no global or system
   configuration. So:
+  - **A repository of another user** (a colleague's, or one on a disk or a share
+    that is mounted for somebody else) opens only if your own git does. It is
+    asked at the start, and if it refuses, the launcher says what to type to
+    trust the folder (`safe.directory`). The proxy's git goes by its answer, for
+    this folder and the repositories in it.
   - **Git LFS repositories break.** The proxy has no git-lfs and no
     `filter.lfs` settings (set in `.git/config`, git is refused: see
     above), so every file git-lfs checked out on the host is

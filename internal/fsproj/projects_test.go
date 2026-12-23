@@ -1,6 +1,7 @@
 package fsproj
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
@@ -81,6 +82,44 @@ func TestFilesOfASubmodule(t *testing.T) {
 	testkit.Check(t, testkit.Wrong, r.inSandbox("trantor/CMakeLists.txt"), "the submodule's files aren't in the sandbox")
 	if r.inSandbox("trantor/.git") {
 		t.Error("the submodule's .git is in the sandbox")
+	}
+}
+
+// On a disk that is mounted for another user every repository is that user's for
+// git, one inside the workspace too: a clone of the sandbox's own, which the
+// sandbox would never see. The user trusts the workspace, and says so once.
+func TestRepositoryInsideSomebodyElses(t *testing.T) {
+	// Git compares the folder's own path. In the proxy that is /real; on a Mac
+	// the temporary folder lies behind a link.
+	tmp, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	r := newRig(t, true, map[string]string{"main.go": "package main\n"})
+	r.writeReal("vendor/lib/lib.go", "package lib\n")
+	r.writeReal("vendor/lib/.gitignore", "out/\n")
+	r.writeReal("vendor/lib/out/x.txt", "built\n")
+	for _, args := range [][]string{{"init", "-q"}, {"config", "core.ignorecase", "true"}} {
+		if out, err := exec.Command("git", append([]string{"-C", filepath.Join(r.real, "vendor/lib")}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	for k, v := range map[string]string{
+		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",
+		// As the proxy's git has it (gitIn in cmd/redactproxy): this folder and no other.
+		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": r.real,
+	} {
+		t.Setenv(k, v)
+	}
+	r.relaunch(nil)
+	for f, want := range map[string]bool{"main.go": true, "vendor/lib/lib.go": true, "vendor/lib/out/x.txt": false} {
+		if r.inSandbox(f) != want {
+			t.Errorf("%s in the sandbox: %t, want %t", f, !want, want)
+		}
+	}
+	if !r.p.foldsCase(context.Background(), "vendor/lib/") {
+		t.Error("its settings aren't read")
 	}
 }
 

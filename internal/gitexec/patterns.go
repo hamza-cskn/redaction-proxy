@@ -489,7 +489,7 @@ func (s *Server) history(ctx context.Context, dir, root string, revs []string) (
 			err = s.readPast(short, dir, p, tips)
 		}
 		if err != nil {
-			s.cfg.Log.Warn("history not read", "err", err)
+			s.cfg.Log.Warn("history not read", "err", s.told(err))
 			return nil, errNoPast
 		}
 	}

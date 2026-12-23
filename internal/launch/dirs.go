@@ -75,6 +75,9 @@ func (cfg *Config) splitDirs(home string, log io.Writer) error {
 		if fi, err := os.Lstat(filepath.Join(real, ".git")); err == nil && !fi.IsDir() {
 			return refuse("it is a linked worktree or a submodule (.git is a file); give the main worktree")
 		}
+		if u := somebodyElses(real); u != nil {
+			return refuse(u.Error())
+		}
 		for t, other := range dirs {
 			if holds(other, real) || holds(real, other) {
 				return refuse("it and " + cfg.Mounts[t] + " overlap: two projections would write the same files")

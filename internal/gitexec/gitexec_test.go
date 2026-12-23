@@ -195,6 +195,58 @@ func (s *Server) git(t *testing.T, dir string, args ...string) Reply {
 	return s.Run(context.Background(), Call{Args: args, Dir: dir})
 }
 
+// Git asks whose a repository is when it looks for one. Here it is told which, in
+// each command: the sandbox works in a repository of another user that the user
+// trusts, and in its own clones on such a disk.
+func TestRunInSomebodyElsesRepository(t *testing.T) {
+	s, root, _ := repo(t)
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	// So git's own tests have it take a repository for somebody else's.
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec "+real+" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	behaviorHost(t, root, "init", "-q", "lib")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	if out, err := exec.Command("git", "-C", root, "status").CombinedOutput(); err == nil {
+		t.Fatalf("the user's own git takes it for theirs: %s", out)
+	}
+	for _, dir := range []string{root, filepath.Join(root, "lib")} {
+		if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"status", "--short"}, {"add", "new.txt"}, {"commit", "-m", "new"}, {"log", "-1", "--stat"}, {"stash"}} {
+			if r := s.git(t, dir, args...); r.Code != 0 {
+				t.Errorf("%s: git %v: %+v", dir, args, r)
+			}
+		}
+	}
+}
+
+// What git said is in the log, which has no secret in it.
+func TestWhatGitSaidIsLogged(t *testing.T) {
+	s, root, token := repo(t)
+	var log bytes.Buffer
+	s.cfg.Log = slog.New(slog.NewTextHandler(&log, nil))
+	_, err := s.command(context.Background(), root, []string{"log", token}).Output()
+	said := s.told(err)
+	if !strings.HasPrefix(said, "exit status 128: fatal: ambiguous argument '") {
+		t.Errorf("logged: %s", said)
+	}
+	testkit.AssertNoLeak(t, said, "the log", token)
+	if err := os.WriteFile(filepath.Join(root, ".git/index"), []byte("no index"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.git(t, root, "status"); r.Code == 0 || strings.Contains(r.Stderr, "exit status") || !strings.Contains(log.String(), "exit status 128: fatal: ") {
+		t.Errorf("%+v, logged %s", r, log.String())
+	}
+}
+
 func TestRunRedactsAndCommits(t *testing.T) {
 	s, root, token := repo(t)
 	// Git's output never carries the value, whatever shows the file.

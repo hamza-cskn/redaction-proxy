@@ -285,6 +285,16 @@ func run(log *slog.Logger, args []string) error {
 	return app.Run(ctx, cfg, ls)
 }
 
+// gitIn is git with args in real, a repository of the user's, for what it tracks
+// and ignores (fsproj). It reads no settings of theirs, and so not whether they
+// trust the repository of another user: their own git said yes, or the launcher
+// had started nothing (launch.Folder).
+func gitIn(ctx context.Context, real string, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", real, "-c", "safe.directory=" + real, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
+	cmd.Env = []string{"HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
+	return cmd
+}
+
 // parse turns the command line into the app's configuration, reading the
 // secret files it names. Secret values are never logged.
 func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
@@ -422,9 +432,8 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 			return nil
 		}
 		return func(ctx context.Context, args ...string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, "git", append([]string{"-C", real, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
-			cmd.Env = []string{"HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
-			return cmd.Output()
+			out, err := gitIn(ctx, real, args).Output()
+			return out, gitexec.Said(err)
 		}
 	}
 	if *realDir != "" {
