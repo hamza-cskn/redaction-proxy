@@ -2,76 +2,76 @@
 # names of repos.json, one a line. For the next batch, take the # from others
 # and put one before these.
 
-fastapi-nano
-json-server
-node-express-realworld-example-app
-django-locallibrary-tutorial
+# fastapi-nano
+# json-server
+# node-express-realworld-example-app
+# django-locallibrary-tutorial
 golang-gin-realworld-example-app
-mini-redis
-spring-petclinic
-roda-sequel-stack
+# mini-redis
+# spring-petclinic
+# roda-sequel-stack
 
 # Need nothing but the default hosts and their services.
-conduit-realworld-example-app
-examples-next-prisma-starter
-bakerydemo
-cleanarchitecturewithblazorserver
-spring-petclinic-rest
+# conduit-realworld-example-app
+# examples-next-prisma-starter
+# bakerydemo
+# cleanarchitecturewithblazorserver
+# spring-petclinic-rest
 rustapi
-typescript-starter
-fuwari
-hono-open-api-starter
+# typescript-starter
+# fuwari
+# hono-open-api-starter
 bee-queue
-nodejs-express-sequelize-mysql
+# nodejs-express-sequelize-mysql
 dotenv
 validator-js
-tablecn
-ai-chatbot
-node-saml
-atidone
-fastify-demo
+# tablecn
+# ai-chatbot
+# node-saml
+# atidone
+# fastify-demo
 mirotalk # without a call: that takes a browser
 epic-stack
-next-js-boilerplate
-awesome-nest-boilerplate
-nodejs-integration-tests-best-practices
-microblog
-sqlite-utils
-django-htmx-patterns
-llm-examples
+# next-js-boilerplate
+# awesome-nest-boilerplate
+# nodejs-integration-tests-best-practices
+# microblog
+# sqlite-utils
+# django-htmx-patterns
+# llm-examples
 python-stdnum
 fastapi-boilerplate
 tortoise-orm
-bulldoggy-reminders-app
+# bulldoggy-reminders-app
 healthchecks
-niapi
-ultrajson
-msdocs-flask-postgresql-sample-app
+# niapi
+# ultrajson
+# msdocs-flask-postgresql-sample-app
 djangogirls
-django-styleguide-example
+# django-styleguide-example
 tozo
-lz4
+# lz4
 trurl
 ninja
-pgbouncer
-ardalis-cleanarchitecture
-aspnetcore-realworld-example-app
-todoapi
-godotenv
-pagoda
-jwt
-go-base
-realworld-backend-micronaut
-spring-boot-realworld-example-app
-tut-spring-boot-kotlin
-eladmin
+# pgbouncer
+# ardalis-cleanarchitecture
+# aspnetcore-realworld-example-app
+# todoapi
+# godotenv
+# pagoda
+# jwt
+# go-base
+# realworld-backend-micronaut
+# spring-boot-realworld-example-app
+# tut-spring-boot-kotlin
+# eladmin
 sqlpage
 gemstash
-human-essentials
+# human-essentials
 ripgrep
 bat
-git-cliff
-jasontaylordev-cleanarchitecture
+# git-cliff
+# jasontaylordev-cleanarchitecture
 
 # Need a host more than the default policy has, which nobody allows here.
 kysely-codegen # github.com, release-assets.githubusercontent.com
@@ -106,4 +106,4 @@ slim4-skeleton # api.github.com, codeload.github.com
 # MongoDB, which redaction proxy has no login for.
 go-backend-clean-architecture # storage.googleapis.com
 node-express-boilerplate
-mongodb-with-fastapi
+# mongodb-with-fastapi
