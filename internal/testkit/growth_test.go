@@ -58,7 +58,9 @@ func TestGrowthOfShortWork(t *testing.T) {
 			t.Errorf("always the same: %.2f", by)
 		}
 	}
-	if by := Growth(64, 2.5, func(n int) func() {
+	// Still far below a tick, but no longer so little that calling it takes as long
+	// as what it does: with 64 rounds a fast processor came out at 2.47.
+	if by := Growth(1024, 2.5, func(n int) func() {
 		return func() {
 			for i := range n {
 				sum += i & 3
