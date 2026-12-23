@@ -130,6 +130,9 @@ type Projector struct {
 	kept []string
 	// own are the proxy's own directories in the workspace (workspaceSet).
 	own []string
+	// repos are the directories that git takes for repositories, or did (repoOf),
+	// and whether the user knows that something stays out of one (staysOut).
+	repos map[string]bool
 	// folds says of the repositories asked so far whether case tells names apart
 	// (foldsCase).
 	folds map[string]bool
@@ -218,7 +221,7 @@ func New(cfg Config) (*Projector, error) {
 		return nil, fmt.Errorf("fsproj: projection: %w", err)
 	}
 	return &Projector{cfg: cfg, real: real, proj: proj, byReal: map[string]*entry{}, byProj: map[string]*entry{},
-		forVersions: forVersions, undone: map[string][2]string{}, failures: map[string]failure{}, told: map[[3]string]bool{}, folds: map[string]bool{},
+		forVersions: forVersions, undone: map[string][2]string{}, failures: map[string]failure{}, told: map[[3]string]bool{}, folds: map[string]bool{}, repos: map[string]bool{},
 		local: map[string]bool{}, held: map[string]bool{}, deleted: map[string]map[string]string{},
 		quiet: racyWindow, due: make(chan struct{}, 1), waiting: map[string]*entry{}, coverOwner: map[string][]store.Entry{},
 		coversAfter: map[uint64]map[string]bool{}, coversBefore: map[uint64]map[string]bool{}, Withheld: map[string]string{}}, nil
@@ -554,6 +557,11 @@ func hasGitDir(f string) bool {
 // (trailing dots and spaces, a stream name, the short name git~1). These are
 // the names git itself refuses to check out (core.protectHFS, protectNTFS).
 func gitName(c string) bool {
+	return Named(c, ".git", "git~1")
+}
+
+// plainName is a path component without what some filesystem ignores in it.
+func plainName(c string) string {
 	c = strings.Map(func(r rune) rune {
 		if r >= 0x200c && r <= 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x206a && r <= 0x206f || r == 0xfeff {
 			return -1
@@ -563,8 +571,7 @@ func gitName(c string) bool {
 	if i := strings.IndexByte(c, ':'); i >= 0 {
 		c = c[:i]
 	}
-	c = strings.TrimRight(c, ". ")
-	return strings.EqualFold(c, ".git") || strings.EqualFold(c, "git~1")
+	return strings.TrimRight(c, ". ")
 }
 
 // inGit reports whether writing the real path would write into a .git: by
@@ -1141,6 +1148,9 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 		p.notice("a Gradle wrapper jar that is not in the list of published ones; not written", e.real)
 		e.pKey = keyOf(pfi) // not retried until it changes again
 		return nil
+	case p.staysOut(e):
+		e.pKey = keyOf(pfi) // not retried until it changes again
+		return nil
 	case e.kind == kindText && (read && text != string(p1) || !read && e.r0 != nil) && p.oursIn(p1) > p.ours(text):
 		return p.conflict(e, p1, "a marker among bytes that are no text in the file's encoding can't be put back: the sandbox's version is in the state directory")
 	case e.kind == kindBinary || !read:
@@ -1191,6 +1201,10 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 			if err := p.cfg.Store.Flush(); err != nil {
 				return err
 			}
+		}
+		if p.staysOut(e) { // a clone can have made it a repository meanwhile
+			e.pKey = keyOf(pfi)
+			return nil
 		}
 		real, _ := m.enc.bytes(m.real)
 		if err := p.writeReal(e.real, real, mode); err != nil {
@@ -1421,6 +1435,7 @@ func (p *Projector) reproject(e *entry) error {
 
 // forget drops e: there is no such file any more, or it is a new one from now on.
 func (p *Projector) forget(e *entry) {
+	p.repoOf(e) // if it was a piece of one
 	delete(p.byReal, e.real)
 	delete(p.byProj, e.proj)
 }

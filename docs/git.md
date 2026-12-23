@@ -221,6 +221,17 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   out on the host if you want it. What is committed isn't looked at: after such a
   `git mv` a commit has the jar, and a checkout on the host brings it. The patch
   names it as a binary file that is new.
+- **A folder that git takes for a repository doesn't get to your disk**,
+  whatever its name: `HEAD`, `objects` and `refs` are enough, or `HEAD` and
+  `commondir`. Your own `git status` in there runs what its `config` names, and
+  a shell's prompt or an editor does that by itself. The piece that would make
+  it one stays in the sandbox, and you are told once. If git writes one
+  (`git mv`, a branch, a clone), its `HEAD` is taken away again, and git says
+  so. One that you have among your files, test data of a git tool, is there for
+  the sandbox and stays: what is changed in its `config`, `config.worktree`,
+  `commondir` or `hooks/` doesn't get to your disk. What is committed isn't
+  looked at, as with the jar. `git config --global safe.bareRepository explicit`
+  keeps your git out of all such folders.
 - **A repository whose configuration includes a file of the workspace**
   (`include.path = ../.gitconfig`, `includeIf` too, whether its condition
   holds or not) has no git in the sandbox: the agent writes that file, and

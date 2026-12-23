@@ -66,6 +66,7 @@ func TestWrapperThatGitWrites(t *testing.T) {
 		"a link to a jar":           {tree, linkTo("../../tool.jar"), []string{"switch evil"}, "", ""},
 		// It could change later.
 		"a link to a published one": {with("tool.jar", published), linkTo("../../tool.jar"), []string{"switch evil"}, "", ""},
+		"a link to one that comes":  {tree, linkTo("../../later.jar"), []string{"switch evil"}, "", ""},
 		// A stash is a commit, and another repository's can look like one.
 		"a new file of a stash": {tree, func(p *projected) {
 			p.write(p.real, wrapperPath, planted)

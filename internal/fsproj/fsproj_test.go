@@ -866,6 +866,11 @@ func TestGitName(t *testing.T) {
 			t.Errorf("%q is taken for .git", n)
 		}
 	}
+	for _, n := range []string{"HEAD", "head", "HE\u200cAD", "HEAD.", "HEAD::$DATA"} {
+		if !Named(n, "config", "HEAD") || Named("A"+n, "config", "HEAD") {
+			t.Errorf("%q: HEAD %v, with an A before it %v", n, Named(n, "config", "HEAD"), Named("A"+n, "config", "HEAD"))
+		}
+	}
 	for _, f := range []string{".GIT/config", "a/.Git/hooks/x", "a/.git", ".git", "sub/GIT~1/config"} {
 		if !hasGitDir(f) {
 			t.Errorf("%q is not seen as inside .git", f)

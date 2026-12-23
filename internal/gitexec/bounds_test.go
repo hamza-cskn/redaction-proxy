@@ -409,6 +409,7 @@ func TestOutputOfAGitThatIsStopped(t *testing.T) {
 		for ctx.Err() == nil {
 			if _, err := os.Stat(said); err == nil {
 				stop()
+				return // the next one isn't this one's to stop
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
