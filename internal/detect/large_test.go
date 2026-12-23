@@ -454,16 +454,16 @@ func TestLargeValueInAStream(t *testing.T) {
 // taking in one more doesn't build all anew.
 func TestLargeValuesBounded(t *testing.T) {
 	e, st := newEngine(t, Config{})
-	start := time.Now()
+	start := testkit.Spent()
 	huge := testkit.Entropy(16<<20, 381)
 	if _, err := e.RedactAs(huge, marker.Token, "x", store.Origin{}); err != nil {
 		t.Fatal(err)
 	}
 	e.knownValues()
-	if took := time.Since(start); took > 15*time.Second {
+	if took := testkit.Spent() - start; took > 15*time.Second {
 		t.Errorf("16 MiB took %v", took)
 	}
-	start = time.Now()
+	start = testkit.Spent()
 	const n = 2000
 	for i := range n {
 		if _, err := e.RedactAs(testkit.Entropy(9000, uint64(1000+i)), marker.Token, "x", store.Origin{}); err != nil {
@@ -471,7 +471,7 @@ func TestLargeValuesBounded(t *testing.T) {
 		}
 		e.knownValues()
 	}
-	if took := time.Since(start); took > 15*time.Second {
+	if took := testkit.Spent() - start; took > 15*time.Second {
 		t.Errorf("%d values took %v", n, took)
 	}
 	l := e.knownValues().large
@@ -486,14 +486,14 @@ func TestLargeValuesBounded(t *testing.T) {
 		t.Errorf("%d entries", len(st.Entries()))
 	}
 	text := []byte(strings.Repeat(limProse(1000)+digits(1000, 382, alnum)+"\n", 2000))
-	start = time.Now()
+	start = testkit.Spent()
 	if hit := e.ScanKnown(text); hit != nil {
 		t.Errorf("a hit in other text: %+v", hit)
 	}
 	if hits := l.find(string(text), true); len(hits) > 0 {
 		t.Errorf("%d hits in other text", len(hits))
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	if took := testkit.Spent() - start; took > 5*time.Second {
 		t.Errorf("4 MB of other text took %v", took)
 	}
 }

@@ -831,7 +831,7 @@ func TestGuardTakesLinearTime(t *testing.T) {
 			}
 		},
 	} {
-		if by := testkit.Growth(8000, work); by >= testkit.MostGrowth {
+		if by := testkit.Growth(8000, testkit.MostGrowth, work); by >= testkit.MostGrowth {
 			t.Errorf("%s: four times as much takes %.0f times as long", name, by)
 		} else {
 			t.Logf("%s: %.1f", name, by)

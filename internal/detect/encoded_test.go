@@ -404,11 +404,11 @@ func TestFoldedBase64Bounded(t *testing.T) {
 			var m0, m1 runtime.MemStats
 			runtime.GC()
 			runtime.ReadMemStats(&m0)
-			start := time.Now()
+			start := testkit.Spent()
 			if _, err := eng.Redact(text, p, store.Origin{Source: store.SourceFile}); err != nil {
 				t.Fatal(err)
 			}
-			took := time.Since(start)
+			took := testkit.Spent() - start
 			runtime.GC()
 			runtime.ReadMemStats(&m1)
 			if a, h := m1.TotalAlloc-m0.TotalAlloc, int64(m1.HeapAlloc)-int64(m0.HeapAlloc); a > 256<<20 || h > 128<<20 || took > 5*time.Second {

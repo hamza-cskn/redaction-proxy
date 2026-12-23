@@ -507,7 +507,7 @@ func TestFindAllIsLinear(t *testing.T) {
 	for _, unit := range []string{"2001:db8:", "2001:db8::1%a", "2001:db8::/", a6, a6 + ":", a6 + "/", a6 + " ", a4, a4 + ".", a4 + " ", "198.19.", "1.198.19.",
 		wide, wide + "/", "252.", ".0/", "::/", host, host + ".", "h0123456789abcdef.", mail, mail + "@", "e0123456789ab@", "eyJ", "eyJa.", "eyJa.b.", "eyJa.b.c ", key, key[:20], "base64:", "__redacted_", "7", ":", "a"} {
 		for _, front := range []string{"", ":"} {
-			by := testkit.Growth(64<<10, func(size int) func() {
+			by := testkit.Growth(64<<10, testkit.MostGrowth, func(size int) func() {
 				s := front + strings.Repeat(unit, size/len(unit))
 				return func() { FindAll(st, s) }
 			})

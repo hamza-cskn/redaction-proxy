@@ -343,7 +343,8 @@ func TestAFindingTakesTheSameTime(t *testing.T) {
 		"a version as long":           {all("1.198.19.", marker.IP), func(text string, f Finding) { (&versions{text: text}).place(f) }},
 		"a password as long":          {all("1.198.19.", marker.Password), func(text string, f Finding) { (&versions{text: text}).place(f) }},
 	} {
-		by := testkit.Growth(64<<10, func(size int) func() {
+		const most = 2.5 // it is 1, or 4 if all is read
+		by := testkit.Growth(64<<10, most, func(size int) func() {
 			text, f := c.text(size)
 			return func() {
 				for range 200 {
@@ -351,7 +352,7 @@ func TestAFindingTakesTheSameTime(t *testing.T) {
 				}
 			}
 		})
-		if by > 2.5 { // 1, or 4 if all is read
+		if by >= most {
 			t.Errorf("%s: in a text four times as long it takes %.1f times as long", name, by)
 		}
 	}

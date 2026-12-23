@@ -775,7 +775,7 @@ func TestCoversAreLinear(t *testing.T) {
 		}
 	}
 	for name, w := range work {
-		if by := testkit.Growth(64<<10, w); by >= testkit.MostGrowth {
+		if by := testkit.Growth(64<<10, testkit.MostGrowth, w); by >= testkit.MostGrowth {
 			t.Errorf("%s: four times as much takes %.0f times as long", name, by)
 		}
 	}

@@ -12,16 +12,17 @@ const MostGrowth = 10
 // work gets a size and returns what is timed. What is slow with less is not
 // tried with size: it could take an hour.
 //
-// The machine may be busy with other things, and what takes longer is held up
-// more often. So the small one is timed four times over, which is as long; each
-// counts with its best time, and what looks bad is measured again.
-func Growth(size int, work func(size int) func()) (by float64) {
+// The machine may be busy with other things, and what takes longer is disturbed
+// more often. So the time is the processor's (Spent), and the small one is timed
+// four times over, which is as long. Each counts with its best time, and what is
+// not below most is measured again.
+func Growth(size int, most float64, work func(size int) func()) (by float64) {
 	took := func(f func(), times int) time.Duration {
-		start := time.Now()
+		start := Spent()
 		for range times {
 			f()
 		}
-		return max(time.Since(start), time.Microsecond)
+		return max(Spent()-start, time.Microsecond)
 	}
 	n := size / 16
 	small := work(n)
@@ -30,8 +31,8 @@ func Growth(size int, work func(size int) func()) (by float64) {
 	}
 	large := work(4 * n)
 	a, b := took(small, 4), took(large, 1)
-	for start := time.Now(); ; a, b = min(a, took(small, 4)), min(b, took(large, 1)) {
-		if by = 4 * float64(b) / float64(a); by < MostGrowth || time.Since(start) > 3*time.Second {
+	for start := Spent(); ; a, b = min(a, took(small, 4)), min(b, took(large, 1)) {
+		if by = 4 * float64(b) / float64(a); by < most || Spent()-start > 3*time.Second {
 			return by
 		}
 	}

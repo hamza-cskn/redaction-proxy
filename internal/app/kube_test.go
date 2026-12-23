@@ -67,6 +67,7 @@ func TestWatchStreamsOnlyFromKubeAPIHosts(t *testing.T) {
 			for range 2000 {
 				mu.Lock()
 				d, ok := orig[c.RemoteAddr().String()]
+				delete(orig, c.RemoteAddr().String()) // the next connection from this port goes elsewhere
 				mu.Unlock()
 				if ok {
 					return d, nil

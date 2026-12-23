@@ -37,12 +37,12 @@ func limRedact(t *testing.T, text string) (string, time.Duration) {
 func limRedactFile(t *testing.T, name, text string) (string, time.Duration) {
 	t.Helper()
 	e, st := newEngine(t, Config{})
-	start := time.Now()
+	start := testkit.Spent()
 	res, err := e.RedactFile(name, text, ProfileDefault, store.Origin{})
 	if err != nil {
 		t.Fatalf("Redact: %v", err)
 	}
-	took := time.Since(start)
+	took := testkit.Spent() - start
 	return standin.Markers(st, res.Text), took
 }
 

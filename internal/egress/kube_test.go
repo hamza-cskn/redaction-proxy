@@ -521,11 +521,11 @@ func TestKubeSecretListTime(t *testing.T) {
 	w := strictKubeWorld(t, nil)
 	w.client.Timeout = 2 * time.Minute
 	up := w.serve(true, jsonHandler(body))
-	start := time.Now()
+	start := testkit.Spent()
 	if _, _, err := w.get(endpoint("https", "k8s.test", up, "/api/v1/secrets"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 2*time.Second {
+	if d := testkit.Spent() - start; d > 2*time.Second {
 		t.Errorf("a SecretList of 1000 took %v", d)
 	} else {
 		t.Logf("a SecretList of 1000 took %v", d)

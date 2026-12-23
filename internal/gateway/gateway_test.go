@@ -137,6 +137,7 @@ func (h *gwHarness) origDst(c net.Conn) (netip.AddrPort, error) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		if d, ok := h.dst[c.RemoteAddr().String()]; ok {
+			delete(h.dst, c.RemoteAddr().String()) // the next connection from this port goes elsewhere
 			return d, nil
 		}
 		if time.Now().After(deadline) {

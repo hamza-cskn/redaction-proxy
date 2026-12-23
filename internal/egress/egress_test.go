@@ -133,6 +133,7 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 			for range 2000 {
 				w.mu.Lock()
 				d, ok := w.orig[c.RemoteAddr().String()]
+				delete(w.orig, c.RemoteAddr().String()) // the next connection from this port goes elsewhere
 				w.mu.Unlock()
 				if ok {
 					return d, nil

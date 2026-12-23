@@ -125,7 +125,7 @@ func TestPlaceIsFoundInTime(t *testing.T) {
 		"two verdicts, then a text":    {"", "| Pass: controllers are nice |\n| Pass: controllers are nice |\n" + strings.Repeat(filler, 250)},
 		"headings of four numbers":     {"", "## 1.2.3.4\n"},
 	} {
-		by := testkit.Growth(64<<10, func(size int) func() {
+		by := testkit.Growth(64<<10, testkit.MostGrowth, func(size int) func() {
 			text := strings.Repeat(c.line, size/len(c.line)+1)
 			if c.before != "" {
 				text = strings.Repeat(c.before, size/len(c.before)) + text

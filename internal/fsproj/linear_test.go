@@ -81,7 +81,7 @@ func TestLinear(t *testing.T) {
 	}
 	for read, f := range reads {
 		for name := range texts {
-			by := testkit.Growth(64<<10, func(size int) func() {
+			by := testkit.Growth(64<<10, testkit.MostGrowth, func(size int) func() {
 				s := text(name, size)
 				return func() { f(s) }
 			})
@@ -134,7 +134,7 @@ func TestLinear(t *testing.T) {
 		}
 	}
 	for name, w := range work {
-		if by := testkit.Growth(64<<10, w); by >= testkit.MostGrowth {
+		if by := testkit.Growth(64<<10, testkit.MostGrowth, w); by >= testkit.MostGrowth {
 			t.Errorf("%s: four times as many take %.0f times as long", name, by)
 		}
 	}
@@ -144,7 +144,7 @@ func TestLinear(t *testing.T) {
 // and what the user changes: a stand-in was looked for from every place in it.
 func TestOneFileDoesNotStopTheSync(t *testing.T) {
 	r := newRig(t, false, map[string]string{"a.txt": "one\n"})
-	by := testkit.Growth(16<<10, func(size int) func() {
+	by := testkit.Growth(16<<10, testkit.MostGrowth, func(size int) func() {
 		s, i := ":"+strings.Repeat("2001:db8:", size/9)+"\n", 0
 		return func() {
 			i++
