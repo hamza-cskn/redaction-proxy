@@ -179,8 +179,8 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	o.Chosen = kubeChannels(resp.Header.Get("Sec-Websocket-Protocol"))
 	s := &wsSession{h: h, o: o, client: client, up: up, binary: uninspected,
-		channels: o.Chosen,
-		outs:     map[byte]*chanOut{}, ins: map[byte]*detect.KnownScanner{}}
+		channels: o.Chosen, text: h.engine().NewTextStream(detect.ProfileDefault, o),
+		outs: map[byte]*chanOut{}, ins: map[byte]*detect.KnownScanner{}}
 	s.archive = s.channels && archive && len(cmd) > 1 && strings.HasPrefix(cmd[1], "c")
 	s.run(&wsReader{r: brw.Reader, limit: e.cfg.BufferLimit}, &wsReader{r: ubr, limit: e.cfg.BufferLimit})
 	if e.cfg.Store != nil {
@@ -202,6 +202,7 @@ type wsSession struct {
 	outs       map[byte]*chanOut
 	ins        map[byte]*detect.KnownScanner // per channel toward the upstream; 0 without channels
 	inScan     *detect.KnownScanner          // binary messages from the upstream
+	text       *detect.TextStream            // text messages from it, but for JSON
 	tarIn      *io.PipeWriter
 	tarDone    chan error
 	cutOnce    sync.Once
@@ -377,11 +378,15 @@ func (s *wsSession) inward(r *wsReader) {
 	}
 }
 
-// redact redacts a text message whole, as a text response is.
+// redact redacts a text message whole, as a text response is. One that is no JSON
+// can be a line of a log: it is read below the ones before it.
 func (s *wsSession) redact(p []byte) (string, error) {
 	buf, err := s.h.redactKubeSecrets(p, s.h.kubeAPI(), s.o)
 	if err != nil {
 		return "", err
+	}
+	if !detect.JSONDocument(string(buf)) {
+		return s.text.By(s.h.engine()).Message(string(buf))
 	}
 	res, err := s.h.engine().Redact(string(buf), detect.ProfileDefault, s.o)
 	return res.Text, err
@@ -498,7 +503,7 @@ func (c *chanOut) write(data []byte) error {
 	if err := c.send(c.ls.write(data)); err != nil {
 		return err
 	}
-	if len(c.ls.pending) > 0 {
+	if c.ls.stream().Holds() {
 		gen := c.gen
 		time.AfterFunc(wsIdle, func() {
 			c.mu.Lock()

@@ -33,7 +33,7 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	lines := h.kubeAPI() && kubeStream(ct, resp.Request) && len(h.resolved) == 0
 	follow := h.kubeAPI() && kubeLogFollow(ct, resp.Request) && len(h.resolved) == 0
 	var head []byte
-	if !lines && !follow {
+	if !lines && !follow && !eventsType(ct) {
 		// A stream that never ends may never fill the peek.
 		head, _ = br.Peek(512)
 	}
@@ -218,6 +218,9 @@ func isText(contentType string, head []byte) bool {
 	return false
 }
 
+// eventsType reports whether a body's type says it is a stream of events.
+func eventsType(contentType string) bool { return strings.HasPrefix(contentType, "text/event-stream") }
+
 // isYAML reports whether a body's type says it is YAML.
 func isYAML(contentType string) bool {
 	mt, _, _ := mime.ParseMediaType(contentType)
@@ -235,6 +238,22 @@ func trimPartialRune(b []byte) []byte {
 	return b
 }
 
+// redactWhole redacts a text body, or a part of one that says something by itself.
+func (h *handler) redactWhole(text string, o store.Origin) (string, error) {
+	body, err := h.redactKubeSecrets([]byte(text), h.kubeAPI(), o)
+	if err != nil {
+		return "", err
+	}
+	// Base64 that holds text (a kubeconfig in an answer) stays base64,
+	// redacted inside, so the client still decodes it.
+	res, err := h.engine().RedactEncoded(string(body), detect.ProfileDefault, o)
+	if err != nil {
+		return "", err
+	}
+	h.learnKeyPairs(string(body))
+	return res.Text, nil
+}
+
 // relayText redacts a text body: as a whole when it fits the buffer, so
 // JSON keys give context (D-59), otherwise as a stream.
 func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, contentType string) error {
@@ -243,7 +262,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 	// streamed, event streams included: it is read whole, up to
 	// kubeSecretLimit, and swept whole; past the limit it is cut off.
 	sweep := len(h.resolved) > 0
-	streaming := strings.HasPrefix(contentType, "text/event-stream") && !sweep
+	streaming := eventsType(contentType) && !sweep
 	yaml := isYAML(contentType)
 	kube := h.kubeAPI()
 	buf := make([]byte, 0, 32<<10)
@@ -289,22 +308,29 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return errKubeSecretYAML
 		}
 		if fits {
-			if buf, err = h.redactKubeSecrets(buf, kube, o); err != nil {
-				return err
-			}
-			// Base64 that holds text (a kubeconfig in an answer) stays
-			// base64, redacted inside, so the client still decodes it.
-			res, err := h.engine().RedactEncoded(string(buf), detect.ProfileDefault, o)
+			text, err := h.redactWhole(string(buf), o)
 			if err != nil {
 				return err
 			}
-			h.learnKeyPairs(string(buf))
-			_, err = io.WriteString(w, h.scrubResolved(res.Text))
+			_, err = io.WriteString(w, h.scrubResolved(text))
 			return err
 		}
 	}
-	s := h.engine().NewTextStream(detect.ProfileDefault, o)
 	flusher, _ := w.(http.Flusher)
+	var s interface {
+		Write(text string) (string, error)
+		Lines(text string) (string, error) // Write, for a text that comes slowly
+		Close() (string, error)
+	} = h.engine().NewTextStream(detect.ProfileDefault, o)
+	switch t := bytes.TrimLeft(buf, " \t\r\n\ufeff"); {
+	case len(t) > 0 && (t[0] == '{' || t[0] == '['):
+		s = newJSONStream(h, o)
+	case streaming:
+		s = newEventStream(h, o)
+		if flusher != nil {
+			flusher.Flush() // the first event may come much later
+		}
+	}
 	emit := func(t string) error {
 		if t == "" {
 			return nil
@@ -320,7 +346,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 	// A Secret is never streamed as text: one that shows only past the
 	// buffer, or in a stream, cuts the response off before its data.
 	var seen []byte
-	secret := func(b []byte) bool {
+	secret := func(b string) bool {
 		if !kube {
 			return false // as on main: other hosts' streams go through
 		}
@@ -329,42 +355,81 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 		seen = append([]byte(nil), seen[max(0, len(seen)-128):]...)
 		return hit
 	}
-	if secret(buf) {
-		return errKubeSecretStream
-	}
-	if len(buf) > 0 {
-		t, err := s.Write(string(buf))
-		if err != nil || emit(t) != nil {
-			return errors.Join(err, errors.New("write failed"))
+	// add adds a text to the stream and passes on what goes on with it.
+	add := func(with func(string) (string, error), text string) error {
+		for {
+			t, err := with(text)
+			if err := errors.Join(emit(t), err); err != nil || t == "" {
+				return err
+			}
+			text = "" // more of what has come may go on
 		}
 	}
-	chunk := make([]byte, 32<<10)
+	parts, stop := partsOf(io.MultiReader(bytes.NewReader(buf), r))
+	defer stop()
+	pause := time.NewTimer(textIdle)
+	defer pause.Stop()
 	for {
-		n, rerr := r.Read(chunk)
-		if n > 0 {
-			if secret(chunk[:n]) {
+		var err error
+		select {
+		case p, ok := <-parts:
+			switch {
+			case !ok:
+				t, err := s.Close()
+				return errors.Join(emit(t), err)
+			case p.err != nil:
+				return p.err
+			case secret(p.text):
 				return errKubeSecretStream
 			}
-			t, err := s.Write(string(chunk[:n]))
+			err = add(s.Write, p.text)
+			pause.Reset(textIdle)
+		case <-pause.C:
+			err = add(s.Lines, "")
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// textIdle is how long a long text pauses before the lines that have come go on:
+// a download has come to its end by then, or waits for the network.
+const textIdle = 250 * time.Millisecond
+
+// bodyPart is a part of a body as it came, or what ended it too early.
+type bodyPart struct {
+	text string
+	err  error
+}
+
+// partsOf reads r on its own, so that a pause in it shows, up to its end or until
+// stop is called.
+func partsOf(r io.Reader) (_ <-chan bodyPart, stop func()) {
+	parts, done := make(chan bodyPart), make(chan struct{})
+	send := func(p bodyPart) bool {
+		select {
+		case parts <- p:
+			return true
+		case <-done:
+			return false
+		}
+	}
+	go func() {
+		defer close(parts)
+		b := make([]byte, 32<<10)
+		for {
+			n, err := r.Read(b)
+			if n > 0 && !send(bodyPart{text: string(b[:n])}) || err == io.EOF {
+				return
+			}
 			if err != nil {
-				return err
-			}
-			if err := emit(t); err != nil {
-				return err
+				send(bodyPart{err: err})
+				return
 			}
 		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return rerr
-		}
-	}
-	t, err := s.Close()
-	if err != nil {
-		return err
-	}
-	return emit(t)
+	}()
+	return parts, func() { close(done) }
 }
 
 // kubeSecretLimit bounds a text body over the text buffer, read whole
@@ -633,73 +698,30 @@ func (h *handler) relayFollow(w http.ResponseWriter, r io.Reader, o store.Origin
 // go on at once, each redacted with the lines before it as context, and a
 // private key block waits for its end. It is not safe for concurrent use.
 type lineStream struct {
-	h       *handler
-	o       store.Origin
-	kube    bool   // a Secret printed in the text is redacted by its structure
-	pending []byte // text not yet passed on
-	sent    string // tail of the text already passed on, as context
+	h    *handler
+	o    store.Origin
+	kube bool // a Secret printed in the text is redacted by its structure
+	text *detect.TextStream
 }
 
-const (
-	lineContext = 256      // text already passed on, kept as detection context
-	lineMaxHold = 64 << 10 // longest text held back waiting for a line or a key block to end
-)
-
-// write adds b and returns the redacted lines that can be passed on now.
-func (s *lineStream) write(b []byte) (string, error) {
-	s.pending = append(s.pending, b...)
-	return s.emit(s.hold(bytes.LastIndexByte(s.pending, '\n') + 1))
-}
-
-// words returns the redacted words of a line that hasn't ended: all of it
-// but its last word, which may still go on (values are runs of non-space
-// characters).
-func (s *lineStream) words() (string, error) {
-	return s.emit(s.hold(bytes.LastIndexAny(s.pending, " \t\r\n") + 1))
-}
-
-// hold moves a cut in the pending text before a key block that hasn't
-// ended, and makes one in text held too long.
-func (s *lineStream) hold(cut int) int {
-	if len(s.pending) >= lineMaxHold {
-		if cut == 0 {
-			for cut = len(s.pending) - 1; cut > 0 && !utf8.RuneStart(s.pending[cut]); cut-- {
+func (s *lineStream) stream() *detect.TextStream {
+	if s.text == nil {
+		s.text = s.h.engine().NewTextStream(detect.ProfileDefault, s.o)
+		if s.kube {
+			s.text.Before = func(text string) (string, error) {
+				b, err := s.h.redactKubeInText([]byte(text), s.o)
+				return string(b), err
 			}
 		}
-		return cut
 	}
-	if i := bytes.LastIndex(s.pending[:cut], []byte("-----BEGIN")); i >= 0 && !bytes.Contains(s.pending[i:], []byte("-----END")) {
-		cut = i
-	}
-	return cut
+	return s.text.By(s.h.engine())
 }
+
+// write adds b and returns the redacted lines that can be passed on now.
+func (s *lineStream) write(b []byte) (string, error) { return s.stream().Lines(string(b)) }
+
+// words returns the redacted words of a line that hasn't ended.
+func (s *lineStream) words() (string, error) { return s.stream().Words() }
 
 // flush returns the redacted rest of the text: a line that hasn't ended.
-func (s *lineStream) flush() (string, error) { return s.emit(len(s.pending)) }
-
-func (s *lineStream) emit(cut int) (string, error) {
-	if cut <= 0 {
-		return "", nil
-	}
-	text := s.pending[:cut]
-	if s.kube {
-		var err error
-		if text, err = s.h.redactKubeInText(text, s.o); err != nil {
-			return "", err
-		}
-	}
-	res, err := s.h.engine().RedactAfter(s.sent, string(text), detect.ProfileDefault, s.o)
-	if err != nil {
-		return "", err
-	}
-	s.sent += string(s.pending[:cut])
-	if len(s.sent) > lineContext {
-		t := s.sent[len(s.sent)-lineContext:]
-		for len(t) > 0 && !utf8.RuneStart(t[0]) {
-			t = t[1:]
-		}
-		s.sent = t
-	}
-	s.pending = append(s.pending[:0], s.pending[cut:]...)
-	return res.Text, nil
-}
+func (s *lineStream) flush() (string, error) { return s.stream().Close() }

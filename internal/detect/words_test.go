@@ -46,11 +46,11 @@ func everyPath(t *testing.T, e *Engine, text string) bool {
 			t.Fatalf("%q cut at %d: Redact found %v, the scanner %v", text, cut, found, hit != nil)
 		}
 		ts := e.NewTextStream(ProfileDefault, store.Origin{Source: store.SourceResponse})
-		a, err := ts.Write(text[:cut])
+		a, err := writeNow(ts, text[:cut])
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, _ := ts.Write(text[cut:])
+		b, _ := writeNow(ts, text[cut:])
 		c, _ := ts.Close()
 		if got := a + b + c; got != res.Text {
 			t.Fatalf("%q cut at %d: the stream gave %q, Redact %q", text, cut, got, res.Text)
@@ -308,16 +308,14 @@ func TestTextStreamTokenAtAForcedCut(t *testing.T) {
 		next string
 		want int
 	}{{"c", 0}, {"-", 1}} {
-		for pad := streamMaxPending - 80; pad < streamMaxPending+80; pad += 7 {
-			text := strings.Repeat("-", pad) + "a1b2" + c.next + strings.Repeat("z", 200)
-			for _, first := range []int{pad + 4 + streamHoldBack, pad + 5 + streamHoldBack, len(text) - 1} {
-				ts := e.NewTextStream(ProfileDefault, store.Origin{Source: store.SourceResponse})
-				a, _ := ts.Write(text[:first])
-				b, _ := ts.Write(text[first:])
-				d, _ := ts.Close()
-				if got := testkit.Markers(a + b + d); got != c.want {
-					t.Fatalf("followed by %q, %d bytes before, first write %d: %d markers", c.next, pad, first, got)
-				}
+		for at := range 6 { // the piece ends at each place of the value and beside it
+			pad := streamPiece - streamAhead - at
+			text := strings.Repeat("-", pad) + "a1b2" + c.next + strings.Repeat("z", streamAhead)
+			ts := e.NewTextStream(ProfileDefault, store.Origin{Source: store.SourceResponse})
+			a, _ := ts.Write(text)
+			b, _ := ts.Close()
+			if len(a) < pad-streamHold || testkit.Markers(a+b) != c.want {
+				t.Fatalf("followed by %q, %d bytes before: %d go on, %d markers", c.next, pad, len(a), testkit.Markers(a+b))
 			}
 		}
 	}

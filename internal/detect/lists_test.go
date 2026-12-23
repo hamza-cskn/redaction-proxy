@@ -198,6 +198,7 @@ func TestValueOnTheNextLineOfACell(t *testing.T) {
 	for name, tc := range map[string]struct{ text, want string }{
 		"code":                         {notebook(t, code, "done"), code},
 		"code in one string":           {inOne(code), code},
+		"cells of a long notebook":     {strings.Replace(notebook(t, code, "done"), `"nbformat"`, `"other"`, 1), code},
 		"a command":                    {notebook(t, "!"+mysql, "done"), "!" + mysql},
 		"a command over two lines":     {notebook(t, "!"+curl, "done"), "!" + curl},
 		"a command that was printed":   {notebook(t, "!cat run.sh", curl), curl},

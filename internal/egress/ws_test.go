@@ -203,6 +203,28 @@ func TestWebSocketText(t *testing.T) {
 	}
 }
 
+// A log over a WebSocket has a line in each message: one is read below the others.
+func TestWebSocketTextOfLines(t *testing.T) {
+	w := newWorld(t, wsPolicyConfig, nil)
+	pw := testkit.Entropy(20, 612)
+	lines := []string{`variable "db_password" {`, `  description = "` + strings.Repeat("what the shop needs for it ", 20) + `"`, `  default     = "` + pw + `"`, "}", "the end"}
+	up := w.serveWS("", func(p *wsPeer, _ *http.Request) {
+		for _, l := range lines {
+			p.send(wsText, l)
+		}
+		p.read()
+	})
+	p, _, _ := w.wsDial("ws.test", up, "/ws", nil)
+	for i, l := range lines {
+		op, m := p.read()
+		if op != wsText || i != 2 && m != l {
+			t.Errorf("message %d: %d %q", i, op, m)
+		}
+		testkit.AssertNoLeak(t, m, "message", pw)
+	}
+	p.send(wsClose, "\x03\xe8bye")
+}
+
 // wsWriteFrame writes one unmasked frame of a message in several.
 func wsWriteFrame(w io.Writer, fin bool, op byte, payload []byte) {
 	b := []byte{op, byte(len(payload))}

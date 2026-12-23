@@ -59,7 +59,7 @@ func TestReaderThatFails(t *testing.T) {
 				"ForAnswers": func(s string) (string, error) { return res(e.ForAnswers("h").Redact(s, ProfileDefault, o)) },
 				"in a stream": func(s string) (string, error) {
 					st := e.NewTextStream(ProfileDefault, o)
-					a, err := st.Write(s + strings.Repeat("and more ", 20)) // it isn't held back
+					a, err := writeNow(st, s+strings.Repeat("and more ", 20)) // it isn't held back
 					b, err2 := st.Close()
 					return a + b, errors.Join(err, err2)
 				},

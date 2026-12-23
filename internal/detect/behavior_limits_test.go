@@ -557,13 +557,13 @@ func TestBehaviorLimNestedJSON(t *testing.T) {
 
 // limStream feeds pieces through a text stream and returns the output, and
 // the output with its markers resolved, to compare with the input.
-func limStream(t *testing.T, pieces []string) (out, restored string) {
+func limStream(t *testing.T, write func(*TextStream, string) (string, error), pieces []string) (out, restored string) {
 	t.Helper()
 	e, _ := newEngine(t, Config{})
 	s := e.NewTextStream(ProfileDefault, store.Origin{Source: store.SourceResponse})
 	var b strings.Builder
 	for _, p := range pieces {
-		o, err := s.Write(p)
+		o, err := write(s, p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -612,12 +612,12 @@ func TestBehaviorLimStreamSplits(t *testing.T) {
 		// Of a JWT the signature goes: its stand-in keeps the header and the claims.
 		{"JWT between words", limProse(100) + " " + jwt + " end " + limProse(150), []string{jwtSig}},
 	}
-	check := func(t *testing.T, gap testkit.Gap, text string, gone []string, splits [][]string) {
+	check := func(t *testing.T, gap testkit.Gap, write func(*TextStream, string) (string, error), gone []string, splits [][]string) {
 		t.Helper()
 		leaks, changed := 0, 0
 		for _, pieces := range splits {
-			out, restored := limStream(t, pieces)
-			if restored != text {
+			out, restored := limStream(t, write, pieces)
+			if restored != strings.Join(pieces, "") {
 				changed++
 			}
 			for _, s := range gone {
@@ -639,16 +639,15 @@ func TestBehaviorLimStreamSplits(t *testing.T) {
 			for _, size := range []int{1, 2, 3, 5, 7, 16, 61, 64, 65} {
 				splits = append(splits, limPieces(c.text, size))
 			}
-			check(t, testkit.Works, c.text, c.gone, splits)
+			check(t, testkit.Works, writeNow, c.gone, splits)
 		})
 	}
 
-	// The stream never cuts inside a word, until a word passes
-	// streamMaxPending (64 KiB): minified JSON has no space for megabytes.
-	// Then all but the last streamHoldBack (64) bytes go out, and a secret
-	// longer than that, still arriving, is cut: its head leaves unredacted.
+	// Minified JSON has no space for megabytes, so a piece of a long one ends
+	// anywhere, also in a secret. What follows is read with it then
+	// (streamAhead), as is what stands before it.
 	var fill strings.Builder
-	for i := 0; fill.Len() < streamMaxPending+4096; i++ {
+	for i := 0; fill.Len() < streamPiece; i++ {
 		fmt.Fprintf(&fill, `"k%d":"v%d",`, i, i)
 	}
 	long := []struct {
@@ -657,27 +656,26 @@ func TestBehaviorLimStreamSplits(t *testing.T) {
 		secret string
 		gone   string
 	}{
-		{"token (40 characters) after 68 KiB without a space", testkit.Works, tok, tok},
-		{"base64 token (56 characters) after 68 KiB without a space", testkit.Works, b, b},
-		{"JWT (200 characters) after 68 KiB without a space", testkit.Leak, jwt, jwt},
-		{"base64 of a JWT after 68 KiB without a space", testkit.Leak, encStd("the session is " + jwt + " ok"), encPart("the session is "+jwt+" ok", jwt)},
+		{"token (40 characters) without a space before it", testkit.Works, tok, tok},
+		{"base64 token (56 characters) without a space before it", testkit.Works, b, b},
+		{"JWT (200 characters) without a space before it", testkit.Works, jwt, jwtSig},
+		{"base64 of a JWT without a space before it", testkit.Works, encStd("the session is " + jwt + " ok"), encPart("the session is "+jwt+" ok", jwt)},
 	}
 	for _, c := range long {
 		t.Run(c.name, func(t *testing.T) {
 			if testing.Short() {
 				t.Skip("slow")
 			}
-			text := "{" + fill.String() + `"t":"` + c.secret + `"}`
-			if out, _ := limRedact(t, text); strings.Contains(out, c.gone[:8]) {
+			fill, key := fill.String(), `"t":"`
+			if out, _ := limRedact(t, "{"+key+c.secret+`"}`); strings.Contains(out, c.gone[:8]) || !strings.Contains(c.secret, c.gone) {
 				t.Fatal("bad fixture: the secret is not found in the whole text")
 			}
-			start := fill.Len() + 6
 			var splits [][]string
-			for i := 0; i <= 10; i++ {
-				cut := start + i*len(c.secret)/10
-				splits = append(splits, []string{text[:cut], text[cut:]})
+			for i := 0; i <= 10; i++ { // the piece ends behind i tenths of the secret
+				before := streamPiece - streamAhead - len(key) - i*len(c.secret)/10
+				splits = append(splits, []string{"{" + fill[:before-1] + key + c.secret + `",` + fill[:streamAhead] + `"}`})
 			}
-			check(t, c.gap, text, []string{c.gone}, splits)
+			check(t, c.gap, (*TextStream).Write, []string{c.gone}, splits)
 		})
 	}
 }

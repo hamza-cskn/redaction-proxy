@@ -149,7 +149,7 @@ Kubernetes satırları kubeconfig'in verildiğini (açılıştaki soruya evet ya
 
 91. wss trafik başlatma (`wscat -c wss://api.example.com/ws`) — ✅ çalışıyor (metin mesajlar iki yönde, redakte; binary mesaj yalnızca `uninspected` host'ta) [canlı test]
 92. Token ile kimlik doğrulayan WebSocket bağlantısı (`wscat -c wss://... -H "Authorization: Bearer ..."`) — ✅ çalışıyor (token handshake'te gerçek değere dönüyor, bağlı değilse bir onay; mesajdaki marker geri konmuyor) [canlı test]
-93. Server-sent events ile akan yanıtı okuma (`curl -N https://api.example.com/stream`) — ✅ çalışıyor
+93. Server-sent events ile akan yanıtı okuma (`curl -N https://api.example.com/stream`) — ✅ çalışıyor (her olay kısa bir yanıt gibi bütün okunuyor ve gelir gelmez geçiyor; tek başına 8 MiB'ı aşan olayda akış kesiliyor)
 94. TLS üzerinden gRPC çağrısı (`grpcurl api.example.com:443 list`) — ⚠️ kısmen: HTTP/2 var; gRPC yalnızca `uninspected` host'a, başka host'ta nedeniyle reddediliyor. Canlı denenmedi
 95. Token ile gRPC çağrısı (`grpcurl -H "authorization: Bearer ..." api.example.com:443 pkg.Service/Method`) — ⚠️ kısmen: 94 gibi; metadata header kurallarıyla işleniyor. Canlı denenmedi
 
@@ -248,7 +248,7 @@ Proxy'nin işi bozmadan gizlemesi ve yeri gelince geri koyması gereken yüzeyle
 - Biçim koruyan stand-in. **Yapılıyor:** IP, hostname, e-posta adresi, JWT, sertifika ve anahtar için (`internal/standin`). Parola ve token marker kalıyor (karar); Laravel'in `APP_KEY`'i aynı uzunlukta stand-in.
 - Modele `198.19.x.x` ve `.redacted.test` değerlerinin ne olduğunu söyleme. **Yapılmıyor.**
 - kubectl JSON'a zorlanıyor (protobuf `Accept`'ten çıkarılıyor), böylece her yanıt redakte edilebiliyor. **Yapılıyor** (`internal/egress/request.go`).
-- Akan yanıtlar: SSE, `kubectl get -w`, `kubectl logs -f`, exec ve WebSocket metni akıyor. **Yapılıyor.**
+- Akan yanıtlar: SSE, `kubectl get -w`, `kubectl logs -f`, exec ve WebSocket metni akıyor. 8 MiB'ı aşan yanıt parça parça geçiyor ve kısası kadar özenle okunuyor: JSON öğe öğe, diğer metin önündeki 16 KiB ile. **Yapılıyor** (`internal/egress/events.go`, `longjson.go`, `internal/detect/stream.go`).
 - Git geçmişini ve diff'i görme, commit, fetch, pull, push, clone. **Yapılıyor** (`internal/gitexec`).
 - `git@host:` adreslerinin HTTPS'e çevrilmesi. **Doğrulanmadı:** yalnızca workspace dışındaki git'i ilgilendiriyor; workspace içinde remote'a proxy kendi bağlanıyor.
 - Bağımlılık dizinleri (`node_modules`, `.venv`...) taranmıyor ve projeksiyona girmiyor, açılış hızlı. **Yapılıyor.** Bedeli: agent bağımlılıkları sandbox'ta bir kez kendi kuruyor; sonraki açılışlarda duruyorlar.

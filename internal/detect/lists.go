@@ -71,17 +71,21 @@ var (
 )
 
 // cellsOf returns the name of a file in the language of the cells of text, if that
-// is a notebook, and "" if not.
+// is a notebook, and "" if not. A part of a long one is known by its cells, since
+// "nbformat" stands behind them.
 func cellsOf(text string) string {
+	const cell = `"cell_type"`
 	var doc struct {
-		Format   int `json:"nbformat"`
+		Format   int             `json:"nbformat"`
+		Cells    json.RawMessage `json:"cells"`
 		Metadata struct {
 			Language struct {
 				Extension string `json:"file_extension"`
 			} `json:"language_info"`
 		} `json:"metadata"`
 	}
-	if !strings.Contains(text, `"nbformat"`) || json.Unmarshal([]byte(text), &doc) != nil || doc.Format == 0 {
+	if !strings.Contains(text, `"nbformat"`) && !strings.Contains(text, cell) || json.Unmarshal([]byte(text), &doc) != nil ||
+		doc.Format == 0 && !strings.Contains(string(doc.Cells), cell) {
 		return ""
 	}
 	return "cell" + cmp.Or(doc.Metadata.Language.Extension, ".py")

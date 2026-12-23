@@ -816,9 +816,9 @@ func (e *Engine) RedactAfter(prefix, text string, p Profile, o store.Origin) (Re
 	return e.redactBetween(prefix, text, "", p, o)
 }
 
-// redactBetween is RedactAfter with the text that follows as context too:
-// what a stream holds back. A value at the end of text is judged with what
-// comes after it, as it would be in the whole text: a short known value
+// redactBetween is RedactAfter with the text that follows as context too,
+// such as the quote behind a string. A value at the end of text is judged with
+// what comes after it, as it would be in the whole text: a short known value
 // is none when the next byte continues its token.
 func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Origin) (_ Result, err error) {
 	defer caught(&err)

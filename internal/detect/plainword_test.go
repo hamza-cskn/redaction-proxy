@@ -217,11 +217,11 @@ func TestPlainWordInTextStream(t *testing.T) {
 	stream := func(e *Engine, p Profile, cut int) string {
 		t.Helper()
 		ts := e.NewTextStream(p, store.Origin{Source: store.SourceSandbox})
-		a, err := ts.Write(text[:cut])
+		a, err := writeNow(ts, text[:cut])
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, _ := ts.Write(text[cut:])
+		b, _ := writeNow(ts, text[cut:])
 		c, _ := ts.Close()
 		return a + b + c
 	}

@@ -472,7 +472,7 @@ func fuzzStreamRun(t *testing.T, w *fuzzWorld, pieces []string, p Profile) strin
 	s := w.e.NewTextStream(p, fuzzOrigin)
 	var out strings.Builder
 	for _, piece := range pieces {
-		o, err := s.Write(piece)
+		o, err := writeNow(s, piece)
 		if err != nil {
 			t.Fatalf("Write: %v", err)
 		}
