@@ -109,5 +109,8 @@ RUN set -e; b=$(find /opt/opencode -type f -name opencode | head -1); chmod 755 
 ENV COREPACK_DEFAULT_TO_LATEST=0 \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     COREPACK_NPM_REGISTRY=https://registry.npmjs.org
+# uv's cache is in the home, which is another volume than the workspace: it
+# would try to link from there, and warn each time.
+ENV UV_LINK_MODE=copy
 RUN corepack enable && command -v pnpm && command -v yarn
 WORKDIR /workspace
