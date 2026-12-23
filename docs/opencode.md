@@ -923,9 +923,19 @@ completes the subcommands, their flags and the proxy's own flags.
     so on the other side too. What the sandbox has where you made one goes to
     `state/conflicts`. A directory of yours with a file in it that the sandbox
     doesn't see (an ignored one) stays, and you are told.
-  - **A name you change in case only** (`Readme.md` to `README.md`) comes to the
-    sandbox as you changed it, though git on a Mac or on Windows goes on
-    listing the old one until you commit the new one.
+  - **A Mac's disk and a Windows drive take `Readme.md` and `README.md` for one
+    name**, the sandbox's doesn't. What stays out, is skipped or can't be written
+    because of its name, is so by each name that your disk takes for it. If you or
+    the sandbox change a name in case only, the other side gets it as it was
+    changed, though git goes on listing the old one until the new one is
+    committed. Where the sandbox makes `README.md` beside `Readme.md`, you keep
+    the one that you have and are told; the other is written when the first is
+    gone. What it puts in `src` beside your `Src` goes into `Src`.
+  - **`é` can be one letter, or an `e` with an accent behind it.** A Mac's disk
+    takes both for one name, and programs there write the second where git has the
+    first. The sandbox has such a file once, by the name in the repository. The
+    proxy's git, which is Linux's, takes the second for a new file as well:
+    `git add -A` in the sandbox commits it twice, and `git clean` deletes it.
   - **What fails deletes nothing.** The disk is full, a directory is read-only,
     a name is none on your file system (`a:b.txt` on a Windows drive), too many
     files are open: the sandbox keeps what it wrote, you keep what you have, and

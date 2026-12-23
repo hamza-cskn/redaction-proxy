@@ -23,6 +23,7 @@ func (p *Projector) workspaceSet(ctx context.Context) (map[string]fileInfo, erro
 	if err != nil {
 		return nil, err
 	}
+	set = p.named(set)
 	root := p.real.FS()
 	own := slices.DeleteFunc(p.own, func(d string) bool { return statedir.Holds(root, d) != d && !statedir.Unread(root, d) }) // moved away
 	looked := map[string]bool{}

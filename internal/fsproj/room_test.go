@@ -222,10 +222,9 @@ func TestFileInPlaceOfADirectoryWithMore(t *testing.T) {
 
 // On the disks of a Mac and of Windows Readme.md and README.md are one file's
 // names, and git (core.ignorecase) goes on listing the old one when the user
-// changes it to the other. In a container that disk can still tell them apart:
-// Docker Desktop's file sharing does, and the file was gone from the sandbox
-// without a word. Where the disk finds it by the old name, it stays there under
-// that: no test can have such a disk.
+// changes it to the other. The sandbox has to get the new one: where the disk
+// finds the file by both it kept the old one until the user's next commit, and
+// where it doesn't the file was gone from there without a word.
 func TestNameWithOtherCase(t *testing.T) {
 	type files = map[string]string
 	pw := testkit.Entropy(20, 9702)
@@ -235,9 +234,15 @@ func TestNameWithOtherCase(t *testing.T) {
 		}
 	}
 	rename := func(t *testing.T, root, from, to string) {
-		if err := os.Rename(filepath.Join(root, from), filepath.Join(root, to)); err != nil {
-			t.Fatal(err)
+		for _, n := range [][2]string{{from, from + ".tmp"}, {from + ".tmp", to}} { // not each disk that takes both for one does it at once
+			if err := os.Rename(filepath.Join(root, n[0]), filepath.Join(root, n[1])); err != nil {
+				t.Fatal(err)
+			}
 		}
+	}
+	beside := files{"Readme.md": "hello\n", "Src/Main/X.go": "package x\n", "src/y.go": "package y\n", "z": "z\n"}
+	if testkit.AnyCase(t, t.TempDir()) { // the user has one directory
+		beside = files{"Readme.md": "hello\n", "Src/Main/X.go": "package x\n", "Src/y.go": "package y\n", "z": "z\n"}
 	}
 	all := files{"Readme.md": "hello\n", "Src/Main/x.go": "package x\n", "z": "z\n"}
 	for name, c := range map[string]struct {
@@ -258,10 +263,13 @@ func TestNameWithOtherCase(t *testing.T) {
 			r.writeReal("src/y.go", "package y\n")
 			git(t, r.real, "-c", "core.ignorecase=false", "add", "src/y.go")
 			rename(t, r.real, "Src/Main/x.go", "Src/Main/X.go")
-		}, files{"Readme.md": "hello\n", "Src/Main/X.go": "package x\n", "src/y.go": "package y\n", "z": "z\n"}},
+		}, beside},
 		"the user deletes it": {func(t *testing.T, r *rig) { r.must(os.Remove(filepath.Join(r.real, "Readme.md"))) },
 			files{"Src/Main/x.go": "package x\n", "z": "z\n"}},
-		"the user commits it": {func(t *testing.T, r *rig) { git(t, r.real, "mv", "Readme.md", "README.md") },
+		"the user commits it": {func(t *testing.T, r *rig) {
+			git(t, r.real, "mv", "Readme.md", "README.md")
+			rename(t, r.real, "README.md", "README.md") // in a container git changes nothing on a Mac's disk
+		},
 			files{"README.md": "hello\n", "Src/Main/x.go": "package x\n", "z": "z\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"maps"
 	"slices"
+
+	"redactproxy/internal/anycase"
 )
 
 // A plain word or a number is hidden where a rule finds it and nowhere else:
@@ -48,7 +50,7 @@ const mostPlaces = 1 << 17
 // moved is what the store keeps of a value that was moved.
 type moved struct {
 	how   Matching
-	files map[string]*places // by Origin.Ref
+	files map[string]*places // by Origin.Ref, as anycase.Fold has it: git's name of a file can be the one that it had before
 	// Those of all files together.
 	hidden, shown map[uint64]bool
 	size          int
@@ -74,6 +76,7 @@ func newMoved(how Matching) *moved {
 }
 
 func (m *moved) in(file string) *places {
+	file = anycase.Fold(file)
 	f := m.files[file]
 	if f == nil {
 		f = &places{map[uint64]bool{}, map[uint64]bool{}}
@@ -140,7 +143,10 @@ func (s *Store) Holds(id, file string) bool {
 	return s.moved[id] != nil && s.moved[id].holds(file)
 }
 
-func (m *moved) holds(file string) bool { return m.files[file] != nil && len(m.files[file].hidden) > 0 }
+func (m *moved) holds(file string) bool {
+	f := m.files[anycase.Fold(file)]
+	return f != nil && len(f.hidden) > 0
+}
 
 // Show notes that the sandbox reads a moved value in clear at places of file.
 func (s *Store) Show(id, file string, at ...Place) {
@@ -177,7 +183,7 @@ func (s *Store) SeenAt(id, file string, at Place) Seen {
 	has := func(sums []uint64, in map[uint64]bool) bool {
 		return slices.ContainsFunc(sums, func(sum uint64) bool { return in[sum] })
 	}
-	f := m.files[file]
+	f := m.files[anycase.Fold(file)]
 	if f == nil {
 		f = &places{}
 	}
@@ -334,8 +340,13 @@ func (s *Store) loadMoved(values map[string]movedValue) error {
 			for _, sum := range sums.Hidden {
 				m.add(f.hidden, m.hidden, sum)
 			}
+		}
+		for file, sums := range v.Files {
+			f := m.in(file)
 			for _, sum := range sums.Shown {
-				m.add(f.shown, m.shown, sum)
+				if !f.hidden[sum] { // an older version had Readme.md and README.md for two
+					m.add(f.shown, m.shown, sum)
+				}
 			}
 		}
 		if s.moved == nil {

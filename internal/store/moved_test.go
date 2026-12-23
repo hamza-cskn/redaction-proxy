@@ -249,3 +249,44 @@ func TestTooManyPlaces(t *testing.T) {
 		t.Errorf("%d sums", got)
 	}
 }
+
+// A file that gets a name in another case is the same one: on a disk that takes both
+// for one git goes on calling it by the old one.
+func TestPlacesOfAFileRenamedInCase(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "store.bin")
+	open := func() *Store {
+		s, err := Open(file, key(1), "c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	mk, err := s.Register("sunshine", marker.Password, Origin{Source: SourceFile, Ref: "Src/Readme.md", Unmatched: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, clear := marker.FindAll(mk)[0].ID, Place{Exact: 3}
+	s.Move(id, "Src/Readme.md", AsWord, Place{Exact: 1})
+	s.Show(id, "src/README.md", clear)
+	for range 2 {
+		for _, f := range []string{"Src/Readme.md", "src/README.md"} {
+			if !s.Holds(id, f) || s.SeenAt(id, f, Place{Exact: 5}) != ByFile || s.SeenAt(id, f, clear) != InClear {
+				t.Errorf("%s: %v, %d, %d", f, s.Holds(id, f), s.SeenAt(id, f, Place{Exact: 5}), s.SeenAt(id, f, clear))
+			}
+		}
+		if err := s.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		s = open()
+	}
+	// An earlier version had them for two. What one of them hides stays hidden.
+	for range 20 {
+		if err := s.loadMoved(map[string]movedValue{id: {AsWord, map[string]movedFile{"A": {Hidden: Sums{7}}, "a": {Shown: Sums{7}}}}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.SeenAt(id, "a", Place{Exact: 7}); got != ByPlace {
+			t.Fatalf("from an earlier version: %d", got)
+		}
+	}
+}

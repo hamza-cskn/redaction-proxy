@@ -139,6 +139,12 @@ type Projector struct {
 	// (foldsCase), noCase whether it does on the user's disk (anyCase).
 	folds  map[string]bool
 	noCase *bool
+	// disk has the names on the user's disk of the files that the sandbox has by
+	// another one, gits those that the repository has, and calls the sandbox's names
+	// by git's. gitHad is what git listed in the last pass, if the disk can have
+	// other names for it (named).
+	disk, gits, calls map[string]string
+	gitHad            map[string]fileInfo
 	// Withheld lists the real paths that were not projected and why.
 	Withheld map[string]string
 }
@@ -500,43 +506,49 @@ func (p *Projector) gitIn(ctx context.Context, dir string, args ...string) ([]by
 }
 
 // otherCase adds to set the files, of those missing, that are there under a name
-// with other case. On the disks of a Mac and of Windows
-// both names are one file's for git (core.ignorecase), and it lists a file that
-// the user renamed so by its old name alone. Where the disk itself finds it by
-// that, nothing is missing.
+// in another case. Git takes both names for one file's where it was told so
+// (core.ignorecase), as on the disks of a Mac and of Windows, and lists the old
+// one alone when it was changed. Where the disk itself finds the file by that,
+// nothing is missing (asOnDisk).
 func (p *Projector) otherCase(ctx context.Context, missing map[string]string, set map[string]fileInfo) error {
-	type names struct{ is, folded map[string]string }
-	dirs := map[string]names{}
-	in := func(dir string) (names, error) {
-		ns, ok := dirs[dir]
-		if !ok {
-			ns = names{map[string]string{}, map[string]string{}}
+	dirs := map[string]map[string][]string{} // the names in a directory, by anycase.Fold
+	in := func(dir string) (map[string][]string, error) {
+		if dirs[dir] == nil {
 			all, err := fs.ReadDir(p.real.FS(), dir)
 			if err != nil && !isGone(err) {
-				return ns, err // its files aren't gone
+				return nil, err // its files aren't gone
 			}
+			dirs[dir] = map[string][]string{}
 			for _, d := range all {
-				ns.is[d.Name()], ns.folded[strings.ToLower(d.Name())] = d.Name(), d.Name()
+				n := anycase.Fold(d.Name())
+				dirs[dir][n] = append(dirs[dir][n], d.Name())
 			}
-			dirs[dir] = ns
 		}
-		return ns, nil
+		return dirs[dir], nil
+	}
+	var find func(at, rest string) (string, error)
+	find = func(at, rest string) (string, error) {
+		name, rest, more := strings.Cut(rest, "/")
+		names, err := in(at)
+		if err != nil {
+			return "", err
+		}
+		for _, n := range names[anycase.Fold(name)] {
+			if n = path.Join(at, n); !more {
+				return n, nil
+			} else if now, err := find(n, rest); now != "" || err != nil {
+				return now, err
+			}
+		}
+		return "", nil
 	}
 	for f, repo := range missing {
 		if !p.foldsCase(ctx, repo) {
 			continue
 		}
-		now := "."
-		for c := range strings.SplitSeq(f, "/") {
-			ns, err := in(now)
-			if err != nil {
-				return err
-			}
-			n := cmp.Or(ns.is[c], ns.folded[strings.ToLower(c)])
-			if now = path.Join(now, n); n == "" {
-				now = ""
-				break
-			}
+		now, err := find(".", f)
+		if err != nil {
+			return err
 		}
 		if _, listed := set[now]; now != "" && !listed {
 			set[now] = fileInfo{tracked: true}
@@ -747,7 +759,7 @@ func (p *Projector) Ref(real string) string { return p.shown(real) }
 func (p *Projector) Reads(real string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if e := p.byReal[real]; e != nil {
+	if e := p.byReal[cmp.Or(p.calls[real], real)]; e != nil {
 		return string(e.p0)
 	}
 	return ""
@@ -1572,7 +1584,7 @@ func (p *Projector) trash(e *entry) error {
 			return staysUndone(notDeleted, err) // the next pass shows it to the sandbox again
 		}
 	}
-	if err := p.real.Remove(e.real); err != nil {
+	if err := p.real.Remove(cmp.Or(p.gits[e.real], e.real)); err != nil { // by git's name, see lookAnew
 		if kept != "" {
 			p.unkeep(kept, path.Join(p.cfg.State, "trash")) // each pass would make one more
 		}
@@ -1629,7 +1641,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	names := &diskNames{p.real, map[string]map[string]string{}}
+	names := p.diskNames()
 	for _, f := range fresh {
 		real, ok := f, false
 		err := alone(func() error { real, ok = p.realName(f); return nil })
@@ -1662,19 +1674,23 @@ func (p *Projector) takeNew(ctx context.Context, names *diskNames, f, real strin
 		p.notice("a file the sandbox created would land in .git, in the proxy's own directory or behind a link; not written", real)
 		return nil
 	}
-	if ignored, err := p.ignored(ctx, names.path(real)); err != nil {
+	disk, there := names.path(real)
+	if ignored, err := p.ignored(ctx, disk); err != nil {
 		return err
 	} else if ignored && !scrub.SecretFile(real) {
 		p.local[f] = true
 		return nil
 	}
-	if fi, err := p.real.Lstat(real); err == nil && fi.IsDir() {
+	fi, err := p.real.Lstat(real)
+	if there = there && err == nil; there && fi.IsDir() {
 		if err := p.makeWay(real); err != nil {
 			return err
 		}
-	} else if _, failed := p.undone[real]; err == nil && failed {
+	} else if there && p.has(disk) {
+		return staysUndone(notWritten, errOneName) // it goes there once the sandbox has deleted that one
+	} else if _, failed := p.undone[real]; there && failed {
 		return nil // it isn't projected yet
-	} else if err == nil {
+	} else if there {
 		p.local[f] = true // a real file the projection didn't include
 		p.notice("a file the sandbox created exists on the real side but isn't projected; not written", real)
 		return nil
@@ -1693,6 +1709,8 @@ func (p *Projector) takeNew(ctx context.Context, names *diskNames, f, real strin
 		e.waitKey, e.waitFrom = w.waitKey, w.waitFrom
 		delete(p.waiting, f)
 	}
+	p.recase(names, real)
+	p.disk[real], _ = names.path(real)
 	p.byReal[real], p.byProj[f] = e, e
 	write := func() error {
 		return p.search("/"+f, pfi, notTakenYet, func() error { return p.writeBack(e, p.unstandin(e, b), pfi) })
@@ -1815,6 +1833,7 @@ func (p *Projector) writeReal(real string, b []byte, mode fs.FileMode) error {
 		p.real.Remove(tmp)
 		return err
 	}
+	p.lookAnew(p.gits[real])
 	return nil
 }
 

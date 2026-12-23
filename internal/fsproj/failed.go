@@ -179,6 +179,8 @@ func reason(err error) string {
 	switch {
 	case errors.As(err, &f):
 		return f.Error()
+	case errors.Is(err, errOneName):
+		return errOneName.Error()
 	case !errors.As(err, &no):
 		return "see the proxy's log"
 	case slices.Contains([]syscall.Errno{syscall.EINVAL, syscall.EILSEQ, syscall.ENAMETOOLONG}, no):
