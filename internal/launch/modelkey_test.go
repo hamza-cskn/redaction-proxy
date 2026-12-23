@@ -192,6 +192,12 @@ func TestLaunchWithoutAKey(t *testing.T) {
 	if err != nil || !strings.Contains(log, "The keychain didn't take it, so it is not kept (the keyring is locked). To be spared this") || strings.Contains(log, key) {
 		t.Errorf("a keychain that is locked: %v\n%s", err, log)
 	}
+	// Keeping it takes a yes: with nobody to give one it is not kept.
+	vault := &memKeys{}
+	Deps{Log: io.Discard, Vault: vault, Machine: ubuntu}.keepModelKey(context.Background(), "ANTHROPIC_API_KEY", key)
+	if len(vault.items) > 0 {
+		t.Error("the key was kept, and nobody was asked")
+	}
 }
 
 // The computer's keychains: the key goes in on standard input, never on a
