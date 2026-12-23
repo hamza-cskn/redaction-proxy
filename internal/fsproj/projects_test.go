@@ -25,6 +25,39 @@ func (r *rig) inSandbox(f string) bool {
 	return err == nil
 }
 
+// The names of files of settings that projects ignore, but for .env and what
+// is made of it, are known as well: their app in the sandbox finds them, with
+// something in the place of each secret.
+func TestIgnoredFilesOfSecretsOfProjects(t *testing.T) {
+	cases := []struct{ project, file, text string }{
+		{"DjangoGirls/djangogirls", ".environment", "DJANGO_DEBUG=True\nSECRET_KEY=VALUE\n"},
+		{"riverqueue/riverui", ".envrc", "export RIVER_DEBUG=true\nexport RIVER_BASIC_AUTH_PASS=VALUE\n"},
+		{"plausible/analytics", ".envrc.local", "export SECRET_KEY_BASE='VALUE'\n"},
+		{"w3cj/hono-open-api-starter", ".dev.vars", "DATABASE_AUTH_TOKEN=\"VALUE\"\n"},
+		{"n8n-io/n8n", ".secrets", "N8N_ENCRYPTION_KEY=VALUE\n"},
+		{"elixirschool/school_house", "config/prod.secret.exs", "import Config\n\nconfig :school_house, SchoolHouseWeb.Endpoint,\n  secret_key_base: \"VALUE\"\n"},
+		{"cookiecutter/cookiecutter-django", ".envs/.production/.postgres", "POSTGRES_HOST=postgres\nPOSTGRES_PASSWORD=VALUE\n"},
+	}
+	files := map[string]string{}
+	for i, c := range cases {
+		files[c.file] = strings.ReplaceAll(c.text, "VALUE", testkit.Entropy(24, uint64(801+i)))
+		files[".gitignore"] += "/" + c.file + "\n"
+	}
+	r := newRig(t, true, files)
+	for i, c := range cases {
+		t.Run(c.project, func(t *testing.T) {
+			if !r.inSandbox(c.file) {
+				t.Fatalf("%s isn't in the sandbox", c.file)
+			}
+			got := r.readProj(c.file)
+			testkit.AssertNoLeak(t, got, c.file, testkit.Entropy(24, uint64(801+i)))
+			if first, _, _ := strings.Cut(c.text, "\n"); !strings.Contains(first, "VALUE") && !strings.HasPrefix(got, first+"\n") {
+				t.Errorf("%s lost its first line: %q", c.file, got)
+			}
+		})
+	}
+}
+
 // The operator fills in a settings file, and git ignores it. One whose name
 // says that it holds secrets (.env) is in the sandbox with stand-ins. One
 // whose name doesn't is neither there nor named as withheld: the program
@@ -37,7 +70,6 @@ func TestIgnoredSettingsOfProjects(t *testing.T) {
 		{"odan/slim4-skeleton", "config/env.php", "<?php\nreturn ['password' => 'VALUE'];\n"},
 		{"paperless-ngx/paperless-ngx", "paperless.conf", "PAPERLESS_SECRET_KEY=VALUE\n"},
 		{"typeorm/typeorm", "ormconfig.json", "{\"password\": \"VALUE\"}\n"},
-		{"DjangoGirls/djangogirls", ".environment", "SECRET_KEY=VALUE\n"},
 	}
 	files, value := map[string]string{".gitignore": ".env\n", ".env": "DB_PASSWORD=" + testkit.Entropy(20, 700) + "\n"}, map[string]string{}
 	for i, c := range cases {

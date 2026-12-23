@@ -134,13 +134,22 @@ func TestSecretFileNames(t *testing.T) {
 		"terraform.tfvars", "prod.tfstate", "secrets.yaml", "secret.yml", "service-account.json", ".aws/credentials",
 		".docker/config.json", "kubeconfig", ".kube/config", ".htpasswd", "keystore.jks", ".vault-token",
 		"userlist.txt", "docker/pgbouncer/userlist.txt",
+		// The settings of a project under other names, each in the ignore list
+		// of real ones: DjangoGirls/djangogirls, riverqueue/riverui,
+		// w3cj/hono-open-api-starter, n8n-io/n8n, plausible/analytics. The
+		// directory is cookiecutter-django's.
+		".environment", ".environment.prod", ".envrc", ".envrc.local", ".flaskenv", ".dev.vars", ".dev.vars.staging", ".secrets",
+		".secrets.toml", ".env-prod", ".env_local", "config/prod.secret.exs", ".envs/.production/.postgres", "app/.envs/.local/.django",
 		// As the disks of a Mac and of Windows find them.
-		".ENV", "app/.Env.Local", ".Kube/Config", "home/.AWS/credentials", ".Docker/config.json", ".config/GH/Hosts.yml"} {
+		".Environment", ".Dev.Vars", ".ENV", "app/.Env.Local", ".Kube/Config", "home/.AWS/credentials", ".Docker/config.json", ".config/GH/Hosts.yml"} {
 		if !SecretFile(p) {
 			t.Errorf("%s not recognized as a secret file", p)
 		}
 	}
 	for _, p := range []string{"README.md", "main.go", "envoy.yaml", ".env.example", ".env.sample", ".env.template",
+		".environment-example", ".environment.example", ".env-example", ".env_sample", ".env_rename_me", ".env-multiline", ".envrc.sample", ".envrc-example",
+		".dev.vars.example", ".envs/.production/.postgres.example", ".secrets.baseline", "environment", "environment.yml", ".envoy", "dev.vars",
+		"secret.exs", "envs/prod.py", "src/envs/a.go",
 		"package.json", "id_rsa.pub", "config.json", "secret_test.go", "keys.go", "environment.ts",
 		"userlist.txt.example", "users.txt"} {
 		if SecretFile(p) {

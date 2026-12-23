@@ -66,7 +66,11 @@ func walkAll(root string) ([]string, error) {
 var (
 	secretNameRE = regexp.MustCompile(`(?i)^(?:\.env(?:\..+)?|.+\.env|credentials(?:\.json|\.ya?ml)?|\.npmrc|\.pypirc|\.netrc|_netrc|\.pgpass|\.git-credentials|` +
 		`id_(?:rsa|dsa|ecdsa|ed25519)|.+\.(?:key|pem|p12|pfx|jks|keystore|tfvars|tfstate)|secrets?\.(?:ya?ml|json|toml|env)|` +
-		`service[-_]?account.*\.json|kubeconfig|\.htpasswd|\.vault-token|\.dockercfg|userlist\.txt)$`)
+		`service[-_]?account.*\.json|kubeconfig|\.htpasswd|\.vault-token|\.dockercfg|userlist\.txt|` +
+		// What a project calls the file when it isn't .env: direnv's, Flask's
+		// and Cloudflare's, act's, dynaconf's and Phoenix's.
+		`\.env[-_](?:local|dev(?:elopment)?|test(?:ing)?|ci|qa|uat|stag(?:e|ing)|prod(?:uction)?|live|docker)|` +
+		`\.environment(?:\..+)?|\.envrc(?:\..+)?|\.flaskenv|\.dev\.vars(?:\..+)?|\.secrets?(?:\.(?:ya?ml|json|toml|env))?|.+\.secret\.exs)$`)
 	// Examples and templates hold placeholders, not secrets.
 	templateRE = regexp.MustCompile(`(?i)\.(?:example|sample|template|dist|tmpl)$`)
 	// What has an ordinary name, and is known by the directory that it is in.
@@ -81,7 +85,7 @@ func SecretFile(p string) bool {
 		return false
 	}
 	p = anycase.Fold(p)
-	return secretNameRE.MatchString(path.Base(p)) || slices.ContainsFunc(inDirs, func(f string) bool { return strings.HasSuffix(p, f) })
+	return secretNameRE.MatchString(path.Base(p)) || strings.Contains("/"+p, "/.envs/") || slices.ContainsFunc(inDirs, func(f string) bool { return strings.HasSuffix(p, f) })
 }
 
 // SecretSomewhere reports whether SecretFile is true for p in some directory:

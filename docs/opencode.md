@@ -691,7 +691,9 @@ server goes in `allow` with its port, and in `uninspected`:
 redactproxy discover -workspace . [-kube-context prod] [-out ~/declared.json]
 ```
 
-lists the values whose place says they are secrets: `.env` files and
+lists the values whose place says they are secrets: `.env` files under all
+the names that are known (`.env.local`, `.env-prod`, `.environment`,
+`.flaskenv`, `.dev.vars`, `.secrets`, what is in `.envs/`) and
 direnv's `.envrc`, `appsettings*.json` and `secrets.json` (passwords in connection strings
 too) and, with `-kube-context`, that context's Secrets through `kubectl`.
 It prints source, key and length, never the value, and warns about file

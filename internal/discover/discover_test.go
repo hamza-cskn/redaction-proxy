@@ -90,6 +90,30 @@ func TestNamesInOtherLanguages(t *testing.T) {
 	}
 }
 
+// The files that projects ignore beside .env are read as one (the names of
+// scrub's TestSecretFileNames), and an example of one isn't.
+func TestDotenvUnderOtherNames(t *testing.T) {
+	root := t.TempDir()
+	var want []string
+	for i, name := range []string{".dev.vars", ".env-prod", ".env_local", ".environment", ".envs/.production/.postgres", ".flaskenv", ".secrets"} {
+		for _, f := range []string{name, name + ".example"} {
+			p := filepath.Join(root, f)
+			os.MkdirAll(filepath.Dir(p), 0o755)
+			if err := os.WriteFile(p, []byte("DB_PASSWORD="+testkit.Entropy(20, uint64(900+i))+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want = append(want, name+" DB_PASSWORD="+testkit.Entropy(20, uint64(900+i)))
+	}
+	fs, err := Dir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := found(fs); !slices.Equal(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // direnv's .envrc is a script that sets the environment of the workspace: what
 // it sets is a dotenv file's, and the rest of it is none. The lines without a
 // value are from helix-editor/helix, orhun/git-cliff and hexpm/hexpm.

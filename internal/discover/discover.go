@@ -81,7 +81,7 @@ func Search(root string) (found []Finding, unread []Unread, err error) {
 		if d.IsDir() {
 			return nil
 		}
-		read := readers[fileKind(d.Name())]
+		read := readers[fileKind(rel)]
 		if read == nil || !d.Type().IsRegular() {
 			return nil
 		}
@@ -138,11 +138,12 @@ var readers = map[string]func(rel string, b []byte) []Finding{
 	"json":   settings,
 }
 
-func fileKind(name string) string {
-	name = anycase.Fold(name)                                       // a program on a Mac finds .ENV by .env
+func fileKind(rel string) string {
+	rel = anycase.Fold(rel) // a program on a Mac finds .ENV by .env
+	name := filepath.Base(rel)
 	envrc := name == ".envrc" || strings.HasPrefix(name, ".envrc.") // direnv's
 	switch {
-	case envrc || name == ".env" || strings.HasPrefix(name, ".env.") || strings.HasSuffix(name, ".env"):
+	case envrc || dotenvRE.MatchString(name) || strings.Contains("/"+rel, "/.envs/"):
 		for _, s := range []string{"example", "sample", "template"} {
 			if strings.HasSuffix(name, "."+s) || strings.HasSuffix(name, "-"+s) {
 				return "" // placeholders (.env.dev-sample too)
@@ -157,6 +158,12 @@ func fileKind(name string) string {
 	}
 	return ""
 }
+
+// dotenvRE matches the names of dotenv files, which scrub.SecretFile knows as
+// well: .env.local and prod.env, .env-prod, .environment, Flask's .flaskenv,
+// Cloudflare's .dev.vars and act's .secrets.
+var dotenvRE = regexp.MustCompile(`^(?:\.env(?:\..*)?|.*\.env|\.env[-_](?:local|dev(?:elopment)?|test(?:ing)?|ci|qa|uat|stag(?:e|ing)|prod(?:uction)?|live|docker)|` +
+	`\.environment(?:\..*)?|\.flaskenv|\.dev\.vars(?:\..*)?|\.secrets)$`)
 
 // shellSettingRE is NAME=value in a script. What holds a "$" or a backquote is
 // no value: the shell makes one of it.
