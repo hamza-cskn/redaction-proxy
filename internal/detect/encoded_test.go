@@ -829,6 +829,32 @@ func TestRedactEncodedText(t *testing.T) {
 	}
 }
 
+// The credentials that every example has stay in base64 as they do in curl -u
+// (sqlpage/SQLPage: its server compares them with a hash).
+func TestDefaultBasicCredentials(t *testing.T) {
+	places := [][2]string{
+		{"a.rs", `let r = req.append_header(("Authorization", "Basic %s"));`}, {"a.http", "Authorization: Basic %s\n"},
+		{"a.sh", "curl -H 'Authorization: Basic %s' localhost\n"},
+	}
+	pass := testkit.Entropy(14, 31)
+	for _, c := range []struct {
+		cred   string
+		hidden bool
+	}{
+		{"user:password", false}, {"test:test", false}, {"admin:admin", false},
+		{"user:" + pass, true}, {pass + ":" + pass, true}, {pass + ":password", true}, {"admin:$" + pass, true},
+		{"admin:sunshine7", true}, {"jane:sunshine", true}, {testkit.GitHub(3) + ":x-oauth-basic", true}, {"user:<" + pass, true},
+	} {
+		v := base64.StdEncoding.EncodeToString([]byte(c.cred))
+		for _, pl := range places {
+			text := strings.Replace(pl[1], "%s", v, 1)
+			if got := redactNamed(t, pl[0], text); strings.Contains(got, v) == c.hidden {
+				t.Errorf("%q, %q became %q", c.cred, text, got)
+			}
+		}
+	}
+}
+
 // A Basic credential in base64 in an answer (docker's auth, npm's _auth)
 // is one marker for the real value whole: not encoded again around its
 // password's marker, and not a marker of that.

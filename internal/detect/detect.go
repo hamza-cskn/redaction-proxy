@@ -1088,7 +1088,7 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 		}
 		out = kept
 	}
-	out = slices.DeleteFunc(out, func(f Finding) bool { return noSecret(text, f) })
+	out = slices.DeleteFunc(out, func(f Finding) bool { return noSecret(text, f) || f.of == nil && defaultBasic(text, f) })
 	around, own := surroundingsOf(text), []Finding(nil)
 	for i := range out {
 		if around.judge(&out[i]); !out[i].spared {
