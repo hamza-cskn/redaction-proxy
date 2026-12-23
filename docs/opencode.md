@@ -203,11 +203,14 @@ helm 4.2.2, gh 2.95.0 and the AWS CLI v2 once their hashes are pinned in
 [opencode.Dockerfile](../deploy/opencode.Dockerfile) (an unpinned one is
 left out). Git
 in the workspace runs in the proxy on the real repository; fetch, pull and
-push go to the remotes it had at the start ([git.md](git.md)). pnpm and
-yarn come through corepack and need their registries in `allow`
-(`registry.npmjs.org`, `repo.yarnpkg.com`). Installs need the registry in
-`allow`: `registry.npmjs.org` for npm, `pypi.org` and
-`files.pythonhosted.org` for pip.
+push go to the remotes it had at the start ([git.md](git.md)). uv is 0.13.17.
+pnpm and yarn come through Corepack: the first use fetches the version that
+`packageManager` in `package.json` names, or else pnpm 11.24.0 and yarn
+1.22.22, from npm's registry. Installs need the registry in `allow`, and the
+default policy has them: `registry.npmjs.org` for npm, pnpm and yarn,
+`pypi.org` and `files.pythonhosted.org` for pip and uv. A project that wants a
+newer Python than 3.11 gets one from uv once you type
+`allow releases.astral.sh` on the console.
 
 ### The console
 
@@ -707,6 +710,10 @@ completes the subcommands, their flags and the proxy's own flags.
     - **Not projected:** the sandbox doesn't see them. It installs its own
       dependencies (the registry must be in `allow`), and its copies are
       never written back.
+    - **Kept:** the sandbox's own `node_modules`, `.pnpm-store`, `.venv` and
+      `venv` are there again at the next launch; the other caches aren't.
+      One goes when the workspace no longer has the directory around it, or
+      git tracks a file in it. `reset` removes them all.
     - **Exception:** a file git tracks is projected wherever it lies.
     - **Build output** (`dist`, `build`, `target`) isn't in the list. Without
       git (next item) it is scanned and projected.
@@ -1416,8 +1423,11 @@ and two fake services; the unit tests cover the same rules in isolation.
 - **Sync** follows inotify on Linux; on Docker Desktop for macOS changes on
   the host side may only be seen by the ten-second poll.
 - **The projection is rebuilt at every launch.** The sandbox's ignored
-  paths (`node_modules`, build output) don't survive a restart. A host
-  that is missing from `allow` needs none: `allow` on the console.
+  paths (build output) don't survive a restart; the packages it installed do
+  (see "The faces"), and its home. What was copied into those from a file of
+  the workspace stays as it was: a value that nobody knew then is in it in
+  clear. A host that is missing from `allow` needs no restart: `allow` on the
+  console.
 - **A secret inside a skipped directory** (a key in `node_modules/.env`) is
   never scanned, so it isn't in the dictionary. It doesn't reach the
   sandbox either, since the directory isn't projected. A file git tracks

@@ -250,7 +250,7 @@ Proxy'nin işi bozmadan gizlemesi ve yeri gelince geri koyması gereken yüzeyle
 - Akan yanıtlar: SSE, `kubectl get -w`, `kubectl logs -f`, exec ve WebSocket metni akıyor. **Yapılıyor.**
 - Git geçmişini ve diff'i görme, commit, fetch, pull, push, clone. **Yapılıyor** (`internal/gitexec`).
 - `git@host:` adreslerinin HTTPS'e çevrilmesi. **Doğrulanmadı:** yalnızca workspace dışındaki git'i ilgilendiriyor; workspace içinde remote'a proxy kendi bağlanıyor.
-- Bağımlılık dizinleri (`node_modules`, `.venv`...) taranmıyor ve projeksiyona girmiyor, açılış hızlı. **Yapılıyor.** Bedeli: agent bağımlılıkları sandbox'ta yeniden kuruyor.
+- Bağımlılık dizinleri (`node_modules`, `.venv`...) taranmıyor ve projeksiyona girmiyor, açılış hızlı. **Yapılıyor.** Bedeli: agent bağımlılıkları sandbox'ta bir kez kendi kuruyor; sonraki açılışlarda duruyorlar.
 - Bayraksız açılış: store anahtarı kendiliğinden, varsayılan policy, credential dosyaları bir kez sorulup hatırlanıyor, ayarlar proje başına saklanıyor. **Yapılıyor** [canlı test: `live-setup`].
 - Her açılışta self-test araç başına CA güvenini raporluyor (`tls-<araç>`). **Yapılıyor** (`internal/selftest`).
 

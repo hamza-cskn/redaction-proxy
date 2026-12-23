@@ -2,7 +2,7 @@
 # Claude Agent provider, Node.js, kubectl and the common build tools the
 # agent runs. OpenCode and Claude Code are pinned with npm's integrity hash,
 # Node.js and kubectl with their publishers' SHA-256; the launcher adds the proxy's CA on top
-# (internal/launch). helm, gh and the AWS CLI are pinned the same way; the
+# (internal/launch). helm, gh, uv and the AWS CLI are pinned the same way; the
 # AWS CLI publishes only a PGP signature, so its hashes are those of zips whose
 # signature (key FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C, from the
 # AWS docs) was verified. More tools (terraform, az, gcloud, dotnet) go on top with
@@ -61,6 +61,15 @@ RUN set -e; \
     curl -fsSL --http1.1 --retry 5 --retry-all-errors -o gh.tgz "https://github.com/cli/cli/releases/download/v2.95.0/gh_2.95.0_linux_$arch.tar.gz"; \
     echo "$sum  gh.tgz" | sha256sum -c -; \
     tar xzf gh.tgz; mv "gh_2.95.0_linux_$arch/bin/gh" tools/gh; chmod 755 tools/gh
+# uv, from PyPI's wheels: their hashes are in https://pypi.org/pypi/uv/json.
+RUN set -e; \
+    case "$TARGETARCH" in \
+      amd64|"") whl=7d/8e/9a205ae3201d5fcb6665900ed9b5ff0b02938787ce88668c40cf5b8800c4/uv-0.13.17-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl; sum=e7e1c02b0855c86a7c13c35eaf41392b81d94de407e325d34a3e1ab733edfc32 ;; \
+      arm64) whl=de/a9/296abc4db18b4989eea2dbfa5469107d9fc68b8b0465ceb75c847aeff05a/uv-0.13.17-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.musllinux_1_1_aarch64.whl; sum=478d36339b19e62d829293b4fd46d3b8668108e0bc2316a34ab1f00da186750a ;; \
+    esac; \
+    curl -fsSL --http1.1 --retry 5 --retry-all-errors -o uv.whl "https://files.pythonhosted.org/packages/$whl"; \
+    echo "$sum  uv.whl" | sha256sum -c -; \
+    unzip -q -j uv.whl '*/scripts/uv' '*/scripts/uvx' -d tools; chmod 755 tools/uv tools/uvx
 # The AWS CLI v2 is installed where the image has it, so its links hold.
 RUN set -e; mkdir -p /usr/local/aws-cli; ver=2.42.5; \
     case "$TARGETARCH" in \
@@ -86,5 +95,15 @@ COPY --from=fetch /usr/local/aws-cli/ /usr/local/aws-cli/
 RUN set -e; b=$(find /opt/opencode -type f -name opencode | head -1); chmod 755 "$b"; ln -s "$b" /usr/local/bin/opencode; opencode --version; \
     chmod 755 /usr/local/bin/claude; claude --version; node --version; npm --version; kubectl version --client; \
     if [ -x /usr/local/aws-cli/v2/current/bin/aws ]; then ln -s /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws; aws --version; fi; \
-    if command -v helm >/dev/null; then helm version --short; fi; if command -v gh >/dev/null; then gh --version; fi
+    if command -v helm >/dev/null; then helm version --short; fi; if command -v gh >/dev/null; then gh --version; fi; uv --version
+# pnpm and yarn are Corepack's, which comes with Node.js. At its first use it
+# fetches the version that the project's package.json names (packageManager)
+# and checks the hash that stands there, or npm's signature. For a project
+# that names none it has a version and hash of its own, where it would
+# otherwise ask for the newest. It asks no question before it fetches, and
+# takes Yarn 4 from npm's registry too: one host less to allow.
+ENV COREPACK_DEFAULT_TO_LATEST=0 \
+    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    COREPACK_NPM_REGISTRY=https://registry.npmjs.org
+RUN corepack enable && command -v pnpm && command -v yarn
 WORKDIR /workspace
