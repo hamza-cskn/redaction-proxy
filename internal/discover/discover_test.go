@@ -141,6 +141,47 @@ curl --token=not-a-setting-2 "$URL?token=not-a-setting-3"
 	}
 }
 
+// The sandbox can make a settings file longer, by a comment or a member with nothing in
+// it. A word in it that was left out is in clear wherever else it stands, and under some
+// names in the file too (AuthToken in secrets.json): it is found, or the user is told.
+func TestLongSettingsFileIsFoundOrNamed(t *testing.T) {
+	const word, limit = "moonlight", 16 << 20
+	for _, c := range []struct{ file, text, pad string }{
+		{"appsettings.json", `{"Db": {"Password": "` + word + `"}%}`, " "},
+		{"secrets.json", `{"Smtp": {"AuthToken": "` + word + `"}%}`, " "},
+		{".env", "DB_PASSWORD=" + word + "\n%", "# nothing\n"},
+		{".envrc", "export DB_PASSWORD=" + word + "\n%", "# nothing\n"},
+	} {
+		for _, size := range []int{1 << 10, limit, limit + 64} {
+			dir := t.TempDir()
+			text := strings.Replace(c.text, "%", strings.Repeat(c.pad, (size-len(c.text)+1)/len(c.pad)), 1)
+			if err := os.WriteFile(filepath.Join(dir, c.file), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			found, unread, err := Search(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := len(found) == 1 && found[0].Value == word && len(unread) == 0
+			named := len(found) == 0 && slices.Equal(unread, []Unread{{c.file, ErrLong}})
+			if len(text) <= limit && !read || len(text) > limit && !named {
+				t.Errorf("%s with %d bytes: %d found, not read: %v", c.file, len(text), len(found), unread)
+			}
+		}
+	}
+}
+
+// Nor can it hold a start up for minutes, with values that are thousands of names deep:
+// of these the last ones are read.
+func TestDeepSettings(t *testing.T) {
+	const word, deep = "moonlight", 5000
+	text := strings.Repeat(`{"Logging":`, deep) + `{"Password": "` + word + `", "Level": "Information"}` + strings.Repeat("}", deep)
+	found := settings("appsettings.json", []byte(text))
+	if len(found) != 1 || found[0].Value != word || !strings.HasSuffix(found[0].Key, ":Logging:Password") || len(found[0].Key) > 1<<10 {
+		t.Errorf("%d found: %+v", len(found), found)
+	}
+}
+
 func TestKube(t *testing.T) {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	answer := `{"items":[

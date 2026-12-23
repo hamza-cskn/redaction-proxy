@@ -1,7 +1,10 @@
 package launch
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -73,6 +76,51 @@ func TestLeftAfterTheStop(t *testing.T) {
 		r := &Running{stateDir: state}
 		if left := r.Left(before); fmt.Sprint(left.files, left.unknown) != c.want {
 			t.Errorf("%s: %+v", name, left)
+		}
+	}
+}
+
+// A sandbox that runs on without its proxy has written what no list names, until it is
+// stopped: whoever does that breaks them all, and the user is told. One that both sides
+// left in order, from another window too, had its last pass, and its lists count.
+func TestSandboxOutlivesItsProxy(t *testing.T) {
+	_, home := folders(t)
+	ws := filepath.Join(home, "work", "proj")
+	usual, err := StateDir(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const lost = "What the sandbox wrote last may be missing in your project. The next start looks for it."
+	const kept = "2 files aren't written to your project yet: a, mnt/data/b. The next start writes them."
+	for name, c := range map[string]struct{ proxy, sandbox, says string }{
+		"the proxy ended":    {"", "0123456789ab\n", lost},
+		"both are up":        {"ba9876543210\n", "0123456789ab\n", kept},
+		"both are down":      {"", "", kept},
+		"Docker is silent":   {"?", "0123456789ab\n", kept},
+		"it says half of it": {"", "?", kept},
+	} {
+		run := func(_ context.Context, _ io.Reader, _ []string, _ string, args ...string) ([]byte, error) {
+			answer := map[string]string{"proxy": c.proxy, "sandbox": c.sandbox, "-aq": "0123456789ab\n"}[args[len(args)-1]]
+			if answer == "?" {
+				return nil, errors.New("exit status 1")
+			}
+			return []byte(answer), nil
+		}
+		for who, stop := range map[string]func() error{
+			"the console": (&Running{stateDir: usual, dc: docker{run: run, project: "rp-x"}}).Down,
+			"stop": func() error {
+				_, err := Stop(context.Background(), ws, Deps{Run: run})
+				return err
+			},
+		} {
+			write(t, filepath.Join(usual, "left", "list.json"), `{"a":{}}`)
+			write(t, filepath.Join(usual, "left", "mnt", "data", "list.json"), `{"b":{}}`)
+			if err := stop(); err != nil {
+				t.Fatal(err)
+			}
+			if says := Left(usual).Stopped(); says != c.says {
+				t.Errorf("%s, stopped by %s: %q", name, who, says)
+			}
 		}
 	}
 }

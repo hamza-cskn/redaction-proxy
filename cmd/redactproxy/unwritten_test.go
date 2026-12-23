@@ -288,6 +288,33 @@ func TestStoppedWithSomethingUnwritten(t *testing.T) {
 	}
 }
 
+// The proxy alone ends, by a crash or because the machine has no memory left. The console
+// asks three times before it believes that, and Docker may take ten seconds more to stop the
+// sandbox, which writes all that time.
+func TestSandboxThatOutlivedTheProxy(t *testing.T) {
+	ws, _, _ := project(t)
+	state, err := launch.StateDir(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := filepath.Join(state, "left")
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", path+":/usr/bin:/bin")
+	// Up, a pass writes that nothing is left. From the second time it is asked for on
+	// there is no proxy.
+	docker := strings.Replace(workingDocker, `*" ps -q proxy") echo`, `*" ps -q sandbox") echo 0123456789ab ;;
+*" ps -q proxy") mkdir -p `+left+`; [ -e `+left+`/list.json ] && exit; echo {} > `+left+`/list.json; echo`, 1)
+	if err := os.WriteFile(filepath.Join(path, "docker"), []byte("#!/bin/sh\n"+docker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	types(t, "")
+	code, said := atTerminal(t, true, "linux", "launch", "-no-window")
+	const last = "\nStopped. What the sandbox wrote last may be missing in your project. The next start looks for it.\n"
+	if code != 1 || !strings.Contains(said, "Ready.") || !strings.Contains(said, last) {
+		t.Errorf("exit %d\n%s", code, said)
+	}
+}
+
 // "stop" in another window looks for the list of what isn't written where the state
 // usually is. A sandbox with a directory of its own for that (launch -state-dir) has the
 // list there, and the user isn't told of a file that is missing in the project.

@@ -144,6 +144,10 @@ func TestBehaviorPwSyntax(t *testing.T) {
 		r("markdown table", "| user | password |\n|------|----------|\n| app  | "+v+" |").gapped(testkit.Leak),
 		r("csv", "user,password\napp,"+v+"\n").gapped(testkit.Leak),
 
+		// Two names before two values: the first value is hidden, and the password not.
+		r("user / password", "User / Password: administrator / "+v).gapped(testkit.Leak),
+		r("user / password in markup", "Demo Credentials: <span>administrator</span> / <span>"+v+"</span>").gapped(testkit.Leak), // CleanArchitecture, Index.razor
+
 		// Network gear and installers: keyword, space, value.
 		r("cisco username password", "username admin password "+v).gapped(testkit.Leak),
 		r("cisco enable password", "enable password "+v).gapped(testkit.Leak),

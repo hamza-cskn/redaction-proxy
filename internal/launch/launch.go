@@ -548,6 +548,7 @@ var versionRE = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+`)
 // Down stops the sandbox. The projection and the sandbox's home stay.
 func (r *Running) Down() error {
 	defer r.network.close()
+	r.dc.outlived(context.Background(), r.stateDir)
 	if out, err := r.dc.takeDown(context.Background(), "-t", "10"); err != nil {
 		return &Trouble{Cause: "Docker didn't stop the sandbox: " + clean(lastLine(out, err)), Fix: "redactproxy stop"}
 	}
@@ -1307,14 +1308,15 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 	}
 	found = append(found, more...)
 	var values []discover.Finding
+	seen := map[string]bool{}
 	short := 0
 	for _, f := range found {
 		if _, _, err := detect.ValidateDeclared([]string{f.Value}); err != nil {
 			continue
 		} else if utf8.RuneCountInString(f.Value) < 4 {
 			short++
-		} else if !slices.ContainsFunc(values, func(v discover.Finding) bool { return v.Value == f.Value }) {
-			values = append(values, f)
+		} else if !seen[f.Value] {
+			seen[f.Value], values = true, append(values, f)
 		}
 	}
 	if len(values) == 0 {

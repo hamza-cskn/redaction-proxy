@@ -309,6 +309,9 @@ func TestBehaviorEncHarmlessKept(t *testing.T) {
 		{name: "unicode escapes of prose", text: `s = "` + encEach("plain words", `\u%04x`) + `"`},
 		{name: "Kubernetes Secret: short user name", text: "kind: Secret\ndata:\n  username: " + encStd("admin") + "\n", kept: encStd("admin")},
 		{name: "Kubernetes ConfigMap: base64 of prose", text: "kind: ConfigMap\nbinaryData:\n  motd: " + encStd(limProse(90)) + "\n"},
+		// Nothing says that these are no lines of a block, and one so long isn't judged. hexpm, packages.txt
+		{name: "a word on each line", text: strings.Repeat("poison\nphoenix\necto\n", 800)},
+		{name: "a word on each line, over 16 KiB", gap: testkit.FalsePositive, text: strings.Repeat("poison\nphoenix\necto\n", 1200)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

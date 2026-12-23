@@ -31,7 +31,16 @@ type Finding struct {
 	Value  string
 }
 
-const maxFile = 1 << 20
+// maxFile is the longest file that is read, and that the sandbox gets (fsproj's
+// MaxFile): it can make a file longer, by a comment, up to that.
+const maxFile = 16 << 20
+
+// ErrLong is why a longer one is left out.
+var ErrLong = fmt.Errorf("longer than %d MiB", maxFile>>20)
+
+// maxPath is how much is read of the names that lead to a value in JSON: the end. All
+// of them are read again for each value, and the sandbox can nest them thousands deep.
+const maxPath = 1 << 10
 
 // skipped are directories that hold dependencies and build output, not
 // configuration.
@@ -75,7 +84,10 @@ func Search(root string) (found []Finding, unread []Unread, err error) {
 		if read == nil || !d.Type().IsRegular() {
 			return nil
 		}
-		if fi, err := d.Info(); err != nil || fi.Size() > maxFile {
+		if fi, err := d.Info(); err != nil {
+			return nil
+		} else if fi.Size() > maxFile {
+			unread = append(unread, Unread{rel, ErrLong})
 			return nil
 		}
 		b, err := os.ReadFile(path)
@@ -201,6 +213,7 @@ func settings(src string, b []byte) []Finding {
 	var out []Finding
 	var walk func(path string, v any)
 	walk = func(path string, v any) {
+		path = path[max(0, len(path)-maxPath):]
 		switch v := v.(type) {
 		case map[string]any:
 			for k, c := range v {

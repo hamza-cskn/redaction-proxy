@@ -23,6 +23,9 @@ func Stop(ctx context.Context, workspace string, d Deps) (bool, error) {
 		return false, nil
 	}
 	if err == nil {
+		if state, err := StateDir(workspace); err == nil {
+			dc.outlived(ctx, state)
+		}
 		out, err = dc.takeDown(ctx, "-t", "10")
 	}
 	if err != nil {

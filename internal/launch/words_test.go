@@ -18,9 +18,10 @@ import (
 // matched as a whole token, one of three is left out, and a word of the
 // list is not declared, though the file's own scrub still hides it where
 // it is a value. What the user declared by hand is matched whatever it is.
+// One that is there twice counts once.
 func TestDiscoveredShortValuesAndWords(t *testing.T) {
 	ws, state, dir := filepath.Join(t.TempDir(), "proj"), t.TempDir(), t.TempDir()
-	write(t, ws+"/.env", "A_PASSWORD=Wq8zLm\nB_PASSWORD=k7Qz\nC_PASSWORD=zq7wk\nD_PASSWORD=x9Z\nE_PASSWORD=admin\nF_URL=postgres://app:secret@db.example.com/x\n")
+	write(t, ws+"/.env", "A_PASSWORD=Wq8zLm\nB_PASSWORD=k7Qz\nC_PASSWORD=zq7wk\nD_PASSWORD=x9Z\nE_PASSWORD=admin\nF_URL=postgres://app:secret@db.example.com/x\nG_PASSWORD=Wq8zLm\n")
 	write(t, dir+"/declared.json", `["guest","Yb3n"]`)
 	cfg := Config{Workspace: ws, StateDir: state, DeclaredFile: dir + "/declared.json"}
 	found, err := cfg.discover(context.Background(), Deps{Log: io.Discard})

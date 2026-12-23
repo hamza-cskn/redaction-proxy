@@ -68,6 +68,18 @@ func (r *Running) Left(before Unwritten) Unwritten {
 	return now
 }
 
+// outlived is for a sandbox that runs on without its proxy, which ended by itself: a
+// crash, or no memory left. What it writes until it is down no pass takes over, and the
+// list of the last one doesn't name it. Who stops both in order stops the proxy last.
+func (d docker) outlived(ctx context.Context, stateDir string) {
+	if proxy, err := d.compose(ctx, nil, "ps", "-q", "proxy"); err != nil || proxy != "" {
+		return
+	}
+	if sandbox, err := d.compose(ctx, nil, "ps", "-q", "sandbox"); err == nil && sandbox != "" {
+		fsproj.DoubtIn(stateDir)
+	}
+}
+
 // Any reports whether there is anything, as far as one knows.
 func (u Unwritten) Any() bool { return len(u.files) > 0 || u.unknown }
 

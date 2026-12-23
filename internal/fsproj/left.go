@@ -23,8 +23,9 @@ import (
 // what the user's files were then. The launch leaves them where they are, and its
 // first pass takes them, as it takes any change of the sandbox's. A file that the
 // user changed or deleted since then is the user's: the sandbox's is set aside.
-// If nobody could write that down, or the last pass didn't get through, any file
-// may be such a one: each that isn't what the user's is now is set aside.
+// If nobody could write that down, the last pass didn't get through, or the proxy
+// ended before the sandbox did (DoubtIn), any file may be such a one: each that isn't
+// what the user's is now is set aside.
 
 // leftover is what the list says of a file in the projection.
 type leftover struct {
@@ -144,14 +145,30 @@ func (p *Projector) noteLeft(err error) {
 	p.left, p.leftErr = left, err
 }
 
-// doubt breaks the list until a pass gets through, in place: the next launch
-// reads a broken one as one that is lost.
+// doubt breaks the list until a pass gets through.
 func (p *Projector) doubt(why error) {
-	if f, err := os.OpenFile(p.leftFile(), os.O_WRONLY, 0); err == nil {
+	breakList(p.leftFile())
+	p.leftErr = why
+}
+
+// breakList does it in place: the next launch reads a broken list as one that is
+// lost.
+func breakList(at string) {
+	if f, err := os.OpenFile(at, os.O_WRONLY, 0); err == nil {
 		f.WriteAt([]byte("?"), 0)
 		f.Close()
 	}
-	p.leftErr = why
+}
+
+// DoubtIn breaks the lists in a state directory whose proxy ended by itself: the
+// sandbox wrote on after the last pass, and nobody knows what.
+func DoubtIn(state string) {
+	filepath.WalkDir(filepath.Join(state, leftDir), func(at string, d fs.DirEntry, err error) error {
+		if err == nil && d.Name() == leftList {
+			breakList(at)
+		}
+		return nil
+	})
 }
 
 // writeLeft writes the list over the one that is there. A disk that never writes

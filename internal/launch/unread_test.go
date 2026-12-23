@@ -13,15 +13,17 @@ import (
 )
 
 // A file that only the search before the start fails on goes into the sandbox, so the
-// user is told. What can't be opened doesn't, and git may ignore it.
+// user is told. What can't be opened doesn't, and git may ignore it. One that is too long
+// doesn't either, but nobody would know why its values are in clear elsewhere.
 func TestUnreadBeforeTheStart(t *testing.T) {
 	failed := func() (err error) {
 		defer detect.Caught(&err)
 		panic("in a reader")
 	}()
 	var log strings.Builder
-	Deps{Log: &log}.unread("/mnt/data", []discover.Unread{{Path: "a/.env", Err: failed}, {Path: "db", Err: fs.ErrPermission}})
-	want := `^warning: /mnt/data/a/\.env can't be searched before the start \(a reader failed at launch/unread_test\.go:[0-9]+: a string\): what is secret in it may show in other files\.` + "\n$"
+	Deps{Log: &log}.unread("/mnt/data", []discover.Unread{{Path: "a/.env", Err: failed}, {Path: "db", Err: fs.ErrPermission}, {Path: "b/.env", Err: discover.ErrLong}})
+	want := `^warning: /mnt/data/a/\.env can't be searched before the start \(a reader failed at launch/unread_test\.go:[0-9]+: a string\): what is secret in it may show in other files\.` +
+		"\n" + `warning: /mnt/data/b/\.env can't be searched before the start \(longer than 16 MiB\): what is secret in it may show in other files\.` + "\n$"
 	if !regexp.MustCompile(want).MatchString(log.String()) {
 		t.Errorf("%q, want %s", log.String(), want)
 	}

@@ -127,11 +127,11 @@ func (d Deps) search(dir, target string) ([]discover.Finding, error) {
 // unread tells the user what was not searched in the directory that the sandbox knows
 // as target. What can't be opened isn't in the sandbox either, and the proxy says so.
 // A file that a reader fails on is: its secrets are hidden where the proxy's rules find
-// them.
+// them. One that is too long isn't, but what is secret in it may be in other files too.
 func (d Deps) unread(target string, unread []discover.Unread) {
 	for _, u := range unread {
-		if f := (*detect.Failed)(nil); errors.As(u.Err, &f) {
-			fmt.Fprintf(d.Log, "warning: %s can't be searched before the start (%v): what is secret in it may show in other files.\n", path.Join(target, u.Path), f)
+		if f := (*detect.Failed)(nil); errors.As(u.Err, &f) || errors.Is(u.Err, discover.ErrLong) {
+			fmt.Fprintf(d.Log, "warning: %s can't be searched before the start (%v): what is secret in it may show in other files.\n", path.Join(target, u.Path), u.Err)
 		}
 	}
 }

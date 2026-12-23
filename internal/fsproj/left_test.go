@@ -437,8 +437,8 @@ func TestNewFileThatFailsEarly(t *testing.T) {
 	}
 }
 
-// The machine goes off, or somebody kills the proxy: there is no last pass. What the
-// sandbox wrote since the one before, some tenths of a second, nobody has written
+// The machine goes off: there is no last pass, and no launcher that could know. What
+// the sandbox wrote since the one before, some tenths of a second, nobody has written
 // down, and the next launch puts the user's files in its place without a word.
 func TestKilledBeforeTheNextPass(t *testing.T) {
 	r := newRig(t, false, map[string]string{"a": "one\n"})
@@ -451,6 +451,26 @@ func TestKilledBeforeTheNextPass(t *testing.T) {
 	}
 	aside := r.kept("conflicts")
 	testkit.Check(t, testkit.Wrong, same(aside, map[string]string{"a": "one\ntwo\nthree\n", "new": "just now\n"}), "set aside: %q", aside)
+}
+
+// The proxy alone ends, and the sandbox writes on for some seconds until the launcher
+// has stopped it. That breaks the lists, so the next launch looks for what it was.
+func TestProxyEndedBeforeTheSandbox(t *testing.T) {
+	r := newRig(t, false, map[string]string{"a": "one\n", "b": "same\n"})
+	r.sandboxWrite("a", "one\ntwo\n")
+	r.put("a", "one\ntwo\nthree\n")
+	r.put("new", "just now\n")
+	DoubtIn(r.cfg.State)
+	r.relaunch(nil)
+	if a, b := r.readReal("a"), r.readReal("b"); a != "one\ntwo\n" || b != "same\n" {
+		t.Errorf("the user has %q and %q", a, b)
+	}
+	if aside := r.kept("conflicts"); !same(aside, map[string]string{"a": "one\ntwo\nthree\n", "new": "just now\n"}) {
+		t.Errorf("set aside: %q", aside)
+	}
+	if ev := r.events(alarm.Notice); len(ev) == 0 || ev[len(ev)-1].Kind != otherNow {
+		t.Errorf("the user is told %+v", ev)
+	}
 }
 
 // What the session before left is the sandbox's, though it gets into the project

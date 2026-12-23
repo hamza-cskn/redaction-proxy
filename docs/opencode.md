@@ -686,7 +686,8 @@ direnv's `.envrc`, `appsettings*.json` and `secrets.json` (passwords in connecti
 too) and, with `-kube-context`, that context's Secrets through `kubectl`.
 It prints source, key and length, never the value, and warns about file
 names that hold an e-mail address, an IP address or a long number: the
-agent sees names as they are. What it can't read or search, it names.
+agent sees names as they are. What it can't read or search, a file over 16 MiB
+too, it names.
 
 - **`-out`** writes the values as a declared-secrets file, the JSON array
   the proxy's `-declared-file` reads, mode 0600; an existing file is never
@@ -869,10 +870,11 @@ completes the subcommands, their flags and the proxy's own flags.
     next launch tries again as well ("Stopping, and starting over").
   - **A session's last pass comes after the sandbox has stopped**, and takes
     what it wrote just before that. If it can't get through (git can't read the
-    index, Docker kills the proxy after ten seconds), the next launch sets aside
-    in `state/conflicts` whatever differs from your project. If there is no last
-    pass, because the machine goes off, the last second or so of the sandbox's
-    work can be gone.
+    index, Docker kills the proxy after ten seconds), or the proxy ended by
+    itself (a crash, no memory left) and the sandbox wrote on until the launcher
+    had it stopped, the next launch sets aside in `state/conflicts` whatever
+    differs from your project. If there is no last pass, because the machine goes
+    off, the last second or so of the sandbox's work can be gone.
   - **Git:** the sandbox has no `.git`. Its git commands run in the proxy
     on the real repository, their output redacted, the projection in step
     before and after ([git.md](git.md)). Its remotes are the ones of the
@@ -1403,10 +1405,10 @@ has its cases in the tests of `internal/detect`, marked as a known leak
 So the marks are the whole list, and this is what they say:
 
 - **Nothing says what it is**, or a sentence does: `use … to get in`, `the
-  password is …`, `log in with app / …`, `password -> …`, `Password (prod): …`,
-  `(password: …)`, ``set `X` to `…` ``, `Bearer …` without a header,
-  `Authorization: …` without a scheme, the arguments of a function of your own
-  (`login("app", "…")`).
+  password is …`, `log in with app / …`, `User / Password: app / …`,
+  `password -> …`, `Password (prod): …`, `(password: …)`, ``set `X` to `…` ``,
+  `Bearer …` without a header, `Authorization: …` without a scheme, the
+  arguments of a function of your own (`login("app", "…")`).
 - **Its name isn't known for one:** `pw`, `pswd`, `passcode`, `bearer`,
   `…_creds`, `JSESSIONID`; `key`, `aes_key` and `hmac_key` before anything but
   32 or 64 bytes in base64; a name with more behind the word (`password1`,
@@ -1635,6 +1637,12 @@ and two fake services; the unit tests cover the same rules in isolation.
   vendor. "What no rule finds" lists the forms that we know of. A value that
   you declare (`-declared-file`, see "Finding secrets beforehand") is hidden
   wherever it stands.
+- **A list with one word on each line**, over 16 KiB, can't be told from base64
+  in lines, and shows as a cut.
+- **The proxy's memory has no limit.** For each byte of text in your project, and
+  in what the sandbox writes there, it holds 4.4 (2 in a binary file), and takes up
+  to 9 from the system (measured with 96 MB). 1 GB in files under 16 MiB would be 4
+  to 9 GB, on top of what the sandbox may use (`-sandbox-memory`).
 - **Credential brokers:** SSH keys, TLS client certificates from mounted
   files, AWS Signature Version 4 (header, presigned URL, EKS token),
   RS256 assertion JWTs of a mounted service account, and OAuth refresh and
