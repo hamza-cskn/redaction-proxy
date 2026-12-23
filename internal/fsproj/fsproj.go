@@ -91,7 +91,7 @@ type Projector struct {
 	waiting map[string]*entry
 	// coverOwner is what covers begin with, and whose they are: of all values
 	// in the store at its version coversAt (covers).
-	coverOwner map[string]store.Entry
+	coverOwner map[string][]store.Entry
 	coversAt   uint64
 	// What the covers that stand after some bytes begin with, and what those
 	// before some end with (piece).
@@ -189,7 +189,7 @@ func New(cfg Config) (*Projector, error) {
 	}
 	return &Projector{cfg: cfg, real: real, proj: proj, byReal: map[string]*entry{}, byProj: map[string]*entry{},
 		local: map[string]bool{}, held: map[string]bool{}, deleted: map[string]map[string]string{},
-		quiet: racyWindow, due: make(chan struct{}, 1), waiting: map[string]*entry{}, coverOwner: map[string]store.Entry{},
+		quiet: racyWindow, due: make(chan struct{}, 1), waiting: map[string]*entry{}, coverOwner: map[string][]store.Entry{},
 		coversAfter: map[uint64]map[string]bool{}, coversBefore: map[uint64]map[string]bool{}, Withheld: map[string]string{}}, nil
 }
 

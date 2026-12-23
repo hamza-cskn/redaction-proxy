@@ -33,7 +33,7 @@ Senaryo numaraları `docs/use-cases.md` içindeki numaralar.
 
 Dosyanın başındaki "hiçbiri uygulanmadı" bu başlık için geçerli değil: bunlar 2026-12-22'deki düzeltmelerle koda girdi, kullanıcı hiçbirini onaylamadı.
 Her satırda kodun şimdi ne yaptığı, nedeni, varsa bedeli ve geri alan commit var. Hash değiştiyse commit adıyla bulunur (`git log --grep '^net:'`).
-`swallowed`, `binary` (iki commit, önce yenisi), `ca`, `jar`, `limit` ve `reg` `git revert` ile çakışmadan geri alınıyor, `email-push` yalnızca bir test dosyasında çakışıyor; ötekilerin üzerine sonraki commit'ler kurulu, onlarda elle birleştirmek gerekir.
+`swallowed`, `binary` (üç commit, önce yenisi), `ca`, `jar`, `limit` ve `reg` `git revert` ile çakışmadan geri alınıyor, `email-push` yalnızca bir test dosyasında çakışıyor; ötekilerin üzerine sonraki commit'ler kurulu, onlarda elle birleştirmek gerekir.
 Onaylanan satır yukarıdaki listeye geçer, geri alınanınki silinir.
 
 - **`email`, e-posta adresinin stand-in'i:** marker yerine `e<12 hex>@redacted.example.com`; kullanıcının dosyasında gerçek adrese dönüyor, kişisel veri kuralı aynı (hiçbir isteğe gerçek adres konmuyor), stand-in'i tutan commit push edilmiyor. Secret dosyasındaki (`.env`) adres, `noreply@` ve `example.com` dahil, eskisi gibi token; yalnızca biçimi adres. Neden: `@`'siz marker'ı Composer, setuptools, Django, Laravel ve Rails adres saymıyordu. Onaylanırsa D2'nin listesine girer. Geri alan: `677c7b9`.

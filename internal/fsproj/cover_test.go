@@ -18,6 +18,8 @@ import (
 	"unicode/utf16"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -716,6 +718,55 @@ func TestBrokenBinariesAreRead(t *testing.T) {
 	}
 	if shown == 0 || !slices.ContainsFunc(sortedKeys(r.p.Withheld), func(f string) bool { return strings.HasSuffix(f, ".mo") }) {
 		t.Errorf("%d shown, %d withheld", shown, len(r.p.Withheld))
+	}
+}
+
+// Two values can have covers that begin alike, and the shortest ones the same.
+// Each gets its own value back, or the file stays where it is: never another's.
+func TestCoversThatBeginAlike(t *testing.T) {
+	const begins = len(coverLead) + coverOwn
+	seen := map[string]string{}
+	var one, two string
+	for i := 0; two == ""; i++ {
+		id := fmt.Sprintf("%032x", i)
+		c := coverOf(id, begins)
+		if one = seen[c]; one != "" {
+			two = id
+		}
+		seen[c] = id
+	}
+	entry := func(id string, n int) store.Entry {
+		return store.Entry{ID: id, Type: marker.Email, Value: strings.Repeat(id[len(id)-1:], n)}
+	}
+	for name, c := range map[string]struct {
+		a, b store.Entry
+		same bool
+	}{
+		"longer than what is alike": {entry(one, begins+6), entry(two, begins+6), false},
+		"one is no longer":          {entry(one, begins), entry(two, begins+6), false},
+		"the other is no longer":    {entry(one, begins+6), entry(two, begins), false},
+		"neither":                   {entry(one, begins), entry(two, begins), true},
+	} {
+		r := newRig(t, false, nil)
+		for range 2 { // each pass covers it anew
+			if got := r.p.coverFor(c.a); got != coverOf(c.a.ID, len(c.a.Value)) && !c.same {
+				t.Errorf("%s: the first is covered by %q", name, got)
+			}
+			if got := r.p.coverFor(c.b); (got == "") != c.same {
+				t.Errorf("%s: the second is covered by %q", name, got)
+			}
+		}
+		a, b := coverOf(c.a.ID, len(c.a.Value)), coverOf(c.b.ID, len(c.b.Value))
+		found, whole := r.p.covers("x " + a + " " + b + " y")
+		if c.same {
+			if whole || len(found) > 0 {
+				t.Errorf("%s: %v taken for %+v", name, whole, found)
+			}
+			continue
+		}
+		if !whole || len(found) != 2 || found[0].ent.ID != c.a.ID || found[1].ent.ID != c.b.ID {
+			t.Errorf("%s: whole %v, %+v", name, whole, found)
+		}
 	}
 }
 

@@ -144,13 +144,42 @@ func (p *Projector) cover(b []byte) ([]byte, []store.Entry) {
 
 // coverFor returns the cover of ent's value, and remembers whose it is for as
 // long as the sandbox may have it: the user can say meanwhile that the value is
-// no secret, and the store forgets it (Exempt).
+// no secret, and the store forgets it (Exempt). It is "" if another value has
+// the same one.
 func (p *Projector) coverFor(ent store.Entry) string {
 	c := coverOf(ent.ID, len(ent.Value))
-	if c != "" {
-		p.coverOwner[c[:len(coverLead)+coverOwn]] = ent
+	if c == "" {
+		return ""
+	}
+	begins := c[:len(coverLead)+coverOwn]
+	known := false
+	for _, o := range p.coverOwner[begins] {
+		if o.ID == ent.ID {
+			known = true
+		} else if coverOf(o.ID, len(o.Value)) == c {
+			c = ""
+		}
+	}
+	if !known {
+		p.coverOwner[begins] = append(p.coverOwner[begins], ent)
 	}
 	return c
+}
+
+// ownerOf returns whose cover s begins with. all are those whose covers begin
+// with the same letters: of ten thousand addresses two do so in one of twenty
+// stores. ok is false if it is nobody's, or of two.
+func ownerOf(all []store.Entry, s string) (ent store.Entry, ok bool) {
+	for _, o := range all {
+		switch c := coverOf(o.ID, len(o.Value)); {
+		case !strings.HasPrefix(s, c) || len(c) < len(ent.Value):
+		case len(c) == len(ent.Value):
+			ok = false
+		default:
+			ent, ok = o, true
+		}
+	}
+	return ent, ok
 }
 
 // covered is a cover in a text: where it begins, and whose it is.
@@ -188,14 +217,15 @@ func (p *Projector) covers(s string) (found []covered, whole bool) {
 	}
 	whole = true
 	for _, i := range at {
-		ent, ok := p.coverOwner[s[i:i+n]]
-		switch {
-		case !ok: // another word
-		case strings.HasPrefix(s[i:], coverOf(ent.ID, len(ent.Value))):
-			found = append(found, covered{i, ent})
-		default:
-			whole = false
+		all := p.coverOwner[s[i:i+n]]
+		if len(all) == 0 {
+			continue // another word
 		}
+		ent, ok := ownerOf(all, s[i:])
+		if ok {
+			found = append(found, covered{i, ent})
+		}
+		whole = whole && ok
 	}
 	return found, whole
 }
