@@ -34,12 +34,14 @@ type facts struct {
 	bindings []store.Binding
 	waiting  int
 	touched  bool // a sandbox may have changed the files
+	named    bool // and wrote the host
 }
 
 func (f facts) Facts(id string) (store.Entry, bool) { return f.e, id != "" }
 func (f facts) Bindings(string) []store.Binding     { return f.bindings }
 func (f facts) Pending() []store.Approval           { return make([]store.Approval, max(1, f.waiting)) }
 func (f facts) BySandbox(store.Changed) bool        { return f.touched }
+func (f facts) NamedBySandbox(string) bool          { return f.named }
 
 // The question for the case of a beginner's trial, word for word: what is
 // asked, about which secret, whether that place is known to be right, what is
@@ -92,6 +94,12 @@ func TestQuestionWords(t *testing.T) {
 			host: "smtp.mail.example", ask: "send your secret SMTP_PASSWORD (in .env) to smtp.mail.example", known: "It is not known to belong there, but the same file names that place."},
 		"the sandbox may have named it there": {st: facts{e: file(".env", "SMTP_PASSWORD", pw, marker.Password), touched: true}, env: "SMTP_HOST=smtp.mail.example\n",
 			host: "smtp.mail.example", ask: "send your secret SMTP_PASSWORD (in .env) to smtp.mail.example", known: notKnown},
+		// The user put the password into a line that the agent had left for it: the last
+		// change of the file is the user's.
+		"the agent wrote the address": {st: facts{e: file(".env", "DATABASE_URL (password)", pw, marker.Password), named: true}, env: "DATABASE_URL=postgres://app:" + pw + "@db.other.example/shop\n",
+			host: "db.other.example", ask: "send the password in your DATABASE_URL (in .env) to db.other.example", known: "It is not known to belong there: the agent wrote that address into your project."},
+		"the agent wrote the address of its home too": {st: facts{e: file(".env", "DATABASE_URL (password)", pw, marker.Password), named: true, bindings: []store.Binding{{Host: "db.internal", Position: "auth"}}},
+			host: "db.internal", ask: "send the password in your DATABASE_URL (in .env) to db.internal", known: "It is known to belong there."},
 		"the file names a longer host": {st: facts{e: file(".env", "SMTP_PASSWORD", pw, marker.Password)}, env: "SMTP_HOST=smtp.mail.example.com\nB=x-smtp.mail.example\n",
 			host: "smtp.mail.example", ask: "send your secret SMTP_PASSWORD (in .env) to smtp.mail.example", known: notKnown},
 		"to its provider": {st: facts{e: file(".env", "PAY", stripe, marker.APIKey)},

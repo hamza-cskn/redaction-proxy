@@ -109,14 +109,19 @@ func inferBindings(real, text string) []binding {
 	}
 	if base == "config.json" && strings.Contains(text, `"auths"`) {
 		for _, m := range dockerRE.FindAllStringSubmatch(text, -1) {
-			h := m[1]
-			if u, err := url.Parse(h); err == nil && u.Host != "" {
-				h = u.Host
-			}
-			out = append(out, binding{value: m[2], host: strings.ToLower(h)})
+			out = append(out, binding{value: m[2], host: dockerHost(m[1])})
 		}
 	}
 	return out
+}
+
+// dockerHost is the host of a registry as docker's config.json names it: with its port, and
+// often as a URL.
+func dockerHost(name string) string {
+	if u, err := url.Parse(name); err == nil && u.Host != "" {
+		name = u.Host
+	}
+	return strings.ToLower(name)
 }
 
 // connBindings binds the password of a semicolon connection string to the
@@ -141,28 +146,37 @@ func connBindings(text string) []binding {
 		}
 		end = m[5]
 		v := text[m[4]:m[5]]
-		switch {
-		case strings.HasPrefix(v, `\"`):
-			v = strings.ReplaceAll(v[2:len(v)-2], `\"\"`, `"`)
-		case strings.HasPrefix(v, `"`):
-			v = strings.ReplaceAll(v[1:len(v)-1], `""`, `"`)
-		case strings.HasPrefix(v, `'`):
-			v = strings.ReplaceAll(v[1:len(v)-1], `''`, `'`)
-		}
 		if k := text[m[2]:m[3]]; strings.EqualFold(k, "password") || strings.EqualFold(k, "pwd") {
-			passwords = append(passwords, v)
+			passwords = append(passwords, connText(v))
 			continue
 		}
-		// SQL Server's form: tcp:host,port. Any other comma is a list of
-		// hosts.
-		h, port, _ := strings.Cut(strings.TrimPrefix(strings.ToLower(v), "tcp:"), ",")
-		if !connHostRE.MatchString(h) || strings.Trim(port, "0123456789") != "" {
-			h = ""
-		}
-		hosts = append(hosts, strings.Trim(h, "[]"))
+		hosts = append(hosts, connHost(v))
 	}
 	flush()
 	return out
+}
+
+// connText is what a value of a connection string says, without its quotes.
+func connText(v string) string {
+	switch {
+	case strings.HasPrefix(v, `\"`):
+		return strings.ReplaceAll(v[2:len(v)-2], `\"\"`, `"`)
+	case strings.HasPrefix(v, `"`):
+		return strings.ReplaceAll(v[1:len(v)-1], `""`, `"`)
+	case strings.HasPrefix(v, `'`):
+		return strings.ReplaceAll(v[1:len(v)-1], `''`, `'`)
+	}
+	return v
+}
+
+// connHost is the one host that a connection string's Host or Server names, or "".
+func connHost(v string) string {
+	// SQL Server's form: tcp:host,port. Any other comma is a list of hosts.
+	h, port, _ := strings.Cut(strings.TrimPrefix(strings.ToLower(connText(v)), "tcp:"), ",")
+	if !connHostRE.MatchString(h) || strings.Trim(port, "0123456789") != "" {
+		return ""
+	}
+	return strings.Trim(h, "[]")
 }
 
 // KubeServers returns the hosts of a kubeconfig's clusters' servers, in
@@ -331,9 +345,10 @@ func kubeField(block, key string) string {
 // write, before the file is redacted: it leaves out every value the sandbox
 // may hold the marker of, alone or as a part of another. With the marker the
 // sandbox could have put the value next to any host, so that is the user's
-// to approve. A value that it never had can stand beside a host that it wrote
-// before the user came with the value: on lines of their own that counts no
-// more (store.UsersHost).
+// to approve. A value that it never had can stand with a host that it wrote
+// before the user came with the value: such a host doesn't count. After a
+// sandbox of an earlier version nobody knows which these are. Then one counts
+// only where it did for that version too, in one string with the password.
 func (p *Projector) newBindings(real, text string) []binding {
 	if len(inferBindings(real, text)) == 0 {
 		return nil
@@ -349,8 +364,19 @@ func (p *Projector) newBindings(real, text string) []binding {
 		last = h.End
 	}
 	b.WriteString(text[last:])
-	return slices.DeleteFunc(inferBindings(real, b.String()), func(x binding) bool {
-		return p.cfg.Store.Settled(x.value) || x.login && !p.cfg.Store.UsersHost(x.host)
+	text = b.String()
+	told := map[string]bool{} // no host counts that stringHosts wouldn't say a sandbox wrote
+	for _, h := range stringHosts(text) {
+		told[h] = true
+	}
+	return slices.DeleteFunc(inferBindings(real, text), func(x binding) bool {
+		switch {
+		case p.cfg.Store.Settled(x.value):
+			return true
+		case x.login:
+			return !p.cfg.Store.UsersHost(x.host)
+		}
+		return !told[x.host] || p.cfg.Store.NamedBySandbox(x.host)
 	})
 }
 
@@ -360,17 +386,23 @@ func (p *Projector) newBindings(real, text string) []binding {
 // moved can stand beside another password now. It reports whether one is new, for the
 // store's file to have it before the workspace does.
 func (p *Projector) hostsBySandbox(was, is string) bool {
-	a, b := detect.LoginHosts(was), detect.LoginHosts(is)
+	var hosts []string
+	for _, h := range between(detect.LoginHosts(was), detect.LoginHosts(is)) {
+		_, h, _ = strings.Cut(h, "=")
+		hosts = append(hosts, h)
+	}
+	return p.cfg.Store.SandboxNamed(append(hosts, between(stringHosts(was), stringHosts(is))...))
+}
+
+// between returns what b has from the first that isn't in a to the last.
+func between(a, b []string) []string {
 	for len(a) > 0 && len(b) > 0 && a[0] == b[0] {
 		a, b = a[1:], b[1:]
 	}
 	for len(a) > 0 && len(b) > 0 && a[len(a)-1] == b[len(b)-1] {
 		a, b = a[:len(a)-1], b[:len(b)-1]
 	}
-	for i, h := range b {
-		_, b[i], _ = strings.Cut(h, "=")
-	}
-	return p.cfg.Store.SandboxNamed(b)
+	return b
 }
 
 // BindCredentials binds the credentials in a credential file (name is its

@@ -38,7 +38,7 @@ func TestHostsThatASandboxNamed(t *testing.T) {
 	s = open(path)
 	s.Settle()
 	for h, users := range map[string]bool{"a.example": true, "b.example": false, "c.example": false} {
-		if s.UsersHost(h) != users {
+		if s.UsersHost(h) != users || s.NamedBySandbox(h) == users {
 			t.Errorf("in the next run %s is the user's: %v", h, !users)
 		}
 	}
@@ -47,13 +47,13 @@ func TestHostsThatASandboxNamed(t *testing.T) {
 		many = append(many, fmt.Sprintf("h%d.example", i))
 	}
 	s.SandboxNamed(many)
-	if s.UsersHost("a.example") || s.SandboxNamed([]string{"z.example"}) {
+	if s.UsersHost("a.example") || !s.NamedBySandbox("a.example") || s.SandboxNamed([]string{"z.example"}) {
 		t.Error("more addresses than are kept, and one counts")
 	}
 	if err := s.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	if s = open(path); s.UsersHost("a.example") || !s.HostsInDoubt() {
+	if s = open(path); s.UsersHost("a.example") || !s.NamedBySandbox("a.example") || !s.HostsInDoubt() {
 		t.Error("and in the next run")
 	}
 
@@ -68,6 +68,9 @@ func TestHostsThatASandboxNamed(t *testing.T) {
 	s.Settle()
 	if s.UsersHost("a.example") || !s.HostsInDoubt() {
 		t.Error("an earlier version's sandbox may have written it")
+	}
+	if s.NamedBySandbox("a.example") || !s.SandboxNamed([]string{"b.example"}) || !s.NamedBySandbox("b.example") {
+		t.Error("what one writes from now on is known all the same")
 	}
 	next := open(filepath.Join(t.TempDir(), "store.bin")) // after a reset
 	next.Carry(s)

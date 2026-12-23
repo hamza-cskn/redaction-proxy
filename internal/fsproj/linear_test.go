@@ -82,7 +82,7 @@ func TestLinear(t *testing.T) {
 		"kubeconfig": func(s string) { inferBindings("kube.yml", s); KubeServers(s); eksClusters(s) },
 		"AWS":        func(s string) { awsKeys(s) },
 		"logins":     func(s string) { detect.Logins("a.env", s); detect.Logins("a.yml", s); detect.Logins("a.js", s) },
-		"hosts":      func(s string) { detect.LoginHosts(s) },
+		"hosts":      func(s string) { detect.LoginHosts(s); stringHosts(s) },
 	}
 	for read, f := range reads {
 		for name := range texts {

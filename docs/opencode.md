@@ -604,10 +604,16 @@ The server goes in `allow` with its port, and in `uninspected`:
     `FTP_`).
   - *An address that the sandbox wrote doesn't count,* wherever it wrote it
     and however much later you put a password beside it: the proxy keeps
-    those addresses. Neither does one that git brought for the sandbox.
+    those addresses. Neither does one that git brought for the sandbox. That
+    is so for a password in one string with its host too, and for a token in
+    an `.npmrc`, a `.netrc`, docker's config or a kubeconfig in the project:
+    where the agent wrote `postgres://app:changeme@db/app` and you put the
+    password in, the first login asks. Only a plain web address isn't kept
+    (`https://host/`, with no `user@`): lockfiles have thousands of them.
   - *A project that you have used with a version before this one* goes on
     asking: its passwords have been in the sandbox, and nobody knows which
-    addresses the sandbox wrote.
+    addresses the sandbox wrote. In one string a new password still goes to
+    its host, unless the sandbox writes that host from now on.
   - *The price:* if the address in your file is wrong, the password goes
     there unasked.
 - **TLS toward the sandbox** is the proxy's, with its CA, as for HTTPS:
@@ -1005,7 +1011,8 @@ completes the subcommands, their flags and the proxy's own flags.
     (see "Password and host side by side" under Postgres); anything else waits
     for your approval on the console. In the workspace, which the sandbox
     can write, only a value the sandbox was never given is bound: at the
-    first launch, or when you add a new one. A known value next to another
+    first launch, or when you add a new one, and never to a host that the
+    sandbox wrote. A known value next to another
     host binds nothing, whoever wrote the line; a file you mount always
     binds.
   - **Values in clear:** a known value in clear in a request goes as its

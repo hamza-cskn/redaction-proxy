@@ -9,20 +9,27 @@ const Login = "login"
 
 // Beside a password only an address counts that the user wrote. A sandbox can write one
 // too, where the user puts the password later. So the store keeps every address that a
-// sandbox wrote at such a place, for good, and from the first sandbox on: what those of an
-// earlier version of this program wrote nobody knows, and then none counts.
+// sandbox wrote at such a place, for good, and from the first sandbox on. What those of an
+// earlier version of this program wrote nobody knows.
 
 // maxHosts is how many of them are kept. A sandbox that writes more has no address counted
-// from then on.
-const maxHosts = 10000
+// from then on: tooMany stands for all of them.
+const (
+	maxHosts = 10000
+	tooMany  = "*"
+)
 
 // SandboxNamed tells the store of hosts that a sandbox wrote into a file of the workspace,
-// or may have, where a login's address stands. It reports whether one is new.
+// or may have, where the address of a password's server stands. It reports whether one is
+// new.
 func (s *Store) SandboxNamed(hosts []string) (isNew bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.ran.IsZero() {
+		return false
+	}
 	for _, h := range hosts {
-		if s.named[h] || !s.watched {
+		if s.named[h] || s.named[tooMany] {
 			continue
 		}
 		if s.named == nil {
@@ -30,7 +37,7 @@ func (s *Store) SandboxNamed(hosts []string) (isNew bool) {
 		}
 		s.named[h] = true
 		if len(s.named) > maxHosts {
-			s.named, s.watched = nil, false
+			s.named = map[string]bool{tooMany: true}
 		}
 		isNew, s.dirty = true, true
 	}
@@ -38,11 +45,19 @@ func (s *Store) SandboxNamed(hosts []string) (isNew bool) {
 }
 
 // UsersHost reports whether host is the user's own word where a file of the workspace names
-// it: no sandbox has written it there.
+// it: no sandbox has written it there. After one of an earlier version none is.
 func (s *Store) UsersHost(host string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.ran.IsZero() || s.watched && !s.named[host]
+	return s.ran.IsZero() || s.watched && !s.named[host] && !s.named[tooMany]
+}
+
+// NamedBySandbox reports whether a sandbox is known to have written host there. For those of
+// an earlier version it isn't.
+func (s *Store) NamedBySandbox(host string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.named[host] || s.named[tooMany]
 }
 
 // HostsInDoubt reports whether a host in the workspace can be a sandbox's. Only this store

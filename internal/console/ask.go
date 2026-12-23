@@ -29,6 +29,7 @@ type Facts interface {
 	Bindings(id string) []store.Binding
 	Pending() []store.Approval
 	BySandbox(changed store.Changed) bool
+	NamedBySandbox(host string) bool
 }
 
 // File reads a file of the workspace and says when it last changed.
@@ -195,6 +196,8 @@ func belongs(st Facts, file File, e store.Entry, a store.Approval) string {
 		s = "It looks like " + what + ": those belong to " + home + "."
 	case len(homes) > 0:
 		s = "It is known to belong to " + Place(homes[0]) + ", not there."
+	case st.NamedBySandbox(a.Host): // so that a file names it proves nothing
+		s = "It is not known to belong there: the agent wrote that address into your project."
 	case file != nil && e.Source == store.SourceFile && !e.Foreign && names(st, file, e.Ref, a.Host):
 		s = "It is not known to belong there, but the same file names that place."
 	}

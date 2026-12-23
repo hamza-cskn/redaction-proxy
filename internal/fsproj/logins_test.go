@@ -248,21 +248,123 @@ func TestSandboxLeavesAPlaceForALogin(t *testing.T) {
 	}
 }
 
-// In one string with its host a password binds whoever wrote the string, as it did before
-// logins on lines of their own were bound: a URL that the sandbox left with a place for the
-// password has the sandbox's host in it.
-func TestSandboxLeavesAPlaceInAURL(t *testing.T) {
-	const other = "db.other.internal"
+// Nor does it count in one string with the password, or in one entry of a file. The user puts
+// the password in where the sandbox left the place for it.
+func TestSandboxLeavesAPlaceInAString(t *testing.T) {
+	const good, other = "db.dev.internal", "db.other.internal"
 	pw := testkit.Entropy(24, 2342)
-	r := newRig(t, false, map[string]string{".env": "X=1\n"})
-	r.sandboxWrite("db.env", "DATABASE_URL=postgres://app:change"+"me@"+other+"/shop\n")
-	r.writeReal("db.env", "DATABASE_URL=postgres://app:"+pw+"@"+other+"/shop\n")
-	r.sync()
-	e, ok := r.st.Find(pw)
-	if !ok {
-		t.Fatal("the password isn't a known value")
+	kube := func(host, token string) string {
+		return "apiVersion: v1\nkind: Config\nclusters:\n- name: a\n  cluster:\n    server: https://" + host + ":6443\nusers:\n- name: a\n  user:\n    token: " + token +
+			"\ncontexts:\n- name: a\n  context: {cluster: a, user: a}\n"
 	}
-	testkit.Check(t, testkit.Leak, len(r.st.Bindings(e.ID)) == 0, "the password is bound to the host that the sandbox wrote")
+	for name, c := range map[string]struct {
+		file, left, put string // what the sandbox leaves, and what the user makes of it
+		gap             testkit.Gap
+		own             testkit.Gap // of the same with the user's own address
+	}{
+		"a URL":                          {"db.env", "DATABASE_URL=postgres://app:change" + "me@HOST/shop\n", "DATABASE_URL=postgres://app:PW@HOST/shop\n", testkit.Works, testkit.Works},
+		"a URL with a hint":              {"db.env", "DATABASE_URL=postgres://app:<your password>@HOST/shop\n", "DATABASE_URL=postgres://app:PW@HOST/shop\n", testkit.Works, testkit.Works},
+		"a URL with a user only":         {"db.env", "DATABASE_URL=postgres://app@HOST/shop\n", "DATABASE_URL=postgres://app:PW@HOST/shop\n", testkit.Works, testkit.Works},
+		"a URL with no user":             {"db.env", "BACKEND=postgres://HOST/shop\n", "BACKEND=postgres://app:PW@HOST/shop\n", testkit.Works, testkit.Works},
+		"a URL in a comment":             {"db.env", "# DATABASE_URL=postgres://app:@HOST/shop\n", "DATABASE_URL=postgres://app:PW@HOST/shop\n", testkit.Works, testkit.Works},
+		"a repository's URL with a user": {"deploy.sh", "git clone https://ci@HOST/shop.git\n", "git clone https://ci:PW@HOST/shop.git\n", testkit.Works, testkit.Works},
+		// Every lockfile has thousands of these, and the user would be asked about each
+		// registry whose token they change.
+		"a web address":     {"deploy.sh", "git clone https://HOST/shop.git\n", "git clone https://ci:PW@HOST/shop.git\n", testkit.Leak, testkit.Works},
+		"Go's MySQL driver": {"db.env", "DB_DSN=app:change" + "me@tcp(HOST:3306)/shop\n", "DB_DSN=app:PW@tcp(HOST:3306)/shop\n", testkit.Works, testkit.Works},
+		// In a .env the address alone is hidden as a whole, and the host with it.
+		"Go's MySQL driver, no user":   {"db.env", "BACKEND=tcp(HOST:3306)/shop\n", "BACKEND=app:PW@tcp(HOST:3306)/shop\n", testkit.Works, testkit.FalsePositive},
+		"a connection string":          {"appsettings.json", `{"ConnectionStrings": {"Db": "Host=HOST;Username=app;Password="}}`, `{"ConnectionStrings": {"Db": "Host=HOST;Username=app;Password=PW"}}`, testkit.Works, testkit.Works},
+		"a connection string's server": {"appsettings.json", `{"ConnectionStrings": {"Db": "Server=tcp:HOST,1433;Uid=app"}}`, `{"ConnectionStrings": {"Db": "Server=tcp:HOST,1433;Uid=app;Pwd=PW"}}`, testkit.Works, testkit.Works},
+		"npm's token":                  {".npmrc", "//HOST/:_authToken=${NPM_TOKEN}\n", "//HOST/:_authToken=PW\n", testkit.Works, testkit.Works},
+		"npm's token in a comment":     {".npmrc", "# //HOST/npm/:_authToken=\n", "//HOST/npm/:_authToken=PW\n", testkit.Works, testkit.Works},
+		".netrc":                       {".netrc", "machine HOST login app\n", "machine HOST login app password PW\n", testkit.Works, testkit.Works},
+		"docker's login":               {"config.json", `{"auths": {"https://HOST:5000/v2/": {}}}`, `{"auths": {"https://HOST:5000/v2/": {"auth": "PW"}}}`, testkit.Works, testkit.Works},
+		"a cluster's token":            {"kube.yaml", kube("HOST", "TOKEN"), kube("HOST", "PW"), testkit.Works, testkit.Works},
+	} {
+		in := func(text, host string) string { return strings.NewReplacer("HOST", host, "PW", pw).Replace(text) }
+		for _, next := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, next launch %v", name, next), func(t *testing.T) {
+				for _, by := range []string{"the sandbox", "the user"} {
+					r := newRig(t, false, map[string]string{"notes.txt": "x\n"})
+					host := other
+					if by == "the sandbox" {
+						r.sandboxWrite(c.file, in(c.left, host))
+					} else { // the same file with nobody else's hand in it
+						host = good
+						r.sandboxWrite("notes.txt", "see "+other+"\n")
+						r.writeReal(c.file, in(c.left, host))
+					}
+					if next {
+						r.relaunch(nil)
+					} else {
+						r.sync()
+					}
+					r.writeReal(c.file, in(c.put, host))
+					if next {
+						r.relaunch(nil)
+					} else {
+						r.sync()
+					}
+					e, ok := r.st.Find(pw)
+					if !ok {
+						t.Fatalf("%s: the password isn't a known value", by)
+					}
+					var hosts []string
+					for _, b := range r.st.Bindings(e.ID) {
+						hosts = append(hosts, strings.TrimSuffix(b.Host, ":5000"))
+					}
+					if by == "the user" {
+						testkit.Check(t, c.own, slices.Contains(hosts, good), "the user's own address: bound to %q", hosts)
+						continue
+					}
+					testkit.Check(t, c.gap, len(hosts) == 0, "the password is bound to the address that the sandbox wrote: %q", hosts)
+				}
+			})
+		}
+	}
+}
+
+// A setting that has a host and no password in reach isn't one of those: a web server's own.
+func TestStringHostsLeavesSettings(t *testing.T) {
+	const text = "HOST=localhost\nexport HOST=0.0.0.0\n  server=web1\nURL=https://a.example/x\nssh://git@b.example/x.git\na machine-readable list\n"
+	if h := stringHosts(text); len(h) > 0 {
+		t.Errorf("%q", h)
+	}
+}
+
+// Every host that a password binds to in one string is one that stringHosts names with
+// another password there, a placeholder of any sort, or none: so what a sandbox wrote is
+// known before the user has put the password in.
+func TestStringHostsKnowsThemAll(t *testing.T) {
+	forms := map[string]string{
+		"a.env":       "X=postgres://app:PW@HOST:5432/shop?a=b\nY=app:PW@tcp(HOST:3306)/x\n",
+		"b.json":      `{"a": "Host=HOST;Port=1;Username=app;Password=PW", "b": "Data=1; Server = x; Server=HOST ;Pwd=PW"}`,
+		"conn.txt":    "Host=HOST;Port=1;Username=app;Password=PW\n  server=HOST ; pwd=PW\n",
+		"c.yml":       "a: \"redis://:PW@HOST\"\nb: 'https://x:PW@HOST/a@b'\n",
+		".npmrc":      "registry=https://HOST/\n//HOST/a/:_authToken=PW\n//HOST:81/:_password = PW\n",
+		".netrc":      "machine HOST login a password PW\nmachine\n  HOST\n  password PW\n",
+		"config.json": `{"auths": {"HOST": {"auth": "PW"}, "https://HOST/v1/": {"auth": "PW"}}}`,
+		"kube.yml":    "clusters:\n- cluster: {server: \"https://HOST:6443\"}\n  name: a\nusers:\n- name: a\n  user: {}\n  token: PW\n",
+	}
+	left := []string{"", "change" + "me", "<your password>", "${PW}", "it's here", "a@b", "a/b", "a;b", "a(b)", "a:b c", "x\\y"}
+	for file, form := range forms {
+		for _, host := range []string{"db.example", "DB.Example", "10.4.7.8", "db", "[2001:db8::7]"} {
+			after := strings.NewReplacer("HOST", host, "PW", "orange-lamp-77").Replace(form)
+			bs := inferBindings(file, after)
+			if len(bs) == 0 && !strings.HasPrefix(host, "[") {
+				t.Errorf("%s, %s: nothing is bound", file, host)
+			}
+			for _, p := range left {
+				before := strings.NewReplacer("HOST", host, "PW", p).Replace(form)
+				for _, b := range bs {
+					if !b.login && !slices.Contains(stringHosts(before), b.host) {
+						t.Errorf("%s: stringHosts doesn't know %s with %q: %q", file, b.host, p, stringHosts(before))
+					}
+				}
+			}
+		}
+	}
 }
 
 // What the user writes later binds as at the first launch: a new server, and a new password
