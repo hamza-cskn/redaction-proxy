@@ -1,6 +1,7 @@
 package testkit
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 )
 
 // On the user's machine the workspace is a folder on their own disk. That of a
@@ -81,7 +83,19 @@ var volume = sync.OnceValues(func() (string, error) {
 		{"create", "-size", "8g", "-type", "SPARSE", "-fs", "Case-sensitive APFS", "-volname", "redactproxy-test", image},
 		{"attach", "-nobrowse", "-noautoopen", "-mountpoint", at, image},
 	} {
-		if out, err := exec.Command("hdiutil", args...).CombinedOutput(); err != nil {
+		var out []byte
+		// macOS says "Resource busy" now and then, the more so where several of these
+		// processes make a disk at once.
+		for try := range 8 {
+			if out, err = exec.Command("hdiutil", args...).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("busy")) {
+				break
+			}
+			if args[0] == "create" {
+				os.Remove(image)
+			}
+			time.Sleep(time.Duration(try+1) * time.Second)
+		}
+		if err != nil {
 			os.RemoveAll(dir)
 			return "", fmt.Errorf("hdiutil %s: %w: %s", args[0], err, out)
 		}
