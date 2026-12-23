@@ -1307,16 +1307,17 @@ in quotes, so it counts even where it could be a name in code
 for code and stays in clear.
 
 **A name and a value in one object** say what `NAME = value` says:
-`{"name": "DB_PASSWORD", "value": "…"}`, in either order and with others
-between them, in JSON, YAML, TOML, Terraform, an element's attributes, and a
-literal or a call of a language. The name is what `name`, `key`, `id`,
-`field`, `variable` and the like say, or the object's own (`"adminPassword":
-{"value": "…"}`, `variable "db_password" { default = "…" }`), the value what
-`value`, `val`, `default`, `defaultValue` or `content` says. The object's
-borders count: the value in the next one is another name's. Outside a document
-of JSON a name of more words is a form's label, and behind it only a random
-value counts, or a password with a digit: `{name: 'Basic Auth', value:
-'basicAuth'}` stays in clear.
+`{"name": "DB_PASSWORD", "value": "…"}`, in either order and however much
+stands between them (a long description, objects inside), in JSON, YAML, TOML,
+Terraform, an element's attributes, and a literal or a call of a language. The
+name is what `name`, `key`, `id`, `field`, `variable` and the like say, or the
+object's own (`"adminPassword": {"value": "…"}`,
+`variable "db_password" { default = "…" }`), the value what `value`, `val`,
+`default`, `defaultValue` or `content` says. The object's borders count: the
+value in the next one is another name's. Outside a document of JSON a name of
+more words is a form's label, and behind it only a random value counts, or a
+password with a digit: `{name: 'Basic Auth', value: 'basicAuth'}` stays in
+clear.
 
 **In a Jupyter notebook** a cell is read as a file of its language, and what
 it printed as a text, though the file keeps both as a list of lines. In any
@@ -1424,7 +1425,9 @@ So the marks are the whole list, and this is what they say:
   (`${prefix}…`, `${KEY:-…}` in a header), a string's prefix (`b"…"`, `r#"…"#`,
   `@"…"`), a terminal's colour, a type outside a source file, and Python's
   `"""` or a C macro's name with the bare value behind it. In a call that takes a
-  key: 32 open brackets, or 2 KB if it has none.
+  key: 32 open brackets, or 2 KB if it has none. In an object: 65,536 open
+  brackets; another element between `<name>…</name>` and `<value>…</value>`, or
+  the value first.
 - **A program has its own order of words:** `vault login …`, `htpasswd -nb
   admin …`, `sqlplus app/…@db`, `zip -P …`, `smbclient -U app%…`, `skopeo copy
   --src-creds app:…`, `echo … | docker login --password-stdin`, `AUTH …` typed

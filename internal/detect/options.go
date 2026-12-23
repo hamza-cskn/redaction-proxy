@@ -131,7 +131,7 @@ func escapedString(text string, i int) (s, e int) {
 	if byteAt(text, i) != '\\' || byteAt(text, i+1) != '"' {
 		return 0, 0
 	}
-	n := strings.IndexByte(text[i+2:min(len(text), i+maxApart)], '"')
+	n := strings.IndexByte(text[i+2:], '"')
 	if n < 1 || text[i+1+n] != '\\' { // it ends the string around
 		return 0, 0
 	}

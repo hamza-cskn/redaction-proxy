@@ -51,6 +51,8 @@ func TestLineIsReadWithItsFile(t *testing.T) {
 		"old.pem":         {far("note") + key + "\n" + far("note"), ProfileDefault, 2 + strings.Count(key, "\n") - 1},
 		"secret.yaml":     {"apiVersion: v1\nkind: Secret\ndata:\n  tls.key: |\n" + wrapped(b64(key), "    ") + "  mode: YWJj\n", ProfileDefault, strings.Count(wrapped(b64(key), ""), "\n")},
 		"deploy.yaml":     {far("# more") + "env:\n  - name: DB_PASSWORD\n    value: " + v(6) + "\n  - name: MODE\n    value: fast\n", ProfileDefault, 1},
+		"long.yaml":       {far("# more") + "env:\n  - name: DB_PASSWORD\n    description: |\n" + far("      of the shop") + "    value: " + v(16) + "\n  - name: MODE\n    value: fast\n", ProfileDefault, 1},
+		"long.tf":         {"variable \"db_password\" {\n  default = \"" + v(17) + "\"\n  description = <<EOT\n" + far("Of the shop.") + "EOT\n}\n\nset {\n  value = \"" + v(18) + "\"\n  description = <<EOT\n" + far("Of the shop.") + "EOT\n  name = \"db.sifre\"\n}\n", ProfileDefault, 2},
 		"conf.json":       {"{\n" + far(`  "note": "it is so",`) + "  \"smtp\": {\n    \"password\":\n      \"" + v(8) + "\",\n    \"port\": 25\n  }\n}\n", ProfileDefault, 1},
 		"bom.json":        {"\ufeff{\"smtp\": {\"password\": \"" + v(14) + "\"}, \"port\": 25}\n", ProfileDefault, 1},
 		"bom-lines.json":  {"\ufeff{\n" + far(`  "note": "it is so",`) + "  \"password\": \"" + v(15) + "\"\n}\n", ProfileDefault, 1},
@@ -136,6 +138,7 @@ func TestValueNamedFarAbove(t *testing.T) {
 			"a.ts":   fmt.Sprintf("const %s: string = %q;\nconst passphrase: string = %q;\n%slogin(\"bob\", %q);\nshow(%q);\n", name, value, word, strings.Repeat("// more\n", 600), value, word),
 			"a.json": fmt.Sprintf("{%q: %q, \"passphrase\": %q,\n%s\"login(\": [%q, %q]}\n", name, value, word, strings.Repeat("\"more\": 1,\n", 600), value, word),
 			"a.tf":   fmt.Sprintf("variable %q {\n  description = %q\n  default = %q\n}\n%slogin(%q, %q)\n", name, strings.Repeat("of the shop ", 60), value, strings.Repeat("# more\n", 600), value, word),
+			"b.tf":   fmt.Sprintf("set {\n  name = %q\n  description = %q\n  value = %q\n}\n%slogin(%q, %q)\n", name, strings.Repeat("of the shop ", 300), value, strings.Repeat("# more\n", 600), value, word),
 		} {
 			at := startOfLine(text, strings.Index(text, "login("))
 			e, _ := newEngine(t, Config{})

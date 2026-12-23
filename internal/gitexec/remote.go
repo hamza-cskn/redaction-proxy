@@ -765,7 +765,8 @@ var pushLine = regexp.MustCompile(`^([ +*=!-])\t([^\t]*):([^\t]*)\t`)
 
 // beside is how many lines git prints on either side of those that a push adds: the
 // name of a value can stand on one that was there before. That is as far as the rules
-// look, for a line has its line break at least.
+// look, for a line has its line break at least; an object can be longer that has a name
+// and its value.
 const beside = detect.Nearby
 
 // hunkLines returns how many lines a hunk has of the new version, by its first line.

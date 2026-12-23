@@ -10,8 +10,9 @@ import (
 // {"name": "DB_PASSWORD", "value": "…"}, as JSON, YAML, Terraform, a language's
 // literal or an element's attributes write it. Or the object stands under the
 // name: "adminPassword": {"value": "…"}. Both say what DB_PASSWORD = "…" says,
-// and the value is judged as that one's. The borders of the object count: the
-// value in the next one is another name's.
+// and the value is judged as that one's. The borders of the object count, however
+// much stands between the two (a long description, objects inside): the value in the
+// next one is another name's.
 
 // memberBits holds what the two members are called, in lower case and without
 // "_" and "-", each with a bit of its own: the name's below valueBits.
@@ -29,10 +30,10 @@ var memberBits = func() map[string]uint64 {
 const valueBits = 1 << 32
 
 const (
-	maxApart = 1 << 10 // how many bytes a value may stand from its name
-	maxOpen  = 1 << 12 // how many objects may be open: more are no settings
+	maxOpen  = 1 << 16 // how many objects may be open: more are no settings
 	maxSkip  = 64      // how many brackets without an end one that closes may skip
-	maxSaid  = 128     // the longest name that a member says: each looks for its end
+	maxSaid  = 128     // how much of a longer name is judged: its end says what it is
+	maxOffer = 1 << 10 // how much of a tag is read for what offers a choice
 )
 
 // namedValue is a value and the secret's name that a pair gives it.
@@ -71,6 +72,7 @@ type pairReader struct {
 	diff  bool   // git's, whose lines start with a sign
 	line  int    // where the line starts
 	pos   int    // of the bracket that ends an object
+	word  int    // where the last name without quotes ends
 	plain [3]int // up to where each of the three quotes ends no string
 	open  []pairObject
 	under string // the secret's name before the ":" that ends the line above
@@ -107,7 +109,7 @@ func pairsOf(text string, json bool) []namedValue {
 			i = r.member(i)
 		case c == '{', c == '[', c == '(', c == '<' && isAlnum(byteAt(text, i+1)):
 			if len(r.open) == maxOpen {
-				r.open = r.open[:0]
+				r.endAll()
 			}
 			r.open = append(r.open, pairObject{open: c, indent: indent, start: i, key: r.keyOf(i)})
 			i++
@@ -117,9 +119,7 @@ func pairsOf(text string, json bool) []namedValue {
 			i++
 		}
 	}
-	for len(r.open) > 0 {
-		r.end()
-	}
+	r.endAll()
 	return r.out
 }
 
@@ -158,8 +158,9 @@ func (r *pairReader) startLine(i int) (start, indent int) {
 	section := !dash && t[s] == '[' || strings.HasPrefix(t[s:], "---")
 	for n := len(r.open); n > 0; n-- {
 		// A bracket that this line is not further in than was none: a sign in
-		// a sentence.
-		if o := &r.open[n-1]; o.open != 0 && o.indent < indent || o.open == 0 && (o.indent < item || o.indent == item && !section) {
+		// a sentence. One that says a name or a value is an object, and a text in
+		// it can start at the left.
+		if o := &r.open[n-1]; o.open != 0 && (o.indent < indent || o.seen != 0 || o.key != "") || o.open == 0 && (o.indent < item || o.indent == item && !section) {
 			break
 		} else if o.open == 0 && o.indent > item && !dash && o.name != "" && o.nameAt >= above && (n == 1 || r.open[n-2].indent < item) {
 			o.indent = item // right below the name, and level with nothing: moved by mistake
@@ -186,11 +187,15 @@ func (r *pairReader) str(i int) int {
 	if i < *plain {
 		return r.noString(i)
 	}
+	inTag := i > 0 && t[i-1] == '=' && len(r.open) > 0 && r.open[len(r.open)-1].open == '<'
 	for j := i + 1; j < len(t); j++ {
 		switch t[j] {
 		case '\\':
 			j++
 		case '\n':
+			if inTag { // an attribute may have more lines
+				continue
+			}
 			*plain = j
 			return r.noString(i)
 		case t[i]:
@@ -310,29 +315,49 @@ func memberBit(k string) uint64 {
 	return memberBits[string(b[:n])]
 }
 
-// said returns the name that stands at v, bare or in quotes, none if it is
-// longer than one is. Of a path it is the last part: "/prod/db_password".
+// saysValue reports whether text has a member that a pair calls its value.
+func saysValue(text string) bool {
+	for i := range len(text) {
+		if c := text[i]; c == ':' || c == '=' {
+			if s, e := keyBefore(text, i); memberBit(text[s:e]) >= valueBits {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// said returns the name that stands at v, bare or in quotes. Of a path, which can be
+// long, it is the last part: "/prod/db_password". A long sentence is none.
 func (r *pairReader) said(v int) string {
 	t := r.text
-	e := v
-	for e < min(len(t), v+maxSaid) && (isKeyByte(t[e]) || (t[e] == '/' || t[e] == ':') && e+1 < len(t) && isKeyByte(t[e+1])) {
-		e++
+	if v >= r.word { // else it is in the last one, and ends with it: name:name:name
+		r.word = v
+		for r.word < len(t) && (isKeyByte(t[r.word]) || (t[r.word] == '/' || t[r.word] == ':') && isKeyByte(byteAt(t, r.word+1))) {
+			r.word++
+		}
 	}
-	switch e {
-	case v:
-	case v + maxSaid:
-		return ""
-	default:
-		return t[v+strings.LastIndexByte(t[v:e], '/')+1 : e]
+	if v < r.word {
+		return lastPart(t[v:r.word])
 	}
 	if strings.IndexByte("\"'`", t[v]) < 0 {
 		return ""
 	}
-	s := t[v+1 : min(len(t), v+1+maxSaid)]
-	if e = strings.IndexAny(s, t[v:v+1]+"\n"); e < 0 || s[e] == '\n' || strings.Contains(s[:e], "://") {
+	e := strings.IndexAny(t[v+1:], t[v:v+1]+"\n")
+	if e < 0 || t[v+1+e] == '\n' {
 		return ""
 	}
-	return strings.TrimSpace(s[strings.LastIndexByte(s[:e], '/')+1 : e])
+	s := t[v+1 : v+1+e]
+	if strings.Contains(s, "://") || e > maxSaid && strings.Contains(s, " ") {
+		return ""
+	}
+	return strings.TrimSpace(lastPart(s))
+}
+
+// lastPart returns the name at the end of the path s.
+func lastPart(s string) string {
+	s = s[max(0, len(s)-maxSaid):]
+	return s[strings.LastIndexByte(s, '/')+1:]
 }
 
 // keyBefore returns the span of the key whose ":" or "=" stands at i.
@@ -417,19 +442,23 @@ func (r *pairReader) end() {
 	r.open = r.open[:len(r.open)-1]
 }
 
-func (r *pairReader) emit(o *pairObject) {
-	name, from := o.name, o.nameAt
-	if name == "" {
-		name, from = o.key, o.start
+func (r *pairReader) endAll() {
+	for len(r.open) > 0 {
+		r.end()
 	}
-	if name == "" || len(o.values) == 0 || o.open == '<' && choiceRE.MatchString(r.text[o.start:min(len(r.text), max(o.start, r.pos), o.start+maxApart)]) {
+}
+
+func (r *pairReader) emit(o *pairObject) {
+	name := o.name
+	if name == "" {
+		name = o.key
+	}
+	if name == "" || len(o.values) == 0 || o.open == '<' && choiceRE.MatchString(r.text[o.start:min(len(r.text), max(o.start, r.pos), o.start+maxOffer)]) {
 		return
 	}
 	for _, v := range o.values {
-		if v.at-from <= maxApart && from-v.at <= maxApart {
-			v.name, v.under, v.tag = name, o.name == "", o.open == '<'
-			r.out = append(r.out, v)
-		}
+		v.name, v.under, v.tag = name, o.name == "", o.open == '<'
+		r.out = append(r.out, v)
 	}
 }
 
@@ -440,7 +469,7 @@ func pairedSecrets(text string, inSource bool) []Finding {
 	for _, p := range pairsOf(text, false) {
 		group, s, e := assigned(text, p.at, &run)
 		if text[p.at] == '`' {
-			if n := strings.IndexByte(text[p.at+1:min(len(text), p.at+maxApart)], '`'); n > 0 {
+			if n := strings.IndexByte(text[p.at+1:], '`'); n > 0 {
 				group, s, e = 2, p.at+1, p.at+1+n
 			}
 		}
@@ -450,6 +479,9 @@ func pairedSecrets(text string, inSource bool) []Finding {
 				continue
 			case p.bare == bareWord:
 				s, e = bareValue(text, s, e, ",;")
+				for v := text[s:e]; strings.HasSuffix(v, "}") && strings.Count(v, "}") > strings.Count(v, "{"); v = text[s:e] {
+					e-- // the object's own, which a long line starts too far away
+				}
 			default:
 				e = restOfLine(text, s)
 			}

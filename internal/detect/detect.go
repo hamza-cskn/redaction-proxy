@@ -138,8 +138,8 @@ func (e *Engine) ScanFile(name, text string, added [][2]int, p Profile, files ..
 	}
 	var out []Finding
 	sole := soleLine(name, text, added)
-	for _, w := range windows(text, added, src) {
-		fs := e.scanWith(w.text, p, store.Origin{InSettings: settingsFileRE.MatchString(name)}, nil, append(w.within(sole), w.keys...)...)
+	for _, w := range windows(text, added, p, src) {
+		fs := e.scanWith(w.text, p, store.Origin{InSettings: settingsFileRE.MatchString(name)}, nil, append(w.within(sole), w.known...)...)
 		if w.src != nil && len(namedInAny(w.text, w.src)) > 0 {
 			fs = append(fs, e.scanWith(w.text, p, store.Origin{InFile: true}, w.src)...)
 		}

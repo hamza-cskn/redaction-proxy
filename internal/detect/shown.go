@@ -18,8 +18,9 @@ import (
 // and by the rules what stands around the lines that somebody sees.
 
 // Nearby is how much text before a value and behind it is read with it. No rule
-// looks further, but for the blocks that go on over lines, which are read whole.
-const Nearby = max(2*maxApart, tableWindow)
+// looks further, but for the blocks that go on over lines and the objects that hold
+// a name and its value, which are read whole.
+const Nearby = tableWindow
 
 // Cut is a part of a text, text[Start:End], and what the sandbox gets for it.
 type Cut struct {
@@ -62,11 +63,11 @@ func (e *Engine) redactAround(text string, shown [][2]int, p Profile, o store.Or
 		shown = append(more, shown...)
 		slices.SortFunc(shown, func(a, b [2]int) int { return a[0] - b[0] })
 	}
-	for _, w := range windows(text, shown, src) {
+	for _, w := range windows(text, shown, p, src) {
 		var res Result
 		for i := 0; i < 3; i++ { // as redact does
 			v := e.store.Version()
-			fs := slices.DeleteFunc(e.scanWith(w.text, p, o, w.src, w.keys...), func(f Finding) bool { return !meets(shown, w.s+f.Start, w.s+f.End) })
+			fs := slices.DeleteFunc(e.scanWith(w.text, p, o, w.src, w.known...), func(f Finding) bool { return !meets(shown, w.s+f.Start, w.s+f.End) })
 			var err error
 			if res, err = e.apply(w.text, fs, o); err != nil {
 				return nil, err
@@ -83,17 +84,22 @@ func (e *Engine) redactAround(text string, shown [][2]int, p Profile, o store.Or
 // window is a part of a text that is read for what is shown in it.
 type window struct {
 	span
-	text string
-	src  *source
-	keys []Finding // lines of keys: with code around each, the armor line can be far
+	text  string
+	src   *source
+	known []Finding // in it, by what can be far: a key's armor line, the name of a pair
 }
 
-func windows(text string, shown [][2]int, src *source) []window {
+func windows(text string, shown [][2]int, p Profile, src *source) []window {
+	known := keyBlocks(text)
+	ws := readFor(text, known, shown)
+	if slices.ContainsFunc(ws, func(w span) bool { return w.e-w.s < len(text) && saysValue(text[w.s:w.e]) }) {
+		known = append(known, pairedInFile(text, p, src)...)
+		ws = readFor(text, known, shown)
+	}
 	var out []window
-	keys := keyBlocks(text)
-	for _, s := range readFor(text, keys, shown) {
+	for _, s := range ws {
 		w := window{span: s, text: text[s.s:s.e], src: src.within(s)}
-		w.keys = w.within(keys)
+		w.known = w.within(known)
 		out = append(out, w)
 	}
 	return out
@@ -108,6 +114,22 @@ func (w window) within(fs []Finding) (in []Finding) {
 		}
 	}
 	return in
+}
+
+// pairedInFile returns what a file's pairs say are secrets: the name of a value may
+// stand far above it, or below.
+func pairedInFile(text string, p Profile, src *source) []Finding {
+	fs := pairedSecrets(text, src != nil)
+	if r := inEnglish(text); r != nil {
+		fs = append(fs, slices.DeleteFunc(r.back(pairedSecrets(r.text, src != nil)), func(f Finding) bool { return sentence(text[f.Start:f.End]) })...)
+	}
+	if src != nil {
+		fs = src.fit(text, fs)
+	}
+	for i := range fs {
+		fs[i].Guess = p != ProfileSecretHeavy && guessed(fs[i].Rule)
+	}
+	return fs
 }
 
 // RedactUnnamed is RedactShown for a file whose name nobody knows, all of which
@@ -130,9 +152,10 @@ func (e *Engine) RedactUnnamed(text string, o store.Origin) (_ [][]Cut, err erro
 }
 
 // again returns where else in text a value stands that is in one of the parts
-// that are shown, behind a word for a secret: what a line far below gives to a
-// call is the password at the top of the file. A plain word is one of the code's
-// by far the most often, and is not looked for.
+// that are shown, behind a word for a secret or as the value of a pair, whose name
+// can be anywhere: what a line far below gives to a call is the password at the top
+// of the file. A plain word is one of the code's by far the most often, and is not
+// looked for.
 func again(text string, shown [][2]int) [][2]int {
 	looked := map[string]bool{} // for, of the pieces of them
 	for _, p := range shown {
@@ -144,7 +167,8 @@ func again(text string, shown [][2]int) [][2]int {
 	}
 	var out [][2]int
 	pieces(text, func(v string, s int) {
-		if looked[v] && !meets(shown, s, s+len(v)) && containsAny(strings.ToLower(EnglishName(text[max(0, s-maxApart):s])), secretStems) {
+		if looked[v] && !meets(shown, s, s+len(v)) &&
+			(saysValue(text[max(0, s-formWindow):s]) || containsAny(strings.ToLower(EnglishName(text[max(0, s-Nearby/2):s])), secretStems)) {
 			out = append(out, [2]int{s, s + len(v)})
 		}
 	})
@@ -208,8 +232,8 @@ func meets(parts [][2]int, s, e int) bool {
 }
 
 // readFor returns what of text has to be read for the parts of it that are
-// shown, in order: whole lines, and whole blocks, keys among them.
-func readFor(text string, keys []Finding, shown [][2]int) []span {
+// shown, in order: whole lines, and whole blocks, and what is known to be in it.
+func readFor(text string, known []Finding, shown [][2]int) []span {
 	var ws []span
 	add := func(s, e int) {
 		s, e = max(s-Nearby, 0), min(e+Nearby, len(text))
@@ -222,7 +246,7 @@ func readFor(text string, keys []Finding, shown [][2]int) []span {
 			add(last[0], last[1])
 		}
 	}
-	for _, f := range keys {
+	for _, f := range known {
 		if meets(shown, f.Start, f.End) {
 			add(f.Start, f.End)
 		}

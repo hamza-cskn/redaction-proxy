@@ -153,6 +153,79 @@ func TestNameAndValueInOneObject(t *testing.T) {
 	}, random, words)
 }
 
+// However much stands between the two, they are in one object: a long description, with
+// lines of its own that may start at the left, or objects inside.
+func TestNameFarFromItsValue(t *testing.T) {
+	random, words := testkit.Entropy(24, 1903), "Zeytin"+"-Kapi-"+"4817"
+	text := strings.TrimSpace(strings.Repeat("of the shop ", 6000)) // 72 KB
+	lines := func(indent string) string {
+		return strings.Repeat(indent+"Of the shop, and its jobs (all of them).\n", 200)
+	}
+	objects := strings.TrimSuffix(strings.Repeat(`{"name": "a", "value": "b", "of": [1, 2]}, `, 200), ", ")
+	items := strings.Repeat("    - name: a\n      value: b\n", 200)
+	deep := func(n int) string { return strings.Repeat("[", n) + strings.Repeat("]", n) }
+	for _, format := range []inFile{
+		{"", "a.json", `{"name": "DB_PASSWORD", "description": "TEXT", "value": "PW"}`}, {"", "a.json", `{"value": "PW", "description": "TEXT", "name": "DB_PASSWORD"}`},
+		{"", "a.json", `{"name": "DB_PASSWORD", "of": [OBJECTS], "value": "PW"}`}, {"", "a.json", `{"value": "PW", "of": [OBJECTS], "name": "DB_PASSWORD"}`},
+		{"", "a.json", `{"password": {"of": [OBJECTS], "description": "TEXT", "value": "PW"}}`}, {"", "a.json", `{"name": "DB_PASSWORD", "of": DEEP, "value": "PW"}`},
+		{"", "a.yaml", "- name: DB_PASSWORD\n  description: TEXT\n  value: PW"}, {"", "a.yaml", "- value: PW\n  description: TEXT\n  name: DB_PASSWORD"},
+		{"", "a.yaml", "- name: DB_PASSWORD\n  description: |\nLINES4  value: PW"}, {"", "a.yaml", "password:\n  description: >-\nLINES4  default: PW"},
+		{"", "a.yaml", "- name: DB_PASSWORD\n  of:\nITEMS  value: PW"}, {"", "a.yaml", "- value: PW\n  of:\nITEMS  name: DB_PASSWORD"}, {"", "a.yaml", "- {name: DB_PASSWORD, description: TEXT, value: PW}"},
+		{"", "a.tf", "variable \"db_password\" {\n  description = \"TEXT\"\n  default     = \"PW\"\n}"}, {"", "a.tf", "set {\n  value = \"PW\"\n  of = [OBJECTS]\n  name = \"db.password\"\n}"},
+		{"", "a.tf", "variable \"db_password\" {\n  description = <<EOT\nLINES0EOT\n  default     = \"PW\"\n}"}, {"", "a.tf", "set {\n  value = \"PW\"\n  description = <<-EOT\nLINES4  EOT\n  name = \"db.password\"\n}"},
+		{"", "web.config", `<add key="DbPassword" description="TEXT" value="PW"/>`}, {"", "web.config", "<add value=\"PW\"\n     description=\"TEXT\"\n     key=\"DbPassword\"/>"}, {"", "web.config", "  <add key=\"DbPassword\" description=\"\nLINES0\" value=\"PW\"/>"},
+		{"", "a.ts", "const a = {\n  name: 'DB_PASSWORD',\n  description: `\nLINES0`,\n  value: 'PW',\n};"}, {"", "a.go", "var a = E{\n\tName: \"DB_PASSWORD\",\n\tDescription: `\nLINES0`,\n\tValue: \"PW\",\n}"},
+		{"", "a.py", "a = dict(\n    name=\"DB_PASSWORD\",\n    description=\"\"\"\nLINES0\"\"\",\n    value=\"PW\",\n)"},
+		// Elements are a pair only with nothing between them, the name first.
+		{testkit.Leak, "a.xml", "<property>\n  <name>db.password</name>\n  <description>of the shop</description>\n  <value>PW</value>\n</property>"},
+		{testkit.Leak, "a.xml", "<property>\n  <value>PW</value>\n  <name>db.password</name>\n</property>"},
+		{testkit.Leak, "a.ts", `const a = { name: "DB_PASSWORD", of: DEEPER, value: "PW" };`}, // maxOpen
+	} {
+		filled := strings.NewReplacer("TEXT", text, "LINES0", lines(""), "LINES4", lines("    "), "OBJECTS", objects, "ITEMS", items, "DEEPER", deep(1<<16), "DEEP", deep(5000)).Replace(format.text)
+		leaked := ""
+		for _, pw := range []string{random, words, "sunshine"} {
+			if format.gap != testkit.Works && pw == "sunshine" {
+				continue
+			}
+			if strings.Contains(projected(t, format.file, strings.ReplaceAll(filled, "PW", pw)+"\n"), pw) {
+				leaked = pw
+			}
+		}
+		testkit.Check(t, format.gap, leaked == "", "%s: %.120q shows %s", format.file, format.text, leaked)
+	}
+	// The value of an object inside, or of the next one, is another name's.
+	host := "Main" + "-Host-" + "4817"
+	for _, format := range []inFile{
+		{"", "a.json", `{"name": "DB_PASSWORD", "description": "TEXT", "of": {"value": "HOST"}}`}, {"", "a.json", `[{"name": "DB_PASSWORD", "description": "TEXT"}, {"value": "HOST"}]`},
+		{"", "a.yaml", "- name: DB_PASSWORD\n  description: |\nLINES4- value: HOST\n  name: APP_NODE"}, {"", "a.tf", "variable \"db_password\" {\n  description = <<EOT\nLINES0EOT\n}\nvariable \"host\" {\n  default = \"HOST\"\n}"},
+		{"", "web.config", `<add key="DbPassword" description="TEXT"/><add value="HOST" key="Peer"/>`},
+		// A file of texts, each under its own name.
+		{"", "system.json", `{"parameterKey": "Parameter key", "note": "TEXT", "value": "Value", "content": "Content"}`},   // insistence/RuoYi-Vue3-FastAPI
+		{"", "translation.json", `{"Key": "Key", "note": "TEXT", "Content": "Contenido"}`},                                 // outline/outline
+		{"", "wiki_pages.yml", "en:\n  key:\n    key: Key:key\n    description: TEXT\n    content: Key:content"},           // openstreetmap/openstreetmap-website
+		{"", "validation.php", "<?php\nreturn [\n    'key' => 'key',\n    'note' => 'TEXT',\n    'value' => 'value',\n];"}, // monicahq/monica
+	} {
+		filled := strings.NewReplacer("TEXT", text, "LINES0", lines(""), "LINES4", lines("    "), "HOST", host).Replace(format.text) + "\n"
+		if got := projected(t, format.file, filled); got != filled {
+			t.Errorf("%s: %.120q is changed", format.file, format.text)
+		}
+	}
+}
+
+// The name can be a path, and longer than any other name: AWS takes 1011 characters.
+func TestLongNameOfAPair(t *testing.T) {
+	path := strings.Repeat("/shop-eu-west-1/production", 38)
+	expectHidden(t, []inFile{
+		{"", "parameters.json", `{"Name": "` + path + `/db_password", "Value": "PW"}`}, {"", "parameters.json", `{"Name": "` + strings.Repeat("SHOP_", 60) + `DB_PASSWORD", "Value": "PW"}`},
+		{"", "parameters.yaml", "- Name: " + path + "/db_password\n  Value: PW"}, {"", "parameters.yaml", "- Name: arn:aws:ssm:eu-west-1:123456789012:parameter" + path + "/db_password\n  Value: PW"},
+		{"", "main.tf", "resource \"aws_ssm_parameter\" \"db\" {\n  name  = \"" + path + "/db_password\"\n  value = \"PW\"\n}"}, {"", "web.config", `<add key="` + path + `/db_password" value="PW"/>`},
+	}, testkit.Entropy(24, 1904), "Zeytin"+"-Kapi-"+"4817")
+	expectReadable(t, []inFile{
+		{"", "parameters.json", `{"Name": "` + path + `/db_host", "Value": "Main-Host-4817"}`}, {"", "parameters.yaml", "- Name: " + path + "/db_password/host\n  Value: Main-Host-4817"},
+		{"", "a.json", `{"key": "` + strings.Repeat("If you want to go on, ", 8) + `enter your password", "value": "Main-Host-4817"}`}, // a sentence
+	})
+}
+
 // The borders of the object count: the value in the next one, or in one inside,
 // is another name's.
 func TestValueOfTheNextObject(t *testing.T) {

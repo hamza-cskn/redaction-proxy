@@ -126,6 +126,7 @@ func TestLinear(t *testing.T) {
 		"names that a text stresses": {"", "**password:**"}, "names over their values": {"", "password:\n x\n"}, "calls in calls": {"", "jwt.sign("}, "words of a wallet": {"", "mnemonic: zebra "},
 		"long calls in calls": {"", "jwt.sign({" + strings.Repeat("a ", 200)}, "words of a wallet's list in no order": {"", "zoo able yard acid wolf also vote area unit army type away tree baby toy ball "},
 		"options of a pair": {"gh secret set A --body ", "--name a "}, "lines of a command": {"curl ", "-H 'a: b' \\\n"},
+		"objects without an end": {"", "{name: password,\n"}, "attributes over lines": {"", "<a name=\"\n"},
 	} {
 		work["scan of "+name] = func(size int) func() {
 			s := x[0] + strings.Repeat(x[1], size/len(x[1]))

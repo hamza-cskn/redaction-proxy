@@ -436,6 +436,7 @@ func TestPushIsReadWithWhatIsAround(t *testing.T) {
 	const part = 8 << 10
 	none, text := strings.Replace(inTerraform("", 10), `""`, "null", 1), inTerraform(pw, 10)
 	far := strings.NewReplacer("  # one\n", strings.Repeat("\n", 900))
+	described := strings.NewReplacer("  # one\n", strings.Repeat("  # of the shop\n", 300))
 	above, below, _ := strings.Cut(text, "  # one\n")
 	long := strings.Repeat("# of the shop\n", part/14)
 	long = long[len(long)+len(above)-part-1:] // the part ends with the line below the name
@@ -447,6 +448,7 @@ func TestPushIsReadWithWhatIsAround(t *testing.T) {
 		"the name is in the part before": {"", long + above + "  # one\n" + below, true},
 		"a line beside it":               {text, text + "# more\n", false},
 		"the name is 900 lines above it": {far.Replace(none), far.Replace(text), true},
+		"a long text is between them":    {described.Replace(none), described.Replace(text), true},
 		"an empty line before it":        {strings.Replace(none, "  # two\n", "\n", 1), strings.Replace(text, "  # two\n", "\n", 1), true},
 	} {
 		o := newOrigin(t, httpsRemote, nil)
