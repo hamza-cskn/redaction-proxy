@@ -1,13 +1,16 @@
 package gitexec
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"redactproxy/internal/detect"
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -242,5 +245,66 @@ func TestWordOfAnOldVersionThatMoves(t *testing.T) {
 			p.asInFiles("sunshine", open, "log", "-p")
 			p.asInFiles("sunshine", open, "show", "HEAD~1:"+file)
 		})
+	}
+}
+
+// update is relaunch with a later version of the proxy, which has other rules.
+func (p *projected) update() *projected {
+	p.t.Helper()
+	st, err := store.Open(filepath.Join(filepath.Dir(p.real), "state", "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	st.SetRules("others")
+	if err := st.Flush(); err != nil {
+		p.t.Fatal(err)
+	}
+	return p.relaunch()
+}
+
+// After an update the store's values are asked about again (store.SetRules). A word
+// that the sandbox moved stays hidden there, by its place, or as a secret file's. One
+// that is known everywhere, only because git showed a file by its hash, has no place
+// in the store: the next version takes it for the word that it is, there too.
+func TestMovedWordAfterAnUpdate(t *testing.T) {
+	const moved = "CHECK=./wait-for-db.sh shop V\n"
+	for name, c := range map[string]struct {
+		file, home string
+		byHash     bool
+		after      testkit.Gap
+	}{
+		"a setting":            {"compose.yml", "MYSQL_PASSWORD: V\n", false, testkit.Works},
+		"a secret file":        {".env", "MYSQL_PASSWORD=V\n", false, testkit.Works},
+		"shown by a file hash": {"compose.yml", "MYSQL_PASSWORD: V\n", true, testkit.Leak},
+	} {
+		for from, text := range map[string]string{"copied": c.home + moved, "moved": moved} {
+			t.Run(name+", "+from, func(t *testing.T) {
+				t.Parallel()
+				with := func(text, v string) string {
+					return strings.NewReplacer(" V\n", " "+v+"\n", "=V\n", "="+v+"\n").Replace(text)
+				}
+				p := oldVersion(t, "config.yml", "password: sunshine\n", map[string]string{c.file: with(c.home, "sunshine")})
+				if c.byHash {
+					p.git("show", strings.TrimSpace(p.host("rev-parse", "HEAD~1:config.yml")))
+					p.git("status")
+				}
+				p.write(p.proj, c.file, with(text, p.seen("sunshine", p.read(p.proj, c.file))))
+				p.git("status")
+				if got := p.read(p.real, c.file); got != with(text, "sunshine") {
+					t.Fatalf("on the real disk: %q", got)
+				}
+				check := func(gap testkit.Gap, when string) {
+					t.Helper()
+					got := p.read(p.proj, c.file)
+					testkit.Check(t, gap, !strings.Contains(got, "sunshine"), "%s: %q", when, got)
+				}
+				p = p.relaunch()
+				check(testkit.Works, "in the next run")
+				p = p.update()
+				check(c.after, "after an update")
+				p = p.relaunch()
+				check(c.after, "in the run after it")
+			})
+		}
 	}
 }
