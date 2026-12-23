@@ -1281,10 +1281,15 @@ and no secret.
 
 The file's name says the language: Go, JavaScript, TypeScript, Vue, Svelte,
 Python, Ruby, PHP, Java, Kotlin, Groovy, Scala, C#, C, C++, Rust, Swift,
-Dart, Elixir, GraphQL. It is the same in both modes. As before are:
+Dart, Elixir, GraphQL. In a page or a template the code is found in the
+text: `<script>`, Razor's `@code { … }`, `@if (…)` and `@Model.Name`, `<% … %>` (ERB,
+EJS, EEx, JSP), `{{ … }}` and `{% … %}` (Twig, Jinja, Liquid, Handlebars, Blade), and
+the attributes of Vue, Angular, Alpine and Livewire that take an expression
+(`:credentials="credentials"`). What is not understood there counts as text. It is the same
+in both modes. As before are:
 
 - files in which a bare word is a string: shell, YAML, TOML, `.env`, SQL, a
-  Dockerfile, templates such as Blade; and secret files of any kind;
+  Dockerfile; and secret files of any kind;
 - a secret that a rule knows by its form (`ghp_…`, a private key, a JWT), a
   URL's password, an IP address, a card number: hidden in the code too;
 - a value known from elsewhere: hidden in the code too, with the exceptions

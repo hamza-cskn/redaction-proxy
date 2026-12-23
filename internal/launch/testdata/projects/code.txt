@@ -77,6 +77,34 @@ return unless Rails.env.local?
 -- neozhu/CleanArchitectureWithBlazorServer: src/Application/Common/Interfaces/IValidationService.cs --
 using FluentValidation.Internal;
 
+=== code in a page is code
+-- neozhu/CleanArchitectureWithBlazorServer: src/Server.UI/Components/Identity/UserActionInfo.razor --
+<MudText Typo="Typo.body2">@_resolvedName</MudText>
+
+@code {
+    private TimeZoneInfo _resolvedTimeZone = TimeZoneInfo.Local;
+}
+-- dotnet/eShop: src/Identity.API/Views/Shared/_ScopeListItem.cshtml --
+            <label for="scopes_@Model.Value">@Model.Description</label>
+-- composer/packagist: templates/admin/support/show.html.twig --
+                <div class="border rounded p-3 mb-2 {{ message.internal ? 'bg-body-tertiary' : '' }}">
+                        {% if message.internal %}
+-- n8n-io/n8n: packages/frontend/editor-ui/src/features/agents/channels/AgentChannelStandardEditView.vue --
+<template>
+		<component
+			:credentials="credentials"
+			:credential-permissions="credentialPermissions"
+			@select-credential="onSelectCredential"
+		/>
+</template>
+-- made up: Settings.razor --
+<MudTextField Label="Password" Value="<%= password a %>" />
+
+@code {
+    private string _password = "<%= password b %>";
+    private TimeZoneInfo _zone = TimeZoneInfo.Local;
+}
+
 === a name ending in INTERNAL is no host, in Java
 -- Stirling-Tools/Stirling-PDF: app/proprietary/src/main/java/stirling/software/proprietary/failure/FailureKind.java --
             FailureStage.INTERNAL,

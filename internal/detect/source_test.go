@@ -71,7 +71,7 @@ func TestReadSource(t *testing.T) {
 		{".env", "X='a'", "?"},
 		{"Dockerfile", "ENV X 'a'", "?"},
 		{"Makefile", "X='a'", "?"},
-		{"a.blade.php", "<?php $a = 'b';", "?"},
+		{"a.blade.php", "<?php $a = 'b';", "<?php $a = 'b';"},
 		{"a.txt", "'a'", "?"},
 		{"go", "'a'", "?"},
 		{"database.yml.ex", "x: 'a'", "?"},

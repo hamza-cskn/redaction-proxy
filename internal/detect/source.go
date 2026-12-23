@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -194,6 +195,8 @@ func alone(rule string, t marker.Type, v string) bool {
 		return len(v) >= 8
 	case "cookie-header":
 		return cookieValueRE.MatchString(v)
+	case "email": // scopes_@Model.Value: what is left is "scopes_"
+		return standin.IsEmail(v)
 	}
 	return true
 }
@@ -238,6 +241,11 @@ func (e *Engine) NamesIn(name, text string, names map[string]marker.Type) {
 func readSource(name, text string) *source {
 	lang := languageOf(name)
 	if lang == nil {
+		if kinds := islandsOf(name); kinds != nil {
+			l := &lexer{text: text}
+			l.islands(kinds)
+			return &source{lits: l.lits}
+		}
 		return nil
 	}
 	l := &lexer{text: text, lang: lang}
@@ -275,6 +283,8 @@ type language struct {
 	before map[string]bool
 	hook   func(l *lexer, c byte) bool // reads what starts at i, or returns false
 	start  func(l *lexer)              // reads the whole text
+	// islands are the kinds of code in what start reads as text.
+	islands []island
 }
 
 var (
@@ -300,8 +310,10 @@ var (
 	// alone: elsewhere <T> is a type.
 	javaScript = &language{comments: "/", quotes: "\"'`", lines: "`", expr: "${", noExpr: `"'`, before: jsWords, hook: (*lexer).javaScriptTags, start: (*lexer).startScript}
 	typeScript = &language{comments: "/", quotes: "\"'`", lines: "`", expr: "${", noExpr: `"'`, before: jsWords, hook: (*lexer).javaScript, start: (*lexer).startScript}
-	// A component: its scripts are code, all else is text.
+	// A component: its scripts are code, and all else is text, Vue's with
+	// expressions in it.
 	component = &language{start: (*lexer).component}
+	vue       = &language{start: (*lexer).component, islands: embedded["vue"]}
 )
 
 // languages are the languages by a file's extension, languageFiles those by
@@ -313,7 +325,7 @@ var languages = map[string]*language{
 	"rs": rust, "py": python, "pyi": python, "ex": elixir, "exs": elixir, "php": php,
 	"rb": ruby, "rake": ruby, "gemspec": ruby, "podspec": ruby, "jbuilder": ruby,
 	"js": javaScript, "mjs": javaScript, "cjs": javaScript, "jsx": javaScript, "tsx": javaScript,
-	"ts": typeScript, "mts": typeScript, "cts": typeScript, "vue": component, "svelte": component,
+	"ts": typeScript, "mts": typeScript, "cts": typeScript, "vue": vue, "svelte": component,
 }
 
 var languageFiles = map[string]*language{
@@ -845,13 +857,14 @@ func (l *lexer) component() {
 		s := l.i
 		m := scriptRE.FindStringIndex(l.text[l.i:])
 		if m == nil {
-			l.i = len(l.text)
-			l.lit(s, 0, 0)
+			l.islands(l.lang.islands)
 			return
 		}
 		tag := l.text[l.i+m[0] : l.i+m[1]]
+		page := &lexer{text: l.text[:l.i+m[1]], i: s}
+		page.islands(l.lang.islands)
 		l.i += m[1]
-		l.lit(s, 0, 0)
+		l.lits = append(l.lits, page.lits...)
 		end := scriptEndRE.FindStringIndex(l.text[l.i:])
 		if end == nil {
 			l.bad = true
