@@ -270,8 +270,15 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 				// JSON shares; the signature alone is this token's.
 				lo = max(lo, strings.LastIndexByte(v, '.')+1)
 			}
+			var own []bool
+			if armored(en.Type) {
+				own = ownOf(v)
+			}
 			for off := lo; off+partialChunk <= hi; off += partialStep {
 				piece := v[off : off+partialChunk]
+				if own != nil && !mostly(own[off:off+partialChunk]) {
+					continue // every other certificate can have it
+				}
 				if repeated(v, piece) {
 					continue // its place in v is ambiguous, so a match can't be extended
 				}
@@ -590,6 +597,17 @@ func foreignText(t string) bool {
 	// A sentence in Latin letters has only some of them: there, words of
 	// letters alone with spaces between.
 	return foreign > other || foreign > 0 && strings.Contains(t, " ") && !mixedWordRE.MatchString(t)
+}
+
+// mostly reports whether more than half of bs are true.
+func mostly(bs []bool) bool {
+	n := 0
+	for _, b := range bs {
+		if b {
+			n++
+		}
+	}
+	return n > len(bs)/2
 }
 
 // repeated reports whether s occurs more than once in v.

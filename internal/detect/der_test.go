@@ -1,0 +1,105 @@
+package detect
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"strings"
+	"testing"
+	"time"
+
+	"redactproxy/internal/marker"
+)
+
+// signingCert returns a certificate that signs others, as every list of the
+// web's authorities has them, and its key in PEM.
+func signingCert(t *testing.T, name string, key crypto.Signer) (cert, private string) {
+	t.Helper()
+	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 158))
+	c := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{Country: []string{"US"}, Organization: []string{name}, CommonName: name + " Root"},
+		DNSNames:  []string{"db1." + strings.ToLower(strings.ReplaceAll(name, " ", "-")) + ".internal"},
+		NotBefore: time.Unix(1.7e9, 0), NotAfter: time.Unix(2.1e9, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, c, c, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return certBlock("CERTIFICATE", der), certBlock("PRIVATE KEY", pk)
+}
+
+// A sandbox that installed a virtual environment wrote pip's list of public
+// authorities (certifi/cacert.pem), and 318 pieces of it were taken for pieces
+// of the certificates of the project's tests (pgbouncer/pgbouncer): what says
+// that a key is one of RSA with 4096 bits, that a certificate may sign others.
+func TestPartialSkipsWhatAllCertificatesHave(t *testing.T) {
+	made := func(name string) (certs, keys []string) {
+		one, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		two, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []crypto.Signer{one, two} {
+			c, p := signingCert(t, name, k)
+			certs, keys = append(certs, c), append(keys, p)
+		}
+		return certs, keys
+	}
+	certs, keys := made("Acme Tools")
+	others, _ := made("Public Trust")
+	for name, br := range map[string]string{"lines": "\n", "one line": `\n`, "CRLF": "\r\n"} {
+		e, st := newEngine(t, Config{})
+		learn := func(v string, typ marker.Type) {
+			if _, err := st.Register(strings.ReplaceAll(v, "\n", br), typ, fromFile); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range certs {
+			learn(certs[i], marker.Certificate)
+			learn(keys[i], marker.PrivateKey)
+		}
+		known := e.knownValues()
+		for _, o := range others {
+			for _, f := range known.find(o) {
+				t.Errorf("%s: %q of another certificate is taken for a piece of %s", name, o[f.Start:f.End], f.Type)
+			}
+		}
+
+		// What is a key's own is found, one line of it as well: all of an RSA
+		// key behind its public half, the first line of an EC key. Of a
+		// certificate the serial number and the signature.
+		found := func(what, v string, from, to int) {
+			l := strings.Split(v, "\n")
+			l = l[1 : len(l)-1]
+			for _, l := range l[from:min(to, len(l))] {
+				if len(l) > 40 && len(known.find(l)) == 0 {
+					t.Errorf("%s: a line of %s is not found: %q", name, what, l)
+				}
+			}
+		}
+		found("an RSA key", keys[0], 6, 99)
+		found("an EC key", keys[1], 0, 2)
+		for i, rest := range []int{5, 1} {
+			found("a certificate", certs[i], 0, 1)
+			found("a certificate", certs[i], strings.Count(certs[i], "\n")-1-rest, 99)
+		}
+	}
+	// No structure of DER, a piece of any place is one.
+	for _, v := range []string{"", "MIIE", certs[0][:200] + "\n", strings.Replace(keys[0], "A", "%", 3), strings.Repeat("MIIEvQIBADANBgkqhkiG9w0B", 9)} {
+		if ownOf(v) != nil {
+			t.Errorf("%.40q is read as a certificate", v)
+		}
+	}
+}
