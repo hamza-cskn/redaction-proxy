@@ -194,9 +194,9 @@ Onaylanan satır yukarıdaki listeye geçer, geri alınanınki silinir.
 
 ## 11. Hazır imaj yayınlamak
 
-**Şu an:** Kullanıcı `make images` ile proxy ve sandbox imajını kendi derliyor. Yayın için ayrı bir onay gerekiyor (D6), verilmedi. B için gereken dosyalar hazır, hiçbiri yayınlanmadı: [releasing.md](releasing.md).
+**Şu an:** `launch`, proxy ve sandbox imajını ilk açılışta kullanıcının bilgisayarında kendisi derliyor. Yayın için ayrı bir onay gerekiyor (D6), verilmedi. B için gereken dosyalar hazır, hiçbiri yayınlanmadı: [releasing.md](releasing.md).
 
-**Sorun:** Kurulum "hızlı" değil: Go ve Docker build gerekiyor, sandbox imajı helm, gh ve AWS CLI'ı indiriyor.
+**Sorun:** Kurulum "hızlı" değil: yayın çıkana kadar Go gerekiyor; ilk açılışta sandbox imajı derleniyor ve helm, gh, AWS CLI gibi araçları indiriyor.
 
 **Seçenekler:**
 - **A. İmajları bir registry'de yayınlamak** (imzalı, digest ile pinli). Artısı: `launch` tek komut. Eksisi: yayın ve güncelleme sorumluluğu; içindeki OpenCode ve Claude Code'un yeniden dağıtım şartları; kullanıcı derlemediği bir proxy'ye secret emanet ediyor.
