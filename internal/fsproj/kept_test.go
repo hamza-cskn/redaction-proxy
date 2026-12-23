@@ -128,6 +128,33 @@ func TestInstalledPackagesOpenNoWay(t *testing.T) {
 	}
 }
 
+// Nothing in them is read, so what the sandbox copied there while nobody knew
+// it for a secret stays as it is. All else that it made is gone by then.
+func TestInstalledPackagesKeepWhatWasCopied(t *testing.T) {
+	word := "Zx" + testkit.Entropy(14, 77)
+	r := newRig(t, false, map[string]string{"package.json": "{}\n", "notes.txt": "the account of the shop: " + word + "\n"})
+	copies := []string{"node_modules/a/notes.txt", ".cache/notes.txt"}
+	for _, f := range copies {
+		p := filepath.Join(r.proj, f)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(r.readProj("notes.txt")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(r.readProj(copies[0]), word) {
+		t.Fatal("the word is hidden already")
+	}
+	r.relaunch(func(st *store.Store) {
+		if _, err := st.Register(word, marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "env"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.Contains(r.readProj("notes.txt"), word) || r.inProj(copies[1]) {
+		t.Error("what the projection makes anew shows the word")
+	}
+	testkit.Check(t, testkit.Leak, !strings.Contains(r.readProj(copies[0]), word), "a copy among the installed packages shows a value that is known since")
+}
+
 // Go's module cache is read-only, directories and all. One in the workspace,
 // or a directory that the agent closed, is no reason not to start.
 func TestReadOnlyDirectoriesGo(t *testing.T) {
