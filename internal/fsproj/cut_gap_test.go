@@ -120,7 +120,7 @@ func TestSandboxChangeArrivesOrIsKept(t *testing.T) {
 			}
 			r.sandboxWrite("f.txt", "the sandbox's\n")
 		}, aside("f.txt", "the sandbox's\n")},
-		"both sides create a file": {testkit.Wrong, nil, func(r *rig) {
+		"both sides create a file": {testkit.Works, nil, func(r *rig) {
 			r.writeReal("f.txt", "the user's\n")
 			r.sandboxWrite("f.txt", "the sandbox's\n")
 		}, aside("f.txt", "the sandbox's\n")},
@@ -130,17 +130,16 @@ func TestSandboxChangeArrivesOrIsKept(t *testing.T) {
 			r.sandboxWrite("f.txt", "written anew\n")
 			r.relaunch(nil)
 		}, aside("f.txt", "written anew\n")},
-		// The real directory stays, and is empty then.
-		"a file in the place of its directory": {testkit.Wrong, map[string]string{"d/f.txt": "one\n"}, func(r *rig) {
+		"a file in the place of its directory": {testkit.Works, map[string]string{"d/f.txt": "one\n"}, func(r *rig) {
 			remove(r, "d")
 			r.sync()
 			r.sandboxWrite("d", "a file now\n")
 		}, arrives("d", "a file now\n")},
-		"a directory in the place of a file": {testkit.Wrong, map[string]string{"d": "one\n"}, func(r *rig) {
+		"a directory in the place of a file": {testkit.Works, map[string]string{"d": "one\n"}, func(r *rig) {
 			remove(r, "d")
 			os.Mkdir(filepath.Join(r.proj, "d"), 0o755)
 			os.WriteFile(filepath.Join(r.proj, "d", "f.txt"), []byte("new\n"), 0o644)
-			r.p.Sync(t.Context()) // an error: "d" is a file on the real side
+			r.sync()
 		}, arrives("d/f.txt", "new\n")},
 		"a line with a secret deleted": deleted(testkit.Works, "token = "+testkit.GitHub(98)),
 		// A value that reads as a part of a marker is cut, however short, and

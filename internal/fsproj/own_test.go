@@ -181,8 +181,10 @@ func TestSandboxWritesNoOwnDirectory(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(r.real, c.file)); err == nil && string(b) == c.text {
 			t.Errorf("%s was written", c.file)
 		}
-		if len(r.events(alarm.Notice)) == notices {
+		if ev := r.events(alarm.Notice); len(ev) == notices {
 			t.Errorf("%s: the user isn't told", c.file)
+		} else if ev[len(ev)-1].Kind == notWritten {
+			t.Errorf("%s: the user reads that it is tried again", c.file)
 		}
 	}
 	for f, s := range tree(t, r.real) {

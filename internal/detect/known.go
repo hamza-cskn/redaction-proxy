@@ -347,6 +347,8 @@ const (
 func howMatched(en store.Entry) matching {
 	v := en.Value
 	switch {
+	case en.Stale: // other rules found it, and these haven't yet
+		return matchNowhere
 	case en.Everywhere == store.AsBytes:
 		return matchAnywhere
 	case en.Everywhere == store.AsWord:

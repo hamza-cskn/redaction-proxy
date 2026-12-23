@@ -259,7 +259,7 @@ Proxy'nin işi bozmadan gizlemesi ve yeri gelince geri koyması gereken yüzeyle
 Olağan dışı kodlamalar ve sızdırma biçimindeki veri.
 
 - İç içe base64 tespiti. **Kısmen:** 2 kata kadar (`internal/detect/decode.go`). 3 ve 4 kat kayıtlı kaçak.
-- Diğer kodlamalar. **Kısmen:** percent, `\u` / `\x`, hex ve satır kırılmış base64 (YAML içindeki anahtarlar) çözülüyor. base32/58/85, uuencode, UTF-16, HTML entity, quoted-printable, sıkıştırılıp base64'lenmiş veri çözülmüyor (`behavior_encoding_test.go`).
+- Diğer kodlamalar. **Kısmen:** percent, `\u` / `\x`, hex ve satır kırılmış base64 (YAML içindeki anahtarlar) çözülüyor. base32/58/85, uuencode, HTML entity, quoted-printable, sıkıştırılıp base64'lenmiş veri çözülmüyor (`behavior_encoding_test.go`). UTF-16, UTF-32 ve Windows-1254 yalnızca workspace'teki dosyalarda okunuyor (`internal/fsproj/encoding.go`), yanıtlarda ve başka bir metnin içinde değil.
 - Bilinen değerin kodlanmış ve parçalanmış halleri: base64'ün 3 kayması, URL ve JSON kaçışları, sabit uzunlukta parçalar. **Yapılıyor** (`internal/detect/known.go`). Düz metin olan parça (bir URL'nin host'u, bir cümlenin kelimeleri) bilinen değer sayılmıyor; rastgele sırrın parçaları sayılıyor. Bir JWT'nin ya da yapılı belgenin parçası ilgisiz base64'ün içinde artık değiştirilmiyor.
 - ROT13, ters çevrilmiş ya da bölünmüş string. **Yapılmıyor.**
 - İstek gövdesinde base64 içindeki marker'ı geri koyma. **Yapılıyor**, her zaman onayla, 2 kata kadar.

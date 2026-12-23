@@ -52,7 +52,7 @@ func (r *rig) holding(v string) []string {
 			if err != nil {
 				return err
 			}
-			has = string(b)
+			has = strings.ReplaceAll(string(b), "\x00", "") // in UTF-16 too
 		}
 		if name, _ := filepath.Rel(r.proj, p); strings.Contains(name+"\n"+has, v) {
 			out = append(out, name)
@@ -99,7 +99,7 @@ func TestLaterKnownValueBesideAKey(t *testing.T) {
 		if got := r.holding(pw); len(got) > 0 {
 			t.Errorf("old %v: the known password is in clear in %v", old, got)
 		}
-		seen[old] = testkit.LegacyView(string(r.p.unstandin([]byte(r.readProj("README.md")))))
+		seen[old] = testkit.LegacyView(string(r.p.unstandin(r.p.byReal["README.md"], []byte(r.readProj("README.md")))))
 	}
 	if seen[false] != seen[true] {
 		t.Errorf("a new file is not redacted as an old one is:\n%s\nwant\n%s", seen[false], seen[true])
@@ -119,7 +119,9 @@ func TestLaterKnownValueByPlace(t *testing.T) {
 		link          string // its target, for a link
 	}{
 		{name: "text", file: "notes.txt", content: "the account of the shop: " + pw + "\n"},
-		{name: "binary file", gap: testkit.Leak, file: "shop.dump", content: "\x00\x01the account of the shop: " + pw + "\n"},
+		{name: "text with a NUL", file: "notes.txt", content: "the \x00 account of the shop: " + pw + "\n"},
+		{name: "text in UTF-16", file: "notes.txt", content: in(t, encUTF16LE, "\ufeffthe account of the shop: "+pw+"\n")},
+		{name: "binary file", gap: testkit.Leak, file: "shop.dump", content: "\x00\x01\xffthe account of the shop: " + pw + "\n"},
 		{name: "file name", gap: testkit.Leak, file: "backup-" + pw + ".txt", content: "of the shop\n"},
 		{name: "link target", gap: testkit.Leak, file: "latest", link: "backup-" + pw + ".txt"},
 	} {

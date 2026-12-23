@@ -28,8 +28,8 @@ import (
 // kind of step between them, and at least two of them fail when one of these
 // is taken out: Projector.shows (text in clear), the ids in the cuts (text in
 // the wrong place), dropped with holdsHidden (text gone), and the notice of a
-// deleted file. Every run tries one new seed as well. To try more of them, or
-// one again:
+// deleted file. Every run tries one new seed as well, with the files in a random
+// encoding. To try more of them, or one again, in every encoding:
 //
 //	RANDOM_RUNS=500 go test ./internal/fsproj -run TestCutRandomSequences -timeout 1h
 //	RANDOM_SEED=1234 go test ./internal/fsproj -run TestCutRandomSequences
@@ -45,16 +45,24 @@ func TestCutRandomSequences(t *testing.T) {
 		}
 		return n
 	}
-	seeds := []uint64{7, 19, 35, 36}
+	type run struct {
+		seed uint64
+		enc  encoding
+	}
+	runs := []run{{7, encUTF8}, {19, encUTF8}, {35, encUTF8}, {36, encUTF8}}
 	for range number("RANDOM_RUNS", 1) {
-		seeds = append(seeds, uint64(rand.Uint32()))
+		runs = append(runs, run{uint64(rand.Uint32()), encUTF8 + encoding(rand.IntN(len(encodings)))})
 	}
 	if seed := number("RANDOM_SEED", 0); seed != 0 {
-		seeds = []uint64{seed}
+		runs = nil
+		for _, enc := range encodings {
+			runs = append(runs, run{seed, enc})
+		}
 	}
-	for _, seed := range seeds {
-		t.Run(fmt.Sprint(seed), func(t *testing.T) {
-			s := newCutSequence(t, seed)
+	for _, r := range runs {
+		seed := r.seed
+		t.Run(fmt.Sprintf("%d in %d", seed, r.enc), func(t *testing.T) {
+			s := newCutSequence(t, seed, r.enc)
 			defer func() {
 				if t.Failed() {
 					t.Logf("RANDOM_SEED=%d repeats it. What was done:\n%s", seed, strings.Join(s.did, "\n"))
@@ -70,6 +78,7 @@ func TestCutRandomSequences(t *testing.T) {
 type cutSequence struct {
 	*rig
 	g     *rand.Rand
+	enc   encoding // of all files at the start, and of what is written
 	git   bool
 	names []string // the files there are, and may be
 	texts []*cutText
@@ -85,23 +94,27 @@ type cutText struct {
 	left       bool // it is in the trash
 }
 
-func newCutSequence(t *testing.T, seed uint64) *cutSequence {
+func newCutSequence(t *testing.T, seed uint64, enc encoding) *cutSequence {
 	one, two, val := bigKey(8300, 41), bigKey(8300, 42), testkit.Entropy(8300, 43)
 	raw := strings.ReplaceAll(bigKey(8300, 44), "\n", `\n`)
 	var block strings.Builder
 	for body := testkit.Entropy(64*260, 45); body != ""; body = body[64:] {
 		block.WriteString("    " + body[:64] + "\n")
 	}
-	s := &cutSequence{g: rand.New(rand.NewPCG(seed, 7)), seen: map[string][]string{},
+	s := &cutSequence{g: rand.New(rand.NewPCG(seed, 7)), enc: enc, seen: map[string][]string{},
 		names: []string{"app.env", "d/block.yaml", "d/new.py", "d/v.json", "e/new.json", "keys.py", "new.txt", "plain.txt"}}
 	s.git = s.g.IntN(3) == 0
-	s.rig = newRig(t, s.git, map[string]string{
+	files := map[string]string{
 		"keys.py":      "import os\n\ndef f():\n    k1 = \"\"\"" + one + "\"\"\"\n    use(k1)\nk2 = \"" + two + "\"\nuse(k2)\nend = 1\n",
 		"d/v.json":     "{\n  \"a\": \"caf\\u00e9\",\n  \"password\": \"" + val + "\",\n  \"note\": \"see " + raw + " there\",\n  \"b\": {\n    \"c\": 2\n  }\n}\n",
 		"d/block.yaml": "a: 1\ndata: |\n" + block.String() + "b: 2\nc: 3\n",
 		"plain.txt":    "one\ntwo\nthree\n",
 		"app.env":      "GITHUB_TOKEN=" + testkit.GitHub(47) + "\nMODE=fast\n",
-	})
+	}
+	for f, c := range files {
+		files[f] = in(t, enc, c)
+	}
+	s.rig = newRig(t, s.git, files)
 	for _, h := range []cutText{{file: "keys.py", text: one}, {file: "keys.py", text: two}, {file: "d/v.json", text: val},
 		{file: "d/v.json", text: raw}, {file: "d/block.yaml", text: strings.TrimSpace(block.String())}} {
 		for _, l := range strings.Split(h.text, "\n") {
@@ -160,7 +173,11 @@ func (s *cutSequence) step(i int) {
 			os.RemoveAll(path(f))
 		}
 		os.MkdirAll(filepath.Dir(path(f)), 0o755)
-		os.WriteFile(path(f), []byte(c), 0o644)
+		b, ok := s.enc.bytes(c)
+		if !ok {
+			b = []byte(c) // the mark of UTF-8
+		}
+		os.WriteFile(path(f), b, 0o644)
 	}
 	git := func(args ...string) {
 		cmd := exec.Command("git", append([]string{"-C", s.real, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
@@ -171,7 +188,7 @@ func (s *cutSequence) step(i int) {
 	there, old := err == nil, s.seen[f]
 	switch op := g.IntN(20); {
 	case op < 8 && there:
-		c := change(g, string(b), s.cuts)
+		c := change(g, s.enc.text(b), s.cuts)
 		for g.IntN(3) == 0 {
 			c = change(g, c, s.cuts)
 		}
@@ -188,7 +205,7 @@ func (s *cutSequence) step(i int) {
 	case op == 10 && there:
 		to := s.names[g.IntN(len(s.names))]
 		s.note("%d: %s copied to %s", i, f, to)
-		write(to, string(b))
+		write(to, s.enc.text(b))
 	case op == 11 && len(old) > 0:
 		s.note("%d: an old version of %s written", i, f)
 		write(f, old[g.IntN(len(old))])
@@ -209,10 +226,10 @@ func (s *cutSequence) step(i int) {
 		if b, err := os.ReadFile(filepath.Join(s.real, f)); err == nil {
 			s.note("%d: the user saves %s", i, f)
 			head := "# the user\n"
-			if json.Valid(b) {
+			if json.Valid([]byte(s.enc.text(b))) {
 				head = "\n"
 			}
-			s.writeReal(f, head+string(b))
+			s.writeReal(f, in(s.t, s.enc, head)+string(b))
 		}
 	case op == 16 && s.git:
 		s.sync()
@@ -344,14 +361,20 @@ func (s *cutSequence) check(when string) {
 		h.left = true
 	}
 	for _, f := range sortedKeys(proj) {
-		if v := s.seen[f]; len(v) == 0 || v[len(v)-1] != proj[f] {
-			s.seen[f] = append(v, proj[f])
-			s.cuts = append(s.cuts, detect.CutPattern.FindAllString(proj[f], -1)...)
+		b, err := os.ReadFile(filepath.Join(s.proj, f))
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		c := s.enc.text(b)
+		if v := s.seen[f]; len(v) == 0 || v[len(v)-1] != c {
+			s.seen[f] = append(v, c)
+			s.cuts = append(s.cuts, detect.CutPattern.FindAllString(c, -1)...)
 		}
 	}
 }
 
-// tree returns the files below root, but for git's own.
+// tree returns the files below root, but for git's own, without the NULs of an
+// encoding with several bytes per character: the texts looked for are ASCII.
 func (s *cutSequence) tree(root string) map[string]string {
 	out := map[string]string{}
 	filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
@@ -363,7 +386,7 @@ func (s *cutSequence) tree(root string) map[string]string {
 		case d.Type().IsRegular():
 			b, _ := os.ReadFile(p)
 			rel, _ := filepath.Rel(root, p)
-			out[rel] = string(b)
+			out[rel] = strings.ReplaceAll(string(b), "\x00", "")
 		}
 		return nil
 	})

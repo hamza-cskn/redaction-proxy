@@ -13,6 +13,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/fsproj"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -198,6 +199,35 @@ func TestProjectionCommitHoldsRealValues(t *testing.T) {
 	// From a subdirectory, and the top is the sandbox's path.
 	if r := p.s.git(t, filepath.Join(p.proj, "src"), "rev-parse", "--show-toplevel", "--show-prefix"); r.Stdout != p.proj+"\nsrc/\n" {
 		t.Fatalf("rev-parse in src: %+v", r)
+	}
+}
+
+// After an update the agent's session goes on with markers that no file has any
+// more: other rules took a word for a token (store.SetRules). What it writes
+// with one is committed with the word, and git shows that as the file does.
+func TestProjectionCommitAfterAnUpdate(t *testing.T) {
+	var mark string
+	p := newProjected(t, map[string]string{"a.go": "// all characters count\n"}, func(p *projected) {
+		st, err := store.Open(filepath.Join(filepath.Dir(p.real), "state", "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.SetRules("others")
+		mark, _ = st.Register("characters", marker.Token, store.Origin{Source: store.SourceFile, Ref: "README.md", Rule: "slack-webhook"})
+		if err := st.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := p.read(p.proj, "a.go"); got != "// all characters count\n" {
+		t.Fatalf("the projection: %q", got)
+	}
+	p.write(p.proj, "a.go", "// all "+mark+" count\n// some "+mark+" more\n")
+	if r := p.git("diff"); !strings.Contains(r.Stdout, "\n+// some characters more") || strings.Contains(r.Stdout, "\n-//") {
+		t.Errorf("diff: %s", r.Stdout)
+	}
+	p.git("commit", "-q", "-am", "more")
+	if got := p.host("show", "HEAD:a.go"); got != "// all characters count\n// some characters more\n" {
+		t.Errorf("committed: %q", got)
 	}
 }
 

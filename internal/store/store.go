@@ -101,6 +101,13 @@ type Entry struct {
 	// Everywhere: matched in all text, whatever word it is, in the way
 	// given (MatchEverywhere).
 	Everywhere Matching `json:"everywhere,omitempty"`
+	// Stale: other rules took the value for a secret, and the rules of today
+	// have not yet (SetRules). Its marker stands for it, and it is matched
+	// nowhere.
+	Stale bool `json:"stale,omitempty"`
+	// earlier: of an earlier run, and not registered in this one yet. again:
+	// registered in this one, after it was stale.
+	earlier, again bool
 }
 
 // Marker returns the entry's marker.
@@ -135,6 +142,7 @@ type Store struct {
 	large     []Large           // values too large to be entries (large.go)
 	largeAt   map[largeKey]int  // where each stands in large
 	sumKey    uint64
+	rules     string // the rules it is read by (SetRules)
 	version   uint64
 	// learned lists the values registered or matched more widely since
 	// version base, one for each version after it: see Since. "" is a large
@@ -144,7 +152,15 @@ type Store struct {
 	dirty   bool
 }
 
-const fileMagic = "RPSTORE1"
+// fileMagic begins a store file, and ends in the number of its format. A
+// program refuses a number it doesn't know. One from before 2 knows no
+// stand-in for an address of mail or for a whole network: it would take one
+// for text of the sandbox's, and write it over the user's value. What such a
+// program wrote is read (firstMagic).
+const (
+	fileMagic  = "RPSTORE2"
+	firstMagic = "RPSTORE1"
+)
 
 // Open loads or creates the store at path. masterKey (32 bytes, from the host
 // keychain via the launcher) derives the file encryption key and the marker
@@ -198,11 +214,18 @@ func (s *Store) load() error {
 		return fmt.Errorf("store: read: %w", err)
 	}
 	ns := s.aead.NonceSize()
-	if len(data) < len(fileMagic)+ns || string(data[:len(fileMagic)]) != fileMagic {
+	if len(data) < len(fileMagic)+ns {
+		return errors.New("store: not a store file")
+	}
+	switch magic := string(data[:len(fileMagic)]); {
+	case magic == fileMagic || magic == firstMagic:
+	case strings.HasPrefix(magic, strings.TrimRight(fileMagic, "0123456789")):
+		return errors.New("store: another version of redactproxy wrote it: go on with that one, or run redactproxy reset first")
+	default:
 		return errors.New("store: not a store file")
 	}
 	nonce := data[len(fileMagic) : len(fileMagic)+ns]
-	plain, err := s.aead.Open(nil, nonce, data[len(fileMagic)+ns:], []byte(fileMagic))
+	plain, err := s.aead.Open(nil, nonce, data[len(fileMagic)+ns:], data[:len(fileMagic)])
 	if err != nil {
 		return errors.New("store: decryption failed (wrong key or corrupted file)")
 	}
@@ -211,8 +234,9 @@ func (s *Store) load() error {
 		return errors.New("store: corrupted contents")
 	}
 	for _, e := range c.Entries {
-		s.byID[e.ID] = e
+		s.byID[e.ID], e.earlier = e, true
 	}
+	s.rules = c.Rules
 	s.pending, s.approved, s.bindings, s.standins = c.Pending, c.Approved, c.Bindings, c.Standins
 	for i := range s.pending {
 		s.pending[i].N = i
@@ -255,6 +279,7 @@ func (s *Store) load() error {
 
 // contents is the store file's plaintext.
 type contents struct {
+	Rules    string               `json:"rules,omitempty"` // which wrote it (SetRules)
 	Entries  []*Entry             `json:"entries"`
 	Relayed  []string             `json:"relayed,omitempty"` // hex SHA-256 hashes
 	Pending  []Approval           `json:"pending,omitempty"`
@@ -573,6 +598,11 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 			e.InSandbox = true
 			s.dirty = true
 		}
+		e.earlier = false
+		if e.Stale { // what these rules say of it counts, as if it were new
+			e.Stale, e.Unmatched, e.Guess, e.Name, e.again = false, o.Unmatched, o.Guess, false, true
+			s.learn(id)
+		}
 		if e.Guess && !o.Guess {
 			e.Guess, e.Name = false, false
 			s.dirty = true
@@ -614,7 +644,9 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 //
 // It is for the time before the sandbox starts, and does nothing after
 // Settle. A value settled in an earlier run is left alone as well: the
-// sandbox may have put it into the code itself, by its marker.
+// sandbox may have put it into the code itself, by its marker. Not one that
+// other rules took for a secret then (SetRules): those did so with names of
+// the code too, and would for good.
 func (s *Store) Names(names map[string]marker.Type, o Origin) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -632,7 +664,11 @@ func (s *Store) Names(names map[string]marker.Type, o Origin) []string {
 				Containers: []string{s.container}, Created: time.Now().UTC(),
 			}
 			s.byID[id] = e
-		case e.Settled || !e.Guess || e.Value != v:
+		case e.Value != v:
+			continue
+		case e.Stale: // as if it weren't registered yet
+			e.Stale, e.Guess = false, true
+		case e.Settled && !e.again || !e.Guess:
 			continue
 		case !e.Unmatched:
 			left = append(left, id)
@@ -663,7 +699,7 @@ func (s *Store) MatchEverywhere(id string, how Matching) bool {
 	if !ok || e.Everywhere >= how {
 		return false
 	}
-	e.Everywhere, e.Unmatched, e.Guess, e.Name = how, false, false, false
+	e.Everywhere, e.Unmatched, e.Guess, e.Name, e.Stale = how, false, false, false, false
 	s.learn(id)
 	return true
 }
@@ -824,7 +860,7 @@ func (s *Store) Flush() error {
 		exempt = append(exempt, hex.EncodeToString(h[:]))
 	}
 	sort.Strings(exempt)
-	plain, err := json.Marshal(contents{Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
+	plain, err := json.Marshal(contents{Rules: s.rules, Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
 		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent})
 	if err != nil {
 		return err

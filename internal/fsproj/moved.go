@@ -112,22 +112,48 @@ func (p *Projector) inClear(name string, m *merged) ([]value, error) {
 	if len(m.vals) == 0 {
 		return nil, nil
 	}
-	hidden, err := p.cfg.Engine.Hidden(name, m.real, p.nextProfile(name))
+	hidden, at, err := p.nextHidden(name, m)
 	var out []value
 	for _, v := range m.vals {
-		if ent, ok := p.cfg.Store.InScope(v.id); ok && !p.cfg.Store.Exempted(ent.Value) && !hides(hidden, v.s, v.e) {
+		if ent, ok := p.cfg.Store.InScope(v.id); ok && !p.cfg.Store.Exempted(ent.Value) && !hides(hidden, at(v.s), at(v.e)) && !p.readInClear(ent) {
 			out = append(out, v)
 		}
 	}
 	return out, err
 }
 
+// nextHidden returns the parts of m that the next projection of the file name
+// hides, and where in them what has an offset in m.real is: in the file, if it
+// will be read in another encoding than m's. One letter that the sandbox adds can
+// do that, and then a word may be a part of one, or the file no text at all.
+func (p *Projector) nextHidden(name string, m *merged) ([][2]int, func(int) int, error) {
+	b, _ := m.enc.bytes(m.real)
+	text, enc, ok := readText(b)
+	if enc == m.enc {
+		hidden, err := p.cfg.Engine.Hidden(name, m.real, p.nextProfile(name))
+		return hidden, func(at int) int { return at }, err
+	}
+	var hidden [][2]int
+	if !ok {
+		for _, h := range p.cfg.Engine.KnownHits(string(b)) {
+			hidden = append(hidden, [2]int{h.Start, h.End})
+		}
+		return hidden, m.enc.offsets(m.real), nil
+	}
+	hidden, err := p.cfg.Engine.Hidden(name, text, p.nextProfile(name))
+	at := enc.offsets(text)
+	for i, h := range hidden {
+		hidden[i] = [2]int{at(h[0]), at(h[1])}
+	}
+	return hidden, m.enc.offsets(m.real), err
+}
+
 // inClearAlone returns the values the sandbox wrote into m that its line alone
 // would show. The file has them hidden by another line, or by what its name
 // says of the code in it, and git can print a line without both (git diff -U0).
 // What a line of old shows as well is left out: that is nothing new. So are
-// names of the code's, which git shows in any case (detect's Redact), and what
-// is too short to be matched.
+// names of the code's, which git shows in any case (detect's Redact), what is
+// too short to be matched, and what the sandbox reads elsewhere (readInClear).
 func (p *Projector) inClearAlone(name string, old, m *merged) ([]value, error) {
 	profile, mark := p.nextProfile(name), "+"
 	if profile == detect.ProfileSecretHeavy {
@@ -158,7 +184,7 @@ func (p *Projector) inClearAlone(name string, old, m *merged) ([]value, error) {
 	}
 	open := alone(m, func(v value) bool {
 		ent, ok := p.cfg.Store.InScope(v.id)
-		return v.as != "" && ok && !ent.Name && !detect.Anywhere(ent) && !detect.TooShort(ent.Value)
+		return v.as != "" && ok && !ent.Name && !detect.Anywhere(ent) && !detect.TooShort(ent.Value) && !p.readInClear(ent)
 	})
 	ids, was := map[string]bool{}, map[string]bool{}
 	for _, v := range open {
@@ -309,7 +335,8 @@ func movedFrom(gone []*entry) map[int64]map[string][]*entry {
 		if len(e.vals) == 0 {
 			continue
 		}
-		n, text := int64(len(e.r0)), string(e.r0)
+		text := string(e.file(e.r0))
+		n := int64(len(text))
 		if from[n] == nil {
 			from[n] = map[string][]*entry{}
 		}
@@ -340,5 +367,5 @@ func (p *Projector) arrived(real string, info fileInfo, moved map[int64]map[stri
 
 // merged is e as it is.
 func (e *entry) merged() *merged {
-	return &merged{string(e.r0), string(e.p0), e.ends, e.vals}
+	return &merged{string(e.r0), string(e.p0), e.ends, e.vals, e.enc}
 }

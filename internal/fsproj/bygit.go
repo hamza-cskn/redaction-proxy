@@ -117,7 +117,10 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 	if w.From == nil {
 		return // whole versions only
 	}
-	type file struct{ name, text string }
+	type file struct {
+		name, text string
+		enc        encoding
+	}
 	var joined, made []file
 	was := slices.Clone(gone)
 	for f, hs := range w.Made {
@@ -133,22 +136,22 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 			continue
 		}
 		b, err := p.real.ReadFile(f)
-		if err != nil || e != nil && bytes.Equal(b, e.r0) {
+		if err != nil || e != nil && bytes.Equal(b, e.file(e.r0)) {
 			continue
 		}
 		if e != nil && e.kind == kindText && len(w.Made[f]) == 0 {
 			was = append(was, e)
 		}
-		if isText(b) && !isOne(w.From[f], b) {
+		if text, enc, ok := readText(b); ok && !isOne(w.From[f], b) {
 			w.joined[f] = true
-			joined = append(joined, file{f, string(b)})
+			joined = append(joined, file{f, text, enc})
 			if hs := w.Made[f]; len(hs) > 0 {
 				id := blob(b, len(hs[0]))
 				w.Made[f] = slices.DeleteFunc(hs, func(h string) bool { return h == id })
 			}
 		}
 	}
-	p.versions(w.Made, func(string) bool { return true }, func(f, text string) { made = append(made, file{f, text}) })
+	p.versions(w.Made, func(string) bool { return true }, func(f, text string, enc encoding) { made = append(made, file{f, text, enc}) })
 	all := slices.Concat(joined, made)
 	if len(all) == 0 {
 		return
@@ -171,7 +174,7 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 		if !w.lines.unknown() {
 			break
 		}
-		p.versions(w.From, func(f string) bool { return names[f] == own }, func(f, text string) {
+		p.versions(w.From, func(f string) bool { return names[f] == own }, func(f, text string, _ encoding) {
 			if w.lines.about(text) {
 				if res, err := p.cfg.Engine.RedactFile(f, text, p.profile(f), p.origin(f)); err == nil {
 					w.lines.note(text, p.valuesIn(standin.FindAll(p.cfg.Store, res.Text), res.Spans))
@@ -188,7 +191,7 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 		}
 	}
 	for _, f := range made {
-		if _, err := p.stayHidden(f.name, &merged{}, &merged{real: f.text, vals: p.staysHidden(f.text, true)}); err != nil {
+		if _, err := p.stayHidden(f.name, &merged{}, &merged{real: f.text, enc: f.enc, vals: p.staysHidden(f.text, true)}); err != nil {
 			p.cfg.Log.Error("a version that git made was not looked at", "path", p.shown(f.name), "err", err)
 		}
 	}
@@ -196,7 +199,7 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 
 // versions calls f with the texts of versions, those of the files with one of
 // the names. What can't be read is as if nobody had it.
-func (p *Projector) versions(versions map[string][]string, names func(name string) bool, f func(name, text string)) {
+func (p *Projector) versions(versions map[string][]string, names func(name string) bool, f func(name, text string, enc encoding)) {
 	var hashes []string
 	for _, name := range sortedKeys(versions) {
 		if names(name) {
@@ -209,8 +212,10 @@ func (p *Projector) versions(versions map[string][]string, names func(name strin
 	}
 	for _, name := range sortedKeys(versions) {
 		for _, h := range versions[name] {
-			if text, ok := texts[h]; ok && names(name) && isText([]byte(text)) {
-				f(name, text)
+			if b, ok := texts[h]; ok && names(name) {
+				if text, enc, ok := readText([]byte(b)); ok {
+					f(name, text, enc)
+				}
 			}
 		}
 	}

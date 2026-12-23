@@ -170,6 +170,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if err != nil {
 		return err
 	}
+	if err := standin.Check(st); err != nil {
+		return err
+	}
 	var aud *audit.Log
 	if cfg.AuditPath != "" {
 		if aud, err = audit.Open(cfg.AuditPath, cfg.Log); err != nil {

@@ -32,6 +32,7 @@ type Large struct {
 	Sums Sums `json:"sums,omitempty"`
 	// Learned is the store's version that brought the value (Entry.Learned).
 	Learned uint64 `json:"-"`
+	Stale   bool   `json:"stale,omitempty"` // Entry.Stale
 }
 
 // Sums are written as one string: as numbers they take twice the room.
@@ -76,6 +77,11 @@ func (s *Store) RegisterLarge(value string, t marker.Type, unjudged bool, o Orig
 		if ok && o.InSandbox && !s.large[i].InSandbox {
 			s.large[i].InSandbox, s.dirty = true, true
 		}
+		if ok && s.large[i].Stale { // it takes a new place, as one that came now (Larges)
+			l := s.large[i]
+			l.Stale, s.large[i] = false, Large{}
+			s.newLarge(l)
+		}
 		return ok
 	}
 	s.mu.Lock()
@@ -92,6 +98,11 @@ func (s *Store) RegisterLarge(value string, t marker.Type, unjudged bool, o Orig
 	if seen() { // another scan was faster
 		return
 	}
+	s.newLarge(l)
+}
+
+// newLarge adds l as a value found now. s.mu is held.
+func (s *Store) newLarge(l Large) {
 	s.addLarge(l)
 	s.dirty = true
 	if len(l.Sums) > 0 {
@@ -132,15 +143,22 @@ func (s *Store) dropLarge(id string) (hash [32]byte, ok bool) {
 }
 
 // Larges returns the large values from the nth on, in the order they were
-// registered in. One that was taken out leaves an empty one: when that was
-// after version v, it returns all of them, and false.
+// registered in. One that was taken out, or is stale, leaves an empty one: when
+// that was after version v, it returns all of them, and false.
 func (s *Store) Larges(n int, v uint64) ([]Large, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if v < s.base {
-		return slices.Clone(s.large), false
+	whole := v >= s.base
+	if !whole {
+		n = 0
 	}
-	return slices.Clone(s.large[n:]), true
+	out := slices.Clone(s.large[n:])
+	for i := range out {
+		if out[i].Stale {
+			out[i] = Large{}
+		}
+	}
+	return out, whole
 }
 
 // Facts returns the entry for a marker ID. For the ID of a large value it

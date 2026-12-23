@@ -150,7 +150,7 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
 - **An encoding that an attributes file gives a file doesn't hold** for the
   proxy's git (`working-tree-encoding`), and neither does `ident`, which writes
   a hash into the file. The sandbox writes `.gitattributes`, and in a file in
-  UTF-16 no rule finds the password. Nothing in your `.git` is changed for it:
+  UTF-7 or EBCDIC no rule finds the password. Nothing in your `.git` is changed for it:
   your own git goes by your attributes as ever, also at the same moment. A file
   that stands on your disk in such an encoding stays as it is: a command that
   would take it into a commit, or write such files (`add -A`, `commit -a`,

@@ -223,7 +223,7 @@ func TestCutDroppedStays(t *testing.T) {
 		"both deleted":      {two, func(t *testing.T, s string) string { return "first = 1\nuse(k1)\nuse(k2)\nlast = 2\n" }, swap(t, two, "last = 1", "last = 2")},
 		"written anew":      {py, func(t *testing.T, s string) string { return "import os\n\ndef test_new():\n    assert os\n" }, ""},
 		"emptied":           {py, func(t *testing.T, s string) string { return "" }, ""},
-		"no text any more":  {py, func(t *testing.T, s string) string { return "\xff\xfe" + s }, ""},
+		"no text any more":  {py, func(t *testing.T, s string) string { return randomBytes(9000, 10) }, ""},
 		"one line, emptied": {a, func(t *testing.T, s string) string { return "" }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -449,7 +449,11 @@ func TestCutFileOtherWaysBack(t *testing.T) {
 		"a directory in its place": {func(t *testing.T, s sandbox) {
 			must(os.Remove(path(s.rig, "f.txt")))
 			must(os.Mkdir(path(s.rig, "f.txt"), 0o755))
-		}, real, 0},
+			s.sync()
+			if trash(s.rig, "f.txt") != real {
+				t.Error("the deleted file is not in the trash as it was")
+			}
+		}, "", 1},
 		"a link in its place": {func(t *testing.T, s sandbox) {
 			must(os.Remove(path(s.rig, "f.txt")))
 			must(os.Symlink("other.txt", path(s.rig, "f.txt")))

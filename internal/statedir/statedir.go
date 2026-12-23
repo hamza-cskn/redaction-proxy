@@ -9,11 +9,13 @@ package statedir
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"io/fs"
 	"path"
 	"regexp"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -98,6 +100,27 @@ func Holds(fsys fs.FS, f string) string {
 		return f
 	}
 	return ""
+}
+
+// Unread reports whether f, which Holds told, has a file that tells it and can't
+// be read just now: too many files are open, say. It is what it was then.
+func Unread(fsys fs.FS, f string) bool {
+	unread := func(f string) bool {
+		if fi, err := fs.Stat(fsys, f); err != nil || !fi.Mode().IsRegular() {
+			return err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR)
+		}
+		r, err := fsys.Open(f)
+		if err == nil {
+			r.Close()
+		}
+		return err != nil
+	}
+	for name := range marks {
+		if unread(path.Join(f, name)) {
+			return true
+		}
+	}
+	return unread(f)
 }
 
 // head is the start of a regular file; nil for anything else. Stat first:

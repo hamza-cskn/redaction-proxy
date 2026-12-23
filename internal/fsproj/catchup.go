@@ -1,6 +1,7 @@
 package fsproj
 
 import (
+	"bytes"
 	"path"
 	"slices"
 	"strings"
@@ -91,6 +92,9 @@ func (p *Projector) holdsLater(e *entry, later *detect.Later) bool {
 	default:
 		if later.In(string(e.r0), p.profile(e.real), e.seen) {
 			return true
+		}
+		if raw := e.file(e.r0); !bytes.Equal(raw, e.r0) && later.InBytes(raw, e.seen) {
+			return true // in a line that isn't in the file's encoding (inTheOpen)
 		}
 	}
 	return slices.ContainsFunc(strings.Split(e.real, "/"), func(name string) bool {

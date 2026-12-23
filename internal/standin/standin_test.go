@@ -573,3 +573,35 @@ func TestLaravelKey(t *testing.T) {
 		}
 	}
 }
+
+// A stand-in that this program doesn't find in a text would be written over
+// the user's value, so a store with one is refused. Those of today are found,
+// and so are those a network had before.
+func TestCheck(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "s"))
+	for value, typ := range map[string]marker.Type{
+		"10.1.2.3": marker.IP, "10.1.2.0/24": marker.IP, "11.0.0.0/8": marker.IP, "fe80::1%eth0": marker.IP, "2a02:8071::/29": marker.IP,
+		"fd00:1::/64": marker.IP, "db.acme.internal": marker.Hostname, "ada@acme.example": marker.Email, "bob@acme.example": marker.Token,
+		"base64:" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))):    marker.APIKey,
+		b64(`{"alg":"HS256"}`) + "." + b64(`{"sub":"x"}`) + "." + strings.Repeat("s", 43): marker.JWT,
+	} {
+		register(t, st, value, typ)
+	}
+	before := func(value, alias string) {
+		mk, _ := st.Register(value, marker.IP, store.Origin{Source: store.SourceFile})
+		st.SetAlias(marker.FindAll(mk)[0].ID, alias)
+	}
+	before("10.7.0.0/16", "198.19.44.5/16")
+	st.Register("a password", marker.Password, store.Origin{Source: store.SourceFile}) // it has none
+	if err := Check(st); err != nil {
+		t.Errorf("a store of today: %v", err)
+	}
+	for _, alias := range []string{"e0123456789ab@mail.redacted.example", "300.1.0.0/8", "198.19.1.2-or-so"} {
+		st := open(t, filepath.Join(t.TempDir(), "s"))
+		mk, _ := st.Register("ada@acme.example", marker.Email, store.Origin{Source: store.SourceFile})
+		st.SetAlias(marker.FindAll(mk)[0].ID, alias)
+		if err := Check(st); err == nil || !strings.Contains(err.Error(), "redactproxy reset") {
+			t.Errorf("%s: %v", alias, err)
+		}
+	}
+}

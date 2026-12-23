@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/sshagent"
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -99,6 +101,18 @@ func TestBehaviorRunRefusesAndServesNothing(t *testing.T) {
 		{"no container ID", func(t *testing.T, cfg *Config, ls *Listeners) { cfg.ContainerID = "" }, testkit.Works},
 		{"a store file that is no store", func(t *testing.T, cfg *Config, ls *Listeners) {
 			os.WriteFile(cfg.StorePath, []byte(junk), 0o600)
+		}, testkit.Works},
+		// It would go over the user's values as text of the sandbox's.
+		{"a store with a stand-in of another version", func(t *testing.T, cfg *Config, ls *Listeners) {
+			st, err := store.Open(cfg.StorePath, cfg.StoreKey, cfg.ContainerID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mk, _ := st.Register("ada@acme.example", marker.Email, store.Origin{Source: store.SourceFile})
+			st.SetAlias(marker.FindAll(mk)[0].ID, "e0123456789ab@mail.redacted.example")
+			if err := st.Flush(); err != nil {
+				t.Fatal(err)
+			}
 		}, testkit.Works},
 		{"an SSH key that is no key", func(t *testing.T, cfg *Config, ls *Listeners) {
 			ls.SSHAgent = listen(t)

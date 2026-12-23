@@ -7,7 +7,6 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"io/fs"
-	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -352,13 +351,13 @@ func (p *Projector) stays(e *entry, p1 []byte, pfi fs.FileInfo) error {
 		}
 		return nil
 	}
-	e.pKey = k
 	if e.r0 == nil {
 		p.notice("a binary file the sandbox created has a covered address in it that can't be put back; not written", e.real)
-		return nil
+	} else if err := p.setAside(e, p1, "a change to a binary file with a covered address can't be taken: the sandbox's version is in the state directory"); err != nil {
+		return err
 	}
-	p.notice("a change to a binary file with a covered address can't be taken: the sandbox's version is in the state directory", e.real)
-	return p.keep("conflicts", path.Join(p.cfg.Name, e.proj), p1)
+	e.pKey = k
+	return nil
 }
 
 // span is a part of a file: its first byte and the one behind it.

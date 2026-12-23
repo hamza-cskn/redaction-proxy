@@ -66,6 +66,7 @@ func watch(ctx context.Context, roots []string, changed chan<- struct{}) bool {
 			if err != nil {
 				return
 			}
+			theirs := false
 			for off := 0; off+unix.SizeofInotifyEvent <= n; {
 				ev := (*unix.InotifyEvent)(unsafePointer(&buf[off]))
 				name := strings.TrimRight(string(buf[off+unix.SizeofInotifyEvent:off+unix.SizeofInotifyEvent+int(ev.Len)]), "\x00")
@@ -75,7 +76,12 @@ func watch(ctx context.Context, roots []string, changed chan<- struct{}) bool {
 					mu.Unlock()
 					add(filepath.Join(dir, name))
 				}
+				// What isn't written yet, or can't be, is no reason to look again.
+				theirs = theirs || !strings.HasPrefix(name, tmpPrefix)
 				off += unix.SizeofInotifyEvent + int(ev.Len)
+			}
+			if !theirs {
+				continue
 			}
 			select {
 			case changed <- struct{}{}:

@@ -101,7 +101,9 @@ func New(st *store.Store, cfg Config) *Engine {
 	rules = append(rules, formatRules()...)
 	rules = append(rules, gitleaksRules()...)
 	rules = append(rules, hostnameRules(cfg.DeclaredDomains)...)
-	return &Engine{store: st, sums: newSummer(st.SumKey()), rules: rules, paranoid: cfg.Paranoid}
+	e := &Engine{store: st, sums: newSummer(st.SumKey()), rules: rules, paranoid: cfg.Paranoid}
+	e.takeOver()
+	return e
 }
 
 // Scan returns the sensitive spans of text, merged so they don't overlap,
@@ -290,6 +292,15 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 	if !JSONDocument(text) {
 		return Result{}, false, nil
 	}
+	if document, ok := strings.CutPrefix(text, byteOrderMark); ok {
+		res, _, err := e.redactJSONText(document, p, o)
+		res.Text = byteOrderMark + res.Text
+		for i := range res.Spans {
+			res.Spans[i].Start += len(byteOrderMark)
+			res.Spans[i].End += len(byteOrderMark)
+		}
+		return res, true, err
+	}
 	var b strings.Builder
 	var res Result
 	last := 0
@@ -414,9 +425,13 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 	return res, true, nil
 }
 
+// byteOrderMark is what programs on Windows begin a text with.
+const byteOrderMark = "\ufeff"
+
 // JSONDocument reports whether text is redacted as a JSON document: the
 // values found in it are what its strings say, without their escapes.
 func JSONDocument(text string) bool {
+	text = strings.TrimPrefix(text, byteOrderMark)
 	t := strings.TrimLeft(text, " \t\r\n")
 	return t != "" && strings.IndexByte(`{["`, t[0]) >= 0 && json.Valid([]byte(text))
 }

@@ -126,9 +126,11 @@ The launcher prints the TUI command for a second terminal and then stays in
 the foreground as the console: alarms and notices appear there, never in the
 TUI; Ctrl-C stops the sandbox ([The console](#the-console) has its lines and
 commands). Vendor keys come from the environment only; nothing of
-them is written to disk. With a different store key the store can't be opened:
-`redactproxy reset -workspace .` removes the sandbox, its volumes and its
-state.
+them is written to disk. With a different store key the store can't be opened,
+and an older redactproxy refuses one that a newer one wrote: it would take the
+stand-ins it doesn't know for the sandbox's own text and write them over your
+values. `redactproxy reset -workspace .` removes the sandbox, its volumes and
+its state.
 
 **What the sandbox has:** OpenCode 2.2.7, Claude Code 2.1.323, kubectl
 1.37.2, Node.js 24.22.3 LTS with npm, Python 3.11 with pip and venv, gcc and make
@@ -594,6 +596,16 @@ completes the subcommands, their flags and the proxy's own flags.
       then downloads Gradle itself, and services.gradle.org sends it on to
       GitHub's releases: `github.com`, and the host that one sends it on to,
       have to be in your policy's `allow` and `registries`.
+    - **A text needn't be in UTF-8.** One in UTF-16 or UTF-32, with a byte
+      order mark or without, is read in that, and any other in Windows-1254,
+      where old Turkish files have their `ş` and `ğ`. In Latin-1 or
+      Windows-1251 some letters are others then, but the names and values the
+      rules go by are ASCII. The stand-ins show in the file's own encoding, and
+      every byte of the rest is what it was, there and back. A file with lines
+      in two encodings stays out if it has a value where the rules can't hide
+      it. A PDF, and what has bytes that no text has, is a binary file.
+    - **A file the sandbox has already goes out of its sight** when it becomes
+      one that stays out, and you are told why.
     - **What a file teaches is hidden in the files before it too**, and in
       the directories beside the workspace, before the sandbox starts: a
       password that only `docker-compose.yml` calls one is hidden in
@@ -687,9 +699,31 @@ completes the subcommands, their flags and the proxy's own flags.
     - **Not taken** means: a notice on the console once the file was left
       alone for three seconds, the sandbox's version in `state/conflicts`,
       and the real file again in the sandbox.
+  - **Bytes in the wrong encoding take no value away.** A marker or a stand-in
+    is ASCII, so it becomes its value between any bytes: an editor saved the
+    file in another encoding, or put one letter of it in. A tool that reads
+    UTF-8 and writes `\ufffd` for each letter it can't read doesn't spoil the
+    lines it left alone. Where a value can't be put back, a marker in UTF-16 in
+    a file of ASCII, say, the change isn't taken, and the sandbox's version is
+    in `state/conflicts`.
   - **Deletes and conflicts:** deletes go to `state/trash`, with a notice for
     a file with a cut. On a conflict the real side wins, and the sandbox's
     version goes to `state/conflicts`.
+  - **A file that becomes a directory of its name,** or a directory a file, does
+    so on the other side too. What the sandbox has where you made one goes to
+    `state/conflicts`. A directory of yours with a file in it that the sandbox
+    doesn't see (an ignored one) stays, and you are told.
+  - **A name you change in case only** (`Readme.md` to `README.md`) comes to the
+    sandbox as you changed it, though git on a Mac or on Windows goes on
+    listing the old one until you commit the new one.
+  - **What fails deletes nothing.** The disk is full, a directory is read-only,
+    a name is none on your file system (`a:b.txt` on a Windows drive), too many
+    files are open: the sandbox keeps what it wrote, you keep what you have, and
+    the other files go on. Each pass tries again; you are told once, with the
+    reason. Only a file of yours with a value in it that has to be hidden from
+    now on, and can't be, goes out of the sandbox's sight until it can. **The
+    next launch begins with your files:** what could not be written until then
+    is gone. Make room before you end the session.
   - **Git:** the sandbox has no `.git`. Its git commands run in the proxy
     on the real repository, their output redacted, the projection in step
     before and after ([git.md](git.md)). Its remotes are the ones of the
@@ -792,7 +826,7 @@ for a secret, an image in a mail, is hidden where the same lines stand, a
 diff say, and is no known value otherwise.
 
 **Which values are in the dictionary.** A value a detector found once is
-matched from then on wherever it occurs, with seven exceptions that keep
+matched from then on wherever it occurs, with eight exceptions that keep
 your own text from turning into markers:
 
 - **A plain word after a password-like name is hidden there only.** A
@@ -859,9 +893,7 @@ your own text from turning into markers:
   cell of a table, is in clear outside that place.
 
   With `"mode": "paranoid"` in the policy there is no such exception:
-  every such word is matched everywhere, and your code pays for it. A
-  store from before this rule keeps the words it learned as known values;
-  `fp` on the console lifts one.
+  every such word is matched everywhere, and your code pays for it.
 - **A name in your code is hidden only where it was found.** A comment
   that says `time.Local`, or a docblock with `password: string|null`,
   makes a host's name and a password of what the code next to it is made
@@ -920,6 +952,19 @@ your own text from turning into markers:
   file's drawing as well. But for this and an open address, an address is
   matched whatever stands next to it, in a longer number too: `tcpdump`
   writes a port behind a dot (`10.0.0.5.443`).
+- **What only an earlier version found counts again once this one finds it.**
+  The store says which rules wrote it. After an update what those took for a
+  secret by mistake is in clear again from the first start on, with no reset.
+  What today's rules find in your files at that start, or later in an answer
+  or in git's output, is a known value as ever. So are, without being found
+  again, what you declared, a vendor's key, a value whose marker the sandbox
+  put where no rule finds it, and a token or a private key whose form alone
+  says what it is. Every marker and stand-in from before goes on standing for
+  its value: in files, in git, and in a session that is older than the update.
+  **So a password that only its name gave away, and whose place is gone** (you
+  deleted the file, an answer brought it in an earlier session), **is in clear
+  where it stands without that name**, until a rule finds it again. Declare it
+  if it has to stay hidden.
 
 A secret of 24 bytes or more is matched in pieces of 16 bytes too, so what
 is left of one that was cut (a log, `head -c`) is hidden as well. A piece

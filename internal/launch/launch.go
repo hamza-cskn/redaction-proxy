@@ -811,6 +811,9 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	if err != nil {
 		return sc, err
 	}
+	if err := standin.Check(st); err != nil {
+		return sc, err
+	}
 	// What an earlier launch mounted says nothing about this one: a signing
 	// key is a mounted file's only by the files below.
 	st.ResetMounted()

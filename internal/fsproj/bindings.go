@@ -359,7 +359,7 @@ func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, bs 
 				return h.ID, true
 			}
 		}
-		if e, ok := st.Find(v); ok && (!e.Unmatched || e.Type == marker.Password) && !detect.Matched(e) {
+		if e, ok := st.Find(v); ok && !e.Stale && (!e.Unmatched || e.Type == marker.Password) && !detect.Matched(e) {
 			return e.ID, true
 		}
 		return "", false
