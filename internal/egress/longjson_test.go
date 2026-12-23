@@ -351,7 +351,9 @@ func TestTimeOfLongJSON(t *testing.T) {
 		"a list":        func(size int) string { return "[" + strings.Repeat(list, 1+size/len(list)) + "1]" },
 		"a long string": func(size int) string { return `["` + strings.Repeat("the shop is open ", size/17) + `"]` },
 		"lists in lists": func(size int) string {
-			return strings.Repeat(`{"`+strings.Repeat("n", 200)+`": [1, `, 100) + `"` + strings.Repeat("the shop is open ", size/17) + `"` + strings.Repeat("]}", 100)
+			// Never less than is cut (limit). The names above a piece are read
+			// with every piece, and what is cut at all costs more at once.
+			return strings.Repeat(`{"`+strings.Repeat("n", 200)+`": [1, `, 100) + `"` + strings.Repeat("the shop is open ", size/4) + `"` + strings.Repeat("]}", 100)
 		},
 	} {
 		by := testkit.Growth(256<<10, testkit.MostGrowth, func(size int) func() {
