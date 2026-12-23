@@ -2,6 +2,7 @@ package gitexec
 
 import (
 	"crypto/sha1"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -36,18 +37,28 @@ func TestPushReadsWhatIsCalledBinary(t *testing.T) {
 	const image = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe\x00"
 	o := newOrigin(t, httpsRemote, nil)
 	seed := uint64(8720)
-	for name, c := range map[string]struct{ attributes, before string }{
-		"-diff":                    {"*.txt -diff\n", ""},
-		"binary":                   {"* binary\n", ""},
-		"a driver without a diff":  {"*.txt diff=none\n", ""},
-		"zero bytes":               {"", "a\x00b\n"},
-		"behind the bytes":         {"", image + "\n" + image},
-		"in the line of the bytes": {"", image},
+	for name, c := range map[string]struct {
+		attributes, before string
+		in                 func(string) string
+	}{
+		"-diff":                    {attributes: "*.txt -diff\n"},
+		"binary":                   {attributes: "* binary\n"},
+		"a driver without a diff":  {attributes: "*.txt diff=none\n"},
+		"zero bytes":               {before: "a\x00b\n"},
+		"behind the bytes":         {before: image + "\n" + image},
+		"in the line of the bytes": {before: image},
+		"in UTF-16":                {in: inUTF16},
+		"in UTF-16, the other way": {before: "\ufeff", in: func(s string) string { return wideText(binary.BigEndian, 2, s) }},
+		"in UTF-32":                {in: func(s string) string { return wideText(binary.LittleEndian, 4, s) }},
 	} {
 		seed++
 		o.git("reset", "--hard", "origin/main")
 		o.write(o.proj, ".gitattributes", c.attributes)
-		o.write(o.proj, fmt.Sprintf("new%d.txt", seed), c.before+"API_TOKEN="+testkit.GitHub(seed)+"\n")
+		text := c.before + "API_TOKEN=" + testkit.GitHub(seed) + "\n"
+		if c.in != nil {
+			text = c.in(text)
+		}
+		o.write(o.proj, fmt.Sprintf("new%d.txt", seed), text)
 		o.git("add", "-A")
 		if r := o.run("commit", "-m", "a file"); r.Code != 0 {
 			t.Fatalf("%s: %+v", name, r)

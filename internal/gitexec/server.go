@@ -317,7 +317,7 @@ func (s *Server) reply(req Request, o output, se *session, stdout, stderr []byte
 		raw []byte
 		out *string
 	}{{stdout, &reply.Stdout}, {stderr, &reply.Stderr}} {
-		if !utf8.Valid(stream.raw) {
+		if !utf8.Valid(stream.raw) || isWide(stream.raw) {
 			return refuse(errors.New("the output is binary; it can't be redacted"))
 		}
 		text, found, err := s.redact(o, req.Args[0], string(stream.raw))

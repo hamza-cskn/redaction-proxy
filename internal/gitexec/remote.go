@@ -773,12 +773,21 @@ var (
 	textRun   = regexp.MustCompile(`[^\x00-\x08\x0e-\x1f\x7f\x{fffd}]{8,}`)
 )
 
+// wide is text with two or four bytes per character, as UTF-16 and UTF-32 have
+// it: the projection hides the values in such a file, and no rule finds one in
+// its bytes. Names that end in a zero byte look like it when eight of them in a
+// row have one letter.
+var wide = regexp.MustCompile(`(?:[^\x00]\x00{1,3}){8,}`)
+
+func isWide(b []byte) bool { return bytes.IndexByte(b, 0) >= 0 && wide.Match(b) }
+
 // readable is a line of a file as the rules read it: of a photo or a font what
 // can be text in it, which takes a tenth of the time.
 func readable(line string) string {
 	if utf8.ValidString(line) && strings.IndexByte(line, 0) < 0 {
 		return line
 	}
+	line = wide.ReplaceAllStringFunc(line, func(s string) string { return strings.ReplaceAll(s, "\x00", "") })
 	return strings.Join(textRun.FindAllString(line, -1), "\n") + "\n"
 }
 
@@ -901,8 +910,9 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		switch {
 		case left > 0 && strings.HasPrefix(line, "+"):
 			left--
-			cut = detect.CutPattern.FindString(line)
-			added.WriteString(readable(line[1:]))
+			text := readable(line[1:])
+			cut = detect.CutPattern.FindString(text)
+			added.WriteString(text)
 			if added.Len() > 4<<20 {
 				scan()
 			}

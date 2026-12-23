@@ -79,7 +79,8 @@ makes the connection.
   an e-mail address's stand-in, is never pushed.
   The same holds for the stand-in of an IP address, a host name or a JWT.
   A file that git takes for a binary one is read as well, whether by its bytes
-  or because a `.gitattributes` calls it so. A tag on a file or a directory
+  or because a `.gitattributes` calls it so, and so is a text in UTF-16 or
+  UTF-32. A tag on a file or a directory
   instead of a commit is refused, since no commit shows what it adds.
 - **A pull** writes the working tree on the real side; what it brought
   reaches the sandbox redacted. A merge names the remote in its message as
@@ -219,8 +220,10 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
     adds them.
 - **The proxy's git can be older than the host's** (alpine 3.22's in the
   proxy image): a repository that uses a newer format extension is refused.
-- Output over 16 MiB and binary output are refused. A command has two
-  minutes.
+- Output over 16 MiB and binary output are refused. A text in UTF-16 or in
+  UTF-32 is binary output too: no rule finds a value in its bytes (`git show
+  HEAD:setup.ps1`), and the file in the workspace has the values hidden. A
+  command has two minutes.
 
 A refused command exits with 128 and says why; the proxy logs it as
 `git refused` with the subcommand's name.
