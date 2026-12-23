@@ -260,7 +260,8 @@ func urlPasswords(text string) []Finding {
 		if !ok {
 			continue
 		}
-		if defaultPassword(userBefore(text, m[1], s), text[s:e]) || variable(text[s:e], text[m[1]:s]+addressRest(text[e:])) || blanked(text[s:e]) {
+		if defaultPassword(userBefore(text, m[1], s), text[s:e]) || variable(text[s:e], text[m[1]:s]+addressRest(text[e:])) || blanked(text[s:e]) ||
+			stopwords[strings.ToLower(text[s:e])] && hostPortRE.MatchString(text[e:]) {
 			cursor = e
 			continue
 		}
@@ -271,6 +272,9 @@ func urlPasswords(text string) []Finding {
 	}
 	return out
 }
+
+// hostPortRE is what is said of an address, not one: user:password@host:port.
+var hostPortRE = re(`(?i)^@host(?:name)?:port(?:[^A-Za-z0-9._\-]|$)`)
 
 // nowhereRE is the rest of an address whose host's last part RFC 6761 keeps free
 // of real ones, or whose host is the word for one: http://alice:port@host/path.

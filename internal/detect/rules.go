@@ -189,7 +189,7 @@ func builtinRules() []rule {
 		// token may follow a separator (MY_npm_...) but not a letter or digit.
 		{name: "github-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"},
 			re: re(`github_pat_[A-Za-z0-9_\-]{20,}|gh[pousr]_[A-Za-z0-9_\-]{20,}`)},
-		{name: "gitlab-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"gl"},
+		{name: "gitlab-token", typ: marker.Token, prio: 90, check: gitlabOK, keywords: []string{"gl"},
 			re: re(`gl(?:pat|oas|dt|rt|rtr|cbt|ptt|ft|imt|agent|wt|soat|ffct)-[A-Za-z0-9_\-]{8,}`)},
 		{name: "slack-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"xox", "xapp-"},
 			re: re(`xox[abposr]-[A-Za-z0-9_\-]{10,}|xapp-[A-Za-z0-9_\-]{10,}`)},

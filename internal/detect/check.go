@@ -318,6 +318,16 @@ func notFollowedByDigit(text string, s, e int) bool { return e >= len(text) || !
 // file names (sk-test-production-deployment.yaml) are redacted too.
 func tokenOK(text string, s, e int) bool { return s == 0 || !isAlnum(text[s-1]) }
 
+func gitlabOK(text string, s, e int) bool { return tokenOK(text, s, e) && !gitlabWords(text[s:e]) }
+
+// gitlabWords reports whether v has words behind the sign of GitLab's tokens:
+// glpat-tooshort. A token has 20 characters or more there, and what is shorter and no
+// words can be the start of one.
+func gitlabWords(v string) bool {
+	v, ok := strings.CutPrefix(v, "glpat-")
+	return ok && len(v) < 20 && textLike(v)
+}
+
 // jwtOK accepts dotted base64url whose header decodes to a JSON object with
 // a string "alg" (JWT and JWE). Signatures are not checked.
 func jwtOK(text string, s, e int) bool {
@@ -377,9 +387,11 @@ func ipv6OK(text string, s, e int) bool {
 	}
 	hasDigit := strings.ContainsAny(addr, "0123456789")
 	switch colons := strings.Count(addr, ":"); {
+	case colons == 7: // or the bytes of a key's id: 01:23:45:67:89:ab:cd:ef
+		return hasDigit && allotted(a)
 	case colons >= 3 && hasDigit:
 		return true
-	case colons == 2 && hasDigit:
+	case colons == 2 && hasDigit && allotted(a):
 		// Short forms like 1::2 are usually code (Python slices).
 		for _, g := range strings.Split(addr, ":") {
 			if len(g) >= 3 {
@@ -388,6 +400,14 @@ func ipv6OK(text string, s, e int) bool {
 		}
 	}
 	return false
+}
+
+// allotted reports whether a is in one of the blocks of IPv6 that somebody can have an
+// address of (IANA's registry). Nobody has 10::abc, a range of lines with a sign too many.
+func allotted(a netip.Addr) bool {
+	b := a.As16()
+	n := int(b[0])<<8 | int(b[1])
+	return n == 0 || n == 0x64 || n == 0x100 || n >= 0x2000 && n < 0x4000 || n == 0x5f00 || n >= 0xfc00
 }
 
 func hostOK(text string, s, e int) bool {

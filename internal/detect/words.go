@@ -129,9 +129,13 @@ func isPlaceholder(v string) bool {
 			return !signFirst(v)
 		}
 	}
-	return allSame(lv) || stopwords[lv] || saysRemoved(lv) || saysNothing(lv) || standin.EmailForm(lv) ||
+	return allSame(lv) || stopwords[lv] || exampleIDs[lv] || gitlabWords(lv) || saysRemoved(lv) || saysNothing(lv) || standin.EmailForm(lv) ||
 		slices.ContainsFunc(emulatorKeys, func(k string) bool { return strings.HasPrefix(lv, k) })
 }
+
+// exampleIDs are the UUIDs of the standard (RFC 9562's predecessors) and of Wikipedia.
+// Documentation and tests have them in place of one.
+var exampleIDs = words("550e8400-e29b-41d4-a716-446655440000 123e4567-e89b-12d3-a456-426614174000 123e4567-e89b-12d3-a456-426655440000")
 
 // emulatorKeys are how the keys begin that Azurite and the emulator of Cosmos DB
 // have built in, in lower case. Everybody has them, and what signs with a marker

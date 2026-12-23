@@ -384,15 +384,14 @@ func TestBehaviorIPv6LookAlikes(t *testing.T) {
 		t.Run("kept/"+text, func(t *testing.T) { expectKept(t, testkit.Works, Config{}, text, ProfileDefault) })
 	}
 	ipRun(t, []ipCase{
-		{name: "Rust float method", text: "f64::add(1.0, 2.0)", want: ipNone, gap: testkit.FalsePositive,
-			note: "catchable: two groups, the second without a digit, followed by a bracket"},
-		{name: "C++ scope of hex-like names", text: "Abc1::Def2", want: ipNone, gap: testkit.FalsePositive, note: "debatable: valid as an address"},
+		{name: "Rust float method", text: "f64::add(1.0, 2.0)", want: ipNone},
+		{name: "C++ scope of hex-like names", text: "Abc1::Def2", want: ipNone},
 		{name: "year scope", text: "2024::01", want: ipNone, gap: testkit.FalsePositive, note: "debatable"},
-		{name: "eight-byte key id", text: "key id 01:23:45:67:89:ab:cd:ef", want: ipNone, gap: testkit.FalsePositive,
-			note: "catchable: eight groups of exactly two digits are bytes, not an address"},
+		{name: "eight-byte key id", text: "key id 01:23:45:67:89:ab:cd:ef", want: ipNone},
 		{name: "EUI-64 hardware address", text: "00:1a:2b:ff:fe:3c:4d:5e", want: ipNone, gap: testkit.FalsePositive, note: "same rule as the 6-byte MAC, which is kept"},
-		{name: "fibre channel WWN", text: "wwn 50:06:01:60:3b:a0:1c:2f", want: ipNone, gap: testkit.FalsePositive, note: "catchable: eight two-digit groups"},
-		{name: "truncated fingerprint", text: "ab:cd:ef:01:23:45:67:89", want: ipNone, gap: testkit.FalsePositive},
+		{name: "fibre channel WWN", text: "wwn 50:06:01:60:3b:a0:1c:2f", want: ipNone},
+		{name: "truncated fingerprint", text: "ab:cd:ef:01:23:45:67:89", want: ipNone},
+		{name: "range of lines", text: "--line-range=10::abc", want: ipNone}, // sharkdp/bat
 	})
 }
 

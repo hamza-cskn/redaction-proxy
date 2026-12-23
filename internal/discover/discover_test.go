@@ -504,3 +504,17 @@ func codeAfter(t *testing.T, env, code string) string {
 	}
 	return res.Text
 }
+
+// The letters that a program draws passwords from are none (DjangoGirls/djangogirls). In
+// the sandbox it drew them from a marker.
+func TestLettersOfPasswords(t *testing.T) {
+	const letters = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	for v, found := range map[string]bool{letters: false, "kHq7ZvR2mWx9LpT4sNc8JbY3": true} {
+		if got := value(".env", "PASSWORD_CHARACTERS", v); (len(got) > 0) != found {
+			t.Errorf("PASSWORD_CHARACTERS=%s: %v", v, got)
+		}
+	}
+	if len(value(".env", "ADMIN_PASSWORD", letters)) == 0 {
+		t.Error("a password in the order of the letters isn't found")
+	}
+}

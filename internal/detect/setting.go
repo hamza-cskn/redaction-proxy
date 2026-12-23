@@ -94,9 +94,12 @@ var (
 )
 
 // chosen reports whether v is one of the words that the setting key can be one of, or
-// several of them.
+// several of them, or the letters that something is chosen from.
 func chosen(key, v string) bool {
 	toks := splitIdent(key)
+	if len(toks) > 0 && lettersWords[toks[len(toks)-1]] && inOrder(v) {
+		return true
+	}
 	if len(toks) == 0 || choices[toks[len(toks)-1]] == nil {
 		return false
 	}
@@ -104,6 +107,24 @@ func chosen(key, v string) bool {
 	return len(its) > 0 && !slices.ContainsFunc(its, func(it string) bool {
 		return !choices[toks[len(toks)-1]][strings.ReplaceAll(it, "_", "-")]
 	})
+}
+
+// lettersWords say that the value is an alphabet: PASSWORD_CHARACTERS.
+var lettersWords = words("characters chars charset alphabet letters")
+
+// inOrder reports whether v is letters and digits in their order, some of them left out:
+// abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789.
+func inOrder(v string) bool {
+	n, runs, last := 0, 0, byte(255)
+	for i := range len(v) {
+		if isAlnum(v[i]) {
+			if n++; v[i] <= last {
+				runs++
+			}
+			last = v[i]
+		}
+	}
+	return n >= 20 && 8*runs <= n
 }
 
 // about reports whether w, a word of a name, is about a secret or says what the value
