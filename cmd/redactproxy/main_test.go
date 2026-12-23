@@ -170,14 +170,14 @@ func TestApprovalsCommand(t *testing.T) {
 		t.Fatalf("list output:\n%s", out.String())
 	}
 	out.Reset()
-	if err := approvalsCmd(append(common, "approve", "0"), &out); err != nil || out.String() != "approved request 0\n" {
+	if err := approvalsCmd(append(common, "approve", "0"), &out); err != nil || out.String() != "Allowed: the agent may send a password to db.internal.\n" {
 		t.Fatalf("%q %v", out.String(), err)
 	}
 	out.Reset()
-	if err := approvalsCmd(append(common, "deny", "0"), &out); err != nil || out.String() != "denied request 0\n" {
+	if err := approvalsCmd(append(common, "deny", "1"), &out); err != nil || out.String() != "Denied: the agent may not send a password to db.internal in the text of its request. You are asked if it tries again.\n" {
 		t.Fatalf("%q %v", out.String(), err)
 	}
-	for _, bad := range [][]string{{"approve", "5"}, {"approve", "x"}, {"frobnicate"}, {}} {
+	for _, bad := range [][]string{{"approve", "5"}, {"approve", "x"}, {"approve"}, {"frobnicate"}, {}} {
 		if err := approvalsCmd(append(common, bad...), io.Discard); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -185,6 +185,17 @@ func TestApprovalsCommand(t *testing.T) {
 	st2, _ := store.Open(storePath, key, "c1")
 	if !st2.Approved(id, "db.internal", "auth") || st2.Approved(id, "db.internal", "body") || len(st2.Pending()) != 0 {
 		t.Fatal("decisions not saved")
+	}
+	// What was allowed is listed, and can be taken back.
+	out.Reset()
+	if err := approvalsCmd(append(common, "list"), &out); err != nil || !strings.HasPrefix(out.String(), "ALLOWED 0: the agent may send a password to db.internal\n") {
+		t.Fatalf("%q %v", out.String(), err)
+	}
+	if err := approvalsCmd(append(common, "deny", "0"), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if st3, _ := store.Open(storePath, key, "c1"); st3.Approved(id, "db.internal", "auth") {
+		t.Fatal("an approval that was taken back holds")
 	}
 }
 

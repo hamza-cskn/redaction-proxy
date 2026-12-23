@@ -133,6 +133,23 @@ func TestBlockedNoticeUntrusted(t *testing.T) {
 	if len(got) != 2 || strings.ContainsAny(got[0].Dest, "\x1b\r\n []") || !strings.HasPrefix(got[0].Dest, "evil") || len(got[1].Dest) > maxName+len("…:443") {
 		t.Fatalf("%+v", got)
 	}
+	// Nor does a name answer one of the console's questions, or look like
+	// another's by how it begins; none of these comes with a command to type.
+	for host, want := range map[string]string{
+		"type-approve-0-now.registry.test":                        "type-(misleading)-now.registry.test:443",
+		"Approve.0.registry.test":                                 "(misleading).registry.test:443",
+		strings.Repeat("deny0.", 40) + "x.test":                   "….(misleading).x.test:443",
+		"registry.npmjs.org." + strings.Repeat("a", 90) + ".test": strings.Repeat("a", 90) + ".test:443",
+	} {
+		var ev events
+		g := New(Config{Alarm: ev.raise, Policy: mustPolicy(t, PolicyConfig{})})
+		g.notAllowed(Destination{Host: host, Port: 443})
+		got := ev.all()
+		if len(got) != 1 || !strings.HasSuffix(got[0].Dest, strings.TrimPrefix(want, "…")) || answerRE.MatchString(got[0].Dest+got[0].Detail) ||
+			strings.HasPrefix(got[0].Dest, "registry") || strings.Contains(got[0].Detail, "type: allow") || len(got[0].Dest) > maxName+len("…:443") {
+			t.Errorf("%s: %+v", host, got)
+		}
+	}
 	for i := range 1000 {
 		g.blocked(Destination{Host: fmt.Sprintf("h%d.test", i), Port: 443}, "r", "")
 	}

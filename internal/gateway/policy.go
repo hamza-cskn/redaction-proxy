@@ -346,3 +346,6 @@ func (p *Policy) DataHost(host string) bool { return matchAny(p.dataHosts, normH
 // PublicSurface reports whether host is on the built-in list of services
 // with public surfaces (§6).
 func (p *Policy) PublicSurface(host string) bool { return matchAny(p.public, normHost(host)) }
+
+// PublicSurface is that list itself.
+func PublicSurface(host string) bool { return matchAny(publicSurface, normHost(host)) }

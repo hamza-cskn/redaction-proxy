@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"redactproxy/internal/app"
+	"redactproxy/internal/console"
 	"redactproxy/internal/firewall"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
@@ -75,7 +76,7 @@ func start(args []string, goos string) int {
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	var unknown unknownCommand
-	switch err := run(log, args); {
+	switch err := launch.Full(run(log, args)); {
 	case err == nil, errors.Is(err, flag.ErrHelp): // a command's -h: parseFlags has printed its flags
 		return 0
 	case errors.As(err, &unknown):
@@ -88,7 +89,7 @@ func start(args []string, goos string) int {
 	case plainErrors[args[0]] || terminal(os.Stderr):
 		// A person typed it: the reason in plain words, not a log line, nor
 		// the name of the package it comes from.
-		fmt.Fprintln(os.Stderr, "redactproxy:", strings.TrimPrefix(err.Error(), "launch: "))
+		fmt.Fprintln(screen{os.Stderr}, "redactproxy:", strings.TrimPrefix(err.Error(), "launch: "))
 		if slices.ContainsFunc(args, isHold) {
 			fmt.Fprint(os.Stderr, "\nPress Enter to close this window. ")
 			bufio.NewReader(os.Stdin).ReadString('\n')
@@ -215,7 +216,7 @@ func run(log *slog.Logger, args []string) error {
 		return routesCmd(args[1:], dockerLookup, runCommand)
 	}
 	if len(args) > 0 && args[0] == "key" {
-		return keyCmd(args[1:], os.Stdout, launch.HostVault(runtime.GOOS, launch.Exec))
+		return keyCmd(args[1:], screen{os.Stdout}, launch.HostVault(runtime.GOOS, launch.Exec))
 	}
 	if len(args) > 0 && args[0] == "reach" { // doctor's, in a container
 		return reachCmd(args[1:])
@@ -227,7 +228,7 @@ func run(log *slog.Logger, args []string) error {
 		return auditCmd(args[1:], os.Stdout)
 	}
 	if len(args) > 0 && args[0] == "doctor" {
-		return doctorCmd(args[1:], os.Stdout, launch.Exec)
+		return doctorCmd(args[1:], screen{os.Stdout}, launch.Exec)
 	}
 	if len(args) > 0 && args[0] == "version" {
 		return versionCmd(os.Stdout)
@@ -774,8 +775,9 @@ func unpackCmd(args []string, in io.Reader, out io.Writer) error {
 }
 
 // approvalsCmd lists and decides the de-redactions the gateway blocked and
-// queued (§8). It runs between sessions, when the proxy isn't using the
-// store. Usage: redactproxy approvals [flags] list | approve N | deny N
+// queued (§8), in the console's words. It runs between sessions, when the
+// proxy isn't using the store; a "deny" there only takes the request off the
+// list. Usage: redactproxy approvals [flags] list | approve N | deny N
 func approvalsCmd(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("approvals", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -803,9 +805,13 @@ func approvalsCmd(args []string, out io.Writer) error {
 	}
 	switch rest[0] {
 	case "list":
-		for i, a := range st.Pending() {
-			fmt.Fprintf(out, "%d\t%s\t%s\tsource=%s rule=%s\thost=%s field=%s\tseen=%d last=%s\t%s\n",
-				i, a.Type, a.ID, a.Source, a.Rule, a.Host, a.Position, a.Count, a.Last.Format(time.RFC3339), a.Reason)
+		for _, a := range st.Pending() {
+			console.Explain(st, nil, &a)
+			fmt.Fprintf(out, "%s\n  %s, id=%s, field=%s, seen=%d, last=%s\n", console.Brief(a), a.Type, a.ID, a.Position, a.Count, a.Last.Format(time.RFC3339))
+		}
+		for _, a := range st.Allowed() {
+			console.Explain(st, nil, &a)
+			fmt.Fprintf(out, "ALLOWED %d: the agent may %s\n  %s, id=%s, field=%s\n", a.N, console.Deed(a), a.Type, a.ID, a.Position)
 		}
 		return nil
 	case "approve", "deny":
@@ -816,13 +822,19 @@ func approvalsCmd(args []string, out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("not a request number: %q", rest[1])
 		}
-		if err := st.Decide(n, rest[0] == "approve"); err != nil {
+		a, err := st.DecideNumber(n, rest[0] == "approve")
+		if err != nil {
 			return err
 		}
 		if err := st.Flush(); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "%s request %d\n", map[string]string{"approve": "approved", "deny": "denied"}[rest[0]], n)
+		console.Explain(st, nil, &a)
+		if rest[0] == "approve" {
+			fmt.Fprintf(out, "Allowed: the agent may %s.\n", console.Deed(a))
+		} else {
+			fmt.Fprintf(out, "Denied: the agent may not %s. You are asked if it tries again.\n", console.Deed(a))
+		}
 		return nil
 	}
 	return errors.New("usage: approvals list | approve N | deny N")

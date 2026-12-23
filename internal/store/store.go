@@ -17,7 +17,6 @@ import (
 	"maps"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -25,6 +24,7 @@ import (
 	"time"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/statedir"
 )
 
 // Source says where a value was first seen.
@@ -63,6 +63,11 @@ type Origin struct {
 	// Kept says that it was found through a value that is Kept: a piece of it,
 	// or the value in another form.
 	Kept bool
+	// Key is what the value is called there: a variable, a setting. Changed is
+	// when the file last did, zero for one that the sandbox can't write
+	// (Entry.Foreign).
+	Key     string
+	Changed Changed
 }
 
 // Matching says how a value that MatchEverywhere was called for is matched.
@@ -115,6 +120,10 @@ type Entry struct {
 	// Again: the code may still have it as a name (Names), though it is settled:
 	// these rules found it as if it were new, or those before never asked.
 	Again bool `json:"again,omitempty"`
+	// Key is what the value is called where it was found (Origin.Key). Foreign:
+	// a sandbox may have written that, and the file's name (see era.go).
+	Key     string `json:"key,omitempty"`
+	Foreign bool   `json:"foreign,omitempty"`
 	// earlier: of an earlier run, and not registered in this one yet.
 	earlier bool
 }
@@ -142,17 +151,20 @@ type Store struct {
 	sent      map[string][]Sent     // host → the values it got that nothing else would match in its answers (sent.go)
 	exempt    map[[32]byte]bool     // hashes of values the user said are no secrets
 	approved  []Approval
-	standins  []Standin         // stand-ins for client certificates in mounted files
-	aliases   map[string]string // marker ID → alias (standin.go)
-	byAlias   map[string]string // alias → marker ID
-	keyPairs  []KeyPair         // signing keys (keypair.go)
-	signed    map[string]string // host → the name a signature for it covers
-	settled   bool              // Settle was called: values are registered settled
-	large     []Large           // values too large to be entries (large.go)
-	largeAt   map[largeKey]int  // where each stands in large
-	sumKey    uint64
-	rules     string // the rules it is read by (SetRules)
-	version   uint64
+	denied    []Approval // what the user said no to, for as long as the store is open
+	// When a sandbox could write into the workspace (see era.go).
+	ran, gone, began time.Time
+	standins         []Standin         // stand-ins for client certificates in mounted files
+	aliases          map[string]string // marker ID → alias (standin.go)
+	byAlias          map[string]string // alias → marker ID
+	keyPairs         []KeyPair         // signing keys (keypair.go)
+	signed           map[string]string // host → the name a signature for it covers
+	settled          bool              // Settle was called: values are registered settled
+	large            []Large           // values too large to be entries (large.go)
+	largeAt          map[largeKey]int  // where each stands in large
+	sumKey           uint64
+	rules            string // the rules it is read by (SetRules)
+	version          uint64
 	// learned lists the values registered or matched more widely since
 	// version base, one for each version after it: see Since. "" is a large
 	// value, which is no entry.
@@ -246,12 +258,25 @@ func (s *Store) load() error {
 		s.byID[e.ID], e.earlier = e, true
 		e.Stale = e.Stale && !e.Kept // it ended before its projection was done (Recall)
 	}
-	s.rules = c.Rules
-	s.pending, s.approved, s.bindings, s.standins = c.Pending, c.Approved, c.Bindings, c.Standins
-	for i := range s.pending {
-		s.pending[i].N = i
+	s.rules, s.ran, s.gone = c.Rules, c.Ran, c.Gone
+	for _, e := range c.Entries {
+		if c.Ran.IsZero() && e.Settled { // an earlier version's: when, it doesn't say
+			e.Foreign = e.Source == SourceFile
+			if s.ran.IsZero() || e.Created.Before(s.ran) {
+				s.ran = e.Created
+			}
+		}
 	}
-	s.queued = len(s.pending)
+	s.pending, s.approved, s.bindings, s.standins = c.Pending, c.Approved, c.Bindings, c.Standins
+	s.queued = c.Queued
+	if c.Queued == 0 { // an earlier version's: it gave the same numbers anew
+		for _, of := range [][]Approval{s.pending, s.approved} {
+			for i := range of {
+				of[i].N = s.queued
+				s.queued++
+			}
+		}
+	}
 	s.keyPairs, s.signed, s.sent = c.KeyPairs, c.Signed, c.Sent
 	for _, l := range c.Large {
 		s.addLarge(l)
@@ -303,6 +328,9 @@ type contents struct {
 	Signed   map[string]string    `json:"signed_names,omitempty"` // host → name
 	Large    []Large              `json:"large,omitempty"`
 	Sent     map[string][]Sent    `json:"sent,omitempty"` // host → values
+	Queued   int                  `json:"queued,omitempty"`
+	Ran      time.Time            `json:"ran,omitzero"` // see era.go
+	Gone     time.Time            `json:"gone,omitzero"`
 }
 
 // KeyRule is the rule of the entry that is the store's own key.
@@ -507,6 +535,16 @@ type Approval struct {
 	N     int       `json:"n"`
 	First time.Time `json:"first"`
 	Last  time.Time `json:"last"`
+	// asked: the user was told of it since the store was opened.
+	asked bool
+	// Secret and Known are the request in the user's words: which secret, and
+	// whether it is known to belong to the host. Open is how many wait, and
+	// Unsaved why a decision is not on the disk. The console fills them in when
+	// it tells of the request (console.Explain); no store has them.
+	Secret  string `json:"secret,omitempty"`
+	Known   string `json:"known,omitempty"`
+	Open    int    `json:"open,omitempty"`
+	Unsaved string `json:"unsaved,omitempty"`
 }
 
 func (a Approval) same(b Approval) bool {
@@ -514,36 +552,50 @@ func (a Approval) same(b Approval) bool {
 }
 
 // Queue records a blocked de-redaction for approval. The value's facts come
-// from its entry; a request already pending is counted, not repeated.
-func (s *Store) Queue(a Approval) {
-	if a, isNew := s.queue(a); isNew && s.OnQueue != nil {
+// from its entry; a request already pending is counted, not repeated. It
+// returns true for one that the user said no to: they aren't asked again, and
+// it is counted there.
+func (s *Store) Queue(a Approval) (denied bool) {
+	a, isNew, denied := s.queue(a)
+	if isNew && s.OnQueue != nil {
 		s.OnQueue(a)
 	}
+	return denied
 }
 
-func (s *Store) queue(a Approval) (Approval, bool) {
+func (s *Store) queue(a Approval) (_ Approval, isNew, denied bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
-	for i := range s.pending {
-		if s.pending[i].same(a) {
-			s.pending[i].Count++
-			s.pending[i].Last = now
-			s.dirty = true
-			return a, false
+	again := func(of []Approval) *Approval {
+		i := slices.IndexFunc(of, a.same)
+		if i < 0 {
+			return nil
 		}
+		of[i].Count++
+		of[i].Last = now
+		s.dirty = true
+		return &of[i]
+	}
+	if d := again(s.denied); d != nil {
+		return *d, false, true
+	}
+	if p := again(s.pending); p != nil {
+		isNew = !p.asked // one that waits since an earlier session
+		p.asked = true
+		return *p, isNew, false
 	}
 	if e, ok := s.byID[a.ID]; ok {
 		a.Type, a.Source, a.Rule = e.Type, e.Source, e.Rule
 	} else if i, ok := s.largeAt[largeKey{id: a.ID}]; ok {
 		a.Type, a.Source, a.Rule = s.large[i].Type, s.large[i].Source, s.large[i].Rule
 	}
-	a.Count, a.First, a.Last = 1, now, now
+	a.Count, a.First, a.Last, a.asked = 1, now, now, true
 	a.N = s.queued
 	s.queued++
 	s.pending = append(s.pending, a)
 	s.dirty = true
-	return a, true
+	return a, true, false
 }
 
 // Pending returns the requests waiting for a decision.
@@ -553,35 +605,51 @@ func (s *Store) Pending() []Approval {
 	return slices.Clone(s.pending)
 }
 
-// DecideNumber is Decide for the pending request with number n (Approval.N).
-func (s *Store) DecideNumber(n int, approve bool) error {
+// Denied returns what the user said no to since the store was opened, and
+// Allowed what they said yes to since it was made.
+func (s *Store) Denied() []Approval {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.denied)
+}
+
+func (s *Store) Allowed() []Approval {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.approved)
+}
+
+// DecideNumber approves or denies the request with number n (Approval.N), and
+// returns it. The last word counts: what was decided before can be decided
+// anew. An approval persists; a denial holds as long as the store is open.
+func (s *Store) DecideNumber(n int, approve bool) (Approval, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.pending, func(a Approval) bool { return a.N == n })
-	if i < 0 {
-		return fmt.Errorf("store: no pending request %d", n)
+	for _, of := range []*[]Approval{&s.pending, &s.denied, &s.approved} {
+		i := slices.IndexFunc(*of, func(a Approval) bool { return a.N == n })
+		if i < 0 {
+			continue
+		}
+		a, to := (*of)[i], &s.denied
+		if approve {
+			to = &s.approved
+		}
+		*of = slices.Delete(*of, i, i+1)
+		*to = append(*to, a)
+		s.dirty = true
+		return a, nil
 	}
-	return s.decide(i, approve)
+	return Approval{}, fmt.Errorf("store: no request %d", n)
 }
 
-// Decide approves or denies pending request i. An approval persists; a
-// denial only removes the request, which is queued again if it recurs.
+// Decide is DecideNumber for pending request i.
 func (s *Store) Decide(i int, approve bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.decide(i, approve)
-}
-
-func (s *Store) decide(i int, approve bool) error {
-	if i < 0 || i >= len(s.pending) {
+	ps := s.Pending()
+	if i < 0 || i >= len(ps) {
 		return fmt.Errorf("store: no pending request %d", i)
 	}
-	if approve {
-		s.approved = append(s.approved, s.pending[i])
-	}
-	s.pending = slices.Delete(s.pending, i, i+1)
-	s.dirty = true
-	return nil
+	_, err := s.DecideNumber(ps[i].N, approve)
+	return err
 }
 
 // Approved reports whether the user approved de-redacting the value with
@@ -620,6 +688,7 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 			s.dirty = true
 		}
 		e.earlier = false
+		s.name(e, o)
 		if e.Stale { // what these rules say of it counts, as if it were new
 			e.Stale, e.Unmatched, e.Guess, e.Name = false, o.Unmatched, o.Guess, false
 			e.Again, e.Kept = e.Again || !e.Kept, o.Kept || e.Kept && o.Unmatched
@@ -641,7 +710,7 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 			// A declaration wins over an earlier rule's or response's
 			// registration, as a matched one does over an unmatched one.
 			e.Declared, e.Unmatched, e.Kept = true, false, false
-			e.Source, e.Ref, e.Rule = o.Source, o.Ref, o.Rule
+			e.Source, e.Ref, e.Rule, e.Key, e.Foreign = o.Source, o.Ref, o.Rule, o.Key, s.foreign(o)
 			s.learn(id)
 		}
 		if !slices.Contains(e.Containers, s.container) {
@@ -654,7 +723,7 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 		ID: id, Type: t, Value: value,
 		Source: o.Source, Ref: o.Ref, Rule: o.Rule, InSandbox: o.InSandbox,
 		Containers: []string{s.container}, Created: time.Now().UTC(), Unmatched: o.Unmatched,
-		Settled: s.settled, Guess: o.Guess, Kept: o.Kept,
+		Settled: s.settled, Guess: o.Guess, Kept: o.Kept, Key: o.Key, Foreign: s.foreign(o),
 	}
 	s.byID[id] = e
 	s.learn(id)
@@ -768,7 +837,10 @@ func (s *Store) Since(v uint64) ([]Entry, uint64, bool) {
 func (s *Store) Settle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.settled = true
+	s.settled, s.began = true, time.Now().UTC()
+	if s.ran.IsZero() {
+		s.ran, s.dirty = s.began, true
+	}
 	for _, e := range s.byID {
 		if !e.Settled || e.Again {
 			e.Settled, e.Again = true, false
@@ -887,7 +959,7 @@ func (s *Store) Flush() error {
 	}
 	sort.Strings(exempt)
 	plain, err := json.Marshal(contents{Rules: s.rules, Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
-		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent})
+		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent, Queued: s.queued, Ran: s.ran, Gone: s.gone})
 	if err != nil {
 		return err
 	}
@@ -897,38 +969,9 @@ func (s *Store) Flush() error {
 	}
 	out := append([]byte(fileMagic), nonce...)
 	out = s.aead.Seal(out, nonce, plain, []byte(fileMagic))
-	if err := writeAtomic(s.path, out); err != nil {
+	if err := statedir.Write(s.path, out, 0o600); err != nil {
 		return fmt.Errorf("store: write: %w", err)
 	}
 	s.dirty = false
 	return nil
-}
-
-func writeAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".store-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp) // no-op after a successful rename
-	if err := f.Chmod(0o600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

@@ -36,13 +36,13 @@ func stopCmd(args []string) error {
 		return err
 	}
 	if !was {
-		fmt.Printf("No sandbox of %s is running. For another project: cd into its folder first.\n", ws)
+		fmt.Fprintf(screen{os.Stdout}, "No sandbox of %s is running. For another project: cd into its folder first.\n", ws)
 		return nil
 	}
-	fmt.Printf("Stopped the sandbox of %s. Its sessions are there again at the next start.\n", ws)
+	fmt.Fprintf(screen{os.Stdout}, "Stopped the sandbox of %s. Its sessions are there again at the next start.\n", ws)
 	if state, err := launch.StateDir(ws); err == nil {
 		if left := launch.Left(state); left.Any() {
-			fmt.Println(left.Stopped())
+			fmt.Fprintln(screen{os.Stdout}, left.Stopped())
 		}
 	}
 	return nil
@@ -69,21 +69,21 @@ func resetCmd(args []string) error {
 		return err
 	}
 	if !*yes && terminal(os.Stdin) {
-		fmt.Printf("This removes the sandbox of %s: the agent's sessions, your approvals and settings, and the stand-ins for its secrets (%s).\n", ws, k.StateDir)
+		fmt.Fprintf(screen{os.Stdout}, "This removes the sandbox of %s: the agent's sessions, your approvals and settings, and the stand-ins for its secrets (%s).\n", ws, k.StateDir)
 		if k.Files > 0 {
-			fmt.Printf("In there are also %d of your files that the agent deleted or that both sides had changed (trash, conflicts). They go too.\n", k.Files)
+			fmt.Fprintf(screen{os.Stdout}, "In there are also %d of your files that the agent deleted or that both sides had changed (trash, conflicts). They go too.\n", k.Files)
 		}
 		if left := launch.Left(k.StateDir); left.Any() {
-			fmt.Println(left.Removed())
+			fmt.Fprintln(screen{os.Stdout}, left.Removed())
 		}
-		fmt.Println("The project itself stays as it is.")
-		if !typedIn(os.Stdin).yes(context.Background(), os.Stdout, "Remove it?") {
+		fmt.Fprintln(screen{os.Stdout}, "The project itself stays as it is.")
+		if !typedIn(os.Stdin).yes(context.Background(), screen{os.Stdout}, "Remove it?") {
 			return errors.New("nothing was removed")
 		}
 	}
-	if err := launch.Reset(context.Background(), ws, *state, launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv}); err != nil {
+	if err := launch.Reset(context.Background(), ws, *state, launch.Deps{Run: launch.Exec, Log: screen{os.Stdout}, Getenv: os.Getenv}); err != nil {
 		return err
 	}
-	fmt.Printf("Removed the sandbox of %s, with its sessions and settings.\n", ws)
+	fmt.Fprintf(screen{os.Stdout}, "Removed the sandbox of %s, with its sessions and settings.\n", ws)
 	return nil
 }

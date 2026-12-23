@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"redactproxy/internal/launch"
-	"redactproxy/internal/window"
 )
 
 // tuiCmd opens OpenCode's TUI on the project's running sandbox, with its
@@ -71,11 +70,11 @@ func tuiCmd(args []string) error {
 	if *hold {
 		return nil
 	}
-	again := append([]string{self(), "tui"}, launch.Target(ws, ui.StateDir)...)
+	again := append([]string{"tui"}, launch.Target(ws, ui.StateDir)...)
 	if *host {
 		again = append(again, "-host")
 	}
-	fmt.Printf("OpenCode is closed. The sandbox still runs: open it again with\n\n  %s\n\nor stop the sandbox with Ctrl-C in its own window.\n", window.ShellLine(again))
+	fmt.Fprintf(screen{os.Stdout}, "OpenCode is closed. The sandbox still runs: open it again with\n\n  %s\n\nor stop the sandbox with Ctrl-C in its own window.\n", byHand(again))
 	return nil
 }
 

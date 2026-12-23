@@ -101,6 +101,8 @@ type Config struct {
 	// discovered are the values discover found, each once, with the
 	// place it was first found in, for the store.
 	discovered []discover.Finding
+	// stopped is when the project's last sandbox was gone (Saved.Stopped).
+	stopped time.Time
 	// dirs are the directories of Mounts, taken out of it (splitDirs):
 	// sandbox path → host directory, each projected as the workspace is.
 	dirs map[string]string
@@ -163,6 +165,9 @@ type Running struct {
 	// none: an editor connects to it. NoWindow: the user does that.
 	TUI      []string
 	NoWindow bool
+	// Back are the keys that lead from OpenCode to the console where both
+	// share a window; "": they don't.
+	Back     string
 	Results  []selftest.Result
 	dc       docker
 	stateDir string // where "allow" is remembered (Saved)
@@ -228,6 +233,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		return nil, &Trouble{Cause: "the sandbox of " + cfg.Workspace + " is running already",
 			Fix: "redactproxy tui opens OpenCode in it; Ctrl-C in its own window stops it, and so does: redactproxy stop"}
 	}
+	mend(cfg.StateDir, d.Log)
 	saved, err := remember(&cfg)
 	if err != nil {
 		return nil, err
@@ -296,7 +302,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 			return nil, err
 		}
 		cfg.PolicyFile = filepath.Join(cfg.StateDir, "policy.json")
-		if err := os.WriteFile(cfg.PolicyFile, b, 0o644); err != nil {
+		if err := statedir.Write(cfg.PolicyFile, b, 0o644); err != nil {
 			return nil, err
 		}
 	}
@@ -308,11 +314,12 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err != nil {
 		return nil, err
 	}
-	authority, err := ca.LoadOrCreate(filepath.Join(cfg.StateDir, "ca.bin"), key)
+	authority, err := ca.LoadOrCreate(filepath.Join(cfg.StateDir, caStore), key)
 	if err != nil {
 		return nil, otherKey(err)
 	}
 	// Before the proxy starts, the launcher is the store's only user.
+	cfg.stopped = saved.Stopped
 	found, err := cfg.discover(ctx, d)
 	if err != nil {
 		return nil, err
@@ -385,7 +392,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		}
 		name, faceEnv = linkFile, ACPPasswordEnv
 	}
-	if err := os.WriteFile(filepath.Join(cfg.StateDir, name), kept, 0o600); err != nil {
+	if err := statedir.Write(filepath.Join(cfg.StateDir, name), kept, 0o600); err != nil {
 		return nil, err
 	}
 	// The proxy trusts the given CAs and the clusters' from kubeconfigs.
@@ -400,7 +407,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		}
 		bundle = append(bundle, strings.Join(sc.upstreamCAs, "\n")...)
 		upstreamCA = filepath.Join(cfg.StateDir, "upstream-ca.pem")
-		if err := os.WriteFile(upstreamCA, bundle, 0o644); err != nil {
+		if err := statedir.Write(upstreamCA, bundle, 0o644); err != nil {
 			return nil, err
 		}
 	}
@@ -427,10 +434,10 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		return nil, err
 	}
 	file := filepath.Join(cfg.StateDir, composeFile)
-	if err := os.WriteFile(file, compose, 0o600); err != nil {
+	if err := statedir.Write(file, compose, 0o600); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(cfg.StateDir, resolvFile), []byte(ResolvConf), 0o644); err != nil {
+	if err := statedir.Write(filepath.Join(cfg.StateDir, resolvFile), []byte(ResolvConf), 0o644); err != nil {
 		return nil, err
 	}
 	dc.files = append([]string{file}, cfg.Extra...)
@@ -442,7 +449,14 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	undo := func() {
 		if err := dc.down(fresh); err != nil {
 			left = err.Error()
+			return
 		}
+		saved.Stopped = time.Now()
+		saved.save(cfg.StateDir)
+	}
+	saved.Stopped = time.Time{} // it runs until Down says so
+	if err := saved.save(cfg.StateDir); err != nil {
+		return nil, err
 	}
 	fmt.Fprintln(d.Log, "Starting the sandbox ...")
 	vendorKeys, err := json.Marshal(sc.vendorKeys)
@@ -535,6 +549,12 @@ func (r *Running) Down() error {
 	if out, err := r.dc.takeDown(context.Background(), "-t", "10"); err != nil {
 		return &Trouble{Cause: "Docker didn't stop the sandbox: " + clean(lastLine(out, err)), Fix: "redactproxy stop"}
 	}
+	if _, err := os.Stat(filepath.Join(r.stateDir, savedFile)); err == nil { // not after a reset
+		if s, err := readSaved(r.stateDir); err == nil {
+			s.Stopped = time.Now()
+			s.save(r.stateDir) // without it, all that changed since the start counts as the sandbox's
+		}
+	}
 	return nil
 }
 
@@ -551,6 +571,7 @@ func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Ev
 	}
 	var silent int
 	var said string
+	var flood bool
 	for ctx.Err() == nil {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
 			fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/events?after=%d", r.HostPort, r.after), nil)
@@ -574,8 +595,13 @@ func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Ev
 				if e.Face == "gateway" && e.Seq <= r.quiet {
 					continue
 				}
-				fmt.Fprintln(out, Describe(e))
-				if (e.Severity == alarm.Alarm || e.Approval != nil) && notify != nil {
+				p := e.Approval
+				if p == nil {
+					fmt.Fprintln(out, Describe(e))
+				} else if text := r.question(*p, &flood); text != "" {
+					fmt.Fprintln(out, text)
+				}
+				if (e.Severity == alarm.Alarm || p != nil && p.Open <= atOnce) && notify != nil {
 					notify(e)
 				}
 			}
@@ -659,17 +685,11 @@ func (r *Running) Command(line string) string {
 		return "id=" + url.QueryEscape(s)
 	}
 	switch {
+	case isAnswer(f):
+		return r.answer(f)
 	case f[0] == "list" && len(f) == 1:
 		var b strings.Builder
-		var ps []store.Approval
-		if body, ok := get(http.MethodGet, "approvals"); ok && json.Unmarshal([]byte(body), &ps) == nil {
-			for _, p := range ps {
-				b.WriteString(describeApproval(p.N, p) + "\n")
-			}
-		}
-		if len(ps) == 0 {
-			b.WriteString("nothing waits for a decision\n")
-		}
+		b.WriteString(r.questions())
 		var es []alarm.Event
 		if body, ok := get(http.MethodGet, "alarms"); ok && json.Unmarshal([]byte(body), &es) == nil && len(es) > 0 {
 			const last = 20
@@ -684,11 +704,6 @@ func (r *Running) Command(line string) string {
 			}
 		}
 		return strings.TrimSpace(b.String())
-	case (f[0] == "approve" || f[0] == "deny") && len(f) == 2:
-		if _, ok := get(http.MethodPost, "decide?verdict="+f[0]+"&n="+url.QueryEscape(f[1])); !ok {
-			return "no such request: " + clean(f[1])
-		}
-		return map[string]string{"approve": "approved ", "deny": "denied "}[f[0]] + f[1]
 	case f[0] == "fp" && len(f) == 2:
 		if body, ok := get(http.MethodPost, "exempt?"+value(f[1])); !ok {
 			return clean(body)
@@ -716,8 +731,12 @@ func (r *Running) Command(line string) string {
 		// The proxy took the entry: it is a valid one.
 		entry := strings.ToLower(f[1])
 		if err := rememberAllow(r.stateDir, entry); err != nil {
-			return fmt.Sprintf("the sandbox may now reach %s, until the sandbox stops: it could not be remembered (%v). "+
-				"To keep it, add %q to \"allow\" in your policy file.", entry, err, entry)
+			why := clean(err.Error())
+			if t, ok := Full(err).(*Trouble); ok {
+				why = t.Cause
+			}
+			return fmt.Sprintf("the sandbox may now reach %s, until the sandbox stops: it could not be remembered (%s). "+
+				"To keep it, add %q to \"allow\" in your policy file.", entry, why, entry)
 		}
 		return fmt.Sprintf("the sandbox may now reach %s. It is remembered for this project's next launches (launch -forget drops it).", entry)
 	case f[0] == "resume" && len(f) == 1:
@@ -727,7 +746,7 @@ func (r *Running) Command(line string) string {
 		return "resumed"
 	case f[0] == "help" || f[0] == "?":
 		return Commands
-	case slices.Contains([]string{"list", "approve", "deny", "show", "fp", "allow", "resume"}, f[0]):
+	case slices.Contains([]string{"list", "show", "fp", "allow", "resume"}, f[0]):
 		return "\"" + f[0] + "\" is typed another way. " + Commands
 	}
 	return "\"" + clean(f[0]) + "\" is no command here. " + Commands
@@ -754,41 +773,15 @@ func clean(s string) string {
 	return s
 }
 
-// describeApproval is the console line of pending request i. A host-wide
-// approval names no value: approving it lets base64 markers of the host's
-// own values (learned from it or bound to it) resolve toward it in request
-// bodies. A client certificate's is no value in a field: approving it lets
-// the proxy present the real certificate for its stand-in to the host.
-func describeApproval(i int, p store.Approval) string {
-	p.Host = clean(p.Host) // the sandbox's choice of destination
-	switch {
-	case p.ID == "" && p.Position == "body-base64":
-		return fmt.Sprintf("%d: resolve base64 markers in request bodies to %s, only %s's own values (learned from it or bound to it), %d time(s): %s",
-			i, p.Host, p.Host, p.Count, p.Reason)
-	case p.Position == egress.PosSigV4:
-		return fmt.Sprintf("%d: sign requests to %s with the AWS key whose secret has marker %s (from %s; the secret itself is not sent), %d time(s): %s",
-			i, p.Host, p.ID, p.Source, p.Count, p.Reason)
-	case p.Position == egress.PosClientCert:
-		return fmt.Sprintf("%d: present the client certificate of a mounted file (key %s) to %s in the TLS handshake, %d time(s): %s",
-			i, p.ID, p.Host, p.Count, p.Reason)
-	}
-	return fmt.Sprintf("%d: a %s value (from %s %s) to %s in the %s field, %d time(s): %s",
-		i, p.Type, p.Source, p.Rule, p.Host, p.Position, p.Count, p.Reason)
-}
-
 // Describe is one line for the console: when, what happened, what kind of
 // value it is about and where that was first found, where it happened,
 // what the proxy did, and what the user can type. It never holds a value.
 func Describe(e alarm.Event) string {
+	if e.Approval != nil {
+		return console.Notice(*e.Approval)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s %-6s", e.Time.Local().Format("15:04:05"), strings.ToUpper(string(e.Severity)))
-	if p := e.Approval; p != nil {
-		fmt.Fprintf(&b, " [%s] waits for your decision: %s. Type \"approve %d\" or \"deny %d\"", clean(e.Face), describeApproval(p.N, *p), p.N, p.N)
-		if p.ID != "" && p.Type != "" {
-			fmt.Fprintf(&b, " (\"show approval %d\" prints the value)", p.N)
-		}
-		return b.String()
-	}
 	if e.MarkerID != "" {
 		fmt.Fprintf(&b, " #%d", e.Seq)
 	}
@@ -801,11 +794,11 @@ func Describe(e alarm.Event) string {
 	}
 	for _, kv := range [][2]string{{"path", e.Path}, {"destination", e.Dest}} {
 		if kv[1] != "" {
-			fmt.Fprintf(&b, "; %s=%s", kv[0], clean(kv[1]))
+			fmt.Fprintf(&b, "; %s=%s", kv[0], gateway.Quiet(clean(kv[1])))
 		}
 	}
 	if e.Detail != "" {
-		b.WriteString("; " + clean(e.Detail))
+		b.WriteString("; " + gateway.Quiet(clean(e.Detail)))
 	}
 	if e.Count > 1 {
 		fmt.Fprintf(&b, "; %d times", e.Count)
@@ -909,18 +902,28 @@ func randomHex(n int) string {
 // sandboxTag is the image the launcher builds for container ID id.
 func sandboxTag(id string) string { return "redactproxy-sandbox:" + id }
 
-// containerID is assigned once per state directory and kept (D-57, D-76).
+// containerID is assigned once per state directory and kept (D-57, D-76). One
+// that can't be read is the one that the last launch wrote into its compose
+// file, or a new one: each launch registers the project's secrets for the
+// sandbox it starts, and nothing else goes by the ID.
 func containerID(stateDir string) (string, error) {
 	p := filepath.Join(stateDir, statedir.IDFile)
 	if b, err := os.ReadFile(p); err == nil {
 		if id := strings.TrimSpace(string(b)); idRE.MatchString(id) {
 			return id, nil
 		}
-		return "", fmt.Errorf("launch: %s is malformed", p)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	id := "rp-" + randomHex(6)
-	return id, os.WriteFile(p, []byte(id+"\n"), 0o600)
+	if b, err := os.ReadFile(filepath.Join(stateDir, composeFile)); err == nil {
+		id = cmp.Or(string(anyID.Find(b)), id)
+	}
+	return id, statedir.Write(p, []byte(id+"\n"), 0o600)
 }
+
+// anyID is a container ID in a text.
+var anyID = regexp.MustCompile(`\brp-[0-9a-f]{12}\b`)
 
 type scrubbed struct {
 	files         map[string]string // sandbox path → scrubbed copy of a credential file
@@ -945,6 +948,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 	if err := standin.Check(st); err != nil {
 		return sc, err
 	}
+	cfg.stopped = st.SandboxGone(cfg.stopped)
 	// What an earlier launch mounted says nothing about this one: a signing
 	// key is a mounted file's only by the files below.
 	st.ResetMounted()
@@ -1002,7 +1006,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		} else if detect.IsAddress(f.Key, f.Value) {
 			t = marker.Token
 		}
-		if _, err := st.Register(f.Value, t, store.Origin{Source: store.SourceFile, Ref: f.Source, Rule: "discover"}); err != nil {
+		if _, err := st.Register(f.Value, t, store.Origin{Source: store.SourceFile, Ref: f.Source, Rule: "discover", Key: f.Key, Changed: cfg.changed(f.Source)}); err != nil {
 			return sc, err
 		}
 	}
@@ -1321,6 +1325,9 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 	}
 	if dirs := installed(cfg.Workspace); len(dirs) > 0 {
 		fmt.Fprintf(d.Log, "Not shared: %s. The agent installs its own in the sandbox, the first time; they stay there.\n", strings.Join(dirs, " and "))
+	}
+	if n := repositories(cfg.Workspace); n > 0 {
+		fmt.Fprintf(d.Log, "git doesn't work inside the repositories in this folder (%d). To work on one: %s.\n", n, inOne)
 	}
 	names, err := discover.Names(cfg.Workspace)
 	if err != nil {

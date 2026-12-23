@@ -59,19 +59,19 @@ func (k SecretTool) Delete(account string) error {
 	return nil
 }
 
-// makers are whose keys the vendor face takes, in plain words, and how the
-// keys begin that can be nobody else's.
+// makers are whose keys the vendor face takes, in plain words, where one gets
+// a key, and how the keys begin that can be nobody else's.
 var makers = []struct {
-	env, name string
-	begins    []string
+	env, name, from string
+	begins          []string
 }{
-	{"CLAUDE_CODE_OAUTH_TOKEN", "a Claude subscription", []string{"sk-ant-oat"}},
-	{"ANTHROPIC_API_KEY", "Anthropic", []string{"sk-ant-"}},
-	{"OPENAI_API_KEY", "OpenAI", []string{"sk-proj-", "sk-svcacct-", "sk-admin-"}},
-	{"GEMINI_API_KEY", "Google", []string{"AIza"}},
-	{"DEEPSEEK_API_KEY", "DeepSeek", nil},
-	{"XAI_API_KEY", "xAI", []string{"xai-"}},
-	{"OPENROUTER_API_KEY", "OpenRouter", []string{"sk-or-"}},
+	{"CLAUDE_CODE_OAUTH_TOKEN", "a Claude subscription", "type in another window: claude setup-token", []string{"sk-ant-oat"}},
+	{"ANTHROPIC_API_KEY", "Anthropic", "platform.claude.com, under \"API keys\"", []string{"sk-ant-"}},
+	{"OPENAI_API_KEY", "OpenAI", "platform.openai.com/api-keys", []string{"sk-proj-", "sk-svcacct-", "sk-admin-"}},
+	{"GEMINI_API_KEY", "Google", "aistudio.google.com/apikey", []string{"AIza"}},
+	{"DEEPSEEK_API_KEY", "DeepSeek", "platform.deepseek.com/api_keys", nil},
+	{"XAI_API_KEY", "xAI", "console.x.ai", []string{"xai-"}},
+	{"OPENROUTER_API_KEY", "OpenRouter", "openrouter.ai/keys", []string{"sk-or-"}},
 }
 
 func makerOf(env string) string {
@@ -136,14 +136,13 @@ func (d *Deps) withModelKey(ctx context.Context, a agent) error {
 	if d.hasModelKey(names) || d.Secret == nil {
 		return nil
 	}
-	var who []string
+	fmt.Fprintf(d.Log, "%s needs a key for its model, from one of these. This is where you get one:\n", a.name)
 	for _, m := range makers {
 		if slices.Contains(names, m.env) {
-			who = append(who, m.name)
+			fmt.Fprintf(d.Log, "  %-21s  %s\n", m.name, m.from)
 		}
 	}
-	list := strings.Join(who[:len(who)-1], ", ") + " or " + who[len(who)-1]
-	fmt.Fprintf(d.Log, "%s needs a key for its model, from %s.\nPaste it and press Enter. It is not shown, and the sandbox never gets it, only a stand-in.\n", a.name, list)
+	fmt.Fprint(d.Log, "Paste it and press Enter. It is not shown, and the sandbox never gets it, only a stand-in.\n")
 	var env, key string
 	for tries := 0; ; tries++ {
 		typed, err := d.Secret(ctx, "Key: ")
@@ -151,7 +150,7 @@ func (d *Deps) withModelKey(ctx context.Context, a agent) error {
 			return err
 		}
 		if typed == "" || tries == 3 {
-			return &Trouble{Cause: "there is no key, and no model answers without one", Fix: "get one where your model comes from (Anthropic: console.anthropic.com, API keys), then start again"}
+			return &Trouble{Cause: "there is no key, and no model answers without one", Fix: "get one where the list above says, then start again"}
 		}
 		var why string
 		if env, key, why = d.readModelKey(ctx, typed, names); why == "" {

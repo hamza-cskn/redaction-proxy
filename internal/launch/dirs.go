@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"redactproxy/internal/discover"
+	"redactproxy/internal/store"
 )
 
 // under reports whether p is dir or lies in it; both are clean paths with
@@ -98,6 +99,21 @@ func (cfg *Config) splitDirs(home string, log io.Writer) error {
 	}
 	cfg.Mounts, cfg.dirs = files, dirs
 	return nil
+}
+
+// changed is when the file that discover names so last changed. Of what is no
+// file, a Secret of a cluster, nobody knows, so a sandbox may have.
+func (cfg Config) changed(source string) store.Changed {
+	file := filepath.Join(cfg.Workspace, filepath.FromSlash(source))
+	for t, dir := range cfg.dirs {
+		if in, ok := strings.CutPrefix(source, t+"/"); ok {
+			file = filepath.Join(dir, filepath.FromSlash(in))
+		}
+	}
+	if fi, err := os.Stat(file); err == nil {
+		return store.ChangedOf(fi)
+	}
+	return store.Changed{cfg.stopped, cfg.stopped}
 }
 
 // discoverDirs is discover.Dir and discover.Names for the mounted

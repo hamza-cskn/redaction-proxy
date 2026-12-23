@@ -41,18 +41,50 @@ func TestInTmux(t *testing.T) {
 	t.Setenv("TMUX_PANE", pane)
 	said := filepath.Join(dir, "it's said")
 	h := Here{OS: "linux", Getenv: os.Getenv, Has: func(p string) bool { return p == "tmux" }}
-	if w, err := Open(context.Background(), h, []string{"sh", "-c", `echo "$1" > "$2"; sleep 60`, "sh", "a b; c", said}); err != nil || w.Name != "the upper part of this window" {
+	if w, err := Open(context.Background(), h, []string{"sh", "-c", `echo "$1" > "$2"; sleep 60`, "sh", "a b; c", said}); err != nil || w.Name != "the upper part of this window" || w.Back != "Ctrl-b, then the arrow key down" {
 		t.Fatalf("%q, %v", w, err)
 	}
-	var upper, under int
-	if _, err := fmt.Sscan(tmux("list-panes", "-t", pane, "-F", "#{pane_height}"), &upper, &under); err != nil || upper < 2*under {
-		t.Errorf("the parts are %d and %d lines high: %v", upper, under, err)
+	parts := func(pane string) (upper, under int) {
+		if _, err := fmt.Sscan(tmux("list-panes", "-t", pane, "-F", "#{pane_height}"), &upper, &under); err != nil {
+			t.Error(err)
+		}
+		return upper, under
+	}
+	if upper, under := parts(pane); upper < 2*under {
+		t.Errorf("the parts are %d and %d lines high", upper, under)
 	}
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		if b, _ := os.ReadFile(said); string(b) == "a b; c\n" {
 			break
 		} else if time.Now().After(end) {
 			t.Fatalf("the command wrote %q", b)
+		}
+	}
+	// A question of the console's fits into its part, in the usual small
+	// window too; and the way there is the one of this user's tmux.
+	tmux("set-option", "-g", "prefix", "C-Space")
+	tmux("set-option", "-g", "status", "off") // it would take one of the lines
+	for size, want := range map[[2]int]int{{80, 23}: 9, {80, 24}: 9, {80, 40}: 10, {80, 80}: 20, {80, 12}: 4, {50, 30}: 12, {50, 40}: 13, {50, 24}: 9, {50, 80}: 20} {
+		rows, name := size[1], fmt.Sprintf("s%dx%d", size[0], size[1])
+		tmux("new-session", "-d", "-s", name, "-x", fmt.Sprint(size[0]), "-y", fmt.Sprint(rows), "sleep 60")
+		pane := tmux("display", "-p", "-t", name, "#{pane_id}")
+		fmt.Sscan(tmux("display", "-p", "-t", pane, "#{pane_width} #{pane_height}"), &h.Cols, &h.Rows)
+		if h.Cols != size[0] || h.Rows != rows {
+			t.Fatalf("the test's window has %dx%d, not %v", h.Cols, h.Rows, size)
+		}
+		t.Setenv("TMUX_PANE", pane)
+		if w, err := Open(context.Background(), h, []string{"sleep", "60"}); err != nil || w.Back != "Ctrl-Space, then the arrow key down" {
+			t.Fatalf("%d lines: %q, %v", rows, w, err)
+		}
+		if upper, under := parts(pane); under != want || upper+1+under != rows {
+			t.Errorf("of %v the parts have %d and %d lines, the lower should have %d", size, upper, under, want)
+		}
+		// The keys lead to the console's part, and once more back.
+		for _, console := range []string{"1", "0"} {
+			tmux("select-pane", "-D", "-t", name)
+			if active := tmux("display", "-p", "-t", pane, "#{pane_active}"); active != console {
+				t.Errorf("of %v: the console's part is active: %s, want %s", size, active, console)
+			}
 		}
 	}
 }
@@ -106,6 +138,9 @@ func TestWays(t *testing.T) {
 				}
 				if w.Name == "" || strings.Contains(w.Name, "  ") {
 					t.Errorf("it is called %q", w.Name)
+				}
+				if shared := strings.Contains(w.Name, "part of this window"); shared != (w.Back != "") {
+					t.Errorf("%s: the way back is %q", w.Name, w.Back)
 				}
 			}
 		})

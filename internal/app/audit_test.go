@@ -108,7 +108,11 @@ func TestAuditHoldsNoValue(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+console.Prefix+path+"?"+q.Encode(), nil)
 		req.Header.Set("Authorization", "Bearer tok")
 		resp, err := http.DefaultClient.Do(req)
-		if err != nil || resp.StatusCode != http.StatusNoContent {
+		want := http.StatusNoContent
+		if path == "decide" { // it says what was decided
+			want = http.StatusOK
+		}
+		if err != nil || resp.StatusCode != want {
 			t.Fatalf("%s %v: %v %v", path, q, resp, err)
 		}
 		resp.Body.Close()

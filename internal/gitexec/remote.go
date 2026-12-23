@@ -977,6 +977,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		return true
 	}
 	var files []string
+	denied := false
 	for _, x := range all {
 		if has(x.f.Value) {
 			continue
@@ -989,7 +990,9 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		if s.cfg.Store.Approved(ms[0].ID, t.host, pushPosition) {
 			continue
 		}
-		s.cfg.Store.Queue(store.Approval{ID: ms[0].ID, Host: t.host, Position: pushPosition, Reason: "a secret the remote does not hold yet, in a git push"})
+		if s.cfg.Store.Queue(store.Approval{ID: ms[0].ID, Host: t.host, Position: pushPosition, Reason: "a secret the remote does not hold yet, in a git push"}) {
+			denied = true
+		}
 		s.cfg.Log.Warn("git push held", "marker_id", ms[0].ID, "type", string(x.f.Type), "rule", x.f.Rule)
 		if !slices.Contains(files, x.file) {
 			files = append(files, x.file)
@@ -997,6 +1000,10 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	}
 	if len(files) == 0 {
 		return nil, nil
+	}
+	if denied {
+		return nil, fmt.Errorf("the push adds secrets the remote does not hold yet (in %s), and the user said no to it in the "+
+			"proxy's console: take the values out of the commits", strings.Join(files, ", "))
 	}
 	return nil, fmt.Errorf("the push adds secrets the remote does not hold yet (in %s). It waits for the user's approval in the "+
 		"proxy's console; push again once it is given, or take the values out of the commits", strings.Join(files, ", "))

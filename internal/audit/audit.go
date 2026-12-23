@@ -11,9 +11,11 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -70,6 +72,7 @@ type Log struct {
 	f    *os.File
 	seq  uint64
 	prev string
+	size int64 // of the whole lines
 }
 
 // Open opens the trail at path, made 0600 if it is new, to go on with its
@@ -85,15 +88,40 @@ func Open(path string, log *slog.Logger) (*Log, error) {
 	l := &Log{f: f, log: log}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(nil, 1<<20)
+	sc.Split(wholeLines)
 	for sc.Scan() {
 		l.seq++
 		l.prev = Hash(sc.Bytes())
+		l.size += int64(len(sc.Bytes())) + 1
 	}
-	if err := sc.Err(); err != nil {
+	if err = sc.Err(); err == nil {
+		err = l.cut()
+	}
+	if err != nil {
 		f.Close()
 		return nil, fmt.Errorf("audit: %w", err)
 	}
 	return l, nil
+}
+
+// wholeLines is bufio.ScanLines without a last line that has no end: a
+// computer that went off left it, and the next one would stand behind it.
+func wholeLines(data []byte, _ bool) (int, []byte, error) {
+	i := bytes.IndexByte(data, '\n')
+	if i < 0 {
+		return 0, nil, nil
+	}
+	return i + 1, data[:i], nil
+}
+
+// cut takes what stands behind the last whole line out of the file: half a
+// line is no event.
+func (l *Log) cut() error {
+	fi, err := l.f.Stat()
+	if err == nil && fi.Mode().IsRegular() && fi.Size() > l.size {
+		err = l.f.Truncate(l.size)
+	}
+	return err
 }
 
 // Hash is what the next line's prev holds for line (without its newline).
@@ -117,10 +145,10 @@ func (l *Log) Record(e Event) {
 		_, err = l.f.Write(append(b, '\n'))
 	}
 	if err != nil {
-		l.log.Error("audit line not written", "event", e.Event, "err", err)
+		l.log.Error("audit line not written", "event", e.Event, "err", errors.Join(err, l.cut())) // a full disk takes half of it
 		return
 	}
-	l.seq, l.prev = e.Seq, Hash(b)
+	l.seq, l.prev, l.size = e.Seq, Hash(b), l.size+int64(len(b))+1
 }
 
 // clean is s as a line holds it: hidden, with nothing but the signs of a

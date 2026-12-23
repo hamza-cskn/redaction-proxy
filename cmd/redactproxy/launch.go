@@ -21,6 +21,8 @@ import (
 	"redactproxy/internal/linuxbuild"
 	"redactproxy/internal/statedir"
 	"redactproxy/internal/window"
+
+	"golang.org/x/term"
 )
 
 // launchFlags parses the launcher's command line.
@@ -115,13 +117,14 @@ func launchCmd(args []string) error {
 	ctx, stop := signal.NotifyContext(closed, os.Interrupt)
 	defer stop()
 	signal.Ignore(syscall.SIGPIPE)
-	d := deps(launch.Exec, os.Stdout)
+	out := screen{os.Stdout}
+	d := deps(launch.Exec, out)
 	typed := typedIn(os.Stdin)
 	person := terminal(os.Stdin)
 	if person {
-		d.Ask = func(q string) bool { return typed.yes(ctx, os.Stdout, q) }
-		d.Fine = func(ctx context.Context, q string) bool { return typed.fine(ctx, os.Stdout, q) }
-		d.Line = func(ctx context.Context, q string) string { return typed.line(ctx, os.Stdout, q) }
+		d.Ask = func(q string) bool { return typed.yes(ctx, out, q) }
+		d.Fine = func(ctx context.Context, q string) bool { return typed.fine(ctx, out, q) }
+		d.Line = func(ctx context.Context, q string) string { return typed.line(ctx, out, q) }
 		d.Secret = func(ctx context.Context, q string) (string, error) { return secret(ctx, os.Stdout, q) }
 	}
 	// What is missing is said before anything is asked or built.
@@ -138,10 +141,10 @@ func launchCmd(args []string) error {
 	opened := ""
 	if len(r.TUI) > 0 && !r.NoWindow && person && terminal(os.Stdout) {
 		if w, err := window.Open(ctx, here(), forWindow(r, os.Getenv)); err == nil {
-			opened = w.Name
+			opened, r.Back = w.Name, w.Back
 		}
 	}
-	fmt.Print(ready(r, opened))
+	fmt.Fprint(out, ready(r, opened))
 	left, gone := attend(ctx, stop, closed, r, typed, person)
 	if gone == nil {
 		fmt.Println("\nStopping the sandbox ...")
@@ -151,7 +154,7 @@ func launchCmd(args []string) error {
 	}
 	switch left = r.Left(left); {
 	case left.Any():
-		fmt.Println("Stopped. " + left.Stopped())
+		fmt.Fprintln(out, "Stopped. "+left.Stopped())
 	case gone == nil:
 		fmt.Println("Stopped. Your project stays as it is.")
 	}
@@ -163,6 +166,7 @@ func launchCmd(args []string) error {
 // A stop that would lose what the sandbox wrote is asked about first, where
 // somebody can answer. left is what can't be written at the end.
 func attend(ctx context.Context, stop func(), closed context.Context, r *launch.Running, typed *lines, person bool) (left launch.Unwritten, gone error) {
+	out := screen{os.Stdout}
 	for {
 		heard := make(chan struct{})
 		go func() {
@@ -172,12 +176,12 @@ func attend(ctx context.Context, stop func(), closed context.Context, r *launch.
 					stop()
 					return
 				}
-				if out := r.Command(line); out != "" {
-					fmt.Println(out)
+				if said := r.Command(line); said != "" {
+					fmt.Fprintln(out, said)
 				}
 			}
 		}()
-		if gone = r.Watch(ctx, os.Stdout, notify); gone != nil {
+		if gone = r.Watch(ctx, out, notify); gone != nil {
 			return left, gone
 		}
 		select {
@@ -191,10 +195,10 @@ func attend(ctx context.Context, stop func(), closed context.Context, r *launch.
 		}
 		ctx, stop = signal.NotifyContext(closed, os.Interrupt)
 		defer stop()
-		if !typed.stay(ctx, os.Stdout, "\n"+left.Question()) {
+		if !typed.stay(ctx, out, "\n"+left.Question()) {
 			return left, nil
 		}
-		fmt.Println("It goes on. You are told here when it is written.")
+		fmt.Fprintln(out, "It goes on. You are told here when it is written.")
 	}
 }
 
@@ -228,7 +232,7 @@ var (
 // only not started is started, if the user says so.
 func checked(ctx context.Context, c launch.Config, d launch.Deps, typed *lines, person bool) error {
 	cs := launch.Preflight(ctx, c, d, false)
-	if start := cs[0].Start; start != nil && person && typed.fine(ctx, os.Stdout, cs[0].Problem+". Start it now?") {
+	if start := cs[0].Start; start != nil && person && typed.fine(ctx, screen{os.Stdout}, cs[0].Problem+". Start it now?") {
 		fmt.Println("Waiting for Docker, which can take a minute ...")
 		if out, err := d.Run(ctx, nil, nil, start[0], start[1:]...); err != nil {
 			fmt.Printf("%s failed: %s\n", strings.Join(start, " "), strings.TrimSpace(string(out)))
@@ -245,7 +249,7 @@ func checked(ctx context.Context, c launch.Config, d launch.Deps, typed *lines, 
 	if ctx.Err() != nil {
 		return launch.ErrStopped
 	}
-	if _, fatal := printChecks(os.Stdout, cs, false); fatal > 0 {
+	if _, fatal := printChecks(screen{os.Stdout}, cs, false); fatal > 0 {
 		return errors.New("do what stands after \"fix:\", then type the same again")
 	}
 	return nil
@@ -255,7 +259,7 @@ func checked(ctx context.Context, c launch.Config, d launch.Deps, typed *lines, 
 // and what this window is for. opened is where OpenCode's was opened, if so.
 func ready(r *launch.Running, opened string) string {
 	const stay = "Leave this window open: the proxy asks you here when it needs you. Ctrl-C stops everything.\n"
-	line := "\n\n  " + window.ShellLine(append([]string{self()}, r.TUI...)) + "\n\n"
+	line := "\n\n  " + byHand(r.TUI) + "\n\n"
 	switch {
 	case len(r.TUI) == 0:
 		return "\nReady. " + stay
@@ -284,7 +288,8 @@ func forWindow(r *launch.Running, getenv func(string) string) []string {
 // here is what tells how to open a window on this computer.
 var here = func() window.Here {
 	m := machine()
-	return window.Here{OS: m.OS, WSL: m.WSL, Getenv: os.Getenv, Has: func(p string) bool { _, err := exec.LookPath(p); return err == nil }}
+	cols, rows, _ := term.GetSize(int(os.Stdout.Fd()))
+	return window.Here{OS: m.OS, WSL: m.WSL, Getenv: os.Getenv, Rows: rows, Cols: cols, Has: func(p string) bool { _, err := exec.LookPath(p); return err == nil }}
 }
 
 // self is this program's own path: a new window may not find it by name.

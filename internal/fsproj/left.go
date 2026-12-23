@@ -303,6 +303,7 @@ func (p *Projector) takeLeft(ctx context.Context) error {
 	}
 	defer func(quiet time.Duration) { p.quiet = quiet }(p.quiet)
 	p.quiet = 0 // the sandbox isn't running
+	p.cfg.Store.SandboxWrites()
 	if err := p.sync(ctx); err != nil {
 		p.cfg.Log.Error("sync failed", "err", err)
 	}

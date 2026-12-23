@@ -78,15 +78,17 @@ func TestConsoleWithoutProxy(t *testing.T) {
 func TestConsoleWords(t *testing.T) {
 	r := proxyAt(t, nil, nil)
 	for typed, want := range map[string]string{
-		"":              "",
-		"   ":           "",
-		"help":          Commands,
-		"?":             Commands,
-		"lst":           `"lst" is no command here. ` + Commands,
-		"yes please":    `"yes" is no command here. ` + Commands,
-		"approve":       `"approve" is typed another way. ` + Commands,
-		"approve 1 2 3": `"approve" is typed another way. ` + Commands,
-		"\x1b[31mred":   `"?[31mred" is no command here. ` + Commands,
+		"":            "",
+		"   ":         "",
+		"help":        Commands,
+		"?":           Commands,
+		"lst":         `"lst" is no command here. ` + Commands,
+		"yes we can":  `"yes" is no command here. ` + Commands,
+		"show":        `"show" is typed another way. ` + Commands,
+		"approve":     "Nothing was decided. The proxy doesn't answer.",
+		"approve 1":   "Nothing was decided. The proxy doesn't answer.",
+		"list":        "The proxy doesn't answer.",
+		"\x1b[31mred": `"?[31mred" is no command here. ` + Commands,
 	} {
 		if got := r.Command(typed); got != want {
 			t.Errorf("%q: %q, want %q", typed, got, want)

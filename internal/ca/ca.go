@@ -26,9 +26,10 @@ import (
 	"math/big"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
+
+	"redactproxy/internal/statedir"
 )
 
 const (
@@ -134,20 +135,9 @@ func create(path string, aead cipher.AEAD) (*CA, error) {
 		return nil, err
 	}
 	out := aead.Seal(append([]byte(fileMagic), nonce...), nonce, plain, []byte(fileMagic))
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	// O_EXCL: two starts racing must not each write a different CA.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+	// Two starts racing must not each write a different CA.
+	if err := statedir.WriteNew(path, out, 0o600); err != nil {
 		return nil, fmt.Errorf("ca: create: %w", err)
-	}
-	if _, err := f.Write(out); err != nil {
-		f.Close()
-		return nil, err
-	}
-	if err := f.Close(); err != nil {
-		return nil, err
 	}
 	return fromDER(certDER, keyDER)
 }

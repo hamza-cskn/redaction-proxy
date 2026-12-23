@@ -173,7 +173,7 @@ func TestFolderInAnotherCase(t *testing.T) {
 func TestFolderInDoubt(t *testing.T) {
 	_, home := folders(t)
 	write(t, home+"/.config/user-dirs.dirs", "# made by xdg-user-dirs\nXDG_DOWNLOAD_DIR=\"$HOME/İndirilenler\"\nXDG_PUBLICSHARE_DIR=\"$HOME/\"\nXDG_MUSIC_DIR=\"$HOME/Belgeler/Ses/\"\n")
-	for _, d := range []string{"Desktop", "İndirilenler/proj", "Belgeler/Ses", ".ssh", "src/a/.git", "src/b/.git", "src/c/.git", "two/a/.git", "two/b/.git", "Documents/.git", "work/dots/.git", "work/guest/.ssh"} {
+	for _, d := range []string{"Desktop", "İndirilenler/proj", "Belgeler/Ses", ".ssh", "src/a/.git", "src/b/.git", "src/c/.git", "two/a/.git", "two/b/.git", "Documents/.git", "Documents/lib/.git", "work/dots/.git", "work/guest/.ssh"} {
 		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -198,11 +198,16 @@ func TestFolderInDoubt(t *testing.T) {
 			if _, docker, err := tryLaunch(t, home, Config{Workspace: ws}, nil); err == nil || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), "-any-folder") || len(docker.cmds) > 0 {
 				t.Errorf("nobody to ask: %v, ran %v", err, docker.cmds)
 			}
-			if _, docker, err := tryLaunch(t, home, Config{Workspace: ws}, answer(false)); err == nil || !strings.Contains(err.Error(), "nothing was started") || len(docker.cmds) > 0 {
+			if _, docker, err := tryLaunch(t, home, Config{Workspace: ws}, answer(false)); err == nil || !strings.Contains(err.Error(), "nothing was started: cd into "+map[bool]string{true: "one of them", false: "your project's folder"}[dir == "src"]+" and start redactproxy there") || len(docker.cmds) > 0 {
 				t.Errorf("a no: %v, ran %v", err, docker.cmds)
 			}
-			if len(asked) != 1 || !strings.Contains(asked[0], why) {
+			if len(asked) != 1 || !strings.Contains(asked[0], why) || !strings.HasSuffix(asked[0], "\nGive it to the sandbox all the same?") {
 				t.Errorf("asked %q", asked)
+			}
+			// What doesn't work there is said before a yes, and what does.
+			if want := ws + " holds 3 repositories, it is hardly one project, and git doesn't work inside them from here. " +
+				"To work on one: cd into one of them and start redactproxy there.\nThe agent could read and change everything in it.\nGive it to the sandbox all the same?"; dir == "src" && asked[0] != want {
+				t.Errorf("asked\n%s\nwant\n%s", asked[0], want)
 			}
 			if state, _ := StateDir(ws); exists(state) {
 				t.Error("a no left a state directory")
@@ -224,10 +229,16 @@ func TestFolderInDoubt(t *testing.T) {
 			}
 		})
 	}
-	// A project is one where it lies, and so is a repository.
-	for _, dir := range []string{"İndirilenler/proj", "two", "Documents", "work/dots"} {
-		if log, _, err := tryLaunch(t, home, Config{Workspace: filepath.Join(home, dir)}, func(q string) bool { t.Errorf("%s: asked %s", dir, q); return false }); err != nil {
+	// A project is one where it lies, and so is a repository. Where a few
+	// repositories lie, nothing is asked, but it is said that git doesn't work.
+	for _, dir := range []string{"İndirilenler/proj", "two", "Documents", "work/dots", "src"} {
+		log, _, err := tryLaunch(t, home, Config{Workspace: filepath.Join(home, dir), AnyFolder: dir == "src", Given: map[string]bool{"any-folder": true}}, func(q string) bool { t.Errorf("%s: asked %s", dir, q); return false })
+		if err != nil {
 			t.Errorf("%s: %v\n%s", dir, err, log)
+		}
+		want := map[string]string{"two": "2", "src": "3"}[dir]
+		if said := strings.Contains(log, "git doesn't work inside the repositories in this folder ("+want+"). To work on one: cd into one of them and start redactproxy there.\n"); said != (want != "") || want == "" && strings.Contains(log, "git doesn't") {
+			t.Errorf("%s:\n%s", dir, log)
 		}
 	}
 	if c := FolderCheck(Config{Workspace: home}, home); c.Problem == "" || c.Warning || !strings.HasPrefix(c.Fix, "cd ") {

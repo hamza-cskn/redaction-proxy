@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -371,4 +372,39 @@ func TestKilledBeforeTheNextPass(t *testing.T) {
 	}
 	aside := r.kept("conflicts")
 	testkit.Check(t, testkit.Wrong, same(aside, map[string]string{"a": "one\ntwo\nthree\n", "new": "just now\n"}), "set aside: %q", aside)
+}
+
+// What the session before left is the sandbox's, though it gets into the project
+// before the next one runs. A question to the user doesn't take what it says for
+// theirs (store.BySandbox), at this start or a later one.
+func TestWhatIsLeftIsTheSandboxes(t *testing.T) {
+	r := newRig(t, false, map[string]string{"z": "z\n"})
+	changed := func(f string) store.Changed {
+		t.Helper()
+		fi, err := os.Stat(filepath.Join(r.real, f))
+		r.must(err)
+		return store.ChangedOf(fi)
+	}
+	free := r.block("new.env")
+	r.put("new.env", "SMTP_HOST=a.example\n")
+	r.sync()
+	free()
+	start := func() {
+		gone := time.Now()
+		for r.writeReal("mine.env", "KEY=1\n"); !changed("mine.env")[1].After(gone); { // the disk's clock is behind
+			r.writeReal("mine.env", "KEY=1\n")
+		}
+		r.relaunch(func(st *store.Store) { st.SandboxGone(gone) })
+	}
+	start()
+	if !r.st.BySandbox(changed("new.env")) {
+		t.Error("what was left counts as the user's")
+	}
+	start()
+	if !r.st.BySandbox(changed("new.env")) {
+		t.Error("a start later, what was left counts as the user's")
+	}
+	if r.st.BySandbox(changed("mine.env")) {
+		t.Error("what the user wrote while no sandbox ran counts as the sandbox's")
+	}
 }

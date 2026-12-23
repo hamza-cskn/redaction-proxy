@@ -324,3 +324,49 @@ func TestStrictClearLowEntropyValueIsANotice(t *testing.T) {
 		t.Errorf("%d alarms, %d requests upstream", n, up.count())
 	}
 }
+
+// A no of the user's holds for the session: the request is refused again
+// without a new question, the agent is told that it was the user, and
+// another place or field is another question. A yes later opens it.
+func TestStrictDenied(t *testing.T) {
+	w, _ := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
+	mk, _ := w.store.Register(testkit.Entropy(24, 62), marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	asked := 0
+	w.store.OnQueue = func(store.Approval) { asked++ }
+	up := w.serve(true, echoHandler)
+	hdr := map[string]string{"Authorization": "Bearer " + mk}
+	get := func(host string) (int, string) {
+		resp, body, err := w.get(endpoint("https", host, up, "/"), hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(body)
+	}
+	const waits, no = "the user is asked on the proxy's console: try again once they have allowed it", "the user said no to it on the proxy's console, so don't try it again"
+	if code, body := get("a.test"); code != http.StatusForbidden || !strings.Contains(body, waits) || asked != 1 {
+		t.Fatalf("the first time: %d %s, asked %d times", code, body, asked)
+	}
+	if _, err := w.store.DecideNumber(0, false); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if code, body := get("a.test"); code != http.StatusForbidden || !strings.Contains(body, no) || strings.Contains(body, waits) || asked != 1 {
+			t.Fatalf("after a no: %d %s, asked %d times", code, body, asked)
+		}
+	}
+	if code, body := get("b.test"); code != http.StatusForbidden || !strings.Contains(body, waits) || asked != 2 {
+		t.Fatalf("another place: %d %s, asked %d times", code, body, asked)
+	}
+	if up.count() != 0 {
+		t.Fatal("a refused request reached a service")
+	}
+	if d := w.store.Denied(); len(d) != 1 || d[0].Count != 4 {
+		t.Fatalf("counted: %+v", d)
+	}
+	if _, err := w.store.DecideNumber(0, true); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get("a.test"); code != 200 {
+		t.Fatalf("a no that is taken back: %d %s", code, body)
+	}
+}

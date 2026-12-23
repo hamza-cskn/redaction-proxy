@@ -91,6 +91,7 @@ const (
 	ResolvConf   = "nameserver " + ServiceAddr + "\n"
 	resolvFile   = "resolv.conf"  // in the state directory
 	composeFile  = "compose.json" // there too
+	caStore      = "ca.bin"       // the proxy's CA, with its key
 	llmPort      = 8080
 	gitPort      = 8081
 	hostPort     = 7100 // inside the proxy container

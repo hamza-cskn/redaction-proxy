@@ -710,7 +710,11 @@ func (p *Projector) findLists(set map[string]fileInfo) (found bool, err error) {
 
 // origin of a value found in a workspace file.
 func (p *Projector) origin(real string) store.Origin {
-	return store.Origin{Source: store.SourceFile, Ref: p.shown(real)}
+	o := store.Origin{Source: store.SourceFile, Ref: p.shown(real), Changed: store.Now()}
+	if fi, err := p.real.Stat(real); err == nil {
+		o.Changed = store.ChangedOf(fi)
+	}
+	return o
 }
 
 // shown is a real path as the user is told it: under the root's name.

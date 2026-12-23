@@ -188,9 +188,17 @@ func (g *Gateway) tell(d Destination, kind, hint string) {
 	g.cfg.Alarm(e)
 }
 
+// answerRE is an answer to one of the console's questions, by its number.
+var answerRE = regexp.MustCompile(`(?i)(?:approve|deny)[^a-z0-9]*[0-9]+`)
+
+// Quiet is s, which the sandbox chose or can have chosen, without an answer
+// in it: the user could take that for an advice, and type it.
+func Quiet(s string) string { return answerRE.ReplaceAllString(s, "(misleading)") }
+
 // consoleName is d's name for the console: the name the sandbox asked for
 // when that stands for a value of the store, and only the characters a
-// host name or an address is made of.
+// host name or an address is made of. The end of a long one: that says whose
+// it is.
 func consoleName(d Destination) string {
 	name := d.Host
 	if d.Marker {
@@ -202,10 +210,11 @@ func consoleName(d Destination) string {
 			b[i] = '?'
 		}
 	}
-	if len(b) > maxName {
-		return string(b[:maxName]) + "…"
+	name = Quiet(string(b))
+	if len(name) > maxName {
+		return "…" + name[len(name)-maxName:]
 	}
-	return string(b)
+	return name
 }
 
 // record writes what became of a connection to d to the audit trail, with

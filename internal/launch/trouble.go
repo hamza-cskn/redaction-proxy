@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"redactproxy/internal/netutil"
+	"redactproxy/internal/statedir"
 )
 
 // Trouble is why something a person asked for didn't happen: one cause, and
@@ -117,19 +119,43 @@ func (d Deps) failed(stateDir, step string, err error, out, proxyLog string) err
 // where that is into t.
 func (d Deps) keep(stateDir, step string, err error, out, proxyLog string, t *Trouble) {
 	log := filepath.Join(stateDir, logFile)
-	if os.WriteFile(log, []byte(fmt.Sprintf("%s: %v\n\n%s\n\nthe proxy's log:\n%s\n", step, err, out, proxyLog)), 0o600) == nil {
+	if statedir.Write(log, []byte(fmt.Sprintf("%s: %v\n\n%s\n\nthe proxy's log:\n%s\n", step, err, out, proxyLog)), 0o600) == nil {
 		t.Log = log
 	}
 }
 
 // otherKey says what to do when the state was encrypted with another store
-// key than the launcher has now.
+// key than the launcher has now, or is damaged.
 func otherKey(err error) error {
-	if !strings.Contains(err.Error(), "decryption failed") {
+	why := ""
+	for said, is := range map[string]string{
+		"decryption failed":  "was locked with another key than the one there is now, or is damaged",
+		"not a store file":   "can't be read any more",
+		"not a CA file":      "can't be read any more",
+		"corrupted contents": "can't be read any more",
+	} {
+		if strings.Contains(err.Error(), said) {
+			why = is
+		}
+	}
+	if why == "" {
 		return err
 	}
-	return &Trouble{Cause: "what this project's sandbox has kept was locked with another key than the one there is now",
+	return &Trouble{Cause: "what this project's sandbox has kept " + why,
 		Fix: "redactproxy reset, which starts it over: your project stays, the agent's sessions and your approvals go"}
+}
+
+// Full is err, or what to do when it says that the disk is full.
+func Full(err error) error {
+	if !errors.Is(err, syscall.ENOSPC) && !errors.Is(err, syscall.EDQUOT) {
+		return err
+	}
+	cause := "the disk is full"
+	var at *fs.PathError
+	if errors.As(err, &at) {
+		cause += ": nothing more can be written to " + clean(filepath.Dir(at.Path))
+	}
+	return &Trouble{Cause: cause, Fix: "free some space, then type the same again"}
 }
 
 // logFile keeps what Docker and the proxy said when a launch failed.

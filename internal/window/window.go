@@ -21,12 +21,17 @@ type Here struct {
 	WSL    string // the name of the Linux inside Windows; "": none
 	Getenv func(string) string
 	Has    func(program string) bool // it is on the PATH
+	Rows   int                       // how many lines this terminal has; 0: unknown
+	Cols   int                       // and how wide it is
 }
 
 // Way is one way to open a window.
 type Way struct {
 	Name string // "a new window of Terminal"
 	Args []string
+	// Back are the keys that lead from there to the part of this window that
+	// stays as it is, and from here to there; "" for a window of its own.
+	Back string
 }
 
 // terminals are the terminal programs of a Linux desktop: how each is given
@@ -56,7 +61,7 @@ var terminals = []struct {
 // where there is no screen to open one on: a login over SSH, a server.
 func Ways(h Here, command []string) []Way {
 	var ways []Way
-	add := func(name string, args ...string) { ways = append(ways, Way{name, args}) }
+	add := func(name string, args ...string) { ways = append(ways, Way{Name: name, Args: args}) }
 	// Inside tmux or screen the window is split, also on another computer:
 	// the TUI above, and the console stays in sight below it.
 	if h.Getenv("TMUX") != "" && h.Has("tmux") {
@@ -66,13 +71,25 @@ func Ways(h Here, command []string) []Way {
 		}
 		// A share of the window is known since tmux 3.1. The older way to say
 		// it (-p 75) fails in 3.4, so where this one does it is halves.
-		for _, size := range [][]string{{"-l", "75%"}, nil} {
+		upper := "75%"
+		if h.Rows > 0 {
+			// The console's part holds a whole question, as far as the window
+			// has room for it. In a narrow one its lines break.
+			question := 9
+			if h.Cols > 0 && h.Cols < 80 {
+				question = 13
+			}
+			upper = fmt.Sprint(h.Rows - 1 - max(h.Rows/4, min(question, h.Rows*2/5)))
+		}
+		for _, size := range [][]string{{"-l", upper}, nil} {
 			add("the upper part of this window", slices.Concat(split, size, one(command))...)
+			ways[len(ways)-1].Back = prefix + ", then the arrow key down"
 		}
 	}
 	if h.Getenv("STY") != "" && h.Has("screen") {
-		add("the lower part of this window (Ctrl-A, Tab goes from one part to the other)",
+		add("the lower part of this window",
 			append([]string{"sh", "-c", `screen -X split && screen -X focus && screen -X screen "$@"`, "sh"}, command...)...)
+		ways[len(ways)-1].Back = "Ctrl-a, then Tab"
 	}
 	if h.Getenv("SSH_CONNECTION") != "" || h.Getenv("SSH_TTY") != "" {
 		return ways // any other window would open where nobody sits
@@ -149,10 +166,28 @@ func Open(ctx context.Context, h Here, command []string) (Way, error) {
 	err := errors.New("no terminal program that could be told to open a window")
 	for _, w := range Ways(h, command) {
 		if err = start(ctx, w.Args); err == nil {
+			if w.Args[0] == "tmux" {
+				w.Back = strings.Replace(w.Back, prefix, ownPrefix(ctx), 1)
+			}
 			return w, nil
 		}
 	}
 	return Way{}, err
+}
+
+// prefix is the key before each of tmux's own, where the user chose no other.
+const prefix = "Ctrl-b"
+
+// ownPrefix asks tmux for it.
+func ownPrefix(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "tmux", "show-options", "-gv", "prefix").Output()
+	key := strings.TrimSpace(string(out))
+	if err != nil || key == "" || key == "None" || len(key) > 12 {
+		return prefix
+	}
+	return strings.NewReplacer("C-", "Ctrl-", "M-", "Alt-").Replace(key)
 }
 
 // settle is how long a program has to fail: one that runs on is the window,

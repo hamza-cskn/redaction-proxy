@@ -31,7 +31,9 @@ It needs Docker and a [key for a model](#the-models-key), and no flags:
   sentence that says what to do. One that is hardly a project (Desktop,
   Downloads, where programs keep their settings, three repositories or more
   side by side) is asked about, and the answer is no unless you type yes;
-  that is remembered, and `-any-folder` says it beforehand.
+  that is remembered, and `-any-folder` says it beforehand. git works in the
+  folder you start in only, not inside repositories that lie in it: to work on
+  one of them, `cd` into it and start there. The launcher says so.
 - **The store key** is made on the first launch and kept in the macOS login
   keychain, in the Linux secret service where `secret-tool` is installed,
   and otherwise in `~/.redactproxy/store-key` (mode 0600). One key serves
@@ -104,8 +106,9 @@ When the sandbox is ready the launcher opens OpenCode in a second window: a
 split where the console runs in tmux or screen, a window of iTerm2 or macOS's
 Terminal, of `$TERMINAL` or another terminal program on Linux, a tab of
 Windows Terminal in WSL. Where it can't (a login over SSH without tmux, say),
-it prints the command with the program's full path. `-no-window` leaves it to
-you, and is remembered. When you close OpenCode, that window offers to open it
+it prints the line to type: `cd ~/webapp && redactproxy tui`, or the command
+with the program's full path where a shell doesn't find this very program by
+its name. `-no-window` leaves it to you, and is remembered. When you close OpenCode, that window offers to open it
 again. `redactproxy tui`, in the project's folder, opens it at any time.
 
 The two windows stay apart on purpose. What the proxy asks has to be seen, and
@@ -135,8 +138,8 @@ A key in the environment goes first: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
 `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`,
 `CLAUDE_CODE_OAUTH_TOKEN`; several work side by side. Then one that is kept in
 the keychain. With neither, the launcher asks, and shows nothing of what you
-paste: the key alone, or `NAME=key`. It tells the maker by the first letters,
-or asks for it.
+paste: the key alone, or `NAME=key`. The question says where each maker gives
+you one. It tells the maker by the first letters, or asks for it.
 
 Then it offers to keep the key, for all your projects, in the macOS login
 keychain or in the Linux secret service (`secret-tool`). Where there is neither
@@ -155,6 +158,12 @@ Compose or buildx; too little disk for the images; a folder the sandbox can't
 have. `redactproxy doctor` does the same and tries what takes longer: a network
 of the sandbox's kind, whether a container sees the project's folder, and
 whether one reaches the model's maker.
+
+The files of the state directory are written beside their place and then put
+there, so a full disk or a power cut leaves the old one whole. One that can't be
+read all the same is made anew where nothing is lost by it, and the launcher
+says so; where the store or your settings are lost, it names the command that
+goes on without them.
 
 What fails later is one cause and one remedy too. All that Docker and the proxy
 said of it is in `~/.redactproxy/<project>/launch.log`; the proxy's log never
@@ -235,9 +244,38 @@ OpenCode's. It is quiet until something needs you:
 ```
 00:48:13 ALARM  #4 [files] known value written to a file: a password value, first found in the file .env, by the rule discover; path=colour.txt; taken to the real disk as its marker. "show 4" prints the value, "fp 4" says it is no secret (marker 77bd…)
 00:48:32 NOTICE [gateway] a connection from the sandbox was blocked: the destination is not in the policy's allow list; destination=github.com:443; to allow it, type: allow github.com
-00:48:50 NOTICE [approval] waits for your decision: 0: a declared value (from file discover) to db.dev.example.com in the auth field, 1 time(s): a database password that is not bound to this host. Type "approve 0" or "deny 0" ("show approval 0" prints the value)
+
+QUESTION 0: may the agent send your secret STRIPE_API_KEY (in .env) to registry.npmjs.org?
+It looks like a Stripe key: those belong to api.stripe.com, not there.
+  deny 0     if you are not sure: it stays here, and you are not asked again
+  approve 0  only if it belongs there: it may go now and at later starts
+Nothing was sent yet. Type one of the two here and press Enter.
 ```
 
+- **A question** comes when a secret is to go where the proxy doesn't know it
+  belongs, whichever part of the proxy holds it: an HTTP request, a client
+  certificate, a signed request, a database login, a git push. The agent
+  doesn't wait: it is told that you are asked. It names the secret as your
+  project does, says what is known of the place, and never holds the value
+  (`show approval 0` prints it).
+- **`approve N`** lets that secret go to that place, in that part of a request
+  (as the login, in a header, the address, the text), at later starts too.
+  Then tell the agent to try again. **`deny N`** keeps it here: the agent is
+  told no, and you are not asked again until the sandbox stops. The last word
+  counts: `deny N` takes an approval back, `approve N` a denial, and `list`
+  shows both. A number stays its question's own. If the answer can't be saved,
+  as on a full disk, it says so: the next start doesn't know it then.
+- **Nothing else decides one**: not Enter, not `yes`, not the agent asking
+  again and again. `approve` without a number only says what to type, with one
+  question open too: it could be another by then than the one you read.
+- **What the sandbox chose doesn't speak to you.** A file and a variable are
+  named only if the file last changed while no sandbox ran; of another it says
+  "from a file that changed while the agent could write". Of a long host name
+  you see the end, which says whose it is, and nothing before a part that holds
+  one of the two answers. In the other lines an answer in the name of a file or
+  a host reads `(misleading)`.
+- **More than three questions at once** are two lines each, and from the
+  eleventh on they show in `list` only.
 - **A line never holds a value**, or a part of one: the terminal may be on
   a shared screen. It says what happened, the value's type, where the value
   was first found (the file or host, and the rule), and what the proxy
@@ -264,11 +302,8 @@ OpenCode's. It is quiet until something needs you:
   and nothing in such a line says the value is none. The one that says a
   value is hidden everywhere from now on offers `fp`, which takes that
   back (see "A known value in clear").
-- **`list`** shows the requests that wait and the lines about values.
-  **`approve N`**, **`deny N`** decide a request; its number stays its own
-  while others are decided. Every new request is announced, whichever part
-  of the proxy holds it: an HTTP request, a client certificate, a signed
-  request, a database login, a git push.
+- **`list`** shows the questions that wait, what you denied and allowed, and
+  the lines about values.
 - **`allow HOST[:PORT]`** opens a destination on the running proxy: what a
   policy's `allow` entry may be (`github.com`, `*.example.com`,
   `db.internal:5432`, `10.1.0.0/16:5432`), checked the same way. It adds an
@@ -293,9 +328,11 @@ OpenCode's. It is quiet until something needs you:
   measure: its name isn't found, it doesn't answer, its certificate isn't
   trusted. The sandbox hears the reason too; in the log the name is hashed.
 - **`resume`** lifts a freeze, where one is configured.
-- **Desktop notifications** come for each alarm line and each request that
-  waits: `notify-send` on Linux, `osascript` on macOS. Without either,
-  nothing is lost: the console has the line.
+- **Desktop notifications** come for each alarm line and each question, unless
+  more than three wait: `notify-send` on Linux, `osascript` on macOS. Without
+  either, nothing is lost: the console has the line. In tmux and screen, where
+  the console shares its window with OpenCode, a question says which keys lead
+  to it.
 
 ### The audit trail
 

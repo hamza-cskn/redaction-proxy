@@ -102,23 +102,19 @@ func (k KeyFile) Get(account string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(b) == 0 {
+		return "", ErrNotFound
+	}
 	return strings.TrimSpace(string(b)), nil
 }
 
 // Set never replaces an item: a key that is there opens stores.
 func (k KeyFile) Set(account, value string) error {
-	if err := os.MkdirAll(k.Dir, 0o700); err != nil {
-		return err
+	file := filepath.Join(k.Dir, account)
+	if fi, err := os.Stat(file); err == nil && fi.Size() == 0 {
+		os.Remove(file) // no key: what a full disk left of one
 	}
-	f, err := os.OpenFile(filepath.Join(k.Dir, account), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.WriteString(value + "\n"); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return statedir.WriteNew(file, []byte(value+"\n"), 0o600)
 }
 
 // orFile is a keystore with a key file behind it: what First can't give

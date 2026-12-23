@@ -22,6 +22,7 @@ type Large struct {
 	Ref       string      `json:"ref,omitempty"`
 	Rule      string      `json:"rule,omitempty"`
 	InSandbox bool        `json:"in_sandbox,omitempty"`
+	Foreign   bool        `json:"foreign,omitempty"` // Entry.Foreign
 	// Unjudged: no rule took the text itself for a secret, it was too much to
 	// judge, say. It is hidden again where it stands, and is no known value:
 	// egress doesn't refuse it, and nobody is told of it.
@@ -91,7 +92,7 @@ func (s *Store) RegisterLarge(value string, t marker.Type, unjudged bool, o Orig
 		return
 	}
 	hash := sha256.Sum256([]byte(value))
-	l := Large{ID: k.id, Type: t, Source: o.Source, Ref: o.Ref, Rule: o.Rule, InSandbox: o.InSandbox, Unjudged: unjudged,
+	l := Large{ID: k.id, Type: t, Source: o.Source, Ref: o.Ref, Rule: o.Rule, InSandbox: o.InSandbox, Foreign: s.foreign(o), Unjudged: unjudged,
 		Hash: hex.EncodeToString(hash[:]), Sums: sums()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -174,5 +175,5 @@ func (s *Store) Facts(id string) (Entry, bool) {
 		return Entry{}, false
 	}
 	l := s.large[i]
-	return Entry{ID: l.ID, Type: l.Type, Source: l.Source, Ref: l.Ref, Rule: l.Rule, InSandbox: l.InSandbox}, true
+	return Entry{ID: l.ID, Type: l.Type, Source: l.Source, Ref: l.Ref, Rule: l.Rule, InSandbox: l.InSandbox, Foreign: l.Foreign}, true
 }

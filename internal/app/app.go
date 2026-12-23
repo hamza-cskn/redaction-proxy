@@ -321,6 +321,9 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		}
 		if ls.Host != nil {
 			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st, Find: find, Declared: cfg.Declared, Audit: aud}
+			if cfg.Files != nil {
+				cons.File = workspaceFile(cfg.Files.Real)
+			}
 			if gw != nil {
 				cons.Allow = cfg.Policy.Allow
 			}
@@ -413,6 +416,33 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		err = nil
 	}
 	return err
+}
+
+// workspaceFile reads files of the user's workspace for the console, none
+// larger than a settings file.
+func workspaceFile(dir string) console.File {
+	return func(name string) (text []byte, changed store.Changed, err error) {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, changed, err
+		}
+		defer root.Close()
+		fi, err := root.Stat(name)
+		if err == nil && (!fi.Mode().IsRegular() || fi.Size() > 1<<20) {
+			err = errors.New("no settings file")
+		}
+		if err != nil {
+			return nil, changed, err
+		}
+		if text, err = root.ReadFile(name); err != nil {
+			return nil, changed, err
+		}
+		// Asked once more, now that it is read: a change in between counts.
+		if fi, err = root.Stat(name); err != nil {
+			return nil, changed, err
+		}
+		return text, store.ChangedOf(fi), nil
+	}
 }
 
 // hideKnown is how the audit trail writes a host or an entry: a value of

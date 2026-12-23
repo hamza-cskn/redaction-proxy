@@ -4,13 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/statedir"
 )
 
 // Saved is what a project's launches remember, in launch.json of the state
@@ -45,6 +48,9 @@ type Saved struct {
 	// Allow are the allow entries the user typed on the console ("allow"):
 	// each launch adds them to the policy it starts the proxy with.
 	Allow []string `json:"allow,omitempty"`
+	// Stopped is when the last sandbox was gone; zero while one runs, or when
+	// nobody was there to see it end (store.SandboxGone).
+	Stopped time.Time `json:"stopped,omitzero"`
 }
 
 // Answer is the user's answer about one credential file. Hosts are the
@@ -124,15 +130,40 @@ func remember(cfg *Config) (Saved, error) {
 // readSaved reads the project's saved launch; none is an empty one.
 func readSaved(stateDir string) (Saved, error) {
 	var s Saved
-	p := filepath.Join(stateDir, savedFile)
-	if b, err := os.ReadFile(p); err == nil {
-		if err := json.Unmarshal(b, &s); err != nil {
-			return s, fmt.Errorf("launch: %s: %w (-forget starts it anew)", p, err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	b, err := os.ReadFile(filepath.Join(stateDir, savedFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	} else if err != nil {
 		return s, err
 	}
+	if json.Unmarshal(b, &s) != nil {
+		return Saved{}, &Trouble{Cause: "the settings that were saved for this project can't be read any more",
+			Fix: "redactproxy launch -forget starts it without them; if you once gave options, such as -policy-file, give them again with it"}
+	}
 	return s, nil
+}
+
+// mend makes room for new files where those of the state directory can't be
+// read and nothing is lost with them: what a full disk left of a first start.
+// The settings stay in the way if a sandbox ever started with them. They may
+// have named a policy file, and to go on without it would allow more than the
+// user did.
+func mend(stateDir string, log io.Writer) {
+	broken := func(name string, whole func([]byte) bool) bool {
+		file := filepath.Join(stateDir, name)
+		b, err := os.ReadFile(file)
+		return err == nil && !whole(b) && os.Remove(file) == nil
+	}
+	anew := false
+	for _, name := range []string{statedir.IDFile, caStore} {
+		anew = broken(name, func(b []byte) bool { return statedir.Mark(name, b) }) || anew
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, composeFile)); errors.Is(err, os.ErrNotExist) {
+		anew = broken(savedFile, func(b []byte) bool { return json.Unmarshal(b, &Saved{}) == nil }) || anew
+	}
+	if anew {
+		fmt.Fprintln(log, "Some of redactproxy's own files for this project were broken, and it makes new ones. Nothing of yours is lost.")
+	}
 }
 
 // rememberAllow saves an allow entry the running proxy took from the
@@ -154,7 +185,7 @@ func (s Saved) save(stateDir string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(stateDir, savedFile), append(b, '\n'), 0o600)
+	return statedir.Write(filepath.Join(stateDir, savedFile), append(b, '\n'), 0o600)
 }
 
 // credentialFiles adds the credential files of the user's home (Detect) to

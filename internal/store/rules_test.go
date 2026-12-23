@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/statedir"
 )
 
 // openStore opens the store at path, or stops the test.
@@ -52,7 +53,7 @@ func writeFirst(t *testing.T, s *Store, c contents) {
 		t.Fatal(err)
 	}
 	nonce := bytes.Repeat([]byte{7}, s.aead.NonceSize())
-	if err := writeAtomic(s.path, s.aead.Seal(append([]byte("RPSTORE1"), nonce...), nonce, plain, []byte("RPSTORE1"))); err != nil {
+	if err := statedir.Write(s.path, s.aead.Seal(append([]byte("RPSTORE1"), nonce...), nonce, plain, []byte("RPSTORE1")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

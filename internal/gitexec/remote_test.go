@@ -319,7 +319,14 @@ func TestRemotePushSecretNeedsApproval(t *testing.T) {
 	if r := o.run("push", "origin", "main"); r.Code != refused || len(o.st.Pending()) != 1 {
 		t.Fatalf("pushed before the approval: %+v", r)
 	}
-	if err := o.st.Decide(0, true); err != nil {
+	// A no holds: the agent hears whose word it is, and nobody is asked again.
+	if _, err := o.st.DecideNumber(pend[0].N, false); err != nil {
+		t.Fatal(err)
+	}
+	if r := o.run("push", "origin", "main"); r.Code != refused || !strings.Contains(r.Stderr, "the user said no to it") || !strings.Contains(r.Stderr, ".env") || len(o.st.Pending()) != 0 {
+		t.Fatalf("after a no: %+v, pending %+v", r, o.st.Pending())
+	}
+	if _, err := o.st.DecideNumber(pend[0].N, true); err != nil {
 		t.Fatal(err)
 	}
 	o.git("push", "origin", "main")

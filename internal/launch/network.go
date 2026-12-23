@@ -22,6 +22,7 @@ import (
 
 	"redactproxy/internal/netproxy"
 	"redactproxy/internal/netutil"
+	"redactproxy/internal/statedir"
 	"redactproxy/internal/vendor"
 )
 
@@ -101,7 +102,7 @@ func (d Deps) hostNetwork(ctx context.Context, stateDir string) (*hostNetwork, e
 	file := filepath.Join(stateDir, networkCA)
 	if nw.CA = len(cas.pem) > 0; !nw.CA {
 		os.Remove(file)
-	} else if err := os.WriteFile(file, cas.pem, 0o644); err != nil {
+	} else if err := statedir.Write(file, cas.pem, 0o644); err != nil {
 		nw.close()
 		return nil, err
 	}

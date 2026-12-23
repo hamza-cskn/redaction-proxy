@@ -389,15 +389,24 @@ func (h *handler) reject(w http.ResponseWriter, blk *blocked) {
 		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(blk.typ), Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: blk.id,
 			Dest: d.Host, Detail: "the request was not sent"})
 	}
+	reason := blk.reason
 	if blk.queue {
 		// The user decides on the console (§8), which is told of each new
 		// request (store.OnQueue); the agent doesn't wait.
-		e.cfg.Store.Queue(store.Approval{ID: blk.id, Host: d.Host, Position: blk.pos.String(), Reason: blk.reason})
+		reason += asked(e.cfg.Store.Queue(store.Approval{ID: blk.id, Host: d.Host, Position: blk.pos.String(), Reason: blk.reason}))
 		if err := e.cfg.Store.Flush(); err != nil {
 			e.cfg.Log.Error("marker store flush failed", "err", err)
 		}
 	}
-	h.refuse(w, http.StatusForbidden, blk.reason)
+	h.refuse(w, http.StatusForbidden, reason)
+}
+
+// asked is what the agent is told of a request that the user decides.
+func asked(denied bool) string {
+	if denied {
+		return "; the user said no to it on the proxy's console, so don't try it again"
+	}
+	return "; the user is asked on the proxy's console: try again once they have allowed it"
 }
 
 // checkTrailer refuses a known value in a request trailer's names or

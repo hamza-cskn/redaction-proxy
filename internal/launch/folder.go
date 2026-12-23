@@ -21,23 +21,27 @@ type Unfit struct{ Why, Do string }
 
 func (u Unfit) Error() string { return u.Why + ": " + u.Do }
 
-// elsewhere is what to do in a folder that is no project.
-const elsewhere = "cd into your project's folder and start redactproxy there"
+// elsewhere is what to do in a folder that is no project, and inOne in one
+// that holds some.
+const (
+	elsewhere = "cd into your project's folder and start redactproxy there"
+	inOne     = "cd into one of them and start redactproxy there"
+)
 
 // Folder checks the folder the sandbox would work in. The error is for one
 // it never gets: the home directory, a system folder, what holds the proxy's
 // own directory or lies in it. doubt is what speaks against one it gets if
-// the user says so, because it is hardly a project; "" when nothing does.
+// the user says so, because it is hardly a project; zero when nothing does.
 //
 // Directories are compared by what they are, not by their names: a link, a
 // bind mount and a filesystem that folds case give one directory several.
-func Folder(cfg Config, home string) (doubt string, err error) {
+func Folder(cfg Config, home string) (doubt Unfit, err error) {
 	if fi, err := os.Stat(cfg.Workspace); err != nil || !fi.IsDir() {
-		return "", nil // check says so
+		return doubt, nil // check says so
 	}
 	hs, usual := homes(home), ""
 	if usual, err = StateDir(cfg.Workspace); err != nil {
-		return "", err
+		return doubt, err
 	}
 	cfg.StateDir = cmp.Or(cfg.StateDir, usual)
 	if why, own := cfg.unfit(cfg.Workspace, hs); why != "" {
@@ -45,13 +49,13 @@ func Folder(cfg Config, home string) (doubt string, err error) {
 		if own && cfg.StateDir != usual && holds(cfg.Workspace, cfg.StateDir) && !same(cfg.Workspace, cfg.StateDir) {
 			do = "leave -state-dir out, or name a folder outside of the project"
 		}
-		return "", Unfit{cfg.Workspace + " " + why, do}
+		return doubt, Unfit{cfg.Workspace + " " + why, do}
 	}
 	if u := historyElsewhere(cfg.Workspace); u != nil {
-		return "", *u
+		return doubt, *u
 	}
 	if cfg.AnyFolder {
-		return "", nil
+		return doubt, nil
 	}
 	return doubtful(cfg.Workspace, hs), nil
 }
@@ -110,8 +114,8 @@ func FolderCheck(cfg Config, home string) Check {
 		c.Problem, c.Fix = u.Why, u.Do
 	case err != nil:
 		c.Problem = err.Error()
-	case doubt != "":
-		c.Problem, c.Fix, c.Warning = cfg.Workspace+" "+doubt, elsewhere+"; launch asks before it takes this one", true
+	case doubt.Why != "":
+		c.Problem, c.Fix, c.Warning = cfg.Workspace+" "+doubt.Why, doubt.Do+"; launch asks before it takes this one", true
 	}
 	return c
 }
@@ -127,13 +131,17 @@ func (cfg *Config) folder(d Deps) error {
 	if err != nil {
 		return err
 	}
-	if doubt != "" {
-		why := cfg.Workspace + " " + doubt
+	if doubt.Why != "" {
+		why := cfg.Workspace + " " + doubt.Why
 		if d.Ask == nil {
-			return Unfit{why, elsewhere + " (-any-folder takes it all the same)"}
+			return Unfit{why, doubt.Do + " (-any-folder takes it all the same)"}
 		}
-		if !d.Ask(why + ". The agent could read and change everything in it.\nGive it to the sandbox all the same?") {
-			return Unfit{"nothing was started", elsewhere}
+		what := "The agent could read and change everything in it."
+		if doubt.Do == inOne {
+			what = "To work on one: " + inOne + ".\n" + what
+		}
+		if !d.Ask(why + ". " + what + "\nGive it to the sandbox all the same?") {
+			return Unfit{"nothing was started", doubt.Do}
 		}
 		if cfg.Given == nil {
 			cfg.Given = map[string]bool{}
@@ -318,11 +326,11 @@ func isSystem(dir string) bool {
 		slices.ContainsFunc(systemFolders, func(s string) bool { return same(s, dir) })
 }
 
-// doubtful says in half a sentence what speaks against dir as a project, ""
+// doubtful says in half a sentence what speaks against dir as a project, zero
 // for nothing. A repository is one, wherever it lies.
-func doubtful(dir string, homes []string) string {
+func doubtful(dir string, homes []string) Unfit {
 	if fi, err := os.Stat(filepath.Join(dir, ".git")); err == nil && fi.IsDir() {
-		return ""
+		return Unfit{}
 	}
 	parent := filepath.Dir(resolve(dir))
 	if windowsHome(parent) {
@@ -331,11 +339,11 @@ func doubtful(dir string, homes []string) string {
 	for _, h := range homes {
 		for _, f := range userFolders(h) {
 			if same(f, dir) {
-				return "is your " + filepath.Base(f) + " folder, hardly a project"
+				return Unfit{"is your " + filepath.Base(f) + " folder, hardly a project", elsewhere}
 			}
 		}
 		if n := filepath.Base(resolve(dir)); same(h, parent) && (strings.HasPrefix(n, ".") || n == "Library" || n == "AppData") {
-			return "is where programs keep their settings and logins, hardly a project"
+			return Unfit{"is where programs keep their settings and logins, hardly a project", elsewhere}
 		}
 	}
 	ofHome := 0
@@ -345,19 +353,27 @@ func doubtful(dir string, homes []string) string {
 		}
 	}
 	if ofHome > 1 {
-		return "looks like somebody's home folder, hardly a project"
+		return Unfit{"looks like somebody's home folder, hardly a project", elsewhere}
+	}
+	if n := repositories(dir); n >= 3 {
+		return Unfit{fmt.Sprintf("holds %d repositories, it is hardly one project, and git doesn't work inside them from here", n), inOne}
+	}
+	return Unfit{}
+}
+
+// repositories counts those that lie in dir, which is none itself: only a
+// workspace's own history goes to the sandbox.
+func repositories(dir string) (n int) {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+		return 0
 	}
 	entries, _ := os.ReadDir(dir)
-	repos := 0
 	for _, e := range entries {
 		if _, err := os.Lstat(filepath.Join(dir, e.Name(), ".git")); err == nil {
-			repos++
+			n++
 		}
 	}
-	if repos >= 3 {
-		return fmt.Sprintf("holds %d repositories, it is hardly one project", repos)
-	}
-	return ""
+	return n
 }
 
 // userDirRE is a line of the desktop's list of the user's folders, which

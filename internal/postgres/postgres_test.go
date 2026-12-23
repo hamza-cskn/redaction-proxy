@@ -697,12 +697,20 @@ func TestMarkerBoundToAnotherHost(t *testing.T) {
 		if p := r.pending(); len(p) != 1 || p[0].Count != 2 {
 			t.Fatalf("%s: a second try: pending %+v", mode, p)
 		}
+		// The user says no: the client hears whose word it is, and nobody is
+		// asked again.
+		if _, err := r.st.DecideNumber(0, false); err != nil {
+			t.Fatal(err)
+		}
+		if res := r.connect(opts{tls: true, password: r.marker}); res.ok || !strings.Contains(res.err, "the user said no to it on the redactproxy console") || len(r.pending()) != 0 {
+			t.Fatalf("%s: after a no: %+v, pending %+v", mode, res, r.pending())
+		}
 		// A binding to the host in another position is none.
 		r.st.Bind(r.id, store.Binding{Host: "other.test", Position: "body"})
 		if res := r.connect(opts{tls: true, password: r.marker}); res.ok {
 			t.Fatalf("%s: a binding in another position let the marker through", mode)
 		}
-		if err := r.st.Decide(0, true); err != nil {
+		if _, err := r.st.DecideNumber(0, true); err != nil {
 			t.Fatal(err)
 		}
 		if res := r.connect(opts{tls: true, password: r.marker}); !res.ok {

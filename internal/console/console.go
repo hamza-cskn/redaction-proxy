@@ -8,11 +8,13 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"redactproxy/internal/alarm"
@@ -32,6 +34,9 @@ type Handler struct {
 	// Approvals are the blocked de-redactions the user may allow (§8),
 	// decided during the session: the proxy is the store's only writer.
 	Approvals Approvals
+	// File reads a file of the workspace, for what is said of a request
+	// (Explain); nil: there is none.
+	File File
 	// Find finds markers and stand-ins in what the user types: a value may
 	// be named by what the sandbox shows in its place.
 	Find func(string) []marker.Match
@@ -51,10 +56,11 @@ type Handler struct {
 // Approvals is the store: its approval queue, and the values the console's
 // events are about.
 type Approvals interface {
-	Pending() []store.Approval
-	DecideNumber(n int, approve bool) error
+	Facts
+	Denied() []store.Approval
+	Allowed() []store.Approval
+	DecideNumber(n int, approve bool) (store.Approval, error)
 	Exempt(id string) error
-	Facts(id string) (store.Entry, bool)
 	Flush() error
 }
 
@@ -84,7 +90,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode([]store.Approval{})
 			return
 		}
-		json.NewEncoder(w).Encode(h.Approvals.Pending())
+		// ?of=denied and ?of=allowed are those that were decided.
+		of := map[string]func() []store.Approval{"": h.Approvals.Pending, "denied": h.Approvals.Denied, "allowed": h.Approvals.Allowed}[r.URL.Query().Get("of")]
+		if of == nil {
+			http.NotFound(w, r)
+			return
+		}
+		as := of()
+		for i := range as {
+			Explain(h.Approvals, h.File, &as[i])
+		}
+		json.NewEncoder(w).Encode(as)
 	case Prefix + "decide":
 		if r.Method != http.MethodPost || h.Approvals == nil {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -96,22 +112,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "want ?n=N&verdict=approve|deny", http.StatusBadRequest)
 			return
 		}
-		var a store.Approval // what was decided, for the audit trail
-		ps := h.Approvals.Pending()
-		if i := slices.IndexFunc(ps, func(p store.Approval) bool { return p.N == n }); i >= 0 {
-			a = ps[i]
-		}
-		if err := h.Approvals.DecideNumber(n, verdict == "approve"); err != nil {
+		a, err := h.Approvals.DecideNumber(n, verdict == "approve")
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
-		h.Approvals.Flush()
+		switch err := h.Approvals.Flush(); {
+		case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
+			a.Unsaved = full
+		case err != nil:
+			a.Unsaved = err.Error()
+		}
 		event := audit.ApprovalDenied
 		if verdict == "approve" {
 			event = audit.ApprovalGranted
 		}
 		h.Audit.Record(audit.Event{Event: event, Host: a.Host, MarkerID: a.ID, Type: string(a.Type), Position: a.Position, By: audit.ByUser})
-		w.WriteHeader(http.StatusNoContent)
+		Explain(h.Approvals, h.File, &a)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(a)
 	case Prefix + "exempt":
 		if r.Method != http.MethodPost || h.Approvals == nil {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -194,7 +213,7 @@ type Value struct {
 
 // entry is the value a request names: ?id= a marker ID, or the marker or
 // stand-in itself, ?n= the number of a kept event that is about a value,
-// ?approval= the number of a waiting request.
+// ?approval= the number of a request that waits or was decided.
 func (h *Handler) entry(r *http.Request) (store.Entry, bool) {
 	q := r.URL.Query()
 	id := q.Get("id")
@@ -211,7 +230,7 @@ func (h *Handler) entry(r *http.Request) (store.Entry, bool) {
 		}
 	}
 	if n, err := strconv.Atoi(q.Get("approval")); err == nil {
-		for _, a := range h.Approvals.Pending() {
+		for _, a := range slices.Concat(h.Approvals.Pending(), h.Approvals.Denied(), h.Approvals.Allowed()) {
 			if a.N == n {
 				id = a.ID
 			}
@@ -249,13 +268,18 @@ func origin(e store.Entry) string {
 	return "first found in what the sandbox sent (" + e.Ref + ")" + rule
 }
 
-// withOrigin fills in where the value of e was first found, and whether it can
-// be shown.
+// withOrigin fills in where the value of e was first found, whether it can be
+// shown, and what the user is told of a request.
 func (h *Handler) withOrigin(e alarm.Event) alarm.Event {
 	if e.MarkerID != "" && h.Approvals != nil {
 		if en, ok := h.Approvals.Facts(e.MarkerID); ok {
 			e.Origin, e.TooLarge = origin(en), en.Value == ""
 		}
+	}
+	if e.Approval != nil && h.Approvals != nil {
+		a := *e.Approval
+		Explain(h.Approvals, h.File, &a)
+		e.Approval = &a
 	}
 	return e
 }

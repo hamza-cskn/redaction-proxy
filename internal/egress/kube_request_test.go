@@ -85,8 +85,11 @@ func TestKubeBase64MarkerInRequestBody(t *testing.T) {
 		t.Fatalf("a marker's approval resolved base64: %d", resp.StatusCode)
 	}
 
-	// Approved for the host: the cluster gets every real value, in base64.
-	approve(t, w, "k8s.test")
+	// Approved for the host after all: the cluster gets every real value, in
+	// base64.
+	if _, err := w.store.DecideNumber(0, true); err != nil {
+		t.Fatal(err)
+	}
 	if resp, reply := apply(); resp.StatusCode != 200 {
 		t.Fatalf("approved: %d %s", resp.StatusCode, reply)
 	}

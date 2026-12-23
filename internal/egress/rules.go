@@ -63,31 +63,59 @@ func newRules(p *gateway.Policy, approved Approved) *rules {
 	return &rules{mode: p.Mode, policy: p, approved: approved}
 }
 
-// providerHosts binds the secrets a detection rule names to the provider's
-// hosts (D-53).
+// providers are the hosts of the provider whose secrets a detection rule
+// names (D-53).
+var providers = map[string][]string{
+	"github-token":       {"github.com", "*.github.com", "*.githubusercontent.com"},
+	"gitlab-token":       {"gitlab.com", "*.gitlab.com"},
+	"slack-token":        {"slack.com", "*.slack.com"},
+	"stripe-key":         {"api.stripe.com"},
+	"openai-key":         {"api.openai.com"},
+	"google-api-key":     {"*.googleapis.com"},
+	"google-oauth-token": {"*.googleapis.com"},
+	"huggingface-token":  {"huggingface.co", "*.huggingface.co"},
+	"aws-access-key-id":  {"*.amazonaws.com"},
+	"aws-sigv4":          {"*.amazonaws.com", "*.amazonaws.com.cn"}, // no detection rule: where a mounted key signs unasked (sigv4.go)
+	"npm-token":          {"registry.npmjs.org"},
+	"pypi-token":         {"upload.pypi.org", "pypi.org", "test.pypi.org"},
+	"sendgrid-key":       {"api.sendgrid.com"},
+}
+
+// providerHosts are the same hosts, to be matched: a secret is bound to them.
 var providerHosts = map[string][]*regexp.Regexp{}
 
 func init() {
-	for rule, hosts := range map[string][]string{
-		"github-token":       {"github.com", "*.github.com", "*.githubusercontent.com"},
-		"gitlab-token":       {"gitlab.com", "*.gitlab.com"},
-		"slack-token":        {"slack.com", "*.slack.com"},
-		"stripe-key":         {"api.stripe.com"},
-		"openai-key":         {"api.openai.com"},
-		"google-api-key":     {"*.googleapis.com"},
-		"google-oauth-token": {"*.googleapis.com"},
-		"huggingface-token":  {"huggingface.co", "*.huggingface.co"},
-		"aws-access-key-id":  {"*.amazonaws.com"},
-		"aws-sigv4":          {"*.amazonaws.com", "*.amazonaws.com.cn"}, // no detection rule: where a mounted key signs unasked (sigv4.go)
-		"npm-token":          {"registry.npmjs.org"},
-		"pypi-token":         {"upload.pypi.org", "pypi.org", "test.pypi.org"},
-		"sendgrid-key":       {"api.sendgrid.com"},
-	} {
+	for rule, hosts := range providers {
 		for _, h := range hosts {
 			re := "^" + strings.ReplaceAll(regexp.QuoteMeta(h), `\*\.`, `(?:[a-z0-9_\-]+\.)+`) + "$"
 			providerHosts[rule] = append(providerHosts[rule], regexp.MustCompile(re))
 		}
 	}
+}
+
+// kinds are what a person calls the secrets that a rule finds, and where else
+// they may belong: a server of that kind that a company runs itself.
+var kinds = map[string]struct{ name, own string }{
+	"github-token": {"a GitHub token", "your company's own GitHub"}, "gitlab-token": {"a GitLab token", "a GitLab of your own"},
+	"slack-token": {name: "a Slack token"}, "stripe-key": {name: "a Stripe key"}, "openai-key": {name: "an OpenAI key"},
+	"google-api-key": {name: "a Google key"}, "google-oauth-token": {name: "a Google token"}, "huggingface-token": {name: "a Hugging Face token"},
+	"aws-access-key-id": {name: "an AWS key ID"}, "npm-token": {name: "an npm token"}, "pypi-token": {name: "a PyPI token"},
+	"sendgrid-key": {name: "a SendGrid key"},
+}
+
+// Provider says what a person calls the secrets that rule finds and where they
+// belong, for one who asks about host; there: that is one of their provider's.
+// kind is "" for a rule of no provider's.
+func Provider(rule, host string) (kind, home string, there bool) {
+	k := kinds[rule]
+	if k.name == "" {
+		return "", "", false
+	}
+	home = strings.TrimPrefix(providers[rule][0], "*.") + ", not there"
+	if k.own != "" {
+		home = strings.TrimPrefix(providers[rule][0], "*.") + ", or to " + k.own
+	}
+	return k.name, home, bound(store.Entry{Rule: rule}, host, PosAuth)
 }
 
 // bound reports whether e belongs to host at pos: an issued secret to its

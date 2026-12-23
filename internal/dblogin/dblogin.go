@@ -75,8 +75,11 @@ func (p Passwords) Resolve(sent, host string) (Password, error) {
 		return Password{}, Refusal("personal data is never de-redacted")
 	}
 	if !p.Store.Bound(e.ID, host, position) && !p.Store.Approved(e.ID, host, position) {
-		p.Store.Queue(store.Approval{ID: e.ID, Host: host, Position: position, Reason: "a database password that is not bound to this host"})
+		denied := p.Store.Queue(store.Approval{ID: e.ID, Host: host, Position: position, Reason: "a database password that is not bound to this host"})
 		p.Log.Warn(p.Face+" login: marker blocked", "marker_id", e.ID, "type", string(e.Type), "host_sha256", Hashed(host), "approval", true)
+		if denied {
+			return Password{}, Refusal("the password's marker is not bound to this host, and the user said no to it on the redactproxy console")
+		}
 		return Password{}, Refusal("the password's marker is not bound to this host: the login waits for approval on the redactproxy console, then connect again")
 	}
 	p.Audit.Record(audit.Event{Event: audit.Swapped, Face: p.Face, Host: host, MarkerID: e.ID, Type: string(e.Type), Position: position})

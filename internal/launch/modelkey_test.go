@@ -21,6 +21,19 @@ type locked struct{ *memKeys }
 
 func (locked) Set(string, string) error { return errors.New("the keyring is locked") }
 
+// askedForKey is the question for the model's key: where one gets it stands
+// before one is asked for it.
+const askedForKey = `OpenCode needs a key for its model, from one of these. This is where you get one:
+  a Claude subscription  type in another window: claude setup-token
+  Anthropic              platform.claude.com, under "API keys"
+  OpenAI                 platform.openai.com/api-keys
+  Google                 aistudio.google.com/apikey
+  DeepSeek               platform.deepseek.com/api_keys
+  xAI                    console.x.ai
+  OpenRouter             openrouter.ai/keys
+Paste it and press Enter. It is not shown, and the sandbox never gets it, only a stand-in.
+`
+
 // person answers the launcher's questions in turn, and keeps them.
 type person struct {
 	secrets, lines []string
@@ -130,7 +143,7 @@ func TestLaunchAsksForTheKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(given, `"anthropic":"`+key+`"`) || strings.Contains(log, key) || !strings.Contains(log, "OpenCode needs a key for its model, from a Claude subscription, Anthropic, OpenAI,") || strings.Contains(log, "no LLM vendor key") {
+		if !strings.Contains(given, `"anthropic":"`+key+`"`) || strings.Contains(log, key) || !strings.Contains(log, askedForKey) || strings.Contains(log, "no LLM vendor key") {
 			t.Errorf("the proxy got a key: %v; said:\n%s", strings.Contains(given, key), log)
 		}
 		grepState(t, state, key)

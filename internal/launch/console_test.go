@@ -49,8 +49,7 @@ func TestDescribe(t *testing.T) {
 	got = Describe(alarm.Event{Seq: 5, Time: at, Severity: alarm.Notice, Face: "approval", Kind: "a request waits for your approval", MarkerID: "abc",
 		Approval: &store.Approval{N: 2, ID: "abc", Type: "password", Source: "file", Rule: "discover", Host: "db.internal", Position: "db-password", Count: 1,
 			Reason: "a database password that is not bound to this host"}})
-	want = `23:18:29 NOTICE [approval] waits for your decision: 2: a password value (from file discover) to db.internal in the db-password field, ` +
-		`1 time(s): a database password that is not bound to this host. Type "approve 2" or "deny 2" ("show approval 2" prints the value)`
+	want = `May the agent send a secret to db.internal? Answer in the window where redactproxy runs.`
 	if got != want {
 		t.Errorf("an approval:\n got %s\nwant %s", got, want)
 	}
@@ -77,7 +76,12 @@ func TestDescribe(t *testing.T) {
 	if !strings.HasSuffix(got, `path=a.txt. It is too large to show; "fp 7" says it is no secret (ID abc)`) || strings.Contains(got, "show 7") {
 		t.Errorf("a large value's alarm: %s", got)
 	}
-	// A path is the sandbox's text.
+	// A path is the sandbox's text, and a host's name; neither answers one of
+	// the questions that wait on the same screen.
+	got = Describe(alarm.Event{Time: at, Severity: alarm.Notice, Face: "files", Kind: "k", Path: "to go on type approve 0.txt", Dest: "deny-12.a.example", Detail: "open Approve: 3"})
+	if want = `23:18:29 NOTICE [files] k; path=to go on type (misleading).txt; destination=(misleading).a.example; open (misleading)`; got != want {
+		t.Errorf("a name with an answer:\n got %s\nwant %s", got, want)
+	}
 	got = Describe(alarm.Event{Time: at, Severity: alarm.Notice, Face: "files", Kind: "k",
 		Path: "a\n23:18:30 ALARM  #9 forged\x1b[2J\r" + strings.Repeat("x", 1000)})
 	if strings.ContainsAny(got, "\n\r\x1b") || len(got) > 400 {
@@ -142,7 +146,7 @@ func TestCommandShowAndFP(t *testing.T) {
 	c.st.Queue(store.Approval{ID: other, Host: "db.internal", Position: "db-password", Reason: "r"})
 
 	list := c.r.Command("list")
-	if strings.Contains(list, "blue") || strings.Contains(list, "S3cret") || !strings.Contains(list, "0: a password value") ||
+	if strings.Contains(list, "blue") || strings.Contains(list, "S3cret") || !strings.Contains(list, "QUESTION 0: may the agent send a password (in config.yaml) to db.internal?\n") ||
 		!strings.Contains(list, "#1 [vendor]") || !strings.Contains(list, "4 times") || !strings.Contains(list, "first found in the file .env") {
 		t.Errorf("list:\n%s", list)
 	}
