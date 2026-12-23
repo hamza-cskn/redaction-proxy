@@ -198,7 +198,8 @@ func IsEmail(v string) bool { return tokenEmailRE.MatchString(v) }
 // The digits come from the ID of the address in lower case and out of a
 // URL's encoding. What the value has of the two its stand-in has as well, a
 // capital "E" and "%40", so a program that brings two spellings of an
-// address into one does it with their stand-ins too.
+// address into one does it with their stand-ins too: no two of them have the
+// same, but they differ in their capitals alone (spellings).
 func email(st *store.Store, id, value string) (string, bool) {
 	at := emailRE.FindStringSubmatch(value)
 	if at == nil {
@@ -208,16 +209,32 @@ func email(st *store.Store, id, value string) (string, bool) {
 	if err != nil {
 		plain = value // the "%" is its own
 	}
-	first := "e"
-	if strings.ToLower(plain) != plain {
-		first = "E"
-	}
 	for key := st.ID(strings.ToLower(plain)); len(key) >= emailHex; key = key[1:] {
-		if a, ok := st.SetAlias(id, first+key[:emailHex]+at[1]+EmailDomain); ok {
-			return a, true
+		for _, name := range spellings("e"+key[:emailHex], plain) {
+			if a, ok := st.SetAlias(id, name+at[1]+EmailDomain); ok {
+				return a, true
+			}
 		}
 	}
 	return "", false
+}
+
+// spellings returns how name, "e" and hex digits, can be written for address:
+// as it is if that has no capitals, else with a capital first and more behind
+// it for the next spelling of the same address. All in capitals comes first for
+// one that is.
+func spellings(name, address string) []string {
+	if strings.ToLower(address) == address {
+		return []string{name}
+	}
+	names := []string{"E" + name[1:], strings.ToUpper(name)}
+	if strings.ToUpper(address) == address {
+		names[0], names[1] = names[1], names[0]
+	}
+	for i := 1; i < len(name); i++ {
+		names = append(names, "E"+name[1:i]+strings.ToUpper(name[i:i+1])+name[i+1:])
+	}
+	return names
 }
 
 // Spelled returns value the way the text that held found, its marker or
@@ -446,10 +463,11 @@ func FindAll(st *store.Store, s string) []marker.Match {
 				// As it was made, then as a program may have changed it: into
 				// one case, into a URL's encoding. The address may be known in
 				// the other spelling too, which then has a stand-in of its own.
-				first, rest := s[m[0]:m[0]+1], strings.ToLower(s[m[0]+1:m[1]])
+				name, rest := s[m[0]:m[0]+1+emailHex], strings.ToLower(s[m[0]+1+emailHex:m[1]])
+				digits := strings.ToLower(name[1:])
 				for _, at := range []string{"%40", "@"} {
 					a := strings.Replace(rest, "%40", at, 1)
-					if add(m[0], m[1], first+a) || add(m[0], m[1], "e"+a) || add(m[0], m[1], "E"+a) {
+					if add(m[0], m[1], name+a) || add(m[0], m[1], name[:1]+digits+a) || add(m[0], m[1], "e"+digits+a) || add(m[0], m[1], "E"+digits+a) {
 						break
 					}
 				}

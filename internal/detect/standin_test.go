@@ -143,6 +143,34 @@ func TestEmailStandinOnlyForAddresses(t *testing.T) {
 	}
 }
 
+// A test that logs in with NAHUEL@GMAIL.COM after nahuel@gmail.com has signed up
+// (ndelvalle/rustapi) compares the two without regard to case. So do their
+// stand-ins, and each still leads back to its own spelling.
+func TestSpellingsOfAnAddress(t *testing.T) {
+	e, st := newEngine(t, Config{})
+	seen := map[string]string{}
+	first := ""
+	for _, addr := range []string{"jane.doe@acme-tools.io", "Jane.Doe@Acme-Tools.io", "JANE.DOE@ACME-TOOLS.IO", "Jane.doe@acme-tools.io", "jane.doe@Acme-tools.io"} {
+		res, err := e.Redact(addr, ProfileDefault, store.Origin{Source: store.SourceFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := res.Text
+		if first == "" {
+			first = got
+		}
+		if !strings.EqualFold(got, first) || seen[got] != "" {
+			t.Errorf("%s became %s, and %s %s", addr, got, seen[got], first)
+		}
+		seen[got] = addr
+		if id, ok := st.AliasID(got); !ok {
+			t.Errorf("%s leads to no address", got)
+		} else if en, _ := st.Lookup(id); en.Value != addr {
+			t.Errorf("%s leads to %s, not to %s", got, en.Value, addr)
+		}
+	}
+}
+
 // In a secret file a role's and an example's address are hidden like any
 // other value that looks random, and what reads the file still finds an
 // address there. A password's or a key's name decides first: what stands
