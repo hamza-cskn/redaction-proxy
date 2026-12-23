@@ -105,6 +105,40 @@ info:
 Jo Doe <<%= email a, valid %>> <<%= email b, valid %>>
 Jo Doe <<%= email a, valid %>> J. Doe <<%= email a, valid %>>
 
+=== an address that a format makes is none, and go vet wants its verb
+-- gothinkster/golang-gin-realworld-example-app: users/unit_test.go --
+package users
+
+func userModelMocker(n int) []UserModel {
+	for i := offset + 1; i <= (offset + n); i++ {
+		userModel := UserModel{
+			Username: fmt.Sprintf("user%v", i),
+			Email:    fmt.Sprintf("user%v@linkedin.com", i),
+			Bio:      fmt.Sprintf("bio%v", i),
+		}
+	}
+}
+-- techschool/simplebank: util/random.go --
+package util
+
+func RandomEmail() string {
+	return fmt.Sprintf("%s@email.com", RandomString(6))
+}
+
+=== a host that a format makes is none
+-- danny-avila/LibreChat: helm/librechat/templates/_helpers.tpl --
+{{- printf "redis://%s-master.%s.svc.cluster.local:6379" (include "common.names.fullname" .Subcharts.redis) (.Release.Namespace | lower) -}}
+-- hashicorp/terraform-provider-aws: internal/service/amp/scraper_test.go --
+package amp_test
+
+func testAccScraperConfig(rName string) string {
+	return fmt.Sprintf(`
+resource "aws_service_discovery_private_dns_namespace" "test" {
+  name = "%[1]s.local"
+}
+`, rName)
+}
+
 === a variable in the place of a URL's password is none
 -- Azure-Samples/msdocs-flask-postgresql-sample-app: azureproject/development.py --
 DATABASE_URI = 'postgresql+psycopg2://{dbuser}:{dbpass}@{dbhost}/{dbname}'.format(

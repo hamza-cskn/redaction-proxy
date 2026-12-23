@@ -89,3 +89,40 @@ func variable(pw, around string) bool {
 	}
 	return false
 }
+
+var (
+	// verbRE matches a field of a format from its % on: %s, %02d, %[1]v, %1$s,
+	// %(name)s. In an address %2d is a "-" instead.
+	verbRE = re(`^%(?:\[[0-9]+\]|\([A-Za-z0-9_]+\)|[0-9]\$|0[0-9]{1,2})?l{0,2}[sdvquixXtcfgrT]`)
+	// endVariableRE matches a variable that ends a text: $USER, %USERNAME%.
+	endVariableRE = re(`\$[A-Za-z_][A-Za-z0-9_]*$|%[A-Za-z_][A-Za-z0-9_]*%$`)
+	// mailboxRE matches a mailbox and the start of a tag at the end of a text:
+	// the letters to jane+1@acme.com and to jane+2@acme.com go to the same
+	// person. $ID+ is no mailbox.
+	mailboxRE = re(`(?:^|[^$A-Za-z0-9._%+\-])[A-Za-z0-9._%\-]+\+[A-Za-z0-9._%+\-]*$`)
+)
+
+// maxField is how much is read before a name for the field that it ends.
+const maxField = 48
+
+// fieldIn returns where the field of a format or the variable starts that
+// ends in the name text[s:e], or -1: a program makes that name, as in user%d
+// and $USER, and without the field it makes another, or go vet stops the build.
+// The name begins where the pattern of a rule does, which can be at the last
+// letter of the field.
+func fieldIn(text string, s, e int) int {
+	from := max(0, s-maxField)
+	for i := from; i < e; i++ {
+		if text[i] != '%' {
+			continue
+		}
+		f := verbRE.FindString(text[i:e])
+		if n := i + len(f); f != "" && n > s && (n == e || !isAlnum(text[n])) {
+			return i
+		}
+	}
+	if m := endVariableRE.FindStringIndex(text[from:e]); m != nil && from+m[1] > s {
+		return from + m[0]
+	}
+	return -1
+}

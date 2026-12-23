@@ -1792,6 +1792,10 @@ and two fake services; the unit tests cover the same rules in isolation.
   stand-ins: the one of `10.1.2.3` is in no network, so in the sandbox a check
   "is this address in that network" says no. The address of a network without
   its size (`240.17.0.0`), or with a netmask, stays as the sandbox wrote it.
+- **A name that a program makes is no address and no host:** `user%d@acme.com`,
+  `%s@acme.com`, `$USER@acme.com` and `%s.internal` stay, as without its verb
+  `go vet` refuses a format. Of `%s.db.internal` only `db.internal` is hidden.
+  `jane+%d@acme.com` is hidden whole: the mailbox is Jane's.
 - **An e-mail address's stand-in** is `e<12 hex>@redacted.example.com`,
   with an `E` for an address written with capitals. The checks of Composer,
   setuptools, Django, Laravel, Rails, npm's packages and the like take it,

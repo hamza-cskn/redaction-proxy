@@ -314,10 +314,10 @@ const hostLabel = `(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)`
 
 // hostnameRules detects internal hostnames and names under declared domains (D-04).
 func hostnameRules(declared []string) []rule {
+	x := re(`(?i)\b` + hostLabel + `+(?:` + strings.Join(builtinSuffixes, "|") + `)\b`)
 	rs := []rule{{
-		name: "internal-hostname", typ: marker.Hostname, prio: 40, check: hostOK,
+		name: "internal-hostname", prio: 40, re: x, match: hostIn(x),
 		keywords: []string{".internal", ".local", ".lan", ".corp", ".home.arpa"},
-		re:       re(`(?i)\b` + hostLabel + `+(?:` + strings.Join(builtinSuffixes, "|") + `)\b`),
 	}}
 	var alts, kws []string
 	for _, d := range declared {
@@ -329,12 +329,26 @@ func hostnameRules(declared []string) []rule {
 		kws = append(kws, d)
 	}
 	if len(alts) > 0 {
-		rs = append(rs, rule{
-			name: "declared-domain", typ: marker.Hostname, prio: 45, check: hostOK, keywords: kws,
-			re: re(`(?i)\b` + hostLabel + `*(?:` + strings.Join(alts, "|") + `)\b`),
-		})
+		x := re(`(?i)\b` + hostLabel + `*(?:` + strings.Join(alts, "|") + `)\b`)
+		rs = append(rs, rule{name: "declared-domain", prio: 45, re: x, match: hostIn(x), keywords: kws})
 	}
 	return rs
+}
+
+// hostIn finds the host in a match of x, a rule for hosts. A label that has
+// the field of a format is none of it: the program needs the field in
+// "%s.db.internal", and "%s.internal" names no machine.
+func hostIn(x *regexp.Regexp) func(text string, m []int) (s, e int, t marker.Type, ok bool) {
+	return func(text string, m []int) (int, int, marker.Type, bool) {
+		s, e := m[0], m[1]
+		ok := hostOK(text, s, e)
+		if n := strings.IndexByte(text[s:e], '.'); ok && n > 0 && fieldIn(text, s, s+n) >= 0 {
+			s += n + 1
+			rest := x.FindString(text[s:e])
+			ok = len(rest) == e-s && hostOK(text[s:], 0, e-s)
+		}
+		return s, e, marker.Hostname, ok
+	}
 }
 
 // spokenOf reports whether the text names v = text[s:e] and sets nothing: a

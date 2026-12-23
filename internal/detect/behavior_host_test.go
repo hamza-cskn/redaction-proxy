@@ -43,6 +43,13 @@ func TestBehaviorHostSuffixes(t *testing.T) {
 		{name: "label of 82 characters", text: strings.Repeat("a", 82) + ".internal", want: ipNone, note: "accepted: over 63 characters it is not a DNS label"},
 		{name: "email at an internal host", text: "mail user@mail.corp", want: []string{"email=user@mail.corp"}, note: "the email marker covers the host"},
 
+		// The field of a format stays, the domain behind it doesn't.
+		{name: "field before a domain", text: `Sprintf("%s.payments.internal", n)`, want: []string{"hostname=payments.internal"}, keep: []string{`"%s.<hostname>"`}},
+		{name: "field before more of the label", text: `Sprintf("%s-db.payments.internal", n)`, want: []string{"hostname=payments.internal"}, keep: []string{`"%s-db.<hostname>"`}},
+		{name: "field in the middle", text: `Sprintf("db.%s.payments.internal", n)`, want: []string{"hostname=payments.internal"}, keep: []string{`"db.%s.<hostname>"`}},
+		{name: "percent-escaped slash before it", text: "u=http%3A%2F%2Fdb.internal", hide: []string{"db.internal"}},
+		{name: "field before another host", text: `Sprintf("%s db.internal", n)`, want: []string{"hostname=db.internal"}},
+
 		// Shapes the rule misses.
 		{name: "underscore in the first label", text: "my_db.internal", hide: []string{"my_db.internal"}, gap: testkit.Leak,
 			note: "catchable: real internal names use underscores (Docker, SRV records)"},
@@ -65,6 +72,10 @@ func TestBehaviorHostNearMisses(t *testing.T) {
 		{name: ".invalid", text: "api.invalid", want: ipNone},
 		{name: ".localhost", text: "app.localhost", want: ipNone},
 		{name: ".int is a real TLD", text: "x.int", want: ipNone},
+		// A field of a format, and nothing left that names a machine.
+		{name: "field of a format", text: `fmt.Sprintf("node%d.internal", i)`, want: ipNone},
+		{name: "field alone", text: `"http://%s.internal:8080", "%[1]s.local", "%(name)s.corp", "%02d.lan"`, want: ipNone},
+		{name: "field in a cluster", text: `"%s.%s.svc.cluster.local", "s-master.%s.svc.cluster.local"`, want: ipNone},
 		// Too close to code (user.home, foo.private) to be a default suffix.
 		{name: ".home", text: "nas.home", want: ipNone, note: "debatable: a common home-router suffix; declare it"},
 		{name: ".private", text: "db.private", want: ipNone, note: "debatable; declare it"},

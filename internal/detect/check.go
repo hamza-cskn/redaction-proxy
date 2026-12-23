@@ -26,9 +26,6 @@ var fileExts = map[string]bool{
 	"map": true, "pdf": true, "zip": true, "gz": true,
 }
 
-// formatFieldRE matches an address up to a field of a format, at the end.
-var formatFieldRE = re(`[^\s"'<>]*%\([A-Za-z0-9_]+\)$`)
-
 func emailOK(text string, s, e int) bool {
 	v := strings.ToLower(text[s:e])
 	at := strings.LastIndexByte(v, '@')
@@ -43,15 +40,14 @@ func emailOK(text string, s, e int) bool {
 	if standin.EmailForm(v) {
 		return false // one the store doesn't know: see EmailForm
 	}
+	if i := fieldIn(text, s, s+at); i >= 0 && !mailboxRE.MatchString(text[max(0, i-maxUserinfo):i]) {
+		return false // user%d@acme.com
+	}
 	// URL userinfo (scheme://user:pass@host) is not an email address; the
 	// password and host rules handle it.
 	ws := s
 	for ws > 0 && strings.IndexByte(" \t\r\n\"'<>()[]{}", text[ws-1]) < 0 {
 		ws--
-	}
-	// The same behind a field of a format: scheme://user:%(password)s@host.
-	if f := formatFieldRE.FindString(text[max(0, ws-maxUserinfo):ws]); f != "" {
-		ws -= len(f)
 	}
 	if strings.Contains(text[ws:s], "://") {
 		return false
