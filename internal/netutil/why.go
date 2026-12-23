@@ -12,7 +12,7 @@ var whys = []struct {
 	why  string
 }{
 	// Not Debian's package ca-certificates, nor its files in /etc/ssl.
-	{regexp.MustCompile(`(?i)x509|certificate\b|certificate_verify|(?:^|[^/])\bSSL\b|\btls: `), "its certificate isn't trusted: a company proxy or a virus scanner seems to open the connection"},
+	{regexp.MustCompile(`(?i)x509|certificate\b|(?:^|[^/])\bSSL\b|\btls: `), "its certificate isn't trusted: a company proxy or a virus scanner seems to open the connection"},
 	{regexp.MustCompile(`(?i)toomanyrequests|too many requests|\b429\b`), "it has had too many requests from your network: wait an hour"},
 	{regexp.MustCompile(`(?i)\b40[137]\b|forbidden|unauthorized|proxy authentication`), "something on the way refuses it: a company proxy or a firewall"},
 	{regexp.MustCompile(`(?i)no such host|could ?n.t resolve|could not resolve|unable to resolve|\bENOTFOUND\b|\bEAI_AGAIN\b|DNS lookup error|DNS: |server misbehaving|temporary failure (in name resolution|resolving)|lookup \S+: `), "its name isn't found: no internet, or a filter on DNS"},

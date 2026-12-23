@@ -55,6 +55,8 @@ ERROR: failed to build: failed to solve: process "/bin/sh -c apt-get update && a
 		"  Certificate verification failed: The certificate is NOT trusted. The certificate issuer is unknown.  Could not handshake: Error in the certificate verification.":              {"", certificate},
 		"SSLError(SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate in certificate chain')":                                {"", certificate},
 		"#6 9.1 Err:7 http://deb.debian.org/debian bookworm/main amd64 ca-certificates all 20230311\n#6 9.1   Connection timed out [IP: 192.0.2.1 80]\n#6 9.2 Setting up ca-certificates": {"", silent},
+		"npm error code UNABLE_TO_VERIFY_LEAF_SIGNATURE\nnpm error request to https://registry.npmjs.org/x failed, reason: unable to verify the first certificate":                        {"registry.npmjs.org", certificate},
+		"#6 9.1 curl: (28) Connection timed out\n#6 9.2 Updating certificates in /etc/ssl/certs...\n#6 9.3 0 added, 0 removed; done.":                                                     {"", silent},
 		noNetwork: {"deb.debian.org", name},
 		// What went wrong was something else.
 		"E: Unable to locate package tree":             {"", ""},

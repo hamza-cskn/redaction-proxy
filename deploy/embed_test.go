@@ -69,5 +69,11 @@ func TestImagesKeepNoCA(t *testing.T) {
 		if !used {
 			t.Errorf("%s: no step knows the network's CAs", file)
 		}
+		// Trusted before the first download over TLS.
+		first := map[string][2]string{"proxy.Dockerfile": {"SSL_CERT_FILE=/tmp/ca.pem apk", "apk add"}, "claude.Dockerfile": {"export NODE_EXTRA_CA_CERTS=/tmp/network-ca.pem", "npm ci"},
+			"opencode.Dockerfile": {"cat /tmp/network-ca.pem >> /etc/ssl/certs/ca-certificates.crt", "https://"}}[file]
+		if trust, load := strings.Index(text, first[0]), strings.Index(text, first[1]); trust < 0 || load < trust {
+			t.Errorf("%s: %q isn't there before %q", file, first[0], first[1])
+		}
 	}
 }
