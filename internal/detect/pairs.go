@@ -32,6 +32,7 @@ const (
 	maxApart = 1 << 10 // how many bytes a value may stand from its name
 	maxOpen  = 1 << 12 // how many objects may be open: more are no settings
 	maxSkip  = 64      // how many brackets without an end one that closes may skip
+	maxSaid  = 128     // the longest name that a member says: each looks for its end
 )
 
 // namedValue is a value and the secret's name that a pair gives it.
@@ -181,13 +182,9 @@ func (r *pairReader) startLine(i int) (start, indent int) {
 // starts that it holds: curl -d '{"name": …}'.
 func (r *pairReader) str(i int) int {
 	t := r.text
-	none := i + 1 // an apostrophe, a string of more lines, or Rails' <!-- '"` -->
-	for none < len(t) && strings.IndexByte("\"'`", t[none]) >= 0 {
-		none++
-	}
 	plain := &r.plain[strings.IndexByte("\"'`", t[i])]
 	if i < *plain {
-		return none
+		return r.noString(i)
 	}
 	for j := i + 1; j < len(t); j++ {
 		switch t[j] {
@@ -195,7 +192,7 @@ func (r *pairReader) str(i int) int {
 			j++
 		case '\n':
 			*plain = j
-			return none
+			return r.noString(i)
 		case t[i]:
 			if s := skipHSpace(t, i+1); !r.json && t[i] != '"' && strings.IndexByte("{[<", t[s]) >= 0 {
 				return s
@@ -204,7 +201,17 @@ func (r *pairReader) str(i int) int {
 		}
 	}
 	*plain = len(t)
-	return none
+	return r.noString(i)
+}
+
+// noString returns where the text goes on behind the quote at i that starts no
+// string: an apostrophe, a string of more lines, or Rails' <!-- '"` -->. The
+// quotes right behind it start none either, and are read this once.
+func (r *pairReader) noString(i int) int {
+	for i++; i < len(r.text) && strings.IndexByte("\"'`", r.text[i]) >= 0; {
+		i++
+	}
+	return i
 }
 
 // wrapsRE is a function that returns its string as it is, for a type's sake. Of
@@ -258,7 +265,7 @@ func (r *pairReader) member(i int) int {
 	}
 	o.seen |= bit
 	in := v // in a call that only wraps it: aws.String("DB_PASSWORD")
-	for in < len(t) && (isKeyByte(t[in]) || t[in] == ':') {
+	for in < min(len(t), v+maxSaid) && (isKeyByte(t[in]) || t[in] == ':') {
 		in++
 	}
 	if byteAt(t, in) == '(' && in+1 < len(t) && wrapsRE.MatchString(t[v:in]) {
@@ -303,21 +310,25 @@ func memberBit(k string) uint64 {
 	return memberBits[string(b[:n])]
 }
 
-// said returns the name that stands at v, bare or in quotes. Of a path it is
-// the last part: "/prod/db_password".
+// said returns the name that stands at v, bare or in quotes, none if it is
+// longer than one is. Of a path it is the last part: "/prod/db_password".
 func (r *pairReader) said(v int) string {
 	t := r.text
 	e := v
-	for e < len(t) && (isKeyByte(t[e]) || (t[e] == '/' || t[e] == ':') && e+1 < len(t) && isKeyByte(t[e+1])) {
+	for e < min(len(t), v+maxSaid) && (isKeyByte(t[e]) || (t[e] == '/' || t[e] == ':') && e+1 < len(t) && isKeyByte(t[e+1])) {
 		e++
 	}
-	if e > v {
+	switch e {
+	case v:
+	case v + maxSaid:
+		return ""
+	default:
 		return t[v+strings.LastIndexByte(t[v:e], '/')+1 : e]
 	}
 	if strings.IndexByte("\"'`", t[v]) < 0 {
 		return ""
 	}
-	s := t[v+1 : min(len(t), v+129)]
+	s := t[v+1 : min(len(t), v+1+maxSaid)]
 	if e = strings.IndexAny(s, t[v:v+1]+"\n"); e < 0 || s[e] == '\n' || strings.Contains(s[:e], "://") {
 		return ""
 	}

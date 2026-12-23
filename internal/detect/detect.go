@@ -938,7 +938,19 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 			own = append(own, out[i])
 		}
 	}
-	return append(out, beside(text, large, own)...)
+	return typed(append(out, beside(text, large, own)...))
+}
+
+// typed gives what a rule found without saying what it is the type of a key. The
+// store takes nothing without a type, and a text with one such finding could not
+// be shown at all, nor the project be opened.
+func typed(fs []Finding) []Finding {
+	for i := range fs {
+		if !fs[i].Type.Valid() {
+			fs[i].Type = marker.APIKey
+		}
+	}
+	return fs
 }
 
 // noSecret reports whether what f found is no secret by its nature

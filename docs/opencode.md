@@ -1191,6 +1191,15 @@ and in an element (`<add key="DbPassword" value="…" />`). Behind a key's or
 token's name a value that is made of words stays in clear in all of these but
 the first: `os.Setenv("OPENAI_API_KEY", "test-openai-key")`.
 
+**What stands around a value** is no part of it and stays: a text's quotes
+(`“…”`, `«…»`), those of a string in another one (`"{\"password\": \"…\"}"`)
+and of a page (`&quot;…&quot;`), Markdown's signs (`` `…` ``, `**…**`) and a
+page's tags (`<code>…</code>`, `<b>…</b>`). The value in them is judged as one
+in quotes, so it counts even where it could be a name in code
+(``Password: `Tfqrzn.gzotzr` ``). When they are around the whole setting,
+`` `KEY=…` ``, a value with a sign of code in it (`$`, `%`, a bracket) is taken
+for code and stays in clear.
+
 **A name and a value in one object** say what `NAME = value` says:
 `{"name": "DB_PASSWORD", "value": "…"}`, in either order and with others
 between them, in JSON, YAML, TOML, Terraform, an element's attributes, and a
@@ -1219,7 +1228,8 @@ a form of its own whose name is a string like any other: in a call or a list
 SQL's `INSERT`). Nor is one in a program's own order of its words: `vault login
 …`, `htpasswd -nb admin …`, `sqlplus app/…@db`, a line `password …` of
 `.msmtprc`; or behind a short flag in a list with one word a line. The forms, found or not, are in `behavior_source_test.go`,
-`forms_test.go`, `pairs_test.go` and `options_test.go` in `internal/detect`.
+`forms_test.go`, `pairs_test.go`, `options_test.go` and `wrap_test.go` in
+`internal/detect`.
 
 ## A name under a token's key
 

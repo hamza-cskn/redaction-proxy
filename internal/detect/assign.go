@@ -44,9 +44,7 @@ func assignments(text string, from, to int) [][]int {
 		for ke > from && isHSpace(text[ke-1]) {
 			ke--
 		}
-		if ke > from && (text[ke-1] == '"' || text[ke-1] == '\'') {
-			ke--
-		}
+		ke = unquotedKey(text, from, ke)
 		ks := ke
 		for ks > from && isKeyByte(text[ks-1]) {
 			ks--
@@ -54,7 +52,7 @@ func assignments(text string, from, to int) [][]int {
 		if ks >= to {
 			break
 		}
-		if !secretKey(text[ks:ke]) {
+		if !secretKey(text[ks:ke]) || !quotedAlike(text, ks, ke) {
 			continue
 		}
 		v := i + 1
@@ -87,6 +85,35 @@ func assignments(text string, from, to int) [][]int {
 	return ms
 }
 
+// unquotedKey returns where the key that ends at e of text ends without the
+// quote behind it: a language's, one in a string ({\"password\": …}) or a page's.
+func unquotedKey(text string, from, e int) int {
+	if e == from {
+		return e
+	}
+	switch c := text[e-1]; {
+	case c == '"' || c == '\'':
+		for e--; e > from && text[e-1] == '\\'; {
+			e--
+		}
+	case c == ';':
+		for _, w := range wraps['&'] {
+			if strings.HasSuffix(text[from:e], w.end) {
+				return e - len(w.end)
+			}
+		}
+	}
+	return e
+}
+
+// quotedAlike reports whether the quote behind the key text[s:e] stands in front
+// of it too, if it has backslashes: a name can end in one itself
+// ("Illuminate\\Auth\\": "src/").
+func quotedAlike(text string, s, e int) bool {
+	n := pastByte(text, e, '\\')
+	return n == e || strings.HasSuffix(text[:s], text[e:min(len(text), n+1)])
+}
+
 func isKeyByte(c byte) bool { return isAlnum(c) || c == '_' || c == '.' || c == '-' }
 
 // secretKey reports whether the key k ends in a secret-like word.
@@ -110,6 +137,9 @@ func assigned(text string, i int, run *int) (group, s, e int) {
 	if i >= len(text) {
 		return 0, 0, 0
 	}
+	if s, e = wrapped(text, i); s < e {
+		return 2, s, e
+	}
 	if q := text[i]; q == '"' || q == '\'' {
 		group, s = 2, i+1
 		if q == '\'' {
@@ -127,9 +157,6 @@ func assigned(text string, i int, run *int) (group, s, e int) {
 	}
 	if e = bareEnd(text, i, run); e == i {
 		return 0, 0, 0
-	}
-	if n := nextSettingRE.FindStringIndex(text[i:e]); n != nil {
-		e = i + n[0]
 	}
 	return 4, i, e
 }
@@ -152,7 +179,7 @@ func blockLine(text string, i int) (s, e int) {
 
 // nextSettingRE is a line break in a string with another setting behind it,
 // "A=x\nB=y\n", or another document of YAML.
-var nextSettingRE = re(`\\[nr](?:[A-Za-z_][A-Za-z0-9_.\-]*[=:]|---)`)
+var nextSettingRE = re(`^\\[nr](?:[A-Za-z_][A-Za-z0-9_.\-]{0,200}[=:]|---)`)
 
 // quoteEnd returns where the quote q ends the string that starts at s, on
 // its line, and how many characters it holds; none: 0. With escapes, a
@@ -177,12 +204,11 @@ func quoteEnd(text string, s int, q byte, escapes bool) (e, n int) {
 }
 
 // bareEnd returns where the value without quotes that starts at s ends: at a
-// space, a quote or a separator. Behind maxNamed characters it ends at a sign
+// space, a quote, a separator or the next setting of the same string. Behind maxNamed characters it ends at a sign
 // of code too, or right there when it is no value of that length. Then the next
 // value can be in the same run of characters: run is where one without a sign
 // of code ends, which is looked for once.
 func bareEnd(text string, s int, run *int) int {
-	const code = "()[]{}<>$%"
 	n, limit, isCode := 0, 0, false
 	e := len(text)
 loop:
@@ -198,7 +224,10 @@ loop:
 		case strings.ContainsRune("\t\n\f\r \"'#;,&", r):
 			e = s + i
 			break loop
-		case strings.ContainsRune(code, r):
+		case r == '\\' && nextSettingRE.MatchString(text[s+i:min(len(text), s+i+maxNamed)]):
+			e = s + i // before the end of a run is remembered: each of its settings would read all of it
+			break loop
+		case strings.ContainsRune(signsOfCode, r):
 			if isCode = true; limit > 0 {
 				e = s + i
 				break loop

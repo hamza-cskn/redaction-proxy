@@ -15,11 +15,14 @@ var assignRE = re(`(?i)([A-Za-z0-9_.\-]*` + secretKeyWord + `)["']?[ \t]*(?:=>|:
 
 // Up to 512 characters nothing changed: assignments finds what the regular
 // expression found, in texts made of what both look at. Only the next setting
-// in the same string is no longer part of a value (nextSettingRE).
+// in the same string is no longer part of a value (nextSettingRE), and a string
+// in another string is read since, as are three quotes (wrapped).
 func TestAssignmentsAsTheExpression(t *testing.T) {
 	pieces := []string{"password", "db.PassWord", "my_token", "api-key", "key", "secret_key_base", "x", "a1", ".", "-", "_", "é",
 		"=", ":", ":=", "=>", "==", "::", " ", "\t", "\n", "\r\n", `"`, "'", `\`, `\"`, `\'`, `\n`, `\\`, "#", ";", ",", "&",
 		"(", ")", "{", "}", "$", "%", "<", ">", "hunter2", "abcd", "value", strings.Repeat("v", 509), strings.Repeat("é ", 254)}
+	next := re(nextSettingRE.String()[1:])
+	inString := re(`\\["'][ \t]*[=:]|[=:>][ \t]*(?:\\+["']|"""|''')`)
 	valid := func(ms [][]int) [][]int { // what matchAssignment would look at: four characters or more
 		return slices.DeleteFunc(ms, func(m []int) bool { return max(m[5], m[7], m[9])-max(m[4], m[6], m[8]) < 4 })
 	}
@@ -30,7 +33,7 @@ func TestAssignmentsAsTheExpression(t *testing.T) {
 			b.WriteString(pieces[r.IntN(len(pieces))])
 		}
 		text := b.String()
-		if nextSettingRE.MatchString(text) {
+		if next.MatchString(text) || inString.MatchString(text) {
 			continue
 		}
 		got, want := valid(assignments(text, 0, len(text))), valid(assignRE.FindAllStringSubmatchIndex(text, -1))

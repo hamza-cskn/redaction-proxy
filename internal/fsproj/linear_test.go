@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/leaf"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/standin"
@@ -116,6 +117,17 @@ func TestLinear(t *testing.T) {
 				f.sandboxWrite("a.yml", fmt.Sprintf("n: %d\n", i)+f.readProj("a.yml"))
 			}
 		},
+	}
+	// What the rules look into for a name and its value.
+	for name, x := range map[string][2]string{
+		"backquotes": {"", "`"}, "double quotes": {"", `"`}, "single quotes": {"", "'"}, "quotes in a string without an end": {`"`, `\"`},
+		"directives": {"", "requirepass "}, "names in brackets": {"", "{name:"}, "names of a pair": {"{", "name:"}, "settings in one string": {"", `PASSWORD=x\n`},
+		"settings that a tag opens": {"", "pwd=<b>"}, "settings that a quote opens": {"", "pwd=«"}, "settings of a string in a string": {"", `pwd=\"x`},
+	} {
+		work["scan of "+name] = func(size int) func() {
+			s := x[0] + strings.Repeat(x[1], size/len(x[1]))
+			return func() { r.eng.Scan(s, detect.ProfileDefault); r.eng.Scan(s, detect.ProfileSecretHeavy) }
+		}
 	}
 	for file, unit := range map[string]string{".netrc": "machine a%d login b password c\n", ".npmrc": "//a%d/:_auth=b\n", "config.json": `"a%d":{"auth":"Yjpj"},`, "app.env": "DB=a://b:c@d%d/e\n"} {
 		work[file] = func(size int) func() {

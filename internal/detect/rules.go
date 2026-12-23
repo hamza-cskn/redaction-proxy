@@ -150,9 +150,11 @@ var sentenceRE = re(`(?i)(?:(?:^|[\s("'*/])([a-z]+)|[.,!?]|/\*+|//|^[ \t]*\*)[ \
 // inSentence reports whether the directive at i is only spoken of, and the
 // value a plain word. It is not at the beginning of a line, as an option
 // (--requirepass) or a value ({requirepass x}), nor after a command that sets
-// it or writes it to a file.
+// it or writes it to a file. What stands before it is read as far as a word
+// goes: a line can hold as many directives as a file has room for.
 func inSentence(text string, i, s, e int) bool {
-	m := sentenceRE.FindStringSubmatch(text[strings.LastIndexByte(text[:i], '\n')+1 : i])
+	before := text[max(0, i-formWindow):i]
+	m := sentenceRE.FindStringSubmatch(before[strings.LastIndexByte(before, '\n')+1:])
 	return m != nil && !writers[strings.ToLower(m[1])] && wordOnly(strings.TrimRight(text[s:e], ".,;:!?)"))
 }
 
@@ -330,15 +332,17 @@ func hostnameRules(declared []string) []rule {
 
 // spokenOf reports whether the text names v = text[s:e] and sets nothing: a
 // colon follows it (password: pbkdf2: option 'variant' must be one of …), or
-// Markdown's quotes for code are around it (Pass: `aria-pressed` buttons), or
-// it starts the reason for a verdict. A random value is no name, nor is a strong
+// a mark-up's quotes for code are around it (Pass: `aria-pressed` buttons), or
+// around the setting and v is a name in code (`password=form.pwd`), or it
+// starts the reason for a verdict. A random value is no name, nor is a strong
 // password that doesn't read as one.
 func spokenOf(text string, _, s, e int) bool {
 	v := text[s:e]
 	if (randomValue(v) || strongPassword(v)) && !textLike(v) {
 		return false
 	}
-	return strings.HasPrefix(text[e:], ":") || strings.HasSuffix(text[:s], "`") || verdict(text, s, e)
+	return strings.HasPrefix(text[e:], ":") || spokenAsCode(text, s) || verdict(text, s, e) ||
+		strings.HasPrefix(text[e:], "`") && textLike(v) && (dottedIdent.MatchString(v) || camelIdentifier(v))
 }
 
 // secretKeyWord is the secret-like word a key name ends in.
@@ -368,8 +372,8 @@ func matchStatement(text string, m []int) (int, int, marker.Type, bool) {
 	if !ok || !quoted && optionRE.MatchString(text[s:e]) {
 		return 0, 0, "", false
 	}
-	t, _ := keyType(name)
-	return s, e, t, keyedValueOK(name, unmasked(text[s:e]), quoted, t)
+	t, ok := keyType(name) // of STRIPE_KEY and SSH_KEY no more is known than that they are keys
+	return s, e, t, ok && keyedValueOK(name, unmasked(text[s:e]), quoted, t)
 }
 
 // matchFlag takes the word at group 1, which a command's flag has for its
@@ -447,20 +451,23 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	if !ok || strings.HasSuffix(text[:m[3]], "--- PASS") { // go test's verdict: --- PASS: TestParse (0.00s)
 		return 0, 0, "", false
 	}
-	named := m[3] < len(text) && (text[m[3]] == '"' || text[m[3]] == '\'') // the key ends a name in quotes
+	named := m[3] < len(text) && strings.IndexByte("\"'\\", text[m[3]]) >= 0 // the key ends a name in quotes
 	if named && m[2] >= 2 && text[m[2]-1] == '/' && isAlnum(text[m[2]-2]) {
 		return 0, 0, "", false // a package's: "illuminate/auth": "self.version"
 	}
 	var s, e int
-	quoted := true
+	bare, quoted := false, true // without quotes of a language, and to be judged as a value in quotes
 	switch {
 	case m[4] >= 0:
 		s, e = m[4], m[5]
+		if t != marker.Password && spokenAsCode(text, s) && strings.Contains(text[s:e], " ") {
+			return 0, 0, "", false // no passphrase: PEMBlockTypePrivateKey = `RSA PRIVATE KEY`
+		}
 	case m[6] >= 0:
 		s, e = m[6], m[7]
 	default:
 		s, e = m[8], beforeLineBreak(text, m[8], m[9])
-		quoted = false
+		bare = true
 		if text[s] == ':' && (text[s-1] == ':' || rubySymbolRE.MatchString(text[s:e])) {
 			// A scope, no assignment (RequirePassword::class), or a
 			// Ruby symbol (task check_user_auth: :environment).
@@ -476,7 +483,7 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 		}
 		// Nor is the colon of the sentence around it (invalid password:
 		// json: cannot unmarshal), nor what Markdown adds.
-		s, e = codeSpan(text, s, e)
+		s, e, quoted = codeSpan(text, s, e)
 		for e > s && text[e-1] == ':' {
 			e--
 		}
@@ -486,7 +493,7 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	if !keyedValueOK(text[m[2]:m[3]], unmasked(text[s:e]), quoted, t) {
 		return 0, 0, "", false
 	}
-	if !quoted {
+	if bare {
 		s, e = bareValue(text, s, e, "")
 		if e > s && m[2] > 0 && text[e-1] == text[m[2]-1] && strings.IndexByte("|/@!~", text[e-1]) >= 0 {
 			e-- // sed's sign: s|^DB_PASSWORD=.*|DB_PASSWORD=null|
@@ -511,7 +518,11 @@ const maxSpanLine = 4096
 // codeSpan returns the bare value text[s:e] without the backquotes of a code
 // span in Markdown and what stands behind it: `password: null`, password:
 // `admin`. In a template literal those of its text have a backslash.
-func codeSpan(text string, s, e int) (int, int) {
+//
+// They are quotes: behind `KEY=value` the value is judged as one in quotes, be
+// it a name in code (Tfqrzn.gzotzr) or not, unless it has a sign of code. One
+// that has them for itself is read by wrapped; what is left is code.
+func codeSpan(text string, s, e int) (_, _ int, quoted bool) {
 	var quotes [2][][2]int // where each begins and ends: those with a backslash, plain ones
 	for i := s; i < e; i++ {
 		if text[i] != '`' {
@@ -524,7 +535,7 @@ func codeSpan(text string, s, e int) (int, int) {
 		quotes[kind] = append(quotes[kind], [2]int{b, i + 1})
 	}
 	if quotes[0] == nil && quotes[1] == nil {
-		return s, e
+		return s, e, false
 	}
 	from := max(0, s-maxSpanLine)
 	nl := strings.LastIndexByte(text[from:s], '\n')
@@ -540,16 +551,16 @@ func codeSpan(text string, s, e int) (int, int) {
 		closes := opens && len(q) > 1 || known && before%2 == 1
 		switch {
 		case closes && last[1] < e && isAlnum(text[last[1]]): // the value goes on
-			return s, e
+			return s, e, false
 		case opens && len(q) > 1:
-			return first[1], last[0]
+			return first[1], last[0], false
 		case closes:
-			return s, last[0]
+			return s, last[0], !strings.ContainsAny(text[s:last[0]], signsOfCode)
 		case opens: // `it is a sentence`
-			return first[1], e
+			return first[1], e, false
 		}
 	}
-	return s, e
+	return s, e, false
 }
 
 // laravelKeyOK accepts a key that stands alone and is random: a longer
@@ -684,6 +695,10 @@ func userNamed(text string, ks, ke int, value string) bool {
 	return false
 }
 
+// signsOfCode are none of a value's that stands without quotes, but of code around
+// one or in its place.
+const signsOfCode = "()[]{}<>$%"
+
 // plausibleValue filters out placeholders and code that sit where a secret
 // would, such as `password = getPassword()`.
 func plausibleValue(v string, quoted bool, t marker.Type) bool {
@@ -697,7 +712,7 @@ func plausibleValue(v string, quoted bool, t marker.Type) bool {
 		}
 	}
 	if !quoted {
-		if strings.ContainsAny(v, "()[]{}<>$%") || dottedIdent.MatchString(v) || camelIdentifier(v) {
+		if strings.ContainsAny(v, signsOfCode) || dottedIdent.MatchString(v) || camelIdentifier(v) {
 			return false
 		}
 	}

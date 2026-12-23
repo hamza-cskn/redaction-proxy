@@ -1,7 +1,9 @@
 package fsproj
 
 import (
+	"crypto/sha1"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -146,4 +148,28 @@ func TestProgramsThatLookForGit(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A line that sets a key, and doesn't say of what, had no type for the store:
+// "ENV GPG_KEY E3FF…", the fingerprint in the official images of Python, and the
+// project was not opened. It came with a pull as well, and then nothing went from
+// one side to the other. (Nor does the sandbox shut the next session with one.)
+func TestKeyOfNoKindInAStatement(t *testing.T) {
+	image := fmt.Sprintf("FROM debian\nENV GPG_KEY %X\n", sha1.Sum([]byte("a key")))
+	cache := "heroku config set CACHE_KEY user-sessions-cache\n"
+	r := newRig(t, false, map[string]string{"Dockerfile": image, "main.go": "package main\n"})
+	if got := r.readProj("Dockerfile"); got != image {
+		t.Errorf("the Dockerfile became %q", got)
+	}
+	r.writeReal("deploy.md", cache)
+	r.writeReal("user.go", "package user\n")
+	r.sandboxWrite("agent.md", cache+"setx SSH_KEY "+testkit.Entropy(32, 7201)+"\n")
+	if got := r.readProj("deploy.md") + r.readProj("user.go"); got != cache+"package user\n" {
+		t.Errorf("the user's files became %q", got)
+	}
+	if got := r.readReal("agent.md"); !strings.HasPrefix(got, cache) {
+		t.Errorf("the sandbox's file became %q", got)
+	}
+	r.relaunch(nil)
+	r.readProj("agent.md")
 }
