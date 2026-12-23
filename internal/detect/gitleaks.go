@@ -185,6 +185,7 @@ func compileGitleaks(data []byte) []rule {
 		for _, k := range g.Keywords {
 			r.keywords = append(r.keywords, strings.ToLower(k))
 		}
+		r.reach = reach(g.Regex, r.keywords)
 		// A rule bound to a file path (*.tf, *.yaml) applies to all text:
 		// redacting more is the safe direction.
 		if g.ID == "curl-auth-user" {

@@ -1287,8 +1287,8 @@ there is a known value from then on, also in code that the agent has just
 written.
 
 **Where a name counts:** before `=`, `:` and `=>`, also behind a type
-(`const password: string = "…"`) and with the value on the line below, in
-`#define`, before `??`, `||` and `or`,
+(`const password: string = "…"`) and with the value on the line below, there
+behind a `\` or a `(` too, in `#define`, before `??`, `||` and `or`,
 as a setter or a header (`setPassword("…")`, `Header.Set("X-Api-Key", "…")`),
 before a conversion (`[]byte("…")`), in a call that sets or reads a setting
 (`os.getenv("DB_PASSWORD", "…")`), in brackets (`ENV["DB_PASSWORD"] = "…"`)
@@ -1316,6 +1316,16 @@ borders count: the value in the next one is another name's. Outside a document
 of JSON a name of more words is a form's label, and behind it only a random
 value counts, or a password with a digit: `{name: 'Basic Auth', value:
 'basicAuth'}` stays in clear.
+
+**In a Jupyter notebook** a cell is read as a file of its language, and what
+it printed as a text, though the file keeps both as a list of lines. In any
+JSON a list whose strings end in line breaks is read that way, and a private
+key is found however its lines are spread: over a list, an object each, a
+template's `Fn::Join`, an `echo` each. Each line is hidden by itself, with a
+marker of its own, so the rest of the file can be edited, and the lines come
+back as they were. A key that is cut is hidden too, its end without the BEGIN
+line or its beginning without the END, with code, a log's time or a tag around
+each line. The short last line of such a key is hidden in its place only.
 
 **In a command** a secret stands behind the option that takes it (`--password
 …`, as two strings of a list too: `["--password", "…"]`), behind the short
@@ -1512,6 +1522,11 @@ it stops. The name decides first, then the value's form:
   `COOKIE_SAMESITE=strict` and `MY_THING=CorrectHorseBatteryStaple` stay
   hidden, and so does a number of six digits or more (`604800`), which is
   matched in the code too. Some ordinary settings stay hidden with them.
+- **An address** (`CALLBACK=https://…`) stays but for its secrets: the parts
+  that look random, what a parameter with a secret's name is given, whatever
+  it looks like (`?token=…`, `&api_key=…`, `?key=…`), and in the path of a web
+  address a passphrase, three words or more with blanks between them. That
+  one is hidden in its place only: a page's title has the same form.
 - **A comment behind a value** (`PORT=80 # http`) is no part of it.
 
 **What it costs:** a secret that has such a form is in clear:

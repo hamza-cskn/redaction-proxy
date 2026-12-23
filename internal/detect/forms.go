@@ -187,6 +187,8 @@ var literalForms = []struct {
 	{last: "=", re: re(`\bchar\s+([A-Za-z_]\w*)\s*\[[^\[\]]*\]\s*=\s*$`)},                                                   // char password[] =
 	{last: ":=>", re: re(`([A-Za-z_]\w*)["']?[?!]?[ \t]*(?:=>|:=|=|:)[ \t]*\r?\n\s*$`)},                                     // password: on the line before
 	{re: re(`(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+$`)},                                                         // #define WIFI_PASSWORD
+	{last: `\(`, re: re(`([A-Za-z_]\w*)[ \t]*:?=[ \t]*[\\(][ \t]*\r?\n\s*$`)},                                               // password = \ on it
+	{last: `\`, re: re(`(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+\\\r?\n\s*$`)},                                    // #define WIFI_PASSWORD \
 	{last: "|?:r=", not: comparedRE, re: re(`([A-Za-z_]\w*)[?!]?(?:\s*\|\||\s*\?\?|\s\?:|\sor)=?\s*$`)},                     // options.password ??
 	{last: "(", re: re(`([A-Za-z_]\w*)["']?\s*(?::\s*` + stringType + `\s*)?(?::=|=>|=|:)\s*(?:` + conversion + `)\(\s*$`)}, // password := []byte(
 	{last: "(", behind: onlyRE, re: re(`(?:^|[^\w$])([sS]et(?:_[A-Za-z]|[A-Z])\w*)\(\s*$`)},                                 // db.setPassword(

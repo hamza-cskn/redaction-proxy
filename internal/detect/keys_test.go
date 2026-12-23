@@ -124,9 +124,6 @@ func TestCutKeyIsHidden(t *testing.T) {
 			// The last line is whole, or cut too.
 			for _, last := range []int{64, 23} {
 				l := []string{lines[0], lines[1], lines[2][:last]}
-				if last < keyLineLen && (name == "JavaScript array" || name == "statements" || name == "echo lines" || name == "Java builder") {
-					continue // code between the lines: see keyLineLen
-				}
 				text := form(testkit.PEM("BEGIN "+k.label), l) + after + "\n"
 				if k.fields != "" {
 					if name != "file" && name != "raw string" {
@@ -173,6 +170,123 @@ func TestKeyLineBeginsWithAnEscapedSlash(t *testing.T) {
 	}
 }
 
+// A private key in a log, a hunk of git's diff or on a screen has something
+// around each line, and often a part of it is missing. The lines are hidden, the
+// short one at the end too, and what is around them stays. Of the end of a
+// key, without its BEGIN line, only lines that stood alone were found.
+func TestKeyWithCodeAroundEachLine(t *testing.T) {
+	far := strings.Repeat(`,"label":"a service of the shop"`, 9)
+	for _, f := range []struct{ name, before, after string }{
+		{"an echo each", "echo \"", "\" >> deploy.pem"},
+		{"a page", "", "<br>"},
+		{"a page's list", "  <li><code>", "</code></li>"},
+		{"a list", "", ","},
+		{"a list of strings", "    \"", "\","},
+		{"a statement each", "+pem += \"", "\\n\";"},
+		{"a log", "2024-05-01T12:00:0§ INFO [main] ", " (deploy.go:14§)"},
+		{"a line's number", "  §:  ", " |"},
+		{"docker's log", "{\"log\":\"", "\\n\",\"stream\":\"stdout\",\"time\":\"2024-05-01T12:00:0§.12345678§Z\"}"},
+		{"an id each, and long lines", "{\"text\":\"", "\",\"id\":\"b§f3-ce1§a\"" + far + "}"},
+	} {
+		for _, last := range []int{0, 2, 6, 22, 38} { // letters in the last line, but for its two signs
+			key := []string{testkit.Entropy(64, 51), testkit.Entropy(64, 52), testkit.Entropy(64, 53)}
+			if last > 0 {
+				key = append(key, testkit.Entropy(last, 54)+"==")
+			}
+			bK, eK := testkit.PEM("BEGIN RSA PRIVATE KEY"), testkit.PEM("END RSA PRIVATE KEY")
+			for part, lines := range map[string][]string{
+				"the key":       append(append([]string{bK}, key...), eK),
+				"its beginning": append([]string{bK}, key...),
+				"its end":       append(key[:len(key):len(key)], eK),
+			} {
+				var b, left strings.Builder
+				for i, line := range lines {
+					n := strings.NewReplacer("§", strconv.Itoa(i))
+					b.WriteString(n.Replace(f.before) + line + n.Replace(f.after) + "\n")
+					if line != bK && line != eK {
+						line = "<privatekey>"
+					}
+					left.WriteString(n.Replace(f.before) + line + n.Replace(f.after) + "\n")
+				}
+				res, _ := redactFresh(t, Config{}, b.String(), ProfileDefault)
+				testkit.AssertNoLeak(t, res.Text, f.name+", "+part, key...)
+				// A BEGIN line may be hidden with the key, and what is between them.
+				if got := marker.Pattern.ReplaceAllString(res.Text, "<$1>"); part == "its end" && got != left.String() {
+					t.Errorf("%s, %d letters in the last line:\n got %q\nwant %q", f.name, last, got, left.String())
+				}
+			}
+		}
+	}
+}
+
+// A terminal's colours are no part of a line, and no code: the key goes on behind them.
+func TestKeyInColours(t *testing.T) {
+	bK, eK := testkit.PEM("BEGIN PRIVATE KEY"), testkit.PEM("END PRIVATE KEY")
+	coloured := func(lines ...string) string {
+		return "\x1b[1;32m" + strings.Join(lines, "\x1b[0m\n\x1b[1;32m") + "\x1b[0m\n"
+	}
+	for _, last := range []string{testkit.Entropy(22, 53) + "==", testkit.Entropy(24, 53), testkit.Entropy(12, 53)} {
+		key := []string{testkit.Entropy(64, 51), testkit.Entropy(64, 52), last}
+		for name, tc := range map[string]struct{ text, want string }{
+			"the whole key": {coloured(append(append([]string{bK}, key...), eK)...), coloured("<privatekey>")},
+			"its beginning": {coloured(append([]string{bK}, key...)...) + "$ ls\n", coloured("<privatekey>") + "$ ls\n"},
+			"its end":       {"$ tail key.pem\n" + coloured(append(key[:len(key):len(key)], eK)...), "$ tail key.pem\n" + coloured("<privatekey>")},
+		} {
+			res, _ := redactFresh(t, Config{}, tc.text, ProfileDefault)
+			if got := marker.Pattern.ReplaceAllString(res.Text, "<$1>"); got != tc.want {
+				t.Errorf("%s, %d letters in the last line: got %q, want %q", name, len(last), got, tc.want)
+			}
+		}
+	}
+}
+
+// Below a key that is cut, a word in the same code is no line of it. (With
+// nothing around it, it may be: there it is hidden.)
+func TestWordBelowACutKeyStays(t *testing.T) {
+	key := []string{testkit.Entropy(64, 51), testkit.Entropy(64, 52)}
+	lines := append([]string{testkit.PEM("BEGIN RSA PRIVATE KEY")}, key...)
+	for name, f := range map[string]struct{ before, after string }{
+		"an echo each":     {"echo \"", "\" >> notes.txt"},
+		"a list":           {"  \"", "\","},
+		"a list in a page": {"<li>", "</li>"},
+		"a statement each": {"out += \"", "\\n\""},
+	} {
+		for _, word := range []string{"web", "server", "production"} {
+			behind := f.before + word + f.after + "\n"
+			text := f.before + strings.Join(lines, f.after+"\n"+f.before) + f.after + "\n" + behind
+			res, _ := redactFresh(t, Config{}, text, ProfileDefault)
+			testkit.AssertNoLeak(t, res.Text, name, key...)
+			if !strings.HasSuffix(res.Text, behind) {
+				t.Errorf("%s: %q is gone from the end of %q", name, word, res.Text)
+			}
+		}
+	}
+}
+
+// A program that names an armor line, or takes one off, has other things above an
+// END and below a BEGIN: words in the same code, and sums of files further away.
+// They stay.
+func TestTextAroundAnArmorLineStays(t *testing.T) {
+	bC, eC := testkit.PEM("BEGIN CERTIFICATE"), testkit.PEM("END CERTIFICATE")
+	sum := func(seed uint64) string { return testkit.Entropy(43, seed) + "=" }
+	for name, text := range map[string]string{
+		"sums of files, then code": "var sums = []string{\n\t\"" + sum(1) + "\",\n\t\"" + sum(2) + "\",\n}\n\n" +
+			"// trim takes the armor off a certificate, so that what is left of it can be decoded by the caller.\nfunc trim(text string) string {\n" +
+			"\ttext = strings.TrimSpace(text)\n\ttext = strings.TrimPrefix(text, armor)\n\treturn strings.TrimSuffix(text, \"" + eC + "\")\n}\n",
+		"code, then sums of files": "func holds(text string) bool {\n\treturn strings.HasPrefix(strings.TrimSpace(text), \"" + bC + "\")\n}\n\n" +
+			"// These are the sums of the files that a release has. They are written by the script beside this file, once a release is built,\n" +
+			"// and a client compares them with what it has got, before it unpacks anything.\nvar sums = []string{\n\t\"" + sum(1) + "\",\n\t\"" + sum(2) + "\",\n}\n",
+		"words, each with a comma":      "header,\nbody,\n" + eC + ",\n",
+		"words, each with an echo":      "echo \"$HEADER\"\necho \"nothing\"\necho \"" + eC + "\"\n",
+		"a sum in hex above it":         "echo \"" + strings.Repeat("0123456789abcdef", 4) + "\"\necho \"" + eC + "\"\n",
+		"names as long as a key's line": "echo \"somethingSuperRandomAndSecretHereThatShouldNeverBeShared\"\necho \"" + eC + "\"\n",
+	} {
+		if res, _ := redactFresh(t, Config{}, text, ProfileDefault); res.Text != text {
+			t.Errorf("%s: changed\n got %q\nwant %q", name, res.Text, text)
+		}
+	}
+}
+
 // Known gaps of a cut key: what is too short to tell a key from code. The
 // whole lines above it are hidden.
 func TestCutKeyKnownGaps(t *testing.T) {
@@ -185,7 +299,6 @@ func TestCutKeyKnownGaps(t *testing.T) {
 		name, text   string
 		hidden, left []string
 	}{
-		{"a last line that is cut, behind code", statements(l[0], l[1], l[2][:23]), l[:2], []string{l[2][:23]}},
 		{"short lines, code between them", statements(l[0][:32], l[0][32:], l[1][:32]), nil, []string{l[0][:32], l[0][32:], l[1][:32]}},
 		{"a last line that reads as a word", bK + "\n" + l[0] + "\n" + l[1] + "\nMain (the log ends here)\n", l[:2], []string{"\nMain "}},
 	} {

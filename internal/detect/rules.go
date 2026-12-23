@@ -19,6 +19,7 @@ type rule struct {
 	re       *regexp.Regexp
 	group    int       // capture group holding the value; 0 = whole match
 	keywords []string  // lowercase; the rule only runs when one appears
+	reach    int       // or 0: each match of re has a keyword in it, and at most so many bytes (around)
 	profiles []Profile // nil = every profile
 	check    func(text string, s, e int) bool
 	// weak reports whether text[s:e], what a match at i takes for a
@@ -94,6 +95,9 @@ func (r *rule) matches(text string) [][]int {
 	if r.commands != nil {
 		return inCommands(text, r.re, r.commands)
 	}
+	if r.reach > 0 {
+		return r.around(text)
+	}
 	return r.re.FindAllStringSubmatchIndex(text, -1)
 }
 
@@ -130,6 +134,9 @@ func inCommands(text string, x *regexp.Regexp, words []string) (out [][]int) {
 		}
 		for i = at; i < len(text) && (text[i] != '\n' || text[i-1] == '\\'); {
 			i++
+		}
+		if !strings.ContainsAny(text[s:i], " \t\r\n\f\"'") {
+			continue // a single word, such as a picture in base64
 		}
 		for _, m := range x.FindAllStringSubmatchIndex(spaced(text[s:i]), -1) {
 			for k := range m {
@@ -1125,6 +1132,8 @@ func randomURLParts(v string, off int) []Finding {
 	for _, sp := range urlParts(v) {
 		if part := v[sp[0]:sp[1]]; Random(part) && !plainPart(v, sp, 4, 8) {
 			out = append(out, Finding{Start: off + sp[0], End: off + sp[1], Type: marker.Token, Rule: "secret-heavy-url", prio: 65})
+		} else if ok, named := spelledPart(v, sp); ok {
+			out = append(out, Finding{Start: off + sp[0], End: off + sp[1], Type: marker.Token, Rule: "secret-heavy-url", prio: 65, weak: !named})
 		}
 	}
 	return out

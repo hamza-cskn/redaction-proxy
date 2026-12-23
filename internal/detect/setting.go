@@ -346,6 +346,27 @@ func plainPart(v string, sp [2]int, after, digits int) bool {
 	return plainWords(part, `-_./\:+,~`, after, digits)
 }
 
+// webRE is an address that a program calls.
+var webRE = re(`^(?i:https?|wss?)://[^/?#]`)
+
+// spelledPart reports whether the part v[sp[0]:sp[1]] of the URL v, which doesn't
+// look random, is a secret all the same: what a parameter with a secret's name is
+// given (named), as behind that name on a line of its own, or a passphrase in
+// the path of an address. That is weak evidence: a page's title has its form.
+func spelledPart(v string, sp [2]int) (ok, named bool) {
+	part := unmasked(v[sp[0]:sp[1]])
+	if len(part) < 4 || isPlaceholder(part) || variable(part, "") {
+		return false, false
+	}
+	name, given := strings.CutSuffix(v[:sp[0]], "=")
+	if !given {
+		return len(part) >= 16 && len(strings.Fields(part)) > 2 && webRE.MatchString(v) && !fileEndRE.MatchString(part), false
+	}
+	name = name[strings.LastIndexAny(name, "?&")+1:]
+	t, ok := keyType(name)
+	return (ok || strings.EqualFold(name, "key")) && (t == marker.Password || !fileForm(part)), true
+}
+
 // fileForm reports whether v says where a secret is, and is none: a path,
 // or the name of a file that holds keys or settings (/etc/ssl/tls.key,
 // file://./gcs_key.json).

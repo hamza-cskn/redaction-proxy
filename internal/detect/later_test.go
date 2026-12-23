@@ -51,6 +51,7 @@ func TestLaterLooksWhereRedactDoes(t *testing.T) {
 		"a short value at an escape": `["the pin:\n` + short + `"]`,
 		"a document in a string":     testkit.NestedArgs(`{"note": "` + quoted + `"}`),
 		"base64 in a string":         `{"note": "` + std(line) + `"}`,
+		"base64 over strings":        `["blob:\n", "` + encWrap(strings.ReplaceAll(folded, "\n", ""), 60, `\n", "`) + `"]`,
 		"a string after a lot":       `["` + strings.ReplaceAll(strings.TrimSpace(many), " ", `","`) + `","` + std("blob "+std(line)) + `"]`,
 	} {
 		t.Run(name, func(t *testing.T) {

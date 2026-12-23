@@ -63,12 +63,20 @@ func (e *Engine) redactAround(text string, shown [][2]int, near int, p Profile, 
 		shown = append(more, shown...)
 		slices.SortFunc(shown, func(a, b [2]int) int { return a[0] - b[0] })
 	}
-	for _, w := range readFor(text, shown, near) {
+	keys := keyBlocks(text)
+	for _, w := range readFor(text, keys, shown, near) {
 		part, in := text[w.s:w.e], src.within(w)
+		var lines []Finding // of keys: with code around each, the armor line can be far
+		for _, f := range keys {
+			if w.s <= f.Start && f.End <= w.e {
+				f.Start, f.End = f.Start-w.s, f.End-w.s
+				lines = append(lines, f)
+			}
+		}
 		var res Result
 		for i := 0; i < 3; i++ { // as redact does
 			v := e.store.Version()
-			fs := slices.DeleteFunc(e.scanWith(part, p, o, in), func(f Finding) bool { return !meets(shown, w.s+f.Start, w.s+f.End) })
+			fs := slices.DeleteFunc(e.scanWith(part, p, o, in, lines...), func(f Finding) bool { return !meets(shown, w.s+f.Start, w.s+f.End) })
 			var err error
 			if res, err = e.apply(part, fs, o); err != nil {
 				return nil, err
@@ -184,8 +192,8 @@ func meets(parts [][2]int, s, e int) bool {
 }
 
 // readFor returns what of text has to be read for the parts of it that are
-// shown, in order: whole lines, and whole blocks.
-func readFor(text string, shown [][2]int, near int) []span {
+// shown, in order: whole lines, and whole blocks, keys among them.
+func readFor(text string, keys []Finding, shown [][2]int, near int) []span {
 	var ws []span
 	add := func(s, e int) {
 		s, e = max(s-near, 0), min(e+near, len(text))
@@ -194,7 +202,7 @@ func readFor(text string, shown [][2]int, near int) []span {
 	for _, p := range shown {
 		add(foldedAbove(text, p[0]), foldedBelow(text, p[1]))
 	}
-	for _, f := range keyBlocks(text) {
+	for _, f := range keys {
 		if meets(shown, f.Start, f.End) {
 			add(f.Start, f.End)
 		}

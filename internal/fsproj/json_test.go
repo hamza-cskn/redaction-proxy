@@ -65,3 +65,62 @@ func TestValueInJSONComesBackEscaped(t *testing.T) {
 		t.Errorf("credentials.json is\n%.400q, want\n%.400q", got, want)
 	}
 }
+
+// A key in a notebook, or in a list of its lines, is hidden line by line. After
+// any edit the user's file has it back byte for byte, and nothing else changed:
+// not the line breaks, the indent or the lines beside the key.
+func TestKeyAsAListOfLinesComesBack(t *testing.T) {
+	key := []string{testkit.Entropy(64, 85), testkit.Entropy(64, 86), testkit.Entropy(64, 87), testkit.Entropy(10, 88) + "=="}
+	pem := testkit.PrivateKey("RSA", strings.Join(key, "\n"))
+	pw := testkit.Entropy(16, 89)
+	type object = map[string]any
+	encode := func(v any, indent string) string {
+		var b strings.Builder
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", indent)
+		if err := enc.Encode(v); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	cell := func(source, printed string) object {
+		return object{"cell_type": "code", "execution_count": 1, "metadata": object{}, "source": strings.SplitAfter(source, "\n"),
+			"outputs": []any{object{"name": "stdout", "output_type": "stream", "text": strings.SplitAfter(printed, "\n")}}}
+	}
+	code := "key = \"\"\"\\\n" + pem + "\"\"\"\npassword = \\\n    \"" + pw + "\"\nconnect(key, password)"
+	notebook := encode(object{"cells": []any{cell("import os\nn = 1", ""), cell(code, "connected"), cell("!cat deploy.pem", pem)},
+		"metadata": object{}, "nbformat": 4, "nbformat_minor": 5}, " ")
+	list := encode(object{"name": "n = 1", "private_key": strings.Split(pem, "\n"), "type": "connect(key, password)"}, "  ")
+	replace := func(old, new string) func(string) string {
+		return func(s string) string { return strings.ReplaceAll(s, old, new) }
+	}
+	for file, real := range map[string]string{"train.ipynb": notebook, "conf/service.json": list} {
+		for name, edit := range map[string]func(string) string{
+			"another line":                 replace("n = 1", "n = 2"),
+			"the line beside the key":      replace("connect(key, password)", "connect(key, password, n)"),
+			"the armor line above the key": replace("BEGIN RSA PRIVATE KEY", "BEGIN PRIVATE KEY"),
+			"written anew by a program": func(s string) string {
+				var v any
+				if err := json.Unmarshal([]byte(s), &v); err != nil {
+					t.Fatal(err)
+				}
+				return encode(v, "\t")
+			},
+		} {
+			t.Run(file+", "+name, func(t *testing.T) {
+				r := newRig(t, false, map[string]string{file: real})
+				seen := r.readProj(file)
+				testkit.AssertNoLeak(t, seen, "the projection", append(key, pw)...)
+				if !json.Valid([]byte(seen)) {
+					t.Fatalf("the projection is no JSON: %s", seen)
+				}
+				r.sandboxWrite(file, edit(seen))
+				if got, want := r.readReal(file), edit(real); got != want {
+					t.Errorf("the real file is\n%s\nwant\n%s", got, want)
+				}
+				testkit.AssertNoLeak(t, r.readProj(file), "the projection after the edit", append(key, pw)...)
+			})
+		}
+	}
+}

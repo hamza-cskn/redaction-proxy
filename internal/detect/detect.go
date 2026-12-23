@@ -305,15 +305,20 @@ func hidden(res Result, err error) ([][2]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out [][2]int
+	return res.hidden(), nil
+}
+
+// hidden returns the parts of the text that was redacted that r hides, as
+// [start, end) in it.
+func (r Result) hidden() (out [][2]int) {
 	longer := 0 // the text before the redaction, up to here
-	for _, s := range res.Spans {
-		if IsCut(res.Text[s.Start:s.End]) { // not a string only written in another way
+	for _, s := range r.Spans {
+		if IsCut(r.Text[s.Start:s.End]) { // not a string only written in another way
 			out = append(out, [2]int{s.Start + longer, s.Start + longer + len(s.Real)})
 		}
 		longer += len(s.Real) - (s.End - s.Start)
 	}
-	return out, nil
+	return out
 }
 
 var jsonNumberRE = regexp.MustCompile(`-?[0-9][-+.0-9Ee]*`)
@@ -344,7 +349,9 @@ func jsonStrings(text string) [][2]int {
 // nested inside strings (tool arguments). A value can't spill into a
 // neighbouring string, Unicode escapes can't hide one, and bytes outside
 // changed strings are kept (ported from the legacy json-text.mjs). A value
-// is redacted with its key as context, so {"password": "…"} is still found.
+// is redacted with its key as context, so {"password": "…"} is still found,
+// and the lines of a text that is a list of strings with those around
+// (acrossStrings).
 // A number that is a known value becomes a string, but not in a file, which
 // the sandbox would write back so (exemptions). With shown, only the strings in
 // those parts of text are redacted (RedactShown).
@@ -409,7 +416,9 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown []
 			last = read + m[1]
 		}
 	}
-	for _, m := range jsonStrings(text) {
+	lits := jsonStrings(text)
+	across := e.acrossStrings(text, lits, p, o, shown)
+	for _, m := range lits {
 		numbers(m[0])
 		place.step(text[read:m[0]], key)
 		read = m[1]
@@ -469,6 +478,9 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown []
 			r, err = e.Redact(s, p, o)
 		}
 		prev = s
+		if err == nil {
+			r, err = e.redactLine(s, r, across[m[0]], p, o)
+		}
 		if err != nil {
 			return Result{}, true, err
 		}

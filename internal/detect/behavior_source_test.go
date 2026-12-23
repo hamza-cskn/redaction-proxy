@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"path"
 	"strings"
 	"testing"
 
@@ -23,14 +24,21 @@ func sourceRun(t *testing.T, cases []sourceCase, values ...string) {
 		t.Run(c.name, func(t *testing.T) {
 			var shown []string
 			for _, v := range values {
-				for _, cfg := range []Config{{}, paranoid} {
-					e, _ := newEngine(t, cfg)
-					res, err := e.RedactFile(c.file, strings.ReplaceAll(c.text, "VALUE", v), ProfileDefault, fromFile)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if strings.Contains(res.Text, v) {
-						shown = append(shown, res.Text)
+				text := strings.ReplaceAll(c.text, "VALUE", v)
+				files := map[string]string{c.file: text}
+				if path.Ext(c.file) == ".py" {
+					files["a.ipynb"] = notebook(t, text, "done")
+				}
+				for file, text := range files {
+					for _, cfg := range []Config{{}, paranoid} {
+						e, _ := newEngine(t, cfg)
+						res, err := e.RedactFile(file, text, ProfileDefault, fromFile)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if strings.Contains(res.Text, v) {
+							shown = append(shown, res.Text)
+						}
 					}
 				}
 			}
@@ -67,6 +75,9 @@ func TestBehaviorSourceForms(t *testing.T) {
 		{name: "typed, Go, in a block", file: "a.go", text: "const (\n\tuser     string = \"x\"\n\tpassword string = \"VALUE\"\n)"},
 		{name: "typed, Java", file: "A.java", text: `class A { String password = "VALUE"; }`},
 		{name: "typed, the value on the next line", file: "a.ts", text: "const password: string =\n  'VALUE';"},
+		{name: "continued on the next line, Python", file: "a.py", text: "password = \\\n    \"VALUE\"\nconnect(password)\n"},
+		{name: "in brackets on the next line, Python", file: "a.py", text: "password = (\n    \"VALUE\"\n)\n"},
+		{name: "a macro continued on the next line", file: "a.h", text: "#define WIFI_PASSWORD \\\n    \"VALUE\"\n"},
 		// Without the file's name nothing says that this is code.
 		{name: "typed, in a text", file: "a.txt", text: `const password: string = "VALUE"`, gap: testkit.Leak},
 
@@ -157,6 +168,9 @@ func TestBehaviorSourceFormsWithoutASecret(t *testing.T) {
 		{"made up", "a.go", `req.Header.Set("Authorization", "Bearer "+token)`},
 		{"made up", "a.ts", `const password: string = "";`},
 		{"made up", "a.ts", `const tokenType: TokenType = "Bearer-Access-9";`},
+		{"made up", "a.py", "password = (\n    getpass(\"Password of the shop: \")\n)"},
+		{"made up", "a.py", "token = \\\n    \"no token\""},
+		{"made up", "a.ts", "const renderToken = (\n  \"No token is needed here\"\n)"},
 	} {
 		e, _ := newEngine(t, Config{})
 		res, err := e.RedactFile(c.file, c.text+"\n", ProfileDefault, fromFile)

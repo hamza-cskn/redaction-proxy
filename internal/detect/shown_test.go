@@ -28,6 +28,15 @@ func TestLineIsReadWithItsFile(t *testing.T) {
 	far := func(line string) string { return strings.Repeat(line+"\n", 1+(Nearby+500)/len(line)) }
 	wrapped := func(s, indent string) string { return indent + encWrap(s, 60, "\n"+indent) + "\n" }
 	key := testkit.PrivateKey("RSA", strings.TrimSpace(wrapped(testkit.Entropy(6400, 9410), "")))
+	lines := strings.Count(key, "\n") + 1
+	// Each line of the key in one of a file, with its number.
+	each := func(format string) string {
+		var b strings.Builder
+		for i, l := range strings.Split(key, "\n") {
+			fmt.Fprintf(&b, format+"\n", 10+i%50, l)
+		}
+		return b.String()
+	}
 	for name, f := range map[string]struct {
 		text   string
 		p      Profile
@@ -46,10 +55,19 @@ func TestLineIsReadWithItsFile(t *testing.T) {
 		"dos.ts":          {strings.ReplaceAll(far("// one")+"const password: string = \""+v(10)+"\";\nlet a = 1;\n", "\n", "\r\n"), ProfileDefault, 1},
 		".env":            {far("MODE=fast") + "AUTH_ADMIN=" + testkit.Word(9411) + "\nPORT=25\n", ProfileSecretHeavy, 1},
 		"none.go":         {"package a\n\n" + far("var password = os.Getenv(\"PASSWORD\")") + "// It's the password: ask Bob.\n", ProfileDefault, 0},
+		"key.ipynb":       {notebook(t, far("a = 1")+each("k%d = '%s'"), far("done")), ProfileDefault, lines - 2},
+		"printed.ipynb":   {notebook(t, far("a = 1"), far("done")+key+"\n"+far("done")), ProfileDefault, lines - 2},
+		"next.ipynb":      {notebook(t, far("a = 1")+"password = \\\n  '"+v(12)+"'\nb = 2\n", "2"), ProfileDefault, 1},
+		"next.py":         {far("a = 1") + "password = \\\n  '" + v(13) + "'\nb = 2\n", ProfileDefault, 1},
+		"boot.log":        {far("12:00:01 app: started") + each("12:00:%d app: %s") + far("12:01:02 app: up"), ProfileDefault, lines},
+		"tail.log":        {each("12:00:%d app: %s")[len("12:00:10 app: -----BEGIN RSA PRIVATE KEY-----\n"):] + far("12:01:02 app: up"), ProfileDefault, lines - 1},
+		"list.yaml":       {far("# more") + "lines:\n" + each("  - \"%[2]s\"") + "mode: fast\n", ProfileDefault, lines},
+		"keys.sh":         {far("a=1") + each("printf '%%d %%s' %d '%s' | tee -a /tmp/of-the-server >&2") + far("b=1"), ProfileDefault, lines},
+		"tail.sh":         {strings.SplitN(each("printf '%%d %%s' %d '%s' | tee -a /tmp/of-the-server >&2"), "\n", 2)[1] + far("b=1"), ProfileDefault, lines - 2},
 		"minified.min.js": {strings.Repeat("a(1);", 1000) + "b({password:\"" + v(11) + "\"});" + strings.Repeat("c(2);", 1000) + "\nd()\n", ProfileDefault, 1},
 	} {
 		if name == "old.pem" {
-			f.hidden = strings.Count(key, "\n") + 1
+			f.hidden = lines
 		}
 		t.Run(name, func(t *testing.T) {
 			o := store.Origin{Source: store.SourceFile, Ref: name}
