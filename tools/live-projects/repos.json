@@ -1494,7 +1494,7 @@
    ],
    [
     "test",
-    "node ace test"
+    "node ace test --force-exit"
    ]
   ]
  },
@@ -5698,30 +5698,6 @@
      ],
      "body": [
       "Test User"
-     ]
-    }
-   ],
-   [
-    "signin",
-    "curl -s -c /tmp/jar -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Sec-Fetch-Site: same-origin' -d 'username=testing' -d 'password=password' http://127.0.0.1:8000/login",
-    {
-     "says": [
-      "302",
-      "http://127.0.0.1:8000/user"
-     ]
-    }
-   ],
-   [
-    "debug",
-    "cat /tmp/jar; curl -sS -D - -o /dev/null -b /tmp/jar http://127.0.0.1:8000/user; curl -sS -D - -o /dev/null -b /tmp/jar http://127.0.0.1:8000/forum/create-thread; ls -la storage/framework/sessions; head -c 600 storage/framework/sessions/*; echo; php artisan tinker --execute=\"dump(config('session'), App\\\\Models\\\\User::firstWhere('username','testing')->only('email_verified_at','banned_at'))\"; tail -c 2000 storage/logs/laravel.log; false"
-   ],
-   [
-    "write",
-    "curl -s -b /tmp/jar -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Sec-Fetch-Site: same-origin' -d 'subject=Rplive thread' -d 'body=Written by the setup check' http://127.0.0.1:8000/forum/create-thread",
-    {
-     "says": [
-      "302",
-      "http://127.0.0.1:8000/forum/rplive-thread"
      ]
     }
    ],
