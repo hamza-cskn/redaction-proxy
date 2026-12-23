@@ -11,7 +11,8 @@ var whys = []struct {
 	said *regexp.Regexp
 	why  string
 }{
-	{regexp.MustCompile(`(?i)x509|certificate|\bSSL\b|\btls: `), "its certificate isn't trusted: a company proxy or a virus scanner seems to open the connection"},
+	// Not Debian's package ca-certificates, nor its files in /etc/ssl.
+	{regexp.MustCompile(`(?i)x509|certificate\b|certificate_verify|(?:^|[^/])\bSSL\b|\btls: `), "its certificate isn't trusted: a company proxy or a virus scanner seems to open the connection"},
 	{regexp.MustCompile(`(?i)toomanyrequests|too many requests|\b429\b`), "it has had too many requests from your network: wait an hour"},
 	{regexp.MustCompile(`(?i)\b40[137]\b|forbidden|unauthorized|proxy authentication`), "something on the way refuses it: a company proxy or a firewall"},
 	{regexp.MustCompile(`(?i)no such host|could ?n.t resolve|could not resolve|unable to resolve|\bENOTFOUND\b|\bEAI_AGAIN\b|DNS lookup error|DNS: |server misbehaving|temporary failure (in name resolution|resolving)|lookup \S+: `), "its name isn't found: no internet, or a filter on DNS"},
@@ -36,11 +37,18 @@ func Why(text string) string {
 // hostRE finds the host in what programs say of a failed download.
 var hostRE = regexp.MustCompile(`https?://([A-Za-z0-9.-]+)|(?i:resolve host:|resolve|connect to|lookup)\s+'?"?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)`)
 
+// commandRE is where Docker's builder repeats a step's command. What stands
+// in there went wrong in no way.
+var commandRE = regexp.MustCompile(`^#\d+ \[|^ > \[|^ *\d+ \| |: process ".*" did not complete`)
+
 // Unreached finds the last line of a program's output that says a host was
 // not reached, and returns the host, "" if the line doesn't name it, and why.
 func Unreached(output string) (host, why string) {
 	lines := strings.Split(output, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
+		if commandRE.MatchString(lines[i]) {
+			continue
+		}
 		w := Why(lines[i])
 		if w == "" {
 			continue

@@ -71,6 +71,8 @@ var partNames = []struct{ in, name string }{
 	{"get.helm.sh/", "helm"},
 	{"github.com/cli/cli/", "GitHub's gh"},
 	{"awscli.amazonaws.com/", "the AWS tools"},
+	{"uv.whl", "Python's uv"},
+	{"corepack enable", "pnpm and yarn"},
 	{"build-essential", "git, Python and the compilers"},
 	{"apt-get install", "what the downloads need"},
 	{"apk add", "the proxy's own tools"},

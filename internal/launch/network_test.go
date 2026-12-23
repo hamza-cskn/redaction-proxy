@@ -393,3 +393,135 @@ func TestDoctorBehindAProxy(t *testing.T) {
 		}
 	}
 }
+
+// The images are made behind the company's proxy too: each step that
+// downloads knows it and the company's CA. The images keep neither, so one
+// that was made elsewhere does here, and the other way round.
+func TestImagesBehindAProxy(t *testing.T) {
+	c, dir := newCompany(t), t.TempDir()
+	write(t, dir+"/company.pem", string(c.ca.CertPEM()))
+	type build struct {
+		args, env []string
+		ca        string
+	}
+	try := func(docker string, getenv func(string) string) map[string]build {
+		t.Helper()
+		s, builds := &imageStore{has: map[string]string{}, files: map[string][]string{}}, map[string]build{}
+		cfg, log := &Config{StateDir: t.TempDir(), SandboxBase: claudeBase}, &strings.Builder{}
+		d := Deps{Log: log, Machine: ubuntu, Getenv: getenv, LinuxBuild: func() ([]byte, error) { return []byte("v1"), nil }}
+		d.Run = func(ctx context.Context, in io.Reader, env []string, name string, args ...string) ([]byte, error) {
+			if args[0] == "info" {
+				return []byte(docker + "\n"), nil
+			}
+			out, err := s.run(ctx, in, env, name, args...)
+			if args[0] == "build" {
+				ca, readErr := os.ReadFile(filepath.Join(args[len(args)-1], networkCA))
+				if readErr != nil {
+					t.Error(readErr)
+				}
+				_, sum, _ := strings.Cut(args[slices.Index(args, "--label")+1], "=")
+				builds[sum] = build{args, env, string(ca)}
+			}
+			return out, err
+		}
+		nw, err := d.hostNetwork(context.Background(), cfg.StateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer nw.close()
+		_, own, err := d.proxyImage("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.images(context.Background(), d, own); err != nil || len(builds) != 3 {
+			t.Fatalf("%d images: %v", len(builds), err)
+		}
+		return builds
+	}
+	const engine, desktop = "Ubuntu 24.04.5 LTS", "Docker Desktop"
+	home := try(engine, func(string) string { return "" })
+	for sum, b := range home {
+		if slices.Contains(b.args, "--build-arg") || slices.Contains(b.args, "--network") || b.env != nil || b.ca != "" {
+			t.Errorf("%s, at home: %q, environment %q, CAs %q", sum, b.args, b.env, b.ca)
+		}
+	}
+	_, port, _ := strings.Cut(strings.TrimPrefix(c.proxy.URL, "http://"), ":")
+	for what, v := range map[string]struct {
+		docker string
+		env    func(string) string
+		want   []string
+		host   bool
+	}{
+		"on this computer":                 {engine, c.env(), []string{"HTTPS_PROXY=http://" + c.login + "@127.0.0.1:" + port}, true},
+		"on this computer, Docker Desktop": {desktop, c.env(), []string{"HTTPS_PROXY=http://" + c.login + "@host.docker.internal:" + port}, false},
+		"in the network": {engine, c.env("HTTPS_PROXY=", "https_proxy="+c.login+"@proxy.corp.example:3128", "http_proxy=http://proxy.corp.example:80", "NO_PROXY=.corp.example"),
+			[]string{"HTTPS_PROXY=http://" + c.login + "@proxy.corp.example:3128", "HTTP_PROXY=http://proxy.corp.example:80", "NO_PROXY=.corp.example"}, false},
+	} {
+		env := v.env
+		away := try(v.docker, func(k string) string {
+			if k == "SSL_CERT_FILE" {
+				return dir + "/company.pem"
+			}
+			return env(k)
+		})
+		for sum, b := range away {
+			if _, ok := home[sum]; !ok {
+				t.Errorf("%s: an image made at home is made again here (%s)", what, sum)
+			}
+			if b.ca != string(c.ca.CertPEM()) {
+				t.Errorf("%s: the build has these CAs: %q", what, b.ca)
+			}
+			if strings.Contains(strings.Join(b.args, " "), c.login) {
+				t.Errorf("%s: the proxy's password is on the command line", what)
+			}
+			if host := strings.Contains(strings.Join(b.args, " "), "--network host "); host != v.host {
+				t.Errorf("%s: the host's network: %v", what, host)
+			}
+			var want []string
+			for _, kv := range v.want {
+				name, value, _ := strings.Cut(kv, "=")
+				want = append(want, kv, strings.ToLower(name)+"="+value)
+			}
+			if !slices.Equal(b.env, want) {
+				t.Errorf("%s: the environment is %q, want %q", what, b.env, want)
+			}
+			for _, kv := range want {
+				if name, _, _ := strings.Cut(kv, "="); !strings.Contains(strings.Join(b.args, " "), "--build-arg "+name+" ") {
+					t.Errorf("%s: %s doesn't reach the steps: %q", what, name, b.args)
+				}
+			}
+		}
+	}
+}
+
+// The first step fetches a base system. Docker does that itself, with
+// settings of its own.
+func TestDockerHasItsOwnProxy(t *testing.T) {
+	c := newCompany(t)
+	said := `#2 [internal] load metadata for docker.io/library/debian:bookworm-slim
+#2 ERROR: failed to do request: Head "https://registry-1.docker.io/v2/library/debian/manifests/bookworm-slim": dial tcp 192.0.2.1:443: i/o timeout
+ERROR: failed to build: failed to solve: debian:bookworm-slim: failed to resolve source metadata for docker.io/library/debian:bookworm-slim: failed to do request: Head "https://registry-1.docker.io/v2/library/debian/manifests/bookworm-slim": dial tcp 192.0.2.1:443: i/o timeout`
+	step := `#7 [fetch  6/10] RUN curl -fsSL -o node.tar.xz "https://nodejs.org/dist/v24.22.3/node.tar.xz"
+#7 0.345 curl: (28) Failed to connect to nodejs.org port 443: Connection timed out`
+	for what, v := range map[string]struct {
+		said, os, want string
+		env            func(string) string
+	}{
+		"Linux":        {said, "linux", `"proxies": {"https-proxy": "http://127.0.0.1:`, c.env()},
+		"a Mac":        {said, "darwin", "Docker Desktop: Settings > Resources > Proxies", c.env()},
+		"no proxy":     {said, "linux", "check this computer's connection", func(string) string { return "" }},
+		"another step": {step, "linux", "check this computer's connection", c.env()},
+	} {
+		s := &imageStore{fail: map[string]string{opencodeBase: v.said}, files: map[string][]string{}}
+		d := Deps{Run: func(ctx context.Context, in io.Reader, env []string, name string, args ...string) ([]byte, error) {
+			if args[0] == "info" {
+				return []byte("Ubuntu\n"), nil
+			}
+			return s.run(ctx, in, env, name, args...)
+		}, Log: io.Discard, Machine: Machine{OS: v.os}, Getenv: v.env}
+		err := (&Config{StateDir: t.TempDir(), SandboxBase: opencodeBase}).images(context.Background(), d, nil)
+		if err == nil || !strings.Contains(err.Error(), v.want) || strings.Contains(err.Error(), c.login) {
+			t.Errorf("%s: said:\n%v\nwant: %s", what, err, v.want)
+		}
+	}
+}

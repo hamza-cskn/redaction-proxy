@@ -32,8 +32,42 @@ func TestProxyImagesAlike(t *testing.T) {
 	if !ok {
 		t.Fatal("no stage from Alpine in ../Dockerfile")
 	}
-	last = strings.NewReplacer("--from=build /out/redactproxy", "redactproxy", "deploy/proxy-entrypoint.sh", "proxy-entrypoint.sh").Replace("FROM alpine" + last)
+	last = strings.NewReplacer("--from=build /out/redactproxy", "redactproxy", "deploy/proxy-entrypoint.sh", "proxy-entrypoint.sh", "deploy/network-ca.pem", "network-ca.pem").Replace("FROM alpine" + last)
 	if got, want := strings.Join(steps(string(own)), "\n"), strings.Join(steps(last), "\n"); got != want {
 		t.Errorf("proxy.Dockerfile:\n%s\n\n../Dockerfile's last stage:\n%s", got, want)
+	}
+}
+
+// A network's CA is for the steps that download; an image that kept it would
+// trust that network wherever it is used.
+func TestImagesKeepNoCA(t *testing.T) {
+	if b, err := Files.ReadFile("network-ca.pem"); err != nil || len(b) > 0 {
+		t.Errorf("network-ca.pem holds %d bytes: %v", len(b), err)
+	}
+	for _, file := range []string{"proxy.Dockerfile", "opencode.Dockerfile", "claude.Dockerfile"} {
+		b, err := Files.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.ReplaceAll(strings.Join(steps(string(b)), "\n"), "\\\n", "")
+		stages := strings.Split("\n"+text, "\nFROM ")[1:]
+		used := false
+		for i, stage := range stages {
+			for _, step := range strings.Split(stage, "\n") {
+				if !strings.Contains(step, "network-ca.pem") {
+					continue
+				}
+				used = true
+				if !strings.HasPrefix(step, "RUN --mount=type=bind,source=network-ca.pem,") {
+					t.Errorf("%s: a layer has the network's CAs: %s", file, step)
+				}
+				if i == len(stages)-1 && strings.Contains(step, "/etc/ssl/certs/ca-certificates.crt") && !strings.Contains(step, "> /tmp/ca.pem") {
+					t.Errorf("%s: the image trusts the network's CAs: %s", file, step)
+				}
+			}
+		}
+		if !used {
+			t.Errorf("%s: no step knows the network's CAs", file)
+		}
 	}
 }

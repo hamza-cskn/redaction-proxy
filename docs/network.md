@@ -151,7 +151,8 @@ Many a company's network has a proxy in front of the internet, and some
 open every encrypted connection there and sign it again with a CA of their
 own. The launcher finds both in its environment and passes them on to the
 proxy's container (`internal/launch/network.go`). Nothing has to be set for
-it, and the sandbox isn't told.
+it. The sandbox gets neither; only when the network's proxy refuses it a host
+does the answer say that there is one.
 
 | | Where it is found | How the container gets it |
 |---|---|---|
@@ -181,6 +182,18 @@ network's proxy refuses the sandbox later is shown on the console.
 Two things are the network's to answer for. One that opens the connections
 has to verify the real servers itself. And its CA counts for every host, the
 model's included, as it does for the other programs of this computer.
+
+The images are made through the same proxy: each step that downloads knows it
+(build arguments that Docker keeps out of the image and its history) and trusts
+the network's CAs (a mount, so no image does). `HTTP_PROXY` counts there too,
+since Debian's packages come over HTTP. What the images begin with, Docker
+fetches by itself, with the proxy of its own settings. A network that allows
+hosts one by one has to allow these: Docker Hub (`registry-1.docker.io`,
+`auth.docker.io` and where they send the download), `deb.debian.org`,
+`dl-cdn.alpinelinux.org`, `registry.npmjs.org`, `nodejs.org`, `dl.k8s.io`,
+`get.helm.sh`, `github.com` and where it sends the download,
+`files.pythonhosted.org`, `awscli.amazonaws.com`; for Claude Code in an editor
+also `tuf-repo-cdn.sigstore.dev`.
 
 ## Known limits
 

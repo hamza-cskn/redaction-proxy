@@ -2,6 +2,7 @@ package launch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -129,6 +130,69 @@ func (nw *hostNetwork) tell(w io.Writer) {
 	for _, t := range nw.wrong {
 		fmt.Fprintf(w, "warning: %v\n", t)
 	}
+}
+
+// buildNetwork leads the steps of an image's build out of this network:
+// flags for docker build that name variables, and those, with the proxy.
+// Others on this computer can read a command line, and a password may be in
+// there.
+func (d Deps) buildNetwork(ctx context.Context) (flags, env []string) {
+	https := netproxy.FromEnv(d.Getenv)
+	local := false
+	for _, v := range []struct{ name, value string }{
+		{"HTTPS_PROXY", https.URL},
+		{"HTTP_PROXY", cmp.Or(d.Getenv("HTTP_PROXY"), d.Getenv("http_proxy"))}, // Debian's packages come in clear
+		{"NO_PROXY", https.NoProxy},
+	} {
+		if v.value == "" || https.URL == "" {
+			continue
+		}
+		if v.name != "NO_PROXY" {
+			var here bool
+			v.value, here = netproxy.InContainer(v.value, "")
+			local = local || here
+		}
+		for _, name := range []string{v.name, strings.ToLower(v.name)} {
+			flags = append(flags, "--build-arg", name)
+			env = append(env, name+"="+v.value)
+		}
+	}
+	if !local {
+		return flags, env
+	}
+	// A step has its own loopback. Docker in this Linux can lend it the
+	// computer's; from a virtual machine, the computer has a name.
+	if d.machine().OS == "linux" {
+		if out, err := d.Run(ctx, nil, nil, "docker", "info", "--format", "{{.OperatingSystem}}"); err == nil && !strings.Contains(string(out), "Docker Desktop") {
+			return append(flags, "--network", "host"), env
+		}
+	}
+	for i, kv := range env {
+		if name, value, _ := strings.Cut(kv, "="); !strings.EqualFold(name, "NO_PROXY") {
+			value, _ = netproxy.InContainer(value, "host.docker.internal")
+			env[i] = name + "=" + value
+		}
+	}
+	return flags, env
+}
+
+// dockersProxy is how Docker itself learns of the network's proxy, "" without
+// one: it fetches the images that others begin with, and knows nothing of
+// this terminal's environment.
+func (d Deps) dockersProxy() string {
+	s := netproxy.FromEnv(d.Getenv)
+	if s.URL == "" {
+		return ""
+	}
+	if m := d.machine(); m.OS != "linux" || m.WSL != "" {
+		return "Docker fetches this one itself, and has to know your network's proxy. In Docker Desktop: Settings > Resources > Proxies"
+	}
+	// Without the password: this may end up in a report.
+	p, err := netproxy.New(s, nil, nil)
+	if err != nil {
+		return ""
+	}
+	return `Docker fetches this one itself, and has to know your network's proxy. Put this into /etc/docker/daemon.json: {"proxies": {"https-proxy": "http://` + p.Addr() + `"}}, then: sudo systemctl restart docker`
 }
 
 func (nw *hostNetwork) close() {

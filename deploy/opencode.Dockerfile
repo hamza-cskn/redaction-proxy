@@ -9,7 +9,11 @@
 # "redactproxy launch -sandbox-dockerfile".
 FROM debian:bookworm-slim AS fetch
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl xz-utils unzip \
+# This stage trusts the CAs of the network it is built in (network-ca.pem,
+# empty in most); nothing of that is in the image.
+RUN --mount=type=bind,source=network-ca.pem,target=/tmp/network-ca.pem \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl xz-utils unzip \
+    && cat /tmp/network-ca.pem >> /etc/ssl/certs/ca-certificates.crt \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /fetch
 RUN set -e; \

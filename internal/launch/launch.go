@@ -118,9 +118,9 @@ type Deps struct {
 	// Machine is the computer, for what to type on it; the zero one: look
 	// (ThisMachine).
 	Machine Machine
-	// Lines runs a command whose output is shown as it comes (ExecLines);
-	// nil: Run, all of it at the end.
-	Lines func(ctx context.Context, got func(line string), name string, args ...string) error
+	// Lines runs a command whose output is shown as it comes (ExecLines), with
+	// extra environment variables; nil: Run, all of it at the end.
+	Lines func(ctx context.Context, got func(line string), env []string, name string, args ...string) error
 	// PortFree tells whether a port of this computer is free (PortFree);
 	// nil: not looked at.
 	PortFree func(port int) bool

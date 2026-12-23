@@ -14,7 +14,10 @@ COPY deploy ./deploy
 RUN CGO_ENABLED=0 go build -trimpath -o /out/redactproxy ./cmd/redactproxy
 
 FROM alpine:3.22
-RUN apk add --no-cache iptables ip6tables setpriv git \
+RUN --mount=type=bind,source=deploy/network-ca.pem,target=/tmp/network-ca.pem \
+    cat /etc/ssl/certs/ca-certificates.crt /tmp/network-ca.pem > /tmp/ca.pem \
+    && SSL_CERT_FILE=/tmp/ca.pem apk add --no-cache iptables ip6tables setpriv git \
+    && rm /tmp/ca.pem \
     # The ssh-agent socket volume starts as a copy of this directory: the
     # proxy creates the socket in it as the launcher's user.
     && mkdir -m 1777 /run/redactproxy-ssh

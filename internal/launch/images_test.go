@@ -169,7 +169,7 @@ func (s *imageStore) run(_ context.Context, _ io.Reader, _ []string, _ string, a
 func images(t *testing.T, s *imageStore, base, program string) (string, error) {
 	t.Helper()
 	var log strings.Builder
-	d := Deps{Run: s.run, Log: &log, Machine: ubuntu, LinuxBuild: func() ([]byte, error) {
+	d := Deps{Run: s.run, Log: &log, Machine: ubuntu, Getenv: func(string) string { return "" }, LinuxBuild: func() ([]byte, error) {
 		if program == "" {
 			return nil, linuxbuild.ErrNone
 		}
@@ -202,13 +202,13 @@ func TestImagesMade(t *testing.T) {
 		}
 	}
 	step("the first start", opencodeBase, "v1", []string{v1, opencodeBase}, nil)
-	if got := s.files[v1]; !slices.Equal(got, []string{"proxy-entrypoint.sh", "proxy.Dockerfile", "redactproxy"}) {
+	if got := s.files[v1]; !slices.Equal(got, []string{"network-ca.pem", "proxy-entrypoint.sh", "proxy.Dockerfile", "redactproxy"}) {
 		t.Errorf("the proxy's image was made of %q", got)
 	}
 	step("the second", opencodeBase, "v1", nil, nil)
 	step("another version", opencodeBase, "v2", []string{v2}, []string{v1})
 	step("Claude Code", claudeBase, "v2", []string{claudeBase}, nil)
-	if got := s.files[claudeBase]; !slices.Equal(got, []string{"claude/package-lock.json", "claude/package.json", "claude.Dockerfile"}) {
+	if got := s.files[claudeBase]; !slices.Equal(got, []string{"claude/package-lock.json", "claude/package.json", "claude.Dockerfile", "network-ca.pem"}) {
 		t.Errorf("Claude Code's image was made of %q", got)
 	}
 	s.has[opencodeBase] = "0123456789ab"
@@ -265,7 +265,7 @@ ERROR: failed to build: failed to solve: process "/bin/sh -c apt-get update" did
 		t.Run(name, func(t *testing.T) {
 			state := t.TempDir()
 			s := &imageStore{fail: map[string]string{opencodeBase: c.said}, files: map[string][]string{}}
-			err := (&Config{StateDir: state, SandboxBase: opencodeBase}).images(context.Background(), Deps{Run: s.run, Log: io.Discard, Machine: ubuntu}, nil)
+			err := (&Config{StateDir: state, SandboxBase: opencodeBase}).images(context.Background(), Deps{Run: s.run, Log: io.Discard, Machine: ubuntu, Getenv: func(string) string { return "" }}, nil)
 			if err == nil || !strings.HasPrefix(err.Error(), c.want) || !strings.HasSuffix(err.Error(), "\n  everything it said: "+filepath.Join(state, logFile)) || strings.Contains(err.Error(), "#") {
 				t.Fatalf("said:\n%v\nwant:\n%s", err, c.want)
 			}
@@ -280,13 +280,13 @@ ERROR: failed to build: failed to solve: process "/bin/sh -c apt-get update" did
 // the launch is stopped.
 func TestExecLines(t *testing.T) {
 	var got []string
-	err := ExecLines(context.Background(), func(s string) { got = append(got, s) }, "sh", "-c", "echo one; echo two >&2; printf three; exit 3")
+	err := ExecLines(context.Background(), func(s string) { got = append(got, s) }, []string{"LAST=three"}, "sh", "-c", "echo one; echo two >&2; printf $LAST; exit 3")
 	if err == nil || err.Error() != "exit status 3" || !slices.Equal(got, []string{"one", "two", "three"}) {
 		t.Errorf("%q, %v", got, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	begun := time.Now()
-	err = ExecLines(ctx, func(string) { cancel() }, "sh", "-c", "echo up; exec sleep 20")
+	err = ExecLines(ctx, func(string) { cancel() }, nil, "sh", "-c", "echo up; exec sleep 20")
 	if err == nil || time.Since(begun) > 4*time.Second {
 		t.Errorf("after %v: %v", time.Since(begun), err)
 	}

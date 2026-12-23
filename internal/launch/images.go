@@ -87,7 +87,7 @@ func (d Deps) proxyImage(named string) (string, *madeImage, error) {
 // context is what the image is built from, and a short name for that.
 func (m *madeImage) context() (map[string][]byte, string, error) {
 	files := map[string][]byte{}
-	with := map[string]string{m.file: m.file}
+	with := map[string]string{m.file: m.file, networkCA: networkCA}
 	for to, from := range m.with {
 		with[to] = from
 	}
@@ -208,6 +208,10 @@ func (d Deps) make(ctx context.Context, stateDir string, m *madeImage) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
+	// What the image is made of doesn't tell of the network it is made in.
+	if b, err := os.ReadFile(filepath.Join(stateDir, networkCA)); err == nil {
+		files[networkCA] = b
+	}
 	for name, b := range files {
 		p := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -234,11 +238,13 @@ func (d Deps) make(ctx context.Context, stateDir string, m *madeImage) error {
 			}
 		}
 	}()
+	flags, env := d.buildNetwork(ctx)
+	args := append([]string{"build", "--progress=plain", "--label", filesLabel + "=" + sum, "-t", m.tag, "-f", filepath.Join(dir, m.file)}, flags...)
 	var said tail
 	err = d.lines(ctx, func(line string) {
 		said.add(line)
 		p.line(line)
-	}, "docker", "build", "--progress=plain", "--label", filesLabel+"="+sum, "-t", m.tag, "-f", filepath.Join(dir, m.file), dir)
+	}, env, "docker", append(args, dir)...)
 	if err == nil {
 		return nil
 	}
@@ -250,7 +256,9 @@ func (d Deps) make(ctx context.Context, stateDir string, m *madeImage) error {
 			Fix: "try another network, without a login page or a filter in between; if it stays so: redactproxy has a bug, or the file was changed where it comes from"}
 	}
 	if t == nil {
-		t = notReached(what, out)
+		if t = notReached(what, out); t != nil && baseRE.MatchString(out) {
+			t.Fix = cmp.Or(d.dockersProxy(), t.Fix)
+		}
 	}
 	if t == nil {
 		t = &Trouble{Cause: "making the image failed at: " + what, Fix: "start it again: it goes on where it stopped"}
@@ -261,6 +269,10 @@ func (d Deps) make(ctx context.Context, stateDir string, m *madeImage) error {
 
 // mismatchRE is what a step says whose download has another checksum.
 var mismatchRE = regexp.MustCompile(`integrity mismatch|did NOT match|EINTEGRITY`)
+
+// baseRE is what a build says when Docker can't fetch the image it begins
+// with, before the first step.
+var baseRE = regexp.MustCompile(`failed to resolve source metadata`)
 
 // tail keeps the end of a long output.
 type tail struct {
@@ -278,11 +290,11 @@ func (t *tail) add(line string) {
 func (t *tail) String() string { return strings.Join(t.lines, "\n") }
 
 // lines runs a command and hands over its output line by line as it comes.
-func (d Deps) lines(ctx context.Context, got func(string), name string, args ...string) error {
+func (d Deps) lines(ctx context.Context, got func(string), env []string, name string, args ...string) error {
 	if d.Lines != nil {
-		return d.Lines(ctx, got, name, args...)
+		return d.Lines(ctx, got, env, name, args...)
 	}
-	out, err := d.Run(ctx, nil, nil, name, args...)
+	out, err := d.Run(ctx, nil, env, name, args...)
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
 		got(line)
 	}
@@ -290,8 +302,9 @@ func (d Deps) lines(ctx context.Context, got func(string), name string, args ...
 }
 
 // ExecLines is the real Deps.Lines.
-func ExecLines(ctx context.Context, got func(string), name string, args ...string) error {
+func ExecLines(ctx context.Context, got func(string), env []string, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), env...)
 	// Asked to stop first: Docker's own builder ends the build then.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 5 * time.Second

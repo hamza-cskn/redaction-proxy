@@ -44,6 +44,23 @@ func FromEnv(getenv func(string) string) Settings {
 		NoProxy: cmp.Or(getenv("NO_PROXY"), getenv("no_proxy"))}
 }
 
+// InContainer is a proxy's URL as programs in a container need it. here says
+// that the proxy listens on this computer only: they reach it by the name
+// that the computer has for them, host ("": the URL stays as it is).
+func InContainer(raw, host string) (s string, here bool) {
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !loopback(u.Hostname()) {
+		return raw, false
+	}
+	if host != "" {
+		u.Host = strings.TrimSuffix(net.JoinHostPort(host, u.Port()), ":")
+	}
+	return u.String(), true
+}
+
 // Dialer connects to an address (net.Dialer.DialContext).
 type Dialer func(ctx context.Context, network, addr string) (net.Conn, error)
 
