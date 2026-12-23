@@ -163,6 +163,8 @@ type Store struct {
 	denied    []Approval // what the user said no to, for as long as the store is open
 	// When a sandbox could write into the workspace (see era.go).
 	ran, gone, began time.Time
+	watched          bool              // since the first sandbox: the hosts that one names are kept (hosts.go)
+	named            map[string]bool   // those
 	standins         []Standin         // stand-ins for client certificates in mounted files
 	aliases          map[string]string // marker ID → alias (standin.go)
 	byAlias          map[string]string // alias → marker ID
@@ -267,7 +269,13 @@ func (s *Store) load() error {
 		s.byID[e.ID], e.earlier = e, true
 		e.Stale = e.Stale && !e.Kept // it ended before its projection was done (Recall)
 	}
-	s.rules, s.ran, s.gone = c.Rules, c.Ran, c.Gone
+	s.rules, s.ran, s.gone, s.watched = c.Rules, c.Ran, c.Gone, c.Watched
+	for _, h := range c.Named {
+		if s.named == nil {
+			s.named = map[string]bool{}
+		}
+		s.named[h] = true
+	}
 	for _, e := range c.Entries {
 		if c.Ran.IsZero() && e.Settled { // an earlier version's: when, it doesn't say
 			e.Foreign = e.Source == SourceFile
@@ -343,6 +351,8 @@ type contents struct {
 	Queued   int                  `json:"queued,omitempty"`
 	Ran      time.Time            `json:"ran,omitzero"` // see era.go
 	Gone     time.Time            `json:"gone,omitzero"`
+	Watched  bool                 `json:"watched,omitempty"` // see hosts.go
+	Named    []string             `json:"named_hosts,omitempty"`
 	// Moved are the values that were put where no rule finds them, by marker ID.
 	Moved map[string]movedValue `json:"moved,omitempty"`
 }
@@ -483,7 +493,7 @@ func NonSecret(value string) bool {
 
 // Binding says a value may go to Host in Position: it came with its
 // destination attached (a URL's credentials, a kubeconfig's token, a .netrc
-// entry; brief §6).
+// entry; brief §6), or beside it (Login).
 type Binding struct {
 	Host     string `json:"host"`
 	Position string `json:"position"`
@@ -520,12 +530,12 @@ func (s *Store) Bound(id, host, position string) bool {
 }
 
 // BoundHost reports whether the value with marker ID id is bound to host
-// at any position.
+// at any position of a request: for a login to a database alone (Login) it isn't.
 func (s *Store) BoundHost(id, host string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, x := range s.bindings[id] {
-		if x.Host == host {
+		if x.Host == host && x.Position != Login {
 			return true
 		}
 	}
@@ -855,7 +865,7 @@ func (s *Store) Settle() {
 	defer s.mu.Unlock()
 	s.settled, s.began = true, time.Now().UTC()
 	if s.ran.IsZero() {
-		s.ran, s.dirty = s.began, true
+		s.ran, s.watched, s.dirty = s.began, true, true
 	}
 	for _, e := range s.byID {
 		if !e.Settled || e.Again {
@@ -975,7 +985,7 @@ func (s *Store) Flush() error {
 	}
 	sort.Strings(exempt)
 	plain, err := json.Marshal(contents{Rules: s.rules, Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
-		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent, Queued: s.queued, Ran: s.ran, Gone: s.gone, Moved: s.movedValues()})
+		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent, Queued: s.queued, Ran: s.ran, Gone: s.gone, Watched: s.watched, Named: s.namedHosts(), Moved: s.movedValues()})
 	if err != nil {
 		return err
 	}

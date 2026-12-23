@@ -154,6 +154,47 @@ func TestResetKeepsWhatWasMoved(t *testing.T) {
 	}
 }
 
+// The address of a server that a sandbox wrote isn't the user's after a reset either: the
+// next launch would let a password go there that stands beside it.
+func TestResetKeepsWhatASandboxNamed(t *testing.T) {
+	none, keys := func(string) string { return "" }, &memKeys{}
+	key, err := storeKey(none, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(context.Context, io.Reader, []string, string, ...string) ([]byte, error) { return nil, nil }
+	for _, forget := range []bool{false, true} {
+		state := filepath.Join(t.TempDir(), "state")
+		file := filepath.Join(state, storeFile)
+		write(t, filepath.Join(state, "container-id"), "rp-abc123\n")
+		hasMoved(t, file, key, false)
+		st, err := store.Open(file, key, "rp-abc123")
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Settle()
+		st.SandboxNamed([]string{"db.other.internal"})
+		if err := st.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := Reset(context.Background(), t.TempDir(), state, forget, Deps{Run: run, Log: io.Discard, Getenv: none, Keys: keys}); n != 0 || err != nil {
+			t.Fatalf("%d values stay, %v", n, err)
+		}
+		if exists(state) == forget {
+			t.Fatalf("forget %v: the state is there: %v", forget, exists(state))
+		}
+		if forget {
+			continue
+		}
+		if st, err = store.Open(file, key, "rp-def456"); err != nil {
+			t.Fatal(err)
+		}
+		if es := st.Entries(); len(es) != 0 || st.UsersHost("db.other.internal") || !st.UsersHost("db.dev.internal") {
+			t.Errorf("the new store has %v; the sandbox's address is the user's: %v", es, st.UsersHost("db.other.internal"))
+		}
+	}
+}
+
 // Reset removes the sandbox image the launcher built, named after the
 // state's container ID, before the state goes; an image already gone is
 // no error.

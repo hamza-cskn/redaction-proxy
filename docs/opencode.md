@@ -225,6 +225,10 @@ too. **Where the store can't be opened, they are lost with it, and the next sand
 reads them.** `reset` says so before it asks. Then look at what the agent changed
 (`git diff`) and declare such a value (`-declared-file`).
 
+So does what the store knows of servers: an address that the sandbox wrote doesn't
+count as yours after a reset either (see "Password and host side by side"), unless
+you say `-forget`.
+
 ### With a Claude subscription (Pro, Max)
 
 OpenCode's **Claude Agent** provider runs Claude Code, which uses the
@@ -572,14 +576,40 @@ The server goes in `allow` with its port, and in `uninspected`:
   `"uninspected": ["host.docker.internal"]`). On a Linux Docker host that
   name doesn't exist and the host's bridge address is never dialed: the
   database needs an address of its own.
-- **Where the password goes:** only to the host its file names next to
-  it, in a URL (`postgres://app:…@db.dev.example.com/app`) or a connection
-  string (`Host=db.dev.example.com;Username=app;Password=…`, `Server=` too).
-  Toward any other host, or when host and password stand on lines of
-  their own (`DB_HOST`, `DB_PASSWORD`), the login waits for your approval
-  on the console; the client is told so, and connects again afterwards.
-  So does a password you move to another host later (see "Markers" under
-  Gateway). The sandbox's own password (`postgres`) goes as it is.
+- **Where the password goes:** only to the host its file names with it: in
+  a URL (`postgres://app:…@db.dev.example.com/app`), in a connection string
+  (`Host=db.dev.example.com;Username=app;Password=…`, `Server=` too), or on
+  a line of its own beside it (`DB_HOST` and `DB_PASSWORD`, see "Password
+  and host side by side" below). Toward any other host the login waits for
+  your approval on the console; the client is told so, and connects again
+  afterwards. So does a password you move to another host later (see
+  "Markers" under Gateway). The sandbox's own password (`postgres`) goes as
+  it is.
+- **Password and host side by side** in a file of yours are enough for a
+  login to a database (Postgres, MySQL, Redis), and for nothing else: a
+  request over HTTP to that host still asks.
+  - *What counts:* names that differ only in the word for the password and
+    the one for the host (`DB_HOST` and `DB_PASSWORD`, `DBHOST` and `DBPASS`,
+    `REDIS_HOST` and `REDIS_PWD`); `host` and `password` in one object or
+    section (JavaScript and other code, JSON, YAML, TOML, INI), each
+    environment's for itself; a database's URL without a password beside the
+    password of the same name (`POSTGRES_URL=jdbc:postgresql://db:5432/app`
+    and `POSTGRES_PASS`, `spring.datasource.url` and
+    `spring.datasource.password`).
+  - *What still asks:* anything that can mean something else. Two hosts for
+    one name, or a name twice with another value; a host that is a variable,
+    a template, a list or a call; a password whose host stands in the object
+    around it, or in another file (PgBouncer's `userlist.txt` and
+    `pgbouncer.ini`); names of another service (`SMTP_`, `MAIL_`, `LDAP_`,
+    `FTP_`).
+  - *An address that the sandbox wrote doesn't count,* wherever it wrote it
+    and however much later you put a password beside it: the proxy keeps
+    those addresses. Neither does one that git brought for the sandbox.
+  - *A project that you have used with a version before this one* goes on
+    asking: its passwords have been in the sandbox, and nobody knows which
+    addresses the sandbox wrote.
+  - *The price:* if the address in your file is wrong, the password goes
+    there unasked.
 - **TLS toward the sandbox** is the proxy's, with its CA, as for HTTPS:
   `sslmode=verify-full` works with `sslrootcert=system`, not with a CA
   file of the server's. A client that connects in clear is taken too.
@@ -609,11 +639,11 @@ unchanged. The server goes in `allow` with its port, and in `uninspected`:
   Postgres. Give the sandbox an ACL user that may do no more than the
   work needs, without `CONFIG` and `ACL`.
 - **Where the password goes:** only to the host its URL names
-  (`redis://:…@cache.dev.example.com`, `redis://user:…@…`, `rediss://`).
-  Toward any other host, or when host and password stand apart
-  (`REDIS_HOST`, `REDIS_PASSWORD`), the login waits for your approval on
-  the console; the client is told so in a Redis error, and connects again
-  afterwards. The sandbox's own password goes as it is.
+  (`redis://:…@cache.dev.example.com`, `redis://user:…@…`, `rediss://`), or
+  to the one beside it (`REDIS_HOST` and `REDIS_PASSWORD`, see "Password and
+  host side by side" under Postgres). Toward any other host the login waits
+  for your approval on the console; the client is told so in a Redis error,
+  and connects again afterwards. The sandbox's own password goes as it is.
 - **Without TLS the password goes in clear text.** This differs from
   Postgres: Redis has no login that keeps the password from the wire, and
   internal Redis servers mostly have no TLS. With `redis://` the real
@@ -665,9 +695,9 @@ server goes in `allow` with its port, and in `uninspected`:
   it, in a URL (`mysql://app:…@db.dev.example.com/app`, `mysql+pymysql://`,
   `mariadb://`), the data source name of Go's driver
   (`app:…@tcp(db.dev.example.com:3306)/app`) or a connection string
-  (`Server=db.dev.example.com;Uid=app;Pwd=…`, `Password=` too). Toward any
-  other host, or when host and password stand on lines of their own
-  (`DB_HOST`, `DB_PASSWORD`), the login waits for your approval on the
+  (`Server=db.dev.example.com;Uid=app;Pwd=…`, `Password=` too), or beside it
+  (`DB_HOST` and `DB_PASSWORD`, see "Password and host side by side" under
+  Postgres). Toward any other host the login waits for your approval on the
   console; the client is told so in a MySQL error, and connects again
   afterwards. The server is sent nothing of that login. A password of the
   sandbox's own goes as the client sent it, and the proxy takes no part
@@ -957,7 +987,9 @@ completes the subcommands, their flags and the proxy's own flags.
 - **Gateway** (`internal/gateway`, `internal/egress`, `internal/sinkhole`).
   - **Markers:** a marker resolves only where its value is bound. A
     credential that came with its destination (URL userinfo, kubeconfig,
-    `.netrc`, `.npmrc`, docker config) is bound to it; anything else waits
+    `.netrc`, `.npmrc`, docker config) is bound to it; a database's password
+    that stands beside its server's address is bound to it for a login alone
+    (see "Password and host side by side" under Postgres); anything else waits
     for your approval on the console. In the workspace, which the sandbox
     can write, only a value the sandbox was never given is bound: at the
     first launch, or when you add a new one. A known value next to another
@@ -1217,7 +1249,8 @@ tree, the project under another path and a colleague's computer begin with an em
 store. There a value that the sandbox moved is in clear if no rule finds it in some
 other place, and a plain word also if one does. So are, after a reset, a password
 that the agent moved before the version that remembers it, and a copy of your own
-that was hidden only because of a line that the agent took out. A value that has to
+that was hidden only because of a line that the agent took out. An empty store
+also takes every address of a server for yours. A value that has to
 stay hidden everywhere belongs where the rules find it (`.env`) or into your
 declared ones.
 

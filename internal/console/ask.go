@@ -163,9 +163,14 @@ func belongs(st Facts, file File, e store.Entry, a store.Approval) string {
 		return model
 	}
 	var homes []string
+	login := false // it goes there as a login to a database (store.Login), which this isn't
 	for _, b := range st.Bindings(e.ID) {
 		if strings.HasPrefix(b.Host, vendor.BindHost("")) {
 			return model
+		}
+		if b.Position == store.Login && b.Host == a.Host {
+			login = true
+			continue
 		}
 		if b.Position != egress.PosSign.String() || b.Position == a.Position {
 			homes = append(homes, b.Host)
@@ -182,6 +187,8 @@ func belongs(st Facts, file File, e store.Entry, a store.Approval) string {
 		s = "That is a host at Amazon: one of its own, or one of any customer's."
 	case slices.Contains(homes, a.Host), e.Source == store.SourceResponse && e.Ref == a.Host:
 		s = "It is known to belong" + there
+	case login:
+		s = "It is known to belong there, but only for a login to a database, which this isn't."
 	case theirs:
 		s = "It looks like " + what + ": those belong" + there
 	case what != "" && !signs(a):

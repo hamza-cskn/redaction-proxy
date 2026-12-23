@@ -773,7 +773,7 @@ func TestKubeconfigUserOfManyPasswords(t *testing.T) {
 		kc.WriteString("- context: {cluster: a, user: ua}\n")
 	}
 	bs := inferBindings("config", kc.String())
-	if len(bs) == 0 || len(bs) > 16*1000 || bs[0] != (binding{"p0", "a.k8s.example"}) {
+	if len(bs) == 0 || len(bs) > 16*1000 || bs[0] != (binding{value: "p0", host: "a.k8s.example"}) {
 		t.Errorf("%d bindings, %+v", len(bs), bs[:min(1, len(bs))])
 	}
 }

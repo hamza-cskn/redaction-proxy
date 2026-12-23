@@ -837,6 +837,11 @@ func (p *Projector) projectFile(real string, fi fs.FileInfo, info fileInfo) (err
 		}
 		r0, e.enc = []byte(text), enc
 		if p.byGit != nil {
+			was := ""
+			if old := p.byReal[real]; old != nil {
+				was = string(old.r0)
+			}
+			p.hostsBySandbox(was, text) // kept with what brought finds
 			if err := p.brought(real, text, enc); err != nil {
 				return err
 			}
@@ -1199,7 +1204,7 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 				return err
 			}
 		}
-		if len(m.vals) > 0 {
+		if p.hostsBySandbox(string(e.r0), m.real) || len(m.vals) > 0 {
 			if err := p.cfg.Store.Flush(); err != nil {
 				return err
 			}
@@ -1500,11 +1505,20 @@ func (p *Projector) conflict(e *entry, p1 []byte, why string) error {
 // setAside keeps p1, the sandbox's version of e, in the state directory, and
 // tells the user why. If that fails nothing may be done to the sandbox's file.
 func (p *Projector) setAside(e *entry, p1 []byte, why string) error {
-	if _, err := p.keep("conflicts", path.Join(p.cfg.Name, e.proj), p1); err != nil {
+	if err := p.keepAside(e.proj, string(e.p0), p1); err != nil {
 		return staysUndone(notKept, err)
 	}
 	p.notice(why, e.real)
 	return nil
+}
+
+// keepAside keeps b, the sandbox's version of the file f, of which it had was, for the
+// user. An address that they take from there is the sandbox's word still.
+func (p *Projector) keepAside(f, was string, b []byte) error {
+	text, _, _ := readText(b)
+	p.hostsBySandbox(was, text)
+	_, err := p.keep("conflicts", path.Join(p.cfg.Name, f), b)
+	return err
 }
 
 // keep writes b to dir in the state directory, as what the file f was just

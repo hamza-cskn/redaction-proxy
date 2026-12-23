@@ -274,8 +274,8 @@ func (s *Store) Carried() int {
 }
 
 // Carry takes over from another store with the same key what nothing else knows:
-// the values that the sandbox put where no rule finds them, and those places. It
-// returns how many values these are.
+// the values that the sandbox put where no rule finds them, and those places, and
+// the hosts that it named (hosts.go). It returns how many values these are.
 func (s *Store) Carry(from *Store) int {
 	from.mu.RLock()
 	defer from.mu.RUnlock()
@@ -306,6 +306,7 @@ func (s *Store) Carry(from *Store) int {
 	}
 	s.rules = from.rules                // others will ask about them (SetRules)
 	s.ran, s.gone = from.ran, from.gone // what a sandbox wrote is no word of the user's
+	s.watched, s.named = from.watched, maps.Clone(from.named)
 	s.version++
 	s.base, s.learned, s.dirty = s.version, nil, true
 	s.matchers++

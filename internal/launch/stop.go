@@ -100,8 +100,9 @@ func openKept(dir string, d Deps) (*store.Store, []byte, error) {
 // Reset removes a sandbox's containers, volumes, image and state directory:
 // what was kept in marker form under a store key that is gone. The values that
 // the agent put where no rule finds them stay, in a new store: only the old one
-// knew them there, and the next sandbox would read them. Reset returns how many
-// these are, none if they go too (forget) or the store can't be opened.
+// knew them there, and the next sandbox would read them. So do the servers that a
+// sandbox named, which the next launch would take for the user's. Reset returns how
+// many values these are, none if they go too (forget) or the store can't be opened.
 func Reset(ctx context.Context, workspace, stateDir string, forget bool, d Deps) (int, error) {
 	k, err := WhatIsKept(workspace, stateDir, d)
 	if err != nil {
@@ -121,7 +122,7 @@ func Reset(ctx context.Context, workspace, stateDir string, forget bool, d Deps)
 		}
 	}
 	// Opened only now that the sandbox is down: it has all that the agent did.
-	if old, key, err := openKept(k.StateDir, d); err == nil && old != nil && old.Carried() > 0 && !forget {
+	if old, key, err := openKept(k.StateDir, d); err == nil && old != nil && (old.Carried() > 0 || old.HostsInDoubt()) && !forget {
 		return leaveMoved(k.StateDir, old, key)
 	}
 	return 0, os.RemoveAll(k.StateDir)

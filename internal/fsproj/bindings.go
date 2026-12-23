@@ -54,7 +54,13 @@ var (
 
 const connValue = `"(?:[^"\n]|"")*"|'(?:[^'\n]|'')*'|\\"(?:[^"\\\n]|\\"\\")*\\"|[^;"'\\\s]*`
 
-type binding struct{ value, host string }
+type binding struct {
+	value, host string
+	// login: they stand beside each other and in no string of both. That is
+	// enough for a login to a database (store.Login), the user's decision, and
+	// for nothing else.
+	login bool
+}
 
 // inferBindings finds credentials with their destinations in a real file.
 func inferBindings(real, text string) []binding {
@@ -70,26 +76,32 @@ func inferBindings(real, text string) []binding {
 			host = a[1]
 		}
 		if v, err := url.PathUnescape(text[m[2]:m[3]]); err == nil {
-			out = append(out, binding{v, hostname(host)})
+			out = append(out, binding{value: v, host: hostname(host)})
 		}
 	}
 	for _, sp := range detect.DSNPasswords(text) {
 		if a := driverAddrRE.FindStringSubmatch(text[sp[1]:]); a != nil {
-			out = append(out, binding{text[sp[0]:sp[1]], hostname(a[1])})
+			out = append(out, binding{value: text[sp[0]:sp[1]], host: hostname(a[1])})
 		}
 	}
-	if low := strings.ToLower(text); strings.Contains(low, "password=") || strings.Contains(low, "pwd=") {
+	low := strings.ToLower(text)
+	if strings.Contains(low, "password=") || strings.Contains(low, "pwd=") {
 		out = append(out, connBindings(text)...)
+	}
+	if strings.Contains(low, "pass") || strings.Contains(low, "pwd") {
+		for _, l := range detect.Logins(real, text) {
+			out = append(out, binding{value: l.Password, host: l.Host, login: true})
+		}
 	}
 	base := path.Base(real)
 	if base == ".netrc" || base == "_netrc" {
 		for _, m := range netrcRE.FindAllStringSubmatch(text, -1) {
-			out = append(out, binding{m[2], strings.ToLower(m[1])})
+			out = append(out, binding{value: m[2], host: strings.ToLower(m[1])})
 		}
 	}
 	if base == ".npmrc" {
 		for _, m := range npmrcRE.FindAllStringSubmatch(text, -1) {
-			out = append(out, binding{strings.Trim(m[2], `"'`), strings.ToLower(m[1])})
+			out = append(out, binding{value: strings.Trim(m[2], `"'`), host: strings.ToLower(m[1])})
 		}
 	}
 	if strings.Contains(text, "clusters:") && strings.Contains(text, "server:") {
@@ -101,7 +113,7 @@ func inferBindings(real, text string) []binding {
 			if u, err := url.Parse(h); err == nil && u.Host != "" {
 				h = u.Host
 			}
-			out = append(out, binding{m[2], strings.ToLower(h)})
+			out = append(out, binding{value: m[2], host: strings.ToLower(h)})
 		}
 	}
 	return out
@@ -116,7 +128,7 @@ func connBindings(text string) []binding {
 	flush := func() {
 		if len(hosts) == 1 && hosts[0] != "" {
 			for _, v := range passwords {
-				out = append(out, binding{v, hosts[0]})
+				out = append(out, binding{value: v, host: hosts[0]})
 			}
 		}
 		hosts, passwords = nil, nil
@@ -202,7 +214,7 @@ func kubeBindings(text string) []binding {
 		for _, host := range servers {
 			for _, vs := range creds {
 				for _, v := range vs {
-					out = append(out, binding{v, host})
+					out = append(out, binding{value: v, host: host})
 				}
 			}
 		}
@@ -213,7 +225,7 @@ func kubeBindings(text string) []binding {
 			continue
 		}
 		for _, v := range creds[kubeField(b, "user")] {
-			out = append(out, binding{v, host})
+			out = append(out, binding{value: v, host: host})
 		}
 	}
 	return out
@@ -319,7 +331,9 @@ func kubeField(block, key string) string {
 // write, before the file is redacted: it leaves out every value the sandbox
 // may hold the marker of, alone or as a part of another. With the marker the
 // sandbox could have put the value next to any host, so that is the user's
-// to approve.
+// to approve. A value that it never had can stand beside a host that it wrote
+// before the user came with the value: on lines of their own that counts no
+// more (store.UsersHost).
 func (p *Projector) newBindings(real, text string) []binding {
 	if len(inferBindings(real, text)) == 0 {
 		return nil
@@ -335,7 +349,28 @@ func (p *Projector) newBindings(real, text string) []binding {
 		last = h.End
 	}
 	b.WriteString(text[last:])
-	return slices.DeleteFunc(inferBindings(real, b.String()), func(x binding) bool { return p.cfg.Store.Settled(x.value) })
+	return slices.DeleteFunc(inferBindings(real, b.String()), func(x binding) bool {
+		return p.cfg.Store.Settled(x.value) || x.login && !p.cfg.Store.UsersHost(x.host)
+	})
+}
+
+// hostsBySandbox tells the store which hosts stand in the text of a file, is, beside a
+// password or where one may come, and did not in the one before, was. The sandbox wrote
+// it, or git did for it. All between the first change and the last count: one that only
+// moved can stand beside another password now. It reports whether one is new, for the
+// store's file to have it before the workspace does.
+func (p *Projector) hostsBySandbox(was, is string) bool {
+	a, b := detect.LoginHosts(was), detect.LoginHosts(is)
+	for len(a) > 0 && len(b) > 0 && a[0] == b[0] {
+		a, b = a[1:], b[1:]
+	}
+	for len(a) > 0 && len(b) > 0 && a[len(a)-1] == b[len(b)-1] {
+		a, b = a[:len(a)-1], b[:len(b)-1]
+	}
+	for i, h := range b {
+		_, b[i], _ = strings.Cut(h, "=")
+	}
+	return p.cfg.Store.SandboxNamed(b)
 }
 
 // BindCredentials binds the credentials in a credential file (name is its
@@ -374,7 +409,11 @@ func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, bs 
 			continue
 		}
 		if id, ok := known(b.value); ok {
-			st.Bind(id, store.Binding{Host: b.host, Position: "auth", Ref: name})
+			at := "auth"
+			if b.login {
+				at = store.Login
+			}
+			st.Bind(id, store.Binding{Host: b.host, Position: at, Ref: name})
 		}
 	}
 	if strings.Contains(strings.ToLower(text), "aws_secret_access_key") {

@@ -1,0 +1,63 @@
+package store
+
+import "slices"
+
+// Login is the Position of a binding that is for a login to a database and for nothing
+// else: the password and the address of its server stand beside each other in a file, on
+// lines of their own. No request over HTTP has it, whatever host it is for.
+const Login = "login"
+
+// Beside a password only an address counts that the user wrote. A sandbox can write one
+// too, where the user puts the password later. So the store keeps every address that a
+// sandbox wrote at such a place, for good, and from the first sandbox on: what those of an
+// earlier version of this program wrote nobody knows, and then none counts.
+
+// maxHosts is how many of them are kept. A sandbox that writes more has no address counted
+// from then on.
+const maxHosts = 10000
+
+// SandboxNamed tells the store of hosts that a sandbox wrote into a file of the workspace,
+// or may have, where a login's address stands. It reports whether one is new.
+func (s *Store) SandboxNamed(hosts []string) (isNew bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, h := range hosts {
+		if s.named[h] || !s.watched {
+			continue
+		}
+		if s.named == nil {
+			s.named = map[string]bool{}
+		}
+		s.named[h] = true
+		if len(s.named) > maxHosts {
+			s.named, s.watched = nil, false
+		}
+		isNew, s.dirty = true, true
+	}
+	return isNew
+}
+
+// UsersHost reports whether host is the user's own word where a file of the workspace names
+// it: no sandbox has written it there.
+func (s *Store) UsersHost(host string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ran.IsZero() || s.watched && !s.named[host]
+}
+
+// HostsInDoubt reports whether a host in the workspace can be a sandbox's. Only this store
+// knows it: a reset takes it over (Carry), or the next launch would have all for the user's.
+func (s *Store) HostsInDoubt() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.named) > 0 || !s.ran.IsZero() && !s.watched
+}
+
+// namedHosts is what of it the store's file has.
+func (s *Store) namedHosts() (hosts []string) {
+	for h := range s.named {
+		hosts = append(hosts, h)
+	}
+	slices.Sort(hosts)
+	return hosts
+}

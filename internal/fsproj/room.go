@@ -51,8 +51,7 @@ func (p *Projector) room(e *entry) error {
 			return nil // it wrote nothing, or the same
 		}
 		made = append(made, f)
-		_, err = p.keep("conflicts", path.Join(p.cfg.Name, f), b)
-		return err
+		return p.keepAside(f, "", b)
 	}
 	if err := fs.WalkDir(p.proj.FS(), f, aside); err != nil {
 		return staysUndone(notKept, err)

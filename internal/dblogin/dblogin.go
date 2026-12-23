@@ -49,9 +49,10 @@ func (r Refusal) Error() string { return string(r) }
 
 // Resolve decides what the password a client sent stands for (brief §6).
 // A marker becomes its value only toward a host the value is bound to, in
-// the auth position, or one the user approved it for: the mode of the
-// policy does not widen that. Anything that holds no marker and no known
-// value is the sandbox's own password. An error is a Refusal.
+// the auth position or for such logins alone (store.Login), or one the user
+// approved it for: the mode of the policy does not widen that. Anything
+// that holds no marker and no known value is the sandbox's own password. An
+// error is a Refusal.
 func (p Passwords) Resolve(sent, host string) (Password, error) {
 	ms := standin.FindAll(p.Store, sent)
 	if len(ms) == 0 {
@@ -74,7 +75,7 @@ func (p Passwords) Resolve(sent, host string) (Password, error) {
 	if e.Type.Personal() {
 		return Password{}, Refusal("personal data is never de-redacted")
 	}
-	if !p.Store.Bound(e.ID, host, position) && !p.Store.Approved(e.ID, host, position) {
+	if !p.Store.Bound(e.ID, host, position) && !p.Store.Bound(e.ID, host, store.Login) && !p.Store.Approved(e.ID, host, position) {
 		denied := p.Store.Queue(store.Approval{ID: e.ID, Host: host, Position: position, Reason: "a database password that is not bound to this host"})
 		p.Log.Warn(p.Face+" login: marker blocked", "marker_id", e.ID, "type", string(e.Type), "host_sha256", Hashed(host), "approval", true)
 		if denied {

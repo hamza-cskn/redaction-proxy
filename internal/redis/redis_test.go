@@ -702,6 +702,17 @@ func TestMarkerBoundToAnotherHost(t *testing.T) {
 	}
 }
 
+// A password that stands beside its server's address in the user's file, and in no URL
+// (store.Login), logs in there with no question.
+func TestPasswordBesideItsHost(t *testing.T) {
+	r := newRig(t, noTLS)
+	r.host.Store("other.test")
+	r.st.Bind(r.id, store.Binding{Host: "other.test", Position: store.Login, Ref: ".env"})
+	if got := r.dial(false).do("AUTH", r.marker); got != "+OK" || len(r.st.Pending()) != 0 {
+		t.Fatalf("%q, pending %+v\n%s", got, r.st.Pending(), r.logs)
+	}
+}
+
 // What a password may not be.
 func TestPasswordRefused(t *testing.T) {
 	r := newRig(t, noTLS)

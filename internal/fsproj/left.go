@@ -302,7 +302,7 @@ func (p *Projector) takeLeft(ctx context.Context) error {
 		}
 		b, err := p.readLast(f)
 		if err == nil {
-			_, err = p.keep("conflicts", path.Join(p.cfg.Name, f), p.unstandin(&entry{}, b))
+			err = p.keepAside(f, "", p.unstandin(&entry{}, b))
 		}
 		if err != nil {
 			return p.cantSetAside(f, err)

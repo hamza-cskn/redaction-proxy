@@ -3,6 +3,7 @@ package fsproj
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -80,6 +81,8 @@ func TestLinear(t *testing.T) {
 		},
 		"kubeconfig": func(s string) { inferBindings("kube.yml", s); KubeServers(s); eksClusters(s) },
 		"AWS":        func(s string) { awsKeys(s) },
+		"logins":     func(s string) { detect.Logins("a.env", s); detect.Logins("a.yml", s); detect.Logins("a.js", s) },
+		"hosts":      func(s string) { detect.LoginHosts(s) },
 	}
 	for read, f := range reads {
 		for name := range texts {
@@ -151,6 +154,24 @@ func TestLinear(t *testing.T) {
 				t.Fatalf("%s: %d bindings", file, n)
 			}
 			return func() { inferBindings(file, text) }
+		}
+	}
+	// Passwords beside the address of their server (detect.Logins), and what could be one.
+	for name, x := range map[string][2]string{
+		"settings": {"", "A%d_HOST=a\nA%d_PASS=b\n"}, "settings of one name": {"", "HOST=a\nPASS=b%d\n"}, "objects": {"x = {", "a%d: {host: 'a', pass: 'b'},\n"}, "objects in objects": {"x = ", "{host: 'a', pass: 'b', c%d: "},
+		"objects of mail's": {"x = ", "{smtp%d: {"}, "sections in sections": {"", "a%d:\n host: a\n pass: b\n"}, "lists in lists": {"", "- - host: a%d\n"}, "a name of names": {"", "host_pass_%d_"}, "values without an end": {"", "pass%d=\"a\nhost='b\n"},
+		"signs": {"", "host=:%d"}, "comments": {"", "/* host: 'a%d', pass: 'b' "}, "strings that go on": {"x = {", "host: 'a%d' +\n// a\n"},
+	} {
+		for _, file := range []string{"a.yml", "a.js"} {
+			work["logins of "+name+" in "+file] = func(size int) func() {
+				var s strings.Builder
+				s.WriteString(x[0])
+				for i := 0; s.Len() < size; i++ {
+					s.WriteString(strings.ReplaceAll(x[1], "%d", strconv.Itoa(i)))
+				}
+				text := s.String()
+				return func() { detect.Logins(file, text); detect.LoginHosts(text) }
+			}
 		}
 	}
 	for name, w := range work {

@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"encoding/base64"
 	"io"
 	"log/slog"
 	"net/http"
@@ -31,6 +32,33 @@ func alarms(b *alarm.Bus, sev alarm.Severity) int {
 		}
 	}
 	return n
+}
+
+// A password that stands beside its server's address is bound to it for a login to a
+// database alone (store.Login): a request over HTTP to that host asks, wherever it has it.
+func TestStrictLoginBindingIsForNoRequest(t *testing.T) {
+	w, _ := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
+	pw := testkit.Entropy(24, 62)
+	mk, _ := w.store.Register(pw, marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	w.store.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: "a.test", Position: store.Login, Ref: ".env"})
+	up := w.serve(true, echoHandler)
+	b64 := base64.StdEncoding.EncodeToString([]byte("app:" + mk))
+	for name, hdr := range map[string]map[string]string{"a token": {"Authorization": "Bearer " + mk}, "a login": {"Authorization": "Basic " + b64}, "a header": {"X-Password": mk}} {
+		if resp, _, _ := w.get(endpoint("https", "a.test", up, "/"), hdr); resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: %d", name, resp.StatusCode)
+		}
+	}
+	for name, body := range map[string]string{"a body": "pw " + mk, "a body with base64": `{"data": "` + b64 + `"}`} {
+		if resp, _, _ := w.do("POST", endpoint("https", "a.test", up, "/"), map[string]string{"Content-Type": "application/json"}, body); resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: %d", name, resp.StatusCode)
+		}
+	}
+	if up.count() != 0 {
+		t.Error("a refused request reached the service")
+	}
+	if len(w.store.Pending()) == 0 {
+		t.Error("the user isn't asked")
+	}
 }
 
 // §9 test 3: a credential bound to service A resolves toward A, in the auth

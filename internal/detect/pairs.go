@@ -65,6 +65,15 @@ type pairObject struct {
 	nameAt int
 	seen   uint64 // its members so far
 	values []namedValue
+
+	// For Logins: the members that hold a part of one, what the object stands under
+	// and whether that is another service's (isOther), and the last name in it, which an
+	// object further in stands under.
+	logins []loginMember
+	called span
+	asked  bool
+	other  bool
+	last   span
 }
 
 // pairReader goes over a text once and keeps the objects that are open.
@@ -79,6 +88,8 @@ type pairReader struct {
 	open  []pairObject
 	under string // the secret's name before the ":" that ends the line above
 	out   []namedValue
+
+	logins *loginReader // to read those and no named values, or nil
 }
 
 // pairSigns are the bytes that a pairReader stops at.
@@ -92,6 +103,12 @@ var pairSigns = func() (stop [256]bool) {
 // pairsOf returns the values that text gives a secret's name in a pair.
 func pairsOf(text string, json bool) []namedValue {
 	r := pairReader{text: text, json: json, diff: isDiff(text)}
+	r.read()
+	return r.out
+}
+
+func (r *pairReader) read() {
+	text, json := r.text, r.json
 	i, indent := 0, 0
 	if !json {
 		i, indent = r.startLine(0)
@@ -100,6 +117,8 @@ func pairsOf(text string, json bool) []namedValue {
 		switch c := text[i]; {
 		case !pairSigns[c]:
 			i++
+		case r.logins != nil && r.logins.skip(i) > i:
+			i = r.logins.skip(i)
 		case c == '\n':
 			i++
 			if !json {
@@ -113,7 +132,11 @@ func pairsOf(text string, json bool) []namedValue {
 			if len(r.open) == maxOpen {
 				r.endAll()
 			}
-			r.open = append(r.open, pairObject{open: c, indent: indent, start: i, key: r.keyOf(i)})
+			o := pairObject{open: c, indent: indent, start: i, key: r.keyOf(i)}
+			if r.logins != nil {
+				o.called = r.calledBefore(i)
+			}
+			r.open = append(r.open, o)
 			i++
 		default:
 			r.pos = i
@@ -122,7 +145,6 @@ func pairsOf(text string, json bool) []namedValue {
 		}
 	}
 	r.endAll()
-	return r.out
 }
 
 // startLine reads how the line at i starts, which may be a comment, and ends
@@ -136,11 +158,20 @@ func (r *pairReader) startLine(i int) (start, indent int) {
 	if r.diff && s < len(t) && (t[s] == '+' || t[s] == '-') {
 		s++
 	}
-	for s < len(t) && strings.IndexByte(" \t#;/", t[s]) >= 0 {
+	signs := " \t#;/"
+	if r.logins != nil {
+		signs = " \t"
+	}
+	for s < len(t) && strings.IndexByte(signs, t[s]) >= 0 {
 		s++
 	}
 	if s == len(t) || t[s] == '\n' || t[s] == '\r' {
 		return s, 0
+	}
+	if r.logins != nil {
+		if end := r.logins.comment(t, s); end > s {
+			return end, 0
+		}
 	}
 	indent = s - i
 	if strings.IndexByte("}])>", t[s]) >= 0 {
@@ -158,11 +189,14 @@ func (r *pairReader) startLine(i int) (start, indent int) {
 		}
 	}
 	section := !dash && t[s] == '[' || strings.HasPrefix(t[s:], "---")
+	if dash && r.logins != nil && listedSettingRE.MatchString(t[s:]) {
+		dash, item = false, s-i // the list is the object
+	}
 	for n := len(r.open); n > 0; n-- {
 		// A bracket that this line is not further in than was none: a sign in
 		// a sentence. One that says a name or a value is an object, and a text in
 		// it can start at the left.
-		if o := &r.open[n-1]; o.open != 0 && (o.indent < indent || o.seen != 0 || o.key != "") || o.open == 0 && (o.indent < item || o.indent == item && !section) {
+		if o := &r.open[n-1]; o.open != 0 && (o.indent < indent || o.seen != 0 || o.key != "" || r.logins != nil && r.logins.strict) || o.open == 0 && (o.indent < item || o.indent == item && !section) {
 			break
 		} else if o.open == 0 && o.indent > item && !dash && o.name != "" && o.nameAt >= above && (n == 1 || r.open[n-2].indent < item) {
 			o.indent = item // right below the name, and level with nothing: moved by mistake
@@ -174,6 +208,11 @@ func (r *pairReader) startLine(i int) (start, indent int) {
 		o := pairObject{indent: s - i, start: s}
 		if !dash {
 			o.key = r.under
+		}
+		if n := len(r.open); section {
+			o.called = span{s, restOfLine(t, s)}
+		} else if n > 0 {
+			o.called = r.open[n-1].last
 		}
 		r.open = append(r.open, o)
 	}
@@ -201,7 +240,7 @@ func (r *pairReader) str(i int) int {
 			*plain = j
 			return r.noString(i)
 		case t[i]:
-			if s := skipHSpace(t, i+1); !r.json && t[i] != '"' && strings.IndexByte("{[<", t[s]) >= 0 {
+			if s := skipHSpace(t, i+1); !r.json && r.logins == nil && t[i] != '"' && strings.IndexByte("{[<", t[s]) >= 0 {
 				return s
 			}
 			return j + 1
@@ -244,7 +283,8 @@ func (r *pairReader) member(i int) int {
 	v = skipHSpace(t, v)
 	switch o.open {
 	case 0: // what the line starts with
-		if d := ks - r.line - o.indent; d != 0 && (d != 1 || t[ks-1] != '"' && t[ks-1] != '\'') {
+		if d := ks - r.line - o.indent; d != 0 && (d != 1 || t[ks-1] != '"' && t[ks-1] != '\'') &&
+			!(r.logins != nil && t[i] == '=' && ks-r.line < maxBeforeSet && setRE.MatchString(t[r.line:ks])) {
 			return v
 		}
 		if (v == len(t) || t[v] == '\n' || t[v] == '\r') && secretKey(t[ks:ke]) {
@@ -258,6 +298,12 @@ func (r *pairReader) member(i int) int {
 		for v < len(t) && isSpace(t[v]) {
 			v++
 		}
+	}
+	if r.logins != nil {
+		o.seen |= valueBits // a bracket that has a member is one
+		o.last = span{ks, ke}
+		r.login(o, ks, ke, v)
+		return v
 	}
 	bit := memberBit(t[ks:ke])
 	if strings.IndexByte("\"'`", t[ke]) >= 0 && (ks == 0 || t[ks-1] != t[ke]) { // a text that ends so: "No value"
@@ -440,7 +486,11 @@ func (r *pairReader) shut(c byte) {
 
 // end ends the last object.
 func (r *pairReader) end() {
-	r.emit(&r.open[len(r.open)-1])
+	if r.logins != nil {
+		r.pairLogins(&r.open[len(r.open)-1])
+	} else {
+		r.emit(&r.open[len(r.open)-1])
+	}
 	r.open = r.open[:len(r.open)-1]
 }
 
