@@ -145,6 +145,8 @@ jobs:
         run: |
           wsl --version
           wsl --install -d Ubuntu-24.04 --no-launch
+          wsl -d Ubuntu-24.04 -u root -- bash tools/first-run/wsl.sh user
+          wsl --terminate Ubuntu-24.04
           wsl --list --verbose
       # One command: WSL stops a Linux in which nothing was started from
       # outside any more, and Docker with it.
