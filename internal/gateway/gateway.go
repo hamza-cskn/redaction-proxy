@@ -319,9 +319,12 @@ func (g *Gateway) handle(c net.Conn) {
 	// A MySQL client waits for the server's greeting. On MySQL's port,
 	// toward a host that is reached uninspected anyway, the client is not
 	// waited for: each new connection would pay the whole wait.
-	wait := g.cfg.SniffTimeout
-	if d.Port == mysqlPort && g.cfg.MySQL != nil && g.cfg.Policy.Uninspected(d.Host) {
+	wait, uninspected := g.cfg.SniffTimeout, g.cfg.Policy.Uninspected(d.Host)
+	switch mysql := d.Port == mysqlPort && g.cfg.MySQL != nil; {
+	case mysql && uninspected:
 		wait = 0
+	case !mysql && !uninspected && g.cfg.Strict:
+		wait = max(wait, patience)
 	}
 	pc, kind, quiet := g.sniff(c, wait)
 	// A database connection is raw TCP that a handler logs in first.
@@ -490,6 +493,11 @@ func (g *Gateway) sniff(c net.Conn, wait time.Duration) (pc net.Conn, kind Kind,
 }
 
 const mysqlPort = 3306
+
+// patience is the wait for a client where strict mode refuses the one that
+// speaks second. Its refusal has time; a client that is only slow, as each is
+// on a busy machine, would be refused with it.
+const patience = 3 * time.Second
 
 // mysqlGreeting reads a server's first bytes for as long as they may begin
 // the greeting of a MySQL or MariaDB server: a packet's header (the length

@@ -147,7 +147,7 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 		},
 		Dial:         (&net.Dialer{}).DialContext,
-		SniffTimeout: 100 * time.Millisecond,
+		SniffTimeout: 10 * time.Second, // every client here speaks first, git on a busy machine after more than 100 ms
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
