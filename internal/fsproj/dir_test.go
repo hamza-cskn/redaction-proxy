@@ -117,3 +117,16 @@ func TestDirLinkOutBringsNothingIn(t *testing.T) {
 		t.Fatalf("the file outside the directory was written: %q", b)
 	}
 }
+
+// What a document gives as a password's value is no secret if the code has it as a
+// name. Only the workspace's code says so: the names are learned before a directory
+// beside it is read.
+func TestDirNamesOfItsCode(t *testing.T) {
+	files := map[string]string{"a.go": "auth = cf_auth_type\n", "README.md": "Set `password: cf_auth_type` before you start.\n"}
+	if got := newRig(t, false, files).readProj("a.go"); got != files["a.go"] {
+		t.Errorf("in the workspace: %q", got)
+	}
+	_, d := dirRig(t, files)
+	got := d.readProj("a.go")
+	testkit.Check(t, testkit.FalsePositive, got == files["a.go"], "in a directory beside it: %q", got)
+}
