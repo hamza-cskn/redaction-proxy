@@ -340,6 +340,10 @@ func TestBehaviorIPv6(t *testing.T) {
 		{name: "unbracketed port is swallowed", text: "2a01:4f8::1:8080", want: []string{"ip=2a01:4f8::1:8080"},
 			note: "accepted: without brackets the port is a valid last group"},
 		{name: "nine groups", text: "1:2:3:4:5:6:7:8:9", want: ipNone},
+		// Not the numbers of a colour (TestBehaviorIPv6LookAlikes).
+		{name: "where a colour can stand", text: `parameters: "fd38:2::255:0:0"`, want: []string{"ip=fd38:2::255:0:0"}},
+		{name: "a colour's start and a letter", text: `parameters: "38:2::25f:0:0"`, want: []string{"ip=38:2::25f:0:0"}},
+		{name: "a colour's start and a number over 255", text: `parameters: "38:2::256:0:0"`, want: []string{"ip=38:2::256:0:0"}},
 		{name: "behind a word and a colon", text: "v=spf1 ip6:2a01:4f8::/32 -all", hide: []string{"2a01:4f8"}, gap: testkit.Leak,
 			note: "catchable: the word before the colon is no group; an address known from elsewhere is found"},
 		{name: "a colon behind it", text: "From 2a01:4f8::1: icmp_seq=1 Destination unreachable", hide: []string{"2a01:4f8"}, gap: testkit.Leak,
@@ -373,6 +377,9 @@ func TestBehaviorIPv6LookAlikes(t *testing.T) {
 		"x = a[1::2]", "a[::2]", "a[::-1]", "{a: 1, b: 2}",
 		"ratio 16:9:4", "verse 3:16:2", "port mapping 8080:80:tcp", "0000:00:1f.2 SATA controller", "ID 1234:5678", "10::20",
 		`C:\Users\x`,
+		// Colours of a terminal, with nothing or a number for their space.
+		`raw_sequence: "\x1B[38:2::255:0:0m", parameters: "38:2::255:0:0"`, // sharkdp/bat
+		`"1;48:2::10:20:30"`, `"58:2::0:0:255"`, `"38:2:1::20:30"`, `"38:2:0:255:0:0:0:1"`,
 	} {
 		t.Run("kept/"+text, func(t *testing.T) { expectKept(t, testkit.Works, Config{}, text, ProfileDefault) })
 	}

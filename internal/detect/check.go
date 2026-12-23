@@ -344,6 +344,11 @@ func jwtOK(text string, s, e int) bool {
 	return ok
 }
 
+// colourNumbersRE matches the numbers of a colour that a terminal is told, for the
+// letters, behind them or under them: 38:2::255:0:0. As an address it would be in
+// a range that nobody has.
+var colourNumbersRE = re(`^[345]8:2(?::(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})?){3,7}$`)
+
 func ipv6OK(text string, s, e int) bool {
 	if s > 0 && (isAlnum(text[s-1]) || strings.IndexByte("_:.", text[s-1]) >= 0) {
 		return false // inside an identifier, like std::vector
@@ -359,7 +364,7 @@ func ipv6OK(text string, s, e int) bool {
 		addr = addr[:i]
 	}
 	a, err := netip.ParseAddr(addr)
-	if err != nil || !a.Is6() {
+	if err != nil || !a.Is6() || colourNumbersRE.MatchString(addr) {
 		return false
 	}
 	if addr == "::1" {

@@ -76,3 +76,12 @@ ENV DB_HOST=<%= address 10.27.30.41, valid %>
 <path d="M7.4 7c2.3.6 4.7.2 6.4 1.4 1.5 2.8" /> <a href="http://<%= address 10.27.30.42, valid %>/">intranet</a>
 -- made up in a log: access.log --
 <%= address 10.27.30.43, valid %> - - "GET / HTTP/1.1" 200 "Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0.6099.71 Safari/537.36"
+
+=== the numbers of a terminal's colour are no address
+-- sharkdp/bat: src/vscreen.rs --
+        attrs.update(EscapeSequence::CSI {
+            raw_sequence: "\x1B[38:2::255:0:0m",
+            parameters: "38:2::255:0:0",
+            intermediates: "",
+            final_byte: "m",
+        });
