@@ -124,9 +124,10 @@ func (e *Engine) Scan(text string, p Profile) []Finding {
 }
 
 // ScanFile is Scan for lines of the file name, with what is a secret there by the
-// language that it is in (namedLiterals), and by its place in one of files (MovedIn).
+// language that it is in (namedLiterals), by the file's own name (soleLine), and by
+// its place in one of files (MovedIn).
 func (e *Engine) ScanFile(name, text string, p Profile, files ...string) []Finding {
-	fs := e.Scan(text, p)
+	fs := e.scanWith(text, p, store.Origin{}, nil, soleLine(name, text)...)
 	if src := readSource(name, text); p == ProfileDefault && src != nil && len(namedLiterals(text, src)) > 0 {
 		fs = append(fs, e.scanWith(text, p, store.Origin{InFile: true}, src)...)
 	}

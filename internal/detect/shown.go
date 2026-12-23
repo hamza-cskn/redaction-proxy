@@ -40,6 +40,13 @@ func (e *Engine) RedactShown(name, text string, shown [][2]int, near int, p Prof
 	if len(shown) == 0 {
 		return nil, nil
 	}
+	if key, value := namedByFile(name, text); key != "" {
+		if s := strings.Index(text, value); !meets(shown, s, s+len(value)) {
+			return nil, nil // a blank line
+		}
+		res, err := e.redactNamedFile(key, value, text, p, o)
+		return res.cuts(0), err
+	}
 	if res, ok, err := e.redactJSONText(text, p, o, shown); ok {
 		return res.cuts(0), err
 	}

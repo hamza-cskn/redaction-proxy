@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"path"
 	"strings"
 
 	"redactproxy/internal/marker"
@@ -173,12 +174,30 @@ func namedByFile(name, text string) (key, value string) {
 	if value == "" || long(value) || strings.ContainsAny(value, " \t\r\n") {
 		return "", ""
 	}
-	base := strings.TrimLeft(name[strings.LastIndexAny(name, `/\`)+1:], ".")
-	key, _, _ = strings.Cut(base, ".")
+	key, _, _ = strings.Cut(bareName(name), ".")
 	if _, ok := formValue(key, value); !ok || !secretKey(key) {
 		return "", ""
 	}
 	return key, value
+}
+
+// soleLine is what namedByFile finds in the lines that somebody adds to the file
+// name. One line can be all that is new in a long file (@endcomponent, in
+// password-reset.blade.php). Only a name with no ending, or with .txt, says that
+// there is no other.
+func soleLine(name, text string) []Finding {
+	key, value := namedByFile(name, text)
+	if ext := path.Ext(bareName(name)); key == "" || ext != "" && ext != ".txt" {
+		return nil
+	}
+	t, _ := formValue(key, value)
+	s := strings.Index(text, value)
+	return []Finding{{Start: s, End: s + len(value), Type: t, Rule: "key-context", prio: 60}}
+}
+
+// bareName is a file's name without its directories and the dots in front.
+func bareName(name string) string {
+	return strings.TrimLeft(name[strings.LastIndexAny(name, `/\`)+1:], ".")
 }
 
 // redactNamedFile is RedactFile for a file that is the secret value as a whole.

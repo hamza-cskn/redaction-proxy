@@ -1423,9 +1423,10 @@ So the marks are the whole list, and this is what they say:
   static key.
 - **A wallet's phrase** has no name and is in another language or has a wrong
   word, or JSON has it as a list of words.
-- **It isn't text any more:** an archive, a picture, UTF-16, three layers of
-  base64 or percent signs, hex with a sign between the bytes, base32 and the
-  like, HTML's numbers for letters, ROT13.
+- **It isn't text any more:** an archive, a picture, UTF-16 inside of another
+  text (a file in UTF-16 is read), three layers of base64 or percent signs, hex
+  with a sign between the bytes, base32 and the like, HTML's numbers for
+  letters, ROT13.
 
 A host's name, an address and an e-mail address have limits of their own:
 `behavior_host_test.go`, `behavior_cloud_test.go`, `behavior_ip_test.go` and

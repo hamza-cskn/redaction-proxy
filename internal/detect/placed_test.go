@@ -1,9 +1,11 @@
 package detect
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -122,6 +124,47 @@ func TestFileThatIsASecret(t *testing.T) {
 	} {
 		if text := projected(t, tc[0], tc[1]); text != tc[1] {
 			t.Errorf("%s: %q became %q", tc[0], tc[1], text)
+		}
+	}
+}
+
+// Git's output has the lines of such a file, of today or of an old version, and a
+// push the lines that are new in it. They are read as the file is.
+func TestLineOfAFileThatIsASecret(t *testing.T) {
+	o := store.Origin{Source: store.SourceFile, Ref: "git"}
+	for _, name := range []string{"secrets/db_password.txt", "secrets/db_password", "ansible/.vault-password", "MYSQL_ROOT_PASSWORD", "password.txt"} {
+		for _, pw := range []string{testkit.Entropy(32, 9205), "Zeytin" + "-Kapi-" + "4817", "sunshine"} {
+			text := pw + "\n\n"
+			e, st := newEngine(t, Config{})
+			if cuts, err := e.RedactShown(name, text, [][2]int{{len(pw) + 1, len(pw) + 1}}, Nearby, ProfileDefault, o); err != nil || len(cuts) != 0 {
+				t.Errorf("%s, a blank line of it: %v, %v", name, cuts, err)
+			} else if _, ok := st.Find(pw); ok {
+				t.Errorf("%s: a value that nobody sees is known", name)
+			}
+			cuts, err := e.RedactShown(name, text, [][2]int{{0, len(pw)}}, Nearby, ProfileDefault, o)
+			if err != nil || len(cuts) != 1 || cuts[0].Start != 0 || cuts[0].End != len(pw) || strings.Contains(cuts[0].By, pw) {
+				t.Errorf("%s in git's output: %v, %v", name, cuts, err)
+			}
+			fs := e.ScanFile(name, pw+"\n", ProfileDefault)
+			if !slices.ContainsFunc(fs, func(f Finding) bool { return f.Value == pw }) {
+				t.Errorf("%s in a push: %v", name, fs)
+			}
+			if en, ok := st.Find(pw); !ok || Matched(en) != (pw != "sunshine") { // a word stays one elsewhere
+				t.Errorf("%s: %+v", name, en)
+			}
+			if fs := e.ScanFile(name, cuts[0].By+"\n", ProfileDefault); len(fs) != 0 {
+				t.Errorf("%s with its marker, in a push: %v", name, fs)
+			}
+		}
+	}
+	// One line that is new in a longer file isn't all that it holds.
+	for name, line := range map[string]string{
+		"password-reset.blade.php": "@endcomponent", "emails/verify_token.php": "@section('content')", "docs/password.md": "validations.",
+		"two_factor_token.yml": "duo_api:", "reset-password.html": "</section>", "version.txt": "Zeytin-4817", "token": "string",
+	} {
+		e, _ := newEngine(t, Config{})
+		if fs := e.ScanFile(name, line+"\n", ProfileDefault); len(fs) != 0 {
+			t.Errorf("%s, one new line: %v", name, fs)
 		}
 	}
 }

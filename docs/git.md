@@ -244,6 +244,10 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   known value in clear" in [opencode.md](opencode.md)). The lines of a secret
   file (`.env`) are read by the stricter rules in `diff`, `show`, `log -p` and
   `blame` too, and what `config --get NAME` prints as `NAME=value`.
+- **A file by its hash has no name.** `git show 1a2b3c4` reads it as one full of
+  secrets, in each language that it can be in. One that only its name makes a
+  secret, a lone password in `secrets/db_password.txt`, is in clear there.
+  `git show HEAD~1:secrets/db_password.txt` hides it.
 - **Some output differs from git's own.** `--stat=WIDTH` is `--stat`, `--graph`
   is left out beside a patch, and so is the line that git puts behind a hunk's
   place (`@@ -1,7 +1,7 @@ func main() {`) where git cuts it off: from 77

@@ -3,6 +3,7 @@ package gitexec
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,6 +76,38 @@ func TestWordOfAnOldVersion(t *testing.T) {
 				testkit.Check(t, gap, got == notes, "git %s, and a file says %q", args, got)
 			}
 		})
+	}
+}
+
+// A file that is a secret as a whole, by its name (Docker's secrets/db_password.txt),
+// and that only an old commit has: git shows it as it is hidden on the disk. By its
+// hash alone it has no name, and nothing says what the word in it is.
+func TestFileOfAnOldVersionThatIsASecret(t *testing.T) {
+	random, chosen := testkit.Entropy(32, 9371), "Zeytin"+"-Kapi-"+"4817"
+	for _, file := range []string{"secrets/db_password.txt", "db-password", "ansible/.vault-password"} {
+		for _, value := range []string{random, chosen, "sunshine"} {
+			t.Run(file+" "+value, func(t *testing.T) {
+				t.Parallel()
+				notes := "It was " + value + " until May.\n"
+				p := oldVersion(t, file, value+"\n", map[string]string{"notes.txt": notes})
+				hash := strings.TrimSpace(p.host("rev-parse", "HEAD~1:"+file))
+				for args, gap := range map[string]testkit.Gap{
+					"log -p": testkit.Works, "show HEAD~1:" + file: testkit.Works, "diff HEAD~1 HEAD": testkit.Works,
+					"blame HEAD~1 -- " + file: testkit.Works, "show " + hash: testkit.Leak,
+				} {
+					p = p.first()
+					out := p.git(strings.Fields(args)...).Stdout
+					shown := slices.ContainsFunc(strings.Split(out, "\n"), func(l string) bool { return strings.HasSuffix(l, value) })
+					testkit.Check(t, gap, !shown && strings.Contains(out, "__redacted_"), "git %s: %s", args, out)
+					p.git("status")
+					if got := p.read(p.proj, "notes.txt"); value == "sunshine" && got != notes {
+						t.Errorf("git %s, and a file says %q", args, got)
+					} else if value != "sunshine" && gap == testkit.Works && strings.Contains(got, value) {
+						t.Errorf("git %s, and a file still has it: %q", args, got)
+					}
+				}
+			})
+		}
 	}
 }
 

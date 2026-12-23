@@ -215,3 +215,21 @@ func TestFileHashTellsAShortValue(t *testing.T) {
 	}
 	testkit.Check(t, testkit.Leak, found == "", "the hash of %q tells that it is %q", seen, found)
 }
+
+// A file that is a secret as a whole, by its name, waits for the user as a setting
+// with the same value does, a plain word too.
+func TestPushOfAFileThatIsASecret(t *testing.T) {
+	for _, value := range []string{testkit.Entropy(32, 9372), "Zeytin" + "-Kapi-" + "4817", "sunshine"} {
+		for file, text := range map[string]string{"secrets/db_password.txt": value + "\n", "db-password": value, "config.yml": "password: " + value + "\n"} {
+			o := newOriginAhead(t, httpsRemote, map[string]string{"notes.txt": "a\n"}, nil)
+			o.git("push", "origin", "main")
+			o.write(o.real, file, text)
+			o.git("status")
+			o.git("add", file)
+			o.git("commit", "-m", "the password")
+			if err := o.held("push", "origin", "main"); err != nil {
+				t.Errorf("%s: %v", file, err)
+			}
+		}
+	}
+}
