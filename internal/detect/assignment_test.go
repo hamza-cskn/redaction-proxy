@@ -47,6 +47,39 @@ func TestRandomSecretsInAssignments(t *testing.T) {
 	t.Logf("%d values in identifier shape kept in general text (known limit)", limit)
 }
 
+// The same limit in a file that says by its name that nothing in it is code: what
+// stands behind a colon in YAML is a string, with quotes or without. A password of
+// letters alone, as many generators make them, reads as a name of the code's often.
+func TestPasswordOfLettersInSettings(t *testing.T) {
+	const n = 300
+	for _, c := range []struct {
+		line string
+		gap  testkit.Gap
+	}{
+		{"password: V\n", testkit.Leak},
+		{"password: \"V\"\n", testkit.Works},
+	} {
+		eng, _ := newEngine(t, Config{})
+		shown := 0
+		for seed := range uint64(n) {
+			v := strings.Map(func(r rune) rune { // Entropy has digits too
+				if r >= '0' && r <= '9' {
+					return r - '0' + 'k'
+				}
+				return r
+			}, testkit.Entropy(16, 73000+seed))
+			res, err := eng.RedactFile("config.yml", strings.Replace(c.line, "V", v, 1), ProfileDefault, store.Origin{Source: store.SourceFile, Ref: "config.yml"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(res.Text, v) {
+				shown++
+			}
+		}
+		testkit.Check(t, c.gap, shown == 0, "%q: %d of %d random passwords are shown", c.line, shown, n)
+	}
+}
+
 // Identifiers in code stay: they name a secret, they aren't one.
 func TestIdentifiersInAssignmentsKept(t *testing.T) {
 	eng, _ := newEngine(t, Config{})

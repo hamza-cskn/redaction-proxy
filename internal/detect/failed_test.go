@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -91,4 +92,50 @@ func TestReaderThatFails(t *testing.T) {
 	if err != nil {
 		t.Errorf("without a panic: %v", err)
 	}
+}
+
+// The search for the values that are known has no error to give back, and catches
+// nothing itself. Around a file fsproj does that, around a request net/http. What the
+// sandbox sends on a WebSocket is searched in a goroutine of its own (egress): a panic
+// there ends the proxy with all that runs in it.
+func TestKnownValuesThatFail(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "s.bin"), make([]byte, 32), "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, pw := New(st, Config{}), testkit.Entropy(20, 9912)
+	if _, err := e.RedactAs(pw, marker.Password, "test", store.Origin{Source: store.SourceFile, Ref: "f"}); err != nil {
+		t.Fatal(err)
+	}
+	text := "It was " + pw + "."
+	masked := func(s string, _ []KnownHit) bool { return !strings.Contains(s, pw) }
+	ways := []struct {
+		name  string
+		finds func() bool
+	}{
+		{"KnownHits", func() bool { return len(e.KnownHits(text)) == 1 }},
+		{"SentHits", func() bool { return len(e.SentHits(text)) == 1 }},
+		{"MaskKnown", func() bool { return masked(e.MaskKnown(text)) }},
+		{"MaskSent", func() bool { return masked(e.MaskSent(text)) }},
+		{"MarkKnown", func() bool { return masked(e.MarkKnown(text)) }},
+		{"ScanKnown", func() bool { return e.ScanKnown([]byte(text)) != nil }},
+	}
+	for _, w := range ways {
+		if !w.finds() {
+			t.Errorf("%s doesn't find the value", w.name)
+		}
+	}
+	e.knownValues().ac.kids = nil // a matcher with a mistake in it
+	var out []string
+	for _, w := range ways {
+		func() {
+			defer func() {
+				if recover() != nil {
+					out = append(out, w.name)
+				}
+			}()
+			w.finds()
+		}()
+	}
+	testkit.Check(t, testkit.Wrong, len(out) == 0, "a panic comes out of %s", strings.Join(out, ", "))
 }

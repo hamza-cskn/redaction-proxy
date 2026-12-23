@@ -20,6 +20,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/launch"
+	"redactproxy/internal/testkit"
 )
 
 // aProxy is the console of a running sandbox's proxy.
@@ -284,5 +285,44 @@ func TestStoppedWithSomethingUnwritten(t *testing.T) {
 		if code == 0 || c.says != "" && !strings.Contains(said, "\n"+c.says+c.goes) || c.says == "" && strings.Contains(said, "your project yet") {
 			t.Errorf("%s: reset: exit %d\n%s", name, code, said)
 		}
+	}
+}
+
+// "stop" in another window looks for the list of what isn't written where the state
+// usually is. A sandbox with a directory of its own for that (launch -state-dir) has the
+// list there, and the user isn't told of a file that is missing in the project.
+func TestStopWithAStateDirectoryOfItsOwn(t *testing.T) {
+	ws, _, _ := project(t)
+	usual, err := launch.StateDir(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", path+":/usr/bin:/bin")
+	for _, c := range []struct {
+		name, state string
+		gap         testkit.Gap
+	}{
+		{"its own", t.TempDir(), testkit.Wrong},
+		{"the usual one", usual, testkit.Works},
+	} {
+		list := filepath.Join(c.state, "left", "list.json")
+		docker := `case "$*" in
+*" ps -aq") echo 0123456789ab ;;
+*" down -t 10") mkdir -p ` + filepath.Dir(list) + `; echo '{"big2.txt":{"why":"no space left on device"}}' > ` + list + ` ;;
+esac`
+		if err := os.WriteFile(filepath.Join(path, "docker"), []byte("#!/bin/sh\n"+docker+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// It says so by itself, or it takes the option that launch and reset have.
+		told, says := false, ""
+		for _, args := range [][]string{{"stop"}, {"stop", "-state-dir", c.state}} {
+			_, said := atTerminal(t, true, "linux", args...)
+			told, says = told || strings.Contains(said, "isn't written to your project yet: big2.txt"), says+said
+		}
+		if _, err := os.Stat(list); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Check(t, c.gap, told, "%s: %q", c.name, says)
 	}
 }
