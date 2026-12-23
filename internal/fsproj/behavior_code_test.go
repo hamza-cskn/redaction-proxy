@@ -77,8 +77,8 @@ func TestBehaviorCodeOfTheSession(t *testing.T) {
 }
 
 // The sandbox takes a name of the code's from a text into code, where it
-// belongs. That can't be told from a secret taken there, so all code that has
-// the name gets its stand-in, until the user says "fp".
+// belongs. That can't be told from a secret taken there, so it is hidden there,
+// until the user says "fp", but not in the project's other code.
 func TestBehaviorNameTakenIntoCode(t *testing.T) {
 	const code = "loc = time.Local\n" // miniflux/v2
 	for _, c := range []struct {
@@ -106,16 +106,24 @@ func TestBehaviorNameTakenIntoCode(t *testing.T) {
 			if len(es) != 1 || es[0].OfMarker {
 				t.Fatalf("events: %+v", es)
 			}
-			got := r.readProj("a.py")
-			testkit.Check(t, testkit.FalsePositive, got == code, "a.py: %q", got)
 			r.sandboxWrite("c.py", code)
-			testkit.Check(t, testkit.FalsePositive, len(r.bus.Recent(0)) == 1, "the sandbox writes the name, and the console says so")
+			r.relaunch(nil)
+			for _, f := range []string{"a.py", "c.py"} {
+				if got := r.readProj(f); got != code {
+					t.Errorf("%s: %q", f, got)
+				}
+			}
+			if n := len(r.bus.Recent(0)); n != 1 {
+				t.Errorf("%d events", n)
+			}
+			got := r.readProj("b.py")
+			testkit.Check(t, testkit.FalsePositive, strings.Contains(got, "time.Local"), "b.py: %q", got)
 			if err := r.st.Exempt(es[0].MarkerID); err != nil {
 				t.Fatal(err)
 			}
 			for range 2 {
 				r.sync()
-				if got := r.readProj("a.py"); got != code {
+				if got := r.readProj("b.py"); got != r.readReal("b.py") {
 					t.Errorf("after fp: %q", got)
 				}
 				r.relaunch(nil)

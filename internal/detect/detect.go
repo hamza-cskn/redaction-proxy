@@ -64,6 +64,10 @@ type Finding struct {
 	Guess bool
 }
 
+// InPlace reports whether f hides its value there and says nothing of it
+// anywhere else (store.Origin.Unmatched).
+func (f *Finding) InPlace() bool { return f.plain || f.of != nil && f.of.Unmatched }
+
 // Config holds detection settings.
 type Config struct {
 	// DeclaredDomains are the user's domains: every name under them is a
@@ -88,6 +92,7 @@ type Engine struct {
 
 	mu    sync.Mutex
 	known *knownSet
+	moved *movedValues
 	later *uint64 // only for a Later: values learned after it are found, and nothing else
 
 	// Only for what a host answers (ForAnswers), or if all is matched
@@ -117,11 +122,16 @@ func (e *Engine) Scan(text string, p Profile) []Finding {
 }
 
 // ScanFile is Scan for lines of the file name, with what is a secret there by the
-// language that it is in (namedLiterals).
-func (e *Engine) ScanFile(name, text string, p Profile) []Finding {
+// language that it is in (namedLiterals), and by its place in one of files (MovedIn).
+func (e *Engine) ScanFile(name, text string, p Profile, files ...string) []Finding {
 	fs := e.Scan(text, p)
 	if src := readSource(name, text); p == ProfileDefault && src != nil && len(namedLiterals(text, src)) > 0 {
 		fs = append(fs, e.scanWith(text, p, store.Origin{InFile: true}, src)...)
+	}
+	for _, v := range e.movedIn(text, everything, true, files...) {
+		if v.Seen != store.InClear {
+			fs = append(fs, Finding{Start: v.Start, End: v.End, Type: v.Type, Rule: "moved-value", Value: v.Value, plain: true})
+		}
 	}
 	return fs
 }
@@ -226,7 +236,9 @@ func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) 
 // RedactFile is Redact for the content of the file name. In a source file
 // what a name or a shape alone makes a secret is one only outside of the
 // code: in a string, a comment or text (source). And only in a file a known
-// value is none where what stands around it says so (exemptions).
+// value is none where what stands around it says so (exemptions). What no rule
+// finds there and the sandbox put there by its marker is hidden too, by the
+// file's name (Origin.Ref) and the place (moved.go).
 func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res Result, err error) {
 	defer caught(&err)
 	o.InFile, o.InTexts = true, languageFile(name)
@@ -238,13 +250,16 @@ func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res R
 	if src != nil && !e.paranoid {
 		res.Names = src.names
 	}
+	if err == nil {
+		res = e.hideMoved(text, res, e.byPlace(text, everything, false, o.Ref), o)
+	}
 	return res, err
 }
 
 // dryRun is e for a text that isn't there yet: every finding is cut, and none
 // is registered.
 func (e *Engine) dryRun() *Engine {
-	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, known: e.knownValues(), dry: true}
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, known: e.knownValues(), moved: e.movedValues(), dry: true}
 }
 
 func (e *Engine) redact(text string, p Profile, o store.Origin, src *source) (_ Result, err error) {
@@ -267,9 +282,10 @@ func (e *Engine) redactOnce(text string, p Profile, o store.Origin, src *source)
 }
 
 // Hidden returns the parts of text, the content of the file name, that
-// RedactFile would hide, as [start, end) in text. It registers nothing.
-func (e *Engine) Hidden(name, text string, p Profile) ([][2]int, error) {
-	return hidden(e.dryRun().RedactFile(name, text, p, store.Origin{Source: store.SourceFile}))
+// RedactFile would hide, as [start, end) in text. ref is the file's Origin.Ref.
+// It registers nothing.
+func (e *Engine) Hidden(name, text string, p Profile, ref string) ([][2]int, error) {
+	return hidden(e.dryRun().RedactFile(name, text, p, store.Origin{Source: store.SourceFile, Ref: ref}))
 }
 
 // HiddenInOutput is Hidden for a text that is no file's: what git prints.
@@ -845,7 +861,7 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 		}
 		oo := o
 		oo.Rule = f.Rule
-		oo.Unmatched = oo.Unmatched || f.plain || f.of != nil && f.of.Unmatched
+		oo.Unmatched = oo.Unmatched || f.InPlace()
 		oo.Guess = f.Guess
 		oo.Kept = f.of != nil && f.of.Kept
 		mk, err := e.store.Register(f.Value, f.Type, oo)

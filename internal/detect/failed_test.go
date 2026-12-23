@@ -82,10 +82,19 @@ func TestReaderThatFails(t *testing.T) {
 			if name == "a finding without a type" {
 				return // a dry run registers none
 			}
-			if _, err := e.Hidden("a.txt", bad, ProfileDefault); err == nil {
+			if _, err := e.Hidden("a.txt", bad, ProfileDefault, "f"); err == nil {
 				t.Error("Hidden: no error")
 			}
 		})
+	}
+	// The ways to what was moved ask no reader. Without a store they fail too.
+	_, inErr := new(Engine).MovedIn("text", false, "a.txt")
+	_, shownErr := new(Engine).MovedShown("text", [][2]int{{0, 4}}, false, "a.txt")
+	_, _, placeErr := new(Engine).PlaceOf("a text", 2, 6)
+	for _, err := range []error{inErr, shownErr, placeErr} {
+		if failed := (*Failed)(nil); !errors.As(err, &failed) {
+			t.Errorf("what was moved, without a store: %v", err)
+		}
 	}
 	var err error
 	func() { defer Caught(&err) }()

@@ -42,8 +42,8 @@ func (r *rig) entry(value string) store.Entry {
 }
 
 // inClear returns where the sandbox sees value: the files, and what git
-// shows of the text line.
-func (r *rig) inClear(value, line string) []string {
+// shows of a line of file.
+func (r *rig) inClear(value, file, line string) []string {
 	r.t.Helper()
 	var out []string
 	err := filepath.WalkDir(r.proj, func(f string, d os.DirEntry, err error) error {
@@ -57,10 +57,8 @@ func (r *rig) inClear(value, line string) []string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if res, err := r.eng.Redact("+"+line+"\n", detect.ProfileDefault, fromGit); err != nil {
-		r.t.Fatal(err)
-	} else if strings.Contains(res.Text, value) {
-		out = append(out, "git: "+res.Text)
+	if got := r.gitShows(file, line); strings.Contains(got, value) {
+		out = append(out, "git: "+got)
 	}
 	return out
 }
@@ -69,7 +67,7 @@ func (r *rig) inClear(value, line string) []string {
 // the list, a short number, four characters that touch others, a name in
 // the code. The sandbox has the marker, and can write it where no rule finds
 // the value, or take away what the rule went by. The real file gets the
-// value, and from then on it is hidden everywhere, in the next run too.
+// value, and from then on it is hidden there, in the next run too.
 func TestMovedValueStaysHidden(t *testing.T) {
 	short := "x7" + "Kq"
 	yml := map[string]string{"config.yml": "password: sunshine\n"}
@@ -131,12 +129,12 @@ func TestMovedValueStaysHidden(t *testing.T) {
 			if es := r.bus.Recent(0); len(es) != 1 || es[0].Severity != alarm.Notice || es[0].MarkerID != id || es[0].OfMarker || es[0].Path != c.to {
 				t.Errorf("events: %+v", es)
 			}
-			for _, when := range []string{"in the same run", "in the next one", "in the one after"} {
-				r.sync()
-				if got := r.inClear(c.value, c.line); got != nil {
-					t.Errorf("%s the sandbox sees it: %q", when, got)
-				}
-				r.relaunch(nil)
+			r.stays("moved", r.sees())
+			if got := r.gitShows(c.to, c.line); strings.Contains(got, c.value) {
+				t.Errorf("git shows %q", got)
+			}
+			if len(standin.FindAll(r.st, r.readProj(c.to))) == 0 {
+				t.Errorf("the sandbox sees %q", r.readProj(c.to))
 			}
 		})
 	}
@@ -174,7 +172,7 @@ func TestAddressMovedIntoADrawing(t *testing.T) {
 			}
 			for _, when := range []string{"in the same run", "in the next one", "in the one after"} {
 				r.sync()
-				if got := r.inClear(v, c.line); got != nil {
+				if got := r.inClear(v, c.file, c.line); got != nil {
 					t.Errorf("%s the sandbox sees it: %q", when, got)
 				}
 				r.relaunch(nil)
@@ -272,7 +270,7 @@ func TestAddressMovedToAVersion(t *testing.T) {
 		t.Errorf("events: %+v", es)
 	}
 	for range 2 {
-		if got := r.inClear(v, own); len(got) != 0 {
+		if got := r.inClear(v, "a.yml", own); len(got) != 0 {
 			t.Errorf("the sandbox sees it: %q", got)
 		}
 		r.relaunch(nil)
@@ -344,7 +342,7 @@ func TestLongerValueHoldsIt(t *testing.T) {
 		t.Fatalf("b.txt on the real disk: %q", got)
 	}
 	r.relaunch(nil)
-	if got := r.inClear(short, "n: a"+short+"b"); got != nil {
+	if got := r.inClear(short, "b.txt", "n: a"+short+"b"); got != nil {
 		t.Errorf("the sandbox sees it: %q", got)
 	}
 	// A file with the longer one alone doesn't hold this one, at whatever
@@ -375,7 +373,7 @@ func TestMarkerThatStaysText(t *testing.T) {
 			if got := r.readReal(c.to); strings.Count(got, "sunshine") != strings.Count(got, "password: sunshine") {
 				t.Errorf("%s: on the real disk: %q", c.what, got)
 			}
-			if got := r.inClear("sunshine", ""); got != nil {
+			if got := r.inClear("sunshine", c.to, ""); got != nil {
 				t.Errorf("%s: the sandbox sees it: %q", c.what, got)
 			}
 			if detect.Matched(r.entry("sunshine")) {
@@ -549,27 +547,30 @@ func TestAddressInFileName(t *testing.T) {
 }
 
 // A word that was moved is hidden as a word. The sandbox copies a test's
-// password to another test, and "latest" and "testify" stay readable. One that
-// it puts between two letters after that is hidden there as well.
+// password to another test, and "latest" and "testify" stay readable in a line
+// that is new in this file. One that it puts between two letters after that is
+// hidden there as well, and still not in other words.
 func TestMovedWordLeavesLongerWords(t *testing.T) {
-	r := newRig(t, false, map[string]string{"config.yml": "password: test\n", "readme.txt": "The latest test, with testify.\n"})
+	r := newRig(t, false, map[string]string{"config.yml": "password: test\n"})
 	mk := r.shownAs("config.yml")
-	r.sandboxWrite("config.yml", r.readProj("config.yml")+"note: "+mk+"\n")
-	for range 2 {
-		if got, want := r.readProj("readme.txt"), "The latest "+mk+", with testify.\n"; got != want {
-			t.Errorf("readme.txt as the sandbox sees it: %q, want %q", got, want)
+	want := "password: " + mk + "\nnote: " + mk + "\n"
+	r.sandboxWrite("config.yml", want)
+	for i, more := range []string{"", "id: a" + mk + "b\n", "ids: a" + mk + "b\n"} {
+		if i == 1 {
+			r.sandboxWrite("config.yml", r.readProj("config.yml")+more)
+		} else if i == 2 { // the user changes the line
+			r.writeReal("config.yml", strings.Replace(r.readReal("config.yml"), "id: ", "ids: ", 1))
+			want = strings.Replace(want, "id: ", "ids: ", 1)
+			more = ""
 		}
-		r.relaunch(nil)
+		words := fmt.Sprintf("The latest one, number %d, with testify.\n", i)
+		r.sync()
+		r.writeReal("config.yml", r.readReal("config.yml")+words)
+		want += more + words
+		r.stays(words, map[string]string{"config.yml": want})
 	}
-	r.sandboxWrite("config.yml", r.readProj("config.yml")+"id: a"+mk+"b\n")
-	if got := r.readReal("config.yml"); !strings.Contains(got, "id: atestb\n") {
+	if got := r.readReal("config.yml"); !strings.Contains(got, "ids: atestb\n") {
 		t.Fatalf("on the real disk: %q", got)
-	}
-	for range 2 {
-		if got := r.readProj("config.yml"); strings.Contains(got, "test") {
-			t.Errorf("config.yml as the sandbox sees it: %q", got)
-		}
-		r.relaunch(nil)
 	}
 }
 
@@ -578,8 +579,9 @@ func TestMovedWordLeavesLongerWords(t *testing.T) {
 func TestMovedValueExempted(t *testing.T) {
 	r := newRig(t, false, map[string]string{"config.yml": "password: postgres\n", "readme.txt": "postgres 15\n"})
 	r.sandboxWrite("config.yml", r.readProj("config.yml")+"image: "+r.shownAs("config.yml")+"\n")
-	if got := r.readProj("readme.txt"); strings.Contains(got, "postgres") {
-		t.Fatalf("readme.txt as the sandbox sees it: %q", got)
+	r.relaunch(nil)
+	if got := r.readProj("config.yml"); strings.Contains(got, "postgres") {
+		t.Fatalf("config.yml as the sandbox sees it: %q", got)
 	}
 	if err := r.st.Exempt(r.bus.Recent(0)[0].MarkerID); err != nil {
 		t.Fatal(err)
@@ -590,6 +592,9 @@ func TestMovedValueExempted(t *testing.T) {
 			if got := r.readProj(f); got != r.readReal(f) {
 				t.Errorf("%s as the sandbox sees it: %q", f, got)
 			}
+		}
+		if got := r.gitShows("config.yml", "image: postgres"); got != "+image: postgres\n" {
+			t.Errorf("git shows %q", got)
 		}
 		r.relaunch(nil)
 	}
@@ -799,6 +804,17 @@ func TestGuardTakesLinearTime(t *testing.T) {
 		"a host in one line":         written(many("db7.corp.internal", " ")),
 		"a short value in one line":  written(many("pw1", " ")),
 		"a short value in each line": written(many("pw1", "\n# ")),
+		"a word of the user's in one line": func(n int) func() {
+			r, i := newRig(t, false, map[string]string{"config.yml": home}), 0
+			r.sandboxWrite("config.yml", r.readProj("config.yml")+"it is "+marker(r, "sunshine")+"\n")
+			r.writeReal("config.yml", r.readReal("config.yml")+"# "+strings.Repeat("sunshine ", n)+"\n")
+			r.sync()
+			sees := r.readProj("config.yml")
+			return func() {
+				i++
+				r.sandboxWrite("config.yml", sees+"n: "+strconv.Itoa(i)+"\n")
+			}
+		},
 		"many values, once each": func(n int) func() {
 			var s strings.Builder
 			for v := 10000; v < 10000+n; v++ {

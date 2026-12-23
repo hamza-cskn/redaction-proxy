@@ -81,6 +81,7 @@ type version struct {
 	id    string // git's name for the content, "" for the file on disk
 	heavy bool   // read by the stricter rules too, whatever its name says
 	blame bool   // before each of its lines stands who wrote it
+	apart bool   // only lines of it are there, and not what stands around them
 	uses  []shownAt
 }
 
@@ -451,6 +452,7 @@ func (g *gitLines) read() error {
 		}
 		// The lines that the version doesn't have, or that has none here: a filter
 		// or a converter made them. Each hunk is a text of its own.
+		v.apart = true
 		for len(rest) > 0 {
 			n := slices.IndexFunc(rest, func(u shownAt) bool { return u.hunk != rest[0].hunk })
 			if n < 0 {
@@ -606,7 +608,7 @@ func (g *gitLines) show(v *version, uses []shownAt, b []byte, near int) (not []s
 		l.in.sides[p.side] = with(l.in.sides[p.side], cuts)
 	}
 	if printed.Len() > 0 {
-		open, err := t.InTheOpen(g.s.engine, v.name, printed.String(), g.profile(v))
+		open, err := t.InTheOpen(g.s.engine, v.name, printed.String(), g.profile(v), g.refs(v)[0])
 		if err != nil {
 			return nil, err
 		}
@@ -641,8 +643,17 @@ func (g *gitLines) profile(v *version) detect.Profile {
 	return detect.ProfileDefault
 }
 
+// refs are the names by which the store can have the places in v. It has none of
+// a file whose name nothing says.
+func (g *gitLines) refs(v *version) []string {
+	if v.name == "" {
+		return []string{""}
+	}
+	return g.s.refs(v.name)
+}
+
 // readings returns what is hidden in the shown parts of text, by each of the ways
-// in which v is read.
+// in which v is read, and by the place where the sandbox put it.
 func (g *gitLines) readings(v *version, text string, shown [][2]int, near int) ([][]detect.Cut, error) {
 	o := store.Origin{Source: store.SourceFile, Ref: v.name + ", in a version that git has"}
 	if v.name == "" {
@@ -651,6 +662,10 @@ func (g *gitLines) readings(v *version, text string, shown [][2]int, near int) (
 	p := g.profile(v)
 	cuts, err := g.s.engine.RedactShown(v.name, text, shown, near, p, o)
 	out := [][]detect.Cut{cuts}
+	if err == nil {
+		cuts, err = g.s.engine.MovedShown(text, shown, v.apart, g.refs(v)...)
+		out = append(out, cuts)
+	}
 	if err == nil && v.heavy && p != detect.ProfileSecretHeavy {
 		cuts, err = g.s.engine.RedactShown(v.name, text, shown, near, detect.ProfileSecretHeavy, o)
 		out = append(out, cuts)

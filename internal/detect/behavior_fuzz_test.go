@@ -286,7 +286,7 @@ func fuzzRedactOnce(t *testing.T, dir, text string, p Profile) {
 		t.Fatalf("the same engine gives another output the second time (%v)\n in  %q\n 1st %q\n 2nd %q", err, text, res.Text, again.Text)
 	}
 	v := w.st.Version()
-	hidden, err := w.e.Hidden("", text, p)
+	hidden, err := w.e.Hidden("", text, p, "")
 	if want := fuzzHides(again); err != nil || w.st.Version() != v || !slices.Equal(hidden, want) {
 		t.Fatalf("Hidden gives %v (%v), Redact hides %v\n in  %q\n out %q", hidden, err, want, text, again.Text)
 	}

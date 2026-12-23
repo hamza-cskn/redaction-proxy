@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/standin"
 )
 
@@ -68,6 +69,7 @@ type gitsWork struct {
 func (p *Projector) WhileGit(ctx context.Context, git func() GitsWork) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.askAll()
 	p.byGit = &gitsWork{GitsWork: git(), joined: map[string]bool{}, lines: lines{}}
 	return p.sync(ctx)
 }
@@ -76,21 +78,52 @@ func (p *Projector) WhileGit(ctx context.Context, git func() GitsWork) error {
 // move a line of a file that it doesn't have: a .env has the lines of its
 // template, and what is hidden in it is an example there. A file with a
 // conflict in it is no witness: with both sides in it, its brackets don't pair,
-// it isn't read as code, and what a guess finds in it stays hidden.
+// it isn't read as code, and what a guess finds in it stays hidden. Nor is a
+// line followed for a value at a place that only the store knows. It is found at
+// that in all files, and trace asks the versions that git had it from.
 func (p *Projector) noteLines(e *entry) {
-	if p.lines == nil || e.kind != kindText {
+	if p.lines == nil || !e.witness() {
 		return
 	}
 	text := string(e.r0)
-	if strings.HasPrefix(text, conflict) || strings.Contains(text, "\n"+conflict) {
-		return
-	}
-	eachLine(text, e.vals, func(l string, _ int, vals []value) {
+	eachLine(text, p.byRules(e), func(l string, _ int, vals []value) {
 		if _, ok := p.lines[l]; !ok && len(vals) > 0 && !e.secret {
 			p.lines[strings.Clone(l)] = nil
+			p.unasked = true
 		}
 	})
 	p.lines.note(text, e.vals)
+}
+
+// byRules returns those of e's values that a rule hides there.
+func (p *Projector) byRules(e *entry) []value {
+	if !slices.ContainsFunc(e.vals, func(v value) bool { return p.cfg.Store.Holds(v.id, p.shown(e.real)) }) {
+		return e.vals
+	}
+	hidden, at, err := p.nextHidden(e.real, e.merged(), detect.NoPlaces)
+	if err != nil {
+		return e.vals
+	}
+	return slices.DeleteFunc(slices.Clone(e.vals), func(v value) bool { return !hides(hidden, at(v.s), at(v.e)) })
+}
+
+func (e *entry) witness() bool {
+	return e.kind == kindText && !bytes.HasPrefix(e.r0, []byte(conflict)) && !bytes.Contains(e.r0, []byte("\n"+conflict))
+}
+
+// askAll notes what the other files show of the lines that one of them has had a
+// value in since the last time: "- admin" can be a line of many, and hidden in
+// one.
+func (p *Projector) askAll() {
+	if !p.unasked {
+		return
+	}
+	p.unasked = false
+	for _, e := range p.byReal {
+		if e.witness() {
+			p.lines.note(string(e.r0), e.vals)
+		}
+	}
 }
 
 // staysHidden returns where text has a value that is hidden wherever its line
@@ -191,7 +224,12 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 		}
 	}
 	for _, f := range made {
-		if _, err := p.stayHidden(f.name, &merged{}, &merged{real: f.text, enc: f.enc, vals: p.staysHidden(f.text, true)}); err != nil {
+		if err := alone(func() error {
+			if _, err := p.stayHidden(f.name, &merged{}, &merged{real: f.text, enc: f.enc, vals: p.staysHidden(f.text, true)}); err != nil {
+				return err
+			}
+			return p.cfg.Store.Flush()
+		}); err != nil {
 			p.cfg.Log.Error("a version that git made was not looked at", "path", p.shown(f.name), "err", err)
 		}
 	}

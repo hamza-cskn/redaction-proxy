@@ -300,8 +300,8 @@ Nothing was sent yet. Type one of the two here and press Enter.
   again. A vendor's key is refused. A line about a marker the sandbox
   wrote offers `show` only: the sandbox holds a marker of every secret,
   and nothing in such a line says the value is none. The one that says a
-  value is hidden everywhere from now on offers `fp`, which takes that
-  back (see "A known value in clear").
+  value is hidden there from now on, or everywhere, offers `fp`, which takes
+  that back (see "A known value in clear").
 - **`list`** shows the questions that wait, what you denied and allowed, and
   the lines about values.
 - **`allow HOST[:PORT]`** opens a destination on the running proxy: what a
@@ -1105,7 +1105,8 @@ your own text from turning into markers:
   they find in your files at that start, or later in an answer or in git's
   output, is a known value as ever. Every marker and stand-in from before goes on
   standing for its value: in files, in git, and in a session that is older than
-  the update.
+  the update. A word that the sandbox put where no rule finds it stays hidden at
+  that place, too.
   **The rest stays hidden though no rule finds it**: a password whose line is
   gone. You may have deleted the file; the sandbox may have deleted the line, to
   read the password in your README after the next update. It can be a mistake of
@@ -1128,21 +1129,41 @@ rest**; the whole password is matched as before.
 A value from `-declared-file` is matched wherever its bytes occur, however
 short and whatever word it is.
 
-**A marker put somewhere else ends these exceptions for its value.** The
-sandbox can write the marker of a value that is hidden in its place only
-where no rule finds the value: on another line, under another key, in code
-without its quotes, or by a new name of the file (`config.yml` becomes
-`config.go`). The next projection would show the value there. So before the
-proxy writes a file, it looks at what the sandbox would see of it. A value
-that would be readable is matched everywhere from then on, in later sessions
-too: as a whole word, and between letters as well once its marker was put
-there. The console says so in a notice. For a test's password `test` or a
-name in your code (`time.Local`) this is a nuisance: the word is a marker in
-every file until you type `fp N`. An address put into a drawing or under a key
-that says version is hidden at every such place from then on, also where your
-own file has the same four numbers as a version.
+**A marker put somewhere else hides its value there too.** The sandbox can
+write the marker of a value that is hidden in its place only where no rule
+finds the value: on another line, under another key, in code without its
+quotes, or by a new name of the file (`config.yml` becomes `config.go`). The
+next projection would show the value there. So before the proxy writes a file,
+it looks at what the sandbox would see of it. A word that would be readable is
+hidden from then on, in later sessions too:
 
-Where that doesn't help, the marker stays in your file, with a notice: for a
+- **At that place, in whatever file it is.** The store knows it by sums of the
+  letters next to the word. So the word stays hidden there when you rename or
+  copy the file or take it apart, when git moves the line, and when the line
+  changes on one side of the word.
+- **In the rest of the file that holds it,** but for what the sandbox reads there
+  in clear already. A new line of yours with the word shows a marker there, and so
+  does one that you rewrite on both sides of the word. This doesn't end when the
+  sandbox takes its line out again, as git can bring it back. `fp N` ends it.
+- **In what git prints of both.**
+
+Every other file stays as it is, and so do the names of files and directories.
+With `MYSQL_PASSWORD: admin` in `compose.yml` and its marker in a health check
+there, `from django.contrib import admin` is what it was. The console says where
+the word is hidden now, in a notice.
+
+**Hidden everywhere from then on is what no place can tell:** a word in a file
+that git reads itself (`.gitattributes`, `.gitmodules`, `.mailmap`,
+`.git-blame-ignore-revs`), since that comes out of git as a name or in an error,
+and one that the sandbox puts in many thousand places. An address put into a
+drawing or under a key that says version is hidden at every such place, also
+where your own file has the same four numbers as a version. `fp N` ends all of
+these too.
+
+What you write is yours: a line that you take to another file and rewrite on
+both sides of the word is in clear there, as if you had written the word anew.
+
+Where a value can't be hidden, the marker stays in your file, with a notice: for a
 value of one to three characters, which is matched nowhere, and for a number
 of a JSON document, where no marker can stand. A change around such a value
 that would show it is not taken, and the sandbox gets your file again.
@@ -1151,7 +1172,7 @@ that would show it is not taken, and the sandbox gets your file again.
 out of `config.yml`, renames the file to `config.go` and has git put the line
 back, by a revert or a merge. So a value that was hidden in a line stays hidden
 wherever git puts that line: in your files, and in the commits that git makes
-on the way. If it would show there, it is matched everywhere from then on, as
+on the way. If it would show there, it is hidden at that place from then on, as
 above. In a line that no version of a file has (`$Id$`, or how a conflict was
 solved before, `rerere`) every known value is looked for, a plain word too. The
 projection waits until git has ended. Your own git changes your files as you

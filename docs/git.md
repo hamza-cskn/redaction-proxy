@@ -254,6 +254,10 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   PIN, or every word of a list, until the hash is the same, and asks nobody for
   it. A value that can't be guessed is safe (`hash` in
   [open-decisions.md](open-decisions.md)).
+- **A version that the sandbox doesn't have** (an old commit's, a file that is
+  gone) can have a line that is the same as one that the sandbox put a plain word
+  into (see "A known value in clear" in [opencode.md](opencode.md)). The word is
+  hidden there too: only you could have copied it.
 - **Every email in git's output is redacted**, authors' included. What the
   sandbox shows in its place is not put back in git's arguments: in a commit
   message (`Co-authored-by:`) it stays, after `--author` it finds nothing.

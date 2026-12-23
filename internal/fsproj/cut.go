@@ -131,7 +131,7 @@ func (p *Projector) shows(e *entry, proj, real string) bool {
 	for i, c := range cs {
 		if i == 0 {
 			var err error
-			if hidden, err = p.cfg.Engine.Hidden(e.real, real, p.profile(e.real)); err != nil {
+			if hidden, err = p.cfg.Engine.Hidden(e.real, real, p.profile(e.real), p.shown(e.real)); err != nil {
 				return true
 			}
 		}

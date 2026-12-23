@@ -1,6 +1,7 @@
 package fsproj
 
 import (
+	"cmp"
 	"slices"
 	"sort"
 	"strings"
@@ -21,14 +22,18 @@ type value struct {
 
 // stayHidden is asked before m becomes what the real file name holds in place
 // of old. The sandbox can put a marker where its value is none: where no rule
-// finds a word that is hidden only where one does (detect.Matched), on another
-// line, in code without its quotes, or where any value is none by what stands
-// around it (detect's exemptions), under a key that says version. It can change
-// what stands around a marker too. The next projection would show the value
-// there. So what it would show is matched everywhere from then on, as a word
-// if that hides it there, and is a value wherever it stands. The store is on
-// the disk before the file is: git reads the real files, and so does the next
-// run.
+// finds a word that is hidden only where one does (detect.InPlaceOnly), on
+// another line, in code without its quotes, or where any value is none by what
+// stands around it (detect's exemptions), under a key that says version. It can
+// change what stands around a marker too. The next projection would show the
+// value there.
+//
+// So such a word is hidden at that place from then on (place), and any other
+// value everywhere (widen). The first is an ordinary edit, and as a marker in
+// all files the word would break the project. What stands at an exempt place is
+// matched as a word if that hides it there, and is a value wherever it stands.
+// The caller has the store on the disk before the file is, or as soon as it can,
+// if somebody else wrote that: git reads the real files, and so does the next run.
 //
 // This is tried on the text, not taken for granted, so that no exemption opens
 // a way out, a new one neither. What shows all the same, one to three
@@ -39,26 +44,30 @@ func (p *Projector) stayHidden(name string, old, m *merged) (bool, error) {
 	if len(m.vals) == 0 {
 		return true, nil
 	}
-	moved := map[string]bool{}
+	told := map[string]bool{}
+	if err := p.placeNew(name, old, m, told); err != nil {
+		return false, err
+	}
 	for tries := 0; ; tries++ {
-		open, err := p.inClear(name, m)
+		open, err := p.inClear(name, m, p.shown(name))
 		if err == nil && len(open) == 0 {
 			open, err = p.inClearAlone(name, old, m)
 		}
-		if err != nil {
+		if err != nil || len(open) == 0 {
+			return err == nil, err
+		}
+		in := detect.InStrings(m.real) // elsewhere in a JSON document nothing hides it
+		can := slices.DeleteFunc(slices.Clone(open), func(v value) bool { return !in(v.s, v.e) })
+		if placed, err := p.place(name, m, can, told); err != nil {
 			return false, err
-		}
-		if len(open) == 0 {
-			return true, p.cfg.Store.Flush()
-		}
-		if p.widen(name, open, moved) {
+		} else if placed || p.widen(name, can, told) {
 			continue
 		}
 		if tries > 10 {
 			open = m.vals // each hides the next one: a text made for that
 		}
 		if slices.ContainsFunc(open, func(v value) bool { return v.as == "" }) {
-			return false, p.cfg.Store.Flush()
+			return false, nil
 		}
 		m.takeBack(open)
 		for _, v := range open {
@@ -69,10 +78,100 @@ func (p *Projector) stayHidden(name string, old, m *merged) (bool, error) {
 	}
 }
 
+// newFile is a file that the store knows nothing of: a value is hidden in it at
+// the places that are known, and not elsewhere because of them.
+const newFile = "\x00new"
+
+// placeNew has the values hidden where they stand in m that no rule finds there,
+// and that only the rest of the file hides: a copy of it can lack the rest.
+func (p *Projector) placeNew(name string, old, m *merged, told map[string]bool) error {
+	if !slices.ContainsFunc(m.vals, func(v value) bool { return p.cfg.Store.Holds(v.id, p.shown(name)) }) {
+		return nil // the rest hides none
+	}
+	open, err := p.newly(name, old, m, newFile)
+	if err != nil || len(open) == 0 {
+		return err
+	}
+	in := detect.InStrings(m.real)
+	_, err = p.place(name, m, slices.DeleteFunc(open, func(v value) bool { return !in(v.s, v.e) }), told)
+	return err
+}
+
+// newly returns the values of m that would show in the file name if the store
+// knew of it what ref says (detect.Hidden, newFile). A line that the user wrote,
+// and that was so in old too, is left out.
+func (p *Projector) newly(name string, old, m *merged, ref string) ([]value, error) {
+	open, err := p.inClear(name, m, ref)
+	if err != nil || !slices.ContainsFunc(open, func(v value) bool { return v.as == "" }) {
+		return open, err
+	}
+	was, err := p.inClear(name, old, ref)
+	if err != nil {
+		return nil, err
+	}
+	theirs := map[string][]int{} // where in a line
+	eachLine(old.real, was, func(l string, at int, vals []value) {
+		if len(vals) > 0 {
+			in := make([]int, len(vals))
+			for i, v := range vals {
+				in[i] = v.s - at
+			}
+			theirs[l] = in
+		}
+	})
+	same := map[int]bool{}
+	eachLine(m.real, open, func(l string, at int, vals []value) {
+		if len(vals) > 0 {
+			for _, s := range theirs[l] {
+				same[at+s] = true
+			}
+		}
+	})
+	return slices.DeleteFunc(open, func(v value) bool { return v.as == "" && same[v.s] }), nil
+}
+
+// place has those of vals that are hidden only where a rule finds them hidden
+// where they stand in m too, and reports whether that is new. The file name is
+// then one that holds them at places of its own: what is said there besides
+// stays hidden as well (store.SeenAt), but for what the sandbox reads (settle).
+func (p *Projector) place(name string, m *merged, vals []value, told map[string]bool) (placed bool, err error) {
+	if !detect.HasPlaces(name) {
+		return false, nil
+	}
+	for _, v := range vals {
+		ent, ok := p.cfg.Store.InScope(v.id)
+		if !ok || !detect.InPlaceOnly(ent) || detect.TooShort(ent.Value) {
+			continue
+		}
+		at, how, err := p.cfg.Engine.PlaceOf(m.real, v.s, v.e)
+		if err != nil {
+			return placed, err
+		}
+		first := !p.cfg.Store.Holds(v.id, p.shown(name))
+		isNew, _ := p.cfg.Store.Move(v.id, p.shown(name), how, at)
+		placed = placed || isNew
+		if isNew && first && !told[v.id] {
+			told[v.id] = true
+			p.tellMoved(name, ent, "the value is hidden there from now on, and in the rest of this file; other files stay as they are")
+		}
+	}
+	return placed, nil
+}
+
+// tellMoved tells the user of a value where no rule hides it. The console offers
+// "fp" with it: this is what undoes the change, for what was only a guess.
+func (p *Projector) tellMoved(name string, ent store.Entry, detail string) {
+	kind := "a marker written where no rule would hide its value"
+	if p.byGit != nil {
+		kind = "git put a value where no rule would hide it"
+	}
+	p.notice(kind, name, func(ev *alarm.Event) { ev.MarkerID, ev.Type, ev.Detail = ent.ID, string(ent.Type), detail })
+}
+
 // widen has the values vals matched in more places than now: as a word, or
 // what is that already, or more, wherever its bytes are. It reports whether
-// that changes anything. moved has the ones the user was told of.
-func (p *Projector) widen(name string, vals []value, moved map[string]bool) bool {
+// that changes anything. told has the ones the user was told of.
+func (p *Projector) widen(name string, vals []value, told map[string]bool) bool {
 	wider := map[string]bool{}
 	for _, v := range vals {
 		ent, ok := p.cfg.Store.InScope(v.id)
@@ -84,18 +183,9 @@ func (p *Projector) widen(name string, vals []value, moved map[string]bool) bool
 			how = store.AsBytes
 		}
 		wider[v.id] = p.cfg.Store.MatchEverywhere(v.id, how)
-		if wider[v.id] && !moved[v.id] {
-			moved[v.id] = true
-			kind := "a marker written where no rule would hide its value"
-			if p.byGit != nil {
-				kind = "git put a value where no rule would hide it"
-			}
-			// The console offers "fp" with it: this is what undoes the change,
-			// for what was only a guess.
-			p.notice(kind, name, func(ev *alarm.Event) {
-				ev.MarkerID, ev.Type = v.id, string(ent.Type)
-				ev.Detail = "the value is hidden everywhere from now on, until you say it is no secret"
-			})
+		if wider[v.id] && !told[v.id] {
+			told[v.id] = true
+			p.tellMoved(name, ent, "the value is hidden everywhere from now on, until you say it is no secret")
 		}
 	}
 	for _, w := range wider {
@@ -106,13 +196,142 @@ func (p *Projector) widen(name string, vals []value, moved map[string]bool) bool
 	return false
 }
 
+// settle has the next projection of the file name hide and show the moved
+// values where m does, the file as the sandbox has it. A line that was moved
+// stays hidden in the file, whatever becomes of the words around it. The word
+// that the sandbox reads there in clear, or wrote itself, is no news to it.
+func (p *Projector) settle(name string, m *merged) error {
+	hidden := make([][2]int, len(m.vals))
+	for i, v := range m.vals {
+		hidden[i] = [2]int{v.s, v.e}
+	}
+	return p.settleAs(name, m, hidden)
+}
+
+// settleAs is settle for a text that has the parts hidden from the sandbox.
+func (p *Projector) settleAs(name string, m *merged, hidden [][2]int) error {
+	file := p.shown(name)
+	at, err := p.cfg.Engine.MovedIn(m.real, false, file)
+	if p.joins(file, slices.DeleteFunc(slices.Clone(at), func(v detect.MovedValue) bool { return !hides(hidden, v.Start, v.End) })) {
+		at, err = p.cfg.Engine.MovedIn(m.real, false, file)
+	}
+	var lines []string
+	for _, v := range at {
+		if v.Seen == store.InClear || hides(hidden, v.Start, v.End) {
+			continue
+		}
+		if m.ends != nil {
+			if lines == nil {
+				lines = splitLines(m.proj)
+			}
+			if detect.CutPattern.MatchString(lines[sort.SearchInts(m.ends, v.Start+1)]) {
+				continue // it can be behind the cut
+			}
+		}
+		p.cfg.Store.Show(v.ID, file, v.Place)
+	}
+	return err
+}
+
+// joins notes the places of file that it has from another one, or where a part
+// of what is around the value changed, and reports whether there are any. Of one
+// that nobody knows it notes how its line looks to git.
+func (p *Projector) joins(file string, at []detect.MovedValue) bool {
+	any := false
+	for _, v := range at {
+		switch v.Seen {
+		case store.ByPlace:
+			isNew, _ := p.cfg.Store.Move(v.ID, file, 0, v.Place)
+			any = any || isNew
+		case store.ByFile:
+			p.cfg.Store.Move(v.ID, file, 0, store.Place{Loose: v.Place.Loose})
+		}
+	}
+	return any
+}
+
+// comes is asked before the real file is projected with a text that it has now.
+// The user can have renamed the file, copied or split it, or changed a line that
+// a value was moved to: what is known of the places goes along.
+func (p *Projector) comes(real, text string) error {
+	old := &merged{}
+	if e := p.byReal[real]; e != nil && e.kind == kindText {
+		old = e.merged()
+	}
+	if err := p.settle(real, old); err != nil {
+		return err
+	}
+	at, err := p.cfg.Engine.MovedIn(text, false, p.shown(real))
+	if err != nil || !p.joins(p.shown(real), at) {
+		return err
+	}
+	return p.settle(real, old)
+}
+
+// brought is asked before a file is projected that git changed for the sandbox.
+// The lines stay hidden in it that staysHidden says. In a file that had no value
+// at such a place so far, that says nothing about the other lines.
+func (p *Projector) brought(real, text string, enc encoding) error {
+	m := &merged{real: text, enc: enc, vals: p.staysHidden(text, p.byGit.joined[real])}
+	before, err := p.byPlace(p.shown(real), text, false)
+	if err != nil {
+		return err
+	}
+	// What can't be hidden is seen, as with keepHidden.
+	if _, err := p.stayHidden(real, &merged{}, m); err != nil {
+		return err
+	}
+	now, err := p.byPlace(p.shown(real), text, false)
+	if err != nil {
+		return err
+	}
+	if before == nil && now != nil {
+		hidden, _, err := p.nextHidden(real, m, newFile)
+		if err != nil {
+			return err
+		}
+		if err := p.settleAs(real, m, hidden); err != nil {
+			return err
+		}
+	}
+	return p.cfg.Store.Flush()
+}
+
+// settleAll is settle for all files, when a value has a new place: a file that
+// has the same line in clear goes on having it so.
+func (p *Projector) settleAll() {
+	for p.moves != p.cfg.Store.Moves() {
+		p.moves = p.cfg.Store.Moves()
+		for _, e := range p.byReal {
+			if e.kind != kindText {
+				continue
+			}
+			if err := alone(func() error { return p.settle(e.real, e.merged()) }); err != nil {
+				p.cfg.Log.Error("what a file has in clear is not known", "path", p.shown(e.real), "err", err) // more is hidden in it
+			}
+		}
+	}
+}
+
+// byPlace returns the parts of text, a file's content or, alone, lines of it,
+// where a moved value is hidden by its place in the file with Origin.Ref ref.
+func (p *Projector) byPlace(ref, text string, alone bool) (hidden [][2]int, err error) {
+	at, err := p.cfg.Engine.MovedIn(text, alone, ref)
+	for _, v := range at {
+		if v.Seen != store.InClear {
+			hidden = append(hidden, [2]int{v.Start, v.End})
+		}
+	}
+	return hidden, err
+}
+
 // inClear returns the values of m that the next projection of the file name
-// would show, in the next run too.
-func (p *Projector) inClear(name string, m *merged) ([]value, error) {
+// would show, in the next run too. ref is the file that has the moved ones.
+func (p *Projector) inClear(name string, m *merged, ref string) ([]value, error) {
 	if len(m.vals) == 0 {
 		return nil, nil
 	}
-	hidden, at, err := p.nextHidden(name, m)
+	hidden, at, err := p.nextHidden(name, m, ref)
 	var out []value
 	for _, v := range m.vals {
 		if ent, ok := p.cfg.Store.InScope(v.id); ok && !p.cfg.Store.Exempted(ent.Value) && !hides(hidden, at(v.s), at(v.e)) && !p.readInClear(ent) {
@@ -126,21 +345,21 @@ func (p *Projector) inClear(name string, m *merged) ([]value, error) {
 // hides, and where in them what has an offset in m.real is: in the file, if it
 // will be read in another encoding than m's. One letter that the sandbox adds can
 // do that, and then a word may be a part of one, or the file no text at all.
-func (p *Projector) nextHidden(name string, m *merged) ([][2]int, func(int) int, error) {
+func (p *Projector) nextHidden(name string, m *merged, ref string) ([][2]int, func(int) int, error) {
 	b, _ := m.enc.bytes(m.real)
 	text, enc, ok := readText(b)
 	if enc == m.enc {
-		hidden, err := p.cfg.Engine.Hidden(name, m.real, p.nextProfile(name))
+		hidden, err := p.cfg.Engine.Hidden(name, m.real, p.nextProfile(name), ref)
 		return hidden, func(at int) int { return at }, err
 	}
-	var hidden [][2]int
 	if !ok {
+		hidden, err := p.byPlace(ref, string(b), false)
 		for _, h := range p.cfg.Engine.KnownHits(string(b)) {
 			hidden = append(hidden, [2]int{h.Start, h.End})
 		}
-		return hidden, m.enc.offsets(m.real), nil
+		return inOrder(hidden), m.enc.offsets(m.real), err
 	}
-	hidden, err := p.cfg.Engine.Hidden(name, text, p.nextProfile(name))
+	hidden, err := p.cfg.Engine.Hidden(name, text, p.nextProfile(name), ref)
 	at := enc.offsets(text)
 	for i, h := range hidden {
 		hidden[i] = [2]int{at(h[0]), at(h[1])}
@@ -170,9 +389,15 @@ func (p *Projector) inClearAlone(name string, old, m *merged) ([]value, error) {
 			}
 			if v.s >= to {
 				from, to = m.lineAt(v.s)
-				line, ok := mark+m.real[from:to], false
+				line, ok := m.real[from:to], false
 				if hidden, ok = read[line]; !ok {
-					hidden, err = p.cfg.Engine.HiddenInOutput(line, profile)
+					hidden, err = p.cfg.Engine.HiddenInOutput(mark+line, profile)
+					at, e := p.byPlace(p.shown(name), line, true)
+					for _, h := range at {
+						hidden = append(hidden, [2]int{h[0] + len(mark), h[1] + len(mark)})
+					}
+					err = cmp.Or(err, e)
+					hidden = inOrder(hidden)
 					read[line] = hidden
 				}
 			}
@@ -194,6 +419,12 @@ func (p *Projector) inClearAlone(name string, old, m *merged) ([]value, error) {
 		was[v.id] = true
 	}
 	return slices.DeleteFunc(open, func(v value) bool { return was[v.id] }), err
+}
+
+// inOrder returns the parts of a text as hides wants them.
+func inOrder(parts [][2]int) [][2]int {
+	slices.SortFunc(parts, func(a, b [2]int) int { return cmp.Or(a[1]-b[1], a[0]-b[0]) })
+	return parts
 }
 
 // hides reports whether the parts hidden, which are in order, hide all of
@@ -311,8 +542,13 @@ func (m *merged) takeBack(vals []value) {
 // keepHidden is stayHidden for a file as it is, that other rules read from now
 // on, under the name real. What they can't hide is seen.
 func (p *Projector) keepHidden(real string, e *entry) error {
-	_, err := p.stayHidden(real, &merged{}, e.merged())
-	return err
+	if _, err := p.stayHidden(real, &merged{}, e.merged()); err != nil {
+		return err
+	}
+	if err := p.settle(real, e.merged()); err != nil {
+		return err
+	}
+	return p.cfg.Store.Flush()
 }
 
 // gone returns the projected files that aren't in the workspace any more.

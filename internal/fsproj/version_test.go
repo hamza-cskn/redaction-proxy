@@ -101,7 +101,7 @@ func TestVersionInTheOpen(t *testing.T) {
 		if !ok {
 			t.Fatal("it is no text")
 		}
-		if open, err := v.InTheOpen(e, "build.ps1", v.Text, detect.ProfileDefault); err != nil || open != tc.want {
+		if open, err := v.InTheOpen(e, "build.ps1", v.Text, detect.ProfileDefault, detect.NoPlaces); err != nil || open != tc.want {
 			t.Errorf("%q: %v, %v, want %v", tc.more, open, err, tc.want)
 		}
 	}

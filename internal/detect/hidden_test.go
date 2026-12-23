@@ -26,7 +26,7 @@ func TestHidden(t *testing.T) {
 			t.Fatal(err)
 		}
 		v, n := st.Version(), len(st.Entries())
-		parts, err := e.Hidden(c.file, c.text, ProfileDefault)
+		parts, err := e.Hidden(c.file, c.text, ProfileDefault, "")
 		var got []string
 		for _, h := range parts {
 			got = append(got, c.text[h[0]:h[1]])

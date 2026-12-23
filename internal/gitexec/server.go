@@ -49,6 +49,9 @@ type Config struct {
 	// Secret, if set, reports whether the projection reads a file by the
 	// stricter rules, besides those that scrub.SecretFile names.
 	Secret func(file string) bool
+	// Ref, if set, returns the name that the store has of a workspace file
+	// (fsproj.Projector.Ref).
+	Ref func(file string) string
 	// Barred, if set, says why no git may run now (fsproj.Projector.Own).
 	Barred func() error
 	Log    *slog.Logger

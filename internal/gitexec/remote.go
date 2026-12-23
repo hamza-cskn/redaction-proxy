@@ -800,10 +800,11 @@ func readable(line string) string {
 	return strings.Join(textRun.FindAllString(line, -1), "\n") + "\n"
 }
 
-// scan is the engine's ScanFile, with an error if a reader fails.
-func (s *Server) scan(file, text string, p detect.Profile) (fs []detect.Finding, err error) {
+// scan is the engine's ScanFile, with an error if a reader fails. at is where the
+// file is in the workspace.
+func (s *Server) scan(file, at, text string, p detect.Profile) (fs []detect.Finding, err error) {
 	defer detect.Caught(&err)
-	return s.engine.ScanFile(file, text, p), nil
+	return s.engine.ScanFile(file, text, p, s.refs(at)...), nil
 }
 
 // pushCheck scans what a push would add to the remote: the added lines of
@@ -888,6 +889,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	}
 	var all []found
 	var failed error // of a file that can't be searched
+	repo, _ := filepath.Rel(s.cfg.WorkTree, s.repoOf(dir))
 	file, marked := "", ""
 	var added strings.Builder
 	scan := func() {
@@ -908,7 +910,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		if s.secretFile(file) {
 			p = detect.ProfileSecretHeavy
 		}
-		in, err := s.scan(file, text, p)
+		in, err := s.scan(file, filepath.ToSlash(filepath.Join(repo, file)), text, p)
 		if err != nil && failed == nil {
 			failed = fmt.Errorf("%s can't be searched for secrets, so nothing is pushed: %w. Take it out of the commits", file, err)
 		}
@@ -939,7 +941,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		case left > 0:
 		case strings.HasPrefix(line, "+++ "):
 			scan()
-			file = strings.TrimPrefix(strings.TrimSpace(line[4:]), "b/")
+			file = patchName(strings.TrimSuffix(line[4:], "\n"))
 		case strings.HasPrefix(line, "diff --git "):
 			scan()
 		case strings.HasPrefix(line, "@@ "):
@@ -995,7 +997,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		if has(x.f.Value) {
 			continue
 		}
-		mk, err := s.cfg.Store.Register(x.f.Value, x.f.Type, store.Origin{Source: store.SourceFile, Ref: "git push", Rule: x.f.Rule, Guess: x.f.Guess})
+		mk, err := s.cfg.Store.Register(x.f.Value, x.f.Type, store.Origin{Source: store.SourceFile, Ref: "git push", Rule: x.f.Rule, Guess: x.f.Guess, Unmatched: x.f.InPlace()})
 		ms := marker.FindAll(mk)
 		if err != nil || len(ms) != 1 {
 			return nil, errors.New("the proxy could not register a value of the push")

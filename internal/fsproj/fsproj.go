@@ -78,6 +78,7 @@ type Projector struct {
 	clear   map[string]bool   // marker IDs of stale values: whether the sandbox reads them (readInClear)
 	lists   map[string]bool   // files named as PgBouncer's list of users (findLists); false: not any more
 	version uint64            // the store's version at the last re-scrub
+	moves   uint64            // and Store.Moves when all files were settled
 	// names is what guesses took in the code, during the first projection
 	// alone (learnNames).
 	names map[string]marker.Type
@@ -117,8 +118,9 @@ type Projector struct {
 	// before some end with (piece).
 	coversAfter, coversBefore map[uint64]map[string]bool
 	// lines is what the sandbox has seen of the lines with a value (noteLines);
-	// nil during the first projection.
-	lines lines
+	// nil during the first projection. unasked: not in all files (askAll).
+	lines   lines
+	unasked bool
 	// byGit is what git did for the sandbox, until a pass has taken it over
 	// (WhileGit).
 	byGit *gitsWork
@@ -278,11 +280,10 @@ func (p *Projector) Initial(ctx context.Context) (err error) {
 	}
 	p.tellKept(found)
 	p.lines = lines{}
-	for range 2 { // to find the lines with a value, and then where else they are
-		for _, e := range p.byReal {
-			p.noteLines(e)
-		}
+	for _, e := range p.byReal {
+		p.noteLines(e)
 	}
+	p.askAll()
 	p.cfg.Store.Settle()
 	p.tellUndone()
 	if err := p.takeLeft(ctx); err != nil {
@@ -677,7 +678,7 @@ var authFileRE = regexp.MustCompile(`(?m)^[ \t]*auth_file[ \t]*=[ \t]*(\S+)`)
 // PgBouncer runs, so the file is looked for from the settings' directory,
 // and by its name beside them. A file once named stays one, as the sandbox
 // can edit the settings. The next run doesn't know that, so what it would show
-// of the file is hidden everywhere (keepHidden). findLists reports whether a
+// of the file stays hidden there (keepHidden). findLists reports whether a
 // list is new.
 func (p *Projector) findLists(set map[string]fileInfo) (found bool, err error) {
 	if p.lists == nil {
@@ -709,7 +710,7 @@ func (p *Projector) findLists(set map[string]fileInfo) (found bool, err error) {
 		}
 		p.lists[f] = false
 		if e := p.byReal[f]; e != nil {
-			if err := p.keepHidden(e.real, e); unsearched(err) {
+			if err := alone(func() error { return p.keepHidden(e.real, e) }); unsearched(err) {
 				p.hide(e, err) // project does it when the sandbox can have the file again
 			} else if err != nil {
 				return found, err
@@ -727,6 +728,9 @@ func (p *Projector) origin(real string) store.Origin {
 	}
 	return o
 }
+
+// Ref is the name of a workspace file in the store (store.Origin.Ref).
+func (p *Projector) Ref(real string) string { return p.shown(real) }
 
 // shown is a real path as the user is told it: under the root's name.
 func (p *Projector) shown(real string) string {
@@ -786,7 +790,10 @@ func (p *Projector) projectFile(real string, fi fs.FileInfo, info fileInfo) (err
 		if !ok {
 			e.seen = p.cfg.Store.Version()
 			var ents []store.Entry
-			if p0, ents = p.cover(r0); p0 == nil {
+			p0, ents = p.cover(r0)
+			if moved, err := p.byPlace(p.shown(real), string(r0), false); err != nil {
+				return err
+			} else if p0 == nil || moved != nil {
 				p.Withheld[real] = "binary file holding a known value"
 				return nil
 			}
@@ -809,11 +816,12 @@ func (p *Projector) projectFile(real string, fi fs.FileInfo, info fileInfo) (err
 		}
 		r0, e.enc = []byte(text), enc
 		if p.byGit != nil {
-			// What can't be hidden is seen, as with keepHidden.
-			m := &merged{real: text, enc: enc, vals: p.staysHidden(text, p.byGit.joined[real])}
-			if _, err := p.stayHidden(real, &merged{}, m); err != nil {
+			if err := p.brought(real, text, enc); err != nil {
 				return err
 			}
+		}
+		if err := p.comes(real, text); err != nil {
+			return err
 		}
 		bs := p.newBindings(real, string(r0))
 		res, err := p.cfg.Engine.RedactFile(real, string(r0), p.profile(real), p.origin(real))
@@ -981,6 +989,7 @@ func (p *Projector) pass(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	p.settleAll() // another workspace can have the same store
 	named, err := p.findLists(set)
 	if err != nil {
 		return err
@@ -1031,6 +1040,7 @@ func (p *Projector) pass(ctx context.Context) (err error) {
 	}
 	// The dictionary grew, or a file turned out to be a list of users:
 	// re-scrub what the real side wrote.
+	p.settleAll()
 	v := p.cfg.Store.Version()
 	for _, f := range sortedKeys(p.byReal) {
 		if e := p.byReal[f]; v != p.version || named || e.behind {
@@ -1157,6 +1167,16 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 		}
 		if newer, err := p.newer(e); newer || err != nil { // that took a while too
 			return err
+		}
+		for _, m := range []*merged{e.merged(), &m} {
+			if err := p.settle(e.real, m); err != nil {
+				return err
+			}
+		}
+		if len(m.vals) > 0 {
+			if err := p.cfg.Store.Flush(); err != nil {
+				return err
+			}
 		}
 		real, _ := m.enc.bytes(m.real)
 		if err := p.writeReal(e.real, real, mode); err != nil {

@@ -94,13 +94,13 @@ func (v *Version) Begins(n int, raw []byte) (end int, ok bool) {
 
 // InTheOpen reports whether text, lines of v with what is hidden in them, shows
 // a value all the same to somebody who reads each of them as it was written
-// (inTheOpen).
-func (v *Version) InTheOpen(e *detect.Engine, name, text string, p detect.Profile) (bool, error) {
+// (inTheOpen). ref is the file's Origin.Ref.
+func (v *Version) InTheOpen(e *detect.Engine, name, text string, p detect.Profile, ref string) (bool, error) {
 	if v.enc == encUTF8 {
 		return false, nil
 	}
 	b, _ := v.enc.bytes(text)
-	return inTheOpen(b, text, func(s string) ([][2]int, error) { return e.Hidden(name, s, p) })
+	return inTheOpen(b, text, func(s string) ([][2]int, error) { return e.Hidden(name, s, p, ref) })
 }
 
 // Readable returns text for somebody who only sees it: with the byte that is

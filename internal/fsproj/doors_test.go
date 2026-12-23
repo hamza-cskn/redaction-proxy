@@ -136,8 +136,10 @@ func TestDoors(t *testing.T) {
 			for _, d := range ds {
 				// A stand-in is none with a digit before it, half a marker can
 				// be a secret, and a key's lines are none in JSON in JSON.
+				// A value that is hidden by its place is, in JSON in JSON.
 				want := d.Text()
-				if _, err := strconv.Atoi(d.Value); err == nil && d.Number() {
+				inString := strings.Contains(d.Place, `\"`) && detect.InPlaceOnly(r.entry(d.Value))
+				if _, err := strconv.Atoi(d.Value); err == nil && d.Number() && !inString {
 					want = d.Home() + d.At(r.entry(d.Value).Marker()) // it would show there
 				}
 				if real := r.readReal(d.File); real != want && w.whole && !strings.Contains(d.Value, "\n") {

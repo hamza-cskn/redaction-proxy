@@ -410,7 +410,9 @@ const mixedText = "a text in more than one encoding, with a value in it that can
 // inTheOpen reports whether b, the projection of the file real with the text p0
 // in it, shows something that has to be hidden (version.go).
 func (p *Projector) inTheOpen(real string, b, p0 []byte) (bool, error) {
-	return inTheOpen(b, string(p0), func(text string) ([][2]int, error) { return p.cfg.Engine.Hidden(real, text, p.profile(real)) })
+	return inTheOpen(b, string(p0), func(text string) ([][2]int, error) {
+		return p.cfg.Engine.Hidden(real, text, p.profile(real), p.shown(real))
+	})
 }
 
 // mixed is inTheOpen for a file that is a text in no encoding, as so many of its
@@ -424,7 +426,7 @@ func (p *Projector) mixed(real string, b []byte) (bool, error) {
 		if !whole {
 			continue
 		}
-		if hidden, err := p.cfg.Engine.Hidden(real, text, p.profile(real)); err != nil || len(hidden) > 0 {
+		if hidden, err := p.cfg.Engine.Hidden(real, text, p.profile(real), p.shown(real)); err != nil || len(hidden) > 0 {
 			return true, err
 		}
 	}

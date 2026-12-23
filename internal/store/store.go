@@ -149,6 +149,9 @@ type Store struct {
 	queued    int                   // the next request's number (Approval.N)
 	bindings  map[string][]Binding  // marker ID → where the value may go (brief §6)
 	sent      map[string][]Sent     // host → the values it got that nothing else would match in its answers (sent.go)
+	moved     map[string]*moved     // marker ID → where it was put and no rule finds it (moved.go)
+	matchers  uint64                // changes with those (MovedVersion)
+	moves     uint64                // and with every new place (Moves)
 	exempt    map[[32]byte]bool     // hashes of values the user said are no secrets
 	approved  []Approval
 	denied    []Approval // what the user said no to, for as long as the store is open
@@ -278,6 +281,9 @@ func (s *Store) load() error {
 		}
 	}
 	s.keyPairs, s.signed, s.sent = c.KeyPairs, c.Signed, c.Sent
+	if err := s.loadMoved(c.Moved); err != nil {
+		return err
+	}
 	for _, l := range c.Large {
 		s.addLarge(l)
 	}
@@ -331,6 +337,8 @@ type contents struct {
 	Queued   int                  `json:"queued,omitempty"`
 	Ran      time.Time            `json:"ran,omitzero"` // see era.go
 	Gone     time.Time            `json:"gone,omitzero"`
+	// Moved are the values that were put where no rule finds them, by marker ID.
+	Moved map[string]movedValue `json:"moved,omitempty"`
 }
 
 // KeyRule is the rule of the entry that is the store's own key.
@@ -377,6 +385,7 @@ func (s *Store) Exempt(id string) error {
 // drop takes the value with this ID out. s.mu is held.
 func (s *Store) drop(id string) {
 	delete(s.byID, id)
+	s.unmove(id)
 	delete(s.bindings, id)
 	maps.DeleteFunc(s.byAlias, func(_, of string) bool { return of == id })
 	delete(s.aliases, id)
@@ -785,8 +794,8 @@ func (s *Store) Named(value string) bool {
 
 // MatchEverywhere has the value with marker ID id matched in all text from
 // now on, as how says, in every later run too, and reports whether that is
-// new. It is for a value that is hidden only where a rule finds it, once the
-// sandbox has put it somewhere else by its marker. Only Exempt undoes it.
+// new. It is for a value that the sandbox has put by its marker where no rule
+// finds it, and whose place can't be told (Move). Only Exempt undoes it.
 func (s *Store) MatchEverywhere(id string, how Matching) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -795,6 +804,7 @@ func (s *Store) MatchEverywhere(id string, how Matching) bool {
 		return false
 	}
 	e.Everywhere, e.Unmatched, e.Guess, e.Name, e.Stale, e.Kept = how, false, false, false, false, false
+	s.unmove(id)
 	s.learn(id)
 	return true
 }
@@ -959,7 +969,7 @@ func (s *Store) Flush() error {
 	}
 	sort.Strings(exempt)
 	plain, err := json.Marshal(contents{Rules: s.rules, Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
-		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent, Queued: s.queued, Ran: s.ran, Gone: s.gone})
+		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent, Queued: s.queued, Ran: s.ran, Gone: s.gone, Moved: s.movedValues()})
 	if err != nil {
 		return err
 	}

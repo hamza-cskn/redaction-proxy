@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -175,6 +177,19 @@ func cutLast(s, sep string) (before, after string, found bool) {
 // projection.
 func (s *Server) secretFile(file string) bool {
 	return scrub.SecretFile(file) || s.cfg.Secret != nil && s.cfg.Secret(file)
+}
+
+// refs are the names by which the store can have the places in a file of the
+// workspace: its own, and store.LostFile if it isn't there.
+func (s *Server) refs(file string) []string {
+	names := []string{file}
+	if s.cfg.Ref != nil {
+		names[0] = s.cfg.Ref(file)
+	}
+	if _, err := os.Lstat(filepath.Join(s.cfg.WorkTree, filepath.FromSlash(file))); err != nil {
+		names = append(names, store.LostFile)
+	}
+	return names
 }
 
 // redact returns what the sandbox sees of raw, and the number of its findings. If a
