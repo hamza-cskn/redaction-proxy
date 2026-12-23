@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 )
 
 // Decoding before detection (D-79): encoded runs are decoded up to
@@ -47,7 +48,9 @@ var (
 func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]Finding, []foldBlock) {
 	budget := maxDecodedBytes
 	var out []Finding
-	try := func(s, end int, dec []byte) {
+	plain := spansOf(found) // what is hidden without decoding
+	// escaped says that dec is text[s:end] with its percent signs read.
+	try := func(s, end int, dec []byte, escaped bool) {
 		if len(dec) < 8 || !printable(dec) {
 			return
 		}
@@ -63,19 +66,14 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 		// the sandbox encoded around a marker isn't redacted again.
 		inner, exempt := e.maskRegistered(string(dec))
 		fs := clipExempt(string(dec), noneOpen(e.scan(inner, p, depth+1, nil)), exempt)
-		if plain := text[s:end]; strings.Contains(plain, "://") || len(dsnNetRE.FindString(plain)) > 0 {
-			// A plain URL whose password holds %XX escapes is already handled
-			// by the URL scanner, and so is a data source name whose options
-			// do; only other values count here.
-			kept := fs[:0]
-			for _, f := range fs {
-				if f.Rule != "url-password" && f.Rule != "mysql-dsn" {
-					kept = append(kept, f)
-				}
-			}
-			fs = kept
-		}
 		if len(fs) == 0 {
+			return
+		}
+		if in, ok := inLogins(text[s:end], fs, func(from, to int) bool { return inSpan(plain, s+from, s+to) }); escaped && ok {
+			for _, f := range in {
+				f.Start, f.End = s+f.Start, s+f.End
+				out = append(out, f)
+			}
 			return
 		}
 		best := strongest(fs)
@@ -124,7 +122,7 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 	}
 	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
 		if dec, ok := decodeB64(text[m[0]:m[1]], base64.RawStdEncoding); ok {
-			try(m[0], m[1], dec)
+			try(m[0], m[1], dec, false)
 		}
 	}
 	for _, m := range b64URLCand.FindAllStringIndex(text, -1) {
@@ -133,12 +131,12 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 			continue // already tried as standard base64
 		}
 		if dec, ok := decodeB64(c, base64.RawURLEncoding); ok {
-			try(m[0], m[1], dec)
+			try(m[0], m[1], dec, false)
 		}
 	}
 	for _, m := range hexCand.FindAllStringIndex(text, -1) {
 		if dec, err := hex.DecodeString(text[m[0]:m[1]]); err == nil {
-			try(m[0], m[1], dec)
+			try(m[0], m[1], dec, false)
 		}
 	}
 	for _, m := range pctCand.FindAllStringIndex(text, -1) {
@@ -147,12 +145,12 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 		// the conversation if the text stays in the history.
 		c := text[m[0]:m[1]]
 		if dec := lenientUnescape(c); dec != c {
-			try(m[0], m[1], []byte(dec))
+			try(m[0], m[1], []byte(dec), true)
 		}
 	}
 	for _, m := range escCand.FindAllStringIndex(text, -1) {
 		if dec, ok := unescape(text[m[0]:m[1]]); ok {
-			try(m[0], m[1], []byte(dec))
+			try(m[0], m[1], []byte(dec), false)
 		}
 	}
 	return out, blocks
@@ -561,6 +559,70 @@ func (e *Engine) foldedAligned(bl foldBlock, p Profile, depth int) (Finding, boo
 		}
 	}
 	return Finding{}, false
+}
+
+// inLogins returns fs, found in s with its percent signs read, where they are in s, if
+// all of them are passwords of URLs: of s itself, postgres://app:Zq7%2FkP2m@db, or of one
+// that is escaped as a whole, ?next=https%3A%2F%2Fapp%3AZq7kP2m%40host. Such a password
+// has a start and an end, and a program goes on reading the host and the path around its
+// marker, and around the host's. Hidden says what is found in s as it is: the host, and
+// often the password too. Any other value takes all of s: what stands beside it, a PIN,
+// may be a secret that no rule knows.
+func inLogins(s string, fs []Finding, hidden func(from, to int) bool) ([]Finding, bool) {
+	var out []Finding
+	login, host := loginSpan(s)
+	for _, f := range fs {
+		if from, to := escapedSpan(s, f.Start, f.End); host[0] <= from && to <= host[1] && hidden(from, to) {
+			continue
+		}
+		g := Finding{Type: f.Type, Rule: store.Escaped + f.Rule, prio: f.prio, spared: f.spared, weak: f.weak}
+		if g.Start, g.End = escapedSpan(s, f.Start, f.End); login[0] <= g.Start && g.Start < login[1] {
+			g.Rule, g.End = f.Rule, min(g.End, login[1])
+		} else if !slices.ContainsFunc(fs, func(l Finding) bool {
+			return loginRules[l.Rule[strings.LastIndexByte(l.Rule, '/')+1:]] && l.Start <= f.Start && f.End <= l.End
+		}) {
+			return nil, false
+		}
+		out = append(out, g)
+	}
+	password := login[0] + strings.IndexByte(s[login[0]:login[1]], ':') + 1
+	return out, len(out) > 0 || login[1] > 0 && hidden(password, login[1])
+}
+
+// loginRules find the password of a URL or of a data source name, and no more than it.
+var loginRules = words("url-password mysql-dsn secret-heavy-url")
+
+// loginSpan returns where the last URL of s has its user and its password, and where its
+// host, all zero if it has no login.
+func loginSpan(s string) (login, host [2]int) {
+	i := strings.LastIndex(s, "://")
+	if i < 0 {
+		return login, host
+	}
+	i += len("://")
+	at := s[i:]
+	if n := strings.IndexAny(at, "/?#"); n >= 0 {
+		at = at[:n]
+	}
+	if n := strings.LastIndexByte(at, '@'); n > 0 {
+		login, host = [2]int{i, i + n}, [2]int{i + n + 1, i + len(at)}
+	}
+	return login, host
+}
+
+// escapedSpan returns the part of s that [from:to] of lenientUnescape(s) stands for.
+func escapedSpan(s string, from, to int) (start, end int) {
+	for i, n := 0, 0; ; n++ {
+		if n == from {
+			start = i
+		}
+		if n == to || i >= len(s) {
+			return start, i
+		}
+		if i++; s[i-1] == '%' && i+1 < len(s) && hexAt(s, i, 2) {
+			i += 2
+		}
+	}
 }
 
 // lenientUnescape decodes valid %XX escapes and keeps everything else.

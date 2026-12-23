@@ -60,7 +60,7 @@ type Finding struct {
 	spared     bool         // none in a file, by what stands around it (exemptions)
 	open       bool         // nor in another text, as nobody knows it, unless the sandbox chose what stands around it
 	line       *valueLine   // the line that it is of a value over several (lines.go)
-	whole      string       // of the first of them: the value as a program reads it, if it is known everywhere
+	whole      string       // of the first of them, and of a URL's password: the value as a program reads it, if it is known everywhere
 	// Guess: only what stands around it, or its shape, says that it is a
 	// secret (guessed).
 	Guess bool
@@ -177,6 +177,10 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p, o)
 		if l := fs[i].line; l != nil && l.whole != "" && !e.plain(fs[i].Rule, fs[i].Type, l.whole, p, o) {
 			fs[i].whole = l.whole
+		}
+		// The password of a URL without its escapes is what a program writes elsewhere.
+		if v := store.AsRead(fs[i].Rule, fs[i].Value); v != fs[i].Value && !fs[i].plain && !e.plain(fs[i].Rule, fs[i].Type, v, p, o) {
+			fs[i].whole = v
 		}
 	}
 	return fs

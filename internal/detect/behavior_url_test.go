@@ -188,11 +188,9 @@ func TestBehaviorURLPasswordCharacters(t *testing.T) {
 		{"ampersand", "&", testkit.Works}, {"asterisk", "*", testkit.Works}, {"plus", "+", testkit.Works},
 		{"comma", ",", testkit.Works}, {"semicolon", ";", testkit.Works}, {"equals", "=", testkit.Works},
 		{"tilde", "~", testkit.Works}, {"caret", "^", testkit.Works}, {"pipe", "|", testkit.Works},
-		{"backslash", `\`, testkit.Works}, {"backtick", "`", testkit.Works}, {"brackets", "[]", testkit.FalsePositive},
+		{"backslash", `\`, testkit.Works}, {"backtick", "`", testkit.Works}, {"brackets", "[]", testkit.Works},
 		{"percent sign", "%", testkit.Works},
-		// After a bracket the rest reads as an email, password@host, and the
-		// host is swallowed into the password's marker.
-		{"braces", "{}", testkit.FalsePositive}, {"parentheses", "()", testkit.FalsePositive},
+		{"braces", "{}", testkit.Works}, {"parentheses", "()", testkit.Works},
 		{"percent-escaped at", "%40", testkit.Works}, {"percent-escaped slash", "%2F", testkit.Works},
 		{"two percent escapes", "%3A%23", testkit.Works},
 		{"unicode letters", "üñé", testkit.Works}, {"emoji", "🔑", testkit.Works},
@@ -411,8 +409,7 @@ func TestBehaviorURLEmbedded(t *testing.T) {
 		// the rest of the URL for its value.
 		urlRedact("git remote with a token", "origin\thttps://x-access-token:"+urlTok+"@github.com/org/repo.git (fetch)", urlTok).span(urlTok, marker.Password).keeps("@github.com/org/repo.git (fetch)"),
 		urlRedact("npmrc auth token", "//registry.npmjs.org/:_authToken="+urlTok, urlTok).span(urlTok, marker.Token).keeps("//registry.npmjs.org/:_authToken="),
-		// The whole encoded run goes: the URL can't be cut out of it.
-		urlRedact("whole URL percent-encoded in a query", "https://app.example.com/login?next="+url.QueryEscape(dsn), pw).leak(),
+		urlRedact("whole URL percent-encoded in a query", "https://app.example.com/login?next="+url.QueryEscape(dsn), pw),
 		urlRedact("whole URL in base64", "DATABASE_URL_B64="+base64.StdEncoding.EncodeToString([]byte(dsn)), base64.StdEncoding.EncodeToString([]byte(dsn))),
 		// Debatable: under the secret-heavy profile (printenv, .env) the whole
 		// value goes today. The password must go; the host is what the agent

@@ -49,7 +49,7 @@ func emailOK(text string, s, e int) bool {
 	for ws > 0 && strings.IndexByte(" \t\r\n\"'<>()[]{}", text[ws-1]) < 0 {
 		ws--
 	}
-	if strings.Contains(text[ws:s], "://") {
+	if strings.Contains(text[ws:s], "://") || ws > 0 && strings.IndexByte("()[]{}", text[ws-1]) >= 0 && endsURLPassword(text, s+at) {
 		return false
 	}
 	switch domain {

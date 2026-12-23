@@ -226,6 +226,22 @@ func passwordSpan(text string, mStart, mEnd int, sep string) (int, int, bool) {
 	return start, end, true
 }
 
+// endsURLPassword reports whether the "@" at i of text ends the password of a URL.
+func endsURLPassword(text string, i int) bool {
+	from := max(0, i-maxUserinfo)
+	from += strings.LastIndexAny(text[from:i], " \t\r\n\"'<>") + 1
+	if !strings.Contains(text[from:i], "://") {
+		return false
+	}
+	ms := urlSchemeRE.FindAllStringSubmatchIndex(text[from:i], -1)
+	if len(ms) == 0 {
+		return false
+	}
+	m := ms[len(ms)-1]
+	_, e, ok := passwordSpan(text, from+m[0], from+m[1], text[from+m[4]:from+m[5]])
+	return ok && skipHSpace(text, e) == i
+}
+
 func urlPasswords(text string) []Finding {
 	if !strings.Contains(text, "/") || !strings.Contains(text, "@") {
 		return nil

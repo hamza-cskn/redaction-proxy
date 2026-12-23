@@ -738,6 +738,24 @@ func namedSpans(fs []Finding) (out []span) {
 	return out
 }
 
+// spansOf returns where fs are, in order, as one where they meet.
+func spansOf(fs []Finding) (out []span) {
+	for _, f := range fs {
+		out = append(out, span{f.Start, f.End})
+	}
+	slices.SortFunc(out, func(a, b span) int { return a.s - b.s })
+	n := 0
+	for _, sp := range out {
+		if n > 0 && sp.s < out[n-1].e {
+			out[n-1].e = max(out[n-1].e, sp.e)
+			continue
+		}
+		out[n] = sp
+		n++
+	}
+	return out[:n]
+}
+
 // inSpan reports whether text[s:e] is in one of spans, which are in order.
 func inSpan(spans []span, s, e int) bool {
 	n, _ := slices.BinarySearchFunc(spans, e, func(a span, e int) int { return a.e - e })
