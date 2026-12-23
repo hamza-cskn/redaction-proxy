@@ -207,8 +207,8 @@ var secretStems = strings.Fields("pass pwd secret token key credential creds aut
 func namedLiterals(text string, src *source) []Finding {
 	var out []Finding
 	for i, l := range src.lits {
-		if l.in.s == l.s || strings.IndexByte("\"'`", text[l.in.s-1]) < 0 {
-			continue // a comment, or what stands behind an expression in a string
+		if l.s < 0 || l.in.s == l.s || strings.IndexByte("\"'`", text[l.in.s-1]) < 0 {
+			continue // it began above (within), a comment, or what stands behind an expression in a string
 		}
 		from := max(0, l.s-formWindow)
 		if i > 1 {

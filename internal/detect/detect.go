@@ -112,6 +112,16 @@ func (e *Engine) Scan(text string, p Profile) []Finding {
 	return e.scanWith(text, p, store.Origin{}, nil)
 }
 
+// ScanFile is Scan for lines of the file name, with what is a secret there by the
+// language that it is in (namedLiterals).
+func (e *Engine) ScanFile(name, text string, p Profile) []Finding {
+	fs := e.Scan(text, p)
+	if src := readSource(name, text); p == ProfileDefault && src != nil && len(namedLiterals(text, src)) > 0 {
+		fs = append(fs, e.scanWith(text, p, store.Origin{InFile: true}, src)...)
+	}
+	return fs
+}
+
 // scanWith is Scan for text of o, what the file of src holds, or with nil no
 // source file's, with extra findings besides the detectors' own.
 func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, extra ...Finding) []Finding {
@@ -244,7 +254,7 @@ func (e *Engine) redact(text string, p Profile, o store.Origin, src *source) (Re
 }
 
 func (e *Engine) redactOnce(text string, p Profile, o store.Origin, src *source) (Result, error) {
-	if res, ok, err := e.redactJSONText(text, p, o); ok {
+	if res, ok, err := e.redactJSONText(text, p, o, nil); ok {
 		return res, err
 	}
 	return e.apply(text, e.scanWith(text, p, o, src), o)
@@ -276,10 +286,29 @@ func hidden(res Result, err error) ([][2]int, error) {
 	return out, nil
 }
 
-var (
-	jsonStringRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-	jsonNumberRE = regexp.MustCompile(`-?[0-9][-+.0-9Ee]*`)
-)
+var jsonNumberRE = regexp.MustCompile(`-?[0-9][-+.0-9Ee]*`)
+
+// jsonStrings returns where the strings of text are, a JSON document, with their
+// quotes.
+func jsonStrings(text string) [][2]int {
+	var out [][2]int
+	for s := strings.IndexByte(text, '"'); s >= 0 && s < len(text); {
+		e := s + 1
+		for ; e < len(text) && text[e] != '"'; e++ {
+			if text[e] == '\\' {
+				e++
+			}
+		}
+		e = min(e+1, len(text))
+		out = append(out, [2]int{s, e})
+		n := strings.IndexByte(text[e:], '"')
+		if n < 0 {
+			break
+		}
+		s = e + n
+	}
+	return out
+}
 
 // redactJSONText redacts a JSON document string by string, including JSON
 // nested inside strings (tool arguments). A value can't spill into a
@@ -287,13 +316,18 @@ var (
 // changed strings are kept (ported from the legacy json-text.mjs). A value
 // is redacted with its key as context, so {"password": "…"} is still found.
 // A number that is a known value becomes a string, but not in a file, which
-// the sandbox would write back so (exemptions).
-func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result, bool, error) {
+// the sandbox would write back so (exemptions). With shown, only the strings in
+// those parts of text are redacted (RedactShown).
+func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown [][2]int) (Result, bool, error) {
 	if !JSONDocument(text) {
 		return Result{}, false, nil
 	}
 	if document, ok := strings.CutPrefix(text, byteOrderMark); ok {
-		res, _, err := e.redactJSONText(document, p, o)
+		shown = slices.Clone(shown)
+		for i := range shown {
+			shown[i][0], shown[i][1] = shown[i][0]-len(byteOrderMark), shown[i][1]-len(byteOrderMark)
+		}
+		res, _, err := e.redactJSONText(document, p, o, shown)
 		res.Text = byteOrderMark + res.Text
 		for i := range res.Spans {
 			res.Spans[i].Start += len(byteOrderMark)
@@ -316,7 +350,13 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 		byObject[f.Start] = f
 	}
 	declared := declaredSecrets(text)
-	prev := "" // the string before
+	prev := ""                // the string before
+	same := map[string]bool{} // what the strings say that are shown (again)
+	for _, p := range shown {
+		for _, m := range jsonStrings(text[p[0]:p[1]]) {
+			same[text[p[0]+m[0]:p[0]+m[1]]] = true
+		}
+	}
 	var place jsonPlace
 	read := 0
 	numbers := func(to int) { // the known values in text[read:to], between two strings
@@ -339,12 +379,18 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 			last = read + m[1]
 		}
 	}
-	for _, m := range jsonStringRE.FindAllStringIndex(text, -1) {
+	for _, m := range jsonStrings(text) {
 		numbers(m[0])
 		place.step(text[read:m[0]], key)
 		read = m[1]
 		var s string
 		if json.Unmarshal([]byte(text[m[0]:m[1]]), &s) != nil {
+			continue
+		}
+		if shown != nil && !meets(shown, m[0], m[1]) && !(same[text[m[0]:m[1]]] && containsAny(strings.ToLower(key), secretStems)) {
+			if prev = s; nextNonSpace(text, m[1]) == ':' {
+				key = s
+			}
 			continue
 		}
 		var r Result

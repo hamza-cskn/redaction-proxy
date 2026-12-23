@@ -372,7 +372,11 @@ func TestDoorsThatGitKeepsShut(t *testing.T) {
 		"log --encoding=UTF-16", "log --line-prefix=version:", "log --format=%<(9,trunc)%s", "log --format=%f", "show --format=%w(9)%s", "shortlog", "reflog", "grep 1",
 		"for-each-ref --format=%(subject)", "blame -L 1,2 .env", "blame --contents x .env", "annotate .env", "cat-file -p HEAD:.env", "archive HEAD", "format-patch -1",
 		"range-diff HEAD~1 HEAD~1 HEAD", "diff-tree -p HEAD", "diff-index -p HEAD", "diff-files -p", "notes show", "tag --format=%(subject)", "tag --column=always",
-		"branch --column=always", "branch --format=%(subject:sanitize)", "config --get-regexp .", "config --get-urlmatch http https://x", "stash list --format=%f"} {
+		"branch --column=always", "branch --format=%(subject:sanitize)", "config --get-regexp .", "config --get-urlmatch http https://x", "stash list --format=%f",
+		// A patch that says in another way which file its lines are from.
+		"diff --no-index a b", "diff --no-prefix", "diff --relative", "diff -R", "diff -W", "diff --function-context", "diff --binary", "diff --full-index", "diff --text", "diff -a",
+		"diff --submodule=diff", "diff --raw", "diff -c HEAD", "diff --cc HEAD", "log -p -c", "log -p --cc", "log -p -m", "log --diff-merges=on", "log -p --remerge-diff", "log --textconv",
+		"show --ext-diff", "blame -M .env", "blame -C .env", "blame --incremental .env", "blame --reverse HEAD~1..HEAD .env", "blame -S x .env", "rev-list --objects HEAD", "ls-tree -r HEAD"} {
 		if _, err := Check(strings.Fields(args)); err == nil {
 			t.Errorf("git %s is allowed", args)
 		}

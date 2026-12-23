@@ -204,3 +204,18 @@ func TestWrapperInAClone(t *testing.T) {
 	}
 	testkit.AssertNoLeak(t, o.read(o.proj, "repo/README.md"), "the clone", o.token)
 }
+
+// Known gap: what stays in a commit isn't looked at. The jar is taken from the
+// disk again and still is in the index, and once it is committed the user's own
+// checkout brings it.
+func TestWrapperInACommit(t *testing.T) {
+	const planted = "PK\x03\x04 what the sandbox made"
+	p := newProjected(t, map[string]string{"build.gradle": "\n", "tool.jar": planted, "gradle/wrapper/gradle-wrapper.properties": "x=1\n"}, nil)
+	p.git("mv", "tool.jar", wrapperPath)
+	r := p.s.git(t, p.proj, "commit", "-m", "tools")
+	if _, err := os.Stat(filepath.Join(p.real, wrapperPath)); err == nil {
+		t.Fatal("the jar is on the disk")
+	}
+	held := strings.Contains(p.host("ls-tree", "-r", "--name-only", "HEAD"), wrapperPath)
+	testkit.Check(t, testkit.Wrong, !held, "a commit of the sandbox's has the jar: %+v", r)
+}

@@ -47,6 +47,35 @@ and `--continue`. They are always in git's plain style, without the common
 version between the two sides, whatever `merge.conflictStyle` says, and a
 rebase is always done by merges (`rebase.backend`).
 
+## What git prints of a file
+
+`log -p`, `show HEAD~1:mail.ts` and `blame` print files as they once were, and
+the commonest accident of all is in there: a password stood in the code
+(`setPassword("…")`) until a commit moved it to `.env`. So the proxy reads every
+version of a file that git prints lines of as it reads the file on your disk:
+with its name, its language and its encoding, without the signs of a patch, and
+the old version and the new one each as a text of its own. That finds a value
+whose name stands above the hunk, and the lines of a private key whose `BEGIN`
+does. What is found is a known value from then on, and hidden in your files too
+if it still stands somewhere.
+
+- **A text that is not in UTF-8** (Windows-1254, UTF-16, UTF-32) is shown in
+  UTF-8, and a line on stderr says which files that are. Of a file that mixes
+  encodings so that a value in it can't be hidden, and of one whose lines are no
+  text, the lines are left out, and one in their place says why. The rest of the
+  output comes. If there is nothing else in it (`show HEAD:setup.ps1`), the
+  command is refused.
+- **A value of several lines** has its marker in the first line that is shown.
+  Where two versions have the same line in two values (the last line of a key
+  that was replaced), it is shown as one that changed.
+- **It takes time**, by the size of the files and not of the patch: for the last
+  50 commits one or two seconds of a processor more than without (3.3 instead of
+  2.2, and 2.9 instead of 1.0 where large files changed in a line or two). A long
+  output takes less than it did, 1,000 commits 41 seconds instead of 146, for it
+  is no longer read in one piece. Of one command at most 1 GiB is read like this,
+  and no version over 16 MiB. What is behind that is read by the lines of its hunk
+  alone: with the language, but without a name that stands above them.
+
 ## Remotes
 
 `fetch`, `pull` and `push` run in the proxy too. Git itself never connects
@@ -80,8 +109,9 @@ makes the connection.
   The same holds for the stand-in of an IP address, a host name or a JWT.
   A file that git takes for a binary one is read as well, whether by its bytes
   or because a `.gitattributes` calls it so, and so is a text in UTF-16 or
-  UTF-32. A tag on a file or a directory
-  instead of a commit is refused, since no commit shows what it adds.
+  UTF-32. The lines are read by the language of their file, and without what
+  stands above them. A tag on a file or a directory instead of a commit is
+  refused, since no commit shows what it adds.
 - **A pull** writes the working tree on the real side; what it brought
   reaches the sandbox redacted. A merge names the remote in its message as
   your own git does (`Merge branch 'main' of github.com:you/app`), without
@@ -139,6 +169,8 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   short last line of a wrapped value in a diff without the line above it.
 - **No content search by pattern.** `git grep`, `log -S`, `log -G`,
   `log --grep` and `-L` are refused: a search tells what a hidden value is.
+  Whether a commit comes or none is the answer already, whatever is hidden in
+  it. `grep` in the sandbox searches the files, with their markers.
 - **No repository or configuration overrides.** `--git-dir`, `--work-tree`,
   and every option that names a file or a program are refused. So is `-c`,
   except for the hardening settings Claude Code puts before each call
@@ -161,7 +193,9 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   if the same one was on your disk before. Your own `./gradlew` runs it, and no
   diff shows what it does. Any other (`git mv` to that name, a branch, a clone)
   is taken back, what was in its place is there again, and git says so. Check it
-  out on the host if you want it.
+  out on the host if you want it. What is committed isn't looked at: after such a
+  `git mv` a commit has the jar, and a checkout on the host brings it. The patch
+  names it as a binary file that is new.
 - **A repository whose configuration includes a file of the workspace**
   (`include.path = ../.gitconfig`, `includeIf` too, whether its condition
   holds or not) has no git in the sandbox: the agent writes that file, and
@@ -220,10 +254,7 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
     adds them.
 - **The proxy's git can be older than the host's** (alpine 3.22's in the
   proxy image): a repository that uses a newer format extension is refused.
-- Output over 16 MiB and binary output are refused. A text in UTF-16 or in
-  UTF-32 is binary output too: no rule finds a value in its bytes (`git show
-  HEAD:setup.ps1`), and the file in the workspace has the values hidden. A
-  command has two minutes.
+- Output over 16 MiB and binary output are refused. A command has two minutes.
 
 A refused command exits with 128 and says why; the proxy logs it as
 `git refused` with the subcommand's name.

@@ -1008,8 +1008,8 @@ your own text from turning into markers:
     directory (`lang/`, `locales/`, `i18n/`, `translations/`, `values-de/`),
     a language with its country in the name (`messages_pt_BR.properties`), or
     the format (`.po`, `.xlf`, `.resx`, `.arb`, `.strings`, `.ftl`). `ca.json`
-    and `config/app.yml` are none. Git shows such a line without its file;
-    what was read as text before is text there too;
+    and `config/app.yml` are none. Git's output is read without the files in
+    it as well; what was read as text before is text there too;
   - in a table's cell with a verdict, the word that starts the reason
     (`| Pass: contracts/api.md covers it |`), where two more such cells are
     close to it. A line `DB_PASS: …` or `pass: …` below the table is none;
@@ -1229,10 +1229,12 @@ Dart, Elixir, GraphQL. It is the same in both modes. As before are:
   or brackets don't pair: 24 of the 167,622 in 226 public projects.
 
 **What it costs:** a number of up to five digits that stands bare in the
-code (`pin = 4821`) is in clear. And only a file has a name: in git's
-output, in a response and in what you type, a guess still takes code for a
-secret, unless it is a name in your code already. What it finds there is a
-known value from then on, also in code that the agent has just written.
+code (`pin = 4821`) is in clear. And only a file has a name: in a response
+and in what you type a guess still takes code for a secret, unless it is a
+name in your code already. So it does in git's output, which is read twice:
+by the files in it ([git.md](git.md)), and as a text of its own. What it finds
+there is a known value from then on, also in code that the agent has just
+written.
 
 **Where a name counts:** before `=`, `:` and `=>`, also behind a type
 (`const password: string = "…"`) and with the value on the line below, in

@@ -3,7 +3,6 @@ package fsproj
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"slices"
 	"strings"
 	"unicode/utf16"
@@ -409,19 +408,9 @@ func (p *Projector) oursIn(b []byte) int {
 const mixedText = "a text in more than one encoding, with a value in it that can't be hidden"
 
 // inTheOpen reports whether b, the projection of the file real with the text p0
-// in it, shows something that has to be hidden to somebody who reads each line as
-// it was written. PowerShell adds one in UTF-16 to a file, and a shell on Linux
-// one in ASCII, whatever the others are in.
+// in it, shows something that has to be hidden (version.go).
 func (p *Projector) inTheOpen(real string, b, p0 []byte) (bool, error) {
-	there, err := p.cfg.Engine.Hidden(real, string(p0), p.profile(real))
-	for _, odd := range []bool{false, true} {
-		text, _ := lineByLine(b, odd)
-		open, e := p.cfg.Engine.Hidden(real, text, p.profile(real))
-		if err = errors.Join(err, e); err != nil || len(open) > len(there) {
-			return true, err
-		}
-	}
-	return false, nil
+	return inTheOpen(b, string(p0), func(text string) ([][2]int, error) { return p.cfg.Engine.Hidden(real, text, p.profile(real)) })
 }
 
 // mixed is inTheOpen for a file that is a text in no encoding, as so many of its

@@ -108,6 +108,23 @@ func TestPushReadsSecretFilesAsSuch(t *testing.T) {
 	}
 }
 
+// A password in the code is one there by the language, which the push reads too,
+// and it goes to the remote with the commit that had it once.
+func TestPushReadsCodeAsSuch(t *testing.T) {
+	line := "const password: string = %s;\n"
+	for value, held := range map[string]bool{`"` + testkit.Entropy(20, 8737) + `"`: true, "env.PASSWORD": false} {
+		o := newOrigin(t, httpsRemote, nil)
+		o.write(o.real, "mail.ts", fmt.Sprintf(line, value))
+		o.host("add", "-A")
+		o.host("commit", "-q", "-m", "mail")
+		o.write(o.real, "mail.ts", fmt.Sprintf(line, "env.PW"))
+		o.host("commit", "-q", "-am", "it is in the settings now")
+		if err := o.held("push", "origin", "main"); (err == nil) != held {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+}
+
 // refs/replace has git log show another commit in the place of one. The push
 // sends the one that is there.
 func TestPushReadsWhatItSends(t *testing.T) {

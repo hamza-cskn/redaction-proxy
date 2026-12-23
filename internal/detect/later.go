@@ -78,7 +78,7 @@ func (l *Later) in(text string, p Profile) bool {
 	if !cut && strings.IndexByte(text, '\\') < 0 || !JSONDocument(text) {
 		return false
 	}
-	for _, m := range jsonStringRE.FindAllStringIndex(text, -1) {
+	for _, m := range jsonStrings(text) {
 		lit := text[m[0]:m[1]]
 		var s string
 		if (cut || strings.IndexByte(lit, '\\') >= 0) && json.Unmarshal([]byte(lit), &s) == nil && l.in(s, p) {

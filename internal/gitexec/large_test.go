@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/testkit"
 )
 
@@ -60,7 +61,8 @@ func TestLargeValueInGitOutput(t *testing.T) {
 
 // A diff shows a part of a large value: some lines of a wrapped one. The first
 // 80 characters, in a hunk's header, are left out (minCut). Its other lines
-// stay as they are.
+// stay as they are. A word among the lines of a wrapped one is a part of it, as
+// it is in the file.
 func TestPartOfALargeValueInADiff(t *testing.T) {
 	v, k := testkit.Entropy(9000, 8311), testkit.Entropy(12000, 8312)
 	var ls []string
@@ -75,7 +77,8 @@ func TestPartOfALargeValueInADiff(t *testing.T) {
 	for _, args := range [][]string{{"diff"}, {"diff", "-U0"}, {"diff", "-w", "--stat", "-p"}} {
 		out := p.git(args...).Stdout
 		testkit.AssertNoLeak(t, out, "git "+strings.Join(args, " "), v, k)
-		for _, want := range []string{"MODE=", "none", "four"} {
+		cut := detect.CutPattern.FindString(p.read(p.proj, "notes.txt"))
+		for _, want := range []string{"\n-MODE=", "\n+2\n", "\n+" + cut, "\n+4\n"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("git %s: %s is gone: %.900s", strings.Join(args, " "), want, out)
 			}

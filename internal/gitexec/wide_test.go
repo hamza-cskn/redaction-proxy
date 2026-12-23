@@ -24,13 +24,14 @@ func wideText(o binary.AppendByteOrder, bytes int, s string) string {
 
 // A script that PowerShell wrote is in UTF-16, and the sandbox sees it with its
 // values hidden. Git prints it as it is committed, and nothing in those bytes
-// reads as a value. So git shows none of it: neither the file as it was, nor
-// its lines with who wrote them, nor what changed, if a .gitattributes, which the
-// sandbox writes, has them compared as text.
-func TestWideTextIsNotShown(t *testing.T) {
+// reads as a value. So what git shows of it is read as the projection reads the
+// file, and comes in UTF-8: the file as it was, its lines with who wrote them,
+// and what changed, if a .gitattributes, which the sandbox writes, has them
+// compared as text.
+func TestWideTextIsRead(t *testing.T) {
 	pw, pin, word := testkit.Entropy(24, 8740), "4071", testkit.Word(8741)
 	script := func(n string) string {
-		return "$user = 'app'\r\n$password = '" + pw + "'\r\n$pin = '" + pin + "'\r\nLogin -Password '" + word + "' -Try " + n + "\r\n"
+		return "$user = 'şükrü'\r\n$password = '" + pw + "'\r\n$pin = '" + pin + "'\r\nLogin -Password '" + word + "' -Try " + n + "\r\n"
 	}
 	for name, in := range map[string]func(string) string{
 		"UTF-16":                       inUTF16,
@@ -56,12 +57,27 @@ func TestWideTextIsNotShown(t *testing.T) {
 			t.Errorf("%s: git diff: %+v", name, r)
 		}
 		p.write(p.proj, ".gitattributes", "*.ps1 diff\n")
-		for _, args := range []string{"show HEAD:login.ps1", "show HEAD~1:login.ps1", "blame login.ps1", "diff", "diff HEAD~1", "log -p", "show"} {
-			r := p.s.git(t, p.proj, strings.Fields(args)...)
-			if r.Code != refused || !strings.Contains(r.Stderr, "the output is binary") || r.Stdout != "" {
+		p.git("status")
+		for args, tries := range map[string]string{"show HEAD:login.ps1": "2", "show HEAD~1:login.ps1": "1", "blame login.ps1": "3", "blame --porcelain HEAD~1 -- login.ps1": "1",
+			"diff": "23", "diff -U0 HEAD~1": "13", "log -p": "12", "show": "12"} {
+			p = p.first()
+			r := p.git(strings.Fields(args)...)
+			testkit.AssertNoLeak(t, flat(r.Stdout+r.Stderr), name+": git "+args, pw, word)
+			if strings.Contains(r.Stdout, "\x00") || !strings.Contains(r.Stderr, "in UTF-8, on disk in "+name[:6]+": login.ps1\n") {
 				t.Errorf("%s: git %s: %+v", name, args, r)
 			}
-			testkit.AssertNoLeak(t, flat(r.Stdout+r.Stderr), name+": git "+args, pw, word)
+			want := []string{"$user = 'şükrü'", "$password = '__redacted_", "$pin = '4071'"}
+			if strings.Contains(args, "-U0") {
+				want = nil
+			}
+			for _, n := range tries {
+				want = append(want, "Login -Password '__redacted_", "' -Try "+string(n))
+			}
+			for _, w := range want {
+				if !strings.Contains(r.Stdout, w) {
+					t.Errorf("%s: git %s has no %q: %s", name, args, w, r.Stdout)
+				}
+			}
 		}
 	}
 }

@@ -1,0 +1,139 @@
+package detect
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
+)
+
+// positions are the cuts that are in text[s:e], without what stands for them.
+func positions(cuts []Cut, s, e int) [][2]int {
+	var out [][2]int
+	for _, c := range cuts {
+		if c.Start < e && s < c.End {
+			out = append(out, [2]int{max(c.Start, s) - s, min(c.End, e) - s})
+		}
+	}
+	return out
+}
+
+// A line that is shown alone hides what it hides in its file: with the language
+// known, with the name above it, in a string or a block that began long before.
+func TestLineIsReadWithItsFile(t *testing.T) {
+	v := func(i int) string { return testkit.Entropy(20, 9400+uint64(i)) }
+	far := func(line string) string { return strings.Repeat(line+"\n", 1+(Nearby+500)/len(line)) }
+	wrapped := func(s, indent string) string { return indent + encWrap(s, 60, "\n"+indent) + "\n" }
+	key := testkit.PrivateKey("RSA", strings.TrimSpace(wrapped(testkit.Entropy(6400, 9410), "")))
+	for name, f := range map[string]struct {
+		text   string
+		p      Profile
+		hidden int // how many of the lines have something hidden
+	}{
+		"mail.ts":         {far("// the server wants it so") + "const password: string = \"" + v(0) + "\";\nconst port: number = 25;\n" + far("// that is all"), ProfileDefault, 1},
+		"Mail.java":       {far("// it's the server's") + "    mail.setPassword(\"" + v(1) + "\");\n    mail.setUser(\"app\");\n", ProfileDefault, 1},
+		"login.go":        {"package a\n\nvar conf = `\n" + far("port = 25") + "password = \"" + v(2) + "\"\n" + far("retries = 3") + "`\n\nvar b = []byte(\"" + v(3) + "\")\n", ProfileDefault, 1},
+		"doc.py":          {"\"\"\"How to log in.\n\n" + far("Don't share it, it's yours.") + "    login(password=\"" + v(4) + "\")\n\"\"\"\nimport os\n", ProfileDefault, 1},
+		"above.js":        {far("// more") + "connect({\n  password:\n    '" + v(5) + "',\n})\n", ProfileDefault, 1},
+		"old.pem":         {far("note") + key + "\n" + far("note"), ProfileDefault, 2 + strings.Count(key, "\n") - 1},
+		"secret.yaml":     {"apiVersion: v1\nkind: Secret\ndata:\n  tls.key: |\n" + wrapped(b64(key), "    ") + "  mode: YWJj\n", ProfileDefault, strings.Count(wrapped(b64(key), ""), "\n")},
+		"deploy.yaml":     {far("# more") + "env:\n  - name: DB_PASSWORD\n    value: " + v(6) + "\n  - name: MODE\n    value: fast\n", ProfileDefault, 1},
+		"conf.json":       {"{\n" + far(`  "note": "it is so",`) + "  \"smtp\": {\n    \"password\":\n      \"" + v(8) + "\",\n    \"port\": 25\n  }\n}\n", ProfileDefault, 1},
+		"use.ipynb":       {"{\"cells\": [{\"source\": [\n" + far(`  "a = 1\n",`) + "  \"password = '" + v(9) + "'\\n\"\n]}]}\n", ProfileDefault, 1},
+		"dos.ts":          {strings.ReplaceAll(far("// one")+"const password: string = \""+v(10)+"\";\nlet a = 1;\n", "\n", "\r\n"), ProfileDefault, 1},
+		".env":            {far("MODE=fast") + "AUTH_ADMIN=" + testkit.Word(9411) + "\nPORT=25\n", ProfileSecretHeavy, 1},
+		"none.go":         {"package a\n\n" + far("var password = os.Getenv(\"PASSWORD\")") + "// It's the password: ask Bob.\n", ProfileDefault, 0},
+		"minified.min.js": {strings.Repeat("a(1);", 1000) + "b({password:\"" + v(11) + "\"});" + strings.Repeat("c(2);", 1000) + "\nd()\n", ProfileDefault, 1},
+	} {
+		if name == "old.pem" {
+			f.hidden = strings.Count(key, "\n") + 1
+		}
+		t.Run(name, func(t *testing.T) {
+			o := store.Origin{Source: store.SourceFile, Ref: name}
+			e, _ := newEngine(t, Config{})
+			all, err := e.RedactFile(name, f.text, f.p, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole, hidden, at := all.cuts(0), 0, 0
+			for n, l := range strings.SplitAfter(f.text, "\n") {
+				s, end := at, at+len(strings.TrimRight(l, "\r\n"))
+				at += len(l)
+				want := positions(whole, s, end)
+				if len(want) > 0 {
+					hidden++
+				}
+				if n%30 != 0 && (hidden > 2 || len(want) == 0) { // each costs a reading of the file
+					continue
+				}
+				for _, near := range []int{Nearby, 256} {
+					e, _ := newEngine(t, Config{})
+					cuts, err := e.RedactShown(name, f.text, [][2]int{{s, end}}, near, f.p, o)
+					if got := positions(cuts, s, end); err != nil || !slices.Equal(got, want) {
+						t.Errorf("line %d, with %d bytes around it: %v is hidden, in the file %v: %.90q %v", n+1, near, got, want, l, err)
+					}
+				}
+			}
+			if hidden != f.hidden {
+				t.Errorf("%d lines have something hidden, want %d", hidden, f.hidden)
+			}
+		})
+	}
+}
+
+// What stands elsewhere in the file is not looked at, and nobody can ask for it:
+// the store learns what is in the lines that are shown.
+func TestOnlyShownLinesAreLearned(t *testing.T) {
+	here, there := testkit.Entropy(20, 9420), testkit.Entropy(20, 9421)
+	line := "const password: string = \"" + here + "\";\n"
+	text := line + strings.Repeat("// more\n", 600) + strings.Replace(line, here, there, 1)
+	e, st := newEngine(t, Config{})
+	cuts, err := e.RedactShown("a.ts", text, [][2]int{{0, len(line)}}, Nearby, ProfileDefault, store.Origin{Source: store.SourceFile})
+	if err != nil || len(cuts) != 1 || text[cuts[0].Start:cuts[0].End] != here {
+		t.Fatalf("%v, %v", cuts, err)
+	}
+	if got := st.Entries(); len(got) != 1 || got[0].Value != here {
+		t.Errorf("the store has %+v", got)
+	}
+}
+
+// A line far below uses the value, in a form that says nothing of what it is: the
+// file says it where the value has its name.
+func TestValueNamedFarAbove(t *testing.T) {
+	value, word := testkit.Entropy(20, 9430), "Sunshine"
+	text := fmt.Sprintf("const password: string = %q;\nconst passphrase: string = %q;\n%slogin(\"bob\", %q);\nshow(%q);\n", value, word, strings.Repeat("// more\n", 600), value, word)
+	at := strings.Index(text, "login(")
+	e, _ := newEngine(t, Config{})
+	res, err := e.RedactShown("a.ts", text, [][2]int{{at, len(text)}}, Nearby, ProfileDefault, store.Origin{Source: store.SourceFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It is known from now on, and hidden where it is known.
+	after, err := e.Redact(text[at:], ProfileDefault, store.Origin{Source: store.SourceSandbox})
+	if err != nil || strings.Contains(after.Text, value) || !strings.Contains(after.Text, "show(\""+word+"\")") {
+		t.Errorf("%v: %v: %s", res, err, after.Text)
+	}
+}
+
+// Of a file without a name every language is tried, and what is no code in any of
+// them stays as it is.
+func TestFileWithoutAName(t *testing.T) {
+	for i, line := range []string{"const password: string = \"%s\";\n", "    mail.setPassword(\"%s\");\n", "$cfg->setPassword('%s');\n", "var password: String = \"%s\"\n", "password := []byte(\"%s\")\n"} {
+		value := testkit.Entropy(20, 9440+uint64(i))
+		text := fmt.Sprintf("a();\n"+line, value)
+		e, _ := newEngine(t, Config{})
+		all, err := e.RedactUnnamed(text, store.Origin{Source: store.SourceSandbox})
+		if err != nil || !slices.ContainsFunc(all, func(cuts []Cut) bool { return len(cuts) == 1 && text[cuts[0].Start:cuts[0].End] == value }) {
+			t.Errorf("%q: %v, %v", text, all, err)
+		}
+	}
+	e, _ := newEngine(t, Config{})
+	for _, text := range []string{"", "It's the password that nobody (but Bob) knows.\n", "func main() {\n\tpassword := os.Getenv(\"PASSWORD\")\n}\n", "int main() { return login(password); }\n"} {
+		if all, err := e.RedactUnnamed(text, store.Origin{Source: store.SourceSandbox}); err != nil || len(slices.Concat(all...)) != 0 {
+			t.Errorf("%q: %v, %v", text, all, err)
+		}
+	}
+}

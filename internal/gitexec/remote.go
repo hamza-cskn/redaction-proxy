@@ -901,7 +901,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		if s.secretFile(file) {
 			p = detect.ProfileSecretHeavy
 		}
-		for _, f := range s.engine.Scan(text, p) {
+		for _, f := range s.engine.ScanFile(file, text, p) {
 			if slices.Contains(secretTypes, f.Type) && !slices.ContainsFunc(all, func(x found) bool { return x.f.Value == f.Value }) {
 				all = append(all, found{f, file})
 			}

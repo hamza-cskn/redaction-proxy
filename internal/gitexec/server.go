@@ -296,7 +296,13 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	if stdout.over || stderr.over {
 		return refuse(fmt.Errorf("the output is larger than %d MiB; narrow the command", maxOutput>>20))
 	}
-	return s.reply(req, o, se, stdout.Bytes(), []byte(fetched+newLines(stderr.String(), fetched)), code)
+	out, said, why, err := s.readFiles(ctx, dir, req, o, stdout.Bytes())
+	if err != nil {
+		return failed("git output not redacted", err)
+	} else if why != nil {
+		return refuseNaming(why)
+	}
+	return s.reply(req, o, se, out, []byte(fetched+newLines(stderr.String(), fetched)+said), code)
 }
 
 // reply is git's output for the sandbox: redacted, and with the remotes'
@@ -321,7 +327,7 @@ func (s *Server) reply(req Request, o output, se *session, stdout, stderr []byte
 		out *string
 	}{{stdout, &reply.Stdout}, {stderr, &reply.Stderr}} {
 		if !utf8.Valid(stream.raw) || isWide(stream.raw) {
-			return refuse(errors.New("the output is binary; it can't be redacted"))
+			return refuse(errBinary)
 		}
 		text, found, err := s.redact(o, req.Args[0], string(stream.raw))
 		if err != nil {
@@ -428,13 +434,14 @@ func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []strin
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 		// Nor to check a signature that a commit in the history carries.
 		"-c", "gpg.program=false", "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
-		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "color.ui=never", "-c", "log.showSignature=false",
+		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "color.ui=never", "-c", "color.diff=never", "-c", "log.showSignature=false",
 		// What a push sends is what the scan reads, not what refs/replace has
 		// in its place; and no list is printed in columns.
 		"-c", "core.useReplaceRefs=false", "-c", "column.ui=never",
-		// Of a patch the names of the files are read, and a list of changes
-		// has them in full (with COLUMNS below).
+		// Of a patch the names of the files are read, as the repository has
+		// them, and a list of changes has them in full (with COLUMNS below).
 		"-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/",
+		"-c", "diff.relative=false",
 		"-c", "diff.statNameWidth=0", "-c", "diff.statGraphWidth=30",
 		// A conflict shows both sides, not what they come from as well
 		// (diff3), and a rebase keeps its list where sources looks.
@@ -538,16 +545,20 @@ func first(args []string) string {
 
 var plainName = regexp.MustCompile(`^-{0,2}[A-Za-z][A-Za-z-]*$`)
 
-// capped keeps up to maxOutput bytes.
+// capped keeps up to maxOutput bytes. The buffer is no part of it that others
+// see: exec would fill that by itself, past Write.
 type capped struct {
-	bytes.Buffer
+	b    bytes.Buffer
 	over bool
 }
 
 func (c *capped) Write(p []byte) (int, error) {
-	if c.Len()+len(p) > maxOutput {
+	if c.b.Len()+len(p) > maxOutput {
 		c.over = true
 		return len(p), nil
 	}
-	return c.Buffer.Write(p)
+	return c.b.Write(p)
 }
+
+func (c *capped) Bytes() []byte  { return c.b.Bytes() }
+func (c *capped) String() string { return c.b.String() }

@@ -185,13 +185,6 @@ func (s *Server) redact(o output, sub, raw string) (string, int, error) {
 		n += len(res.Findings)
 		return res.Text, err
 	}
-	raw = placeLine.ReplaceAllStringFunc(raw, func(l string) string {
-		m := placeLine.FindStringSubmatch(l)
-		if m[2] == "" && len(l) < len(m[1])+len(" ")+minCut {
-			return l // it is whole
-		}
-		return m[1] + m[2]
-	})
 	if o.setting != "" && raw != "" { // as the list of all prints it
 		text, err := read(o.setting+"="+raw, detect.ProfileDefault)
 		return strings.TrimPrefix(text, o.setting+"="), n, err
@@ -219,8 +212,58 @@ func (s *Server) redact(o output, sub, raw string) (string, int, error) {
 	if o.content || o.unnamed {
 		p = detect.ProfileSecretHeavy
 	}
-	text, err := read(strings.Join(parts, ""), p)
-	return text, n, err
+	// A rule costs more by far in a text that has something for each of them, so
+	// a long output is read piece by piece.
+	pieces := sections(strings.Join(parts, ""))
+	known := make([]uint64, len(pieces)) // of the store, by what the piece was read
+	piece := func(i int) error {
+		res, err := s.engine.Redact(pieces[i], p, store.Origin{Source: store.SourceSandbox, Ref: "git " + sub})
+		n += len(res.Findings)
+		pieces[i], known[i] = res.Text, res.Seen
+		return err
+	}
+	for i := range pieces {
+		if err := piece(i); err != nil {
+			return "", 0, err
+		}
+	}
+	for again := len(pieces) > 1; again; { // what one of them taught, those before can have
+		again = false
+		later := s.engine.Later()
+		for i := range pieces {
+			if !later.In(pieces[i], p, known[i]) {
+				continue
+			}
+			v := later.Version
+			if err := piece(i); err != nil {
+				return "", 0, err
+			}
+			again = again || known[i] > v
+		}
+	}
+	return strings.Join(pieces, ""), n, nil
+}
+
+// sectionLine is where git begins with a commit or with a file. A line of a file
+// has a sign before it, and one of a message blanks.
+var sectionLine = regexp.MustCompile(`(?m)^(?:diff --(?:git|cc|combined) |commit [0-9a-f]{40})`)
+
+// maxPiece is how long a text is read as one.
+const maxPiece = 64 << 10
+
+// sections returns the parts of a long output.
+func sections(text string) []string {
+	if len(text) <= maxPiece {
+		return []string{text}
+	}
+	var out []string
+	last := 0
+	for _, m := range sectionLine.FindAllStringIndex(text, -1) {
+		if m[0] > last {
+			out, last = append(out, text[last:m[0]]), m[0]
+		}
+	}
+	return append(out, text[last:])
 }
 
 var (
@@ -233,6 +276,17 @@ var (
 // a hunk's place: 80, or fewer where they end in a character. In a merge's diff
 // it is 40, and there none is left.
 const minCut = 77
+
+// wholePlaces is what git printed without the lines that it cut there.
+func wholePlaces(out []byte) []byte {
+	return placeLine.ReplaceAllFunc(out, func(l []byte) []byte {
+		m := placeLine.FindSubmatch(l)
+		if m[2] == nil && len(l) < len(m[1])+len(" ")+minCut {
+			return l
+		}
+		return slices.Concat(m[1], m[2])
+	})
+}
 
 // secretLines redacts the lines of secret files in text: under any name a word
 // can be a password there. Git puts something before each line that no rule

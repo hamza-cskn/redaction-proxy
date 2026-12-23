@@ -550,7 +550,8 @@ func TestInJSON(t *testing.T) {
 		var says func(text, sign string) []string
 		says = func(text, sign string) []string {
 			var out []string
-			for _, lit := range jsonStringRE.FindAllString(text, -1) {
+			for _, m := range jsonStrings(text) {
+				lit := text[m[0]:m[1]]
 				var s string
 				if err := json.Unmarshal([]byte(lit), &s); err != nil {
 					t.Fatalf("%s: %v in %q", name, err, text)
