@@ -35,6 +35,13 @@ type aProxy struct {
 
 func (p *aProxy) running(t *testing.T) *launch.Running {
 	t.Helper()
+	over := make(chan bool) // at the test's end: a client whose connection ends asks again, and nobody ends that one
+	wait := func(req *http.Request) {
+		select {
+		case <-req.Context().Done():
+		case <-over:
+		}
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Authorization") != "Bearer t" {
 			t.Errorf("%s without the console's token", req.URL)
@@ -59,22 +66,22 @@ func (p *aProxy) running(t *testing.T) *launch.Running {
 			}
 			w.(http.Flusher).Flush()
 			p.mu.Unlock()
-			<-req.Context().Done()
+			wait(req)
 			p.mu.Lock()
 		default:
 			if p.hangs != nil {
 				p.mu.Unlock()
 				select {
 				case p.hangs <- true:
-				default: // the client asks again when its connection ends
+				default: // it asked before
 				}
-				<-req.Context().Done()
+				wait(req)
 				p.mu.Lock()
 			}
 			fmt.Fprint(w, "{}")
 		}
 	}))
-	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close() })
+	t.Cleanup(func() { close(over); srv.Close() })
 	at, _ := url.Parse(srv.URL)
 	port, _ := strconv.Atoi(at.Port())
 	return &launch.Running{HostPort: port, ConsoleToken: "t"}
