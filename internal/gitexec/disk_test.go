@@ -2,6 +2,7 @@ package gitexec
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -103,6 +104,95 @@ func TestCommitOfAFileRenamedInCase(t *testing.T) {
 				if all, _ := filepath.Glob(filepath.Join(dir, "[Rr]*")); len(all) != min(len(c.want), 1) || len(all) > 0 && filepath.Base(all[0]) != now {
 					t.Errorf("the %s has %q", side, all)
 				}
+			}
+		})
+	}
+}
+
+// otherCase has the branch other, on which README.md is in the place of Readme.md, and
+// src in that of Src.
+func (p *projected) otherCase() {
+	p.t.Helper()
+	blob := func(text string) string {
+		p.write(p.real, ".git/text", text)
+		return strings.TrimSpace(p.host("hash-object", "-w", ".git/text"))
+	}
+	p.host("switch", "-q", "-c", "other")
+	p.host("rm", "-rq", "--cached", ".")
+	for f, text := range map[string]string{"README.md": "two\n", "src/in/x.go": "x\n", "z.txt": "changed\n"} {
+		p.host("update-index", "--add", "--cacheinfo", "100644,"+blob(text)+","+f)
+	}
+	p.host("commit", "-qm", "renamed")
+	p.host("symbolic-ref", "HEAD", "refs/heads/main")
+	p.host("reset", "-q")
+	p.host("config", "core.checkStat", "minimal") // the numbers of files can go by their names
+}
+
+const (
+	onMain  = "== /Readme.md\none\n\n== /Src/in/x.go\nx\n\n"
+	onOther = "== /README.md\ntwo\n\n== /src/in/x.go\nx\n\n"
+)
+
+// asOnAMac puts in git's place one that does what git does in a folder that a Mac shares
+// with a container: on the way to such a branch it deletes both, and can't write them.
+func asOnAMac(t *testing.T) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+for to; do :; done
+case " $* " in
+*' switch '*) `+git+` "$@" || exit; set README.md src; [ $to = other ] || set Readme.md Src; rm -r $1 $2; code=0;;
+*' merge '*) rm -r Readme.md Src; set README.md src; code=1;;
+*) exec `+git+` "$@";;
+esac
+echo "error: unable to unlink old '$1': No such file or directory
+error: unable to create file $2/in/x.go: No such file or directory" >&2
+exit $code
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestSwitchToANameInOtherCase(t *testing.T) {
+	for name, prepare := range map[string]func(*testing.T){"as it is here": func(*testing.T) {}, "in a Mac's folder": asOnAMac} {
+		t.Run(name, func(t *testing.T) {
+			p := newProjected(t, map[string]string{"Readme.md": "one\n", "Src/in/x.go": "x\n", "z.txt": "z\n"}, (*projected).otherCase)
+			prepare(t)
+			for range 2 {
+				for _, c := range [][2]string{{"other", onOther + "== /z.txt\nchanged\n\n"}, {"main", onMain + "== /z.txt\nz\n\n"}} {
+					p.git("switch", "-q", c[0])
+					if sandbox, user := tree(t, p.proj), tree(t, p.real); sandbox != c[1] || user != c[1] {
+						t.Errorf("on %s the sandbox has\n%sthe user\n%swant\n%s", c[0], sandbox, user, c[1])
+					}
+					if out := p.git("status", "--porcelain").Stdout; out != "" {
+						t.Errorf("on %s: %q", c[0], out)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A merge that brings such names ends there in a Mac's folder. What it has deleted is
+// back then, and the sandbox is told what it can do.
+func TestMergeOfANameInOtherCase(t *testing.T) {
+	for name, prepare := range map[string]func(*testing.T){"as it is here": func(*testing.T) {}, "in a Mac's folder": asOnAMac} {
+		t.Run(name, func(t *testing.T) {
+			p := newProjected(t, map[string]string{"Readme.md": "one\n", "Src/in/x.go": "x\n", "z.txt": "z\n"}, (*projected).otherCase)
+			prepare(t)
+			r := p.tries("merge", "other")
+			sandbox, user := tree(t, p.proj), tree(t, p.real)
+			ok := strings.HasPrefix(sandbox, onOther)
+			if r.Code != 0 { // which of its two names a folder has then is git's
+				ok = strings.HasPrefix(strings.ToLower(sandbox), strings.ToLower(onMain)) && strings.Contains(r.Stderr, "on the host")
+			}
+			if !ok || sandbox != user {
+				t.Errorf("after %+v the sandbox has\n%sthe user\n%s", r, sandbox, user)
 			}
 		})
 	}

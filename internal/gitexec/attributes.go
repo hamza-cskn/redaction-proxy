@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -144,7 +143,7 @@ func (s *Server) encoded(ctx context.Context, root string, list *exec.Cmd) (in, 
 // and returns how to run it: with attributes of our own, and with a look at what
 // git wrote, whose notes go to stderr. done comes after it. why is set if the
 // command can't run here.
-func (s *Server) onFiles(ctx context.Context, dir string, req Request, cmd *exec.Cmd, stderr io.Writer) (run func() error, done func(), why, err error) {
+func (s *Server) onFiles(ctx context.Context, dir string, req Request, cmd *exec.Cmd, stderr *capped) (run func() error, done func(), why, err error) {
 	root := s.repoOf(dir)
 	common, done, err := commonDir(root)
 	if err != nil {
@@ -172,7 +171,11 @@ func (s *Server) onFiles(ctx context.Context, dir string, req Request, cmd *exec
 		return cmd.Run, done, nil, nil
 	}
 	return func() error {
-		err := s.guardJars(ctx, root, req.Args[0] == "stash", cmd.Run, stderr)
+		err := s.guardJars(ctx, root, req.Args[0] == "stash", func() error {
+			err := cmd.Run()
+			s.bringBack(ctx, root, common, stderr, err != nil)
+			return err
+		}, stderr)
 		if !writes {
 			return err
 		}

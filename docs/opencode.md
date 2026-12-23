@@ -930,7 +930,10 @@ completes the subcommands, their flags and the proxy's own flags.
     changed, though git goes on listing the old one until the new one is
     committed. Where the sandbox makes `README.md` beside `Readme.md`, you keep
     the one that you have and are told; the other is written when the first is
-    gone. What it puts in `src` beside your `Src` goes into `Src`.
+    gone. What it puts in `src` beside your `Src` goes into `Src`. The sandbox's
+    git can go over to a branch that has such a name in another case. A merge, a
+    pull or a rebase that brings one ends there in a Mac's folder, and says so:
+    run that one on the host.
   - **`é` can be one letter, or an `e` with an accent behind it.** A Mac's disk
     takes both for one name, and programs there write the second where git has the
     first. The sandbox has such a file once, by the name in the repository. The
