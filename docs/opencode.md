@@ -1590,13 +1590,16 @@ it stops. The name decides first, then the value's form:
   names, a host with its port, a path, `true` or `off`, a time or a size
   with its unit (`720h`), a number of up to five digits where the name asks
   for one, or words where the name's last word says what they are
-  (`…_ALGORITHM=RS256`, `…_HEADER=REMOTE_USER`).
+  (`…_ALGORITHM=RS256`, `…_HEADER=REMOTE_USER`, `…_COOKIE_SAMESITE=Strict`,
+  `…_CLIENT_ID=my-app`). Where that word may stand for a secret too, only the
+  few words that such a setting takes stay: `SMTP_AUTH=login`,
+  `SESSION_SECURE_COOKIE=auto`, `JWT_TOKEN_LOCATION=cookies`.
 - **A name that says nothing** (`APP_NAME`) hides a value that looks
   random, unless it has one of these forms.
-- **Words alone are no such form**: `AUTH_ADMIN=sunshine`,
-  `COOKIE_SAMESITE=strict` and `MY_THING=CorrectHorseBatteryStaple` stay
-  hidden, and so does a number of six digits or more (`604800`), which is
-  matched in the code too. Some ordinary settings stay hidden with them.
+- **Words alone are no such form**: `AUTH_ADMIN=sunshine` and
+  `MY_THING=CorrectHorseBatteryStaple` stay hidden, and so does a number of
+  six digits or more (`604800`), which is matched in the code too. Some
+  ordinary settings stay hidden with them.
 - **An address** (`CALLBACK=https://…`) stays but for its secrets: the parts
   that look random, what a parameter with a secret's name is given, whatever
   it looks like (`?token=…`, `&api_key=…`, `?key=…`), and in the path of a web

@@ -142,10 +142,10 @@ func TestEnvSecretsStayHidden(t *testing.T) {
 }
 
 // A plain word under a key that only reads like a secret's
-// (COOKIE_SAMESITE=strict) is hidden where it stands and matched nowhere
+// (AUTH_ADMIN=strict) is hidden where it stands and matched nowhere
 // else: "strict" is in every script. In paranoid mode it is a known value.
 func TestEnvPlainWordIsNoKnownValue(t *testing.T) {
-	const line, elsewhere = "COOKIE_SAMESITE=strict\n", "'use strict';"
+	const line, elsewhere = "AUTH_ADMIN=strict\n", "'use strict';"
 	e, st := newEngine(t, Config{})
 	res, err := e.Redact(line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
 	if err != nil {

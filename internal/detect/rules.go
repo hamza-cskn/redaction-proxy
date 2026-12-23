@@ -613,6 +613,9 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 	if strings.EqualFold(key, "pwd") && isPathLike(value) {
 		return false // PWD=/home/alice/project is the shell's working directory
 	}
+	if chosen(key, value) {
+		return false
+	}
 	if t == marker.Password && namedInKey(key, value) {
 		return false
 	}
@@ -928,7 +931,7 @@ func secretHeavy(text string) []Finding {
 		// judged without it, and the finding is cut around it.
 		bare := unmasked(v)
 		if len(bare) < 4 || isPlaceholder(bare) || benignEnv[strings.ToUpper(key)] || key == "apiVersion" && kubeAPIVersionRE.MatchString(v) ||
-			key == "type" && kubeSecretTypes[v] {
+			key == "type" && kubeSecretTypes[v] || chosen(key, bare) {
 			continue
 		}
 		t, ok := typeOf(key, bare)

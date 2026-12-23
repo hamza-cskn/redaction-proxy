@@ -23,6 +23,21 @@ func redactEnv(t *testing.T, line string) string {
 	return strings.TrimSuffix(res.Text, "\n")
 }
 
+// redactNamed is what the sandbox gets of text, the user's file name.
+func redactNamed(t *testing.T, name, text string) string {
+	t.Helper()
+	eng, _ := newEngine(t, Config{})
+	p := ProfileDefault
+	if strings.HasPrefix(name, ".env") {
+		p = ProfileSecretHeavy
+	}
+	res, err := eng.RedactFile(name, text, p, store.Origin{Source: store.SourceFile, InFile: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Text
+}
+
 // Settings of real projects' env files that only looked like secrets: by
 // their name (REFRESH_TOKEN_IDLE_SECONDS), or because a path, a host or a
 // class's name of 16 characters has a random value's entropy. Each was a
@@ -103,6 +118,39 @@ var plainSettings = []string{
 	`redis_node_type                  = "cache.t4g.medium"`,                                     // fullstackhero/dotnet-starter-kit
 	`DB_TARGET_SESSION_ATTRS=read-write`,                                                        // healthchecks/healthchecks
 	`OPENID_GRAPH_SCOPES=User.Read,People.Read,GroupMember.Read.All`,                            // danny-avila/LibreChat
+	`TOZO_QUART_AUTH_COOKIE_SAMESITE="Strict"`,                                                  // pgjones/tozo
+	`REFRESH_TOKEN_COOKIE_SAME_SITE=strict`,
+	`SessionSameSite=strict`,
+	`DATABASE_AUTHENTICATOR=graphile_starter_authenticator`,    // graphile/starter
+	`GITHUB_CLIENT_ID="MOCK_GITHUB_CLIENT_ID"`,                 // epicweb-dev/epic-stack
+	`OAUTH2_GITHUB_CLIENT_ID='test'`,                           // fastapi-practices/fastapi_best_architecture
+	`AUTHENTICATION_GUARD=remote_user_guard`,                   // firefly-iii/firefly-iii, with web
+	`OPENID_REQUIRED_ROLE_TOKEN_KIND=access`,                   // danny-avila/LibreChat
+	`CMD_OAUTH2_USER_PROFILE_USERNAME_ATTR=preferred_username`, // authelia/authelia
+	`AUTH_SSO_PROVIDERS=authelia`,                              // authelia/authelia
+	`GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer`,
+	`AIRFLOW__API__AUTH_BACKENDS='airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session'`,
+	`MONGO_AUTH_MECHANISM=SCRAM-SHA-256`,
+	`KAFKA_CFG_SASL_ENABLED_MECHANISMS=PLAIN,SCRAM-SHA-256`,
+	`SMTP_AUTHTYPE=LOGIN`,
+	`SESSION_SERIALIZATION=json`,
+	`SESSION_SAVE_HANDLER=files`,
+	`OAUTH2_PROXY_PROMPT=login`,
+	`WEBHOOK_EVENTS=push,pull_request`,
+	// An algorithm whose name is no word.
+	`PASSWORD_HASH_ALGORITHM=argon2id`,
+	`KEY_CURVE=secp256k1`,
+	`AUTH_TLS_VERSION=TLSv1.2`,
+	// One of a few words, where the name may be a secret's.
+	`SMTP_AUTHENTICATION=plain`, // huginn/huginn
+	`SMTP_AUTH=LOGIN`,
+	`SMTP_AUTH=cram_md5`,
+	`KAFKA_SSL_CLIENT_AUTH=requested`,
+	`TLS_CLIENT_AUTH=require_and_verify`,
+	`SMTP_AUTH="plain login"`,
+	`SESSION_SECURE_COOKIE=auto`,
+	`JWT_TOKEN_LOCATION=headers,cookies`,
+	`SESSION_STORAGE=redis`,
 	// The name of a user or of a database, under a name that says so.
 	`SPRING_DATASOURCE_USERNAME=jhipsterSampleApplication`, // jhipster/jhipster-sample-app
 	`FERRETDB_PG_USER=REPLACE_ME_ferretdb_user`,            // danny-avila/LibreChat
@@ -188,6 +236,22 @@ func TestSecretsInSettingsStayHidden(t *testing.T) {
 		{`CORS_ALLOWED_HEADERS=Content-Type,` + b62[:24], b62[:24]},
 		{`LOG_LEVEL=info,token=` + b62[:18], b62[:18]},
 		{`TLS_OPTIONS={certs="/etc/ssl/tls.crt",key="correct-horse"}`, "correct-horse"},
+		{`AUTH_COOKIE_SAMESITE=` + b62[:18], b62[:18]},
+		{`SESSION_SAME_SITE=mysecretvalue`, "mysecretvalue"},
+		{`AUTH_SITE_KEY=sunshine`, "sunshine"},
+		{`OAUTH_CLIENT_ID=` + hex[:20], hex[:20]},
+		{`OAUTH_ID=sunshine`, "sunshine"},
+		{`DATABASE_AUTHENTICATOR=` + b62[:18], b62[:18]},
+		{`AUTH_SSO_PROVIDERS=authelia,` + b62[:18], b62[:18]},
+		{`PASSWORD_HASH_ALGORITHM=argon2id$` + b62[:22], b62[:22]},
+		{`PASSWORD_HASH=argon2id`, "argon2id"},
+		{`SMTP_AUTH=plain-sunshine`, "sunshine"},
+		{`SMTP_AUTH=login:sunshine`, "sunshine"},
+		{`SMTP_AUTH=plain sunshine`, "sunshine"},
+		{`SMTP_AUTHENTICATION=` + base64.StdEncoding.EncodeToString([]byte("app:sunshine")), "YXBwOnN1bnNoaW5l"},
+		{`SESSION_SECURE_COOKIE=correct-horse`, "correct-horse"},
+		{`JWT_TOKEN_LOCATION=sunshine`, "sunshine"},
+		{`AUTH_STORAGE=redis,sunshine`, "sunshine"},
 		// A "#" may belong to a password.
 		{`AUTH_ADMIN=Tiger#Monkey42`, "Monkey42"},
 		{`DB_PASSWORD=correct # horse`, "correct"},
@@ -224,11 +288,6 @@ func TestSettingsLeftHidden(t *testing.T) {
 	const long = "a number long enough to be matched in the code as well"
 	clerk := base64.StdEncoding.EncodeToString([]byte("example-app-12.clerk.accounts.dev$"))
 	for _, tc := range []struct{ line, note string }{
-		{`TOZO_QUART_AUTH_COOKIE_SAMESITE="Strict"`, words},                                // pgjones/tozo
-		{`DATABASE_AUTHENTICATOR=graphile_starter_authenticator`, words},                   // graphile/starter
-		{`GITHUB_CLIENT_ID="MOCK_GITHUB_CLIENT_ID"`, words},                                // epicweb-dev/epic-stack
-		{`OAUTH2_GITHUB_CLIENT_ID='test'`, words},                                          // fastapi-practices/fastapi_best_architecture
-		{`SMTP_AUTHENTICATION=plain`, words},                                               // huginn/huginn
 		{`APP_SWITCHER_APPS=sfu,p2p,c2c,bro,cme,cloud # Apps to show, in order`, words},    // miroslavpejic85/mirotalk
 		{`SENTRY_DSN="your-dsn"`, words},                                                   // epicweb-dev/epic-stack
 		{`SESSION_KEY=elixir_boilerplate`, "the application's name, under a key's"},        // mirego/elixir-boilerplate
@@ -283,6 +342,7 @@ func TestNameUnderSecretKeyIsNoSecret(t *testing.T) {
 		"            \"organizationPublicKey\": public_key,\n                    \"signedPublicKey\": signed_public_key,\n",
 		`match "/users/:user_id/web_requests/:agent_id/:secret" => "web_requests#handle_request", :as => :web_requests` + "\n",
 		"    mountain_pass=yes: DE:Tag:mountain pass=yes\n    oneway=yes: Ca:Tag:oneway=yes\n",
+		"mail:\n  smtp_auth: scram-sha-256\ntls:\n  client_auth: require-and-verify\n",
 	} {
 		if got := redact(text); got != text {
 			t.Errorf("%s\nbecame %s", text, got)
@@ -302,6 +362,7 @@ func TestNameUnderSecretKeyIsNoSecret(t *testing.T) {
 		{"login failed, password=hunter22: denied", "hunter22"},
 		{"password=hunter22:\n", "hunter22"},
 		{"DB_PASSWORD=yes:it:is\n", "yes:it:is"},
+		{"mail:\n  smtp_auth: scram-sha-256-" + key + "\n", key},
 	} {
 		if got := redact(tc.text); strings.Contains(got, tc.secret) {
 			t.Errorf("%s\nbecame %s", tc.text, got)

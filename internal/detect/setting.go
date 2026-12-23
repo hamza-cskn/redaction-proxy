@@ -24,7 +24,7 @@ type nameKind uint8
 
 const (
 	nameSilent nameKind = iota // nothing: APP_NAME, REDIS_URL
-	nameTopic                  // it has to do with logins or keys: AUTH_ADMIN, COOKIE_SAMESITE
+	nameTopic                  // it has to do with logins or keys: AUTH_ADMIN, SESSION_COOKIE
 	nameAbout                  // it is about a secret, and not the secret: TOKEN_TTL, RSA_KEY_SIZE
 	nameSecret                 // it is one, or can be: JWT_KEY, DB_PASSWORD_PROD, SIGNING_SALT
 )
@@ -56,6 +56,9 @@ var (
 		"source table column field fields algorithm algorithms alg algo cipher ciphers curve format version scheme protocol policy strategy model class",
 		"header headers param params claim claims scope scopes attribute attributes attrs realm region",
 		"prefix suffix label title description pattern patterns enabled disabled required optional",
+		"types modes methods providers backends drivers adapters policies strategies kind mechanism mechanisms",
+		"samesite clientid role roles attr map mapping event events flow prompt guard handler resolver priority security",
+		"serializer serialization authenticator hasher authtype authmode authmethod authsource loglevel sslmode tlsmode",
 	)
 	// hostWords and placeWords are about words too: where something is.
 	hostWords  = words("host hosts hostname hostnames domain domains url urls uri uris endpoint endpoints addr address addresses origin origins issuer audience server servers proxy proxies broker brokers registry")
@@ -68,12 +71,53 @@ var (
 	innocentWords = words("author authors keyword keywords keyboard webauthn")
 )
 
+// choices are the words that a setting can be one of, by the last word of its name:
+// SMTP_AUTH=login, SESSION_SECURE_COOKIE=auto, JWT_TOKEN_LOCATION=cookies. That word
+// may stand for a secret too, or for a place, which has other forms, so only what is
+// on the list is a setting.
+var choices = map[string]map[string]bool{
+	"auth": loginWays, "authentication": loginWays,
+	"secure": words("auto always never"), "cookie": words("auto always never"),
+	"location": storeKinds, "storage": storeKinds,
+}
+
+// loginWays are how a server lets somebody in, the mechanisms of SMTP, SASL and HTTP,
+// and what it asks of a client's certificate. storeKinds are where a program keeps
+// or looks for something.
+var (
+	loginWays = words(
+		"none auto automatic plain login cram-md5 crammd5 digest-md5 ntlm gssapi kerberos external xoauth2 oauthbearer",
+		"scram-sha-1 scram-sha-256 scram-sha-512 basic digest bearer negotiate oauth oauth2 oidc saml ldap mtls trust peer ident md5",
+		"need want require required request requested optional require-and-verify verify-if-given",
+	)
+	storeKinds = words("cookie cookies header headers json query query-string memory redis memcached database db file files disk filesystem local session localstorage sessionstorage s3")
+)
+
+// chosen reports whether v is one of the words that the setting key can be one of, or
+// several of them.
+func chosen(key, v string) bool {
+	toks := splitIdent(key)
+	if len(toks) == 0 || choices[toks[len(toks)-1]] == nil {
+		return false
+	}
+	its := strings.FieldsFunc(strings.ToLower(v), func(r rune) bool { return r == ' ' || r == ',' })
+	return len(its) > 0 && !slices.ContainsFunc(its, func(it string) bool {
+		return !choices[toks[len(toks)-1]][strings.ReplaceAll(it, "_", "-")]
+	})
+}
+
+// about reports whether w, a word of a name, is about a secret or says what the value
+// is.
+func about(w string) bool { return aboutWords[w] || settingWords[w] || hostWords[w] || placeWords[w] }
+
 func readName(key string) settingName {
 	toks := slices.DeleteFunc(splitIdent(key), func(t string) bool { return innocentWords[t] })
 	if len(toks) == 0 {
 		return settingName{number: true}
 	}
-	about := func(t string) bool { return aboutWords[t] || settingWords[t] || hostWords[t] || placeWords[t] }
+	if i := len(toks) - 2; i >= 0 && aboutWords[toks[i]+toks[i+1]] {
+		toks = append(toks[:i], toks[i]+toks[i+1]) // SAME_SITE, CLIENT_ID
+	}
 	last := toks[len(toks)-1]
 	n := settingName{host: hostWords[last], place: placeWords[last]}
 	n.what = about(last) && !n.host && !n.place
@@ -392,6 +436,12 @@ func pathForm(v string, place bool) bool {
 
 var shortRE = re(`^[A-Za-z0-9]{1,3}$`)
 
+// algorithms are names with numbers in them, as nothing but a random value has.
+var algorithms = words(
+	"argon2i argon2d argon2id pbkdf2 ed25519 ed448 x25519 x448 secp256k1 secp256r1 secp384r1 secp521r1 prime256v1 tlsv1",
+	"aes128gcm aes256gcm aes128cbc aes256cbc chacha20poly1305 xchacha20poly1305 a128gcm a192gcm a256gcm a128gcmkw a192gcmkw a256gcmkw",
+)
+
 // plainWords reports whether v is words and short numbers, joined by the
 // characters of seps or by their capitals (GeoLite2-City, LocalAdapter,
 // v1.2). A word may have after digits at its end, and a number digits; a
@@ -412,6 +462,8 @@ func plainWords(v, seps string, after, digits int) bool {
 				return false
 			}
 		case shortRE.MatchString(w):
+		case algorithms[strings.ToLower(w)]:
+			long++
 		case n > after || !wordChunks(letters):
 			return false
 		case len(ws) == 1 && len(letters) <= shortWord:
@@ -466,6 +518,8 @@ func SettingSecrets(key, v string) []string {
 	key = EnglishName(key)
 	t, ok := keyType(key)
 	switch {
+	case chosen(key, v):
+		return nil
 	case ok && (t == marker.Password || !fileForm(v)):
 		return []string{v}
 	case ok:
