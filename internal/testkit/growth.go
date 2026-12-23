@@ -43,9 +43,14 @@ func Growth(size int, most float64, work func(size int) func()) (by float64) {
 	for ; n < size && !slow(small, n); small = work(n) {
 		n *= 4
 	}
+	// What is over before the clock can tell is done more often.
+	times := 1
+	for took(small, times) < time.Millisecond {
+		times *= 4
+	}
 	large := work(4 * n)
-	a, b := took(small, 4), took(large, 1)
-	for start := Spent(); ; a, b = min(a, took(small, 4)), min(b, took(large, 1)) {
+	a, b := took(small, 4*times), took(large, times)
+	for start := Spent(); ; a, b = min(a, took(small, 4*times)), min(b, took(large, times)) {
 		if by = 4 * float64(b) / float64(a); by < most || Spent()-start > 3*time.Second {
 			return by
 		}

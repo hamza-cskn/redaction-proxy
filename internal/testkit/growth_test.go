@@ -48,3 +48,23 @@ func TestGrowth(t *testing.T) {
 		}
 	}
 }
+
+// Work that is over before the processor's clock ticks once is told apart too. What
+// takes as long with any size came out as anything from 0.1 to 2.7 times as long.
+func TestGrowthOfShortWork(t *testing.T) {
+	sum := 0
+	for range 5 {
+		if by := Growth(4000, MostGrowth, func(int) func() { return func() { sum++ } }); by < 0.25 || by > 2.5 {
+			t.Errorf("always the same: %.2f", by)
+		}
+	}
+	if by := Growth(64, 2.5, func(n int) func() {
+		return func() {
+			for i := range n {
+				sum += i & 3
+			}
+		}
+	}); by < 2.5 {
+		t.Errorf("with its size: %.2f", by)
+	}
+}
