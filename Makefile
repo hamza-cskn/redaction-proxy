@@ -19,9 +19,8 @@ test:
 test-linux:
 	docker build -q -t redactproxy-test -f deploy/test.Dockerfile deploy
 	docker run --rm -v "$$(go env GOMODCACHE)":/go/pkg/mod:ro -v "$$PWD":/src:ro -w /src redactproxy-test go test ./...
-	# The firewall test changes the container's own network namespace and
-	# makes two more: root with NET_ADMIN and SYS_ADMIN, in a throwaway
-	# container.
+	# The firewall test makes three network namespaces: root with NET_ADMIN and
+	# SYS_ADMIN.
 	docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN -u root -e GOCACHE=/tmp/gocache -v "$$(go env GOMODCACHE)":/go/pkg/mod:ro -v "$$PWD":/src:ro -w /src redactproxy-test go test -count=1 ./internal/firewall/
 
 # The Docker end-to-end test: real images, the launcher, the firewall,
