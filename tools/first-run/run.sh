@@ -98,7 +98,9 @@ try() {
 	pid=$!
 	exec 3>"$own/typed"
 	rm "$own/typed"
-	if ! within 1800 is_ready || ! kill -0 "$pid" 2>/dev/null; then
+	# The images are made here. It takes a minute or two, but on GitHub's Mac,
+	# whose Docker is in a virtual machine inside one, half an hour and more.
+	if ! within 3000 is_ready || ! kill -0 "$pid" 2>/dev/null; then
 		wrong "$name" "the sandbox comes up" "no"
 		sed 's/^/    /' "$log"
 		exec 3>&-
