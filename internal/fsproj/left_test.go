@@ -2,10 +2,12 @@ package fsproj
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/detect"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -101,6 +104,9 @@ func TestWhatTheSessionBeforeLeft(t *testing.T) {
 			}
 			for range 2 { // the second launch finds nothing left, or the same
 				r.relaunch(nil)
+				if r.p.quiet != racyWindow {
+					t.Error("this session doesn't wait until the sandbox has finished a file")
+				}
 				got := r.files(r.real)
 				if c.stuck {
 					if delete(got, tmpOf(f)); r.readProj(f) != text {
@@ -214,6 +220,48 @@ func TestListThatCannotBeWritten(t *testing.T) {
 	}
 }
 
+// The list is of the pass before. In the one after it the sandbox can have taken its
+// change back, or the file goes out of its sight.
+func TestLeftInThePassBefore(t *testing.T) {
+	type files = map[string]string
+	word := testkit.Word(2)
+	for name, c := range map[string]struct {
+		then        func(r *rig)
+		proj, aside files
+	}{
+		"taken back, and a word in it is a password now": {then: func(r *rig) {
+			r.put("a.txt", "ask "+word+"\n")
+			r.writeReal(".env", "DB_PASSWORD="+word+"\n")
+		}, proj: files{"a.txt": "ask <password>\n", ".env": "DB_PASSWORD=<password>\n"}, aside: files{}},
+		"the user's is an archive now": {then: func(r *rig) { r.writeReal("a.txt", "PK\x03\x04 packed") },
+			proj: files{}, aside: files{"a.txt": "ask " + word + "\nmore\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, false, files{"a.txt": "ask " + word + "\n"})
+			r.block("a.txt")
+			r.put("a.txt", "ask "+word+"\nmore\n")
+			r.sync()
+			if r.p.left["a.txt"].Why == "" {
+				t.Fatalf("left: %+v", r.p.left)
+			}
+			c.then(r)
+			for range 2 {
+				r.sync()
+				got := r.files(r.proj)
+				for f, text := range got {
+					got[f] = regexp.MustCompile("__redacted_password_[0-9a-f]+__").ReplaceAllString(text, "<password>")
+				}
+				if !same(got, c.proj) {
+					t.Errorf("the sandbox has %q, want %q", got, c.proj)
+				}
+			}
+			if got := r.kept("conflicts"); !same(got, c.aside) {
+				t.Errorf("set aside: %q, want %q", got, c.aside)
+			}
+		})
+	}
+}
+
 // After a pass that didn't get through nobody knows what the sandbox alone has. The
 // next launch looks for it then, and so it does when the last pass of a session is
 // cut short: the list of the pass before would name nothing.
@@ -297,20 +345,51 @@ func TestLaunchWithoutRoomToSetAside(t *testing.T) {
 	if got := r.files(r.proj); !same(got, map[string]string{"a": "mine\n", "z": "z\n"}) {
 		t.Errorf("the sandbox has %q", got)
 	}
+	// A new one, in whose place the user has made a directory since.
+	r = newRig(t, false, map[string]string{"z": "z\n"})
+	r.block("d")
+	r.put("d", "one\n")
+	r.sync()
+	r.writeReal("d/x", "mine\n")
+	free = r.blockState("conflicts")
+	if err := r.tryRelaunch(nil); err == nil || !strings.Contains(err.Error(), "make room and start again") {
+		t.Errorf("no room for the user's directory: %v", err)
+	}
+	free()
+	r.relaunch(nil)
+	if got, aside := r.files(r.proj), r.kept("conflicts"); !same(got, map[string]string{"d/x": "mine\n", "z": "z\n"}) || !same(aside, map[string]string{"d": "one\n"}) {
+		t.Errorf("the sandbox has %q, set aside: %q", got, aside)
+	}
 }
 
 // The last pass of a session takes what the sandbox wrote just before it ended,
 // and what still waited until it is finished.
 func TestLastPass(t *testing.T) {
-	r := newRig(t, false, map[string]string{"a": "one\n", "f.txt": "key = \"" + bigKey(9000, 9902) + "\"\n"})
+	var r *rig
+	var list []byte // as it is during the last pass
+	readers.Also = func(text string) []detect.Finding {
+		if strings.Contains(text, "the user's") {
+			list, _ = os.ReadFile(r.p.leftFile())
+		}
+		return nil
+	}
+	t.Cleanup(func() { readers = detect.Config{} })
+	r = newRig(t, false, map[string]string{"a": "one\n", "f.txt": "key = \"" + bigKey(9000, 9902) + "\"\n"})
 	r.p.quiet = time.Hour
 	r.sandboxWrite("f.txt", "written anew\n") // it drops text that the sandbox can't see
 	if got := r.kept("conflicts"); len(got) != 0 {
 		t.Fatalf("set aside at once: %q", got)
 	}
+	if u := r.p.Unwritten(context.Background()); !u.Kept || len(u.Files) > 0 {
+		t.Errorf("nobody is asked about what isn't finished: %+v", u)
+	}
 	r.put("a", "one\ntwo\n")
 	r.put("new", "just now\n")
+	r.writeReal("z", "the user's\n") // which is searched
 	r.p.Last(context.Background())
+	if len(list) == 0 || json.Valid(list) {
+		t.Errorf("if somebody ends the last pass, the next launch goes by the list of the one before: %q", strings.TrimSpace(string(list)))
+	}
 	got := r.files(r.real)
 	if got["a"] != "one\ntwo\n" || got["new"] != "just now\n" {
 		t.Errorf("the user has %q", got)

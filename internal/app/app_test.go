@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -421,6 +422,23 @@ func TestRunTakesTheLastWrites(t *testing.T) {
 	}
 	if got != `{"files":{"lib/stuck.txt":"is a directory"},"kept":true}` {
 		t.Errorf("with one that can't be written: %s", got)
+	}
+	// One more there, and the list of these can't be written: not over the old one, nor
+	// beside it. That the project's own list can doesn't make up for it.
+	list := at("state", "left/lib/list.json")
+	sum = sha256.Sum256([]byte("more.txt"))
+	if err := errors.Join(os.MkdirAll(at("lib", fmt.Sprintf(".redactproxy-%x.tmp/x", sum[:6])), 0o755), os.Remove(list), os.Mkdir(list, 0o700),
+		os.Mkdir(list+".tmp", 0o700), os.WriteFile(at("libproj", "more.txt"), []byte("not yet\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	for range 200 {
+		if got = unwritten(); strings.Contains(got, "more.txt") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got != `{"files":{"lib/more.txt":"is a directory","lib/stuck.txt":"is a directory"},"kept":false}` {
+		t.Errorf("with a list that can't be written: %s", got)
 	}
 	for _, d := range []string{"proj", "libproj"} {
 		if err := os.WriteFile(at(d, "last.txt"), []byte("just now\n"), 0o644); err != nil {
