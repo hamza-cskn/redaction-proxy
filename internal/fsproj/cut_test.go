@@ -1,7 +1,6 @@
 package fsproj
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -303,9 +302,7 @@ func TestCutFileBeingWritten(t *testing.T) {
 func TestCutDroppedIsToldSoon(t *testing.T) {
 	r := newRig(t, false, map[string]string{"f.txt": "one = 1\n" + bigKey(9000, 7) + "\n"})
 	r.p.cfg.Every, r.p.quiet = time.Hour, 500*time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go r.p.Run(ctx)
+	r.run()
 	time.Sleep(200 * time.Millisecond)
 	os.WriteFile(filepath.Join(r.proj, "f.txt"), []byte("one = 1\n"), 0o644)
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {

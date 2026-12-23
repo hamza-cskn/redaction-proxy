@@ -129,8 +129,10 @@ func (d Door) At(at string) string {
 	return strings.ReplaceAll(place, "%s", at)
 }
 
-// Shows reports whether text has the value, as it is or as in JSON.
+// Shows reports whether text has the value, as it is or as in JSON. The number of a
+// marker is random, and can have a PIN in it.
 func (d Door) Shows(text string) bool {
+	text = markerRE.ReplaceAllString(text, "__redacted__")
 	inJSON, _ := json.Marshal(d.Value)
 	return strings.Contains(text, d.Value) || strings.Contains(text, strings.Trim(string(inJSON), `"`))
 }

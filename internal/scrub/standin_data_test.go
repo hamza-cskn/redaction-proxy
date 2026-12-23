@@ -43,9 +43,7 @@ func TestDataStandins(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertNoKeyMaterial(t, out[f], k)
-		// From the certificate's public key on: its start is dates and
-		// structure any certificate made today shares.
-		testkit.AssertNoLeak(t, out[f], f, certPEM[600:640], b64(certPEM)[800:840])
+		testkit.AssertNoLeak(t, out[f], f, testkit.Signature(certPEM), testkit.Signature(b64(certPEM)))
 		if len(marker.FindAll(out[f])) != 0 {
 			t.Errorf("%s keeps a marker:\n%s", f, out[f])
 		}

@@ -352,7 +352,8 @@ func (m *moves) gits() {
 
 // Whatever becomes of the files, and whoever does it, a line on which the
 // sandbox put the marker shows the word nowhere, and in a file that never had
-// one every line with the word is as it is. PLACES_SEEDS are more runs.
+// one every line with the word is as it is. Where only an old commit has the
+// password, git's output tells the store of it. PLACES_SEEDS are more runs.
 func TestRandomMoves(t *testing.T) {
 	seeds := 6
 	if n, err := strconv.Atoi(os.Getenv("PLACES_SEEDS")); err == nil {
@@ -373,7 +374,20 @@ func TestRandomMoves(t *testing.T) {
 				}
 				tree[f] += strconv.Itoa(i) + "\n"
 			}
-			m.projected = newProjected(t, tree, func(p *projected) { p.host("branch", "side") })
+			old := seed%3 == 2
+			m.projected = newProjected(t, tree, func(p *projected) {
+				if old {
+					p.write(p.real, "compose.yml", "c: 3\n")
+					p.write(p.real, "compose2.yml", "a: 1\nb: 2\n")
+					p.host("commit", "-qam", "no password")
+				}
+				p.host("branch", "side")
+			})
+			if old {
+				m.say("the password is in the first commit alone, and the sandbox gets one of the files back")
+				m.s.git(t, m.proj, "log", "-p")
+				m.s.git(t, m.proj, "checkout", "HEAD~1", "--", "compose.yml")
+			}
 			m.look()
 			for range 50 {
 				switch n := m.r.IntN(20); {

@@ -159,6 +159,14 @@ func (r *rig) sync() {
 	}
 }
 
+// run starts Run. The test ends after it: it writes to the directory that goes then.
+func (r *rig) run() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.p.Run(ctx); close(done) }()
+	r.t.Cleanup(func() { cancel(); <-done })
+}
+
 func (r *rig) events(sev alarm.Severity) []alarm.Event {
 	var out []alarm.Event
 	for _, e := range r.bus.Recent(0) {
@@ -796,9 +804,7 @@ func TestRunWatches(t *testing.T) {
 	}
 	r := newRig(t, false, map[string]string{"a.txt": "a\n"})
 	r.p.cfg.Every = 30 * time.Second
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go r.p.Run(ctx)
+	r.run()
 	time.Sleep(200 * time.Millisecond)
 	os.WriteFile(filepath.Join(r.proj, "a.txt"), []byte("a\nb\n"), 0o644)
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {

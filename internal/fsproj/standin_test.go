@@ -51,7 +51,7 @@ func TestProjectsCertificateStandins(t *testing.T) {
 	for f := range real {
 		got := r.readProj(f)
 		testkit.AssertNoKeyMaterial(t, got, f, x509.MarshalPKCS1PrivateKey(k), p8, k.D.Bytes())
-		testkit.AssertNoLeak(t, got, f, certPEM[600:640], b64(certPEM)[800:840])
+		testkit.AssertNoLeak(t, got, f, testkit.Signature(certPEM), testkit.Signature(b64(certPEM)))
 		if len(marker.FindAll(got)) != 0 {
 			t.Errorf("%s keeps a marker:\n%s", f, got)
 		}

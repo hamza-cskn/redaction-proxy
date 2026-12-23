@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/testkit"
 )
 
@@ -170,4 +171,76 @@ func TestStoreAfterAHistoryOfTestPasswords(t *testing.T) {
 	}
 	kept := len(p.relaunch().st.Entries()) - before
 	testkit.Check(t, testkit.Wrong, kept < n, "of %d passwords in a test that is gone, git log -p left %d in the store for good", n, kept)
+}
+
+// A word that only an old commit has as a password. Git brings that version back,
+// and the sandbox moves the word there by its marker, or it does so before in a file
+// of today: the word is hidden at its places, and stays one in all others, whichever
+// of the two comes first and whatever git shows afterwards.
+func TestWordOfAnOldVersionThatMoves(t *testing.T) {
+	const prose, code, last = "We hope for sunshine today", "from weather import sunshine", "last: 1"
+	open := []string{prose, code}
+	const old = "db:\n  password: sunshine\n" + last + "\n"
+	for name, now := range map[string]string{"the old version first": "", "the move first": "compose.yml"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{"notes.txt": prose + "\n" + last + "\n", "weather.py": code + "\n"}
+			file := "config.yml"
+			if now != "" {
+				file, files[now] = now, "MYSQL_PASSWORD: sunshine\n"+last+"\n"
+			}
+			p := oldVersion(t, "config.yml", old, files)
+			if now == "" {
+				p.git("log", "-p")
+				p.git("checkout", "HEAD~1", "--", file)
+			}
+			mk := p.seen("sunshine", p.read(p.proj, file))
+			// Its line goes, and no rule finds the word where it is now.
+			moved := "check: ./wait-for-db.sh shop V\n- V\n" + last + "\n"
+			p.write(p.proj, file, strings.ReplaceAll(moved, "V", mk))
+			p.git("status")
+			// Git shows it as a password again, in a version that nobody has any more.
+			p.git("show", "HEAD~1:config.yml")
+			look := func(when string) {
+				t.Helper()
+				for f, want := range map[string]string{file: strings.ReplaceAll(moved, "V", "sunshine"), "notes.txt": files["notes.txt"], "weather.py": files["weather.py"]} {
+					if real := p.read(p.real, f); real != want {
+						t.Errorf("%s, %s on the real disk: %q", when, f, real)
+					}
+					if got := p.read(p.proj, f); f != file && got != want || f == file && (strings.Contains(got, "sunshine") || p.unmarked(got) != want) {
+						t.Errorf("%s, %s in the sandbox: %q", when, f, got)
+					}
+				}
+				if e, ok := p.st.Find("sunshine"); !ok || detect.Matched(e) {
+					t.Errorf("%s: %+v", when, e)
+				}
+			}
+			look("moved")
+			p.asInFiles("sunshine", open, "diff", "HEAD")
+			p.git("add", "-A")
+			p.git("commit", "-m", "a check")
+			for _, when := range []string{"committed", "in the next run"} {
+				look(when)
+				for _, args := range [][]string{
+					{"show"}, {"show", "HEAD:" + file}, {"show", "HEAD~2:config.yml"}, {"log", "-p"}, {"log", "-p", "-U0"},
+					{"diff", "HEAD~1"}, {"diff", "HEAD~2", "HEAD"}, {"blame", file}, {"blame", "notes.txt"},
+				} {
+					p.asInFiles("sunshine", open, args...)
+				}
+				p.git("status")
+				look(when + ", after git's output")
+				p = p.relaunch()
+			}
+			// The user writes the word, and takes the file with the places away.
+			p.write(p.real, "hello.md", "# "+prose+"\n")
+			p.host("rm", "-q", file)
+			p.host("commit", "-qam", "no check")
+			p.git("status")
+			if got := p.read(p.proj, "hello.md"); got != "# "+prose+"\n" {
+				t.Errorf("a new file of the user's: %q", got)
+			}
+			p.asInFiles("sunshine", open, "log", "-p")
+			p.asInFiles("sunshine", open, "show", "HEAD~1:"+file)
+		})
+	}
 }

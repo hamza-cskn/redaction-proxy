@@ -82,6 +82,11 @@ func AssertNoLeak(t testing.TB, text, where string, secrets ...string) {
 	}
 }
 
+// Signature returns a piece of the signature of the certificate cert, PEM or base64
+// of that, for AssertNoLeak. What stands before it can be the same in any two: the
+// dates, and the numbers of the algorithms.
+func Signature(cert string) string { return cert[len(cert)-200 : len(cert)-160] }
+
 var markerRE = regexp.MustCompile(`__redacted_([a-z0-9]+)_[0-9a-f]{32}__`)
 
 // LegacyView rewrites markers as the legacy proxy's marker names, so the
