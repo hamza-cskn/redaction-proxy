@@ -276,6 +276,45 @@ func urlPasswords(text string) []Finding {
 	return out
 }
 
+// otherForms returns where one of found, the passwords of the URLs in text, stands once more
+// behind the word for one: in the query of a URL (?user=app&password=123), in quotes
+// ("password": "secret"), in a line of a compose file. So short a value, or such a word, says
+// nothing there by itself (plausibleValue). But a program makes the one form of the other,
+// and where only one of them has the marker they are two passwords.
+func otherForms(text string, found []Finding) []Finding {
+	short := map[string]bool{}
+	for _, f := range found {
+		v := text[f.Start:f.End]
+		if !strings.Contains(v, "%") && !plausibleValue("password", v, true, marker.Password) {
+			short[v] = true
+		}
+	}
+	if len(short) == 0 {
+		return nil
+	}
+	var out []Finding
+	for i, x := range otherFormREs {
+		for _, m := range x.FindAllStringSubmatchIndex(text, -1) {
+			s, e := max(m[4], m[6]), max(m[5], m[7])
+			name, v := text[m[2]:m[3]], text[s:e]
+			if !short[v] || i > 0 && name == v { // password=password hands a variable on
+				continue
+			}
+			if t, ok := keyType(name); ok && t == marker.Password {
+				out = append(out, Finding{Start: s, End: e, Type: t, Rule: "url-password-again", prio: 60})
+			}
+		}
+	}
+	return out
+}
+
+// otherFormREs are a name and its value: in quotes, as code and JSON have it, and without,
+// as a URL's query, a command and a line of YAML have it.
+var otherFormREs = []*regexp.Regexp{
+	re(`([A-Za-z][A-Za-z0-9_.\-]*)["']?\]?[ \t]*(?:=>|:=|={1,3}|:)[ \t]*(?:"([^"\\\n]+)"|'([^'\\\n]+)')`),
+	re("([A-Za-z][A-Za-z0-9_.\\-]*)(?:=([^\\s\"'`&;#]+)|:[ \\t]+([^\\s\"'`&;#,]+)[ \\t\\r]*(?:#.*)?(?m:$))"),
+}
+
 // hostPortRE is what is said of an address, not one: user:password@host:port.
 var hostPortRE = re(`(?i)^@host(?:name)?:port(?:[^A-Za-z0-9._\-]|$)`)
 

@@ -96,6 +96,19 @@ func cellsOf(text string) string {
 // With shown, only what is in lists that reach into those parts of text.
 func (e *Engine) acrossStrings(text string, lits [][2]int, p Profile, o store.Origin, shown [][2]int) map[int][]Finding {
 	found := map[int][]Finding{}
+	// "url": "ftp://bob:secret@host", "password": "secret"
+	next := 0
+	for _, f := range otherForms(text, urlPasswords(text)) {
+		for next < len(lits) && lits[next][1] < f.End {
+			next++
+		}
+		if next < len(lits) && lits[next][0] < f.Start {
+			if s := lits[next][0] + 1; !strings.Contains(text[s:f.End], `\`) {
+				f.Start, f.End = f.Start-s, f.End-s
+				found[s-1] = append(found[s-1], f)
+			}
+		}
+	}
 	// A key's lines are in one list, or in lists or objects next to each other,
 	// under one name but for its number.
 	if len(armorLines(text)) > 0 {

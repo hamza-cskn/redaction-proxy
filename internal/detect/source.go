@@ -81,7 +81,7 @@ func (c *source) starts(i int) bool {
 // a secret wherever it stands.
 var codeRules = words(
 	"assignment env-pair xml-element api-key-header authorization-header cookie-header",
-	"redis-password netrc-password mysql-password-flag sshpass-password sql-identified-by",
+	"redis-password netrc-password mysql-password-flag sshpass-password sql-identified-by url-password-again",
 	"internal-hostname email phone",
 )
 

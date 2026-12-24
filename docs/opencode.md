@@ -1939,8 +1939,10 @@ and two fake services; the unit tests cover the same rules in isolation.
     `no-reply@` at any host, and every address under `example.com`,
     `example.org`, `example.net`, `.example`, `.invalid`, `.test` and
     `.localhost`.
-- **The word "password" as a URL's password** is hidden in the URL and
-  nowhere else, like every word of the list. A password equal to its
+- **An ordinary word as a URL's password** (`secret`), and one as short as
+  `123`, is hidden in the URL, in the same text also behind a password's name
+  (`?user=app&password=secret`, `POSTGRES_PASSWORD: secret`), and nowhere
+  else. A password equal to its
   user is not taken: in a URL (`postgres:postgres`), or under a key next
   to its user's (`DB_USER: billing`, `DB_PASSWORD: billing`). Neither is a
   password that is a word of its own key (`POSTGRES_PASSWORD=postgres`). A
