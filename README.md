@@ -28,7 +28,8 @@ yourself](#from-source) instead of that line.
    one line to type. (`redactproxy doctor` does only this.)
 2. **It asks for the model's key,** once, if your environment has none
    (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...). The key isn't
-   shown while you paste it. It offers to keep it in your computer's keychain;
+   shown while you paste it. It offers to keep it in your computer's keychain
+   (in WSL locked by your Windows account);
    `redactproxy key forget` takes it out again.
 3. **It builds the sandbox,** the first time only: some minutes and about
    2.5 GB. It says how far it is, and goes on where it stopped if you interrupt

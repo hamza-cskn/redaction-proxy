@@ -207,7 +207,7 @@ func TestLaunchWithoutAKey(t *testing.T) {
 	}
 	// Keeping it takes a yes: with nobody to give one it is not kept.
 	vault := &memKeys{}
-	Deps{Log: io.Discard, Vault: vault, Machine: ubuntu}.keepModelKey(context.Background(), "ANTHROPIC_API_KEY", key)
+	Deps{Log: io.Discard, Vault: vault, Machine: ubuntu}.keepModelKey(context.Background(), "ANTHROPIC_API_KEY", key, false)
 	if len(vault.items) > 0 {
 		t.Error("the key was kept, and nobody was asked")
 	}
@@ -228,12 +228,13 @@ esac`
 		os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+store+"\n"), 0o755)
 	}
 	t.Setenv("VAULT", dir)
-	if v := HostVault("linux", Exec); v != nil && !onPath("secret-tool") {
+	if v := HostVault(ubuntu, Exec, dir); v != nil && !onPath("secret-tool") {
 		t.Error("a keychain without secret-tool")
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	for _, goos := range []string{"linux", "darwin"} {
-		v := HostVault(goos, Exec)
+	for _, m := range []Machine{ubuntu, mac, wsl} { // in WSL secret-tool goes first, where somebody has it
+		goos := m.OS
+		v := HostVault(m, Exec, dir)
 		if v == nil {
 			t.Fatalf("%s has no keychain", goos)
 		}
@@ -241,20 +242,20 @@ esac`
 		if err := v.Set(modelKeyAccount, "XAI_API_KEY="+key); err != nil {
 			t.Fatal(err)
 		}
-		if env, got := (Deps{Vault: v}).keptModelKey(); env != "XAI_API_KEY" || got != key {
+		if env, got, _ := (Deps{Vault: v}).keptModelKey(); env != "XAI_API_KEY" || got != key {
 			t.Errorf("%s: it has a key of %q with %d letters", goos, env, len(got))
 		}
 		if was, err := ForgetModelKey(v); !was || err != nil {
 			t.Errorf("%s: forget: %v, %v", goos, was, err)
 		}
-		if env, _ := (Deps{Vault: v}).keptModelKey(); env != "" {
+		if env, _, _ := (Deps{Vault: v}).keptModelKey(); env != "" {
 			t.Errorf("%s still has it", goos)
 		}
 		if ran, _ := os.ReadFile(dir + "/ran"); strings.Contains(string(ran), key) {
 			t.Errorf("%s: the key was on a command line", goos)
 		}
 	}
-	if v := HostVault("freebsd", Exec); v != nil {
+	if v := HostVault(Machine{OS: "freebsd"}, Exec, dir); v != nil {
 		t.Errorf("another system has %T", v)
 	}
 }

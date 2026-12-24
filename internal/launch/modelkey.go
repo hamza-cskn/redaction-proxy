@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -28,14 +29,24 @@ type Vault interface {
 	Delete(account string) error
 }
 
-// HostVault is this computer's keychain; nil where there is none.
-func HostVault(goos string, run Runner) Vault {
-	switch goos {
+// HostVault is this computer's keychain; nil where there is none. dir is the
+// directory in the user's home that holds each project's state.
+func HostVault(m Machine, run Runner, dir string) Vault {
+	switch m.OS {
 	case "darwin":
 		return MacKeychain{Run: run}
 	case "linux":
 		if _, err := exec.LookPath("secret-tool"); err == nil {
 			return SecretTool{Run: run}
+		}
+		if m.WSL != "" {
+			k := &WindowsVault{Run: run, Dir: dir}
+			_, noShell := exec.LookPath(powershell)
+			// One that was kept while powershell.exe was found is still told
+			// of, and forgotten.
+			if _, err := os.Stat(k.file(modelKeyAccount)); err == nil || noShell == nil {
+				return k
+			}
 		}
 	}
 	return nil
@@ -96,20 +107,23 @@ func (a agent) modelKeys() []string {
 }
 
 // keptModelKey is the key in the keychain, and the variable it stands for;
-// none: "".
-func (d Deps) keptModelKey() (env, key string) {
+// none: "". The error is why one that may be there can't be had.
+func (d Deps) keptModelKey() (env, key string, err error) {
 	if d.Vault == nil {
-		return "", ""
+		return "", "", nil
 	}
 	v, err := d.Vault.Get(modelKeyAccount)
+	if errors.Is(err, ErrNotFound) {
+		return "", "", nil
+	}
 	if err != nil {
-		return "", ""
+		return "", "", err
 	}
 	env, key, _ = strings.Cut(v, "=")
 	if key == "" || !slices.ContainsFunc(vendor.Vendors, func(v vendor.Vendor) bool { return v.Env == env }) {
-		return "", ""
+		return "", "", nil
 	}
-	return env, key
+	return env, key, nil
 }
 
 // hasModelKey reports whether the environment has one of the variables.
@@ -130,10 +144,17 @@ func (d *Deps) withModelKey(ctx context.Context, a agent) error {
 		}
 	}
 	names := a.modelKeys()
-	if env, key := d.keptModelKey(); env != "" {
+	env, key, unread := d.keptModelKey()
+	if env != "" {
 		add(env, key)
 	}
-	if d.hasModelKey(names) || d.Secret == nil {
+	if d.hasModelKey(names) {
+		return nil
+	}
+	if unread != nil {
+		fmt.Fprintf(d.Log, "The model key that is kept can't be read now (%s). It stays where it is.\n", clean(unread.Error()))
+	}
+	if d.Secret == nil {
 		return nil
 	}
 	fmt.Fprintf(d.Log, "%s needs a key for its model, from one of these. This is where you get one:\n", a.name)
@@ -143,7 +164,6 @@ func (d *Deps) withModelKey(ctx context.Context, a agent) error {
 		}
 	}
 	fmt.Fprint(d.Log, "Paste it and press Enter. It is not shown, and the sandbox never gets it, only a stand-in.\n")
-	var env, key string
 	for tries := 0; ; tries++ {
 		typed, err := d.Secret(ctx, "Key: ")
 		if err != nil {
@@ -159,7 +179,7 @@ func (d *Deps) withModelKey(ctx context.Context, a agent) error {
 		fmt.Fprintf(d.Log, "%s. Once more, or Enter alone to stop.\n", why)
 	}
 	add(env, key)
-	d.keepModelKey(ctx, env, key)
+	d.keepModelKey(ctx, env, key, unread != nil)
 	return nil
 }
 
@@ -209,18 +229,28 @@ func (d Deps) whose(ctx context.Context, key string, names []string) string {
 	return ""
 }
 
-// keepModelKey offers to keep a key that was typed.
-func (d Deps) keepModelKey(ctx context.Context, env, key string) {
+// keepModelKey offers to keep a key that was typed; replaces: where one is
+// that couldn't be read.
+func (d Deps) keepModelKey(ctx context.Context, env, key string, replaces bool) {
 	export := "To be spared this next time, type before you start: export " + env + "=... with your key in place of the dots."
 	if d.Vault == nil {
 		hint := ""
-		if m := d.machine(); m.OS == "linux" && m.WSL == "" {
+		if m := d.machine(); m.WSL != "" {
+			hint = " Windows could keep it, but " + powershell + " isn't found from this Linux."
+		} else if m.OS == "linux" {
 			hint = " On a Linux desktop, secret-tool gives it one (sudo apt-get install libsecret-tools)."
 		}
 		fmt.Fprintf(d.Log, "The key of %s is used now and not kept: this computer has no keychain for it.%s\n%s\n", makerOf(env), hint, export)
 		return
 	}
-	if d.Fine == nil || !d.Fine(ctx, "Keep the key of "+makerOf(env)+" in this computer's keychain, so that it isn't asked for again?") {
+	where, instead := "in this computer's keychain", ""
+	if _, ok := d.Vault.(*WindowsVault); ok {
+		where = "on this computer, locked for your Windows account"
+	}
+	if replaces {
+		instead = ", in place of the one that can't be read"
+	}
+	if d.Fine == nil || !d.Fine(ctx, "Keep the key of "+makerOf(env)+" "+where+instead+", so that it isn't asked for again?") {
 		fmt.Fprintf(d.Log, "It is used now and not kept. %s\n", export)
 		return
 	}

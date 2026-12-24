@@ -12,6 +12,7 @@
 #     first start on a computer makes the images, which takes minutes
 #   - a change of yours reaches it, and one of the sandbox's reaches you
 #   - a package registry answers in there
+#   - in WSL: a program of Windows', which starts outside, doesn't in there
 #   - a closed console leaves nothing running
 #
 # REDACTPROXY=/a/program  the program, in place of the one in PATH
@@ -146,6 +147,20 @@ try() {
 			wrong "$name" "the npm registry answers in the sandbox" "no"
 		fi
 	fi
+
+	# Who can start powershell.exe can have Windows open the model's key.
+	case $(uname -r) in
+	*[Mm]icrosoft*)
+		win=/mnt/c/Windows/System32/whoami.exe
+		if [ -z "$("$win" 2>/dev/null)" ]; then
+			wrong "$name" "a program of Windows' starts outside the sandbox" "no, so nothing is known of the inside"
+		elif [ -n "$(docker exec -i "$box" sh -c 'cat >/tmp/w.exe && chmod +x /tmp/w.exe && /tmp/w.exe 2>/dev/null' <"$win")" ]; then
+			wrong "$name" "a program of Windows' starts in the sandbox" "yes"
+		else
+			row "$name" "a program of Windows' starts in the sandbox" "no"
+		fi
+		;;
+	esac
 
 	# A closed window.
 	kill -HUP "$pid"

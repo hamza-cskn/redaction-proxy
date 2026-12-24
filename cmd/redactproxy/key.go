@@ -21,7 +21,7 @@ func keyCmd(args []string, out io.Writer, v launch.Vault) error {
 	case was:
 		fmt.Fprintln(out, "The model's key is forgotten. A sandbox that runs has it until it is stopped; the next start asks for one.")
 	default:
-		fmt.Fprintln(out, "There is no model key in this computer's keychain.")
+		fmt.Fprintln(out, "No model key is kept on this computer.")
 	}
 	return nil
 }

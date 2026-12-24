@@ -218,9 +218,29 @@ paste: the key alone, or `NAME=key`. The question says where each maker gives
 you one. It tells the maker by the first letters, or asks for it.
 
 Then it offers to keep the key, for all your projects, in the macOS login
-keychain or in the Linux secret service (`secret-tool`). Where there is neither
-it keeps nothing, and prints the `export` line. The key is never in a file or
-a log. `redactproxy key forget` takes it out of the keychain.
+keychain, in the Linux secret service (`secret-tool`), or, in WSL, locked by
+Windows. Where there is none of these it keeps nothing, and prints the `export`
+line. The key is never in a log, nor readable in a file. `redactproxy key forget`
+takes it out again.
+
+**In WSL** Windows locks the key for your Windows account (DPAPI), and the locked
+form lies in `~/.redactproxy/model-key.dpapi`, which only your Linux user can
+read. The launcher starts `powershell.exe` for that; the key goes in and out by
+standard input and output. With `secret-tool` installed, that is used instead.
+- **It protects** the file itself: whoever has a copy of it, from a backup, a
+  stolen disk or another account, can't open it without your Windows account.
+- **It doesn't protect** against programs that run as you: any program of your
+  Windows account can have Windows open it, and so can any in WSL that can read
+  the file and start `powershell.exe`.
+- **The sandbox** can't: it has neither the file nor WSL's way to Windows. That
+  way is a socket in `/run/WSL`, and none of the computer's folders is in there.
+- **When Windows can't open it** (no `powershell.exe`, Windows programs switched
+  off for WSL, another Windows user, a damaged file, no answer in 30 seconds) the
+  launcher says so and asks for the key as before. The file stays until you
+  forget the key or let a new one take its place.
+
+The store's key is never asked for, so it isn't kept this way: in WSL without
+`secret-tool` it is the file `~/.redactproxy/store-key`.
 
 The sandbox has the key's marker only. The console says so when the maker
 doesn't take the key.

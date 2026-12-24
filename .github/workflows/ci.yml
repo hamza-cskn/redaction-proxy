@@ -57,6 +57,15 @@ jobs:
       - run: go vet ./...
       - run: go build -o bin/redactproxy.exe ./cmd/redactproxy
       - run: bin/redactproxy.exe version
+      # Windows' own lock on the model's key, by the PowerShell that every
+      # Windows has. A Linux in WSL starts the same one (first-run-windows).
+      - name: The model's key, locked by Windows
+        shell: bash
+        env:
+          REDACTPROXY_TEST_WINDOWS: 1
+        run: |
+          go test -count=1 -v -run '^TestWindowsVaultReal$' ./internal/launch | tee vault.txt
+          grep -q '^--- PASS: TestWindowsVaultReal' vault.txt
 
   first-run:
     if: github.event_name != 'pull_request' # the images take minutes to build
@@ -125,7 +134,9 @@ jobs:
           CGO_ENABLED: 0
           GOOS: linux
           GOARCH: amd64
-        run: go build -trimpath -o bin/redactproxy ./cmd/redactproxy
+        run: |
+          go build -trimpath -o bin/redactproxy ./cmd/redactproxy
+          go test -c -o bin/launch.test ./internal/launch
       - name: Two simple repositories
         shell: bash
         run: tools/first-run/get.sh bin/repositories

@@ -165,8 +165,8 @@ func Preflight(ctx context.Context, cfg Config, d Deps, full bool) []Check {
 		cs, running = append(cs, more...), up
 	}
 	keys, key := a.modelKeys(), Check{Name: "model key"}
-	if kept, _ := d.keptModelKey(); slices.Contains(keys, kept) {
-		key.Note = "in the keychain (" + makerOf(kept) + ")"
+	if kept, _, _ := d.keptModelKey(); slices.Contains(keys, kept) {
+		key.Note = "kept on this computer (" + makerOf(kept) + ")"
 	} else if !d.hasModelKey(keys) && d.Secret != nil {
 		key.Note = "the start asks for it"
 	} else if !d.hasModelKey(keys) {

@@ -9,7 +9,11 @@
 # a person at the screen and a licence; it runs on the same WSL kernel, so the
 # sandbox's network is tried all the same, its file sharing is not.
 #
-# bin/redactproxy is the program for Linux, built before.
+# Before that it tries whether Windows locks and opens the model's key for a
+# Linux in here.
+#
+# bin/redactproxy is the program for Linux, bin/launch.test the launcher's
+# tests, both built before.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -32,6 +36,14 @@ install -m 755 bin/redactproxy /usr/local/bin/redactproxy
 id trial >/dev/null 2>&1 || useradd -m -s /bin/bash -G docker trial
 
 status=0
+echo "== the model's key, locked by Windows"
+if runuser -u trial -- env HOME=/home/trial REDACTPROXY_TEST_WINDOWS=1 bin/launch.test -test.v -test.run '^TestWindowsVaultReal$' | tee /tmp/vault.txt &&
+	grep -q '^--- PASS: TestWindowsVaultReal' /tmp/vault.txt; then
+	echo "it works"
+else
+	echo "it FAILED"
+	status=1
+fi
 for work in /home/trial/redactproxy-first-run /mnt/c/redactproxy-first-run; do
 	echo "== in $work"
 	runuser -u trial -- env HOME=/home/trial WORK="$work" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" \

@@ -219,7 +219,7 @@ func run(log *slog.Logger, args []string) error {
 		return routesCmd(args[1:], dockerLookup, runCommand)
 	}
 	if len(args) > 0 && args[0] == "key" {
-		return keyCmd(args[1:], screen{os.Stdout}, launch.HostVault(runtime.GOOS, launch.Exec))
+		return keyCmd(args[1:], screen{os.Stdout}, deps(launch.Exec, os.Stderr).Vault)
 	}
 	if len(args) > 0 && args[0] == "reach" { // doctor's, in a container
 		return reachCmd(args[1:])
