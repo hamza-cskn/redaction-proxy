@@ -28,6 +28,8 @@ yourself](#from-source) instead of that line.
 3. **It builds the sandbox,** the first time only: some minutes and about
    2.5 GB. It says how far it is, and goes on where it stopped if you interrupt
    it. After that a start takes about ten seconds, longer in a large project.
+   If your project needs more than Node.js and Python (Go, Rust, Java, .NET,
+   PHP, Ruby, another version), the first start finds that out and brings it.
 4. **OpenCode opens in a second window.** Work there as you always do. Where it
    can't open one, it prints the line to type in a new window yourself.
 
@@ -95,6 +97,10 @@ policy file. [How to do that](docs/opencode.md#an-applications-postgres-connecti
 - **What the agent installs is its own.** Your `node_modules` and `.venv` stay
   out of the sandbox, so the agent installs them there the first time. They
   are still there at the next start.
+- **Your project's languages come by themselves.** The start reads which ones
+  it needs, and in which version, from its files (`go.mod`, `pom.xml`,
+  `.nvmrc`, ...). One that the agent adds is there from the next start on. If
+  something can't be brought, a line at the start says what and why.
 - **To copy text out of OpenCode,** hold a key while you select it: fn in
   macOS's Terminal, Option in iTerm2, Shift in the terminals of Linux and
   Windows. Then copy as usual.

@@ -116,6 +116,31 @@ It needs Docker and a [key for a model](#the-models-key), and no flags:
   or refuses is named with the reason. A new version of the program makes the
   proxy's image anew and removes the one before. `make images` makes both
   beforehand.
+- **The project's languages and tools** come by themselves. The image has
+  Node.js 24, Python 3.11 and a C compiler. What more a project needs, and in
+  which version, the launcher reads from the files that say so: `go.mod`,
+  `Cargo.toml`, `rust-toolchain.toml`, `pom.xml`, `build.gradle`, `*.csproj`,
+  `global.json`, `composer.json`, `Gemfile`, `mix.exs`, `.python-version`,
+  `pyproject.toml`, `.nvmrc`, `package.json`, lock files, `.tool-versions`,
+  `mise.toml` and the project's own Dockerfiles. With them come the system
+  libraries that its packages are built with (`libpq-dev` and the like).
+
+  ```
+  This project needs Go 1.26 and pnpm 8: the sandbox gets them, once, about a minute.
+     1 of 2  Go 1.26: 8 s
+     2 of 2  pnpm 8: 4 s
+  ```
+
+  They are files of Docker's own images and Microsoft's, packages of Debian's,
+  and exact versions from npm and PyPI. Projects that need the same share
+  them, and images that nothing uses any more are removed. A file that the
+  agent writes while the sandbox runs counts from the next start on. What
+  can't be brought is left out: the sandbox opens without it, and a line says
+  what is missing and why. Only version numbers of the project's files get
+  into the build, never text; the most that a hostile project can cause is
+  2 GB of downloads. `-no-tools` switches this off and is remembered,
+  `-no-tools=false` switches it on again and tries once more what went wrong.
+  With an image of your own (`-sandbox-base`) it is off.
 - **The port** is 7100, or the next free one; the project keeps it.
 
 More flags:
@@ -126,9 +151,11 @@ More flags:
   is a secret, in the launcher's scrub and in the proxy.
 - **`-kube-context NAME`** also reads that context's Secrets into the store
   as declared values, with your `kubectl`, for this launch.
-- **`-sandbox-dockerfile FILE`** adds your Dockerfile lines (`RUN`, `ENV`)
-  to the image the launcher builds, as root, after the proxy's CA is
-  installed: terraform, az, gcloud, dotnet. `FROM` is refused. The lines
+- **`-sandbox-dockerfile FILE`** adds your Dockerfile lines (`RUN`, `ENV`,
+  `COPY --from=IMAGE`) to the image the launcher builds, as root, after the
+  proxy's CA is installed: what the project's files don't ask for (terraform,
+  az, gcloud), or another version of a language than they name. A language that
+  your lines bring isn't brought a second time. `FROM` is refused. The lines
   run at build time with Docker's own network and stay in the image:
   no secrets in them. Behind a company's proxy they have the one of Docker's
   own settings (`proxies` in `~/.docker/config.json`), and a CA of that network
