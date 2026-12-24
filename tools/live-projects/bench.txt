@@ -109,33 +109,32 @@
 # mongodb-with-fastapi
 
 # Added on 24 December.
-# fastify
+fastify
 # jsdom
 # node-oidc-provider
-# probot
+probot
 # es-toolkit
 # better-sqlite3
 # node-jsonwebtoken
 # koa
-# ipaddr-js
+ipaddr-js
 # express
 # faker
-# nestjs-boilerplate
+nestjs-boilerplate
 # nestjs-realworld-example-app
-# node-postgres
+node-postgres
 # bullmq
 # socket-io-redis-adapter
 # mariadb-connector-nodejs
 # typeorm
 # starter
 # outline
-# etherpad-lite
+etherpad-lite
 # nestjs-prisma-starter
 # bulletproof-react
-# realworld
 # quickstart
 # clerk-nextjs-app-quickstart
-# tailwind-nextjs-starter-blog
+tailwind-nextjs-starter-blog
 # taxonomy
 # nodejs-org
 # n8n
@@ -143,36 +142,36 @@
 # librechat
 
 # Added on 24 December.
-libpqxx
+# libpqxx
 # valkey
 # memcached
-drogon
-ccache
-crush
+# drogon
+# ccache
+# crush
 # task
 # lazygit
-yq
+# yq
 # sops
 # gitleaks
 # go-admin
-miniflux
-gin-vue-admin
-authelia
-gitea
-vaultwarden
+# miniflux
+# gin-vue-admin
+# authelia
+# gitea
+# vaultwarden
 # simplebank
 # go-clean-template
-pgweb
-goravel
+# pgweb
+# goravel
 # myapp
 # terraform-provider-aws
 # helix
-bors
+# bors
 # triagebot
-zero-to-production
+# zero-to-production
 # crates-io
-starship
-atuin
+# starship
+# atuin
 
 # Added on 24 December.
 # pyjwt
@@ -180,29 +179,29 @@ atuin
 # pyotp
 # py-webauthn
 # pywebpush
-# detect-secrets
+detect-secrets
 # llm-anthropic
-# pdm
-# psycopg
+pdm
+psycopg
 # sqlfluff
 # futuramaapi
-# full-stack-fastapi-template
+full-stack-fastapi-template
 # djangoproject-com
 # netbox
 # searxng
 # lumen
 # react-agent
-# warehouse
+warehouse
 # igorbenav-fastapi-boilerplate
-# python-discord-site
+python-discord-site
 # fastapi-best-architecture
-# ruoyi-vue3-fastapi
-# litestar-fullstack
-# paperless-ngx
+ruoyi-vue3-fastapi
+litestar-fullstack
+paperless-ngx
 # alltheplaces
 # graphrag
-# handson-ml3
-# aider
+handson-ml3
+aider
 # llms-from-scratch
 # pandas-ai
 
@@ -212,28 +211,28 @@ atuin
 # dotnet-starter-kit
 # eshop
 # jellyfin
-# school-house
-# mindwendel
-# hexpm
-# analytics
-# changelog-com
+school-house
+mindwendel
+hexpm
+analytics
+changelog-com
 # komga
-# ktor-arrow-example
+ktor-arrow-example
 # spring-petclinic-microservices
 # spring-restbucks
 # java-jwt
 # lavalink
-# stirling-pdf
-# pinkary-com
+stirling-pdf
+pinkary-com
 # codeigniter4
-# packagist
-# firefly-iii
-# demo
+packagist
+firefly-iii
+demo
 # accept-a-payment
 # php-jwt
 # monica
-# huginn
-# lobsters
-# mastodon
-# passwordpusher
+huginn
+lobsters
+mastodon
+passwordpusher
 # theodinproject
