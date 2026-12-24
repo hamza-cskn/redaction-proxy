@@ -285,6 +285,32 @@ func TestNames(t *testing.T) {
 	}
 }
 
+// The password of a connection string is found by itself, in each form that the rules
+// take apart: as a whole, the program in the sandbox knew no host.
+func TestPasswordOfAConnectionString(t *testing.T) {
+	pw := testkit.Entropy(16, 61)
+	for _, line := range []string{
+		"PSYCOPG_TEST_DSN=\"host=db.example.com port=5432 user=postgres password=%\"", // psycopg/psycopg
+		"PSYCOPG_TEST_DSN=host=127.0.0.1 user=postgres password='%' dbname=test",
+		"CachingOptions__Redis=\"cache.example.com:6379,password=%,ssl=True\"", // fullstackhero/dotnet-starter-kit
+		"DB_CONN=\"Server=db.example.com;Database=app;User Id=app;Password=%;\"",
+		"DATABASE_DSN=app:%@tcp(db.example.com:3306)/app",
+	} {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, ".env"), []byte(strings.ReplaceAll(line, "%", pw)+"\nPG_DSN=\"host=127.0.0.1 user=runner dbname=postgres\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fs, err := Dir(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, _, _ := strings.Cut(line, "=")
+		if got, want := found(fs), []string{".env " + key + " (password)=" + pw}; !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, want %q", line, got, want)
+		}
+	}
+}
+
 // A word of detect's list is not found: what discover finds is declared,
 // and a declared value is matched wherever its bytes are. A value of four
 // characters is found.

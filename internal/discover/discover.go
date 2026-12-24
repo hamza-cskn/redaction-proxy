@@ -22,6 +22,7 @@ import (
 
 	"redactproxy/internal/anycase"
 	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
 )
 
 // Finding is one value and where it was found. Value is the secret: print
@@ -283,9 +284,9 @@ func value(src, key, v string) []Finding {
 var connPair = regexp.MustCompile(`(?:^|;)\s*([A-Za-z][A-Za-z0-9 _]*?)\s*=\s*("[^"]*"|'[^']*'|[^;]*)`)
 
 // connection returns the password of a URL with user information
-// (postgres://user:pass@host), or each password and key of an ADO.NET or
-// Azure connection string (Server=…;Password=…), the fields the scrub
-// redacts in one (detect's connSecrets).
+// (postgres://user:pass@host), or each password and key of a connection
+// string (Server=…;Password=…, host=… password=…, cache:6379,password=…),
+// the fields that the scrub redacts in one (detect's connSecrets).
 func connection(src, key, v string) []Finding {
 	if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.User != nil {
 		if p, ok := u.User.Password(); ok && !placeholder(p) && !detect.DefaultPassword(u.User.Username(), p) {
@@ -294,6 +295,18 @@ func connection(src, key, v string) []Finding {
 		return nil
 	}
 	var out []Finding
+	if fs, ok := detect.ConnectionSecrets(key, v); ok {
+		for _, f := range fs {
+			kind := " (key)"
+			if f.Type == marker.Password {
+				kind = " (password)"
+			}
+			if p := v[f.Start:f.End]; !placeholder(p) {
+				out = append(out, Finding{Source: src, Key: key + kind, Value: p})
+			}
+		}
+		return out
+	}
 	for _, m := range connPair.FindAllStringSubmatch(v, -1) {
 		name, kind := strings.ToLower(strings.ReplaceAll(m[1], " ", "")), ""
 		switch {

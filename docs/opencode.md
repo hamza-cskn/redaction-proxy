@@ -1482,6 +1482,12 @@ line is hidden as a whole.
 `connectionString`) stands before an address most of the time, and of that only the
 password is hidden, on one line or on several. Another value counts there if it looks
 random. A host, a path and the name of a service stay.
+In a secret file, and in what `discover` finds, a value of one of these forms is
+taken apart whatever its setting is called: pairs with semicolons
+(`Server=…;Password=…`), libpq's (`host=… user=… password=…`) and
+StackExchange.Redis' (`cache:6379,password=…,ssl=True`). Its passwords and keys are
+secrets, each by itself. A name that says something secret about one of the other
+pairs (`auth=…`), with no password beside it, makes the whole value one.
 
 **What stands around a value** is no part of it and stays: a text's quotes
 (`“…”`, `«…»`), those of a string in another one (`"{\"password\": \"…\"}"`)

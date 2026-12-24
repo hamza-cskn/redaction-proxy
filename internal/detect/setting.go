@@ -568,6 +568,13 @@ func SettingSecrets(key, v string) []string {
 		}
 		return parts
 	}
+	if fs, ok := connSecrets(v, 0); ok {
+		var parts []string
+		for _, f := range fs {
+			parts = append(parts, v[f.Start:f.End])
+		}
+		return parts
+	}
 	if !settingSecret(key, v) {
 		return nil
 	}

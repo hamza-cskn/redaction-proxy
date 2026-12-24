@@ -1016,11 +1016,11 @@ func secretHeavy(text string) []Finding {
 		// connect; its passwords and keys alone are redacted. A value
 		// scanned without its name (an environment variable's) is one
 		// from its first pair on, which reads here as the name.
-		fs := connSecrets(v, s)
-		if fs == nil {
-			fs = connSecrets(text[m[2]:e], m[2])
+		fs, conn := connSecrets(v, s)
+		if !conn {
+			fs, conn = connSecrets(text[m[2]:e], m[2])
 		}
-		if !ok && fs != nil {
+		if !ok && conn {
 			out = append(out, fs...)
 			continue
 		}
@@ -1064,78 +1064,6 @@ var settingWords = words(
 func settingKey(key string) bool {
 	toks := splitIdent(key)
 	return len(toks) > 0 && settingWords[toks[len(toks)-1]]
-}
-
-// connPairRE is one "name=value;" of an ADO.NET or Azure connection
-// string; a value may be quoted.
-var connPairRE = re(`\s*([A-Za-z][A-Za-z0-9 _]*?)\s*=\s*('[^']*'|"[^"]*"|[^;]*?)\s*(?:;|$)`)
-
-// connSecrets returns findings, offset by off, for the secrets of v when
-// v is a connection string: name=value pairs separated by semicolons and
-// nothing else, one of them a place to connect to (Server, Host, Data
-// Source, …) and one a password or key. Each password and key is a
-// finding, and so is a random-looking value under another name; the
-// server, the database and the options stay. Otherwise it returns nil,
-// and the value is judged as a whole.
-func connSecrets(v string, off int) []Finding {
-	if strings.Contains(v, "\n") {
-		return nil
-	}
-	var out []Finding
-	pairs, place, secret, end := 0, false, false, 0
-	for _, m := range connPairRE.FindAllStringSubmatchIndex(v, -1) {
-		if m[0] != end {
-			return nil
-		}
-		end = m[1]
-		pairs++
-		name := strings.ToLower(strings.ReplaceAll(v[m[2]:m[3]], " ", ""))
-		vs, ve := trimQuotes(v, m[4], m[5])
-		val := unmasked(v[vs:ve])
-		var t marker.Type
-		switch {
-		case strings.HasSuffix(name, "password") || name == "pwd" || name == "pass":
-			t, secret = marker.Password, true
-		case hasSuffixAny(name, "key", "secret", "token", "signature"):
-			t, secret = marker.APIKey, true
-		case urlValueRE.MatchString(val):
-			out = append(out, randomURLParts(v[vs:ve], off+vs)...)
-		case slices.ContainsFunc(strings.FieldsFunc(val, func(r rune) bool { return strings.ContainsRune(`,:\/`, r) }),
-			func(p string) bool { return len(p) >= 16 && entropy(p) >= 3.5 && !slug(p) }):
-			t = marker.Token
-		}
-		switch name {
-		case "server", "host", "hostname", "datasource", "addr", "address", "networkaddress", "endpoint", "accountname":
-			place = true
-		}
-		if t != "" && val != "" {
-			out = append(out, Finding{Start: off + vs, End: off + ve, Type: t, Rule: "secret-heavy-conn", prio: 65})
-		}
-	}
-	if end != len(v) || pairs < 2 || !place || !secret {
-		return nil
-	}
-	return out
-}
-
-// connectionNamed reports whether toks, the words of a name, say that the value is what
-// a program connects with: DB_CONN_STR, ConnectionString, SENTRY_DSN. That is an
-// address more often than not, with a password that other rules find.
-func connectionNamed(toks []string) bool {
-	last, prev := "", ""
-	if n := len(toks); n > 0 {
-		last = toks[n-1]
-		if n > 1 {
-			prev = toks[n-2]
-		}
-	}
-	switch last {
-	case "dsn", "connstr", "connstring", "connectionstring":
-		return true
-	case "str", "string":
-		return prev == "conn" || prev == "connection"
-	}
-	return false
 }
 
 // opaqueToken reports whether v is random and nothing that a program could connect to: no
