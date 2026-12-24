@@ -30,7 +30,10 @@ yourself](#from-source) instead of that line.
    it. After that a start takes about ten seconds, longer in a large project.
    If your project needs more than Node.js and Python (Go, Rust, Java, .NET,
    PHP, Ruby, another version), the first start finds that out and brings it.
-4. **OpenCode opens in a second window.** Work there as you always do. Where it
+4. **It asks for the database,** the first time, if your project names one on your
+   computer (`localhost:5432`) and somebody is there to answer. `y` lets the
+   agent use it; Enter keeps it closed.
+5. **OpenCode opens in a second window.** Work there as you always do. Where it
    can't open one, it prints the line to type in a new window yourself.
 
 Keep the first window open: the proxy asks you there when it needs you. Ctrl-C
@@ -63,7 +66,7 @@ Most of the time the first window is quiet. These are the moments it isn't:
 |---|---|
 | The agent wants a site that isn't allowed. At first only package registries are, and GitHub for downloads that need no login. | `allow example.com` |
 | `QUESTION 0`: a secret is about to go to a host the proxy doesn't know it belongs to. | `deny 0` if you are not sure, `approve 0` if it belongs there. `yes` or Enter decides nothing |
-| `The project's files name a database: localhost:5432`: it runs on your computer, and the app in the sandbox needs it. | `allow localhost:5432`, once for the project. The app then finds it at `localhost:5432` too. [More](docs/opencode.md#a-database-on-your-own-computer) |
+| The app needs a database on your computer, and you didn't say yes to it at the first start. | `allow localhost:5432`, once for the project. The app then finds it at `localhost:5432` too. [More](docs/opencode.md#a-database-on-your-own-computer) |
 | The proxy hid something that is no secret. | `show 4` to look at it, then `fp 4` to stop hiding it. An address or host name in a file has no number: `fp 198.19.136.180`, with what the sandbox shows in its place |
 
 `list` shows everything that is waiting.

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"redactproxy/internal/database"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/statedir"
 )
@@ -57,6 +58,9 @@ type Saved struct {
 	Allow []string `json:"allow,omitempty"`
 	// Databases are the databases they opened there.
 	Databases []string `json:"databases,omitempty"`
+	// Unasked are the databases on this computer that the files named before the first
+	// sandbox ran, until the user has answered whether it may use them (askDatabases).
+	Unasked []database.Named `json:"databases_unasked,omitempty"`
 	// Stopped is when the last sandbox was gone; zero while one runs, or when
 	// nobody was there to see it end (store.SandboxGone).
 	Stopped time.Time `json:"stopped,omitzero"`
@@ -216,6 +220,8 @@ func rememberDatabase(stateDir, addr string, open bool) error {
 	}
 	s, err := readSaved(stateDir)
 	had := slices.Contains(s.Databases, addr)
+	// The user has spoken of it: no launch asks.
+	s.Unasked = slices.DeleteFunc(s.Unasked, func(n database.Named) bool { return n.String() == addr })
 	switch {
 	case err != nil || open && had:
 		return err

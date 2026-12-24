@@ -80,8 +80,8 @@ redactproxy discover -workspace /path/to/their/project
 Tell the user the count. If they expect secrets the proxy doesn't find, point
 them to `-declared-file` in [opencode.md](opencode.md).
 
-If the project uses PostgreSQL, MySQL or Redis, the first start names the database
-that its files name, and the user opens it with one command, for example
+If the project uses PostgreSQL, MySQL or Redis on the user's computer, the first start
+asks whether the agent may use it. Later the user opens it with a command, for example
 `allow localhost:5432`. Tell them to open a development or test database only,
 never one that holds real customer data. More is in [opencode.md](opencode.md), "A
 database on your own computer".

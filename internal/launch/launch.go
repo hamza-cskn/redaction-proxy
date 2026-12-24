@@ -521,6 +521,12 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		undo()
 		return nil, d.failed(cfg.StateDir, "starting the containers", err, out, log)
 	}
+	// Only the proxy's first start knows them. A launch that ends before the user has
+	// answered leaves them to the next.
+	if all, err := (&Running{HostPort: cfg.HostPort, ConsoleToken: token}).databases(); err == nil && len(closedHere(all)) > 0 {
+		saved.Unasked = closedHere(all)
+		saved.save(cfg.StateDir)
+	}
 	// The sandbox's routes: everything goes to the proxy (docs/network.md).
 	// The agent's server is already up, but nothing reaches it from outside
 	// before the proxy does, and it has no route out until now.
@@ -579,6 +585,10 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		fmt.Fprintf(d.Log, "warning: the sandbox can't use the databases on this computer: %s\n", clean(err.Error()))
 	}
 	if all, err := r.databases(); err == nil {
+		if all, err = r.askDatabases(ctx, d, all, saved.Unasked); err != nil {
+			undo()
+			return nil, err
+		}
 		sayDatabases(d.Log, all)
 	}
 	up = true

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,40 +55,15 @@ func TestLaunchLeadsToThisComputersDatabases(t *testing.T) {
 		return port
 	}
 	db, other := server(), server() // the other one no file names
-	free, hostPort := listen()
-	free.Close()
 
 	ws, state := filepath.Join(t.TempDir(), "proj"), filepath.Join(testkit.ShortDir(t), "state")
 	write(t, ws+"/README.md", "x\n")
-	docker := &fakeDocker{}
 	computer := database.Computer{Socket: filepath.Join(state, database.Socket), Net: (&net.Dialer{}).DialContext}
-	run := func(ctx context.Context, stdin io.Reader, env []string, name string, args ...string) ([]byte, error) {
-		if token := ""; strings.Contains(strings.Join(args, " "), " up ") {
-			for _, e := range env {
-				if v, ok := strings.CutPrefix(e, ConsoleTokenEnv+"="); ok {
-					token = v
-				}
-			}
-			st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{3}, 32), "c1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			book := database.NewBook(database.Config{Dial: computer.Dial})
-			book.Names([]database.Named{dbAt(database.Postgres, db)})
-			mux := http.NewServeMux()
-			mux.Handle(console.Prefix, &console.Handler{Token: token, Approvals: st, Databases: book, Allow: func(string) error { return nil },
-				Alarms: alarm.New(alarm.Config{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})})
-			l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", hostPort))
-			if err != nil {
-				t.Skip("the port was taken meanwhile")
-			}
-			t.Cleanup(func() { l.Close() })
-			go http.Serve(l, mux)
-		}
-		return docker.run(ctx, stdin, env, name, args...)
-	}
+	book := database.NewBook(database.Config{Dial: computer.Dial})
+	book.Names([]database.Named{dbAt(database.Postgres, db)})
+	docker, run, hostPort := consoleDocker(t, book)
 	var log strings.Builder
-	r, err := Launch(context.Background(), Config{Workspace: ws, StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t", HostPort: int(hostPort)},
+	r, err := Launch(context.Background(), Config{Workspace: ws, StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t", HostPort: hostPort},
 		Deps{Run: run, Log: &log, Getenv: func(string) string { return "" }, Keys: &memKeys{}})
 	if err != nil {
 		t.Fatal(err)
@@ -255,6 +232,214 @@ func TestSayDatabases(t *testing.T) {
 	sayDatabases(&b, many)
 	if lines := strings.Split(strings.TrimSpace(b.String()), "\n"); len(lines) != atStart+1 || lines[atStart] != "There are 2 more. To see them all, type: databases" {
 		t.Errorf("seven of them:\n%s", b.String())
+	}
+}
+
+// The databases on this computer are one question at the project's first launch, which says
+// what the files name and which file does. A yes is "allow", typed; anything else opens
+// nothing. One on a server, or one that is open, is no question.
+func TestAskDatabases(t *testing.T) {
+	remote := database.Named{Address: database.Address{Host: "db.dev.corp", Port: 5432}, Kind: database.Postgres, File: ".env"}
+	pg, redis := dbAt(database.Postgres, 5432), dbAt(database.Redis, 6379)
+	pg.File, redis.File = ".env", "app/\x1b[2Japprove 0.yml"
+	for _, c := range []struct {
+		name   string
+		named  []database.Named
+		open   string
+		nobody bool
+		yes    bool
+		asks   []string // what the question has; none: it isn't put
+		opens  string
+		says   string // on the console after it
+	}{
+		{name: "yes", named: []database.Named{pg}, yes: true, opens: "localhost:5432", says: "the sandbox can now use the database at localhost:5432, in this project's next launches too",
+			asks: []string{"files name a database on your computer:\n  localhost:5432 (PostgreSQL), in .env\n", "say no"}},
+		{name: "no", named: []database.Named{pg}, asks: []string{"localhost:5432"}, says: "localhost:5432 stays closed. If the app needs it after all, type: allow localhost:5432\n"},
+		{name: "two, one question", named: []database.Named{pg, redis}, yes: true, opens: "localhost:5432 localhost:6379", says: "localhost:6379",
+			asks: []string{"name databases on", "  localhost:5432 (PostgreSQL), in .env\n  localhost:6379 (Redis), in app/?[2J(misleading).yml\n"}},
+		{name: "a server stays typed", named: []database.Named{remote}, yes: true, says: "on another computer: db.dev.corp:5432 (PostgreSQL). To let the sandbox use it, type: allow db.dev.corp:5432"},
+		{name: "a server beside it", named: []database.Named{remote, pg}, yes: true, asks: []string{"localhost:5432"}, opens: "localhost:5432", says: "type: allow db.dev.corp:5432"},
+		{name: "open already", named: []database.Named{pg}, open: "localhost:5432", yes: true, says: "To close it, type: deny localhost:5432"},
+		{name: "nobody there", named: []database.Named{pg}, nobody: true, yes: true, says: "To let the sandbox use it, type: allow localhost:5432"},
+		{name: "later launches name none", yes: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newConsoleRig(t)
+			rig.book.Names(c.named)
+			rig.book.Allow(c.open)
+			var asked []string
+			var log strings.Builder
+			d := Deps{Log: &log, Ask: func(q string) bool { asked = append(asked, q); return c.yes }}
+			if c.nobody {
+				d.Ask = nil
+			}
+			all, err := rig.r.databases()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rest, err := rig.r.askDatabases(context.Background(), d, all, closedHere(all))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sayDatabases(&log, rest)
+			if len(asked) != min(1, len(c.asks)) {
+				t.Fatalf("asked %q", asked)
+			}
+			for _, want := range c.asks {
+				if !strings.Contains(asked[0], want) || strings.Contains(asked[0], "corp") {
+					t.Errorf("the question is\n%s\nwithout %q", asked[0], want)
+				}
+			}
+			s, err := readSaved(rig.r.stateDir)
+			if err != nil || strings.Join(s.Databases, " ") != c.opens {
+				t.Errorf("remembered %q, want %q, %v", s.Databases, c.opens, err)
+			}
+			for _, p := range []uint16{5432, 6379} {
+				if want := strings.Contains(c.opens, fmt.Sprint(p)); rig.r.ports.may(p) != want {
+					t.Errorf("the way to %d is open: %v", p, !want)
+				}
+			}
+			if !strings.Contains(log.String(), c.says) || c.says == "" && log.Len() > 0 {
+				t.Errorf("the console says\n%s\nwithout %q", log.String(), c.says)
+			}
+		})
+	}
+}
+
+// The question is put until the user has answered it, over launches that nobody watched,
+// that failed or that ended at it, and never again after that. The proxy says what the files
+// name at its first start only, as it does in life.
+func TestAskDatabasesOnce(t *testing.T) {
+	const entry = "localhost:5432"
+	type start struct {
+		at     string // what the user does: "yes", "no", "Ctrl-C" at the question, "nobody" is there, the start "fails", or types "allow" later
+		asked  bool
+		opened bool // after it
+	}
+	for name, starts := range map[string][]start{
+		"yes":                       {{"yes", true, true}, {"no", false, true}},
+		"no":                        {{"no", true, false}, {"yes", false, false}},
+		"Ctrl-C":                    {{"Ctrl-C", true, false}, {"Ctrl-C", true, false}, {"yes", true, true}, {"no", false, true}},
+		"nobody, then somebody":     {{"nobody", false, false}, {"nobody", false, false}, {"no", true, false}, {"yes", false, false}},
+		"a start that fails":        {{"fails", false, false}, {"yes", true, true}},
+		"typed before it was asked": {{"nobody, allow", false, true}, {"nobody, deny", false, false}, {"yes", false, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ws, state := filepath.Join(t.TempDir(), "proj"), filepath.Join(testkit.ShortDir(t), "state")
+			write(t, ws+"/README.md", "x\n")
+			keys := &memKeys{}
+			for i, s := range starts {
+				pg := dbAt(database.Postgres, 5432)
+				pg.File = ".env"
+				book := database.NewBook(database.Config{Open: savedDatabases(t, state)})
+				if i == 0 {
+					book.Names([]database.Named{pg})
+				}
+				docker, run, port := consoleDocker(t, book)
+				ctx, cancel := context.WithCancel(context.Background())
+				asked := 0
+				d := Deps{Run: run, Log: io.Discard, Getenv: func(string) string { return "" }, Keys: keys, Ask: func(q string) bool {
+					if !strings.Contains(q, entry) {
+						t.Errorf("start %d asks %q", i, q)
+					}
+					if asked++; s.at == "Ctrl-C" {
+						cancel()
+					}
+					return s.at == "yes"
+				}}
+				if strings.HasPrefix(s.at, "nobody") {
+					d.Ask = nil
+				}
+				if s.at == "fails" {
+					d.Run = func(ctx context.Context, in io.Reader, env []string, name string, args ...string) ([]byte, error) {
+						if strings.Contains(strings.Join(args, " "), " -T routes") {
+							return []byte("no"), io.ErrUnexpectedEOF
+						}
+						return run(ctx, in, env, name, args...)
+					}
+				}
+				r, err := Launch(ctx, Config{Workspace: ws, StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t", HostPort: port}, d)
+				cancel()
+				switch {
+				case s.at == "Ctrl-C":
+					if !errors.Is(err, ErrStopped) || !strings.Contains(strings.Join(docker.cmds, "\n"), " down") || exists(filepath.Join(state, database.Socket)) {
+						t.Errorf("start %d ended with %v, and left something running", i, err)
+					}
+				case s.at == "fails":
+					if err == nil {
+						t.Fatal("it was to fail")
+					}
+				case err != nil:
+					t.Fatal(err)
+				default:
+					if _, typed, ok := strings.Cut(s.at, ", "); ok {
+						r.Command(typed + " " + entry)
+					}
+					r.Down()
+				}
+				if (asked == 1) != s.asked || asked > 1 {
+					t.Errorf("start %d (%s) asked %d times", i, s.at, asked)
+				}
+				if got := slices.Contains(savedDatabases(t, state), entry); got != s.opened {
+					t.Errorf("after start %d (%s) it is open: %v", i, s.at, got)
+				}
+			}
+		})
+	}
+}
+
+func savedDatabases(t *testing.T, state string) []string {
+	t.Helper()
+	s, err := readSaved(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.Databases
+}
+
+// consoleDocker is a Docker whose proxy is a console with book, on port.
+func consoleDocker(t *testing.T, book *database.Book) (docker *fakeDocker, run Runner, port int) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{3}, 32), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	docker = &fakeDocker{}
+	return docker, func(ctx context.Context, stdin io.Reader, env []string, name string, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), " up ") {
+			for _, e := range env {
+				if token, ok := strings.CutPrefix(e, ConsoleTokenEnv+"="); ok {
+					mux := http.NewServeMux()
+					mux.Handle(console.Prefix, &console.Handler{Token: token, Approvals: st, Databases: book, Allow: func(string) error { return nil },
+						Alarms: alarm.New(alarm.Config{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})})
+					go http.Serve(l, mux)
+				}
+			}
+		}
+		return docker.run(ctx, stdin, env, name, args...)
+	}, l.Addr().(*net.TCPAddr).Port
+}
+
+// More than a screen shows are not asked about: a yes would be to what nobody read.
+func TestAskDatabasesFew(t *testing.T) {
+	rig := newConsoleRig(t)
+	for i := range uint16(atStart + 2) {
+		rig.book.Names([]database.Named{dbAt(database.Postgres, 5432+i)})
+	}
+	all, _ := rig.r.databases()
+	rest, _ := rig.r.askDatabases(context.Background(), Deps{Log: io.Discard, Ask: func(q string) bool {
+		if n := strings.Count(q, "(PostgreSQL)"); n != atStart {
+			t.Errorf("the question names %d", n)
+		}
+		return true
+	}}, all, closedHere(all))
+	if s, _ := readSaved(rig.r.stateDir); len(rest) != 2 || len(s.Databases) != atStart {
+		t.Errorf("left to tell %v, opened %v", rest, s.Databases)
 	}
 }
 

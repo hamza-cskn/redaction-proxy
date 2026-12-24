@@ -18,7 +18,8 @@ import (
 // as they say.
 type Named struct {
 	Address
-	Kind Kind `json:"kind,omitempty"`
+	Kind Kind   `json:"kind,omitempty"`
+	File string `json:"file,omitempty"` // the first of them that has it
 }
 
 // State is a database that is open, or one that the files name.
@@ -131,7 +132,9 @@ func (b *Book) List() []State {
 	defer b.mu.RUnlock()
 	all := maps.Clone(b.named)
 	for key, a := range b.open {
-		all[key] = Named{Address: a, Kind: all[key].Kind}
+		n := all[key]
+		n.Address = a
+		all[key] = n
 	}
 	for _, key := range slices.Sorted(maps.Keys(all)) {
 		out = append(out, b.state(all[key]))

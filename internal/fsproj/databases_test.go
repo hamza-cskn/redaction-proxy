@@ -1,12 +1,14 @@
 package fsproj
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"redactproxy/internal/database"
 	"redactproxy/internal/testkit"
 )
 
@@ -81,5 +83,21 @@ func TestSandboxNamesNoDatabase(t *testing.T) {
 			r.relaunch(nil)
 			r.wantNamed("at the next launch", "")
 		})
+	}
+}
+
+// The launch says which file names a database: a yes to a port that a cloned project chose
+// isn't blind. Of several files it is the first.
+func TestDatabasesFile(t *testing.T) {
+	url := "D=postgres://app:" + testkit.Entropy(20, 2530) + "@localhost:5432/app\n"
+	r := newRig(t, false, map[string]string{"config/dev.env": url, "z.env": "R=redis://localhost:6379\n" + url})
+	got := map[string]string{}
+	book := database.NewBook(database.Config{})
+	book.Names(r.p.databases())
+	for _, s := range book.List() {
+		got[s.String()] = s.File
+	}
+	if want := (map[string]string{"localhost:5432": "config/dev.env", "localhost:6379": "z.env"}); !maps.Equal(got, want) {
+		t.Errorf("%v, want %v", got, want)
 	}
 }

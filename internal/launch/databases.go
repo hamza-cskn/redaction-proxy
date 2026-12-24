@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"redactproxy/internal/database"
+	"redactproxy/internal/gateway"
 )
 
 // localPorts are the ports of this computer that the proxy may reach (database.Relay): of the
@@ -59,6 +60,60 @@ func (d docker) listenInside(ctx context.Context) error {
 		return errors.New(lastLine(out, err))
 	}
 	return nil
+}
+
+// closedHere are the databases on this computer that the files name and that aren't open.
+func closedHere(all []database.State) (out []database.Named) {
+	for _, s := range all {
+		if !s.Open && s.Host == database.Local {
+			out = append(out, s.Named)
+		}
+	}
+	return out
+}
+
+// askDatabases asks the user, in one question, whether the sandbox may use the databases on
+// this computer that the files named before any sandbox ran (Saved.Unasked): what one wrote
+// asks nothing. A yes does what "allow" does. It returns those of all that are left to tell
+// of. Where nobody can answer, that is all of them, and the next launch asks. So it does
+// after a launch that ended at the question, or before it.
+func (r *Running) askDatabases(ctx context.Context, d Deps, all []database.State, named []database.Named) (rest []database.State, err error) {
+	open := func(n database.Named) bool {
+		return slices.ContainsFunc(all, func(s database.State) bool { return s.Open && s.Address == n.Address })
+	}
+	named = slices.DeleteFunc(slices.Clone(named), open)
+	if len(named) == 0 || d.Ask == nil {
+		return all, nil
+	}
+	named = named[:min(len(named), atStart)]
+	q := "\nThis project's files name a database on your computer:\n"
+	if len(named) > 1 {
+		q = "\nThis project's files name databases on your computer:\n"
+	}
+	for _, n := range named {
+		q += fmt.Sprintf("  %s (%s), in %s\n", n, clean(string(n.Kind)), gateway.Quiet(cleanTo(80, n.File)))
+	}
+	yes := d.Ask(q + "The app may need it to run. With a yes the agent can read and change what is in there, whichever project it belongs to. With an administrator's login it can also run programs on your computer. " +
+		"If you don't know the address, or didn't write these files, say no.\nLet the agent use it?")
+	if err := ctx.Err(); err != nil { // that was no answer
+		return nil, err
+	}
+	for _, n := range named {
+		if yes {
+			fmt.Fprintln(d.Log, r.Command("allow "+n.String()))
+		} else {
+			fmt.Fprintf(d.Log, "%s stays closed. If the app needs it after all, type: allow %s\n", n, n)
+		}
+	}
+	if s, err := readSaved(r.stateDir); err == nil {
+		s.Unasked = nil
+		if err := s.save(r.stateDir); err != nil {
+			fmt.Fprintf(d.Log, "warning: your answer couldn't be saved, so the next launch asks again (%s)\n", clean(err.Error()))
+		}
+	}
+	return slices.DeleteFunc(all, func(s database.State) bool {
+		return slices.ContainsFunc(named, func(n database.Named) bool { return n.Address == s.Address })
+	}), nil
 }
 
 // atStart is how many databases the launcher names, one a line.

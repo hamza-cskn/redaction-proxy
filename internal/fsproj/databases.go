@@ -29,6 +29,7 @@ func (p *Projector) databases() (out []database.Named) {
 			// one that the project uses.
 			// Below 1024 no database listens: a line for SSH's port would be a trap.
 			if d.Port >= 1024 && (d.Host == database.Local || base == envFile && elsewhere(d.Host)) {
+				d.File = f
 				out = append(out, d)
 			}
 		}

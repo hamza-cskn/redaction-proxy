@@ -617,20 +617,29 @@ launch.
 ### A database on your own computer
 
 Your files say `localhost:5432`, and the database runs on your computer: you
-installed it, or `docker compose up db` started it. The first launch names it:
+installed it, or `docker compose up db` started it. The first launch asks, before
+OpenCode's window opens:
 
 ```
-The project's files name a database: localhost:5432 (PostgreSQL). To let the sandbox use it, type: allow localhost:5432
+This project's files name a database on your computer:
+  localhost:5432 (PostgreSQL), in .env
+The app may need it to run. With a yes the agent can read and change what is in there, whichever project it belongs to. With an administrator's login it can also run programs on your computer. If you don't know the address, or didn't write these files, say no.
+Let the agent use it? [y/N]
 ```
 
-After that command a program in the sandbox connects to `localhost:5432` as it
-does on your computer, and logs in with the marker that it finds in your file.
-You write no policy file and change no address. The project's next launches
-remember it. `databases` lists what is open, and `deny localhost:5432` closes it
-again and ends the connections there.
+`y` does what `allow localhost:5432` does, which you can type at any time; Enter
+alone is a no. Several databases are one question, five at most. You are asked
+until you have answered once: Ctrl-C at the question stops the launch, and the
+next one asks again. Where nobody can answer (no terminal), the launch prints
+the command to type. After a yes a program in the sandbox connects to
+`localhost:5432` as it does on your computer, and logs in with the marker that
+it finds in your file. You write no policy file and change no address. The
+project's next launches remember it. `databases` lists what is open, and `deny
+localhost:5432` closes it again and ends the connections there.
 
 - **Nothing opens by itself.** What a file says opens no database, whoever wrote
-  the file: that takes your command, or your policy file.
+  the file: that takes your yes, your command, or your policy file. A project that you
+  cloned can name any port, so the question says which file names it.
 - **What opens** is this one port, for one protocol: PostgreSQL's at 5432, MySQL's
   (MariaDB's too) at 3306, Redis' at 6379, and at another port any of the three.
   Every other port of your computer stays closed, and HTTP on this one. The ports
@@ -652,9 +661,9 @@ again and ends the connections there.
   a container (`docker compose up db`) can do it in its container only. So take
   that one, or give the project a database user without these rights and have the
   server ask for a password.
-- **What the launch names** are the databases that your files had before a sandbox
+- **What the launch asks about** are the databases that your files had before a sandbox
   ran in this project for the first time. After that nobody knows who wrote an
-  address, so no launch names one: `allow localhost:5432` opens it all the same, and
+  address, so no launch asks about a new one: `allow localhost:5432` opens it all the same, and
   the console says so when the sandbox tries one. `127.0.0.1`, `::1`, `0.0.0.0` and
   `host.docker.internal` are your computer too.
 - **The database may start later.** While it is off a program gets "connection
