@@ -122,7 +122,8 @@ func TestGitleaksTruePositives(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, f := range fs {
-				if v := tp[f.Start:f.End]; strings.Contains(res.Text, v) {
+				// "browser:" in base64 is a user's name without a password (defaultBasic).
+				if v := tp[f.Start:f.End]; v != "YnJvd3Nlcjo=" && strings.Contains(res.Text, v) {
 					t.Errorf("%s: %q survives redaction: %q", g.ID, v, res.Text)
 				}
 			}

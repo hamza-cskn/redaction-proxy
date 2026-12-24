@@ -129,15 +129,15 @@ var userPieceRE = re(`^(?:[a-z]+|[A-Z]+|[A-Z][a-z]+)$`)
 var basicBeforeRE = re(`(?i)\bbasic[ \t]+$`)
 
 // defaultBasic reports whether f is the credential of a Basic header and says
-// user:password or test:test in base64, which stays in curl -u as well. A user's
-// name of another kind may be a token itself.
+// user:password or test:test in base64, which stays in curl -u as well, or a user's name
+// and no password (api_key:). A user's name of another kind may be a token itself.
 func defaultBasic(text string, f Finding) bool {
 	if !basicBeforeRE.MatchString(text[max(0, f.Start-len("basic")-4):f.Start]) {
 		return false
 	}
 	dec, err := base64.StdEncoding.DecodeString(text[f.Start:f.End])
 	user, pw, ok := strings.Cut(string(dec), ":")
-	return err == nil && ok && plainUser(user) && (defaultPassword(user, pw) || stopwords[strings.ToLower(pw)])
+	return err == nil && ok && plainUser(user) && (pw == "" || defaultPassword(user, pw) || stopwords[strings.ToLower(pw)])
 }
 
 // B64Like returns the encoding to write a new value in where run, a base64

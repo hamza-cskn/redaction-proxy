@@ -830,7 +830,8 @@ func TestRedactEncodedText(t *testing.T) {
 }
 
 // The credentials that every example has stay in base64 as they do in curl -u
-// (sqlpage/SQLPage: its server compares them with a hash).
+// (sqlpage/SQLPage: its server compares them with a hash). So does a user's name without a
+// password, if no token can be one (rubygems/gemstash: api_key).
 func TestDefaultBasicCredentials(t *testing.T) {
 	places := [][2]string{
 		{"a.rs", `let r = req.append_header(("Authorization", "Basic %s"));`}, {"a.http", "Authorization: Basic %s\n"},
@@ -841,7 +842,8 @@ func TestDefaultBasicCredentials(t *testing.T) {
 		cred   string
 		hidden bool
 	}{
-		{"user:password", false}, {"test:test", false}, {"admin:admin", false},
+		{"user:password", false}, {"test:test", false}, {"admin:admin", false}, {"api_key:", false}, {"TOKEN:", false},
+		{pass + ":", true}, {testkit.GitHub(3) + ":", true}, {testkit.Entropy(20, 9911) + ":", true},
 		{"user:" + pass, true}, {pass + ":" + pass, true}, {pass + ":password", true}, {"admin:$" + pass, true},
 		{"admin:sunshine7", true}, {"jane:sunshine", true}, {testkit.GitHub(3) + ":x-oauth-basic", true}, {"user:<" + pass, true},
 	} {
