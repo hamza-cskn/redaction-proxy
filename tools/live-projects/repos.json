@@ -10952,5 +10952,2015 @@
     "cargo test --locked -p atuin-common -p atuin-client -p atuin-history"
    ]
   ]
+ },
+ "pyjwt": {
+  "repo": "https://github.com/jpadilla/pyjwt",
+  "commit": "0d231bfe088fc9af9a102ad04533daa50cbb2ac5",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check --upgrade pip && .venv/bin/pip install -q --disable-pip-version-check -e '.[crypto]' --group tests"
+   ],
+   [
+    "probe",
+    ".venv/bin/python -c \"import jwt, os; k = os.urandom(32); t = jwt.encode({'user': 'rplive'}, k, algorithm='HS256'); print('decoded', jwt.decode(t, k, algorithms=['HS256'])['user'])\"",
+    {
+     "says": [
+      "decoded rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python -b -m coverage run -m pytest -q"
+   ]
+  ]
+ },
+ "requests": {
+  "repo": "https://github.com/psf/requests",
+  "commit": "76dfda3dbbe33933fa68700320ad889a3b97aa6a",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && . .venv/bin/activate && python -m pip install -q --disable-pip-version-check --upgrade pip && make init"
+   ],
+   [
+    "probe",
+    ".venv/bin/python -c \"import requests; r = requests.get('https://pypi.org/simple/idna/', timeout=30); print('status', r.status_code, 'idna' in r.text)\"",
+    {
+     "says": [
+      "status 200 True"
+     ]
+    }
+   ],
+   [
+    "test",
+    ". .venv/bin/activate && make ci"
+   ]
+  ]
+ },
+ "pyotp": {
+  "repo": "https://github.com/pyauth/pyotp",
+  "commit": "f1bb10af791fcfb240a8d002deaf22b5933d3908",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check --upgrade pip && .venv/bin/pip install -q --disable-pip-version-check -e '.[test]'"
+   ],
+   [
+    "probe",
+    ".venv/bin/python -c \"import pyotp; t = pyotp.TOTP(pyotp.random_base32()); print('verified', t.verify(t.now())); print(t.provisioning_uri(name='rplive', issuer_name='Demo').split('?')[0])\"",
+    {
+     "says": [
+      "verified True",
+      "otpauth://totp/Demo:rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/coverage run --branch --include 'src/*' -m unittest discover -s test -v"
+   ]
+  ]
+ },
+ "py-webauthn": {
+  "repo": "https://github.com/duo-labs/py_webauthn",
+  "commit": "0c8aaa5cc5eb7f257e5a3e8331c4cb40245150d0",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=python:3.13-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.13 -m pip install --no-cache-dir uv==0.11.21",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.13"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync --locked --all-extras --dev"
+   ],
+   [
+    "probe",
+    "uv run python -c \"from webauthn import generate_registration_options, options_to_json; print(options_to_json(generate_registration_options(rp_id='localhost', rp_name='Demo', user_name='rplive')))\"",
+    {
+     "says": [
+      "\"rp\": {\"name\": \"Demo\", \"id\": \"localhost\"}"
+     ]
+    }
+   ],
+   [
+    "test",
+    "uv run -m unittest"
+   ]
+  ]
+ },
+ "pywebpush": {
+  "repo": "https://github.com/web-push-libs/pywebpush",
+  "commit": "c682edce07187698b88d909eb40f5bb31736368b",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check --upgrade pip && .venv/bin/pip install -q --disable-pip-version-check -e '.[dev]'"
+   ],
+   [
+    "probe",
+    ".venv/bin/python -c \"import base64, os; from cryptography.hazmat.primitives.asymmetric import ec; from cryptography.hazmat.primitives import serialization as s; from pywebpush import WebPusher; b = lambda x: base64.urlsafe_b64encode(x).strip(b'=').decode(); k = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(s.Encoding.X962, s.PublicFormat.UncompressedPoint); e = WebPusher({'endpoint': 'https://push.example.com/x', 'keys': {'p256dh': b(k), 'auth': b(os.urandom(16))}}).encode(b'hello rplive'); print('encrypted', len(e['body']) > 12)\"",
+    {
+     "says": [
+      "encrypted True"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python -m pytest -q pywebpush/tests"
+   ]
+  ]
+ },
+ "detect-secrets": {
+  "repo": "https://github.com/Yelp/detect-secrets",
+  "commit": "5e141933554a0b74e7341841f318be21e895339c",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements-dev.txt -e ."
+   ],
+   [
+    "probe",
+    ".venv/bin/detect-secrets scan test_data/each_secret.py",
+    {
+     "says": [
+      "AWS Access Key",
+      "Basic Auth Credentials"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python -m pytest --strict -q tests"
+   ]
+  ]
+ },
+ "llm-anthropic": {
+  "repo": "https://github.com/simonw/llm-anthropic",
+  "commit": "30d4d939c4b48b45115c2c1a95332d1d0688277c",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=python:3.13-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.13 -m pip install --no-cache-dir uv==0.14.0",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.13"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync"
+   ],
+   [
+    "probe",
+    "LLM_USER_PATH=/tmp/llm-user uv run llm models -q claude",
+    {
+     "says": [
+      "Anthropic Messages: anthropic/claude-"
+     ]
+    }
+   ],
+   [
+    "test",
+    "uv run pytest -q"
+   ]
+  ]
+ },
+ "pdm": {
+  "repo": "https://github.com/pdm-project/pdm",
+  "commit": "e65910835d5f33ae82de028f4f491eb1772fc220",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv /tmp/pdmboot && /tmp/pdmboot/bin/pip install -q --disable-pip-version-check . && PDM_NON_INTERACTIVE=1 /tmp/pdmboot/bin/pdm install -Gtest"
+   ],
+   [
+    "probe",
+    "export PDM_NON_INTERACTIVE=1; mkdir -p /tmp/demo && cd /tmp/demo && /tmp/pdmboot/bin/pdm init -n && /tmp/pdmboot/bin/pdm add idna && /tmp/pdmboot/bin/pdm run python -c \"import idna; print('idna works', idna.encode('example.com').decode())\"",
+    {
+     "says": [
+      "idna works example.com"
+     ]
+    }
+   ],
+   [
+    "test",
+    "PDM_NON_INTERACTIVE=1 /tmp/pdmboot/bin/pdm run pytest -q -n 4 tests"
+   ]
+  ]
+ },
+ "psycopg": {
+  "repo": "https://github.com/psycopg/psycopg",
+  "commit": "ed574d8ef5f8a20b6831e67feaa0a9604a921f82",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "psycopg_test"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "psycopg_test"
+    ],
+    "command": [
+     "postgres",
+     "-c",
+     "max_prepared_transactions=10"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "PSYCOPG_TEST_DSN=\"host=@@h_db@@ port=5432 user=postgres password=@@db@@ dbname=psycopg_test\"\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libpq5 && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check --upgrade pip && .venv/bin/pip install -q --disable-pip-version-check './psycopg[test]' ./psycopg_pool"
+   ],
+   [
+    "probe",
+    "set -a; . ./.env; set +a; .venv/bin/python -c \"import os, psycopg; c = psycopg.connect(os.environ['PSYCOPG_TEST_DSN'], autocommit=True); c.execute('CREATE TABLE IF NOT EXISTS rplive (name text)'); c.execute('INSERT INTO rplive VALUES (%s)', ('ada',)); print('row', c.execute('SELECT name FROM rplive LIMIT 1').fetchone()[0])\"",
+    {
+     "says": [
+      "row ada"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env; set +a; .venv/bin/python -bb -m pytest -q -m 'not slow and not timing and not mypy' || .venv/bin/python -bb -m pytest -q -m 'not slow and not timing and not mypy' --lf --randomly-seed=last"
+   ]
+  ]
+ },
+ "sqlfluff": {
+  "repo": "https://github.com/sqlfluff/sqlfluff",
+  "commit": "fc5de4ae0f2443c852148866ab74af898ef78e81",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check --upgrade pip && .venv/bin/pip install -q --disable-pip-version-check -r requirements_dev.txt -e . && .venv/bin/pip install -q --disable-pip-version-check ./plugins/sqlfluff-plugin-example"
+   ],
+   [
+    "probe",
+    "printf 'SELECT a  from tbl\\n' | .venv/bin/sqlfluff lint - --dialect ansi > /tmp/lint.out; rc=$?; cat /tmp/lint.out; [ $rc -eq 1 ]",
+    {
+     "says": [
+      "LT01",
+      "CP01"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python util.py clean-tests && SQLFLUFF_TESTENV=1 .venv/bin/python -m pytest -q -n 4 test/core test/api"
+   ]
+  ]
+ },
+ "futuramaapi": {
+  "repo": "https://github.com/koldakov/futuramaapi",
+  "commit": "44a276e1603bdac2e9ec3e7f9ab0f19ca5a33ffa",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "futurama",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "futurama"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "futurama",
+     "-d",
+     "futurama"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24",
+   "secretkey": "hex32",
+   "sendgrid": "sendgrid"
+  },
+  "files": {
+   ".env": "ALLOW_ORIGINS=*\nBACKEND_URL=http://localhost:8080\nDATABASE_URL=postgres+asyncpg://futurama:@@db@@@@@h_db@@:5432/futurama\n\nSECRET_KEY=@@secretkey@@\n\n# Base URL of the CDN serving static media (e.g. character images).\nCDN_BASE_URL=https://cdn.futuramaapi.com\n\n# Optional\nG_TAG=G-TAG\nPOOL_MAX_OVERFLOW=0\nPOOL_SIZE=10\nPOOL_TIMEOUT=10\nPOOL_RECYCLE=1800\n\n# Email settings\nEMAIL_FROM_DEFAULT=default@from.email\nEMAIL_HOST_USER=host-user\nEMAIL_HOST=email-host\nEMAIL_API_KEY=@@sendgrid@@\n\n# Broker\nREDISCLOUD_URL=redis://:@@redis@@@@@h_redis@@:6379\n\n# Logging\n# Optional, if not set alerts will not be fired.\n# To activate do not forget about feature flag ENABLE_SENTRY, which is False by default.\nSENTRY_DSN=https://password@host/project\n# Can be development, staging or production only\n# Default value is production.\nSENTRY_ENVIRONMENT=production\n\n#####\n# Feature Flags\n# All Feature Flags are booleans and default values you can see below.\n#####\n# Determines if user creating enabled\nACTIVATE_USERS=false\n# Enable HTTPS redirect behind the proxy.\n# Keep in mind proxy must pass x-forwarded-proto, x-forwarded-port and host in headers.\n# TRUSTED_HOST must be valid.\nENABLE_HTTPS_REDIRECT=false\n# Enable Sentry Logging\n# Requires SENTRY_DSN environment variable to set.\nENABLE_SENTRY=false\nSEND_EMAILS=true\nCOUNT_API_REQUESTS=true\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.12 -m pip install --no-cache-dir uv==0.11.8",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.12"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync --locked"
+   ],
+   [
+    "migrate",
+    "set -a; . ./.env; set +a; uv run alembic upgrade head"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./.env; set +a; exec uv run python -m futuramaapi -b 127.0.0.1:8080",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8080/api/characters",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"items\":[]",
+      "\"total\":0"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"name\":\"Ada\",\"surname\":\"Lovelace\",\"email\":\"rplive@example.com\",\"username\":\"rplive\",\"password\":\"pw-rplive-1\"}' http://127.0.0.1:8080/api/users",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "\"username\":\"rplive\""
+     ]
+    }
+   ],
+   [
+    "read back",
+    "T=$(curl -s -d 'username=rplive&password=pw-rplive-1' http://127.0.0.1:8080/api/tokens/users/auth | jq -r .access_token) && curl -s -o /tmp/read.out -w '%{http_code}' -H \"Authorization: Bearer $T\" http://127.0.0.1:8080/api/users/me",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive@example.com"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env.test; set +a; uv run pytest --cov=futuramaapi --cov-fail-under=70"
+   ]
+  ]
+ },
+ "full-stack-fastapi-template": {
+  "repo": "https://github.com/fastapi/full-stack-fastapi-template",
+  "commit": "a79cf1cd4c4b3884b24a9361844726736ae423fb",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "app"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "app"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "secretkey": "hex32",
+   "admin": "alnum24"
+  },
+  "edit": {
+   ".env": [
+    [
+     "SECRET_KEY=changethis",
+     "SECRET_KEY=@@secretkey@@"
+    ],
+    [
+     "FIRST_SUPERUSER_PASSWORD=changethis",
+     "FIRST_SUPERUSER_PASSWORD=@@admin@@"
+    ],
+    [
+     "POSTGRES_PASSWORD=changethis",
+     "POSTGRES_PASSWORD=@@db@@"
+    ],
+    [
+     "@localhost:5432/app",
+     "@@@h_db@@:5432/app"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=python:3.14-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.14 -m pip install --no-cache-dir uv==0.11.21",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.14"
+  ],
+  "steps": [
+   [
+    "install",
+    "cd backend && uv sync --frozen"
+   ],
+   [
+    "migrate",
+    "cd backend && uv run bash scripts/prestart.sh"
+   ],
+   [
+    "serve",
+    "start",
+    "cd backend && exec uv run fastapi run --host 127.0.0.1 --port 8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/api/v1/utils/health-check/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "true"
+     ]
+    }
+   ],
+   [
+    "write",
+    "T=$(set -a; . ./.env; set +a; curl -s -d \"username=$FIRST_SUPERUSER\" --data-urlencode \"password=$FIRST_SUPERUSER_PASSWORD\" http://127.0.0.1:8000/api/v1/login/access-token | jq -r .access_token) && curl -s -o /tmp/write.out -w '%{http_code}' -H \"Authorization: Bearer $T\" -H 'Content-Type: application/json' -d '{\"title\":\"rplive item\",\"description\":\"first\"}' http://127.0.0.1:8000/api/v1/items/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"title\":\"rplive item\""
+     ]
+    }
+   ],
+   [
+    "read back",
+    "T=$(set -a; . ./.env; set +a; curl -s -d \"username=$FIRST_SUPERUSER\" --data-urlencode \"password=$FIRST_SUPERUSER_PASSWORD\" http://127.0.0.1:8000/api/v1/login/access-token | jq -r .access_token) && curl -s -o /tmp/read.out -w '%{http_code}' -H \"Authorization: Bearer $T\" http://127.0.0.1:8000/api/v1/items/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"count\":1",
+      "rplive item"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cd backend && uv run bash scripts/tests-start.sh"
+   ]
+  ]
+ },
+ "djangoproject-com": {
+  "repo": "https://github.com/django/djangoproject.com",
+  "commit": "b91ffed249451436fc291a2fc7f22e00ea2bebc1",
+  "services": {
+   "db": {
+    "image": "postgres:17-trixie",
+    "environment": {
+     "POSTGRES_USER": "djangoproject",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "djangoproject"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "djangoproject",
+     "-d",
+     "djangoproject"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "django": "django50",
+   "admin": "alnum24"
+  },
+  "files": {
+   ".env": "SECRET_KEY=@@django@@\nDJANGOPROJECT_DATA_DIR=./data\nDJANGO_SETTINGS_MODULE=djangoproject.settings.docker\nSQL_ENGINE=django.db.backends.postgresql\nSQL_DATABASE=djangoproject\nSQL_USER=djangoproject\nSQL_PASSWORD=@@db@@\nSQL_HOST=@@h_db@@\nSQL_PORT=5432\nTRAC_DATABASE=code.djangoproject\nTRAC_USER=djangoproject\nTRAC_PASSWORD=@@db@@\nTRAC_HOST=@@h_db@@\nTRAC_PORT=5432\nADMIN_PASSWORD=@@admin@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN apt-get update && apt-get install -y --no-install-recommends gettext libpq5 && rm -rf /var/lib/apt/lists/*",
+   "RUN ldconfig"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3.12 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check --upgrade pip setuptools && .venv/bin/pip install -q --disable-pip-version-check -r requirements/tests.txt"
+   ],
+   [
+    "build",
+    "set -a; . ./.env; set +a; .venv/bin/python -m pysassc djangoproject/scss/output.scss djangoproject/static/css/output.css --style=compressed && .venv/bin/python -m manage compilemessages --ignore .venv && .venv/bin/python -m manage collectstatic --noinput"
+   ],
+   [
+    "migrate",
+    "set -a; . ./.env; set +a; .venv/bin/python -c \"import os, psycopg; c = psycopg.connect(host=os.environ['SQL_HOST'], user=os.environ['SQL_USER'], password=os.environ['SQL_PASSWORD'], dbname=os.environ['SQL_DATABASE'], autocommit=True); c.execute('CREATE DATABASE \\\"code.djangoproject\\\"'); print('trac database made')\" && .venv/bin/python -m manage migrate --noinput"
+   ],
+   [
+    "seed",
+    "set -a; . ./.env; set +a; .venv/bin/python -m manage loaddata dev_sites && .venv/bin/python -m manage loaddata doc_releases && DJANGO_SUPERUSER_PASSWORD=\"$ADMIN_PASSWORD\" .venv/bin/python -m manage createsuperuser --noinput --username rplive --email rplive@example.com"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./.env; set +a; exec .venv/bin/python -m manage runserver 127.0.0.1:8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' -H 'Host: www.djangoproject.localhost:8000' http://127.0.0.1:8000/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Meet Django"
+     ]
+    }
+   ],
+   [
+    "write",
+    "set -a; . ./.env; set +a; H='Host: www.djangoproject.localhost:8000'; B=http://127.0.0.1:8000; rm -f /tmp/jar; curl -s -H \"$H\" -c /tmp/jar -o /dev/null $B/admin/login/ && curl -s -H \"$H\" -b /tmp/jar -c /tmp/jar -o /dev/null --data-urlencode \"csrfmiddlewaretoken=$(awk '/csrftoken/{print $7}' /tmp/jar)\" -d username=rplive --data-urlencode \"password=$ADMIN_PASSWORD\" -d next=/admin/ $B/admin/login/ && curl -s -H \"$H\" -b /tmp/jar -o /tmp/write.out -w '%{http_code}' -d \"csrfmiddlewaretoken=$(awk '/csrftoken/{print $7}' /tmp/jar)&site=1&old_path=/rplive-old/&new_path=/start/\" $B/admin/redirects/redirect/add/",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -H 'Host: www.djangoproject.localhost:8000' -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:8000/rplive-old/",
+    {
+     "says": [
+      "301",
+      "/start/"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env; set +a; .venv/bin/python -m coverage run --source=. --module manage test accounts aggregator blog checklists contact dashboard djangoproject docs foundation fundraising legacy members releases svntogit tracdb"
+   ]
+  ]
+ },
+ "netbox": {
+  "repo": "https://github.com/netbox-community/netbox",
+  "commit": "67cf9bc32591dca0852fe84fdebda334fbcd4f1d",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "netbox",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "netbox"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "netbox",
+     "-d",
+     "netbox"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24",
+   "secretkey": "alnum60",
+   "pepper": "alnum60",
+   "admin": "alnum24"
+  },
+  "files": {
+   ".env": "DJANGO_SUPERUSER_PASSWORD=@@admin@@\n"
+  },
+  "copy": {
+   "netbox/netbox/configuration.py": "netbox/netbox/configuration_example.py"
+  },
+  "edit": {
+   "netbox/netbox/configuration.py": [
+    [
+     "ALLOWED_HOSTS = []",
+     "ALLOWED_HOSTS = ['localhost', '127.0.0.1']"
+    ],
+    [
+     "'USER': '',               # PostgreSQL username",
+     "'USER': 'netbox',         # PostgreSQL username"
+    ],
+    [
+     "'PASSWORD': '',           # PostgreSQL password",
+     "'PASSWORD': '@@db@@',     # PostgreSQL password"
+    ],
+    [
+     "'HOST': 'localhost',      # Database server",
+     "'HOST': '@@h_db@@',       # Database server"
+    ],
+    [
+     "'HOST': 'localhost',\n        'PORT': 6379,",
+     "'HOST': '@@h_redis@@',\n        'PORT': 6379,"
+    ],
+    [
+     "'PASSWORD': '',\n        'DATABASE': 0,",
+     "'PASSWORD': '@@redis@@',\n        'DATABASE': 0,"
+    ],
+    [
+     "'HOST': 'localhost',\n        'PORT': 6379,",
+     "'HOST': '@@h_redis@@',\n        'PORT': 6379,"
+    ],
+    [
+     "'PASSWORD': '',\n        'DATABASE': 1,",
+     "'PASSWORD': '@@redis@@',\n        'DATABASE': 1,"
+    ],
+    [
+     "SECRET_KEY = ''",
+     "SECRET_KEY = '@@secretkey@@'"
+    ],
+    [
+     "API_TOKEN_PEPPERS = {}",
+     "API_TOKEN_PEPPERS = {1: '@@pepper@@'}"
+    ]
+   ],
+   "netbox/netbox/configuration_testing.py": [
+    [
+     "'PASSWORD': 'netbox',",
+     "'PASSWORD': '@@db@@',"
+    ],
+    [
+     "'HOST': 'localhost',\n        'PORT': '',",
+     "'HOST': '@@h_db@@',\n        'PORT': '',"
+    ],
+    [
+     "'HOST': 'localhost',\n        'PORT': 6379,",
+     "'HOST': '@@h_redis@@',\n        'PORT': 6379,"
+    ],
+    [
+     "'PASSWORD': '',\n        'DATABASE': 0,",
+     "'PASSWORD': '@@redis@@',\n        'DATABASE': 0,"
+    ],
+    [
+     "'HOST': 'localhost',\n        'PORT': 6379,",
+     "'HOST': '@@h_redis@@',\n        'PORT': 6379,"
+    ],
+    [
+     "'PASSWORD': '',\n        'DATABASE': 1,",
+     "'PASSWORD': '@@redis@@',\n        'DATABASE': 1,"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig"
+  ],
+  "steps": [
+   [
+    "install",
+    "sed -i 's/^psycopg\\[c,pool\\]==/psycopg[binary,pool]==/' requirements.txt && python3.12 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check --upgrade pip && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt -r requirements_testing.txt"
+   ],
+   [
+    "build",
+    ".venv/bin/python netbox/manage.py collectstatic --no-input"
+   ],
+   [
+    "migrate",
+    ".venv/bin/python netbox/manage.py migrate --no-input"
+   ],
+   [
+    "seed",
+    "set -a; . ./.env; set +a; .venv/bin/python netbox/manage.py createsuperuser --noinput --username rplive --email rplive@example.com"
+   ],
+   [
+    "serve",
+    "start",
+    "exec .venv/bin/gunicorn --pythonpath netbox --bind 127.0.0.1:8001 --workers 2 --timeout 120 netbox.wsgi",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8001), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8001/login/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "NetBox"
+     ]
+    }
+   ],
+   [
+    "login",
+    "set -a; . ./.env; set +a; curl -s -o /tmp/token.out -w '%{http_code}' -H 'Content-Type: application/json' -d \"{\\\"username\\\":\\\"rplive\\\",\\\"password\\\":\\\"$DJANGO_SUPERUSER_PASSWORD\\\"}\" http://127.0.0.1:8001/api/users/tokens/provision/ && jq -r '\"nbt_\" + .key + \".\" + .token' /tmp/token.out > /tmp/nb.token",
+    {
+     "says": [
+      "201"
+     ]
+    }
+   ],
+   [
+    "write",
+    "A=\"Authorization: Bearer $(cat /tmp/nb.token)\" && curl -s -o /tmp/write.out -w '%{http_code}' -H \"$A\" -H 'Content-Type: application/json' -d '{\"name\":\"rplive site\",\"slug\":\"rplive\"}' http://127.0.0.1:8001/api/dcim/sites/",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "\"slug\":\"rplive\""
+     ]
+    }
+   ],
+   [
+    "read back",
+    "A=\"Authorization: Bearer $(cat /tmp/nb.token)\" && curl -s -o /tmp/read.out -w '%{http_code}' -H \"$A\" http://127.0.0.1:8001/api/dcim/sites/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"count\":1",
+      "rplive site"
+     ]
+    }
+   ],
+   [
+    "test",
+    "NETBOX_CONFIGURATION=netbox.configuration_testing .venv/bin/python netbox/manage.py test netbox/tenancy netbox/circuits netbox/users --parallel"
+   ]
+  ]
+ },
+ "searxng": {
+  "repo": "https://github.com/searxng/searxng",
+  "commit": "f1f69fe65001de5f02b325c04257c223351b4a12",
+  "secrets": {
+   "secretkey": "hex64"
+  },
+  "files": {
+   "my-settings.yml": "use_default_settings: true\nserver:\n  secret_key: \"@@secretkey@@\"\n  limiter: false\n  bind_address: \"127.0.0.1\"\n  port: 8888\n"
+  },
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check --upgrade pip setuptools wheel && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt -r requirements-server.txt -r requirements-dev.txt && .venv/bin/pip install -q --disable-pip-version-check --use-pep517 --no-build-isolation -e ."
+   ],
+   [
+    "serve",
+    "start",
+    "SEARXNG_SETTINGS_PATH=/workspace/my-settings.yml exec .venv/bin/python -m searx.webapp",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8888), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8888/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "SearXNG"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/config.out -w '%{http_code}' http://127.0.0.1:8888/config",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"instance_name\":\"SearXNG\""
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python -m nose2 -s tests/unit"
+   ]
+  ]
+ },
+ "lumen": {
+  "repo": "https://github.com/holoviz/lumen",
+  "commit": "70446285b2cc7bd64f57cbd1510985d81353cd8b",
+  "secrets": {},
+  "files": {
+   "my-dashboard.yaml": "config:\n  title: Rplive Sales\nsources:\n  shop:\n    type: file\n    tables:\n      sales: my-sales.csv\npipelines:\n  sales:\n    source: shop\n    table: sales\nlayouts:\n  - title: Sales\n    pipeline: sales\n    views:\n      table:\n        type: table\n",
+   "my-sales.csv": "item,amount\napple,10\npear,20\nplum,30\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "extensions.duckdb.org"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check --upgrade pip && .venv/bin/pip install -q --disable-pip-version-check -e '.[tests,sql]' intake-sql datashader"
+   ],
+   [
+    "probe",
+    ".venv/bin/python -c \"from lumen.sources.base import FileSource; df = FileSource(tables={'sales': 'my-sales.csv'}).get('sales'); print('rows', len(df), 'total', int(df.amount.sum()))\"",
+    {
+     "says": [
+      "rows 3 total 60"
+     ]
+    }
+   ],
+   [
+    "serve",
+    "start",
+    "exec .venv/bin/lumen serve my-dashboard.yaml --address 127.0.0.1 --port 5006",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5006), 5)\""
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:5006/my-dashboard",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Rplive Sales"
+     ]
+    }
+   ],
+   [
+    "test",
+    ".venv/bin/python -m pytest -q -n 4 --dist loadgroup lumen/tests/test_pipeline.py lumen/tests/test_schema.py lumen/tests/test_variables.py lumen/tests/test_config.py lumen/tests/filters lumen/tests/transforms lumen/tests/validation"
+   ]
+  ]
+ },
+ "react-agent": {
+  "repo": "https://github.com/langchain-ai/react-agent",
+  "commit": "f4795e42c9911d562362f1dc53f2bda40dcc3dc8",
+  "secrets": {
+   "tavily": "alnum32",
+   "anthropic": "alnum80",
+   "fireworks": "alnum24",
+   "openai": "alnum48"
+  },
+  "files": {
+   ".env": "TAVILY_API_KEY=tvly-@@tavily@@\n\n# To separate your traces from other application\nLANGSMITH_PROJECT=react-agent\n\n# The following depend on your selected configuration\n\n## LLM choice:\nANTHROPIC_API_KEY=sk-ant-api03-@@anthropic@@\nFIREWORKS_API_KEY=fw_@@fireworks@@\nOPENAI_API_KEY=sk-proj-@@openai@@\n"
+  },
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.12 -m pip install --no-cache-dir uv==0.11.21",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.12"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv venv && uv pip install -r pyproject.toml && uv pip install pytest && uv sync --frozen --inexact"
+   ],
+   [
+    "probe",
+    "set -a; . ./.env; set +a; uv run --no-sync python -c \"from react_agent.graph import graph; from react_agent.utils import load_chat_model; print('nodes', ','.join(sorted(graph.get_graph().nodes))); print('model', type(load_chat_model('anthropic/claude-sonnet-4-5-20250929')).__name__)\"",
+    {
+     "says": [
+      "nodes __end__,__start__,call_model,tools",
+      "model ChatAnthropic"
+     ]
+    }
+   ],
+   [
+    "test",
+    "uv run --no-sync pytest -q tests/unit_tests"
+   ]
+  ]
+ },
+ "warehouse": {
+  "repo": "https://github.com/pypi/warehouse",
+  "commit": "84aa1bb72ef968ef4a54b2025cada8bd0ccbf601",
+  "services": {
+   "db": {
+    "image": "postgres:17.11",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "warehouse"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "warehouse"
+    ]
+   },
+   "cache": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24",
+   "session": "alnum48",
+   "tokpw": "alnum48",
+   "tokmail": "alnum48",
+   "tok2fa": "alnum48"
+  },
+  "files": {
+   "devenv.py": "# Loads dev/environment (the file docker compose gives the web service) and runs a command.\nimport os, sys\nfor line in open(\"dev/environment\"):\n    line = line.rstrip(\"\\n\")\n    if \"=\" in line and not line.startswith(\"#\"):\n        key, value = line.split(\"=\", 1)\n        if key not in (\"PATH\", \"ENCODING\"):\n            os.environ[key] = value.strip('\"')\nos.environ[\"PYTHONPATH\"] = \"/workspace\"\nos.execv(\".venv/bin/python\", [\".venv/bin/python\", *sys.argv[1:]])\n"
+  },
+  "edit": {
+   "dev/environment": [
+    [
+     "DATABASE_URL=postgresql+psycopg://postgres@db/warehouse",
+     "DATABASE_URL=postgresql+psycopg://postgres:@@db@@@@@h_db@@/warehouse"
+    ],
+    [
+     "REDIS_URL=redis://cache:6379",
+     "REDIS_URL=redis://:@@redis@@@@@h_cache@@:6379"
+    ],
+    [
+     "SESSION_SECRET=\"an insecure development secret\"",
+     "SESSION_SECRET=\"@@session@@\""
+    ],
+    [
+     "METRICS_BACKEND=warehouse.metrics.DataDogMetrics host=notdatadog",
+     "METRICS_BACKEND=warehouse.metrics.NullMetrics"
+    ],
+    [
+     "TOKEN_PASSWORD_SECRET=\"an insecure password reset secret key\"",
+     "TOKEN_PASSWORD_SECRET=\"@@tokpw@@\""
+    ],
+    [
+     "TOKEN_EMAIL_SECRET=\"an insecure email verification secret key\"",
+     "TOKEN_EMAIL_SECRET=\"@@tokmail@@\""
+    ],
+    [
+     "TOKEN_TWO_FACTOR_SECRET=\"an insecure two-factor auth secret key\"",
+     "TOKEN_TWO_FACTOR_SECRET=\"@@tok2fa@@\""
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_cache@@:6379"
+  ],
+  "tools": [
+   "COPY --from=node:26.13.1-bookworm-slim /usr/local /usr/local",
+   "COPY --from=python:3.15.2-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3.15 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check --upgrade pip && .venv/bin/pip install -q --disable-pip-version-check --only-binary :all: -r requirements/deploy.txt -r requirements/main.txt -r requirements/tests.txt && .venv/bin/pip install -q --disable-pip-version-check --no-deps --no-build-isolation -e ./pyramid_components && npm ci --no-audit --no-fund"
+   ],
+   [
+    "build",
+    "NODE_ENV=production npm run build"
+   ],
+   [
+    "migrate",
+    "python3 devenv.py -m warehouse db upgrade head"
+   ],
+   [
+    "seed",
+    "python3 devenv.py -m warehouse classifiers sync"
+   ],
+   [
+    "serve",
+    "start",
+    "exec python3 devenv.py -m gunicorn -b 127.0.0.1:8000 --threads 4 --logger-class warehouse.logging.GunicornLogger warehouse.wsgi:application",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/classifiers/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Framework :: Django"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/simple.out -w '%{http_code}' -H 'Accept: application/vnd.pypi.simple.v1+json' http://127.0.0.1:8000/simple/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"projects\":[]"
+     ]
+    }
+   ],
+   [
+    "test",
+    "PGPASSWORD=$(sed -n 's/^DATABASE_URL=.*postgres:\\([^@]*\\)@.*/\\1/p' dev/environment) .venv/bin/python -m pytest -q --strict-markers --postgresql-host \"$(sed -n 's/^DATABASE_URL=.*@\\([^/]*\\)\\/warehouse/\\1/p' dev/environment)\" tests/unit/accounts tests/unit/packaging tests/unit/utils tests/unit/legacy"
+   ]
+  ]
+ },
+ "igorbenav-fastapi-boilerplate": {
+  "repo": "https://github.com/igorbenav/FastAPI-boilerplate",
+  "commit": "2d0ca1a79a09f6b4ec2c23520d6d63496536489a",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "postgres"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "postgres"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24",
+   "secretkey": "hex64",
+   "admin": "alnum24"
+  },
+  "files": {
+   "backend/.env": "# ===================================\n# Environment Configuration\n# ===================================\n# Options: production, staging, development, local\nENVIRONMENT=development\n\n# ===================================\n# Database Configuration\n# ===================================\nPOSTGRES_USER=postgres\nPOSTGRES_PASSWORD=@@db@@\nPOSTGRES_DB=postgres\n# The compose service name ('postgres' in the generated stack); for local development without\n# Docker use 'localhost'\nPOSTGRES_SERVER=@@h_db@@\nPOSTGRES_PORT=5432\nPOSTGRES_ASYNC_PREFIX=postgresql+asyncpg://\n\n# Build the schema from the models as the app boots. Left unset it is on when\n# ENVIRONMENT is local or development and off otherwise, which is what you want:\n# run 'alembic upgrade head' elsewhere. Setting it to true with\n# ENVIRONMENT=production is refused at startup.\n# CREATE_TABLES_ON_STARTUP=true\n\n# Hosted / serverless Postgres (Neon, RDS, Cloud SQL, ...): DATABASE_URL overrides\n# every POSTGRES_* value above. Mind the asyncpg spelling — the driver prefix is\n# postgresql+asyncpg:// and TLS is ssl=require, NOT libpq's sslmode=require.\n# Guide: https://benavlabs.github.io/FastAPI-boilerplate/user-guide/database/neon/\n# DATABASE_URL=postgresql+asyncpg://user:password@host.example.com/dbname?ssl=require\n\n# Connection pool. POSTGRES_POOL_PRE_PING tests a connection before handing it out,\n# so connections dropped by an idle timeout or a suspended serverless compute are\n# replaced instead of failing a request. POSTGRES_POOL_RECYCLE discards connections\n# older than N seconds (-1 disables); set it below your provider's idle timeout.\nPOSTGRES_POOL_SIZE=20\nPOSTGRES_MAX_OVERFLOW=0\nPOSTGRES_POOL_PRE_PING=true\nPOSTGRES_POOL_RECYCLE=-1\n\n# ===================================\n# Cache Configuration\n# ===================================\nCACHE_ENABLED=true\n# Options: memcached, redis\nCACHE_BACKEND=redis\n\n# Client-side cache settings\nCLIENT_CACHE_ENABLED=true\nCLIENT_CACHE_MAX_AGE=60\n\n# Cache Memcached settings (when using CACHE_BACKEND=memcached)\nCACHE_MEMCACHED_HOST=localhost\nCACHE_MEMCACHED_PORT=11211\nCACHE_MEMCACHED_POOL_SIZE=10\nCACHE_MEMCACHED_CONNECT_TIMEOUT=5\n\n# Cache Redis settings (when using CACHE_BACKEND=redis)\n# For Docker Compose: use 'redis' (the service name)\n# For local development without Docker: use 'localhost'\nCACHE_REDIS_HOST=@@h_redis@@\nCACHE_REDIS_PORT=6379\nCACHE_REDIS_DB=0\nCACHE_REDIS_PASSWORD=@@redis@@\nCACHE_REDIS_CONNECT_TIMEOUT=5\nCACHE_REDIS_POOL_SIZE=10\n\n# ===================================\n# Rate Limiting Configuration\n# ===================================\n# Provided by crudauth (Redis-backed). Limits are resolved per request from the\n# user's tier and path, falling back to the defaults below.\nRATE_LIMITER_ENABLED=true\n# redis (default), database or memory. Memory counters are per process, so each worker\n# counts a login lockout on its own; database keeps them in two tables of this project's\n# database, which every worker shares without a Redis.\nRATE_LIMITER_BACKEND=redis\nDEFAULT_RATE_LIMIT_LIMIT=100\nDEFAULT_RATE_LIMIT_PERIOD=60\n\n# Rate Limiter Redis settings\n# Uses DB 1 by default to separate from cache (which uses DB 0)\n# For Docker Compose: use 'redis' (the service name)\n# For local development without Docker: use 'localhost'\nRATE_LIMITER_REDIS_HOST=@@h_redis@@\nRATE_LIMITER_REDIS_PORT=6379\nRATE_LIMITER_REDIS_DB=1\nRATE_LIMITER_REDIS_PASSWORD=@@redis@@\nRATE_LIMITER_REDIS_CONNECT_TIMEOUT=5\nRATE_LIMITER_REDIS_POOL_SIZE=10\n\n# ===================================\n# Email Configuration\n# ===================================\n# How the account emails (verification, password reset, email change) are delivered.\n# 'console' logs each message, link included, and sends nothing: the default, and what\n# you want locally. 'smtp' needs EMAIL_SMTP_HOST. With ENVIRONMENT=production the\n# startup validator refuses 'console', since it would log working reset links.\nEMAIL_BACKEND=console\n\nEMAIL_FROM=no-reply@localhost\nEMAIL_FROM_NAME=\n\n# Where the verification, password-reset and email-change links point: your own\n# frontend, which reads ?token=... and POSTs it to the matching confirm route.\n# Required in production, where an empty or localhost value is refused at startup.\nFRONTEND_URL=http://localhost:3000\n\n# Used when EMAIL_BACKEND=smtp. STARTTLS verifies the server's certificate and\n# hostname, so a server presenting a self-signed one is refused rather than trusted.\nEMAIL_SMTP_HOST=\nEMAIL_SMTP_PORT=587\nEMAIL_SMTP_USER=\nEMAIL_SMTP_PASSWORD=\nEMAIL_SMTP_STARTTLS=true\nEMAIL_SMTP_TIMEOUT_SECONDS=10\n\n# ===================================\n# API Keys\n# ===================================\n# How many days of key usage rows to keep. Each row carries the caller's address and\n# user agent, one row per request. 0 keeps every row and prunes nothing, and a value\n# below 0 is refused at startup. The analytics\n# routes read no further back than what is kept, and the usage totals in the user\n# summary are totals over that window, so a project billing from these rows has to\n# aggregate them somewhere of its own before they are pruned.\n# With the taskiq feature the prune is a scheduled task (03:00 UTC), which needs a\n# scheduler running next to a worker; without it, run scripts/prune_key_usage.py from\n# a system cron.\nKEY_USAGE_RETENTION_DAYS=90\n\n# ===================================\n# Taskiq Configuration\n# ===================================\n# Broker type: 'redis' or 'rabbitmq'\nTASKIQ_BROKER_TYPE=redis\n\n# How many times a task labelled retry_on_error=True runs in all, the first attempt\n# included. 0 turns retries off.\nTASKIQ_DEFAULT_RETRY_COUNT=3\n\n# How long a retry waits, growing with each attempt. 0 retries immediately. Above 0 the\n# retry is held in Redis until it is due, which takes a scheduler running next to the\n# worker and the redis broker.\nTASKIQ_RETRY_DELAY_SECONDS=0\n\n# Redis broker settings (used when TASKIQ_BROKER_TYPE=redis)\n# For Docker Compose: use 'redis' (the service name)\n# For local development without Docker: use 'localhost'\nTASKIQ_REDIS_HOST=@@h_redis@@\nTASKIQ_REDIS_PORT=6379\nTASKIQ_REDIS_DB=3\nTASKIQ_REDIS_PASSWORD=@@redis@@\n\n# RabbitMQ broker settings (used when TASKIQ_BROKER_TYPE=rabbitmq)\nTASKIQ_RABBITMQ_HOST=localhost\nTASKIQ_RABBITMQ_PORT=5672\nTASKIQ_RABBITMQ_USER=guest\nTASKIQ_RABBITMQ_PASSWORD=guest\nTASKIQ_RABBITMQ_VHOST=/\n\n\n# ===================================\n# Web Server Configuration\n# ===================================\n# CORS settings\nCORS_ENABLED=true\n# Comma-separated list of allowed origins. List your real frontend origins in production:\n# CORS_ORIGINS=* lets any site call the API from your users' browsers. The app then drops\n# CORS_ALLOW_CREDENTIALS, so a page on another origin can't read a response to a call made with\n# the user's cookies - the call still reaches the API. The production validator rejects it.\nCORS_ORIGINS=http://localhost:3000,http://localhost:5173\nCORS_ALLOW_CREDENTIALS=true\nCORS_ALLOW_METHODS=*\nCORS_ALLOW_HEADERS=*\n\n# Compression settings\nGZIP_ENABLED=true\nGZIP_MINIMUM_SIZE=1000\n\n# API documentation settings\nENABLE_DOCS_IN_PRODUCTION=false\nOPENAPI_PREFIX=\n\n# ===================================\n# Authentication & Security\n# ===================================\nSECRET_KEY=@@secretkey@@\n\n# Production Security Validation\n# Automatically validates security settings in production environments\nPRODUCTION_SECURITY_VALIDATION_ENABLED=true\n\n# Session Management\nSESSION_TIMEOUT_MINUTES=30\nSESSION_CLEANUP_INTERVAL_MINUTES=15\nMAX_SESSIONS_PER_USER=5\n# The most a session may live from sign-in, however active it stays. Unset means the idle\n# timeout above is the only one; set it for a periodic re-login (minimum 1).\n# SESSION_ABSOLUTE_TIMEOUT_HOURS=12\n\n# How recently a session must have signed in for the routes that ask. Unset, closing an\n# account asks nothing, and crudauth's set-password and MFA enrolment, where mounted, keep\n# crudauth's 10-minute default; set this to apply one window to all of them (minimum 1).\n# FRESH_SIGN_IN_SECONDS=600\n\n# The login lockout, counted per address and per account, doubling each round up to the\n# ceiling. The window is what decides whether a paced guesser accumulates: crudauth's own\n# default counts over 60 seconds, which five tries a minute never trips. The admin panel\n# counts on this same policy.\nLOGIN_MAX_ATTEMPTS=5\nLOGIN_ATTEMPT_WINDOW_SECONDS=900\nLOGIN_LOCKOUT_BASE_SECONDS=300\nLOGIN_LOCKOUT_MAX_SECONDS=3600\nSESSION_SECURE_COOKIES=false\n# Session storage backend: \"redis\", \"database\" or \"memory\" (memcached is no longer\n# supported). \"database\" keeps sessions in this project's own database, so several\n# workers share them with no Redis; it adds the crudauth_store and crudauth_counters\n# tables, which need one migration.\nSESSION_BACKEND=redis\n# Sessions, CSRF tokens, OAuth state and login lockout counters use the cache Redis\n# connection (CACHE_REDIS_*) on their own DB, so a cache flush doesn't log everyone out.\nSESSION_REDIS_DB=2\n# Optional full URL for a dedicated session Redis; overrides the cache connection and SESSION_REDIS_DB.\n# SESSION_REDIS_URL=rediss://user:password@sessions-redis.example.com:6380/0\n\n# CSRF Protection\n# Set to false for development/testing to disable CSRF validation\nCSRF_ENABLED=true\n\n# Number of trusted reverse proxies in front of the app, used to resolve the client\n# IP for login lockout. 0 = direct (socket peer); set 1 behind a single nginx/Caddy.\nTRUSTED_PROXY_HOPS=0\n\n# Which peers uvicorn accepts X-Forwarded-For and X-Forwarded-Proto from. Read by\n# uvicorn, not by the app, and it decides what request.client and the access logs\n# say. Name your proxy's address or subnet; a wildcard lets any client claim any\n# address. Leave unset when nothing sits in front of the app.\n# FORWARDED_ALLOW_IPS=172.31.240.0/24\n\n# Password policy (crudauth applies this to every password-writing path)\nPASSWORD_MIN_LENGTH=8\nPASSWORD_REQUIRE_UPPERCASE=true\nPASSWORD_REQUIRE_LOWERCASE=true\nPASSWORD_REQUIRE_DIGIT=true\nPASSWORD_REQUIRE_SPECIAL=true\n\n# ===================================\n# Admin Interface (SQLAdmin)\n# ===================================\n# Enable/disable the admin interface\nADMIN_ENABLED=true\n# Where the panel is mounted; the admin session cookie is scoped to this path\nADMIN_BASE_URL=/admin\n\n# ===================================\n# OAuth Configuration\n# ===================================\nOAUTH_REDIRECT_BASE_URL=http://localhost:8000\n\n# Google OAuth\nOAUTH_GOOGLE_CLIENT_ID=\nOAUTH_GOOGLE_CLIENT_SECRET=\n\n# GitHub OAuth. Set both to wire it up, alongside Google or on its own; the callback to\n# register with GitHub is {OAUTH_REDIRECT_BASE_URL}/api/v1/auth/oauth/callback/github.\nOAUTH_GITHUB_CLIENT_ID=\nOAUTH_GITHUB_CLIENT_SECRET=\n\n# ===================================\n# Logging\n# ===================================\nLOG_LEVEL=INFO\n# Console format: simple | detailed | structured | json. Empty uses the environment's\n# own default: detailed in development, structured in staging, json in production.\n# The log file always uses its environment's default. Anything else is refused at startup.\nLOG_FORMAT=\n\n# ===================================\n# Application Settings\n# ===================================\nDEBUG=false\nAPP_NAME=FastAPI Boilerplate\nAPP_DESCRIPTION=Modular FastAPI starter\nVERSION=0.1.0\n\n# Identity in the OpenAPI document. Empty means the field is left out, so a new\n# project doesn't inherit someone else's contact or licence.\nAPI_CONTACT_NAME=\nAPI_CONTACT_EMAIL=\nAPI_CONTACT_URL=\nAPI_LICENSE_NAME=\n# API_LICENSE_IDENTIFIER and API_LICENSE_URL are alternatives; OpenAPI takes one,\n# and the identifier wins when both are set.\nAPI_LICENSE_IDENTIFIER=\nAPI_LICENSE_URL=\n\n# API_TITLE, API_DESCRIPTION and API_VERSION override APP_NAME, APP_DESCRIPTION and VERSION in\n# the document only. API_SUMMARY and API_TERMS_OF_SERVICE have no APP_* counterpart.\nAPI_TITLE=\nAPI_SUMMARY=\nAPI_DESCRIPTION=\nAPI_VERSION=\nAPI_TERMS_OF_SERVICE=\n\n# API settings (optional overrides)\n# API_PREFIX must start with / and must not end with /. It moves every API route,\n# the OAuth routes and the no-store cache header with it.\n# API_PREFIX=/api\n# DOCS_URL=/docs\n# REDOC_URL=/redoc\n\n# ===================================\n# Initial Setup Configuration\n# ===================================\n# Admin user settings (for initial setup)\nADMIN_NAME=Admin User\nADMIN_EMAIL=admin@example.com\nADMIN_USERNAME=admin\nADMIN_PASSWORD=Aa1-@@admin@@\n\n# ===================================\n# Production Security Checklist\n# ===================================\n# Before deploying to production, ensure:\n# 1. Generate strong SECRET_KEY with high entropy\n#    Example: python -c \"import secrets; print(secrets.token_urlsafe(64))\"\n# 2. Set unique database passwords (avoid defaults like 'postgres')\n# 3. Set Redis passwords for all instances:\n#    - CACHE_REDIS_PASSWORD (for cache operations and sessions)\n#    - RATE_LIMITER_REDIS_PASSWORD (for rate limiting)\n# 4. Use separate Redis instances/databases for different services:\n#    - Cache: CACHE_REDIS_DB=0 (default)\n#    - Rate Limiter: RATE_LIMITER_REDIS_DB=1 (default)\n#    - Sessions: SESSION_REDIS_DB=2 (default)\n#    - Taskiq: TASKIQ_REDIS_DB=3 (default)\n# 5. Restrict CORS_ORIGINS to specific domains (avoid *)\n# 6. Set strong admin credentials (ADMIN_USERNAME, ADMIN_PASSWORD)\n# 7. Review session timeout settings for your security requirements\n# 8. Set ENVIRONMENT=production to enable security validation\n# 9. Configure RabbitMQ with strong credentials (avoid guest/guest)\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "tools": [
+   "COPY --from=python:3.11-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.11 -m pip install --no-cache-dir uv==0.14.0",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.11"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync --all-packages --all-extras --locked"
+   ],
+   [
+    "seed",
+    "cd backend && uv run --no-sync python -m scripts.setup_initial_data"
+   ],
+   [
+    "serve",
+    "start",
+    "cd backend && exec uv run --no-sync fastapi run src/interfaces/main.py --host 127.0.0.1 --port 8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/health/ready",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"status\":\"ready\""
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/write.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"name\":\"Ada Lovelace\",\"username\":\"rplive\",\"email\":\"rplive@example.com\",\"password\":\"Pw-rplive-1\"}' http://127.0.0.1:8000/api/v1/users/",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "the account has been created"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -c /tmp/jar -o /dev/null -d 'username=rplive&password=Pw-rplive-1' http://127.0.0.1:8000/api/v1/auth/login && curl -s -b /tmp/jar -o /tmp/read.out -w '%{http_code}' http://127.0.0.1:8000/api/v1/users/me",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive@example.com"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cd backend && ENVIRONMENT=local SECRET_KEY=test-secret-key-for-testing-only uv run --no-sync pytest -q tests/unit"
+   ]
+  ]
+ },
+ "python-discord-site": {
+  "repo": "https://github.com/python-discord/site",
+  "commit": "8b323fde487386f9a0c75565782913a21b7b6697",
+  "services": {
+   "postgres": {
+    "image": "postgres:15-alpine",
+    "environment": {
+     "POSTGRES_USER": "pysite",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "pysite"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "pysite",
+     "-d",
+     "pysite"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "django": "django50",
+   "admin": "alnum24",
+   "botkey": "hex40"
+  },
+  "files": {
+   ".env": "DATABASE_URL=postgres://pysite:@@db@@@@@h_postgres@@:5432/pysite\nMETRICITY_DB_URL=postgres://pysite:@@db@@@@@h_postgres@@:5432/metricity\nSECRET_KEY=@@django@@\nDEBUG=1\nSUPER_USERNAME=admin\nSUPER_PASSWORD=@@admin@@\nDEFAULT_BOT_API_KEY=@@botkey@@\n"
+  },
+  "db_hosts": [
+   "@@h_postgres@@:5432"
+  ],
+  "tools": [
+   "COPY --from=python:3.13-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.13 -m pip install --no-cache-dir uv==0.13.0",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.13"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync --locked --group lint --group test"
+   ],
+   [
+    "seed",
+    "set -a; . ./.env; set +a; uv run --no-sync python -c \"import os, psycopg; main, rest = open('postgres/init.sql').read().split(chr(92) + 'c metricity;'); url = os.environ['DATABASE_URL']; psycopg.connect(url, autocommit=True).execute('CREATE DATABASE metricity'); psycopg.connect(os.environ['METRICITY_DB_URL'], autocommit=True).execute(rest); print('metricity made')\""
+   ],
+   [
+    "serve",
+    "start",
+    "exec uv run --no-sync python manage.py run",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/admin/login/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "id_username"
+     ]
+    }
+   ],
+   [
+    "write",
+    "set -a; . ./.env; set +a; curl -s -o /tmp/write.out -w '%{http_code}' -X POST -H \"Authorization: Token $DEFAULT_BOT_API_KEY\" \"http://127.0.0.1:8000/api/bot/off-topic-channel-names?name=rplive-channel\"",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "rplive-channel"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "set -a; . ./.env; set +a; curl -s -o /tmp/read.out -w '%{http_code}' -H \"Authorization: Token $DEFAULT_BOT_API_KEY\" http://127.0.0.1:8000/api/bot/off-topic-channel-names",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive-channel"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env; set +a; unset DEBUG; CI=True PYTHONWARNINGS=error uv run --no-sync coverage run manage.py test --no-input"
+   ]
+  ]
+ },
+ "fastapi-best-architecture": {
+  "repo": "https://github.com/fastapi-practices/fastapi_best_architecture",
+  "commit": "eb3c4224e1fd85d124f974615884498dea064019",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "fba"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "fba"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24",
+   "token": "alnum43"
+  },
+  "files": {
+   "backend/.env": "# Env\nENVIRONMENT='dev'\n# Database\nDATABASE_HOST='@@h_db@@'\nDATABASE_PORT=5432\nDATABASE_USER='postgres'\nDATABASE_PASSWORD='@@db@@'\n# 额外数据源\n# DATABASE_SOURCES='{\"read\": \"postgresql+asyncpg://user:password@host:5432/fba\"}'\nDATABASE_SOURCES='{}'\n# Redis\nREDIS_HOST='@@h_redis@@'\nREDIS_PORT=6379\nREDIS_PASSWORD='@@redis@@'\nREDIS_DATABASE=0\n# Token\nTOKEN_SECRET_KEY='@@token@@'\n# [ App ] task\n# Celery\nCELERY_BROKER_REDIS_DATABASE=1\n# Rabbitmq\nCELERY_RABBITMQ_HOST='127.0.0.1'\nCELERY_RABBITMQ_PORT=5672\nCELERY_RABBITMQ_USERNAME='guest'\nCELERY_RABBITMQ_PASSWORD='guest'\n# [ Plugin ] oauth2\nOAUTH2_GITHUB_CLIENT_ID='test'\nOAUTH2_GITHUB_CLIENT_SECRET='test'\nOAUTH2_GOOGLE_CLIENT_ID='test'\nOAUTH2_GOOGLE_CLIENT_SECRET='test'\n# [ Plugin ] email\nEMAIL_USERNAME=''\nEMAIL_PASSWORD=''\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "tools": [
+   "COPY --from=python:3.12-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.12 -m pip install --no-cache-dir uv==0.11.21",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.12"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync --locked && uv pip install --prerelease=allow -r backend/plugin/email/requirements.txt -r backend/plugin/oauth2/requirements.txt"
+   ],
+   [
+    "seed",
+    "uv run --no-sync python -c \"import asyncio, asyncpg; from backend.core.conf import settings as s\nasync def main():\n c = await asyncpg.connect(host=s.DATABASE_HOST, port=s.DATABASE_PORT, user=s.DATABASE_USER, password=s.DATABASE_PASSWORD, database='fba'); await c.execute('CREATE DATABASE fba_test'); await c.close()\nasyncio.run(main())\" && printf 'y\\n' | DATABASE_SCHEMA=fba_test uv run --no-sync fba init && printf 'y\\n' | uv run --no-sync fba init"
+   ],
+   [
+    "serve",
+    "start",
+    "exec uv run --no-sync fba run --host 127.0.0.1 --port 8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/api/v1/auth/captcha",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"code\":200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "T=$(curl -s -X POST 'http://127.0.0.1:8000/api/v1/auth/login/swagger?username=admin&password=123456' | jq -r .access_token) && curl -s -o /tmp/write.out -w '%{http_code}' -H \"Authorization: Bearer $T\" -H 'Content-Type: application/json' -d '{\"name\":\"rplive\",\"status\":1}' http://127.0.0.1:8000/api/v1/sys/depts",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"code\":200"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "T=$(curl -s -X POST 'http://127.0.0.1:8000/api/v1/auth/login/swagger?username=admin&password=123456' | jq -r .access_token) && curl -s -o /tmp/read.out -w '%{http_code}' -H \"Authorization: Bearer $T\" http://127.0.0.1:8000/api/v1/sys/depts",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "uv run --no-sync pytest -q backend/app/admin/tests"
+   ]
+  ]
+ },
+ "ruoyi-vue3-fastapi": {
+  "repo": "https://github.com/insistence/RuoYi-Vue3-FastAPI",
+  "commit": "4352ed8657bb5600879c5301f391c903a763cbce",
+  "services": {
+   "db": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_ROOT_PASSWORD": "@@db@@",
+     "MYSQL_DATABASE": "ruoyi-fastapi"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-uroot",
+     "-p@@db@@"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24"
+  },
+  "edit": {
+   "ruoyi-fastapi-backend/.env.dev": [
+    [
+     "APP_RELOAD = true",
+     "APP_RELOAD = false"
+    ],
+    [
+     "\"db_host\": \"127.0.0.1\",",
+     "\"db_host\": \"@@h_db@@\","
+    ],
+    [
+     "\"db_password\": \"mysqlroot\",",
+     "\"db_password\": \"@@db@@\","
+    ],
+    [
+     "\"db_echo\": true,",
+     "\"db_echo\": false,"
+    ],
+    [
+     "REDIS_HOST = '127.0.0.1'",
+     "REDIS_HOST = '@@h_redis@@'"
+    ],
+    [
+     "REDIS_PASSWORD = ''",
+     "REDIS_PASSWORD = '@@redis@@'"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:3306",
+   "@@h_redis@@:6379"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "cd ruoyi-fastapi-backend && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-pg.txt -r requirements-test.txt && .venv/bin/python ../.github/scripts/install_ai_test_dependencies.py"
+   ],
+   [
+    "build",
+    "cd ruoyi-fastapi-backend && .venv/bin/python scripts/compile_i18n.py"
+   ],
+   [
+    "seed",
+    "cd ruoyi-fastapi-backend && P=$(sed -n 's/.*\"db_password\": \"\\(.*\\)\",/\\1/p' .env.dev) H=$(sed -n 's/.*\"db_host\": \"\\(.*\\)\",/\\1/p' .env.dev) .venv/bin/python -c \"import os, pymysql; from pymysql.constants import CLIENT; c = pymysql.connect(host=os.environ['H'], user='root', password=os.environ['P'], database='ruoyi-fastapi', charset='utf8mb4', client_flag=CLIENT.MULTI_STATEMENTS, autocommit=True); cur = c.cursor(); cur.execute(open('sql/ruoyi-fastapi.sql', encoding='utf-8').read()); exec('while cur.nextset(): pass'); cur.execute('update sys_config set config_value=%s where config_key=%s', ('false', 'sys.account.captchaEnabled')); print('loaded')\""
+   ],
+   [
+    "serve",
+    "start",
+    "cd ruoyi-fastapi-backend && exec .venv/bin/python app.py --env=dev",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 9099), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:9099/captchaImage",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"code\":200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "T=$(curl -s -X POST http://127.0.0.1:9099/login -d username=admin -d password=admin123 | jq -r .token) && curl -s -o /tmp/write.out -w '%{http_code}' -H \"Authorization: Bearer $T\" -H 'Content-Type: application/json' -d '{\"postCode\":\"rplive\",\"postName\":\"rplive-post\",\"postSort\":9,\"status\":\"0\"}' http://127.0.0.1:9099/system/post",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"code\":200"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "T=$(curl -s -X POST http://127.0.0.1:9099/login -d username=admin -d password=admin123 | jq -r .token) && curl -s -o /tmp/read.out -w '%{http_code}' -H \"Authorization: Bearer $T\" 'http://127.0.0.1:9099/system/post/list?pageNum=1&pageSize=50'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive-post"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cd ruoyi-fastapi-backend && git checkout .env.dev && .venv/bin/python -m pytest -q tests/common tests/config tests/i18n tests/middlewares tests/module_admin tests/utils tests/server -m \"not browser and not native and not integration\""
+   ]
+  ]
+ },
+ "litestar-fullstack": {
+  "repo": "https://github.com/litestar-org/litestar-fullstack",
+  "commit": "fb494592eaf707f237e96d253d84d73fe44367ad",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "app",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "app"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "app",
+     "-d",
+     "app"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "django": "django50",
+   "admin": "alnum24"
+  },
+  "files": {
+   ".env": "# App Configuration\nSECRET_KEY='@@django@@'\nLITESTAR_DEBUG=true\nLITESTAR_HOST=0.0.0.0\nLITESTAR_PORT=8000\nAPP_URL=http://localhost:8000\nLOG_LEVEL=20\n\n# Database Configuration (asyncpg)\nDATABASE_ECHO=false\nDATABASE_ECHO_POOL=false\nDATABASE_POOL_DISABLED=false\nDATABASE_MAX_POOL_OVERFLOW=10\nDATABASE_POOL_SIZE=5\nDATABASE_POOL_TIMEOUT=30\nDATABASE_USER=app\nDATABASE_PASSWORD=@@db@@\nDATABASE_HOST=@@h_db@@\nDATABASE_PORT=5432\nDATABASE_DB=app\nDATABASE_URL=postgresql+asyncpg://${DATABASE_USER}:${DATABASE_PASSWORD}@${DATABASE_HOST}:${DATABASE_PORT}/${DATABASE_DB}\n\n# PostgreSQL Queue Configuration (litestar-queues)\nQUEUES_MAX_CONCURRENCY=10\nQUEUES_POLL_INTERVAL=1.0\nQUEUES_PLACEMENT=asgi\n\n# Frontend Configuration\nVITE_DEV_MODE=false\nVITE_PORT=3006\nALLOWED_CORS_ORIGINS=[\"http://localhost:3006\",\"http://localhost:8000\"]\n\n# Proxy Configuration (for production behind reverse proxy)\n# Trust X-Forwarded-* headers for correct HTTPS detection in OAuth redirects\n# Use \"*\" to trust all proxies (safe for Railway/Docker), or specific IPs\n# LITESTAR_TRUSTED_PROXIES=*\n\n# Email Configuration (SMTP / Mailpit)\nEMAIL_BACKEND=console\nEMAIL_SMTP_HOST=localhost\nEMAIL_SMTP_PORT=11025\nEMAIL_SMTP_USER=\nEMAIL_SMTP_PASSWORD=\nEMAIL_USE_TLS=false\nEMAIL_USE_SSL=false\nEMAIL_FROM_ADDRESS=noreply@localhost\nEMAIL_FROM_NAME=\"Litestar Dev App\"\nEMAIL_TIMEOUT=30\n\n# OAuth Configuration (Optional)\n# GitHub callback: http://localhost:8000/api/auth/oauth/github/callback\n# GITHUB_OAUTH2_CLIENT_ID=\n# GITHUB_OAUTH2_CLIENT_SECRET=\n\n# Object Storage (S3 compatible; profile pictures)\n# Uploads stay disabled until endpoint, bucket, and both keys are set.\n# These values match the RustFS service in tools/deploy/docker/docker-compose.infra.yml\n# (`make start-infra` also creates the `uploads` bucket).\n# RustFS console: http://localhost:19001\nSTORAGE_S3_ENDPOINT=\nSTORAGE_S3_ACCESS_KEY=app\nSTORAGE_S3_SECRET_KEY=app\nSTORAGE_S3_BUCKET=uploads\nSTORAGE_S3_REGION=us-east-1\nSTORAGE_S3_ALLOW_HTTP=true\nSTORAGE_S3_VIRTUAL_HOSTED_STYLE=false\n\n# Mailpit (Development Email Testing)\n# Web UI: http://localhost:18025 | SMTP: localhost:11025\nCOOKIE_SECURE=false\nRPLIVE_ADMIN_PASSWORD=Aa1!@@admin@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=python:3.13-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.13 -m pip install --no-cache-dir uv==0.13.8",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.13",
+   "RUN npm install -g bun@1.4.5"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync --all-groups --frozen --no-build && cd src/js/web && bun install --frozen-lockfile --ignore-scripts && cd ../templates && bun install --frozen-lockfile --ignore-scripts"
+   ],
+   [
+    "build",
+    "cd src/js/templates && bun run build && cd /workspace && mkdir -p tmp && TMPDIR=/workspace/tmp uv run --no-sync app assets generate-types && cd src/js/web && bun run build"
+   ],
+   [
+    "migrate",
+    "uv run --no-sync app database upgrade --no-prompt"
+   ],
+   [
+    "seed",
+    "P=$(sed -n 's/^RPLIVE_ADMIN_PASSWORD=//p' .env) && uv run --no-sync app users create-user --email admin@example.com --name Admin --password \"$P\" --superuser"
+   ],
+   [
+    "serve",
+    "start",
+    "exec uv run --no-sync app run",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/health",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "online"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; P=$(sed -n 's/^RPLIVE_ADMIN_PASSWORD=//p' .env) && curl -s -o /dev/null -b /tmp/jar -c /tmp/jar http://127.0.0.1:8000/api/config/auth && X=$(awk '$6==\"XSRF-TOKEN\"{print $7}' /tmp/jar) && curl -sf -o /dev/null -b /tmp/jar -c /tmp/jar -H \"X-XSRF-TOKEN: $X\" -H 'Content-Type: application/json' -d \"{\\\"identifier\\\":\\\"admin@example.com\\\",\\\"password\\\":\\\"$P\\\"}\" http://127.0.0.1:8000/api/access/login && X=$(awk '$6==\"XSRF-TOKEN\"{print $7}' /tmp/jar) && curl -s -o /tmp/write.out -w '%{http_code}' -b /tmp/jar -c /tmp/jar -H \"X-XSRF-TOKEN: $X\" -H 'Content-Type: application/json' -d '{\"name\":\"rplive-team\"}' http://127.0.0.1:8000/api/teams",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "rplive-team"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "rm -f /tmp/jar; P=$(sed -n 's/^RPLIVE_ADMIN_PASSWORD=//p' .env) && curl -s -o /dev/null -b /tmp/jar -c /tmp/jar http://127.0.0.1:8000/api/config/auth && X=$(awk '$6==\"XSRF-TOKEN\"{print $7}' /tmp/jar) && curl -sf -o /dev/null -b /tmp/jar -c /tmp/jar -H \"X-XSRF-TOKEN: $X\" -H 'Content-Type: application/json' -d \"{\\\"identifier\\\":\\\"admin@example.com\\\",\\\"password\\\":\\\"$P\\\"}\" http://127.0.0.1:8000/api/access/login && X=$(awk '$6==\"XSRF-TOKEN\"{print $7}' /tmp/jar) && curl -s -o /tmp/read.out -w '%{http_code}' -b /tmp/jar -c /tmp/jar http://127.0.0.1:8000/api/teams",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive-team"
+     ]
+    }
+   ],
+   [
+    "test",
+    "mv .env /tmp/env.kept && uv run --no-sync --no-build pytest src/py/tests/unit -m \"\" --no-cov -n 4"
+   ]
+  ]
+ },
+ "paperless-ngx": {
+  "repo": "https://github.com/paperless-ngx/paperless-ngx",
+  "commit": "d36a897dab2a4ae1f0a0ad2126815c214fa885ce",
+  "services": {
+   "redis": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "redis": "alnum24",
+   "django": "django50",
+   "admin": "alnum24"
+  },
+  "files": {
+   "paperless.conf": "PAPERLESS_SECRET_KEY=@@django@@\nPAPERLESS_REDIS=redis://:@@redis@@@@@h_redis@@:6379\nPAPERLESS_ADMIN_USER=admin\nPAPERLESS_ADMIN_PASSWORD=@@admin@@\n"
+  },
+  "db_hosts": [
+   "@@h_redis@@:6379"
+  ],
+  "registries": [
+   "download.pytorch.org",
+   "download-r2.pytorch.org",
+   "github.com",
+   "release-assets.githubusercontent.com"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libmagic1 unpaper tesseract-ocr ghostscript poppler-utils qpdf && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=python:3.11-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.11 -m pip install --no-cache-dir uv==0.13.10",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.11",
+   "RUN npm install -g --force pnpm@11.15.1"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync --frozen --group testing && cd src-ui && CI=true pnpm install --frozen-lockfile"
+   ],
+   [
+    "build",
+    "cd src-ui && NG_CLI_ANALYTICS=false ./node_modules/.bin/ng build --configuration production"
+   ],
+   [
+    "migrate",
+    "mkdir -p data media consume static && cd src && uv run --no-sync python manage.py migrate --no-input"
+   ],
+   [
+    "seed",
+    "cd src && uv run --no-sync python manage.py manage_superuser"
+   ],
+   [
+    "serve",
+    "start",
+    "cd src && exec uv run --no-sync python manage.py runserver --noreload 127.0.0.1:8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/accounts/login/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Paperless"
+     ]
+    }
+   ],
+   [
+    "write",
+    "P=$(sed -n 's/^PAPERLESS_ADMIN_PASSWORD=//p' paperless.conf) && T=$(curl -s -X POST http://127.0.0.1:8000/api/token/ -d username=admin -d \"password=$P\" | jq -r .token) && curl -s -o /tmp/write.out -w '%{http_code}' -H \"Authorization: Token $T\" -H 'Content-Type: application/json' -d '{\"name\":\"rplive-tag\"}' http://127.0.0.1:8000/api/tags/",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "rplive-tag"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "P=$(sed -n 's/^PAPERLESS_ADMIN_PASSWORD=//p' paperless.conf) && T=$(curl -s -X POST http://127.0.0.1:8000/api/token/ -d username=admin -d \"password=$P\" | jq -r .token) && curl -s -o /tmp/read.out -w '%{http_code}' -H \"Authorization: Token $T\" http://127.0.0.1:8000/api/tags/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive-tag"
+     ]
+    }
+   ],
+   [
+    "test",
+    "mv paperless.conf /tmp/paperless.kept && PAPERLESS_CI_TEST=1 uv run --no-sync pytest -m \"not live\""
+   ]
+  ]
+ },
+ "alltheplaces": {
+  "repo": "https://github.com/alltheplaces/alltheplaces",
+  "commit": "94d2471a93faa894c9d49711df00d8dcd65998c0",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "pypi.python.org",
+   "github.com",
+   "release-assets.githubusercontent.com"
+  ],
+  "tools": [
+   "COPY --from=python:3.11-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.11 -m pip install --no-cache-dir uv==0.11.21",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.11"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync --frozen"
+   ],
+   [
+    "probe",
+    "uv run --no-sync scrapy list > /tmp/probe.out && grep -x the_works /tmp/probe.out && wc -l < /tmp/probe.out",
+    {
+     "says": [
+      "the_works"
+     ]
+    }
+   ],
+   [
+    "test",
+    "uv run --no-sync pytest"
+   ]
+  ]
+ },
+ "graphrag": {
+  "repo": "https://github.com/microsoft/graphrag",
+  "commit": "9f837908c0cac04e3673f52db5f64800ac1cadb9",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "packagefeedproxy.microsoft.io",
+   "ms-feed-25.pkgs.visualstudio.com",
+   "openaipublic.blob.core.windows.net"
+  ],
+  "tools": [
+   "COPY --from=python:3.13-slim-bookworm /usr/local /usr/local",
+   "RUN ldconfig && python3.13 -m pip install --no-cache-dir uv==0.11.21",
+   "ENV UV_PYTHON_DOWNLOADS=never UV_PYTHON=python3.13"
+  ],
+  "steps": [
+   [
+    "install",
+    "uv sync --all-packages --locked"
+   ],
+   [
+    "probe",
+    "uv run --no-sync graphrag init --root /tmp/g --model gpt-4.1 --embedding text-embedding-3-large && ls /tmp/g && grep -c completion_models /tmp/g/settings.yaml",
+    {
+     "says": [
+      "settings.yaml",
+      "prompts"
+     ]
+    }
+   ],
+   [
+    "test",
+    "DEBUG=1 uv run --no-sync poe test_unit && DEBUG=1 uv run --no-sync poe test_verbs"
+   ]
+  ]
+ },
+ "handson-ml3": {
+  "repo": "https://github.com/ageron/handson-ml3",
+  "commit": "ef1c9f5ab11083584635b9b3a7846f49c58a6084",
+  "secrets": {
+   "token": "hex40"
+  },
+  "files": {
+   ".env": "JUPYTER_TOKEN=@@token@@\n"
+  },
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends graphviz && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && grep -E \"^(jupyterlab|matplotlib|numpy|pandas|scipy|scikit-learn|graphviz|Pillow|joblib|numexpr)~\" requirements.txt > /tmp/cpu-requirements.txt && .venv/bin/pip install -r /tmp/cpu-requirements.txt"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a && . ./.env && set +a && PATH=\"$PWD/.venv/bin:$PATH\" exec jupyter lab --no-browser --ip=127.0.0.1 --port=8888",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8888), 5)\""
+   ],
+   [
+    "probe",
+    "T=$(sed -n 's/^JUPYTER_TOKEN=//p' .env) && curl -s -o /tmp/probe.out -w '%{http_code}' -H \"Authorization: token $T\" http://127.0.0.1:8888/api/status",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "started"
+     ]
+    }
+   ],
+   [
+    "write",
+    "T=$(sed -n 's/^JUPYTER_TOKEN=//p' .env) && curl -s -o /tmp/write.out -w '%{http_code}' -H \"Authorization: token $T\" -X PUT -H 'Content-Type: application/json' -d '{\"type\":\"file\",\"format\":\"text\",\"content\":\"rplive-note\"}' http://127.0.0.1:8888/api/contents/rplive.txt",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "rplive.txt"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "T=$(sed -n 's/^JUPYTER_TOKEN=//p' .env) && curl -s -o /tmp/read.out -w '%{http_code}' -H \"Authorization: token $T\" http://127.0.0.1:8888/api/contents/rplive.txt",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive-note"
+     ]
+    }
+   ],
+   [
+    "test",
+    "for n in 04_training_linear_models 06_decision_trees tools_numpy math_linear_algebra math_differential_calculus; do MPLBACKEND=Agg .venv/bin/jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=600 --output-dir=/tmp/nb $n.ipynb || exit 1; done"
+   ]
+  ]
+ },
+ "aider": {
+  "repo": "https://github.com/Aider-AI/aider",
+  "commit": "5dc9490bb35f9729ef2c95d00a19ccd30c26339c",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "openaipublic.blob.core.windows.net",
+   "raw.githubusercontent.com"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libportaudio2 && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && .venv/bin/python -m pip install --upgrade pip && .venv/bin/pip install pytest && .venv/bin/pip install ."
+   ],
+   [
+    "probe",
+    "AIDER_ANALYTICS=false .venv/bin/aider --no-check-update --no-show-model-warnings --no-gitignore --model gpt-4o --openai-api-key sk-none --show-repo-map > /tmp/probe.out && grep -m3 -F \"aider/\" /tmp/probe.out",
+    {
+     "says": [
+      "aider/"
+     ]
+    }
+   ],
+   [
+    "test",
+    "AIDER_ANALYTICS=false .venv/bin/python -m pytest"
+   ]
+  ]
+ },
+ "llms-from-scratch": {
+  "repo": "https://github.com/rasbt/LLMs-from-scratch",
+  "commit": "5c086406c49b09a1186f2a68c6db92d343b038ef",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "download.pytorch.org",
+   "download-r2.pytorch.org",
+   "openaipublic.blob.core.windows.net",
+   "huggingface.co",
+   "cas-bridge.xethub.hf.co",
+   "f001.backblazeb2.com"
+  ],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv .venv && . .venv/bin/activate && pip install --upgrade pip && pip install torch==2.9.1+cpu --index-url https://download.pytorch.org/whl/cpu && pip install -r requirements.txt --no-deps && pip install jupyterlab pandas tensorflow matplotlib && pip install pytest pytest-ruff nbval"
+   ],
+   [
+    "probe",
+    ". .venv/bin/activate && cd ch04/01_main-chapter-code && python gpt.py > /tmp/probe.out && cat /tmp/probe.out",
+    {
+     "says": [
+      "Output length: 14"
+     ]
+    }
+   ],
+   [
+    "test",
+    ". .venv/bin/activate && for t in setup/02_installing-python-libraries/tests.py ch04/01_main-chapter-code/tests.py ch05/01_main-chapter-code/tests.py ch06/01_main-chapter-code/tests.py; do pytest $t || exit 1; done && for n in ch02/01_main-chapter-code/dataloader.ipynb ch03/01_main-chapter-code/multihead-attention.ipynb ch02/04_bonus_dataloader-intuition/dataloader-intuition.ipynb; do pytest --nbval $n || exit 1; done"
+   ]
+  ]
+ },
+ "pandas-ai": {
+  "repo": "https://github.com/sinaptik-ai/pandas-ai",
+  "commit": "bbbb771d31062d81f6fa19bafb40620d5cbe48f4",
+  "secrets": {},
+  "db_hosts": [],
+  "steps": [
+   [
+    "install",
+    "python3 -m venv /tmp/poetry && /tmp/poetry/bin/pip install poetry==2.0.1 && /tmp/poetry/bin/poetry install --all-extras --with dev"
+   ],
+   [
+    "probe",
+    "poetry_py=.venv/bin/python && $poetry_py -c \"import pandasai as pai; from pandasai.llm.fake import FakeLLM; df = pai.DataFrame({'n': [1, 2, 39]}); code = chr(10).join(['r = execute_sql_query(\\'SELECT SUM(n) AS s FROM ' + df.schema.name + '\\')', 'result = {\\'type\\': \\'number\\', \\'value\\': int(r[\\'s\\'][0])}']); pai.config.set({'llm': FakeLLM(output=code)}); print('answer', df.chat('What is the sum of n?'))\"",
+    {
+     "says": [
+      "answer 42"
+     ]
+    }
+   ],
+   [
+    "test",
+    "/tmp/poetry/bin/poetry run pytest tests/unit_tests/ tests/integration_tests/"
+   ]
+  ]
  }
 }
