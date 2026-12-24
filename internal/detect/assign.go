@@ -2,6 +2,7 @@ package detect
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -191,6 +192,16 @@ func once(k string) string {
 // fullPasswordRE ends in a password's word that is no other thing's: a compiler has
 // a pass2.
 var fullPasswordRE = re(`(?i)(?:password|passwd|passphrase|pwd)$`)
+
+// saysAgain reports whether v, under the name k of a password's confirmation, is what a
+// form says there: words with blanks between them and no digit. If it is a passphrase,
+// that stands under the password's own name as well, and is known from there. Of
+// password2 nobody says so: it may be another password.
+func saysAgain(k, v string) bool {
+	return once(k) != k && !isDigit(k[len(k)-1]) && strings.Contains(strings.TrimSpace(v), " ") && strings.IndexFunc(v, func(r rune) bool {
+		return !strings.ContainsRune(" -()'\u2019", r) && !unicode.IsLetter(r) && !unicode.IsMark(r)
+	}) < 0
+}
 
 // secretKey reports whether the key k ends in a secret-like word.
 func secretKey(k string) bool {

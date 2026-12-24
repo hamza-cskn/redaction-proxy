@@ -577,6 +577,11 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	if !ok || !keyedValueOK(name, v, quoted, t) {
 		return 0, 0, "", false
 	}
+	if t == marker.Password && bare {
+		if line, _, _ := strings.Cut(text[s:], "\n"); saysAgain(name, strings.TrimSuffix(line, "\r")) {
+			return 0, 0, "", false // a form's label: password_confirmation: Confirm password
+		}
+	}
 	if t != marker.Password && spokenAsCode(text, s) && strings.Contains(v, " ") {
 		return 0, 0, "", false // no passphrase: PEMBlockTypePrivateKey = `RSA PRIVATE KEY`
 	}
@@ -701,6 +706,9 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 		return false
 	}
 	if publicTokenRE.MatchString(key+"="+value) || handlerRE.MatchString(value) {
+		return false
+	}
+	if t == marker.Password && quoted && saysAgain(key, value) {
 		return false
 	}
 	if t != marker.Password && sameWords(key, value) {

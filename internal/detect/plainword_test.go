@@ -279,3 +279,42 @@ func TestPasswordGivenTwice(t *testing.T) {
 		}
 	}
 }
+
+// What a form says under a password's confirmation is no password (danny-avila/LibreChat,
+// client/src/locales, pglombardo/PasswordPusher, config/locales).
+func TestLabelOfAPasswordsConfirmation(t *testing.T) {
+	for _, text := range []string{
+		"{\n  \"com_auth_password_confirm\": \"Confirmer le mot de passe\",\n}\n",
+		"        password_confirmation: Confirm password\n        name: x\n",
+		"      new_password_confirmation: Confirmaci\u00f3 de la nova contrasenya",
+		"        'password_confirmation' => '\u0baa\u0bbe\u0bb8\u0bcd \u0b89\u0bb1\u0bc1\u0ba4\u0bbf',\n",
+	} {
+		if got := redactAll(t, ProfileDefault, text)[0]; got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+	eng, _ := newEngine(t, Config{})
+	file := "{\n  \"com_auth_password_confirm\": \"Confirmer le mot de passe\"\n}\n"
+	if res, err := eng.RedactFile("translation.json", file, ProfileDefault, store.Origin{Source: store.SourceFile, InFile: true}); err != nil || res.Text != file {
+		t.Errorf("a file of translations became %q, %v", res.Text, err)
+	}
+	phrase := strings.Join([]string{"granite", "wombats", "sing", "loudly"}, " ")
+	random := testkit.Entropy(16, 9961)
+	for _, c := range [][2]string{
+		{"password: '" + phrase + "',\npassword_confirmation: '" + phrase + "',\n", phrase},
+		{"{\"password\": \"" + phrase + "\", \"password_confirmation\": \"" + phrase + "\"}\n", phrase},
+		{"connect(\"app\", DB_PASSWORD_2=\"" + phrase + "\")\n", phrase},
+		{"password_confirmation: '" + random + "',\n", random},
+		{"password_confirmation: '" + random + " " + random + "',\n", random},
+		{"password_confirmation: " + random + "\n", random},
+		{"password_confirmation: 'sunshine',\n", "sunshine"},
+		{"password_confirmation: 'granite wombats 4817',\n", "wombats"},
+	} {
+		if got := redactAll(t, ProfileDefault, c[0])[0]; strings.Contains(got, c[1]) {
+			t.Errorf("%q shows it: %q", c[0], got)
+		}
+	}
+	if got := redactEnv(t, "PASSWORD_CONFIRMATION='"+phrase+"'"); strings.Contains(got, "wombats") {
+		t.Errorf("a secret file shows it: %q", got)
+	}
+}
