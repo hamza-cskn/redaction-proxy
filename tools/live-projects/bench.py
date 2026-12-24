@@ -1,4 +1,4 @@
-"""A hundred real projects (repos.json), each opened in GitHub Actions without
+"""Real projects, 220 of them (repos.json), each opened in GitHub Actions without
 and with redaction proxy, and nobody at its console: which of them open with no
 help (.github/workflows/bench.yml, docs/live-projects.md).
 
@@ -50,11 +50,6 @@ def asked(r):
     for f in r.get('friction', []):
         n[f['kind']] = n.get(f['kind'], 0) + 1
     return ', '.join('%s x%d' % kv for kv in sorted(n.items()) if kv[0] != 'blocked') or '-'
-
-
-def prepared(recipe):
-    """Is there anything by hand before the start, which --mode=bare leaves out?"""
-    return bool(recipe.get('tools') or recipe.get('services'))
 
 
 def leaks(r):
@@ -119,7 +114,7 @@ def table(names, repos, results):
     head = ['**%d of %d open behind redaction proxy with nobody at the console.** %d open only without it; %d of these open once somebody answers the console. '
             '%d don\'t open without it either, which says nothing about it. %d gave no result.' % (
                 len(kinds['open']), len(kinds['open']) + len(kinds['stuck']), len(kinds['stuck']), sum(opens(results[n][2]) is True for n in kinds['stuck']), len(kinds['own']), len(kinds['none'])),
-            '', '**%d of %d open with nothing prepared either:** no tools, no database in the policy, the database on the computer itself.' % (
+            '', '**%d of %d open with nothing prepared by hand:** no tools, no database in the policy, the database on the computer itself.' % (
                 sum(opens(r[3]) is True and opens(r[0]) is True for r in results.values() if len(r) > 3), sum(opens(r[0]) is True and bool(r[3]) for r in results.values() if len(r) > 3)),
             '', 'Of those that open, %d had nothing set up by hand before the start either. The tests of %d pass without it, and of %d of these with it too.' % (
                 sum(not results[n][1].get('setup') for n in kinds['open']), len(fair), sum(tests(results[n][1]) == 'pass' for n in fair)), '',
@@ -146,8 +141,7 @@ def main():
         def load(n, mode):
             f = os.path.join(what[1], '%s-%s.json' % (n, mode))
             return json.load(open(f)) if os.path.exists(f) else {}
-        results = {n: (load(n, 'baseline'), load(n, 'proxy'), load(n, 'answered'),
-                       load(n, 'bare') if prepared(repos[n]) else load(n, 'proxy')) for n in names}
+        results = {n: tuple(load(n, mode) for mode in ('baseline', 'proxy', 'answered', 'bare')) for n in names}
         json.dump([{'project': n, 'repo': repos[n]['repo'], 'commit': repos[n]['commit'], 'not_allowed': repos[n].get('registries', []),
                     'without': b, 'with': p, 'answered': a, 'bare': z} for n, (b, p, a, z) in results.items()], open(os.path.join(what[1], 'bench.json'), 'w'), indent=1)
         print(table(names, repos, results))

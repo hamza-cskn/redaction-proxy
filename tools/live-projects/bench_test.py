@@ -57,7 +57,7 @@ class Bench(unittest.TestCase):
             'gone': (ok, {}, {}, {})})
         self.assertIn('**1 of 2 open behind redaction proxy with nobody at the console.** 1 open only without it; 1 of these open once somebody answers the console. 1 don\'t', text)
         self.assertIn('1 gave no result', text)
-        self.assertIn('**1 of 2 open with nothing prepared either:**', text)
+        self.assertIn('**1 of 2 open with nothing prepared by hand:**', text)
         self.assertIn('Of those that open, 0 had nothing set up by hand before the start either. The tests of 1 pass without it, and of 1 of these with it too.', text)
         self.assertIn('| [open](https://github.com/a/open) | opens | opens | - | opens | pass / pass | policy: db.x:5432 | - | x.example:443 | none | 5 / 5 |', text)
         self.assertIn('| opens | stuck at `install` | opens: allow x2, approve x1 | stuck at `install` | pass / - | - | approve x1, fp x1 | - | **db: step output**; answered: none | 5 / 2 |', text)

@@ -70,7 +70,7 @@ class Live:
         return d
 
     # --- launch ------------------------------------------------------------
-    def up(self, policy, extra, mounts=(), env_file=None, upstream_ca=None, declared=None, ssh_keys=(), ssh_known_hosts=None, sandbox_dockerfile=None):
+    def up(self, policy, extra, mounts=(), env_file=None, upstream_ca=None, declared=None, ssh_keys=(), ssh_known_hosts=None, sandbox_dockerfile=None, no_tools=False):
         """Starts proxy, sandbox and the fakes (extra: a Compose document)."""
         write(self.path('policy.json'), json.dumps(policy))
         write(self.path('extra.json'), json.dumps(extra))
@@ -85,12 +85,15 @@ class Live:
                         ('-sandbox-dockerfile', sandbox_dockerfile)):
             if v:
                 self.args += [flag, v]
+        if no_tools:
+            self.args += ['-no-tools']
         for k in ssh_keys:
             self.args += ['-ssh-key', k]
         self.env = dict(os.environ, REDACTPROXY_STORE_KEY=self.store_key)
         print('launching')
         self.started = True
         r = subprocess.run(self.args, env=self.env, capture_output=True, text=True)
+        self.said = r.stdout + r.stderr
         if r.returncode:
             sys.exit('launch failed:\n%s%s' % (r.stdout, r.stderr))
         info = json.load(open(self.path('run.json')))

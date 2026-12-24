@@ -43,7 +43,7 @@ jobs:
         project: ${{ fromJSON(needs.list.outputs.projects) }}
     name: ${{ matrix.project }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       PROJECT: ${{ matrix.project }}
       PROJECTS: tools/live-projects/repos.json
@@ -85,6 +85,16 @@ jobs:
           jq -e .opens "$PROJECT-baseline.json" > /dev/null && jq -e '.stuck_at and (.opens | not) and (has("error") | not)' "$PROJECT-proxy.json" > /dev/null || exit 0
           cd "$GITHUB_WORKSPACE"
           exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=answered
+      # Nobody answers, and nothing is made ready by hand either: no tools, no
+      # database in the policy, and the services where a user has them, on the
+      # computer itself: what a person has who types "redactproxy launch".
+      - name: With it, nobody at the console, and nothing prepared
+        if: ${{ !cancelled() }}
+        timeout-minutes: 50
+        run: |
+          echo "::stop-commands::$(openssl rand -hex 16)"
+          jq -e .opens "$RUNNER_TEMP/out/$PROJECT-baseline.json" > /dev/null || exit 0
+          exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=bare
       - if: always()
         run: df -h /
       - if: always()

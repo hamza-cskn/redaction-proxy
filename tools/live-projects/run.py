@@ -373,7 +373,8 @@ class Run:
         self.t = t
         t0 = time.time()
         try:
-            t.up(policy, extra, sandbox_dockerfile=dockerfile)
+            # Tools by hand or by the launcher, never both: so it shows which does what.
+            t.up(policy, extra, sandbox_dockerfile=dockerfile, no_tools=self.mode != 'bare')
         except SystemExit as e:
             self.result['stuck_at'] = 'launch'
             text = str(e)[-3000:]
@@ -385,6 +386,8 @@ class Run:
             self.say('--- launch failed\n' + text)
             return
         self.result['setup_seconds'] = round(time.time() - t0, 1)
+        self.say('--- launched\n' + t.said)
+        self.result['tools'] = [l.strip() for l in t.said.splitlines() if re.match(r'This project needs |The sandbox (is without|has) |Missing in the sandbox|\s+\d+ of \d+  ', l)]
         self.box = t.container('sandbox')
         if os.environ.get('KEEP'):  # to read the store while debugging a kept run
             write(os.path.join(self.dir, 'store-key'), t.store_key, 0o600)
