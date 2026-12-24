@@ -580,3 +580,36 @@ func TestBehaviorEncPercentRunWhole(t *testing.T) {
 		}
 	}
 }
+
+// A package's file lies in a cloud's store, and a feed sends to it by a signed address with
+// escapes in it. The signature is the secret there and no more than it: the whole address was
+// one, and pieces of the file's name in it were known in every lock file (microsoft/graphrag,
+// uv.lock with a feed of Azure DevOps).
+func TestSignedAddressOfAPackage(t *testing.T) {
+	const file = "aiohttp-3.14.5-cp311-cp311-manylinux_2_17_x86_64.whl"
+	const lock = "wheels = [\n    { url = \"https://files.example.org/x/idna-3.14.5-cp311-cp311-manylinux_2_17_x86_64.whl\" },\n]\n"
+	sig := testkit.Entropy(20, 9951) + "%2B" + testkit.Entropy(20, 9952) + "%3D"
+	other := testkit.Entropy(20, 9954)
+	azure := "https://store448.vsblob.vsassets.io/b-56b9/8C1F.blob?sv=2019-07-02&sr=b&sig=" + sig + "&se=2026-12-25T10%3A30%3A36Z&sp=r&rscd=attachment%3B%20filename%3D%22" + file + "%22&P2=11"
+	for _, c := range []struct {
+		name, text string
+		secrets    []string
+		readable   bool // the file's name
+	}{
+		{"Azure's", azure, []string{sig, sig[:20]}, true},
+		{"in JSON", "{\"location\": \"" + azure + "\"}\n", []string{sig, sig[:20]}, true},
+		// What only shows without the escapes takes all of the address, as in any other.
+		{"another login in it", azure + "&next=https%3A%2F%2Fapp%3A" + other + "%40db.example.com", []string{sig, other}, false},
+		{"a token in it", azure + "&access_token=" + other, []string{sig, other}, true},
+		{"no signature", "https://store.example.com/a?token=" + other + "%2Bx&pin=4921&rscd=filename%3D" + file, []string{other, "4921"}, false},
+	} {
+		got := redactAll(t, ProfileDefault, c.text, lock)
+		testkit.AssertNoLeak(t, got[0], c.name, c.secrets...)
+		if strings.Contains(got[0], file) != c.readable {
+			t.Errorf("%s: %q", c.name, got[0])
+		}
+		if c.readable && got[1] != lock {
+			t.Errorf("%s: later the lock file is %q", c.name, got[1])
+		}
+	}
+}

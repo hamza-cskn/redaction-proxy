@@ -40,15 +40,21 @@ var (
 	// KEY=, "- ", <cert>, a quote) and what closes it on its last.
 	blockOpen  = quickRE{re(`^(?:[A-Za-z0-9_.\-]+[ \t]*[:=][ \t]*|-[ \t]+|<[^<>]*>)?["']?`), nil, opens}
 	blockClose = quickRE{re(`(?:["']|</[^<>]*>)$`), nil, closes}
-	emptyRE    = re(`^[A-Za-z_][A-Za-z0-9_\-]{0,63}=$`) // a line that can be a setting without a value
-	wordRE     = re(`^(?:[A-Z]?[a-z]+|[A-Z]+)(?:[_-](?:[A-Z]?[a-z]+|[A-Z]+))*$`)
-	brokenRE   = re(`(?:^|[_-])[A-Z]?[a-z]+[0-9]*-$`) // a word with a hyphen: text is broken behind it
+	// signedRE is the address of a file in Azure's store, good for some minutes: the
+	// login is its signature, and what stands beside that is the store's own: until when,
+	// and the file's name. With all of it for one secret, a feed's redirect to a package
+	// made pieces of that name secrets in every lock file.
+	signedRE = re(`^["']?https?://[^\s/?#@]+/[^\s?#]*\?(?:[^\s#]*&)?sig=[A-Za-z0-9%+/_\-]{32}`)
+	emptyRE  = re(`^[A-Za-z_][A-Za-z0-9_\-]{0,63}=$`) // a line that can be a setting without a value
+	wordRE   = re(`^(?:[A-Z]?[a-z]+|[A-Z]+)(?:[_-](?:[A-Z]?[a-z]+|[A-Z]+))*$`)
+	brokenRE = re(`(?:^|[_-])[A-Z]?[a-z]+[0-9]*-$`) // a word with a hyphen: text is broken behind it
 )
 
 func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]Finding, []foldBlock) {
 	budget := maxDecodedBytes
 	var out []Finding
 	plain := spansOf(found) // what is hidden without decoding
+	sure := spansOf(slices.DeleteFunc(slices.Clone(found), func(f Finding) bool { return f.spared || f.open || f.weak }))
 	// escaped says that dec is text[s:end] with its percent signs read.
 	try := func(s, end int, dec []byte, escaped bool) {
 		if len(dec) < 8 || !printable(dec) {
@@ -68,6 +74,12 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 		fs := clipExempt(string(dec), noneOpen(e.scan(inner, p, depth+1, nil)), exempt)
 		if len(fs) == 0 {
 			return
+		}
+		if escaped && signedRE.MatchString(text[s:end]) && !slices.ContainsFunc(fs, func(f Finding) bool {
+			from, to := escapedSpan(text[s:end], f.Start, f.End)
+			return !inSpan(sure, s+from, s+to)
+		}) {
+			return // the rules have found all of it as it is
 		}
 		if in, ok := inLogins(text[s:end], fs, func(from, to int) bool { return inSpan(plain, s+from, s+to) }); escaped && ok {
 			for _, f := range in {
