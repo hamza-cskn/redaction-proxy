@@ -240,6 +240,24 @@ func (g *Gateway) NotADownload(d Destination) {
 	g.blocked(d, OnlyDownloads, "to allow everything there, type: allow "+d.Host)
 }
 
+// HeldBack tells the console that a file from d, a host the sandbox may reach,
+// was held back, since nobody can look into it (egress), and what would let it
+// in. An allow entry, which the host has, doesn't.
+func (g *Gateway) HeldBack(d Destination) {
+	g.record(audit.Blocked, d, "", "a file that can't be redacted")
+	hint := `to let its files in unread, add ` + consoleName(d) + ` to "registries" in the policy file and start again`
+	_, err := hostPattern(d.Host)
+	switch {
+	case g.cfg.Policy.DataHost(d.Host):
+		hint = `"data_hosts" in the policy file keeps them out`
+	case d.Marker:
+		hint = `its name stands for a value of the store: to let its files in unread, add that value's real name to "registries" in the policy file and start again`
+	case err != nil || consoleName(d) != d.Host: // no entry can name it, or it isn't shown whole
+		hint = ""
+	}
+	g.tell(d, "a file from a host was held back: it isn't text, so the proxy can't hide what is secret in it", hint)
+}
+
 // notListed writes down that a connection to d was blocked because the allow
 // list doesn't hold it.
 func (g *Gateway) notListed(d Destination) {

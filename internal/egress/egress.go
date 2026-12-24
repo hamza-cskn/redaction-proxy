@@ -49,6 +49,9 @@ type Config struct {
 	// (sendon.go); the gateway's DialPublic. Nil: every redirect goes to the
 	// client.
 	DialPublic func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	// HeldBack tells the console that a file from d, which can't be redacted, was
+	// held back. Nil: only the log and the client are told.
+	HeldBack func(d gateway.Destination)
 	// NotADownload tells the console that a request to d, a host of GitHub's
 	// that is open for downloads without a login only, was none (github.go);
 	// the gateway's in the proxy.

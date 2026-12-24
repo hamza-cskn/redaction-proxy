@@ -86,6 +86,36 @@ func TestBlockedNotice(t *testing.T) {
 	}
 }
 
+// A file that was held back is told once for each host, with what lets it in:
+// not "allow", which the host has already. An entry of that list can't name every
+// address, and who keeps a host's files out by "data_hosts" isn't told how to open it.
+func TestHeldBackNotice(t *testing.T) {
+	for _, c := range []struct {
+		d          Destination
+		dest, hint string
+	}{
+		{Destination{Host: "files.test", Port: 443, Asked: "files.test"}, "files.test:443", `add files.test to "registries" in the policy file and start again`},
+		{Destination{Host: "10.9.8.7", Port: 8443}, "10.9.8.7:8443", `add 10.9.8.7 to "registries" in the policy file and start again`},
+		{Destination{Host: "2a00:1450:4001:80f::201b", Port: 443}, "2a00:1450:4001:80f::201b:443", ""},
+		{Destination{Host: "data.test", Port: 443, Asked: "data.test"}, "data.test:443", `"data_hosts" in the policy file keeps them out`},
+		{Destination{Host: "secret.test", Port: 443, Asked: "h0123456789abcdef.redacted.test", Marker: true}, "h0123456789abcdef.redacted.test:443", `add that value's real name to "registries"`},
+	} {
+		var ev events
+		g := New(Config{Strict: true, Policy: mustPolicy(t, PolicyConfig{Allow: []string{"*.test"}, DataHosts: []string{"data.test"}}), Alarm: ev.raise})
+		for range 2 {
+			g.HeldBack(c.d)
+		}
+		got := ev.all()
+		if len(got) != 1 || got[0].Severity != alarm.Notice || !got[0].ConsoleOnly || got[0].Dest != c.dest || !strings.Contains(got[0].Kind, "held back") ||
+			!strings.Contains(got[0].Detail, c.hint) || c.hint == "" && got[0].Detail != "" || strings.Contains(got[0].Detail, "type: allow") {
+			t.Errorf("%s: %+v", c.dest, got)
+		}
+		if s := fmt.Sprintf("%+v", got); c.d.Marker && strings.Contains(s, c.d.Host) {
+			t.Errorf("the console shows a hidden name: %s", s)
+		}
+	}
+}
+
 // Where GitHub is open for downloads, TLS to port 443 goes to the inspector,
 // which looks at each request, and nothing else gets anywhere: what is blocked
 // says what is open there. Without an inspector nobody could look, so all is.

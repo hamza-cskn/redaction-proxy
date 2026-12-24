@@ -93,7 +93,10 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	case e.cfg.Strict && !h.publicFiles() && !e.cfg.Policy.Uninspected(h.d.Host):
 		// Binary and archives can't be redacted: what they hold that the
 		// dictionary doesn't know would reach the sandbox in clear.
-		h.refuse(w, http.StatusBadGateway, "a binary or archive response can't be redacted")
+		if e.cfg.HeldBack != nil {
+			e.cfg.HeldBack(h.d)
+		}
+		h.refuse(w, http.StatusBadGateway, "a binary or archive response can't be redacted, so it stays out: the host's files come in only if the user lists it under \"registries\" in the policy file")
 		return
 	case isArchive(ct, head) && !h.publicFiles():
 		err = h.relayArchive(w, resp, br)

@@ -2,6 +2,7 @@ package egress
 
 import (
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -109,32 +110,44 @@ func TestSecretInAHeaderOfProjects(t *testing.T) {
 // (WiseLibs/better-sqlite3, brianc/node-postgres), a program from GitHub's
 // releases (n8n-io/n8n). The proxy can't look into them, so it refuses them
 // unless the host is in "registries" or "uninspected". Whoever reads the
-// console has to find that there.
+// console finds that there, once, and the sandbox hears that "allow" isn't it.
 func TestBinaryFromAnAllowedHost(t *testing.T) {
-	const host = "fonts.gstatic.com"
+	const host = "files.example.com"
 	for _, c := range []struct {
 		name string
 		pol  gateway.PolicyConfig
-		gap  testkit.Gap
+		in   bool
 	}{
-		{"allowed", gateway.PolicyConfig{Allow: []string{host + ":*"}}, testkit.Wrong},
-		{"a registry", gateway.PolicyConfig{Allow: []string{host + ":*"}, Registries: []string{host}}, testkit.Works},
+		{"allowed", gateway.PolicyConfig{Allow: []string{host}}, false},
+		{"a registry", gateway.PolicyConfig{Allow: []string{host}, Registries: []string{host}}, true},
+		{"uninspected", gateway.PolicyConfig{Allow: []string{host}, Uninspected: []string{host}}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			w, bus := strictWorld(t, c.pol)
-			up := w.serve(true, func(rw http.ResponseWriter, _ *http.Request) {
+			n := newInternet(t, c.pol, nil, func(rw http.ResponseWriter, _ *http.Request) {
 				rw.Header().Set("Content-Type", "font/woff2")
 				rw.Write([]byte("wOF2\x00\x01\x00\x00\xff"))
 			})
-			resp, _, err := w.get(endpoint("https", host, up, "/s/inter/v20/x.woff2"), nil)
-			if err != nil {
-				t.Fatal(err)
+			for range 2 {
+				resp, body, err := n.get("https://"+host+"/x.woff2", map[string]string{"X-Api-Key": "none"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c.in && (resp.StatusCode != http.StatusOK || len(n.told) != 0) {
+					t.Errorf("%s, and the console was told %+v", resp.Status, n.told)
+				}
+				if !c.in && (resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, `under "registries" in the policy file`)) {
+					t.Errorf("%s %q", resp.Status, body)
+				}
 			}
-			told := false
-			for _, e := range bus.Recent(0) {
-				told = told || strings.Contains(e.Dest+e.Detail, host)
+			if c.in {
+				return
 			}
-			testkit.Check(t, c.gap, resp.StatusCode == http.StatusOK || told, "%d, and nothing on the console", resp.StatusCode)
+			if len(n.told) != 1 || n.told[0].Dest != host+":443" || !strings.Contains(n.told[0].Kind, "held back") || !strings.Contains(n.told[0].Detail, `"registries"`) {
+				t.Errorf("the console was told %+v", n.told)
+			}
+			if b, err := os.ReadFile(n.trail); err != nil || !strings.Contains(string(b), "a file that can't be redacted") {
+				t.Errorf("not in the audit trail: %v %s", err, b)
+			}
 		})
 	}
 }

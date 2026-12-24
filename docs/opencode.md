@@ -365,6 +365,10 @@ Nothing was sent yet. Type one of the two here and press Enter.
   that stands for a value of the store shows as its stand-in. The log has
   every block, the name hashed. What the self-test dials at the start is
   not printed.
+- **A file that was held back** is one line per host, in the same measure. A
+  binary or an archive can't be redacted, so from a host in `allow` it stays
+  out, and `allow` can't change that: the line names the list of the policy
+  file that does, `registries`. The sandbox hears it too, as a 502.
 - **A host that can't be reached** is named with the reason, in the same
   measure: its name isn't found, it doesn't answer, its certificate isn't
   trusted. The sandbox hears the reason too; in the log the name is hashed.
