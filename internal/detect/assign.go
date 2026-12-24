@@ -100,6 +100,9 @@ func keyAt(text string, from, i int) (ks, ke int, ok bool) {
 	for ks > from && isKeyByte(text[ks-1]) {
 		ks--
 	}
+	if s := writtenBreak(text, ks-1); s > ks && s < ke && secretKey(text[s:ke]) {
+		ks = s // "a\nDB_PASSWORD=…": the letter is the line break's
+	}
 	return ks, ke, secretKey(text[ks:ke]) && quotedAlike(text, ks, ke) && !(ks > from && text[ks-1] == ':' && arnRE.MatchString(text[max(from, ks-100):ks]))
 }
 
@@ -228,7 +231,7 @@ func blockLine(text string, i int) (s, e int) {
 
 // nextSettingRE is a line break in a string with another setting behind it,
 // "A=x\nB=y\n", another document of YAML, or the next file of a patch.
-var nextSettingRE = re(`^\\[nr](?:[A-Za-z_][A-Za-z0-9_.\-]{0,200}[=:]|---|\*\*\* )`)
+var nextSettingRE = re(`^\\` + lineBreak + `(?:[A-Za-z_][A-Za-z0-9_.\-]{0,200}[=:]|---|\*\*\* )`)
 
 // quoteEnd returns where the quote q ends the string that starts at s, on
 // its line, and how many characters it holds; none: 0. With escapes, a

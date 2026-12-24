@@ -36,6 +36,27 @@ $ psql "postgres://$DATABASE_OWNER:$DATABASE_OWNER_PASSWORD@localhost:6543/$DATA
 -- probot/probot: test/apps/setup.test.ts --
             cookie: `probot_setup_token=${SETUP_TOKEN}`,
 
+=== a line break that a string writes ends a secret, and one stands behind it
+-- made up of a client: client.go --
+package client
+
+var request = "GET / HTTP/1.1\r\nAuthorization: Bearer <%= token %>\r\nX-Api-Key: <%= token of the service %>\r\nHost: x\r\n\r\n"
+var hosts = "127.0.0.1 localhost\n<%= address 52.95.110.7 %> db\n"
+-- made up of a client: client.php --
+<?php
+$request = "GET / HTTP/1.1\x0d\x0aX-Api-Key: <%= token of the service %>\x0d\x0a\x0d\x0a";
+-- made up of a client: run.sh --
+printf 'port 6379\nrequirepass <%= password %>\n' > redis.conf
+-- danny-avila/LibreChat: packages/api/src/agents/remoteSdk/recovery/runtime.cache_integration.spec.ts --
+                `GET /sdk HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ${token}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
+-- go-gitea/gitea: services/gitproxy/server_test.go --
+	_, err = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n", target, target, auth)
+
+=== the next line of a string is no part of a password
+gap: wrong, where nothing but a blank ends the password the first word of the next line goes with it
+-- made up of a client: run.sh --
+printf 'requirepass <%= password %>\nport 6379\n' > redis.conf
+
 === a sentence of a translation is no password
 gap: false positive, only the blank that YAML needs behind the colon stays
 -- chatwoot/chatwoot: config/locales/ko.yml --

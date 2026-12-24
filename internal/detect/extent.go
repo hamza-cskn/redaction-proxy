@@ -72,7 +72,7 @@ func bareValue(text string, s, e int, punct string) (int, int) {
 
 // lineBreakRE matches the escaped line break at the end of a string, and
 // what escapes the quote behind it.
-var lineBreakRE = re(`(?:\\+[nrt])+\\*$`)
+var lineBreakRE = re(`(?:\\+` + lineBreak + `)+\\*$`)
 
 // beforeLineBreak returns the end of the value text[s:e] without the line
 // break of the string it is in: "API_KEY=...\n".
@@ -125,12 +125,14 @@ var digestFieldRE = re(`(?i)\bdigest\s+(?:username\*?|userhash|realm|nonce|cnonc
 // matchAuthorization takes what stands behind an Authorization header's
 // scheme.
 func matchAuthorization(text string, m []int) (int, int, marker.Type, bool) {
+	m = headerLine(text, m)
 	s, e, t, ok := bareMatch(marker.Token, ",;", 8)(text, m)
 	return s, e, t, ok && !digestFieldRE.MatchString(text[m[0]:m[3]])
 }
 
 // matchAPIKeyHeader takes the value of an API key's header.
 func matchAPIKeyHeader(text string, m []int) (int, int, marker.Type, bool) {
+	m = headerLine(text, m)
 	s, e, t, ok := bareMatch(marker.APIKey, "", 8)(text, m)
 	e = beforeHost(text, m[0], s, e)
 	// Behind a name in quotes a value without them is an expression:
@@ -155,6 +157,7 @@ var cookieAttributes = words("path domain expires max-age samesite secure httpon
 // matchCookie takes a cookie header's cookies as one value, unless each of
 // them is a template.
 func matchCookie(text string, m []int) (int, int, marker.Type, bool) {
+	m = headerLine(text, m)
 	s, e := bareValue(text, m[2], m[3], ",; \t")
 	v := text[s:e]
 	for _, c := range strings.Split(v, ";") {

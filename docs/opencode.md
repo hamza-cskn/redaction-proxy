@@ -1465,6 +1465,12 @@ in quotes, so it counts even where it could be a name in code
 `` `KEY=…` ``, a value with words and a bracket in it is taken for code and stays in
 clear.
 
+**A line break that a string writes** (`\n`, `\r\n`, `\x0a`, `\u000a`, `\012`) and a
+written tab are one here too: what stands behind it is read as on a line of its own
+(`"GET / HTTP/1.1\r\nCookie: sid=…\r\n"`), and a header's value ends before it. A password
+can have a backslash and an `n` in it. So behind a setting's name the value goes on there,
+unless the name of another setting follows.
+
 **A name and a value in one object** say what `NAME = value` says:
 `{"name": "DB_PASSWORD", "value": "…"}`, in either order and however much
 stands between them (a long description, objects inside), in JSON, YAML, TOML,

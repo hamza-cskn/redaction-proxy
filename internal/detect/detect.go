@@ -1115,6 +1115,9 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 	for i := range e.rules {
 		out = e.rules[i].apply(text, lower, p, src, out)
 	}
+	if more := e.behindBreaks(text, p); more != nil {
+		out = append(withoutLetters(text, out, more), more...)
+	}
 	if containsAny(lower, secretStems) {
 		out = append(append(out, namedLines(text, src)...), signedValues(text, false)...)
 	}

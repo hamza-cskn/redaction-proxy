@@ -424,9 +424,10 @@ func oneByOne(v string) bool {
 func isWordByte(c byte) bool { return isAlnum(c) || c == '_' }
 
 // whole reports whether text[s:e] stands as a token of its own: neither
-// neighbour continues it. The ends of the text are borders.
+// neighbour continues it. The ends of the text are borders, and so is a line
+// break that is written in front of it (\n).
 func whole(text string, s, e int) bool {
-	return (s == 0 || !isWordByte(text[s-1])) && (e == len(text) || !isWordByte(text[e]))
+	return (s == 0 || !isWordByte(text[s-1]) || behindBreak(text, s)) && (e == len(text) || !isWordByte(text[e]))
 }
 
 // canBePiece reports whether en is left alone as a piece of an open address
