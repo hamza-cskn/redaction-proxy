@@ -47,6 +47,24 @@ func TestURLWithoutItsHostOrScheme(t *testing.T) {
 	}
 }
 
+// A URL has its password behind a sign and a digit as well, though no scheme starts with one:
+// a patch, and what git diff says, has a plus or a minus in front of its lines.
+func TestURLBehindASign(t *testing.T) {
+	old, pw := testkit.Entropy(20, 9902), testkit.Entropy(20, 9903)
+	for _, c := range [][2]string{
+		{"@@ -1 +1 @@\n-https://app:OLD@db.acme-corp.com/x\n+https://app:PW@db.acme-corp.com/x\n",
+			"@@ -1 +1 @@\n-https://app:<password>@db.acme-corp.com/x\n+https://app:<password>@db.acme-corp.com/x\n"},
+		{"+git+https://ci:PW@git.acme-corp.com/x.git\n", "+git+https://ci:<password>@git.acme-corp.com/x.git\n"},
+		{"1.https://app:PW@acme-corp.com/x\n", "1.https://app:<password>@acme-corp.com/x\n"},
+		{"2https://app:PW@acme-corp.com/x\n", "2https://app:<password>@acme-corp.com/x\n"},
+		{"+https://app@acme-corp.com/x\n+see https://acme-corp.com/@app\n", "+https://app@acme-corp.com/x\n+see https://acme-corp.com/@app\n"},
+	} {
+		if got := shownFile(t, "a.patch", strings.NewReplacer("PW", pw, "OLD", old).Replace(c[0])); got != c[1] {
+			t.Errorf("%q is shown as %q", c[0], got)
+		}
+	}
+}
+
 // What a URL has for its password is one in its other forms too, be it a word or as short
 // as no other rule takes it: a program makes the one of the other.
 func TestPasswordOfAURLInItsOtherForms(t *testing.T) {

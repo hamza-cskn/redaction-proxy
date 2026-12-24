@@ -267,9 +267,6 @@ func urlPasswords(text string) []Finding {
 	var out []Finding
 	cursor := 0
 	for _, m := range urlSchemeRE.FindAllStringSubmatchIndex(text, -1) {
-		if m[0] > 0 && isSchemeChar(text[m[0]]) && isSchemeChar(text[m[0]-1]) {
-			continue
-		}
 		sep := text[m[4]:m[5]]
 		if strings.NewReplacer(" ", "", "\t", "").Replace(sep) == "/" || m[1] < cursor {
 			continue // an ordinary relative path
