@@ -200,7 +200,7 @@ func (h *handler) signAssertion(tok string) (string, *blocked) {
 					return "", &blocked{reason: v.reason, queue: v.queue, id: id, pos: PosBodyB64}
 				}
 			}
-			val, ok := escape(e.Value, escJSON)
+			val, ok := escape(h.sentAs(e, text, m.Start, m.End, escJSON), escJSON)
 			if !ok {
 				return "", &blocked{reason: "the value can't be placed in this field safely"}
 			}

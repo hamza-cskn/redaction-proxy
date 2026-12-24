@@ -131,6 +131,10 @@ type Entry struct {
 	// a sandbox may have written that, and the file's name (see era.go).
 	Key     string `json:"key,omitempty"`
 	Foreign bool   `json:"foreign,omitempty"`
+	// Reads is the marker ID of what a program reads where a URL has this value as
+	// its password (ReadAs), read its value.
+	Reads string `json:"reads,omitempty"`
+	read  string
 	// earlier: of an earlier run, and not registered in this one yet.
 	earlier bool
 }
@@ -138,8 +142,14 @@ type Entry struct {
 // Marker returns the entry's marker.
 func (e Entry) Marker() string { return marker.Format(e.Type, e.ID) }
 
-// AsRead returns the entry's value as a program reads it, and sends it on.
-func (e Entry) AsRead() string { return AsRead(e.Rule, e.Value) }
+// AsRead returns the entry's value as a program reads it, and sends it on. If the store
+// wasn't told (ReadAs), as with one of an earlier version, the rule says it.
+func (e Entry) AsRead() string {
+	if e.read != "" {
+		return e.read
+	}
+	return AsRead(e.Rule, e.Value)
+}
 
 // Escaped stands before the rule of a value that was found in a URL which is escaped as
 // a whole, ?next=https%3A%2F%2Fapp%3AZq7%252FkP2m%40host, and is escaped once more there.
@@ -176,6 +186,7 @@ type Store struct {
 	minter    *marker.Minter
 	container string
 	byID      map[string]*Entry
+	texts     map[string][]string   // marker ID → those of the texts by which URLs have the value (reads.go)
 	relayed   map[[32]byte]struct{} // hashes of signed or opaque content relayed from Anthropic (D-81)
 	pending   []Approval            // blocked de-redactions waiting for a decision (§8)
 	queued    int                   // the next request's number (Approval.N)
@@ -294,6 +305,7 @@ func (s *Store) load() error {
 	for _, e := range c.Entries {
 		s.byID[e.ID], e.earlier = e, true
 		e.Stale = e.Stale && !e.Kept // it ended before its projection was done (Recall)
+		s.noteText(e)
 	}
 	s.rules, s.ran, s.gone, s.watched = c.Rules, c.Ran, c.Gone, c.Watched
 	for _, h := range c.Named {
@@ -389,35 +401,31 @@ const KeyRule = "store-key"
 // Exempt removes a value the user said is no secret (a detector's false
 // positive) and keeps it from being registered again. Its markers no longer
 // resolve: what holds them shows them as they are. So do the pieces of it that
-// were found in other text: another value that has one too finds it again. A
+// were found in other text: another value that has one too finds it again. The same
+// password as a URL has it is none either (ReadAs). A
 // vendor's key is not exempted, nor the store's own; what the user declared
 // isn't either, which the console sees to (it knows the declared file).
 func (s *Store) Exempt(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var hash [32]byte
 	if e, ok := s.byID[id]; !ok {
-		if hash, ok = s.dropLarge(id); !ok {
+		hash, ok := s.dropLarge(id)
+		if !ok {
 			return fmt.Errorf("store: no value with marker ID %s", id)
 		}
+		s.exemptHash(hash)
 	} else if e.Rule == "vendor-key" {
 		return errors.New("store: an LLM vendor's key stays a secret: the proxy holds it for the sandbox " +
 			"(to stop using it, start without it in the environment)")
 	} else if e.Rule == KeyRule {
 		return errors.New("store: that is the key of the store itself: it stays a secret")
 	} else {
-		hash = sha256.Sum256([]byte(e.Value))
-		for _, piece := range s.byID {
-			if ofAnother(piece.Rule) && piece != e && piece.byRules() && strings.Contains(e.Value, piece.Value) {
-				s.drop(piece.ID)
+		for _, x := range s.alike(id) {
+			if e := s.byID[x]; e != nil { // else a piece of one before it
+				s.exemptEntry(e)
 			}
 		}
 	}
-	if s.exempt == nil {
-		s.exempt = map[[32]byte]bool{}
-	}
-	s.exempt[hash] = true
-	s.drop(id)
 	s.version++
 	s.learned, s.base = nil, s.version
 	s.dirty = true
@@ -426,6 +434,13 @@ func (s *Store) Exempt(id string) error {
 
 // drop takes the value with this ID out. s.mu is held.
 func (s *Store) drop(id string) {
+	if e := s.byID[id]; e != nil && len(s.texts[e.Reads]) > 0 {
+		s.texts[e.Reads] = slices.DeleteFunc(s.texts[e.Reads], func(t string) bool { return t == id })
+	}
+	for _, t := range s.texts[id] {
+		s.byID[t].Reads = ""
+	}
+	delete(s.texts, id)
 	delete(s.byID, id)
 	s.unmove(id)
 	delete(s.bindings, id)
@@ -548,27 +563,13 @@ func (s *Store) Bind(id string, b Binding) {
 // Bound reports whether the value with marker ID id is bound to host at
 // position.
 func (s *Store) Bound(id, host, position string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, x := range s.bindings[id] {
-		if x.Host == host && x.Position == position {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(s.Bindings(id), func(x Binding) bool { return x.Host == host && x.Position == position })
 }
 
 // BoundHost reports whether the value with marker ID id is bound to host
 // at any position of a request: for a login to a database alone (Login) it isn't.
 func (s *Store) BoundHost(id, host string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, x := range s.bindings[id] {
-		if x.Host == host && x.Position != Login {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(s.Bindings(id), func(x Binding) bool { return x.Host == host && x.Position != Login })
 }
 
 // Approval is a blocked de-redaction waiting for, or given, the user's
@@ -601,8 +602,9 @@ type Approval struct {
 	Unsaved string `json:"unsaved,omitempty"`
 }
 
-func (a Approval) same(b Approval) bool {
-	return a.ID == b.ID && a.Host == b.Host && a.Position == b.Position
+// asks reports whether a is a request for one of the values ids to go to host at position.
+func (a Approval) asks(ids []string, host, position string) bool {
+	return a.Host == host && a.Position == position && slices.Contains(ids, a.ID)
 }
 
 // Queue records a blocked de-redaction for approval. The value's facts come
@@ -620,9 +622,9 @@ func (s *Store) Queue(a Approval) (denied bool) {
 func (s *Store) queue(a Approval) (_ Approval, isNew, denied bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now().UTC()
+	now, ids := time.Now().UTC(), s.alike(a.ID)
 	again := func(of []Approval) *Approval {
-		i := slices.IndexFunc(of, a.same)
+		i := slices.IndexFunc(of, func(b Approval) bool { return b.asks(ids, a.Host, a.Position) })
 		if i < 0 {
 			return nil
 		}
@@ -711,13 +713,8 @@ func (s *Store) Decide(i int, approve bool) error {
 func (s *Store) Approved(id, host, position string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	want := Approval{ID: id, Host: host, Position: position}
-	for _, a := range s.approved {
-		if a.same(want) {
-			return true
-		}
-	}
-	return false
+	ids := s.alike(id)
+	return slices.ContainsFunc(s.approved, func(a Approval) bool { return a.asks(ids, host, position) })
 }
 
 // Register records an observation of value with type t and returns its
@@ -879,9 +876,7 @@ func (s *Store) Since(v uint64) ([]Entry, uint64, bool) {
 		if id == "" {
 			continue
 		}
-		c := *s.byID[id]
-		c.Containers = slices.Clone(c.Containers)
-		out = append(out, c)
+		out = append(out, s.copyOf(s.byID[id]))
 	}
 	return out, s.version, true
 }
@@ -904,10 +899,12 @@ func (s *Store) Settle() {
 	}
 }
 
-// Settled reports whether value is registered and settled.
+// Settled reports whether value is registered and settled, or the same password is in
+// another form (ReadAs): the sandbox may have that marker.
 func (s *Store) Settled(value string) bool {
-	e, ok := s.Lookup(s.minter.ID(value))
-	return ok && e.Settled
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.ContainsFunc(s.alike(s.minter.ID(value)), func(id string) bool { e := s.byID[id]; return e != nil && e.Settled })
 }
 
 // Find returns the entry that holds value, if it is registered.
@@ -924,9 +921,7 @@ func (s *Store) Lookup(id string) (Entry, bool) {
 	if !ok {
 		return Entry{}, false
 	}
-	c := *e
-	c.Containers = slices.Clone(e.Containers)
-	return c, true
+	return s.copyOf(e), true
 }
 
 // InScope returns the entry for a marker ID if it was issued in this store's
@@ -981,9 +976,7 @@ func (s *Store) Entries() []Entry {
 	defer s.mu.RUnlock()
 	out := make([]Entry, 0, len(s.byID))
 	for _, e := range s.byID {
-		c := *e
-		c.Containers = slices.Clone(e.Containers)
-		out = append(out, c)
+		out = append(out, s.copyOf(e))
 	}
 	return out
 }

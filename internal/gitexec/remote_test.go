@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -654,5 +655,29 @@ func TestPasswordOfAURL(t *testing.T) {
 	s := New(Config{WorkTree: t.TempDir(), Store: st, Log: slog.New(slog.DiscardHandler)}, detect.New(st, detect.Config{}))
 	if got := s.credentials(target{host: remoteHost, user: "bot"}); len(got) != 1 || got[0] != [2]string{"bot", "Zq7/kP2m!x"} {
 		t.Errorf("the server gets %q", got)
+	}
+}
+
+// The same password in .env, as it is, is one with it: the server is asked once, and no
+// other server gets either.
+func TestPasswordOfAURLAndOfAFile(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := detect.New(st, detect.Config{})
+	pw := testkit.Entropy(9, 8401) + "/" + testkit.Entropy(8, 8402) + "!x"
+	if _, err := eng.RedactFile("app.yml", "git:\n  password: "+pw+"\n  url: https://bot:"+url.QueryEscape(pw)+"@"+remoteHost+"/shop.git\n",
+		detect.ProfileDefault, store.Origin{Source: store.SourceFile, Ref: "app.yml"}); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := st.Find(pw)
+	st.Bind(e.ID, store.Binding{Host: remoteHost, Position: "auth", Ref: "app.yml"})
+	s := New(Config{WorkTree: t.TempDir(), Store: st, Log: slog.New(slog.DiscardHandler)}, eng)
+	if got := s.credentials(target{host: remoteHost, user: "bot"}); len(got) != 1 || got[0] != [2]string{"bot", pw} {
+		t.Errorf("the server gets %q", got)
+	}
+	if got := s.credentials(target{host: "git.evil.com", user: "bot"}); len(got) != 0 {
+		t.Errorf("another server gets %q", got)
 	}
 }

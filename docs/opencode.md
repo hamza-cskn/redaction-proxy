@@ -637,10 +637,18 @@ The server goes in `allow` with its port, and in `uninspected`:
   - *The price:* if the address in your file is wrong, the password goes
     there unasked.
 - **A password with signs has them in escapes in a URL**
-  (`postgres://app:Zq7%2FkP2m@…`), and the marker stands for it as it is there.
-  The proxy takes the escapes off where the marker isn't in a URL: in this
-  login and in those below, in `git push`, in a header, a field or a body. In
-  a URL the agent sends, they stay.
+  (`postgres://app:Zq7%2FkP2m@…`), and no program sees them: it takes them off.
+  So the agent reads the marker there that `.env` has for `Zq7/kP2m`, and a
+  database in the sandbox that got one lets in who comes with the other. The
+  proxy puts the escapes back where a marker is the password of a URL, in a
+  file and in a request, as your files have them. There are none in this login
+  and those below, in `git push`, in a header, a field or a body.
+  - *A variable that has the escapes itself* (`DB_PASSWORD_ENC=Zq7%2FkP2m`)
+    keeps a marker of its own: a program reads another string there. It may go
+    where the password may.
+  - *A sandbox that you have used with a version before this one* can have a
+    database that was set up with the URL's old marker. It doesn't know the new
+    one: set its password again, or delete its data.
 - **TLS toward the sandbox** is the proxy's, with its CA, as for HTTPS:
   `sslmode=verify-full` works with `sslrootcert=system`, not with a CA
   file of the server's. A client that connects in clear is taken too.
@@ -901,7 +909,8 @@ completes the subcommands, their flags and the proxy's own flags.
     a written line becomes its marker, with an alarm. A marker in them
     becomes its value only in a file that holds that value; a credential's
     marker written elsewhere stays a marker. In a JSON document the value
-    gets the escapes of the string it is put in.
+    gets the escapes of the string it is put in, and in the password of a URL
+    those of a URL.
   - **What the sandbox adds is yours alone to write:** whatever the umask in
     there, a file it makes or changes gets no write bit for the group or for
     everyone (0644, 0755) that the real file didn't have.

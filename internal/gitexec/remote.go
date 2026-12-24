@@ -422,8 +422,9 @@ func (s *Server) credentials(t target) [][2]string {
 		user = "git" // a token's user name is free on GitHub, GitLab, Azure DevOps, Gitea
 	}
 	for _, e := range s.cfg.Store.Entries() {
-		if s.cfg.Store.Bound(e.ID, t.host, "auth") {
-			out = append(out, [2]string{user, e.AsRead()})
+		// The store can have one twice, as it is and with the escapes of a URL.
+		if c := [2]string{user, e.AsRead()}; s.cfg.Store.Bound(e.ID, t.host, "auth") && !slices.Contains(out, c) {
+			out = append(out, c)
 		}
 	}
 	return out

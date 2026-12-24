@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -61,6 +62,8 @@ type Finding struct {
 	open       bool         // nor in another text, as nobody knows it, unless the sandbox chose what stands around it
 	line       *valueLine   // the line that it is of a value over several (lines.go)
 	whole      string       // of the first of them, and of a URL's password: the value as a program reads it, if it is known everywhere
+	inURL      int          // whole is what a program reads here, if it takes off the escapes of a URL's password so many times (InURL)
+	wholePlain bool         // and it is a plain word, known only where it is
 	// Guess: only what stands around it, or its shape, says that it is a
 	// secret (guessed).
 	Guess bool
@@ -184,8 +187,24 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 		if v := store.AsRead(fs[i].Rule, fs[i].Value); v != fs[i].Value && !fs[i].plain && !e.plain(fs[i].Rule, fs[i].Type, v, p, o) {
 			fs[i].whole = v
 		}
+		e.readInURL(text, &fs[i], p, o)
 	}
 	return fs
+}
+
+// readInURL notes what a program reads in f's place of text, if that is a URL's password
+// with escapes. A value of the store's is found there too, by no rule for URLs.
+func (e *Engine) readInURL(text string, f *Finding, p Profile, o store.Origin) {
+	if f.cut || !strings.Contains(f.Value, "%") {
+		return
+	}
+	times := InURL(text, f.Start, f.End)
+	if times == 0 {
+		return
+	}
+	if v, ok := unescaped(f.Value, times); ok && !e.store.Exempted(v) {
+		f.whole, f.inURL, f.wholePlain = v, times, f.InPlace() || e.plain(urlRule, f.Type, v, p, o)
+	}
 }
 
 // plain reports whether value, found by rule as a secret of type t in
@@ -925,7 +944,7 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 	if len(fs) == 0 {
 		return Result{Text: text}, nil
 	}
-	by, mks := make([]string, len(fs)), make([]string, len(fs))
+	by, mks, texts := make([]string, len(fs)), make([]string, len(fs)), make([]string, len(fs))
 	personal := 0
 	for i := range fs {
 		f := &fs[i]
@@ -949,17 +968,56 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 		}
 		by[i], mks[i] = e.shown(mk, f.Value, o), mk
 		if f.whole != "" && !cut(f.whole) {
-			oo.Unmatched, oo.Kept = o.Unmatched, false
-			if _, err := e.store.Register(f.whole, f.Type, oo); err != nil {
+			oo.Unmatched, oo.Kept = o.Unmatched || f.wholePlain, false
+			if strings.HasPrefix(oo.Rule, "known-value") { // of the text: this one is a value by itself
+				oo.Rule = urlRule
+			}
+			read, err := e.store.Register(f.whole, f.Type, oo)
+			if err != nil {
 				return Result{}, err
 			}
+			if v, _ := unescaped(f.Value, f.inURL); v == f.whole { // not of a part of it, in a stream
+				e.store.ReadAs(markerID(mk), markerID(read))
+				if s := e.shown(read, f.whole, o); inEscapes(s) == s { // a stand-in can have signs, and end the URL's user
+					texts[i], by[i], mks[i] = mk, s, read
+				}
+			}
 		}
+		e.noteInURL(text, f, mk, o)
 	}
 	out, spans := replaced(text, fs, by)
-	for e.lost(out, spans, by, mks) {
+	for e.lost(out, spans, by, mks) || o.InFile && notRead(out, spans, fs, by, mks, texts) {
 		out, spans = replaced(text, fs, by)
 	}
 	return Result{Text: out, Findings: fs, Personal: personal, Spans: spans}, nil
+}
+
+// noteInURL tells the store of f, whose marker is mk, if it is a form in which a URL can
+// have a password: one of a file's that has no escapes where others would, or one of the
+// store's with the escapes of a URL anywhere.
+func (e *Engine) noteInURL(text string, f *Finding, mk string, o store.Origin) {
+	if f.inURL == 0 && o.InFile && secretType(f.Type) && inEscapes(f.Value) != f.Value && InURL(text, f.Start, f.End) == 1 {
+		if v, err := url.PathUnescape(f.Value); err != nil || v == f.Value {
+			e.store.ReadAs(markerID(mk), markerID(mk))
+		}
+	}
+	if f.of != nil && f.of.Reads == "" && f.of.Value != f.Value {
+		if v, _ := unescaped(f.Value, 1); v == f.of.Value {
+			e.store.ReadAs(markerID(mk), f.of.ID)
+		}
+	}
+}
+
+// notRead gives the marker of its text, of texts, to a password that has the marker of what
+// a program reads where InURL doesn't find the URL in text any more, which the sandbox gets:
+// who puts the value back there would leave the escapes out. It reports whether there is one.
+func notRead(text string, spans []Span, fs []Finding, by, mks, texts []string) (any bool) {
+	for i, s := range spans {
+		if texts[i] != "" && mks[i] != texts[i] && InURL(text, s.Start, s.End) != fs[i].inURL {
+			by[i], mks[i], any = texts[i], texts[i], true
+		}
+	}
+	return any
 }
 
 // replaced returns text with by[i] in the place of fs[i], and where they are.
@@ -1333,6 +1391,14 @@ func merge(text string, fs []Finding) []Finding {
 		out[i].Value = text[out[i].Start:out[i].End]
 	}
 	return out
+}
+
+// markerID returns the ID of the marker mk.
+func markerID(mk string) string {
+	if m := marker.Pattern.FindStringSubmatch(mk); m != nil {
+		return m[2]
+	}
+	return ""
 }
 
 func markerType(mk string) marker.Type {

@@ -144,8 +144,12 @@ func (t *Translator) resolveAfter(before, s string) string {
 				continue // shown as a marker: a click sends nothing (§5.1)
 			}
 		}
+		real := e.Value
+		if times := detect.InURL(full, off+m.Start, off+m.End); times > 0 { // a URL that the user can copy
+			real = detect.Spellings(t.cfg.Store, e, times)[0]
+		}
 		b.WriteString(s[last:m.Start])
-		b.WriteString(standin.Spelled(s[m.Start:m.End], e.Value))
+		b.WriteString(standin.Spelled(s[m.Start:m.End], real))
 		last = m.End
 	}
 	b.WriteString(s[last:])

@@ -44,11 +44,20 @@ func (s *Store) Standin(cert string) (Standin, bool) {
 	return Standin{}, false
 }
 
-// Bindings returns where the value with marker ID id may go.
+// Bindings returns where the value with marker ID id may go: a password by any of its
+// markers (ReadAs).
 func (s *Store) Bindings(id string) []Binding {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return slices.Clone(s.bindings[id])
+	var out []Binding
+	for _, x := range s.alike(id) {
+		for _, b := range s.bindings[x] {
+			if !slices.ContainsFunc(out, func(o Binding) bool { return o.Host == b.Host && o.Position == b.Position }) {
+				out = append(out, b)
+			}
+		}
+	}
+	return out
 }
 
 // Standins returns every stand-in the proxy presents the real pair for.

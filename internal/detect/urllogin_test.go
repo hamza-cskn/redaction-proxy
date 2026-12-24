@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"redactproxy/internal/marker"
 	"redactproxy/internal/testkit"
 )
 
@@ -58,9 +57,4 @@ func TestURLLeftOpen(t *testing.T) {
 		got := shownFile(t, c.name, c.text)
 		testkit.Check(t, testkit.Wrong, got == c.want, "%s: %q is shown as %q", c.name, c.text, got)
 	}
-	// One password has two markers when a URL has it in escapes: a database in the sandbox
-	// that got the first doesn't let in who comes with the second.
-	got := redactNamed(t, "docker-compose.yml", "      POSTGRES_PASSWORD: Zq7/kP2m@Wv9x\n      DATABASE_URL: postgres://app:Zq7%2FkP2m%40Wv9x@db:5432/shop\n")
-	ms := marker.FindAll(got)
-	testkit.Check(t, testkit.Wrong, len(ms) == 2 && ms[0].ID == ms[1].ID, "%q", got)
 }

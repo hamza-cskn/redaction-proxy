@@ -30,15 +30,17 @@ type resolvedValue struct{ value, marker string }
 // to three characters, and the words that are everybody's default passwords:
 // they say nothing, and who logs in as admin wants to read that name.
 func (h *handler) sent(e store.Entry, text string, s, end int) {
-	if detect.TooShort(e.Value) || detect.CommonWord(e.Value) {
-		return
-	}
-	for _, how := range []store.Matching{0, store.AsWord, store.AsBytes} {
-		if e.Everywhere = max(e.Everywhere, how); detect.MatchedAt(e, text, s, end) {
-			if how > 0 {
-				h.e.cfg.Store.SendTo(e.ID, h.d.Host, how)
+	for _, e := range h.forms(e) {
+		if detect.TooShort(e.Value) || detect.CommonWord(e.Value) {
+			continue
+		}
+		for _, how := range []store.Matching{0, store.AsWord, store.AsBytes} {
+			if e.Everywhere = max(e.Everywhere, how); detect.MatchedAt(e, text, s, end) {
+				if how > 0 {
+					h.e.cfg.Store.SendTo(e.ID, h.d.Host, how)
+				}
+				break
 			}
-			return
 		}
 	}
 }

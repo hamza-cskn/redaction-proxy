@@ -1,7 +1,6 @@
 package store
 
 import (
-	"slices"
 	"strings"
 
 	"redactproxy/internal/marker"
@@ -43,9 +42,7 @@ func (s *Store) SetRules(id string) []Entry {
 			continue
 		}
 		e.Stale, e.Kept, e.Again = true, false, unasked
-		c := *e
-		c.Containers = slices.Clone(e.Containers)
-		out = append(out, c)
+		out = append(out, s.copyOf(e))
 	}
 	for i := range s.large {
 		s.large[i].Stale = s.large[i].Unjudged

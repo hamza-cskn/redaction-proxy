@@ -258,6 +258,8 @@ func loginAndHost(text string, f Finding) bool {
 	return at > 0 && endsURLPassword(text, f.Start+at)
 }
 
+const urlRule = "url-password"
+
 func urlPasswords(text string) []Finding {
 	if !strings.Contains(text, "/") || !strings.Contains(text, "@") {
 		return nil
@@ -283,7 +285,7 @@ func urlPasswords(text string) []Finding {
 		}
 		// A word before a host that no resolver may know is an example's.
 		weak := wordOnly(text[s:e]) && nowhereRE.MatchString(text[e:])
-		out = append(out, Finding{Start: s, End: e, Type: marker.Password, Rule: "url-password", prio: 92, weak: weak})
+		out = append(out, Finding{Start: s, End: e, Type: marker.Password, Rule: urlRule, prio: 92, weak: weak})
 		cursor = e
 	}
 	return out

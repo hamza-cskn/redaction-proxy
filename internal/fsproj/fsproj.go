@@ -123,6 +123,9 @@ type Projector struct {
 	// nil during the first projection. unasked: not in all files (askAll).
 	lines   lines
 	unasked bool
+	// inURLs are the lines in which URLs have a password that needs escapes, by the
+	// marker ID of what a program reads there (noteURLs).
+	inURLs map[string][]urlLine
 	// byGit is what git did for the sandbox, until a pass has taken it over
 	// (WhileGit).
 	byGit       *gitsWork
@@ -915,6 +918,7 @@ func (p *Projector) projectFile(real string, fi fs.FileInfo, info fileInfo) (err
 	}
 	p.byReal[real], p.byProj[projName] = e, e
 	p.noteLines(e)
+	p.noteURLs(e)
 	delete(p.deleted, projName)
 	delete(p.local, projName)
 	if p.profile(real) != p.nextProfile(real) {
@@ -1245,6 +1249,7 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 		e.r0, e.p0, e.ends, e.vals, e.enc = []byte(m.real), []byte(m.proj), m.ends, m.vals, m.enc
 		e.rKey, e.mode = keyOf(rfi), mode
 		p.noteLines(e)
+		p.noteURLs(e)
 		p.cfg.Log.Info("written back", "path", p.shown(e.real), "bytes", len(e.r0))
 	}
 	if !whole {
@@ -1373,10 +1378,11 @@ func (p *Projector) mask(e *entry, line string) (string, map[string]bool) {
 }
 
 // resolve replaces the markers in a line the sandbox wrote, and their
-// stand-ins, with their values, where the file holds them. It returns where
-// the values are and the IDs it resolved. Those in told stand for a value in
-// clear (mask), which the sandbox has: the console was told of it, so that one
-// of them stays a marker is no second line.
+// stand-ins, with their values, where the file holds them, as they have to
+// stand there (spelling). It returns where the values are and the IDs it
+// resolved. Those in told stand for a value in clear (mask), which the sandbox
+// has: the console was told of it, so that one of them stays a marker is no
+// second line.
 func (p *Projector) resolve(e *entry, line string, told map[string]bool) (string, []value, map[string]bool) {
 	ms := standin.FindAll(p.cfg.Store, line)
 	if len(ms) == 0 {
@@ -1405,16 +1411,19 @@ func (p *Projector) resolve(e *entry, line string, told map[string]bool) (string
 			}
 			continue
 		}
-		real := standin.Spelled(line[m.Start:m.End], ent.Value)
+		id, real := m.ID, standin.Spelled(line[m.Start:m.End], ent.Value)
+		if text := p.spelling(e, line, m, ent); text != ent.Value {
+			id, real = p.textOfURL(e, ent, text), text
+		}
 		if e.json {
 			real = detect.InJSON(line, m.Start, real)
 		}
 		b.WriteString(line[last:m.Start])
 		b.WriteString(real)
 		last = m.End
-		ids[m.ID] = true
+		ids[m.ID], ids[id] = true, true
 		if !told[m.ID] {
-			put = append(put, value{b.Len() - len(real), b.Len(), m.ID, line[m.Start:m.End]})
+			put = append(put, value{b.Len() - len(real), b.Len(), id, line[m.Start:m.End]})
 		}
 	}
 	b.WriteString(line[last:])

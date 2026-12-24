@@ -7,7 +7,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -284,7 +283,7 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		if !v.allow {
 			return "", &blocked{reason: v.reason, queue: v.queue, id: m.ID, pos: p.pos}
 		}
-		real := sentAs(e, text, m.Start, m.End)
+		real := h.sentAs(e, text, m.Start, m.End, p.esc)
 		if p.esc != escQuery && p.esc != escPath { // a URL within the text: these two escape it
 			real = standin.Spelled(text[m.Start:m.End], real)
 		}
@@ -326,23 +325,19 @@ func formSpans(form string, names map[string]bool) [][2]int {
 	return spans
 }
 
-// sentAs returns e's value as it is where text[s:end] has its marker: as a program reads
-// it (store.Entry.AsRead), or as the URL has it whose password it is.
-func sentAs(e store.Entry, text string, s, end int) string {
-	if loginRE.MatchString(text[max(0, s-maxLogin):s]) && atRE.MatchString(text[end:min(len(text), end+3)]) {
-		return e.Value
+// sentAs returns e's value as a server has to get it where text[s:end] has its marker: as
+// a program reads it (store.Entry.AsRead), or in the password of a URL with the escapes
+// that one has there (detect.Spellings). What esc adds comes on top of them (escape).
+func (h *handler) sentAs(e store.Entry, text string, s, end int, esc escaping) string {
+	times := detect.InURL(text, s, end)
+	if times == 0 {
+		return e.AsRead()
 	}
-	return e.AsRead()
+	if times > 1 && (esc == escQuery || esc == escPath) {
+		times-- // the escapes of the query that the URL is in are esc's
+	}
+	return detect.Spellings(h.e.cfg.Store, e, times)[0]
 }
-
-// maxLogin is how long the scheme and the user of a URL can be, loginRE what stands
-// before its password, and atRE what stands behind it, in a query with escapes too.
-const maxLogin = 512
-
-var (
-	loginRE = regexp.MustCompile(`(?i)(?::|%3A)(?:/|%2F){2}[^\s"'<>/?#&=]*(?::|%3A)$`)
-	atRE    = regexp.MustCompile(`^(?:@|%40)`)
-)
 
 // learnedInURL reports whether e's value was taken out of a URL by a rule
 // that reads URLs (slack-webhook, secret-heavy-url): a "/" in it is then
@@ -465,7 +460,7 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 			h.resolveSwept(e)
 			h.sent(e, dec, m.Start, m.End)
 			db.WriteString(dec[dl:m.Start])
-			db.WriteString(standin.Spelled(dec[m.Start:m.End], sentAs(e, dec, m.Start, m.End)))
+			db.WriteString(standin.Spelled(dec[m.Start:m.End], h.sentAs(e, dec, m.Start, m.End, escText)))
 			dl, changed = m.End, true
 		}
 		if !changed {
@@ -540,16 +535,32 @@ func (h *handler) logDecision(what, id string, t marker.Type, pos Position, v ve
 // Unmatched value is an ordinary word, and taken out as one (sent), but a
 // known value inside it is swept as itself.
 func (h *handler) resolveSwept(e store.Entry) {
-	if !e.Unmatched {
-		h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: e.Marker()})
-		if v := e.AsRead(); v != e.Value {
-			h.resolved = append(h.resolved, resolvedValue{value: v, marker: e.Marker()})
+	for _, e := range h.forms(e) {
+		if !e.Unmatched {
+			h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: e.Marker()})
+			continue
 		}
-		return
-	}
-	for _, hit := range h.e.cfg.Engine.KnownHits(e.Value) {
-		if in, ok := h.e.cfg.Store.Lookup(hit.ID); ok && !in.Unmatched {
-			h.resolved = append(h.resolved, resolvedValue{value: in.Value, marker: in.Marker()})
+		for _, hit := range h.e.cfg.Engine.KnownHits(e.Value) {
+			if in, ok := h.e.cfg.Store.Lookup(hit.ID); ok && !in.Unmatched {
+				h.resolved = append(h.resolved, resolvedValue{value: in.Value, marker: in.Marker()})
+			}
 		}
 	}
+}
+
+// forms returns e, and the same password as the store has it besides: with the escapes of a
+// URL, or without (store.ReadAs). A server that got one can answer with another.
+func (h *handler) forms(e store.Entry) []store.Entry {
+	out := []store.Entry{e}
+	for _, id := range h.e.cfg.Store.Alike(e.ID)[1:] {
+		if f, ok := h.e.cfg.Store.Lookup(id); ok {
+			out = append(out, f)
+		}
+	}
+	if v := e.AsRead(); len(out) == 1 && v != e.Value { // from before the store knew them for one
+		read := e
+		read.Value = v
+		out = append(out, read)
+	}
+	return out
 }

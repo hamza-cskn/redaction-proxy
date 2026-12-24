@@ -16,7 +16,7 @@ import (
 // of there, or the stand-in.
 type value struct {
 	s, e int
-	id   string // the marker's
+	id   string // the marker's, or that of the text by which a URL has the value (store.Entry.Reads)
 	as   string // what the sandbox wrote for it, "" in a line that it left as it was
 }
 
@@ -508,7 +508,13 @@ func (p *Projector) valuesIn(ms []marker.Match, spans []detect.Span) []value {
 			continue // a cut, or a string written in another way
 		}
 		if ent, ok := p.cfg.Store.InScope(ms[0].ID); ok && ent.Type == ms[0].Type {
-			out = append(out, value{s: at, e: at + len(s.Real), id: ent.ID})
+			id := ent.ID
+			if s.Real != ent.Value {
+				if text, ok := p.cfg.Store.Find(s.Real); ok && text.Reads == id {
+					id = text.ID
+				}
+			}
+			out = append(out, value{s: at, e: at + len(s.Real), id: id})
 		}
 	}
 	return out

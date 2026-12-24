@@ -21,9 +21,11 @@ import (
 // all the same (store.Keep) can be in clear too: in a drawing.
 
 // holds reports whether the file e had the value of ent when it was projected,
-// or the workspace did, if it is an identifier.
+// or the workspace did, if it is an identifier. A password is one, with a URL's
+// escapes or without.
 func (p *Projector) holds(e *entry, ent store.Entry) bool {
-	return e.holders[ent.ID] || ent.Stale && e.shows(ent.Value) || p.inRepo(ent)
+	return e.holders[ent.ID] || ent.Stale && e.shows(ent.Value) || p.inRepo(ent) ||
+		slices.ContainsFunc(p.cfg.Store.Alike(ent.ID), func(id string) bool { return e.holders[id] })
 }
 
 // inRepo reports whether ent is an identifier that the workspace has.
