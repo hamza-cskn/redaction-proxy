@@ -48,8 +48,10 @@ func newWindows(t *testing.T, dist string) *windows {
 // it said and whether it called itself done.
 func (w *windows) run(from string, pasted bool) (string, bool) {
 	w.t.Helper()
-	// The invented programs come before all.
-	profile := w.profile + "PATH=\"" + w.tools + ":$PATH\"\n"
+	// The invented programs come before all. This computer's own folders are out:
+	// a login shell adds them, and on macOS /usr/local/bin would get the invented
+	// redactproxy.
+	profile := "PATH=/usr/bin:/bin\n" + w.profile + "PATH=\"" + w.tools + ":$PATH\"\n"
 	if err := os.WriteFile(w.home+"/.profile", []byte(profile), 0o644); err != nil {
 		w.t.Fatal(err)
 	}
