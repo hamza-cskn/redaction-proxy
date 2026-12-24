@@ -344,12 +344,12 @@ func TestCommonWord(t *testing.T) {
 			t.Errorf("%s", w)
 		}
 	}
-	for _, w := range []string{"password", "PASSWORD", " Secret ", "admin", "root", "test", "guest", "default", "example", "changeme", "postgres", "mysql", "redis", "123456", "xxxx", "****", "0000"} {
+	for _, w := range []string{"password", "PASSWORD", " Secret ", "admin", "root", "test", "guest", "default", "example", "changeme", "postgres", "mysql", "redis", "123456", "xxxx", "****", "0000", "Argon2", "pbkdf2"} {
 		if !CommonWord(w) {
 			t.Errorf("%s is not on the list", w)
 		}
 	}
-	for _, w := range []string{"", "blue", "monkey", "hunter2", "password1", "Pw-12345", "a1b2", "4821", "s3cret"} {
+	for _, w := range []string{"", "blue", "monkey", "hunter2", "password1", "Pw-12345", "a1b2", "4821", "s3cret", "argon24", "myargon2"} {
 		if CommonWord(w) {
 			t.Errorf("%q is on the list", w)
 		}

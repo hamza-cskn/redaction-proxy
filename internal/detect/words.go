@@ -69,11 +69,13 @@ func words(groups ...string) map[string]bool {
 	return m
 }
 
-// CommonWord reports whether v is on the list, whatever its case, or is
-// one character repeated (xxxx, ****, 0000).
+// CommonWord reports whether v is on the list, whatever its case, is one
+// character repeated (xxxx, ****, 0000), or the name of an algorithm: the
+// docstring of "hashed_password: Argon2 hash for …" tells how it is made, and
+// the code beside it calls an Argon2PasswordHasher.
 func CommonWord(v string) bool {
 	lv := strings.ToLower(strings.TrimSpace(v))
-	return lv != "" && (allSame(lv) || stopwords[lv] || defaults[lv])
+	return lv != "" && (allSame(lv) || stopwords[lv] || defaults[lv] || algorithms[lv])
 }
 
 // wordOnly reports whether v is letters and nothing else, and can be

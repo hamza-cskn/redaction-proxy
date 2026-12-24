@@ -491,7 +491,7 @@ var shortRE = re(`^[A-Za-z0-9]{1,3}$`)
 
 // algorithms are names with numbers in them, as nothing but a random value has.
 var algorithms = words(
-	"argon2i argon2d argon2id pbkdf2 ed25519 ed448 x25519 x448 secp256k1 secp256r1 secp384r1 secp521r1 prime256v1 tlsv1",
+	"argon2 argon2i argon2d argon2id pbkdf2 ed25519 ed448 x25519 x448 secp256k1 secp256r1 secp384r1 secp521r1 prime256v1 tlsv1",
 	"aes128gcm aes256gcm aes128cbc aes256cbc chacha20poly1305 xchacha20poly1305 a128gcm a192gcm a256gcm a128gcmkw a192gcmkw a256gcmkw",
 )
 

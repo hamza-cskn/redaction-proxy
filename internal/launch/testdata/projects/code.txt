@@ -287,16 +287,15 @@ def _encode(claims: Mapping[str, Any], signing_key: RSAPrivateKey, kid: str, exp
         private_key: RSAPrivateKey = rsa_module.generate_private_key(public_exponent=65537, key_size=key_size)
 
 === a word with a digit behind a secret's name in a docstring teaches no code
-gap: false positive, Argon2 is no word for the rule that lets words through
--- litestar-org/litestar-fullstack: src/py/app/domain/accounts/services/_user.py --
-from litestar_security.accounts import (
-    Argon2PasswordHasher,
-    LocalAccountState,
-)
+-- litestar-org/litestar-fullstack: src/py/tests/integration/teams/routes/test_teams.py --
+from litestar_security.accounts import Argon2PasswordHasher
+
+_HASHER = Argon2PasswordHasher()
+-- litestar-org/litestar-fullstack: src/py/app/domain/accounts/services/_user.py (source) --
         """Create an active account holding the default access role inside the caller's transaction.
 
         Args:
-            hashed_password: Argon<%= nothing %>2 hash for password accounts; ``None`` for accounts that sign in another way.
+            hashed_password: Argon2 hash for password accounts; ``None`` for accounts that sign in another way.
         """
 
 === a word behind a secret's name in a docstring teaches no code, in Python
