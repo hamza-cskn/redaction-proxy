@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -101,12 +102,27 @@ func (h *handler) notADownload(r *http.Request) string {
 	if !file && !gitRead(host, r) {
 		return none
 	}
-	for k := range r.Header {
-		if _, ok := githubHeaders[k]; !ok {
-			return "this request has a login, or a header that none of them needs"
-		}
+	if !onlyThese(r) {
+		return "this request has a login, or a header that none of them needs"
 	}
 	return ""
+}
+
+// onlyThese reports whether r has none but githubHeaders.
+func onlyThese(r *http.Request) bool {
+	for k := range r.Header {
+		if _, ok := githubHeaders[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// asksAPI reports whether r, a request to host, asks GitHub's API for something without
+// a login. The API tells such a client that what isn't public isn't there.
+func asksAPI(host string, r *http.Request) bool {
+	return strings.EqualFold(host, "api.github.com") && (r.Method == http.MethodGet || r.Method == http.MethodHead) && onlyThese(r) &&
+		r.URL.User == nil && !strings.Contains(r.URL.RawQuery, "token=") && !strings.Contains(r.URL.RawQuery, "client_secret=")
 }
 
 // gitRead reports whether r, a request to host, is one with which git reads a
@@ -156,7 +172,16 @@ func (h *handler) refuseClosed(w http.ResponseWriter, blk *blocked) {
 		h.e.cfg.NotADownload(h.d)
 	}
 	blk.reason = gateway.OnlyDownloads + ", and " + blk.reason + "; for anything else the user allows the host on the proxy's console"
-	h.reject(w, blk)
+	if !blk.missing {
+		h.reject(w, blk)
+		return
+	}
+	// As GitHub says it: a program that can do without goes on, where it ends at
+	// another refusal. Whoever has a login would take it for the truth.
+	h.e.cfg.Log.Warn("request blocked", "reason", blk.reason, "host_sha256", hashed(h.d.Host), "status", http.StatusNotFound)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	json.NewEncoder(w).Encode(map[string]string{"message": "Not Found (redaction proxy: " + blk.reason + ")", "status": "404"})
 }
 
 // asAnybody leaves in out, a copy of such a download, the headers that go on.

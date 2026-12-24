@@ -474,7 +474,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	why := h.notADownload(r)
 	if h.github = why == ""; !h.github && h.closed() {
-		h.refuseClosed(w, &blocked{reason: why})
+		h.refuseClosed(w, &blocked{reason: why, missing: asksAPI(d.Host, r)})
 		return
 	}
 	switch {

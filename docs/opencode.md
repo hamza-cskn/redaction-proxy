@@ -61,7 +61,10 @@ It needs Docker and a [key for a model](#the-models-key), and no flags:
   is everything else at GitHub (pages, issues, gists, GraphQL, uploads, a push,
   a private repository), until you type `allow github.com` or `allow
   api.github.com`: then your rule decides about it, and the downloads go on
-  working. What comes back is searched for your values as a registry's package
+  working. The answer is a 403 that says so. A question to `api.github.com`
+  without a login gets GitHub's own 404 with the same words, since GitHub tells
+  such a client too that what isn't public isn't there: a tool that can do
+  without the answer goes on then, and ends at a 403. What comes back is searched for your values as a registry's package
   is, but what git reads arrives as it is: one that is public there already
   isn't hidden in a clone. What a malicious package still can do is fetch code
   from there, as it can from npm, and spell something out by what it fetches:

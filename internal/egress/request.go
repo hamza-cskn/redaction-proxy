@@ -55,6 +55,8 @@ type blocked struct {
 	id     string
 	typ    marker.Type // of the known value in clear
 	pos    Position
+	// missing: the client is told that there is no such thing (refuseClosed).
+	missing bool
 }
 
 // prepare checks the request about to leave (out, a copy of the client's,

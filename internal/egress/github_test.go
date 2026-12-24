@@ -6,7 +6,9 @@ import (
 	"compress/gzip"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -213,6 +215,7 @@ func TestGitHubRefuses(t *testing.T) {
 		hdr                      map[string]string
 		body                     string
 		real                     bool // a known value in clear: an alarm too
+		missing                  bool // refused with GitHub's own 404 (TestGitHubAPIHasNone)
 	}{
 		// A login, wherever one can be.
 		{name: "an attacker's token", hdr: map[string]string{"Authorization": "Bearer " + theirs}},
@@ -271,11 +274,11 @@ func TestGitHubRefuses(t *testing.T) {
 		{name: "a page", path: "/o/r"},
 		{name: "a new issue, filled in", path: "/o/r/issues/new?title=x&body=y"},
 		{name: "a new release", path: "/o/r/releases/new"},
-		{name: "who I am", host: githubAPI, path: "/user"},
-		{name: "a repository", host: githubAPI, path: "/repos/o/r"},
-		{name: "a file by the API", host: githubAPI, path: "/repos/o/r/contents/x"},
-		{name: "a search", host: githubAPI, path: "/search/code?q=x"},
-		{name: "a public gist", host: githubAPI, path: "/gists/1"},
+		{name: "who I am", host: githubAPI, path: "/user", missing: true},
+		{name: "a repository", host: githubAPI, path: "/repos/o/r", missing: true},
+		{name: "a file by the API", host: githubAPI, path: "/repos/o/r/contents/x", missing: true},
+		{name: "a search", host: githubAPI, path: "/search/code?q=x", missing: true},
+		{name: "a public gist", host: githubAPI, path: "/gists/1", missing: true},
 		{name: "a public gist's archive", host: codeload, path: "/gist/1/tar.gz/HEAD"},
 		{name: "a WebSocket", hdr: map[string]string{"Connection": "Upgrade", "Upgrade": "websocket", "Sec-Websocket-Key": "AAAAAAAAAAAAAAAAAAAAAA==", "Sec-Websocket-Version": "13"}},
 		{name: "gRPC", method: "POST", hdr: map[string]string{"Content-Type": "application/grpc"}, body: "x"},
@@ -326,7 +329,11 @@ func TestGitHubRefuses(t *testing.T) {
 			}
 			defer resp.Body.Close()
 			text, _ := io.ReadAll(resp.Body)
-			if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(text), gateway.OnlyDownloads) || strings.Count(string(text), "\n") > 1 {
+			want := http.StatusForbidden
+			if c.missing {
+				want = http.StatusNotFound
+			}
+			if resp.StatusCode != want || !strings.Contains(string(text), gateway.OnlyDownloads) || strings.Count(string(text), "\n") > 1 {
 				t.Errorf("%s: %s", resp.Status, text)
 			}
 			if got := n.asked(); len(got) != 0 {
@@ -370,6 +377,76 @@ func TestGitHubRefuses(t *testing.T) {
 	}
 	if got := n.asked(); len(got) != 0 {
 		t.Errorf("asked %q", got)
+	}
+}
+
+// GitHub's API tells whoever asks without a login that there is nothing (404) where
+// something isn't public. What the sandbox may not ask there is refused in the same way:
+// a program that can do without goes on then. The build of github/choosealicense.com asks
+// for the site's settings (jekyll-github-metadata 2.16), takes 404 for "none" and ends at
+// any other refusal. The message says what it was.
+func TestGitHubAPIHasNone(t *testing.T) {
+	var (
+		theirs  = testkit.GitHub(916)
+		ours    = testkit.GitHub(917)
+		octokit = map[string]string{"Accept": "application/vnd.github.v3+json", "Content-Type": "application/json", "User-Agent": "Octokit Ruby Gem 6.1.1"}
+	)
+	with := func(more ...string) map[string]string {
+		m := maps.Clone(octokit)
+		for i := 0; i < len(more); i += 2 {
+			m[more[i]] = more[i+1]
+		}
+		return m
+	}
+	n := newInternet(t, openGitHub, nil, githubIs(file("x")))
+	mk, err := n.store.Register(ours, marker.Token, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, method, host, path string
+		hdr                      map[string]string
+		want                     int
+	}{
+		{"a site's settings", "GET", githubAPI, "/repos/o/r/pages", octokit, http.StatusNotFound},
+		{"the head of a repository", "HEAD", githubAPI, "/repos/o/r", octokit, http.StatusNotFound},
+		{"those who work on it", "GET", githubAPI, "/repos/o/r/contributors?per_page=100", octokit, http.StatusNotFound},
+		// Whoever has a login would take it for the truth.
+		{"with a login", "GET", githubAPI, "/repos/o/r/pages", with("Authorization", "token "+theirs), http.StatusForbidden},
+		{"with a login in the query", "GET", githubAPI, "/repos/o/r/pages?access_token=" + theirs, octokit, http.StatusForbidden},
+		{"with the user's, by its stand-in", "GET", githubAPI, "/repos/o/r/pages", with("Authorization", "token "+mk), http.StatusForbidden},
+		{"what writes", "POST", githubAPI, "/repos/o/r/pages", octokit, http.StatusForbidden},
+		// Only the API has an answer for programs.
+		{"a page", "GET", github, "/o/r/settings", octokit, http.StatusForbidden},
+		{"a file", "GET", rawFiles, "/o/r", octokit, http.StatusForbidden},
+	} {
+		req, err := http.NewRequest(c.method, "https://"+c.host+c.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range c.hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := n.client.Transport.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != c.want {
+			t.Errorf("%s: %s %s", c.name, resp.Status, text)
+		}
+		var says struct{ Message, Status string }
+		if c.want == http.StatusNotFound && c.method != "HEAD" && (json.Unmarshal(text, &says) != nil || resp.Header.Get("Content-Type") != "application/json; charset=utf-8" ||
+			!strings.Contains(says.Message, gateway.OnlyDownloads) || !strings.Contains(says.Message, "allows the host") || says.Status != "404") {
+			t.Errorf("%s: %s %s", c.name, resp.Header, text)
+		}
+		if got := n.asked(); len(got) != 0 {
+			t.Errorf("%s: asked %q", c.name, got)
+		}
+	}
+	if trail, _ := os.ReadFile(n.trail); !strings.Contains(string(trail), `"event":"destination_blocked","face":"gateway","host":"api.github.com","port":443,"reason":"not a download without a login"`) {
+		t.Errorf("the user isn't told: %.1000s", trail)
 	}
 }
 

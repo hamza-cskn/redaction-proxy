@@ -33,7 +33,7 @@ func TestRegistrySendsOnThroughApp(t *testing.T) {
 // written down as a blocked host is.
 func TestGitHubThroughApp(t *testing.T) {
 	get, trail := sendsOnThroughApp(t, "api.github.com", "codeload.github.com", "/repos/laravel/laravel/zipball/1")
-	if resp, body := get("/user"); resp.StatusCode != http.StatusForbidden || !strings.Contains(body, gateway.OnlyDownloads) {
+	if resp, body := get("/user"); resp.StatusCode != http.StatusNotFound || !strings.Contains(body, gateway.OnlyDownloads) {
 		t.Errorf("%s, %q", resp.Status, body)
 	}
 	b, err := os.ReadFile(trail)
