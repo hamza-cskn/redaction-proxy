@@ -149,7 +149,7 @@ addresses of the public internet and no others. A file that can't be redacted
 comes in from an allowed host only if all its addresses are such ones.
 
 Two entries of the policy open a host in part. The hosts in `downloads` (in the
-default policy `fonts.googleapis.com`, `fonts.bunny.net`, `cdn.jsdelivr.net`,
+default policy `fonts.googleapis.com`, `fonts.gstatic.com`, `fonts.bunny.net`, `cdn.jsdelivr.net`,
 `api.cdnjs.com`, `cdn.sheetjs.com`, `registry.npmjs.com` and `packagist.org`) are
 reached on port 443, and the inspector lets only GET and HEAD without a body
 through. The other is GitHub. With `public_github` in the

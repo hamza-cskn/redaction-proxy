@@ -174,7 +174,7 @@ func TestDefaultPolicyFile(t *testing.T) {
 		}
 	}
 	// Fonts and libraries that a build fetches: to read from, over HTTPS.
-	for _, host := range []string{"fonts.googleapis.com", "fonts.bunny.net", "cdn.jsdelivr.net", "api.cdnjs.com", "cdn.sheetjs.com", "registry.npmjs.com", "packagist.org"} {
+	for _, host := range []string{"fonts.googleapis.com", "fonts.gstatic.com", "fonts.bunny.net", "cdn.jsdelivr.net", "api.cdnjs.com", "cdn.sheetjs.com", "registry.npmjs.com", "packagist.org"} {
 		if !p.Allowed(host, 443) || !p.ReadOnly(host) || p.Allowed(host, 80) || p.Allowed(host, 22) {
 			t.Errorf("%s: isn't open for downloads over HTTPS, or for more", host)
 		}
@@ -189,7 +189,7 @@ func TestDefaultPolicyFile(t *testing.T) {
 		t.Errorf("the user's allow doesn't open the rest of a host: %v", err)
 	}
 	for _, host := range []string{"github.com", "release-assets.githubusercontent.com", "storage.googleapis.com", "example.com", "api.anthropic.com",
-		"fonts.gstatic.com", "cdnjs.cloudflare.com", "npmjs.com", "googleapis.com"} {
+		"gstatic.com", "www.gstatic.com", "cdnjs.cloudflare.com", "npmjs.com", "googleapis.com"} {
 		if p.Allowed(host, 443) {
 			t.Errorf("%s is allowed", host)
 		}

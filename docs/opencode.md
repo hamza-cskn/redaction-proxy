@@ -50,13 +50,13 @@ It needs Docker and a [key for a model](#the-models-key), and no flags:
   value in it, over HTTPS, to an address of the public internet. Nobody
   else's redirect is followed.
 - **Hosts of fonts and libraries are open for downloads:** `fonts.googleapis.com`,
-  `fonts.bunny.net`, `cdn.jsdelivr.net`, `api.cdnjs.com`, `cdn.sheetjs.com`,
+  `fonts.gstatic.com`, `fonts.bunny.net`, `cdn.jsdelivr.net`, `api.cdnjs.com`, `cdn.sheetjs.com`,
   `registry.npmjs.com` and `packagist.org`, the `downloads` of the default policy.
   A program there may ask for something (GET and HEAD, over HTTPS) and send nothing:
   a POST, an upload or a WebSocket gets a 403 that says so, until you type `allow`
   with the host. A policy file of your own has them only if you write them there.
-  Files that these hosts name on others stay closed: Google's font files
-  (`fonts.gstatic.com`) and cdnjs' own (`cdnjs.cloudflare.com`) take an `allow`.
+  Files that these hosts name on others stay closed: cdnjs' own
+  (`cdnjs.cloudflare.com`) take an `allow`.
 - **GitHub is open for downloads that need no login**, and your account there
   is never used. `"public_github": true` in the policy says so: the default
   policy has it, one of your own only if you write it there. Open are a

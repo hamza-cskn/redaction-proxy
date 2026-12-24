@@ -1294,6 +1294,7 @@ const DefaultPolicy = `{
   ],
   "downloads": [
     "fonts.googleapis.com",
+    "fonts.gstatic.com",
     "fonts.bunny.net",
     "cdn.jsdelivr.net",
     "api.cdnjs.com",
