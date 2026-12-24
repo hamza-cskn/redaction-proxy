@@ -74,6 +74,17 @@ jobs:
         run: |
           echo "::stop-commands::$(openssl rand -hex 16)"
           exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=proxy
+      # For a project that opens without it and stops with nobody there: what
+      # would somebody have to answer, and does it open then?
+      - name: With it, and somebody who answers
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: |
+          echo "::stop-commands::$(openssl rand -hex 16)"
+          cd "$RUNNER_TEMP/out"
+          jq -e .opens "$PROJECT-baseline.json" > /dev/null && jq -e '.stuck_at and (.opens | not) and (has("error") | not)' "$PROJECT-proxy.json" > /dev/null || exit 0
+          cd "$GITHUB_WORKSPACE"
+          exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=answered
       - if: always()
         run: df -h /
       - if: always()

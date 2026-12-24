@@ -1,7 +1,7 @@
 """Opens real projects the way a user and an agent would, with and without
 redaction proxy, and measures where each one gets stuck (docs/live-projects.md).
 
-    python3 tools/live-projects/run.py SRC_DIR OUT_DIR [project ...] [--mode baseline|proxy|both]
+    python3 tools/live-projects/run.py SRC_DIR OUT_DIR [project ...] [--mode=baseline|proxy|both|answered]
 
 SRC_DIR/<project>/repo is a clone of the project (projects.py names the
 repository); it is copied, never run on this machine: every command of the
@@ -19,7 +19,9 @@ approves the requests that wait and allows the hosts the gateway blocked, and
 counts each; it never approves anything the console does not ask about. With
 UNATTENDED=1 nobody is at the console: what it would have been told is counted
 the same way, but nothing is answered, no step is tried twice, and of the hosts
-a project needs only its services are in the policy. Then it checks that no
+a project needs only its services are in the policy. answered: the same start
+as with UNATTENDED=1, but somebody answers: it is for a project that stops
+with nobody there, and tells what it takes. Then it checks that no
 generated secret is in what the sandbox sees: its files, its processes'
 environment and command lines, every step's output, and the proxy's log."""
 import base64, json, os, re, secrets, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
@@ -116,6 +118,7 @@ def fill_all(v, S):
 class Run:
     def __init__(self, name, mode, src, out):
         self.name, self.mode, self.p = name, mode, PROJECTS[name]
+        self.alone = UNATTENDED and mode != 'answered'
         self.out = out
         # A new directory each run: Docker Desktop may still know a removed one.
         self.dir = os.path.join(out, 'runs', '%s-%s-%d' % (name, mode, time.time()))
@@ -127,8 +130,8 @@ class Run:
         # Not secrets: a path and the services' host names, for the templates.
         self.S['ws'] = self.ws
         for alias in self.p.get('services', {}):
-            self.S['h_' + alias] = 'host.docker.internal' if DB_ON_HOST and mode == 'proxy' else alias + HOST_SUFFIX
-        self.tag = '%s-%s%s' % (name, mode, '-dbonhost' if DB_ON_HOST and mode == 'proxy' else '')
+            self.S['h_' + alias] = 'host.docker.internal' if DB_ON_HOST and mode != 'baseline' else alias + HOST_SUFFIX
+        self.tag = '%s-%s%s' % (name, mode, '-dbonhost' if DB_ON_HOST and mode != 'baseline' else '')
         self.log = open(os.path.join(out, self.tag + '.log'), 'w')
         self.seen = []  # everything the sandbox printed
         self.result = {'project': name, 'mode': mode, 'steps': [], 'friction': [], 'ok': False, 'opens': False, 'stuck_at': None}
@@ -230,7 +233,7 @@ class Run:
             serving = serving or s[0] == 'serve'
             if not ok:
                 self.why(entry, serving and s[0] != 'serve' and not label.startswith('test'))
-            if ok and self.mode == 'proxy':
+            if ok and self.mode != 'baseline':
                 self.events()  # blocked on the way but not stuck (a mirror Maven tries): kept for a step that fails
             if not ok and label.startswith('test'):  # a project can open and its tests fail
                 self.result['stuck_at'] = self.result['stuck_at'] or label
@@ -316,6 +319,9 @@ class Run:
                 time.sleep(2)
 
     # --- proxy -------------------------------------------------------------------
+    def answered(self):
+        self.proxy()
+
     def proxy(self):
         bin_ = os.path.join(self.out, 'redactproxy')
         r = run(bin_, 'discover', '-workspace', self.ws, '-out', os.path.join(self.dir, 'declared.json'), check=False)
@@ -344,7 +350,7 @@ class Run:
         self.result['setup'] = ['policy: %s' % ', '.join(hosts)] if hosts else []
         # Hosts the project's packages are downloaded from as archives: the
         # user writes them under "registries" (and "allow") before launch.
-        if self.p.get('registries') and not UNATTENDED:
+        if self.p.get('registries') and self.mode == 'proxy' and not self.alone:
             policy['allow'] += self.p['registries']
             policy['registries'] += self.p['registries']
             self.result['setup'].append('policy registries: %s' % ', '.join(self.p['registries']))
@@ -414,9 +420,9 @@ class Run:
 
     def answer(self, path):
         """Types it at the console, unless nobody is there; tells whether it did."""
-        if not UNATTENDED:
+        if not self.alone:
             self.post(path)
-        return not UNATTENDED
+        return not self.alone
 
     def post(self, path, method='POST'):
         req = urllib.request.Request('http://127.0.0.1:%d/__redactproxy/%s' % (self.t.port, path), data=b'' if method == 'POST' else None,
@@ -428,14 +434,14 @@ class Run:
         return self.post(path, 'GET')
 
     def unstick(self, label, out):
-        if self.mode != 'proxy':
+        if self.mode == 'baseline':
             return False
         did = False
         # A marker in an error that stands for no secret of the user's: the
         # user reads the error, "show"s the marker and says "fp" to it.
         # (Composer wraps a long marker over lines: read the output without its spaces.)
         shown = set(re.findall(r'__redacted_[a-z0-9_]*?_([0-9a-f]{32})__', re.sub(r'\s+', '', out)))
-        if UNATTENDED:  # to read the error by: stand-ins too
+        if self.alone:  # to read the error by: stand-ins too
             shown |= set(re.findall(r'h[0-9a-f]{16}\.redacted\.test|198\.19\.\d+\.\d+|[\w.+-]+@redacted\.example\.com', out))
         for mid in sorted(shown)[:40]:
             if mid in [f.get('marker') for f in self.result['friction']]:
@@ -515,7 +521,7 @@ class Run:
         if os.environ.get('KEEP'):
             print('kept: %s; remove with: %s down' % (self.dir, ' '.join(getattr(getattr(self, 't', None), 'args', []))))
             return
-        if self.mode == 'proxy' and getattr(self, 't', None):
+        if self.mode != 'baseline' and getattr(self, 't', None):
             self.t.down()
         for c in getattr(self, 'cleanup', []):
             subprocess.run(c, capture_output=True)
@@ -529,7 +535,7 @@ def main():
     names = args[2:] or sorted(PROJECTS)
     os.makedirs(out, exist_ok=True)
     trouble = 0
-    if mode in ('proxy', 'both'):
+    if mode != 'baseline':
         run('go', 'build', '-o', os.path.join(out, 'redactproxy'), './cmd/redactproxy', cwd=ROOT)
         if not os.environ.get('SKIP_PROXY_BUILD'):
             print('building', PROXY_IMAGE)
