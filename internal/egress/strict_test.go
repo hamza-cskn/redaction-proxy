@@ -278,6 +278,81 @@ func TestStrictBinaryRefused(t *testing.T) {
 	}
 }
 
+// An answer without a body holds nothing that can't be redacted: what an API says to
+// a DELETE, that a file hasn't changed, a redirect without a page, and any HEAD, whatever
+// the type of what a GET would bring. Its headers are read as ever.
+func TestStrictAnswerWithoutABody(t *testing.T) {
+	w, _ := strictWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}})
+	tok := testkit.GitHub(9602)
+	mk, err := w.store.Register(testkit.Entropy(20, 9601), marker.Password, store.Origin{Source: store.SourceResponse, Ref: "api.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.store.Queue(store.Approval{ID: marker.FindAll(mk)[0].ID, Host: "api.test", Position: PosBodyB64.String()})
+	w.store.Decide(0, true)
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header()["Content-Type"] = nil // or Go's server writes one
+		rw.Header().Set("X-Request-Id", tok)
+		switch r.URL.Path {
+		case "/moved":
+			rw.Header().Set("Location", "/new")
+			rw.WriteHeader(http.StatusFound)
+		case "/same":
+			rw.Header().Set("Content-Encoding", "br") // what a GET would have
+			rw.WriteHeader(http.StatusNotModified)
+		case "/item":
+			rw.WriteHeader(http.StatusNoContent)
+		case "/none":
+			rw.Header().Set("Content-Length", "0")
+		case "/file.zip":
+			rw.Header().Set("Content-Type", "application/zip")
+			rw.Header().Set("Content-Length", "2222")
+			io.WriteString(rw, "PK\x03\x04"+strings.Repeat("\xff", 2218))
+		case "/broken":
+			c, _, _ := rw.(http.Hijacker).Hijack()
+			io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n")
+			c.Close()
+		}
+	})
+	for _, c := range []struct {
+		method, path, body string
+		status             int
+		length             int64
+	}{
+		{"DELETE", "/item", "", 204, 0},
+		{"POST", "/item", `{"data":"` + base64.StdEncoding.EncodeToString([]byte("pw: "+mk)) + `"}`, 204, 0}, // the answer is swept for the value
+		{"GET", "/same", "", 304, 0},
+		{"GET", "/moved", "", 302, 0},
+		{"PUT", "/none", "x", 200, 0},
+		{"HEAD", "/file.zip", "", 200, 2222},
+	} {
+		req, err := http.NewRequest(c.method, endpoint("https", "api.test", up, c.path), strings.NewReader(c.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := w.client.Transport.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", c.method, c.path, err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != c.status || max(0, resp.ContentLength) != c.length || len(b) != 0 || c.status == 302 && resp.Header.Get("Location") != "/new" {
+			t.Errorf("%s %s: %s, length %d, %q", c.method, c.path, resp.Status, resp.ContentLength, b)
+		}
+		if got := resp.Header.Get("X-Request-Id"); !strings.HasPrefix(got, "__redacted_token_") {
+			t.Errorf("%s %s: a secret in a header came as %q", c.method, c.path, got)
+		}
+	}
+	// One that breaks off before its first byte isn't one without a body.
+	if resp, body, err := w.get(endpoint("https", "api.test", up, "/broken"), nil); err == nil && resp.StatusCode == 200 {
+		t.Errorf("a broken answer came as a whole one: %s %q", resp.Status, body)
+	}
+	if resp, _, err := w.get(endpoint("https", "api.test", up, "/file.zip"), nil); err != nil || resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("a file: %v, %v", resp, err)
+	}
+}
+
 // A client that accepts protobuf (kubectl) is asked for JSON instead: a
 // protobuf response couldn't be redacted.
 func TestStrictAcceptsJSONOnly(t *testing.T) {

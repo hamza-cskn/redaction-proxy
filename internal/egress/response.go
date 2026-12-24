@@ -21,21 +21,24 @@ import (
 func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	e := h.e
 	o := store.Origin{Source: store.SourceResponse, Ref: h.d.Host, Chosen: h.kubeAPI() && kubeLog(resp.Request)}
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
-		h.refuse(w, http.StatusBadGateway, "response encoding can't be scanned")
-		return
-	}
-	if !h.relayHeader(w, resp.Header, "", o) {
-		return
-	}
 	br := bufio.NewReaderSize(resp.Body, 4096)
 	ct := resp.Header.Get("Content-Type")
 	lines := h.kubeAPI() && kubeStream(ct, resp.Request) && len(h.resolved) == 0
 	follow := h.kubeAPI() && kubeLogFollow(ct, resp.Request) && len(h.resolved) == 0
 	var head []byte
+	empty := false
 	if !lines && !follow && !eventsType(ct) {
 		// A stream that never ends may never fill the peek.
-		head, _ = br.Peek(512)
+		var end error
+		head, end = br.Peek(512)
+		empty = len(head) == 0 && end == io.EOF // no other end: a body that broke off
+	}
+	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") && !empty {
+		h.refuse(w, http.StatusBadGateway, "response encoding can't be scanned")
+		return
+	}
+	if !h.relayHeader(w, resp.Header, "", o) {
+		return
 	}
 	var err error
 	switch {
@@ -49,6 +52,13 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		w.Header().Del("Content-Length")
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayLines(w, br, o, ct)
+	case empty:
+		// Nothing in it could be a secret, whatever its type says: 204, 304, a
+		// redirect without a page, the answer to a HEAD.
+		if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified {
+			setLength(w, resp)
+		}
+		w.WriteHeader(resp.StatusCode)
 	case h.clone(resp, ct):
 		setLength(w, resp)
 		w.WriteHeader(resp.StatusCode)
