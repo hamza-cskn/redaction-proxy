@@ -23,6 +23,9 @@ func TestNobodysSecret(t *testing.T) {
 		{"basic_auth.py", "re.compile(r'://[^{}\\s]+:([^{}\\s]+)@'.format(chars))\n"},
 		// Where GNU make's children ask for a place (ninja-build/ninja).
 		{"jobserver_test.cc", "  Jobserver::ParseMakeFlagsValue(\"--jobserver-auth=semaphore_name\", &config, &error);\n"},
+		// The name of a browser in a call (miroslavpejic85/mirotalk).
+		{"test-iceCandidateAddress.js", "display('candidate:1 1 udp 2122260223 0f1e2d3c-aaaa-bbbb.local 50000 typ host')\n"},
+		{"a.sdp", "a=candidate:1 1 udp 2122260223 0f1e2d3c-1234-4abc-8def-0123456789ab.local 50000 typ host\n"},
 	} {
 		if got := shownFile(t, c.name, c.text); got != c.text {
 			t.Errorf("%s: %q is shown as %q", c.name, c.text, got)
@@ -39,6 +42,8 @@ func TestNobodysSecret(t *testing.T) {
 		{"a.go", "\ttoken := \"[a-z]{4}" + some + "\"\n", some},
 		{"a.py", "url = 'https://app:[" + some + "]+@db.example.com/x'\n", some},
 		{"a.sh", "run --server-auth=" + some + " --jobserver-auth=3,4\n", some},
+		{"a.js", "connect('jane-0f1e2d3c.local')\n", "jane"},
+		{"a.js", "connect('0f1e2d3c-aaaa-bbbb.internal')\n", "0f1e2d3c"},
 	} {
 		if got := shownFile(t, c.name, c.text); strings.Contains(got, c.secret) {
 			t.Errorf("%s: %q is shown as %q", c.name, c.text, got)

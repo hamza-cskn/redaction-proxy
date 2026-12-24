@@ -410,6 +410,10 @@ func allotted(a netip.Addr) bool {
 	return n == 0 || n == 0x64 || n == 0x100 || n >= 0x2000 && n < 0x4000 || n == 0x5f00 || n >= 0xfc00
 }
 
+// candidateRE is the name that a browser gives itself for a call (WebRTC), a new one for each
+// page, so as not to tell its machine's address.
+var candidateRE = re(`(?i)^[0-9a-f]{8}(?:-[0-9a-f]{4}){2,3}(?:-[0-9a-f]{12})?\.local$`)
+
 func hostOK(text string, s, e int) bool {
 	if s > 0 && text[s-1] == '.' {
 		return false // a dotfile such as .env.local
@@ -420,6 +424,9 @@ func hostOK(text string, s, e int) bool {
 	switch strings.ToLower(text[s:e]) {
 	case "cluster.local", "svc.cluster.local", "pod.cluster.local":
 		return false // the domain every cluster has, no machine in it
+	}
+	if candidateRE.MatchString(text[s:e]) {
+		return false
 	}
 	if s > 1 && text[s-1] == '/' && isAlnum(text[s-2]) && strings.HasPrefix(text[s:e], "vnd.") {
 		return false // a type of file: application/vnd.dtg.local
