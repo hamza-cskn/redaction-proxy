@@ -148,3 +148,29 @@ func TestValueLikeItsName(t *testing.T) {
 		}
 	}
 }
+
+// A name that says what is done to a key has a choice for a value, one of the words that
+// the program knows. As a marker it was none of them.
+func TestChoiceUnderWhatIsDone(t *testing.T) {
+	for _, line := range []string{
+		"\tcreateCredential: 'require_approval',\n\tdeleteCredential: 'require_approval',\n", // n8n-io/n8n, packages/@n8n/api-types/src/schemas/instance-ai.schema.ts
+		"rotate_api_key: \"always_ask\"\n", "  \"revokeToken\": \"needs-review\",\n", "DELETE_TOKEN = \"never_allow\"\n",
+	} {
+		if got := redactAll(t, ProfileDefault, line)[0]; got != line {
+			t.Errorf("%q became %q", line, got)
+		}
+	}
+	// A password is set and changed under such names too, and a key is no choice.
+	secret, words := testkit.Entropy(24, 82), "granite"+"_"+"wombats"
+	for _, line := range []string{
+		"createCredential: '" + secret + "',\n", "use_api_key: \"" + secret + "\"\n", "getToken: '" + words + "_4817',\n",
+		"resetPassword: '" + words + "',\n", "credential: '" + words + "',\n", "apiCredential: '" + words + "',\n", "getaway_token: '" + words + "',\n",
+	} {
+		if got := redactAll(t, ProfileDefault, line)[0]; got == line {
+			t.Errorf("%q is shown", line)
+		}
+	}
+	if got := redactEnv(t, "USE_API_KEY="+words); strings.Contains(got, words) {
+		t.Errorf("words under a key's name are shown in a secret file: %q", got)
+	}
+}

@@ -676,6 +676,9 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 	if t != marker.Password && sameWords(key, value) {
 		return false // what it is called where it is asked for: BASIC_AUTH = "basic-auth"
 	}
+	if t != marker.Password && doneToRE.MatchString(key) && oneOfRE.MatchString(value) && plainWords(value, "_-", 0, 0) {
+		return false // whether that may be done: deleteCredential: 'require_approval'
+	}
 	if t == marker.PrivateKey || t == marker.PublicKey {
 		if vt, ok := keyType(value); ok && vt == t && nameRE.MatchString(value) || keyFileRE.MatchString(value) {
 			return false // what the key is called where it is kept: PRIVATE_KEY = 'oauth_private_key', 'ca.pem'
@@ -698,6 +701,15 @@ var keyFileRE = re(`(?i)^[A-Za-z0-9_.\-]+\.(?:pem|key|crt|cer|der|p12|pfx|pub|as
 
 // fetchModes say whose cookies a browser's fetch sends, under "credentials".
 var fetchModes = words("omit same-origin include")
+
+var (
+	// doneToRE is the start of a name that says what is done to a key or a token:
+	// createCredential, rotate_api_key, DELETE_TOKEN.
+	doneToRE = re(`^(?:(?:create|add|read|view|list|get|edit|update|rotate|revoke|delete|remove|share|manage|use|allow|require|enable|disable)(?:[_\-]|[A-Z])|` +
+		`(?:CREATE|ADD|READ|VIEW|LIST|GET|EDIT|UPDATE|ROTATE|REVOKE|DELETE|REMOVE|SHARE|MANAGE|USE|ALLOW|REQUIRE|ENABLE|DISABLE)_)`)
+	// oneOfRE is one of the values that a program knows: two words or more.
+	oneOfRE = re(`^[a-z]+(?:[_\-][a-z]+)+$`)
+)
 
 // credentialWords are the words of a key that say what its value is, not
 // whose it is.
