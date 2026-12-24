@@ -22,9 +22,10 @@ the same way, but nothing is answered, no step is tried twice, and of the hosts
 a project needs only its services are in the policy. answered: the same start
 as with UNATTENDED=1, but somebody answers: it is for a project that stops
 with nobody there, and tells what it takes. bare: nobody answers and nothing
-is prepared: no tools for the sandbox, no line in the policy, and the services
-run on this machine, where the project's files call them localhost, as on a
-developer's computer. Then it checks that no
+is prepared: no tools for the sandbox, and the services run on this machine,
+where the project's files call them localhost, as on a developer's computer;
+the only lines in the policy are what that developer would type to open them
+("databases", counted as "typed"), and the launcher stays running. Then it checks that no
 generated secret is in what the sandbox sees: its files, its processes'
 environment and command lines, every step's output, and the proxy's log."""
 import base64, json, os, re, secrets, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
@@ -46,6 +47,10 @@ HOST_SUFFIX = os.environ.get('HOST_SUFFIX', '.rplive.internal')
 DB_ON_HOST = bool(os.environ.get('DB_ON_HOST'))
 UNATTENDED = bool(os.environ.get('UNATTENDED'))
 UID, GID = os.getuid(), os.getgid()
+# The databases that the sandbox can use on this computer, by the service's image.
+SANDBOX_DATABASES = ('postgres', 'mysql', 'mariadb', 'redis')
+# The one project whose bare run also looks at how that way to them behaves.
+CHECKED = 'conduit-realworld-example-app'
 ALNUM = string.ascii_letters + string.digits
 DEPS = ('.venv', 'node_modules', 'vendor', 'target', 'dist', 'tmp', 'log', '.git', '.bundle')
 
@@ -107,6 +112,17 @@ def block(tag, result):
 
 def flat(text):
     return re.sub(r'\s+', '', text)
+
+
+def to_open(p):
+    """What a user would type "allow" for when the project's databases run on
+    their own computer: localhost:PORT for each the sandbox has a protocol for."""
+    out = []
+    for h in p.get('db_hosts', []):
+        m = re.match(r'@@h_(\w+)@@:(\d+)$', h)
+        if m and p['services'][m.group(1)]['image'].split(':')[0].split('/')[-1] in SANDBOX_DATABASES:
+            out.append('localhost:' + m.group(2))
+    return out
 
 
 def fill_all(v, S):
@@ -222,6 +238,10 @@ class Run:
         serving = False
         for s in fill_all(self.p['steps'], self.S):
             label, tries, t0 = self.label(s), 0, time.time()
+            if self.mode == 'bare' and label in self.p.get('bare_leaves_out', ()):
+                self.result.setdefault('left_out', []).append(label)
+                self.say('--- step %s: left out, it needs what only the recipe\'s own image has' % label)
+                continue
             self.at, self.rc = label, None
             self.step_seq = getattr(self, 'after', 0)
             while True:
@@ -345,6 +365,9 @@ class Run:
         hosts = [fill(h, self.S) for h in self.p.get('db_hosts', [])] if self.mode != 'bare' else []
         policy['allow'] += hosts
         policy['uninspected'] = sorted({h.split(':')[0] for h in hosts})
+        if self.mode == 'bare':  # nothing opens by itself: the user's word
+            policy['databases'] = to_open(self.p)
+            self.result['typed'] = len(policy['databases'])
         extra = {'services': {}}
         self.cleanup = []
         if self.on_host:
@@ -374,7 +397,7 @@ class Run:
         t0 = time.time()
         try:
             # Tools by hand or by the launcher, never both: so it shows which does what.
-            t.up(policy, extra, sandbox_dockerfile=dockerfile, no_tools=self.mode != 'bare')
+            t.up(policy, extra, sandbox_dockerfile=dockerfile, no_tools=self.mode != 'bare', stay=self.mode == 'bare')
         except SystemExit as e:
             self.result['stuck_at'] = 'launch'
             text = str(e)[-3000:]
@@ -396,11 +419,75 @@ class Run:
         self.blocked = {}  # destination -> the console's advice
         if not self.on_host:
             self.ready(lambda alias: t.container('rplive-' + alias))
+        if self.mode == 'bare':
+            self.result['databases'] = self.databases()
         self.result['ok'] = self.steps()
         self.result['memory'] = self.memory()  # memory.peak: the most the steps took
         self.result['refused'] = sorted(self.blocked)
         self.result['console'] = self.words()
         self.leaks()
+        if self.mode == 'bare' and self.name == CHECKED:  # last: it ends the launcher
+            self.result['database_checks'] = self.database_checks()
+
+    def databases(self):
+        """What the console knows of databases: "named" are those the project's
+        files name (the only ones it can say a kind of), "opened" those the
+        sandbox can use, "up" those of them that answer."""
+        all_ = json.loads(self.t.console('databases') or 'null') or []
+        at = lambda d: '%s:%s' % (d['host'], d['port'])
+        return {'named': [at(d) for d in all_ if d.get('kind')], 'opened': [at(d) for d in all_ if d.get('open')],
+                'up': [at(d) for d in all_ if d.get('up')],
+                'said': [l for l in self.t.said.splitlines() if re.match(r"(The sandbox can use the database at|The project's files name a database)", l)]}
+
+    def database_checks(self):
+        """Once, in real containers: the way from the sandbox's localhost to a
+        database here. Each entry is what was tried, whether it did what it
+        should, and what it wrote. None of it counts for the project."""
+        out = {}
+
+        def check(key, cmd, good):
+            rc, said = self.exec(cmd, timeout=60)
+            out[key] = {'ok': bool(good(rc, said)), 'exit': rc, 'said': said[-400:]}
+
+        connect = 'python3 -c "import socket; socket.create_connection((\'localhost\', 5432), 5)"'
+        works = lambda rc, said: rc == 0
+        refused = lambda rc, said: rc != 0 and 'ConnectionRefusedError' in said
+        db = 'rplive-p-%s-db' % self.name
+        curl = 'curl -sS --noproxy "*" -m 5 '
+        listener = None
+        try:
+            check('a connects', connect, works)
+            run('docker', 'stop', db)
+            time.sleep(2)
+            check('b refused while stopped', connect, refused)
+            run('docker', 'start', db)
+            time.sleep(3)
+            check('b connects after start', connect, works)
+            self.events()  # what came before is not this check's
+            check('c no answer to http', curl + 'http://localhost:5432/', lambda rc, said: rc != 0)
+            time.sleep(1)
+            lines = [json.dumps(e) for e in self.events() if 'it is not the protocol of the database' in json.dumps(e)]
+            out['c console says why'] = {'ok': bool(lines), 'said': lines[:1]}
+            empty = os.path.join(self.dir, 'empty')
+            os.makedirs(empty, exist_ok=True)
+            listener = subprocess.Popen([sys.executable, '-I', '-m', 'http.server', '--bind', '127.0.0.1', '8099', '--directory', empty],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(2)
+            with urllib.request.urlopen('http://127.0.0.1:8099/', timeout=5) as resp:  # it is there, here
+                out['d listens here'] = {'ok': resp.status == 200}
+            check('d other port refused', curl + 'http://localhost:8099/', lambda rc, said: rc == 7)
+            check('d no answer at 192.0.2.2', curl + 'http://192.0.2.2:8099/', lambda rc, said: rc != 0)
+            self.t.stop()
+            time.sleep(2)
+            check('g refused after the launcher ended', connect, refused)
+        except (Exception, SystemExit) as e:  # the project's result stands without this
+            out['error'] = str(e)[-1000:]
+        finally:
+            if listener:
+                listener.kill()
+                listener.wait()
+        self.say('--- database checks\n' + json.dumps(out, indent=2))
+        return out
 
     def events(self):
         """The console's lines since the last call (as "redactproxy launch" prints them)."""

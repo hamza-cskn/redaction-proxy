@@ -199,7 +199,7 @@
   "steps": [
    [
     "install",
-    "python3.12 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt"
+    "python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt"
    ],
    [
     "migrate",
@@ -3586,10 +3586,11 @@
   "tools": [
    "RUN curl -fsSLo /tmp/gtest.tar.gz https://github.com/google/googletest/releases/download/v1.16.0/googletest-1.16.0.tar.gz && echo \"78c676fc63881529bf97bf9d45948d905a66833fbfa5318ea2cd7478cb98f399  /tmp/gtest.tar.gz\" | sha256sum -c && mkdir -p /opt/googletest && tar xzf /tmp/gtest.tar.gz -C /opt/googletest --strip-components=1 && chmod -R a+rX /opt/googletest && rm /tmp/gtest.tar.gz"
   ],
+  "bare_leaves_out": ["test"],
   "steps": [
    [
     "build",
-    "./configure.py --bootstrap --gtest-source-dir=/opt/googletest"
+    "./configure.py --bootstrap $([ -d /opt/googletest ] && echo --gtest-source-dir=/opt/googletest)"
    ],
    [
     "version",

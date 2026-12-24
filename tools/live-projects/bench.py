@@ -114,7 +114,7 @@ def table(names, repos, results):
     head = ['**%d of %d open behind redaction proxy with nobody at the console.** %d open only without it; %d of these open once somebody answers the console. '
             '%d don\'t open without it either, which says nothing about it. %d gave no result.' % (
                 len(kinds['open']), len(kinds['open']) + len(kinds['stuck']), len(kinds['stuck']), sum(opens(results[n][2]) is True for n in kinds['stuck']), len(kinds['own']), len(kinds['none'])),
-            '', '**%d of %d open with nothing prepared by hand:** no tools, no database in the policy, the database on the computer itself.' % (
+            '', '**%d of %d open with nothing prepared by hand:** no tools, the database on the computer itself, and in the policy only what its user types for it ("allow localhost:PORT").' % (
                 sum(opens(r[3]) is True and opens(r[0]) is True for r in results.values() if len(r) > 3), sum(opens(r[0]) is True and bool(r[3]) for r in results.values() if len(r) > 3)),
             '', 'Of those that open, %d had nothing set up by hand before the start either. The tests of %d pass without it, and of %d of these with it too.' % (
                 sum(not results[n][1].get('setup') for n in kinds['open']), len(fair), sum(tests(results[n][1]) == 'pass' for n in fair)), '',

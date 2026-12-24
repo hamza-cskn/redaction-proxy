@@ -124,6 +124,14 @@ class Bench(unittest.TestCase):
         self.assertEqual(json.loads('\n'.join(lines[1:-1]))['tail'], lines[-1])
         self.assertEqual(run.last_lines('a\n' * 9 + 'why\n' + 'x' * 999, 2, 5), 'why\nxxxxx')
 
+    def test_the_databases_a_user_opens(self):
+        self.assertEqual(run.to_open(REPOS['fastapi-boilerplate']), ['localhost:3306', 'localhost:6379'])
+        self.assertEqual(run.to_open(REPOS['go-backend-clean-architecture']), [])  # MongoDB: no protocol for it
+        r = self.runner(mode='bare', p={'bare_leaves_out': ['test'], 'steps': [['build', 'a'], ['test', 'b']]},
+                        exec=lambda cmd, timeout=0: (int(cmd == 'b'), ''), events=lambda: [])
+        self.assertTrue(r.steps())
+        self.assertEqual((r.result['left_out'], [s['step'] for s in r.result['steps']]), (['test'], ['build']))
+
     def test_a_step_that_ends_with_0(self):
         said = {'curl -o /tmp/a x': (0, '500'), 'cat /tmp/a': (0, '{"error": "no database"}')}
         r = self.runner(exec=lambda cmd, timeout=0: said[cmd])

@@ -70,8 +70,10 @@ class Live:
         return d
 
     # --- launch ------------------------------------------------------------
-    def up(self, policy, extra, mounts=(), env_file=None, upstream_ca=None, declared=None, ssh_keys=(), ssh_known_hosts=None, sandbox_dockerfile=None, no_tools=False):
-        """Starts proxy, sandbox and the fakes (extra: a Compose document)."""
+    def up(self, policy, extra, mounts=(), env_file=None, upstream_ca=None, declared=None, ssh_keys=(), ssh_known_hosts=None, sandbox_dockerfile=None, no_tools=False, stay=False):
+        """Starts proxy, sandbox and the fakes (extra: a Compose document). With
+        stay the launcher goes on running until down, as "redactproxy launch"
+        does: the sandbox reaches this computer's databases only so long."""
         write(self.path('policy.json'), json.dumps(policy))
         write(self.path('extra.json'), json.dumps(extra))
         self.launcher = self.path('launch')
@@ -92,14 +94,44 @@ class Live:
         self.env = dict(os.environ, REDACTPROXY_STORE_KEY=self.store_key)
         print('launching')
         self.started = True
-        r = subprocess.run(self.args, env=self.env, capture_output=True, text=True)
-        self.said = r.stdout + r.stderr
-        if r.returncode:
-            sys.exit('launch failed:\n%s%s' % (r.stdout, r.stderr))
+        if stay:
+            self.stay()
+        else:
+            r = subprocess.run(self.args, env=self.env, capture_output=True, text=True)
+            self.said = r.stdout + r.stderr
+            if r.returncode:
+                sys.exit('launch failed:\n%s%s' % (r.stdout, r.stderr))
         info = json.load(open(self.path('run.json')))
         self.project, self.token = info['project'], info['console_token']
 
+    def stay(self):
+        """Launches with -stay and returns when all is up."""
+        out, log = self.path('run.json'), self.path('launch.log')
+        if os.path.exists(out):
+            os.remove(out)
+        with open(log, 'w') as f:
+            self.proc = subprocess.Popen(self.args + ['-stay'], env=self.env, stdout=f, stderr=subprocess.STDOUT)
+        while not os.path.exists(out):  # it is there, whole, when all is up
+            if self.proc.poll() is not None and not os.path.exists(out):
+                with open(log, errors='replace') as f:
+                    sys.exit('launch failed:\n' + f.read())
+            time.sleep(0.2)
+        with open(log, errors='replace') as f:
+            self.said = f.read()
+
+    def stop(self):
+        """Ends a launcher that stays (SIGTERM); the containers stay."""
+        if getattr(self, 'proc', None):
+            self.proc.terminate()
+            try:
+                self.proc.wait(30)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+            self.proc = None
+
     def down(self):
+        self.stop()
         if getattr(self, 'started', False):
             subprocess.run(self.args + ['down'], env=self.env, capture_output=True)
             if self.project:  # the launcher's Reset removes the project; make sure of it
