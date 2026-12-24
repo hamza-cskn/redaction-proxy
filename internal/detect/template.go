@@ -25,7 +25,10 @@ var (
 	// behind "||", "|" or ":-".
 	exprRE = re(`^` + exprPath + `(?:\(` + exprArg + `\))?$`)
 	// fieldRE matches a field to format: {}, {0}, {port:d}, {password!r}.
-	fieldRE  = re(`^(?:[0-9]*|` + exprPath + `)(?:![rsa])?(?::[^\s"'{}]{0,8})?$`)
+	fieldRE = re(`^(?:[0-9]*|` + exprPath + `)(?:![rsa])?(?::[^\s"'{}]{0,8})?$`)
+	// orSaidRE matches a variable with what a shell and compose say when nothing sets it:
+	// ${POSTGRES_PASSWORD:?Variable not set}.
+	orSaidRE = re("^([A-Za-z_][A-Za-z0-9_]*):?\\?[^\"'`]*$")
 	printfRE = re(`^%(?:\[[0-9]\])?[sdvq]$`)
 	// templateOpenRE matches what opens a template: in full, or the "$" of
 	// a bare $NAME.
@@ -77,6 +80,9 @@ func variable(pw, around string) bool {
 			continue
 		}
 		in = strings.TrimSuffix(strings.Trim(in, " \t"), ":-") // ${GH_TOKEN:-}: the default is empty
+		if m := orSaidRE.FindStringSubmatch(in); m != nil && f.open == "${" {
+			in = m[1]
+		}
 		if named := namesValue(in); named && f.alone || !named && !(f.open == "{" && fieldRE.MatchString(in)) {
 			return named
 		}

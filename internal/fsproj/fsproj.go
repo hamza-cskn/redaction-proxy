@@ -856,7 +856,7 @@ func (p *Projector) projectFile(real string, fi fs.FileInfo, info fileInfo) (err
 			if old := p.byReal[real]; old != nil {
 				was = string(old.r0)
 			}
-			p.hostsBySandbox(was, text) // kept with what brought finds
+			p.hostsBySandbox(real, was, text) // kept with what brought finds
 			if err := p.brought(real, text, enc); err != nil {
 				return err
 			}
@@ -1220,7 +1220,7 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 				return err
 			}
 		}
-		if p.hostsBySandbox(string(e.r0), m.real) || len(m.vals) > 0 {
+		if p.hostsBySandbox(e.real, string(e.r0), m.real) || len(m.vals) > 0 {
 			if err := p.cfg.Store.Flush(); err != nil {
 				return err
 			}
@@ -1537,7 +1537,7 @@ func (p *Projector) setAside(e *entry, p1 []byte, why string) error {
 // user. An address that they take from there is the sandbox's word still.
 func (p *Projector) keepAside(f, was string, b []byte) error {
 	text, _, _ := readText(b)
-	p.hostsBySandbox(was, text)
+	p.hostsBySandbox(f, was, text)
 	_, err := p.keep("conflicts", path.Join(p.cfg.Name, f), b)
 	return err
 }

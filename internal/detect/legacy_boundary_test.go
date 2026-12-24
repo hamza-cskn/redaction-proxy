@@ -269,8 +269,9 @@ func TestLegacyURIStabilityMatrix(t *testing.T) {
 }
 
 func TestLegacyPortNotationIsNeverAPasswordExemption(t *testing.T) {
-	// Not "${PORT}": a whole ${NAME} holds no value (TestBehaviorURLPasswordTemplates).
-	passwords := []string{"8080", "$PORT", "${PORT:?required}", "{{ .Values.port }}", "{{ .Values.port | default 80 }}",
+	// Not "${PORT}", nor "${PORT:?required}" with what the shell says when it isn't set: they
+	// hold no value (TestBehaviorURLPasswordTemplates, TestReferenceStays). A default does.
+	passwords := []string{"8080", "$PORT", "${PORT:-required}", "{{ .Values.port }}", "{{ .Values.port | default 80 }}",
 		"$(PORT)", "#{port}", `\(port)`, "%(port)d", "{port:d}", "{}"}
 	fresh := engines(t)
 	for _, scheme := range []string{"http", "mongodb", "custom+db.v2"} {

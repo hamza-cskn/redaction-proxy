@@ -60,6 +60,9 @@ type binding struct {
 	// enough for a login to a database (store.Login), the user's decision, and
 	// for nothing else.
 	login bool
+	// names are the settings by which the file has the password, where it doesn't stand
+	// there itself, with blanks between them (references.go).
+	names string
 }
 
 // inferBindings finds credentials with their destinations in a real file.
@@ -350,9 +353,27 @@ func kubeField(block, key string) string {
 // sandbox of an earlier version nobody knows which these are. Then one counts
 // only where it did for that version too, in one string with the password.
 func (p *Projector) newBindings(real, text string) []binding {
-	if len(inferBindings(real, text)) == 0 {
+	if len(p.bindingsOf(real, text)) == 0 {
 		return nil
 	}
+	text = p.withMarkers(text)
+	told := map[string]bool{} // no host counts that stringHosts wouldn't say a sandbox wrote
+	for _, h := range stringHosts(text) {
+		told[h] = true
+	}
+	return slices.DeleteFunc(p.bindingsOf(real, text), func(x binding) bool {
+		switch {
+		case p.cfg.Store.Settled(x.value):
+			return true
+		case x.login:
+			return !p.cfg.Store.UsersHost(x.host) || slices.ContainsFunc(strings.Fields(x.names), func(n string) bool { return !p.cfg.Store.UsersHost(kept(n)) })
+		}
+		return !told[x.host] || p.cfg.Store.NamedBySandbox(x.host)
+	})
+}
+
+// withMarkers is text with each value replaced of which the sandbox may hold the marker.
+func (p *Projector) withMarkers(text string) string {
 	var b strings.Builder
 	last := 0
 	for _, h := range p.cfg.Engine.KnownHits(text) {
@@ -363,30 +384,17 @@ func (p *Projector) newBindings(real, text string) []binding {
 		b.WriteString(marker.Format(h.Type, h.ID))
 		last = h.End
 	}
-	b.WriteString(text[last:])
-	text = b.String()
-	told := map[string]bool{} // no host counts that stringHosts wouldn't say a sandbox wrote
-	for _, h := range stringHosts(text) {
-		told[h] = true
-	}
-	return slices.DeleteFunc(inferBindings(real, text), func(x binding) bool {
-		switch {
-		case p.cfg.Store.Settled(x.value):
-			return true
-		case x.login:
-			return !p.cfg.Store.UsersHost(x.host)
-		}
-		return !told[x.host] || p.cfg.Store.NamedBySandbox(x.host)
-	})
+	return b.String() + text[last:]
 }
 
-// hostsBySandbox tells the store which hosts stand in the text of a file, is, beside a
-// password or where one may come, and did not in the one before, was. The sandbox wrote
+// hostsBySandbox tells the store which hosts stand in the text of the file real, is, beside
+// a password or where one may come, and did not in the one before, was. The sandbox wrote
 // it, or git did for it. All between the first change and the last count: one that only
-// moved can stand beside another password now. It reports whether one is new, for the
-// store's file to have it before the workspace does.
-func (p *Projector) hostsBySandbox(was, is string) bool {
-	var hosts []string
+// moved can stand beside another password now. So it is with what refers to a password
+// (references.go). It reports whether one is new, for the store's file to have it before
+// the workspace does.
+func (p *Projector) hostsBySandbox(real, was, is string) bool {
+	hosts := p.referencesBySandbox(real, was, is)
 	for _, h := range between(detect.LoginHosts(was), detect.LoginHosts(is)) {
 		_, h, _ = strings.Cut(h, "=")
 		hosts = append(hosts, h)

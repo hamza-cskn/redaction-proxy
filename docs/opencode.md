@@ -652,20 +652,27 @@ The server goes in `allow` with its port, and in `uninspected`:
     password of the same name (`POSTGRES_URL=jdbc:postgresql://db:5432/app`
     and `POSTGRES_PASS`, `spring.datasource.url` and
     `spring.datasource.password`).
+  - *A password that the file refers to by name* counts as if it stood there:
+    `POSTGRES_PASSWORD=…` and
+    `DATABASE_URL=postgresql://app:${POSTGRES_PASSWORD}@db/app` in one file,
+    with `$NAME` too and with `%(name)s` as Python's settings have it. A
+    compose file has its settings in the `.env` beside it.
   - *What still asks:* anything that can mean something else. Two hosts for
     one name, or a name twice with another value; a host that is a variable,
     a template, a list or a call; a password whose host stands in the object
     around it, or in another file (PgBouncer's `userlist.txt` and
-    `pgbouncer.ini`); names of another service (`SMTP_`, `MAIL_`, `LDAP_`,
-    `FTP_`).
+    `pgbouncer.ini`); a reference to a setting that has two values, or that
+    another file or only your shell sets; names of another service (`SMTP_`,
+    `MAIL_`, `LDAP_`, `FTP_`).
   - *An address that the sandbox wrote doesn't count,* wherever it wrote it
     and however much later you put a password beside it: the proxy keeps
-    those addresses. Neither does one that git brought for the sandbox. That
-    is so for a password in one string with its host too, and for a token in
-    an `.npmrc`, a `.netrc`, docker's config or a kubeconfig in the project:
-    where the agent wrote `postgres://app:changeme@db/app` and you put the
-    password in, the first login asks. Only a plain web address isn't kept
-    (`https://host/`, with no `user@`): lockfiles have thousands of them.
+    those addresses. Neither does a reference once the sandbox wrote a line
+    with it, or the line that sets it, and neither does what git brought for
+    the sandbox. That is so for a password in one string with its host too, and
+    for a token in an `.npmrc`, a `.netrc`, docker's config or a kubeconfig in
+    the project: where the agent wrote `postgres://app:changeme@db/app` and you
+    put the password in, the first login asks. Only a plain web address isn't
+    kept (`https://host/`, with no `user@`): lockfiles have thousands of them.
   - *A project that you have used with a version before this one* goes on
     asking: its passwords have been in the sandbox, and nobody knows which
     addresses the sandbox wrote. In one string a new password still goes to

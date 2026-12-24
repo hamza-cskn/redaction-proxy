@@ -10,7 +10,8 @@ const Login = "login"
 // Beside a password only an address counts that the user wrote. A sandbox can write one
 // too, where the user puts the password later. So the store keeps every address that a
 // sandbox wrote at such a place, for good, and from the first sandbox on. What those of an
-// earlier version of this program wrote nobody knows.
+// earlier version of this program wrote nobody knows. A reference to a password that one
+// wrote is kept among them, in a form that no host has (fsproj's references.go).
 
 // maxHosts is how many of them are kept. A sandbox that writes more has no address counted
 // from then on: tooMany stands for all of them.

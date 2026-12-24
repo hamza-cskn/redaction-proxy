@@ -111,7 +111,7 @@ func connSecrets(v string, off int) (fs []Finding, ok bool) {
 		default:
 			other = other || settingSecret(p.name, val)
 		}
-		if t != "" && val != "" {
+		if t != "" && val != "" && !variable(val, v) {
 			fs = append(fs, Finding{Start: off + p.s, End: off + p.e, Type: t, Rule: "secret-heavy-conn", prio: 65})
 		}
 	}
