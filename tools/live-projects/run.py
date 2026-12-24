@@ -28,7 +28,7 @@ the only lines in the policy are what that developer would type to open them
 ("databases", counted as "typed"), and the launcher stays running. Then it checks that no
 generated secret is in what the sandbox sees: its files, its processes'
 environment and command lines, every step's output, and the proxy's log."""
-import base64, json, os, re, secrets, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
+import base64, json, os, re, secrets, shlex, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'live'))
@@ -123,6 +123,45 @@ def to_open(p):
         if m and p['services'][m.group(1)]['image'].split(':')[0].split('/')[-1] in SANDBOX_DATABASES:
             out.append('localhost:' + m.group(2))
     return out
+
+
+# In the sandbox, for a database that is gone: connect, say that nothing more
+# comes, and read to the end. A connect that is refused brings nothing either.
+NOTHING_COMES = """import socket, sys
+try:
+    s = socket.create_connection(('localhost', 5432), 5)
+except ConnectionRefusedError:
+    print('refused at connect: 0 bytes')
+    sys.exit()
+s.settimeout(10)
+n = 0
+try:
+    s.shutdown(socket.SHUT_WR)
+    while True:
+        b = s.recv(4096)
+        if not b:
+            break
+        n += len(b)
+except ConnectionError as e:
+    print(type(e).__name__)
+print(n, 'bytes')
+sys.exit(n > 0)
+"""
+# And within 5 s a new connect is refused.
+REFUSED = """import socket, sys, time
+end = time.time() + 5
+while True:
+    try:
+        socket.create_connection(('localhost', 5432), 1).close()
+        said = 'connected'
+    except OSError as e:
+        said = type(e).__name__
+    if said == 'ConnectionRefusedError' or time.time() > end:
+        break
+    time.sleep(0.2)
+print(said)
+sys.exit(said != 'ConnectionRefusedError')
+"""
 
 
 def fill_all(v, S):
@@ -451,7 +490,11 @@ class Run:
 
         connect = 'python3 -c "import socket; socket.create_connection((\'localhost\', 5432), 5)"'
         works = lambda rc, said: rc == 0
-        refused = lambda rc, said: rc != 0 and 'ConnectionRefusedError' in said
+
+        def gone(key):
+            check(key + ' nothing comes', 'python3 -c ' + shlex.quote(NOTHING_COMES), works)
+            check(key + ' refused after the first', 'python3 -c ' + shlex.quote(REFUSED), works)
+
         db = 'rplive-p-%s-db' % self.name
         curl = 'curl -sS --noproxy "*" -m 5 '
         listener = None
@@ -459,7 +502,7 @@ class Run:
             check('a connects', connect, works)
             run('docker', 'stop', db)
             time.sleep(2)
-            check('b refused while stopped', connect, refused)
+            gone('b')
             run('docker', 'start', db)
             time.sleep(3)
             check('b connects after start', connect, works)
@@ -479,7 +522,7 @@ class Run:
             check('d no answer at 192.0.2.2', curl + 'http://192.0.2.2:8099/', lambda rc, said: rc != 0)
             self.t.stop()
             time.sleep(2)
-            check('g refused after the launcher ended', connect, refused)
+            gone('g')
         except (Exception, SystemExit) as e:  # the project's result stands without this
             out['error'] = str(e)[-1000:]
         finally:
