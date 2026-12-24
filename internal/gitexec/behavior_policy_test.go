@@ -115,7 +115,7 @@ var behaviorEveryday = []struct {
 		broken("grep -l parseConfig -- '*.go'", "forced: a search over content"),
 		works("ls-files"), works("ls-files -z"), works("ls-files --others --exclude-standard"), works("ls-files '*.go'"),
 		works("ls-files -m"),
-		broken("ls-files --stage", "accidental: modes and blob IDs"),
+		works("ls-files --stage"),
 		broken("ls-files --ignored --exclude-standard --others", "accidental"),
 		broken("ls-tree -r --name-only HEAD", "accidental: names in a commit"),
 		broken("cat-file -p HEAD", "accidental: what show prints"),

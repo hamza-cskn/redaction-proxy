@@ -146,6 +146,9 @@ var (
 func (s *Server) arguments(ctx context.Context, dir string, req Request) (head, revs, paths []string) {
 	sub, args := req.Args[0], req.Args[1:]
 	pattern := func(a string) bool {
+		if a == notExported {
+			return false // it looks at no name
+		}
 		return isGlob(a) || strings.HasPrefix(a, ":(") || strings.HasPrefix(a, ":!") || strings.HasPrefix(a, ":^")
 	}
 	if !slices.Contains(takesPaths, sub) || !slices.ContainsFunc(req.Paths, pattern) || sub == "stash" && req.Paths[0] != "push" {

@@ -1,22 +1,34 @@
 package gitexec
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"redactproxy/internal/testkit"
 )
 
-// withGitDir is a sandbox with the empty .git that the proxy puts there
+// withGitDir is a sandbox with the .git that the proxy puts there
 // (fsproj.GitDir), on a repository whose one commit has the tag v1.2.3.
 func withGitDir(t *testing.T) *twoGits {
 	t.Helper()
-	g := newTwoGits(t, newProjected(t, map[string]string{"src/a.txt": "a\n"}, func(p *projected) { p.host("tag", "v1.2.3") }))
-	if err := os.Mkdir(filepath.Join(g.proj, ".git"), 0o755); err != nil {
-		t.Fatal(err)
+	return withGitDirOf(t, map[string]string{"src/a.txt": "a\n"})
+}
+
+func withGitDirOf(t *testing.T, tree map[string]string) *twoGits {
+	t.Helper()
+	g := newTwoGits(t, newProjected(t, tree, func(p *projected) { p.host("tag", "v1.2.3") }))
+	for _, dir := range []string{"objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(g.proj, ".git", dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
+	g.write(g.proj, ".git/HEAD", "ref: refs/heads/main\n")
 	return g
 }
 
@@ -66,6 +78,45 @@ func TestVersionFromTheUsersTag(t *testing.T) {
 		$WS $ git --git-dir $WS/.git rev-list HEAD
 		$WS $ git --git-dir $WS/.git describe --exact-match --tags HEAD
 		$WS $ git --git-dir $WS/.git diff --name-only`)
+}
+
+// The files that setuptools-scm (vcs-versioning 2.6) puts into a package. Refused, the
+// list was empty, and Aider-AI/aider was installed without aider/resources/*.json. The
+// names are those that the sandbox knows; the .gitattributes is the only one it can ask for.
+func TestFilesOfAPackage(t *testing.T) {
+	const line = "ls-files -z -s -- . "
+	token := testkit.GitHub(3)
+	tree := map[string]string{".gitattributes": "docs/* export-ignore\n", "docs/a.md": "a\n", "notes/" + token + ".txt": "n\n", ".env": "API_TOKEN=" + token + "\n"}
+	for i := range 600 { // so many numbers under each other are read as one long value
+		tree[fmt.Sprintf("aider/resources/%d.json", i)] = fmt.Sprintf("{\"n\": %d}\n", i)
+	}
+	g := withGitDirOf(t, tree)
+	want := strings.TrimSuffix(g.host("ls-files", "-z", "-s", "--", ".", notExported), "\n")
+	r := g.run(g.proj, nil, append([]string{"--git-dir", g.proj + "/.git"}, append(strings.Fields(line), notExported)...)...)
+	testkit.AssertNoLeak(t, r.Stdout+r.Stderr, line, token)
+	fields := func(s string) (out []string) {
+		for _, e := range strings.Split(s, "\x00") {
+			if !strings.Contains(e, "\tnotes/") {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	if r.Code != 0 || !slices.Equal(fields(r.Stdout), fields(want)) || strings.Contains(r.Stdout, "docs/") {
+		t.Errorf("git %s: %d, %s%.300s", line, r.Code, r.Stderr, r.Stdout)
+	}
+	name := regexp.MustCompile(`notes/[^\x00]+`).FindString(r.Stdout)
+	if _, err := os.Stat(filepath.Join(g.proj, name)); name == "" || err != nil {
+		t.Errorf("the sandbox has no file %q", name)
+	}
+	for _, spec := range []string{":(exclude,attr:binary)", ":(attr:export-ignore)", ":(exclude,top,attr:export-ignore)"} {
+		if r := g.run(g.proj, nil, append(strings.Fields(line), spec)...); r.Code == 0 {
+			t.Errorf("%s: %+v", spec, r)
+		}
+	}
+	if r := g.run(g.proj, nil, "ls-files", "--", "notes/g*", notExported); r.Code == 0 {
+		t.Errorf("with a pattern: %+v", r)
+	}
 }
 
 // Where the user's own hooks are is no place for a tool of the sandbox to put

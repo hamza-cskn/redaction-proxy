@@ -124,7 +124,7 @@ var (
 		// One argument reads; a second would point the ref elsewhere.
 		"symbolic-ref": {opts: []map[string]kind{set(flag, "-q", "--quiet", "--short", "--no-recurse")}, check: oneRef},
 		"ls-files": {opts: []map[string]kind{set(flag, "-c", "--cached", "-m", "--modified", "-o", "--others",
-			"-d", "--deleted", "--exclude-standard", "-z", "--error-unmatch")}},
+			"-d", "--deleted", "--exclude-standard", "-z", "--error-unmatch", "-s", "--stage")}, check: exported},
 		// Remotes (remote.go): the server checks the remote's name against
 		// the ones the repository had at the start. No option names the
 		// program to run on the other side.
@@ -168,6 +168,17 @@ func stashCommand(opts, rest []string) error {
 	}
 	if sub != "show" && (slices.Contains(opts, "-p") || slices.Contains(opts, "--patch")) {
 		return fmt.Errorf("nothing interactive runs in this sandbox")
+	}
+	return nil
+}
+
+// setuptools-scm lists a project's files so: those that the .gitattributes doesn't keep
+// out of an archive. Other attributes, and other paths with this one, nobody asks for.
+const notExported = ":(exclude,attr:export-ignore)"
+
+func exported(_, rest []string) error {
+	if slices.Contains(rest, notExported) && !slices.Equal(rest, []string{".", notExported}) {
+		return fmt.Errorf("%s goes with the path . alone", notExported)
 	}
 	return nil
 }
@@ -327,7 +338,7 @@ sub:
 		a := argv[j]
 		switch {
 		case paths || !strings.HasPrefix(a, "-") || a == "-":
-			if err := inside(a); err != nil {
+			if err := inside(a); err != nil && (name != "ls-files" || a != notExported) {
 				return req, err
 			}
 			if err := shaped(a); err != nil {
