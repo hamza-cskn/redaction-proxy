@@ -245,6 +245,19 @@ func endsURLPassword(text string, i int) bool {
 	return ok && skipHSpace(text, e) == i
 }
 
+// loginAndHost reports whether f, a known address in a file, is the password of a URL and
+// its host there. app:secret@db1.internal elsewhere made one of the two; in
+// postgres://app:secret@db1.internal/shop each is found by itself, and with one marker for
+// both the URL would be none. Not where the sandbox put the address, or can choose what
+// stands around it: the host would be the end of somebody's.
+func loginAndHost(text string, f Finding) bool {
+	if f.of == nil || f.of.Declared || f.moved() || f.Type != marker.Email && f.Type != marker.Hostname {
+		return false
+	}
+	at := strings.IndexByte(text[f.Start:f.End], '@')
+	return at > 0 && endsURLPassword(text, f.Start+at)
+}
+
 func urlPasswords(text string) []Finding {
 	if !strings.Contains(text, "/") || !strings.Contains(text, "@") {
 		return nil

@@ -171,7 +171,9 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 		extra = append(extra, inAnyLanguage(masked, func(text string) []Finding { return signedValues(text, true) })...)
 	}
 	fs := append(e.scan(masked, p, 0, src), extra...)
-	fs = slices.DeleteFunc(fs, func(f Finding) bool { return f.spared && o.InFile || f.open && !o.Chosen })
+	fs = slices.DeleteFunc(fs, func(f Finding) bool {
+		return f.spared && o.InFile || f.open && !o.Chosen || o.InFile && loginAndHost(masked, f)
+	})
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
 		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p, o)
@@ -1309,6 +1311,9 @@ func merge(text string, fs []Finding) []Finding {
 	for _, f := range fs[1:] {
 		last := &out[len(out)-1]
 		if f.Start < last.End {
+			if f.Type == marker.Hostname && last.Type == marker.Email && f.End <= last.End {
+				continue // a known host in an address, which stays one: jo@db1.internal
+			}
 			if f.End > last.End {
 				last.End = f.End
 			}

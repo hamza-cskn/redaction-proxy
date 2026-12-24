@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -84,6 +86,52 @@ func TestPasswordOfAURLInItsOtherForms(t *testing.T) {
 	} {
 		if got := shownFile(t, c.name, c.text); !strings.Contains(got, c.stays) {
 			t.Errorf("%s: %q is shown as %q", c.name, c.text, got)
+		}
+	}
+}
+
+// user:password@host without a scheme reads as an address, which is then known. In a URL
+// they are a password and a host all the same, and the URL stays one (rubygems/gemstash).
+func TestURLWithAKnownAddressInIt(t *testing.T) {
+	pw := testkit.Entropy(14, 9902)
+	for _, c := range []struct{ first, text, want string }{
+		{"see app:secret@my.gem-source.local", "- https://app:secret@my.gem-source.local/private/\n", "- https://app:<password>@<hostname>/private/\n"},
+		{"host: db1.internal\nsee app:" + pw + "@db1.internal", "url: postgres://app:" + pw + "@db1.internal/shop\n", "url: postgres://app:<password>@<hostname>/shop\n"},
+		{"see app:" + pw + "@db.acme-corp.com", "url: postgres://app:" + pw + "@db.acme-corp.com/shop\n", "url: postgres://app:<password>@db.acme-corp.com/shop\n"},
+	} {
+		e, _ := newEngine(t, Config{})
+		if _, err := e.RedactFile("first.md", c.first+"\n", ProfileDefault, fromFile); err != nil {
+			t.Fatal(err)
+		}
+		res, err := e.RedactFile("a.yml", c.text, ProfileDefault, fromFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := markerTypeRE.ReplaceAllString(standin.Markers(e.store, res.Text), "<$1>"); got != c.want {
+			t.Errorf("behind %q, %q is shown as %q", c.first, c.text, got)
+		}
+	}
+	// In what the sandbox can write around it, an address stays whole: its host is hidden too.
+	e, _ := newEngine(t, Config{})
+	if _, err := e.RedactFile("first.md", "write to jo.doe@acme-corp.com\n", ProfileDefault, fromFile); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.Redact("https://x:jo.doe@acme-corp.com/", ProfileDefault, store.Origin{Source: store.SourceSandbox})
+	if err != nil || strings.Contains(res.Text, "acme-corp") {
+		t.Errorf("shown as %q, %v", res.Text, err)
+	}
+}
+
+// An address at a host that is known is one all the same, with the stand-in of one.
+func TestAddressAtAKnownHost(t *testing.T) {
+	e, _ := newEngine(t, Config{})
+	for _, text := range []string{"host: db1.internal\n", "admin: jo.doe@db1.internal\n"} {
+		res, err := e.RedactFile("a.yml", text, ProfileDefault, fromFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(text, "admin") && markerTypeRE.ReplaceAllString(standin.Markers(e.store, res.Text), "<$1>") != "admin: <email>\n" {
+			t.Errorf("%q is shown as %q", text, res.Text)
 		}
 	}
 }

@@ -38,6 +38,7 @@ var unfound = [][2]string{
 	{"code.py", "y = f(%s)\n"},
 	{"user.yml", "user: %s\npassword: %s\n"}, // a password that is its user's name
 	{"url.yml", "url: postgres://%s:%s@db.example.com/x\n"},
+	{"login.txt", "see https://app:%s/x\n"}, // of an address the end is the URL's host
 	{"name.yml", "password: ${%s}\n"},
 	{"template.yml", "password: {{ %s }}\n"},
 	{"mask.yml", "password: <%s>\n"},
