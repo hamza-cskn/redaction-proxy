@@ -126,6 +126,9 @@ var numberRE = re(`^[0-9][0-9_]{4,}[0-9]$`)
 func (c *source) fitOne(text string, f Finding) []Finding {
 	var in []span // the parts of f in the contents of literals
 	first := c.after(f.Start)
+	if first < len(c.lits) && f.Start < c.lits[first].s && c.lits[first].s < f.End {
+		f.End = c.valueEnd(text, f.Start, f.End)
+	}
 	for _, l := range c.lits[first:] {
 		if l.s >= f.End {
 			break
@@ -134,8 +137,7 @@ func (c *source) fitOne(text string, f Finding) []Finding {
 			in = append(in, span{s, e})
 		}
 	}
-	switch {
-	case len(in) == 0: // all of it is code
+	if len(in) == 0 { // all of it is code
 		if f.Rule != "phone" && numberRE.MatchString(text[f.Start:f.End]) {
 			return []Finding{f}
 		}
@@ -143,16 +145,44 @@ func (c *source) fitOne(text string, f Finding) []Finding {
 			c.name(text[f.Start:f.End], f.Type)
 		}
 		return nil
-	case c.lits[first].s > f.Start:
-		return []Finding{f} // code and a literal after it: in doubt it stays
 	}
-	// It ends with the literal: not every rule knows every quote (`Bearer …`).
+	// It starts with a literal, for the code before one is none of it (x+"…",
+	// u8"…"), and ends with one: not every rule knows every quote (`Bearer …`).
 	f.Start, f.End = in[0].s, in[len(in)-1].e
 	out := []Finding{f}
 	if l := c.lits[c.after(in[len(in)-1].s)]; len(in) > 1 || l.opens(text) {
 		out = parts(text, f, in)
 	}
 	return slices.DeleteFunc(out, func(g Finding) bool { return !alone(g.Rule, g.Type, unmasked(text[g.Start:g.End])) })
+}
+
+// valueEnd returns where the value that starts at s, in the code, ends: at e, where
+// the rule says so, or before that. A rule for any text runs on to the next blank,
+// and in a minified file that is far. An expression ends at what separates it from
+// the next one, or closes a bracket in front of it, and a string behind that is
+// none of the value: a[a.ALWAYS_AUTH=3]="ALWAYS_AUTH".
+func (c *source) valueEnd(text string, s, e int) int {
+	depth := 0
+	for i, n := s, c.after(s); i < e; i++ {
+		if n < len(c.lits) && i == c.lits[n].s {
+			i = c.lits[n].e - 1
+			n++
+			continue
+		}
+		switch text[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth--; depth < 0 {
+				return i
+			}
+		case ',', ';':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return e
 }
 
 // opens reports whether an expression follows l in its string.

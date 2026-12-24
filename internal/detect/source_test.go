@@ -109,6 +109,7 @@ func TestCodeIsNoSecret(t *testing.T) {
 		{"mariadb-corporation/mariadb-connector-nodejs", "errors.js", "module.exports = { ER_SELF_SIGNED_NO_PWD: 45057, }"},
 		{"AutomationPanda/bulldoggy-reminders-app", "htmx.min.js", "f({verb:e,withCredentials:i.credentials||P.credentials||z.config.withCredentials,timeout:i.timeout||P.timeout})"},
 		{"TheOdinProject/theodinproject", "yarn-4.4.0.cjs", "t==null&&(t=\"Input new password: \"),E=n.limitMessage;f({x:\"\"})"},
+		{"toss/es-toolkit", "yarn-4.12.0.cjs", "var zBe=(a=>(a[a.CONFIGURATION=2]=\"CONFIGURATION\",a[a.ALWAYS_AUTH=3]=\"ALWAYS_AUTH\",a))(zBe||{});"},
 		{"WiseLibs/better-sqlite3", "sqlite3.c", "if( eOnePass!=ONEPASS_OFF ){\n  if( auth==SQLITE_DENY ){ }\n}"},
 		{"pgbouncer/pgbouncer", "client.c", "auth = cf_auth_type;"},
 		{"n8n-io/n8n", "CredentialConfig.test.ts", "const dropboxApiType: ICredentialType = {}"},
@@ -219,8 +220,15 @@ func TestSecretInSourceIsHidden(t *testing.T) {
 		{"a.rb", "f(password: \"a#{n}VALUE#{m}\")", "VALUE"},
 		{"a.js", "f({'x-api-key': `SESSION${x}`})", "SESSION"},
 		{"a.js", "h = `Authorization: Bearer SESSION${x}`", "SESSION"},
+		// So is a string behind the start of an expression, up to where that ends.
+		{"a.js", "f({password:x+\"SESSION\",b:\"x\"})", "SESSION"},
+		{"a.js", "password = String.raw`SESSION`", "SESSION"},
+		{"a.jsx", "f(<password>{\"VALUE\"}</password>)", "VALUE"},
+		{"a.c", "char *password = u8\"SESSION\";", "SESSION"},
+		{"a.js", "e[e.PASSWORD=\"SESSION\"]=\"x\"", "SESSION"},
 		// A number needs no quotes.
 		{"a.py", "password = NUMBER", "NUMBER"},
+		{"a.js", "f({password:NUMBER,b:\"x\"})", "NUMBER"},
 		{"a.java", "class A { int password = NUMBER; }", "NUMBER"},
 		// These say what they are, in the code too.
 		{"a.go", "f(TOKEN)", "TOKEN"},
@@ -373,6 +381,9 @@ func TestSecretInSourceKeepsTheCode(t *testing.T) {
 		{"a.js", "f({Cookie: `theme=${t}; session=SESSION`}, g)", "f({Cookie: `theme=${t}; [REDACTED_API_KEY]`}, g)"},
 		{"a.js", "a=\"Enter password: \",f({password:'VALUE',b:\"x\"})", "a=\"Enter password: \",f({password:'REDACTED_PASSWORD',b:\"x\"})"},
 		{"a.go", "/* password: VALUE*/ x()", "/* password: REDACTED_PASSWORD*/ x()"},
+		{"a.js", "f({password:x+\"SESSION\",b:\"x\"})", "f({password:x+\"REDACTED_PASSWORD\",b:\"x\"})"},
+		{"a.js", "password = String.raw`SESSION`", "password = String.raw`REDACTED_PASSWORD`"},
+		{"a.c", "char *password = u8\"SESSION\";", "char *password = u8\"REDACTED_PASSWORD\";"},
 	} {
 		e, _ := newEngine(t, Config{})
 		res, err := e.RedactFile(c.name, inSource(c.text), ProfileDefault, fromFile)
