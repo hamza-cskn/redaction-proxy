@@ -298,7 +298,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		if ls.Git != nil {
 			gc := *cfg.Git
 			gc.Sync, gc.WhileGit, gc.Secret, gc.Ref, gc.Reads, gc.Barred, gc.Log, gc.Store = files.Sync, files.WhileGit, files.Secret, files.Ref, files.Reads, files.Own, cfg.Log, st
-			gc.Stays = files.Stays
+			gc.Stays, gc.CleanOwn = files.Stays, files.CleanOwn
 			if gw != nil {
 				// Its remotes are reached as the sandbox's destinations are:
 				// hosts of the allowlist, through the gateway's connection.

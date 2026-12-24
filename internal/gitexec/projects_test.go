@@ -27,7 +27,7 @@ func TestCommandsOfProjects(t *testing.T) {
 	})
 	behaviorRun(t, "programs", []behaviorCase{
 		// pnpm build: faker-js/faker.
-		broken("clean -fX dist", "debatable: -X takes what git ignores, a .env too"),
+		works("clean -fX dist"),
 		// pdm-backend, for the version: pdm-project/pdm.
 		broken("-c core.abbrev=auto describe --dirty --tags --long --match *.*", "accidental: how many digits a hash has"),
 		// pre-commit, before each of its commands: Aider-AI/aider, dani-garcia/vaultwarden, django/djangoproject.com and more.

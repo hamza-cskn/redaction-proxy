@@ -60,7 +60,10 @@ type Config struct {
 	// Stays, if set, reports whether what the sandbox makes in a folder of the
 	// workspace is its own (fsproj.Projector.Stays).
 	Stays func(ctx context.Context, dir string) (bool, error)
-	Log   *slog.Logger
+	// CleanOwn, if set, removes the ignored files that are the sandbox's own
+	// (fsproj.Projector.CleanOwn).
+	CleanOwn func(ctx context.Context, paths []string, dirs, dry bool) (removed []string, err error)
+	Log      *slog.Logger
 
 	// The remotes (remote.go). Without Allowed and Dial no command reaches
 	// one.
@@ -133,7 +136,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Run checks a call against the policy, runs it and redacts its output.
-func (s *Server) Run(ctx context.Context, c Call) Reply {
+func (s *Server) Run(ctx context.Context, c Call) (reply Reply) {
 	c, reply, done := s.making(ctx, c)
 	if done {
 		return reply
@@ -192,6 +195,16 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	dir, err := s.dir(c.Dir, req.Dir)
 	if err != nil {
 		return refuse(err)
+	}
+	if sub == "clean" && (slices.Contains(req.Opts, "-x") || slices.Contains(req.Opts, "-X")) {
+		rest, own, more, err := s.cleanIgnored(ctx, c, req)
+		if err != nil {
+			return refuseNaming(err)
+		} else if !more {
+			return own
+		}
+		req = rest
+		defer func() { reply.Stdout, reply.Stderr = own.Stdout+reply.Stdout, own.Stderr+reply.Stderr }()
 	}
 	var se *session
 	var held *pin // the repository's remotes

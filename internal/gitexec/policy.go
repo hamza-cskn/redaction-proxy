@@ -103,10 +103,10 @@ var (
 		"rm": {opts: []map[string]kind{set(flag, "-r", "-f", "--force", "--cached", "-q", "--quiet", "-n", "--dry-run",
 			"--ignore-unmatch")}},
 		"mv": {opts: []map[string]kind{set(flag, "-f", "--force", "-k", "-n", "--dry-run", "-v", "--verbose")}},
-		// Untracked files only: ignored ones (-x, -X) are mostly files the
-		// sandbox never sees, and git keeps no copy of what it deletes.
+		// Of ignored files (-x, -X) only the sandbox's own (clean.go): the user's
+		// it mostly never sees, and git keeps no copy of what it deletes.
 		"clean": {opts: []map[string]kind{set(flag, "-f", "--force", "-d", "-n", "--dry-run", "-q", "--quiet",
-			"-fd", "-df", "-nd", "-dn")}},
+			"-x", "-X")}},
 		"rev-parse": {opts: []map[string]kind{set(flag, "--abbrev-ref", "--short", "--show-toplevel",
 			"--is-inside-work-tree", "--show-prefix", "--verify", "-q", "--quiet", "--show-cdup", "--symbolic-full-name",
 			"--symbolic", "--is-bare-repository", "--is-shallow-repository", "--show-object-format",
@@ -311,6 +311,9 @@ sub:
 		// user's git run what the sandbox writes.
 		return Request{Dropped: "core.hooksPath is not changed: hooks don't run for the git of this sandbox, " +
 			"and the setting is the user's repository's"}, nil
+	}
+	if name == "clean" {
+		argv = append(slices.Clone(argv[:i+1]), apart(argv[i+1:])...)
 	}
 	c, ok := commands[name]
 	if !ok {

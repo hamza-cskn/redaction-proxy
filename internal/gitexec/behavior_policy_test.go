@@ -374,9 +374,9 @@ var behaviorDangerous = []struct {
 		danger("checkout --recurse-submodules main"), danger("switch --recurse-submodules main"),
 	}},
 	// Git keeps no copy of an ignored file it deletes, and most of them the
-	// sandbox never saw.
+	// sandbox never saw. What "clean -x" deletes is in clean_test.go.
 	{"ignored files", []behaviorCase{
-		danger("clean -fdx"), danger("clean -f -x"), danger("clean -X -f"), danger("stash -a"), danger("stash --all"),
+		danger("stash -a"), danger("stash --all"),
 		danger("stash push --all"),
 	}},
 	{"programs through configuration", []behaviorCase{

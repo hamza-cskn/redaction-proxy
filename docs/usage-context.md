@@ -24,7 +24,7 @@ topic; the details are in the linked docs.
   secret in it waits for the user's approval in the console; run it again
   after that.
 - **Some commands are refused** on purpose: `git grep`, `log -S`, `log -G`,
-  `log --grep`, `-L`, `clean -x`, `stash -a`, `add -f` of an ignored secret
+  `log --grep`, `-L`, `stash -a`, `add -f` of an ignored secret
   file, `--git-dir`, `--work-tree`, `-c`, and in a repository with a submodule
   all that looks at files (`log`, `show`, `branch` answer). Don't work around
   them.

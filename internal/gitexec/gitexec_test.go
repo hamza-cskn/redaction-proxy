@@ -100,7 +100,7 @@ func TestCheckRefuses(t *testing.T) {
 		// files, and nothing outside the workspace.
 		"reset -p", "checkout -p", "restore -p a.go", "stash push -p", "stash -a", "stash create", "stash branch x",
 		"rebase -i HEAD~2", "rebase --exec sh main", "rebase -x sh main", "merge -s x main", "merge -e main",
-		"cherry-pick -e abc", "revert -e abc", "clean -fdx", "clean -X", "clean -i", "clean -e x -f",
+		"cherry-pick -e abc", "revert -e abc", "clean -fdxi", "clean -i", "clean -e x -f",
 		"checkout HEAD -- ../x", "mv a.go ../b.go", "rm /etc/passwd", "restore --source=HEAD /abs",
 		"checkout --recurse-submodules main", "worktree add ../x",
 		"sparse-checkout set x", "read-tree HEAD", "checkout-index -a", "am x",
@@ -309,7 +309,7 @@ func TestRunRunsNothingOfTheAgents(t *testing.T) {
 		t.Fatal("a program of the agent's ran")
 	}
 	// Refusals say why, and run nothing.
-	for _, args := range [][]string{{"-c", "core.pager=touch " + mark, "log"}, {"rebase", "--exec", "touch " + mark, "HEAD"}, {"clean", "-fdx"}} {
+	for _, args := range [][]string{{"-c", "core.pager=touch " + mark, "log"}, {"rebase", "--exec", "touch " + mark, "HEAD"}, {"clean", "-X"}} {
 		if r := s.git(t, root, args...); r.Code != refused || !strings.HasPrefix(r.Stderr, "fatal: ") || r.Stdout != "" {
 			t.Fatalf("git %v: %+v", args, r)
 		}

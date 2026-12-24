@@ -114,7 +114,7 @@ would write the user's own.
 - Writing the working tree: `checkout` and `switch` to any revision,
   `checkout -- file`, `restore`, `reset --hard`, `stash` (push, pop, apply,
   list, show, drop, clear), `merge`, `rebase`, `cherry-pick`, `revert`
-  (each with `--continue`, `--abort`), `rm`, `mv`, `clean -fd`.
+  (each with `--continue`, `--abort`), `rm`, `mv`, `clean -fd`, and `clean -x`, `-X` for the sandbox's own files.
 
 A conflict is resolved as on the host: git writes its conflict markers into
 the real file, the sandbox sees them (redacted), edits, and runs `git add`
@@ -229,9 +229,11 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   JGit, go-git or an implementation of its own finds a repository without a commit,
   and stops if it needs one (git-cliff, Grgit's `head()`). Only programs that call the
   `git` command get answers about yours.
-- **Ignored files are out of git's reach.** `clean -x`, `clean -X` and
-  `stash -a` are refused: git keeps no copy of what it deletes, and most
-  ignored files are ones the sandbox never saw. `add -f` of an ignored
+- **Your ignored files are out of git's reach.** `clean -x` and `clean -X` delete
+  the ignored files that the sandbox made (`dist/`, `node_modules/`), in the sandbox,
+  and none of yours, also not one that the sandbox sees (`.env`): git keeps no copy
+  of what it deletes, and most of yours the sandbox never saw. Patterns and `-e` are
+  refused with them, as is `stash -a`. `add -f` of an ignored
   secret file (`.env`, a key) is refused: its values would be in the
   history.
 - **What git deletes is gone**, as on the host: `clean`, `reset --hard`,
