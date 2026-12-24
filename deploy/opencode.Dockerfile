@@ -96,8 +96,10 @@ COPY --from=fetch /fetch/claude/package/claude /usr/local/bin/claude
 COPY --from=fetch /fetch/kubectl /usr/local/bin/kubectl
 COPY --from=fetch /fetch/tools/ /usr/local/bin/
 COPY --from=fetch /usr/local/aws-cli/ /usr/local/aws-cli/
-RUN set -e; b=$(find /opt/opencode -type f -name opencode | head -1); chmod 755 "$b"; ln -s "$b" /usr/local/bin/opencode; opencode --version; \
-    chmod 755 /usr/local/bin/claude; claude --version; node --version; npm --version; kubectl version --client; \
+# Only links and first starts: a step that changes a file of the ones above, if
+# only its mode, puts the whole file into the image once more.
+RUN set -e; b=$(find /opt/opencode -type f -name opencode | head -1); ln -s "$b" /usr/local/bin/opencode; opencode --version; \
+    claude --version; node --version; npm --version; kubectl version --client; \
     if [ -x /usr/local/aws-cli/v2/current/bin/aws ]; then ln -s /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws; aws --version; fi; \
     if command -v helm >/dev/null; then helm version --short; fi; if command -v gh >/dev/null; then gh --version; fi; uv --version
 # pnpm and yarn are Corepack's, which comes with Node.js. At its first use it

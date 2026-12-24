@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -74,6 +75,28 @@ func TestImagesKeepNoCA(t *testing.T) {
 			"opencode.Dockerfile": {"cat /tmp/network-ca.pem >> /etc/ssl/certs/ca-certificates.crt", "https://"}}[file]
 		if trust, load := strings.Index(text, first[0]), strings.Index(text, first[1]); trust < 0 || load < trust {
 			t.Errorf("%s: %q isn't there before %q", file, first[0], first[1])
+		}
+	}
+}
+
+// Docker keeps a file whole in each layer that changes it, if only its mode:
+// chmod on OpenCode and Claude Code made the image 620 MB larger. So the last
+// stage takes the files as the first one made them ready.
+func TestNoFileTwice(t *testing.T) {
+	b, err := Files.ReadFile("opencode.Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(strings.Join(steps(string(b)), "\n"), "\\\n", "")
+	last := text[strings.LastIndex(text, "\nFROM ")+1:]
+	_, after, ok := strings.Cut(last, "\nCOPY --from=fetch ")
+	if !ok {
+		t.Fatal("the last stage copies nothing from the first")
+	}
+	changes := regexp.MustCompile(`\b(chmod|chown|chgrp|cp|mv|install|touch|strip|sed)\s`)
+	for _, step := range strings.Split(after, "\n") {
+		if m := changes.FindString(step); strings.HasPrefix(step, "RUN ") && m != "" {
+			t.Errorf("%schanges a file that is in the image already: %s", m, step)
 		}
 	}
 }
