@@ -1569,7 +1569,10 @@ one that signs (`jwt.sign(payload, "…")`, `createHmac("sha256", "…")`) or th
 logs in to a cloud (`NewStaticCredentials("AKIA…", "…", "")`), what a server is
 told to put into a header (`proxy_set_header Authorization "Bearer …"`,
 `RequestHeader set X-Api-Key "…"`), and a file that is called what it holds
-(`secrets/db_password.txt` with the value and nothing else). The same values
+(`secrets/db_password.txt` with the value and nothing else). In a list of logins
+(`auth.txt`, `.htpasswd`, `credentials`) it is what stands behind the name and the
+colon of each line: with a marker for the whole line, a server finds no user in
+it. The same values
 count there as behind the name, so a plain word (`.auth("app", "wrong")`) is
 hidden in its place only. Of `curl -u app:…` the password is a value of its
 own, so it is known in the log too; where nothing stands behind the colon, or

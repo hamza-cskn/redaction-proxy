@@ -186,10 +186,37 @@ func namedByFile(name, text string) (key, value string, t marker.Type) {
 	key, _, _ = strings.Cut(bareName(name), ".")
 	key, judged := inKeysEnglish(key, value)
 	t, ok := formValue(key, judged)
-	if !ok || !secretKey(key) {
+	if !ok || !secretKey(key) || loginsFile(name) && len(loginLines(value)) > 0 {
 		return "", "", ""
 	}
 	return key, value, t
+}
+
+// loginsFile reports whether the file called name is a list of logins by its name:
+// auth.txt, .htpasswd, proxy_passwd, credentials.
+func loginsFile(name string) bool {
+	base, ext, _ := strings.Cut(bareName(name), ".")
+	ws := splitIdent(base)
+	return (ext == "" || ext == "txt") && len(ws) > 0 && loginsWords[ws[len(ws)-1]]
+}
+
+var (
+	loginsWords = words("auth htpasswd passwd credential credentials creds")
+	// loginLineRE is a line of such a file: a name, a colon and the password, as
+	// htpasswd, Squid and memcached (-Y) read it. A system's own list, /etc/passwd or
+	// /etc/shadow, has six colons and more.
+	loginLineRE = re(`(?m)^[ \t]*([A-Za-z0-9_][A-Za-z0-9_.@\-]{0,63}):([^\s:]+(?::[^\s:]*){0,3})[ \t]*\r?$`)
+)
+
+// loginLines returns the passwords in text, the content of a list of logins. With the
+// name before it as one marker, the server said that the entry is malformed.
+func loginLines(text string) (out []Finding) {
+	for _, m := range loginLineRE.FindAllStringSubmatchIndex(text, -1) {
+		if _, ok := formValue("password", text[m[4]:m[5]]); ok && !randomValue(text[m[2]:m[3]]) {
+			out = append(out, Finding{Start: m[4], End: m[5], Type: marker.Password, Rule: "key-context", prio: 60})
+		}
+	}
+	return out
 }
 
 // soleLine is what namedByFile finds in the parts of text that somebody adds to the

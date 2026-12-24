@@ -146,7 +146,7 @@ func (e *Engine) ScanFile(name, text string, added [][2]int, p Profile, files ..
 	var out []Finding
 	sole := soleLine(name, text, added)
 	for _, w := range windows(text, added, p, src) {
-		fs := e.scanWith(w.text, p, store.Origin{InSettings: settingsFileRE.MatchString(name)}, nil, append(w.within(sole), w.known...)...)
+		fs := e.scanWith(w.text, p, store.Origin{InSettings: settingsFileRE.MatchString(name), InLogins: loginsFile(name)}, nil, append(w.within(sole), w.known...)...)
 		if w.src != nil && len(namedInAny(w.text, w.src)) > 0 {
 			fs = append(fs, e.scanWith(w.text, p, store.Origin{InFile: true}, w.src)...)
 		}
@@ -174,6 +174,9 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 	if o.InSettings {
 		extra = append(extra, inAnyLanguage(masked, barePasswords)...)
 		extra = append(extra, inAnyLanguage(masked, func(text string) []Finding { return signedValues(text, true) })...)
+	}
+	if o.InLogins {
+		extra = append(extra, loginLines(masked)...)
 	}
 	fs := append(e.scan(masked, p, 0, src), extra...)
 	fs = slices.DeleteFunc(fs, func(f Finding) bool {
@@ -319,7 +322,7 @@ func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res R
 
 // ofFile is o for the content of the file name.
 func ofFile(name string, o store.Origin) store.Origin {
-	o.InFile, o.InTexts, o.InSettings = true, languageFile(name), settingsFileRE.MatchString(name)
+	o.InFile, o.InTexts, o.InSettings, o.InLogins = true, languageFile(name), settingsFileRE.MatchString(name), loginsFile(name)
 	return o
 }
 

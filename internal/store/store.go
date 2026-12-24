@@ -64,6 +64,9 @@ type Origin struct {
 	InFile, Chosen bool
 	// InTexts says that the file holds what a program says in some language.
 	InTexts bool
+	// InLogins says that the file is a list of logins, a name and a password on
+	// each line.
+	InLogins bool
 	// Kept says that it was found through a value that is Kept: a piece of it,
 	// or the value in another form.
 	Kept bool

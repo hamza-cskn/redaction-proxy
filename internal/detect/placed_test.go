@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -142,6 +143,42 @@ func TestFileThatIsASecret(t *testing.T) {
 	} {
 		if text := projected(t, tc[0], tc[1]); text != tc[1] {
 			t.Errorf("%s: %q became %q", tc[0], tc[1], text)
+		}
+	}
+}
+
+// A server reads a name and a password from each line of its list of logins. With one
+// marker for the line, memcached -Y said "malformed entry. Should be 'user:password'".
+func TestLoginsInAFile(t *testing.T) {
+	pw, other := testkit.Entropy(14, 71), testkit.Word(72)+"4817"
+	for _, name := range []string{"auth.txt", ".htpasswd", "conf/squid_passwd", "secrets/credentials", "basic-auth"} {
+		for _, format := range []string{"bench:PW\n", "bench:PW", "# who may ask\r\nbench:PW\r\nweb.admin@shop:OTHER\r\n", "bench:realm:PW\n"} {
+			text := strings.NewReplacer("PW", pw, "OTHER", other).Replace(format)
+			want := strings.NewReplacer("realm:PW", "PW", "OTHER", "PW").Replace(format)
+			if got := marker.Pattern.ReplaceAllString(projected(t, name, text), "PW"); got != want {
+				t.Errorf("%s: %q became %q", name, text, got)
+			}
+			e, _ := newEngine(t, Config{})
+			for _, f := range allOf(e, name, text) {
+				if v := strings.TrimPrefix(f.Value, "realm:"); v != pw && v != other {
+					t.Errorf("%s: %q has %q for a secret", name, text, f.Value)
+				}
+			}
+		}
+	}
+	// The whole line is the secret by another name, and by what stands before the colon.
+	for name, text := range map[string]string{"db_password.txt": "bench:" + pw + "\n", "auth.txt": testkit.Entropy(24, 73) + ":" + pw + "\n"} {
+		if got := projected(t, name, text); marker.Pattern.ReplaceAllString(got, "") != "\n" {
+			t.Errorf("%s: %q became %q", name, text, got)
+		}
+	}
+	for name, text := range map[string]string{
+		"etc/passwd": "root:x:0:0:root:/root:/bin/bash\napp:x:1000:1000::/home/app:/bin/sh\n",
+		"t/authfile": "foo:bar\nbaaaz:quux\n", // memcached/memcached, whose tests log in with them
+		"auth.go":    "package auth\n",
+	} {
+		if got := projected(t, name, text); got != text {
+			t.Errorf("%s: %q became %q", name, text, got)
 		}
 	}
 }
