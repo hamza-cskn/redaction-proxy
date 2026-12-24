@@ -71,6 +71,7 @@ func newInternet(t *testing.T, policy gateway.PolicyConfig, addrs map[string]str
 		c.DialVerified = func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialVerified(ctx, d) }
 		c.DialPublic = func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialPublic(ctx, d) }
 		c.Unreached = func(d gateway.Destination, err error) string { return gw.Unreached(d, err) }
+		c.Public = func(ctx context.Context, d gateway.Destination) bool { return gw.Public(ctx, d) }
 		c.HeldBack = func(d gateway.Destination) { gw.HeldBack(d) }
 		c.NotADownload = func(d gateway.Destination) { gw.NotADownload(d) }
 	})

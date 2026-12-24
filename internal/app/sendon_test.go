@@ -42,23 +42,53 @@ func TestGitHubThroughApp(t *testing.T) {
 	}
 }
 
+// A file that everybody gets comes in from a host that is only allowed: the app gives
+// its gateway to what asks whether the host is one of the public internet.
+func TestPublicFileThroughApp(t *testing.T) {
+	get, trail := throughApp(t, "fonts.bunny.net", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "font/woff2")
+		io.WriteString(w, "wOF2\x00\xff")
+	}, "fonts.bunny.net")
+	if resp, body := get("/x.woff2"); resp.StatusCode != http.StatusOK || body != "wOF2\x00\xff" {
+		t.Errorf("%s, %q", resp.Status, body)
+	}
+	if resp, body := get("/x.woff2?signature=1"); resp.StatusCode != http.StatusBadGateway || strings.Contains(body, "wOF2") {
+		t.Errorf("one with a query: %s, %q", resp.Status, body)
+	}
+	if b, err := os.ReadFile(trail); err != nil || strings.Count(string(b), "a file that can't be redacted") != 1 {
+		t.Errorf("the trail: %s, %v", b, err)
+	}
+}
+
 // sendsOnThroughApp fetches path from registry, which has it on bucket. It
 // returns what fetches from there again, and the audit trail.
 func sendsOnThroughApp(t *testing.T, registry, bucket, path string) (get func(path string) (*http.Response, string), trail string) {
 	t.Helper()
-	dir := t.TempDir()
-	upCA, err := ca.LoadOrCreate(filepath.Join(dir, "up.bin"), bytes.Repeat([]byte{2}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	get, trail = throughApp(t, registry, func(w http.ResponseWriter, r *http.Request) {
 		if r.Host == registry {
 			http.Redirect(w, r, "https://"+bucket+"/1?Signature=1", http.StatusFound)
 			return
 		}
 		w.Header().Set("Content-Type", "application/zip")
 		io.WriteString(w, "from "+r.Host)
-	}))
+	})
+	if resp, body := get(path); resp.StatusCode != http.StatusOK || body != "from "+bucket {
+		t.Errorf("%s, %q", resp.Status, body)
+	}
+	return get, trail
+}
+
+// throughApp starts the app with the default policy, and what the user allows besides.
+// It returns what fetches a path of host from the sandbox, where every host is answered
+// by answer, and the audit trail.
+func throughApp(t *testing.T, host string, answer http.HandlerFunc, allow ...string) (get func(path string) (*http.Response, string), trail string) {
+	t.Helper()
+	dir := t.TempDir()
+	upCA, err := ca.LoadOrCreate(filepath.Join(dir, "up.bin"), bytes.Repeat([]byte{2}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := httptest.NewUnstartedServer(answer)
 	up.TLS = &tls.Config{GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) { return upCA.Leaf(h.ServerName) }}
 	up.StartTLS()
 	t.Cleanup(up.Close)
@@ -72,6 +102,11 @@ func sendsOnThroughApp(t *testing.T, registry, bucket, path string) (get func(pa
 	r := startAppWith(t, func(cfg *Config, ls *Listeners) {
 		if cfg.Policy, err = gateway.LoadPolicy("../../deploy/default-policy.json"); err != nil {
 			t.Fatal(err)
+		}
+		for _, a := range allow {
+			if err := cfg.Policy.Allow(a); err != nil { // as the console does it
+				t.Fatal(err)
+			}
 		}
 		cfg.UpstreamRoots = trusting(upCA.CertPEM())
 		cfg.OrigDst = func(net.Conn) (netip.AddrPort, error) { return to.Load().(netip.AddrPort), nil }
@@ -88,7 +123,7 @@ func sendsOnThroughApp(t *testing.T, registry, bucket, path string) (get func(pa
 			t.Fatal(err)
 		}
 	})
-	as, err := r.resolve(t, registry)
+	as, err := r.resolve(t, host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +142,7 @@ func sendsOnThroughApp(t *testing.T, registry, bucket, path string) (get func(pa
 	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	get = func(path string) (*http.Response, string) {
 		t.Helper()
-		resp, err := client.Get("https://" + registry + path)
+		resp, err := client.Get("https://" + host + path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,9 +152,6 @@ func sendsOnThroughApp(t *testing.T, registry, bucket, path string) (get func(pa
 			t.Fatal(err)
 		}
 		return resp, string(body)
-	}
-	if resp, body := get(path); resp.StatusCode != http.StatusOK || body != "from "+bucket {
-		t.Errorf("%s, %q", resp.Status, body)
 	}
 	return get, trail
 }

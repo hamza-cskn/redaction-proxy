@@ -71,6 +71,18 @@ It needs Docker and a [key for a model](#the-models-key), and no flags:
   GitHub sees the path of each request, everybody sees how often a release's
   file was downloaded, and a repository's owner how often it was visited and
   cloned. npm and PyPI count downloads too.
+- **A file that isn't text** (a font, a library, a browser for the tests) can't
+  be redacted. From a host in `allow` it comes in where everybody gets it: over
+  HTTPS, from a host whose addresses are all of the public internet, for a GET
+  that says which file it wants and nothing else. With a login, a cookie, a
+  query (an address can be signed in one), a header that no download needs or a
+  value of yours in the request it stays out, and so does a part of a file; the
+  console says so. What comes in is searched for your values, an archive of up
+  to 64 MB inside too, and ends at the first one. This can let in a secret that
+  the proxy doesn't know, where a server isn't for everybody and doesn't say so:
+  it has a public address and lets in whoever comes from your company's network,
+  or the address of the file is known to you alone. List such a host under
+  `data_hosts` in the policy file, and no such file comes from there.
 - **The workspace's secrets** (what `discover` finds, below) go into the
   encrypted store before the sandbox starts, matched like declared values,
   each with the file it was found in. No file holds them in clear.
@@ -367,8 +379,9 @@ Nothing was sent yet. Type one of the two here and press Enter.
   not printed.
 - **A file that was held back** is one line per host, in the same measure. A
   binary or an archive can't be redacted, so from a host in `allow` it stays
-  out, and `allow` can't change that: the line names the list of the policy
-  file that does, `registries`. The sandbox hears it too, as a 502.
+  out unless everybody gets it there ([Running it](#running-it), the policy), and
+  `allow` can't change that: the line names the list of the policy file that
+  does, `registries`. The sandbox hears it too, as a 502.
 - **A host that can't be reached** is named with the reason, in the same
   measure: its name isn't found, it doesn't answer, its certificate isn't
   trusted. The sandbox hears the reason too; in the log the name is hashed.

@@ -131,6 +131,55 @@ func TestDialPublic(t *testing.T) {
 	}
 }
 
+// A host is the public's when every address that its name has here is: one that also
+// has an address in this network is this network's. Behind a network's proxy, what
+// has no address here is looked up there.
+func TestPublicHost(t *testing.T) {
+	np := testkit.StartNetProxy(t, nil, "")
+	names := map[string][]netip.Addr{
+		"fonts.example.com": {v4(172, 217, 16, 155), netip.MustParseAddr("2a00:1450:4001:80f::201b")},
+		"both.example.com":  {v4(172, 217, 16, 155), v4(10, 0, 0, 5)},
+		"wiki.example.com":  {v4(10, 7, 7, 7)},
+		"vpn.example.com":   {v4(100, 64, 0, 7)},
+		"own.example.com":   {v4(5, 9, 1, 1)},
+		"fake.example.com":  {v4(5, 10, 0, 5)},
+	}
+	for _, c := range []struct {
+		host         string
+		here, behind bool // without the network's proxy, and with it
+	}{
+		{"fonts.example.com", true, true},
+		{"both.example.com", false, false},
+		{"wiki.example.com", false, false},
+		{"vpn.example.com", false, false},
+		{"own.example.com", false, false},
+		{"fake.example.com", false, false},
+		{"unknown.example.com", false, true},
+		{"unknown.corp.example", false, false}, // a host that the proxy isn't for
+		{"172.217.16.155", false, false},       // no name, so no certificate that says whose it is
+		{"2a00:1450:4001:80f::201b", false, false},
+	} {
+		cfg := Config{Strict: true, Never: func() []netip.Addr { return []netip.Addr{v4(5, 9, 1, 1)} }, Pool: netip.MustParsePrefix("5.10.0.0/16"),
+			Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
+				if as := names[host]; as != nil {
+					return as, nil
+				}
+				return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+			}}
+		d := Destination{Host: c.host, Port: 443}
+		if got := New(cfg).Public(t.Context(), d); got != c.here {
+			t.Errorf("%s: %v", c.host, got)
+		}
+		cfg.Proxy = behind(t, np, "corp.example")
+		if got := New(cfg).Public(t.Context(), d); got != c.behind {
+			t.Errorf("%s, behind the network's proxy: %v", c.host, got)
+		}
+	}
+	if got := np.Asked(); len(got) != 0 {
+		t.Errorf("the network's proxy was asked for %q", got)
+	}
+}
+
 // Behind a network's proxy the address that is dialed isn't seen: what the
 // caller verifies is the certificate. A name of the network's own is known
 // here all the same, and isn't asked of the proxy, nor is an address. A host

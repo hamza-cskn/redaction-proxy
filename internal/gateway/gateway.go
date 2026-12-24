@@ -662,23 +662,41 @@ func (g *Gateway) dialPublic(ctx context.Context, d Destination) (net.Conn, erro
 	if _, err := netip.ParseAddr(d.Host); err == nil {
 		return nil, errNotPublic // a registry names a host
 	}
-	may := func(a netip.Addr) bool { return public(a) && !g.cfg.Pool.Contains(a.Unmap()) && !g.never(a) }
 	if !g.cfg.Proxy.Covers(d.Host, d.Port) {
-		c, err := g.dial(ctx, d, may)
+		c, err := g.dial(ctx, d, g.public)
 		if err == errNoAddress {
 			err = errNotPublic
 		}
 		return c, err
 	}
 	// The network's proxy looks the name up and its certificate judges what
-	// it found (DialVerified). A name of this network's own is known here too.
-	look, cancel := context.WithTimeout(ctx, lookupTimeout)
-	defer cancel()
-	addrs, _ := g.cfg.Resolve(look, d.Host)
-	if slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !may(a) }) {
+	// it found (DialVerified).
+	if !g.Public(ctx, d) {
 		return nil, errNotPublic
 	}
 	return g.DialVerified(ctx, d)
+}
+
+// Public reports whether d is a host of the public internet: a name, and every
+// address that it has here is one of the public's. A name that isn't known here is
+// one if the host's network has a proxy in front of the internet, which looks it
+// up: a name of the network's own is known here too.
+func (g *Gateway) Public(ctx context.Context, d Destination) bool {
+	if _, err := netip.ParseAddr(d.Host); err == nil {
+		return false
+	}
+	look, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	addrs, _ := g.cfg.Resolve(look, d.Host)
+	if len(addrs) == 0 {
+		return g.cfg.Proxy.Covers(d.Host, d.Port)
+	}
+	return !slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !g.public(a) })
+}
+
+// public is public without what is this proxy's own, whatever its address.
+func (g *Gateway) public(a netip.Addr) bool {
+	return public(a) && !g.cfg.Pool.Contains(a.Unmap()) && !g.never(a)
 }
 
 var errBarred = errors.New("gateway: refusing to dial a synthetic, local or link-local address")

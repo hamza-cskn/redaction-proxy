@@ -37,6 +37,14 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		h.refuse(w, http.StatusBadGateway, "response encoding can't be scanned")
 		return
 	}
+	// In strict mode a body that can't be redacted stays out, unless it is a file that
+	// everybody gets; held is why it isn't.
+	held := ""
+	if e.cfg.Strict && !empty && !follow && !lines && !isText(ct, head) && !h.publicFiles() && !e.cfg.Policy.Uninspected(h.d.Host) {
+		if held = h.publicFile(resp); held == "" {
+			resp.Header.Del("Set-Cookie") // with it, the client's next request would have a login
+		}
+	}
 	if !h.relayHeader(w, resp.Header, "", o) {
 		return
 	}
@@ -90,13 +98,14 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		// Values just put back could come back in it unseen.
 		h.refuse(w, http.StatusBadGateway, "a binary response to a request with values put back can't be checked")
 		return
-	case e.cfg.Strict && !h.publicFiles() && !e.cfg.Policy.Uninspected(h.d.Host):
+	case held != "":
 		// Binary and archives can't be redacted: what they hold that the
 		// dictionary doesn't know would reach the sandbox in clear.
 		if e.cfg.HeldBack != nil {
 			e.cfg.HeldBack(h.d)
 		}
-		h.refuse(w, http.StatusBadGateway, "a binary or archive response can't be redacted, so it stays out: the host's files come in only if the user lists it under \"registries\" in the policy file")
+		h.refuse(w, http.StatusBadGateway, "a binary or archive response can't be redacted. One that everybody gets comes in, but "+held+
+			". The user lets the host's files in by listing it under \"registries\" in the policy file")
 		return
 	case isArchive(ct, head) && !h.publicFiles():
 		err = h.relayArchive(w, resp, br)

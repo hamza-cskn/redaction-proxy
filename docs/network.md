@@ -145,7 +145,8 @@ raw TCP and passthrough TLS go only to hosts the policy lists under
 unspecified addresses are never dialed, whatever the policy says. Behind a
 company's proxy, below, something else stands in for that last rule. Where the
 proxy follows a registry's redirect (`docs/opencode.md`, the policy), it dials
-addresses of the public internet and no others.
+addresses of the public internet and no others. A file that can't be redacted
+comes in from an allowed host only if all its addresses are such ones.
 
 GitHub is the one place that can be open in part. With `public_github` in the
 policy, as in the default one, a connection to four of its hosts goes to the

@@ -49,6 +49,9 @@ type Config struct {
 	// (sendon.go); the gateway's DialPublic. Nil: every redirect goes to the
 	// client.
 	DialPublic func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	// Public reports whether d is a host of the public internet, by the addresses
+	// that its name has. Nil: none is known to be.
+	Public func(ctx context.Context, d gateway.Destination) bool
 	// HeldBack tells the console that a file from d, which can't be redacted, was
 	// held back. Nil: only the log and the client are told.
 	HeldBack func(d gateway.Destination)

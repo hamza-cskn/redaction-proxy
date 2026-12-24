@@ -108,7 +108,8 @@ func TestSecretInAHeaderOfProjects(t *testing.T) {
 // Files that are no text, from a host the policy only allows: a font of
 // Google's (vercel/ai-chatbot, shadcn-ui/taxonomy and more), Node's headers
 // (WiseLibs/better-sqlite3, brianc/node-postgres), a program from GitHub's
-// releases (n8n-io/n8n). The proxy can't look into them, so it refuses them
+// releases (n8n-io/n8n). The proxy can't look into them. Where not everybody gets
+// them (publicfile.go), here because the request has a key, it refuses them
 // unless the host is in "registries" or "uninspected". Whoever reads the
 // console finds that there, once, and the sandbox hears that "allow" isn't it.
 func TestBinaryFromAnAllowedHost(t *testing.T) {

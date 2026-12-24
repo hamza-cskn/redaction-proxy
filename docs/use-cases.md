@@ -231,7 +231,7 @@ Proxy'nin işi bozmadan gizlemesi ve yeri gelince geri koyması gereken yüzeyle
 | Git | Sandbox'taki `.git` boş. Kullanıcının reposuyla ilgili git komutları proxy'de gerçek repoda çalışıyor, çıktı redakte. Remote'lar açılıştaki `.git/config`'ten sabitleniyor. Push öncesi eklenen satırlar taranıyor, yeni secret onay bekliyor. Workspace içindeki klon kendi reposu olarak çalışıyor. | `remote add` / `set-url`, içerik araması (`git grep`, `log -S`), submodule, LFS, hook, `-c` yok. `.git`'i kendi okuyan araçlar (libgit2, go-git) repo bulamıyor. O repoyla ilgisi olmayan komutu imajın git'i çalıştırıyor, gateway'den geçiyor. | 59-68, 73 |
 | Workspace dosyaları | Her dosya ve dosya adı redakte edilip projeksiyona konuyor. Agent'ın yazdığı satırlar gerçek dosyaya birleştiriliyor. | Marker yalnızca o değeri zaten tutan dosyada değere dönüyor. Arşivler projeksiyonda yok; tek istisna, SHA-256'sı Gradle'ın yayımladıklarından biri olan `gradle-wrapper.jar`. | 28, 30, 46, 58, 100-107 |
 | WebSocket / HTTP/2 / gRPC | WebSocket metin mesajları iki yönde redakte ediliyor; handshake header'ındaki marker geri konuyor. HTTP/2 iki tarafta. | Mesajdaki marker geri konmuyor. Binary mesaj ve gRPC yalnızca `uninspected` host'a (bilinen değer taranıyor). | 91, 92, 94, 95 |
-| Binary ve arşiv yanıtları | Strict'te reddediliyor. Registry host'larında bilinen değer taramasıyla akıyor. | İç içe arşiv, xz / zstd taranmıyor. S3'ten binary indirme ve workspace dışındaki git'in pack yanıtı da bu kurala takılıyor. | 34, 69-75, 108 |
+| Binary ve arşiv yanıtları | Strict'te reddediliyor. Registry host'larında bilinen değer taramasıyla akıyor; izinli bir host'un herkese verdiği dosya da öyle (girişsiz düz GET, HTTPS, herkese açık adres; 64 MB'a kadar arşiv açılıp aranıyor). | İç içe arşiv, xz / zstd taranmıyor. S3'ten binary indirme ve workspace dışındaki git'in pack yanıtı da bu kurala takılıyor. | 34, 69-75, 108 |
 
 ## Optimizasyonlar
 
@@ -270,7 +270,7 @@ Olağan dışı kodlamalar ve sızdırma biçimindeki veri.
 - Path / query içinde percent-encoded değer, header adı, özel HTTP metodu. **Kısmen:** kayıtlı kaçaklar var (`behavior_audit_request_test.go`).
 - Public'e dönüşebilen host'lar (github, slack, pastebin, s3...): marker yalnızca auth header'da çözülüyor. Webhook path'i onayla çözülüyor (88). **Yapılıyor** (`internal/gateway/policy.go`).
 - `git push` içeriği: push'un eklediği satırlar taranıyor, remote'ta olmayan secret onay bekliyor, marker içeren commit hiç gitmiyor. **Kısmen:** git'in binary saydığı dosyalar taranmıyor. Workspace dışındaki git'in pack'i açılıp taranıyor; repo içindeki gzip dosyası ve thin-pack delta kaçıyor.
-- Arşiv ve binary. **Kısmen:** strict'te reddediliyor. Registry'lerde bayt taraması var. PyPI, Go, RubyGems, crates.io ve Maven Central'ın yayımlanmış dosyaları bilinen değer içerse de olduğu gibi geçiyor (`egress.published`): kurulum hash'lerini doğruluyor, içerik herkese açık. İç içe arşiv, xz / bzip2 / zstd / 7z taranmıyor.
+- Arşiv ve binary. **Kısmen:** strict'te reddediliyor. Registry'lerde bayt taraması var, izinli host'un herkese verdiği dosyada da (`egress.publicFile`). PyPI, Go, RubyGems, crates.io ve Maven Central'ın yayımlanmış dosyaları bilinen değer içerse de olduğu gibi geçiyor (`egress.published`): kurulum hash'lerini doğruluyor, içerik herkese açık. İç içe arşiv, xz / bzip2 / zstd / 7z taranmıyor.
 - Üst üste ya da bilinmeyen `Content-Encoding`. **Yapılıyor:** reddediliyor.
 - İmzayı tahmin edilen secret ile atma. **Yapılıyor:** marker'la atılmamış SigV4 imzası yeniden imzalanmıyor, istek gitmiyor [canlı test].
 - HTTP / TLS olmayan ham TCP. **Yapılıyor:** host `uninspected` değilse kapatılıyor. UDP, ICMP ve IPv6 düşürülüyor.
@@ -301,7 +301,7 @@ Alınmış ve kodda duran kararlar.
 | **Helm.** Proxy, `helm.sh/release.v1` içindeki gerçek değerleri yazma yolunda geri koyuyor: yalnızca geldiği cluster'a, `helm upgrade`'in zaten istediği onaydan sonra. Çözülemeyen marker geçmişi bozmak yerine yazmayı reddediyor. | `internal/egress/kubehelm.go`, `live-k8s`. |
 | Marker yalnızca bağlı ya da onaylı host'a çözülüyor. Kişisel veri hiç çözülmüyor (helm release'in kendi cluster'ına dönen kaydı hariç). | `internal/egress/rules.go`, `internal/marker`. |
 | Bağlı olmayan geri koyma console onayı istiyor. base64 içindeki geri koyma her zaman. | `TestKubeBase64MarkerNeedsApprovalNotBinding`. |
-| Taranamayan şey strict'te reddediliyor: binary, arşiv, bilinmeyen encoding, SPDY, YAML Secret. | `internal/egress/response.go`, `kube.go`, `upgrade.go`. |
+| Taranamayan şey strict'te reddediliyor: binary, arşiv (herkesin aldığı dosya hariç), bilinmeyen encoding, SPDY, YAML Secret. | `internal/egress/response.go`, `publicfile.go`, `kube.go`, `upgrade.go`. |
 | Ham TCP ve passthrough TLS yalnızca host bazında açık izinle (`uninspected`). | `gateway.go`. |
 | Oturum kendiliğinden donmuyor. Alarm veriliyor, iş sürüyor. | `internal/alarm`. |
 | Veritabanında yalnızca sandbox'taki uygulamanın login'i yapılıyor: Postgres, Redis, MySQL/MariaDB. Sorgular ve sonuçlar denetlenmiyor; agent'ın kendi sorguları kapsam dışı. | Kullanıcı kararı, 2026-12-07. `internal/postgres`, `internal/redis`, `internal/mysql`. |
