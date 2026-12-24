@@ -1489,6 +1489,12 @@ StackExchange.Redis' (`cache:6379,password=…,ssl=True`). Its passwords and key
 secrets, each by itself. A name that says something secret about one of the other
 pairs (`auth=…`), with no password beside it, makes the whole value one.
 
+**What the project calls itself** is no secret: its folder's name and the name in
+its package's file (`go.mod`, `package.json`, `pyproject.toml`, `Cargo.toml`,
+`mix.exs`, a `.csproj` …), however its words are joined and also with a word such as
+`_session` or `_dev` behind it (`SESSION_KEY=elixir_boilerplate`). Under a password's
+name it is one, hidden where it stands and known nowhere else.
+
 **What stands around a value** is no part of it and stays: a text's quotes
 (`“…”`, `«…»`), those of a string in another one (`"{\"password\": \"…\"}"`)
 and of a page (`&quot;…&quot;`), Markdown's signs (`` `…` ``, `**…**`) and a

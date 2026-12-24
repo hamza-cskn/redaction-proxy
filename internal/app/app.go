@@ -64,6 +64,7 @@ type Config struct {
 	ContainerID     string // launcher-assigned (D-57, D-76)
 	Declared        []string
 	DeclaredDomains []string
+	ProjectNames    []string // what the project calls itself (detect.OwnNames)
 	Log             *slog.Logger
 	// AuditPath, if set, is the audit trail's file (internal/audit).
 	AuditPath string
@@ -192,7 +193,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if err := registerDeclared(cfg.Log, st, cfg.Declared); err != nil {
 		return err
 	}
-	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains,
+	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains, ProjectNames: cfg.ProjectNames,
 		Paranoid: cfg.Policy != nil && cfg.Policy.Mode == gateway.ModeParanoid})
 	if aud != nil {
 		aud.Hide = hideKnown(eng)

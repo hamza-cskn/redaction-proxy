@@ -524,6 +524,28 @@ func TestDeclaredDomains(t *testing.T) {
 	}
 }
 
+// What the project calls itself reaches the proxy, and the launcher's own scrub knows it too.
+func TestProjectNames(t *testing.T) {
+	p := project()
+	p.ProjectNames = "elixirboilerplate,orders"
+	if cmd := svc(composeOf(t, p), "proxy")["command"].([]any); !slices.Contains(cmd, any("-project-names=elixirboilerplate,orders")) {
+		t.Fatalf("the proxy's command: %v", cmd)
+	}
+	for _, names := range [][]string{nil, {"elixirboilerplate"}} {
+		dir := t.TempDir()
+		write(t, dir+"/app.env", "SESSION_KEY=elixir_boilerplate\n")
+		cfg := Config{StateDir: t.TempDir(), Mounts: map[string]string{"/etc/app.env": dir + "/app.env"}, names: names}
+		sc, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(sc.files["/etc/app.env"])
+		if err != nil || strings.Contains(string(got), "elixir_boilerplate") != (names != nil) {
+			t.Fatalf("with the names %q the sandbox's copy is %q, %v", names, got, err)
+		}
+	}
+}
+
 // A credential file of the home directory is mounted beside it and copied
 // in by the entrypoint, so its directory is the user's and the file can be
 // written; one elsewhere is mounted in place.

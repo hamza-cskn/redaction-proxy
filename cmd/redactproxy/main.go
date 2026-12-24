@@ -314,6 +314,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		containerID  = fs.String("container-id", "", "launcher-assigned ID of the agent container")
 		declaredFile = fs.String("declared-file", "", "optional JSON array of declared secrets (exact strings)")
 		domains      = fs.String("declared-domains", "", "comma-separated domains whose names are secrets")
+		names        = fs.String("project-names", "", "comma-separated names that the project has for itself, which are no secrets")
 		sshSocket    = fs.String("ssh-agent-socket", "", "path of the ssh-agent socket file shared with the sandbox; empty disables it")
 		sshKeyFiles  stringList
 		kubeHosts    stringList
@@ -346,7 +347,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	if err := parseFlags(fs, args); err != nil {
 		return app.Config{}, addrs{}, err
 	}
-	cfg := app.Config{KubeAPIHosts: kubeHosts, StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: splitList(*domains), Log: log,
+	cfg := app.Config{KubeAPIHosts: kubeHosts, StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: splitList(*domains), ProjectNames: splitList(*names), Log: log,
 		AuditPath:  filepath.Join(filepath.Dir(*storePath), "audit.ndjson"),
 		VendorKeys: map[string]string{}, VendorUpstreams: map[string]string{}, DebugVendor: *debugVendor}
 	if *vendorFile != "" {

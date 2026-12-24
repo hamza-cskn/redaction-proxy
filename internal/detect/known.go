@@ -73,20 +73,20 @@ type knownSet struct {
 // ForAnswers returns the engine for what host answers. It is e, and matches
 // the values too that host got in place of their markers (store.SendTo).
 func (e *Engine) ForAnswers(host string) *Engine {
-	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, base: e, host: host}
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own, base: e, host: host}
 }
 
 // MatchingAll returns the engine for a text of which nobody can say where it is
 // from. It is e, and matches every value as a word that the store has, those
 // too that are hidden only where a rule finds them.
 func (e *Engine) MatchingAll() *Engine {
-	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, base: e, all: true}
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own, base: e, all: true}
 }
 
 // Sparing returns the engine for a text in which spans says what is no value, nor a part of
 // one, whatever stands around it and whether it is known. It is e in all else.
 func (e *Engine) Sparing(spans func(text string) [][2]int) *Engine {
-	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, base: e, spare: spans}
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own, base: e, spare: spans}
 }
 
 // answered is knownValues of the engine for what e.host answers, or of the one

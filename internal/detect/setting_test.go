@@ -290,12 +290,11 @@ func TestWordsStayHiddenUnderSilentNames(t *testing.T) {
 func TestSettingsLeftHidden(t *testing.T) {
 	const words, address = "words under a silent name", "an address like any other"
 	for _, tc := range []struct{ line, note string }{
-		{`SENTRY_DSN="your-dsn"`, words},                                            // epicweb-dev/epic-stack
-		{`SESSION_KEY=elixir_boilerplate`, "the application's name, under a key's"}, // mirego/elixir-boilerplate
-		{`LOG_STREAM_KEY = 'log:stream'`, "the name of a stream, under a key's"},    // insistence/RuoYi-Vue3-FastAPI
-		{`WINDOWS_SSO_KEY=AUTH_USER`, "the name of a variable, under a key's"},      // firefly-iii/firefly-iii
-		{`EMAILS_FROM_EMAIL=info@example.com`, address},                             // fastapi/full-stack-fastapi-template
-		{`EMAIL_FROM=no-reply@localhost`, address},                                  // igorbenav/FastAPI-boilerplate
+		{`SENTRY_DSN="your-dsn"`, words},                                         // epicweb-dev/epic-stack
+		{`LOG_STREAM_KEY = 'log:stream'`, "the name of a stream, under a key's"}, // insistence/RuoYi-Vue3-FastAPI
+		{`WINDOWS_SSO_KEY=AUTH_USER`, "the name of a variable, under a key's"},   // firefly-iii/firefly-iii
+		{`EMAILS_FROM_EMAIL=info@example.com`, address},                          // fastapi/full-stack-fastapi-template
+		{`EMAIL_FROM=no-reply@localhost`, address},                               // igorbenav/FastAPI-boilerplate
 	} {
 		got := redactEnv(t, tc.line)
 		testkit.Check(t, testkit.FalsePositive, got == tc.line, "%s became %s (%s)", tc.line, got, tc.note)

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -107,6 +108,8 @@ type Config struct {
 	// discovered are the values discover found, each once, with the
 	// place it was first found in, for the store.
 	discovered []discover.Finding
+	// names are what the project calls itself (detect.OwnNames).
+	names []string
 	// stopped is when the project's last sandbox was gone (Saved.Stopped).
 	stopped time.Time
 	// dirs are the directories of Mounts, taken out of it (splitDirs):
@@ -330,7 +333,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.discovered = found
+	cfg.discovered, cfg.names = found, slices.Sorted(maps.Keys(detect.NewOwnNames(discover.OwnNames(cfg.Workspace))))
 	sc, err := scrubAll(cfg, key, id, authority, d.Getenv, d.Log)
 	if err != nil {
 		return nil, otherKey(err)
@@ -447,7 +450,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage, Agent: cfg.Agent,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Files: sc.files, Dirs: cfg.dirs, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], AnthropicKey: sc.vendorMarkers["anthropic"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
-		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, KubeAPIHosts: sc.kubeHosts,
+		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, ProjectNames: strings.Join(cfg.names, ","), KubeAPIHosts: sc.kubeHosts,
 		Git: git, GitUserName: gitName, GitUserEmail: gitEmail, GitKnownHosts: gitKnownHosts, SandboxMemory: cfg.SandboxMemory, Network: *nw,
 	}.Compose()
 	if err != nil {
@@ -1032,7 +1035,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 			return sc, err
 		}
 	}
-	eng := detect.New(st, detect.Config{DeclaredDomains: splitDomains(cfg.DeclaredDomains), Also: cfg.also})
+	eng := detect.New(st, detect.Config{DeclaredDomains: splitDomains(cfg.DeclaredDomains), ProjectNames: cfg.names, Also: cfg.also})
 	standins := &scrub.Standins{CA: authority, Store: st}
 	mounts := filepath.Join(cfg.StateDir, "mounts")
 	if err := os.RemoveAll(mounts); err != nil { // copies from an earlier launch

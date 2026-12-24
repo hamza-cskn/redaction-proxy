@@ -78,6 +78,8 @@ type Config struct {
 	// DeclaredDomains are the user's domains: every name under them is a
 	// secret (§2.1).
 	DeclaredDomains []string
+	// ProjectNames are what the project calls itself (OwnNames).
+	ProjectNames []string
 	// Paranoid is the policy's paranoid mode: a plain word found as a
 	// password is a known value like any other (plainWord).
 	Paranoid bool
@@ -93,7 +95,8 @@ type Engine struct {
 	rules    []rule
 	paranoid bool
 	also     func(string) []Finding
-	dry      bool // every finding is cut and none registered (dryRun)
+	own      OwnNames // the project's
+	dry      bool     // every finding is cut and none registered (dryRun)
 
 	mu    sync.Mutex
 	known *knownSet
@@ -120,6 +123,9 @@ func New(st *store.Store, cfg Config) *Engine {
 	rules = append(rules, gitleaksRules()...)
 	rules = append(rules, hostnameRules(cfg.DeclaredDomains)...)
 	e := &Engine{store: st, sums: newSummer(st.SumKey()), rules: rules, paranoid: cfg.Paranoid, also: cfg.Also}
+	if !cfg.Paranoid {
+		e.own = NewOwnNames(cfg.ProjectNames)
+	}
 	e.takeOver()
 	return e
 }
@@ -180,12 +186,12 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 	}
 	fs := append(e.scan(masked, p, 0, src), extra...)
 	fs = slices.DeleteFunc(fs, func(f Finding) bool {
-		return f.spared && o.InFile || f.open && !o.Chosen || o.InFile && loginAndHost(masked, f)
+		return f.spared && o.InFile || f.open && !o.Chosen || o.InFile && loginAndHost(masked, f) || e.ownName(f.Type, masked[f.Start:f.End])
 	})
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
 		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p, o) ||
-			!e.paranoid && p != ProfileSecretHeavy && maybeVersion(text, fs[i])
+			!e.paranoid && p != ProfileSecretHeavy && maybeVersion(text, fs[i]) || fs[i].Type == marker.Password && e.own.Has(fs[i].Value)
 		if l := fs[i].line; l != nil && l.whole != "" && !e.plain(fs[i].Rule, fs[i].Type, l.whole, p, o) {
 			fs[i].whole = l.whole
 		}
@@ -329,7 +335,7 @@ func ofFile(name string, o store.Origin) store.Origin {
 // dryRun is e for a text that isn't there yet: every finding is cut, and none
 // is registered.
 func (e *Engine) dryRun() *Engine {
-	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, known: e.knownValues(), moved: e.movedValues(), dry: true}
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own, known: e.knownValues(), moved: e.movedValues(), dry: true}
 }
 
 func (e *Engine) redact(text string, p Profile, o store.Origin, src *source) (_ Result, err error) {

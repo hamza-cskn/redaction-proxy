@@ -74,6 +74,7 @@ func Dir(root string) ([]Finding, error) {
 // The proxy, which is this user too, can't read it either, so the sandbox doesn't get
 // it.
 func Search(root string) (found []Finding, unread []Unread, err error) {
+	own := detect.NewOwnNames(OwnNames(root))
 	err = walk(root, func(path, rel string, d fs.DirEntry, err error) error {
 		if err != nil {
 			unread = append(unread, Unread{rel, reason(err)})
@@ -105,7 +106,9 @@ func Search(root string) (found []Finding, unread []Unread, err error) {
 		}
 		return nil
 	})
-	return found, unread, err
+	// What the project calls itself is no secret, and as a password it is hidden where
+	// it stands, by the file's own scrub.
+	return slices.DeleteFunc(found, func(f Finding) bool { return own.Has(f.Value) }), unread, err
 }
 
 // reason is err without the path it was for.

@@ -63,6 +63,8 @@ type Project struct {
 	DeclaredFile string
 	// DeclaredDomains: comma-separated domains whose names are secrets.
 	DeclaredDomains string
+	// ProjectNames: comma-separated names that the project has for itself.
+	ProjectNames string
 	// KubeAPIHosts are the servers of the kubeconfigs the user mounts,
 	// read on the real side: the proxy streams their watches event by
 	// event. The sandbox can't add one.
@@ -316,6 +318,9 @@ func (p Project) Compose() ([]byte, error) {
 	}
 	if p.DeclaredDomains != "" {
 		proxy.Command = append(proxy.Command, "-declared-domains="+p.DeclaredDomains)
+	}
+	if p.ProjectNames != "" {
+		proxy.Command = append(proxy.Command, "-project-names="+p.ProjectNames)
 	}
 
 	env := map[string]string{
