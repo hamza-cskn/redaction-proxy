@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"redactproxy/internal/testkit"
 )
 
 // echo is a server on this computer's loopback that greets and then says everything back.
@@ -47,7 +49,7 @@ func TestRelayLeadsToThisComputersLoopback(t *testing.T) {
 		v6, _ = echo(t, "[::1]:0")
 	}
 	other, _ := echo(t, "127.0.0.1:0")
-	dir := t.TempDir()
+	dir := testkit.ShortDir(t)
 	r, err := Relay(dir, func(p uint16) bool { return p != other })
 	if err != nil {
 		t.Fatal(err)
@@ -151,10 +153,8 @@ func TestListenFollowsTheDatabase(t *testing.T) {
 		}()
 		return here, nil
 	}
-	// Its loopback is this computer's under other addresses: the database has the same port.
-	in := func(addr string) string {
-		return strings.NewReplacer("127.0.0.1", "127.0.0.2", "[::1]", "127.0.0.3").Replace(addr)
-	}
+	// Its loopback is a second one of this computer: the database has the port on the first.
+	in := testkit.SecondLoopback(t, port)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -193,10 +193,10 @@ func TestListenFollowsTheDatabase(t *testing.T) {
 	}
 	wait("the database is off again", false)
 
-	own, _ := echo(t, fmt.Sprintf("127.0.0.3:%d", port)) // a program of the sandbox's own, on ::1
+	own, _ := echo(t, in(fmt.Sprintf("[::1]:%d", port))) // a program of the sandbox's own
 	echo(t, fmt.Sprintf("127.0.0.1:%d", port))
 	time.Sleep(300 * time.Millisecond)
-	if c, err := connect("::1"); err != nil || said(c, "own") != "hello\nown\n" || own != port {
+	if c, err := connect("::1"); err != nil || said(c, "own") != "hello\nown\n" || !strings.HasSuffix(in(fmt.Sprintf("[::1]:%d", port)), fmt.Sprint(":", own)) {
 		t.Errorf("the program that has the port: %v", err)
 	}
 	if c, err := connect("127.0.0.1"); err == nil {

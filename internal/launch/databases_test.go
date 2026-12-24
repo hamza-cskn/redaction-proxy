@@ -19,6 +19,7 @@ import (
 	"redactproxy/internal/console"
 	"redactproxy/internal/database"
 	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 func dbAt(kind database.Kind, port uint16) database.Named {
@@ -55,7 +56,7 @@ func TestLaunchLeadsToThisComputersDatabases(t *testing.T) {
 	free, hostPort := listen()
 	free.Close()
 
-	ws, state := filepath.Join(t.TempDir(), "proj"), filepath.Join(t.TempDir(), "state")
+	ws, state := filepath.Join(t.TempDir(), "proj"), filepath.Join(testkit.ShortDir(t), "state")
 	write(t, ws+"/README.md", "x\n")
 	docker := &fakeDocker{}
 	computer := database.Computer{Socket: filepath.Join(state, database.Socket), Net: (&net.Dialer{}).DialContext}
@@ -177,9 +178,29 @@ func TestProxyHasDockersNameOnlyInAVirtualMachine(t *testing.T) {
 	}
 }
 
+// The launcher's socket leads nowhere from a virtual machine, and Docker's name does: that
+// there is no socket (macOS has no room for a long path) is no trouble there.
+func TestNoSocketIsNoTroubleInAVirtualMachine(t *testing.T) {
+	for _, on := range []Machine{mac, ubuntu} {
+		ws, state := filepath.Join(t.TempDir(), "proj"), filepath.Join(t.TempDir(), "state")
+		write(t, ws+"/README.md", "x\n")
+		write(t, filepath.Join(state, database.Socket, "in", "the way"), "x\n")
+		var log strings.Builder
+		r, err := Launch(context.Background(), Config{Workspace: ws, StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t"},
+			Deps{Run: (&fakeDocker{}).run, Log: &log, Machine: on, Getenv: func(string) string { return "" }, Keys: &memKeys{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(log.String(), "can't use the databases on this computer"); got != (on.OS == "linux") {
+			t.Errorf("%s: warned: %v\n%s", on.OS, got, log.String())
+		}
+		r.Down()
+	}
+}
+
 // A launch that fails leaves no way to this computer behind.
 func TestFailedLaunchClosesTheRelay(t *testing.T) {
-	ws, state := filepath.Join(t.TempDir(), "proj"), filepath.Join(t.TempDir(), "state")
+	ws, state := filepath.Join(t.TempDir(), "proj"), filepath.Join(testkit.ShortDir(t), "state")
 	write(t, ws+"/README.md", "x\n")
 	docker := &fakeDocker{}
 	run := func(ctx context.Context, stdin io.Reader, env []string, name string, args ...string) ([]byte, error) {

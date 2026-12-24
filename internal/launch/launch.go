@@ -500,6 +500,9 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	// The proxy looks from its start which of this computer's databases answer. Without
 	// that the sandbox has all but these.
 	local, noRelay := database.Relay(cfg.StateDir, ports.may)
+	if virtual {
+		noRelay = nil // the proxy has Docker's name for this computer
+	}
 	defer func() {
 		if !up && local != nil {
 			local.Close()

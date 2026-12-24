@@ -111,7 +111,7 @@ func TestDatabaseOnTheUsersComputer(t *testing.T) {
 	}
 	port := uint16(db.Addr().(*net.TCPAddr).Port)
 	db.Close() // it isn't started yet
-	real, proj, state := t.TempDir(), t.TempDir(), t.TempDir()
+	real, proj, state := t.TempDir(), t.TempDir(), testkit.ShortDir(t)
 	os.WriteFile(filepath.Join(real, ".env"), fmt.Appendf(nil, "PROD_URL=postgres://app:%s@localhost:999/prod\nDB_CONNECTION=pgsql\nDB_HOST=127.0.0.1\nDB_PORT=%d\nDB_PASSWORD=%s\n", testkit.Entropy(20, 2601), port, pw), 0o600)
 
 	var mu sync.Mutex
@@ -186,9 +186,7 @@ func TestDatabaseOnTheUsersComputer(t *testing.T) {
 		}
 		return c, err
 	}
-	in := func(addr string) string {
-		return strings.NewReplacer("127.0.0.1", "127.0.0.2", "[::1]", "127.0.0.3").Replace(addr)
-	}
+	in := testkit.SecondLoopback(t, port)
 	go database.Listen(ctx, toProxy, func(network, addr string) (net.Listener, error) { return net.Listen(network, in(addr)) })
 	at := in(fmt.Sprintf("127.0.0.1:%d", port))
 	login := func(want string) {
