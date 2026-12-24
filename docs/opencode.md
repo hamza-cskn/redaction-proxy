@@ -430,7 +430,7 @@ Nothing was sent yet. Type one of the two here and press Enter.
   (["A database on your own computer"](#a-database-on-your-own-computer), ["A
   database on another server"](#a-database-on-another-server)). `launch.json`
   remembers what you opened, as above.
-- **A blocked connection** is one line per destination and reason in ten
+- **A blocked connection** is told once per destination and reason in ten
   minutes, of 64 destinations at most in that time, with the true reason:
   not in `allow` (with the command that allows it), not HTTP or TLS toward
   a host that isn't `uninspected`, one of Anthropic's hosts, an address the
@@ -439,6 +439,20 @@ Nothing was sent yet. Type one of the two here and press Enter.
   that stands for a value of the store shows as its stand-in. The log has
   every block, the name hashed. What the self-test dials at the start is
   not printed.
+- **Several blocked hosts at once** are one line. A build that looks up a
+  certificate asks for eight at a time, and mostly doesn't need them:
+
+  ```
+  12:27:09 NOTICE [gateway] connections from the sandbox to 3 hosts were blocked: they are not in the policy's allow list; destinations=crl3.digicert.com, s.symcb.com, www.microsoft.com; to allow one, type: allow HOST
+  ```
+
+  The proxy can't know whether something fails without a host, so the line names
+  every one, at most five seconds after the first. `redactproxy audit` has each
+  with its time and port. Only hosts with a public name, on port 80 or 443, that
+  are blocked for no more than that `allow` doesn't hold them are told this way.
+  A question, an alarm, an address, an internal host name, a name that stands for a
+  value of the store, another port and a request that isn't a download have a line
+  of their own, at once.
 - **A file that was held back** is one line per host, in the same measure. A
   binary or an archive can't be redacted, so from a host in `allow` it stays
   out unless everybody gets it there ([Running it](#running-it), the policy), and

@@ -116,6 +116,50 @@ func TestHeldBackNotice(t *testing.T) {
 	}
 }
 
+// The console may tell of several blocked hosts at once only where each has a
+// public name, a port of the web's, and is blocked for no more than that the allow
+// list doesn't hold it. Anything else has its line: an address, a value of the
+// store, what the proxy would hide, another port, a host with a reason of its own.
+func TestToldTogether(t *testing.T) {
+	hides := func(name string) bool { return strings.HasSuffix(name, ".internal") }
+	for _, c := range []struct {
+		d     Destination
+		hides func(string) bool
+		allow string
+	}{
+		{Destination{Host: "crl3.digicert.com", Port: 80}, hides, "crl3.digicert.com"},
+		{Destination{Host: "telemetry.nextjs.org", Port: 443}, hides, "telemetry.nextjs.org"},
+		{Destination{Host: "telemetry.nextjs.org", Port: 443}, nil, ""}, // nobody says what is hidden
+		{Destination{Host: "metadata.google.internal", Port: 80}, hides, ""},
+		{Destination{Host: "secret.test", Asked: "h0123456789abcdef.redacted.test", Marker: true, Port: 443}, hides, ""},
+		{Destination{Host: "93.184.216.34", Port: 443}, hides, ""},
+		{Destination{Host: "10.9.8.7", Port: 443}, hides, ""},
+		{Destination{Host: "169.254.169.254", Port: 80}, hides, ""},
+		{Destination{Host: "2a00:1450:4001:80f::201b", Port: 443}, hides, ""},
+		{Destination{Host: "smtp.example.com", Port: 1025}, hides, ""},
+		{Destination{Host: "nodots", Port: 80}, hides, ""},
+		{Destination{Host: strings.Repeat("a", 60) + "." + strings.Repeat("b", 60) + ".test", Port: 443}, hides, ""}, // not shown whole
+		{Destination{Host: "approve-0.test", Port: 443}, hides, ""},
+		{Destination{Host: "api.anthropic.com", Port: 443}, hides, ""},
+		{Destination{Host: "github.com", Port: 443}, hides, ""},
+	} {
+		var ev events
+		g := New(Config{Strict: true, Alarm: ev.raise, Hides: c.hides, Policy: mustPolicy(t, PolicyConfig{PublicGitHub: true})})
+		g.notAllowed(c.d)
+		if got := ev.all(); len(got) != 1 || got[0].Allow != c.allow || c.allow != "" && got[0].Detail != "to allow it, type: allow "+c.allow {
+			t.Errorf("%s:%d: %+v, want allow %q", c.d.Host, c.d.Port, got, c.allow)
+		}
+	}
+	// A request that is no download, to a host that is open for downloads, would send something.
+	var ev events
+	g := New(Config{Strict: true, Alarm: ev.raise, Hides: hides, Policy: mustPolicy(t, PolicyConfig{PublicGitHub: true})})
+	g.NotADownload(Destination{Host: "api.github.com", Port: 443})
+	g.HeldBack(Destination{Host: "files.test", Port: 443})
+	if got := ev.all(); len(got) != 2 || got[0].Allow != "" || got[1].Allow != "" {
+		t.Errorf("%+v", got)
+	}
+}
+
 // Where GitHub is open for downloads, TLS to port 443 goes to the inspector,
 // which looks at each request, and nothing else gets anywhere: what is blocked
 // says what is open there. Without an inspector nobody could look, so all is.

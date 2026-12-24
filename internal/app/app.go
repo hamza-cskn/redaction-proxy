@@ -524,6 +524,7 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 		NotADownload: func(d gateway.Destination) { gw.NotADownload(d) }})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
 		Resolve: cfg.Resolve, Dial: cfg.Dial, Proxy: cfg.NetworkProxy, Inspect: eg.Inspect, Postgres: pg.Serve, Redis: rd.Serve, MySQL: my.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
+		Hides: func(name string) bool { return len(eng.Scan(name, detect.ProfileDefault)) > 0 },
 		Never: cfg.Never, Databases: book, Audit: aud})
 	return gw, nil
 }

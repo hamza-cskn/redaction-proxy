@@ -50,6 +50,10 @@ type Event struct {
 	Path     string    `json:"path,omitempty"`   // a real workspace path, for the files face
 	Dest     string    `json:"dest,omitempty"`   // a destination host
 	Detail   string    `json:"detail,omitempty"` // a fixed phrase from the proxy, never agent text
+	// Allow is the entry that opens Dest, where the event says no more than
+	// that a host with a public name isn't in the allow list: the console
+	// tells of several such at once (launch, together).
+	Allow string `json:"allow,omitempty"`
 	// Count is how many times the event was raised: one that says of a
 	// value what a kept one says is counted there, not kept again.
 	Count int `json:"count,omitempty"`

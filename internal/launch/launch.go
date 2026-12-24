@@ -635,6 +635,9 @@ func (r *Running) Down() error {
 // an error that says so: nothing would ever be printed here again. A second
 // call goes on where the first one was.
 func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Event)) error {
+	hosts := &together{out: out}
+	defer hosts.tell()
+	out = hosts
 	// The connections the gateway blocked before the console opened are
 	// the self-test's, dialed on purpose: no news.
 	if !r.watched {
@@ -667,7 +670,9 @@ func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Ev
 					continue
 				}
 				p := e.Approval
-				if p == nil {
+				if e.Allow != "" {
+					hosts.add(e)
+				} else if p == nil {
 					fmt.Fprintln(out, Describe(e))
 				} else if text := r.question(*p, &flood); text != "" {
 					fmt.Fprintln(out, text)

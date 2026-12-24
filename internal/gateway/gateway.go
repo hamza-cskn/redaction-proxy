@@ -109,6 +109,10 @@ type Config struct {
 	// Known finds a dictionary value in a name; Alarm raises an alarm.
 	Known func(s string) (id, typ string, ok bool)
 	Alarm func(alarm.Event)
+	// Hides reports whether the proxy would hide something in a name, were it
+	// in a text: an internal host's, or what looks like a secret. The console
+	// is told of such a destination by itself. Nil: of each.
+	Hides func(name string) bool
 	// Never are more addresses never dialed in strict mode: the proxy's own
 	// and its default gateway (the Docker host). It is asked each time: the
 	// network for the TUI joins the proxy after its start.
@@ -137,12 +141,14 @@ const (
 	retell  = 10 * time.Minute
 )
 
+const wasBlocked = "a connection from the sandbox was blocked: "
+
 // blocked tells the console that a connection to d was refused and why,
 // once per destination and reason in retell. hint says what the user can
 // do about it, if anything. The log has the block already, with the name
 // hashed.
 func (g *Gateway) blocked(d Destination, reason, hint string) {
-	g.tell(d, "a connection from the sandbox was blocked: "+reason, hint)
+	g.tell(d, wasBlocked+reason, hint, "")
 }
 
 // Unreached tells the console, in the same measure, that a host which the
@@ -161,12 +167,13 @@ func (g *Gateway) Unreached(d Destination, err error) string {
 		why = netutil.Why(err.Error())
 	}
 	if why != "" {
-		g.tell(d, "the sandbox can't reach a host: "+why, hint)
+		g.tell(d, "the sandbox can't reach a host: "+why, hint, "")
 	}
 	return why
 }
 
-func (g *Gateway) tell(d Destination, kind, hint string) {
+// tell raises the event. allow is its Allow.
+func (g *Gateway) tell(d Destination, kind, hint, allow string) {
 	if g.cfg.Alarm == nil {
 		return
 	}
@@ -174,7 +181,7 @@ func (g *Gateway) tell(d Destination, kind, hint string) {
 	if name := consoleName(d); name != "" {
 		dest = name + ":" + strconv.Itoa(int(d.Port))
 	}
-	e := alarm.Event{Severity: alarm.Notice, Face: "gateway", Kind: kind, Dest: dest, Detail: hint, ConsoleOnly: true}
+	e := alarm.Event{Severity: alarm.Notice, Face: "gateway", Kind: kind, Dest: dest, Detail: hint, Allow: allow, ConsoleOnly: true}
 	now := time.Now()
 	g.mu.Lock()
 	for k, t := range g.told {
@@ -266,7 +273,7 @@ func (g *Gateway) HeldBack(d Destination) {
 	case err != nil || consoleName(d) != d.Host: // no entry can name it, or it isn't shown whole
 		hint = ""
 	}
-	g.tell(d, "a file from a host was held back: it isn't text, so the proxy can't hide what is secret in it", hint)
+	g.tell(d, "a file from a host was held back: it isn't text, so the proxy can't hide what is secret in it", hint, "")
 }
 
 // notListed writes down that a connection to d was blocked because the allow
@@ -281,10 +288,12 @@ func (g *Gateway) notListed(d Destination) {
 // hold, with the console command that allows it where one would.
 func (g *Gateway) notAllowed(d Destination) {
 	reason := "the destination is not in the policy's allow list"
-	if g.cfg.Policy.PublicGitHub(d.Host) {
+	github := g.cfg.Policy.PublicGitHub(d.Host)
+	if github {
 		reason = OnlyDownloads
 	}
 	a, err := netip.ParseAddr(d.Host)
+	named := err != nil
 	switch {
 	case g.cfg.Databases != nil && database.IsLocal(normHost(d.Host)) && database.ByPort(d.Port) != "":
 		g.blocked(d, reason, openHint(d))
@@ -309,7 +318,11 @@ func (g *Gateway) notAllowed(d Destination) {
 		case entry != consoleName(Destination{Host: entry}):
 			g.blocked(d, reason, `its name is not shown whole here: to allow it, add it to "allow" in the policy file and start again`)
 		default:
-			g.blocked(d, reason, "to allow it, type: allow "+entry)
+			allow := ""
+			if named && entry == d.Host && !github && g.cfg.Hides != nil && !g.cfg.Hides(d.Host) {
+				allow = entry
+			}
+			g.tell(d, wasBlocked+reason, "to allow it, type: allow "+entry, allow)
 		}
 	}
 }

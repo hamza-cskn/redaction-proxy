@@ -144,7 +144,7 @@ func NoDatabase(a netip.Addr, own func() []netip.Addr) bool {
 func (g *Gateway) dialLocal(ctx context.Context, d Destination) (net.Conn, error) {
 	c, err := g.cfg.Databases.Dial(ctx, d.Database.Port)
 	if err != nil {
-		g.tell(d, "the sandbox can't reach a database on this computer: nothing answers there", "start it, for example with: docker compose up -d")
+		g.tell(d, "the sandbox can't reach a database on this computer: nothing answers there", "start it, for example with: docker compose up -d", "")
 	}
 	return c, err
 }
