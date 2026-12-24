@@ -1191,6 +1191,9 @@ your own text from turning into markers:
   list (`blue`, `main`) is still matched wherever that word stands alone;
   exempt it on the console (`fp`) if that gets in the way, also when it
   came from `.env`.
+- **A piece of the alphabet is matched as a whole word only**, however long:
+  `0123456789`, an example's password, is a part of every alphabet
+  (`…XYZ0123456789`) that a program draws from.
 - **A number of four or five digits is not matched** outside the place it
   was found in: it is a port, a year, a size. Under four characters
   nothing is matched.

@@ -50,3 +50,18 @@ func TestNobodysSecret(t *testing.T) {
 		}
 	}
 }
+
+// A password that is a piece of the alphabet is one wherever it stands by itself, and in an
+// alphabet it is none (gothinkster/golang-gin-realworld-example-app).
+func TestKnownPieceOfAnAlphabet(t *testing.T) {
+	got := shownFile(t, "unit_test.go", "body := `{\"password\": \"0123456789\"}`\nvar letters = []rune(\"abcXYZ0123456789\")\nok := json.Password == \"0123456789\"\n")
+	if want := "body := `{\"password\": \"<password>\"}`\nvar letters = []rune(\"abcXYZ0123456789\")\nok := json.Password == \"<password>\"\n"; got != want {
+		t.Errorf("shown as %q", got)
+	}
+	// Any other value is matched wherever its bytes are.
+	for _, v := range []string{testkit.Entropy(10, 9922), "0123456798", "012345678x"} {
+		if got := shownFile(t, "a.go", "x := `{\"password\": \""+v+"\"}`\ny := \"abcXYZ"+v+"\"\n"); strings.Contains(got, v) {
+			t.Errorf("%q is shown in %q", v, got)
+		}
+	}
+}

@@ -348,6 +348,7 @@ const (
 //   - A number of four or five digits is not matched at all: it is a port,
 //     a year, a size. 199 of the 10000 four-digit numbers stand as a token
 //     somewhere in this repository's Go files.
+//   - Nor is a piece of the alphabet (0123456789) but as a whole token.
 //
 // What the user declared is matched wherever its bytes occur, however
 // short and whatever word it is (D-64). A value that the sandbox put where no
@@ -372,9 +373,9 @@ func howMatched(en store.Entry) matching {
 			return matchAnywhere
 		}
 	case CommonWord(v):
-	case len(v) >= minKnownLen:
+	case !TokenOnly(v):
 		return matchAnywhere
-	case len(v) >= minTokenLen && digitsOnly(v) != v:
+	case len(v) >= minTokenLen && (len(v) >= minKnownLen || digitsOnly(v) != v):
 		return matchToken
 	}
 	return matchNowhere
@@ -403,8 +404,19 @@ func TooShort(v string) bool { return len(v) < minTokenLen }
 
 // TokenOnly reports whether a value that is not declared would be matched
 // as a whole token only, or not at all: it is too short to be matched
-// wherever its bytes occur.
-func TokenOnly(v string) bool { return len(v) < minKnownLen }
+// wherever its bytes occur, or a piece of the alphabet, which is in every
+// alphabet (…XYZ0123456789).
+func TokenOnly(v string) bool { return len(v) < minKnownLen || oneByOne(v) }
+
+// oneByOne reports whether v is letters or digits, each the next of the one before.
+func oneByOne(v string) bool {
+	for i := range len(v) {
+		if !isAlnum(v[i]) || i > 0 && v[i] != v[i-1]+1 {
+			return false
+		}
+	}
+	return true
+}
 
 // isWordByte reports whether c continues a token: an ASCII letter, a digit
 // or an underscore. A byte of a character outside ASCII does not: the
