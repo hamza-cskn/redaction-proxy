@@ -14,13 +14,13 @@ import (
 	"testing"
 )
 
-// invented makes a release of a program that says its version and nothing
-// else, and returns its files' folder. program is its text; "" is one that
+// invented makes a release of a program that says its version and that the
+// computer has all it needs, and returns its files' folder. program is its text; "" is one that
 // works.
 func invented(t *testing.T, version, program string) string {
 	t.Helper()
 	if program == "" {
-		program = "#!/bin/sh\n[ \"$1\" = version ] && echo redactproxy " + version + "\n"
+		program = "#!/bin/sh\ncase $* in version) echo redactproxy " + version + " ;; 'doctor -computer') echo 'docker     ok' ;; *) exit 2 ;; esac\n"
 	}
 	out := filepath.Join(t.TempDir(), "dist")
 	err := pack(version, out, func(goos, arch string) ([]file, error) {

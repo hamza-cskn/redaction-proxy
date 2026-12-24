@@ -34,7 +34,9 @@ curl -fsSL https://github.com/hamza-cskn/redaction-proxy/releases/latest/downloa
 
 It puts one program into a folder of the user's, without root, after comparing
 it with the checksum the script holds. If that folder isn't on the PATH, it says
-what to add. Ask the user before you touch their shell profile.
+what to add, and in a terminal it asks whether to add it: that answer is the
+user's. Ask them before you touch their shell profile. It ends with what this
+computer still lacks, as step 3 does for the project.
 
 If the address answers 404, there is no release yet. Then build it in the root
 of this repository, with Go 1.26 or later:

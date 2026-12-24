@@ -72,13 +72,23 @@ func TestPreflight(t *testing.T) {
 	}{
 		"all there": {on: ubuntu, full: true},
 		"no Docker": {on: ubuntu, answers: map[string]said{"docker": {missing: true}},
-			want: map[string]string{"docker": "Docker is not installed|docs.docker.com/engine/install/"}},
+			want: map[string]string{"docker": "Docker is not installed|install Docker Engine: https://docs.docker.com/engine/install/ubuntu/\nor "}},
+		"no Docker in another Linux": {on: Machine{OS: "linux", Distro: "linuxmint", Name: "Linux Mint 22"}, answers: map[string]said{"docker": {missing: true}},
+			want: map[string]string{"docker": "Docker is not installed|its pages for each system (this one is Linux Mint 22): https://docs.docker.com/engine/install/"}},
+		"no Docker in a Linux without a name": {on: Machine{OS: "linux"}, answers: map[string]said{"docker": {missing: true}},
+			want: map[string]string{"docker": "Docker is not installed|install Docker Engine: https://docs.docker.com/engine/install/"}},
+		"a Mac's Docker Desktop never opened": {on: Machine{OS: "darwin", Desktop: true, App: true}, answers: map[string]said{"docker": {missing: true}},
+			want: map[string]string{"docker": "Docker Desktop is there|open -a Docker"}},
+		"another engine in WSL": {on: Machine{OS: "linux", WSL: "Ubuntu-24.04", NoSocket: true}, answers: map[string]said{"docker info": info("Ubuntu 24.04.5 LTS", "Docker Desktop")},
+			want: map[string]string{"docker": "can't see the files in this Linux (Ubuntu-24.04)|choose WSL 2 as the engine"}},
+		"Docker Desktop in WSL":             {on: wsl, answers: map[string]said{"docker info": info("Ubuntu 24.04.5 LTS", "Docker Desktop")}},
+		"a Docker elsewhere, used from WSL": {on: Machine{OS: "linux", WSL: "Ubuntu-24.04", NoSocket: true}},
 		"no Docker on a Mac": {on: mac, answers: map[string]said{"docker": {missing: true}},
 			want: map[string]string{"docker": "Docker is not installed|install Docker Desktop and open it once"}},
 		"no Docker in WSL": {on: wsl, answers: map[string]said{"docker": {missing: true}},
 			want: map[string]string{"docker": "Docker is not installed|on Windows"}},
 		"WSL without integration": {on: wsl, answers: map[string]said{"docker": {out: "\nThe command 'docker' could not be found in this WSL 2 distro.\nWe recommend to activate the WSL integration", fails: true}},
-			want: map[string]string{"docker": "not switched on for this Linux (Ubuntu-24.04)|WSL integration, switch on Ubuntu-24.04"}},
+			want: map[string]string{"docker": "Docker Desktop is not running, or not switched on for this Linux (Ubuntu-24.04)|WSL integration, switch on Ubuntu-24.04"}},
 		"stopped": {on: ubuntu, answers: map[string]said{"docker info": {out: `{"ID":"","ServerVersion":"","ServerErrors":["x"],"ClientInfo":{"Plugins":[]}}` + "\nfailed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct", fails: true}},
 			want: map[string]string{"docker": "Docker is not running|sudo systemctl start docker"}},
 		"no permission": {on: ubuntu, answers: map[string]said{"docker info": {out: "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock", fails: true}},
@@ -95,6 +105,12 @@ func TestPreflight(t *testing.T) {
 			want: map[string]string{"docker": "this is Podman|install Docker Engine"}},
 		"no Compose": {on: ubuntu, answers: map[string]said{"docker info": info(`,{"Name":"compose"}`, "")},
 			want: map[string]string{"compose": `"compose" is missing|sudo apt-get install docker-compose-v2 (Docker from docker.com: docker-compose-plugin)`}},
+		"no Compose on Fedora": {on: Machine{OS: "linux", Distro: "fedora", Name: "Fedora Linux 43"}, answers: map[string]said{"docker info": info(`,{"Name":"compose"}`, "")},
+			want: map[string]string{"compose": `"compose" is missing|sudo dnf install docker-compose-plugin`}},
+		"no Compose on Debian": {on: Machine{OS: "linux", Distro: "debian", Name: "Debian GNU/Linux 13"}, answers: map[string]said{"docker info": info(`,{"Name":"compose"}`, "")},
+			want: map[string]string{"compose": `"compose" is missing|sudo apt-get install docker-compose-plugin`}},
+		"no Compose elsewhere": {on: Machine{OS: "linux", Distro: "arch", Name: "Arch Linux"}, answers: map[string]said{"docker info": info(`,{"Name":"compose"}`, "")},
+			want: map[string]string{"compose": `"compose" is missing|as docker.com calls it: https://docs.docker.com/engine/install/`}},
 		"a broken Compose": {on: mac, answers: map[string]said{"docker info": info(`{"Name":"compose"}`, `{"Name":"compose","Err":"no such file"}`)},
 			want: map[string]string{"compose": `"compose" is missing|update Docker Desktop`}},
 		"the first start": {on: ubuntu, answers: map[string]said{"image inspect": noImage}, free: 9 << 30,
@@ -129,7 +145,7 @@ func TestPreflight(t *testing.T) {
 			cs := Preflight(context.Background(), Config{Workspace: home + "/work/proj", HostPort: freePort(t)}, d, c.full)
 			for _, k := range cs {
 				problem, fix, _ := strings.Cut(c.want[k.Name], "|")
-				if (k.Problem == "") != (problem == "") || !strings.Contains(k.Problem, problem) || !strings.Contains(k.Fix, fix) || (k.Problem == "") != (k.Fix == "") || strings.Contains(k.Problem+k.Fix, "\n") {
+				if (k.Problem == "") != (problem == "") || !strings.Contains(k.Problem, problem) || !strings.Contains(k.Fix, fix) || (k.Problem == "") != (k.Fix == "") || strings.Contains(k.Problem, "\n") || strings.Contains(k.Fix, "\n") && !strings.Contains(k.Fix, "\n  sudo sh get-docker.sh\n") {
 					t.Errorf("%s: %q, fix %q; want %q", k.Name, k.Problem, k.Fix, c.want[k.Name])
 				}
 				if note := c.note[k.Name]; k.Name != "tools" && ((k.Note == "") != (note == "") || !strings.Contains(k.Note, note)) { // TestToolsCheck
@@ -158,6 +174,42 @@ func TestPreflight(t *testing.T) {
 				t.Errorf("made %d networks, removed %d", made, removed)
 			}
 		})
+	}
+}
+
+// Without a workspace the computer alone is looked at: no project is asked
+// for, and no folder of one is made or read.
+func TestPreflightOfTheComputer(t *testing.T) {
+	_, home := folders(t)
+	t.Setenv("HOME", home)
+	var ran []string
+	d := Deps{Run: fakeRun(map[string]said{"docker info": {out: goodInfo}, "image inspect": noImage}, &ran), Machine: ubuntu, Home: home, Getenv: func(string) string { return "" },
+		LinuxBuild: func() ([]byte, error) { return []byte("v1"), nil }, FreeSpace: func(string) (int64, bool) { return 1 << 30, true }}
+	got := map[string]string{}
+	for _, c := range Preflight(context.Background(), Config{}, d, false) {
+		got[c.Name] = c.Problem
+	}
+	if _, ok := got["network"]; !ok || got["docker"] != "" || !strings.HasPrefix(got["disk"], "only 1.0 GB") {
+		t.Errorf("%v", got)
+	}
+	for _, l := range ran {
+		if strings.Contains(l, " ps ") || strings.Contains(l, "docker run") {
+			t.Errorf("it ran: %s", l)
+		}
+	}
+}
+
+// What a Linux says of itself, as Ubuntu, Fedora and Arch write it.
+func TestOSRelease(t *testing.T) {
+	for text, want := range map[string][2]string{
+		"PRETTY_NAME=\"Ubuntu 24.04.3 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\nID_LIKE=debian\n": {"ubuntu", "Ubuntu 24.04.3 LTS"},
+		"NAME=\"Fedora Linux\"\nID=fedora\nPRETTY_NAME='Fedora Linux 43'":                                        {"fedora", "Fedora Linux 43"},
+		"ID=\"centos\"\nID_LIKE=\"rhel fedora\"\n":                                                               {"centos", ""},
+		"": {"", ""},
+	} {
+		if id, name := osRelease(text); id != want[0] || name != want[1] {
+			t.Errorf("%q: %q, %q", text, id, name)
+		}
 	}
 }
 

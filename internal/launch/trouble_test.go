@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	ubuntu = Machine{OS: "linux"}
+	ubuntu = Machine{OS: "linux", Distro: "ubuntu", Name: "Ubuntu 24.04.3 LTS"}
 	mac    = Machine{OS: "darwin", Desktop: true}
 	wsl    = Machine{OS: "linux", WSL: "Ubuntu-24.04"}
 )

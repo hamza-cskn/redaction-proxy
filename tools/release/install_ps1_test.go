@@ -19,8 +19,7 @@ type windows struct {
 	*computer
 	pwsh    string
 	answers map[string]answer // by wsl.exe's first argument
-	docker  string            // what docker does in Linux, as a script
-	socket  bool              // Docker's socket is there
+	profile string            // the start-up file of its Linux
 	desktop string            // docker.exe, as a script; "" for none
 	text    string            // install.ps1
 }
@@ -40,7 +39,8 @@ func newWindows(t *testing.T, dist string) *windows {
 	return &windows{
 		computer: newComputer(t, dist), pwsh: pwsh, text: read(t, dist+"/install.ps1"),
 		answers: map[string]answer{"--version": {text: "WSL version: 2.6.1.0\r\nKernel version: 6.6.87.2-1\r\n"}, "--status": {}, "--list": {text: twoLinuxes}},
-		docker:  "echo 28.0.1", socket: true,
+		// Ubuntu's own.
+		profile: "if [ -d \"$HOME/.local/bin\" ] ; then PATH=\"$HOME/.local/bin:$PATH\"; fi\n",
 	}
 }
 
@@ -48,17 +48,11 @@ func newWindows(t *testing.T, dist string) *windows {
 // it said and whether it called itself done.
 func (w *windows) run(from string, pasted bool) (string, bool) {
 	w.t.Helper()
-	// Ubuntu's own start-up file, and the invented programs before all.
-	profile := "if [ -d \"$HOME/.local/bin\" ] ; then PATH=\"$HOME/.local/bin:$PATH\"; fi\nPATH=\"" + w.tools + ":$PATH\"\n"
+	// The invented programs come before all.
+	profile := w.profile + "PATH=\"" + w.tools + ":$PATH\"\n"
 	if err := os.WriteFile(w.home+"/.profile", []byte(profile), 0o644); err != nil {
 		w.t.Fatal(err)
 	}
-	w.tool("docker", w.docker)
-	is := "exit 1"
-	if w.socket {
-		is = `[ "$*" = "-S /var/run/docker.sock" ]`
-	}
-	w.tool("test", is)
 	outside := w.t.TempDir()
 	script := "#!/bin/sh\ncase $1 in\n"
 	for arg, a := range w.answers {
@@ -126,8 +120,8 @@ func TestWindowsInstall(t *testing.T) {
 	dist := invented(t, "v1.2.3", "")
 	s := serve(t, dist)
 	w := newWindows(t, dist)
-	out := w.wants(s.URL, true, "redactproxy v1.2.3 is installed in Ubuntu-24.04.", "open Ubuntu-24.04 from the Start menu", "redactproxy launch")
-	for _, no := range []string{"One thing is left", "export PATH", "One line is left"} {
+	out := w.wants(s.URL, true, "redactproxy v1.2.3 is installed in Ubuntu-24.04.", "open Ubuntu-24.04 from the Start menu", "docker     ok", "Then, in your project's folder:", "\n  redactproxy\n")
+	for _, no := range []string{"fix:", "export PATH", "One line is left", "/mnt/c", "two things"} {
 		if strings.Contains(out, no) {
 			t.Errorf("it says %q:\n%s", no, out)
 		}
@@ -153,15 +147,13 @@ func TestWindowsInstall(t *testing.T) {
 	// Another Linux, whose terminal doesn't look into ~/.local/bin.
 	w = newWindows(t, dist)
 	w.answers["--list"] = answer{text: "  NAME    STATE    VERSION\r\n* Arch    Running    2\r\n"}
-	w.home += "/x"
-	os.Mkdir(w.home, 0o755)
-	w.tool("sh", `[ "$2" = 'command -v redactproxy' ] && exit 1; exec /bin/sh "$@"`)
-	w.wants(s.URL, true, "is installed in Arch.", "export PATH=~/.local/bin:$PATH")
+	w.profile = ""
+	w.wants(s.URL, true, "is installed in Arch.", "One line is left", `export PATH="$HOME/.local/bin:$PATH"`)
 }
 
-// What is missing is said in a sentence with what to do about it. Without a
-// Linux nothing is installed; without Docker it is, since "redactproxy
-// doctor" goes on from there.
+// All that is missing is said at once, each with what to do about it. Without
+// a Linux nothing is installed; without Docker it is, and "redactproxy
+// doctor" says in there what to do.
 func TestWindowsSaysWhatIsMissing(t *testing.T) {
 	dist := invented(t, "v1.2.3", "")
 	s := serve(t, dist)
@@ -174,17 +166,16 @@ func TestWindowsSaysWhatIsMissing(t *testing.T) {
 		installed bool
 		says      []string
 	}{
-		"no WSL":                     {func(w *windows) { w.answers["--version"], w.answers["--status"] = no, no }, false, []string{"no Linux in it yet", "as administrator", "\n  wsl --install\n"}},
-		"a WSL without a version":    {func(w *windows) { w.answers["--version"] = no }, false, []string{"too old", "wsl --update"}},
-		"an old WSL":                 {func(w *windows) { w.answers["--version"] = answer{text: "WSL version: 2.0.14.0\r\n"} }, false, []string{"too old", "wsl --update"}},
-		"no Linux in WSL":            {list("Windows Subsystem for Linux has no installed distributions.\r\n"), false, []string{"no Linux of yours", "wsl --install -d Ubuntu"}},
-		"only Docker's own":          {list("  NAME    STATE    VERSION\r\n* docker-desktop    Running    2\r\n"), false, []string{"no Linux of yours"}},
-		"WSL 1":                      {list("  NAME    STATE    VERSION\r\n* Ubuntu 22.04 LTS    Stopped    1\r\n"), false, []string{`wsl --set-version "Ubuntu 22.04 LTS" 2`}},
-		"macOS or Linux":             {func(w *windows) { w.answers = nil }, false, []string{"this is the installer for Windows", "/install.sh | sh"}},
-		"no Docker Desktop":          {func(w *windows) { w.docker = "exit 1" }, true, []string{"One thing is left", "Docker Desktop is missing", "https://www.docker.com/products/docker-desktop/"}},
-		"Docker Desktop not running": {func(w *windows) { w.docker, w.desktop = "exit 1", "exit 1" }, true, []string{"One thing is left", "Docker Desktop isn't running"}},
-		"not switched on for it":     {func(w *windows) { w.docker, w.desktop = "exit 1", "exit 0" }, true, []string{"WSL integration, switch on Ubuntu-24.04"}},
-		"Docker's other engine":      {func(w *windows) { w.socket = false }, true, []string{"can't see the files in Ubuntu-24.04", "WSL 2 as the engine"}},
+		"no WSL":                  {func(w *windows) { w.answers["--version"], w.answers["--status"] = no, no }, false, []string{"no Linux in it yet", "as administrator", "\n  wsl --install\n"}},
+		"a WSL without a version": {func(w *windows) { w.answers["--version"] = no }, false, []string{"too old", "wsl --update"}},
+		"an old WSL":              {func(w *windows) { w.answers["--version"] = answer{text: "WSL version: 2.0.14.0\r\n"} }, false, []string{"too old", "wsl --update"}},
+		"no Linux in WSL":         {list("Windows Subsystem for Linux has no installed distributions.\r\n"), false, []string{"no Linux of yours", "wsl --install -d Ubuntu"}},
+		"only Docker's own":       {list("  NAME    STATE    VERSION\r\n* docker-desktop    Running    2\r\n"), false, []string{"no Linux of yours"}},
+		"WSL 1":                   {list("  NAME    STATE    VERSION\r\n* Ubuntu 22.04 LTS    Stopped    1\r\n"), false, []string{`wsl --set-version "Ubuntu 22.04 LTS" 2`}},
+		"macOS or Linux":          {func(w *windows) { w.answers = nil }, false, []string{"this is the installer for Windows", "/install.sh | sh"}},
+		"neither WSL nor Docker": {func(w *windows) { w.answers["--version"], w.answers["--status"] = no, no }, false,
+			[]string{"two things are missing", "\n1. Windows has no Linux in it yet", "\n  wsl --install\n", "\n2. Docker Desktop is missing", "\n  https://docs.docker.com/desktop/setup/install/windows-install/\n"}},
+		"no WSL, but Docker Desktop": {func(w *windows) { w.answers["--version"], w.answers["--status"], w.desktop = no, no, "exit 1" }, false, []string{"Not installed: Windows has no Linux in it yet", "\n  wsl --install\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -193,9 +184,21 @@ func TestWindowsSaysWhatIsMissing(t *testing.T) {
 			if !x.installed {
 				x.says = append(x.says, "Not installed")
 			}
-			w.wants(s.URL, x.installed, x.says...)
+			// One thing is not said to be two.
+			if out := w.wants(s.URL, x.installed, x.says...); w.desktop != "" && strings.Contains(out, "2. ") {
+				t.Error(out)
+			}
 		})
 	}
+
+	// What its Linux lacks is the program's to say, in there.
+	dist = invented(t, "v1.2.3", `#!/bin/sh
+case $* in
+version) echo redactproxy v1.2.3 ;;
+"doctor -computer") echo "docker     Docker is not installed in this Linux"; echo "           fix: get it"; echo "redactproxy: one thing to fix" >&2; exit 1 ;;
+esac
+`)
+	newWindows(t, dist).wants(serve(t, dist).URL, true, "is installed in Ubuntu-24.04.", "\n           fix: get it\nredactproxy: one thing to fix\n", "Do what stands after")
 }
 
 func TestWindowsInstallFails(t *testing.T) {

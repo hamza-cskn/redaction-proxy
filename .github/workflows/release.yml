@@ -54,7 +54,8 @@ jobs:
           path: dist
       - name: Install it as a user does, and start it
         run: |
-          REDACTPROXY_FROM="$PWD/dist" sh dist/install.sh
+          REDACTPROXY_FROM="$PWD/dist" sh dist/install.sh | tee said.txt
+          grep -q '^docker ' said.txt # it ends with what the computer lacks
           for d in "$HOME/.local/bin" "$HOME/bin" /usr/local/bin; do
             if [ -x "$d/redactproxy" ]; then
               test "$("$d/redactproxy" version)" = "redactproxy $GITHUB_REF_NAME"

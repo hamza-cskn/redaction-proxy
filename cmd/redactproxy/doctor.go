@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"redactproxy/internal/launch"
 )
@@ -20,6 +21,7 @@ func doctorCmd(args []string, out io.Writer, run launch.Runner) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	ws := fs.String("workspace", ".", "the project whose launch is checked")
+	computer := fs.Bool("computer", false, "check this computer alone, not a project: what the installer ends with")
 	state := fs.String("state-dir", "", "its state directory (default ~/.redactproxy/<project>)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
@@ -36,10 +38,15 @@ func doctorCmd(args []string, out io.Writer, run launch.Runner) error {
 	cfg := launch.Config{Workspace: *ws, StateDir: *state}
 	home, _ := os.UserHomeDir()
 	d := deps(run, out)
-	if terminal(os.Stdin) { // a launch would ask; this doesn't
+	if *computer || terminal(os.Stdin) { // a launch would ask; this doesn't
 		d.Secret = func(context.Context, string) (string, error) { return "", nil }
 	}
-	cs := append([]launch.Check{launch.FolderCheck(cfg, home)}, launch.Preflight(context.Background(), cfg, d, true)...)
+	var cs []launch.Check
+	if *computer {
+		cs = launch.Preflight(context.Background(), launch.Config{}, d, false)
+	} else {
+		cs = append([]launch.Check{launch.FolderCheck(cfg, home)}, launch.Preflight(context.Background(), cfg, d, true)...)
+	}
 	if problems, _ := printChecks(out, cs, true); problems > 0 {
 		if problems == 1 {
 			return errors.New("one thing to fix")
@@ -60,7 +67,7 @@ func printChecks(w io.Writer, cs []launch.Check, all bool) (problems, fatal int)
 			}
 			continue
 		}
-		fmt.Fprintf(w, "%-10s %s\n%-10s fix: %s\n", c.Name, c.Problem, "", c.Fix)
+		fmt.Fprintf(w, "%-10s %s\n%-10s fix: %s\n", c.Name, c.Problem, "", strings.ReplaceAll(c.Fix, "\n", "\n           "))
 		problems++
 		if !c.Warning {
 			fatal++

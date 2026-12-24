@@ -111,6 +111,36 @@ func TestDoctor(t *testing.T) {
 	}
 }
 
+// The installer ends with doctor -computer: it says nothing of the folder it
+// was started in, and a script's input is no terminal, yet the key isn't
+// missing: the start asks for it.
+func TestDoctorOfTheComputer(t *testing.T) {
+	fakeTools(t, "", "")
+	machine = func() launch.Machine {
+		return launch.Machine{OS: "linux", Distro: "ubuntu", Name: "Ubuntu 24.04.3 LTS"}
+	}
+	t.Chdir(os.Getenv("HOME")) // no project
+	var out strings.Builder
+	err := doctorCmd([]string{"-computer"}, &out, launch.Exec)
+	if err == nil || err.Error() != "one thing to fix" {
+		t.Errorf("error: %v", err)
+	}
+	for _, w := range []string{
+		"docker     Docker is not installed\n           fix: install Docker Engine: https://docs.docker.com/engine/install/ubuntu/\n           or with",
+		"\n             sudo sh get-docker.sh\n", "model key  the start asks for it\n",
+	} {
+		if !strings.Contains(out.String(), w) {
+			t.Errorf("no %q in:\n%s", w, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "folder ") {
+		t.Errorf("it speaks of a folder:\n%s", out.String())
+	}
+	if left, _ := os.ReadDir(os.Getenv("HOME")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}
+
 // launch runs the same checks first: with Docker stopped it ends before it
 // asks, makes or writes anything.
 func TestLaunchChecksFirst(t *testing.T) {

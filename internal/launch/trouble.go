@@ -44,7 +44,7 @@ const (
 func (m Machine) troubles() []known {
 	return []known{
 		{`(?i)permission denied while trying to connect to the docker`, "your user may not use Docker", notAllowedFix},
-		{`(?i)could not be found in this WSL \d distro|activate the WSL integration`, "Docker Desktop is not switched on for this Linux (" + m.WSL + ")", m.integration()},
+		{`(?i)could not be found in this WSL \d distro|activate the WSL integration`, "Docker Desktop is not running, or not switched on for this Linux (" + m.WSL + ")", m.integration()},
 		{`(?i)cannot connect to the docker daemon|failed to connect to the docker API|error during connect`, notRunning, m.startDocker()},
 		{`(?m)^(?:.*network.*: )?Error response from daemon: operation not (?:supported|permitted)\s*$`, cantNetwork, cantNetworkFix},
 		{`(?s)(?:Bind for|bind host port|listen tcp4?|exposing port TCP) 127\.0\.0\.1:(\d+).*(?:allocated|in use)`, "port $1 was taken by another program in the meantime", "start it again: it takes the next free port"},

@@ -92,7 +92,7 @@ func (d Deps) docker(ctx context.Context) (dockerInfo, Check) {
 	out, hung, err := d.askDocker(ctx)
 	switch {
 	case errors.Is(err, exec.ErrNotFound):
-		c.Problem, c.Fix = "Docker is not installed", m.getDocker()
+		c.Problem, c.Fix = m.noDocker()
 		return info, c
 	case hung:
 		c.Problem, c.Fix = "Docker is there, but it hangs: it doesn't answer", m.restartDocker()
@@ -114,6 +114,10 @@ func (d Deps) docker(ctx context.Context) (dockerInfo, Check) {
 		c.Fix = "use the Docker of the whole system: docker context use default (if it isn't there, " + m.getDocker() + ")"
 	case info.ServerVersion != "" && strings.Contains(info.DockerRootDir, "containers/storage"):
 		c.Problem, c.Fix, c.Warning = "this is Podman under Docker's name: redactproxy is made for Docker only", m.getDocker(), true
+	case info.OperatingSystem == "Docker Desktop" && m.WSL != "" && m.NoSocket:
+		// It answers in there all the same, but sees only the files of C:.
+		c.Problem = "Docker Desktop can't see the files in this Linux (" + m.WSL + "): its engine is not WSL 2"
+		c.Fix = "in Docker Desktop on Windows: Settings > General, choose WSL 2 as the engine, Apply"
 	case info.ServerVersion != "" && err == nil:
 	case t != nil:
 		c.Problem, c.Fix = t.Cause, t.Fix
@@ -137,12 +141,13 @@ const needed = 4 << 30
 // key, the port. Before the images are made, which takes long, and when full
 // is asked for (doctor), it also tries what only trying tells: the sandbox's
 // network, the project's folder in a container, a way out from one. It says
-// all that is wrong at once, and leaves nothing changed.
+// all that is wrong at once, and leaves nothing changed. Without a workspace
+// it checks the computer alone, for any project.
 func Preflight(ctx context.Context, cfg Config, d Deps, full bool) []Check {
-	if cfg.StateDir == "" {
+	if cfg.StateDir == "" && cfg.Workspace != "" {
 		cfg.StateDir, _ = StateDir(cfg.Workspace)
 	}
-	if !cfg.Forget {
+	if !cfg.Forget && cfg.Workspace != "" {
 		remember(&cfg) // a bad launch.json is the launch's to say
 	}
 	a, ok := agents[cmp.Or(cfg.Agent, "opencode")]
@@ -192,8 +197,12 @@ func (cfg Config) withDocker(ctx context.Context, d Deps, info dockerInfo, full 
 		return []Check{{Name: "compose", Problem: "Docker's part \"compose\" is missing", Fix: m.plugin("compose")}}, false
 	}
 	cs = append(cs, Check{Name: "compose"})
-	out, _ := d.Run(ctx, nil, nil, "docker", "compose", "-p", projectOf(cfg.Workspace), "ps", "-q")
-	running = strings.TrimSpace(string(out)) != ""
+	project := "redactproxy"
+	if cfg.Workspace != "" {
+		project = projectOf(cfg.Workspace)
+		out, _ := d.Run(ctx, nil, nil, "docker", "compose", "-p", project, "ps", "-q")
+		running = strings.TrimSpace(string(out)) != ""
+	}
 
 	images := Check{Name: "images"}
 	proxy, own, err := d.proxyImage(cfg.ProxyImage)
@@ -236,7 +245,7 @@ func (cfg Config) withDocker(ctx context.Context, d Deps, info dockerInfo, full 
 		cs = append(cs, cfg.toolsCheck())
 	}
 	if full || first {
-		cs = append(cs, d.tryNetwork(ctx, projectOf(cfg.Workspace)+"-try"))
+		cs = append(cs, d.tryNetwork(ctx, project+"-try"))
 	}
 	if full && there {
 		cs = append(cs, d.tryFolder(ctx, proxy, cfg.Workspace), d.tryOutside(ctx, proxy))

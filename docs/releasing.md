@@ -51,8 +51,8 @@ one after it.
 | File | |
 |---|---|
 | `redactproxy-<system>-<processor>.tar.gz` | the program, its licence and those of what it holds. The one for macOS carries the one for Linux, which the proxy's image is made from |
-| `install.sh` | macOS, Linux and WSL. Installs into a folder of the user's, without root |
-| `install.ps1` | Windows. Looks for WSL and Docker Desktop, says what is missing, installs into WSL |
+| `install.sh` | macOS, Linux and WSL. Installs into a folder of the user's, without root, offers the line for the PATH, and ends with `redactproxy doctor -computer`: what is missing is looked for in that one place |
+| `install.ps1` | Windows. Without a Linux in WSL it says what Windows lacks, Docker Desktop too. With one it runs `install.sh` in there and shows what that says |
 | `redactproxy.rb` | the Homebrew formula |
 | `checksums.txt` | SHA-256 of all of these |
 

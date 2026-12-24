@@ -30,7 +30,7 @@ var completionFlags = map[string]string{
 	"discover":   "-workspace -kube-context -out",
 	"completion": "",
 	"version":    "",
-	"doctor":     "-workspace -state-dir",
+	"doctor":     "-workspace -state-dir -computer",
 	"audit":      "-n -verify -state-dir",
 	"tui":        "-workspace -state-dir -host -hold",
 	"selftest":   "-allowed-url -bridge",

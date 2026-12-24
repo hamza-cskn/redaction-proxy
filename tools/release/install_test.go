@@ -74,6 +74,8 @@ func newComputer(t *testing.T, dist string) *computer {
 
 func (c *computer) tool(name, script string) {
 	c.t.Helper()
+	// A link here leads to the system's own program: it goes, that one stays.
+	os.Remove(filepath.Join(c.tools, name))
 	if err := os.WriteFile(filepath.Join(c.tools, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 		c.t.Fatal(err)
 	}
@@ -131,7 +133,10 @@ func TestInstall(t *testing.T) {
 	dist := invented(t, "v1.2.3", "")
 	s := serve(t, dist)
 	c := newComputer(t, dist)
-	out := c.wants(s.URL, true, "redactproxy v1.2.3 is installed: "+c.home+"/.local/bin/redactproxy", "One line is left", "redactproxy launch", "redactproxy doctor")
+	out := c.wants(s.URL, true, "redactproxy v1.2.3 is installed: "+c.home+"/.local/bin/redactproxy", "One line is left", "needs on this computer:\n\ndocker     ok\n\nThen, in your project's folder:\n\n  redactproxy\n")
+	if strings.Contains(out, "fix:") || strings.Contains(out, "C:") {
+		t.Error(out)
+	}
 	c.has(c.home+"/.local/bin", "v1.2.3")
 	if fi, err := os.Stat(c.home + "/.local/bin/redactproxy"); err != nil || fi.Mode().Perm() != 0o755 {
 		t.Errorf("%v %v", fi, err)
@@ -167,7 +172,43 @@ func TestInstallPathLine(t *testing.T) {
 		c.uname(x.system, "arm64")
 		c.env = []string{"SHELL=" + x.shell}
 		c.wants(dist, true, x.want)
+		// Nobody was there to ask, so nothing was written.
+		for _, name := range []string{".bashrc", ".bash_profile", ".zshrc", ".config", ".profile"} {
+			if _, err := os.Lstat(c.home + "/" + name); err == nil {
+				t.Errorf("%+v: it made %s", x, name)
+			}
+		}
 	}
+
+	// A Mac's bash reads the first of its three files only: a new one before
+	// the user's own would hide that.
+	c := newComputer(t, dist)
+	c.uname("Darwin", "arm64")
+	os.WriteFile(c.home+"/.profile", []byte("# mine\n"), 0o644)
+	c.wants(dist, true, `>> ~/.profile; export`)
+}
+
+// What else the computer needs is the program's to say; the installer hands
+// it on, and is done all the same.
+func TestInstallSaysWhatIsMissing(t *testing.T) {
+	dist := invented(t, "v1.2.3", `#!/bin/sh
+case $* in
+version) echo redactproxy v1.2.3 ;;
+"doctor -computer") echo "docker     Docker is not installed"; echo "           fix: get it"; echo "redactproxy: one thing to fix" >&2; exit 1 ;;
+esac
+`)
+	c := newComputer(t, dist)
+	missing := "docker     Docker is not installed\n           fix: get it\nredactproxy: one thing to fix\n\nDo what stands after \"fix:\". Then, in your project's folder:\n\n  redactproxy\n"
+	c.wants(dist, true, "is installed: ", missing)
+	c.wants(dist, true, "is installed already: ", missing)
+}
+
+// In WSL it says where a project belongs, as the README does.
+func TestInstallInWSL(t *testing.T) {
+	dist := invented(t, "v1.2.3", "")
+	c := newComputer(t, dist)
+	c.tool("uname", `case $1 in -s) echo Linux ;; -m) echo x86_64 ;; -r) echo 6.6.87.2-microsoft-standard-WSL2 ;; esac`)
+	c.wants(dist, true, "Linux's own folders", "up to ten seconds late", "every file as changed")
 }
 
 // It goes where the terminal looks already, if that is the user's to write;
@@ -327,7 +368,7 @@ func TestInstallAgain(t *testing.T) {
 	c.wants(s.URL, true, "redactproxy is now v1.2.3 (it was v1.2.2)")
 	c.has(c.home+"/.local/bin", "v1.2.3")
 	s.asked = nil
-	c.wants(s.URL, true, "redactproxy v1.2.3 is installed already", "redactproxy launch")
+	c.wants(s.URL, true, "redactproxy v1.2.3 is installed already", "\n  redactproxy\n")
 	if s.asked != nil {
 		t.Error("it downloaded what was there")
 	}
@@ -353,10 +394,13 @@ func TestInstallWithoutCurl(t *testing.T) {
 	dist := invented(t, "v1.2.3", "")
 	s := serve(t, dist)
 	t.Setenv("PATH", "/usr/bin:/bin") // the system's own programs, not a developer's
-	for _, with := range []string{"wget", ""} {
+	for _, with := range []string{"wget", "", "apt-get"} {
 		c := newComputer(t, dist)
 		c.path = c.tools
-		for _, name := range []string{"sh", "tar", "gzip", "sha256sum", "shasum", "perl", "mktemp", "rm", "mkdir", "chmod", "cp", "mv", "sed", with} {
+		for _, name := range []string{"sh", "tar", "gzip", "sha256sum", "shasum", "perl", "mktemp", "rm", "mkdir", "chmod", "cp", "mv", "sed", "grep", with} {
+			if with != "wget" && name == "gzip" || name == "apt-get" {
+				continue // more than one thing is missing; apt-get is a stand-in
+			}
 			if p, err := exec.LookPath(name); err == nil && name != "" {
 				if err := os.Symlink(p, filepath.Join(c.tools, name)); err != nil {
 					t.Fatal(err)
@@ -365,8 +409,13 @@ func TestInstallWithoutCurl(t *testing.T) {
 				t.Skip("no wget")
 			}
 		}
-		if with == "" {
-			c.wants(s.URL, false, "it takes curl or wget", "sudo apt install curl")
+		switch with {
+		case "":
+			c.wants(s.URL, false, "this computer lacks curl or wget, gzip.", "with this system's package manager")
+			continue
+		case "apt-get":
+			c.tool("apt-get", "exit 1")
+			c.wants(s.URL, false, "this computer lacks curl or wget, gzip.", "\n  sudo apt-get install curl gzip\n")
 			continue
 		}
 		c.wants(s.URL, true, "is installed")

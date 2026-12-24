@@ -40,8 +40,8 @@ class Redactproxy < Formula
     <<~EOS
       It needs Docker: Docker Desktop on macOS, Docker Engine on Linux.
       In your project's folder:
-        redactproxy launch
-      "redactproxy doctor" says what is missing.
+        redactproxy
+      "redactproxy doctor -computer" says what is missing.
     EOS
   end
 

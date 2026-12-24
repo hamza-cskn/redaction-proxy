@@ -11,6 +11,11 @@ cd your-project
 redactproxy
 ```
 
+The first line ends with all that your computer still lacks, Docker for example,
+each with what to do about it. If your terminal doesn't look into the folder it
+installs to, it offers the line that changes that, and writes it only if you
+type `y`.
+
 **Windows:** only inside WSL2 with Docker Desktop, and nobody has tried it yet
 ([how](#windows)).
 
@@ -118,8 +123,8 @@ A database on another server opens the same way, with `allow db.dev.example.com:
 ### Windows
 
 redaction proxy runs inside WSL2, the Linux that comes with Windows. In
-PowerShell this says what is missing (WSL, Docker Desktop), and installs it in
-there:
+PowerShell this says all that is missing (WSL, Docker Desktop), in the order to
+do it, and once there is a Linux it installs redaction proxy in there:
 
 ```powershell
 irm https://github.com/hamza-cskn/redaction-proxy/releases/latest/download/install.ps1 | iex

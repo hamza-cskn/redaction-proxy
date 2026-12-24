@@ -136,9 +136,9 @@ var hostCommands = map[string]bool{"launch": true, "tui": true, "acp": true, "st
 
 // onWindows is what they say there. The proxy's launcher is Linux's: it
 // starts containers as the user, and keeps to the paths and modes of Linux.
-const onWindows = "on Windows redactproxy runs inside WSL2, the Linux that comes with Windows: type \"wsl --install\" in PowerShell and restart, " +
-	"install Docker Desktop and switch on its WSL integration (Settings > Resources), " +
-	"then open Ubuntu from the start menu, install redactproxy in that window, and start it there in your project's folder"
+const onWindows = "on Windows redactproxy runs inside WSL2, the Linux that comes with Windows. Paste this into PowerShell: it says all that is missing, and installs it in there:\n\n" +
+	"  irm https://github.com/hamza-cskn/redaction-proxy/releases/latest/download/install.ps1 | iex\n\n" +
+	"Then open Ubuntu from the start menu, and type redactproxy there, in your project's folder"
 
 // unknownCommand is a first word that is no command and no flag.
 type unknownCommand string

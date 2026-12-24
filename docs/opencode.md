@@ -233,7 +233,8 @@ Docker Desktop), or your user may not use it; rootless Docker or Podman; no
 Compose or buildx; too little disk for the images; a folder the sandbox can't
 have. `redactproxy doctor` does the same and tries what takes longer: a network
 of the sandbox's kind, whether a container sees the project's folder, and
-whether one reaches the model's maker.
+whether one reaches the model's maker. `redactproxy doctor -computer` looks at the
+computer alone, not at a project: the installer ends with it.
 
 The files of the state directory are written beside their place and then put
 there, so a full disk or a power cut leaves the old one whole. One that can't be

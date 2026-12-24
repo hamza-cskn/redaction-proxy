@@ -1,7 +1,10 @@
 #!/bin/sh
 # Installs redactproxy @VERSION@ on macOS or Linux (WSL too): downloads the
 # program for this computer, checks it against the checksum below, and puts it
-# in a folder of yours. It needs no root and changes nothing else.
+# in a folder of yours. It needs no root. Where your terminal doesn't look into
+# that folder, it asks whether it may add the line to your shell's start-up
+# file. Then the program says what else this computer needs. Nothing else is
+# changed.
 #
 #   curl -fsSL https://github.com/hamza-cskn/redaction-proxy/releases/latest/download/install.sh | sh
 #
@@ -98,8 +101,27 @@ place() {
 	fi
 }
 
-fetch() {
+# All that the installer itself takes, before it begins.
+tools() {
 	from=${REDACTPROXY_FROM:-$repo/releases/download/$version}
+	lacks=
+	packages=
+	if ! [ -d "$from" ] && ! have curl && ! have wget; then
+		lacks=", curl or wget"
+		packages=" curl"
+	fi
+	for t in tar gzip; do
+		have $t || { lacks="$lacks, $t" packages="$packages $t"; }
+	done
+	have sha256sum || have shasum || { lacks="$lacks, sha256sum" packages="$packages coreutils"; }
+	[ -n "$lacks" ] || return 0
+	if have apt-get; then
+		fail "this computer lacks ${lacks#, }. Run this, then the installer again:" "" "  sudo apt-get install$packages"
+	fi
+	fail "this computer lacks ${lacks#, }." "Install it with this system's package manager, then run the installer again."
+}
+
+fetch() {
 	if [ -d "$from" ]; then
 		[ -f "$from/$file" ] || fail "$file isn't in $from."
 		cp "$from/$file" "$tmp/$file"
@@ -113,10 +135,8 @@ fetch() {
 	case $from in https:*) only='=https' ;; esac
 	if have curl; then
 		curl -fL --proto "$only" --retry 2 --connect-timeout 20 "$quiet" -o "$tmp/$file" "$from/$file" || unreachable
-	elif have wget; then
-		wget -q -T 20 -t 3 -O "$tmp/$file" "$from/$file" || unreachable
 	else
-		fail "it takes curl or wget to download, and neither is here." "On Debian or Ubuntu: sudo apt install curl"
+		wget -q -T 20 -t 3 -O "$tmp/$file" "$from/$file" || unreachable
 	fi
 }
 
@@ -130,10 +150,8 @@ unreachable() {
 check() {
 	if have sha256sum; then
 		got=$(sha256sum <"$tmp/$file")
-	elif have shasum; then
-		got=$(shasum -a 256 <"$tmp/$file")
 	else
-		fail "the download can't be checked: neither sha256sum nor shasum is here."
+		got=$(shasum -a 256 <"$tmp/$file")
 	fi
 	got=${got%% *}
 	[ "$got" = "$sum" ] || fail "what came is not the file this release was made with, so it was thrown away." \
@@ -160,21 +178,63 @@ installed() {
 	fi
 }
 
-# One line that makes the terminal look into dir, now and from now on.
-path_line() {
+# Whether a person is there to answer. The script itself comes in on standard
+# input, so they answer on the terminal.
+person() { [ -t 1 ] && (: </dev/tty) 2>/dev/null; }
+
+# One line makes the terminal look into dir, from the next window on. It is
+# added to the shell's start-up file only if the user says so.
+path() {
 	case $dir in
-	"$HOME"/*) in="\$HOME/${dir#"$HOME"/}" ;;
+	"${HOME:-/}"/*) in="\$HOME/${dir#"$HOME"/}" ;;
 	*) in=$dir ;;
 	esac
 	line="export PATH=\"$in:\$PATH\""
+	rc=
 	case ${SHELL##*/} in
-	zsh) say "  echo '$line' >> ~/.zshrc; $line" ;;
+	zsh) rc=.zshrc ;;
 	bash)
 		rc=.bashrc
-		# On macOS a terminal's bash reads this one only.
-		[ "$os" = darwin ] && rc=.bash_profile
-		say "  echo '$line' >> ~/$rc; $line"
+		if [ "$os" = darwin ]; then
+			# A terminal's bash on macOS reads the first of these only.
+			for rc in .bash_profile .bash_login .profile .bash_profile; do
+				[ -f "$HOME/$rc" ] && break
+			done
+		fi
 		;;
+	esac
+	say ""
+	if [ -n "$rc" ] && grep -qxF "$line" "$HOME/$rc" 2>/dev/null; then
+		say "A new terminal window finds redactproxy. For this one, paste:"
+		say ""
+		say "  $line"
+		return
+	fi
+	if [ -n "$rc" ] && person; then
+		say "Your terminal doesn't look into that folder yet. This line in ~/$rc changes that:"
+		say ""
+		say "  $line"
+		say ""
+		printf 'Add it? [y/N] '
+		read -r answer </dev/tty || answer=
+		say ""
+		case $answer in
+		y | Y | yes | YES | Yes)
+			if printf '\n%s\n' "$line" >>"$HOME/$rc"; then
+				say "It is in ~/$rc now, for each new terminal window. For this one, paste:"
+				say ""
+				say "  $line"
+				return
+			fi
+			;;
+		esac
+		say "~/$rc stays as it is. To do it yourself, paste this:"
+	else
+		say "One line is left: your terminal doesn't look into that folder yet. Paste this:"
+	fi
+	say ""
+	case ${SHELL##*/} in
+	zsh | bash) say "  echo '$line' >> ~/$rc; $line" ;;
 	fish) say "  fish_add_path \"$in\"" ;;
 	*)
 		say "  $line"
@@ -187,10 +247,7 @@ path_line() {
 next() {
 	SHELL=${SHELL:-sh}
 	if ! on_path "$dir"; then
-		say ""
-		say "One line is left: your terminal doesn't look into that folder yet. Paste this:"
-		say ""
-		path_line
+		path
 	else
 		first=$(command -v redactproxy || :)
 		if [ -n "$first" ] && [ "$first" != "$dir/redactproxy" ]; then
@@ -199,11 +256,22 @@ next() {
 		fi
 	fi
 	say ""
-	say "Then, in your project's folder:"
+	say "What it needs on this computer:"
 	say ""
-	say "  redactproxy launch"
+	then="Then, in your project's folder:"
+	"$dir/redactproxy" doctor -computer </dev/null 2>&1 || then="Do what stands after \"fix:\". $then"
 	say ""
-	say "It needs Docker. \"redactproxy doctor\" says what is missing."
+	say "$then"
+	say ""
+	say "  redactproxy"
+	case $(uname -r) in
+	*[Mm]icrosoft*)
+		say ""
+		say "Keep the project in this Linux's own folders (cd ~; git clone ...). In one of"
+		say "C: your changes reach the agent up to ten seconds late, and what Git for"
+		say "Windows checked out shows every file as changed."
+		;;
+	esac
 }
 
 main() {
@@ -222,6 +290,7 @@ main() {
 		next
 		return
 	fi
+	tools
 	tmp=$(mktemp -d) || fail "a temporary folder couldn't be made. Is the disk full?"
 	new=
 	trap 'rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
