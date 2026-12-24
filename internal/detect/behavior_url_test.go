@@ -246,8 +246,8 @@ func TestBehaviorURLBrokenSyntax(t *testing.T) {
 		urlRedact("missing scheme, address as the host", "app:"+pw+"@10.20.30.40:5432/app", pw).leak(),
 		urlRedact("scheme-relative", "//app:"+pw+"@"+urlHost+"/app", pw).span(pw, marker.Password).wrong(),
 		// libpq reads an empty host as the local socket.
-		urlRedact("missing host before the path", "postgres://app:"+pw+"@/app", pw).leak(),
-		urlRedact("missing host at the end of the text", "postgres://app:"+pw+"@", pw).leak(),
+		urlRedact("missing host before the path", "postgres://app:"+pw+"@/app", pw).span(pw, marker.Password).keeps("@/app"),
+		urlRedact("missing host at the end of the text", "postgres://app:"+pw+"@", pw).span(pw, marker.Password),
 		urlRedact("doubled at sign", "postgres://app:"+pw+"@@"+urlHost+"/app", pw).leak(),
 		// Azure Database user names are user@server.
 		urlRedact("at sign in the user name", "postgres://app@pgsrv1:"+pw+"@pgsrv1.postgres.database.azure.com/app", pw).leak(),
@@ -256,7 +256,7 @@ func TestBehaviorURLBrokenSyntax(t *testing.T) {
 		urlRedact("percent-escaped at sign in the user name", "postgres://app%40pgsrv1:"+pw+"@pgsrv1.postgres.database.azure.com/app", pw).span(pw, marker.Password),
 		// A terminal or a mail client wrapped the line.
 		urlRedact("line break inside the password", "postgres://app:"+urlPwA+"\n"+urlPwB+"@"+urlHost+"/app", urlPwA, urlPwB).leak(),
-		urlRedact("line break after the at sign", "postgres://app:"+pw+"@\n"+urlHost+"/app", pw).leak(),
+		urlRedact("line break after the at sign", "postgres://app:"+pw+"@\n"+urlHost+"/app", pw).span(pw, marker.Password),
 		urlRedact("line break before the password", "postgres://app:\n"+pw+"@"+urlHost+"/app", pw).span(pw, marker.Password).wrong(),
 		urlRedact("backslash line continuation in the password", "postgres://app:"+urlPwA+"\\\n"+urlPwB+"@"+urlHost+"/app", urlPwA, urlPwB).leak(),
 		// Debatable: cut before the "@" nothing proves a password, but a

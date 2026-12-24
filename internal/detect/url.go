@@ -18,7 +18,8 @@ import (
 // a whole template (template.go). Unparseable URL-like text is skipped.
 
 var (
-	urlSchemeRE   = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*)([ \t]*(?::+[ \t]*)?/(?:[ \t]*/)*)`)
+	// The scheme can be a variable's: f"{scheme}://app:pw@db", driver + "://app:pw@db".
+	urlSchemeRE   = regexp.MustCompile("([A-Za-z][A-Za-z0-9+.\\-]*|[}\"'`])([ \t]*(?::+[ \t]*)?/(?:[ \t]*/)*)")
 	bracketIPv6RE = regexp.MustCompile(`^\[([^\]\s@]+)\]`)
 	spacePunctRE  = regexp.MustCompile(`^[ \t]+[;!—–]`)
 	spaceSchemeRE = regexp.MustCompile(`^[ \t]+[A-Za-z][A-Za-z0-9+.\-]*[ \t]*:[ \t]*/`)
@@ -220,7 +221,9 @@ func passwordSpan(text string, mStart, mEnd int, sep string) (int, int, bool) {
 	for hostEnd < len(text) && !spaceAt(text, hostEnd) && !isAuthorityEnd(text[hostEnd]) {
 		hostEnd++
 	}
-	if hostEnd == hostStart || byteAt(text, hostEnd) == '@' {
+	// Without a host the server is behind a socket (postgres://app:pw@/shop?host=/cloudsql/…),
+	// or the host comes from elsewhere ("https://bot:pw@" + host).
+	if after := byteAt(text, hostEnd); after == '@' || hostEnd == hostStart && (after == '<' || after == '>') {
 		return 0, 0, false
 	}
 	return start, end, true
@@ -249,7 +252,7 @@ func urlPasswords(text string) []Finding {
 	var out []Finding
 	cursor := 0
 	for _, m := range urlSchemeRE.FindAllStringSubmatchIndex(text, -1) {
-		if m[0] > 0 && isSchemeChar(text[m[0]-1]) {
+		if m[0] > 0 && isSchemeChar(text[m[0]]) && isSchemeChar(text[m[0]-1]) {
 			continue
 		}
 		sep := text[m[4]:m[5]]
