@@ -230,7 +230,7 @@ func TestMySQLPort(t *testing.T) {
 	c = h.connect(t, netip.AddrPortFrom(h.lookup(t, "closed.test"), 3306))
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	b, _ := io.ReadAll(c)
-	if string(b) != `refused: the policy does not list this host under "uninspected", which a database connection needs` {
+	if string(b) != "refused: "+notOpen {
 		t.Fatalf("outside uninspected: %q", b)
 	}
 	if dials.Load() != 1 {

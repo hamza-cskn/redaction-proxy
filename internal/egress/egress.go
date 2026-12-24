@@ -192,7 +192,8 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 		// not offer; a Redis command begins with "*". Only a host the
 		// policy lets go uninspected is looked at so: for every other one
 		// nothing changes.
-		if e.cfg.Redis != nil && tc.ConnectionState().NegotiatedProtocol == "" && e.cfg.Policy.Uninspected(d.Host) {
+		database := d.Database.Host != "" // where nothing but Redis goes (gateway)
+		if e.cfg.Redis != nil && tc.ConnectionState().NegotiatedProtocol == "" && (database || e.cfg.Policy.Uninspected(d.Host)) {
 			br := bufio.NewReader(tc)
 			tc.SetReadDeadline(time.Now().Add(30 * time.Second)) // as long as a request's header may take
 			first, err := br.Peek(1)
@@ -206,6 +207,10 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 				return
 			}
 			c = pc
+		}
+		if database {
+			e.cfg.Log.Warn("connection blocked", "reason", "it is not the protocol of the database that is open there", "host_sha256", hashed(d.Host))
+			return
 		}
 	}
 	tr := e.transport(d, standin, false)

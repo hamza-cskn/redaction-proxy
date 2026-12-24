@@ -142,8 +142,9 @@ named in clear by a value the dictionary knows is refused with an alarm
 `docs/opencode.md`),
 raw TCP and passthrough TLS go only to hosts the policy lists under
 `uninspected`, and loopback, link-local (the cloud metadata endpoint) and
-unspecified addresses are never dialed, whatever the policy says. A database on
-the user's own computer is reached another way, below. Behind a
+unspecified addresses are never dialed, whatever the policy says. A database that
+is open (`docs/opencode.md`) takes its own protocol without being listed there, and
+nothing else. One on the user's own computer is reached another way, below. Behind a
 company's proxy, below, something else stands in for that last rule. Where the
 proxy follows a registry's redirect (`docs/opencode.md`, the policy), it dials
 addresses of the public internet and no others. A file that can't be redacted

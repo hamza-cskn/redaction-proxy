@@ -211,7 +211,8 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		open = cfg.Policy.Databases()
 	}
 	book := database.NewBook(database.Config{Open: open, Closed: []uint16{cfg.HostPort},
-		Dial: database.Computer{Socket: cfg.DatabasesSocket, Name: cfg.DatabasesHost, Net: cfg.Dial}.Dial})
+		Never: func(a netip.Addr) bool { return gateway.NoDatabase(a, cfg.Never) },
+		Dial:  database.Computer{Socket: cfg.DatabasesSocket, Name: cfg.DatabasesHost, Net: cfg.Dial}.Dial})
 	var files *fsproj.Projector
 	if cfg.Files != nil {
 		fc := *cfg.Files

@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,7 +33,11 @@ type State struct {
 func (s State) Say() string {
 	switch {
 	case !s.Open:
-		return "The project's files name a database: " + s.String() + " (" + string(s.Kind) + "). To let the sandbox use it, type: allow " + s.String()
+		where := ""
+		if s.Host != Local {
+			where = " on another computer"
+		}
+		return "The project's files name a database" + where + ": " + s.String() + " (" + string(s.Kind) + "). To let the sandbox use it, type: allow " + s.String()
 	case s.Host == Local && !s.Up:
 		return "The sandbox can use the database at " + s.String() + ". Nothing answers there now: start it when you need it. To close it, type: deny " + s.String()
 	}
@@ -45,6 +50,8 @@ type Config struct {
 	Open []string
 	// Closed are the ports of the user's computer that nothing opens, beside Docker's.
 	Closed []uint16
+	// Never says of an address that the proxy never connects to it, whatever anybody says.
+	Never func(netip.Addr) bool
 	// Dial connects to a port of the user's computer (Computer.Dial).
 	Dial func(ctx context.Context, port uint16) (net.Conn, error)
 	// Every is how often a database that doesn't answer is asked again; default 1s.
@@ -95,7 +102,11 @@ var Dockers = []uint16{2375, 2376}
 
 // never reports whether nothing opens a.
 func (b *Book) never(a Address) bool {
-	return a.Host != Local || slices.Contains(Dockers, a.Port) || slices.Contains(b.cfg.Closed, a.Port)
+	if slices.Contains(Dockers, a.Port) || a.Host == Local {
+		return slices.Contains(Dockers, a.Port) || slices.Contains(b.cfg.Closed, a.Port)
+	}
+	ip, err := netip.ParseAddr(a.Host)
+	return err == nil && b.cfg.Never != nil && b.cfg.Never(ip)
 }
 
 // Find returns the database that the sandbox may connect to at host and port. ok is false if
@@ -151,7 +162,7 @@ func Parse(s string) (Address, error) {
 var errNever = errors.New("the proxy never connects to that address")
 
 // Allow opens an address by the user's word. ok is false for one that is no database's: it is
-// on another server.
+// on another server, no file names it, and the port is none of theirs.
 func (b *Book) Allow(entry string) (s State, ok bool, err error) {
 	a, err := Parse(entry)
 	if b == nil || err != nil {
@@ -159,11 +170,11 @@ func (b *Book) Allow(entry string) (s State, ok bool, err error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	n := b.named[a.String()]
-	if n.Address = a; a.Host != Local {
-		return s, false, nil
-	} else if b.never(a) {
+	n, named := b.named[a.String()]
+	if n.Address = a; b.never(a) {
 		return s, true, errNever
+	} else if a.Host != Local && !named && ByPort(a.Port) == "" {
+		return s, false, nil
 	}
 	b.open[a.String()] = a
 	b.turned()

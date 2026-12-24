@@ -257,7 +257,10 @@ func TestCommandAllow(t *testing.T) {
 	if got := c.r.Command("allow github.com"); !c.policy.Allowed("github.com", 443) || !strings.Contains(got, "github.com") || !strings.Contains(got, "next launches") {
 		t.Fatalf("allow: %q", got)
 	}
-	c.r.Command("allow db.internal:5432")
+	if got := c.r.Command("allow db.internal:5432"); got != "the sandbox can now use the database at db.internal:5432, in this project's next launches too. To close it, type: deny db.internal:5432" || c.policy.Allowed("db.internal", 5432) {
+		t.Errorf("a database: %q", got) // its protocol alone, which the policy can't say
+	}
+	c.r.Command("allow db.internal:8443")
 	c.r.Command("allow github.com") // again: remembered once
 	for _, bad := range []string{"allow api.anthropic.com", "allow nodots", "allow a.example b.example", "allow", "allow example.com/x"} {
 		if got := c.r.Command(bad); got == "" || strings.Contains(got, "next launches") {
@@ -265,7 +268,7 @@ func TestCommandAllow(t *testing.T) {
 		}
 	}
 	s, err := readSaved(c.r.stateDir)
-	if err != nil || strings.Join(s.Allow, " ") != "github.com db.internal:5432" {
+	if err != nil || strings.Join(s.Allow, " ") != "github.com db.internal:8443" || strings.Join(s.Databases, " ") != "db.internal:5432" {
 		t.Fatalf("remembered: %v %v", s.Allow, err)
 	}
 	// Where it can't be saved it still applies, and the answer says how

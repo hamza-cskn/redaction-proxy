@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -286,9 +287,11 @@ func (g *Gateway) notAllowed(d Destination) {
 	a, err := netip.ParseAddr(d.Host)
 	switch {
 	case g.cfg.Databases != nil && database.IsLocal(normHost(d.Host)) && database.ByPort(d.Port) != "":
-		g.blocked(d, reason, "to let the sandbox use the database on this computer, type: allow "+database.Address{Host: database.Local, Port: d.Port}.String())
+		g.blocked(d, reason, openHint(d))
 	case d.Marker:
 		g.blocked(d, reason, "the name stands for a value of the store: allow that value's real name or address")
+	case g.cfg.Databases != nil && err != nil && !strings.Contains(d.Host, ".") && consoleName(d) == d.Host && database.ByPort(d.Port) != "":
+		g.blocked(d, reason, serviceHint(d))
 	case g.cfg.Policy.Anthropic(d.Host):
 		g.blocked(d, "Anthropic's hosts are reached only through the proxy's LLM endpoint", "")
 	case err == nil && g.cfg.Strict && g.never(a):
@@ -421,17 +424,21 @@ func (g *Gateway) handle(c net.Conn) {
 	if g.cfg.Strict && (raw || g.cfg.Policy.Passthrough(d.Host)) && !g.cfg.Policy.Uninspected(d.Host) {
 		g.cfg.Log.Warn("connection blocked", "reason", "uninspected traffic in strict mode", "host_sha256", hashed(d.Host), "port", d.Port)
 		g.record(audit.Blocked, d, entry, "uninspected traffic in strict mode")
-		g.blocked(d, "it is not HTTP or TLS the proxy can inspect (a database, another protocol, or TLS the policy passes through), "+
-			`which goes only to a host under "uninspected"`, `to let it through unredacted, add the host to "uninspected" in the policy file and start again`)
-		if login != nil {
-			login(pc, d, `the policy does not list this host under "uninspected", which a database connection needs`)
-			return
+		reason, hint := "it is not HTTP or TLS the proxy can inspect (a database, another protocol, or TLS the policy passes through), "+
+			`which goes only to a host under "uninspected"`, `to let it through unredacted, add the host to "uninspected" in the policy file and start again`
+		mysql := kind == KindRaw && quiet && d.Port == mysqlPort && g.cfg.MySQL != nil
+		if g.cfg.Databases != nil && (login != nil || mysql) {
+			reason, hint = "it is a database that isn't open", openHint(d)
 		}
-		if kind == KindRaw && quiet && d.Port == mysqlPort && g.cfg.MySQL != nil {
-			g.cfg.MySQL(pc, nil, d, `the policy does not list this host under "uninspected", which a database connection needs`)
-			return
+		g.blocked(d, reason, hint)
+		switch {
+		case login != nil:
+			login(pc, d, notOpen)
+		case mysql:
+			g.cfg.MySQL(pc, nil, d, notOpen)
+		default:
+			pc.Close()
 		}
-		pc.Close()
 		return
 	}
 	switch {
@@ -614,7 +621,9 @@ func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn,
 	if d.Database.Host == database.Local {
 		return g.dialLocal(ctx, d)
 	}
-	c, err := g.dial(ctx, d, func(a netip.Addr) bool { return !g.barred(a) })
+	c, err := g.dial(ctx, d, func(a netip.Addr) bool {
+		return !g.barred(a) && (d.Database.Host == "" || !NoDatabase(a, g.cfg.Never))
+	})
 	if err != nil {
 		g.Unreached(d, err)
 	}
@@ -734,14 +743,16 @@ func (g *Gateway) barred(a netip.Addr) bool {
 	return g.cfg.Pool.Contains(a.Unmap()) || (g.cfg.Strict && g.never(a))
 }
 
-func (g *Gateway) never(a netip.Addr) bool {
+func (g *Gateway) never(a netip.Addr) bool { return neverOf(a, g.cfg.Never) }
+
+func neverOf(a netip.Addr, own func() []netip.Addr) bool {
 	if never(a) {
 		return true
 	}
-	if g.cfg.Never == nil {
+	if own == nil {
 		return false
 	}
-	for _, n := range g.cfg.Never() {
+	for _, n := range own() {
 		if n.Unmap() == a.Unmap() {
 			return true
 		}

@@ -72,9 +72,8 @@ Most of the time the first window is quiet. These are the moments it isn't:
 what you decided; `redactproxy audit -verify` checks that nobody edited that
 record. [More](docs/opencode.md#the-audit-trail).
 
-A database on another server needs one step before the first login: its address
-goes into a policy file.
-[How to do that](docs/opencode.md#an-applications-postgres-connection).
+A database on another server opens the same way, with `allow db.dev.example.com:5432`.
+[More](docs/opencode.md#a-database-on-another-server).
 
 ## What it doesn't do
 

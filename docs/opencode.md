@@ -394,7 +394,7 @@ Nothing was sent yet. Type one of the two here and press Enter.
   the lines about values.
 - **`allow HOST[:PORT]`** opens a destination on the running proxy: what a
   policy's `allow` entry may be (`github.com`, `*.example.com`,
-  `db.internal:5432`, `10.1.0.0/16:5432`), checked the same way. It adds an
+  `git.internal:22`, `10.1.0.0/16:8080`), checked the same way. It adds an
   `allow` entry and nothing else: `uninspected`, `passthrough` and the rest
   stay as the policy file says, and Anthropic's hosts stay closed. It is
   remembered in the project's `launch.json`, and the next launches add it
@@ -403,10 +403,12 @@ Nothing was sent yet. Type one of the two here and press Enter.
   remembered, the answer says so and names the line for your policy file.
   The sandbox's image is built at launch: git over SSH to a host allowed
   this way goes over HTTPS only from the next launch on.
-- **`allow localhost:PORT`** opens a database on your computer, and nothing else
-  at that port, **`deny localhost:PORT`** closes it, and **`databases`** lists
-  them (["A database on your own computer"](#a-database-on-your-own-computer)).
-  `launch.json` remembers what you opened, as above.
+- **`allow HOST:PORT`** opens a database, for its protocol alone, where the host is
+  your own computer, the port is the usual one of a database (5432, 3306, 6379) or
+  the start named it. **`deny HOST:PORT`** closes it, and **`databases`** lists them
+  (["A database on your own computer"](#a-database-on-your-own-computer), ["A
+  database on another server"](#a-database-on-another-server)). `launch.json`
+  remembers what you opened, as above.
 - **A blocked connection** is one line per destination and reason in ten
   minutes, of 64 destinations at most in that time, with the true reason:
   not in `allow` (with the command that allows it), not HTTP or TLS toward
@@ -674,18 +676,47 @@ again and ends the connections there.
   (`/run/mysqld/mysqld.sock`, `/tmp/mysql.sock`). No other database's is, and
   programs with another path need `127.0.0.1`.
 
+### A database on another server
+
+It opens with the same command, and the first launch names one that a `.env` has:
+
+```
+The project's files name a database on another computer: db.dev.example.com:5432 (PostgreSQL). To let the sandbox use it, type: allow db.dev.example.com:5432
+```
+
+That opens the one port, for the database's protocol: nothing else of the host, HTTPS
+neither. `allow db.dev.example.com`, without a port, is the other way round: it
+opens the host's website and not the database.
+
+- **Look at the name before you open it.** The agent can do there what the
+  database's user may, and what it reads goes to the model. Open a development or
+  test database, never one that holds real customer data.
+- **The port** has to be the usual one of a database: 5432, 3306 or 6379. Another
+  one opens where the first launch named it, or with a line in your policy file:
+  `"databases": ["db.dev.example.com:6543"]`.
+- **Never opened, whoever says so:** the proxy's own addresses, those of the
+  computer that Docker runs on, link-local ones, the metadata services of clouds,
+  and Docker's ports. The proxy judges the address that the name leads to, at each
+  connection.
+- **`deny db.dev.example.com:5432`** closes it, and it stays closed until you open it
+  again. `deny 0`, the answer to a question about a password, is about that password
+  only.
+- **Redis goes there as the program asks:** with `redis://` the password crosses the
+  network in clear, also where your file says `rediss://`, if the server takes
+  connections without TLS. One that speaks only TLS doesn't get it so: the proxy
+  first sends a `PING` of its own, and the password only after a Redis answered.
+- **With the policy file** you can open a server as before, its port in `allow` and
+  the host in `uninspected`. That lets every protocol through, uninspected, and
+  `uninspected` holds for all ports of the host. `deny HOST:PORT` doesn't close that.
+
 ### An application's Postgres connection
 
 An application in the sandbox (its own connection, its migrations, its
 integration tests) logs in to PostgreSQL with the marker it finds where
 the password was. The proxy does the login with the real password, which
 never enters the sandbox, and then passes every byte through unchanged.
-One on your own computer needs one command (above). Another server goes in
-`allow` with its port, and in `uninspected`:
-
-```
-{"allow": ["db.dev.example.com:5432"], "uninspected": ["db.dev.example.com"]}
-```
+You open the server with one command, `allow localhost:5432` or `allow
+db.dev.example.com:5432` (above).
 
 - **Rows reach the sandbox in clear.** After the login the proxy reads
   nothing: not the queries, not the results. What the application selects,
@@ -773,13 +804,9 @@ An application in the sandbox logs in to Redis (or Valkey, which speaks
 the same protocol but was not tested) the same way: it sends the marker it
 finds where the password was, in `AUTH` or in `HELLO ... AUTH`, and the
 proxy puts the real password in its place. Everything else passes through
-unchanged. A Redis on your own computer needs one command (see "A database on
-your own computer"). Another server goes in `allow` with its port, and in
-`uninspected`:
-
-```
-{"allow": ["cache.dev.example.com:6379"], "uninspected": ["cache.dev.example.com"]}
-```
+unchanged. You open the server with one command, `allow localhost:6379` or `allow
+cache.dev.example.com:6379` (see "A database on your own computer" and "A database
+on another server").
 
 - **What the keys hold reaches the sandbox in clear**, and the Redis
   user's rights are the only limit on what the agent does there, as with
@@ -828,13 +855,10 @@ it finds where the password was. A MySQL client never sends its password:
 the server sends a nonce first, and the client answers with a scramble of
 the password and the nonce. So the proxy passes the server's nonce on,
 knows the marker by its scramble, and answers the server with the real
-password's. Everything after the login passes through unchanged. A MySQL
-server on your own computer needs one command (see "A database on your own
-computer"). Another one goes in `allow` with its port, and in `uninspected`:
-
-```
-{"allow": ["db.dev.example.com:3306"], "uninspected": ["db.dev.example.com"]}
-```
+password's. Everything after the login passes through unchanged. You open the
+server with one command, `allow localhost:3306` or `allow
+db.dev.example.com:3306` (see "A database on your own computer" and "A database on
+another server").
 
 - **Rows reach the sandbox in clear**, and the database user's rights are
   the only limit on what the agent does there, as with Postgres.
@@ -1166,22 +1190,24 @@ completes the subcommands, their flags and the proxy's own flags.
     database on the user's computer that is open is reached through the
     launcher, or by Docker Desktop's name for that computer
     (`internal/database`).
-  - **Postgres** (`internal/postgres`): toward a host in `uninspected` the
-    proxy does the login for the client, then tunnels. A marker as the
-    password resolves only toward the host it is bound to or approved for;
-    a known value in clear is refused, with an alarm.
-  - **Redis** (`internal/redis`): toward a host in `uninspected` the proxy
-    puts the password in the client's `AUTH` or `HELLO` under the same
-    rule, in clear text too, then tunnels; `rediss://` arrives through
-    the TLS inspector and goes on over verified TLS. The password in a
-    reply closes the connection, with an alarm.
-  - **MySQL** (`internal/mysql`): a MySQL or MariaDB server speaks first.
-    Toward a host in `uninspected`, a connection whose server begins with
-    such a greeting has its login done by the proxy: it tells a marker by
-    the scramble the client answers with, and under the same rule
-    answers the server with the real value's, then tunnels. The password
-    itself goes to the server only inside TLS. Any other server's first
-    bytes pass as raw TCP, as before.
+  - **A database that is open** (`internal/database`, `internal/gateway`): at its
+    port the first bytes have to be that database's protocol, or in TLS a Redis
+    command. The connection goes to one of the three below and nowhere else.
+  - **Postgres** (`internal/postgres`): toward such a one, or a host in
+    `uninspected`, the proxy does the login for the client, then tunnels. A
+    marker as the password resolves only toward the host it is bound to or
+    approved for; a known value in clear is refused, with an alarm.
+  - **Redis** (`internal/redis`): there the proxy puts the password in the
+    client's `AUTH` or `HELLO` under the same rule, in clear text too, then
+    tunnels; `rediss://` arrives through the TLS inspector and goes on over
+    verified TLS. The password in a reply closes the connection, with an alarm.
+  - **MySQL** (`internal/mysql`): a MySQL or MariaDB server speaks first. A
+    connection whose server begins with such a greeting has its login done by
+    the proxy: it tells a marker by the scramble the client answers with, and
+    under the same rule answers the server with the real value's, then
+    tunnels. The password itself goes to the server only inside TLS. Any other
+    server's first bytes pass as raw TCP from a host in `uninspected`, and end
+    the connection to an open database.
 - **Alarms** (`internal/alarm`). Alarms and notices go to the console only.
   **The session never freezes on its own**; you stop it with Ctrl-C if
   something looks wrong.
@@ -1997,8 +2023,8 @@ and two fake services; the unit tests cover the same rules in isolation.
   port the policy allows. Commands in the inline form (typed into
   `telnet`) and a setup command of more than ten arguments or 16 KiB
   aren't read: the connection is a raw tunnel from there. `rediss://`
-  toward a host outside `uninspected` gets HTTP's answer, not a Redis
-  error, and toward a host in `passthrough` the TLS is tunnelled unopened, so
+  toward a host that the policy allows, and whose database isn't open, gets
+  HTTP's answer, not a Redis error, and toward a host in `passthrough` the TLS is tunnelled unopened, so
   the marker goes as it is. Redis Cluster and Sentinel weren't tried.
 - **MySQL and MariaDB:** the proxy does the login and nothing after it
   (see "An application's MySQL connection"): results are not redacted,

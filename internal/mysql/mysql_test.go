@@ -1356,7 +1356,7 @@ func TestPolicy(t *testing.T) {
 	r := newRig(t, noTLS)
 	r.host.Store("closed.test")
 	res := r.connect(opts{password: r.marker})
-	if res.ok || res.code != 1130 || res.state != "" || !strings.Contains(res.err, `redaction proxy: the policy does not list this host under "uninspected"`) {
+	if res.ok || res.code != 1130 || res.state != "" || !strings.Contains(res.err, "redaction proxy: this database is not open to the sandbox") {
 		t.Fatalf("%+v", res)
 	}
 	if _, at := r.srv.read(); at.conns != 0 {

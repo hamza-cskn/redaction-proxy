@@ -29,12 +29,12 @@ func TestDatabasesThatFilesName(t *testing.T) {
 		"several, and one twice": {map[string]string{".env": url + "REDIS_URL=redis://:" + pw + "@127.0.0.1:6380/0\n", "web/.env": url}, "localhost:5432 PostgreSQL, localhost:6380 Redis"},
 		"a compose file and its .env": {map[string]string{"docker/.env": "PG_PASSWORD=" + pw + "\nPG_PORT=5433\n",
 			"docker/docker-compose.yml": "services:\n  app:\n    environment:\n      DATABASE_URL: postgres://app:${PG_PASSWORD}@localhost:${PG_PORT}/app\n"}, "localhost:5433 PostgreSQL"},
-		"documentation":            {map[string]string{"README.md": "Put this into your .env:\n\n    " + url}, "localhost:5432 PostgreSQL"},
-		"another server":           {map[string]string{".env": "DB_CONNECTION=mysql\nDB_HOST=db.dev.corp\nDB_PASSWORD=" + pw + "\n"}, ""},
-		"one that code names":      {map[string]string{"db_test.go": "const dsn = \"postgres://app:pw@db.example.com/app\"\n"}, ""},
-		"a compose file's service": {map[string]string{".env": "DATABASE_URL=postgres://app:" + pw + "@db:5432/app\n"}, ""},
-		"a dependency's file":      {map[string]string{"node_modules/x/.env": url}, ""},
-		"none":                     {map[string]string{"main.go": "package main\n"}, ""},
+		"documentation":              {map[string]string{"README.md": "Put this into your .env:\n\n    " + url}, "localhost:5432 PostgreSQL"},
+		"another server in the .env": {map[string]string{".env": "DB_CONNECTION=mysql\nDB_HOST=db.dev.corp\nDB_PASSWORD=" + pw + "\n"}, "db.dev.corp:3306 MySQL"},
+		"one that code names":        {map[string]string{"db_test.go": "const dsn = \"postgres://app:pw@db.example.com/app\"\n"}, ""},
+		"a compose file's service":   {map[string]string{".env": "DATABASE_URL=postgres://app:" + pw + "@db:5432/app\n"}, ""},
+		"a dependency's file":        {map[string]string{"node_modules/x/.env": url}, ""},
+		"none":                       {map[string]string{"main.go": "package main\n"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) { newRig(t, false, c.files).wantNamed("at the first launch", c.want) })
 	}
@@ -72,8 +72,8 @@ func TestSandboxNamesNoDatabase(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newRig(t, false, map[string]string{".env": "PROD=postgres://app:" + testkit.Entropy(20, 2520) + "@localhost/app\n"})
-			r.wantNamed("at the first launch", "localhost:5432 PostgreSQL")
+			r := newRig(t, false, map[string]string{".env": "PROD=postgres://app:" + testkit.Entropy(20, 2520) + "@db.prod.corp/app\n"})
+			r.wantNamed("at the first launch", "db.prod.corp:5432 PostgreSQL")
 			r.named = nil
 			do(r)
 			r.sync()

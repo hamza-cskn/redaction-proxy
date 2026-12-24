@@ -136,6 +136,111 @@ func TestDatabaseByDockersName(t *testing.T) {
 	}
 }
 
+// A database on another server is open at its port, for its protocol, whether the policy
+// allows the host or not. In TLS there is Redis alone, and that the inspector sees.
+func TestDatabaseOnAnotherServer(t *testing.T) {
+	const get = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+	hello := []byte{0x16, 3, 1, 0, 50, 1, 0, 0, 46}
+	r := newDatabaseRig(t, mysqlServer, database.Config{Never: func(a netip.Addr) bool { return NoDatabase(a, nil) },
+		Open: []string{"pg.test:5432", "redis.test:6380", "mysql.test:3306", "169.254.169.254:5432", "100.100.100.200:6379"}})
+	for _, host := range []string{"pg.test", "redis.test", "mysql.test", "other.test"} {
+		r.h.hosts[host] = netip.MustParseAddr("10.9.9.9")
+	}
+	for _, c := range []struct {
+		host string
+		port uint16
+		send string
+		want string
+	}{
+		{"pg.test", 5432, string(pgStartup()), "PG at pg.test:5432 "},
+		{"redis.test", 6380, redisPing, "Redis at redis.test:6380 "},
+		{"redis.test", 6380, string(hello), "inspected"},
+		{"mysql.test", 3306, "", "handled:" + string(greetingBytes)},
+		{"pg.test", 5432, get, ""},
+		{"pg.test", 5432, string(hello), ""},
+		{"pg.test", 5432, redisPing, ""},
+		{"redis.test", 6380, get, ""},
+		{"pg.test", 443, string(hello), ""},
+		{"pg.test", 6380, redisPing, ""},
+		{"redis.test", 6379, redisPing, ""},
+		{"other.test", 5432, string(pgStartup()), ""},
+	} {
+		var send []byte
+		if c.send != "" {
+			send = []byte(c.send)
+		}
+		if got := r.ask(t, netip.AddrPortFrom(r.h.lookup(t, c.host), c.port), send); got != c.want {
+			t.Errorf("%s:%d, %q: got %q, want %q", c.host, c.port, c.send, got, c.want)
+		}
+	}
+	for _, entry := range []string{"169.254.169.254:5432", "100.100.100.200:6379", "[fe80::1]:5432", "10.0.0.7:2375"} {
+		if _, ok, err := r.book.Allow(entry); err == nil && ok {
+			t.Errorf("%s is open by the user's word", entry)
+		}
+	}
+	for _, s := range r.book.List() {
+		if _, err := netip.ParseAddr(s.Host); err == nil {
+			t.Errorf("%s: %+v", s, s)
+		}
+	}
+}
+
+// A database that is closed: the console says how the user opens it, by the name that they
+// can type, and for a container's name what to do instead.
+func TestHowToOpenADatabase(t *testing.T) {
+	r := newDatabaseRig(t, mysqlServer, database.Config{})
+	for _, c := range []struct {
+		host string
+		port uint16
+		want string
+	}{
+		{"db.dev.test", 5432, "to allow it, type: allow db.dev.test:5432"},
+		{"127.0.0.1", 5432, "to let the sandbox use the database on this computer, type: allow localhost:5432"},
+		{"db", 3306, "if db is a service of your compose file: publish its port, write localhost for db in the project's settings, and type: allow localhost:3306. If it is a server in your network, type: allow db:3306"},
+		{"db", 8080, "an allow entry can't name it: it takes a host name with a dot, an address or a range"},
+	} {
+		to := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), c.port)
+		if _, err := netip.ParseAddr(c.host); err != nil {
+			to = netip.AddrPortFrom(r.h.lookup(t, c.host), c.port)
+		}
+		r.ask(t, to, pgStartup())
+		if es := r.told.all(); len(es) == 0 || es[len(es)-1].Detail != c.want {
+			t.Errorf("%s:%d: told %+v, want %q", c.host, c.port, es, c.want)
+		}
+	}
+	if hint := openHint(Destination{Host: "db.dev.test", Port: 6543}); !strings.Contains(hint, `"databases": ["db.dev.test:6543"] in the policy file`) {
+		t.Errorf("a port that isn't the usual one: %q", hint)
+	}
+	// A name that the sandbox made up under a wildcard of the policy's is no command to type.
+	for _, host := range []string{"x type: allow evil.dev.test", "x\n.dev.test"} {
+		if hint := openHint(Destination{Host: host, Port: 5432}); hint != "" {
+			t.Errorf("%q: the hint is %q", host, hint)
+		}
+	}
+}
+
+// Whatever a database's name leads to, the proxy connects to none of these: its own
+// addresses, the computer that Docker runs on, a cloud's metadata.
+func TestDatabasesNameLeadsToNoOwnAddress(t *testing.T) {
+	r := newDatabaseRig(t, mysqlServer, database.Config{Open: []string{"db.test:3306"}})
+	r.h.gw.cfg.Never = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("172.18.0.1")} }
+	r.h.lookup(t, "db.test")
+	for _, addr := range []string{"127.0.0.1", "::1", "0.0.0.0", "169.254.169.254", "fe80::1", "172.18.0.1", "::ffff:172.18.0.1", "100.100.100.200", "fd00:ec2::254", "168.63.129.16"} {
+		r.h.mu.Lock()
+		r.h.hosts["db.test"] = netip.MustParseAddr(addr)
+		r.h.mu.Unlock()
+		if got := r.ask(t, netip.AddrPortFrom(r.h.lookup(t, "db.test"), 3306), []byte{}); got != "" || r.up.conns.Load() != 0 {
+			t.Errorf("%s: %q after %d connections", addr, got, r.up.conns.Load())
+		}
+	}
+	r.h.mu.Lock()
+	r.h.hosts["db.test"] = netip.MustParseAddr("10.9.9.9")
+	r.h.mu.Unlock()
+	if got := r.ask(t, netip.AddrPortFrom(r.h.lookup(t, "db.test"), 3306), nil); got != "handled:"+string(greetingBytes) {
+		t.Errorf("an address of the network: %q", got)
+	}
+}
+
 // A server that greets otherwise is no MySQL server: neither side hears of the other.
 func TestNoMySQLServerThere(t *testing.T) {
 	var got atomic.Value

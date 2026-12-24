@@ -64,8 +64,10 @@ func (d docker) listenInside(ctx context.Context) error {
 // atStart is how many databases the launcher names, one a line.
 const atStart = 5
 
-// sayDatabases tells the user of the databases.
+// sayDatabases tells the user of the databases: those on this computer first, which most
+// projects mean.
 func sayDatabases(w io.Writer, all []database.State) {
+	slices.SortStableFunc(all, func(a, b database.State) int { return rank(a) - rank(b) })
 	for i, s := range all {
 		if i == atStart {
 			fmt.Fprintf(w, "There are %d more. To see them all, type: databases\n", len(all)-i)
@@ -73,6 +75,13 @@ func sayDatabases(w io.Writer, all []database.State) {
 		}
 		fmt.Fprintln(w, cleanTo(own, s.Say()))
 	}
+}
+
+func rank(s database.State) int {
+	if s.Host == database.Local {
+		return 0
+	}
+	return 1
 }
 
 // allDatabases is the answer to "databases".
@@ -119,6 +128,9 @@ func (r *Running) closeDatabase(a database.Address) string {
 		return "not closed: " + clean(strings.TrimSpace(string(b)))
 	}
 	line := fmt.Sprintf("the sandbox can't use the database at %s any more. To open it again, type: allow %s", a, a)
+	if a.Host != database.Local {
+		line += ". If your policy file has the host in \"allow\" and \"uninspected\", the sandbox reaches it by that still"
+	}
 	if errors.Is(forgot, errNotRemembered) {
 		line += ". Your policy file opens it at the next launch: take it out of \"databases\" there"
 	} else if forgot != nil {

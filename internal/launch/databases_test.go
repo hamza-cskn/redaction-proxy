@@ -219,6 +219,11 @@ func TestSayDatabases(t *testing.T) {
 		{many[:1], open + "localhost:5432. To close it, type: deny localhost:5432\n"},
 		{[]database.State{at(5432, database.State{Open: true})}, open + "localhost:5432. Nothing answers there now: start it when you need it. To close it, type: deny localhost:5432\n"},
 		{[]database.State{at(5432, database.State{})}, "The project's files name a database: localhost:5432 (PostgreSQL). To let the sandbox use it, type: allow localhost:5432\n"},
+		{[]database.State{{Named: database.Named{Address: database.Address{Host: "db.dev.corp", Port: 5432}, Kind: database.Postgres}}},
+			"The project's files name a database on another computer: db.dev.corp:5432 (PostgreSQL). To let the sandbox use it, type: allow db.dev.corp:5432\n"},
+		// This computer's come first.
+		{[]database.State{{Named: database.Named{Address: database.Address{Host: "db.dev.corp", Port: 3306}}, Open: true}, many[0]},
+			open + "localhost:5432. To close it, type: deny localhost:5432\n" + open + "db.dev.corp:3306. To close it, type: deny db.dev.corp:3306\n"},
 	} {
 		var b strings.Builder
 		if sayDatabases(&b, c.all); b.String() != c.want {
@@ -280,7 +285,8 @@ func TestLauncherKeepsTheUsersWord(t *testing.T) {
 	}
 	c.r.Command("allow 127.0.0.1:5432")
 	c.r.Command("allow localhost:5432") // again: remembered once
-	if fmt.Sprint(may()) != "[5432]" || saved() != "localhost:5432" {
+	c.r.Command("allow db.dev.corp:5432")
+	if fmt.Sprint(may()) != "[5432]" || saved() != "localhost:5432 db.dev.corp:5432" {
 		t.Errorf("after allow: ports %v, remembered %q", may(), saved())
 	}
 	for _, p := range append([]uint16{console}, database.Dockers...) { // of a policy file, say
@@ -292,13 +298,16 @@ func TestLauncherKeepsTheUsersWord(t *testing.T) {
 	if got := c.r.Command("deny localhost:6379"); !strings.Contains(got, "Your policy file opens it at the next launch") {
 		t.Errorf("one that no launch remembers: %q", got)
 	}
-	for _, a := range []string{"localhost:5432"} {
-		if got := c.r.Command("deny " + a); !strings.HasPrefix(got, "the sandbox can't use the database at "+a+" any more. To open") {
+	for _, a := range []string{"localhost:5432", "db.dev.corp:5432"} {
+		if got := c.r.Command("deny " + a); !strings.HasPrefix(got, "the sandbox can't use the database at "+a+" any more. To open") || strings.Contains(got, `"uninspected"`) != (a == "db.dev.corp:5432") {
 			t.Errorf("deny %s: %q", a, got)
 		}
 	}
 	if len(may()) != 0 || saved() != "" {
 		t.Errorf("after deny: ports %v, remembered %q", may(), saved())
+	}
+	if got := c.r.Command("deny localhost:22"); strings.Contains(got, "uninspected") {
+		t.Errorf("no policy leads to this computer: %q", got)
 	}
 
 	// A proxy that was taken over answers the user's word with an address of its own.

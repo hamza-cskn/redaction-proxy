@@ -338,11 +338,11 @@ func newRig(t *testing.T, serverTLS int) *rig {
 	var tc *tls.Config
 	switch serverTLS {
 	case tlsUnverified:
-		_, tc = serverCA(t, "db.test", "other.test")
+		_, tc = serverCA(t, "db.test", "other.test", "named.test")
 	case tlsWrongName:
 		roots, tc = serverCA(t, "elsewhere.test")
 	case tlsVerified:
-		roots, tc = serverCA(t, "db.test", "other.test")
+		roots, tc = serverCA(t, "db.test", "other.test", "named.test")
 	}
 	r.srv.set(func(k *conf) { k.pass, k.tls = r.secret, tc })
 	log := slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -358,7 +358,7 @@ func newRig(t *testing.T, serverTLS int) *rig {
 	face := New(Config{Engine: eng, Store: r.st, UpstreamRoots: roots, Alarms: r.bus, Log: log, Dial: dial, Linger: 300 * time.Millisecond})
 	eg := egress.New(egress.Config{Policy: policy, CA: r.ca, Engine: eng, Store: r.st, UpstreamRoots: roots, Log: log, Strict: true,
 		Alarms: r.bus, Dial: dial, Redis: face.ServeTLS})
-	book := database.NewBook(database.Config{Open: []string{"localhost:6379"}, Dial: func(ctx context.Context, port uint16) (net.Conn, error) {
+	book := database.NewBook(database.Config{Open: []string{"localhost:6379", "named.test:6379"}, Dial: func(ctx context.Context, port uint16) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", r.upstream.Load().(string))
 	}})
 	gw = gateway.New(gateway.Config{Policy: policy, Names: names{r}, Store: r.st, Strict: true, Log: log, Redis: face.Serve, Inspect: eg.Inspect, Databases: book,
@@ -1104,7 +1104,7 @@ func TestPolicy(t *testing.T) {
 	cl := r.dial(false)
 	cl.send(cmd("HELLO", "3", "AUTH", "default", r.marker), cmd("PING"))
 	for range 2 {
-		if got := cl.reply(); !strings.HasPrefix(got, "-ERR redaction proxy: ") || !strings.Contains(got, `"uninspected"`) {
+		if got := cl.reply(); !strings.HasPrefix(got, "-ERR redaction proxy: ") || !strings.Contains(got, "allow HOST:PORT") {
 			t.Fatalf("%q", got)
 		}
 	}
@@ -1132,6 +1132,36 @@ func TestPolicy(t *testing.T) {
 			t.Fatalf("raw traffic %q: %q %v", hello, echo, err)
 		}
 		c.Close()
+	}
+}
+
+// A server that the user opened is open for Redis, in TLS too, and for nothing else:
+// what is no Redis command gets no answer, not HTTP's either.
+func TestOpenDatabase(t *testing.T) {
+	for _, encrypted := range []bool{false, true} {
+		serverTLS := noTLS
+		if encrypted {
+			serverTLS = tlsVerified
+		}
+		r := newRig(t, serverTLS)
+		r.host.Store("named.test")
+		r.st.Bind(r.id, store.Binding{Host: "named.test", Position: store.Login, Ref: ".env"})
+		cl := r.dial(encrypted)
+		cl.send(cmd("AUTH", r.marker))
+		if got := cl.reply(); got != "+OK" {
+			t.Errorf("TLS %v: AUTH: %q", encrypted, got)
+		}
+		_, _, before, _ := r.srv.read()
+		for _, hello := range []string{"GET / HTTP/1.1\r\nHost: named.test\r\n\r\n", "EHLO raw\r\n", "PING\r\n"} {
+			c := r.dial(encrypted)
+			c.Write([]byte(hello))
+			if got, _ := io.ReadAll(c.Conn); len(got) != 0 {
+				t.Errorf("TLS %v: %q: %q", encrypted, hello, got)
+			}
+		}
+		if _, _, conns, _ := r.srv.read(); conns != before {
+			t.Errorf("TLS %v: %d connections to the server without a command of Redis'", encrypted, conns-before)
+		}
 	}
 }
 

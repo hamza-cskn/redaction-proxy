@@ -408,11 +408,11 @@ func newRig(t *testing.T, mode gateway.Mode, serverTLS int) *rig {
 	var tc *tls.Config
 	switch serverTLS {
 	case tlsUnverified:
-		_, tc = serverCA(t, "db.test", "other.test")
+		_, tc = serverCA(t, "db.test", "other.test", "named.test")
 	case tlsWrongName:
 		roots, tc = serverCA(t, "elsewhere.test")
 	case tlsVerified:
-		roots, tc = serverCA(t, "db.test", "other.test")
+		roots, tc = serverCA(t, "db.test", "other.test", "named.test")
 	}
 	r.srv.set(func(k *conf) { k.pass, k.tls = r.secret, tc })
 	log := slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -426,7 +426,7 @@ func newRig(t *testing.T, mode gateway.Mode, serverTLS int) *rig {
 	face := New(Config{CA: r.ca, Engine: detect.New(r.st, detect.Config{}), Store: r.st, UpstreamRoots: roots, Alarms: r.bus, Log: log,
 		LoginTimeout: 2 * time.Second,
 		Dial:         func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
-	book := database.NewBook(database.Config{Open: []string{"localhost:5432"}, Dial: func(ctx context.Context, port uint16) (net.Conn, error) {
+	book := database.NewBook(database.Config{Open: []string{"localhost:5432", "named.test:5432"}, Dial: func(ctx context.Context, port uint16) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", r.upstream.Load().(string))
 	}})
 	gw = gateway.New(gateway.Config{Policy: policy, Names: names{r}, Store: r.st, Strict: true, Log: log, Postgres: face.Serve, Databases: book,
@@ -685,6 +685,22 @@ func TestUsersComputerNeedsNoTLS(t *testing.T) {
 	r.host.Store("localhost")
 	if res := r.connect(opts{password: r.marker}); res.ok || len(r.pending()) != 1 || r.pending()[0].Host != "localhost:5432" {
 		t.Errorf("another server's password: %+v, pending %+v", res, r.pending())
+	}
+}
+
+// A server that the user opened needs no policy. The rules for what goes to it are
+// those of any other: a network lies between.
+func TestOpenDatabase(t *testing.T) {
+	for _, method := range []string{"scram", "cleartext", "md5"} {
+		for _, serverTLS := range []int{noTLS, tlsUnverified, tlsVerified} {
+			r := newRig(t, gateway.ModeDefault, serverTLS)
+			r.host.Store("named.test")
+			r.st.Bind(r.id, store.Binding{Host: "named.test", Position: store.Login, Ref: ".env"})
+			r.srv.set(func(k *conf) { k.method = method })
+			if res := r.connect(opts{tls: true, password: r.marker}); res.ok != (method == "scram" || serverTLS == tlsVerified) {
+				t.Errorf("%s, server TLS %d: %+v", method, serverTLS, res)
+			}
+		}
 	}
 }
 
@@ -952,7 +968,7 @@ func TestPolicy(t *testing.T) {
 	r.host.Store("closed.test")
 	for _, o := range []opts{{}, {tls: true}} {
 		o.password = r.marker
-		if res := r.connect(o); res.ok || res.asked || !strings.Contains(res.err, `"uninspected"`) {
+		if res := r.connect(o); res.ok || res.asked || !strings.Contains(res.err, "allow HOST:PORT") {
 			t.Fatalf("%+v: %+v", o, res)
 		}
 	}
