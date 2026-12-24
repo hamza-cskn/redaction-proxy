@@ -1890,7 +1890,11 @@ and two fake services; the unit tests cover the same rules in isolation.
   one may pass.
 - **Real-world hashes** (ETags, image digests) reach the sandbox unmapped.
 - **Stand-ins:** IP addresses, host names, e-mail addresses, JWTs and
-  certificate keys get look-alike stand-ins that programs parse. Passwords
+  certificates and keys in PEM get look-alike stand-ins that programs parse. A
+  public key's is the public half of its private key's: what the sandbox signs
+  with the one it checks with the other. A signature that the real key made it
+  finds wrong, and what it encrypts for a server with that key the server can't
+  read. An SSH, PGP or JWK public key stays a marker. Passwords
   and tokens stay markers, but for Laravel's `APP_KEY=base64:...`: its
   stand-in is `base64:` and as many other bytes (32 or 16), the same in
   `.env`, a compose file and the cached configuration, so Laravel in the

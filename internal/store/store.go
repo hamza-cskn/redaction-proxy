@@ -223,13 +223,13 @@ type Store struct {
 
 // fileMagic begins a store file, and ends in the number of its format. A
 // program refuses a number it doesn't know. One from before 2 knows no
-// stand-in for an address of mail or for a whole network: it would take one
-// for text of the sandbox's, and write it over the user's value. What such a
-// program wrote is read (firstMagic).
-const (
-	fileMagic  = "RPSTORE2"
-	firstMagic = "RPSTORE1"
-)
+// stand-in for an address of mail or for a whole network, one from before 3
+// none for a public key: it would take one for text of the sandbox's, and
+// write it over the user's value. What such a program wrote is read
+// (earlierMagics).
+const fileMagic = "RPSTORE3"
+
+var earlierMagics = []string{"RPSTORE1", "RPSTORE2"}
 
 // Open loads or creates the store at path. masterKey (32 bytes, from the host
 // keychain via the launcher) derives the file encryption key and the marker
@@ -287,7 +287,7 @@ func (s *Store) load() error {
 		return errors.New("store: not a store file")
 	}
 	switch magic := string(data[:len(fileMagic)]); {
-	case magic == fileMagic || magic == firstMagic:
+	case magic == fileMagic || slices.Contains(earlierMagics, magic):
 	case strings.HasPrefix(magic, strings.TrimRight(fileMagic, "0123456789")):
 		return errors.New("store: another version of redactproxy wrote it: go on with that one, or run redactproxy reset first")
 	default:

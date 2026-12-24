@@ -38,23 +38,22 @@ func tlsPair(t *testing.T) (certPEM, keyPEM string, key *rsa.PrivateKey) {
 }
 
 // A project's tests sign with test/sample_key and check with test/sample_key.pub
-// (golang-jwt/jwt). The private key becomes a stand-in and the public one stays
-// as it is, so what the sandbox signs doesn't fit it.
+// (golang-jwt/jwt). Both are stand-ins, the halves of one key, so that what the sandbox
+// signs fits. The real files stay as they are, and in a file that doesn't hold the
+// public key its stand-in lands as the marker, never as itself.
 func TestPublicKeyFitsTheStandin(t *testing.T) {
 	_, keyPEM, k := tlsPair(t)
 	der, err := x509.MarshalPKIXPublicKey(&k.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newRig(t, true, map[string]string{"test/sample_key": keyPEM, "test/sample_key.pub": string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))})
+	pubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	r := newRig(t, true, map[string]string{"test/sample_key": keyPEM, "test/sample_key.pub": pubPEM})
+	testkit.AssertNoKeyMaterial(t, r.readProj("test/sample_key")+r.readProj("test/sample_key.pub"), "the sandbox's copy", der, x509.MarshalPKCS1PrivateKey(k), k.D.Bytes())
 	private, _ := pem.Decode([]byte(r.readProj("test/sample_key")))
 	public, _ := pem.Decode([]byte(r.readProj("test/sample_key.pub")))
-	if private == nil {
-		t.Fatalf("no key in\n%s", r.readProj("test/sample_key"))
-	}
-	if public == nil {
-		testkit.Check(t, testkit.Wrong, false, "no public key is in its file: %s", r.readProj("test/sample_key.pub"))
-		return
+	if private == nil || public == nil {
+		t.Fatalf("no key in\n%s\n%s", r.readProj("test/sample_key"), r.readProj("test/sample_key.pub"))
 	}
 	key, err := x509.ParsePKCS8PrivateKey(private.Bytes)
 	if err != nil {
@@ -64,7 +63,22 @@ func TestPublicKeyFitsTheStandin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testkit.Check(t, testkit.Wrong, key.(*rsa.PrivateKey).PublicKey.Equal(pub), "the public key is not the one of the private key's stand-in")
+	if !key.(*rsa.PrivateKey).PublicKey.Equal(pub) {
+		t.Error("the public key is not the one of the private key's stand-in")
+	}
+
+	r.sandboxWrite("test/sample_key.pub", "# for the tests\n"+r.readProj("test/sample_key.pub"))
+	if got := r.readReal("test/sample_key.pub"); got != "# for the tests\n"+pubPEM {
+		t.Errorf("the public key on the real disk:\n%s", got)
+	}
+	if got := r.readReal("test/sample_key"); got != keyPEM {
+		t.Errorf("the private key changed on the real disk")
+	}
+	_, block, _ := strings.Cut(r.readProj("test/sample_key.pub"), "\n")
+	r.sandboxWrite("docs/keys.md", "The key:\n\n"+block)
+	if got := r.readReal("docs/keys.md"); len(marker.FindAll(got)) != 1 || strings.Contains(got, "BEGIN") {
+		t.Errorf("a stand-in in a file that doesn't hold the key:\n%s", got)
+	}
 }
 
 // A certificate and its key in workspace files are projected as a dummy

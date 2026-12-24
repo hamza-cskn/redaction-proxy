@@ -21,6 +21,10 @@ type Standin struct {
 	Key     string `json:"key"`          // marker ID of the real key
 	CertPEM string `json:"standin_cert"` // the stand-in certificate
 	KeyPEM  string `json:"standin_key"`  // the stand-in key, PKCS#8
+	// Pub is the marker ID of a real public key in a workspace file, and PubPEM what
+	// stands in for it: the public half of KeyPEM.
+	Pub    string `json:"pub,omitempty"`
+	PubPEM string `json:"standin_pub,omitempty"`
 	// Hosts the real pair goes to unasked: those the mounted file it came
 	// from binds the real key to (its kubeconfig context's server), set
 	// again at each launch. A binding of the key another file made, such

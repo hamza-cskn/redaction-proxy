@@ -37,23 +37,29 @@ func TestProgramFromBeforeRefusesTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data[:8]) == "RPSTORE1" {
-		t.Error("a program from before opens the store")
+	if magic := string(data[:8]); magic == "RPSTORE1" || magic == "RPSTORE2" {
+		t.Errorf("a program from before opens the store: %s", magic)
 	}
 	if s := openStore(t, path); len(s.Entries()) != 1 {
 		t.Error("this program doesn't read what it wrote")
 	}
 }
 
-// writeFirst writes the store file that a program from before writes for c.
+// writeFirst writes the store file that the first programs write for c, and writeAs the
+// one that those of the format magic write.
 func writeFirst(t *testing.T, s *Store, c contents) {
+	t.Helper()
+	writeAs(t, s, c, "RPSTORE1")
+}
+
+func writeAs(t *testing.T, s *Store, c contents, magic string) {
 	t.Helper()
 	plain, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	nonce := bytes.Repeat([]byte{7}, s.aead.NonceSize())
-	if err := statedir.Write(s.path, s.aead.Seal(append([]byte("RPSTORE1"), nonce...), nonce, plain, []byte("RPSTORE1")), 0o600); err != nil {
+	if err := statedir.Write(s.path, s.aead.Seal(append([]byte(magic), nonce...), nonce, plain, []byte(magic)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -61,24 +67,26 @@ func writeFirst(t *testing.T, s *Store, c contents) {
 // What a program from before wrote is read, with all its markers and their
 // second spellings, and is of the new format once it is written.
 func TestStoreFromBeforeIsRead(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "store.bin")
-	s := openStore(t, path)
-	id := s.ID("db.acme.internal")
-	writeFirst(t, s, contents{Entries: []*Entry{{ID: id, Type: marker.Hostname, Value: "db.acme.internal", Containers: []string{"c1"}}},
-		Aliases: map[string]string{id: "h1.redacted.internal"}})
-	s = openStore(t, path)
-	if e, ok := s.InScope(id); !ok || e.Value != "db.acme.internal" {
-		t.Errorf("InScope: %+v, %v", e, ok)
-	}
-	if got, _ := s.AliasID("h1.redacted.internal"); got != id {
-		t.Errorf("AliasID = %q", got)
-	}
-	s.SetRules("today")
-	if err := s.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if data, _ := os.ReadFile(path); string(data[:len(fileMagic)]) != fileMagic {
-		t.Errorf("written again as %q", data[:len(fileMagic)])
+	for _, magic := range []string{"RPSTORE1", "RPSTORE2"} {
+		path := filepath.Join(t.TempDir(), "store.bin")
+		s := openStore(t, path)
+		id := s.ID("db.acme.internal")
+		writeAs(t, s, contents{Entries: []*Entry{{ID: id, Type: marker.Hostname, Value: "db.acme.internal", Containers: []string{"c1"}}},
+			Aliases: map[string]string{id: "h1.redacted.internal"}}, magic)
+		s = openStore(t, path)
+		if e, ok := s.InScope(id); !ok || e.Value != "db.acme.internal" {
+			t.Errorf("%s: InScope: %+v, %v", magic, e, ok)
+		}
+		if got, _ := s.AliasID("h1.redacted.internal"); got != id {
+			t.Errorf("%s: AliasID = %q", magic, got)
+		}
+		s.SetRules("today")
+		if err := s.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if data, _ := os.ReadFile(path); string(data[:len(fileMagic)]) != fileMagic {
+			t.Errorf("%s written again as %q", magic, data[:len(fileMagic)])
+		}
 	}
 }
 

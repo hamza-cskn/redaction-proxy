@@ -2,6 +2,8 @@ package scrub
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -9,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,10 +36,12 @@ const pkcs8Label = "PRIVATE" + " KEY"
 // of the marker of each certificate and key the proxy can parse, placed
 // where Apply places one. A value the credential files already have a
 // stand-in for takes that one. Values with the same public key get the
-// same stand-in key, whichever file each is in; of several keys with one
-// public key written the same way (PEM, or base64 of it), the first gets
-// it and the others keep their markers, so that a stand-in means one
-// value. A stand-in that came to be a value itself stays as it is.
+// same stand-in key, whichever file each is in, and a public key gets the
+// public half of it: what the sandbox signs with the one it checks with the
+// other. Of several keys with one public key written the same way (PEM, or
+// base64 of it), the first gets it and the others keep their markers, so
+// that a stand-in means one value. A stand-in that came to be a value itself
+// stays as it is.
 func (sd *Standins) Data(text string) (string, error) {
 	ms := marker.FindAll(text)
 	if len(ms) == 0 {
@@ -47,7 +52,7 @@ func (sd *Standins) Data(text string) (string, error) {
 	last := 0
 	for _, m := range ms {
 		e, ok := sd.Store.InScope(m.ID)
-		if !ok || e.Type != m.Type || e.Type != marker.Certificate && e.Type != marker.PrivateKey {
+		if !ok || e.Type != m.Type || !hasKey(e.Type) {
 			continue
 		}
 		p := store.PEMValue(e.Value)
@@ -74,29 +79,80 @@ func (sd *Standins) Data(text string) (string, error) {
 	return b.String(), nil
 }
 
+// hasKey reports whether a value of type t can have a stand-in as data.
+func hasKey(t marker.Type) bool {
+	return t == marker.Certificate || t == marker.PrivateKey || t == marker.PublicKey
+}
+
+// publicOf returns the public key of a value of type t whose PEM is p: a certificate's,
+// a private key's or the key itself. It reports false for one that can't be read. A
+// certificate can have a public key of a kind that is not known here: nil.
+func publicOf(t marker.Type, p []byte) (crypto.PublicKey, bool) {
+	switch t {
+	case marker.Certificate:
+		if c := parseCert(p); c != nil {
+			return c.PublicKey, true
+		}
+	case marker.PrivateKey:
+		if k := parseKey(p); k != nil {
+			return k.Public(), true
+		}
+	case marker.PublicKey:
+		if k := parsePublic(p); k != nil {
+			return k, true
+		}
+	}
+	return nil, false
+}
+
+// parsePublic returns the public key in p, one PEM block, if its private half can sign:
+// not the key of an exchange (X25519), nor a PGP block.
+func parsePublic(p []byte) crypto.PublicKey {
+	b, rest := pem.Decode(p)
+	if b == nil || strings.TrimSpace(string(rest)) != "" {
+		return nil
+	}
+	if k, err := x509.ParsePKCS1PublicKey(b.Bytes); err == nil {
+		return k
+	}
+	k, _ := x509.ParsePKIXPublicKey(b.Bytes)
+	switch k.(type) {
+	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey:
+		return k
+	}
+	return nil
+}
+
+// publicLike returns pub as PEM in the form of real, a public key's: under its label,
+// and in PKCS#1 if that one is ("RSA PUBLIC KEY", as a rule).
+func publicLike(real []byte, pub crypto.PublicKey) (string, error) {
+	b, _ := pem.Decode(real)
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if k, ok := pub.(*rsa.PublicKey); ok {
+		if _, other := x509.ParsePKCS1PublicKey(b.Bytes); other == nil {
+			der, err = x509.MarshalPKCS1PublicKey(k), nil
+		}
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: b.Type, Bytes: der})), err
+}
+
 // dataStandin returns the stand-in PEM for e, a certificate or key whose
 // PEM is p, making and recording one if need be; "" when it gets none.
 func (sd *Standins) dataStandin(e store.Entry, p []byte) (string, error) {
-	all := sd.Store.AllStandins()
-	var pub crypto.PublicKey
-	if e.Type == marker.Certificate {
-		c := parseCert(p)
-		if c == nil {
-			return "", nil
-		}
-		pub = c.PublicKey
-	} else if k := parseKey(p); k != nil {
-		pub = k.Public()
-	} else {
+	pub, ok := publicOf(e.Type, p)
+	if !ok {
 		return "", nil
 	}
+	all := sd.Store.AllStandins()
 	for _, s := range all {
 		switch {
 		case e.Type == marker.Certificate && s.Cert == e.ID:
 			return s.CertPEM, nil
 		case e.Type == marker.PrivateKey && s.Key == e.ID:
 			return s.KeyPEM, nil
-		case same(p, s.CertPEM), same(p, s.KeyPEM):
+		case e.Type == marker.PublicKey && s.Pub == e.ID:
+			return s.PubPEM, nil
+		case same(p, s.CertPEM), same(p, s.KeyPEM), same(p, s.PubPEM):
 			return string(p), nil // a stand-in the sandbox wrote out
 		}
 	}
@@ -119,14 +175,29 @@ func (sd *Standins) dataStandin(e store.Entry, p []byte) (string, error) {
 		}
 		keyPEM = string(pem.EncodeToMemory(&pem.Block{Type: pkcs8Label, Bytes: der}))
 	}
-	if e.Type == marker.PrivateKey {
-		for _, s := range all {
-			if o, ok := sd.Store.InScope(s.Key); ok && s.KeyPEM == keyPEM && b64Value(o.Value) == b64Value(e.Value) {
-				return "", nil
-			}
+	// taken reports whether standin stands for another value already, id, that is
+	// written as e is.
+	taken := func(id, standin, mine string) bool {
+		o, ok := sd.Store.InScope(id)
+		return ok && standin == mine && b64Value(o.Value) == b64Value(e.Value)
+	}
+	switch e.Type {
+	case marker.PrivateKey:
+		if slices.ContainsFunc(all, func(s store.Standin) bool { return taken(s.Key, s.KeyPEM, keyPEM) }) {
+			return "", nil
 		}
 		sd.Store.AddDataStandin(store.Standin{Key: e.ID, KeyPEM: keyPEM})
 		return keyPEM, nil
+	case marker.PublicKey:
+		pubPEM, err := publicLike(p, parseKey([]byte(keyPEM)).Public())
+		if err != nil {
+			return "", err
+		}
+		if slices.ContainsFunc(all, func(s store.Standin) bool { return taken(s.Pub, s.PubPEM, pubPEM) }) {
+			return "", nil
+		}
+		sd.Store.AddDataStandin(store.Standin{Pub: e.ID, PubPEM: pubPEM, KeyPEM: keyPEM})
+		return pubPEM, nil
 	}
 	certPEM, err := dataCert(e.Marker(), parseKey([]byte(keyPEM)))
 	if err != nil {
@@ -148,14 +219,14 @@ func (sd *Standins) realPublic(s store.Standin, pub crypto.PublicKey) bool {
 	if !ok {
 		return false
 	}
-	if e, ok := sd.Store.InScope(s.Cert); ok && s.Cert != "" {
-		if c := parseCert(store.PEMValue(e.Value)); c != nil && eq.Equal(c.PublicKey) {
-			return true
-		}
-	}
-	if e, ok := sd.Store.InScope(s.Key); ok && s.Key != "" {
-		if k := parseKey(store.PEMValue(e.Value)); k != nil && eq.Equal(k.Public()) {
-			return true
+	for _, v := range []struct {
+		id string
+		t  marker.Type
+	}{{s.Cert, marker.Certificate}, {s.Key, marker.PrivateKey}, {s.Pub, marker.PublicKey}} {
+		if e, ok := sd.Store.InScope(v.id); ok {
+			if k, _ := publicOf(v.t, store.PEMValue(e.Value)); k != nil && eq.Equal(k) {
+				return true
+			}
 		}
 	}
 	return false
@@ -223,6 +294,7 @@ func StandinMarkers(st *store.Store, text string) string {
 	for _, s := range st.AllStandins() {
 		add(s.CertPEM, s.Cert)
 		add(s.KeyPEM, s.Key)
+		add(s.PubPEM, s.Pub)
 	}
 	if plain {
 		for _, standin := range order {
