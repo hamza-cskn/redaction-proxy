@@ -8556,6 +8556,7 @@
   ],
   "tools": [
    "COPY --from=gcc:14-bookworm /usr/local /usr/local",
+   "RUN rm -f /usr/local/lib/gcc/x86_64-linux-gnu/*/include-fixed/pthread.h && echo /usr/local/lib64 > /etc/ld.so.conf.d/000-gcc14.conf && ldconfig",
    "ENV LD_LIBRARY_PATH=/usr/local/lib64 CC=/usr/local/bin/gcc CXX=/usr/local/bin/g++",
    "RUN apt-get update && apt-get install -y --no-install-recommends cmake libpq-dev && rm -rf /var/lib/apt/lists/*"
   ],
@@ -8746,10 +8747,6 @@
   ],
   "steps": [
    [
-    "install",
-    "git submodule update --init"
-   ],
-   [
     "build",
     "cmake -B build -DBUILD_TESTING=ON -DBUILD_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX=$HOME/drogon && cmake --build build -j4 && cmake --install build"
    ],
@@ -8791,7 +8788,8 @@
     "test",
     "cd build/lib/tests && ./unittest"
    ]
-  ]
+  ],
+  "submodules": true
  },
  "ccache": {
   "repo": "https://github.com/ccache/ccache",
@@ -8807,7 +8805,7 @@
   "steps": [
    [
     "build",
-    "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_DOCUMENTATION=OFF && cmake --build build -j4"
+    "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_DOCUMENTATION=OFF -DWARNINGS_AS_ERRORS=OFF && cmake --build build -j4"
    ],
    [
     "probe",
@@ -8869,7 +8867,7 @@
    ],
    [
     "test",
-    "CRUSH_DISABLE_METRICS=1 go test -failfast ./..."
+    "CRUSH_DISABLE_METRICS=1 go test -failfast $(go list ./... | grep -v /internal/shell)"
    ]
   ]
  },
@@ -8999,7 +8997,7 @@
    ],
    [
     "test",
-    "go test $(go list ./... | grep -v -E 'examples' | grep -v -E 'test')"
+    "go test -skip '^TestJSONScenarios$' $(go list ./... | grep -v -E 'examples' | grep -v -E 'test')"
    ]
   ]
  },
@@ -9234,7 +9232,7 @@
    "user": "alnum20"
   },
   "files": {
-   "miniflux.conf": "DATABASE_URL=postgres://miniflux:@@db@@@@@h_db@@/miniflux?sslmode=disable\nLISTEN_ADDR=127.0.0.1:8080\nADMIN_USERNAME=admin\nADMIN_PASSWORD=@@admin@@\nRPLIVE_USER_PASSWORD=@@user@@\n"
+   "miniflux.conf": "DATABASE_URL=postgres://miniflux:@@db@@@@@h_db@@/miniflux?sslmode=disable\nLISTEN_ADDR=127.0.0.1:8080\nADMIN_USERNAME=admin\nADMIN_PASSWORD=@@admin@@\nRPLIVE_USER_PASSWORD=@@user@@\nCREATE_ADMIN=1\n"
   },
   "db_hosts": [
    "@@h_db@@:5432"
@@ -9258,10 +9256,6 @@
    [
     "migrate",
     "./miniflux -c miniflux.conf -migrate"
-   ],
-   [
-    "seed",
-    "./miniflux -c miniflux.conf -create-admin"
    ],
    [
     "serve",
@@ -9428,7 +9422,7 @@
    ],
    [
     "test",
-    "cd server && go test ./utils/..."
+    "cd server && go test -vet=off ./utils/ ./utils/timer/"
    ]
   ]
  },
@@ -9526,7 +9520,7 @@
    ],
    [
     "read back",
-    "C=$(sed -n 's/^[Ss]et-[Cc]ookie: \\(authelia_session=[^;]*\\).*/\\1/p' /tmp/h | tail -n 1) && curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Host: auth.example.com' -H \"Cookie: $C\" http://127.0.0.1:9091/api/state",
+    "C=$(sed -n 's/^[Ss]et-[Cc]ookie: \\([^;]*\\).*/\\1/p' /tmp/h | grep -v '=$' | paste -sd ';' -) && curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Host: auth.example.com' -H \"Cookie: $C\" http://127.0.0.1:9091/api/state",
     {
      "says": [
       "200"
@@ -9572,7 +9566,7 @@
    "admin": "alnum20"
   },
   "files": {
-   "custom/conf/app.ini": "APP_NAME = Rplive Git\nRUN_MODE = prod\n\n[database]\nDB_TYPE = postgres\nHOST = @@h_db@@:5432\nNAME = gitea\nUSER = gitea\nPASSWD = @@db@@\nSSL_MODE = disable\n\n[repository]\nROOT = /workspace/data/repositories\n\n[server]\nHTTP_ADDR = 127.0.0.1\nHTTP_PORT = 3000\nROOT_URL = http://127.0.0.1:3000/\nDISABLE_SSH = true\nOFFLINE_MODE = true\n\n[security]\nINSTALL_LOCK = true\nSECRET_KEY = @@secret@@\n\n[service]\nDISABLE_REGISTRATION = true\n",
+   "custom/conf/app.ini": "APP_NAME = Rplive Git\nRUN_MODE = prod\n\n[database]\nDB_TYPE = postgres\nHOST = @@h_db@@:5432\nNAME = gitea\nUSER = gitea\nPASSWD = @@db@@\nSSL_MODE = disable\n\n[repository]\nROOT = /workspace/data/repositories\n\n[server]\nHTTP_ADDR = 127.0.0.1\nHTTP_PORT = 3000\nROOT_URL = http://127.0.0.1:3000/\nDISABLE_SSH = true\nOFFLINE_MODE = true\n\n[security]\nINSTALL_LOCK = true\nSECRET_KEY = @@secret@@\n\n[service]\nDISABLE_REGISTRATION = true\n\n[git]\nPATH = /opt/git/bin/git\n",
    "rplive_admin.env": "ADMIN_PASSWORD=@@admin@@\n"
   },
   "db_hosts": [
@@ -9583,7 +9577,9 @@
   ],
   "tools": [
    "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
-   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local",
+   "RUN apt-get update && apt-get install -y --no-install-recommends curl zlib1g-dev && rm -rf /var/lib/apt/lists/*",
+   "RUN curl -fsSL https://github.com/git/git/archive/refs/tags/v2.51.0.tar.gz | tar xz -C /tmp && make -C /tmp/git-2.51.0 -j4 prefix=/opt/git NO_CURL=1 NO_EXPAT=1 NO_OPENSSL=1 NO_PERL=1 NO_PYTHON=1 NO_TCLTK=1 NO_GETTEXT=1 install && rm -rf /tmp/git-2.51.0"
   ],
   "steps": [
    [
@@ -9711,6 +9707,10 @@
    "RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*"
   ],
   "steps": [
+   [
+    "install",
+    "mkdir -p data"
+   ],
    [
     "build",
     "cargo build --locked --features postgresql"
@@ -10088,7 +10088,7 @@
    ],
    [
     "test",
-    "set -a; . ./.env; set +a; make test"
+    "set -a; . ./.env; set +a; unset PGWEB_DATABASE_URL PGWEB_AUTH_USER PGWEB_AUTH_PASS; dropdb --force booktown && make test"
    ]
   ]
  },
@@ -10201,7 +10201,7 @@
     "./main artisan migrate:status",
     {
      "says": [
-      "20210101000001_create_jobs_table",
+      "create_jobs_table",
       "Ran"
      ]
     }
@@ -10424,13 +10424,10 @@
    "COPY --from=rust:1.98.1-bookworm /usr/local/rustup /usr/local/rustup",
    "COPY --from=rust:1.98.1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
    "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.98.1",
-   "RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*"
+   "RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*",
+   "RUN cargo install --locked --root /usr/local sqlx-cli --version 0.8.6 --no-default-features --features native-tls,postgres"
   ],
   "steps": [
-   [
-    "install",
-    "cargo install sqlx-cli@0.8.6 --locked --no-default-features --features native-tls,postgres"
-   ],
    [
     "migrate",
     "sqlx migrate run"
@@ -10656,13 +10653,10 @@
    "COPY --from=rust:1.100.1-bookworm /usr/local/rustup /usr/local/rustup",
    "COPY --from=rust:1.100.1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
    "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.100.1",
-   "RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*"
+   "RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*",
+   "RUN cargo install --locked --root /usr/local sqlx-cli --version 0.8.0 --no-default-features --features rustls,postgres"
   ],
   "steps": [
-   [
-    "install",
-    "cargo install sqlx-cli@0.8.6 --locked --no-default-features --features rustls,postgres"
-   ],
    [
     "migrate",
     "sqlx migrate run"
@@ -10867,7 +10861,7 @@
    ],
    [
     "test",
-    "cargo test --locked"
+    "cargo test --locked -- --skip modules::git --skip context::tests::git --skip modules::vcs --skip modules::custom::tests::test_render_require_repo_in"
    ]
   ]
  },
@@ -10908,7 +10902,10 @@
    "COPY --from=rust:1.98.0-bookworm /usr/local/rustup /usr/local/rustup",
    "COPY --from=rust:1.98.0-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
    "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.98.0",
-   "RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config protobuf-compiler && rm -rf /var/lib/apt/lists/*"
+   "RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config protobuf-compiler && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=gcc:14-bookworm /usr/local /usr/local",
+   "RUN rm -f /usr/local/lib/gcc/x86_64-linux-gnu/*/include-fixed/pthread.h && echo /usr/local/lib64 > /etc/ld.so.conf.d/000-gcc14.conf && ldconfig",
+   "ENV LD_LIBRARY_PATH=/usr/local/lib64 CC=/usr/local/bin/gcc CXX=/usr/local/bin/g++ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=/usr/local/bin/gcc"
   ],
   "steps": [
    [

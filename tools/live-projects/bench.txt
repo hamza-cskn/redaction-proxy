@@ -143,36 +143,36 @@
 # librechat
 
 # Added on 24 December.
-# libpqxx
+libpqxx
 # valkey
 # memcached
-# drogon
-# ccache
-# crush
+drogon
+ccache
+crush
 # task
 # lazygit
-# yq
+yq
 # sops
 # gitleaks
 # go-admin
-# miniflux
-# gin-vue-admin
-# authelia
-# gitea
-# vaultwarden
+miniflux
+gin-vue-admin
+authelia
+gitea
+vaultwarden
 # simplebank
 # go-clean-template
-# pgweb
-# goravel
+pgweb
+goravel
 # myapp
 # terraform-provider-aws
 # helix
-# bors
+bors
 # triagebot
-# zero-to-production
+zero-to-production
 # crates-io
-# starship
-# atuin
+starship
+atuin
 
 # Added on 24 December.
 # pyjwt
@@ -207,33 +207,33 @@
 # pandas-ai
 
 # Added on 24 December.
-bogus
-kavita
-dotnet-starter-kit
-eshop
-jellyfin
-school-house
-mindwendel
-hexpm
-analytics
-changelog-com
-komga
-ktor-arrow-example
-spring-petclinic-microservices
-spring-restbucks
-java-jwt
-lavalink
-stirling-pdf
-pinkary-com
-codeigniter4
-packagist
-firefly-iii
-demo
-accept-a-payment
-php-jwt
-monica
-huginn
-lobsters
-mastodon
-passwordpusher
-theodinproject
+# bogus
+# kavita
+# dotnet-starter-kit
+# eshop
+# jellyfin
+# school-house
+# mindwendel
+# hexpm
+# analytics
+# changelog-com
+# komga
+# ktor-arrow-example
+# spring-petclinic-microservices
+# spring-restbucks
+# java-jwt
+# lavalink
+# stirling-pdf
+# pinkary-com
+# codeigniter4
+# packagist
+# firefly-iii
+# demo
+# accept-a-payment
+# php-jwt
+# monica
+# huginn
+# lobsters
+# mastodon
+# passwordpusher
+# theodinproject

@@ -18,11 +18,13 @@ def listed(text, repos):
     return names
 
 
-def clone(repo, commit, to):
+def clone(repo, commit, to, submodules=False):
     # All of it, as a user has it: some projects take their version from the tags.
     subprocess.run(['git', 'clone', '-q', repo, to], check=True, timeout=900)
     subprocess.run(['git', '-C', to, 'fetch', '-q', 'origin', commit], check=True, timeout=300)
     subprocess.run(['git', '-C', to, 'reset', '-q', '--hard', commit], check=True, timeout=300)
+    if submodules:  # its README says to clone with --recursive
+        subprocess.run(['git', '-C', to, 'submodule', '--quiet', 'update', '--init', '--recursive'], check=True, timeout=900)
 
 
 # --- the table ------------------------------------------------------------------
@@ -138,7 +140,8 @@ def main():
     if what == ['list']:
         print('projects=' + json.dumps(names))
     elif what[:1] == ['clone'] and len(what) == 3:
-        clone(repos[what[1]]['repo'], repos[what[1]]['commit'], os.path.join(what[2], what[1], 'repo'))
+        r = repos[what[1]]
+        clone(r['repo'], r['commit'], os.path.join(what[2], what[1], 'repo'), r.get('submodules', False))
     elif what[:1] == ['table'] and len(what) == 2:
         def load(n, mode):
             f = os.path.join(what[1], '%s-%s.json' % (n, mode))

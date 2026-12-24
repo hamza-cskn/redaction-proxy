@@ -101,7 +101,8 @@ def last_lines(text, n=60, width=300):
 def block(tag, result):
     """The result as the log has it, for a program to cut out: the last such
     pair of lines is the harness's own, whatever a project printed before."""
-    return '=== rplive result %s begin ===\n%s\n=== rplive result %s end ===' % (tag, result, tag)
+    # GitHub's log hides what follows "Bearer ", the quote behind it too.
+    return '=== rplive result %s begin ===\n%s\n=== rplive result %s end ===' % (tag, result.replace('Bearer ', 'Bearer\\u0020'), tag)
 
 
 def flat(text):
