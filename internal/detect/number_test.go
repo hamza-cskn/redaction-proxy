@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -161,6 +162,70 @@ func TestKnownAddressWhereANumberWouldStand(t *testing.T) {
 		if got := redactAll(t, ProfileDefault, "host: "+addr+"\n", line)[1]; strings.Contains(got, addr) {
 			t.Errorf("%q shows a known address", line)
 		}
+	}
+}
+
+// A number that may as well be a version is hidden where it is, and is no known
+// value: a registry's answer names every version of a package, and the request for
+// one was held back when a comment had the same number.
+func TestNumberLikeAVersionIsKnownNowhere(t *testing.T) {
+	lists := []string{"{\"versions\":[\"%.1\",\"%\"]}", "activestorage-%.gem", "/org/aspectj/aspectjweaver/%/aspectjweaver-%.jar"}
+	known := func(t *testing.T, p Profile, line, addr string) bool {
+		t.Helper()
+		eng, _ := newEngine(t, Config{})
+		res, err := eng.RedactFile("notes.txt", strings.ReplaceAll(line, "%", addr), p, store.Origin{Source: store.SourceFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(res.Text, addr) {
+			t.Errorf("%q shows %s: %q", line, addr, res.Text)
+		}
+		n := 0
+		for _, list := range lists {
+			list = strings.ReplaceAll(list, "%", addr)
+			if got, _ := eng.MaskKnown(list); got != list {
+				n++
+			}
+		}
+		if n != 0 && n != len(lists) {
+			t.Errorf("%q: %s is known in %d of %d places", line, addr, n, len(lists))
+		}
+		return n != 0
+	}
+	for _, line := range []string{
+		"# (activestorage/app/models/active_storage/blob.rb, activestorage %).\n",                             // pglombardo/PasswordPusher
+		"- Update jackson-databind to % (fixes CVE-2020-25649) [\\#463](https://github.com/auth0/java-jwt)\n", // auth0/java-jwt
+		"| Storage | AWSSDK.S3 | % |\n", // fullstackhero/dotnet-starter-kit
+		"\"sourceUrl\": \"https://repo.jellyfin.org/releases/plugin/cover-art-archive/cover-art-archive_%.zip\",\n",    // jellyfin/jellyfin
+		"\"moduleUrl\": \"https://repo1.maven.org/maven2/org/aspectj/aspectjweaver/%/aspectjweaver-%-sources.jar\",\n", // Stirling-Tools/Stirling-PDF
+		"Kernel: from 4.4.63.30 to %\n",
+	} {
+		for _, v := range []string{"8.1.4.1", "4.6.85.25"} {
+			if known(t, ProfileDefault, line, v) {
+				t.Errorf("%q makes %s known", line, v)
+			}
+		}
+		// What is written like an address is one here too, and so is a private one.
+		for _, addr := range []string{"52.14.23.67", "10.4.8.15"} {
+			if !known(t, ProfileDefault, line, addr) {
+				t.Errorf("%q leaves %s unknown", line, addr)
+			}
+		}
+	}
+	// An address by what stands beside it.
+	for _, line := range []string{
+		"host = %\n", "server_ip: %\n", "\"REMOTE_ADDR\": \"%\",\n", "remote % 1194\n", "route %\n", "allow %;\n", "nameserver %\n",
+		"see http://%/status\n", "ssh deploy@%\n", "connect to %:5432\n", "exec 3<>/dev/tcp/%/5432\n",
+		"GET https://api.corp-tools.io/hosts/%/status\n",
+		"machines:\n%\n5.9.12.8\n", "  %\r\n",
+	} {
+		if !known(t, ProfileDefault, line, "5.9.12.7") {
+			t.Errorf("%q leaves the address unknown", line)
+		}
+	}
+	// In a secret file each value is one.
+	if !known(t, ProfileSecretHeavy, "UPSTREAM=%\n", "5.9.12.7") {
+		t.Error("an address in a secret file is unknown")
 	}
 }
 

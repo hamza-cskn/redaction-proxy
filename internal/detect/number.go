@@ -157,3 +157,36 @@ func besideRelease(text string, s, e int) bool {
 	}
 	return false
 }
+
+// ipWords are about a machine's address too, besides hostWords.
+var ipWords = words("ip ips ipv4 cidr subnet dns nameserver gateway route remote peer listen bind via ping tcp udp allow deny")
+
+// urlPathRE is a URL up to somewhere in its path, which is its group.
+var urlPathRE = re("://[^/ \t\"'`]+/([^ \t\"'`]*)$")
+
+// maybeVersion reports whether f, an address in text, may as well be a version: it is
+// written like one, and nothing before it on its line says address. A comment names
+// the package that it is about (activestorage 8.1.4.1), a table of what a release needs
+// has a number in each row, a file has it in its name. Such a number is hidden where it
+// is, and is no known value: as one it was a marker in each list of versions that a
+// registry gives, and the request for that very package was held back. What that costs:
+// a public address of this form, with no word for one beside it, is in clear in what
+// only known values are looked for in. In a file and in an output the rule for
+// addresses finds it again.
+func maybeVersion(text string, f Finding) bool {
+	s, e, v := f.Start, f.End, f.Value
+	if f.Rule != "ipv4" || !fourParts(v) || addressShaped(v) || privateAddress(v) {
+		return false
+	}
+	before := text[max(0, s-versionWindow):s]
+	before = before[strings.LastIndexByte(before, '\n')+1:]
+	after, _, _ := strings.Cut(text[e:min(len(text), e+versionWindow)], "\n")
+	if blank(before) && blank(after) || strings.HasSuffix(before, "//") || strings.HasSuffix(before, "@") ||
+		byteAt(after, 0) == ':' && isDigit(byteAt(after, 1)) {
+		return false // a list of machines, a URL's host, a machine's port
+	}
+	if m := urlPathRE.FindStringSubmatch(before); m != nil {
+		before = m[1] // the setting's name is about its host
+	}
+	return !slices.ContainsFunc(splitIdent(before), func(w string) bool { return hostWords[w] || ipWords[w] })
+}

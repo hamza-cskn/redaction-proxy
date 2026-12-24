@@ -1795,14 +1795,22 @@ image (`image: apache/tika:3.3.1.0`), and a release: a link to it, `bump tika
 from 3.2.3.0 to 3.3.1.0`, or a heading in a list of changes with a date behind
 it or another version beside it. An address stays hidden in a log
 (`kafka/10.4.8.15`), a setting, a path, a sentence (`update the proxy to …`) and
-a heading of its own, and so does a version that stands there.
+a heading of its own, and so does a version that stands there. But one that is
+written like a version (no part of three digits, at most six digits in all, no
+private network's address) and has no word for a machine before it on its line
+(`# (activestorage 8.1.4.1)`, a row of a table, a file's name) is hidden there
+and is no known value, except in a secret file: a registry's list of versions
+has that number too, and so has the request for the package.
 
 **What it costs:** a password in a version's form is in clear under a
 package-like name in such a block (`db_password = "1.2.3"` in
 `[dependencies]`), and so is a known address under a key that says version:
 in your files only, and not once the sandbox has put its stand-in there (see
 "A known value in clear"). An address that is written like a release (`bump
-gateway to 52.14.23.67`) is in clear too, unless it is known from elsewhere.
+gateway to 52.14.23.67`) is in clear too, unless it is known from elsewhere,
+and a public address written like a version (`moved to 5.9.12.7`) is known from
+no such place: in your files and in outputs it is found again, but not in a
+request or in a registry's answer.
 Outside a secret file, a password that is nothing but a version is hidden
 where it stands and matched nowhere else. So is the word behind a
 password's name in an error's path of keys (`file: password: argon2: option

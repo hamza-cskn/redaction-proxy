@@ -181,7 +181,8 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 	})
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
-		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p, o)
+		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p, o) ||
+			!e.paranoid && p != ProfileSecretHeavy && maybeVersion(text, fs[i])
 		if l := fs[i].line; l != nil && l.whole != "" && !e.plain(fs[i].Rule, fs[i].Type, l.whole, p, o) {
 			fs[i].whole = l.whole
 		}
