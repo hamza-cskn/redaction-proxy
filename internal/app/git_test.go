@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -87,7 +88,7 @@ func TestGitThroughApp(t *testing.T) {
 	}
 }
 
-// The sandbox has an empty .git where git answers for the workspace: it is there
+// The sandbox has a .git without a commit where git answers for the workspace: it is there
 // before the sandbox starts, and a program that finds it goes on to ask. Where every
 // command is refused, "go build" would stop at the refusal; and a folder that is no
 // repository has none to stand for.
@@ -155,9 +156,9 @@ func TestGitDirThroughApp(t *testing.T) {
 				cfg.Git = &gitexec.Config{WorkTree: real, Sandbox: proj, UserName: "Agent Smith", UserEmail: "smith@example.com"}
 			})
 			<-ready
-			in, err := os.ReadDir(filepath.Join(proj, ".git"))
-			if got := err == nil; got != c.want || len(in) > 0 {
-				t.Errorf("the sandbox's .git: %v, %v", in, err)
+			in, _ := os.ReadDir(filepath.Join(proj, ".git"))
+			if got := fmt.Sprint(in); got != "[]" != c.want || c.want && got != "[- HEAD d objects/ d refs/]" {
+				t.Errorf("the sandbox's .git: %s", got)
 			}
 			if _, err := os.Stat(filepath.Join(proj, "main.go")); err != nil {
 				t.Error("the workspace isn't there at the start")

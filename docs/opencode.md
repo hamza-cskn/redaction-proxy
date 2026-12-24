@@ -1020,7 +1020,7 @@ completes the subcommands, their flags and the proxy's own flags.
     had it stopped, the next launch sets aside in `state/conflicts` whatever
     differs from your project. If there is no last pass, because the machine goes
     off, the last second or so of the sandbox's work can be gone.
-  - **Git:** the sandbox has an empty `.git`. Its git commands run in the proxy
+  - **Git:** the sandbox has a `.git` without a commit. Its git commands run in the proxy
     on the real repository, their output redacted, the projection in step
     before and after ([git.md](git.md)). Its remotes are the ones of the
     start, reached by the proxy; a push that adds a secret waits for approval.

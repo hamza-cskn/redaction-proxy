@@ -7,11 +7,11 @@ topic; the details are in the linked docs.
 
 - **`git` is a shim.** In `/workspace` the command runs in the proxy
   on the user's real repository; you get its output redacted.
-  `/workspace/.git` is an empty folder, so tools that read `.git` themselves
-  (libgit2, go-git, cargo git dependencies, `.git/HEAD` in build scripts) find
-  no repository. Only the `git` command works. If a tool stops at the empty
-  folder, remove it: `rmdir /workspace/.git`.
-- **An empty or missing `.git` doesn't mean no repository.** Ask `git status`,
+  `/workspace/.git` is a repository without a commit, so tools that read `.git`
+  themselves (libgit2, JGit, go-git, `.git/HEAD` in build scripts) see no history
+  and a branch `main`. Only the `git` command answers for the real one. If a tool
+  stops because there is no commit, remove it: `rm -r /workspace/.git`.
+- **A `.git` without a commit, or none, doesn't mean no repository.** Ask `git status`,
   don't look into `.git`. `git init` in `/workspace` itself changes nothing.
 - **Hooks don't run.** `git config core.hooksPath` is answered with a warning
   and changes nothing.

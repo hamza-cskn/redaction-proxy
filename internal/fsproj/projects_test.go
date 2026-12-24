@@ -204,14 +204,20 @@ func TestKeyMadeInTheSandboxStays(t *testing.T) {
 	}
 }
 
-// Programs that read the .git themselves find no repository, although the git
-// command works: Grgit (lavalink-devs/Lavalink), libgit2 (orhun/git-cliff). For
-// them it would have to be made up, from files with their values hidden. What only
-// looks whether there is a .git is in gitdir_test.go.
+// Programs that read the .git themselves find a repository without a commit: JGit
+// (gotson/komga, odrotbohm/spring-restbucks) and git take it for one. Those that
+// need a commit stop: Grgit (lavalink-devs/Lavalink), libgit2 (orhun/git-cliff). For
+// them it would have to be made up, from files with their values hidden.
 func TestProgramsThatReadGit(t *testing.T) {
 	r := newRig(t, true, map[string]string{"README.md": "hi\n"})
 	r.must(r.p.GitDir())
-	testkit.Check(t, testkit.Wrong, Repository(Has(os.Lstat, filepath.Join(r.proj, ".git"))), "the sandbox's .git is no repository")
+	git := func(args ...string) error {
+		return exec.Command("git", append([]string{"--git-dir=" + filepath.Join(r.proj, ".git"), "--work-tree=" + r.proj}, args...)...).Run()
+	}
+	if err := git("status"); err != nil || !Repository(Has(os.Lstat, filepath.Join(r.proj, ".git"))) {
+		t.Errorf("the sandbox's .git is no repository: %v", err)
+	}
+	testkit.Check(t, testkit.Wrong, git("rev-parse", "--verify", "HEAD") == nil, "the sandbox's .git has no commit")
 }
 
 // A line that sets a key, and doesn't say of what, had no type for the store:

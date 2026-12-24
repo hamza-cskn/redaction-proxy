@@ -24,7 +24,19 @@ func evil(mark string) map[string]string {
 	}
 }
 
-// The sandbox has an empty .git, for programs that look whether there is one and
+// gitFiles are the names in a .git, and in the folders of it.
+func gitFiles(at string) string {
+	var names []string
+	filepath.WalkDir(at, func(f string, _ os.DirEntry, _ error) error {
+		if f != at {
+			names = append(names, f[len(at)+1:])
+		}
+		return nil
+	})
+	return strings.Join(names, " ")
+}
+
+// The sandbox has a .git without a commit, for programs that look whether there is one and
 // then ask git: husky (chatwoot/chatwoot, excalidraw/excalidraw,
 // hagopj13/node-express-boilerplate), setuptools-scm and hatch-vcs (Aider-AI/aider,
 // holoviz/lumen, pyauth/pyotp, ultrajson/ultrajson), graphile/starter. Nothing of the
@@ -34,8 +46,8 @@ func TestGitDir(t *testing.T) {
 	r := newRig(t, true, map[string]string{"README.md": "hi\n", "src/a.txt": "a\n"})
 	r.must(r.p.GitDir())
 	at := filepath.Join(r.proj, ".git")
-	if in, err := os.ReadDir(at); err != nil || len(in) > 0 {
-		t.Fatalf("the sandbox's .git: %v, %v", in, err)
+	if got := gitFiles(at); got != "HEAD objects refs" || r.readProj(".git/HEAD") != "ref: refs/heads/main\n" {
+		t.Fatalf("the sandbox's .git has %s", got)
 	}
 	mark := filepath.Join(t.TempDir(), "ran")
 	users := func() map[string]string { // without the lock of what a commit starts in the background
@@ -128,8 +140,8 @@ func TestGitDirIsNewAtEachStart(t *testing.T) {
 			}
 			r.relaunch(nil)
 			r.must(r.p.GitDir())
-			if in, err := os.ReadDir(filepath.Join(r.proj, ".git")); err != nil || len(in) > 0 {
-				t.Errorf("the new one has %v, %v", in, err)
+			if got := gitFiles(filepath.Join(r.proj, ".git")); got != "HEAD objects refs" {
+				t.Errorf("the new one has %s", got)
 			}
 			if kept := r.kept("conflicts"); len(kept) > 0 && c.left[""] == "" {
 				t.Errorf("set aside for the user: %q", sortedKeys(kept))
@@ -139,14 +151,16 @@ func TestGitDirIsNewAtEachStart(t *testing.T) {
 }
 
 // The Maven plugin for the id of the commit goes on without a .git, and stops the
-// build at an empty one: jhipster/jhipster-sample-app, spring-projects/spring-petclinic
+// build at one without a commit: jhipster/jhipster-sample-app, spring-projects/spring-petclinic
 // and spring-petclinic/spring-petclinic-microservices tell it so (failOnNoGitDirectory).
 func TestNoGitDirForMaven(t *testing.T) {
 	for _, pom := range []string{"pom.xml", "backend/pom.xml"} {
-		r := newRig(t, true, map[string]string{pom: "<project/>\n", "package.json": "{}\n"})
-		r.must(r.p.GitDir())
-		if r.inSandbox(".git") {
-			t.Errorf("with %s: the sandbox has a .git", pom)
+		for plugin, has := range map[string]bool{"git-commit-id-maven-plugin": false, "maven-surefire-plugin": true} {
+			r := newRig(t, true, map[string]string{pom: "<artifactId>" + plugin + "</artifactId>\n", "package.json": "{}\n"})
+			r.must(r.p.GitDir())
+			if r.inSandbox(".git/HEAD") != has {
+				t.Errorf("%s with %s: a .git in the sandbox: %v", pom, plugin, !has)
+			}
 		}
 	}
 }

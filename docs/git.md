@@ -1,6 +1,6 @@
 # Git in the sandbox
 
-The sandbox's `.git` is an empty folder: the real one is never projected. `git`
+The sandbox's `.git` is a repository without a commit: the real one is never projected. `git`
 there is a shim: what concerns the user's repository goes to the proxy, which
 runs the real git on the real repository and returns the output redacted. For
 all else the sandbox image's own git runs ([Two gits](#two-gits)).
@@ -27,31 +27,33 @@ commit made in the sandbox is an ordinary commit on the host, by the host's
 The launcher turns this on when the workspace's `.git` is a directory. The
 code is in `internal/gitexec`; the allowlist is `policy.go`.
 
-## The empty `.git`
+## The `.git` without a commit
 
 Many programs look whether there is a `.git` before they ask git anything, and stop
 without one (husky, setuptools-scm), or want to put hooks there (yorkie, lefthook).
-So `/workspace/.git` is there and has nothing in it: no history, no setting, no
-name of a branch.
+So `/workspace/.git` is there. It has a `HEAD` that names `main`, whatever your branch
+is called, and the empty folders `objects` and `refs`: what makes a folder a repository
+for programs that read it themselves (JGit, libgit2). Nothing of yours is in it: no
+history, no setting, no name of a branch.
 
 - **A command that points at it is about your repository**:
   `git --git-dir /workspace/.git describe --tags` gives your tag, and
   `git rev-parse --git-dir` answers `/workspace/.git`.
 - **What the sandbox writes in it stays there.** Nothing of a `.git`, hooks and
   settings included, gets to your disk, by any name that a disk takes for it. The
-  proxy never runs git on it. It is empty again at the next start.
+  proxy never runs git on it. It is as new at the next start.
 - **`git config core.hooksPath` is dropped with a warning.** Installers of hooks
   begin with it, and an error would stop an `npm install`. Your setting stays as it
   is: it would have your git run files that the sandbox writes.
 - **Some projects have none**: a folder that is no repository, of course; one where
   git refuses `status` (a submodule, a filter or an include, below), since `go build`
-  asks the repository that it finds and stops at the refusal; and one with a
-  `pom.xml`, since the Maven plugin for the commit's id goes on without a `.git` but
-  not with an empty one.
+  asks the repository that it finds and stops at the refusal; and one with
+  a `pom.xml` that names `git-commit-id`, since that Maven plugin goes on without a
+  `.git` but not with one that has no commit.
 
-A program that reads the `.git` itself can take it for a broken repository, where it
-would go on without one (Nerdbank.GitVersioning). `rmdir /workspace/.git` in the
-sandbox helps, and the git command goes on as before.
+A program that reads the `.git` itself can stop because it has no commit, where it
+would go on without a repository. `rm -r /workspace/.git` in the sandbox helps, and the
+git command goes on as before.
 
 ## Two gits
 
@@ -223,11 +225,10 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
 
 ## Known limits
 
-- **Tools that read `.git` themselves break.** Anything built on libgit2 or
-  its own git implementation finds no repository in the empty one: cargo (git dependencies,
-  `cargo package`), go-git and JGit based tools, IDE git integrations,
-  build scripts that read `.git/HEAD`. Only programs that call the `git`
-  command work.
+- **Tools that read `.git` themselves see no history.** Anything built on libgit2,
+  JGit, go-git or an implementation of its own finds a repository without a commit,
+  and stops if it needs one (git-cliff, Grgit's `head()`). Only programs that call the
+  `git` command get answers about yours.
 - **Ignored files are out of git's reach.** `clean -x`, `clean -X` and
   `stash -a` are refused: git keeps no copy of what it deletes, and most
   ignored files are ones the sandbox never saw. `add -f` of an ignored
