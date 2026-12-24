@@ -57,8 +57,8 @@ func TestValueEndsWhereItEnds(t *testing.T) {
 		{"a header's placeholder (etherpad-lite)", "i.e. `Authorization: Bearer YOUR_TOKEN`.", "i.e. `Authorization: Bearer YOUR_TOKEN`.", testkit.FalsePositive},
 		{"a cookie's placeholder (etherpad-lite)", "   `Set-Cookie: <prefix>token=t.<…>; HttpOnly; SameSite=Lax`,", "   `Set-Cookie: <prefix>token=t.<…>; HttpOnly; SameSite=Lax`,", testkit.FalsePositive},
 		{"a cookie from a call over lines (outline)", "        Cookie: `sessions=${encodeURIComponent(", "        Cookie: `sessions=${encodeURIComponent(", testkit.FalsePositive},
-		// A value that repeats its key can be a lazy password, too.
-		{"an error message that repeats its key (authelia)", `"error deleting the WebAuthn credentials: credentials\n" +`, `"error deleting the WebAuthn credentials: credentials\n" +`, testkit.FalsePositive},
+		// Under another name than a password's, which can be a lazy one.
+		{"an error message that repeats its key (authelia)", `"error deleting the WebAuthn credentials: credentials\n" +`, `"error deleting the WebAuthn credentials: credentials\n" +`, testkit.Works},
 		{"an option after the word pass (crush)", "// shell will pass: `--ext\\-diff` reads as the denied flag", "// shell will pass: `--ext\\-diff` reads as the denied flag", testkit.FalsePositive},
 		// The string ends behind the key: what follows is code.
 		{"a sum of strings in Python (detect-secrets)", `        + 'Credential=' + access_key + '/' + credential_scope + ', '`, `        + 'Credential=' + access_key + '/' + credential_scope + ', '`, testkit.FalsePositive},

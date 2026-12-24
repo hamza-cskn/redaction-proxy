@@ -93,11 +93,12 @@ var fromFile = store.Origin{Source: store.SourceFile}
 // there password: String? can be a password.
 func TestCodeIsNoSecret(t *testing.T) {
 	for _, c := range []struct{ repo, name, text string }{
-		// By the name before it.
+		// By the name before it. Where the project gives the value its key's own name,
+		// there is another one here: a value like its name is no finding in any text.
 		{"gothinkster/spring-boot-realworld-example-app", "schema.graphqls", "type Mutation { login(password: String!, email: String!): UserPayload }"},
 		{"nomisRev/ktor-arrow-example", "UserPersistence.kt", "fun verify(email: String?, password: String?, id: Long?) = 1"},
 		{"lavalink-devs/Lavalink", "build.gradle.kts", "val mavenPassword: String? = findProperty(\"MAVEN_PASSWORD\") as String?"},
-		{"LukeMathWalker/zero-to-production", "password.rs", "pub fn validate(credentials: Credentials, pool: &PgPool) {}"},
+		{"LukeMathWalker/zero-to-production", "password.rs", "pub fn validate(credentials: LoginRequest, pool: &PgPool) {}"},
 		{"LukeMathWalker/zero-to-production", "subscriptions_confirm.rs", "match self { Self::UnknownToken => StatusCode::UNAUTHORIZED, }"},
 		{"atuinsh/atuin", "store.rs", "pub struct S { pub encryption_key: paseto_v4::Key, }"},
 		{"Kareadita/Kavita", "TokenService.cs", "var d = new SecurityTokenDescriptor { SigningCredentials = credentials };"},
@@ -116,10 +117,10 @@ func TestCodeIsNoSecret(t *testing.T) {
 		{"n8n-io/n8n", "CredentialConfig.test.ts", "const dropboxApiType: ICredentialType = {}"},
 		{"elunez/eladmin", "AuthorizationServiceImpl.java", "class A { void f() { target.setCanDelete(!isSelf); password = encoder; } }"},
 		{"firefly-iii/firefly-iii", "app.php", "<?php return ['Auth' => Auth::class, 'Password' => Password::class];"},
-		{"hexpm/hexpm", "key_grantor.ex", "%{credential: credential, key: 1}"},
-		{"rubygems/gemstash", "authorization.rb", "record = self[auth_key: auth_key]"},
+		{"hexpm/hexpm", "key_grantor.ex", "%{credential: user_or_organization, key: 1}"},
+		{"rubygems/gemstash", "authorization.rb", "record = self[auth_key: normalized_name]"},
 		{"netbox-community/netbox", "filters.py", "secret: StrFilterLookup | None = f()"},
-		{"duo-labs/py_webauthn", "generate_registration_options.py", "f(exclude_credentials=exclude_credentials, public_key=PublicKeyTypes)"},
+		{"duo-labs/py_webauthn", "generate_registration_options.py", "f(exclude_credentials=existing_registrations, public_key=PublicKeyTypes)"},
 		{"Stirling-Tools/Stirling-PDF", "ToolWorkflowContext.tsx", "interface A { set: <T>(id: string, data: T) => void; auth: AuthConfig; }"},
 		{"sadmann7/tablecn", "data-table-columns.tsx", "type A = { header: <TValue>(\n  column: Column<TData, TValue>,\n) => string; auth: AuthConfig }"},
 		// By the name of a header.

@@ -673,6 +673,9 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 	if publicTokenRE.MatchString(key+"="+value) || handlerRE.MatchString(value) {
 		return false
 	}
+	if t != marker.Password && sameWords(key, value) {
+		return false // what it is called where it is asked for: BASIC_AUTH = "basic-auth"
+	}
 	if t == marker.PrivateKey || t == marker.PublicKey {
 		if vt, ok := keyType(value); ok && vt == t && nameRE.MatchString(value) || keyFileRE.MatchString(value) {
 			return false // what the key is called where it is kept: PRIVATE_KEY = 'oauth_private_key', 'ca.pem'

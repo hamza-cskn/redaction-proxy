@@ -110,6 +110,8 @@ gap: false positive, it is hidden in the text itself, and no longer in all other
   `Authorization: Bearer username:apiToken` (takes precedence) or username/apiToken parameters
 -- mikro-orm/nestjs-realworld-example-app: e2e/README.md --
 `Authorization: Token jwt.token.here`
+
+=== a word that repeats its own name is no secret
 -- authelia/authelia: internal/storage/user_data_test.go --
 				"error deleting the WebAuthn credentials: credentials\n" +
 

@@ -125,3 +125,26 @@ func TestSecretHeavyURLLine(t *testing.T) {
 		t.Fatalf("%q -> %q (%v)", in, res.Text, err)
 	}
 }
+
+// A value that says what its own name says is no secret: it is what a key or a way to
+// log in is called elsewhere. Hidden, "basic-auth" was a marker in the code that asks
+// for it too.
+func TestValueLikeItsName(t *testing.T) {
+	for _, line := range []string{
+		"    BASIC_AUTH = \"basic-auth\"\n        auth_methods={\"basic-auth\", \"macaroon\"},\n", // pypi/warehouse
+		"API_KEY = \"api-key\"\n", "const kApiKey = 'k_api_key';\n", "BearerToken: \"bearer_token\",\n", "SESSION_ID = 'sessionId'\n",
+	} {
+		if got := redactAll(t, ProfileDefault, line)[0]; got != line {
+			t.Errorf("%q became %q", line, got)
+		}
+	}
+	secret := testkit.Entropy(24, 81)
+	for _, line := range []string{"BASIC_AUTH = \"basic-" + secret + "\"\n", "API_KEY = \"" + secret + "\"\n", "API_KEY = \"api-key-" + secret + "\"\n"} {
+		testkit.AssertNoLeak(t, redactAll(t, ProfileDefault, line)[0], line[:9], secret)
+	}
+	for _, line := range []string{"DB_PASSWORD=db-password", "BASIC_AUTH=basic-auth"} { // a secret file's name says it
+		if got := redactEnv(t, line); strings.Contains(got, "basic-auth") || strings.Contains(got, "db-password") {
+			t.Errorf("%s is shown in a secret file: %q", line, got)
+		}
+	}
+}
