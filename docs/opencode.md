@@ -1409,7 +1409,7 @@ in both modes. As before are:
   under "A known value in clear";
 - a number of six digits or more after a password's name;
 - a source file the proxy does not understand, because a string has no end
-  or brackets don't pair: 24 of the 167,622 in 226 public projects.
+  or brackets don't pair: 22 of the 167,622 in 226 public projects.
 
 **What it costs:** a number of up to five digits that stands bare in the
 code (`pin = 4821`) is in clear. And only a file has a name: in a response

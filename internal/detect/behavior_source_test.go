@@ -268,9 +268,6 @@ func TestBehaviorPairInADiff(t *testing.T) {
 // for a secret.
 func TestBehaviorSourceNotRead(t *testing.T) {
 	for _, c := range []struct{ name, file, text string }{
-		// Stirling-PDF's ToolWorkflowContext.tsx, sadmann7/tablecn's
-		// data-table-columns.tsx: a type parameter that looks like a tag.
-		{"a function's type in TSX", "a.tsx", "interface A { set: <T>(id: string, data: T) => void; auth: AuthConfig; }"},
 		// Aider-AI/aider's aider/website/_includes/*.js are HTML.
 		{"HTML", "a.js", "<style>\n  a { width: 100%; }\n</style>\n<p>It's\n<script>\nf({auth: cf_auth_type, n: '1'});\n</script>\n"},
 		// lobsters' bin/stackprof-gprof2dot.py is Ruby.

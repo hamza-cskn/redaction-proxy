@@ -52,6 +52,7 @@ func TestReadSource(t *testing.T) {
 		{"a.jsx", "f(<p title=\"a\">don't {b ? 'c' : <br/>} d</p>)", "a|don't |c| d"},
 		{"a.ts", "const f = <T,>(x: Map<string, T>): T => g<T>(x, 'a')", "a"},
 		{"a.tsx", "const f = <T,>(x: T) => <b>don't</b>", "don't"},
+		{"a.tsx", "type A = { f: <T>(x: T, y: Array<T>) => 'a'; <T>(x: T): 'b' }; const c = <b>(don't)</b>", "a|b|(don't)"},
 		{"a.vue", "<template><p>don't</p></template>\n<script>\nx = 'a'\n</script>\n", "<template><p>don't</p></template>\n<script>|a|</script>\n"},
 		// In doubt nothing is read: what doesn't end, or doesn't pair.
 		{"a.go", "x := \"a\ny := \"b\"", "?"},
@@ -119,6 +120,8 @@ func TestCodeIsNoSecret(t *testing.T) {
 		{"rubygems/gemstash", "authorization.rb", "record = self[auth_key: auth_key]"},
 		{"netbox-community/netbox", "filters.py", "secret: StrFilterLookup | None = f()"},
 		{"duo-labs/py_webauthn", "generate_registration_options.py", "f(exclude_credentials=exclude_credentials, public_key=PublicKeyTypes)"},
+		{"Stirling-Tools/Stirling-PDF", "ToolWorkflowContext.tsx", "interface A { set: <T>(id: string, data: T) => void; auth: AuthConfig; }"},
+		{"sadmann7/tablecn", "data-table-columns.tsx", "type A = { header: <TValue>(\n  column: Column<TData, TValue>,\n) => string; auth: AuthConfig }"},
 		// By the name of a header.
 		{"charmbracelet/crush", "http_test.go", "h := http.Header{\"X-Api-Key\": []string{\"a\"}}"},
 		{"Stirling-Tools/Stirling-PDF", "cookieconsent.umd.js", "function f(a){let {cookie:i}=a,l=m.ce,d=e.cookie,g=e.categories,_=S(g)||[],u}"},

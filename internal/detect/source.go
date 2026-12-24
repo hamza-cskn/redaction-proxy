@@ -775,16 +775,28 @@ func (l *lexer) javaScriptTags(c byte) bool {
 		return l.javaScript(c)
 	case l.operand: // less than, or a shift
 		return l.skip(l.count(c))
-	case tagRE.MatchString(l.text[l.i:min(l.i+128, len(l.text))]) && !typeParamRE.MatchString(l.text[l.i:min(l.i+128, len(l.text))]):
+	case l.tagAt():
 		l.tag()
 		return true
 	}
 	return false
 }
 
+// tagAt reports whether the < at i opens a tag, and no parameters of a type: <T,>(x: T) => x.
+// Those of a function's type, set: <T>(id: string, x: T) => void, look like one, but
+// nothing closes it.
+func (l *lexer) tagAt() bool {
+	head := l.text[l.i:min(l.i+128, len(l.text))]
+	if m := funcTypeRE.FindStringSubmatch(head); m != nil {
+		return strings.Contains(l.text[l.i:], "</"+m[1])
+	}
+	return tagRE.MatchString(head) && !typeParamRE.MatchString(head)
+}
+
 var (
 	tagRE       = re(`^<(?:[A-Za-z_$]|>)`)
-	typeParamRE = re(`^<[A-Za-z0-9_$]+(?:,| extends | = )`) // <T,>(x: T) => x
+	typeParamRE = re(`^<[A-Za-z0-9_$]+(?:,| extends | = )`)
+	funcTypeRE  = re(`^<([A-Za-z0-9_$]+)>\(`)
 )
 
 // tag reads the element whose tag opens at i, with all that is in it.
