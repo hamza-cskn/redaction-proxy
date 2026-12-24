@@ -341,7 +341,7 @@ func debian(p *project) []Need {
 			take(native[f.kind])
 		}
 	}
-	if p.has("structure.sql") { // Rails and Ecto load it with the database's client
+	if p.has("structure.sql") { // Rails, Ecto and Laravel load it with the database's client
 		take(usual)
 	}
 	var ns []Need

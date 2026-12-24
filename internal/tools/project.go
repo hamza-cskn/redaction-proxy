@@ -204,6 +204,8 @@ func kind(dir, name string) string {
 	case name == "Dockerfile" || name == "Containerfile" || ext == ".Dockerfile" || ext == ".dockerfile" ||
 		strings.HasPrefix(name, "Dockerfile.") || strings.HasPrefix(name, "Dockerfile-"):
 		return "Dockerfile"
+	case strings.HasSuffix(name, "-schema.sql") && path.Base(dir) == "schema": // Laravel's
+		return "structure.sql"
 	case readmeRE.MatchString(name):
 		return "README"
 	}

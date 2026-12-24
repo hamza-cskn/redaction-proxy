@@ -8,6 +8,7 @@ import (
 func TestDebian(t *testing.T) {
 	const libraries, each = "the usual libraries | what there is of them", " | what there is of them"
 	check(t, []found{
+		{"laravelio/laravel.io, its database", tree{"composer.json": `{"require": {"php": "^8.2"}}`, "database/schema/mysql-schema.sql": ""}, "composer:2; the usual libraries | what there is of them"},
 		{"HackSoftware/Django-Styleguide-Example", tree{"requirements/base.txt": "Django==5.2.8\npsycopg2==2.9.11\n"}, libraries},
 		{"ready built", tree{"requirements.txt": "psycopg2-binary==2.9.11\n"}, ""},
 		{"paperless-ngx/paperless-ngx", tree{"pyproject.toml": "[project]\nrequires-python = \">=3.11\"\ndependencies = [\n  \"ocrmypdf~=17.1\",\n  \"python-magic~=0.4.27\",\n]\n",
