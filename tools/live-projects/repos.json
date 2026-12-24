@@ -7865,6 +7865,9 @@
    "id": "hex24",
    "secret": "hex30"
   },
+  "published": [
+   "id"
+  ],
   "copy": {
    ".env": ".env.example"
   },
