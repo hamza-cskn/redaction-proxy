@@ -60,11 +60,16 @@ type given struct {
 func route(args []string, dir, tree string, env func(string) string) (call Call, own bool) {
 	root := follow("/", tree)
 	inside := func(p string) bool { return p == root || strings.HasPrefix(p, root+"/") }
-	g, ok := read(args, follow("/", dir), env)
-	if !ok {
+	g, ok := read(args, dir, env)
+	if g.at = follow("/", g.at); !ok {
 		return Call{Args: args, Dir: dir}, !inside(g.at)
 	}
-	if g.elsewhere(func(p string) bool { return !inside(follow(g.at, p)) }) {
+	away := func(p string) bool { return !inside(follow(g.at, p)) }
+	made := func(p string) bool { // by the sandbox's git, in the workspace
+		p = follow(g.at, p)
+		return p != root && (repository(p) || repository(p+"/.git"))
+	}
+	if g.elsewhere(away, made) {
 		return Call{}, true
 	}
 
@@ -108,7 +113,7 @@ func route(args []string, dir, tree string, env func(string) string) (call Call,
 }
 
 // read reads a command line, given in at. ok is false if it has an option that
-// nobody knows here.
+// nobody knows here. No link is followed in what it says of the place.
 func read(args []string, at string, env func(string) string) (g given, ok bool) {
 	g = given{at: at, gitDir: env("GIT_DIR"), workTree: env("GIT_WORK_TREE")}
 	for i := 0; i < len(args); i++ {
@@ -135,7 +140,7 @@ func read(args []string, at string, env func(string) string) (g given, ok bool) 
 		}
 		switch name {
 		case "-C":
-			g.at = follow(g.at, val)
+			g.at = beneath(g.at, val)
 		case "--git-dir":
 			g.gitDir, g.byOption = val, true
 		case "--work-tree":
@@ -149,30 +154,40 @@ func read(args []string, at string, env func(string) string) (g given, ok bool) 
 }
 
 // elsewhere reports whether the command has to do with no repository, or with
-// one that isn't in the workspace. away says of a path whether it leads out of it.
-func (g given) elsewhere(away func(string) bool) bool {
+// one that isn't in the workspace. away says of a path whether it leads out of it,
+// and made whether there is a repository that the sandbox has made in it.
+func (g given) elsewhere(away, made func(string) bool) bool {
 	args := g.line[1:]
 	if g.line[0] == "help" || len(args) > 0 && args[0] == "--help" || len(args) == 1 && args[0] == "-h" {
 		return true
 	}
-	// far: on a server, or in a folder that is away.
-	far := func(at string) bool {
-		if p, ok := strings.CutPrefix(at, "file://"); ok {
-			return away(p)
-		}
+	// local: at is no server, and the repository there one of the sandbox's.
+	local := func(at string) (is, ours bool) {
+		p, file := strings.CutPrefix(at, "file://")
 		host, _, colon := strings.Cut(at, ":") // git@host:path
-		return strings.Contains(at, "://") || colon && !strings.Contains(host, "/") || strings.Contains(at, "/") && away(at)
+		is = file || !strings.Contains(at, "://") && (!colon || strings.Contains(host, "/"))
+		return is, is && (away(p) || made(p))
 	}
 	switch g.line[0] {
+	case "http-backend", "daemon": // they serve what they are told of: the user's isn't to be had here
+		return true
 	case "clone":
 		rest, ok := arguments(args, cloneValues, cloneFlags)
-		return away(".") || ok && len(rest) == 2 && far(rest[0]) && away(rest[1])
+		if !ok || len(rest) == 0 {
+			return away(".")
+		}
+		is, ours := local(rest[0])
+		return away(".") || ours || !is && len(rest) == 2 && away(rest[1])
 	case "init":
 		rest, ok := arguments(args, initValues, initFlags)
 		return ok && g.gitDir == "" && len(rest) == 1 && away(rest[0])
 	case "ls-remote":
 		rest, ok := arguments(args, remoteValues, remoteFlags)
-		return ok && len(rest) > 0 && far(rest[0])
+		if !ok || len(rest) == 0 {
+			return false
+		}
+		is, ours := local(rest[0])
+		return !is || ours && strings.Contains(rest[0], "/") // or it is a remote's name
 	case "config":
 		if len(args) > 0 && slices.Contains([]string{"list", "get", "set", "unset", "edit"}, args[0]) {
 			args = args[1:]
@@ -186,6 +201,34 @@ func (g given) elsewhere(away func(string) bool) bool {
 		}
 	}
 	return false
+}
+
+// makes returns the folder in which the command makes a repository, as it is written
+// if it is, and what of. ok is false if it makes none, or that can't be told.
+func (g given) makes() (folder string, of target, ok bool) {
+	if len(g.line) == 0 || g.gitDir != "" {
+		return "", of, false
+	}
+	args := g.line[1:]
+	switch g.line[0] {
+	case "init":
+		rest, ok := arguments(args, initValues, initFlags)
+		return strings.Join(rest, ""), of, ok && len(rest) < 2
+	case "clone":
+		rest, ok := arguments(args, cloneValues, cloneFlags)
+		if !ok || cloneArgs(nil, rest) != nil {
+			return "", of, false
+		} else if len(rest) == 2 {
+			return rest[1], parseTarget("", rest[0]), true
+		}
+		name := strings.TrimRight(strings.TrimSuffix(strings.TrimRight(rest[0], "/"), "/.git"), "/")
+		name = strings.TrimSuffix(name[strings.LastIndexAny(name, "/:")+1:], ".git")
+		if slices.Contains(args, "--bare") || slices.Contains(args, "--mirror") {
+			name += ".git"
+		}
+		return name, parseTarget("", rest[0]), true
+	}
+	return "", of, false
 }
 
 // arguments returns those of args that are no options. ok is false with an option
@@ -232,6 +275,14 @@ func repository(dir string) bool {
 	}
 	b, _ := os.ReadFile(dir)
 	return strings.HasPrefix(string(b), "gitdir: ")
+}
+
+// beneath is path as it is written, from at on.
+func beneath(at, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return at + "/" + path
 }
 
 // follow is where path leads from at, with each link on the way followed. The end

@@ -30,10 +30,11 @@ func Shim(args []string, stdout, stderr io.Writer) int {
 	if url == "" || tree == "" {
 		return realGit(args, stderr, "git: not installed in this container")
 	}
+	none := "git: this command isn't about the repository in " + tree + ", which the proxy has a git for. " +
+		"It needs one of the sandbox's own, and the sandbox's image has none: add git to it (launch -sandbox-dockerfile)"
 	call, own := route(args, dir, tree, os.Getenv)
 	if own {
-		return realGit(args, stderr, "git: this command isn't about the repository in "+tree+", which the proxy has a git for. "+
-			"It needs one of the sandbox's own, and the sandbox's image has none: add git to it (launch -sandbox-dockerfile)")
+		return realGit(args, stderr, none)
 	}
 	body, _ := json.Marshal(call)
 	resp, err := http.Post(url, "application/json", bytes.NewReader(body))
@@ -49,6 +50,9 @@ func Shim(args []string, stdout, stderr io.Writer) int {
 	}
 	io.WriteString(stdout, r.Stdout)
 	io.WriteString(stderr, r.Stderr)
+	if r.Own {
+		return realGit(args, stderr, none)
+	}
 	return r.Code
 }
 

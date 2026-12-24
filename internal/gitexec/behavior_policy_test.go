@@ -289,7 +289,7 @@ var behaviorEveryday = []struct {
 		broken("sparse-checkout set src docs", "forced: writes the working tree"),
 		broken("range-diff main...feature", "accidental: reading"),
 		broken("cherry -v main", "accidental: reading"),
-		broken("init", "debatable: the workspace is a repository already; elsewhere the container's git runs"),
+		// "init" is answered before the policy (TestInitWhereARepositoryIs).
 	}},
 	// What tools run, from my knowledge of them (not verified here): each
 	// calls the git command, so the policy sees these lines.

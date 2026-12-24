@@ -57,14 +57,16 @@ sandbox helps, and the git command goes on as before.
 
 - **The proxy's git** has the user's repository: every command given in
   `/workspace`, or for it from elsewhere (`git -C /workspace log`), and a clone
-  into it.
+  that you are to have (below).
 - **The image's own git** has what isn't about that repository. Package managers
   need it: Bundler, pip, Composer and npm clone a package into a cache from the
   project's folder, and go on in there. It is taken for
   - a command whose repository is another one: by the current folder, `-C`,
     `--git-dir` or `GIT_DIR`, or since the sandbox's git made it in `/workspace`;
-  - `git clone` of a URL, or of a folder outside `/workspace`, to a place outside
-    it; `git init` of such a place; `git ls-remote <url>`;
+  - `git clone` to a place outside `/workspace`, or of a repository that only the
+    sandbox has; `git ls-remote <url>`, or of such a repository;
+  - `git init` everywhere but where you have a repository;
+  - `git http-backend` and `git daemon`, which serve the sandbox's repositories;
   - `git config --global` and `--system`, which are the sandbox's own settings;
   - `git help`, `git --help` and `git <command> --help`.
 
@@ -73,6 +75,23 @@ sandbox helps, and the git command goes on as before.
   `launch -sandbox-dockerfile`). What it commits stays in the sandbox, also in a
   clone that was moved into `/workspace`: you get the files, not its `.git`. A
   clone made there (`git clone <url> libs/x`) is yours with its history.
+
+Build tools and tests make repositories below `/workspace` too: Mix in `deps/`,
+CMake in `build/`, Composer in `vendor/`, crates.io's local index in `tmp/`. The
+shim asks the proxy, which knows what git ignores and what the policy names:
+
+- **A folder that git ignores** is the sandbox's alone, and so is a repository in it.
+  You get nothing from there, and the sandbox doesn't see what you have in it.
+- **A clone into any other folder** is made by the proxy, and you have it with its
+  history, if its host is in `allow` and the proxy takes the options (Remotes,
+  below). If not, the sandbox's git makes it, through the gateway: what GitHub gives
+  to everybody, for one ([opencode.md](opencode.md)).
+- **`git init` in any other folder** makes a repository of the sandbox's, too.
+
+Of the last two you get the files, like all that the sandbox writes, but not the
+`.git`, and nothing that its settings name runs on your computer. git says so on
+stderr, and also that a clone is made without your keys. Where you have a repository
+already, `git init` leaves it as it is, as git does.
 
 What can't be told goes to the proxy, and is refused there if it isn't on the list.
 The shim makes the choice (`internal/gitexec/route.go`). It runs in the sandbox,
@@ -182,7 +201,7 @@ makes the connection.
 - **`git clone <url> [dir]`** inside the workspace runs in the proxy with
   the same checks (https or ssh, host in `allow`, the bound token or the
   proxy's key). The files arrive redacted; the clone's `.git` stays on the
-  real side. A clone to a place outside `/workspace` is the image's own git's.
+  real side. All other clones are the image's own git's ("Two gits").
 - **Git inside a repository of the workspace** (such a clone, or one the
   user keeps there: a directory with its own `.git` directory) runs on that
   repository, under the same rules as the workspace's own. Its remotes are

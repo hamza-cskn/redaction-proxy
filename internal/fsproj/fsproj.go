@@ -1802,6 +1802,19 @@ func (p *Projector) ignored(ctx context.Context, real string) (bool, error) {
 	return false, fmt.Errorf("fsproj: git check-ignore: %w", err)
 }
 
+// Stays reports whether what the sandbox makes in the folder dir of the projection is
+// its own: git ignores the folder, or the user gets nothing of it for its name. Only a
+// secret file goes to the user from there (takeNew).
+func (p *Projector) Stays(ctx context.Context, dir string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	real, ok := p.realName(dir)
+	if !ok || hasGitDir(real) {
+		return true, nil
+	}
+	return p.ignored(ctx, real+"/") // needn't be there yet: this says that it is a folder
+}
+
 // newer reports whether the real file holds another text than e has of it:
 // the user saved it while the sandbox's change was worked on, which takes a
 // while in a large file (shows). To write or remove it now would take that

@@ -57,7 +57,10 @@ type Config struct {
 	Reads func(file string) string
 	// Barred, if set, says why no git may run now (fsproj.Projector.Own).
 	Barred func() error
-	Log    *slog.Logger
+	// Stays, if set, reports whether what the sandbox makes in a folder of the
+	// workspace is its own (fsproj.Projector.Stays).
+	Stays func(ctx context.Context, dir string) (bool, error)
+	Log   *slog.Logger
 
 	// The remotes (remote.go). Without Allowed and Dial no command reaches
 	// one.
@@ -85,6 +88,7 @@ type Reply struct {
 	Stdout string `json:"stdout"`
 	Stderr string `json:"stderr"`
 	Code   int    `json:"code"`
+	Own    bool   `json:"own,omitempty"` // the command is none of the proxy's: the image's own git runs it
 }
 
 const (
@@ -130,6 +134,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Run checks a call against the policy, runs it and redacts its output.
 func (s *Server) Run(ctx context.Context, c Call) Reply {
+	c, reply, done := s.making(ctx, c)
+	if done {
+		return reply
+	}
 	refuse := func(err error) Reply {
 		s.cfg.Log.Info("git refused", "command", first(c.Args))
 		return Reply{Stderr: "fatal: " + err.Error() + "\n", Code: refused}

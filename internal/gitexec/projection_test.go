@@ -108,7 +108,7 @@ func (p *projected) launch() {
 		t.Fatal(err)
 	}
 	p.s = New(Config{WorkTree: p.real, Sandbox: p.proj, UserName: "Agent Smith", UserEmail: "smith@example.com",
-		Sync: files.Sync, WhileGit: files.WhileGit, Secret: files.Secret, Ref: files.Ref, Reads: files.Reads, Log: quiet}, eng)
+		Sync: files.Sync, WhileGit: files.WhileGit, Secret: files.Secret, Ref: files.Ref, Reads: files.Reads, Stays: files.Stays, Log: quiet}, eng)
 }
 
 // relaunch is the next run: another process, with the store from the disk.

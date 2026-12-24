@@ -165,6 +165,7 @@ func TestWhoseGit(t *testing.T) {
 		{dir: "$WS", line: "clone --mirror -- " + lib + " $OUT/cache/vcs/lib", want: own},
 		{dir: "$WS", line: "clone -qnb v1 git@github.com:acme/lib.git $OUT/x", want: own},
 		{dir: "$WS", line: "clone file://$OUT/lib.git ../tmp/x", want: own},
+		{dir: "$WS", line: "clone --no-checkout $OUT/lib.git/ $WS/vendor/acme/lib --dissociate --reference $OUT/lib.git/", want: own},
 		// npm, before it fetches a package from git: with the user's keys, the proxy
 		// asks nobody that the user's repository doesn't name.
 		{dir: "$WS", line: "--no-replace-objects ls-remote " + lib, want: own},
@@ -206,6 +207,12 @@ func TestWhoseGit(t *testing.T) {
 		{dir: "$WS/node_modules/dep/lib", line: "commit -am x", want: own},
 		{dir: "$WS", line: "-C node_modules/dep status", want: own},
 		{dir: "$WS", line: "--git-dir=node_modules/dep/.git log", want: own},
+		{dir: "$WS", line: "clone node_modules/dep $OUT/x", want: own},
+		{dir: "$WS/node_modules", line: "clone dep copy", want: own},
+		{dir: "$WS", line: "clone --bare --depth 1 file://$WS/node_modules/dep $OUT/x", want: own},
+		{dir: "$WS", line: "ls-remote file://$WS/node_modules/dep", want: own},
+		{dir: "$WS", line: "http-backend", env: "GIT_PROJECT_ROOT=./tmp/index-bare", want: own}, // rust-lang/crates.io
+		{dir: "$WS", line: "daemon --base-path=$WS/tmp", want: own},
 		{dir: "$WS/linked", line: "status", want: own},
 
 		// The user's repository: all as before.
@@ -251,6 +258,9 @@ func TestWhoseGit(t *testing.T) {
 		{dir: "$WS", line: "clone $WS $OUT/x"},
 		{dir: "$WS", line: "clone file://$WS $OUT/x"},
 		{dir: "$WS", line: "clone $OUT/in/.. $OUT/x"},
+		{dir: "$WS", line: "clone src $OUT/x"},
+		{dir: "$WS", line: "ls-remote node_modules/none"},
+		// What it says of these: TestMixFetchesADependency and those behind it.
 		{dir: "$WS", line: "init"},
 		{dir: "$WS", line: "init sub"},
 		{dir: "$WS", line: "init --bare $WS/sub"},

@@ -12,7 +12,7 @@ topic; the details are in the linked docs.
   no repository. Only the `git` command works. If a tool stops at the empty
   folder, remove it: `rmdir /workspace/.git`.
 - **An empty or missing `.git` doesn't mean no repository.** Ask `git status`,
-  don't look into `.git`. Don't run `git init` in `/workspace`.
+  don't look into `.git`. `git init` in `/workspace` itself changes nothing.
 - **Hooks don't run.** `git config core.hooksPath` is answered with a warning
   and changes nothing.
 - **Your commits are real.** They land in the user's repository, by the
@@ -30,10 +30,13 @@ topic; the details are in the linked docs.
   them.
 - **What isn't about the user's repository runs with the image's own git**:
   outside `/workspace`, and also from inside it `git clone <url> /tmp/x`,
-  `git -C /tmp/x ...`, `git init /tmp/y`, `git config --global`. A clone goes
-  through the gateway (host must be in the policy's `allow` list). This git has
-  no access to the user's repository or credentials, and what it commits stays
-  in the sandbox: clone into `/workspace` directly, don't move a clone there.
+  `git -C /tmp/x ...`, `git init` of any folder but `/workspace`, `git config
+  --global`. So does a clone into a folder that git ignores (`vendor/`, `deps/`), or
+  from a host that isn't in the policy's `allow` list (GitHub's public
+  repositories). This git goes through the gateway, has no access to the user's
+  repository or credentials, and what it commits stays in the sandbox: it says so
+  where the user gets files without their history. Don't move a clone to
+  `/workspace`.
 - **Don't call `/usr/bin/git` in `/workspace`.** It bypasses the shim and
   sees only the sandbox's copy: a `.git` it makes there stays in the
   sandbox, never reaches the user's repository, and hides nothing from

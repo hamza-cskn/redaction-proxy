@@ -19,13 +19,11 @@ import (
 // works. One that the policy has to refuse belongs in behaviorDangerous.
 func TestCommandsOfProjects(t *testing.T) {
 	const lib = "https://github.com/acme/lib.git"
-	const nested = "debatable: a repository of the tool's own in a folder of the workspace"
 	behaviorRun(t, "package managers", []behaviorCase{
-		// Composer, when it can't fetch the zip.
-		broken("remote add composer -- "+lib, nested),
-		// Mix, in deps/<name>: thechangelog/changelog.com, hexpm/hexpm, plausible/analytics.
-		broken("-c core.hooksPath='' init --quiet", nested),
-		broken("--git-dir=.git remote add origin "+lib, nested),
+		// Mix and Composer make a repository of their own first (making_test.go). In the
+		// user's they add no remote.
+		danger("remote add composer -- " + lib),
+		danger("--git-dir=.git remote add origin " + lib),
 	})
 	behaviorRun(t, "programs", []behaviorCase{
 		// pnpm build: faker-js/faker.
@@ -84,8 +82,9 @@ func TestProjectWithASubmodule(t *testing.T) {
 }
 
 // elixirschool/school_house fetches its texts with "git clone … content", and
-// its .gitignore has /content: the clone lies in the real workspace, and the
-// sandbox doesn't see it.
+// its .gitignore has /content: in the real workspace the sandbox wouldn't see the
+// clone. So its own git makes one (TestSandboxClonesIntoAnIgnoredFolder). What only
+// the user's token opens, as here, stays shut for that.
 func TestCloneIntoAnIgnoredFolder(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -93,13 +92,14 @@ func TestCloneIntoAnIgnoredFolder(t *testing.T) {
 	o := newOrigin(t, httpsRemote, nil)
 	o.write(o.real, ".gitignore", "/content\n")
 	secret := strings.TrimPrefix(strings.Split(o.read(o.real, "deploy/app.env"), "\n")[1], "GITHUB_TOKEN=")
-	o.git("clone", "-q", "https://"+remoteHost+"/repo.git", "content")
-	if !behaviorExists(filepath.Join(o.real, "content/deploy/app.env")) {
-		t.Fatal("no clone in the real workspace")
+	r := o.git("clone", "https://"+remoteHost+"/repo.git", "content")
+	if !r.Own || !strings.Contains(r.Stderr, "without the user's keys") {
+		t.Errorf("the proxy's answer: %+v", r)
 	}
-	seen := filepath.Join(o.proj, "content/deploy/app.env")
-	testkit.Check(t, testkit.Wrong, behaviorExists(seen), "the clone isn't in the sandbox, and git said nothing")
-	if behaviorExists(seen) {
-		testkit.AssertNoLeak(t, o.read(o.proj, "content/deploy/app.env"), "the clone", secret)
+	testkit.AssertNoLeak(t, r.Stdout+r.Stderr, "the answer", secret)
+	for _, root := range []string{o.real, o.proj} {
+		if behaviorExists(filepath.Join(root, "content")) {
+			t.Errorf("the proxy has made a clone in %s", root)
+		}
 	}
 }

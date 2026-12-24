@@ -437,8 +437,21 @@ func TestRemoteClone(t *testing.T) {
 	if hooks, _ := os.ReadDir(filepath.Join(o.real, "vendor/lib/.git/hooks")); len(hooks) != 0 {
 		t.Fatalf("the clone has hooks: %v", hooks)
 	}
+	// CMake and Composer say where from the root on.
+	if r := o.git("-C", "deploy", "clone", "-q", httpsRemote, filepath.Join(o.proj, "third_party/lib")); r != (Reply{}) {
+		t.Errorf("a clone into an absolute path: %+v", r)
+	}
+	if got := strings.TrimSpace(o.host("-C", "third_party/lib", "config", "remote.origin.url")); got != httpsRemote {
+		t.Errorf("the remote of the clone in an absolute path: %q", got)
+	}
+	// What the policy doesn't name the proxy doesn't reach: the sandbox's git can try, by
+	// the gateway and without a key.
+	dialed := len(o.dialed)
+	if r := o.run("clone", "https://evil.example/x.git"); !r.Own || r.Code != 0 || len(o.dialed) != dialed {
+		t.Errorf("a clone from a host that isn't in the policy: %+v, reached: %q", r, o.dialed[dialed:])
+	}
 	os.Symlink(".git", filepath.Join(o.real, "link"))
-	for _, args := range [][]string{{"clone", "https://evil.example/x.git"}, {"clone", o.bare, "x"}, {"clone", "file://" + o.bare, "x"},
+	for _, args := range [][]string{{"clone", o.bare, "x"}, {"clone", "file://" + o.bare, "x"},
 		// Never into a .git: a file there can be a hook of the host's git.
 		{"clone", httpsRemote, ".git/hooks/x"}, {"clone", httpsRemote, ".GIT/x"}, {"clone", httpsRemote, "link/x"},
 		{"clone", httpsRemote, "vendor/lib/.git/x"}, {"-C", ".git", "clone", httpsRemote, "x"}, {"-C", ".git", "clone", httpsRemote}} {
