@@ -177,6 +177,7 @@ func TestBehaviorIPv4Context(t *testing.T) {
 		{name: "in quotes", text: `"10.0.0.5"`, want: []string{"ip=10.0.0.5"}},
 		{name: "glued to letters", text: "host10.0.0.5port", want: []string{"ip=10.0.0.5"}, keep: []string{"host<ip>port"}},
 		{name: "key=value", text: "addr=10.0.0.5;", want: []string{"ip=10.0.0.5"}, keep: []string{"addr=<ip>;"}},
+		{name: "added by a patch", text: "+10.20.30.41 db1", want: []string{"ip=10.20.30.41"}, keep: []string{"+<ip> db1"}},
 		{name: "comma list", text: "10.0.0.5,10.0.0.6,10.0.0.7", want: []string{"ip=10.0.0.5", "ip=10.0.0.6", "ip=10.0.0.7"}},
 		{name: "a section's number", text: `0.0.0.0/32,"""This host on this network""","[RFC 1122, Section 3.2.1.3]",1981-09`, want: ipNone,
 			note: "plausible's registry of special networks; catchable: Section before four short numbers"},

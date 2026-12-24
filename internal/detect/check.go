@@ -81,6 +81,9 @@ func phoneOK(text string, s, e int) bool {
 			return false // x+12345678 is arithmetic, not a phone number
 		}
 	}
+	if _, err := netip.ParseAddr(text[s+1 : e]); err == nil {
+		return false // the plus is a patch's: +10.20.30.41 db1
+	}
 	n := len(digitsOnly(text[s:e]))
 	return n >= 8 && n <= 15
 }
