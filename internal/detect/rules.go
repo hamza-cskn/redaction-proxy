@@ -883,7 +883,7 @@ func keyType(key string) (marker.Type, bool) {
 		// directory of its classes: "Illuminate\Foundation\Auth\": "auth-backend/".
 		return "", false
 	}
-	toks := splitIdent(key)
+	toks := splitIdent(once(key))
 	n := len(toks)
 	if n == 0 {
 		return "", false

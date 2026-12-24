@@ -48,7 +48,6 @@ var secretWays = []string{"disk", "log", "show", "push"}
 // its kinds under each of its names, in each of its forms, on each of its ways. "" is all
 // that there are, and "-x" all but x.
 var openSecrets = []struct{ kinds, names, forms, ways, why string }{
-	{"", "DB_PASSWORD_2", "-.env", "", "a number ends the name"},
 	{"token, token of hex digits, UUID", "STRIPE_KEY", "-.env", "", "a key can be anything, and so can the value"},
 	{"passphrase", "", "properties, yaml, comment", "-push", "there it ends at the first blank"},
 	{"key of few digits", "", "-.env", "", "16 hex digits look random only if most differ: one key in seven is shown"},

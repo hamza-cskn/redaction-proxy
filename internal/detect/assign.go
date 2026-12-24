@@ -168,9 +168,33 @@ func quotedAlike(text string, s, e int) bool {
 
 func isKeyByte(c byte) bool { return isAlnum(c) || c == '_' || c == '.' || c == '-' }
 
+// againWords end the name of what takes a password a second time.
+var againWords = strings.Fields("confirmation confirm confirmed repeat repeated retype again 1 2")
+
+// once returns the name of the password that k takes a second time: password for
+// password_confirmation, passwordConfirm and password2. Any other k is its own. The
+// two have to be the same to the program, so they are hidden the same way.
+func once(k string) string {
+	if k == "" || !strings.ContainsAny(k[len(k)-1:], "nmdteNMDTE12") {
+		return k
+	}
+	for _, w := range againWords {
+		if i := len(k) - len(w); i > 0 && strings.EqualFold(k[i:], w) {
+			if first := strings.TrimRight(k[:i], "_-."); fullPasswordRE.MatchString(first) {
+				return first
+			}
+		}
+	}
+	return k
+}
+
+// fullPasswordRE ends in a password's word that is no other thing's: a compiler has
+// a pass2.
+var fullPasswordRE = re(`(?i)(?:password|passwd|passphrase|pwd)$`)
+
 // secretKey reports whether the key k ends in a secret-like word.
 func secretKey(k string) bool {
-	if k == "" {
+	if k = once(k); k == "" {
 		return false
 	}
 	for _, w := range byLastLetter[k[len(k)-1]|0x20] {

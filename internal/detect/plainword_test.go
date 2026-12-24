@@ -246,3 +246,36 @@ func TestPlainWordInTextStream(t *testing.T) {
 		t.Error("a secret file's stream registered the word Unmatched")
 	}
 }
+
+// A program compares a password with the one that is given a second time: both are
+// hidden, and the same way. A word was hidden under the first name only, and Rails
+// said "Password confirmation doesn't match Password".
+func TestPasswordGivenTwice(t *testing.T) {
+	for _, text := range []string{
+		"    password: '%',\n    password_confirmation: '%',\n    confirmed_at: Time.now.utc,\n", // mastodon/mastodon, db/seeds/04_admin.rb
+		"User.create!(password: \"%\", password_confirmation: \"%\")\n",
+		"await register({ password: '%', passwordConfirm: '%' })\n",
+		"await register({ password: '%', passwordConfirmation: '%' })\n",
+		"data = {'password1': '%', 'password2': '%'}\n", // Django's form
+		"{\"password\": \"%\", \"password_repeat\": \"%\"}",
+		"{\"newPassword\": \"%\", \"confirmNewPassword\": \"%\"}",
+	} {
+		for _, pw := range []string{"mastodonadmin", testkit.Entropy(16, 5)} {
+			line := strings.ReplaceAll(text, "%", pw)
+			got := redactAll(t, ProfileDefault, line)[0]
+			ms := marker.Pattern.FindAllString(got, -1)
+			if strings.Contains(got, pw) || len(ms) != 2 || ms[0] != ms[1] {
+				t.Errorf("%q became %q", line, got)
+			}
+		}
+	}
+	// No password's second name.
+	for _, line := range []string{
+		"pass2: 'inline-functions'\n", "bypass1 = \"vacuum\"\n", "confirmation: 'mastodonadmin'\n", "confirm: \"mastodonadmin\"\n",
+		"password_confirmation: params[:password_confirmation]\n", "passwordConfirm: values.password,\n", "password2: string;\n",
+	} {
+		if got := redactAll(t, ProfileDefault, line)[0]; got != line {
+			t.Errorf("%q became %q", line, got)
+		}
+	}
+}

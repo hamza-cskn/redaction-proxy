@@ -267,7 +267,7 @@ func TestExceptionsInOtherLanguages(t *testing.T) {
 		tokRedact("name and number", "password: şifre123\n", "şifre123", marker.Password),
 		tokRedact("name and number under the name", "Şifre: Şifre.2024\n", "Şifre.2024", marker.Password).keeping("Şifre: "),
 		tokRedact("number and name under the name", "Şifre: 123parola\n", "123parola", marker.Password).keeping("Şifre: "),
-		tokRedact("a number in the name", "sifre_2 = \""+v+"\"\n", v, "").gapped(testkit.Leak), // password2 isn't one either
+		tokRedact("a number in the name", "sifre_2 = \""+v+"\"\n", v, ""),
 		tokRedact("a number in the name, in a secret file", "SIFRE_2=4821\n", "4821", "").heavy().keeping("SIFRE_2="),
 
 		// The words for "required" and "optional" are known in English only.
