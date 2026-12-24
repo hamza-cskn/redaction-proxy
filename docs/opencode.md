@@ -1760,7 +1760,9 @@ it stops. The name decides first, then the value's form:
   password has by chance: a URL without a password whose parts are plain
   names, a host with its port, a path, `true` or `off`, a time or a size
   with its unit (`720h`), a number of up to five digits where the name asks
-  for one, or words where the name's last word says what they are
+  for one, and a longer one where it ends in what is counted
+  (`…_TOKEN_IDLE_SECONDS=604800`, `…_EXPIRES_IN`, `…_LIMIT_DAILY`), or words
+  where the name's last word says what they are
   (`…_ALGORITHM=RS256`, `…_HEADER=REMOTE_USER`, `…_COOKIE_SAMESITE=Strict`,
   `…_CLIENT_ID=my-app`). Where that word may stand for a secret too, only the
   few words that such a setting takes stay: `SMTP_AUTH=login`,
@@ -1770,8 +1772,9 @@ it stops. The name decides first, then the value's form:
   more under a name for several things (`SWITCHER_APPS=sfu,p2p,c2c,bro`).
 - **Words alone are no such form**: `AUTH_ADMIN=sunshine` and
   `MY_THING=CorrectHorseBatteryStaple` stay hidden, and so does a number of
-  six digits or more (`604800`), which is matched in the code too. Some
-  ordinary settings stay hidden with them.
+  six digits or more under any other name that has to do with logins
+  (`AUTH_REFRESH=604800`), which is matched in the code too. Some ordinary
+  settings stay hidden with them.
 - **An address** (`CALLBACK=https://…`) stays but for its secrets: the parts
   that look random, what a parameter with a secret's name is given, whatever
   it looks like (`?token=…`, `&api_key=…`, `?key=…`), and in the path of a web

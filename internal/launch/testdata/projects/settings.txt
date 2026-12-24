@@ -85,7 +85,6 @@ AUTH_PASSWORD_RESET_TOKEN_TABLE=password_resets
     oneway=yes: Ca:Tag:oneway=yes
 
 === a lifetime is no secret
-gap: false positive, a value of a .env is hidden by its name (D-64), and TOKEN stands in this one
 -- insistence/RuoYi-Vue3-FastAPI: ruoyi-fastapi-backend/.env.dev --
 OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800
 

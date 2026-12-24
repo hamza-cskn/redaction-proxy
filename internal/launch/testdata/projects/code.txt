@@ -436,7 +436,6 @@ MAILER_ADAPTER=Bamboo.LocalAdapter
         }
 
 === a number from a .env stays in code
-gap: false positive, a value of a .env is replaced in code too (D-64), and so is an ordinary number
 -- insistence/RuoYi-Vue3-FastAPI: ruoyi-fastapi-backend/config/env.py --
     oidc_refresh_token_idle_seconds: int = Field(default=604800, gt=0, description='刷新令牌允许空闲的最长时间（秒）')
 -- insistence/RuoYi-Vue3-FastAPI: ruoyi-fastapi-backend/.env.dev (source) --

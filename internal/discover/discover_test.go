@@ -447,7 +447,7 @@ func TestSettingsAreNotDeclared(t *testing.T) {
 		"NEXTAUTH_URL=http://localhost:3000\nWEBAUTHN_ORIGIN=https://packagist.wip\nWEBAUTHN_RP_ID=packagist.wip\n",
 		"AUTH_PASSWORD_RESET_TOKEN_TABLE=password_resets\nAUTHENTICATION_GUARD_HEADER=REMOTE_USER\n",
 		// insistence/RuoYi-Vue3-FastAPI.
-		"OIDC_MAX_ACCESS_TOKEN_TTL_SECONDS = 1800\nTRANSPORT_CRYPTO_RSA_KEY_SIZE = 4096\n",
+		"OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800\nOIDC_MAX_ACCESS_TOKEN_TTL_SECONDS = 1800\nTRANSPORT_CRYPTO_RSA_KEY_SIZE = 4096\n",
 		// Stirling-Tools/Stirling-PDF, dani-garcia/vaultwarden, huginn/huginn.
 		"STIRLING_FAST_MODEL_MAX_TOKENS=2048\nPASSWORD_ITERATIONS=6000\nRESET_PASSWORD_WITHIN=6.hours\n",
 		// adocasts/adocasts; authelia/authelia; miroslavpejic85/mirotalk.
@@ -471,7 +471,7 @@ func TestSettingsAreNotDeclared(t *testing.T) {
 		"NEXTAUTH_URL=http://localhost:3000/hook/" + key + "\n":                       "NEXTAUTH_URL=" + key,
 		"AUTH_PASSWORD_RESET_TOKEN=password_resets\n":                                 "AUTH_PASSWORD_RESET_TOKEN=password_resets",
 		"AUTH_ADMIN=sunshine\n":                                                       "AUTH_ADMIN=sunshine",
-		"OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800\n":                                  "OIDC_REFRESH_TOKEN_IDLE_SECONDS=604800", // see TestSettingsInCode
+		"AUTH_REFRESH=604800\n":                                                       "AUTH_REFRESH=604800", // may be a PIN: see TestSettingsInCode
 		"REFRESH_TOKEN=604800\n":                                                      "REFRESH_TOKEN=604800",
 		"AUTH_TOKENS=48291376051\n":                                                   "AUTH_TOKENS=48291376051",
 		"DB_PASSWORD=/etc/ssl/tls.key\n":                                              "DB_PASSWORD=/etc/ssl/tls.key",
@@ -489,9 +489,8 @@ func TestSettingsAreNotDeclared(t *testing.T) {
 }
 
 // What a setting's value is in .env it is in the code: a marker, or not. A
-// number of six digits or more is one in both (D-64), a week in seconds as
-// well as a PIN. Whether the first may be readable is for the user to
-// decide; it stops insistence/RuoYi-Vue3-FastAPI.
+// number of six digits or more is one in both (D-64), unless its name ends in
+// what it counts.
 func TestSettingsInCode(t *testing.T) {
 	for _, tc := range []struct {
 		env, code string
@@ -499,7 +498,7 @@ func TestSettingsInCode(t *testing.T) {
 	}{
 		{"RESET_PASSWORD_WITHIN=6.hours\n", "  config.reset_password_within = Utils.parse_duration(ENV['RESET_PASSWORD_WITHIN']).presence || 6.hours\n", testkit.Works}, // huginn/huginn config/initializers/devise.rb
 		{"AUTHENTICATION_GUARD_HEADER=REMOTE_USER\n", "'guard_header' => env_default_when_empty(env('AUTHENTICATION_GUARD_HEADER'), 'REMOTE_USER'),\n", testkit.Works},  // firefly-iii/firefly-iii config/auth.php
-		{"OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800\n", "oidc_refresh_token_idle_seconds: int = Field(default=604800,\n", testkit.FalsePositive},                         // insistence/RuoYi-Vue3-FastAPI config/env.py
+		{"OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800\n", "oidc_refresh_token_idle_seconds: int = Field(default=604800,\n", testkit.Works},                                 // insistence/RuoYi-Vue3-FastAPI config/env.py
 	} {
 		got := codeAfter(t, tc.env, tc.code)
 		testkit.Check(t, tc.gap, got == tc.code, "%q after %q became %q", tc.code, tc.env, got)

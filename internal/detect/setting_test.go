@@ -289,20 +289,40 @@ func TestWordsStayHiddenUnderSilentNames(t *testing.T) {
 // from a password, and the user has not decided yet whether they may open.
 func TestSettingsLeftHidden(t *testing.T) {
 	const words, address = "words under a silent name", "an address like any other"
-	const long = "a number long enough to be matched in the code as well"
 	for _, tc := range []struct{ line, note string }{
 		{`SENTRY_DSN="your-dsn"`, words},                                            // epicweb-dev/epic-stack
 		{`SESSION_KEY=elixir_boilerplate`, "the application's name, under a key's"}, // mirego/elixir-boilerplate
 		{`LOG_STREAM_KEY = 'log:stream'`, "the name of a stream, under a key's"},    // insistence/RuoYi-Vue3-FastAPI
 		{`WINDOWS_SSO_KEY=AUTH_USER`, "the name of a variable, under a key's"},      // firefly-iii/firefly-iii
-		{`OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800`, long},                          // insistence/RuoYi-Vue3-FastAPI
-		{`SESSION_RETENTION_PERIOD=31556952`, long},                                 // mastodon/mastodon
-		{`DOCKER_COMPOSE_APP_MW_AI_TOKEN_LIMIT_DAILY=1000000`, long},                // mindwendel/mindwendel
 		{`EMAILS_FROM_EMAIL=info@example.com`, address},                             // fastapi/full-stack-fastapi-template
 		{`EMAIL_FROM=no-reply@localhost`, address},                                  // igorbenav/FastAPI-boilerplate
 	} {
 		got := redactEnv(t, tc.line)
 		testkit.Check(t, testkit.FalsePositive, got == tc.line, "%s became %s (%s)", tc.line, got, tc.note)
+	}
+}
+
+// A number under a name that ends in what it counts is a setting, however many digits
+// it has and whatever stands before that word. Under any other it may be a PIN.
+func TestNumberUnderAMeasure(t *testing.T) {
+	for _, line := range []string{
+		"OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800",           // insistence/RuoYi-Vue3-FastAPI
+		"SESSION_RETENTION_PERIOD=31556952",                  // mastodon/mastodon
+		"DOCKER_COMPOSE_APP_MW_AI_TOKEN_LIMIT_DAILY=1000000", // mindwendel/mindwendel
+		"JWT_ACCESS_TOKEN_EXPIRES_IN=\"2592000\"", "JWT_TTL=2592000000", "MAX_TOKEN_SIZE=16777216", "PASSWORD_MAX_LENGTH=1000000",
+	} {
+		if got := redactEnv(t, line); got != line {
+			t.Errorf("%s became %s", line, got)
+		}
+	}
+	for _, line := range []string{
+		"AUTH_PIN=482913", "RESET_PASSWORD=482913", "AUTH_ADMIN=482913", "AUTH_REFRESH=604800", "TTL_SECRET=482913",
+		"SECONDS_TOKEN=482913", "AUTH_IN=482913", "TOKEN_DAILY=482913", "SESSION_MAX_AGE=48291376051482",
+	} {
+		_, v, _ := strings.Cut(line, "=")
+		if got := redactEnv(t, line); strings.Contains(got, v) {
+			t.Errorf("%s shows the number: %s", line, got)
+		}
 	}
 }
 

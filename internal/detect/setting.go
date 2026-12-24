@@ -37,6 +37,7 @@ type settingName struct {
 	place  bool // or a file or a directory
 	number bool // the value can be a number: SESSION_MAX_AGE
 
+	measure  bool // of these, one that ends in what the number counts: IDLE_SECONDS
 	password bool // of nameSecret: a password's, where no form tells a setting
 	webhook  bool // a webhook's, whose address is the secret
 }
@@ -66,6 +67,14 @@ var (
 	// thingWords end a name that says nothing about a secret, and say that
 	// the value is what something is called: DATASOURCE_USERNAME, MONGO_DB.
 	thingWords = words("user username db dbname database schema bucket queue topic namespace cluster project")
+
+	// measureWords end a name by what its number counts, and perWords may stand
+	// behind one of them: TOKEN_EXPIRES_IN, TOKEN_LIMIT_DAILY.
+	measureWords = words(
+		"ms millis milliseconds seconds secs minutes mins hours days weeks months years ttl lifetime expiry expires expire expiration",
+		"timeout interval period duration age size length bytes limit count max min maximum minimum rounds iterations retries port quota",
+	)
+	perWords = words("in hourly daily weekly monthly yearly")
 
 	// innocentWords hold a secret's word, and have nothing to do with one.
 	innocentWords = words("author authors keyword keywords keyboard webauthn")
@@ -141,6 +150,11 @@ func readName(key string) settingName {
 	}
 	last := toks[len(toks)-1]
 	n := settingName{host: hostWords[last], place: placeWords[last]}
+	unit := last
+	if len(toks) > 1 && perWords[last] {
+		unit = toks[len(toks)-2]
+	}
+	n.measure = measureWords[unit]
 	n.what = about(last) && !n.host && !n.place
 	if !secretish.MatchString(strings.Join(toks, "_")) {
 		n.what, n.number = n.what || thingWords[last], true // MAX_CONN, REDIS_DB=0
@@ -197,8 +211,13 @@ const (
 	// maxNumber is the most digits a setting's number has. A longer one can
 	// be a PIN or a birthday too, and one from a secret file is matched in
 	// the code as well (D-64), which a shorter one never is. So a week in
-	// seconds (604800) stays hidden in both until that is decided.
+	// seconds (AUTH_REFRESH=604800) stays hidden in both until that is decided,
+	// unless its name says that it is seconds (maxMeasure).
 	maxNumber = 5
+	// maxMeasure is the most digits a number has under a name that ends in what it
+	// counts (IDLE_SECONDS=604800): some months in milliseconds, or terabytes. No
+	// PIN has such a name.
+	maxMeasure = 13
 	// maxDuration is the most digits a time or a size has under a name that
 	// says nothing about it.
 	maxDuration = 6
@@ -253,7 +272,7 @@ var itemRE = re(`(?:"([^"]*)"[ \t]*:[ \t]*|([A-Za-z_][A-Za-z0-9_.:\-]*)[ \t]*=[ 
 // has the form of one, reads as words where the name says what they are, or
 // is a list of these.
 func (n settingName) setting(v string) bool {
-	if n.form(v) || n.number && isNumber(v) || hostPattern(v) {
+	if n.form(v) || n.number && isNumber(v) || n.measure && plainNumberRE.MatchString(v) && len(digitsOnly(v)) <= maxMeasure || hostPattern(v) {
 		return true
 	}
 	// Between two items is a comma, a semicolon or a blank, and around the
