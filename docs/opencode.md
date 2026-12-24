@@ -1893,8 +1893,10 @@ and two fake services; the unit tests cover the same rules in isolation.
   (`172.17.0.1`) are no secrets: they are left as they are, also in a store
   that already holds one. Nor are the addresses everyone knows: the public
   resolvers of Google, Cloudflare, Quad9 and OpenDNS (`8.8.8.8`, `1.1.1.1`,
-  …), the documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`,
-  `203.0.113.0/24`, `2001:db8::/32`), broadcast (`255.255.255.255`),
+  …), GitHub's own networks as `https://api.github.com/meta` lists them
+  (`140.82.112.0/20`, …), the address that example.com had
+  (`93.184.216.34`), the documentation ranges (`192.0.2.0/24`,
+  `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`), broadcast (`255.255.255.255`),
   multicast, and the clouds' metadata address (`169.254.169.254`, which the
   gateway still never connects to), and networks larger than anybody's
   (`128.0.0.0/1`). Private ranges stay secrets. The list

@@ -286,6 +286,9 @@ func TestNonSecret(t *testing.T) {
 		"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112", "208.67.222.222", "208.67.220.220",
 		"2001:4860:4860::8888", "2001:4860:4860::8844", "2606:4700:4700::1111", "2606:4700:4700::1001", "2620:fe::fe",
 		"::ffff:8.8.8.8",
+		// GitHub's and example.com's, which tests take for a public address (epicweb-dev/epic-stack).
+		"140.82.112.4", "140.82.127.255", "140.82.112.0/20", "143.55.64.1", "185.199.108.153", "192.30.252.0/22",
+		"2606:50c0:8000::153", "2a0a:a440::1", "93.184.216.34", "93.184.215.14", "2606:2800:220:1:248:1893:25c8:1946",
 		// Networks larger than anybody's: the halves of a VPN's default route
 		// (netbox), the rest of the Internet as WireGuard's AllowedIPs lists
 		// it, IPv6's global unicast space.
@@ -296,6 +299,9 @@ func TestNonSecret(t *testing.T) {
 	}
 	for _, v := range []string{"10.0.0.1", "172.17.0.2", "172.18.0.1", "192.168.1.1", "100.64.0.1", "fd12:3456::1", "fe80::1",
 		"169.254.10.20", "8.8.8.9", "1.1.1.2", "8.8.8.0/24", "198.19.4.5", "255.255.255.0", "192.0.3.1", "2001:db9::1",
+		// The neighbours of the networks that are everybody's.
+		"140.82.111.255", "140.82.128.1", "143.55.63.1", "143.55.80.1", "185.199.107.1", "185.199.112.1", "192.30.251.9", "192.31.0.1",
+		"140.82.0.0/16", "93.184.216.35", "93.184.216.0/24", "2606:50c1::1", "2a0a:a448::1", "2606:2800:220:1:248:1893:25c8:1947",
 		"localhost.corp", "db.internal", "127.0.0.1:6443", "S3cretPassw0rd!", "",
 		// Private space as a whole is hidden like a part of it, and a short
 		// prefix length makes no network of an address (http://10.0.0.5/2).

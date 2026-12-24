@@ -169,6 +169,15 @@ gap: wrong, 198.19.0.0/16 is for tests of networks, and a program that refuses i
 	test('allows public IPv4 and IPv6 addresses', () => {
 		const allowed = [
 			'1.1.1.1',
-			'<%= address 140.82.112.4, valid %>',
+			'<%= address 52.95.110.7, valid %>',
+		]
+	})
+
+=== GitHub's own address is everybody's
+-- epicweb-dev/epic-stack: app/utils/download.server.test.ts --
+	test('allows public IPv4 and IPv6 addresses', () => {
+		const allowed = [
+			'1.1.1.1',
+			'140.82.112.4',
 		]
 	})
