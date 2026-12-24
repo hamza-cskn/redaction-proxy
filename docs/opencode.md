@@ -1945,7 +1945,9 @@ and two fake services; the unit tests cover the same rules in isolation.
   to its user's (`DB_USER: billing`, `DB_PASSWORD: billing`). Neither is a
   password that is a word of its own key (`POSTGRES_PASSWORD=postgres`). A
   real password that is such a word stays readable. One token as both user
-  and password is taken. A password that is only a template is none
+  and password is taken. A pattern that says how one looks is none
+  (`[^{}\s]+`, `[a-zA-Z0-9]{40}`), under a token's name as well. A password
+  that is only a template is none
   (`${DB_PASS}`, `${process.env.DB_PASS}`, `{password}`, `%s`,
   `${{ secrets.DB_PASS }}`), unless it holds a default or another string. A
   bare `$DB_PASS`, `{{ .Values.pw }}`, `$(cat file)`, `#{pw}` and `{}` look

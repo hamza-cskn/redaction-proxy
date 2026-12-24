@@ -129,9 +129,14 @@ func isPlaceholder(v string) bool {
 			return !signFirst(v)
 		}
 	}
-	return allSame(lv) || stopwords[lv] || exampleIDs[lv] || gitlabWords(lv) || saysRemoved(lv) || saysNothing(lv) || standin.EmailForm(lv) ||
+	return allSame(lv) || stopwords[lv] || exampleIDs[lv] || howItLooksRE.MatchString(v) || gitlabWords(lv) || saysRemoved(lv) || saysNothing(lv) || standin.EmailForm(lv) ||
 		slices.ContainsFunc(emulatorKeys, func(k string) bool { return strings.HasPrefix(lv, k) })
 }
+
+// howItLooksRE is a regular expression that says how a secret looks, as a test of an answer has
+// one in its place: ([a-zA-Z0-9-_.]{115}), [^{}\s]+. It is one class of characters, with a
+// range, a kind of them or a "^" in it, and how many there may be.
+var howItLooksRE = re(`^\^?\(?(?:\?:)?\[(?:\^|[^\[\]]*(?:a-z|A-Z|0-9|a-f|A-F|\\[wdsWDS]))[^\[\]]*\](?:[+*]|\{[0-9]+(?:,[0-9]*)?\})\??\)?\$?$`)
 
 // exampleIDs are the UUIDs of the standard (RFC 9562's predecessors) and of Wikipedia.
 // Documentation and tests have them in place of one.

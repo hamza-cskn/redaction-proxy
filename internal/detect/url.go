@@ -212,7 +212,7 @@ func passwordSpan(text string, mStart, mEnd int, sep string) (int, int, bool) {
 		return 0, 0, false
 	}
 	end, next := readPortOrPassword(text, start)
-	if byteAt(text, next) != '@' || start == end || !a.doubleSlash || longText(text[start:end]) {
+	if byteAt(text, next) != '@' || start == end || !a.doubleSlash || longText(text[start:end]) || howItLooksRE.MatchString(text[start:end]) {
 		return 0, 0, false
 	}
 	hostStart := skipHSpace(text, next+1)
