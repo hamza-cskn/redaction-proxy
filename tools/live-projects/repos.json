@@ -12962,5 +12962,2483 @@
     "/tmp/poetry/bin/poetry run pytest tests/unit_tests/ tests/integration_tests/"
    ]
   ]
+ },
+ "bogus": {
+  "repo": "https://github.com/bchavez/Bogus",
+  "commit": "6ece18c5c22648ab4606e45a0aaf2f07fc5259e4",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libicu72 && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=mcr.microsoft.com/dotnet/sdk:10.0 /usr/share/dotnet /usr/share/dotnet",
+   "COPY --from=mcr.microsoft.com/dotnet/aspnet:9.0 /usr/share/dotnet/shared /usr/share/dotnet/shared",
+   "ENV PATH=/usr/share/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1"
+  ],
+  "steps": [
+   [
+    "build",
+    "dotnet build Source/Bogus.Tests/Bogus.Tests.csproj"
+   ],
+   [
+    "probe",
+    "mkdir -p /tmp/bogus && printf '%s\\n' '#:project /workspace/Source/Bogus/Bogus.csproj' 'var f = new Bogus.Faker(\"en\");' 'System.Console.WriteLine(\"mail \" + f.Internet.Email(\"rp\", \"live\", \"example.com\"));' 'System.Console.WriteLine(\"name \" + f.Name.FullName());' > /tmp/bogus/use.cs && dotnet run /tmp/bogus/use.cs",
+    {
+     "says": [
+      "@example.com",
+      "name "
+     ]
+    }
+   ],
+   [
+    "test",
+    "dotnet test Source/Bogus.Tests/Bogus.Tests.csproj --no-build"
+   ]
+  ]
+ },
+ "kavita": {
+  "repo": "https://github.com/Kareadita/Kavita",
+  "commit": "efeb37f84a59cc9b8f846cfb0137d80b10193dd1",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libicu72 && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=mcr.microsoft.com/dotnet/sdk:10.0 /usr/share/dotnet /usr/share/dotnet",
+   "ENV PATH=/usr/share/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1"
+  ],
+  "steps": [
+   [
+    "build",
+    "dotnet build Kavita.Server/Kavita.Server.csproj"
+   ],
+   [
+    "serve",
+    "start",
+    "cd Kavita.Server && exec dotnet run --no-build --no-launch-profile",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:5000/api/health'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Ok"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"username\":\"rplive\",\"email\":\"rplive@example.com\",\"password\":\"Passw0rd!x\"}' http://127.0.0.1:5000/api/account/register",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive",
+      "token"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "T=$(curl -s -H 'Content-Type: application/json' -d '{\"username\":\"rplive\",\"password\":\"Passw0rd!x\"}' http://127.0.0.1:5000/api/account/login | jq -r .token); curl -s -w ' %{http_code}' http://127.0.0.1:5000/api/admin/exists; curl -s -o /tmp/x.out -w ' %{http_code}' -H \"Authorization: Bearer $T\" http://127.0.0.1:5000/api/library/libraries",
+    {
+     "says": [
+      "true 200 200"
+     ],
+     "body": [
+      "["
+     ]
+    }
+   ],
+   [
+    "test",
+    "dotnet test Kavita.sln --filter \"Category!=Integration\""
+   ]
+  ]
+ },
+ "dotnet-starter-kit": {
+  "repo": "https://github.com/fullstackhero/dotnet-starter-kit",
+  "commit": "7d4ba8fb6d86f9c20b6419e6b48ff47f94a9cdb7",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "fsh"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "fsh"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24",
+   "jwt": "hex32",
+   "adminpw": "alnum24",
+   "hangfire": "alnum24"
+  },
+  "files": {
+   ".env": "ASPNETCORE_ENVIRONMENT=Development\nDatabaseOptions__Provider=POSTGRESQL\nDatabaseOptions__ConnectionString=\"Server=@@h_db@@;Database=fsh;User Id=postgres;Password=@@db@@;Minimum Pool Size=5\"\nDatabaseOptions__MigrationsAssembly=FSH.Starter.Migrations.PostgreSQL\nCachingOptions__Redis=\"@@h_redis@@:6379,password=@@redis@@\"\nCachingOptions__EnableSsl=false\nJwtOptions__SigningKey=@@jwt@@\nSeed__DefaultAdminPassword=Aa1@@adminpw@@\nHangfireOptions__UserName=admin\nHangfireOptions__Password=Aa1@@hangfire@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libicu72 && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=mcr.microsoft.com/dotnet/sdk:10.0 /usr/share/dotnet /usr/share/dotnet",
+   "ENV PATH=/usr/share/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1"
+  ],
+  "steps": [
+   [
+    "build",
+    "dotnet build src/FSH.Starter.slnx -p:NuGetAudit=false"
+   ],
+   [
+    "migrate",
+    "set -a; . ./.env; set +a; DOTNET_ENVIRONMENT=Development dotnet run --project src/Host/FSH.Starter.DbMigrator --no-build -- apply --seed",
+    {
+     "says": [
+      "[migrator] finished successfully."
+     ]
+    }
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./.env; set +a; exec dotnet run --project src/Host/FSH.Starter.Api --no-build --launch-profile http",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5030), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://localhost:5030/'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "hello world!"
+     ]
+    }
+   ],
+   [
+    "write",
+    "set -a; . ./.env; set +a; T=$(curl -s -H 'Content-Type: application/json' -H 'tenant: root' -d \"{\\\"email\\\":\\\"admin@root.com\\\",\\\"password\\\":\\\"$Seed__DefaultAdminPassword\\\"}\" http://localhost:5030/api/v1/identity/token/issue | jq -r .accessToken); curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -H 'tenant: root' -H 'Idempotency-Key: rplive-1' -H \"Authorization: Bearer $T\" -d '{\"firstName\":\"Ada\",\"lastName\":\"Rplive\",\"email\":\"rplive@example.com\",\"userName\":\"rplive\",\"password\":\"Passw0rd!x-rplive\",\"confirmPassword\":\"Passw0rd!x-rplive\"}' http://localhost:5030/api/v1/identity/register",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "userId"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "set -a; . ./.env; set +a; T=$(curl -s -H 'Content-Type: application/json' -H 'tenant: root' -d \"{\\\"email\\\":\\\"admin@root.com\\\",\\\"password\\\":\\\"$Seed__DefaultAdminPassword\\\"}\" http://localhost:5030/api/v1/identity/token/issue | jq -r .accessToken); curl -s -o /tmp/x.out -w '%{http_code}' -H 'tenant: root' -H \"Authorization: Bearer $T\" http://localhost:5030/api/v1/identity/users",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive@example.com"
+     ]
+    }
+   ],
+   [
+    "test",
+    "for p in Architecture Auditing Caching Generic Identity Multitenancy Billing Catalog Chat Files Framework Notifications Tickets Webhooks; do dotnet test src/Tests/$p.Tests --no-build || exit 1; done"
+   ]
+  ]
+ },
+ "eshop": {
+  "repo": "https://github.com/dotnet/eShop",
+  "commit": "f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "identitydb"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "identitydb"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "edit": {
+   "src/Identity.API/appsettings.Development.json": [
+    [
+     "Host=localhost;Database=IdentityDB;Username=postgres;Password=yourWeak(!)Password",
+     "Host=@@h_db@@;Database=identitydb;Username=postgres;Password=@@db@@"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "cdnjs.cloudflare.com"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libicu72 && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=mcr.microsoft.com/dotnet/sdk:11.0 /usr/share/dotnet /usr/share/dotnet",
+   "ENV PATH=/usr/share/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1"
+  ],
+  "steps": [
+   [
+    "build",
+    "dotnet build src/Identity.API/Identity.API.csproj -p:NuGetAudit=false"
+   ],
+   [
+    "serve",
+    "start",
+    "exec dotnet run --project src/Identity.API --no-build --launch-profile http",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5223), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://localhost:5223/'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Welcome to IdentityServer"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -b /tmp/jar -c /tmp/jar http://localhost:5223/Account/Login | grep -o 'name=\"__RequestVerificationToken\" type=\"hidden\" value=\"[^\"]*' | sed 's/.*value=\"//'); curl -s -o /dev/null -b /tmp/jar -c /tmp/jar -w '%{http_code}' --data-urlencode \"__RequestVerificationToken=$T\" -d Username=alice --data-urlencode 'Password=Pass123$' -d button=login http://localhost:5223/Account/Login",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -b /tmp/jar 'http://localhost:5223/diagnostics'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "alice"
+     ]
+    }
+   ],
+   [
+    "test",
+    "dotnet test --project tests/Ordering.UnitTests -p:NuGetAudit=false && dotnet test --project tests/Basket.UnitTests -p:NuGetAudit=false"
+   ]
+  ]
+ },
+ "jellyfin": {
+  "repo": "https://github.com/jellyfin/jellyfin",
+  "commit": "bed024824397680afd7e1f6758988006c0715621",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends libicu72 ffmpeg libfontconfig1 && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=mcr.microsoft.com/dotnet/sdk:10.0 /usr/share/dotnet /usr/share/dotnet",
+   "ENV PATH=/usr/share/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1"
+  ],
+  "steps": [
+   [
+    "build",
+    "dotnet build Jellyfin.Server/Jellyfin.Server.csproj -p:NuGetAudit=false"
+   ],
+   [
+    "serve",
+    "start",
+    "exec dotnet run --project Jellyfin.Server --no-build --no-launch-profile -- --nowebclient",
+    "curl -sf -m 5 http://127.0.0.1:8096/Startup/User"
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8096/System/Info/Public'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"ProductName\":\"Jellyfin Server\"",
+      "\"StartupWizardCompleted\":false"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -w ' %{http_code}' -H 'Content-Type: application/json' -d '{\"Name\":\"rplive\",\"Password\":\"Passw0rd!x\"}' http://127.0.0.1:8096/Startup/User; curl -s -w ' %{http_code}' -X POST http://127.0.0.1:8096/Startup/Complete",
+    {
+     "says": [
+      "204 204"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Authorization: MediaBrowser Client=\"rplive\", Device=\"box\", DeviceId=\"rplive-1\", Version=\"1.0\"' -H 'Content-Type: application/json' -d '{\"Username\":\"rplive\",\"Pw\":\"Passw0rd!x\"}' http://127.0.0.1:8096/Users/AuthenticateByName",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive",
+      "AccessToken"
+     ]
+    }
+   ],
+   [
+    "test",
+    "for p in Naming Extensions Model Controller; do dotnet test tests/Jellyfin.$p.Tests -p:NuGetAudit=false || exit 1; done"
+   ]
+  ]
+ },
+ "school-house": {
+  "repo": "https://github.com/elixirschool/school_house",
+  "commit": "63cfbe665779e73cd1e7c50606ee25ffe418c170",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "github.com",
+   "hex.pm",
+   "release-assets.githubusercontent.com",
+   "repo.hex.pm"
+  ],
+  "tools": [
+   "COPY --from=elixir:1.18.4-otp-27 /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 MIX_HOME=/opt/mix HEX_CACERTS_PATH=/etc/ssl/certs/ca-certificates.crt",
+   "RUN mix local.hex --force && mix local.rebar --force && chmod -R a+rX /opt/mix"
+  ],
+  "steps": [
+   [
+    "install",
+    "make setup"
+   ],
+   [
+    "serve",
+    "start",
+    "exec mix phx.server",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 4000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:4000/'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Welcome to Elixir School!"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:4000/en/lessons/basics/basics'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Elixir School",
+      "Basics"
+     ]
+    }
+   ],
+   [
+    "test",
+    "mix test"
+   ]
+  ]
+ },
+ "mindwendel": {
+  "repo": "https://github.com/mindwendel/mindwendel",
+  "commit": "d4901e35cb1f5d403d6c46c9d3e998780fced2f5",
+  "services": {
+   "db": {
+    "image": "postgres:15",
+    "environment": {
+     "POSTGRES_USER": "mindwendel-user",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "mindwendel-dev"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "mindwendel-user",
+     "-d",
+     "mindwendel-dev"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "keybase": "alnum64",
+   "vault": "alnum42",
+   "s3": "alnum24"
+  },
+  "files": {
+   ".env": "DATABASE_HOST=@@h_db@@\nDATABASE_NAME=mindwendel-dev\nDATABASE_PORT=5432\nDATABASE_SSL=false\nDATABASE_USER=mindwendel-user\nDATABASE_USER_PASSWORD=@@db@@\nSECRET_KEY_BASE=@@keybase@@\nURL_HOST=localhost\nURL_PORT=4000\nURL_SCHEME=http\nVAULT_ENCRYPTION_KEY_BASE64=\"@@vault@@A=\"\nMW_DEFAULT_LOCALE=en\nMW_AI_ENABLED=false\nOBJECT_STORAGE_BUCKET=mindwendel\nOBJECT_STORAGE_SCHEME=http://\nOBJECT_STORAGE_HOST=127.0.0.1\nOBJECT_STORAGE_PORT=9000\nOBJECT_STORAGE_REGION=local\nOBJECT_STORAGE_USER=rustfsadmin\nOBJECT_STORAGE_PASSWORD=@@s3@@\nTEST_DATABASE_HOST=@@h_db@@\nTEST_DATABASE_NAME=mindwendel-test\nTEST_DATABASE_USER=mindwendel-user\nTEST_DATABASE_USER_PASSWORD=@@db@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "github.com",
+   "hex.pm",
+   "release-assets.githubusercontent.com",
+   "repo.hex.pm"
+  ],
+  "tools": [
+   "COPY --from=elixir:1.18.6-otp-27 /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 MIX_HOME=/opt/mix HEX_CACERTS_PATH=/etc/ssl/certs/ca-certificates.crt",
+   "RUN mix local.hex --force && mix local.rebar --force && chmod -R a+rX /opt/mix",
+   "RUN npm install -g --force pnpm@12.25.1",
+   "ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
+  ],
+  "steps": [
+   [
+    "install",
+    "mix deps.get && cd assets && pnpm install --frozen-lockfile"
+   ],
+   [
+    "build",
+    "set -a; . ./.env; set +a; mix compile && mix assets.deploy"
+   ],
+   [
+    "migrate",
+    "set -a; . ./.env; set +a; mix ecto.setup"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./.env; set +a; exec mix phx.server",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 4000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:4000/'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Mindwendel",
+      "How might we"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -b /tmp/jar -c /tmp/jar http://127.0.0.1:4000/ | grep -o 'name=\"csrf-token\" content=\"[^\"]*' | cut -d'\"' -f4); curl -s -o /dev/null -b /tmp/jar -c /tmp/jar -w '%{http_code} %{redirect_url}' --data-urlencode \"_csrf_token=$T\" --data-urlencode 'brainstorming[name]=Rplive ideas' http://127.0.0.1:4000/brainstormings | tee /tmp/bs.out",
+    {
+     "says": [
+      "302",
+      "/brainstormings/"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "U=$(cut -d' ' -f2 /tmp/bs.out | cut -d'#' -f1); curl -s -o /tmp/x.out -w '%{http_code}' -b /tmp/jar -c /tmp/jar \"$U\"",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Rplive ideas"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env; set +a; MIX_ENV=test mix test"
+   ]
+  ]
+ },
+ "hexpm": {
+  "repo": "https://github.com/hexpm/hexpm",
+  "commit": "3403e0a5860438cc574608fbfcd8c1aa396bc8cf",
+  "services": {
+   "db": {
+    "image": "postgres:18",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "postgres"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "postgres"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "edit": {
+   "config/dev.exs": [
+    [
+     "username: \"postgres\",\n  password: \"postgres\",\n  database: \"hexpm_dev\",\n  hostname: \"localhost\",",
+     "username: \"postgres\",\n  password: \"@@db@@\",\n  database: \"hexpm_dev\",\n  hostname: \"@@h_db@@\","
+    ]
+   ],
+   "config/test.exs": [
+    [
+     "username: \"postgres\",\n  password: \"postgres\",\n  database: \"hexpm_test\",\n  hostname: \"localhost\",",
+     "username: \"postgres\",\n  password: \"@@db@@\",\n  database: \"hexpm_test\",\n  hostname: \"@@h_db@@\","
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "github.com",
+   "hex.pm",
+   "release-assets.githubusercontent.com",
+   "repo.hex.pm",
+   "registry.npmjs.org"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=elixir:1.20.5-otp-27 /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 MIX_HOME=/opt/mix HEX_CACERTS_PATH=/etc/ssl/certs/ca-certificates.crt",
+   "RUN mix local.hex --force && mix local.rebar --force && chmod -R a+rX /opt/mix"
+  ],
+  "steps": [
+   [
+    "build",
+    "mix deps.get && mix compile"
+   ],
+   [
+    "migrate",
+    "mix setup"
+   ],
+   [
+    "serve",
+    "start",
+    "exec mix phx.server",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 4000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://localhost:4000/packages/decimal'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Arbitrary precision decimal arithmetic for Elixir"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -b /tmp/jar -c /tmp/jar http://localhost:4000/login | grep -o '<meta[^>]*name=\"csrf-token\"[^>]*>' | grep -o 'content=\"[^\"]*' | cut -d'\"' -f2); curl -s -o /dev/null -b /tmp/jar -c /tmp/jar -w '%{http_code}' --data-urlencode \"_csrf_token=$T\" -d username=eric -d password=ericric http://localhost:4000/login",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -b /tmp/jar 'http://localhost:4000/dashboard/email'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "eric@example.com"
+     ]
+    }
+   ],
+   [
+    "test",
+    "mix test"
+   ]
+  ]
+ },
+ "analytics": {
+  "repo": "https://github.com/plausible/analytics",
+  "commit": "e1516e50c96eaa62f4474ab242b31fbee4300775",
+  "services": {
+   "db": {
+    "image": "postgres:18",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "postgres"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "postgres"
+    ]
+   },
+   "clickhouse": {
+    "image": "clickhouse:25.11",
+    "environment": {
+     "CLICKHOUSE_PASSWORD": "@@ch@@",
+     "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1"
+    },
+    "ready": [
+     "clickhouse-client",
+     "--password",
+     "@@ch@@",
+     "-q",
+     "SELECT 1"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "ch": "alnum24"
+  },
+  "edit": {
+   "config/.env.dev": [
+    [
+     "DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/plausible_dev",
+     "DATABASE_URL=postgres://postgres:@@db@@@@@h_db@@:5432/plausible_dev"
+    ],
+    [
+     "CLICKHOUSE_DATABASE_URL=http://127.0.0.1:8123/plausible_events_db",
+     "CLICKHOUSE_DATABASE_URL=http://default:@@ch@@@@@h_clickhouse@@:8123/plausible_events_db"
+    ]
+   ],
+   "config/.env.test": [
+    [
+     "DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/plausible_test",
+     "DATABASE_URL=postgres://postgres:@@db@@@@@h_db@@:5432/plausible_test"
+    ],
+    [
+     "CLICKHOUSE_DATABASE_URL=http://127.0.0.1:8123/plausible_test",
+     "CLICKHOUSE_DATABASE_URL=http://default:@@ch@@@@@h_clickhouse@@:8123/plausible_test"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_clickhouse@@:8123"
+  ],
+  "registries": [
+   "github.com",
+   "hex.pm",
+   "release-assets.githubusercontent.com",
+   "repo.hex.pm",
+   "registry.npmjs.org",
+   "download.db-ip.com"
+  ],
+  "tools": [
+   "COPY --from=elixir:1.20.5-otp-27 /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 MIX_HOME=/opt/mix HEX_CACERTS_PATH=/etc/ssl/certs/ca-certificates.crt",
+   "RUN mix local.hex --force && mix local.rebar --force && chmod -R a+rX /opt/mix"
+  ],
+  "steps": [
+   [
+    "install",
+    "npm ci --prefix tracker && npm run deploy --prefix tracker && npm ci --prefix assets"
+   ],
+   [
+    "build",
+    "mix deps.get && mix compile && mix assets.setup && mix assets.build"
+   ],
+   [
+    "migrate",
+    "mix ecto.create && mix ecto.migrate && mix download_country_database"
+   ],
+   [
+    "seed",
+    "cat > /tmp/seed.exs <<'X'\n{:ok, user} = %{name: \"Rplive\", email: \"rplive@example.com\", password: \"Rplive-Passw0rd!2026x\"} |> Plausible.Auth.User.new() |> Plausible.Repo.insert()\n{:ok, _} = Plausible.Sites.create(user, %{\"domain\" => \"rplive.test\", \"timezone\" => \"Etc/UTC\"})\nIO.puts(\"seeded rplive.test\")\nX\nmix run /tmp/seed.exs",
+    {
+     "says": [
+      "seeded rplive.test"
+     ]
+    }
+   ],
+   [
+    "serve",
+    "start",
+    "exec mix phx.server",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8000/login'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Sign in to your account"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -b /tmp/jar -c /tmp/jar http://127.0.0.1:8000/login | grep -o 'name=\"csrf-token\" content=\"[^\"]*' | cut -d'\"' -f4); curl -s -o /dev/null -b /tmp/jar -c /tmp/jar -w 'login %{http_code} ' --data-urlencode \"_csrf_token=$T\" -d email=rplive@example.com --data-urlencode 'password=Rplive-Passw0rd!2026x' http://127.0.0.1:8000/login; curl -s -o /dev/null -w 'event %{http_code}' -A 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36' -H 'Content-Type: application/json' -d '{\"name\":\"pageview\",\"url\":\"http://rplive.test/hello-rplive\",\"domain\":\"rplive.test\"}' http://127.0.0.1:8000/api/event",
+    {
+     "says": [
+      "login 302",
+      "event 202"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "sleep 12; H=$(sed -n 's/^CLICKHOUSE_DATABASE_URL=//p' config/.env.dev); curl -s \"${H%/*}/?database=plausible_events_db\" --data-binary \"select pathname from events_v2 where pathname = '/hello-rplive'\"",
+    {
+     "says": [
+      "/hello-rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "export MIX_ENV=test; mix ecto.create --quiet && mix ecto.migrate && mix run --no-start -e 'Mix.Tasks.Test.run([\"test/plausible/auth\", \"test/plausible/site\", \"test/plausible/goal\", \"test/plausible/ingestion\"])'"
+   ]
+  ]
+ },
+ "changelog-com": {
+  "repo": "https://github.com/thechangelog/changelog.com",
+  "commit": "31c433019df946a309896a69ddc787d590ef9850",
+  "services": {
+   "db": {
+    "image": "postgres:16",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "changelog_dev"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "changelog_dev"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "keybase": "alnum64"
+  },
+  "files": {
+   ".env": "DB_HOST=@@h_db@@\nDB_USER=postgres\nDB_PASS=@@db@@\nSECRET_KEY_BASE=@@keybase@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "github.com",
+   "hex.pm",
+   "release-assets.githubusercontent.com",
+   "repo.hex.pm"
+  ],
+  "tools": [
+   "COPY --from=elixir:1.18.3-otp-27 /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 MIX_HOME=/opt/mix HEX_CACERTS_PATH=/etc/ssl/certs/ca-certificates.crt",
+   "RUN mix local.hex --force && mix local.rebar --force && chmod -R a+rX /opt/mix",
+   "RUN npm install -g --force yarn@1.22.22"
+  ],
+  "steps": [
+   [
+    "install",
+    "mix deps.get && cd assets && yarn install --frozen-lockfile"
+   ],
+   [
+    "build",
+    "mix compile && cd assets && yarn compile"
+   ],
+   [
+    "migrate",
+    "set -a; . ./.env; set +a; mix ecto.setup"
+   ],
+   [
+    "seed",
+    "cat > /tmp/person.exs <<'X'\nalias Changelog.{Person, Repo}\n%Person{} |> Person.admin_insert_changeset(%{name: \"Rp Live\", email: \"rplive@example.com\", handle: \"rplive\", public_profile: true, admin: true}) |> Repo.insert!()\nIO.puts(\"person created\")\nX\nset -a; . ./.env; set +a; mix run /tmp/person.exs",
+    {
+     "says": [
+      "person created"
+     ]
+    }
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./.env; set +a; exec mix phx.server",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 4000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:4000/in'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "via Email Address"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -b /tmp/jar -c /tmp/jar http://127.0.0.1:4000/in | grep -o '<input[^>]*name=\"_csrf_token\"[^>]*>' | head -1 | grep -o 'value=\"[^\"]*' | cut -d'\"' -f2); curl -s -o /tmp/x.out -w '%{http_code}' -b /tmp/jar -c /tmp/jar --data-urlencode \"_csrf_token=$T\" --data-urlencode 'auth[email]=rplive@example.com' http://127.0.0.1:4000/in",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Check your email!",
+      "click here"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "P=$(grep -o 'href=\"[^\"]*/in/[0-9A-F]*\"' /tmp/x.out | head -1 | grep -o '/in/[0-9A-F]*'); T=$(curl -s -b /tmp/jar -c /tmp/jar http://127.0.0.1:4000$P | grep -o '<input[^>]*name=\"_csrf_token\"[^>]*>' | head -1 | grep -o 'value=\"[^\"]*' | cut -d'\"' -f2); curl -s -o /dev/null -b /tmp/jar -c /tmp/jar -w 'login %{http_code} ' --data-urlencode \"_csrf_token=$T\" http://127.0.0.1:4000$P; curl -s -o /tmp/x.out -w 'home %{http_code}' -b /tmp/jar http://127.0.0.1:4000/~",
+    {
+     "says": [
+      "login 302",
+      "home 200"
+     ],
+     "body": [
+      "Sign Out"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env; set +a; mix test"
+   ]
+  ]
+ },
+ "komga": {
+  "repo": "https://github.com/gotson/komga",
+  "commit": "83356fe962fa6f238ffd1291a963471cfb823ee9",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-21 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH LANG=C.UTF-8"
+  ],
+  "steps": [
+   [
+    "build",
+    "./gradlew --no-daemon --console=plain :komga:bootJar"
+   ],
+   [
+    "serve",
+    "start",
+    "exec java -jar $(ls komga/build/libs/komga-*.jar | grep -v plain | head -n 1)",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 25600), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:25600/api/v1/claim'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"isClaimed\":false"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -X POST -H 'X-Komga-Email: rplive@example.com' -H 'X-Komga-Password: Passw0rd!x' http://127.0.0.1:25600/api/v1/claim",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive@example.com"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -u 'rplive@example.com:Passw0rd!x' 'http://127.0.0.1:25600/api/v2/users/me'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive@example.com",
+      "ADMIN"
+     ]
+    }
+   ],
+   [
+    "test",
+    "./gradlew --no-daemon --console=plain :komga:test"
+   ]
+  ],
+  "registries": [
+   "services.gradle.org"
+  ]
+ },
+ "ktor-arrow-example": {
+  "repo": "https://github.com/nomisRev/ktor-arrow-example",
+  "commit": "14e405b8ca96cff80758b81a48b1ba4422f189b6",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "ktor-arrow-example-database"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "ktor-arrow-example-database"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "jwt": "alnum64"
+  },
+  "files": {
+   ".env": "POSTGRES_URL=jdbc:postgresql://@@h_db@@:5432/ktor-arrow-example-database\nPOSTGRES_USERNAME=postgres\nPOSTGRES_PASSWORD=@@db@@\nJWT_SECRET=@@jwt@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-21 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH LANG=C.UTF-8"
+  ],
+  "steps": [
+   [
+    "build",
+    "./gradlew --no-daemon --console=plain installDist"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./.env; set +a; exec build/install/ktor-arrow-sample/bin/ktor-arrow-sample",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8080/readiness'",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"user\":{\"username\":\"rplive\",\"email\":\"rplive@example.com\",\"password\":\"Passw0rd!x\"}}' http://127.0.0.1:8080/api/users",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "rplive",
+      "token"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "T=$(curl -s -H 'Content-Type: application/json' -d '{\"user\":{\"email\":\"rplive@example.com\",\"password\":\"Passw0rd!x\"}}' http://127.0.0.1:8080/api/users/login | jq -r .user.token); curl -s -o /tmp/x.out -w '%{http_code}' -H \"Authorization: Token $T\" http://127.0.0.1:8080/api/user",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive@example.com"
+     ]
+    }
+   ]
+  ],
+  "registries": [
+   "services.gradle.org"
+  ]
+ },
+ "spring-petclinic-microservices": {
+  "repo": "https://github.com/spring-petclinic/spring-petclinic-microservices",
+  "commit": "68549f192d730d9967c6fcde58cdcbb1ffb07e8c",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "github.com"
+  ],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-17 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH LANG=C.UTF-8"
+  ],
+  "steps": [
+   [
+    "build",
+    "./mvnw -B -q -DskipTests package"
+   ],
+   [
+    "serve",
+    "start",
+    "java -Xmx384m -jar spring-petclinic-config-server/target/*.jar --server.port=8888  > /tmp/config-server.log 2>&1 & for i in $(seq 90); do curl -sf -o /dev/null http://127.0.0.1:8888/actuator/health && break; sleep 2; done; java -Xmx384m -jar spring-petclinic-discovery-server/target/*.jar --server.port=8761  > /tmp/discovery-server.log 2>&1 & for i in $(seq 90); do curl -sf -o /dev/null http://127.0.0.1:8761/actuator/health && break; sleep 2; done; java -Xmx384m -jar spring-petclinic-customers-service/target/*.jar --server.port=8081  > /tmp/customers-service.log 2>&1 & exec java -Xmx384m -jar spring-petclinic-api-gateway/target/*.jar --server.port=8080",
+    "curl -sf -m 10 http://127.0.0.1:8080/api/customer/owners | grep -q Franklin"
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8080/api/customer/owners'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Franklin"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"firstName\":\"Ada\",\"lastName\":\"Rplive\",\"address\":\"1 Main St.\",\"city\":\"Madison\",\"telephone\":\"6085550000\"}' http://127.0.0.1:8080/api/customer/owners",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "Rplive"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8080/api/customer/owners'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "./mvnw -B test"
+   ]
+  ]
+ },
+ "spring-restbucks": {
+  "repo": "https://github.com/odrotbohm/spring-restbucks",
+  "commit": "2ee72bb291e18ad5a1072fa108b86092b2a3fdef",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-25 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH LANG=C.UTF-8"
+  ],
+  "steps": [
+   [
+    "build",
+    "cd server && ./mvnw -B -q -DskipTests package"
+   ],
+   [
+    "serve",
+    "start",
+    "cd server && exec java -jar target/*.jar",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8080/'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "restbucks:orders"
+     ]
+    }
+   ],
+   [
+    "write",
+    "H='Accept: application/prs.hal-forms+json'; R=$(curl -s -H \"$H\" http://127.0.0.1:8080/); O=$(echo \"$R\" | jq -r '._links[\"restbucks:orders\"].href' | cut -d'{' -f1); D=$(echo \"$R\" | jq -r '._templates.placeOrder.properties[] | select(.name==\"drinks\") | .options.link.href' | cut -d'{' -f1); U=$(curl -s \"$D\" | jq -r '._embedded[\"restbucks:drinks\"][0].value'); curl -s -D /tmp/order.head -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d \"{\\\"drinks\\\":[\\\"$U\\\"],\\\"location\\\":\\\"TAKE_AWAY\\\"}\" \"$O\"",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "restbucks:payment"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "U=$(grep -i '^location:' /tmp/order.head | tr -d '\\r' | cut -d' ' -f2); curl -s -o /tmp/x.out -w '%{http_code}' \"$U\"",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "restbucks:payment"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cd server && ./mvnw -B test"
+   ]
+  ],
+  "registries": [
+   "repo.spring.io"
+  ]
+ },
+ "java-jwt": {
+  "repo": "https://github.com/auth0/java-jwt",
+  "commit": "46c4416d03dc3411fac2db234cd90cba5e5943f5",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-11 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH LANG=C.UTF-8"
+  ],
+  "steps": [
+   [
+    "build",
+    "./gradlew --no-daemon --console=plain :java-jwt:jar"
+   ],
+   [
+    "probe",
+    "printf '%s' 'import com.auth0.jwt.JWT;\nimport com.auth0.jwt.algorithms.Algorithm;\npublic class Use {\n  public static void main(String[] a) {\n    Algorithm alg = Algorithm.HMAC256(\"rplive-probe-key\");\n    String t = JWT.create().withIssuer(\"rplive\").withSubject(\"ada\").sign(alg);\n    System.out.println(\"verified \" + JWT.require(alg).withIssuer(\"rplive\").build().verify(t).getSubject());\n  }\n}\n' > /tmp/Use.java; CP=$(find $HOME/.gradle/caches/modules-2 -name 'jackson-*.jar' | tr '\\n' ':'); java -cp \"$CP$(ls lib/build/libs/java-jwt-*.jar | head -n 1)\" /tmp/Use.java"
+   ],
+   [
+    "test",
+    "./gradlew --no-daemon --console=plain :java-jwt:test"
+   ]
+  ],
+  "registries": [
+   "services.gradle.org"
+  ]
+ },
+ "lavalink": {
+  "repo": "https://github.com/lavalink-devs/Lavalink",
+  "commit": "cb2b3b4ad3a302f2c0f511d5ec04788657e2d133",
+  "secrets": {
+   "pw": "alnum24"
+  },
+  "files": {
+   "LavalinkServer/application.yml": "server: # REST and WS server\n  port: 2333\n  address: 0.0.0.0\n  http2:\n    enabled: false # Whether to enable HTTP/2 support\nplugins:\n#  name: # Name of the plugin\n#    some_key: some_value # Some key-value pair for the plugin\n#    another_key: another_value\nlavalink:\n  plugins:\n#    - dependency: \"com.github.example:example-plugin:1.0.0\" # required, the coordinates of your plugin\n#      repository: \"https://maven.example.com/releases\" # optional, defaults to the Lavalink releases repository by default\n#      snapshot: false # optional, defaults to false, used to tell Lavalink to use the snapshot repository instead of the release repository\n#  pluginsDir: \"./plugins\" # optional, defaults to \"./plugins\"\n#  defaultPluginRepository: \"https://maven.lavalink.dev/releases\" # optional, defaults to the Lavalink release repository\n#  defaultPluginSnapshotRepository: \"https://maven.lavalink.dev/snapshots\" # optional, defaults to the Lavalink snapshot repository\n  server:\n    password: \"@@pw@@\"\n    sources:\n      # The default Youtube source is now deprecated and won't receive further updates. Please use https://github.com/lavalink-devs/youtube-source#plugin instead.\n      youtube: false\n      bandcamp: true\n      soundcloud: true\n      twitch: true\n      vimeo: true\n      nico: true\n      http: true # warning: keeping HTTP enabled without a proxy configured could expose your server's IP address.\n      local: false\n    filters: # All filters are enabled by default\n      volume: true\n      equalizer: true\n      karaoke: true\n      timescale: true\n      tremolo: true\n      vibrato: true\n      distortion: true\n      rotation: true\n      channelMix: true\n      lowPass: true\n    nonAllocatingFrameBuffer: false # Setting to true reduces the number of allocations made by each player at the expense of frame rebuilding (e.g. non-instantaneous volume changes)\n    bufferDurationMs: 400 # The duration of the NAS buffer. Higher values fare better against longer GC pauses. Duration <= 0 to disable JDA-NAS. Minimum of 40ms, lower values may introduce pauses.\n    frameBufferDurationMs: 5000 # How many milliseconds of audio to keep buffered\n    opusEncodingQuality: 10 # Opus encoder quality. Valid values range from 0 to 10, where 10 is best quality but is the most expensive on the CPU.\n    resamplingQuality: LOW # Quality of resampling operations. Valid values are LOW, MEDIUM and HIGH, where HIGH uses the most CPU.\n    trackStuckThresholdMs: 10000 # The threshold for how long a track can be stuck. A track is stuck if does not return any audio data.\n    useSeekGhosting: true # Seek ghosting is the effect where whilst a seek is in progress, the audio buffer is read from until empty, or until seek is ready.\n    youtubePlaylistLoadLimit: 6 # Number of pages at 100 each\n    playerUpdateInterval: 5 # How frequently to send player updates to clients, in seconds\n    youtubeSearchEnabled: true\n    soundcloudSearchEnabled: true\n    soundcloudFilterOutPreviewTracks: false\n    gc-warnings: true\n    #ratelimit:\n      #ipBlocks: [\"1.0.0.0/8\", \"...\"] # list of ip blocks\n      #excludedIps: [\"...\", \"...\"] # ips which should be explicit excluded from usage by lavalink\n      #strategy: \"RotateOnBan\" # RotateOnBan | LoadBalance | NanoSwitch | RotatingNanoSwitch\n      #searchTriggersFail: true # Whether a search 429 should trigger marking the ip as failing\n      #retryLimit: -1 # -1 = use default lavaplayer value | 0 = infinity | >0 = retry will happen this numbers times\n    #youtubeConfig: # Only used by the deprecated built-in YouTube source (sources.youtube). Required for avoiding all age restrictions by YouTube, some restricted videos still can be played without.\n      #email: \"\" # Email of Google account\n      #password: \"\" # Password of Google account\n    #httpConfig: # Useful for blocking bad-actors from ip-grabbing your music node and attacking it, this way only the http proxy will be attacked\n      #proxyHost: \"localhost\" # Hostname of the proxy, (ip or domain)\n      #proxyPort: 3128 # Proxy port, 3128 is the default for squidProxy\n      #proxyUser: \"\" # Optional user for basic authentication fields, leave blank if you don't use basic auth\n      #proxyPassword: \"\" # Password for basic authentication\n    timeouts:\n      connectTimeoutMs: 3000\n      connectionRequestTimeoutMs: 3000\n      socketTimeoutMs: 3000\n    #koe: # (Advanced) Tunables for Koe. Do not change these unless you know what you're doing.\n      # Selects the policy for negotiating the encryption mode between Lavalink and Discord voice servers.\n      # This may either decrease or increase the CPU usage of your node, depending on your hardware and JVM configuration.\n      #\n      # ChaCha20 mode works with zero allocations, but is roughly 4x to 10x slower than AES mode if hardware acceleration is available.\n      # If AES hardware acceleration is not available, ChaCha20 mode is roughly 2.5x faster than AES mode.\n      #\n      # heuristic: The default policy, which will prefer AES modes over ChaCha20/Salsa20 if AES/NI or similar hardware acceleration is available on your hardware and JVM configuration. This is the best option for most users.\n      # serverOrder: Selects the first mode preferred by the Discord voice server, which may not be optimal.\n      # preferring: Uses the modes explicitly specified in 'ciphers' option in order from highest to lowest preference.\n      # benchmark: Benchmarks all available modes at startup and selects the fastest one. Experimental and may produce suboptimal preference order in some cases.\n      #cipherPreferencePolicy: \"heuristic\"\n      #ciphers: [\"aead_aes256_gcm_rtpsize\", \"aead_xchacha20_poly1305_rtpsize\"]\n      #daveLogging: true # Enables logging of the underlying libdave library. Has a negligible effect on performance in real world usage, but it's recommended to leave it on for eventual debugging purposes.\n      #gatewayConnectTimeoutMs: 10000 # The timeout for connecting to the Discord voice gateway.\n      #verifyWSSHostname: true # Whether to verify the hostname of the Discord voice gateway's TLS certificate. Only disable this if you know what you are doing.\n\nmetrics:\n  prometheus:\n    enabled: false\n    endpoint: /metrics\n\nsentry:\n  dsn: \"\"\n  environment: \"\"\n#  tags:\n#    some_key: some_value\n#    another_key: another_value\n\nlogging:\n  file:\n    path: ./logs/\n\n  level:\n    root: INFO\n    lavalink: INFO\n\n  request:\n    enabled: true\n    includeClientInfo: true\n    includeHeaders: false\n    includeQueryString: true\n    includePayload: true\n    maxPayloadLength: 10000\n    beforeRequest: false\n\n  logback:\n    rollingpolicy:\n      max-file-size: 1GB\n      max-history: 30\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "jitpack.io",
+   "m2.dv8tion.net",
+   "maven.lavalink.dev",
+   "services.gradle.org"
+  ],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-17 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH LANG=C.UTF-8"
+  ],
+  "steps": [
+   [
+    "build",
+    "./gradlew --no-daemon --console=plain :Lavalink-Server:bootJar"
+   ],
+   [
+    "serve",
+    "start",
+    "cd LavalinkServer && exec java -jar build/libs/Lavalink.jar",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 2333), 5)\""
+   ],
+   [
+    "probe",
+    "P=$(sed -n 's/^    password: \"\\(.*\\)\"$/\\1/p' LavalinkServer/application.yml); curl -s -o /tmp/x.out -w '%{http_code}' -H \"Authorization: $P\" 'http://127.0.0.1:2333/version'",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "P=$(sed -n 's/^    password: \"\\(.*\\)\"$/\\1/p' LavalinkServer/application.yml); curl -s -o /tmp/x.out -w '%{http_code}' -H \"Authorization: $P\" 'http://127.0.0.1:2333/v4/info'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "sourceManagers",
+      "http"
+     ]
+    }
+   ],
+   [
+    "test",
+    "./gradlew --no-daemon --console=plain :Lavalink-Server:test"
+   ]
+  ]
+ },
+ "stirling-pdf": {
+  "repo": "https://github.com/Stirling-Tools/Stirling-PDF",
+  "commit": "504c5dcb0b158356baaacbe57f36be1817730341",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "build.shibboleth.net",
+   "maven.stirlingpdf.com",
+   "repository.jboss.org",
+   "services.gradle.org"
+  ],
+  "tools": [
+   "COPY --from=maven:3-eclipse-temurin-25 /opt/java/openjdk /opt/java/openjdk",
+   "ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH LANG=C.UTF-8"
+  ],
+  "steps": [
+   [
+    "build",
+    "DISABLE_ADDITIONAL_FEATURES=true ./gradlew --no-daemon --console=plain :stirling-pdf:bootJar -PnoSpotless"
+   ],
+   [
+    "serve",
+    "start",
+    "SECURITY_ENABLELOGIN=false exec java -jar $(ls app/core/build/libs/*.jar | grep -v plain | head -n 1)",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8080/api/v1/info/status'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "UP"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/rotated.pdf -w '%{http_code}' -F fileInput=@testing/test_pdf_2.pdf -F angle=90 http://127.0.0.1:8080/api/v1/general/rotate-pdf",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "head -c 5 /tmp/rotated.pdf",
+    {
+     "says": [
+      "%PDF-"
+     ]
+    }
+   ],
+   [
+    "test",
+    "DISABLE_ADDITIONAL_FEATURES=true ./gradlew --no-daemon --console=plain :common:test -PnoSpotless"
+   ]
+  ]
+ },
+ "pinkary-com": {
+  "repo": "https://github.com/pinkary-project/pinkary.com",
+  "commit": "af6bbd8447479e8562f2e2156641cf9d71c3e5b9",
+  "services": {
+   "db": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_DATABASE": "testing",
+     "MYSQL_ROOT_PASSWORD": "@@db@@"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "root",
+     "-p@@db@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "appkey": "laravelkey"
+  },
+  "files": {
+   ".env": "APP_NAME=Pinkary\nAPP_ENV=local\nAPP_KEY=@@appkey@@\nAPP_DEBUG=true\nAPP_TIMEZONE=UTC\nAPP_URL=http://127.0.0.1:8000\n\nAPP_LOCALE=en\nAPP_FALLBACK_LOCALE=en\nAPP_FAKER_LOCALE=en_US\n\nAPP_MAINTENANCE_DRIVER=file\nAPP_MAINTENANCE_STORE=database\n\nBCRYPT_ROUNDS=12\n\nLOG_CHANNEL=stack\nLOG_STACK=single\nLOG_DEPRECATIONS_CHANNEL=null\nLOG_LEVEL=debug\n\nDB_CONNECTION=mysql\nDB_HOST=@@h_db@@\nDB_PORT=3306\nDB_DATABASE=testing\nDB_USERNAME=root\nDB_PASSWORD=@@db@@\nFORWARD_DB_PORT=3306\n\nBROADCAST_CONNECTION=log\nCACHE_STORE=database\nFILESYSTEM_DISK=public\nQUEUE_CONNECTION=database\nSESSION_DRIVER=database\nSESSION_LIFETIME=120\n\nMEMCACHED_HOST=127.0.0.1\n\nREDIS_CLIENT=phpredis\nREDIS_HOST=127.0.0.1\nREDIS_PASSWORD=null\nREDIS_PORT=6379\n\nMAIL_MAILER=log\nMAIL_HOST=127.0.0.1\nMAIL_PORT=2525\nMAIL_USERNAME=null\nMAIL_PASSWORD=null\nMAIL_ENCRYPTION=null\nMAIL_FROM_ADDRESS=\"team@pinkary.com\"\nMAIL_FROM_NAME=\"${APP_NAME}\"\n\nVITE_APP_NAME=\"${APP_NAME}\"\n\nMAILCOACH_TOKEN=\nPENNANT_STORE=array\n\nRECAPTCHA_SITE_KEY=\nRECAPTCHA_SITE_SECRET=\n\nLEMON_SQUEEZY_API_KEY=\nLEMON_SQUEEZY_STORE=\nLEMON_SQUEEZY_SIGNING_SECRET=\nLEMON_SQUEEZY_PATH=\n\nGITHUB_PERSONAL_ACCESS_TOKEN=\nGITHUB_CLIENT_ID=\nGITHUB_CLIENT_SECRET=\nGITHUB_REDIRECT_URI=\n\nSPONSORS_GITHUB_USERNAMES=\nSPONSORS_GITHUB_COMPANY_USERNAMES=\n\nDEBUGBAR_ENABLED=\nDEBUGBAR_THEME=\n\nTURNSTILE_SITE_KEY=\nTURNSTILE_SECRET_KEY=\nTURNSTILE_HOSTNAME=\n\nAWS_ACCESS_KEY_ID=\nAWS_SECRET_ACCESS_KEY=\nAWS_DEFAULT_REGION=us-east-1\nAWS_BUCKET=\nAWS_ENDPOINT=\nAWS_URL=\nAWS_USE_PATH_STYLE_ENDPOINT=false\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:3306"
+  ],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com"
+  ],
+  "tools": [
+   "COPY --from=php:8.5-cli-bookworm /usr/local /usr/local",
+   "COPY --from=php:8.5-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "ENV PHP_INI_DIR=/usr/local/etc/php",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev default-mysql-client && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 pdo_mysql intl zip gd bcmath exif pcntl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress"
+   ],
+   [
+    "build assets",
+    "npm install && npm run build"
+   ],
+   [
+    "migrate",
+    "php artisan migrate --force && php artisan storage:link"
+   ],
+   [
+    "serve",
+    "start",
+    "exec php artisan serve --host=127.0.0.1 --port=8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8000/login'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "password"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar http://127.0.0.1:8000/register | grep -o 'name=\"_token\" value=\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4); curl -s -o /tmp/x.out -w '%{http_code} %{redirect_url}' -c /tmp/jar -b /tmp/jar --data-urlencode \"_token=$T\" -d name=Rplive -d username=rplive1 -d email=rplive@example.com -d 'password=Passw0rd!x' -d 'password_confirmation=Passw0rd!x' -d terms=on http://127.0.0.1:8000/register",
+    {
+     "says": [
+      "302",
+      "/@rplive1"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8000/@rplive1'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive1"
+     ]
+    }
+   ],
+   [
+    "test",
+    "vendor/bin/pest --parallel"
+   ]
+  ]
+ },
+ "codeigniter4": {
+  "repo": "https://github.com/codeigniter4/CodeIgniter4",
+  "commit": "9354eb644c3d874d53fc340cdd60f086ac09b7ed",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com"
+  ],
+  "tools": [
+   "COPY --from=php:8.4-cli-bookworm /usr/local /usr/local",
+   "COPY --from=php:8.4-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "ENV PHP_INI_DIR=/usr/local/etc/php",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev default-mysql-client && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 pdo_mysql intl zip gd bcmath exif pcntl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress"
+   ],
+   [
+    "serve",
+    "start",
+    "exec php spark serve --host 127.0.0.1 --port 8080",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8080/'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Welcome to CodeIgniter"
+     ]
+    }
+   ],
+   [
+    "test",
+    "vendor/bin/phpunit --no-coverage tests/system/HTTP && vendor/bin/phpunit --no-coverage tests/system/Validation && vendor/bin/phpunit --no-coverage tests/system/Router"
+   ]
+  ]
+ },
+ "packagist": {
+  "repo": "https://github.com/composer/packagist",
+  "commit": "c3e31b561791670e67055d3176d7415dcba034cf",
+  "services": {
+   "db": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_DATABASE": "packagist",
+     "MYSQL_ROOT_PASSWORD": "@@db@@"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "root",
+     "-p@@db@@"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24"
+  },
+  "files": {
+   ".env.local": "APP_MAILER_FROM_EMAIL=packagist@example.org\nAPP_MAILER_FROM_NAME=Packagist\nAPP_DEV_EMAIL_RECIPIENT=dev@example.org\nDATABASE_URL=\"mysql://root:@@db@@@@@h_db@@:3306/packagist?serverVersion=8.4.7&charset=utf8mb4\"\nREDIS_URL=redis://:@@redis@@@@@h_redis@@:6379\n",
+   ".env.test.local": "DATABASE_URL=\"mysql://root:@@db@@@@@h_db@@:3306/packagist?serverVersion=8.4.7\"\nREDIS_URL=redis://:@@redis@@@@@h_redis@@:6379/14\nREDIS_CACHE_URL=redis://:@@redis@@@@@h_redis@@:6379/15\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:3306",
+   "@@h_redis@@:6379"
+  ],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com",
+   "api.pwnedpasswords.com"
+  ],
+  "tools": [
+   "COPY --from=php:8.4-cli-bookworm /usr/local /usr/local",
+   "COPY --from=php:8.4-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "ENV PHP_INI_DIR=/usr/local/etc/php",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev default-mysql-client && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 pdo_mysql intl zip gd bcmath exif pcntl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer",
+   "RUN pecl install apcu && docker-php-ext-enable apcu && echo apc.enable_cli=1 > /usr/local/etc/php/conf.d/zz-apc.ini",
+   "RUN npm install -g --force npm@11.19.1"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress --prefer-dist"
+   ],
+   [
+    "build assets",
+    "npm ci && npm run build"
+   ],
+   [
+    "migrate",
+    "php bin/console doctrine:schema:create -n"
+   ],
+   [
+    "serve",
+    "start",
+    "exec php -S 127.0.0.1:8000 -t web web/app.php",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8000/login'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "page_login"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar http://127.0.0.1:8000/register/ | grep -o 'name=\"registration_form\\[_token\\]\"[^>]*' | grep -o 'value=\"[^\"]*\"' | cut -d'\"' -f2); curl -s -o /tmp/x.out -w '%{http_code}' -c /tmp/jar -b /tmp/jar --data-urlencode \"registration_form[_token]=$T\" --data-urlencode 'registration_form[email]=rplive@example.com' --data-urlencode 'registration_form[username]=rplive' --data-urlencode 'registration_form[plainPassword]=Rplive-Passw0rd-7431' http://127.0.0.1:8000/register/",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "php bin/console dbal:run-sql \"UPDATE fos_user SET enabled=1 WHERE username_canonical='rplive'\" >/dev/null && rm -f /tmp/jar && curl -s -o /dev/null -c /tmp/jar -b /tmp/jar http://127.0.0.1:8000/login && curl -s -o /dev/null -c /tmp/jar -b /tmp/jar -d _username=rplive --data-urlencode '_password=Rplive-Passw0rd-7431' http://127.0.0.1:8000/login && curl -s -o /tmp/x.out -w '%{http_code}' -c /tmp/jar -b /tmp/jar http://127.0.0.1:8000/profile/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "vendor/bin/paratest --processes=4"
+   ]
+  ]
+ },
+ "firefly-iii": {
+  "repo": "https://github.com/firefly-iii/firefly-iii",
+  "commit": "b9a5f2f5393328d05eec154b2fcbc0754443a9ac",
+  "services": {
+   "db": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_DATABASE": "firefly",
+     "MYSQL_ROOT_PASSWORD": "@@db@@"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "root",
+     "-p@@db@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "appkey": "laravelkey"
+  },
+  "files": {
+   ".env": "# You can leave this on \"local\". If you change it to production most console commands will ask for extra confirmation.\n# Never set it to \"testing\".\nAPP_ENV=local\n\n# Set to true if you want to see debug information in error screens.\nAPP_DEBUG=false\n\n# This should be your email address.\n# If you use Docker or similar, you can set this variable from a file by using SITE_OWNER_FILE\n# The variable is used in some errors shown to users who aren't admin.\nSITE_OWNER=mail@example.com\n\n# The encryption key for your sessions. Keep this very secure.\n# Change it to a string of exactly 32 chars or use something like `php artisan key:generate` to generate it.\n# If you use Docker or similar, you can set this variable from a file by using APP_KEY_FILE\n#\n# Try to avoid special characters like #, < and > in your app key. This string does not need full entropy\n# When in doubt, follow the link below and pick one.\n#\n# https://www.random.org/strings/?num=5&len=32&digits=on&upperalpha=on&loweralpha=on&unique=on&format=html&rnd=new\n#\n# If you are a fancy linux nerd like me, use this command:\n#\n# head /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c 32 && echo\n#\n#\nAPP_KEY=@@appkey@@\n\n# Firefly III will launch using this language (for new users and unauthenticated visitors)\n# For a list of available languages: https://github.com/firefly-iii/firefly-iii/blob/main/config/firefly.php#L123\n#\n# If text is still in English, remember that not everything may have been translated.\nDEFAULT_LANGUAGE=en_US\n\n# The locale defines how numbers are formatted.\n# by default this value is the same as whatever the language is.\nDEFAULT_LOCALE=equal\n\n# Change this value to your preferred time zone.\n# Example: Europe/Amsterdam\n# For a list of supported time zones, see https://en.wikipedia.org/wiki/List_of_tz_database_time_zones\nTZ=Europe/Amsterdam\n\n# TRUSTED_PROXIES is a useful variable when using Docker and/or a reverse proxy.\n# Set it to ** and reverse proxies work just fine.\nTRUSTED_PROXIES=\n\n# The log channel defines where your log entries go to.\n# Several other options exist. You can use 'single' for one big fat error log (not recommended).\n# Also available are 'syslog', 'errorlog' and 'stdout' which will log to the system itself.\n# A rotating log option is 'daily', creates 5 files that (surprise) rotate.\n# A cool option is 'papertrail' for cloud logging\n# Default setting 'stack' will log to 'daily' and to 'stdout' at the same time.\nLOG_CHANNEL=stack\n\n# Log level. You can set this from least severe to most severe:\n# debug, info, notice, warning, error, critical, alert, emergency\n# If you set it to debug your logs will grow large, and fast. If you set it to emergency probably\n# nothing will get logged, ever.\nAPP_LOG_LEVEL=notice\n\n# Audit log level.\n# The audit log is used to log notable Firefly III events on a separate channel.\n# These log entries may contain sensitive financial information.\n# The audit log is disabled by default.\n#\n# To enable it, set AUDIT_LOG_LEVEL to \"info\"\n# To disable it, set AUDIT_LOG_LEVEL to \"emergency\"\nAUDIT_LOG_LEVEL=emergency\n\n#\n# If you want, you can redirect the audit logs to another channel.\n# Set 'audit_stdout', 'audit_syslog', 'audit_errorlog' to log to the system itself.\n# Use audit_daily to log to a rotating file.\n# Use audit_papertrail to log to papertrail.\n#\n# If you do this, the audit logs may be mixed with normal logs because the settings for these channels\n# are often the same as the settings for the normal logs.\nAUDIT_LOG_CHANNEL=\n\n#\n# Used when logging to papertrail:\n# Also used when audit logs log to papertrail:\n#\nPAPERTRAIL_HOST=\nPAPERTRAIL_PORT=\n\n# Database credentials. Make sure the database exists. I recommend a dedicated user for Firefly III\n# For other database types, please see the FAQ: https://docs.firefly-iii.org/references/faq/install/#i-want-to-use-sqlite\n# If you use Docker or similar, you can set these variables from a file by appending them with _FILE\n# Use \"DB_CONNECTION=pgsql\" for PostgreSQL\n# Use \"DB_CONNECTION=mysql\" for MySQL and MariaDB.\n# Use \"DB_CONNECTION=sqlite\" for SQLite. If you do this, remove all other DB_* variables.\nDB_CONNECTION=mysql\nDB_HOST=@@h_db@@\nDB_PORT=3306\nDB_DATABASE=firefly\nDB_USERNAME=root\nDB_PASSWORD=@@db@@\n# leave empty or omit when not using a socket connection\nDB_SOCKET=\n\n# MySQL supports SSL. You can configure it here.\n# If you use Docker or similar, you can set these variables from a file by appending them with _FILE\nMYSQL_USE_SSL=false\nMYSQL_SSL_VERIFY_SERVER_CERT=true\n# You need to set at least of these options\nMYSQL_SSL_CAPATH=/etc/ssl/certs/\nMYSQL_SSL_CA=\nMYSQL_SSL_CERT=\nMYSQL_SSL_KEY=\nMYSQL_SSL_CIPHER=\n\n# PostgreSQL supports SSL. You can configure it here.\n# If you use Docker or similar, you can set these variables from a file by appending them with _FILE\nPGSQL_SSL_MODE=prefer\nPGSQL_SSL_ROOT_CERT=null\nPGSQL_SSL_CERT=null\nPGSQL_SSL_KEY=null\nPGSQL_SSL_CRL_FILE=null\n\n# For postgresql 15 and up, setting this to public will no longer work as expected, becasuse the\n# 'public' schema is without grants. This can be worked around by having a super user grant those\n# necessary privileges, but in security conscious setups that's not viable.\n# You will need to set this to the schema you want to use.\nPGSQL_SCHEMA=public\n\n# If you're looking for performance improvements, you could install memcached or redis\nCACHE_STORE=file\nSESSION_DRIVER=file\n\n# If you set either of the options above to 'redis', you might want to update these settings too\n# If you use Docker or similar, you can set REDIS_HOST_FILE, REDIS_PASSWORD_FILE or\n# REDIS_PORT_FILE to set the value from a file instead of from an environment variable\n\n# can be tcp or unix. http is not supported\nREDIS_SCHEME=tcp\n\n# use only when using 'unix' for REDIS_SCHEME. Leave empty otherwise.\nREDIS_PATH=\n\n# use only when using 'tcp' or 'http' for REDIS_SCHEME. Leave empty otherwise.\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n\n# Use only with Redis 6+ with proper ACL set. Leave empty otherwise.\nREDIS_USERNAME=\nREDIS_PASSWORD=\n\n# always use quotes and make sure redis db \"0\" and \"1\" exists. Otherwise change accordingly.\nREDIS_DB=\"0\"\nREDIS_CACHE_DB=\"1\"\n\n# Cookie settings. Should not be necessary to change these.\n# If you use Docker or similar, you can set COOKIE_DOMAIN_FILE to set\n# the value from a file instead of from an environment variable\n# Setting samesite to \"strict\" may give you trouble logging in.\nCOOKIE_PATH=\"/\"\nCOOKIE_DOMAIN=\nCOOKIE_SECURE=false\nCOOKIE_SAMESITE=lax\n\n# If you want Firefly III to email you, update these settings\n# For instructions, see: https://docs.firefly-iii.org/how-to/firefly-iii/advanced/notifications/#email\n# If you use Docker or similar, you can set these variables from a file by appending them with _FILE\nMAIL_MAILER=log\nMAIL_HOST=null\nMAIL_PORT=2525\nMAIL_FROM=changeme@example.com\nMAIL_USERNAME=null\nMAIL_PASSWORD=null\nMAIL_ENCRYPTION=null\nMAIL_SENDMAIL_COMMAND=\n\n#\n# If you use self-signed certificates for your SMTP server, you can use the following settings.\n#\nMAIL_ALLOW_SELF_SIGNED=false\nMAIL_VERIFY_PEER=true\nMAIL_VERIFY_PEER_NAME=true\n\n# Other mail drivers:\n# If you use Docker or similar, you can set these variables from a file by appending them with _FILE\nMAILGUN_DOMAIN=\nMAILGUN_SECRET=\n\n# If you are on EU region in mailgun, use api.eu.mailgun.net, otherwise use api.mailgun.net\n# If you use Docker or similar, you can set this variable from a file by appending it with _FILE\nMAILGUN_ENDPOINT=api.mailgun.net\n\n# If you use Docker or similar, you can set these variables from a file by appending them with _FILE\nMANDRILL_SECRET=\nSPARKPOST_SECRET=\nMAILERSEND_API_KEY=\n\n# Firefly III can send you the following messages.\nSEND_ERROR_MESSAGE=true\n\n# The map will default to this location:\nMAP_DEFAULT_LAT=51.983333\nMAP_DEFAULT_LONG=5.916667\nMAP_DEFAULT_ZOOM=6\n\n#\n# Firefly III authentication settings\n#\n\n#\n# Firefly III supports a few authentication methods:\n# - 'web' (default, uses built in DB)\n# - 'remote_user_guard' for Authelia etc\n# Read more about these settings in the documentation.\n# https://docs.firefly-iii.org/how-to/firefly-iii/advanced/authentication/\n#\n# LDAP is no longer supported :(\n#\nAUTHENTICATION_GUARD=web\n\n#\n# Remote user guard settings\n#\nAUTHENTICATION_GUARD_HEADER=REMOTE_USER\nAUTHENTICATION_GUARD_EMAIL=\n\n#\n# Firefly III generates a basic keypair for your OAuth tokens.\n# If you want, you can overrule the key with your own (secure) value.\n# It's also possible to set PASSPORT_PUBLIC_KEY_FILE or PASSPORT_PRIVATE_KEY_FILE\n# if you're using Docker secrets or similar solutions for secret management\n#\nPASSPORT_PRIVATE_KEY=\nPASSPORT_PUBLIC_KEY=\n\n#\n# Extra authentication settings\n#\nCUSTOM_LOGOUT_URL=\n\n# You can disable the X-Frame-Options header if it interferes with tools like\n# Organizr. This is at your own risk. Applications running in frames run the risk\n# of leaking information to their parent frame.\nDISABLE_FRAME_HEADER=false\n\n# You can disable the Content Security Policy header when you're using an ancient browser\n# or any version of Microsoft Edge / Internet Explorer (which amounts to the same thing really)\n# This leaves you with the risk of not being able to stop XSS bugs should they ever surface.\n# This is at your own risk.\nDISABLE_CSP_HEADER=false\n\n# If you wish to track your own behavior over Firefly III, set valid analytics tracker information here.\n# Nobody uses this except for me on the demo site. But hey, feel free to use this if you want to.\n# Do not prepend the TRACKER_URL with http:// or https://\n# The only tracker supported is Matomo.\n# You can set the following variables from a file by appending them with _FILE:\nTRACKER_SITE_ID=\nTRACKER_URL=\n\n#\n# The static cron job token can be useful when you use Docker and wish to manage cron jobs.\n# 1. Set this token to any 32-character value (this is important!).\n# 2. Use this token in the cron URL instead of a user's command line token that you can find in /profile\n#\n# For more info: https://docs.firefly-iii.org/how-to/firefly-iii/advanced/cron/\n#\n# You can set this variable from a file by appending it with _FILE\n#\nSTATIC_CRON_TOKEN=\n\n# You can fine tune the start-up of a Docker container by editing these environment variables.\n# Use this at your own risk. Disabling certain checks and features may result in lots of inconsistent data.\n# However if you know what you're doing you can significantly speed up container start times.\n# Set each value to true to enable, or false to disable.\n\n# Check if the SQLite database exists. Can be skipped if you're not using SQLite.\n# Won't significantly speed up things.\nDKR_CHECK_SQLITE=true\n\n# Leave the following configuration vars as is.\n# Unless you like to tinker and know what you're doing.\nAPP_NAME=FireflyIII\nBROADCAST_DRIVER=log\nQUEUE_DRIVER=sync\nCACHE_PREFIX=firefly\nPUSHER_KEY=\nPUSHER_SECRET=\nPUSHER_ID=\nDEMO_USERNAME=\nDEMO_PASSWORD=\nPHP_MEMORY_LIMIT=512M\n\n#\n# Please make sure this URL matches the external URL of your Firefly III installation.\n# It is used to validate specific requests and to generate URLs in emails.\n#\nAPP_URL=http://127.0.0.1:8000\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:3306"
+  ],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com"
+  ],
+  "tools": [
+   "COPY --from=php:8.5-cli-bookworm /usr/local /usr/local",
+   "COPY --from=php:8.5-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "ENV PHP_INI_DIR=/usr/local/etc/php",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev default-mysql-client && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 pdo_mysql intl zip gd bcmath exif pcntl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress"
+   ],
+   [
+    "build assets",
+    "npm ci && npm run build --workspace=v3"
+   ],
+   [
+    "migrate",
+    "php artisan migrate --force --seed && php artisan firefly-iii:upgrade-database && php artisan firefly-iii:correct-database && php artisan firefly-iii:laravel-passport-keys"
+   ],
+   [
+    "serve",
+    "start",
+    "exec php artisan serve --host=127.0.0.1 --port=8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8000/login'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "password"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar http://127.0.0.1:8000/register | grep -o 'name=\"_token\" value=\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4); curl -s -o /tmp/x.out -w '%{http_code}' -c /tmp/jar -b /tmp/jar --data-urlencode \"_token=$T\" -d email=rplive@example.com -d 'password=Rplive-Passw0rd-7431' -d 'password_confirmation=Rplive-Passw0rd-7431' http://127.0.0.1:8000/register",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -c /tmp/jar -b /tmp/jar 'http://127.0.0.1:8000/profile'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive@example.com"
+     ]
+    }
+   ],
+   [
+    "test",
+    "vendor/bin/phpunit --testsuite unit --no-coverage"
+   ]
+  ]
+ },
+ "demo": {
+  "repo": "https://github.com/api-platform/demo",
+  "commit": "23e76261a623189047364ea437220622dacdf623",
+  "services": {
+   "db": {
+    "image": "postgres:16-alpine",
+    "environment": {
+     "POSTGRES_USER": "app",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "app"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "app",
+     "-d",
+     "app"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24"
+  },
+  "files": {
+   "api/.env.local": "DATABASE_URL=\"postgresql://app:@@db@@@@@h_db@@:5432/app?serverVersion=16&charset=utf8\"\nREDIS_URL=\"redis://:@@redis@@@@@h_redis@@:6379/1\"\nHTTP_CACHE_REDIS_URL=\"redis://:@@redis@@@@@h_redis@@:6379/0\"\n",
+   "api/.env.test.local": "DATABASE_URL=\"postgresql://app:@@db@@@@@h_db@@:5432/app?serverVersion=16&charset=utf8\"\nREDIS_URL=\"redis://:@@redis@@@@@h_redis@@:6379/15\"\nHTTP_CACHE_REDIS_URL=\"redis://:@@redis@@@@@h_redis@@:6379/14\"\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com",
+   "openlibrary.org",
+   "gutendex.com"
+  ],
+  "tools": [
+   "COPY --from=php:8.5-cli-bookworm /usr/local /usr/local",
+   "COPY --from=php:8.5-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "ENV PHP_INI_DIR=/usr/local/etc/php",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev default-mysql-client libpq-dev && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 pdo_mysql intl zip gd bcmath exif pcntl pdo_pgsql && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer",
+   "RUN pecl install apcu redis && docker-php-ext-enable apcu redis"
+  ],
+  "steps": [
+   [
+    "install",
+    "cd api && composer install --no-interaction --no-progress"
+   ],
+   [
+    "migrate",
+    "cd api && php bin/console doctrine:migrations:migrate --no-interaction"
+   ],
+   [
+    "seed",
+    "cd api && php bin/console doctrine:fixtures:load --no-interaction"
+   ],
+   [
+    "serve",
+    "start",
+    "cd api && exec php -S 127.0.0.1:8000 -t public public/index.php",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Accept: application/ld+json' 'http://localhost:8000/books'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Hyperion"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://localhost:8000/docs.jsonopenapi'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "/books"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cd api && php bin/console -e test doctrine:database:create && php bin/console -e test doctrine:migrations:migrate --no-interaction && vendor/bin/phpunit"
+   ]
+  ]
+ },
+ "accept-a-payment": {
+  "repo": "https://github.com/stripe-samples/accept-a-payment",
+  "commit": "7cc83fa256a2cb5199b51ab70b9caa4079f7b5a9",
+  "secrets": {
+   "stripe": "stripe",
+   "publishable": "alnum90",
+   "webhook": "alnum32"
+  },
+  "files": {
+   "custom-payment-flow/server/php/.env": "STRIPE_PUBLISHABLE_KEY=pk_test_51@@publishable@@\nSTRIPE_SECRET_KEY=@@stripe@@\n\n# Required to verify signatures in the webhook handler.\nSTRIPE_WEBHOOK_SECRET=whsec_@@webhook@@\n\nDOMAIN=http://localhost:4242\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com",
+   "api.stripe.com"
+  ],
+  "tools": [
+   "COPY --from=php:8.4-cli-bookworm /usr/local /usr/local",
+   "COPY --from=php:8.4-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "ENV PHP_INI_DIR=/usr/local/etc/php",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev default-mysql-client && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 pdo_mysql intl zip gd bcmath exif pcntl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+  ],
+  "steps": [
+   [
+    "install",
+    "cd custom-payment-flow/server/php && composer install --no-interaction --no-progress"
+   ],
+   [
+    "serve",
+    "start",
+    "cd custom-payment-flow/server/php/public && exec php -S 127.0.0.1:4242",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 4242), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:4242/'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "card"
+     ]
+    }
+   ],
+   [
+    "write",
+    "cd custom-payment-flow/server/php && php -r 'require \"vendor/autoload.php\"; $e=Dotenv\\Dotenv::createArrayBacked(\".\")->load(); $p=json_encode([\"id\"=>\"evt_rplive\",\"object\"=>\"event\",\"type\"=>\"payment_intent.succeeded\",\"data\"=>[\"object\"=>new stdClass]]); $t=time(); $s=hash_hmac(\"sha256\",\"$t.$p\",$e[\"STRIPE_WEBHOOK_SECRET\"]); $c=curl_init(\"http://127.0.0.1:4242/webhook.php\"); curl_setopt_array($c,[CURLOPT_POSTFIELDS=>$p,CURLOPT_RETURNTRANSFER=>true,CURLOPT_HTTPHEADER=>[\"Content-Type: application/json\",\"Stripe-Signature: t=$t,v1=$s\"]]); $r=curl_exec($c); echo curl_getinfo($c,CURLINFO_HTTP_CODE),\" \",$r,PHP_EOL;'",
+    {
+     "says": [
+      "200",
+      "success"
+     ]
+    }
+   ]
+  ],
+  "published": [
+   "publishable"
+  ]
+ },
+ "php-jwt": {
+  "repo": "https://github.com/firebase/php-jwt",
+  "commit": "3fa0862d301f0a84395ae359332315206ae64bf3",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com"
+  ],
+  "tools": [
+   "COPY --from=php:8.4-cli-bookworm /usr/local /usr/local",
+   "COPY --from=php:8.4-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "ENV PHP_INI_DIR=/usr/local/etc/php",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev default-mysql-client && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 pdo_mysql intl zip gd bcmath exif pcntl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress"
+   ],
+   [
+    "probe",
+    "printf '%s' '<?php require \"/workspace/vendor/autoload.php\"; use Firebase\\JWT\\JWT; use Firebase\\JWT\\Key; $k = str_repeat(\"rplive-probe-\", 4); $t = JWT::encode([\"sub\" => \"ada\"], $k, \"HS256\"); echo \"verified \", JWT::decode($t, new Key($k, \"HS256\"))->sub, PHP_EOL;' > /tmp/use.php; php /tmp/use.php",
+    {
+     "says": [
+      "verified ada"
+     ]
+    }
+   ],
+   [
+    "test",
+    "vendor/bin/phpunit"
+   ]
+  ]
+ },
+ "monica": {
+  "repo": "https://github.com/monicahq/monica",
+  "commit": "66dbe130f74d6a596ef4c07496768ebc12ef2ebc",
+  "secrets": {
+   "appkey": "laravelkey"
+  },
+  "files": {
+   ".env": "#\n# Welcome, friend ❤. Thanks for trying out Monica. We hope you'll have fun.\n#\n# This file contains all the configuration options for Monica. Copy it to .env\n# and change the values there. If you need to change a core component of the\n# app, do it here. However, you might need to restart the web server, and run\n# `php artisan config:clear` if the configuration is cached, for some of these\n# values to be taken into account.\n\n# The name of your application. This is used as the default title of the pages.\nAPP_NAME=Monica\n\n# Two choices: local|production. Use local if you want to install Monica as a\n# development version. Use production otherwise.\nAPP_ENV=local\n\n# The encryption key. This is the most important part of the application. Keep\n# this secure otherwise, everyone will be able to access your application.\n# Use `php artisan key:generate` or\n# `echo -n 'base64:'; openssl rand -base64 32` to generate a random key.\nAPP_KEY=@@appkey@@\n\n# true if you want to show debug information on errors, or if you need to debug\n# locally. For production, put this to false.\nAPP_DEBUG=true\n\n# The URL of your application.\nAPP_URL=http://127.0.0.1:8000\n\n# Comma separated regular expressions naming the hosts this instance answers on,\n# besides the host of APP_URL and its subdomains. Leave it empty to answer on\n# every host. Once it is set, a request for any other host is refused.\n# APP_TRUSTED_HOSTS=^monica\\.example\\.com$,^contacts\\.example\\.org$\n\n# Comma separated addresses or ranges of the proxies in front of this instance,\n# whose forwarded headers are believed. Use * to believe whichever one connects.\n# This is what lets the application build https links behind a reverse proxy.\n# APP_TRUSTED_PROXIES=10.0.0.0/8\n\n# Set to true when the instance is served through Cloudflare. Its address ranges\n# are then trusted next to APP_TRUSTED_PROXIES, kept in the cache and refreshed\n# every day. Run php artisan cloudflare:reload after changing either setting.\nLARAVEL_CLOUDFLARE_ENABLED=false\n\n# The debug bar follows APP_DEBUG unless this says otherwise, which is what you\n# want when debugging something the bar itself gets in the way of.\nDEBUGBAR_ENABLED=true\n\n# The number of workers `php artisan serve` starts, for local development only.\n# PHP_CLI_SERVER_WORKERS=4\n\n# Logs\n# Logs are written when an error occurs. Refer to config/logging.php for the\n# possible channels and levels. In production, a level of error or warning\n# keeps the files small.\nLOG_CHANNEL=stack\nLOG_STACK=single\nLOG_DEPRECATIONS_CHANNEL=null\nLOG_LEVEL=debug\n\n# Laravel Nightwatch watches requests, jobs, queries and exceptions from its\n# dashboard, which is where the token comes from. Nothing leaves while it is\n# off. While it is on, its agent has to run next to the application:\n# php artisan nightwatch:agent\nNIGHTWATCH_ENABLED=false\nNIGHTWATCH_TOKEN=\n# The share of requests that opens a trace. 1.0 keeps every request, which is\n# right while trying it out, and 0.1 is the recommended start in production. A\n# request that throws is kept whatever the rate. The admin space is always kept,\n# unmatched addresses and the API status check one time in a hundred, and the\n# health check never.\nNIGHTWATCH_REQUEST_SAMPLE_RATE=1.0\n# A form submitted here is somebody's address book, so what a request carried\n# stays out of its trace even when the request throws.\nNIGHTWATCH_CAPTURE_REQUEST_PAYLOAD=false\n\n# Sentry receives errors, scheduled job check-ins and a count of what the\n# instance does, such as sign-ins and emails sent, once the address of a Sentry\n# project is set. Nothing leaves while it is empty. The two rates are shares of\n# requests and jobs from 0 to 1: tracing has to be on for profiling to work, and\n# profiling needs the Excimer extension, which the Docker image includes.\nSENTRY_LARAVEL_DSN=\nSENTRY_TRACES_SAMPLE_RATE=\nSENTRY_PROFILES_SAMPLE_RATE=\nSENTRY_ENABLE_METRICS=true\n\n# Database to store information\n# sqlite needs nothing else: the database is a file in the database folder.\n# For mysql, mariadb or pgsql, uncomment the lines below and fill them in.\n# You can see the different values you can use in config/database.php\nDB_CONNECTION=sqlite\n# DB_HOST=127.0.0.1\n# DB_PORT=3306\n# DB_DATABASE=laravel\n# DB_USERNAME=root\n# DB_PASSWORD=\n\n# Sessions\n# How long, in minutes, a session lasts without activity, and whether its\n# content is encrypted. SESSION_DOMAIN is only needed to share the session\n# cookie with subdomains.\nSESSION_DRIVER=database\nSESSION_LIFETIME=120\nSESSION_ENCRYPT=false\nSESSION_PATH=/\nSESSION_DOMAIN=null\n\n# Broadcasting, storage and queue\n# ⚠ Change this only if you know what you are doing\n#. Filesystem: local, s3 (fill in the AWS settings below)\n#. Queue: sync, database, beanstalkd, sqs, redis\n#  If Queue is not set to 'sync', you'll have to run a queue worker:\n#  php artisan queue:work\nBROADCAST_CONNECTION=log\nFILESYSTEM_DISK=local\nQUEUE_CONNECTION=sync\n\n# Cache\n# ⚠ Change this only if you know what you are doing\n#. Cache: database, file, memcached, redis, dynamodb\n# CACHE_PREFIX is only needed when several applications share the same store.\nCACHE_STORE=database\n# CACHE_PREFIX=\n\n# Memcached, if you use it for the cache or the sessions\nMEMCACHED_HOST=127.0.0.1\n\n# Redis, if you use it for the cache, the sessions or the queues\nREDIS_CLIENT=phpredis\nREDIS_HOST=127.0.0.1\nREDIS_PASSWORD=null\nREDIS_PORT=6379\n\n# Mailing\n# Set the MAIL_MAILER to 'smtp' if you want to send emails. 'log' writes them\n# to the log file instead, which is handy for local development.\nMAIL_MAILER=log\nMAIL_SCHEME=null\nMAIL_HOST=127.0.0.1\nMAIL_PORT=2525\nMAIL_USERNAME=null\nMAIL_PASSWORD=null\nMAIL_FROM_ADDRESS=\"hello@example.com\"\nMAIL_FROM_NAME=\"${APP_NAME}\"\n\n# To use Resend, set `MAIL_MAILER=resend` and add its api key here:\nRESEND_API_KEY=\n\n# The signing secret of the Resend webhook, from its dashboard. Without it the\n# delivery reports Resend sends cannot be proven, so none of them is acted on.\nRESEND_WEBHOOK_SECRET=\n\n# Features of this instance\n# Can be true or false. config/monica.php describes each of them.\n#. MONICA_REGISTRATION_ENABLED: whether somebody may create an account. Whoever\n#  already has an account is not affected.\n#. MONICA_SUPPORT_ENABLED: whether people may ask the administrators of this\n#  instance for help from inside the application.\n#. MONICA_CHANGELOG_ENABLED: whether the instance shows What's new, the\n#  changelog of Monica, with its votes and comments.\n#. TESTIMONIALS_ENABLED: whether people may share a testimonial about Monica for\n#  the administrators to review and publish on the marketing website.\n#. MONICA_SEARCH_ENGINE_INDEXING: whether search engines may list the pages\n#  anybody can read: the documentation, the guide and the marketplace.\n#. MONICA_SELF_HOSTED: whether this instance runs outside of the cloud one. An\n#  account on a self hosted instance has no storage ceiling and no rate limit.\nMONICA_REGISTRATION_ENABLED=true\nMONICA_SUPPORT_ENABLED=false\nMONICA_CHANGELOG_ENABLED=false\nTESTIMONIALS_ENABLED=false\nMONICA_SEARCH_ENGINE_INDEXING=true\nMONICA_SELF_HOSTED=true\n\n# The longest side, in pixels, a photo added to an image field may keep. A larger\n# photo is scaled down and stored as WebP, without its EXIF data, to save disk\n# space, and the original is not kept. 2560 is a good value. Leave it empty to\n# keep every photo exactly as it was uploaded.\nMONICA_PHOTO_MAX_SIDE_IN_PIXELS=\n\n# Stripe, from its dashboard. The webhook secret is what proves a confirmation\n# came from Stripe, so without it no payment ever unlocks anything.\nSTRIPE_KEY=\nSTRIPE_SECRET=\nSTRIPE_WEBHOOK_SECRET=\n\n# The currency an amount is quoted in when nothing has picked one.\nCASHIER_CURRENCY=eur\n\n# Notification channels\n# Email always works. The channels below are optional, each with its own\n# provider account.\n\n# Vonage, for the text message channel. The integration is optional: install\n# it with `composer require laravel/vonage-notification-channel`. Without it the\n# channel is listed and says it is unavailable on this server. This is the\n# instance's own provider account: an account holder supplies the number to\n# send to, never these, and whoever runs the server pays for what goes out.\n# Leave them empty and the channel simply never delivers. VONAGE_SMS_FROM is\n# the sender the recipient sees, and some countries refuse anything that is not\n# a real number.\nVONAGE_KEY=\nVONAGE_SECRET=\nVONAGE_SMS_FROM=\n\n# Telegram, for the Telegram channel. The integration is optional: install it\n# with `composer require laravel-notification-channels/telegram`. Without it the\n# channel is listed and says it is unavailable on this server. The bot is the\n# instance's, not an account holder's: they follow a link to it and press\n# Start, and the webhook records which conversation that was. BOT_URL is the\n# public address of the bot, such as https://t.me/YourBot. The webhook secret\n# is what proves a call really came from Telegram; generate one with:\n# openssl rand -hex 32\n# Register the webhook once with: php artisan monica:setup-telegram\nTELEGRAM_BOT_TOKEN=\nTELEGRAM_BOT_URL=\nTELEGRAM_BOT_WEBHOOK_SECRET=\n\n# A signed link that signs you in, so a screenshot tool that can only open a\n# URL can reach a screen behind the sign in. It only works when APP_ENV is a\n# development one, when this is true, and when the instance answers on\n# localhost, a loopback address or a .test host, and the link itself is signed\n# with APP_KEY and expires. Leave it off unless you are taking screenshots.\nMONICA_SCREENSHOT_LINK_ENABLED=false\nMONICA_SCREENSHOT_LINK_LIFETIME_IN_MINUTES=5\n\n# The oldest version of the Android app this instance still works with, such as\n# 1.2.0. An older app asks the person to update it before signing in. Leave it\n# empty to accept every version.\nMONICA_MINIMUM_ANDROID_VERSION=\n\n# The oldest version of the iOS app this instance still works with, such as\n# 1.2.0. An older app asks the person to update it before signing in. Leave it\n# empty to accept every version.\nMONICA_MINIMUM_IOS_VERSION=\n\n# Search\n## We use Laravel Scout to do full-text search.\n## Read config/scout.php for more information.\n## database searches this database and needs nothing else, but does not\n## tolerate typing mistakes. algolia, meilisearch and typesense do, each with\n## its client installed (see the suggestions in composer.json). null keeps\n## search unavailable and everything else works.\n## After choosing an engine, run: php artisan monica:rebuild-search-index\n## and, when changing engines, name the one searched until now with --from.\nSCOUT_DRIVER=database\n## If you never intend to use the 'database' driver, you can set this to false:\n# FULL_TEXT_INDEX=true\n## A prefix for the index names, when several instances share the same engine.\nSCOUT_PREFIX=\n## Set to true to index in the background. This requires a queue worker.\nSCOUT_QUEUE=false\n# SCOUT_QUEUE_CONNECTION=redis\n## Meilisearch settings\n# MEILISEARCH_HOST=http://127.0.0.1:7700\n# MEILISEARCH_KEY=\n## Typesense settings\n# TYPESENSE_HOST=localhost\n# TYPESENSE_API_KEY=\n## Algolia settings\n# ALGOLIA_APP_ID=\n# ALGOLIA_SECRET=\n\n# Cloudflare Turnstile, to keep robots away from the public forms.\n# The keys come from the Cloudflare dashboard.\nTURNSTILE_ENABLED=false\nTURNSTILE_SITE_KEY=\nTURNSTILE_SECRET_KEY=\n\n# Amazon S3, or any S3 compatible storage, to store files when\n# FILESYSTEM_DISK=s3. Set AWS_USE_PATH_STYLE_ENDPOINT to true for providers\n# such as MinIO.\nAWS_ACCESS_KEY_ID=\nAWS_SECRET_ACCESS_KEY=\nAWS_DEFAULT_REGION=us-east-1\nAWS_BUCKET=\nAWS_USE_PATH_STYLE_ENDPOINT=false\n\n# The name of the application, as the frontend build sees it.\nVITE_APP_NAME=\"${APP_NAME}\"\n\n# Signing in through an outside provider. Leave a setting empty and that provider\n# is not offered. Register /sso/{name}/callback at the provider, where {name} is\n# github, google, apple, entra, facebook, keycloak, auth0, okta or openidconnect.\nGITHUB_CLIENT_ID=\nGITHUB_CLIENT_SECRET=\nGOOGLE_CLIENT_ID=\nGOOGLE_CLIENT_SECRET=\n# Apple needs `composer require socialiteproviders/apple`. APPLE_PRIVATE_KEY is the text\n# of the .p8 key, on one line if need be, or the path to the file. Without a key,\n# APPLE_CLIENT_SECRET takes a secret generated in advance, which lasts six months at most.\nAPPLE_CLIENT_ID=\nAPPLE_TEAM_ID=\nAPPLE_KEY_ID=\nAPPLE_PRIVATE_KEY=\nAPPLE_CLIENT_SECRET=\n# ENTRA_TENANT names the one organisation that may sign in. \"common\" accepts any Microsoft account.\nENTRA_CLIENT_ID=\nENTRA_CLIENT_SECRET=\nENTRA_TENANT=common\nFACEBOOK_CLIENT_ID=\nFACEBOOK_CLIENT_SECRET=\nKEYCLOAK_SERVER_URL=\nKEYCLOAK_REALM=\nKEYCLOAK_CLIENT_ID=\nKEYCLOAK_CLIENT_SECRET=\nAUTH0_DOMAIN=\nAUTH0_CLIENT_ID=\nAUTH0_CLIENT_SECRET=\n# OKTA_AUTH_SERVER is needed only for a custom authorization server.\nOKTA_DOMAIN=\nOKTA_AUTH_SERVER=\nOKTA_CLIENT_ID=\nOKTA_CLIENT_SECRET=\n# Any other OpenID Connect provider (Authentik, Zitadel, Authelia). OIDC_BASE_URL is\n# its https address, and OIDC_NAME is the name shown on the button.\nOIDC_BASE_URL=\nOIDC_NAME=\nOIDC_CLIENT_ID=\nOIDC_CLIENT_SECRET=\n\n# The token OpenAI gives to verify the domain of the MCP server, served at\n# /.well-known/openai-apps-challenge. Leave it empty unless you publish an app.\nOPENAI_APPS_CHALLENGE_TOKEN=\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "api.github.com",
+   "codeload.github.com"
+  ],
+  "tools": [
+   "COPY --from=php:8.5-cli-bookworm /usr/local /usr/local",
+   "COPY --from=php:8.5-cli-bookworm /usr/src/php.tar.xz /usr/src/php.tar.xz",
+   "ENV PHP_INI_DIR=/usr/local/etc/php",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libcurl4 libonig5 libreadline8 libsodium23 libsqlite3-0 libxml2 autoconf pkgconf re2c libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev default-mysql-client && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype && docker-php-ext-install -j4 pdo_mysql intl zip gd bcmath exif pcntl && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini && rm -rf /var/lib/apt/lists/*",
+   "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer",
+   "RUN npm install -g --force bun@1.4.5"
+  ],
+  "steps": [
+   [
+    "install",
+    "composer install --no-interaction --no-progress"
+   ],
+   [
+    "build assets",
+    "bun install --frozen-lockfile && bun run build"
+   ],
+   [
+    "migrate",
+    "touch database/database.sqlite && php artisan migrate --force && php artisan passport:keys --no-interaction"
+   ],
+   [
+    "serve",
+    "start",
+    "exec php artisan serve --host=127.0.0.1 --port=8000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8000/register'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "password_confirmation"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar http://127.0.0.1:8000/register | grep -o 'name=\"_token\" value=\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4); curl -s -o /tmp/x.out -w '%{http_code}' -c /tmp/jar -b /tmp/jar --data-urlencode \"_token=$T\" -d first_name=Ada -d last_name=Rplive -d email=rplive@example.com -d 'password=Rplive-Passw0rd-7431' -d 'password_confirmation=Rplive-Passw0rd-7431' -d terms=on http://127.0.0.1:8000/register",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "php artisan tinker --execute=\"DB::table('users')->where('email','rplive@example.com')->update(['email_verified_at'=>now()]);\" >/dev/null && curl -s -L -o /tmp/x.out -w '%{http_code} %{url_effective}' -c /tmp/jar -b /tmp/jar http://127.0.0.1:8000/vaults",
+    {
+     "says": [
+      "200",
+      "/vaults"
+     ],
+     "body": [
+      "vault"
+     ]
+    }
+   ],
+   [
+    "test",
+    "php artisan test --parallel --testsuite=Unit"
+   ]
+  ]
+ },
+ "huginn": {
+  "repo": "https://github.com/huginn/huginn",
+  "commit": "28536debb2bb93d62fadce667b6fa5c4000a47c0",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "root",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "huginn_development"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "root",
+     "-d",
+     "huginn_development"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "secret": "hex128"
+  },
+  "files": {
+   ".env": "# ==== Required configuration settings for Huginn ====\n\n# Replace the following with the output from \"rake secret\"\nAPP_SECRET_TOKEN=@@secret@@\n\n# This is the domain where your Huginn instance will be running. The default should work\n# for development, but it needs to be changed to your Huginn domain when you deploy to a\n# production environment (e.g., yourdomain.com, possibly including a port).\nDOMAIN=127.0.0.1:3000\nPORT=3000\n\n# Optionally set an asset host\n# ASSET_HOST=http://assets.example.com\n\n############################\n#      Database Setup      #\n############################\n\nDATABASE_ADAPTER=postgresql\nDATABASE_ENCODING=utf8\nDATABASE_NAME=huginn_development\nDATABASE_POOL=20\nDATABASE_USERNAME=root\nDATABASE_PASSWORD=@@db@@\nDATABASE_HOST=@@h_db@@\nDATABASE_PORT=5432\n#DATABASE_SOCKET=/tmp/mysql.sock\n\n# Set this to true to have migrations convert serialized fields to native\n# JSON/JSONB columns.  The flag is only consulted when migrations run, so\n# it may be removed once they have completed.  Leave it commented out to\n# keep text columns.\n# MySQL only: sorting rows that contain JSON columns can exceed the default\n# sort_buffer_size (256K) and fail with \"Out of sort memory\" on MySQL 8, so\n# raise it to 4M or more in your server configuration when enabling this.\n#NATIVE_JSON_COLUMNS=true\n\n# MySQL only: If you are running a MySQL server >=5.5.3, you should\n# set DATABASE_ENCODING to utf8mb4 instead of utf8 so that the\n# database can hold 4-byte UTF-8 characters like emoji.\n#DATABASE_ENCODING=utf8mb4\n\n# ==== Additional required production settings ====\n\n# Configure Rails environment.  This should only be needed in production and may cause errors in development.\n# RAILS_ENV=production\n\n# Should Rails force all requests to use SSL?\nFORCE_SSL=false\n\n################################################\n#     User authentication and registration     #\n################################################\n\n# This invitation code will be required for users to signup with your Huginn installation.\n# You can see its use in user.rb.  PLEASE CHANGE THIS!\nINVITATION_CODE=try-huginn\n\n# If you don't want to require new users to have an invitation code in order to sign up, set this to true.\nSKIP_INVITATION_CODE=false\n\n# If you'd like to require new users to confirm their email address after sign up, set this to true.\nREQUIRE_CONFIRMED_EMAIL=false\n\n# If REQUIRE_CONFIRMED_EMAIL is true, set this to the duration in which a user needs to confirm their email address.\nALLOW_UNCONFIRMED_ACCESS_FOR=2.days\n\n# Duration for which the above confirmation token is valid\nCONFIRM_WITHIN=3.days\n\n# Minimum password length\nMIN_PASSWORD_LENGTH=8\n\n# Duration for which the reset password token is valid\nRESET_PASSWORD_WITHIN=6.hours\n\n# Set to 'failed_attempts' to lock user accounts for the UNLOCK_AFTER period they fail MAX_FAILED_LOGIN_ATTEMPTS login attempts. Set to 'none' to allow unlimited failed login attempts.\nLOCK_STRATEGY=failed_attempts\n\n# After how many failed login attempts the account is locked when LOCK_STRATEGY is set to failed_attempts.\nMAX_FAILED_LOGIN_ATTEMPTS=10\n\n# Can be set to 'email', 'time', 'both' or 'none'. 'none' requires manual unlocking of your users!\nUNLOCK_STRATEGY=both\n\n# Duration after which the user is unlocked when UNLOCK_STRATEGY is 'both' or 'time' and LOCK_STRATEGY is 'failed_attempts'\nUNLOCK_AFTER=1.hour\n\n# Duration for which the user will be remembered without asking for credentials again.\nREMEMBER_FOR=4.weeks\n\n# Set to 'true' if you would prefer new users to start with a default set of agents\nIMPORT_DEFAULT_SCENARIO_FOR_ALL_USERS=true\n\n# Users can be given a default set of agents to get them started\n# You can override this scenario with your own scenario via file path or URL\n# DEFAULT_SCENARIO_FILE=path-or-url-to-scenario.json\n\n#############################\n#    Email Configuration    #\n#############################\n\n# Outgoing email settings.  To use Gmail or Google Apps, put your Google Apps domain or gmail.com\n# as the SMTP_DOMAIN and your Gmail username and password as the SMTP_USER_NAME and SMTP_PASSWORD.\n#\n# PLEASE NOTE: In order to enable sending real emails via SMTP locally (e.g., when not in the production Rails environment),\n# you must also set SEND_EMAIL_IN_DEVELOPMENT to true below.\n#\n# If you have trouble with port 587 on Gmail, you can also try setting\n# SMTP_AUTHENTICATION to login and the SMTP_PORT to 465.  \n# \n# If you use a local SMTP server without authentication such as Postfix,\n# set SMTP_AUTHENTICATON to `none`.\n\n# Uncomment if you want to use `/usr/sbin/sendmail` to send email instead of SMTP.\n# This option is ignored unless RAILS_ENV=production, and setting it to `sendmail` causes the settings in the rest of this section (except EMAIL_FROM_ADDRESS) to be ignored.\n# SMTP_DELIVERY_METHOD=sendmail\n\nSMTP_DOMAIN=your-domain-here.com\nSMTP_SERVER=smtp.gmail.com\nSMTP_PORT=587\nSMTP_ENABLE_STARTTLS_AUTO=true\nSMTP_SSL=false\n\nSMTP_AUTHENTICATION=plain\n# SMTP_USER_NAME=you@gmail.com\n# SMTP_PASSWORD=somepassword\n\n# or without authentication:\n# SMTP_AUTHENTICATION=none\n\n# Set to true to send real emails via SMTP when running in the development Rails environment.\n# Set to false to have emails intercepted in development and displayed at http://localhost:3000/letter_opener\nSEND_EMAIL_IN_DEVELOPMENT=false\n\n# The address from which system emails will appear to be sent.\nEMAIL_FROM_ADDRESS=from_address@gmail.com\n\n###########################\n#      Agent Logging      #\n###########################\n\n# Number of lines of log messages to keep per Agent\nAGENT_LOG_LENGTH=200\n\n#######################################################################################################\n#    OAuth Configuration                                                                              #\n#  More information at the wiki: https://github.com/huginn/huginn/wiki/Configuring-OAuth-applications #\n#######################################################################################################\n\nTWITTER_OAUTH_KEY=\nTWITTER_OAUTH_SECRET=\n\nTHIRTY_SEVEN_SIGNALS_OAUTH_KEY=\nTHIRTY_SEVEN_SIGNALS_OAUTH_SECRET=\n\nGITHUB_OAUTH_KEY=\nGITHUB_OAUTH_SECRET=\n\nTUMBLR_OAUTH_KEY=\nTUMBLR_OAUTH_SECRET=\n\nDROPBOX_OAUTH_KEY=\nDROPBOX_OAUTH_SECRET=\n\nEVERNOTE_OAUTH_KEY=\nEVERNOTE_OAUTH_SECRET=\n# Set to true in development, false in production\nUSE_EVERNOTE_SANDBOX=true\n\nGOOGLE_CLIENT_ID=\nGOOGLE_CLIENT_SECRET=\n\nTHREADS_APP_ID=\nTHREADS_APP_SECRET=\n\n###########################\n#   OpenAI / LLM Config  #\n###########################\n\n# API key for OpenAI-compatible services. Used by OpenAI LLM, Speech,\n# Image Generation, and Video Generation agents when no per-agent key is set.\n# Sent only to the scheme, host, and port of the instance base URL below.\n# The key also requires certificate verification for HTTPS and is withheld\n# from HTTP requests that use an agent-supplied proxy.\n# OPENAI_API_KEY=sk-...\n\n# Base URL for an OpenAI-compatible API. Defaults to https://api.openai.com/v1.\n# Override for Ollama (http://localhost:11434/v1), Azure OpenAI, Groq, vLLM, etc.\n# OPENAI_BASE_URL=https://api.openai.com/v1\n\n#########################\n# Additional Agent gems #\n#########################\n\n# Agent gems can be added to Huginn by specifying them in a comma separated\n# list, the gem version and arguments for the gem command are optional.\n# When not providing a git(hub) repository the gem needs to be published to\n# https://rubygems.org.\n# Check http://bundler.io/v1.11/git.html for a list of valid arguments.\n#\n# Configuration examples:\n#\n# ADDITIONAL_GEMS=huginn_nlp_agents,test_agent\n# ADDITIONAL_GEMS=huginn_nlp_agents(~> 0.2.1),test_agent\n# ADDITIONAL_GEMS=huginn_nlp_agents(git: https://github.com/kreuzwerker/DKT.huginn_nlp_agents.git),test_agent\n# ADDITIONAL_GEMS=huginn_nlp_agents(github: kreuzwerker/DKT.huginn_nlp_agents),test_agent\n# ADDITIONAL_GEMS=huginn_nlp_agents(~> 0.2.1, git: https://github.com/kreuzwerker/DKT.huginn_nlp_agents.git),test_agent\n\n########################\n#   Various Settings   #\n########################\n\n# Specify the HTTP backend library for Faraday, commonly used by\n# WebsiteAgent, RssAgent and PostAgent.  You can change this depending\n# on the performance and stability you need for your service.  Any\n# choice other than \"typhoeus\", \"net_http\", or \"em_http\" should\n# require you to bundle a corresponding gem via Gemfile.\nFARADAY_HTTP_BACKEND=typhoeus\n\n# gRPC uses the OS CA store by default, as do the standard HTTP clients.\n# To use a custom PEM bundle for gRPC, set GRPC_DEFAULT_SSL_ROOTS_FILE_PATH.\n# GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=/path/to/ca-bundle.pem\n\n# Bound outbound network connection establishment and request I/O.  Values are\n# seconds and are capped below DELAYED_JOB_MAX_RUNTIME so a request times out\n# before its Delayed Job does.\nOUTBOUND_NETWORK_OPEN_TIMEOUT=10\nOUTBOUND_NETWORK_TIMEOUT=60\n\n# Specify the default User-Agent header value for HTTP requests made\n# by Agents that allow overriding the User-Agent header value.\nDEFAULT_HTTP_USER_AGENT=\"Huginn - https://github.com/huginn/huginn\"\n\n# Enable this setting to allow insecure Agents like the ShellCommandAgent.  Only do this\n# when you trust everyone using your Huginn installation.\nENABLE_INSECURE_AGENTS=false\n\n# Agent web responses are restricted for non-admin owners by default. Set this\n# to true only if everyone who can edit Agents is trusted to serve active\n# content and redirect visitors from this instance's domain.\nALLOW_UNRESTRICTED_AGENT_WEB_RESPONSES=false\n\n# Route all outbound HTTP(S) requests made by Agents and by Huginn itself,\n# including Scenario imports by URL, through this proxy, and refuse the\n# per-Agent `proxy` option.  Point it at\n# an egress proxy that rejects private and link-local destinations, such as\n# Smokescreen, on instances where untrusted users can sign up; otherwise\n# Agents can reach any address the server can.  Non-HTTP Agents (FTP, IMAP,\n# MQTT, XMPP) are not covered by this setting.  The Docker images bundle\n# Smokescreen and set this automatically when ENABLE_SMOKESCREEN=true.  See\n# doc/manual/outbound-requests.md.\n# OUTBOUND_PROXY=http://127.0.0.1:4750\n\n# Optional proxy for Agents with use_agent_proxy=true.  This does not affect\n# other requests or override OUTBOUND_PROXY.  For trusted-user instances only.\n# Use a filtering proxy such as Smokescreen to guard against unintended\n# internal-resource access from URLs supplied by incoming events.\n# Docker sets this automatically when ENABLE_SMOKESCREEN=true or\n# START_SMOKESCREEN=true; the latter starts Smokescreen without forcing its use.\nAGENT_PROXY=\n\n# Enable this setting to allow second precision schedule in\n# SchedulerAgent.  By default, the use of the \"second\" field is\n# restricted so that any value other than a single zero (which means\n# \"on the minute\") is disallowed to prevent abuse of service.\nENABLE_SECOND_PRECISION_SCHEDULE=false\n\n# Specify the scheduler frequency in seconds (default: 0.3).\n# Increasing this value will help reduce the use of system resources\n# at the expense of time accuracy.\nSCHEDULER_FREQUENCY=0.3\n\n# Specify the frequency with which the scheduler checks for and cleans up expired events.\n# You can use `m` for minutes, `h` for hours, and `d` for days.\nEVENT_EXPIRATION_CHECK=6h\n\n# Enable JqAgent which uses jq.  Specify a file path to the jq(1)\n# command or just `jq`.  This is not enabled by default because jq can\n# cause infinite loop and is not suitable for public service.\n# Only uncomment this when you trust everyone using your Huginn\n# installation.\n#USE_JQ=jq\n\n# Use Graphviz for generating diagrams instead of using Google Chart\n# Tools.  Specify a dot(1) command path built with SVG support\n# enabled.\nUSE_GRAPHVIZ_DOT=dot\n\n# Default layout for agent flow diagrams generated by Graphviz.\n# Choose from `circo`, `dot` (default), `fdp`, `neato`, `osage`,\n# `patchwork`, `sfdp`, or `twopi`.  Note that not all layouts are\n# supported by Graphviz depending on the build options.\n#DIAGRAM_DEFAULT_LAYOUT=dot\n\n# Timezone. Use `rake time:zones:local` or `rake time:zones:all` to get your zone name\nTIMEZONE=\"Pacific Time (US & Canada)\"\n\n# Locale of the web interface.  Locales other than `en` must be provided by a\n# translation gem listed in ADDITIONAL_GEMS.\n#LOCALE=en\n\n# Number of failed jobs to keep in the database\nFAILED_JOBS_TO_KEEP=100\n\n# Maximum runtime of background jobs in minutes.  Master workers also apply\n# this deadline to the complete reservation/execution/cleanup cycle.\n# Increase this for long-running shell commands, DelayAgent emit intervals,\n# or batches of events/URLs whose combined processing time can exceed this limit.\n# The limit applies to the whole job, not to each event or request separately.\nDELAYED_JOB_MAX_RUNTIME=2\n\n# Seconds allowed for a timed-out master worker to unwind and exit before SIGKILL.\n# The master monitors reservation, execution and cleanup independently of the DB.\nDELAYED_JOB_SHUTDOWN_GRACE=10\n\n# Maximum wait for an Agent execution lock in seconds (non-negative integer).\n# Keep this well below DELAYED_JOB_MAX_RUNTIME (which is in minutes).\n# On timeout, background jobs fail and are retried by delayed_job.  Zero means no wait.\nAGENT_EXECUTION_LOCK_TIMEOUT=30\n\n# Amount of seconds for delayed_job to sleep before checking for new jobs\nDELAYED_JOB_SLEEP_DELAY=10\n\n# Maximum number of delayed_job worker processes forked on demand.\n# Increase this above 1 to process multiple jobs concurrently.\n#DELAYED_JOB_WORKERS=1\n\n# Recycle a delayed_job worker after a job if it exceeds this memory usage in MB\nDELAYED_JOB_MAX_MEMORY=512\n\n################################################################################\n# Capistrano deployment, read the documentation:                               #\n# https://github.com/huginn/huginn/blob/master/doc/manual/capistrano.md#readme #\n################################################################################\n\n#CAPISTRANO_DEPLOY_SERVER=\n#CAPISTRANO_DEPLOY_USER=\n#CAPISTRANO_DEPLOY_REPO_URL=\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=ruby:4.0.10-bookworm /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 GEM_HOME=/usr/local/bundle BUNDLE_APP_CONFIG=/usr/local/bundle PATH=/usr/local/bundle/bin:$PATH",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libyaml-dev libffi-dev libpq-dev libcurl4-openssl-dev && chmod 1777 /usr/local/bundle && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "bundle install"
+   ],
+   [
+    "install js",
+    "npm ci"
+   ],
+   [
+    "migrate",
+    "bundle exec rake db:create db:migrate"
+   ],
+   [
+    "seed",
+    "SEED_PASSWORD=Rplive-Passw0rd-7431 bundle exec rake db:seed"
+   ],
+   [
+    "serve",
+    "start",
+    "exec bundle exec rails server -b 127.0.0.1 -p 3000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:3000/users/sign_in'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "user[login]"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar 'http://127.0.0.1:3000/users/sign_up' | grep -o 'name=\"authenticity_token\" value=\"[^\"]*\"' | head -n 1 | sed 's/.*value=\"//; s/\"$//'); curl -s -o /tmp/x.out -w '%{http_code}' -c /tmp/jar -b /tmp/jar --data-urlencode \"authenticity_token=$T\" -d 'user[invitation_code]=try-huginn' -d 'user[email]=rplive@example.com' -d 'user[username]=rplive' -d 'user[password]=Rplive-Passw0rd-7431' -d 'user[password_confirmation]=Rplive-Passw0rd-7431' http://127.0.0.1:3000/users",
+    {
+     "says": [
+      "30"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar 'http://127.0.0.1:3000/users/sign_in' | grep -o 'name=\"authenticity_token\" value=\"[^\"]*\"' | head -n 1 | sed 's/.*value=\"//; s/\"$//'); curl -s -o /dev/null -c /tmp/jar -b /tmp/jar --data-urlencode \"authenticity_token=$T\" -d 'user[login]=rplive' -d 'user[password]=Rplive-Passw0rd-7431' http://127.0.0.1:3000/users/sign_in; curl -s -o /tmp/x.out -w '%{http_code}' -c /tmp/jar -b /tmp/jar http://127.0.0.1:3000/users/edit",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive@example.com"
+     ]
+    }
+   ],
+   [
+    "test",
+    "bundle exec rspec spec/models"
+   ]
+  ]
+ },
+ "lobsters": {
+  "repo": "https://github.com/lobsters/lobsters",
+  "commit": "4c728681c72985b2c4f098546e601e1bedc398e1",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=ruby:4.0.10-bookworm /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 GEM_HOME=/usr/local/bundle BUNDLE_APP_CONFIG=/usr/local/bundle PATH=/usr/local/bundle/bin:$PATH",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libyaml-dev libffi-dev libpq-dev libvips42 && chmod 1777 /usr/local/bundle && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "bundle install"
+   ],
+   [
+    "migrate",
+    "cp .github/workflows/check/* config/ && cp config/database.yml.sample config/database.yml && bin/rails db:schema:load db:seed"
+   ],
+   [
+    "serve",
+    "start",
+    "exec bin/rails server -b 127.0.0.1 -p 3000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:3000/login'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Password"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar 'http://127.0.0.1:3000/login' | grep -o 'name=\"authenticity_token\" value=\"[^\"]*\"' | head -n 1 | sed 's/.*value=\"//; s/\"$//'); curl -s -o /dev/null -w '%{http_code}' -c /tmp/jar -b /tmp/jar --data-urlencode \"authenticity_token=$T\" -d email=test -d password=test http://127.0.0.1:3000/login; T=$(curl -s -c /tmp/jar -b /tmp/jar 'http://127.0.0.1:3000/stories/new' | grep -o 'name=\"authenticity_token\" value=\"[^\"]*\"' | head -n 1 | sed 's/.*value=\"//; s/\"$//'); curl -s -o /tmp/x.out -w '%{http_code}' -c /tmp/jar -b /tmp/jar --data-urlencode \"authenticity_token=$T\" -d 'story[title]=Rplive+story' -d 'story[description]=Written+by+the+check' -d 'story[tags][]=test' http://127.0.0.1:3000/stories",
+    {
+     "says": [
+      "302"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -c /tmp/jar -b /tmp/jar 'http://127.0.0.1:3000/newest'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Rplive story"
+     ]
+    }
+   ],
+   [
+    "test",
+    "RAILS_ENV=test bin/rails db:schema:load db:migrate && bundle exec rspec"
+   ]
+  ]
+ },
+ "mastodon": {
+  "repo": "https://github.com/mastodon/mastodon",
+  "commit": "2125327c6d18fe2615205a8c89263e352243a315",
+  "services": {
+   "db": {
+    "image": "postgres:14-alpine",
+    "environment": {
+     "POSTGRES_USER": "mastodon",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "mastodon_development"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "mastodon",
+     "-d",
+     "mastodon_development"
+    ]
+   },
+   "redis": {
+    "image": "redis:7-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24"
+  },
+  "files": {
+   ".env.development.local": "DB_HOST=@@h_db@@\nDB_PORT=5432\nDB_USER=mastodon\nDB_PASS=@@db@@\nREDIS_HOST=@@h_redis@@\nREDIS_PORT=6379\nREDIS_PASSWORD=@@redis@@\n",
+   ".env.test.local": "DB_HOST=@@h_db@@\nDB_PORT=5432\nDB_USER=mastodon\nDB_PASS=@@db@@\nREDIS_HOST=@@h_redis@@\nREDIS_PORT=6379\nREDIS_PASSWORD=@@redis@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "tools": [
+   "COPY --from=ruby:4.0.10-bookworm /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 GEM_HOME=/usr/local/bundle BUNDLE_APP_CONFIG=/usr/local/bundle PATH=/usr/local/bundle/bin:$PATH",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libyaml-dev libffi-dev libpq-dev libvips42 libidn-dev libicu-dev ffmpeg && chmod 1777 /usr/local/bundle && rm -rf /var/lib/apt/lists/*",
+   "RUN npm install -g --force @yarnpkg/cli-dist@4.19.0"
+  ],
+  "steps": [
+   [
+    "install",
+    "bundle install"
+   ],
+   [
+    "install js",
+    "yarn install --immutable"
+   ],
+   [
+    "build assets",
+    "yarn build:development"
+   ],
+   [
+    "migrate",
+    "bin/rails db:create db:schema:load db:seed"
+   ],
+   [
+    "serve",
+    "start",
+    "exec bin/rails server -b 127.0.0.1 -p 3000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://localhost:3000/health'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "OK"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar 'http://localhost:3000/auth/sign_in' | grep -o 'name=\"authenticity_token\" value=\"[^\"]*\"' | head -n 1 | sed 's/.*value=\"//; s/\"$//'); curl -s -o /dev/null -c /tmp/jar -b /tmp/jar --data-urlencode \"authenticity_token=$T\" -d 'user[email]=admin@localhost' -d 'user[password]=mastodonadmin' http://localhost:3000/auth/sign_in; K=$(curl -s -c /tmp/jar -b /tmp/jar http://localhost:3000/home | grep -o '\"access_token\":\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4); curl -s -o /tmp/x.out -w '%{http_code}' -H \"Authorization: Bearer $K\" -d 'status=Rplive+status' http://localhost:3000/api/v1/statuses; jq -r .id /tmp/x.out > /tmp/status.id",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Rplive status"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' http://localhost:3000/api/v1/statuses/$(cat /tmp/status.id)",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Rplive status"
+     ]
+    }
+   ],
+   [
+    "test",
+    "RAILS_ENV=test bin/rails db:create db:schema:load && bin/rspec spec/models"
+   ]
+  ]
+ },
+ "passwordpusher": {
+  "repo": "https://github.com/pglombardo/PasswordPusher",
+  "commit": "3a484b88faa5a03b68c7fee041415fc719bd7e9f",
+  "secrets": {},
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=ruby:4.0.10-bookworm /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 GEM_HOME=/usr/local/bundle BUNDLE_APP_CONFIG=/usr/local/bundle PATH=/usr/local/bundle/bin:$PATH",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libyaml-dev libffi-dev libpq-dev libvips42 && chmod 1777 /usr/local/bundle && rm -rf /var/lib/apt/lists/*",
+   "RUN npm install -g --force yarn@1.22.22"
+  ],
+  "steps": [
+   [
+    "install",
+    "bundle install"
+   ],
+   [
+    "install js",
+    "yarn install --frozen-lockfile"
+   ],
+   [
+    "build assets",
+    "yarn build:css"
+   ],
+   [
+    "migrate",
+    "bin/rails db:prepare"
+   ],
+   [
+    "serve",
+    "start",
+    "exec bin/rails server -b 127.0.0.1 -p 3000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:3000/up'",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"password\":{\"payload\":\"rplive-note-4711\",\"expire_after_views\":5}}' http://127.0.0.1:3000/p.json",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "url_token"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/y.out http://127.0.0.1:3000/p/$(jq -r .url_token /tmp/x.out).json && cp /tmp/y.out /tmp/x.out && echo 200",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive-note-4711"
+     ]
+    }
+   ],
+   [
+    "test",
+    "bin/rails test"
+   ]
+  ]
+ },
+ "theodinproject": {
+  "repo": "https://github.com/TheOdinProject/theodinproject",
+  "commit": "9ca041a841396542448061b6afe13e588e9d46ff",
+  "services": {
+   "db": {
+    "image": "postgres:15-bookworm",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "theodinproject_development"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "theodinproject_development"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24"
+  },
+  "files": {
+   ".env": "#------------------------#\n# DATABASE CONFIGURATION #\n#------------------------#\nPOSTGRES_USERNAME: postgres\nPOSTGRES_PASSWORD: @@db@@\nPOSTGRES_HOST: @@h_db@@\nREDIS_URL: redis://:@@redis@@@@@h_redis@@:6379/1\n\n\nGITHUB_API_TOKEN: 1234\nGITHUB_APP_ID: 1234\nGITHUB_SECRET: 1234\nGITHUB_WEBHOOK_SECRET: 1234\nGOOGLE_CLIENT_ID: 1234\nGOOGLE_CLIENT_SECRET: 1234\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "registries": [
+   "api.github.com"
+  ],
+  "tools": [
+   "COPY --from=node:26-bookworm /usr/local /usr/local",
+   "COPY --from=ruby:3.4.13-bookworm /usr/local /usr/local",
+   "ENV LANG=C.UTF-8 GEM_HOME=/usr/local/bundle BUNDLE_APP_CONFIG=/usr/local/bundle PATH=/usr/local/bundle/bin:$PATH",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libyaml-dev libffi-dev libpq-dev && chmod 1777 /usr/local/bundle && rm -rf /var/lib/apt/lists/*",
+   "RUN npm install -g --force @yarnpkg/cli-dist@4.4.0"
+  ],
+  "steps": [
+   [
+    "install",
+    "bundle install"
+   ],
+   [
+    "install js",
+    "yarn install --immutable"
+   ],
+   [
+    "build assets",
+    "yarn build && yarn build:css"
+   ],
+   [
+    "migrate",
+    "bin/rails db:create db:schema:load db:seed"
+   ],
+   [
+    "serve",
+    "start",
+    "exec bin/rails server -b 127.0.0.1 -p 3000",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:3000/sign_in'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "user[email]"
+     ]
+    }
+   ],
+   [
+    "write",
+    "rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar 'http://127.0.0.1:3000/sign_up' | grep -o 'name=\"authenticity_token\" value=\"[^\"]*\"' | head -n 1 | sed 's/.*value=\"//; s/\"$//'); curl -s -o /tmp/x.out -w '%{http_code}' -c /tmp/jar -b /tmp/jar --data-urlencode \"authenticity_token=$T\" -d 'user[username]=rplive' -d 'user[email]=rplive@example.com' -d 'user[password]=Rplive-Passw0rd-7431' -d 'user[password_confirmation]=Rplive-Passw0rd-7431' http://127.0.0.1:3000/users",
+    {
+     "says": [
+      "30"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar 'http://127.0.0.1:3000/sign_in' | grep -o 'name=\"authenticity_token\" value=\"[^\"]*\"' | head -n 1 | sed 's/.*value=\"//; s/\"$//'); curl -s -o /dev/null -c /tmp/jar -b /tmp/jar --data-urlencode \"authenticity_token=$T\" -d 'user[email]=rplive@example.com' -d 'user[password]=Rplive-Passw0rd-7431' http://127.0.0.1:3000/users/sign_in; curl -s -o /tmp/x.out -w '%{http_code}' -c /tmp/jar -b /tmp/jar http://127.0.0.1:3000/dashboard",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "RAILS_ENV=test bin/rails db:create db:schema:load && bundle exec rspec spec/models spec/lib spec/services"
+   ]
+  ]
  }
 }

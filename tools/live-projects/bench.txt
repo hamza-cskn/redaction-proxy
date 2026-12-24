@@ -175,33 +175,65 @@
 # atuin
 
 # Added on 24 December.
-pyjwt
-requests
-pyotp
-py-webauthn
-pywebpush
-detect-secrets
-llm-anthropic
-pdm
-psycopg
-sqlfluff
-futuramaapi
-full-stack-fastapi-template
-djangoproject-com
-netbox
-searxng
-lumen
-react-agent
-warehouse
-igorbenav-fastapi-boilerplate
-python-discord-site
-fastapi-best-architecture
-ruoyi-vue3-fastapi
-litestar-fullstack
-paperless-ngx
-alltheplaces
-graphrag
-handson-ml3
-aider
-llms-from-scratch
-pandas-ai
+# pyjwt
+# requests
+# pyotp
+# py-webauthn
+# pywebpush
+# detect-secrets
+# llm-anthropic
+# pdm
+# psycopg
+# sqlfluff
+# futuramaapi
+# full-stack-fastapi-template
+# djangoproject-com
+# netbox
+# searxng
+# lumen
+# react-agent
+# warehouse
+# igorbenav-fastapi-boilerplate
+# python-discord-site
+# fastapi-best-architecture
+# ruoyi-vue3-fastapi
+# litestar-fullstack
+# paperless-ngx
+# alltheplaces
+# graphrag
+# handson-ml3
+# aider
+# llms-from-scratch
+# pandas-ai
+
+# Added on 24 December.
+bogus
+kavita
+dotnet-starter-kit
+eshop
+jellyfin
+school-house
+mindwendel
+hexpm
+analytics
+changelog-com
+komga
+ktor-arrow-example
+spring-petclinic-microservices
+spring-restbucks
+java-jwt
+lavalink
+stirling-pdf
+pinkary-com
+codeigniter4
+packagist
+firefly-iii
+demo
+accept-a-payment
+php-jwt
+monica
+huginn
+lobsters
+mastodon
+passwordpusher
+theodinproject
