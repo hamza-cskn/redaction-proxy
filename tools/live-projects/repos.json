@@ -8520,5 +8520,2437 @@
     "cd packages/data-provider && npm run test:ci"
    ]
   ]
+ },
+ "libpqxx": {
+  "repo": "https://github.com/jtv/libpqxx",
+  "commit": "ed25afc56b3be516655de294b574a89b23c63ab2",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "pqxx"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "pqxx"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   ".env": "PGHOST=@@h_db@@\nPGPORT=5432\nPGUSER=postgres\nPGPASSWORD=@@db@@\nPGDATABASE=pqxx\n",
+   "rplive_demo.cxx": "#include <iostream>\n#include <string>\n#include <pqxx/pqxx>\n\nint main(int argc, char *argv[])\n{\n  pqxx::connection cx;\n  pqxx::work tx{cx};\n  std::string const mode{argc > 1 ? argv[1] : \"list\"};\n  if (mode == \"add\")\n  {\n    tx.exec(\"CREATE TABLE IF NOT EXISTS rplive_people(name varchar)\");\n    tx.exec(\"INSERT INTO rplive_people(name) VALUES ('Ada')\");\n    std::cout << \"added to \" << cx.dbname() << '\\n';\n  }\n  else\n  {\n    for (auto const &[name] : tx.query<std::string>(\"SELECT name FROM rplive_people\"))\n      std::cout << \"person \" << name << '\\n';\n  }\n  tx.commit();\n}\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=gcc:14-bookworm /usr/local /usr/local",
+   "ENV LD_LIBRARY_PATH=/usr/local/lib64 CC=/usr/local/bin/gcc CXX=/usr/local/bin/g++",
+   "RUN apt-get update && apt-get install -y --no-install-recommends cmake libpq-dev && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "build",
+    "cmake -S . -B build && cmake --build build -j4"
+   ],
+   [
+    "probe",
+    "g++ -std=c++20 -Ibuild/include -Iinclude rplive_demo.cxx build/src/libpqxx.a -lpq -o /tmp/demo && echo built",
+    {
+     "says": [
+      "built"
+     ]
+    }
+   ],
+   [
+    "write",
+    "set -a; . ./.env; set +a; /tmp/demo add",
+    {
+     "says": [
+      "added to pqxx"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "set -a; . ./.env; set +a; /tmp/demo list",
+    {
+     "says": [
+      "person Ada"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env; set +a; ./build/test/runner"
+   ]
+  ]
+ },
+ "valkey": {
+  "repo": "https://github.com/valkey-io/valkey",
+  "commit": "35efcb488253b368ceaf429950f23895ad3f8a37",
+  "secrets": {
+   "pw": "alnum32"
+  },
+  "edit": {
+   "valkey.conf": [
+    [
+     "# requirepass foobared",
+     "requirepass @@pw@@"
+    ]
+   ]
+  },
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends tcl8.6 tclx pkg-config && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "build",
+    "make -j4"
+   ],
+   [
+    "serve",
+    "start",
+    "exec src/valkey-server ./valkey.conf",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 6379), 5)\""
+   ],
+   [
+    "probe",
+    "REDISCLI_AUTH=$(sed -n \"s/^requirepass //p\" valkey.conf) src/valkey-cli ping",
+    {
+     "says": [
+      "PONG"
+     ]
+    }
+   ],
+   [
+    "write",
+    "REDISCLI_AUTH=$(sed -n \"s/^requirepass //p\" valkey.conf) src/valkey-cli set rplive:user Ada",
+    {
+     "says": [
+      "OK"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "REDISCLI_AUTH=$(sed -n \"s/^requirepass //p\" valkey.conf) src/valkey-cli get rplive:user",
+    {
+     "says": [
+      "Ada"
+     ]
+    }
+   ],
+   [
+    "test",
+    "./runtest --single unit/auth --single unit/type/string --single unit/type/incr --single unit/type/set --single unit/type/hash --single unit/type/list"
+   ]
+  ]
+ },
+ "memcached": {
+  "repo": "https://github.com/memcached/memcached",
+  "commit": "5d58397a30cf8c2679cd18c429dd8755e7ecb1c8",
+  "secrets": {
+   "pw": "alnum24"
+  },
+  "files": {
+   "auth.txt": "rplive:@@pw@@\n"
+  },
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends autoconf automake libevent-dev pkg-config perl && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "build",
+    "./autogen.sh && ./configure && make -j4"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./memcached -l 127.0.0.1 -p 11211 -m 64 -Y /workspace/auth.txt",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 11211), 5)\""
+   ],
+   [
+    "write",
+    "python3 -c 'import socket; u,p=open(\"auth.txt\").read().strip().split(\":\"); s=socket.create_connection((\"127.0.0.1\",11211),5); f=s.makefile(\"rb\"); t=(u+\" \"+p).encode(); s.sendall(b\"set auth 0 0 %d\\r\\n\"%len(t)+t+b\"\\r\\n\"); print(f.readline().decode().strip()); s.sendall(b\"set rplive 0 0 3\\r\\nAda\\r\\n\"); print(f.readline().decode().strip())'",
+    {
+     "says": [
+      "STORED"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "python3 -c 'import socket; u,p=open(\"auth.txt\").read().strip().split(\":\"); s=socket.create_connection((\"127.0.0.1\",11211),5); f=s.makefile(\"rb\"); t=(u+\" \"+p).encode(); s.sendall(b\"set auth 0 0 %d\\r\\n\"%len(t)+t+b\"\\r\\n\"); print(f.readline().decode().strip()); s.sendall(b\"get rplive\\r\\n\"); print(f.readline().decode().strip()); print(f.readline().decode().strip())'",
+    {
+     "says": [
+      "VALUE rplive 0 3",
+      "Ada"
+     ]
+    }
+   ],
+   [
+    "test",
+    "PARALLEL=5 make test"
+   ]
+  ]
+ },
+ "drogon": {
+  "repo": "https://github.com/drogonframework/drogon",
+  "commit": "62db8f2681cd90f8e09834f14de44949118a0bfa",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "shop",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "shop"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "shop",
+     "-d",
+     "shop"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   "shop_main.cc": "#include <drogon/drogon.h>\nusing namespace drogon;\nusing Callback = std::function<void(const HttpResponsePtr &)>;\n\nstatic void fail(const Callback &callback, const orm::DrogonDbException &e)\n{\n    auto resp = HttpResponse::newHttpResponse();\n    resp->setStatusCode(k500InternalServerError);\n    resp->setBody(e.base().what());\n    callback(resp);\n}\n\nint main()\n{\n    app().loadConfigFile(\"config.json\");\n    app().registerHandler(\"/users\",\n        [](const HttpRequestPtr &req, Callback &&callback) {\n            auto json = req->getJsonObject();\n            app().getDbClient()->execSqlAsync(\n                \"insert into users(name) values($1) returning id\",\n                [callback](const orm::Result &r) {\n                    Json::Value out;\n                    out[\"id\"] = r[0][\"id\"].as<int>();\n                    auto resp = HttpResponse::newHttpJsonResponse(out);\n                    resp->setStatusCode(k201Created);\n                    callback(resp);\n                },\n                [callback](const orm::DrogonDbException &e) { fail(callback, e); },\n                (*json)[\"name\"].asString());\n        },\n        {Post});\n    app().registerHandler(\"/users\",\n        [](const HttpRequestPtr &, Callback &&callback) {\n            app().getDbClient()->execSqlAsync(\n                \"select name from users order by id\",\n                [callback](const orm::Result &r) {\n                    Json::Value out(Json::arrayValue);\n                    for (auto const &row : r)\n                        out.append(row[\"name\"].as<std::string>());\n                    callback(HttpResponse::newHttpJsonResponse(out));\n                },\n                [callback](const orm::DrogonDbException &e) { fail(callback, e); });\n        },\n        {Get});\n    app().registerBeginningAdvice([] {\n        app().getDbClient()->execSqlSync(\n            \"create table if not exists users(id serial primary key, name text not null)\");\n    });\n    app().run();\n}\n",
+   "shop_config.json": "{\n  \"listeners\": [\n    {\"address\": \"127.0.0.1\", \"port\": 5555, \"https\": false}\n  ],\n  \"db_clients\": [\n    {\n      \"name\": \"default\",\n      \"rdbms\": \"postgresql\",\n      \"host\": \"@@h_db@@\",\n      \"port\": 5432,\n      \"dbname\": \"shop\",\n      \"user\": \"shop\",\n      \"passwd\": \"@@db@@\",\n      \"number_of_connections\": 1\n    }\n  ]\n}\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends cmake libjsoncpp-dev uuid-dev zlib1g-dev libssl-dev libpq-dev libbrotli-dev libzstd-dev && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "git submodule update --init"
+   ],
+   [
+    "build",
+    "cmake -B build -DBUILD_TESTING=ON -DBUILD_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX=$HOME/drogon && cmake --build build -j4 && cmake --install build"
+   ],
+   [
+    "build app",
+    "$HOME/drogon/bin/drogon_ctl create project shop && cp shop_main.cc shop/main.cc && cp shop_config.json shop/config.json && cmake -S shop -B shop/build -DCMAKE_PREFIX_PATH=$HOME/drogon && cmake --build shop/build -j4"
+   ],
+   [
+    "serve",
+    "start",
+    "cd shop && exec ./build/shop",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 5555), 5)\""
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"name\":\"Ada\"}' http://127.0.0.1:5555/users",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "\"id\":1"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:5555/users'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Ada"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cd build/lib/tests && ./unittest"
+   ]
+  ]
+ },
+ "ccache": {
+  "repo": "https://github.com/ccache/ccache",
+  "commit": "1caba888632c3d482dea3843b30975d25b81808a",
+  "secrets": {},
+  "files": {
+   "rplive_hello.c": "int answer(void) { return 42; }\n"
+  },
+  "db_hosts": [],
+  "tools": [
+   "RUN apt-get update && apt-get install -y --no-install-recommends cmake libzstd-dev libxxhash-dev libfmt-dev doctest-dev elfutils && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "build",
+    "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_DOCUMENTATION=OFF && cmake --build build -j4"
+   ],
+   [
+    "probe",
+    "CCACHE_DIR=/tmp/ccdir ./build/ccache gcc -c rplive_hello.c -o /tmp/a.o && CCACHE_DIR=/tmp/ccdir ./build/ccache gcc -c rplive_hello.c -o /tmp/a.o && CCACHE_DIR=/tmp/ccdir ./build/ccache --print-stats | awk '{print $1\"=\"$2}'",
+    {
+     "says": [
+      "direct_cache_hit=1",
+      "cache_miss=1"
+     ]
+    }
+   ],
+   [
+    "test",
+    "ctest --test-dir build --output-on-failure -j4"
+   ]
+  ]
+ },
+ "crush": {
+  "repo": "https://github.com/charmbracelet/crush",
+  "commit": "8ea18e454256c36e4a9213b60040123a9383f7af",
+  "secrets": {
+   "key": "hex32"
+  },
+  "files": {
+   ".crush.json": "{\n  \"providers\": {\n    \"local\": {\n      \"type\": \"openai-compat\",\n      \"base_url\": \"http://127.0.0.1:8089/v1\",\n      \"api_key\": \"@@key@@\",\n      \"models\": [{\"id\": \"demo\", \"name\": \"demo\", \"context_window\": 32000, \"default_max_tokens\": 512}]\n    }\n  },\n  \"models\": {\n    \"large\": {\"provider\": \"local\", \"model\": \"demo\"},\n    \"small\": {\"provider\": \"local\", \"model\": \"demo\"}\n  }\n}\n",
+   "rplive_llm.py": "import json\nfrom http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n\n\nclass H(BaseHTTPRequestHandler):\n    def log_message(self, *a):\n        pass\n\n    def do_POST(self):\n        req = json.loads(self.rfile.read(int(self.headers[\"Content-Length\"])))\n        base = {\"id\": \"x\", \"created\": 0, \"model\": \"demo\"}\n        usage = {\"prompt_tokens\": 1, \"completion_tokens\": 1, \"total_tokens\": 2}\n        msg = {\"role\": \"assistant\", \"content\": \"rplive says hello\"}\n        self.send_response(200)\n        if req.get(\"stream\"):\n            self.send_header(\"Content-Type\", \"text/event-stream\")\n            self.end_headers()\n            for choice, extra in (({\"index\": 0, \"delta\": msg, \"finish_reason\": None}, {}),\n                                  ({\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}, {\"usage\": usage})):\n                d = dict(base, object=\"chat.completion.chunk\", choices=[choice], **extra)\n                self.wfile.write(b\"data: \" + json.dumps(d).encode() + b\"\\n\\n\")\n            self.wfile.write(b\"data: [DONE]\\n\\n\")\n        else:\n            self.send_header(\"Content-Type\", \"application/json\")\n            self.end_headers()\n            d = dict(base, object=\"chat.completion\", usage=usage,\n                     choices=[{\"index\": 0, \"message\": msg, \"finish_reason\": \"stop\"}])\n            self.wfile.write(json.dumps(d).encode())\n\n\nThreadingHTTPServer((\"127.0.0.1\", 8089), H).serve_forever()\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "CGO_ENABLED=0 go build -o /tmp/crush ."
+   ],
+   [
+    "serve",
+    "start",
+    "exec python3 rplive_llm.py",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8089), 5)\""
+   ],
+   [
+    "probe",
+    "CRUSH_DISABLE_PROVIDER_AUTO_UPDATE=1 CRUSH_DISABLE_METRICS=1 timeout 120 /tmp/crush run --quiet \"say hello\" < /dev/null",
+    {
+     "says": [
+      "rplive says hello"
+     ]
+    }
+   ],
+   [
+    "test",
+    "CRUSH_DISABLE_METRICS=1 go test -failfast ./..."
+   ]
+  ]
+ },
+ "task": {
+  "repo": "https://github.com/go-task/task",
+  "commit": "09bcbc32fe69c2a4ab45ae30594a2a8cb68d94b8",
+  "secrets": {},
+  "files": {
+   "rplive_taskfile.yml": "version: '3'\n\nvars:\n  NAME: Ada\n\ntasks:\n  hello:\n    desc: Greets and writes a file\n    generates:\n      - rplive_out.txt\n    cmds:\n      - echo \"hello {{.NAME}}\" > rplive_out.txt\n      - cat rplive_out.txt\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -v -o /tmp/task ./cmd/task"
+   ],
+   [
+    "probe",
+    "/tmp/task -t rplive_taskfile.yml hello NAME=Grace",
+    {
+     "says": [
+      "hello Grace"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./..."
+   ]
+  ]
+ },
+ "lazygit": {
+  "repo": "https://github.com/jesseduffield/lazygit",
+  "commit": "99cdc2113388454c6c2c68274100280760a60fb8",
+  "secrets": {},
+  "files": {
+   "rplive_pty.py": "import fcntl, os, pty, select, struct, sys, termios, time\n\npid, fd = pty.fork()\nif pid == 0:\n    os.environ[\"TERM\"] = \"xterm-256color\"\n    os.execv(\"/tmp/lazygit\", [\"lazygit\", \"--use-config-file\", sys.argv[1], \"-p\", sys.argv[2]])\nfcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack(\"HHHH\", 40, 160, 0, 0))\nseen, end, quit_sent = b\"\", time.time() + 30, False\nwhile time.time() < end:\n    if select.select([fd], [], [], 0.5)[0]:\n        try:\n            chunk = os.read(fd, 65536)\n        except OSError:\n            break\n        if not chunk:\n            break\n        seen += chunk\n    if not quit_sent and (b\"rplive-first-commit\" in seen or time.time() > end - 15):\n        time.sleep(1)\n        os.write(fd, b\"q\")\n        quit_sent = True\nprint(\"commit shown\" if b\"rplive-first-commit\" in seen else \"commit not shown\")\n",
+   "rplive_lazygit.yml": "disableStartupPopups: true\nupdate:\n  method: never\ngit:\n  autoFetch: false\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "build",
+    "go build -o /tmp/lazygit ."
+   ],
+   [
+    "seed",
+    "rm -rf /tmp/demo && git init -q /tmp/demo && cd /tmp/demo && echo hi > a.txt && git add a.txt && git -c user.name=Rplive -c user.email=rplive@example.com commit -q -m \"rplive-first-commit\""
+   ],
+   [
+    "probe",
+    "timeout 60 python3 rplive_pty.py /workspace/rplive_lazygit.yml /tmp/demo",
+    {
+     "says": [
+      "commit shown"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./... -short"
+   ]
+  ]
+ },
+ "yq": {
+  "repo": "https://github.com/mikefarah/yq",
+  "commit": "439064596bab0d4438dd228ca58b94407165b37a",
+  "secrets": {
+   "db": "alnum24"
+  },
+  "files": {
+   "rplive_config.yaml": "database:\n  host: localhost\n  port: 5432\n  user: app\n  password: @@db@@\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -o /tmp/yq ."
+   ],
+   [
+    "probe",
+    "/tmp/yq '.database.host, .database.port' rplive_config.yaml",
+    {
+     "says": [
+      "localhost",
+      "5432"
+     ]
+    }
+   ],
+   [
+    "write",
+    "cp rplive_config.yaml /tmp/c.yaml && /tmp/yq -i '.database.port = 5433' /tmp/c.yaml && /tmp/yq -o=json '.database.port' /tmp/c.yaml",
+    {
+     "says": [
+      "5433"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test $(go list ./... | grep -v -E 'examples' | grep -v -E 'test')"
+   ]
+  ]
+ },
+ "sops": {
+  "repo": "https://github.com/getsops/sops",
+  "commit": "00fce188a0326ec95b39a764206bc6ea9fa22766",
+  "secrets": {
+   "db": "alnum24",
+   "api": "hex32"
+  },
+  "files": {
+   "rplive_secrets.yaml": "db_password: @@db@@\napi_token: @@api@@\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local",
+   "RUN apt-get update && apt-get install -y --no-install-recommends age gnupg && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -o /tmp/sops ./cmd/sops"
+   ],
+   [
+    "write",
+    "rm -f /tmp/age.key && age-keygen -o /tmp/age.key 2>/dev/null && /tmp/sops encrypt --age \"$(age-keygen -y /tmp/age.key)\" rplive_secrets.yaml > /tmp/secrets.enc.yaml && grep -cE \"^(db_password|api_token): ENC\" /tmp/secrets.enc.yaml",
+    {
+     "says": [
+      "2"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "SOPS_AGE_KEY_FILE=/tmp/age.key /tmp/sops decrypt /tmp/secrets.enc.yaml > /tmp/plain.yaml && cmp -s rplive_secrets.yaml /tmp/plain.yaml && echo roundtrip-ok",
+    {
+     "says": [
+      "roundtrip-ok"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test . ./aes ./age ./config ./shamir ./stores/... ./cmd/..."
+   ]
+  ]
+ },
+ "gitleaks": {
+  "repo": "https://github.com/gitleaks/gitleaks",
+  "commit": "5f6ec56cfa6f8c67648d863582c7ae2f206d5c1c",
+  "secrets": {
+   "gh": "ghp"
+  },
+  "files": {
+   "rplive_app.env": "APP_NAME=shop\nGITHUB_TOKEN=@@gh@@\n"
+  },
+  "db_hosts": [],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.25-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -o /tmp/gitleaks ."
+   ],
+   [
+    "probe",
+    "/tmp/gitleaks dir rplive_app.env --no-banner --redact -v --exit-code 0 2>&1",
+    {
+     "says": [
+      "github-pat",
+      "leaks found: 1"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./..."
+   ]
+  ]
+ },
+ "go-admin": {
+  "repo": "https://github.com/go-admin-team/go-admin",
+  "commit": "e39e4669222b0f9b58f9dd66a0c1c179265e49d9",
+  "services": {
+   "db": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_ROOT_PASSWORD": "@@db@@",
+     "MYSQL_DATABASE": "goadmin"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "root",
+     "-p@@db@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "jwt": "hex32"
+  },
+  "edit": {
+   "config/settings.yml": [
+    [
+     "secret: go-admin\n",
+     "secret: @@jwt@@\n"
+    ],
+    [
+     "source: user:password@tcp(127.0.0.1:3306)/dbname?charset=utf8&",
+     "source: root:@@db@@@tcp(@@h_db@@:3306)/goadmin?charset=utf8mb4&"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:3306"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "CGO_ENABLED=0 go build -o go-admin ."
+   ],
+   [
+    "migrate",
+    "./go-admin migrate -c config/settings.yml"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./go-admin server -c config/settings.yml",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"123456\",\"code\":\"0\",\"uuid\":\"0\"}' http://127.0.0.1:8000/api/v1/login",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"token\""
+     ]
+    }
+   ],
+   [
+    "write",
+    "T=$(curl -s -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"123456\",\"code\":\"0\",\"uuid\":\"0\"}' http://127.0.0.1:8000/api/v1/login | jq -r .token) && curl -s -o /tmp/x.out -w '%{http_code}' -H \"Authorization: Bearer $T\" -H 'Content-Type: application/json' -d '{\"postName\":\"RpliveEngineer\",\"postCode\":\"RPL\",\"sort\":1,\"status\":2,\"remark\":\"first\"}' http://127.0.0.1:8000/api/v1/post",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"code\":200"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "T=$(curl -s -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"123456\",\"code\":\"0\",\"uuid\":\"0\"}' http://127.0.0.1:8000/api/v1/login | jq -r .token) && curl -s -o /tmp/x.out -w '%{http_code}' -H \"Authorization: Bearer $T\" 'http://127.0.0.1:8000/api/v1/post?pageSize=50'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "RpliveEngineer"
+     ]
+    }
+   ],
+   [
+    "test",
+    "make test"
+   ]
+  ]
+ },
+ "miniflux": {
+  "repo": "https://github.com/miniflux/v2",
+  "commit": "d6a0075bc202e744d57faefefef616372dccf143",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "miniflux",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "miniflux"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "miniflux",
+     "-d",
+     "miniflux"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "admin": "alnum20",
+   "user": "alnum20"
+  },
+  "files": {
+   "miniflux.conf": "DATABASE_URL=postgres://miniflux:@@db@@@@@h_db@@/miniflux?sslmode=disable\nLISTEN_ADDR=127.0.0.1:8080\nADMIN_USERNAME=admin\nADMIN_PASSWORD=@@admin@@\nRPLIVE_USER_PASSWORD=@@user@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -o miniflux ."
+   ],
+   [
+    "migrate",
+    "./miniflux -c miniflux.conf -migrate"
+   ],
+   [
+    "seed",
+    "./miniflux -c miniflux.conf -create-admin"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./miniflux -c miniflux.conf",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8080/healthcheck'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "OK"
+     ]
+    }
+   ],
+   [
+    "write",
+    "set -a; . ./miniflux.conf; set +a; jq -n --arg p \"$RPLIVE_USER_PASSWORD\" '{username:\"rplive\",password:$p,is_admin:false}' | curl -s -o /tmp/x.out -w '%{http_code}' -u \"$ADMIN_USERNAME:$ADMIN_PASSWORD\" -H 'Content-Type: application/json' -d @- http://127.0.0.1:8080/v1/users",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "\"username\":\"rplive\""
+     ]
+    }
+   ],
+   [
+    "read back",
+    "set -a; . ./miniflux.conf; set +a; curl -s -o /tmp/x.out -w '%{http_code}' -u \"rplive:$RPLIVE_USER_PASSWORD\" http://127.0.0.1:8080/v1/me",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"username\":\"rplive\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "make test"
+   ]
+  ]
+ },
+ "gin-vue-admin": {
+  "repo": "https://github.com/flipped-aurora/gin-vue-admin",
+  "commit": "882042d0de697161a87a277a31346b9ee304ba21",
+  "services": {
+   "db": {
+    "image": "mysql:8.4",
+    "environment": {
+     "MYSQL_ROOT_PASSWORD": "@@db@@",
+     "MYSQL_DATABASE": "gva"
+    },
+    "ready": [
+     "mysqladmin",
+     "ping",
+     "-h",
+     "127.0.0.1",
+     "-u",
+     "root",
+     "-p@@db@@"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "admin": "alnum20",
+   "jwt": "hex32"
+  },
+  "files": {
+   "server/rplive_initdb.json": "{\n  \"dbType\": \"mysql\",\n  \"host\": \"@@h_db@@\",\n  \"port\": \"3306\",\n  \"userName\": \"root\",\n  \"password\": \"@@db@@\",\n  \"dbName\": \"gva\",\n  \"adminPassword\": \"@@admin@@\"\n}\n"
+  },
+  "edit": {
+   "server/config.yaml": [
+    [
+     "signing-key: qmPlus",
+     "signing-key: @@jwt@@"
+    ],
+    [
+     "open-captcha: 0 ",
+     "open-captcha: 20 "
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:3306"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "cd server && go mod download"
+   ],
+   [
+    "build",
+    "cd server && go build -o server ."
+   ],
+   [
+    "serve",
+    "start",
+    "cd server && exec ./server -c config.yaml",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8888), 5)\""
+   ],
+   [
+    "migrate",
+    "cd server && curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d @rplive_initdb.json http://127.0.0.1:8888/init/initdb",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"code\":0"
+     ]
+    }
+   ],
+   [
+    "probe",
+    "cd server && jq '{username:\"admin\",password:.adminPassword}' rplive_initdb.json | curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d @- http://127.0.0.1:8888/base/login",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"token\""
+     ]
+    }
+   ],
+   [
+    "write",
+    "cd server && T=$(jq '{username:\"admin\",password:.adminPassword}' rplive_initdb.json | curl -s -H 'Content-Type: application/json' -d @- http://127.0.0.1:8888/base/login | jq -r .data.token) && curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -H \"x-token: $T\" -d '{\"userName\":\"rplive\",\"passWord\":\"Rplive-9x7\",\"nickName\":\"Rplive\",\"authorityId\":888,\"authorityIds\":[888],\"enable\":1}' http://127.0.0.1:8888/user/admin_register",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"code\":0"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"username\":\"rplive\",\"password\":\"Rplive-9x7\"}' http://127.0.0.1:8888/base/login",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"token\"",
+      "rplive"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cd server && go test ./utils/..."
+   ]
+  ]
+ },
+ "authelia": {
+  "repo": "https://github.com/authelia/authelia",
+  "commit": "517d65a67b69b26641b0e24d5016f4005264f51a",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "authelia",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "authelia"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "authelia",
+     "-d",
+     "authelia"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "jwt": "hex32",
+   "session": "hex32",
+   "storage": "hex32",
+   "user": "alnum20"
+  },
+  "files": {
+   "configuration.yml": "---\nserver:\n  address: 'tcp://127.0.0.1:9091/'\nlog:\n  level: 'info'\nidentity_validation:\n  reset_password:\n    jwt_secret: '@@jwt@@'\nauthentication_backend:\n  file:\n    path: '/workspace/users_database.yml'\naccess_control:\n  default_policy: 'one_factor'\nsession:\n  secret: '@@session@@'\n  cookies:\n    - domain: 'example.com'\n      authelia_url: 'https://auth.example.com'\nstorage:\n  encryption_key: '@@storage@@'\n  postgres:\n    address: 'tcp://@@h_db@@:5432'\n    database: 'authelia'\n    username: 'authelia'\n    password: '@@db@@'\nnotifier:\n  filesystem:\n    filename: '/workspace/notification.txt'\nntp:\n  disable_startup_check: true\n",
+   "rplive_user.env": "USER_PASSWORD=@@user@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -o authelia ./cmd/authelia"
+   ],
+   [
+    "seed",
+    "P=$(sed -n 's/^USER_PASSWORD=//p' rplive_user.env); H=$(./authelia crypto hash generate argon2 --password \"$P\" | sed -n \"s/^Digest: //p\") && printf 'users:\\n  rplive:\\n    disabled: false\\n    displayname: \"Rplive User\"\\n    password: \"%s\"\\n    email: rplive@example.com\\n' \"$H\" > users_database.yml && grep -c argon2id users_database.yml",
+    {
+     "says": [
+      "1"
+     ]
+    }
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./authelia --config configuration.yml",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 9091), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:9091/api/health'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"status\":\"OK\""
+     ]
+    }
+   ],
+   [
+    "write",
+    "P=$(sed -n 's/^USER_PASSWORD=//p' rplive_user.env); jq -n --arg p \"$P\" '{username:\"rplive\",password:$p,keepMeLoggedIn:false}' | curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Host: auth.example.com' -D /tmp/h -d @- http://127.0.0.1:9091/api/firstfactor",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"status\":\"OK\""
+     ]
+    }
+   ],
+   [
+    "read back",
+    "C=$(sed -n 's/^[Ss]et-[Cc]ookie: \\(authelia_session=[^;]*\\).*/\\1/p' /tmp/h | tail -n 1) && curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Host: auth.example.com' -H \"Cookie: $C\" http://127.0.0.1:9091/api/state",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"username\":\"rplive\"",
+      "\"authentication_level\":1"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./internal/configuration/... ./internal/authorization/... ./internal/session/... ./internal/regulation/..."
+   ]
+  ]
+ },
+ "gitea": {
+  "repo": "https://github.com/go-gitea/gitea",
+  "commit": "c74f35064b542c66a00075114f9e70a67fb8e9a9",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "gitea",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "gitea"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "gitea",
+     "-d",
+     "gitea"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "secret": "alnum64",
+   "admin": "alnum20"
+  },
+  "files": {
+   "custom/conf/app.ini": "APP_NAME = Rplive Git\nRUN_MODE = prod\n\n[database]\nDB_TYPE = postgres\nHOST = @@h_db@@:5432\nNAME = gitea\nUSER = gitea\nPASSWD = @@db@@\nSSL_MODE = disable\n\n[repository]\nROOT = /workspace/data/repositories\n\n[server]\nHTTP_ADDR = 127.0.0.1\nHTTP_PORT = 3000\nROOT_URL = http://127.0.0.1:3000/\nDISABLE_SSH = true\nOFFLINE_MODE = true\n\n[security]\nINSTALL_LOCK = true\nSECRET_KEY = @@secret@@\n\n[service]\nDISABLE_REGISTRATION = true\n",
+   "rplive_admin.env": "ADMIN_PASSWORD=@@admin@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "make backend"
+   ],
+   [
+    "migrate",
+    "./gitea migrate"
+   ],
+   [
+    "seed",
+    "P=$(sed -n 's/^ADMIN_PASSWORD=//p' rplive_admin.env); ./gitea admin user create --username rplive --password \"$P\" --email rplive@example.com --admin --must-change-password=false",
+    {
+     "says": [
+      "successfully created"
+     ]
+    }
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./gitea web",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:3000/api/healthz'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "pass"
+     ]
+    }
+   ],
+   [
+    "write",
+    "P=$(sed -n 's/^ADMIN_PASSWORD=//p' rplive_admin.env); curl -s -o /tmp/x.out -w '%{http_code}' -u \"rplive:$P\" -H 'Content-Type: application/json' -d '{\"name\":\"demo\",\"auto_init\":true}' http://127.0.0.1:3000/api/v1/user/repos",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "\"full_name\":\"rplive/demo\""
+     ]
+    }
+   ],
+   [
+    "read back",
+    "P=$(sed -n 's/^ADMIN_PASSWORD=//p' rplive_admin.env); curl -s -o /tmp/x.out -w '%{http_code}' -u \"rplive:$P\" http://127.0.0.1:3000/api/v1/repos/rplive/demo/contents/README.md",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"name\":\"README.md\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./modules/util/... ./modules/setting/... ./modules/markup/..."
+   ]
+  ]
+ },
+ "vaultwarden": {
+  "repo": "https://github.com/dani-garcia/vaultwarden",
+  "commit": "d181d2a2c5dcf0cb705194266463c32cd6fd56ee",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "vaultwarden",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "vaultwarden"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "vaultwarden",
+     "-d",
+     "vaultwarden"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "admin": "alnum64"
+  },
+  "copy": {
+   ".env": ".env.template"
+  },
+  "edit": {
+   ".env": [
+    [
+     "# DATABASE_URL=postgresql://user:password@host[:port]/database_name",
+     "DATABASE_URL=postgresql://vaultwarden:@@db@@@@@h_db@@:5432/vaultwarden"
+    ],
+    [
+     "# WEB_VAULT_ENABLED=true",
+     "WEB_VAULT_ENABLED=false"
+    ],
+    [
+     "# ADMIN_TOKEN=Vy2VyYTTsKPv8W5aEOWUbB/Bt3DEKePbHmI4m9VcemUMS2rEviDowNAFqYi1xjmp",
+     "ADMIN_TOKEN=@@admin@@"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=rust:1.100.0-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.100.0-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.100.0",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "build",
+    "cargo build --locked --features postgresql"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./target/debug/vaultwarden",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8000/alive'",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "T=$(curl -s -H 'Content-Type: application/json' -H 'Accept: application/json' -d '{\"email\":\"rplive@example.com\",\"name\":\"Rplive\"}' http://127.0.0.1:8000/identity/accounts/register/send-verification-email | jq -r .) && jq -n --arg t \"$T\" '{email:\"rplive@example.com\",emailVerificationToken:$t,kdf:0,kdfIterations:600000,key:\"2.a2V5|a2V5|a2V5\",masterPasswordHash:\"cnBsaXZlLWhhc2g=\",keys:{encryptedPrivateKey:\"2.a2V5|a2V5|a2V5\",publicKey:\"cHVibGljLWtleQ==\"}}' | curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d @- http://127.0.0.1:8000/identity/accounts/register/finish",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "T=$(curl -s -d grant_type=password -d username=rplive@example.com -d password=cnBsaXZlLWhhc2g= -d 'scope=api offline_access' -d client_id=web -d deviceType=9 -d deviceIdentifier=8f6b1c0e-1d2a-4b3c-9d4e-5f6a7b8c9d0e -d deviceName=rplive http://127.0.0.1:8000/identity/connect/token | jq -r .access_token) && curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -H \"Authorization: Bearer $T\" -d '{\"name\":\"2.cnBsaXZl|Zm9sZGVy|bWFj\"}' http://127.0.0.1:8000/api/folders > /dev/null && curl -s -o /tmp/x.out -w '%{http_code}' -H \"Authorization: Bearer $T\" http://127.0.0.1:8000/api/folders",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "2.cnBsaXZl|Zm9sZGVy|bWFj"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cargo test --locked --features postgresql"
+   ]
+  ]
+ },
+ "simplebank": {
+  "repo": "https://github.com/techschool/simplebank",
+  "commit": "97f000fe58ad01a0774179ffa8884ac7784cf263",
+  "services": {
+   "db": {
+    "image": "postgres:14-alpine",
+    "environment": {
+     "POSTGRES_USER": "root",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "simple_bank"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "root",
+     "-d",
+     "simple_bank"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "ready": [
+     "redis-cli",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "token": "alnum32",
+   "mail": "alnum16"
+  },
+  "edit": {
+   "app.env": [
+    [
+     "DB_SOURCE=postgresql://root:secret@localhost:5432/",
+     "DB_SOURCE=postgresql://root:@@db@@@@@h_db@@:5432/"
+    ],
+    [
+     "TOKEN_SYMMETRIC_KEY=12345678901234567890123456789012",
+     "TOKEN_SYMMETRIC_KEY=@@token@@"
+    ],
+    [
+     "REDIS_ADDRESS=0.0.0.0:6379",
+     "REDIS_ADDRESS=@@h_redis@@:6379"
+    ],
+    [
+     "EMAIL_SENDER_PASSWORD=jekfcygyenvzekke",
+     "EMAIL_SENDER_PASSWORD=@@mail@@"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.24-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -o /tmp/simplebank ."
+   ],
+   [
+    "serve",
+    "start",
+    "exec /tmp/simplebank",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"username\":\"rplive\",\"full_name\":\"Rplive User\",\"email\":\"rplive@example.com\",\"password\":\"Rplive-9x7\"}' http://127.0.0.1:8080/v1/create_user",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"username\":\"rplive\""
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"username\":\"rplive\",\"password\":\"Rplive-9x7\"}' http://127.0.0.1:8080/v1/login_user",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"access_token\""
+     ]
+    }
+   ],
+   [
+    "test",
+    "make test"
+   ]
+  ]
+ },
+ "go-clean-template": {
+  "repo": "https://github.com/evrone/go-clean-template",
+  "commit": "6ec2e3ed3d22a209b88561a203dc8567c84b3962",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "user",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "db"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "user",
+     "-d",
+     "db"
+    ]
+   },
+   "rmq": {
+    "image": "rabbitmq:4-alpine",
+    "environment": {
+     "RABBITMQ_DEFAULT_USER": "guest",
+     "RABBITMQ_DEFAULT_PASS": "@@rmq@@"
+    },
+    "ready": [
+     "rabbitmq-diagnostics",
+     "-q",
+     "check_port_connectivity"
+    ]
+   },
+   "nats": {
+    "image": "nats:2-alpine",
+    "command": [
+     "nats-server",
+     "--user",
+     "guest",
+     "--pass",
+     "@@nats@@",
+     "--http_port",
+     "8222"
+    ],
+    "ready": [
+     "wget",
+     "-q",
+     "-O",
+     "-",
+     "http://127.0.0.1:8222/healthz"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "rmq": "alnum24",
+   "nats": "alnum24",
+   "jwt": "hex32"
+  },
+  "files": {
+   ".env": "# App\nAPP_NAME=go-clean-template\nAPP_VERSION=1.0.0\n# HTTP settings\nHTTP_PORT=8080\nHTTP_USE_PREFORK_MODE=false\n# Logger\nLOG_LEVEL=debug\n# PG\nPG_POOL_MAX=2\nPG_URL=postgres://user:@@db@@@@@h_db@@:5432/db\n# gRPC\nGRPC_PORT=8081\n# RMQ\nRMQ_RPC_SERVER=rpc_server\nRMQ_RPC_CLIENT=rpc_client\nRMQ_URL=amqp://guest:@@rmq@@@@@h_rmq@@:5672/\n# NATS\nNATS_RPC_SERVER=rpc_server\nNATS_URL=nats://guest:@@nats@@@@@h_nats@@:4222/\n# Metrics\nMETRICS_ENABLED=true\n# Swagger\nSWAGGER_ENABLED=true\n# Tracing\nTRACING_ENABLED=false\nTRACING_OTLP_ENDPOINT=localhost:4317\nTRACING_OTLP_INSECURE=true\nTRACING_SAMPLE_RATE=1.0\n# JWT\nJWT_SECRET=@@jwt@@\nJWT_TOKEN_EXPIRY=24h\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_rmq@@:5672",
+   "@@h_nats@@:4222"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -tags migrate -o app ./cmd/app"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./.env; set +a; exec ./app",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8080/healthz'",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"username\":\"rplive\",\"email\":\"rplive@example.com\",\"password\":\"Rplive-9x7\"}' http://127.0.0.1:8080/v1/auth/register && T=$(curl -s -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password\":\"Rplive-9x7\"}' http://127.0.0.1:8080/v1/auth/login | jq -r .token) && curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -H \"Authorization: Bearer $T\" -d '{\"title\":\"Rplive task\",\"description\":\"first\"}' http://127.0.0.1:8080/v1/tasks/",
+    {
+     "says": [
+      "201"
+     ],
+     "body": [
+      "Rplive task"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "T=$(curl -s -H 'Content-Type: application/json' -d '{\"email\":\"rplive@example.com\",\"password\":\"Rplive-9x7\"}' http://127.0.0.1:8080/v1/auth/login | jq -r .token) && curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -H \"Authorization: Bearer $T\" http://127.0.0.1:8080/v1/tasks/",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Rplive task"
+     ]
+    }
+   ],
+   [
+    "test",
+    "make test"
+   ]
+  ]
+ },
+ "pgweb": {
+  "repo": "https://github.com/sosedoff/pgweb",
+  "commit": "e4858a16d8e032730055289596ea9059a91bca64",
+  "services": {
+   "db": {
+    "image": "postgres:15-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "booktown"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "booktown"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "ui": "alnum20"
+  },
+  "files": {
+   ".env": "PGWEB_DATABASE_URL=postgres://postgres:@@db@@@@@h_db@@:5432/booktown?sslmode=disable\nPGWEB_AUTH_USER=admin\nPGWEB_AUTH_PASS=@@ui@@\nPGHOST=@@h_db@@\nPGUSER=postgres\nPGPASSWORD=@@db@@\nPGDATABASE=booktown\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.25-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local",
+   "RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -o pgweb ."
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./.env; set +a; exec ./pgweb --skip-open",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8081), 5)\""
+   ],
+   [
+    "probe",
+    "set -a; . ./.env; set +a; curl -s -o /tmp/x.out -w '%{http_code}' -u \"$PGWEB_AUTH_USER:$PGWEB_AUTH_PASS\" http://127.0.0.1:8081/api/connection",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "booktown"
+     ]
+    }
+   ],
+   [
+    "write",
+    "set -a; . ./.env; set +a; curl -s -o /tmp/x.out -w '%{http_code}' -u \"$PGWEB_AUTH_USER:$PGWEB_AUTH_PASS\" --data-urlencode \"query=CREATE TABLE rplive (name text); INSERT INTO rplive VALUES ('Ada')\" http://127.0.0.1:8081/api/query",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "set -a; . ./.env; set +a; curl -s -o /tmp/x.out -w '%{http_code}' -u \"$PGWEB_AUTH_USER:$PGWEB_AUTH_PASS\" --data-urlencode 'query=SELECT name FROM rplive' http://127.0.0.1:8081/api/query",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Ada"
+     ]
+    }
+   ],
+   [
+    "test",
+    "set -a; . ./.env; set +a; make test"
+   ]
+  ]
+ },
+ "goravel": {
+  "repo": "https://github.com/goravel/goravel",
+  "commit": "89efbab22ef544827d729c9c2d18b12ad1884931",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "goravel",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "goravel"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "goravel",
+     "-d",
+     "goravel"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "key": "alnum32",
+   "jwt": "alnum32"
+  },
+  "copy": {
+   ".env": ".env.example"
+  },
+  "edit": {
+   ".env": [
+    [
+     "APP_KEY=",
+     "APP_KEY=@@key@@"
+    ],
+    [
+     "JWT_SECRET=",
+     "JWT_SECRET=@@jwt@@"
+    ],
+    [
+     "DB_HOST=",
+     "DB_HOST=@@h_db@@"
+    ],
+    [
+     "DB_PORT=",
+     "DB_PORT=5432"
+    ],
+    [
+     "DB_DATABASE=",
+     "DB_DATABASE=goravel"
+    ],
+    [
+     "DB_USERNAME=",
+     "DB_USERNAME=goravel"
+    ],
+    [
+     "DB_PASSWORD=",
+     "DB_PASSWORD=@@db@@"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.25-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -o main ."
+   ],
+   [
+    "migrate",
+    "./main artisan migrate"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./main",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 3000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:3000/users'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"Hello\":\"Goravel\""
+     ]
+    }
+   ],
+   [
+    "read back",
+    "./main artisan migrate:status",
+    {
+     "says": [
+      "20210101000001_create_jobs_table",
+      "Ran"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./..."
+   ]
+  ]
+ },
+ "myapp": {
+  "repo": "https://github.com/learning-cloud-native-go/myapp",
+  "commit": "e47bceb2a53e121acebb656fd050ba1790c3fe9c",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "book-service-user",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "book-service-db"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "book-service-user",
+     "-d",
+     "book-service-db"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "edit": {
+   ".env": [
+    [
+     "DB_HOST=db",
+     "DB_HOST=@@h_db@@"
+    ],
+    [
+     "DB_PASS=book-service-pass",
+     "DB_PASS=@@db@@"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "install",
+    "go mod download"
+   ],
+   [
+    "build",
+    "go build -o /tmp/app ./cmd/app && go build -o /tmp/migration ./cmd/migration"
+   ],
+   [
+    "migrate",
+    "set -a; . ./.env; set +a; /tmp/migration -dir=cmd/migration/migrations up"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./.env; set +a; exec /tmp/app",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8080), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8080/livez'",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"title\":\"Rplive Book\",\"published_date\":\"2024-01-02\",\"description\":\"first\",\"image_url\":\"https://example.com/a.png\",\"status\":\"verified\"}' http://127.0.0.1:8080/v1/books",
+    {
+     "says": [
+      "201"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8080/v1/books'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Rplive Book"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./..."
+   ]
+  ]
+ },
+ "terraform-provider-aws": {
+  "repo": "https://github.com/hashicorp/terraform-provider-aws",
+  "commit": "406c6bcb52b940c9af488c926fe2a7ad2a65bb14",
+  "secrets": {},
+  "db_hosts": [],
+  "registries": [
+   "storage.googleapis.com"
+  ],
+  "tools": [
+   "COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go",
+   "ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local"
+  ],
+  "steps": [
+   [
+    "build",
+    "go build ./internal/flex/... ./internal/verify/... ./internal/types/... ./names/..."
+   ],
+   [
+    "probe",
+    "go test -count=1 -v -run 'TestExpandResourceId$' ./internal/flex",
+    {
+     "says": [
+      "--- PASS: TestExpandResourceId"
+     ]
+    }
+   ],
+   [
+    "test",
+    "go test ./internal/flex/... ./internal/verify/... ./internal/types/... ./names/..."
+   ]
+  ]
+ },
+ "helix": {
+  "repo": "https://github.com/helix-editor/helix",
+  "commit": "ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4",
+  "secrets": {},
+  "files": {
+   "rplive_pty.py": "import fcntl, os, pty, select, struct, sys, termios, time\n\npid, fd = pty.fork()\nif pid == 0:\n    os.environ[\"TERM\"] = \"xterm-256color\"\n    os.execv(\"./target/debug/hx\", [\"hx\", sys.argv[1]])\nfcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack(\"HHHH\", 40, 120, 0, 0))\n\n\ndef pump(seconds):\n    end = time.time() + seconds\n    while time.time() < end:\n        if select.select([fd], [], [], 0.2)[0]:\n            try:\n                chunk = os.read(fd, 65536)\n            except OSError:\n                return\n            if not chunk:\n                return\n            if b\"\\x1b[c\" in chunk:\n                os.write(fd, b\"\\x1b[?62;22c\")\n            if b\"\\x1b[6n\" in chunk:\n                os.write(fd, b\"\\x1b[1;1R\")\n\n\npump(8)\nfor keys in (b\"i\", b\"hello from rplive \", b\"\\x1b\", b\":wq\\r\"):\n    os.write(fd, keys)\n    pump(2)\nprint(open(sys.argv[1]).read())\n"
+  },
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=rust:1.90.0-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.90.0-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.90.0"
+  ],
+  "steps": [
+   [
+    "build",
+    "HELIX_DISABLE_AUTO_GRAMMAR_BUILD=1 cargo build --locked"
+   ],
+   [
+    "probe",
+    "echo note > /tmp/rplive_note.txt && timeout 90 python3 rplive_pty.py /tmp/rplive_note.txt",
+    {
+     "says": [
+      "hello from rplive note"
+     ]
+    }
+   ],
+   [
+    "test",
+    "HELIX_DISABLE_AUTO_GRAMMAR_BUILD=1 cargo test --locked -p helix-stdx -p helix-parsec -p helix-lsp-types -p helix-loader"
+   ]
+  ]
+ },
+ "bors": {
+  "repo": "https://github.com/rust-lang/bors",
+  "commit": "737f3edf692bd5b6db1d8c68c49183505bf5c270",
+  "services": {
+   "db": {
+    "image": "postgres:16.9",
+    "environment": {
+     "POSTGRES_USER": "bors",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "bors"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "bors",
+     "-d",
+     "bors"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24"
+  },
+  "copy": {
+   ".env": ".env.example"
+  },
+  "edit": {
+   ".env": [
+    [
+     "postgres://bors:bors@localhost:5432/bors",
+     "postgres://bors:@@db@@@@@h_db@@:5432/bors"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=rust:1.98.1-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.98.1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.98.1",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "cargo install sqlx-cli@0.8.6 --locked --no-default-features --features native-tls,postgres"
+   ],
+   [
+    "migrate",
+    "sqlx migrate run"
+   ],
+   [
+    "build",
+    "cargo build --workspace --all-targets --locked"
+   ],
+   [
+    "probe",
+    "./target/debug/bors --help",
+    {
+     "says": [
+      "--webhook-secret",
+      "--db"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "sqlx migrate info",
+    {
+     "says": [
+      "installed"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cargo test --workspace --locked"
+   ]
+  ]
+ },
+ "triagebot": {
+  "repo": "https://github.com/rust-lang/triagebot",
+  "commit": "f3846246caf86783eea4145a4e72e63594451c45",
+  "services": {
+   "db": {
+    "image": "postgres:14",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "triagebot"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "triagebot"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "gh": "ghp",
+   "hook": "hex32"
+  },
+  "copy": {
+   ".env": ".env.sample"
+  },
+  "edit": {
+   ".env": [
+    [
+     "GITHUB_TOKEN=MUST_BE_CONFIGURED",
+     "GITHUB_TOKEN=@@gh@@"
+    ],
+    [
+     "\nDATABASE_URL=MUST_BE_CONFIGURED",
+     "\nDATABASE_URL=postgres://postgres:@@db@@@@@h_db@@:5432/triagebot"
+    ],
+    [
+     "# SKIP_WORKQUEUE=0",
+     "SKIP_WORKQUEUE=1"
+    ],
+    [
+     "GITHUB_WEBHOOK_SECRET=MUST_BE_CONFIGURED",
+     "GITHUB_WEBHOOK_SECRET=@@hook@@"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=rust:1.100.1-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.100.1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.100.1",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "build",
+    "cargo build --locked --workspace --all-targets"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./target/debug/triagebot",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8000/'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "Triagebot is awaiting triage."
+     ]
+    }
+   ],
+   [
+    "write",
+    "python3 -c 'import hmac,hashlib,urllib.request; env=dict(l.strip().split(\"=\",1) for l in open(\".env\") if \"=\" in l and not l.startswith(\"#\")); b=b\"{\\\"repository\\\":{\\\"full_name\\\":\\\"rplive/demo\\\"}}\"; s=\"sha256=\"+hmac.new(env[\"GITHUB_WEBHOOK_SECRET\"].encode(),b,hashlib.sha256).hexdigest(); r=urllib.request.urlopen(urllib.request.Request(\"http://127.0.0.1:8000/github-hook\",data=b,headers={\"X-GitHub-Event\":\"ping\",\"X-Hub-Signature-256\":s}),timeout=20); print(\"signed hook\", r.status)'",
+    {
+     "says": [
+      "signed hook 200"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8000/bors-commit-list'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "[]"
+     ]
+    }
+   ],
+   [
+    "test",
+    "TEST_DB_URL=$(sed -n 's/^DATABASE_URL=//p' .env) cargo test --locked --workspace --all-targets"
+   ]
+  ]
+ },
+ "zero-to-production": {
+  "repo": "https://github.com/LukeMathWalker/zero-to-production",
+  "commit": "970987c5f793af6fc8e557731c9bbb23b620451e",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "newsletter"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "newsletter"
+    ]
+   },
+   "redis": {
+    "image": "redis:8-bookworm",
+    "command": [
+     "redis-server",
+     "--requirepass",
+     "@@redis@@"
+    ],
+    "ready": [
+     "redis-cli",
+     "-a",
+     "@@redis@@",
+     "--no-auth-warning",
+     "ping"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "redis": "alnum24",
+   "hmac": "hex64",
+   "mail": "hex32"
+  },
+  "edit": {
+   "configuration/base.yaml": [
+    [
+     "super-long-and-secret-random-key-needed-to-verify-message-integrity",
+     "@@hmac@@"
+    ],
+    [
+     "host: \"127.0.0.1\"",
+     "host: \"@@h_db@@\""
+    ],
+    [
+     "password: \"password\"",
+     "password: \"@@db@@\""
+    ],
+    [
+     "my-secret-token",
+     "@@mail@@"
+    ],
+    [
+     "redis://127.0.0.1:6379",
+     "redis://:@@redis@@@@@h_redis@@:6379"
+    ]
+   ],
+   ".env": [
+    [
+     "postgres://postgres:password@localhost:5432/newsletter",
+     "postgres://postgres:@@db@@@@@h_db@@:5432/newsletter"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432",
+   "@@h_redis@@:6379"
+  ],
+  "tools": [
+   "COPY --from=rust:1.100.1-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.100.1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.100.1",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "install",
+    "cargo install sqlx-cli@0.8.6 --locked --no-default-features --features rustls,postgres"
+   ],
+   [
+    "migrate",
+    "sqlx migrate run"
+   ],
+   [
+    "build",
+    "SQLX_OFFLINE=true cargo build --locked"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./target/debug/zero2prod",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8000/health_check'",
+    {
+     "says": [
+      "200"
+     ]
+    }
+   ],
+   [
+    "write",
+    "curl -s -o /tmp/x.out -D /tmp/h -w '%{http_code}' -d 'username=admin&password=everythinghastostartsomewhere' http://127.0.0.1:8000/login && grep -i '^location:' /tmp/h && C=$(sed -n 's/^set-cookie: \\(id=[^;]*\\).*/\\1/p' /tmp/h) && curl -s -o /tmp/x.out -D /tmp/h2 -w '%{http_code}' -H \"Cookie: $C\" -d 'current_password=everythinghastostartsomewhere&new_password=Rplive-new-password-2026&new_password_check=Rplive-new-password-2026' http://127.0.0.1:8000/admin/password && grep -i 'password' /tmp/h2",
+    {
+     "says": [
+      "location: /admin/dashboard",
+      "303"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -D /tmp/h -w '%{http_code}' -d 'username=admin&password=Rplive-new-password-2026' http://127.0.0.1:8000/login && grep -i '^location:' /tmp/h",
+    {
+     "says": [
+      "location: /admin/dashboard"
+     ]
+    }
+   ],
+   [
+    "test",
+    "SQLX_OFFLINE=true cargo test --locked"
+   ]
+  ]
+ },
+ "crates-io": {
+  "repo": "https://github.com/rust-lang/crates.io",
+  "commit": "c2dd07e9bea5e399741bf7e32ae946864a5b18b2",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "postgres",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "cargo_registry",
+     "POSTGRES_INITDB_ARGS": "--locale=C"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "postgres",
+     "-d",
+     "cargo_registry"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "session": "alnum64",
+   "ghid": "alnum20",
+   "ghsecret": "hex40",
+   "token": "hex64"
+  },
+  "copy": {
+   ".env": ".env.sample"
+  },
+  "edit": {
+   ".env": [
+    [
+     "export DATABASE_URL=\n",
+     "export DATABASE_URL=postgres://postgres:@@db@@@@@h_db@@:5432/cargo_registry\n"
+    ],
+    [
+     "badkeyabcdefghijklmnopqrstuvwxyzabcdef",
+     "@@session@@"
+    ],
+    [
+     "export GH_CLIENT_ID=",
+     "export GH_CLIENT_ID=@@ghid@@"
+    ],
+    [
+     "export GH_CLIENT_SECRET=",
+     "export GH_CLIENT_SECRET=@@ghsecret@@"
+    ],
+    [
+     "0af877502cf11413eaa64af985fe1f8ed250ac9168a3b2db7da52cd5cc6116a9",
+     "@@token@@"
+    ],
+    [
+     "file://$PWD/tmp/index-bare",
+     "file:///workspace/tmp/index-bare"
+    ]
+   ]
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=rust:1.100.1-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.100.1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.100.1",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev libssl-dev pkg-config cmake && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "build",
+    "cargo build --locked --bin crates-io"
+   ],
+   [
+    "seed",
+    "git config --global user.name Rplive && git config --global user.email rplive@example.com && ./script/init-local-index.sh",
+    {
+     "says": [
+      "Your local git index is ready"
+     ]
+    }
+   ],
+   [
+    "migrate",
+    "./target/debug/crates-io migrate"
+   ],
+   [
+    "serve",
+    "start",
+    "exec ./target/debug/crates-io server",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8888), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8888/api/v1/summary'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"num_crates\":0"
+     ]
+    }
+   ],
+   [
+    "read back",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8888/api/v1/categories'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "\"categories\"",
+      "command-line"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cargo test --locked -p crates_io_env_vars -p crates_io_markdown -p crates_io_tarball"
+   ]
+  ]
+ },
+ "starship": {
+  "repo": "https://github.com/starship/starship",
+  "commit": "06cf50f2d35f1d3fa14c8da0e68a275f6d850fb5",
+  "secrets": {},
+  "files": {
+   "rplive_starship.toml": "format = \"${custom.hello}\"\n\n[custom.hello]\ncommand = \"echo rplive-works\"\nwhen = true\nformat = \"[$output]($style)\"\n"
+  },
+  "db_hosts": [],
+  "tools": [
+   "COPY --from=rust:1.100.1-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.100.1-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.100.1",
+   "RUN apt-get update && apt-get install -y --no-install-recommends cmake pkg-config && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "build",
+    "cargo build --locked"
+   ],
+   [
+    "probe",
+    "STARSHIP_CONFIG=/workspace/rplive_starship.toml ./target/debug/starship module custom.hello",
+    {
+     "says": [
+      "rplive-works"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cargo test --locked"
+   ]
+  ]
+ },
+ "atuin": {
+  "repo": "https://github.com/atuinsh/atuin",
+  "commit": "d57805f70157da858c3d7fb6644315cc7720f1dc",
+  "services": {
+   "db": {
+    "image": "postgres:18-alpine",
+    "environment": {
+     "POSTGRES_USER": "atuin",
+     "POSTGRES_PASSWORD": "@@db@@",
+     "POSTGRES_DB": "atuin"
+    },
+    "ready": [
+     "pg_isready",
+     "-q",
+     "-h",
+     "127.0.0.1",
+     "-U",
+     "atuin",
+     "-d",
+     "atuin"
+    ]
+   }
+  },
+  "secrets": {
+   "db": "alnum24",
+   "user": "alnum24"
+  },
+  "files": {
+   "atuin.env": "ATUIN_HOST=127.0.0.1\nATUIN_PORT=8888\nATUIN_OPEN_REGISTRATION=true\nATUIN_DB_URI=postgres://atuin:@@db@@@@@h_db@@:5432/atuin\nRPLIVE_PASSWORD=@@user@@\n"
+  },
+  "db_hosts": [
+   "@@h_db@@:5432"
+  ],
+  "tools": [
+   "COPY --from=rust:1.98.0-bookworm /usr/local/rustup /usr/local/rustup",
+   "COPY --from=rust:1.98.0-bookworm /usr/local/cargo/bin /usr/local/cargo/bin",
+   "ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.98.0",
+   "RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config protobuf-compiler && rm -rf /var/lib/apt/lists/*"
+  ],
+  "steps": [
+   [
+    "build",
+    "cargo build --locked -p atuin -p atuin-server"
+   ],
+   [
+    "serve",
+    "start",
+    "set -a; . ./atuin.env; set +a; exec ./target/debug/atuin-server start",
+    "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8888), 5)\""
+   ],
+   [
+    "probe",
+    "curl -s -o /tmp/x.out -w '%{http_code}' 'http://127.0.0.1:8888/healthz'",
+    {
+     "says": [
+      "200"
+     ],
+     "body": [
+      "healthy"
+     ]
+    }
+   ],
+   [
+    "write",
+    "set -a; . ./atuin.env; set +a; export ATUIN_SESSION=$(./target/debug/atuin uuid); printf %s \"$RPLIVE_PASSWORD\" | ATUIN_SYNC_ADDRESS=http://127.0.0.1:8888 ATUIN_UPDATE_CHECK=false ./target/debug/atuin register -u rplive -e rplive@example.com --password - && printf 'echo rplive-history\\n' > /tmp/bash_history && HISTFILE=/tmp/bash_history ATUIN_SYNC_ADDRESS=http://127.0.0.1:8888 ATUIN_UPDATE_CHECK=false ./target/debug/atuin import bash && ATUIN_SYNC_ADDRESS=http://127.0.0.1:8888 ATUIN_UPDATE_CHECK=false ./target/debug/atuin sync",
+    {}
+   ],
+   [
+    "read back",
+    "set -a; . ./atuin.env; set +a; export ATUIN_SESSION=$(./target/debug/atuin uuid); K=$(ATUIN_SYNC_ADDRESS=http://127.0.0.1:8888 ATUIN_UPDATE_CHECK=false ./target/debug/atuin key) && export HOME=/tmp/second && mkdir -p $HOME && printf %s \"$RPLIVE_PASSWORD\" | ATUIN_SYNC_ADDRESS=http://127.0.0.1:8888 ATUIN_UPDATE_CHECK=false ./target/debug/atuin login -u rplive --password - --key \"$K\" && ATUIN_SYNC_ADDRESS=http://127.0.0.1:8888 ATUIN_UPDATE_CHECK=false ./target/debug/atuin sync -f && ATUIN_SYNC_ADDRESS=http://127.0.0.1:8888 ATUIN_UPDATE_CHECK=false ./target/debug/atuin history list --cmd-only",
+    {
+     "says": [
+      "echo rplive-history"
+     ]
+    }
+   ],
+   [
+    "test",
+    "cargo test --locked -p atuin-common -p atuin-client -p atuin-history"
+   ]
+  ]
  }
 }

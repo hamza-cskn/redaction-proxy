@@ -109,35 +109,67 @@
 # mongodb-with-fastapi
 
 # Added on 24 December.
-fastify
-jsdom
-node-oidc-provider
-probot
-es-toolkit
-better-sqlite3
-node-jsonwebtoken
-koa
-ipaddr-js
-express
-faker
-nestjs-boilerplate
-nestjs-realworld-example-app
-node-postgres
-bullmq
-socket-io-redis-adapter
-mariadb-connector-nodejs
-typeorm
-starter
-outline
-etherpad-lite
-nestjs-prisma-starter
-bulletproof-react
-realworld
-quickstart
-clerk-nextjs-app-quickstart
-tailwind-nextjs-starter-blog
-taxonomy
-nodejs-org
-n8n
-excalidraw
-librechat
+# fastify
+# jsdom
+# node-oidc-provider
+# probot
+# es-toolkit
+# better-sqlite3
+# node-jsonwebtoken
+# koa
+# ipaddr-js
+# express
+# faker
+# nestjs-boilerplate
+# nestjs-realworld-example-app
+# node-postgres
+# bullmq
+# socket-io-redis-adapter
+# mariadb-connector-nodejs
+# typeorm
+# starter
+# outline
+# etherpad-lite
+# nestjs-prisma-starter
+# bulletproof-react
+# realworld
+# quickstart
+# clerk-nextjs-app-quickstart
+# tailwind-nextjs-starter-blog
+# taxonomy
+# nodejs-org
+# n8n
+# excalidraw
+# librechat
+
+# Added on 24 December.
+libpqxx
+valkey
+memcached
+drogon
+ccache
+crush
+task
+lazygit
+yq
+sops
+gitleaks
+go-admin
+miniflux
+gin-vue-admin
+authelia
+gitea
+vaultwarden
+simplebank
+go-clean-template
+pgweb
+goravel
+myapp
+terraform-provider-aws
+helix
+bors
+triagebot
+zero-to-production
+crates-io
+starship
+atuin
