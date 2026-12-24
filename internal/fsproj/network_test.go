@@ -2,6 +2,7 @@ package fsproj
 
 import (
 	"net/netip"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -35,7 +36,8 @@ func TestNetworkListsRoundTrip(t *testing.T) {
 	for f, real := range lists {
 		got := r.readProj(f)
 		for _, v := range []string{"10.0.0.0", "100.64.0.0", "169.254.0.0", "172.16.0.0", "192.168.0.0", "2001::/", "2001:3::", "fc00::", "fe80::", "64:ff9b::"} {
-			if strings.Contains(got, v) {
+			// Not in the middle of another one: a stand-in can be 5172:fc00::/23.
+			if regexp.MustCompile(`(?:^|[^0-9a-f:.])` + regexp.QuoteMeta(v)).MatchString(got) {
 				t.Errorf("%s shows %s:\n%s", f, v, got)
 			}
 		}
