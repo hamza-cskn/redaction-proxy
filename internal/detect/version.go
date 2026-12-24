@@ -3,6 +3,7 @@ package detect
 import (
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -50,8 +51,11 @@ var (
 	// pnpm says about its peers in brackets.
 	versionPairRE = re(`^[ \t]*["']?(` + aPackage + `)["']?[ \t]*([:=])[ \t]*["']?((?:[a-z]+:)?(?:` + aPackage + `@)?` + aRange + `)(?:\([^ \t]*\))?["']?[ \t]*,?[ \t]*(?:#.*)?$`)
 	// versionKeyRE ends at a value under a name that says version
-	// (version = ", "version": ", <AssemblyVersion>), maybe inside a range.
-	versionKeyRE = re(`(?i)(?:version|specifier)["']?[ \t]*[:=>][ \t]*["']?(?:` + aCompare + aVersion + `[ \t]*,[ \t]*)*` + aCompare + `?$`)
+	// (version = ", "version": ", <AssemblyVersion>), maybe inside a range,
+	// which NuGet writes in brackets (Version="[4.0.23.4,5.0)").
+	versionKeyRE = re(`(?i)(?:version|specifier)["']?[ \t]*[:=>][ \t]*["']?(?:` + aCompare + aVersion + `[ \t]*,[ \t]*)*(?:` + aCompare + `|[\[(][ \t]*(?:` + aVersion + `?[ \t]*,[ \t]*)?)?$`)
+	// versionsKeyRE is the name of a list of versions, as a registry gives it.
+	versionsKeyRE = re(`(?i)versions$`)
 	// upperEndRE ends at the upper end of a range, whose "<" alone says
 	// nothing: "email-validator>=2.1,<", and lowerEndRE goes on after one
 	// that comes first: <3.0.0.0,>=2.1.
@@ -395,4 +399,24 @@ func (p *jsonPlace) step(gap, key string) {
 func (p *jsonPlace) version(key, v string) bool {
 	return rangeRE.MatchString(v) && (versionKeyRE.MatchString(key+":") ||
 		len(p.keys) > 0 && dependencyKeyRE.MatchString(p.keys[len(p.keys)-1]) && jsonVersion(key, v))
+}
+
+// listed reports whether v, an element of the list that p is in, is a version, as
+// the list's name says: {"versions": ["4.0.0", "4.0.23.4"]}.
+func (p *jsonPlace) listed(v string) bool {
+	return len(p.keys) > 0 && versionsKeyRE.MatchString(p.keys[len(p.keys)-1]) && rangeRE.MatchString(v) && !holdsAddress(v)
+}
+
+// locked reports whether v, the value of key, is what NuGet's lock file says of a
+// package, in the block of a framework under "dependencies": "requested": "[4.0.23.4, )",
+// "resolved": "4.0.23.4".
+func (p *jsonPlace) locked(key, v string) bool {
+	return len(p.keys) == 4 && p.keys[1] == "dependencies" && (key == "requested" || key == "resolved") &&
+		rangeRE.MatchString(strings.Trim(v, "[(, )]")) && !holdsAddress(v)
+}
+
+// holdsAddress reports whether one of v's numbers of four parts is a private network's
+// address, or written as addresses are.
+func holdsAddress(v string) bool {
+	return slices.ContainsFunc(fourPartRE.FindAllString(v, -1), func(n string) bool { return addressShaped(n) || privateAddress(n) })
 }

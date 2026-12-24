@@ -192,6 +192,45 @@ func TestVersionsLeftHidden(t *testing.T) {
 	}
 }
 
+// .NET's versions have four numbers. A list says by its name what is in it, a lock
+// file by its blocks, and a project file has a range in brackets.
+func TestVersionsOfFourPartsInNuGet(t *testing.T) {
+	for _, text := range []string{
+		"{\"versions\": [\"4.0.0\", \"%\", \"4.0.24\"]}",                         // what api.nuget.org says of AWSSDK.S3
+		"{\"data\": {\"availableVersions\": [\"%\"], \"latestVersion\": \"%\"}}", // fullstackhero/dotnet-starter-kit needs it
+		"{\"version\": 2, \"dependencies\": {\"net10.0\": {\"AWSSDK.S3\": {\"type\": \"Direct\", \"requested\": \"[%, )\", \"resolved\": \"%\", \"contentHash\": \"\"}}}}",
+		"{\"dependencies\": {\"net10.0\": {\"A\": {\"requested\": \"[4.0, %)\"}}}}",
+		"<PackageReference Include=\"AWSSDK.S3\" Version=\"[%,5.0)\" />\n<PackageVersion Include=\"AWSSDK.S3\" Version=\"[4.0, %)\" />\n",
+	} {
+		line := strings.ReplaceAll(text, "%", "4.0.23.4")
+		if got := redactAll(t, ProfileDefault, line)[0]; got != line {
+			t.Errorf("%q became %q", line, got)
+		}
+		if strings.HasPrefix(text, "<") {
+			continue // there the name says version, and whatever stands behind it is one
+		}
+		for _, addr := range []string{"10.1.2.3", "52.14.23.67", "192.168.1.9"} {
+			line := strings.ReplaceAll(text, "%", addr)
+			if got := redactAll(t, ProfileDefault, line)[0]; strings.Contains(strings.Replace(got, "\"latestVersion\": \""+addr, "", 1), addr) {
+				t.Errorf("%q shows %s: %q", line, addr, got)
+			}
+		}
+	}
+	// Elsewhere, and once it is known, an address is one.
+	for _, text := range []string{
+		"{\"hosts\": [\"%\"]}", "{\"versions\": {\"hosts\": [\"%\"]}}", "{\"resolved\": \"%\"}", "{\"dependencies\": {\"db\": {\"resolved\": \"%\"}}}",
+		"{\"dependencies\": {\"net10.0\": {\"db\": {\"host\": \"%\"}}}}",
+	} {
+		line := strings.ReplaceAll(text, "%", "5.9.12.7")
+		if got := redactAll(t, ProfileDefault, line)[0]; strings.Contains(got, "5.9.12.7") {
+			t.Errorf("%q shows it: %q", line, got)
+		}
+	}
+	password, token := testkit.Entropy(20, 1), testkit.GitHub(2)
+	line := "{\"versions\": [\"4.0.0\", \"postgres://app:" + password + "@db/app\", \"" + token + "\"]}"
+	testkit.AssertNoLeak(t, redactAll(t, ProfileDefault, line)[0], "a list of versions", password, token)
+}
+
 // What the places of a version let through, were it none: accepted, because
 // a version looks the same there. before is a text that made the value known.
 func TestSecretsLeftReadableInManifests(t *testing.T) {

@@ -1784,8 +1784,10 @@ password, `bridge@6.0.3-bridge.19.tsgo` like an e-mail address. Replaced,
 the project can't be installed, and as a known value `1.0.0` was a marker
 in every other file. Its look doesn't tell (`24.12.1985` is a birthday),
 so the place does: a package's line under `dependencies` or in a list of
-requirements, a gem's line, a Maven coordinate, a key that says version. An
-address anywhere else is hidden as before.
+requirements, a gem's line, a Maven coordinate, a key that says version, a list
+that is called `versions`, a package in NuGet's lock file. An address anywhere
+else is hidden as before, and in such a list and a lock file a private
+network's too.
 
 **Four numbers in other places** say what they are too, and stay: a
 program's version in a user agent (`Chrome/141.0.0.0`), the number of an

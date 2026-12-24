@@ -515,7 +515,7 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown []
 			}
 			r, err = e.Redact(s, p, o)
 		case prevNonSpace(text, m[0]) == ':': // the value of key
-			if place.version(key, s) && e.stays(s, o) {
+			if (place.version(key, s) || place.locked(key, s)) && e.stays(s, o) {
 				continue
 			}
 			if published(key, s) && e.stays(s, o) {
@@ -551,6 +551,9 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown []
 			}
 			fallthrough
 		default: // an array element or the whole document
+			if place.listed(s) && e.stays(s, o) {
+				continue
+			}
 			r, err = e.Redact(s, p, o)
 		}
 		prev = s
