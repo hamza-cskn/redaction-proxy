@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const goodInfo = `{"ServerVersion":"29.0.1","OperatingSystem":"Ubuntu 24.04.5 LTS","OSType":"linux","DockerRootDir":"/var/lib/docker","SecurityOptions":["name=seccomp,profile=builtin"],"ClientInfo":{"Plugins":[{"Name":"buildx"},{"Name":"compose"}]}}` + "\n"
@@ -20,6 +21,7 @@ type said struct {
 	out     string
 	fails   bool
 	missing bool
+	hangs   bool // until it is stopped
 }
 
 // fakeRun answers a command by the first of its answers whose key is in it.
@@ -30,7 +32,7 @@ func fakeRun(answers map[string]said, ran *[]string) Runner {
 		keys = append(keys, k)
 	}
 	slices.SortFunc(keys, func(a, b string) int { return len(b) - len(a) })
-	return func(_ context.Context, _ io.Reader, _ []string, name string, args ...string) ([]byte, error) {
+	return func(ctx context.Context, _ io.Reader, _ []string, name string, args ...string) ([]byte, error) {
 		line := name + " " + strings.Join(args, " ")
 		if ran != nil {
 			*ran = append(*ran, line)
@@ -40,6 +42,9 @@ func fakeRun(answers map[string]said, ran *[]string) Runner {
 				switch {
 				case a.missing:
 					return nil, &exec.Error{Name: name, Err: exec.ErrNotFound}
+				case a.hangs:
+					<-ctx.Done()
+					return nil, errors.New("signal: killed")
 				case a.fails:
 					return []byte(a.out), errors.New("exit status 1")
 				}
@@ -153,6 +158,47 @@ func TestPreflight(t *testing.T) {
 				t.Errorf("made %d networks, removed %d", made, removed)
 			}
 		})
+	}
+}
+
+// A Docker that hangs says nothing, for ever: the user is told what is waited
+// for, then to restart it. A stop by the user is no word against Docker.
+func TestDockerHangs(t *testing.T) {
+	defer func(h, l time.Duration) { hint, tooLong = h, l }(hint, tooLong)
+	hint, tooLong = 10*time.Millisecond, 100*time.Millisecond
+	for name, m := range map[string]struct {
+		on  Machine
+		fix string
+	}{"mac": {mac, "the whale in the menu bar, then Restart"}, "ubuntu": {ubuntu, "sudo systemctl restart docker"}, "wsl": {wsl, "wsl --shutdown"}} {
+		var log strings.Builder
+		d := Deps{Run: fakeRun(map[string]said{"docker info": {hangs: true}}, nil), Machine: m.on, Log: &log}
+		if c := d.Docker(context.Background()); !strings.Contains(c.Problem, "it hangs") || !strings.Contains(c.Fix, m.fix) || c.Start != nil {
+			t.Errorf("%s: %+v", name, c)
+		}
+		if n := strings.Count(log.String(), "Waiting for it"); n != 1 {
+			t.Errorf("%s: %q", name, log.String())
+		}
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	if c := (Deps{Run: fakeRun(map[string]said{"docker info": {hangs: true}}, nil), Machine: mac}).Docker(ctx); strings.Contains(c.Problem, "it hangs") {
+		t.Errorf("stopped by the user: %+v", c)
+	}
+	// One that answers in time is not spoken of.
+	var log strings.Builder
+	if c := (Deps{Run: fakeRun(map[string]said{"docker info": {out: goodInfo}}, nil), Machine: mac, Log: &log}).Docker(context.Background()); c.Problem != "" || log.Len() > 0 {
+		t.Errorf("%+v, %q", c, log.String())
+	}
+}
+
+// Exec ends with its context, though something that the command started lives
+// on and holds its output open.
+func TestExecEnds(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	if _, err := Exec(ctx, nil, nil, "sh", "-c", "sleep 30 & sleep 30"); err == nil || time.Since(begin) > 20*time.Second {
+		t.Errorf("%v after %v", err, time.Since(begin))
 	}
 }
 

@@ -52,6 +52,17 @@ func (m Machine) startDocker() string {
 	return "sudo systemctl start docker (or start Docker Desktop, if that is what you have)"
 }
 
+// restartDocker is what helps when Docker runs and doesn't answer.
+func (m Machine) restartDocker() string {
+	switch {
+	case m.OS == "darwin":
+		return "restart Docker Desktop: click the whale in the menu bar, then Restart. If that does nothing, restart the computer"
+	case m.WSL != "":
+		return "restart Docker Desktop: right-click the whale in Windows' taskbar, then Restart. If that does nothing, or Docker is installed in this Linux, type in PowerShell: wsl --shutdown"
+	}
+	return "sudo systemctl restart docker (or restart Docker Desktop, if that is what you have)"
+}
+
 // integration is what lets a Linux in Windows use Docker Desktop.
 func (m Machine) integration() string {
 	return "in Docker Desktop on Windows: Settings > Resources > WSL integration, switch on " + m.WSL + ", Apply"

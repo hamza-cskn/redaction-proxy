@@ -238,7 +238,9 @@ func checked(ctx context.Context, c launch.Config, d launch.Deps, typed *lines, 
 		if out, err := d.Run(ctx, nil, nil, start[0], start[1:]...); err != nil {
 			fmt.Printf("%s failed: %s\n", strings.Join(start, " "), strings.TrimSpace(string(out)))
 		} else {
-			for end := time.Now().Add(3 * time.Minute); ctx.Err() == nil && time.Now().Before(end) && d.Docker(ctx).Problem != ""; {
+			quiet := d // it is waited for already
+			quiet.Log = nil
+			for end := time.Now().Add(3 * time.Minute); ctx.Err() == nil && time.Now().Before(end) && quiet.Docker(ctx).Problem != ""; {
 				select {
 				case <-ctx.Done():
 				case <-time.After(again):

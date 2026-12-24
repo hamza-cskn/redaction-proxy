@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Runner runs a command with stdin and extra environment variables, and
@@ -26,7 +27,14 @@ func Exec(ctx context.Context, stdin io.Reader, env []string, name string, args 
 	if env != nil {
 		cmd.Env = append(os.Environ(), env...)
 	}
-	return cmd.CombinedOutput()
+	// Ended with ctx for sure: what a command started itself, one of Docker's
+	// plugins, may live on and hold its output open.
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.CombinedOutput()
+	if errors.Is(err, exec.ErrWaitDelay) { // the command itself went well
+		err = nil
+	}
+	return out, err
 }
 
 // gitConfig is a value of the host's git configuration for the workspace,

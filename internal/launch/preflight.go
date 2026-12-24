@@ -52,6 +52,33 @@ func (i dockerInfo) has(plugin string) bool {
 	return false
 }
 
+// A Docker that hangs takes the question and never answers it, and its
+// command waits without a word. One that is only slow, because the computer
+// has just started, is waited for: after hint the user is told what for, and
+// after tooLong what to do.
+var hint, tooLong = 5 * time.Second, time.Minute
+
+// askDocker is "docker info", and whether it was given up.
+func (d Deps) askDocker(ctx context.Context) (out []byte, hung bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, tooLong)
+	defer cancel()
+	done, said := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(said)
+		select {
+		case <-done:
+		case <-time.After(hint):
+			if d.Log != nil {
+				fmt.Fprintln(d.Log, "Docker is slow to answer. Waiting for it, a minute at most ...")
+			}
+		}
+	}()
+	out, err = d.Run(ctx, nil, nil, "docker", "info", "--format", "{{json .}}")
+	close(done)
+	<-said
+	return out, err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded), err
+}
+
 // Docker is why Docker can't be used, no Problem when it can.
 func (d Deps) Docker(ctx context.Context) Check {
 	_, c := d.docker(ctx)
@@ -62,9 +89,13 @@ func (d Deps) docker(ctx context.Context) (dockerInfo, Check) {
 	m := d.machine()
 	c := Check{Name: "docker"}
 	var info dockerInfo
-	out, err := d.Run(ctx, nil, nil, "docker", "info", "--format", "{{json .}}")
-	if errors.Is(err, exec.ErrNotFound) {
+	out, hung, err := d.askDocker(ctx)
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
 		c.Problem, c.Fix = "Docker is not installed", m.getDocker()
+		return info, c
+	case hung:
+		c.Problem, c.Fix = "Docker is there, but it hangs: it doesn't answer", m.restartDocker()
 		return info, c
 	}
 	// The answer is one line; an error stands beside it.
