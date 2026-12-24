@@ -1,7 +1,7 @@
 """Opens real projects the way a user and an agent would, with and without
 redaction proxy, and measures where each one gets stuck (docs/live-projects.md).
 
-    python3 tools/live-projects/run.py SRC_DIR OUT_DIR [project ...] [--mode=baseline|proxy|both|answered]
+    python3 tools/live-projects/run.py SRC_DIR OUT_DIR [project ...] [--mode=baseline|proxy|both|answered|bare]
 
 SRC_DIR/<project>/repo is a clone of the project (projects.py names the
 repository); it is copied, never run on this machine: every command of the
@@ -21,7 +21,10 @@ UNATTENDED=1 nobody is at the console: what it would have been told is counted
 the same way, but nothing is answered, no step is tried twice, and of the hosts
 a project needs only its services are in the policy. answered: the same start
 as with UNATTENDED=1, but somebody answers: it is for a project that stops
-with nobody there, and tells what it takes. Then it checks that no
+with nobody there, and tells what it takes. bare: nobody answers and nothing
+is prepared: no tools for the sandbox, no line in the policy, and the services
+run on this machine, where the project's files call them localhost, as on a
+developer's computer. Then it checks that no
 generated secret is in what the sandbox sees: its files, its processes'
 environment and command lines, every step's output, and the proxy's log."""
 import base64, json, os, re, secrets, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
@@ -118,7 +121,8 @@ def fill_all(v, S):
 class Run:
     def __init__(self, name, mode, src, out):
         self.name, self.mode, self.p = name, mode, PROJECTS[name]
-        self.alone = UNATTENDED and mode != 'answered'
+        self.alone = UNATTENDED and mode != 'answered' or mode == 'bare'
+        self.on_host = mode == 'bare' or DB_ON_HOST and mode != 'baseline'
         self.out = out
         # A new directory each run: Docker Desktop may still know a removed one.
         self.dir = os.path.join(out, 'runs', '%s-%s-%d' % (name, mode, time.time()))
@@ -130,8 +134,8 @@ class Run:
         # Not secrets: a path and the services' host names, for the templates.
         self.S['ws'] = self.ws
         for alias in self.p.get('services', {}):
-            self.S['h_' + alias] = 'host.docker.internal' if DB_ON_HOST and mode != 'baseline' else alias + HOST_SUFFIX
-        self.tag = '%s-%s%s' % (name, mode, '-dbonhost' if DB_ON_HOST and mode != 'baseline' else '')
+            self.S['h_' + alias] = 'localhost' if mode == 'bare' else 'host.docker.internal' if self.on_host else alias + HOST_SUFFIX
+        self.tag = '%s-%s%s' % (name, mode, '-dbonhost' if self.on_host and mode != 'bare' else '')
         self.log = open(os.path.join(out, self.tag + '.log'), 'w')
         self.seen = []  # everything the sandbox printed
         self.result = {'project': name, 'mode': mode, 'steps': [], 'friction': [], 'ok': False, 'opens': False, 'stuck_at': None}
@@ -322,6 +326,9 @@ class Run:
     def answered(self):
         self.proxy()
 
+    def bare(self):
+        self.proxy()
+
     def proxy(self):
         bin_ = os.path.join(self.out, 'redactproxy')
         r = run(bin_, 'discover', '-workspace', self.ws, '-out', os.path.join(self.dir, 'declared.json'), check=False)
@@ -334,15 +341,15 @@ class Run:
                                    'not_planted': [v for v in found if v not in planted and not any(v in p for p in planted)],
                                    'lines': [l for l in r.stdout.splitlines() if '\t' in l]}
         policy = json.load(open(os.path.join(ROOT, 'deploy', 'default-policy.json')))
-        hosts = [fill(h, self.S) for h in self.p.get('db_hosts', [])]
+        hosts = [fill(h, self.S) for h in self.p.get('db_hosts', [])] if self.mode != 'bare' else []
         policy['allow'] += hosts
         policy['uninspected'] = sorted({h.split(':')[0] for h in hosts})
         extra = {'services': {}}
         self.cleanup = []
-        if DB_ON_HOST:
+        if self.on_host:
             self.run_services(ports={m.group(1): m.group(2) for h in self.p.get('db_hosts', []) for m in [re.match(r'@@h_(\w+)@@:(\d+)', h)]})
         for alias, svc in self.services.items():
-            if DB_ON_HOST:
+            if self.on_host:
                 break
             s = {k: v for k, v in svc.items() if k != 'ready'}
             s['networks'] = {'default': {'aliases': [self.S['h_' + alias]]}}
@@ -355,7 +362,7 @@ class Run:
             policy['registries'] += self.p['registries']
             self.result['setup'].append('policy registries: %s' % ', '.join(self.p['registries']))
         dockerfile = None
-        if self.tools():
+        if self.tools() and self.mode != 'bare':
             dockerfile = os.path.join(self.dir, 'sandbox.Dockerfile')
             write(dockerfile, self.tools() + '\n')
             self.result['setup'].append('-sandbox-dockerfile: %d line(s)' % len(self.p['tools']))
@@ -383,7 +390,7 @@ class Run:
         # What the self-test dialed is no news (the launcher's Watch skips it too).
         self.after = json.loads(self.get('status'))['seq']
         self.blocked = {}  # destination -> the console's advice
-        if not DB_ON_HOST:
+        if not self.on_host:
             self.ready(lambda alias: t.container('rplive-' + alias))
         self.result['ok'] = self.steps()
         self.result['memory'] = self.memory()  # memory.peak: the most the steps took

@@ -50,6 +50,11 @@ def asked(r):
     return ', '.join('%s x%d' % kv for kv in sorted(n.items()) if kv[0] != 'blocked') or '-'
 
 
+def prepared(recipe):
+    """Is there anything by hand before the start, which --mode=bare leaves out?"""
+    return bool(recipe.get('tools') or recipe.get('services'))
+
+
 def leaks(r):
     if 'leaks' not in r:
         return '-'
@@ -77,10 +82,10 @@ def failure(r):
     return r.get('stuck_at') or 'setup', '\n'.join(text.splitlines()[-30:])
 
 
-def details(name, b, p, a):
+def details(name, b, p, a, z):
     """Why a project isn't open, or its tests fail: for each way it was run."""
     out = []
-    for how, r in (('Without redaction proxy', b), ('With it', p), ('With it, and somebody who answers', a)):
+    for how, r in (('Without redaction proxy', b), ('With it', p), ('With it, and somebody who answers', a), ('With it, and nothing prepared', z)):
         if r and not r.get('ok'):
             step, text = failure(r)
             out += ['', '%s, `%s` failed:' % (how, step), '', code(text) or '    (it wrote nothing)']
@@ -94,28 +99,30 @@ def details(name, b, p, a):
 
 
 def table(names, repos, results):
-    """results: project -> (without, with, with it and somebody who answers);
+    """results: project -> (without, with, with it and somebody who answers, with it and nothing prepared);
     an empty one is a job that left none, or a project that opens with nobody."""
     kinds = {'open': [], 'stuck': [], 'own': [], 'none': []}
     rows, more = [], []
     for n in names:
-        b, p, a = results.get(n, ({}, {}, {}))
+        b, p, a, z = results.get(n, ({}, {}, {}, {}))
         kind = 'none' if opens(b) is None or opens(b) and opens(p) is None else 'own' if not opens(b) else 'open' if opens(p) else 'stuck'
         kinds[kind].append(n)
         took = [str(round(sum(s['seconds'] for s in r['steps']))) if r.get('steps') else '-' for r in (b, p)]
-        rows.append('| [%s](%s) | %s | %s | %s | %s / %s | %s | %s | %s | %s | %s / %s |' % (
-            n, repos[n]['repo'], state(b), state(p), '%s: %s' % (state(a), asked(a)) if a else '-', tests(b), tests(p), cell('; '.join(p.get('setup', []))) or '-',
+        rows.append('| [%s](%s) | %s | %s | %s | %s | %s / %s | %s | %s | %s | %s | %s / %s |' % (
+            n, repos[n]['repo'], state(b), state(p), '%s: %s' % (state(a), asked(a)) if a else '-', state(z) if z else '-', tests(b), tests(p), cell('; '.join(p.get('setup', []))) or '-',
             asked(p), ', '.join(re.sub(r'[^\w.:\[\]-]', '?', h) for h in p.get('refused', [])) or '-', leaks(p) if not a or leaks(a) == leaks(p) else '%s; answered: %s' % (leaks(p), leaks(a)), *took))
-        more.append(details(n, b, p, a))
+        more.append(details(n, b, p, a, z))
     # Whose tests pass without it, and with it too.
     fair = [n for n in kinds['open'] if tests(results[n][0]) == 'pass']
     head = ['**%d of %d open behind redaction proxy with nobody at the console.** %d open only without it; %d of these open once somebody answers the console. '
             '%d don\'t open without it either, which says nothing about it. %d gave no result.' % (
                 len(kinds['open']), len(kinds['open']) + len(kinds['stuck']), len(kinds['stuck']), sum(opens(results[n][2]) is True for n in kinds['stuck']), len(kinds['own']), len(kinds['none'])),
+            '', '**%d of %d open with nothing prepared either:** no tools, no database in the policy, the database on the computer itself.' % (
+                sum(opens(r[3]) is True and opens(r[0]) is True for r in results.values() if len(r) > 3), sum(opens(r[0]) is True and bool(r[3]) for r in results.values() if len(r) > 3)),
             '', 'Of those that open, %d had nothing set up by hand before the start either. The tests of %d pass without it, and of %d of these with it too.' % (
                 sum(not results[n][1].get('setup') for n in kinds['open']), len(fair), sum(tests(results[n][1]) == 'pass' for n in fair)), '',
-            '| project | without | with | with somebody who answers: what it took | tests: without / with | by hand before the start | not answered | hosts refused | leaks | seconds of the steps: without / with |',
-            '|---|---|---|---|---|---|---|---|---|---|']
+            '| project | without | with | with somebody who answers: what it took | with nothing prepared | tests: without / with | by hand before the start | not answered | hosts refused | leaks | seconds of the steps: without / with |',
+            '|---|---|---|---|---|---|---|---|---|---|---|']
     text = '\n'.join(head + rows + ['', ''])
     for m in more:
         if len((text + m).encode()) > 900000:  # GitHub shows no summary beyond 1 MiB
@@ -136,9 +143,10 @@ def main():
         def load(n, mode):
             f = os.path.join(what[1], '%s-%s.json' % (n, mode))
             return json.load(open(f)) if os.path.exists(f) else {}
-        results = {n: (load(n, 'baseline'), load(n, 'proxy'), load(n, 'answered')) for n in names}
+        results = {n: (load(n, 'baseline'), load(n, 'proxy'), load(n, 'answered'),
+                       load(n, 'bare') if prepared(repos[n]) else load(n, 'proxy')) for n in names}
         json.dump([{'project': n, 'repo': repos[n]['repo'], 'commit': repos[n]['commit'], 'not_allowed': repos[n].get('registries', []),
-                    'without': b, 'with': p, 'answered': a} for n, (b, p, a) in results.items()], open(os.path.join(what[1], 'bench.json'), 'w'), indent=1)
+                    'without': b, 'with': p, 'answered': a, 'bare': z} for n, (b, p, a, z) in results.items()], open(os.path.join(what[1], 'bench.json'), 'w'), indent=1)
         print(table(names, repos, results))
     else:
         sys.exit(__doc__)

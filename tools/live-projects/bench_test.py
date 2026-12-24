@@ -47,18 +47,20 @@ class Bench(unittest.TestCase):
         ok = result(('install', True, ''), ('test', True, ''), leaks={}, searched={'sandbox files': 9})
         breaks_out = '```\n</details>\x1b[31m| x |'
         text = bench.table(list(NAMES), NAMES, {
-            'open': (ok, dict(ok, setup=['policy: db.x:5432'], refused=['x.example:443']), {}),
+            'open': (ok, dict(ok, setup=['policy: db.x:5432'], refused=['x.example:443']), {}, ok),
             'stuck': (ok, result(('install', False, breaks_out), leaks={'db': ['step output']}, searched={'sandbox files': 9},
                                  friction=[{'kind': 'approve'}, {'kind': 'fp', 'marker': 'h0', 'value': 'time.Local', 'type': 'host', 'origin': 'a.go'}],
                                  console=[{'step': 'install', 'text': 'QUESTION 0: may the agent?\n  deny 0'}]),
-                      dict(ok, friction=[{'kind': 'approve'}, {'kind': 'allow'}, {'kind': 'allow'}])),
-            'own': (result(('install', False, 'no compiler')), result(('install', False, 'no compiler'), leaks={}, searched={'sandbox files': 0}), {}),
-            'gone': (ok, {}, {})})
+                      dict(ok, friction=[{'kind': 'approve'}, {'kind': 'allow'}, {'kind': 'allow'}]),
+                      result(('install', False, 'go: not found'))),
+            'own': (result(('install', False, 'no compiler')), result(('install', False, 'no compiler'), leaks={}, searched={'sandbox files': 0}), {}, {}),
+            'gone': (ok, {}, {}, {})})
         self.assertIn('**1 of 2 open behind redaction proxy with nobody at the console.** 1 open only without it; 1 of these open once somebody answers the console. 1 don\'t', text)
         self.assertIn('1 gave no result', text)
+        self.assertIn('**1 of 2 open with nothing prepared either:**', text)
         self.assertIn('Of those that open, 0 had nothing set up by hand before the start either. The tests of 1 pass without it, and of 1 of these with it too.', text)
-        self.assertIn('| [open](https://github.com/a/open) | opens | opens | - | pass / pass | policy: db.x:5432 | - | x.example:443 | none | 5 / 5 |', text)
-        self.assertIn('| opens | stuck at `install` | opens: allow x2, approve x1 | pass / - | - | approve x1, fp x1 | - | **db: step output**; answered: none | 5 / 2 |', text)
+        self.assertIn('| [open](https://github.com/a/open) | opens | opens | - | opens | pass / pass | policy: db.x:5432 | - | x.example:443 | none | 5 / 5 |', text)
+        self.assertIn('| opens | stuck at `install` | opens: allow x2, approve x1 | stuck at `install` | pass / - | - | approve x1, fp x1 | - | **db: step output**; answered: none | 5 / 2 |', text)
         self.assertIn('**not searched**', text)
         self.assertIn('\n    ```\n    </details>| x |\n', text)
         self.assertIn('\n    [install] QUESTION 0: may the agent?\n      deny 0\n', text)
@@ -68,7 +70,7 @@ class Bench(unittest.TestCase):
         long = result(('install', False, 'x' * 399 + '\n' + 'y\n' * 29), leaks={}, searched={'sandbox files': 1},
                       console=[{'step': 'install', 'text': 'z' * 399}] * 20)
         many = {'p%d' % i: {'repo': 'https://github.com/a/p'} for i in range(256)}
-        text = bench.table(list(many), many, {n: (result(), long, {}) for n in many})
+        text = bench.table(list(many), many, {n: (result(), long, {}, {}) for n in many})
         self.assertLess(len(text.encode()), 1 << 20)
         self.assertIn('The others are in bench.json.', text)
 
