@@ -11,7 +11,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"redactproxy/internal/launch"
 )
@@ -43,6 +45,7 @@ func main() {
 	home := flag.String("home", "", "a home directory whose credential files are offered")
 	yes := flag.Bool("yes", false, "give them to the sandbox (-home-credentials)")
 	keyDir := flag.String("key-dir", "", "keep the store key in a key file here")
+	stay := flag.Bool("stay", false, "run until SIGTERM or SIGINT, as redactproxy launch does: the sandbox reaches the databases on this computer so long")
 	flag.Parse()
 	c.SSHKeys, c.Extra = keys, extra
 	c.Given = map[string]bool{}
@@ -70,5 +73,13 @@ func main() {
 		os.Exit(1)
 	}
 	b, _ := json.Marshal(map[string]any{"project": r.Project, "compose": r.ComposeFile, "console_token": r.ConsoleToken})
-	os.WriteFile(*out, b, 0o600)
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM, os.Interrupt)
+	// When all is up, and whole at once: with -stay somebody waits for the file.
+	if err := os.WriteFile(*out+".tmp", b, 0o600); err == nil {
+		os.Rename(*out+".tmp", *out)
+	}
+	if *stay {
+		<-stop
+	}
 }

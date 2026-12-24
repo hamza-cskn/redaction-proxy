@@ -40,7 +40,7 @@ func referredBindings(real, text, env string) []binding {
 	for _, b := range inferBindings(real, written) {
 		for _, r := range refs {
 			if b.value == r.Word && told[b.host] {
-				out = append(out, binding{value: r.Value, host: b.host, login: true, names: strings.Join(r.Names, " ")})
+				out = append(out, binding{value: r.Value, host: b.host, port: b.port, login: true, names: strings.Join(r.Names, " ")})
 			}
 		}
 	}

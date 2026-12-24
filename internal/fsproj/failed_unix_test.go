@@ -144,8 +144,10 @@ func TestDiskIsFull(t *testing.T) {
 			}
 			slices.Sort(told)
 			why := syscall.EFBIG.Error()
+			// With the sandbox's line .env names a database (localhost:5432). Whose word that is
+			// has to be kept before the file is written.
 			want := []string{notWritten + " .env: " + why + " (and 3 more files)", notWritten + " a: directory not empty", notKept + " d/both: " + why,
-				notDeleted + " a/file: " + why + " (and 1 more files)", notShown + " d/users: " + why + " (and 1 more files)"}
+				notDeleted + " a/file: " + why + " (and 1 more files)", notShown + " d/users: " + why + " (and 1 more files)", notSaved + " : " + why}
 			slices.Sort(want)
 			if !slices.Equal(told, want) {
 				t.Errorf("git %v, %d bytes: told %q, want %q", git, room, told, want)

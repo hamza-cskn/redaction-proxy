@@ -49,6 +49,7 @@ func TestLinear(t *testing.T) {
 		"settings without an end":          {"", "pwd="},
 		"quotes without an end":            {"", `password="`},
 		"passwords of a URL":               {"", "a://b:c@"},
+		"databases on this computer":       {"PASSWORD=x\n", "HOST=localhost\nPORT=54321\nredis://:abc@localhost:54321 "},
 		"beginnings of a marker":           {"", "__redacted_"},
 		"beginnings of a token":            {"", "eyJa.b"},
 		"beginnings of a key":              {"", "-----BEGIN "},

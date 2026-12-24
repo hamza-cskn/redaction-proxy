@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"redactproxy/internal/acplink"
+	"redactproxy/internal/database"
 	"redactproxy/internal/gitexec"
 )
 
@@ -44,6 +45,7 @@ type Project struct {
 	ClaudeToken  string   // the marker of the Claude subscription token, if any
 	AnthropicKey string   // the marker of the Anthropic API key, if any
 	HostPort     int      // published on the host's loopback: console, and UI face or ACP face
+	Virtual      bool     // Docker runs in a virtual machine of its own (dockerIsVirtual)
 	OpenCode     string   // OpenCode's configuration (JSON), see OpenCodeConfig
 	// SandboxPassword guards the sandbox's server: OpenCode's, or the
 	// bridge to the agent. The sandbox's own tools can read it; no
@@ -255,6 +257,7 @@ func (p Project) Compose() ([]byte, error) {
 			fmt.Sprintf("-host-listen=:%d", hostPort), "-ready-file=" + readyFile,
 			"-policy-file=" + policyMount, "-store=" + stateMount + "/store.bin", "-ca-file=" + stateMount + "/ca.bin",
 			"-store-key-file=/run/secrets/store_key", "-console-token-file=/run/secrets/console_token",
+			"-databases-socket=" + stateMount + "/" + database.Socket, fmt.Sprintf("-published-port=%d", p.HostPort),
 			"-container-id=" + p.ContainerID, "-vendor-keys-file=/run/secrets/vendor_keys",
 			"-" + strings.ReplaceAll(face, "_", "-") + "-file=/run/secrets/" + face, "-sandbox-password-file=/run/secrets/sandbox_password",
 			faceFlag, "-host-workspace=" + p.Workspace,
@@ -306,6 +309,9 @@ func (p Project) Compose() ([]byte, error) {
 	if p.Network.Proxy != "" {
 		secrets["network_proxy"] = secret{Environment: NetworkProxyEnv}
 		proxy.Secrets = append(proxy.Secrets, secretRef{"network_proxy", "network_proxy"})
+	}
+	if p.Virtual {
+		proxy.Command = append(proxy.Command, "-databases-host="+database.DockersName)
 	}
 	proxy.Command = append(proxy.Command, p.Network.flags("/run/secrets/network_proxy")...)
 	for _, h := range p.KubeAPIHosts {
@@ -391,6 +397,7 @@ func (p Project) Compose() ([]byte, error) {
 			{Type: "volume", Source: "home", Target: sandboxHome},
 			{Type: "bind", Source: filepath.Join(p.StateDir, resolvFile), Target: "/etc/resolv.conf", ReadOnly: true},
 		}, sandboxSSH...),
+		Tmpfs:        []string{database.SocketDir + ":mode=1777"},
 		Labels:       label,
 		WorkingDir:   workspaceDir,
 		Init:         true,

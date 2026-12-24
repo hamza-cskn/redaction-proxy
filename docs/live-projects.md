@@ -33,7 +33,7 @@ Proxy'li sütunda "önce" ilk koşudur, "sonra" bu daldaki düzeltmelerden sonra
 
 **Sızıntı:** hiçbir koşuda üretilen sırların hiçbiri sandbox'ın dosyalarında, süreçlerinde, adım çıktılarında ya da proxy logunda açık görünmedi (codetriage'ın yeni koşusu dahil).
 
-**Host'taki veritabanı** (`docker compose up db` gibi, portu Mac'in loopback'inde, `.env`'de `host.docker.internal`): microblog Postgres ve Redis ile 0 konsol adımıyla açıldı (`DB_ON_HOST=1`). `.env` `localhost` derse sandbox'ta çalışmaz (`docs/database.md`); bunu agent'ın bilmesi gerekiyor.
+**Host'taki veritabanı** (`docker compose up db` gibi, portu Mac'in loopback'inde, `.env`'de `host.docker.internal`): microblog Postgres ve Redis ile 0 konsol adımıyla açıldı (`DB_ON_HOST=1`). O gün `.env` `localhost` derse sandbox'ta çalışmıyordu; 2026-12-24'ten beri `allow localhost:5432` yetiyor (`docs/database.md`).
 
 ## Düzeltmeler
 

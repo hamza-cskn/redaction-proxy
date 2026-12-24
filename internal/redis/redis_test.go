@@ -29,6 +29,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/ca"
+	"redactproxy/internal/database"
 	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/egress"
@@ -64,7 +65,8 @@ type conf struct {
 	// old is a server from before HELLO: "quiet" answers it as an unknown
 	// command, "quoting" quotes its arguments in the error, as Redis 5 does.
 	old   string
-	raw   bool // no Redis at all: it echoes
+	raw   bool // no Redis at all: it echoes, but for the proxy's own first command
+	alone bool // the face isn't in between, so that command doesn't come
 	split int  // CONFIG GET's reply goes out in two writes, cut after this many bytes
 }
 
@@ -125,6 +127,16 @@ func (k conf) handle(s *server, c net.Conn) {
 		ok := (user == "default" && pass == k.pass) || (k.user != "" && user == k.user && pass == k.userPass)
 		authed = authed || ok
 		return ok
+	}
+	// The proxy's own first command. What the rest reads is the client's.
+	ping := make([]byte, len("*1\r\n$4\r\nPING\r\n"))
+	if k.alone {
+	} else if _, err := io.ReadFull(c, ping); err != nil || string(ping) != "*1\r\n$4\r\nPING\r\n" {
+		return
+	} else if authed {
+		c.Write([]byte("+PONG\r\n"))
+	} else {
+		c.Write([]byte("-NOAUTH Authentication required.\r\n"))
 	}
 	data := map[string]string{}
 	var in []byte
@@ -346,7 +358,10 @@ func newRig(t *testing.T, serverTLS int) *rig {
 	face := New(Config{Engine: eng, Store: r.st, UpstreamRoots: roots, Alarms: r.bus, Log: log, Dial: dial, Linger: 300 * time.Millisecond})
 	eg := egress.New(egress.Config{Policy: policy, CA: r.ca, Engine: eng, Store: r.st, UpstreamRoots: roots, Log: log, Strict: true,
 		Alarms: r.bus, Dial: dial, Redis: face.ServeTLS})
-	gw = gateway.New(gateway.Config{Policy: policy, Names: names{r}, Store: r.st, Strict: true, Log: log, Redis: face.Serve, Inspect: eg.Inspect,
+	book := database.NewBook(database.Config{Open: []string{"localhost:6379"}, Dial: func(ctx context.Context, port uint16) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", r.upstream.Load().(string))
+	}})
+	gw = gateway.New(gateway.Config{Policy: policy, Names: names{r}, Store: r.st, Strict: true, Log: log, Redis: face.Serve, Inspect: eg.Inspect, Databases: book,
 		OrigDst: func(net.Conn) (netip.AddrPort, error) { return netip.MustParseAddrPort("198.18.0.7:6379"), nil },
 		Resolve: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr("10.9.9.9")}, nil
@@ -1108,7 +1123,7 @@ func TestPolicy(t *testing.T) {
 	}
 	// Bytes that are not Redis', and bytes that nearly are.
 	r.host.Store("db.test")
-	r.srv.set(func(k *conf) { k.raw = true })
+	r.srv.set(func(k *conf) { k.raw, k.alone = true, true })
 	for _, hello := range []string{"EHLO raw\r\n", "PING\r\n", "AUTH " + r.marker + "\r\n", "*0\r\n$4\r\nPING\r\n", "*1\r\n+PING\r\n", "*01\r\n$4\r\nPING\r\n", "* 1\r\n$4\r\nPING\r\n", "*1\n$4\nPING\n"} {
 		c := r.dial(false)
 		c.Write([]byte(hello))
@@ -1237,4 +1252,70 @@ func TestListedWordAsPassword(t *testing.T) {
 		// one a client may read, as the replies above did.
 		r.secret = testkit.Entropy(24, 91)
 	})
+}
+
+// On the user's own computer the password is for the server at its port.
+func TestUsersComputer(t *testing.T) {
+	for bound, want := range map[string]string{"localhost:6379": "+OK", "localhost:6380": "waits for approval", "localhost": "waits for approval"} {
+		r := newRig(t, noTLS)
+		r.host.Store("localhost")
+		r.st.Bind(r.id, store.Binding{Host: bound, Position: store.Login, Ref: ".env"})
+		if got := r.dial(false).do("AUTH", r.marker); !strings.Contains(got, want) {
+			t.Errorf("bound to %s: %q, want %q", bound, got, want)
+		}
+	}
+}
+
+// What listens at a port that is open for Redis, by the user's command or by their policy, can
+// be something else, that answers a line it doesn't know and goes on. It gets none of the
+// sandbox's, and no password.
+func TestOtherServiceAtTheDatabasesPort(t *testing.T) {
+	for _, answer := range []string{"ERROR\r\n", "-1\r\n", "500 what?\r\n", "+OK\r\n", "PONG\r\n", "$4\r\nPONG\r\n", "HTTP/1.1 400 Bad Request\r\n"} {
+		for _, host := range []string{"localhost", "db.test"} {
+			r := newRig(t, noTLS)
+			r.host.Store(host)
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			r.upstream.Store(ln.Addr().String())
+			got := make(chan string, 1)
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(10 * time.Second))
+				b := make([]byte, 512)
+				n, _ := c.Read(b)
+				c.Write([]byte(answer))
+				rest, _ := io.ReadAll(c)
+				got <- string(b[:n]) + string(rest)
+			}()
+			cl := r.dial(false)
+			cl.Write([]byte("*1\r\n$4\r\nany line of the sandbox's choice\r\nset x 0 0 1\r\n"))
+			if back := cl.reply(); back != "closed" {
+				t.Errorf("%q: the sandbox got %q", answer, back)
+			}
+			if said := <-got; said != "*1\r\n$4\r\nPING\r\n" {
+				t.Errorf("%q: the service got %q", answer, said)
+			}
+		}
+	}
+}
+
+// A server that speaks only TLS, and a program that says redis:// for it: the password doesn't
+// go there in clear.
+func TestNoPasswordInClearToATLSServer(t *testing.T) {
+	r := newRig(t, tlsVerified)
+	cl := r.dial(false)
+	cl.send(cmd("AUTH", r.marker))
+	if got := cl.reply(); !strings.Contains(got, "needs rediss://") {
+		t.Errorf("the client is told %q", got)
+	}
+	if seen, _, _, _ := r.srv.read(); seen != "" {
+		t.Errorf("the server read %q", seen)
+	}
 }

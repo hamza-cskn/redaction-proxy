@@ -142,7 +142,8 @@ named in clear by a value the dictionary knows is refused with an alarm
 `docs/opencode.md`),
 raw TCP and passthrough TLS go only to hosts the policy lists under
 `uninspected`, and loopback, link-local (the cloud metadata endpoint) and
-unspecified addresses are never dialed, whatever the policy says. Behind a
+unspecified addresses are never dialed, whatever the policy says. A database on
+the user's own computer is reached another way, below. Behind a
 company's proxy, below, something else stands in for that last rule. Where the
 proxy follows a registry's redirect (`docs/opencode.md`, the policy), it dials
 addresses of the public internet and no others. A file that can't be redacted
@@ -158,6 +159,27 @@ proxy's inspection without an `allow` entry, over TLS on port 443 only, and of
 the requests in it only downloads that need no login go on (`docs/opencode.md`,
 the policy). Its other hosts, other ports and other protocols are blocked like
 anything that isn't allowed.
+
+## A database on the user's computer
+
+`localhost` in the sandbox is the sandbox itself, and a database on the user's
+computer listens on that one's loopback. Three pieces join them
+(`internal/database`), with nothing published on an address that another
+container or the network has:
+
+| | Where it runs | What it does |
+|---|---|---|
+| the helper, `redactproxy-selftest databases` | in the sandbox | asks the proxy at `192.0.2.2:1` which ports to have, listens there on `127.0.0.1` and `::1`, and hands each connection to `192.0.2.2` at the same port |
+| the gateway | in the proxy's container | takes a connection to `192.0.2.2` only at the port of a database that is open, only with the first bytes of that database's protocol, and gives it to the handler that does the login |
+| the relay | in the launcher | takes the proxy's connection at `databases.sock` in the state directory, and dials the port if the user opened it, which the launcher knows by itself and never asks the proxy, on `127.0.0.1`, then `::1` |
+
+`192.0.2.2` is a reserved address like `192.0.2.1` above, and nobody has it: the
+sandbox's connections to it arrive at the gateway like all others. The helper has
+a port only while the database answers. Until then the proxy tries it once a
+second; one that answers it doesn't ask again. Where Docker runs in a virtual
+machine the socket leads nowhere, and the proxy dials `host.docker.internal`,
+which is Docker Desktop's name for the user's computer. Elsewhere the proxy never
+asks for that name: the network's DNS would answer.
 
 ## Behind a company's proxy
 

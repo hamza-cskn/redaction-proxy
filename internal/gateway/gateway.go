@@ -28,6 +28,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
+	"redactproxy/internal/database"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/netproxy"
 	"redactproxy/internal/netutil"
@@ -55,6 +56,8 @@ type Destination struct {
 	Port   uint16
 	Asked  string // the name the agent resolved (a hostname or a marker) or an address's stand-in; "" for an IP literal
 	Marker bool   // Asked is an ip or hostname marker, or a stand-in of one
+	// Database is set for a database that is open (databases.go), and says where it is.
+	Database database.Address
 }
 
 // Inspector handles an HTTP or TLS connection to an allowed destination.
@@ -109,6 +112,9 @@ type Config struct {
 	// and its default gateway (the Docker host). It is asked each time: the
 	// network for the TUI joins the proxy after its start.
 	Never func() []netip.Addr
+	// Databases are open for their protocol alone, whatever Policy says of them
+	// (databases.go).
+	Databases *database.Book
 	// Audit records each connection's destination, let through or blocked.
 	Audit *audit.Log
 }
@@ -279,6 +285,8 @@ func (g *Gateway) notAllowed(d Destination) {
 	}
 	a, err := netip.ParseAddr(d.Host)
 	switch {
+	case g.cfg.Databases != nil && database.IsLocal(normHost(d.Host)) && database.ByPort(d.Port) != "":
+		g.blocked(d, reason, "to let the sandbox use the database on this computer, type: allow "+database.Address{Host: database.Local, Port: d.Port}.String())
 	case d.Marker:
 		g.blocked(d, reason, "the name stands for a value of the store: allow that value's real name or address")
 	case g.cfg.Policy.Anthropic(d.Host):
@@ -345,6 +353,10 @@ func (g *Gateway) handle(c net.Conn) {
 		c.Close()
 		return
 	}
+	if g.cfg.Databases != nil && orig.Addr().Unmap() == database.Inside {
+		g.inside(c, orig.Port())
+		return
+	}
 	d, err := g.destination(orig)
 	if err != nil {
 		g.cfg.Log.Warn("connection blocked", "reason", err.Error(), "port", orig.Port())
@@ -364,6 +376,11 @@ func (g *Gateway) handle(c net.Conn) {
 		}
 	}
 	entry, ok := g.cfg.Policy.AllowedBy(d.Host, d.Port)
+	if a, named := g.cfg.Databases.Find(d.Host, d.Port); named && !(ok && g.cfg.Policy.Uninspected(d.Host)) {
+		d.Database = a
+		g.database(c, d)
+		return
+	}
 	// GitHub can be open for downloads without a login. Which request is one
 	// only the inspector sees, so nothing goes there but through it.
 	github := !ok && !d.Marker && d.Port == 443 && g.cfg.Inspect != nil && g.cfg.Policy.PublicGitHub(d.Host)
@@ -594,6 +611,9 @@ func mysqlGreeting(r io.Reader) ([]byte, bool) {
 // proxy itself; synthetic addresses are never dialed. The console is told
 // when d can't be reached.
 func (g *Gateway) DialDestination(ctx context.Context, d Destination) (net.Conn, error) {
+	if d.Database.Host == database.Local {
+		return g.dialLocal(ctx, d)
+	}
 	c, err := g.dial(ctx, d, func(a netip.Addr) bool { return !g.barred(a) })
 	if err != nil {
 		g.Unreached(d, err)

@@ -17,8 +17,10 @@ import (
 // or section and none around it, one host for the name, written out, and nothing that
 // says that it is another service's. In any doubt there is no pair.
 
-// Login is a password and the host of the server that it stands beside.
-type Login struct{ Password, Host string }
+// Login is a password and the host of the server that it stands beside. Port is the one
+// that the file gives it, "" for none, and By says of which kind of database it is, if
+// anything does: both for LocalPorts.
+type Login struct{ Password, Host, Port, By string }
 
 // loginPart is what of a login a setting holds.
 type loginPart byte
@@ -28,6 +30,7 @@ const (
 	loginPassword
 	loginHost
 	loginURL
+	loginPort
 )
 
 // loginWords are the words that a name says it with, at the end of one of its parts
@@ -40,6 +43,7 @@ var loginWords = []struct {
 	{"password", loginPassword, true}, {"passwd", loginPassword, true}, {"pass", loginPassword, true}, {"pwd", loginPassword, true},
 	{"hostname", loginHost, true}, {"host", loginHost, true}, {"server", loginHost, true}, {"address", loginHost, false}, {"addr", loginHost, false}, {"endpoint", loginHost, false},
 	{"url", loginURL, true}, {"uri", loginURL, true}, {"dsn", loginURL, false},
+	{"port", loginPort, true},
 }
 
 var (
@@ -59,6 +63,11 @@ var (
 
 	// hostNameRE is a name that is written out: no variable, no template, no path, no list.
 	hostNameRE = re(`^[A-Za-z0-9](?:[A-Za-z0-9_.\-]*[A-Za-z0-9])?\.?$`)
+
+	// portValueRE is a port as a value, in quotes or not. portBehindRE is what stands behind a
+	// host for one.
+	portValueRE  = re("^[\"'`]?([0-9]{1,5})(?:[\"'`,;)}\\]\\s]|$)")
+	portBehindRE = re(`(?:^[^:]*|\]):([^:]*)$`)
 
 	// listedSettingRE begins an item of a list that is a setting: - DB_HOST=db.
 	listedSettingRE = re(`^[A-Za-z_][A-Za-z0-9_]*=`)
@@ -100,11 +109,10 @@ func holdsLoginWord(name string) bool {
 }
 
 // loginHostOf returns the host that v names, with a port or without one, as a request
-// to it has it, or "" if v is anything else. The machine itself is none: a login there
-// doesn't leave the sandbox.
+// to it has it, or "" if v is anything else. It can be the user's own computer.
 func loginHostOf(v string) string {
 	if a, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(v, "["), "]")); err == nil {
-		return elsewhere(strings.ToLower(a.String()))
+		return strings.ToLower(a.String())
 	}
 	h, port, ok := strings.Cut(v, ":")
 	if in, behind, v6 := strings.Cut(v, "]"); v6 && strings.HasPrefix(v, "[") {
@@ -120,15 +128,7 @@ func loginHostOf(v string) string {
 	if ok && (port == "" || strings.Trim(port, "0123456789") != "") || otherServerRE.MatchString(h) {
 		return ""
 	}
-	return elsewhere(strings.TrimSuffix(strings.ToLower(h), "."))
-}
-
-// elsewhere is host, or "" if it is the machine itself.
-func elsewhere(host string) string {
-	if a, err := netip.ParseAddr(host); host == "localhost" || err == nil && (a.IsLoopback() || a.IsUnspecified()) {
-		return ""
-	}
-	return host
+	return strings.TrimSuffix(strings.ToLower(h), ".")
 }
 
 // loginURLOf returns the host of the database's URL v, "" if v is none or its host is a
@@ -142,12 +142,22 @@ func loginURLOf(v string) (host string, own bool) {
 	return loginHostOf(m[1][at+1:]), strings.Contains(m[1][:max(at, 0)], ":") || urlPasswordRE.MatchString(v)
 }
 
+// portBehind returns what stands behind the host in v, a host with or without a port, as one.
+func portBehind(v string) string {
+	if m := portBehindRE.FindStringSubmatch(v); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // loginMember is a member of an object that holds a part of a login.
 type loginMember struct {
 	part   loginPart
 	rest   string   // of its name (loginName)
 	values []string // a password, as the rules can have read it
 	host   string   // "" for one that can't be told
+	port   string   // "" for none
+	by     string   // what says the kind of the database: the name, and a URL's scheme
 	own    bool     // the URL has its own password: it says where the server is, and not for which password
 }
 
@@ -290,7 +300,15 @@ func (r *pairReader) login(o *pairObject, ks, ke, v int) {
 	case v == len(t), isSpace(t[v]), t[v] == '{' && byteAt(t, v+1) != '{': // the name of an object, or no value
 		return
 	}
-	m := loginMember{part: part, rest: rest}
+	m := loginMember{part: part, rest: rest, by: name}
+	if part == loginPort {
+		m.rest, m.port = strings.Replace(rest, "host*", "*", 1), notTold // DB_HOST_PORT
+		if p := portValueRE.FindStringSubmatch(t[v:min(len(t), v+8)]); p != nil {
+			m.port = p[1]
+		}
+		o.logins = append(o.logins, m)
+		return
+	}
 	s, e, said := r.loginValue(o, v)
 	switch value := t[s:e]; {
 	case part == loginPassword:
@@ -306,10 +324,14 @@ func (r *pairReader) login(o *pairObject, ks, ke, v int) {
 		if m.host, m.own = loginURLOf(value); m.host == "" && part == loginURL {
 			return // a web server's, a file's, or one that is made of the other settings
 		}
+		if u := databaseURLRE.FindStringSubmatch(value); u != nil {
+			m.port = portBehind(u[1][strings.LastIndexByte(u[1], '@')+1:])
+			m.by, _, _ = strings.Cut(value, "://")
+		}
 	case part == loginURL:
 		return
 	default:
-		m.host = loginHostOf(value)
+		m.host, m.port = loginHostOf(value), portBehind(value)
 	}
 	o.logins = append(o.logins, m)
 	if words := splitIdent(name); part == loginURL && len(words) > 1 && strings.HasSuffix(words[len(words)-2], "dbc") {
@@ -380,7 +402,8 @@ func (r *pairReader) pairLogins(o *pairObject) {
 		return
 	}
 	type service struct {
-		host        string
+		host, port  string
+		by          string
 		sure, doubt bool
 		password    []string
 	}
@@ -396,6 +419,17 @@ func (r *pairReader) pairLogins(o *pairObject) {
 			n.password = m.values
 			continue
 		}
+		if n.port != "" && m.port != "" && n.port != m.port {
+			n.port = notTold
+		} else if m.port != "" {
+			n.port = m.port
+		}
+		if kindOf(n.by) == "" {
+			n.by = m.by
+		}
+		if m.part == loginPort {
+			continue
+		}
 		n.doubt = n.doubt || m.host == "" || n.host != "" && n.host != m.host
 		n.host, n.sure = m.host, n.sure || !m.own
 	}
@@ -407,7 +441,7 @@ func (r *pairReader) pairLogins(o *pairObject) {
 		n.doubt = true // once
 		for i, v := range n.password {
 			if v != "" && !slices.Contains(n.password[:i], v) {
-				r.logins.out = append(r.logins.out, Login{Password: v, Host: n.host})
+				r.logins.out = append(r.logins.out, Login{Password: v, Host: n.host, Port: n.port, By: n.by})
 			}
 		}
 	}

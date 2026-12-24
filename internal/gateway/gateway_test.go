@@ -22,6 +22,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
+	"redactproxy/internal/database"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/standin"
@@ -72,6 +73,9 @@ type harnessOpts struct {
 	audit   *audit.Log
 	sniff   time.Duration                                                     // default 100ms
 	dial    func(ctx context.Context, network, addr string) (net.Conn, error) // default: the address as it is
+
+	databases       func() *database.Book
+	postgres, redis func(c net.Conn, d Destination, refused string)
 }
 
 func newGW(t *testing.T, o harnessOpts) *gwHarness {
@@ -119,6 +123,7 @@ func newGW(t *testing.T, o harnessOpts) *gwHarness {
 		},
 		Dial:         o.dial,
 		SniffTimeout: o.sniff,
+		Databases:    books(o.databases), Postgres: o.postgres, Redis: o.redis,
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -128,6 +133,13 @@ func newGW(t *testing.T, o harnessOpts) *gwHarness {
 	t.Cleanup(func() { l.Close() })
 	h.addr = l.Addr().String()
 	return h
+}
+
+func books(of func() *database.Book) *database.Book {
+	if of == nil {
+		return nil
+	}
+	return of()
 }
 
 // origDst is what SO_ORIGINAL_DST returns in the container.

@@ -36,6 +36,7 @@ const (
 	Swapped         = "secret_swapped" // a marker put back for its value, toward Host
 	FalsePositive   = "false_positive" // the user said a value is no secret
 	PolicyAllow     = "policy_allow"   // an allow entry added while the proxy runs
+	PolicyDeny      = "policy_deny"    // a database that the user closed
 )
 
 // ByUser: the user decided, at the console.

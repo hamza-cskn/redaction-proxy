@@ -31,6 +31,7 @@ import (
 	"redactproxy/internal/audit"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/console"
+	"redactproxy/internal/database"
 	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/egress"
@@ -79,6 +80,11 @@ type Config struct {
 	NetworkProxy *netproxy.Proxy
 	Never        func() []netip.Addr // addresses never dialed: the proxy's own, its gateway
 	CAPath       string              // the proxy CA, encrypted with a key derived from StoreKey (§12)
+	// DatabasesSocket leads to the databases on the user's computer (database.Relay), and
+	// DatabasesHost is a name for that computer where the socket leads nowhere; "": none.
+	// HostPort is where the console is there: no database.
+	DatabasesSocket, DatabasesHost string
+	HostPort                       uint16
 	// CACertOut, if set, receives the CA certificate (PEM) for the agent
 	// container's trust stores.
 	CACertOut     string
@@ -200,9 +206,16 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		aud.Record(audit.Event{Event: audit.SessionStart})
 		defer aud.Record(audit.Event{Event: audit.SessionStop})
 	}
+	var open []string
+	if cfg.Policy != nil {
+		open = cfg.Policy.Databases()
+	}
+	book := database.NewBook(database.Config{Open: open, Closed: []uint16{cfg.HostPort},
+		Dial: database.Computer{Socket: cfg.DatabasesSocket, Name: cfg.DatabasesHost, Net: cfg.Dial}.Dial})
 	var files *fsproj.Projector
 	if cfg.Files != nil {
 		fc := *cfg.Files
+		fc.Databases = book.Names
 		fc.Engine, fc.Store, fc.Alarms, fc.Log = eng, st, bus, cfg.Log
 		if files, err = fsproj.New(fc); err != nil {
 			return err
@@ -275,7 +288,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	var gerr error
 	var gw *gateway.Gateway
 	if ls.Gateway != nil {
-		if gw, gerr = startGateway(cfg, st, eng, names, bus, known, aud); gerr == nil {
+		if gw, gerr = startGateway(cfg, st, eng, names, bus, known, aud, book); gerr == nil {
 			go func() { errc <- gw.Serve(ls.Gateway) }()
 			cfg.Log.Info("gateway listening", "addr", ls.Gateway.Addr().String(), "mode", string(cfg.Policy.Mode))
 		}
@@ -335,7 +348,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 				cons.File = workspaceFile(cfg.Files.Real)
 			}
 			if gw != nil {
-				cons.Allow = cfg.Policy.Allow
+				cons.Allow, cons.Databases = cfg.Policy.Allow, book
 			}
 			if len(trees) > 0 {
 				cons.Unwritten = func(ctx context.Context) fsproj.Unwritten {
@@ -372,6 +385,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			go func() { errc <- host.Serve(ls.Host) }()
 			cfg.Log.Info("host listener serving", "addr", ls.Host.Addr().String())
 		}
+		go book.Watch(ctx)
 		if cfg.Ready != nil {
 			cfg.Ready()
 		}
@@ -478,7 +492,7 @@ func announceApprovals(st *store.Store, bus *alarm.Bus, log *slog.Logger, aud *a
 
 // startGateway builds the egress gateway (§3.3) and its HTTP/TLS inspector.
 func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkhole.Server, bus *alarm.Bus,
-	known func(string) (string, string, bool), aud *audit.Log) (*gateway.Gateway, error) {
+	known func(string) (string, string, bool), aud *audit.Log, book *database.Book) (*gateway.Gateway, error) {
 	authority, err := ca.LoadOrCreate(cfg.CAPath, cfg.StoreKey)
 	if err != nil {
 		return nil, err
@@ -509,7 +523,7 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 		NotADownload: func(d gateway.Destination) { gw.NotADownload(d) }})
 	gw = gateway.New(gateway.Config{Policy: cfg.Policy, OrigDst: cfg.OrigDst, Names: names, Store: st,
 		Resolve: cfg.Resolve, Dial: cfg.Dial, Proxy: cfg.NetworkProxy, Inspect: eg.Inspect, Postgres: pg.Serve, Redis: rd.Serve, MySQL: my.Serve, Log: cfg.Log, Strict: true, Known: known, Alarm: bus.Raise,
-		Never: cfg.Never, Audit: aud})
+		Never: cfg.Never, Databases: book, Audit: aud})
 	return gw, nil
 }
 

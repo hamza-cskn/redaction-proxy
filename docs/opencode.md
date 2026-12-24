@@ -403,6 +403,10 @@ Nothing was sent yet. Type one of the two here and press Enter.
   remembered, the answer says so and names the line for your policy file.
   The sandbox's image is built at launch: git over SSH to a host allowed
   this way goes over HTTPS only from the next launch on.
+- **`allow localhost:PORT`** opens a database on your computer, and nothing else
+  at that port, **`deny localhost:PORT`** closes it, and **`databases`** lists
+  them (["A database on your own computer"](#a-database-on-your-own-computer)).
+  `launch.json` remembers what you opened, as above.
 - **A blocked connection** is one line per destination and reason in ten
   minutes, of 64 destinations at most in that time, with the true reason:
   not in `allow` (with the command that allows it), not HTTP or TLS toward
@@ -449,8 +453,8 @@ the next launch goes on with the same file:
   `approval_asked`, `approval_granted` and `approval_denied`;
   `secret_swapped`, a marker put back for its value toward a host (HTTP,
   and the PostgreSQL, MySQL and Redis logins); `false_positive` (`fp`);
-  `policy_allow` (`allow`). `"by":"user"` marks what you decided at the
-  console.
+  `policy_allow` (`allow`) and `policy_deny` (`deny HOST:PORT`). `"by":"user"`
+  marks what you decided at the console.
 - **A line never holds a value.** It has a marker ID and the value's type,
   a host, a port, the field, and the proxy's fixed phrases; no body, no
   path, no query. A host or an `allow` entry that is a value of the store
@@ -598,6 +602,8 @@ responses), e.g. `{"allow": ["registry.npmjs.org", "api.stripe.com"]}`.
 `downloads` lists hosts that it may only read from, with GET and HEAD.
 `"public_github": true` opens GitHub for downloads without a login; leave it
 out, or write `false`, and GitHub is blocked like any other host.
+`"databases": ["localhost:5432"]` opens databases at each launch, as `allow
+HOST:PORT` does on the console ("A database on your own computer").
 Its `mode` is `default` or `paranoid`: in `paranoid` a plain word found
 as a password and a guessed value that is also a name in your code are
 matched everywhere (see "A known value in clear"), and nothing else
@@ -606,13 +612,76 @@ sandbox dials it, and `allow HOST` there opens it without a restart
 ([The console](#the-console)); the other lists need the file and a new
 launch.
 
+### A database on your own computer
+
+Your files say `localhost:5432`, and the database runs on your computer: you
+installed it, or `docker compose up db` started it. The first launch names it:
+
+```
+The project's files name a database: localhost:5432 (PostgreSQL). To let the sandbox use it, type: allow localhost:5432
+```
+
+After that command a program in the sandbox connects to `localhost:5432` as it
+does on your computer, and logs in with the marker that it finds in your file.
+You write no policy file and change no address. The project's next launches
+remember it. `databases` lists what is open, and `deny localhost:5432` closes it
+again and ends the connections there.
+
+- **Nothing opens by itself.** What a file says opens no database, whoever wrote
+  the file: that takes your command, or your policy file.
+- **What opens** is this one port, for one protocol: PostgreSQL's at 5432, MySQL's
+  (MariaDB's too) at 3306, Redis' at 6379, and at another port any of the three.
+  Every other port of your computer stays closed, and HTTP on this one. The ports
+  by which Docker takes commands (2375, 2376) and the console's never open.
+- **Whatever listens there now is what the sandbox reaches.** If another
+  project's database has the port today, it is that one, and a program in the
+  sandbox can try a password of its own on it. What "An application's Postgres
+  connection" says of the rows and of the database user's rights holds here too.
+- **A password goes to the port that your file gives it,** or to the database's usual
+  port where the file has none and says which database it is. At any other port of
+  your computer the login asks you on the console. It asks once too where the file
+  leaves the port open, where the sandbox wrote it, and for a password that the
+  proxy knows from an earlier version.
+- **A server that you installed on your computer can be a way out of the sandbox.**
+  PostgreSQL runs programs for a superuser (`COPY … FROM PROGRAM`), MySQL writes
+  files for a user with the right `FILE`, and a Redis older than 7 writes its file
+  where it is told to. They do that as the user that the server runs as; with
+  Homebrew's PostgreSQL that is you, and it asks nobody for a password. A server in
+  a container (`docker compose up db`) can do it in its container only. So take
+  that one, or give the project a database user without these rights and have the
+  server ask for a password.
+- **What the launch names** are the databases that your files had before a sandbox
+  ran in this project for the first time. After that nobody knows who wrote an
+  address, so no launch names one: `allow localhost:5432` opens it all the same, and
+  the console says so when the sandbox tries one. `127.0.0.1`, `::1`, `0.0.0.0` and
+  `host.docker.internal` are your computer too.
+- **The database may start later.** While it is off a program gets "connection
+  refused", as on your computer, and about a second after you started it the
+  program is through. Until then a program in the sandbox can have a server of its
+  own on that port, and keeps the port as long as it runs.
+- **How the connection gets there:** a helper in the sandbox listens on the
+  sandbox's `localhost`, the proxy looks at the connection and does the login,
+  and the launcher dials the port on your computer. No port is published, and it
+  ends with the launcher's window. Docker Desktop runs in a virtual machine, which
+  the launcher can't be reached from: there the proxy dials
+  `host.docker.internal`.
+- **Not opened:** MongoDB and other databases whose login the proxy doesn't do,
+  and the name of a service in your compose file (`db`): the sandbox isn't in
+  that network. Publish the service's port (`ports: "5432:5432"`) and say
+  `localhost` in `.env`.
+- **MySQL's socket:** PHP and the `mysql` client take `localhost` for a Unix socket.
+  While your database at port 3306 is open, that socket is in the sandbox too
+  (`/run/mysqld/mysqld.sock`, `/tmp/mysql.sock`). No other database's is, and
+  programs with another path need `127.0.0.1`.
+
 ### An application's Postgres connection
 
 An application in the sandbox (its own connection, its migrations, its
 integration tests) logs in to PostgreSQL with the marker it finds where
 the password was. The proxy does the login with the real password, which
 never enters the sandbox, and then passes every byte through unchanged.
-The server goes in `allow` with its port, and in `uninspected`:
+One on your own computer needs one command (above). Another server goes in
+`allow` with its port, and in `uninspected`:
 
 ```
 {"allow": ["db.dev.example.com:5432"], "uninspected": ["db.dev.example.com"]}
@@ -626,12 +695,6 @@ The server goes in `allow` with its port, and in `uninspected`:
 - **The database user's rights are the only limit** on what the agent
   does there, `DROP TABLE` included. Give the sandbox a user that may do
   no more than the work needs.
-- **`localhost` in the sandbox is the sandbox itself.** A database on your
-  machine is `host.docker.internal` on Docker Desktop, in the connection
-  string and in the policy (`"allow": ["host.docker.internal:5432"]`,
-  `"uninspected": ["host.docker.internal"]`). On a Linux Docker host that
-  name doesn't exist and the host's bridge address is never dialed: the
-  database needs an address of its own.
 - **Where the password goes:** only to the host its file names with it: in
   a URL (`postgres://app:…@db.dev.example.com/app`), in a connection string
   (`Host=db.dev.example.com;Username=app;Password=…`, `Server=` too), or on
@@ -710,7 +773,9 @@ An application in the sandbox logs in to Redis (or Valkey, which speaks
 the same protocol but was not tested) the same way: it sends the marker it
 finds where the password was, in `AUTH` or in `HELLO ... AUTH`, and the
 proxy puts the real password in its place. Everything else passes through
-unchanged. The server goes in `allow` with its port, and in `uninspected`:
+unchanged. A Redis on your own computer needs one command (see "A database on
+your own computer"). Another server goes in `allow` with its port, and in
+`uninspected`:
 
 ```
 {"allow": ["cache.dev.example.com:6379"], "uninspected": ["cache.dev.example.com"]}
@@ -755,7 +820,6 @@ unchanged. The server goes in `allow` with its port, and in `uninspected`:
   without `CONFIG` and `ACL` is what closes this. A plain word found outside
   a secret file and a number of four or five digits are caught as a whole
   reply or between quotes only: ordinary replies hold such a word.
-- **`localhost` in the sandbox is the sandbox itself**, as with Postgres.
 
 ### An application's MySQL connection
 
@@ -764,8 +828,9 @@ it finds where the password was. A MySQL client never sends its password:
 the server sends a nonce first, and the client answers with a scramble of
 the password and the nonce. So the proxy passes the server's nonce on,
 knows the marker by its scramble, and answers the server with the real
-password's. Everything after the login passes through unchanged. The
-server goes in `allow` with its port, and in `uninspected`:
+password's. Everything after the login passes through unchanged. A MySQL
+server on your own computer needs one command (see "A database on your own
+computer"). Another one goes in `allow` with its port, and in `uninspected`:
 
 ```
 {"allow": ["db.dev.example.com:3306"], "uninspected": ["db.dev.example.com"]}
@@ -818,7 +883,6 @@ server goes in `allow` with its port, and in `uninspected`:
   logs in again on a connection it has (`COM_CHANGE_USER`, which some
   pools use to reset a connection) sends the marker's scramble to the
   server, which refuses it.
-- **`localhost` in the sandbox is the sandbox itself**, as with Postgres.
 
 ### Finding secrets beforehand
 
@@ -1098,7 +1162,10 @@ completes the subcommands, their flags and the proxy's own flags.
     an alarm.
   - **Responses:** they are redacted after decoding.
   - **Never dialed:** loopback, link-local (the metadata endpoint), the
-    proxy's own addresses and its default gateway (the Docker host).
+    proxy's own addresses and its default gateway (the Docker host). A
+    database on the user's computer that is open is reached through the
+    launcher, or by Docker Desktop's name for that computer
+    (`internal/database`).
   - **Postgres** (`internal/postgres`): toward a host in `uninspected` the
     proxy does the login for the client, then tunnels. A marker as the
     password resolves only toward the host it is bound to or approved for;

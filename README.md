@@ -63,6 +63,7 @@ Most of the time the first window is quiet. These are the moments it isn't:
 |---|---|
 | The agent wants a site that isn't allowed. At first only package registries are, and GitHub for downloads that need no login. | `allow example.com` |
 | `QUESTION 0`: a secret is about to go to a host the proxy doesn't know it belongs to. | `deny 0` if you are not sure, `approve 0` if it belongs there. `yes` or Enter decides nothing |
+| `The project's files name a database: localhost:5432`: it runs on your computer, and the app in the sandbox needs it. | `allow localhost:5432`, once for the project. The app then finds it at `localhost:5432` too. [More](docs/opencode.md#a-database-on-your-own-computer) |
 | The proxy hid something that is no secret. | `show 4` to look at it, then `fp 4` to stop hiding it. An address or host name in a file has no number: `fp 198.19.136.180`, with what the sandbox shows in its place |
 
 `list` shows everything that is waiting.
@@ -71,8 +72,9 @@ Most of the time the first window is quiet. These are the moments it isn't:
 what you decided; `redactproxy audit -verify` checks that nobody edited that
 record. [More](docs/opencode.md#the-audit-trail).
 
-A database needs one step before the first login: its address goes into a
-policy file. [How to do that](docs/opencode.md#an-applications-postgres-connection).
+A database on another server needs one step before the first login: its address
+goes into a policy file.
+[How to do that](docs/opencode.md#an-applications-postgres-connection).
 
 ## What it doesn't do
 

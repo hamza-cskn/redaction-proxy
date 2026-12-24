@@ -38,6 +38,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/anycase"
+	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
@@ -55,6 +56,9 @@ type Config struct {
 	// (launch -mount), it is the path the sandbox knows it by: its files
 	// are named under it in events, origins, the trash and the conflicts.
 	Name string
+	// Databases is told which databases the files name, before the first sandbox of all;
+	// nil: nobody asks.
+	Databases func([]database.Named)
 	// Git runs git in the real workspace, and no program that a repository's
 	// settings name; nil when it is not a repository.
 	Git     func(ctx context.Context, args ...string) ([]byte, error)
@@ -300,6 +304,9 @@ func (p *Projector) Initial(ctx context.Context) (err error) {
 		p.noteLines(e)
 	}
 	p.askAll()
+	if p.cfg.Databases != nil && !p.cfg.Store.Ran() {
+		p.cfg.Databases(p.databases())
+	}
 	p.cfg.Store.Settle()
 	p.tellUndone()
 	if err := p.takeLeft(ctx); err != nil {

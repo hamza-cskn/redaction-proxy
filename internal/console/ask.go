@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/egress"
 	"redactproxy/internal/gateway"
@@ -188,6 +189,8 @@ func belongs(st Facts, file File, e store.Entry, a store.Approval) string {
 		s = "That is a host at Amazon: one of its own, or one of any customer's."
 	case slices.Contains(homes, a.Host), e.Source == store.SourceResponse && e.Ref == a.Host:
 		s = "It is known to belong" + there
+	case strings.HasPrefix(a.Host, database.Local+":") && slices.Contains(homes, database.Local):
+		s = "It is known to belong to a server on your computer, but not to which one: see whether your file means this port."
 	case login:
 		s = "It is known to belong there, but only for a login to a database, which this isn't."
 	case theirs:

@@ -13,6 +13,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
+	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
@@ -53,7 +54,14 @@ func (r Refusal) Error() string { return string(r) }
 // approved it for: the mode of the policy does not widen that. Anything
 // that holds no marker and no known value is the sandbox's own password. An
 // error is a Refusal.
-func (p Passwords) Resolve(sent, host string) (Password, error) {
+//
+// The user's own computer has several names, and many servers under each. So there a value is
+// bound to a port, and by all the names: "localhost:5432". A binding of an earlier version
+// has no port and counts for none.
+func (p Passwords) Resolve(sent, host string, port uint16) (Password, error) {
+	if database.IsLocal(host) {
+		host = database.Address{Host: database.Local, Port: port}.String()
+	}
 	ms := standin.FindAll(p.Store, sent)
 	if len(ms) == 0 {
 		// The sandbox holds no real value: one in clear is a leak or a guess.

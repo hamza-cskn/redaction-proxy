@@ -29,6 +29,7 @@ import (
 	"redactproxy/internal/app"
 	"redactproxy/internal/ca"
 	"redactproxy/internal/console"
+	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/discover"
 	"redactproxy/internal/egress"
@@ -179,7 +180,9 @@ type Running struct {
 	Back     string
 	Results  []selftest.Result
 	dc       docker
-	stateDir string // where "allow" is remembered (Saved)
+	stateDir string    // where "allow" is remembered (Saved)
+	local    io.Closer // leads to the databases on this computer (database.Relay)
+	ports    *localPorts
 	network  *hostNetwork
 	// What Watch has shown so far, for the next one: after is the last event,
 	// quiet the last of the self-test's.
@@ -305,7 +308,16 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		}
 	}
 	policy.Allow = append(policy.Allow, allow...)
-	if cfg.PolicyFile == "" || len(allow) > 0 {
+	for _, e := range saved.Databases {
+		if _, err := database.Parse(e); err == nil {
+			policy.Databases = append(policy.Databases, e)
+		}
+	}
+	ports := &localPorts{console: uint16(cfg.HostPort), open: map[uint16]bool{}}
+	for _, e := range policy.Databases {
+		ports.set(e, true)
+	}
+	if cfg.PolicyFile == "" || len(allow)+len(saved.Databases) > 0 {
 		b, err := json.MarshalIndent(policy, "", "  ")
 		if err != nil {
 			return nil, err
@@ -446,7 +458,11 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 			return nil, err
 		}
 	}
-	compose, err := Project{
+	virtual, err := d.dockerIsVirtual(ctx)
+	if err != nil {
+		virtual = false // no name is asked for that Docker may not know
+	}
+	compose, err := Project{Virtual: virtual,
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage, Agent: cfg.Agent,
 		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
 		Files: sc.files, Dirs: cfg.dirs, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], AnthropicKey: sc.vendorMarkers["anthropic"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
@@ -481,6 +497,14 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err := saved.save(cfg.StateDir); err != nil {
 		return nil, err
 	}
+	// The proxy looks from its start which of this computer's databases answer. Without
+	// that the sandbox has all but these.
+	local, noRelay := database.Relay(cfg.StateDir, ports.may)
+	defer func() {
+		if !up && local != nil {
+			local.Close()
+		}
+	}()
 	fmt.Fprintln(d.Log, "Starting the sandbox ...")
 	vendorKeys, err := json.Marshal(sc.vendorKeys)
 	if err != nil {
@@ -546,9 +570,16 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	} else {
 		tui = append([]string{"tui"}, Target(cfg.Workspace, cfg.StateDir)...)
 	}
+	r := &Running{local: local, ports: ports, Project: project, TUI: tui, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc,
+		stateDir: cfg.StateDir, network: nw}
+	if err := cmp.Or(noRelay, dc.listenInside(ctx)); err != nil {
+		fmt.Fprintf(d.Log, "warning: the sandbox can't use the databases on this computer: %s\n", clean(err.Error()))
+	}
+	if all, err := r.databases(); err == nil {
+		sayDatabases(d.Log, all)
+	}
 	up = true
-	return &Running{Project: project, TUI: tui, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc,
-		stateDir: cfg.StateDir, network: nw}, nil
+	return r, nil
 }
 
 // seq is the number of the proxy's last event; 0 if the console doesn't
@@ -569,6 +600,9 @@ var versionRE = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+`)
 // Down stops the sandbox. The projection and the sandbox's home stay.
 func (r *Running) Down() error {
 	defer r.network.close()
+	if r.local != nil {
+		defer r.local.Close()
+	}
 	r.dc.outlived(context.Background(), r.stateDir)
 	if out, err := r.dc.takeDown(context.Background(), "-t", "10"); err != nil {
 		return &Trouble{Cause: "Docker didn't stop the sandbox: " + clean(lastLine(out, err)), Fix: "redactproxy stop"}
@@ -680,7 +714,7 @@ func (r *Running) console(method, path string) (*http.Response, error) {
 
 // Commands is the console's help line. What was replaced without an event
 // has no number: an address in a settings file.
-const Commands = "You can type: list, approve N, deny N, show N, fp N (or show and fp with what stands in a value's place), allow HOST[:PORT], resume, stop. Ctrl-C stops everything too."
+const Commands = "You can type: list, approve N, deny N, show N, fp N (or show and fp with what stands in a value's place), allow HOST[:PORT], databases, deny HOST:PORT, resume, stop. Ctrl-C stops everything too."
 
 // Command runs one console command the user typed. It returns what to
 // print.
@@ -708,9 +742,16 @@ func (r *Running) Command(line string) string {
 		}
 		return "id=" + url.QueryEscape(s)
 	}
+	if len(f) == 2 && word(f[0]) == "deny" {
+		if a, err := database.Parse(f[1]); err == nil {
+			return r.closeDatabase(a)
+		}
+	}
 	switch {
 	case isAnswer(f):
 		return r.answer(f)
+	case f[0] == "databases" && len(f) == 1:
+		return r.allDatabases()
 	case f[0] == "list" && len(f) == 1:
 		var b strings.Builder
 		b.WriteString(r.questions())
@@ -749,8 +790,17 @@ func (r *Running) Command(line string) string {
 		}
 		return "a " + clean(v.Type) + " value, " + clean(v.Origin) + ":\n" + v.Value
 	case f[0] == "allow" && len(f) == 2:
-		if body, ok := get(http.MethodPost, "allow?entry="+url.QueryEscape(f[1])); !ok {
+		body, ok := get(http.MethodPost, "allow?entry="+url.QueryEscape(f[1]))
+		if !ok {
 			return "not allowed: " + clean(body)
+		}
+		// The launcher opens what the user typed, and nothing that the proxy says instead.
+		a, _ := database.Parse(f[1])
+		if s := (database.State{}); json.Unmarshal([]byte(body), &s) == nil && s.Open {
+			if s.Address != a {
+				return "not allowed: the proxy answered for another address"
+			}
+			return r.openDatabase(s)
 		}
 		// The proxy took the entry: it is a valid one.
 		entry := strings.ToLower(f[1])
@@ -770,7 +820,7 @@ func (r *Running) Command(line string) string {
 		return "resumed"
 	case f[0] == "help" || f[0] == "?":
 		return Commands
-	case slices.Contains([]string{"list", "show", "fp", "allow", "resume"}, f[0]):
+	case slices.Contains([]string{"list", "show", "fp", "allow", "resume", "databases"}, f[0]):
 		return "\"" + f[0] + "\" is typed another way. " + Commands
 	}
 	return "\"" + clean(f[0]) + "\" is no command here. " + Commands
@@ -779,8 +829,12 @@ func (r *Running) Command(line string) string {
 // clean is text for the console that may hold the sandbox's: a path, a
 // host. Nothing in it moves the cursor or starts a line, and it is cut to
 // a length.
-func clean(s string) string {
-	const max = 200
+func clean(s string) string { return cleanTo(200, s) }
+
+// own is that length for a sentence of the proxy's own that has a host in it twice.
+const own = 700
+
+func cleanTo(max int, s string) string {
 	cut := false
 	if len(s) > max {
 		s, cut = s[:max], true

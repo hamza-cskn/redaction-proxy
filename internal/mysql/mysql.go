@@ -307,7 +307,7 @@ func (l *login) judge(plugin string, nonce, answer []byte) (dblogin.Password, er
 		// only if it is the server's password.
 		return dblogin.Password{}, nil
 	}
-	pw, err := l.f.passwords.Resolve(sent, l.host)
+	pw, err := l.f.passwords.Resolve(sent, l.host, l.d.Port)
 	var r dblogin.Refusal
 	if errors.As(err, &r) {
 		return pw, denied(string(r))

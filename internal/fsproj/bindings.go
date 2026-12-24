@@ -1,12 +1,14 @@
 package fsproj
 
 import (
+	"net"
 	"net/url"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
 
+	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
@@ -17,17 +19,17 @@ import (
 // and nowhere else. These are the forms recognised.
 var (
 	// scheme://user:password@host — git credentials, DATABASE_URL, .env.
-	userinfoRE = regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@'"]*:([^\s@/'"]+)@([A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])`)
+	userinfoRE = regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@'"]*:([^\s@/'"]+)@([A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::([^\s/?#'"` + "`" + `]+))?`)
 	// tcp(host:port), as Go's MySQL driver writes the server behind the
 	// "@". A socket or a network that the program dials itself is no host.
-	driverAddrRE = regexp.MustCompile(`^@(?:tcp[46]?)?\(([A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?\)`)
+	driverAddrRE = regexp.MustCompile(`^@(?:tcp[46]?)?\(([A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::([0-9]+))?\)`)
 	// Host=db;Port=5432;Username=app;Password=secret — a connection string
 	// of name=value pairs between semicolons (appsettings.json, .env); see
 	// connBindings. A value stands bare, or between double or single
 	// quotes with a quote inside doubled, as .NET writes one that holds a
 	// semicolon; in a JSON string the double quotes come escaped. Pwd is
 	// the password's name in MySQL's .NET and ODBC strings.
-	connKeyRE = regexp.MustCompile(`(?im)(?:^|[;"'=])[ \t]*(host|server|password|pwd)=[ \t]*(` + connValue + `)`)
+	connKeyRE = regexp.MustCompile(`(?im)(?:^|[;"'=])[ \t]*(host|server|port|password|pwd)=[ \t]*(` + connValue + `)`)
 	// What stands between two pairs of one string: its other pairs.
 	connGapRE  = regexp.MustCompile(`^[ \t]*(?:;[ \t]*[A-Za-z][A-Za-z0-9 _]*=[ \t]*(?:` + connValue + `)[ \t]*)*;[ \t]*$`)
 	connHostRE = regexp.MustCompile(`^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])$`)
@@ -56,6 +58,9 @@ const connValue = `"(?:[^"\n]|"")*"|'(?:[^'\n]|'')*'|\\"(?:[^"\\\n]|\\"\\")*\\"|
 
 type binding struct {
 	value, host string
+	// port is the one of a database on the user's own computer, where one host is many
+	// servers. "" for any other host, and where the file doesn't say it.
+	port string
 	// login: they stand beside each other and in no string of both. That is
 	// enough for a login to a database (store.Login), the user's decision, and
 	// for nothing else.
@@ -68,32 +73,50 @@ type binding struct {
 // inferBindings finds credentials with their destinations in a real file.
 func inferBindings(real, text string) []binding {
 	var out []binding
+	localPort := detect.LocalPorts(text)
+	add := func(b binding, port, by string) {
+		b.port = ""
+		if database.IsLocal(b.host) {
+			b.port = localPort(port, by)
+		}
+		out = append(out, b)
+	}
 	hostname := func(h string) string { return strings.ToLower(strings.Trim(h, "[]")) }
 	for _, m := range userinfoRE.FindAllStringSubmatchIndex(text, -1) {
-		host := text[m[4]:m[5]]
+		host, port := text[m[4]:m[5]], ""
+		if m[6] >= 0 {
+			port = text[m[6]:m[7]]
+		}
+		scheme, _, _ := strings.Cut(text[m[0]:m[1]], "://")
 		if strings.HasPrefix(text[m[5]:], "(") { // mysql://user:password@tcp(host:port)/db: golang-migrate
 			a := driverAddrRE.FindStringSubmatch(text[m[3]:])
 			if a == nil {
 				continue
 			}
-			host = a[1]
+			host, port = a[1], a[2]
 		}
 		if v, err := url.PathUnescape(text[m[2]:m[3]]); err == nil {
-			out = append(out, binding{value: v, host: hostname(host)})
+			if b := (binding{value: v, host: hostname(host)}); detect.IsDatabase(scheme) {
+				add(b, port, scheme)
+			} else {
+				out = append(out, b)
+			}
 		}
 	}
 	for _, sp := range detect.DSNPasswords(text) {
 		if a := driverAddrRE.FindStringSubmatch(text[sp[1]:]); a != nil {
-			out = append(out, binding{value: text[sp[0]:sp[1]], host: hostname(a[1])})
+			add(binding{value: text[sp[0]:sp[1]], host: hostname(a[1])}, a[2], string(database.MySQL))
 		}
 	}
 	low := strings.ToLower(text)
 	if strings.Contains(low, "password=") || strings.Contains(low, "pwd=") {
-		out = append(out, connBindings(text)...)
+		for _, b := range connBindings(text) {
+			add(b, b.port, "")
+		}
 	}
 	if strings.Contains(low, "pass") || strings.Contains(low, "pwd") {
 		for _, l := range detect.Logins(real, text) {
-			out = append(out, binding{value: l.Password, host: l.Host, login: true})
+			add(binding{value: l.Password, host: l.Host, login: true}, l.Port, l.By)
 		}
 	}
 	base := path.Base(real)
@@ -133,13 +156,14 @@ func dockerHost(name string) string {
 func connBindings(text string) []binding {
 	var out []binding
 	var hosts, passwords []string
+	port := ""
 	flush := func() {
 		if len(hosts) == 1 && hosts[0] != "" {
 			for _, v := range passwords {
-				out = append(out, binding{value: v, host: hosts[0]})
+				out = append(out, binding{value: v, host: hosts[0], port: port})
 			}
 		}
-		hosts, passwords = nil, nil
+		hosts, passwords, port = nil, nil, ""
 	}
 	end := 0
 	for _, m := range connKeyRE.FindAllStringSubmatchIndex(text, -1) {
@@ -149,11 +173,14 @@ func connBindings(text string) []binding {
 		}
 		end = m[5]
 		v := text[m[4]:m[5]]
-		if k := text[m[2]:m[3]]; strings.EqualFold(k, "password") || strings.EqualFold(k, "pwd") {
+		switch strings.ToLower(text[m[2]:m[3]]) {
+		case "password", "pwd":
 			passwords = append(passwords, connText(v))
-			continue
+		case "port":
+			port = connText(v)
+		default:
+			hosts = append(hosts, connHost(v))
 		}
-		hosts = append(hosts, connHost(v))
 	}
 	flush()
 	return out
@@ -365,6 +392,8 @@ func (p *Projector) newBindings(real, text string) []binding {
 		switch {
 		case p.cfg.Store.Settled(x.value):
 			return true
+		case x.port != "" && p.cfg.Store.NamedBySandbox(":"+x.port):
+			return true
 		case x.login:
 			return !p.cfg.Store.UsersHost(x.host) || slices.ContainsFunc(strings.Fields(x.names), func(n string) bool { return !p.cfg.Store.UsersHost(kept(n)) })
 		}
@@ -399,6 +428,7 @@ func (p *Projector) hostsBySandbox(real, was, is string) bool {
 		_, h, _ = strings.Cut(h, "=")
 		hosts = append(hosts, h)
 	}
+	hosts = append(hosts, between(detect.Ports(was), detect.Ports(is))...)
 	return p.cfg.Store.SandboxNamed(append(hosts, between(stringHosts(was), stringHosts(is))...))
 }
 
@@ -453,7 +483,11 @@ func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, bs 
 			if b.login {
 				at = store.Login
 			}
-			st.Bind(id, store.Binding{Host: b.host, Position: at, Ref: name})
+			host := b.host
+			if b.port != "" {
+				host = net.JoinHostPort(database.Local, b.port)
+			}
+			st.Bind(id, store.Binding{Host: host, Position: at, Ref: name})
 		}
 	}
 	if strings.Contains(strings.ToLower(text), "aws_secret_access_key") {

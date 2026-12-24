@@ -209,6 +209,9 @@ func run(log *slog.Logger, args []string) error {
 	if len(args) > 0 && args[0] == "selftest" {
 		return selftestCmd(args[1:], os.Getenv, os.Stdout, selftest.Run)
 	}
+	if len(args) > 0 && args[0] == "databases" { // in the sandbox, by the launcher
+		return databasesCmd(args[1:])
+	}
 	if len(args) > 0 && args[0] == "firewall" {
 		return firewallCmd(log, args[1:], runCommand, os.ReadFile)
 	}
@@ -341,6 +344,9 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	gitName := fs.String("git-user-name", "", "committer name for the sandbox's commits")
 	gitEmail := fs.String("git-user-email", "", "committer email for the sandbox's commits")
 	gitKnownHosts := fs.String("git-known-hosts", "", "a known_hosts file with the host keys of the repository's SSH remotes")
+	databases := fs.String("databases-socket", "", "the launcher's socket to the databases on the host's loopback (internal/database)")
+	databasesHost := fs.String("databases-host", "", "the host's name, where Docker runs in a virtual machine and that socket leads nowhere")
+	published := fs.Int("published-port", 0, "the host's loopback port of -host-listen")
 	fs.Var(&vendorUps, "vendor-upstream", "id=URL: a vendor's base URL in place of the built-in one (repeatable; tests)")
 	fs.Var(&kubeHosts, "kube-api-host", "a Kubernetes API server of a mounted kubeconfig, whose watches stream event by event (repeatable; the launcher sets it)")
 	fs.Var(&sshKeyFiles, "ssh-key-file", "an unencrypted SSH private key the ssh-agent socket signs with (repeatable)")
@@ -348,7 +354,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		return app.Config{}, addrs{}, err
 	}
 	cfg := app.Config{KubeAPIHosts: kubeHosts, StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: splitList(*domains), ProjectNames: splitList(*names), Log: log,
-		AuditPath:  filepath.Join(filepath.Dir(*storePath), "audit.ndjson"),
+		AuditPath: filepath.Join(filepath.Dir(*storePath), "audit.ndjson"), DatabasesSocket: *databases, DatabasesHost: *databasesHost, HostPort: uint16(*published),
 		VendorKeys: map[string]string{}, VendorUpstreams: map[string]string{}, DebugVendor: *debugVendor}
 	if *vendorFile != "" {
 		s, err := readSecret(*vendorFile, "vendor-keys-file")

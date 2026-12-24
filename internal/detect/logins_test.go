@@ -17,7 +17,8 @@ var loginCases = map[string]struct {
 	// Names that differ in the word for the password and the one for the host.
 	"names in .env":                 {".env", "MYSQL_HOST=db.internal\nMYSQL_PORT=3306\nMYSQL_PASSWORD=pw1\n", "pw1@db.internal"},     // fastify/demo
 	"a longer word":                 {".env", "DEV_DB_PASSWORD=pw1\nDEV_DB_NAME=x\nDEV_DB_HOSTNAME=db.internal\n", "pw1@db.internal"}, // conduit-realworld-example-app
-	"names without a sign between":  {".env", "DBNAME=app\nDBHOST=db.internal\nDBUSER=u\nDBPASS=pw1\n", "pw1@db.internal"},            // msdocs-flask-postgresql-sample-app
+	"the user's own computer":       {".env", "DB_HOST=localhost\nDB_PASSWORD=pw1\nA_HOST=127.0.0.1:5432\nA_PASSWORD=pw1\nB_HOST=[::1]:5432\nB_PASSWORD=pw1\nC_URL=postgres://localhost:5432/x\nC_PASSWORD=pw1\nD_HOST=0.0.0.0\nD_PASSWORD=pw1\n", "pw1@localhost pw1@127.0.0.1 pw1@::1 pw1@localhost pw1@0.0.0.0"},
+	"names without a sign between":  {".env", "DBNAME=app\nDBHOST=db.internal\nDBUSER=u\nDBPASS=pw1\n", "pw1@db.internal"}, // msdocs-flask-postgresql-sample-app
 	"libpq's":                       {".env", "PGHOST=10.4.7.8\nPGPASSWORD=pw1\n", "pw1@10.4.7.8"},
 	"export and quotes":             {".environment", "export POSTGRES_PASSWORD=\"pw1\"\nexport POSTGRES_HOST=\"db.internal\"\nexport PASSWORD_CHARACTERS=\"abcdef23\"\nexport TUMBLR_BLOG_HOSTNAME=\"blog.example.org\"\n", "pw1@db.internal"}, // djangogirls
 	"a port behind the host":        {".env", "DB_PASS=\"pw1\"\nDB_HOST=\"db.internal\"\nREDIS_HOST=cache.internal:6379\nREDIS_PASSWORD=pw2\n", "pw1@db.internal pw2@cache.internal"},                                                           // gin-boilerplate
@@ -76,7 +77,6 @@ var loginCases = map[string]struct {
 	"a type":                      {"config.ts", "interface C { host: string; password: string }\nclass D { host: string = 'db.internal'; password: string = 'pw1' }\n", ""},
 	"several hosts":               {".env", "DB_HOST=a.internal,b.internal\nDB_PASSWORD=pw1\nA_URL=postgres://a.internal,b.internal/x\nA_PASSWORD=pw1\n", ""},
 	"a socket, a path, a word":    {".env", "DB_HOST=/run/mysqld.sock\nDB_PASSWORD=pw1\nA_HOST=db/x\nA_PASSWORD=pw1\nB_HOST=true\nB_PASSWORD=pw1\nC_HOST=5432\nC_PASSWORD=pw1\nD_HOST=\nD_PASSWORD=pw1\nE_HOST=a b\nE_PASSWORD=pw1\nF_HOST=10.0.0\nF_PASSWORD=pw1\n", ""},
-	"the machine itself":          {".env", "DB_HOST=localhost\nDB_PASSWORD=pw1\nA_HOST=127.0.0.1:5432\nA_PASSWORD=pw1\nB_HOST=[::1]:5432\nB_PASSWORD=pw1\nC_URL=postgres://localhost:5432/x\nC_PASSWORD=pw1\nD_HOST=0.0.0.0\nD_PASSWORD=pw1\n", ""},
 	"other URLs":                  {".env", "DB_URL=https://db.example\nDB_PASSWORD=pw1\nA_URL=sqlite:///a.db\nA_PASSWORD=pw1\nB_URL=jdbc:h2:mem:x\nB_PASSWORD=pw1\nC_URL=mongodb://db/x\nC_PASSWORD=pw1\nD_HOST=http://db.example\nD_PASSWORD=pw1\n", ""},
 	"a URL with its own password": {".env", "DB_URL=postgres://app:pw2@db.internal/app\nDB_PASSWORD=pw1\nA_URL=jdbc:mysql://db.internal/app?user=a&password=pw3\nA_PASSWORD=pw1\n", ""},
 

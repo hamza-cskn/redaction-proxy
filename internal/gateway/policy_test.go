@@ -3,6 +3,7 @@ package gateway
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -141,6 +142,29 @@ func TestLoadPolicy(t *testing.T) {
 		if _, err := LoadPolicy(path); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// A policy file can open databases, each by its address. A launch without one opens none.
+func TestPolicyOnDatabases(t *testing.T) {
+	for policy, want := range map[string]string{
+		`{}`: "", `{"databases": ["localhost:5432", "db.dev.corp:6543"]}`: "localhost:5432 db.dev.corp:6543",
+		`{"databases": ["localhost"]}`: "refused", `{"databases": ["*.dev.corp:5432"]}`: "refused", `{"databases": true}`: "refused",
+	} {
+		file := filepath.Join(t.TempDir(), "policy.json")
+		if err := os.WriteFile(file, []byte(policy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := "refused"
+		if p, err := LoadPolicy(file); err == nil {
+			got = strings.Join(p.Databases(), " ")
+		}
+		if got != want {
+			t.Errorf("%s: %s, want %s", policy, got, want)
+		}
+	}
+	if p, err := LoadPolicy("../../deploy/default-policy.json"); err != nil || len(p.Databases()) != 0 {
+		t.Errorf("the default policy opens some, %v", err)
 	}
 }
 

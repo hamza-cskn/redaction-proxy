@@ -18,6 +18,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/console"
+	"redactproxy/internal/database"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
@@ -96,6 +97,7 @@ type consoleRig struct {
 	st     *store.Store
 	bus    *alarm.Bus
 	policy *gateway.Policy
+	book   *database.Book
 }
 
 func newConsoleRig(t *testing.T) *consoleRig {
@@ -113,14 +115,15 @@ func newConsoleRig(t *testing.T) *consoleRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	book := database.NewBook(database.Config{})
 	mux := http.NewServeMux()
-	mux.Handle(console.Prefix, &console.Handler{Token: "tok", Alarms: bus, Approvals: st,
+	mux.Handle(console.Prefix, &console.Handler{Token: "tok", Alarms: bus, Approvals: st, Databases: book,
 		Find: func(s string) []marker.Match { return standin.FindAll(st, s) }, Declared: []string{"declared-by-hand-1"}, Allow: policy.Allow})
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
-	return &consoleRig{st: st, bus: bus, policy: policy,
-		r: &Running{HostPort: l.Addr().(*net.TCPAddr).Port, ConsoleToken: "tok", stateDir: t.TempDir()}}
+	return &consoleRig{st: st, bus: bus, policy: policy, book: book,
+		r: &Running{ports: &localPorts{open: map[uint16]bool{}}, HostPort: l.Addr().(*net.TCPAddr).Port, ConsoleToken: "tok", stateDir: t.TempDir()}}
 }
 
 func (c *consoleRig) register(t *testing.T, value string, typ marker.Type, o store.Origin) string {
@@ -292,11 +295,15 @@ func TestLaunchRemembersAllow(t *testing.T) {
 	if err := rememberAllow(state, "example.com"); err != nil { // the policy has it already
 		t.Fatal(err)
 	}
-	if _, err := Launch(context.Background(), cfg, d); err != nil {
+	if err := rememberDatabase(state, "localhost:5432", true); err != nil {
+		t.Fatal(err)
+	}
+	next, err := Launch(context.Background(), cfg, d)
+	if err != nil {
 		t.Fatal(err)
 	}
 	pc, err := gateway.ReadPolicyConfig(filepath.Join(state, "policy.json"))
-	if err != nil || strings.Join(pc.Allow, " ") != "example.com github.com" || !pc.PublicGitHub {
+	if err != nil || strings.Join(pc.Allow, " ") != "example.com github.com" || !pc.PublicGitHub || strings.Join(pc.Databases, " ") != "localhost:5432" || !next.ports.may(5432) {
 		t.Fatalf("the launch's policy: %+v %v", pc, err)
 	}
 	if b, _ := os.ReadFile(own); string(b) != `{"allow":["example.com"],"public_github":true}` {

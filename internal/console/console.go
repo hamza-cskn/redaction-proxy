@@ -19,6 +19,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
+	"redactproxy/internal/database"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
@@ -46,6 +47,9 @@ type Handler struct {
 	// Allow adds an entry to the policy's allow list for as long as the
 	// proxy runs; nil: there is no gateway.
 	Allow func(entry string) error
+	// Databases are those that the user opened, and what the files name. An entry of one of
+	// these opens it, and nothing else at that address; nil: there is no gateway.
+	Databases *database.Book
 	// Audit records the user's decisions.
 	Audit *audit.Log
 	// Unwritten says what the sandbox wrote that can't be written to the
@@ -184,12 +188,34 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		entry := r.URL.Query().Get("entry")
+		if s, ok, err := h.Databases.Allow(entry); ok && err == nil {
+			h.Audit.Record(audit.Event{Event: audit.PolicyAllow, Entry: s.String(), By: audit.ByUser})
+			json.NewEncoder(w).Encode(s)
+			return
+		} else if ok {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		if err := h.Allow(entry); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		h.Audit.Record(audit.Event{Event: audit.PolicyAllow, Entry: entry, By: audit.ByUser})
 		w.WriteHeader(http.StatusNoContent)
+	case Prefix + "deny":
+		if r.Method != http.MethodPost || h.Databases == nil {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		entry := r.URL.Query().Get("entry")
+		if err := h.Databases.Deny(entry); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		h.Audit.Record(audit.Event{Event: audit.PolicyDeny, Entry: entry, By: audit.ByUser})
+		w.WriteHeader(http.StatusNoContent)
+	case Prefix + "databases":
+		json.NewEncoder(w).Encode(h.Databases.List())
 	case Prefix + "unwritten":
 		if h.Unwritten == nil {
 			http.NotFound(w, r)

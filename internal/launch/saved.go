@@ -55,6 +55,8 @@ type Saved struct {
 	// Allow are the allow entries the user typed on the console ("allow"):
 	// each launch adds them to the policy it starts the proxy with.
 	Allow []string `json:"allow,omitempty"`
+	// Databases are the databases they opened there.
+	Databases []string `json:"databases,omitempty"`
 	// Stopped is when the last sandbox was gone; zero while one runs, or when
 	// nobody was there to see it end (store.SandboxGone).
 	Stopped time.Time `json:"stopped,omitzero"`
@@ -201,6 +203,29 @@ func rememberAllow(stateDir, entry string) error {
 		return err
 	}
 	s.Allow = append(s.Allow, entry)
+	return s.save(stateDir)
+}
+
+var errNotRemembered = errors.New("no launch remembers it")
+
+// rememberDatabase saves for the project's next launches that a database is open, or takes
+// it out again.
+func rememberDatabase(stateDir, addr string, open bool) error {
+	if _, err := os.Stat(stateDir); err != nil {
+		return err
+	}
+	s, err := readSaved(stateDir)
+	had := slices.Contains(s.Databases, addr)
+	switch {
+	case err != nil || open && had:
+		return err
+	case open:
+		s.Databases = append(s.Databases, addr)
+	case !had:
+		return errNotRemembered
+	default:
+		s.Databases = slices.DeleteFunc(s.Databases, func(a string) bool { return a == addr })
+	}
 	return s.save(stateDir)
 }
 

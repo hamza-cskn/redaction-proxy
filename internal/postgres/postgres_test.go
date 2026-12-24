@@ -33,6 +33,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/ca"
+	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
@@ -425,7 +426,10 @@ func newRig(t *testing.T, mode gateway.Mode, serverTLS int) *rig {
 	face := New(Config{CA: r.ca, Engine: detect.New(r.st, detect.Config{}), Store: r.st, UpstreamRoots: roots, Alarms: r.bus, Log: log,
 		LoginTimeout: 2 * time.Second,
 		Dial:         func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
-	gw = gateway.New(gateway.Config{Policy: policy, Names: names{r}, Store: r.st, Strict: true, Log: log, Postgres: face.Serve,
+	book := database.NewBook(database.Config{Open: []string{"localhost:5432"}, Dial: func(ctx context.Context, port uint16) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", r.upstream.Load().(string))
+	}})
+	gw = gateway.New(gateway.Config{Policy: policy, Names: names{r}, Store: r.st, Strict: true, Log: log, Postgres: face.Serve, Databases: book,
 		OrigDst: func(net.Conn) (netip.AddrPort, error) { return netip.MustParseAddrPort("198.18.0.7:5432"), nil },
 		Resolve: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr("10.9.9.9")}, nil
@@ -656,6 +660,31 @@ func TestCleartextAndMD5NeedVerifiedTLS(t *testing.T) {
 				t.Errorf("%s, server TLS %d: the server was answered", method, serverTLS)
 			}
 		}
+	}
+}
+
+// To the database on the user's own computer no network lies between, and hardly one has TLS
+// there: every method goes. A program that asks for TLS gets it from the proxy, or does
+// without, as its settings say.
+func TestUsersComputerNeedsNoTLS(t *testing.T) {
+	for _, method := range []string{"scram", "cleartext", "md5", "trust"} {
+		for _, serverTLS := range []int{noTLS, tlsUnverified} {
+			for _, clientTLS := range []bool{false, true} {
+				r := newRig(t, gateway.ModeDefault, serverTLS)
+				r.host.Store("host.docker.internal")
+				r.st.Bind(r.id, store.Binding{Host: "localhost:5432", Position: store.Login, Ref: ".env"})
+				r.srv.set(func(k *conf) { k.method = method })
+				if res := r.connect(opts{tls: clientTLS, password: r.marker}); !res.ok || len(r.pending()) != 0 {
+					t.Errorf("%s, server TLS %d, client TLS %v: %+v, pending %+v", method, serverTLS, clientTLS, res, r.pending())
+				}
+			}
+		}
+	}
+	// It is this server only that the password belongs to there, and only this one's.
+	r := newRig(t, gateway.ModeDefault, noTLS)
+	r.host.Store("localhost")
+	if res := r.connect(opts{password: r.marker}); res.ok || len(r.pending()) != 1 || r.pending()[0].Host != "localhost:5432" {
+		t.Errorf("another server's password: %+v, pending %+v", res, r.pending())
 	}
 }
 

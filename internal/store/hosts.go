@@ -61,6 +61,13 @@ func (s *Store) NamedBySandbox(host string) bool {
 	return s.named[host] || s.named[tooMany]
 }
 
+// Ran reports whether a sandbox ever ran with this store.
+func (s *Store) Ran() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return !s.ran.IsZero()
+}
+
 // HostsInDoubt reports whether a host in the workspace can be a sandbox's. Only this store
 // knows it: a reset takes it over (Carry), or the next launch would have all for the user's.
 func (s *Store) HostsInDoubt() bool {

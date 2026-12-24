@@ -20,6 +20,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/anycase"
+	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
@@ -36,6 +37,7 @@ type rig struct {
 	p          *Projector
 	cfg        Config
 	key        []byte
+	named      []string // the databases that the launch tells the user of
 }
 
 // readers is the detector's configuration in every rig: a test can put a reader in
@@ -83,14 +85,19 @@ func newRig(t *testing.T, git bool, files map[string]string) *rig {
 			return exec.CommandContext(ctx, "git", append([]string{"-C", r.real}, args...)...).Output()
 		}
 	}
-	if r.p, err = New(cfg); err != nil {
+	cfg.Databases = func(names []database.Named) {
+		for _, n := range names {
+			r.named = append(r.named, n.String()+" "+string(n.Kind))
+		}
+	}
+	r.cfg, r.key = cfg, key
+	if r.p, err = New(r.cfg); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.p.Close)
 	if err := r.p.Initial(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	r.cfg, r.key = cfg, key
 	return r
 }
 
@@ -111,7 +118,7 @@ func (r *rig) tryRelaunch(before func(*store.Store)) error {
 		before(r.st)
 	}
 	r.eng = detect.New(r.st, readers)
-	r.cfg.Store, r.cfg.Engine = r.st, r.eng
+	r.cfg.Store, r.cfg.Engine, r.named = r.st, r.eng, nil
 	r.p, err = New(r.cfg)
 	r.must(err)
 	r.t.Cleanup(r.p.Close)

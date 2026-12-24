@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/marker"
@@ -25,6 +26,7 @@ type projected struct {
 	s          *Server
 	st         *store.Store
 	real, proj string
+	databases  *database.Book // what the files name, as the proxy has it
 }
 
 // newProjected commits files on main, lets prepare go on as the host, and
@@ -95,7 +97,8 @@ func (p *projected) launch() {
 	p.st = st
 	eng := detect.New(st, readers)
 	quiet := slog.New(slog.DiscardHandler)
-	files, err := fsproj.New(fsproj.Config{Real: p.real, Proj: p.proj, State: state, Engine: eng, Store: st,
+	p.databases = database.NewBook(database.Config{})
+	files, err := fsproj.New(fsproj.Config{Real: p.real, Proj: p.proj, State: state, Engine: eng, Store: st, Databases: p.databases.Names,
 		Alarms: alarm.New(alarm.Config{Log: quiet}), Log: quiet,
 		Git: func(ctx context.Context, args ...string) ([]byte, error) {
 			return exec.CommandContext(ctx, "git", append([]string{"-C", p.real}, args...)...).Output()

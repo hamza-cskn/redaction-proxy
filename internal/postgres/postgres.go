@@ -30,6 +30,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
 	"redactproxy/internal/ca"
+	"redactproxy/internal/database"
 	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
@@ -77,8 +78,8 @@ var errForwarded = errors.New("postgres: the server's error went to the client")
 // resolve decides what the password a client sent stands for: the rule
 // the database logins share, refused under Postgres' code for a login that
 // is not let in.
-func (f *Face) resolve(sent, host string) (dblogin.Password, error) {
-	pw, err := dblogin.Passwords{Face: "postgres", Engine: f.cfg.Engine, Store: f.cfg.Store, Alarms: f.cfg.Alarms, Log: f.cfg.Log, Audit: f.cfg.Audit}.Resolve(sent, host)
+func (f *Face) resolve(sent, host string, port uint16) (dblogin.Password, error) {
+	pw, err := dblogin.Passwords{Face: "postgres", Engine: f.cfg.Engine, Store: f.cfg.Store, Alarms: f.cfg.Alarms, Log: f.cfg.Log, Audit: f.cfg.Audit}.Resolve(sent, host, port)
 	var r dblogin.Refusal
 	if errors.As(err, &r) {
 		return pw, refusal{"28000", string(r)}
@@ -120,7 +121,9 @@ func (f *Face) Serve(c net.Conn, d gateway.Destination, refused string) {
 		return
 	}
 	if err == nil {
-		err = (&login{f: f, client: client, up: up, host: dblogin.NormHost(d.Host), verified: verified}).run(pkt)
+		// To the user's own computer no network lies between: nobody else reads the
+		// password there, or answers in the server's place.
+		err = (&login{f: f, client: client, up: up, host: dblogin.NormHost(d.Host), port: d.Port, verified: verified || d.Database.Host == database.Local}).run(pkt)
 	}
 	if err != nil {
 		var r refusal
@@ -255,7 +258,8 @@ type login struct {
 	f          *Face
 	client, up net.Conn
 	host       string
-	verified   bool // up is TLS and the server's certificate verified
+	port       uint16
+	verified   bool // up is TLS and the server's certificate verified, or it is this computer's
 	user       string
 	answered   bool // the server was given the password's proof once
 }
@@ -362,7 +366,7 @@ func (l *login) password() (dblogin.Password, error) {
 	case typ != 'p' || len(body) == 0 || strings.IndexByte(string(body), 0) != len(body)-1:
 		return dblogin.Password{}, refusal{"08P01", "the client sent something else than a password"}
 	}
-	return l.f.resolve(string(body[:len(body)-1]), l.host)
+	return l.f.resolve(string(body[:len(body)-1]), l.host, l.port)
 }
 
 // scram logs in with SCRAM-SHA-256, and takes the server for the one that

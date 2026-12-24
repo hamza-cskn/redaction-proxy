@@ -21,6 +21,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"regexp"
 	"sync"
 	"time"
 
@@ -83,7 +84,7 @@ func (f *Face) ServeTLS(c net.Conn, d gateway.Destination) { f.serve(c, d, true,
 
 func (f *Face) serve(c net.Conn, d gateway.Destination, encrypted bool, refused string) {
 	defer c.Close()
-	s := &session{Conn: c, f: f, host: dblogin.NormHost(d.Host), encrypted: encrypted}
+	s := &session{Conn: c, f: f, host: dblogin.NormHost(d.Host), port: d.Port, encrypted: encrypted}
 	if refused == "" {
 		refused = s.connect(d)
 	}
@@ -120,8 +121,29 @@ func (s *session) connect(d gateway.Destination) string {
 		}
 		up = tc
 	}
+	if !answers(ctx, up) {
+		up.Close()
+		return "no Redis server answers there (one that speaks only TLS needs rediss://)"
+	}
 	s.up = up
 	return ""
+}
+
+// pongRE is what a Redis says to a PING, to one that hasn't logged in too: -NOAUTH ….
+var pongRE = regexp.MustCompile(`^(?:\+PONG|-[A-Z]+ [^\r\n]*)\r\n$`)
+
+// answers reports whether a Redis is at the other end of up. A port that is open for one can
+// have something else by now, and what the sandbox sends goes on as it is.
+func answers(ctx context.Context, up net.Conn) bool {
+	stop := context.AfterFunc(ctx, func() { up.SetDeadline(time.Unix(1, 0)) })
+	_, err := up.Write([]byte("*1\r\n$4\r\nPING\r\n"))
+	var said []byte
+	for b := make([]byte, 512); err == nil && len(said) < len(b) && !bytes.HasSuffix(said, []byte("\n")); {
+		var n int
+		n, err = up.Read(b)
+		said = append(said, b[:n]...)
+	}
+	return stop() && pongRE.Match(said)
 }
 
 // session is one connection, as dblogin.Relay copies it: read, it gives
@@ -133,6 +155,7 @@ type session struct {
 	up        net.Conn
 	f         *Face
 	host      string
+	port      uint16
 	encrypted bool // the client came over TLS, and so the server is spoken to
 
 	// Toward the server. Commands are read whole while they set the
@@ -189,7 +212,7 @@ func (s *session) next() error {
 	default:
 		cmd := s.in[:n]
 		if i := passwordArg(args); i >= 0 {
-			pw, err := s.f.passwords.Resolve(string(args[i]), s.host)
+			pw, err := s.f.passwords.Resolve(string(args[i]), s.host, s.port)
 			if err != nil {
 				s.f.cfg.Log.Warn("redis login refused", "reason", err.Error(), "host_sha256", dblogin.Hashed(s.host))
 				s.refuse(err.Error())

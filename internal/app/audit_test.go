@@ -123,7 +123,7 @@ func TestAuditHoldsNoValue(t *testing.T) {
 	post("decide", url.Values{"n": {"0"}, "verdict": {"approve"}})
 	post("decide", url.Values{"n": {"1"}, "verdict": {"deny"}})
 	pwMk := marker.Format(marker.Password, pwID)
-	if got, err := (dblogin.Passwords{Face: "postgres", Engine: eng, Store: st, Alarms: bus, Log: log, Audit: aud}).Resolve(pwMk, dbHost); err != nil || got.Value != pw {
+	if got, err := (dblogin.Passwords{Face: "postgres", Engine: eng, Store: st, Alarms: bus, Log: log, Audit: aud}).Resolve(pwMk, dbHost, 5432); err != nil || got.Value != pw {
 		t.Fatalf("Resolve: %v", err)
 	}
 	post("exempt", url.Values{"id": {notID}})

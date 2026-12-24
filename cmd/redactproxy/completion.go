@@ -17,7 +17,7 @@ var completionFlags = map[string]string{
 		"-store -store-key-file -container-id -declared-file -declared-domains -project-names -ssh-agent-socket -ssh-key-file " +
 		"-debug-vendor -ready-file -upstream-ca-file -network-proxy-file -network-ca-file -host-listen -console-token-file -ui-password-file " +
 		"-sandbox-url -sandbox-password-file -host-workspace -acp-bridge -acp-password-file -workspace-real -projection -dir -kube-api-host " +
-		"-git-listen -git-worktree -git-user-name -git-user-email -git-known-hosts",
+		"-git-listen -git-worktree -git-user-name -git-user-email -git-known-hosts -databases-socket -databases-host -published-port",
 	"launch": "-workspace -policy-file -state-dir -proxy-image -sandbox-base -env-file -port -mount -ssh-key " +
 		"-ssh-known-hosts -upstream-ca-file -declared-file -allowed-url -env -declared-domains -kube-context " +
 		"-sandbox-dockerfile -no-tools -sandbox-memory -forget -any-folder -no-window -home-credentials -agent",
@@ -34,6 +34,7 @@ var completionFlags = map[string]string{
 	"audit":      "-n -verify -state-dir",
 	"tui":        "-workspace -state-dir -host -hold",
 	"selftest":   "-allowed-url -bridge",
+	"databases":  "",
 	"reach":      "-network-ca-file -network-proxy-file",
 	"firewall":   "-service -port -dns-port -gateway-port -host-port",
 	"routes":     "-proxy",
@@ -77,7 +78,7 @@ _redactproxy() {
 	-workspace|-state-dir|-workspace-real|-projection|-host-workspace|-overlay)
 		COMPREPLY=($(compgen -d -- "$cur"))
 		return ;;
-	-policy-file|-env-file|-env-out|-sandbox-dockerfile|-ssh-key|-ssh-key-file|-ssh-known-hosts|-mount|-upstream-ca-file|-network-proxy-file|-network-ca-file|-declared-file|-store|-store-key-file|-out|-ca-file|-ca-cert-out|-vendor-keys-file|-ready-file|-console-token-file|-ui-password-file|-acp-password-file|-sandbox-password-file|-manifest|-ssh-agent-socket)
+	-policy-file|-env-file|-env-out|-sandbox-dockerfile|-ssh-key|-ssh-key-file|-ssh-known-hosts|-mount|-upstream-ca-file|-network-proxy-file|-network-ca-file|-declared-file|-store|-store-key-file|-out|-ca-file|-ca-cert-out|-vendor-keys-file|-ready-file|-console-token-file|-ui-password-file|-acp-password-file|-sandbox-password-file|-manifest|-ssh-agent-socket|-databases-socket)
 		COMPREPLY=($(compgen -f -- "$cur"))
 		return ;;
 	esac

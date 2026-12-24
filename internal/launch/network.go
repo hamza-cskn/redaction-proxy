@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"redactproxy/internal/database"
 	"redactproxy/internal/netproxy"
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/statedir"
@@ -162,18 +163,26 @@ func (d Deps) buildNetwork(ctx context.Context) (flags, env []string) {
 	}
 	// A step has its own loopback. Docker in this Linux can lend it the
 	// computer's; from a virtual machine, the computer has a name.
-	if d.machine().OS == "linux" {
-		if out, err := d.Run(ctx, nil, nil, "docker", "info", "--format", "{{.OperatingSystem}}"); err == nil && !strings.Contains(string(out), "Docker Desktop") {
-			return append(flags, "--network", "host"), env
-		}
+	if virtual, err := d.dockerIsVirtual(ctx); err == nil && !virtual {
+		return append(flags, "--network", "host"), env
 	}
 	for i, kv := range env {
 		if name, value, _ := strings.Cut(kv, "="); !strings.EqualFold(name, "NO_PROXY") {
-			value, _ = netproxy.InContainer(value, "host.docker.internal")
+			value, _ = netproxy.InContainer(value, database.DockersName)
 			env[i] = name + "=" + value
 		}
 	}
 	return flags, env
+}
+
+// dockerIsVirtual reports whether Docker runs in a virtual machine of its own, not in this
+// Linux.
+func (d Deps) dockerIsVirtual(ctx context.Context) (bool, error) {
+	if d.machine().OS != "linux" {
+		return true, nil
+	}
+	out, err := d.Run(ctx, nil, nil, "docker", "info", "--format", "{{.OperatingSystem}}")
+	return strings.Contains(string(out), "Docker Desktop"), err
 }
 
 // dockersProxy is how Docker itself learns of the network's proxy, "" without
