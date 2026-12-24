@@ -111,7 +111,7 @@ Kubernetes satırları kubeconfig'in verildiğini (açılıştaki soruya evet ya
 61. Commit atıp HTTPS üzerinden push etme (`git commit`, `git push origin <branch>`) — ✅ çalışıyor (commit host'ta gerçek değerlerle; remote'ta olmayan yeni bir secret ekleyen push onay bekliyor) [canlı test]
 62. SSH üzerinden push etme (`git push`, `~/.ssh/id_ed25519`) — ✅ çalışıyor (`-ssh-key` ve `-ssh-known-hosts` ile; anahtar proxy'de) [canlı test]
 63. Uzak değişiklikleri çekme (`git fetch`, `git pull --rebase`) — ✅ çalışıyor (gelen dosyalar sandbox'a redakte ulaşıyor) [canlı test]
-64. Private submodule'leri çekme (`git submodule update --init --recursive`) — ❌ çalışmıyor: submodule desteklenmiyor; index'te submodule varken git komutları reddediliyor
+64. Private submodule'leri çekme (`git submodule update --init --recursive`) — ❌ çalışmıyor: submodule desteklenmiyor; index'te submodule varken dosyalara ya da index'e bakan komutlar (`status`, `diff`, `add`, `commit`, `pull`) reddediliyor, yalnız repoyu okuyanlar (`log`, `show`, `remote -v`, `rev-parse`, `branch`, `tag`) çalışıyor
 65. Token'ı kayıtlı credential'dan alan git (`~/.git-credentials`, `git config credential.helper`) — ✅ çalışıyor (dosya açılışta soruluyor ya da mount ediliyor; credential helper çalıştırılmıyor, token'ı proxy gönderiyor) [canlı test]
 66. GitHub CLI ile PR açma ve listeleme (`gh pr create`, `gh pr list`) — ⏭️ test edilmedi: gh imajda var ama kendisi denenmedi (stand-in: ✅ mount'lu `hosts.yml` token'ı ile REST çağrıları onaysız çalışıyor) [canlı test]
 67. Geçmişte ve diff'te secret içeren dosyaya bakma (`git log -p -- .env`, `git diff`) — ✅ çalışıyor (çıktı redakte, dosyadakiyle aynı marker'lar) [canlı test]

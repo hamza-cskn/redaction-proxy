@@ -40,15 +40,42 @@ func TestCommandsOfProjects(t *testing.T) {
 	})
 }
 
-// github/choosealicense.com has a submodule. Git would run the configuration
-// that lies in its folder (TestRunIgnoresEmbeddedRepositories), so nothing is
-// run at all: its build asks "git remote" for the repository's name.
+// github/choosealicense.com has a submodule. Git would run the configuration that lies
+// in its folder (TestRunIgnoresEmbeddedRepositories), but only a command that looks at
+// the workspace's files goes there: what reads the repository alone answers. The site's
+// build asks "git remote" for the repository's name (jekyll-github-metadata 2.16) and
+// ends if it gets none.
 func TestProjectWithASubmodule(t *testing.T) {
 	s, root, _ := repo(t)
 	head := strings.TrimSpace(behaviorHost(t, root, "rev-parse", "HEAD"))
+	behaviorHost(t, root, "remote", "add", "origin", "https://github.com/acme/site")
+	behaviorHost(t, root, "tag", "v1.2")
 	behaviorHost(t, root, "update-index", "--add", "--cacheinfo", "160000,"+head+",assets/vendor/data")
 	behaviorHost(t, root, "commit", "-q", "-m", "a submodule")
-	for _, line := range []string{"remote", "rev-parse HEAD", "log --oneline -n 1", "status --porcelain"} {
+	now := strings.TrimSpace(behaviorHost(t, root, "rev-parse", "HEAD"))
+	for line, want := range map[string]string{
+		"remote --verbose":                        "origin\thttps://github.com/acme/site (fetch)\norigin\thttps://github.com/acme/site (push)\n",
+		"remote":                                  "origin\n",
+		"remote get-url origin":                   "https://github.com/acme/site\n",
+		"config --get remote.origin.url":          "https://github.com/acme/site\n",
+		"rev-parse HEAD":                          now + "\n",
+		"rev-parse --abbrev-ref HEAD":             "main\n",
+		"branch --show-current":                   "main\n",
+		"tag --list":                              "v1.2\n",
+		"describe --tags --abbrev=0":              "v1.2\n",
+		"rev-list --count HEAD~1..HEAD":           "1\n",
+		"merge-base HEAD~1 HEAD":                  head + "\n",
+		"symbolic-ref --short HEAD":               "main\n",
+		"show-ref --hash --verify refs/tags/v1.2": head + "\n",
+		"log --format=%H -n 1":                    now + "\n",
+		"show -s --format=%s HEAD":                "a submodule\n",
+	} {
+		if r := s.git(t, root, strings.Fields(line)...); r.Code != 0 || r.Stdout != want {
+			t.Errorf("git %s: %+v, want %q", line, r, want)
+		}
+	}
+	// These look at the workspace's files, or at the index that has the submodule.
+	for _, line := range []string{"status --porcelain", "diff", "describe --dirty --tags", "ls-files", "add -A", "commit --allow-empty -m x"} {
 		t.Run("git "+line, func(t *testing.T) {
 			r := s.git(t, root, strings.Fields(line)...)
 			testkit.Check(t, testkit.Wrong, r.Code == 0, "refused: %s", r.Stderr)

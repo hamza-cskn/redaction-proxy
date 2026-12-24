@@ -44,7 +44,7 @@ name of a branch.
   begin with it, and an error would stop an `npm install`. Your setting stays as it
   is: it would have your git run files that the sandbox writes.
 - **Some projects have none**: a folder that is no repository, of course; one where
-  git answers nothing (a submodule, a filter or an include, below), since `go build`
+  git refuses `status` (a submodule, a filter or an include, below), since `go build`
   asks the repository that it finds and stops at the refusal; and one with a
   `pom.xml`, since the Maven plugin for the commit's id goes on without a `.git` but
   not with an empty one.
@@ -299,9 +299,13 @@ rewrites URLs (`url.*.insteadOf`). A remote command has ten minutes.
   `.gitattributes` picks the files, the program runs in the workspace, and
   what it reads there is the agent's. This holds wherever the program is,
   so also for `git lfs install --local`.
-- **No submodules.** While the index holds a submodule entry, every command
-  except unstaging is refused. A repository that uses submodules can't use
-  git in the sandbox.
+- **No submodules.** While the index holds a submodule entry, every command that
+  looks at the index or at the workspace's files is refused (`status`, `diff`,
+  `add`, `commit`, `switch`, `pull` ...), except unstaging: git would go into the
+  submodule's folder and run the configuration that lies there. What asks the
+  repository alone answers: `log`, `show`, `remote -v`, `config --get`,
+  `rev-parse`, `branch`, `tag`, `describe` without `--dirty`. A patch in the
+  history names the submodule's commit, and nothing of what changed in it.
 - **Nothing interactive**: no editor, no `add -p`, no `rebase -i`, no
   `rebase --exec`. No stdin. Merge, revert and rebase commits take git's
   own message unless `-m` gives one.

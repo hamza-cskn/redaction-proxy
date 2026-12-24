@@ -25,7 +25,8 @@ topic; the details are in the linked docs.
   after that.
 - **Some commands are refused** on purpose: `git grep`, `log -S`, `log -G`,
   `log --grep`, `-L`, `clean -x`, `stash -a`, `add -f` of an ignored secret
-  file, `--git-dir`, `--work-tree`, `-c`, submodules. Don't work around
+  file, `--git-dir`, `--work-tree`, `-c`, and in a repository with a submodule
+  all that looks at files (`log`, `show`, `branch` answer). Don't work around
   them.
 - **What isn't about the user's repository runs with the image's own git**:
   outside `/workspace`, and also from inside it `git clone <url> /tmp/x`,

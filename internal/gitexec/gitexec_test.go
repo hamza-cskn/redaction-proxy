@@ -404,7 +404,7 @@ func TestRunIgnoresEmbeddedRepositories(t *testing.T) {
 			t.Fatalf("git %v: %+v", in, r)
 		}
 		for _, args := range [][]string{{"status"}, {"diff"}, {"diff", "--cached"}, {"add", "-A"}, {"add", "-u"}, {"add", "."},
-			{"commit", "-m", "with nested"}, {"commit", "-a", "-m", "with nested"}, {"log", "-p"}} {
+			{"commit", "-m", "with nested"}, {"commit", "-a", "-m", "with nested"}, {"describe", "--dirty", "--always"}, {"describe", "--always", "--dirty=-x"}} {
 			r := s.git(t, root, args...)
 			ran(args, r)
 			if r.Code != refused || !strings.Contains(r.Stderr, "git reset -- nested") {
@@ -418,6 +418,28 @@ func TestRunIgnoresEmbeddedRepositories(t *testing.T) {
 		if r := s.git(t, root, "status", "--short"); r.Code != 0 {
 			t.Fatalf("status after unstaging: %+v", r)
 		}
+	}
+
+	// In the history too, with everything set that has git look into a submodule for
+	// a patch: the user's own settings, and .gitmodules, which the sandbox writes.
+	plain("commit", "-q", "-a", "-m", "two") // what git would show the difference of
+	host := func(args ...string) string { return strings.TrimSpace(behaviorHost(t, root, args...)) }
+	at := func(rev string) string {
+		return "160000," + strings.TrimSpace(behaviorHost(t, nested, "rev-parse", rev)) + ",nested"
+	}
+	os.WriteFile(filepath.Join(root, ".gitmodules"), []byte("[submodule \"nested\"]\n\tpath = nested\n\turl = ./nested\n\tignore = none\n"), 0o644)
+	host("config", "diff.submodule", "diff")
+	host("update-index", "--add", "--cacheinfo", at("HEAD~1"))
+	host("commit", "-q", "-m", "a submodule")
+	host("update-index", "--cacheinfo", at("HEAD"))
+	host("commit", "-q", "-m", "another commit of it")
+	os.Remove(mark)
+	for _, args := range [][]string{{"log", "-p"}, {"log", "-p", "--stat", "-n", "1"}, {"show", "HEAD"}, {"show", "HEAD:nested"}, {"show", "--stat", "HEAD~1"}, {"log", "--oneline", "--", "nested"},
+		{"rev-parse", "HEAD:nested"}, {"branch", "-a", "-v"}, {"tag", "-n"}, {"describe", "--always"}, {"rev-list", "--count", "HEAD"}, {"remote", "-v"}, {"config", "--list"}} {
+		ran(args, s.git(t, root, args...))
+	}
+	if r := s.git(t, root, "log", "-p", "-n", "1"); r.Code != 0 || !strings.Contains(r.Stdout, "another commit of it") {
+		t.Errorf("log -p: %+v", r)
 	}
 }
 

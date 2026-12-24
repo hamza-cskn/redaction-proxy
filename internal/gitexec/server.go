@@ -219,7 +219,7 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 			return refuse(err)
 		}
 	}
-	if sub != "reset" && sub != "restore" && sub != "version" {
+	if sub != "reset" && sub != "restore" && !besideFiles(req) {
 		if path, err := s.submodule(ctx, dir); err != nil {
 			return failed("git not run", err)
 		} else if path != "" {
@@ -381,7 +381,7 @@ func (s *Server) reply(req Request, o output, se *session, stdout, stderr []byte
 }
 
 // Answers reports whether git answers for the workspace's repository, or refuses
-// all but a few commands for what the repository holds.
+// what looks at its files for what the repository holds.
 func (s *Server) Answers(ctx context.Context) bool {
 	dir, err := s.dir(s.cfg.Sandbox, "")
 	if err != nil || s.cfg.Barred != nil && s.cfg.Barred() != nil {
@@ -392,6 +392,14 @@ func (s *Server) Answers(ctx context.Context) bool {
 	}
 	path, err := s.submodule(ctx, dir)
 	return err == nil && path == ""
+}
+
+// besideFiles reports whether req has to do with the repository alone, neither with its
+// index nor with the workspace's files. Such a command never goes into the folder of a
+// submodule. Of one a patch in the history has the commit alone (diff.submodule in gitCmd).
+func besideFiles(req Request) bool {
+	return req.Args[0] == "describe" && !slices.Contains(req.Opts, "--dirty") ||
+		slices.Contains([]string{"version", "remote", "config", "rev-parse", "rev-list", "merge-base", "show-ref", "symbolic-ref", "branch", "tag", "log", "show"}, req.Args[0])
 }
 
 // submodule returns the path of a submodule entry in the index, "" if it
@@ -520,7 +528,7 @@ func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []strin
 		// (diff3), and a rebase keeps its list where sources looks.
 		"-c", "merge.conflictStyle=merge", "-c", "rebase.backend=merge",
 		// Nor does git run in a repository the agent put in the workspace.
-		"-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false",
+		"-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "-c", "diff.submodule=short",
 		"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no",
 		// Nor on the way to a remote, which a command that only reads can
 		// take too (a partial clone fetches what it lacks): no helper and
