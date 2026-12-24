@@ -63,7 +63,7 @@ func TestScrubAllSigningKeys(t *testing.T) {
 		if b == nil {
 			return false
 		}
-		_, err := x509.ParsePKCS8PrivateKey(b.Bytes)
+		_, err := x509.ParsePKCS1PrivateKey(b.Bytes) // as the real one is
 		return err == nil
 	}
 

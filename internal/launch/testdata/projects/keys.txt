@@ -101,12 +101,10 @@ gap: wrong, a marker is none
 <%= RSA-PSS key, valid %>
 
 === an Ed25519 key
-gap: wrong, its stand-in is an RSA key
 -- golang-jwt/jwt: test/ed25519-private.pem --
 <%= Ed25519 key, valid %>
 
 === an EC key
-gap: wrong, its stand-in is an RSA key
 -- hexpm/hexpm: test/fixtures/registry_signing_key.pem --
 <%= EC key, valid %>
 

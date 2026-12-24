@@ -10,11 +10,15 @@ import (
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
+	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -109,22 +113,44 @@ func TestDataStandins(t *testing.T) {
 	}
 }
 
-// The same key written another way (PKCS#8 next to PKCS#1) keeps its
-// marker: a stand-in key stands for one PEM value. A key the proxy can't
-// parse keeps its marker too.
+// Several values can be one key. One in another form (PKCS#8 next to PKCS#1) gets the
+// same stand-in key in that form, a text of its own. One in the same form whose lines
+// are of another length would get the same text, and keeps its marker: a stand-in is
+// one value's.
 func TestDataStandinOneValue(t *testing.T) {
 	eng, st, sd, _ := standinSetup(t)
 	_, _, keyPEM, k := clusterPKI(t)
 	p8, _ := x509.MarshalPKCS8PrivateKey(k)
-	other := string(pem.EncodeToMemory(&pem.Block{Type: pkcs8Label, Bytes: p8}))
-	first, _ := sd.Data(redactFile(t, eng, "a.key", keyPEM))
-	red := redactFile(t, eng, "b.key", other)
-	second, _ := sd.Data(red)
-	if len(marker.FindAll(first)) != 0 || second != red {
-		t.Errorf("want a stand-in, then the marker:\n%s\n%s", first, second)
+	other := narrow(keyPEM)
+	if b, _ := pem.Decode([]byte(other)); b == nil || string(b.Bytes) != string(x509.MarshalPKCS1PrivateKey(k)) || other == keyPEM {
+		t.Fatal("the narrow block is another key")
 	}
-	if got := StandinMarkers(st, first); got != redactFile(t, eng, "a.key", keyPEM) {
-		t.Errorf("the stand-in came back as %s", got)
+	var keys []crypto.Signer
+	for _, f := range []struct {
+		name, text string
+		standin    bool
+	}{
+		{"a.key", keyPEM, true},
+		{"b.key", string(pem.EncodeToMemory(&pem.Block{Type: pkcs8Label, Bytes: p8})), true},
+		{"c.key", other, false},
+	} {
+		red := redactFile(t, eng, f.name, f.text)
+		out, err := sd.Data(red)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(marker.FindAll(out)) == 0; got != f.standin {
+			t.Errorf("%s: a stand-in %v, want %v:\n%s", f.name, got, f.standin, out)
+		}
+		if got := StandinMarkers(st, out); got != red {
+			t.Errorf("%s came back as %s, want %s", f.name, got, red)
+		}
+		if f.standin {
+			keys = append(keys, parseKey([]byte(out)))
+		}
+	}
+	if len(keys) != 2 || keys[0] == nil || !keys[0].(*rsa.PrivateKey).Equal(keys[1]) {
+		t.Errorf("the two forms of one key have two keys for stand-ins")
 	}
 }
 
@@ -333,6 +359,108 @@ func TestDataStandinPublicKeyOthers(t *testing.T) {
 		}
 		if n := len(st.AllStandins()); n != 0 {
 			t.Errorf("%s: %d stand-ins recorded", name, n)
+		}
+	}
+}
+
+// anyKey is a private key of some kind in one of the forms that programs write it in,
+// made at test time.
+type anyKey struct {
+	name  string
+	key   crypto.Signer
+	label string // of its PEM block
+	der   []byte
+}
+
+func (k anyKey) pem() string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: k.label, Bytes: k.der}))
+}
+
+func anyKeys(t *testing.T) []anyKey {
+	t.Helper()
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p8 := func(k any) []byte {
+		b, err := x509.MarshalPKCS8PrivateKey(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	out := []anyKey{
+		{"RSA, PKCS#1", rsaKey, "RSA " + pkcs8Label, x509.MarshalPKCS1PrivateKey(rsaKey)},
+		{"RSA, PKCS#8", rsaKey, pkcs8Label, p8(rsaKey)},
+		{"Ed25519", edKey, pkcs8Label, p8(edKey)},
+	}
+	for _, c := range []elliptic.Curve{elliptic.P256(), elliptic.P384(), elliptic.P521()} {
+		k, err := ecdsa.GenerateKey(c, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sec1, err := x509.MarshalECPrivateKey(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, anyKey{c.Params().Name + ", SEC 1", k, "EC " + pkcs8Label, sec1}, anyKey{c.Params().Name + ", PKCS#8", k, pkcs8Label, p8(k)})
+	}
+	return out
+}
+
+// kindOf names what a public key is of.
+func kindOf(pub crypto.PublicKey) string {
+	if k, ok := pub.(*ecdsa.PublicKey); ok {
+		return k.Curve.Params().Name
+	}
+	return fmt.Sprintf("%T", pub)
+}
+
+// A program asks for the kind of key that it was written for, in the form that it
+// reads: one of a curve to sign a token with ES256, "RSA PRIVATE KEY" for a function
+// that knows PKCS#1 alone. The stand-in of a key is of its kind and in its form, and a
+// certificate's is on a key of that kind, whichever of the two is seen first.
+func TestDataStandinKind(t *testing.T) {
+	for _, k := range anyKeys(t) {
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "web.corp.internal"}, NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, k.key.Public(), k.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		public, pubDER := publicPEM(t, k.key.Public(), false)
+		in := map[string]string{"tls.key": k.pem(), "tls.crt": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), "tls.pub": public}
+		for _, order := range [][]string{{"tls.key", "tls.crt", "tls.pub"}, {"tls.pub", "tls.crt", "tls.key"}} {
+			eng, st, sd, _ := standinSetup(t)
+			out := map[string]string{}
+			for _, f := range order {
+				red := redactFile(t, eng, f, in[f])
+				if out[f], err = sd.Data(red); err != nil {
+					t.Fatal(err)
+				}
+				if got := StandinMarkers(st, out[f]); got != red {
+					t.Errorf("%s: %s doesn't come back as its marker:\n%s\nwant\n%s", k.name, f, got, red)
+				}
+				testkit.AssertNoKeyMaterial(t, out[f], k.name+" in "+f, k.der, der, pubDER)
+			}
+			b, _ := pem.Decode([]byte(out["tls.key"]))
+			if b == nil {
+				t.Errorf("%s: no key in\n%s", k.name, out["tls.key"])
+				continue
+			}
+			got := parseKeyDER(b.Bytes)
+			if got == nil || kindOf(got.Public()) != kindOf(k.key.Public()) || b.Type != k.label {
+				t.Errorf("%s: the stand-in is a %T in a %q block", k.name, got, b.Type)
+			}
+			if _, err := tls.X509KeyPair([]byte(out["tls.crt"]), []byte(out["tls.key"])); err != nil {
+				t.Errorf("%s: the certificate and the key are no pair: %v", k.name, err)
+			}
+			if pub, _ := parsePublic([]byte(out["tls.pub"])).(interface{ Equal(crypto.PublicKey) bool }); pub == nil || got == nil || !pub.Equal(got.Public()) {
+				t.Errorf("%s: the public key is another one's", k.name)
+			}
 		}
 	}
 }

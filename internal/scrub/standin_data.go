@@ -136,6 +136,48 @@ func publicLike(real []byte, pub crypto.PublicKey) (string, error) {
 	return string(pem.EncodeToMemory(&pem.Block{Type: b.Type, Bytes: der})), err
 }
 
+// newKey makes a key of the kind of pub, the public key of a real value: a program that
+// signs with ES256 asks for one of that curve. An RSA key is one of 2048 bits, whatever
+// the real one has, and so is the key of a kind that no key can be made of.
+func newKey(pub crypto.PublicKey) (crypto.Signer, error) {
+	switch pub := pub.(type) {
+	case *ecdsa.PublicKey:
+		return ecdsa.GenerateKey(pub.Curve, rand.Reader)
+	case ed25519.PublicKey:
+		_, k, err := ed25519.GenerateKey(rand.Reader)
+		return k, err
+	}
+	return rsa.GenerateKey(rand.Reader, 2048)
+}
+
+// privateLike returns key as PEM in the form of the key in real: PKCS#8, or the one that
+// keys of its kind had before that, PKCS#1 ("RSA PRIVATE KEY") or SEC 1 ("EC PRIVATE
+// KEY"). Not every program reads both. It is PKCS#8 when real holds no private key.
+func privateLike(real []byte, key crypto.Signer) (string, error) {
+	older := false
+	for b, rest := pem.Decode(real); b != nil && !older; b, rest = pem.Decode(rest) {
+		_, err := x509.ParsePKCS8PrivateKey(b.Bytes)
+		older = err != nil && parseKeyDER(b.Bytes) != nil
+	}
+	b := pem.Block{Type: pkcs8Label}
+	var err error
+	switch k := key.(type) {
+	case *rsa.PrivateKey:
+		if older {
+			b.Type, b.Bytes = "RSA "+pkcs8Label, x509.MarshalPKCS1PrivateKey(k)
+		}
+	case *ecdsa.PrivateKey:
+		if older {
+			b.Type = "EC " + pkcs8Label
+			b.Bytes, err = x509.MarshalECPrivateKey(k)
+		}
+	}
+	if b.Type == pkcs8Label {
+		b.Bytes, err = x509.MarshalPKCS8PrivateKey(key)
+	}
+	return string(pem.EncodeToMemory(&b)), err
+}
+
 // dataStandin returns the stand-in PEM for e, a certificate or key whose
 // PEM is p, making and recording one if need be; "" when it gets none.
 func (sd *Standins) dataStandin(e store.Entry, p []byte) (string, error) {
@@ -157,23 +199,22 @@ func (sd *Standins) dataStandin(e store.Entry, p []byte) (string, error) {
 		}
 	}
 	// The stand-in key of this public key, if a value with it was seen.
-	keyPEM := ""
+	var key crypto.Signer
 	for _, s := range all {
 		if sd.realPublic(s, pub) {
-			keyPEM = s.KeyPEM
+			key = parseKey([]byte(s.KeyPEM))
 			break
 		}
 	}
-	if keyPEM == "" {
-		key, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
+	var err error
+	if key == nil {
+		if key, err = newKey(pub); err != nil {
 			return "", err
 		}
-		der, err := x509.MarshalPKCS8PrivateKey(key)
-		if err != nil {
-			return "", err
-		}
-		keyPEM = string(pem.EncodeToMemory(&pem.Block{Type: pkcs8Label, Bytes: der}))
+	}
+	keyPEM, err := privateLike(p, key)
+	if err != nil {
+		return "", err
 	}
 	// taken reports whether standin stands for another value already, id, that is
 	// written as e is.
@@ -189,7 +230,7 @@ func (sd *Standins) dataStandin(e store.Entry, p []byte) (string, error) {
 		sd.Store.AddDataStandin(store.Standin{Key: e.ID, KeyPEM: keyPEM})
 		return keyPEM, nil
 	case marker.PublicKey:
-		pubPEM, err := publicLike(p, parseKey([]byte(keyPEM)).Public())
+		pubPEM, err := publicLike(p, key.Public())
 		if err != nil {
 			return "", err
 		}
@@ -199,7 +240,7 @@ func (sd *Standins) dataStandin(e store.Entry, p []byte) (string, error) {
 		sd.Store.AddDataStandin(store.Standin{Pub: e.ID, PubPEM: pubPEM, KeyPEM: keyPEM})
 		return pubPEM, nil
 	}
-	certPEM, err := dataCert(e.Marker(), parseKey([]byte(keyPEM)))
+	certPEM, err := dataCert(e.Marker(), key)
 	if err != nil {
 		return "", err
 	}

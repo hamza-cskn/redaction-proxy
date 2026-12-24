@@ -517,7 +517,11 @@ func madeKey(name string, der []byte) madeSecret {
 	text := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{Type: name, Bytes: der})))
 	// All keys of a kind begin alike: a line from the middle tells them apart.
 	lines := strings.Split(text, "\n")
-	return madeSecret{text: text, hidden: lines[len(lines)/2], valid: func(s string) bool {
+	hidden := lines[len(lines)/2]
+	if len(lines) == 3 { // Ed25519's only line, whose first 16 bytes are the algorithm's
+		hidden = hidden[22:]
+	}
+	return madeSecret{text: text, hidden: hidden, valid: func(s string) bool {
 		b, _ := pem.Decode([]byte(s))
 		return b != nil && algorithm(b.Bytes) == algorithm(der)
 	}}

@@ -55,7 +55,7 @@ func TestPublicKeyFitsTheStandin(t *testing.T) {
 	if private == nil || public == nil {
 		t.Fatalf("no key in\n%s\n%s", r.readProj("test/sample_key"), r.readProj("test/sample_key.pub"))
 	}
-	key, err := x509.ParsePKCS8PrivateKey(private.Bytes)
+	key, err := x509.ParsePKCS1PrivateKey(private.Bytes) // as the real one is
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestPublicKeyFitsTheStandin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !key.(*rsa.PrivateKey).PublicKey.Equal(pub) {
+	if !key.PublicKey.Equal(pub) {
 		t.Error("the public key is not the one of the private key's stand-in")
 	}
 
