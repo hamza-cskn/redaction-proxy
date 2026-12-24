@@ -417,6 +417,10 @@ func allotted(a netip.Addr) bool {
 // page, so as not to tell its machine's address.
 var candidateRE = re(`(?i)^[0-9a-f]{8}(?:-[0-9a-f]{4}){2,3}(?:-[0-9a-f]{12})?\.local$`)
 
+// pasetoRE is how a PASETO of the standard's versions begins, one with a key that both sides
+// have: v4.local.<data>.
+var pasetoRE = re(`^v[1-4]\.local$`)
+
 func hostOK(text string, s, e int) bool {
 	if s > 0 && text[s-1] == '.' {
 		return false // a dotfile such as .env.local
@@ -428,7 +432,7 @@ func hostOK(text string, s, e int) bool {
 	case "cluster.local", "svc.cluster.local", "pod.cluster.local":
 		return false // the domain every cluster has, no machine in it
 	}
-	if candidateRE.MatchString(text[s:e]) {
+	if candidateRE.MatchString(text[s:e]) || pasetoRE.MatchString(text[s:e]) {
 		return false
 	}
 	if s > 1 && text[s-1] == '/' && isAlnum(text[s-2]) && strings.HasPrefix(text[s:e], "vnd.") {

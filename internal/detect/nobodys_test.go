@@ -65,3 +65,25 @@ func TestKnownPieceOfAnAlphabet(t *testing.T) {
 		}
 	}
 }
+
+// How a PASETO of version 4 begins is no host's name. From a comment on the version it was
+// one, known everywhere: the program's own constant for it became a stand-in, and the program
+// refused each token that its library made.
+func TestPasetoVersionIsNoHost(t *testing.T) {
+	data := testkit.Entropy(60, 9931)
+	for i, text := range redactAll(t, ProfileDefault,
+		"    # Atuin uses only v4.local, so it never calls curve code.\n", // atuinsh/atuin, deny.toml
+		"    const TOKEN_PREFIX: &str = \"v4.local.\";\n",                 // and crates/atuin-common/src/encryption/paseto_v4.rs
+		"{\"data\": \"v4.local."+data+"\"}\n",
+	) {
+		if strings.Contains(text, "redacted") {
+			t.Errorf("text %d has a marker: %q", i, text)
+		}
+	}
+	for _, host := range []string{"v4-db.local", "v4.internal", "v40.local", "v4.corp.local", "db.v4.local", "k4.local"} {
+		got := redactAll(t, ProfileDefault, "ssh deploy@"+host+"\n", "connect "+host+"\n")
+		if strings.Contains(got[0], host) || strings.Contains(got[1], host) {
+			t.Errorf("%s is shown: %q", host, got)
+		}
+	}
+}
