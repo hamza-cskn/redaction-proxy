@@ -42,6 +42,12 @@ const (
 	CheckoutProxyImage = "redactproxy-proxy:latest"
 	// filesLabel names, in an image the launcher made, what it was made of.
 	filesLabel = "redactproxy.files"
+	// packing is how Docker packs an image's layers. With the store that new
+	// installations have (containerd's), it packs each at the end of a build
+	// and unpacks it again. Its default is gzip, on one core for each layer;
+	// zstd takes a fraction of that time, and no more room. Docker's older
+	// store packs nothing and doesn't look at this.
+	packing = "type=image,oci-mediatypes=true,compression=zstd"
 )
 
 var (
@@ -251,7 +257,7 @@ func (d Deps) build(ctx context.Context, stateDir string, files map[string][]byt
 		}
 	}
 	flags, env := d.buildNetwork(ctx)
-	args := append([]string{"build", "--progress=plain", "--label", label, "-t", tag, "-f", filepath.Join(dir, dockerfile)}, flags...)
+	args := append([]string{"build", "--progress=plain", "--label", label, "-t", tag, "--output", packing, "-f", filepath.Join(dir, dockerfile)}, flags...)
 	var said tail
 	err = d.lines(ctx, func(line string) {
 		said.add(line)

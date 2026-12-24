@@ -123,7 +123,8 @@ It needs Docker and a [key for a model](#the-models-key), and no flags:
   that was cut off goes on where it stopped, and a host that is out of reach
   or refuses is named with the reason. A new version of the program makes the
   proxy's image anew and removes the one before. `make images` makes both
-  beforehand.
+  beforehand. Docker is told to pack them with zstd, which takes much less time
+  than its default, gzip.
 - **The project's languages and tools** come by themselves. The image has
   Node.js 24, Python 3.11 and a C compiler. What more a project needs, and in
   which version, the launcher reads from the files that say so: `go.mod`,

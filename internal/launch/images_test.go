@@ -231,6 +231,27 @@ func TestImagesMade(t *testing.T) {
 	}
 }
 
+// Docker's own way to pack an image, gzip, makes the first start much longer.
+// The image keeps its name, and goes to Docker's images as without --output.
+func TestImagesPacked(t *testing.T) {
+	var got []string
+	d := Deps{Getenv: func(string) string { return "" }, Run: func(_ context.Context, _ io.Reader, _ []string, _ string, args ...string) ([]byte, error) {
+		if args[0] == "build" {
+			got = args
+		}
+		return nil, nil
+	}}
+	if _, err := d.build(context.Background(), t.TempDir(), map[string][]byte{"Dockerfile": []byte("FROM a\n")}, "Dockerfile", "a:1", "l=1", nil); err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Join(got, " ")
+	for _, want := range []string{" -t a:1 ", " --output type=image,", ",compression=zstd "} {
+		if !strings.Contains(line, want) {
+			t.Errorf("no %q in: docker %s", want, line)
+		}
+	}
+}
+
 // A build that fails names the part, the host and the reason, and one thing
 // to do; what Docker printed is in a file.
 func TestImageFails(t *testing.T) {
