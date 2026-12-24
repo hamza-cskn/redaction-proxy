@@ -27,7 +27,7 @@ type Later struct {
 // Later returns a search for the values known now.
 func (e *Engine) Later() *Later {
 	k := e.knownValues()
-	l := &Later{Version: k.version, e: &Engine{store: e.store, sums: e.sums, paranoid: e.paranoid, also: e.also, known: k, later: new(uint64)}}
+	l := &Later{Version: k.version, e: &Engine{store: e.store, sums: e.sums, paranoid: e.paranoid, also: e.also, known: k, later: new(uint64), spare: e.spare}}
 	if k.large != nil {
 		for i := range k.large.vals {
 			l.last = max(l.last, k.large.vals[i].Learned)

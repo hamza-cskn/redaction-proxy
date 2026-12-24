@@ -120,6 +120,11 @@ and `--continue`. They are always in git's plain style, without the common
 version between the two sides, whatever `merge.conflictStyle` says, and a
 rebase is always done by merges (`rebase.backend`).
 
+The number of a commit is shown wherever git prints it, and so is that of a tag, a
+folder or a file: build tools make a version of it. One of your values that only looks
+like such a number stays hidden: the proxy asks the repository whether it has something
+by that number.
+
 ## What git prints of a file
 
 `log -p`, `show HEAD~1:mail.ts` and `blame` print files as they once were, and

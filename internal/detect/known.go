@@ -83,6 +83,12 @@ func (e *Engine) MatchingAll() *Engine {
 	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, base: e, all: true}
 }
 
+// Sparing returns the engine for a text in which spans says what is no value, nor a part of
+// one, whatever stands around it and whether it is known. It is e in all else.
+func (e *Engine) Sparing(spans func(text string) [][2]int) *Engine {
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, base: e, spare: spans}
+}
+
 // answered is knownValues of the engine for what e.host answers, or of the one
 // that matches all.
 func (e *Engine) answered() *knownSet {
@@ -128,7 +134,9 @@ func (e *Engine) knownValues() *knownSet {
 	if e.blind {
 		return noValues
 	}
-	if e.base != nil {
+	if e.spare != nil {
+		return e.base.knownValues()
+	} else if e.base != nil {
 		return e.answered()
 	}
 	v := e.store.Version()

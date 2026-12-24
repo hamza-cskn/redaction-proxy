@@ -113,6 +113,7 @@ type output struct {
 	file    bool   // a file's content is printed as it is
 	setting string // the one whose value is printed, without its name
 	from    naming
+	numbers map[string]bool // what git printed of these is no secret (numbersIn)
 }
 
 func newFence() string {
@@ -188,6 +189,53 @@ func (s *Server) outputOf(ctx context.Context, dir string, req Request) output {
 	return o
 }
 
+// number is the whole number of a commit or of another object, as git prints it: alone, or
+// where describe says so.
+var number = regexp.MustCompile(`(?:^|[^0-9A-Za-z_]|-g)([0-9a-f]{40}(?:[0-9a-f]{24})?)\b`)
+
+// numbersIn returns the numbers in git's output that something in the repository dir is in
+// has. Such a number is no secret, whatever the rules take it for: it is random like a key,
+// and a list of them reads like a key over many lines. A secret that looks like one has
+// nothing in the repository, and nobody can make a thing for it.
+func (s *Server) numbersIn(ctx context.Context, dir string, outs ...[]byte) map[string]bool {
+	asked, ask := map[string]bool{}, strings.Builder{}
+	for _, out := range outs {
+		for _, m := range number.FindAllSubmatch(out, -1) {
+			if n := string(m[1]); !asked[n] {
+				asked[n] = true
+				ask.WriteString(n + "\n")
+			}
+		}
+	}
+	if len(asked) == 0 {
+		return nil
+	}
+	cmd := s.command(ctx, dir, []string{"cat-file", "--batch-check=%(objectname)"})
+	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1") // of a partial clone what it lacks isn't fetched for this
+	cmd.Stdin = strings.NewReader(ask.String())
+	said, err := cmd.Output()
+	if err != nil {
+		s.cfg.Log.Warn("the numbers in git's output not looked up", "err", s.told(err))
+	}
+	numbers := map[string]bool{}
+	for l := range strings.Lines(string(said)) {
+		if n := strings.TrimSuffix(l, "\n"); asked[n] { // of any other it says that it is missing
+			numbers[n] = true
+		}
+	}
+	return numbers
+}
+
+// spared returns where the numbers are in a part of the output.
+func (o output) spared(text string) (spans [][2]int) {
+	for _, m := range number.FindAllStringSubmatchIndex(text, -1) {
+		if o.numbers[text[m[2]:m[3]]] {
+			spans = append(spans, [2]int{m[2], m[3]})
+		}
+	}
+	return spans
+}
+
 func cutLast(s, sep string) (before, after string, found bool) {
 	if i := strings.LastIndex(s, sep); i >= 0 {
 		return s[:i], s[i+len(sep):], true
@@ -259,11 +307,14 @@ func (o output) parts(raw string) []string {
 // read is redact for all of raw at once.
 func (s *Server) read(o output, sub, raw string) (_ string, _ int, err error) {
 	defer detect.Caught(&err)
-	n := 0
+	n, engine := 0, s.engine
+	if len(o.numbers) > 0 {
+		engine = engine.Sparing(o.spared)
+	}
 	read := func(text string, p detect.Profile) (string, error) {
 		// The default profile, for log and blame too: the authorship one
 		// leaves every email as it is, in file content and messages as well.
-		res, err := s.engine.Redact(text, p, store.Origin{Source: store.SourceSandbox, Ref: "git " + sub})
+		res, err := engine.Redact(text, p, store.Origin{Source: store.SourceSandbox, Ref: "git " + sub})
 		n += len(res.Findings)
 		return res.Text, err
 	}
@@ -299,7 +350,7 @@ func (s *Server) read(o output, sub, raw string) (_ string, _ int, err error) {
 	pieces := sections(strings.Join(parts, ""))
 	known := make([]uint64, len(pieces)) // of the store, by what the piece was read
 	piece := func(i int) error {
-		res, err := s.engine.Redact(pieces[i], p, store.Origin{Source: store.SourceSandbox, Ref: "git " + sub})
+		res, err := engine.Redact(pieces[i], p, store.Origin{Source: store.SourceSandbox, Ref: "git " + sub})
 		n += len(res.Findings)
 		pieces[i], known[i] = res.Text, res.Seen
 		return err
@@ -311,7 +362,7 @@ func (s *Server) read(o output, sub, raw string) (_ string, _ int, err error) {
 	}
 	for again := len(pieces) > 1; again; { // what one of them taught, those before can have
 		again = false
-		later := s.engine.Later()
+		later := engine.Later()
 		for i := range pieces {
 			if !later.In(pieces[i], p, known[i]) {
 				continue

@@ -108,6 +108,8 @@ type Engine struct {
 	host string
 	all  bool
 	sent []store.Sent
+
+	spare func(text string) [][2]int // only for Sparing, of base: these parts are no values
 }
 
 // New returns an engine that matches known values from st.
@@ -789,7 +791,7 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 	if e.store.Exempted(value) {
 		return Result{Text: value}, nil
 	}
-	if cs := e.cuts(value); len(cs) == 1 && cs[0] == [2]int{0, len(value)} {
+	if ns := e.noValues(value); len(ns) == 1 && ns[0] == [2]int{0, len(value)} {
 		return Result{Text: value}, nil
 	}
 	if e.dry || cut(value) {
@@ -1058,9 +1060,19 @@ func (e *Engine) lost(text string, spans []Span, by, mks []string) bool {
 	return lost
 }
 
+// noValues returns the parts of text that are none by themselves: what was cut (redacted
+// again it would be stored), and what the engine spares.
+func (e *Engine) noValues(text string) [][2]int {
+	spans := e.cuts(text)
+	if e.spare != nil {
+		spans = append(spans, e.spare(text)...)
+	}
+	return spans
+}
+
 // maskRegistered replaces registered markers, their stand-ins, base64
-// runs that hold a marker, and cut text, with NUL bytes so no detector sees them, and
-// returns their spans.
+// runs that hold a marker, and what is no value (noValues), with NUL bytes so no detector
+// sees them, and returns their spans.
 // Marker-shaped strings that aren't registered are scanned like any other
 // text (D-80).
 func (e *Engine) maskRegistered(text string) (string, [][2]int) {
@@ -1071,8 +1083,7 @@ func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 		}
 	}
 	spans = append(spans, e.registeredB64(text)...)
-	// What was cut is no value either: redacted again it would be stored.
-	spans = append(spans, e.cuts(text)...)
+	spans = append(spans, e.noValues(text)...)
 	var b []byte
 	for _, sp := range spans {
 		if b == nil {

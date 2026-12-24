@@ -342,6 +342,7 @@ func (s *Server) Run(ctx context.Context, c Call) Reply {
 	} else if why != nil {
 		return refuseNaming(why)
 	}
+	o.numbers = s.numbersIn(ctx, dir, out, stderr.Bytes())
 	return onlyRefs(s.reply(req, o, se, out, []byte(fetched+newLines(stderr.String(), fetched)+said), code), req, asked)
 }
 
