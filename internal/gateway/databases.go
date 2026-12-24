@@ -97,6 +97,7 @@ func (g *Gateway) database(c net.Conn, d Destination) {
 		g.cfg.Inspect(pc, d, kind)
 	case quiet: // it only looked whether somebody is there
 		pc.Close()
+		g.cfg.Databases.Look(d.Database)
 	default:
 		reason := "it is not the protocol of the database that is open there"
 		g.cfg.Log.Warn("connection blocked", "reason", reason, "host_sha256", hashed(d.Host), "port", d.Port)

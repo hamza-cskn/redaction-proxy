@@ -70,9 +70,19 @@ func TestPasswordOfALocalDatabase(t *testing.T) {
 func TestPortThatTheSandboxWrote(t *testing.T) {
 	pw := testkit.Entropy(24, 2710)
 	for name, c := range map[string]struct{ was, by, then, want string }{
-		"in a setting": {"DB_HOST=localhost\nDB_PORT=5432\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_PORT=15433\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_PORT=15433\nDB_PASSWORD=PW\n", ""},
-		"in a URL":     {"A=postgres://app:@localhost:5432/x\n", "A=postgres://app:@localhost:15433/x\n", "A=postgres://app:PW@localhost:15433/x\n", ""},
-		"not that one": {"DB_HOST=localhost\nDB_PORT=5432\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_PORT=5432\nDB_PASSWORD=\nPORT=3000\n", "DB_HOST=localhost\nDB_PORT=5432\nDB_PASSWORD=PW\nPORT=3000\n", "localhost:5432"},
+		"in a setting":                {"DB_HOST=localhost\nDB_PORT=5432\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_PORT=15433\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_PORT=15433\nDB_PASSWORD=PW\n", ""},
+		"in a URL":                    {"A=postgres://app:@localhost:5432/x\n", "A=postgres://app:@localhost:15433/x\n", "A=postgres://app:PW@localhost:15433/x\n", ""},
+		"not that one":                {"DB_HOST=localhost\nDB_PORT=5432\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_PORT=5432\nDB_PASSWORD=\nPORT=3000\n", "DB_HOST=localhost\nDB_PORT=5432\nDB_PASSWORD=PW\nPORT=3000\n", "localhost:5432"},
+		"with a zero in front":        {"DB_HOST=localhost\nDB_PORT=15433\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_PORT=05432\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_PORT=05432\nDB_PASSWORD=PW\n", ""},
+		"with a zero in a URL":        {"A=postgres://app:@localhost:15433/x\n", "A=postgres://app:@localhost:05432/x\n", "A=postgres://app:PW@localhost:05432/x\n", ""},
+		"the zero is the user's then": {"DB_HOST=localhost\nDB_PORT=15433\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_PORT=05432\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_PORT=5432\nDB_PASSWORD=PW\n", ""},
+		"taken out":                   {"DB_HOST=localhost\nDB_PORT=15433\nDB_CONNECTION=pgsql\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_CONNECTION=pgsql\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_CONNECTION=pgsql\nDB_PASSWORD=PW\n", ""},
+		"taken out of a URL":          {"A=postgres://app:@localhost:15433/x\n", "A=postgres://app:@localhost/x\n", "A=postgres://app:PW@localhost/x\n", ""},
+		"in a comment":                {"DB_HOST=localhost\nDB_PORT=15433\nDB_CONNECTION=pgsql\nDB_PASSWORD=\n", "DB_HOST=localhost\n#DB_PORT=15433\nDB_CONNECTION=pgsql\nDB_PASSWORD=\n", "DB_HOST=localhost\n#DB_PORT=15433\nDB_CONNECTION=pgsql\nDB_PASSWORD=PW\n", ""},
+		"another kind":                {"DB_HOST=localhost\nDB_CONNECTION=pgsql\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_CONNECTION=redis\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_CONNECTION=redis\nDB_PASSWORD=PW\n", ""},
+		"another scheme":              {"A=postgres://app:@localhost/x\n", "A=redis://app:@localhost/x\n", "A=redis://app:PW@localhost/x\n", ""},
+		"the user puts a port there":  {"DB_HOST=localhost\nDB_PORT=15433\nDB_CONNECTION=pgsql\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_CONNECTION=pgsql\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_PORT=15433\nDB_CONNECTION=pgsql\nDB_PASSWORD=PW\n", "localhost:15433"},
+		"another line, no port":       {"DB_HOST=localhost\nDB_CONNECTION=pgsql\nDB_PASSWORD=\n", "DB_HOST=localhost\nDB_CONNECTION=pgsql\nDB_PASSWORD=\nexport DEBUG=1\n", "DB_HOST=localhost\nDB_CONNECTION=pgsql\nDB_PASSWORD=PW\nexport DEBUG=1\n", "localhost:5432"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, false, map[string]string{".env": c.was})

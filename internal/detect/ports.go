@@ -3,6 +3,7 @@ package detect
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"redactproxy/internal/database"
@@ -19,10 +20,25 @@ const notTold = "?"
 var saidPortRE = re(`(?i)(?:(?:localhost|internal|\.[0-9]{1,3}|:[0-9a-f]*\])\.?:|port[a-z0-9_.\-]*[^a-z0-9]{1,12})([0-9]{1,5})`)
 
 // Ports returns the ports that text names so, each behind a ":", in the order they stand in.
-// It asks for less than LocalPorts does: it tells which ports a sandbox wrote.
+// It asks for less than LocalPorts does: it tells which ports a sandbox wrote. Each is
+// written as LocalPorts writes it, without zeros in front.
 func Ports(text string) (out []string) {
 	for _, m := range saidPortRE.FindAllStringSubmatch(text, -1) {
-		out = append(out, ":"+m[1])
+		out = append(out, ":"+strings.TrimLeft(m[1], "0"))
+	}
+	return out
+}
+
+var portLineRE = re(`(?i)port[a-z0-9_.\-]*[ \t"']*[:=]`)
+
+// PortSigns returns all by which LocalPorts tells a port that the text doesn't give, or that
+// it gives none: its ports, and its lines that set one or name a database.
+func PortSigns(text string) []string {
+	out := Ports(text)
+	for line := range strings.Lines(text) {
+		if portLineRE.MatchString(line) || kindRE.MatchString(line) {
+			out = append(out, strings.TrimRight(line, "\r\n"))
+		}
 	}
 	return out
 }
@@ -47,7 +63,7 @@ func LocalPorts(text string) func(port, by string) string {
 	return func(port, by string) string {
 		if port != "" {
 			n, err := strconv.ParseUint(port, 10, 16)
-			if _, ok := slices.BinarySearch(named(), ":"+port); err != nil || n == 0 || !ok {
+			if _, ok := slices.BinarySearch(named(), ":"+strings.TrimLeft(port, "0")); err != nil || n == 0 || !ok {
 				return ""
 			}
 			return strconv.Itoa(int(n))

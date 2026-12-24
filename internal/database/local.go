@@ -24,8 +24,9 @@ import (
 //   - In the sandbox, Listen takes connections on the same port of the sandbox's loopback
 //     and hands them to the proxy, at Inside. It listens only while the database answers. So
 //     a program finds what it finds on the user's computer: nobody there while the database
-//     is off, and then the database. While it is off a program can also have one of its own
-//     on that port, and keeps it.
+//     is off, and then the database. Only the first that comes after the database stopped is
+//     let in still, and gets nothing: by it the proxy finds out. While it is off a program
+//     can also have one of its own on that port, and keeps it.
 //   - The proxy judges the connection like any other to a database (gateway).
 //   - The launcher runs on the user's computer as long as the sandbox does, and dials the
 //     port there (Relay). Where Docker runs in a virtual machine no socket leads out of it,
@@ -246,6 +247,14 @@ func (b *Book) Watch(ctx context.Context) {
 		case <-turn:
 		case <-time.After(b.cfg.Every):
 		}
+	}
+}
+
+// Look asks whether the database at a, on the user's computer, still answers. A program that
+// connects and says nothing, as one that waits for the database does, asks just that.
+func (b *Book) Look(a Address) {
+	if a.Host == Local && !b.asks(context.Background(), a.Port) {
+		b.answers(a.Port, false)
 	}
 }
 

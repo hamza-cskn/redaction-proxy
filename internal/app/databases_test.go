@@ -270,4 +270,25 @@ func TestDatabaseOnTheUsersComputer(t *testing.T) {
 	login("in")
 	ask(http.MethodPost, fmt.Sprintf("deny?entry=127.0.0.1:%d", port), &s)
 	login("refused")
+
+	// The launcher has ended, and the database runs on. The first program that only
+	// connects is let in and gets no byte; then nobody is there.
+	ask(http.MethodPost, fmt.Sprintf("allow?entry=localhost:%d", port), &s)
+	login("in")
+	relay.Close()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		c, err := net.Dial("tcp", at)
+		if err != nil {
+			break
+		}
+		c.(*net.TCPConn).CloseWrite()
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		if b, _ := io.ReadAll(c); len(b) > 0 {
+			t.Fatalf("after the launcher's end: %q", b)
+		}
+		c.Close()
+		if time.Now().After(end) {
+			t.Fatal("after the launcher's end the sandbox still finds somebody there")
+		}
+	}
 }

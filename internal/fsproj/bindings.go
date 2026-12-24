@@ -61,6 +61,8 @@ type binding struct {
 	// port is the one of a database on the user's own computer, where one host is many
 	// servers. "" for any other host, and where the file doesn't say it.
 	port string
+	// usual is the file that says no port, where port is the usual one of its database.
+	usual string
 	// login: they stand beside each other and in no string of both. That is
 	// enough for a login to a database (store.Login), the user's decision, and
 	// for nothing else.
@@ -78,6 +80,9 @@ func inferBindings(real, text string) []binding {
 		b.port = ""
 		if database.IsLocal(b.host) {
 			b.port = localPort(port, by)
+			if port == "" && b.port != "" {
+				b.usual = real
+			}
 		}
 		out = append(out, b)
 	}
@@ -392,7 +397,7 @@ func (p *Projector) newBindings(real, text string) []binding {
 		switch {
 		case p.cfg.Store.Settled(x.value):
 			return true
-		case x.port != "" && p.cfg.Store.NamedBySandbox(":"+x.port):
+		case x.port != "" && p.cfg.Store.NamedBySandbox(":"+x.port), x.usual != "" && p.cfg.Store.NamedBySandbox(noPort(x.usual)):
 			return true
 		case x.login:
 			return !p.cfg.Store.UsersHost(x.host) || slices.ContainsFunc(strings.Fields(x.names), func(n string) bool { return !p.cfg.Store.UsersHost(kept(n)) })
@@ -429,8 +434,16 @@ func (p *Projector) hostsBySandbox(real, was, is string) bool {
 		hosts = append(hosts, h)
 	}
 	hosts = append(hosts, between(detect.Ports(was), detect.Ports(is))...)
+	if !slices.Equal(detect.PortSigns(was), detect.PortSigns(is)) {
+		hosts = append(hosts, noPort(real))
+	}
 	return p.cfg.Store.SandboxNamed(append(hosts, between(stringHosts(was), stringHosts(is))...))
 }
+
+// noPort is, as the store keeps it, that a sandbox changed what the file real says of its
+// databases' ports: it can have taken one out, or have made the database another. Without a
+// port that file tells none then. No host can be this.
+func noPort(real string) string { return "port:" + real }
 
 // between returns what b has from the first that isn't in a to the last.
 func between(a, b []string) []string {

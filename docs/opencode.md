@@ -686,8 +686,9 @@ localhost:5432` closes it again and ends the connections there.
 - **A password goes to the port that your file gives it,** or to the database's usual
   port where the file has none and says which database it is. At any other port of
   your computer the login asks you on the console. It asks once too where the file
-  leaves the port open, where the sandbox wrote it, and for a password that the
-  proxy knows from an earlier version.
+  leaves the port open, where the sandbox wrote it, where the file has none after
+  the sandbox changed a line that sets a port or names a database, and for a
+  password that the proxy knows from an earlier version.
 - **A server that you installed on your computer can be a way out of the sandbox.**
   PostgreSQL runs programs for a superuser (`COPY … FROM PROGRAM`), MySQL writes
   files for a user with the right `FILE`, and a Redis older than 7 writes its file
@@ -703,8 +704,10 @@ localhost:5432` closes it again and ends the connections there.
   `host.docker.internal` are your computer too.
 - **The database may start later.** While it is off a program gets "connection
   refused", as on your computer, and about a second after you started it the
-  program is through. Until then a program in the sandbox can have a server of its
-  own on that port, and keeps the port as long as it runs.
+  program is through. If it stops while the sandbox runs, the first program that
+  comes is still let in, and finds nobody; from then on it is "connection refused"
+  again. While it is off a program in the sandbox can have a server of its own on
+  that port, and keeps the port as long as it runs.
 - **How the connection gets there:** a helper in the sandbox listens on the
   sandbox's `localhost`, the proxy looks at the connection and does the login,
   and the launcher dials the port on your computer. No port is published, and it

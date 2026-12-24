@@ -303,3 +303,40 @@ func TestLocalDatabaseThatIsOff(t *testing.T) {
 		t.Errorf("told: %+v", es)
 	}
 }
+
+// A program that only connects, to see whether the database is up, says no word by which
+// the proxy would dial. That it is off the proxy finds out all the same, and says so to the
+// helper in the sandbox, which gives the port back. While it is on nothing changes.
+func TestOnlyLookingFindsOut(t *testing.T) {
+	for _, port := range []uint16{5432, 6379} {
+		r := newDatabaseRig(t, func(c net.Conn) { io.Copy(io.Discard, c) }, database.Config{Open: []string{fmt.Sprintf("localhost:%d", port)}, Every: 10 * time.Millisecond})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go r.book.Watch(ctx)
+		up := func(want bool) {
+			t.Helper()
+			for end := time.Now().Add(10 * time.Second); r.book.List()[0].Up != want; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("port %d: up is %v", port, !want)
+				}
+			}
+		}
+		up(true)
+		cancel() // nobody asks again
+		look := func() {
+			if got := r.ask(t, netip.AddrPortFrom(database.Inside, port), []byte{}); got != "" {
+				t.Errorf("got %q", got)
+			}
+		}
+		n := r.up.conns.Load()
+		look()
+		for end := time.Now().Add(10 * time.Second); r.up.conns.Load() == n && time.Now().Before(end); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		time.Sleep(400 * time.Millisecond) // as long as it is asked
+		up(true)
+		r.up.port = 1
+		look()
+		up(false)
+	}
+}
