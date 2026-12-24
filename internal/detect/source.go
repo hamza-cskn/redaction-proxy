@@ -106,14 +106,33 @@ func (c *source) name(v string, t marker.Type) {
 	c.names[v] = t
 }
 
+// numberNames are the words by which code says that a number in it is what a rule
+// takes it for by its digits. Three in a hundred numbers of 13 to 19 digits have those
+// of a card, and a table of constants is full of numbers.
+var numberNames = map[string]map[string]bool{
+	"card":   words("card cards cardno cardnumber creditcard debitcard visa mastercard amex pan cc cvc cvv luhn kart carte karte kreditkarte tarjeta"),
+	"iban":   words("iban ibans bank"),
+	"us-ssn": words("ssn ssns social"),
+}
+
+// saidNear reports whether one of names stands before the number f, or right behind
+// it: const testCards = [4111…, {number: 4111…, cvc: 123}.
+func saidNear(text string, f Finding, names map[string]bool) bool {
+	near := text[max(0, f.Start-lineWindow):min(len(text), f.End+lineWindow/8)]
+	return slices.ContainsFunc(splitIdent(near), func(w string) bool { return names[w] })
+}
+
 // fit fits the findings of the rules that take code for a secret (inCode) in
-// the file, whose content is text, to its literals.
+// the file, whose content is text, to its literals. A number in its code is no
+// card's, but where a word there says so.
 func (c *source) fit(text string, fs []Finding) []Finding {
 	var out []Finding
 	for _, f := range fs {
-		if inCode(f.Rule) && f.line == nil { // a line comes from a literal
+		names := numberNames[f.Rule]
+		switch {
+		case inCode(f.Rule) && f.line == nil: // a line comes from a literal
 			out = append(out, c.fitOne(text, f)...)
-		} else {
+		case names == nil || !c.code(f.Start, f.End) || saidNear(text, f, names):
 			out = append(out, f)
 		}
 	}

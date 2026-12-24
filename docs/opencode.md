@@ -1404,7 +1404,10 @@ in both modes. As before are:
 - files in which a bare word is a string: shell, YAML, TOML, `.env`, SQL, a
   Dockerfile; and secret files of any kind;
 - a secret that a rule knows by its form (`ghp_…`, a private key, a JWT), a
-  URL's password, an IP address, a card number: hidden in the code too;
+  URL's password, an IP address: hidden in the code too;
+- a number with the digits of a card, an IBAN or a social security number, where a word
+  near it in the code says that it is one (`cardNumber = 4111…`). Three in a hundred
+  long numbers have the digits of a card, so in a table of constants it is none;
 - a value known from elsewhere: hidden in the code too, with the exceptions
   under "A known value in clear";
 - a number of six digits or more after a password's name;

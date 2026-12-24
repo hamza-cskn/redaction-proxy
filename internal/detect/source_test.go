@@ -141,6 +141,8 @@ func TestCodeIsNoSecret(t *testing.T) {
 		{"atuinsh/atuin", "mod.rs", "match (diff.local, diff.remote) { _ => {} }"},
 		{"thechangelog/changelog.com", "config.exs", "config :changelog, Changelog.Mailer, adapter: Swoosh.Adapters.Local"},
 		{"socketio/socket.io-redis-adapter", "index.ts", "const onlyLocal = opts && opts.flags && opts.flags.local;"},
+		// By the digits of a card.
+		{"valkey-io/valkey", "ffc.h", "uint64_t FFC_MIN_SAFE_OF_BASE_U64[] = {\n      7450580596923828125,     4738381338321616896,     3909821048582988049,\n      255};"},
 	} {
 		e, _ := newEngine(t, Config{})
 		if res, err := e.Redact(c.text, ProfileDefault, fromFile); err != nil || res.Text == c.text {
@@ -167,6 +169,44 @@ func TestCodeIsNoSecret(t *testing.T) {
 // inSource puts the secrets into a case's text.
 var inSource = strings.NewReplacer("VALUE", "hunter2"+"xyz", "SESSION", testkit.Entropy(16, 9331), "NUMBER", "4815"+"1623",
 	"TOKEN", testkit.GitHub(9332)).Replace
+
+// A number in the code is what a word near it says. In a string, a comment or a text
+// it is a card's by its digits.
+func TestNumberInSource(t *testing.T) {
+	visa, master, account := card("411111111111112"), card("552879000000000"), iban("GB", "WEST12345698765432")
+	r := strings.NewReplacer("VISA", visa, "MASTER", master, "IBAN", account, "SSN", "536-22-"+"8145")
+	for _, c := range []struct{ name, text, hidden string }{
+		{"a.js", "const cardNumber = VISA;", visa},
+		{"a.js", "f({\n  number: VISA,\n  cvc: 123,\n})", visa},
+		{"a.rb", "f(:card => VISA)", visa},
+		{"a.php", "<?php $a = ['cc_number' => VISA];", visa},
+		{"a.go", "ok := validCard(VISA)", visa},
+		{"a.py", "TEST_CARDS = [\n    VISA,\n    MASTER,\n]", visa},
+		{"a.py", "TEST_CARDS = [\n    VISA,\n    MASTER,\n]", master},
+		{"a.c", "long pan = VISA;", visa},
+		{"a.js", "f('VISA')", visa},
+		{"a.js", "f(x) // VISA", visa},
+		{"a.jsx", "f(<p>VISA</p>)", visa},
+		{"a.js", "f('IBAN')", account},
+		{"a.go", "f(\"SSN\")", "536-22-" + "8145"},
+		{"a.js", "const IBAN = 1 // an iban", account},
+		{"a.txt", "VISA", visa},
+
+		{"a.js", "const discarded = VISA;", ""},
+		{"a.js", "const wildcard = VISA, cardinality = MASTER;", ""},
+		{"a.py", "x = f(VISA)", ""},
+		{"a.go", "x := 536-22-8145", ""},
+	} {
+		for _, cfg := range []Config{{}, paranoid} {
+			e, _ := newEngine(t, cfg)
+			text := r.Replace(c.text)
+			res, err := e.RedactFile(c.name, text, ProfileDefault, fromFile)
+			if err != nil || c.hidden == "" && res.Text != text || c.hidden != "" && strings.Contains(res.Text, c.hidden) {
+				t.Errorf("%s (%+v): %q became %q %v", c.name, cfg, text, res.Text, err)
+			}
+		}
+	}
+}
 
 // A secret in a source file is hidden wherever one can stand: in a string,
 // a comment, the text between tags; and in the code as well where its own
