@@ -319,8 +319,13 @@ const hostLabel = `(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)`
 // hostnameRules detects internal hostnames and names under declared domains (D-04).
 func hostnameRules(declared []string) []rule {
 	x := re(`(?i)\b` + hostLabel + `+(?:` + strings.Join(builtinSuffixes, "|") + `)\b`)
+	host := hostIn(x)
 	rs := []rule{{
-		name: "internal-hostname", prio: 40, re: x, match: hostIn(x),
+		name: "internal-hostname", prio: 40, re: x,
+		match: func(text string, m []int) (int, int, marker.Type, bool) {
+			s, e, t, ok := host(text, m)
+			return s, e, t, ok && !called(text, s, e)
+		},
 		keywords: []string{".internal", ".local", ".lan", ".corp", ".home.arpa"},
 	}}
 	var alts, kws []string
@@ -354,6 +359,18 @@ func hostIn(x *regexp.Regexp) func(text string, m []int) (s, e int, t marker.Typ
 		return s, e, marker.Hostname, ok
 	}
 }
+
+// called reports whether text[s:e], which ends like a host's name, is a function's
+// where it is called: threading.local(), res.local(key, val). Behind a host such a
+// bracket has its address, or its name has a digit or a dash.
+func called(text string, s, e int) bool {
+	return callRE.MatchString(text[s:min(len(text), e+1)]) && !bracketedIPRE.MatchString(text[e:min(len(text), e+48)])
+}
+
+var (
+	callRE        = re(`^[A-Za-z]+(?:\.[A-Za-z]+)+\($`)
+	bracketedIPRE = re(`^\([ \[]*(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9A-Fa-f]{0,4}:[0-9A-Fa-f:]*:)`)
+)
 
 // spokenOf reports whether the text names v = text[s:e] and sets nothing: a
 // colon follows it (password: pbkdf2: option 'variant' must be one of …), or

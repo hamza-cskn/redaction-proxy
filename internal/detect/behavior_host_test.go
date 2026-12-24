@@ -123,11 +123,20 @@ func TestBehaviorHostCodeLookAlikes(t *testing.T) {
 		{name: "package member", text: "pkg.internal.Thing", want: ipNone},
 		{name: "reverse-DNS app id", text: "com.corp.app", want: ipNone},
 		{name: "camel case", text: "java.lang.ThreadLocal", want: ipNone},
+		// Kept: it is called.
+		{name: "Python call", text: "_runner_context = threading.local()", want: ipNone}, // fastapi-practices/fastapi_best_architecture
+		{name: "Go call", text: "t, now = t.Local(), now.Local()", want: ipNone},         // charmbracelet/crush timestamps.go
+		{name: "JS call", text: "moment.local()", want: ipNone},
+		{name: "method call with an argument", text: `logger.internal("x")`, want: ipNone},
+		{name: "call in a change log", text: "- Added `app.locals(obj)` to compliment `res.local(key, val)`", want: ipNone}, // expressjs/express History.md
+		{name: "call of a chain", text: "`Time.zone.local(2019, 7, 1)`", want: ipNone},                                      // chatwoot/chatwoot
+		// A host with its address in the bracket, or with more than letters in its name.
+		{name: "host and address", text: "connect to mail.corp.local(10.2.3.4)", want: []string{"hostname=mail.corp.local", "ip=10.2.3.4"}},
+		{name: "host and IPv6 address", text: "connect to mail.corp.local([fd12:3456::1])", want: []string{"hostname=mail.corp.local", "ip=fd12:3456::1"}},
+		{name: "host and its part", text: "db-main.corp.local(primary), db1.corp.local(replica)", want: []string{"hostname=db-main.corp.local", "hostname=db1.corp.local"}},
+		{name: "host in a bracket", text: "the database (db.corp.local)", want: []string{"hostname=db.corp.local"}},
 		// Redacted: the suffix word is the last member, and the code around
 		// it says it is not a name on the network.
-		{name: "Python call", text: "data = threading.local()", want: ipNone, gap: testkit.FalsePositive, note: "catchable: a call bracket follows"},
-		{name: "JS call", text: "moment.local()", want: ipNone, gap: testkit.FalsePositive, note: "catchable"},
-		{name: "method call with an argument", text: `logger.internal("x")`, want: ipNone, gap: testkit.FalsePositive, note: "catchable"},
 		{name: "index", text: "foo.local[0]", want: ipNone, gap: testkit.FalsePositive, note: "catchable: an index bracket follows"},
 		{name: "self attribute assignment", text: "self.internal = 1", want: ipNone, gap: testkit.FalsePositive, note: "catchable: the receiver self"},
 		{name: "this attribute", text: "return this.local;", want: ipNone, gap: testkit.FalsePositive, note: "catchable: the receiver this"},

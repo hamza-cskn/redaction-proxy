@@ -1933,7 +1933,9 @@ and two fake services; the unit tests cover the same rules in isolation.
   `go vet` refuses a format. Of `%s.db.internal` only `db.internal` is hidden.
   `jane+%d@acme.com` is hidden whole: the mailbox is Jane's. Nor is the name
   that a browser makes up for each call so as not to tell the machine's
-  address (`0f1e2d3c-1234-4abc-8def-0123456789ab.local`, WebRTC).
+  address (`0f1e2d3c-1234-4abc-8def-0123456789ab.local`, WebRTC), nor a
+  function's that is called (`threading.local()`). A name is a host's before a
+  bracket too if there is a digit or a `-` in it, or an address in the bracket.
 - **An e-mail address's stand-in** is `e<12 hex>@redacted.example.com`,
   with an `E` for an address written with capitals. The checks of Composer,
   setuptools, Django, Laravel, Rails, npm's packages and the like take it,

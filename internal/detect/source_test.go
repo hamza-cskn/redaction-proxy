@@ -127,7 +127,6 @@ func TestCodeIsNoSecret(t *testing.T) {
 		{"Stirling-Tools/Stirling-PDF", "cookieconsent.umd.js", "function f(a){let {cookie:i}=a,l=m.ce,d=e.cookie,g=e.categories,_=S(g)||[],u}"},
 		// By the shape of a host's name.
 		{"miniflux/v2", "timezone.go", "loc = time.Local"},
-		{"charmbracelet/crush", "timestamps.go", "t, now = t.Local(), now.Local()"},
 		{"mikefarah/yq", "decoder_xml.go", "var label = se.Name.Local"},
 		{"techschool/simplebank", "rpc_create_user.go", "return nil, status.Errorf(codes.Internal, \"failed to hash password: %s\", err)"},
 		{"lobsters/lobsters", "build.rake", "return unless Rails.env.local?"},
@@ -135,7 +134,6 @@ func TestCodeIsNoSecret(t *testing.T) {
 		{"Kareadita/Kavita", "TaskScheduler.cs", "class A { TimeZoneInfo z = TimeZoneInfo.Local; }"},
 		{"neozhu/CleanArchitectureWithBlazorServer", "IValidationService.cs", "using FluentValidation.Internal;"},
 		{"Stirling-Tools/Stirling-PDF", "FailureKind.java", "class A { FailureStage a = FailureStage.INTERNAL; }"},
-		{"fastapi-practices/fastapi_best_architecture", "async_helper.py", "_runner_context = threading.local()"},
 		{"igorbenav/FastAPI-boilerplate", "base.py", "X = (EnvironmentOption.LOCAL, EnvironmentOption.DEVELOPMENT)"},
 		{"paperless-ngx/paperless-ngx", "views.py", "from allauth.mfa.totp.internal import auth as totp_auth"},
 		{"atuinsh/atuin", "mod.rs", "match (diff.local, diff.remote) { _ => {} }"},
