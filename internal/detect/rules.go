@@ -84,8 +84,22 @@ func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type
 		return r.match(text, m)
 	}
 	s, e = m[2*r.group], m[2*r.group+1]
-	return s, e, r.typ, s >= 0 && s < e && (r.check == nil || r.check(text, s, e))
+	return s, e, r.typ, s >= 0 && s < e && (r.check == nil || r.check(text, s, e)) && !masked(text[s:e])
 }
+
+// masked reports whether v is the form of a token with nothing in it: behind a prefix that
+// says what it is, one character over and over (ghp_xxxxxxxx…, AKIAXXXXXXXXXXXXXXXX,
+// xoxb-xxxxxxxxx-xxxxxxxxxx-xxxxxxxxxxxx).
+func masked(v string) bool {
+	if len(v) < minMask || strings.IndexByte("xX0*", v[len(v)-1]) < 0 {
+		return false
+	}
+	body, sign := strings.TrimRight(v, v[len(v)-1:]+"-_"), v[len(v)-1:]
+	return strings.Count(v[len(body):], sign) >= minMask && len(body) <= len(v)/2
+}
+
+// minMask is how often a mask has its character: no random key has one so often in a row.
+const minMask = 12
 
 // matches returns the matches of r in text, each the offsets of its groups.
 func (r *rule) matches(text string) [][]int {

@@ -676,22 +676,27 @@ func TestBehaviorTokPlaceholders(t *testing.T) {
 	awsDocID := "AKIA" + "IOSFODNN7" + "EXAMPLE"
 	awsDocSecret := "wJalrXUtnFEMI" + "/K7MDENG/" + "bPxRfiCY" + "EXAMPLEKEY"
 	tokRun(t, []tokCase{
-		tokKeep("github prefix with x", "export GITHUB_TOKEN=ghp_"+x(36)).gapped(testkit.FalsePositive),
-		tokKeep("github prefix with capital X", "ghp_"+strings.Repeat("X", 36)).gapped(testkit.FalsePositive),
+		tokKeep("github prefix with x", "export GITHUB_TOKEN=ghp_"+x(36)),
+		tokKeep("github prefix with capital X", "ghp_"+strings.Repeat("X", 36)),
 		tokKeep("github prefix with stars", "token: ghp_"+strings.Repeat("*", 36)),
-		tokKeep("github prefix with zeros", "ghp_"+strings.Repeat("0", 36)).gapped(testkit.FalsePositive),
+		tokKeep("github prefix with zeros", "ghp_"+strings.Repeat("0", 36)),
 		tokKeep("openai your-key-here", "OPENAI_API_KEY=sk-your-key-here").gapped(testkit.FalsePositive),
 		tokKeep("openai your-api-key-goes-here", "OPENAI_API_KEY=sk-your-openai-api-key-goes-here").gapped(testkit.FalsePositive),
-		tokKeep("openai prefix with x", "sk-"+x(48)).gapped(testkit.FalsePositive),
+		tokKeep("openai prefix with x", "sk-"+x(48)),
 		tokKeep("openai prefix with dots", "OPENAI_API_KEY=sk-..."),
 		tokKeep("anthropic prefix with dots", "ANTHROPIC_API_KEY=sk-ant-api03-...").gapped(testkit.FalsePositive),
-		tokKeep("gitlab prefix with x", "glpat-"+x(20)).gapped(testkit.FalsePositive),
+		tokKeep("gitlab prefix with x", "glpat-"+x(20)),
 		tokKeep("slack your-token-here", "SLACK_BOT_TOKEN=xoxb-your-token-here").gapped(testkit.FalsePositive),
-		tokKeep("huggingface prefix with x", "hf_"+x(34)).gapped(testkit.FalsePositive),
-		tokKeep("google prefix with X", "AIzaSy"+strings.Repeat("X", 33)).gapped(testkit.FalsePositive),
-		tokKeep("aws key id of X", "AKIA"+strings.Repeat("X", 16)).gapped(testkit.FalsePositive),
-		tokKeep("npm prefix with zeros", "npm_"+strings.Repeat("0", 36)).gapped(testkit.FalsePositive),
-		tokKeep("stripe prefix with x", "sk_test_"+x(24)).gapped(testkit.FalsePositive),
+		tokKeep("huggingface prefix with x", "hf_"+x(34)),
+		tokKeep("google prefix with X", "AIzaSy"+strings.Repeat("X", 33)),
+		tokKeep("aws key id of X", "AKIA"+strings.Repeat("X", 16)),
+		tokKeep("npm prefix with zeros", "npm_"+strings.Repeat("0", 36)),
+		tokKeep("stripe prefix with x", "sk_test_"+x(24)),
+		tokKeep("slack prefix with x", "xoxb-"+x(9)+"-"+x(10)+"-"+x(12)), // gitleaks/gitleaks, cmd/generate/config/rules/slack.go
+		// A few of the same characters are no mask, nor is one behind most of a token.
+		tokRedact("github token with x in it", "ghp_"+testkit.Entropy(25, 331)+x(11), "ghp_"+testkit.Entropy(25, 331)+x(11), marker.Token),
+		tokRedact("github token with a mask at its end", "ghp_"+testkit.Entropy(24, 332)+x(12), "ghp_"+testkit.Entropy(24, 332)+x(12), marker.Token),
+		tokRedact("github token with a mask at its start", "ghp_"+x(12)+testkit.Entropy(24, 333), "ghp_"+x(12)+testkit.Entropy(24, 333), marker.Token),
 		// Debatable: AWS's documentation values are public and appear in
 		// every tutorial; redacting them protects nothing.
 		tokKeep("aws documentation key id", "aws_access_key_id = "+awsDocID).gapped(testkit.FalsePositive),
