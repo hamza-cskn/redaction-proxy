@@ -86,6 +86,13 @@ Hiçbiri bu dalda düzeltilmedi.
 8. **Bilinen değer içeren build çıktısı** (spring'de `target/spring-<marker>.jar`) yalnızca sandbox'ta kalıyor.
 9. **Composer paketleri GitHub'dan zip olarak indiriyor** (`api.github.com/repos/.../zipball`, `codeload.github.com`). **Her Composer projesini ilk kurulumda durduruyordu:** ikisi de varsayılan policy'de yoktu, `allow` da yetmiyordu (binary yanıt 502 ile reddediliyordu). Kullanıcı kararıyla (2026-12-23) GitHub'dan giriş gerektirmeyen indirmeler açıldı (`public_github`; `docs/open-decisions.md`, "Karara bağlananlar"). Gradle wrapper'ı da aynı yerde duruyordu: `services.gradle.org` Gradle'ın kendisi için `github.com/gradle/gradle-distributions`'a yönlendiriyor (2026-12-22'de 4.6, 7.6, 8.14.4 ve 9.4.0 ile görüldü). Bu yönlendirmeyi artık proxy izliyor, `github.com` policy'ye girmeden (`docs/open-decisions.md`, `redirect`).
 
+### Theseus'un gemisi boşluğu
+
+Aynı karakterler bir yerde sır, başka yerde sıradan metin; yalnızca onlara bakarak hangisi olduğu anlaşılmıyor. Ayırmanın her yolu bir şeyden vazgeçiyor. İkisi de bilinen boşluk, ikisi de `TestShipOfTheseus`'ta işaretli (`internal/detect/theseus_test.go`).
+
+- **Kelimeye benzeyen parola, daha uzun kelimenin içinde.** vaultwarden'ın test veritabanının parolası `warden`; parola öğrenilince `vaultwarden` adının içi de gizleniyor ve proje derlenmiyor. Parola uzun kelimelerin içinde aranmasa bu kapanır, ama o zaman `mywarden1` içinde açıkta kalır. Şimdilik aranıyor (kullanıcı, 2026-12-24: sonra konuşulacak).
+- **IP mi, sürüm mü.** `8.1.4.1` ikisi de olabilir. Yanında adres olduğunu söyleyen bir kelime yoksa yalnızca durduğu yerde gizleniyor, başka yerde aranmıyor; yoksa paketin indirilmesi duruyordu. Bedeli: sürüm gibi yazılmış gerçek bir genel IP, yalnızca bilinen değerlerin arandığı yerlerde açık geçebiliyor.
+
 ## Projeler
 
 | Proje | Repo | Servisler | Ölçüm için yapılan |
