@@ -21,6 +21,8 @@ func TestNobodysSecret(t *testing.T) {
 		{"unit_test.go", "\t`{\"user\":{\"username\":\"user1\",\"token\":\"([a-zA-Z0-9-_.]{115})\"}}`,\n"},
 		{"a.js", "expect(res.body).toMatchObject({ token: \"^[0-9a-f]{32,64}$\", session_token: '[^.]+' });\n"},
 		{"basic_auth.py", "re.compile(r'://[^{}\\s]+:([^{}\\s]+)@'.format(chars))\n"},
+		// Where GNU make's children ask for a place (ninja-build/ninja).
+		{"jobserver_test.cc", "  Jobserver::ParseMakeFlagsValue(\"--jobserver-auth=semaphore_name\", &config, &error);\n"},
 	} {
 		if got := shownFile(t, c.name, c.text); got != c.text {
 			t.Errorf("%s: %q is shown as %q", c.name, c.text, got)
@@ -36,6 +38,7 @@ func TestNobodysSecret(t *testing.T) {
 		{"a.go", "\ttoken := \"[" + some + "]{40}\"\n", some},
 		{"a.go", "\ttoken := \"[a-z]{4}" + some + "\"\n", some},
 		{"a.py", "url = 'https://app:[" + some + "]+@db.example.com/x'\n", some},
+		{"a.sh", "run --server-auth=" + some + " --jobserver-auth=3,4\n", some},
 	} {
 		if got := shownFile(t, c.name, c.text); strings.Contains(got, c.secret) {
 			t.Errorf("%s: %q is shown as %q", c.name, c.text, got)

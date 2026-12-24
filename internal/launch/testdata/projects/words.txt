@@ -172,7 +172,6 @@ var requests = []string{
 }
 
 === the name of a semaphore that make gives in a flag
-gap: false positive, the flag's name ends in auth
 -- ninja-build/ninja: src/jobserver_test.cc --
   ASSERT_TRUE(Jobserver::ParseMakeFlagsValue("--jobserver-auth=semaphore_name",
                                              &config, &error));

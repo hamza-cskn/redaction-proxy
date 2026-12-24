@@ -876,6 +876,8 @@ func keyType(key string) (marker.Type, bool) {
 		prev = toks[n-2]
 	}
 	switch {
+	case last == "auth" && prev == "jobserver":
+		return "", false // the pipe or the semaphore of GNU make: --jobserver-auth=fifo:/tmp/GMfifo7
 	case hasSuffixAny(last, "password", "passwd", "passphrase", "storepass", "keypass", "requirepass") || last == "pass":
 		return marker.Password, true
 	case last == "pwd":
