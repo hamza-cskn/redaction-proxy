@@ -77,7 +77,8 @@ type Config struct {
 	// store as declared values (discover.Kube); optional, never saved.
 	KubeContext string
 	// SandboxDockerfile is a host path of Dockerfile lines for the sandbox
-	// image, after the launcher's own (SandboxDockerfile): more tools.
+	// image, after the launcher's own (SandboxDockerfile): tools that the
+	// launcher doesn't find out on its own, or another version.
 	SandboxDockerfile string
 	// SandboxMemory is the sandbox's memory limit (Project.SandboxMemory).
 	SandboxMemory string
@@ -91,6 +92,9 @@ type Config struct {
 	AnyFolder bool
 	// NoWindow: OpenCode is not opened in a second window (Running.NoWindow).
 	NoWindow bool
+	// NoTools: the sandbox doesn't get the languages and tools that the
+	// project's files ask for (Config.tools).
+	NoTools bool
 	// HomeCredentials lets the sandbox have the credential files of the
 	// user's home (credentialFiles); without it, only those let in before.
 	HomeCredentials bool
@@ -346,16 +350,30 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err := cfg.images(ctx, d, own); err != nil {
 		return nil, err
 	}
+	had := saved.Tools
+	base, err := cfg.tools(ctx, d, &saved, extra)
+	if err != nil {
+		return nil, err
+	}
 	sandboxImage := sandboxTag(id)
 	fmt.Fprintln(d.Log, "Preparing the sandbox ...")
 	uid, gid := os.Getuid(), os.Getgid()
-	if err := BuildSandbox(ctx, d.Run, sandboxImage, cfg.SandboxBase, cfg.ProxyImage, a.start, authority.CertPEM(), uid, gid, gitHosts(policy.Allow), extra); err != nil {
+	build := func(base string) error {
+		err := BuildSandbox(ctx, d.Run, sandboxImage, base, cfg.ProxyImage, a.start, authority.CertPEM(), uid, gid, gitHosts(policy.Allow), extra)
 		var c *commandError
 		if errors.As(err, &c) {
 			err = d.failed(cfg.StateDir, c.step, c.err, c.out, "")
 		}
-		return nil, err
+		return err
 	}
+	if err := build(base); err != nil {
+		// The user's own lines may have been written for the base alone.
+		if base == cfg.SandboxBase || ctx.Err() != nil || build(cfg.SandboxBase) != nil {
+			return nil, err
+		}
+		fmt.Fprintf(d.Log, "The sandbox is without the tools that this project needs: its image can't be made on top of them. -no-tools leaves them out at once.\n  %v\n", err)
+	}
+	d.dropTools(ctx, had, saved.Tools)
 	// The vendors with a key go through the vendor face, the key as its
 	// marker. Listing the others would let OpenCode pick one by default.
 	providers := map[string]any{}

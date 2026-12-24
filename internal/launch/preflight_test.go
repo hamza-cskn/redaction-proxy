@@ -132,7 +132,7 @@ func TestPreflight(t *testing.T) {
 				if (k.Problem == "") != (problem == "") || !strings.Contains(k.Problem, problem) || !strings.Contains(k.Fix, fix) || (k.Problem == "") != (k.Fix == "") || strings.Contains(k.Problem+k.Fix, "\n") {
 					t.Errorf("%s: %q, fix %q; want %q", k.Name, k.Problem, k.Fix, c.want[k.Name])
 				}
-				if note := c.note[k.Name]; (k.Note == "") != (note == "") || !strings.Contains(k.Note, note) {
+				if note := c.note[k.Name]; k.Name != "tools" && ((k.Note == "") != (note == "") || !strings.Contains(k.Note, note)) { // TestToolsCheck
 					t.Errorf("%s notes %q, want %q", k.Name, k.Note, note)
 				}
 				delete(c.want, k.Name)

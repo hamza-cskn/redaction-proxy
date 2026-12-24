@@ -121,6 +121,9 @@ func Reset(ctx context.Context, workspace, stateDir string, forget bool, d Deps)
 			}
 		}
 	}
+	if s, err := readSaved(k.StateDir); err == nil {
+		d.dropTools(ctx, s.Tools, nil)
+	}
 	// Opened only now that the sandbox is down: it has all that the agent did.
 	if old, key, err := openKept(k.StateDir, d); err == nil && old != nil && (old.Carried() > 0 || old.HostsInDoubt()) && !forget {
 		return leaveMoved(k.StateDir, old, key)

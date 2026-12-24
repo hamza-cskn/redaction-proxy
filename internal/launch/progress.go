@@ -23,6 +23,7 @@ type progress struct {
 	parts map[string]*part // by BuildKit's number
 	order []string
 	said  time.Time
+	whole *part // what the build that runs is all of (begin)
 }
 
 type part struct {
@@ -97,6 +98,43 @@ func partName(verb, command string) string {
 	return "some settings"
 }
 
+// begin begins a part that is a build of its own: its steps are no news. One
+// that hasn't ended goes on under another name.
+func (p *progress) begin(name string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.whole != nil && !p.whole.ended {
+		p.whole.name, p.whole.note = name, ""
+		return
+	}
+	p.whole = &part{name: name, begun: p.now()}
+	p.parts, p.order = map[string]*part{name: p.whole}, []string{name}
+}
+
+// end ends it, and says how long it took, with a note behind.
+func (p *progress) end(note string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.over(p.whole, since(p.now().Sub(p.whole.begun))+note)
+}
+
+// fail ends it where it came to nothing.
+func (p *progress) fail(name, how string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.whole.name = name
+	p.over(p.whole, how)
+}
+
+// over says that a part is done.
+func (p *progress) over(t *part, how string) {
+	t.ended = true
+	p.done++
+	p.total = max(p.total, p.done)
+	p.said = p.now()
+	fmt.Fprintf(p.out, "  %2d of %d  %s: %s\n", p.done, p.total, t.name, how)
+}
+
 // line takes one line of BuildKit's output.
 func (p *progress) line(s string) {
 	m := stepRE.FindStringSubmatch(strings.TrimSpace(s))
@@ -105,33 +143,54 @@ func (p *progress) line(s string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.whole != nil {
+		p.whole.hear(m[5])
+		return
+	}
 	t := p.parts[m[1]]
 	switch {
 	case m[2] != "" && t == nil:
 		p.parts[m[1]] = &part{name: partName(m[2], m[3]), begun: p.now()}
 		p.order = append(p.order, m[1])
 	case t == nil || t.ended:
+	case m[4] == "DONE":
+		p.over(t, since(p.now().Sub(t.begun)))
 	case m[4] != "":
-		t.ended = true
-		p.done++
-		p.total = max(p.total, p.done)
-		p.said = p.now()
-		took := "was there already"
-		if m[4] == "DONE" {
-			took = since(p.now().Sub(t.begun))
-		}
-		fmt.Fprintf(p.out, "  %2d of %d  %s: %s\n", p.done, p.total, t.name, took)
+		p.over(t, "was there already")
 	default:
-		if n := loadedRE.FindStringSubmatch(m[5]); n != nil {
-			t.note = n[1] + " of " + n[2]
-		} else if n := aptRE.FindStringSubmatch(m[5]); n != nil {
-			t.note = n[1]
-		}
+		t.hear(m[5])
+	}
+}
+
+// hear takes how far a part is, if that is what a program in it says.
+func (t *part) hear(s string) {
+	if n := loadedRE.FindStringSubmatch(s); n != nil {
+		t.note = n[1] + " of " + n[2]
+	} else if n := aptRE.FindStringSubmatch(s); n != nil {
+		t.note = n[1]
 	}
 }
 
 // quiet is how long nothing is said of a build that goes on.
 const quiet = 20 * time.Second
+
+// ticking lets it tick until the function that it returns is called.
+func (p *progress) ticking() (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				p.tick()
+			}
+		}
+	}()
+	return func() { close(done) }
+}
 
 // tick says what the build is at, if nothing was said for a while.
 func (p *progress) tick() {

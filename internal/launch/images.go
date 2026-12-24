@@ -203,52 +203,13 @@ func (d Deps) make(ctx context.Context, stateDir string, m *madeImage) error {
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "redactproxy-image-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	// What the image is made of doesn't tell of the network it is made in.
-	if b, err := os.ReadFile(filepath.Join(stateDir, networkCA)); err == nil {
-		files[networkCA] = b
-	}
-	for name, b := range files {
-		p := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return err
-		}
-		// Docker keeps the modes: the program and the script are run.
-		if err := os.WriteFile(p, b, 0o755); err != nil {
-			return err
-		}
-	}
 	fmt.Fprintln(d.Log, m.about+" Ctrl-C stops it; the next start goes on from there.")
 	p := newProgress(d.Log, string(files[m.file]), time.Now)
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		t := time.NewTicker(time.Second)
-		defer t.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-t.C:
-				p.tick()
-			}
-		}
-	}()
-	flags, env := d.buildNetwork(ctx)
-	args := append([]string{"build", "--progress=plain", "--label", filesLabel + "=" + sum, "-t", m.tag, "-f", filepath.Join(dir, m.file)}, flags...)
-	var said tail
-	err = d.lines(ctx, func(line string) {
-		said.add(line)
-		p.line(line)
-	}, env, "docker", append(args, dir)...)
+	defer p.ticking()()
+	out, err := d.build(ctx, stateDir, files, m.file, m.tag, filesLabel+"="+sum, p)
 	if err == nil {
 		return nil
 	}
-	out := said.String()
 	what := cmp.Or(failedPart(out), "a part of the image")
 	t := d.machine().explain(out)
 	if t == nil && mismatchRE.MatchString(out) {
@@ -265,6 +226,38 @@ func (d Deps) make(ctx context.Context, stateDir string, m *madeImage) error {
 	}
 	d.keep(stateDir, "building "+m.tag, err, out, "", t)
 	return t
+}
+
+// build is one docker build of files, the Dockerfile among them, whose output
+// goes to p as it comes. It returns the end of that.
+func (d Deps) build(ctx context.Context, stateDir string, files map[string][]byte, dockerfile, tag, label string, p *progress) (string, error) {
+	dir, err := os.MkdirTemp("", "redactproxy-image-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	// What the image is made of doesn't tell of the network it is made in.
+	if b, err := os.ReadFile(filepath.Join(stateDir, networkCA)); err == nil {
+		files[networkCA] = b
+	}
+	for name, b := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return "", err
+		}
+		// Docker keeps the modes: the program and the script are run.
+		if err := os.WriteFile(p, b, 0o755); err != nil {
+			return "", err
+		}
+	}
+	flags, env := d.buildNetwork(ctx)
+	args := append([]string{"build", "--progress=plain", "--label", label, "-t", tag, "-f", filepath.Join(dir, dockerfile)}, flags...)
+	var said tail
+	err = d.lines(ctx, func(line string) {
+		said.add(line)
+		p.line(line)
+	}, env, "docker", append(args, dir)...)
+	return said.String(), err
 }
 
 // mismatchRE is what a step says whose download has another checksum.

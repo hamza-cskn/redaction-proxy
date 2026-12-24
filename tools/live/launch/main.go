@@ -35,6 +35,7 @@ func main() {
 	flag.StringVar(&c.UpstreamCA, "upstream-ca-file", "", "")
 	flag.StringVar(&c.SSHKnownHosts, "ssh-known-hosts", "", "")
 	flag.StringVar(&c.SandboxDockerfile, "sandbox-dockerfile", "", "")
+	flag.BoolVar(&c.NoTools, "no-tools", false, "")
 	flag.IntVar(&c.HostPort, "port", 7100, "")
 	flag.Var(&mounts, "mount", "host:sandbox")
 	flag.Var(&keys, "ssh-key", "")

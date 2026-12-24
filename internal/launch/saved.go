@@ -42,6 +42,13 @@ type Saved struct {
 	AnyFolder bool `json:"any_folder,omitempty"`
 	// NoWindow: the user opens OpenCode's window on their own.
 	NoWindow bool `json:"no_window,omitempty"`
+	// NoTools: the project's languages and tools are the user's to bring.
+	NoTools bool `json:"no_tools,omitempty"`
+	// Tools are the images that hold them (Config.tools), the last one the
+	// one that the sandbox's stands on. Lost are the ways to bring one that
+	// went wrong, by the image that would have come of it.
+	Tools []string        `json:"tools,omitempty"`
+	Lost  map[string]Lost `json:"lost_tools,omitempty"`
 	// Files: host path of a credential file → what the user answered when
 	// the launcher offered it.
 	Files map[string]Answer `json:"files,omitempty"`
@@ -119,6 +126,11 @@ func remember(cfg *Config) (Saved, error) {
 	} else {
 		cfg.NoWindow = s.NoWindow
 	}
+	if cfg.Given["no-tools"] {
+		s.NoTools, s.Lost = cfg.NoTools, nil // looked for once more
+	} else {
+		cfg.NoTools = s.NoTools
+	}
 	if cfg.Given["port"] {
 		s.HostPort = cfg.HostPort
 	} else if s.HostPort != 0 {
@@ -141,6 +153,18 @@ func readSaved(stateDir string) (Saved, error) {
 			Fix: "redactproxy launch -forget starts it without them; if you once gave options, such as -policy-file, give them again with it"}
 	}
 	return s, nil
+}
+
+// lately are the ways to bring a tool that went wrong a short while ago. A day
+// later there can be an image, or a server is back.
+func (s Saved) lately(now time.Time) map[string]Lost {
+	lost := map[string]Lost{}
+	for tag, l := range s.Lost {
+		if ago := now.Sub(l.At); ago >= 0 && ago < lostFor {
+			lost[tag] = l
+		}
+	}
+	return lost
 }
 
 // mend makes room for new files where those of the state directory can't be

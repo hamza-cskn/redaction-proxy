@@ -119,7 +119,10 @@ RUN chmod 755 /usr/local/bin/redactproxy-sandbox && mkdir -p %[6]s && chown %[4]
 # time: the sandbox runs without root and can't write /etc/passwd.
 RUN (grep -q '^[^:]*:[^:]*:%[4]d:' /etc/passwd || echo 'sandbox:x:%[4]d:%[5]d::%[6]s:/bin/sh' >> /etc/passwd) \
     && (grep -q '^[^:]*:[^:]*:%[5]d:' /etc/group || echo 'sandbox:x:%[5]d:' >> /etc/group)
-%[9]s# Java keeps its own store: after the user's lines, which may bring Java.
+%[9]s# A login shell sets PATH anew, and some agents run their commands in one: the
+# directories of the tools that were added stay on it.
+RUN if [ -d /etc/profile.d ]; then printf 'export PATH="%%s"\n' "$PATH" > /etc/profile.d/redactproxy-path.sh; fi
+# Java keeps its own store: after the user's lines, which may bring Java.
 # By its path, for JDK 8: -cacerts came with JDK 9. In both it is below
 # java.home, which only the JVM itself knows (JDK 8's is its jre directory).
 RUN if command -v keytool >/dev/null 2>&1; then \

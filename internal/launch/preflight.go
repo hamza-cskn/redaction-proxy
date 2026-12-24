@@ -225,16 +225,15 @@ func (cfg Config) withDocker(ctx context.Context, d Deps, info dockerInfo, full 
 		}
 	}
 	if first {
-		disk := info.DockerRootDir
-		if m.OS == "darwin" || m.WSL != "" || disk == "" {
-			disk = d.Home // Docker Desktop's disk is a file in there
-		}
-		if free, ok := d.free(disk); ok && free < needed {
+		if free, ok := d.free(d.disk(info)); ok && free < needed {
 			cs = append(cs, Check{Name: "disk", Problem: fmt.Sprintf("only %.1f GB are free, and the images need %d", float64(free)/(1<<30), needed>>30),
 				Fix: "free some space; docker system df shows what Docker's own images take, docker image prune removes those that nothing uses"})
 		} else {
 			cs = append(cs, Check{Name: "disk"})
 		}
+	}
+	if full {
+		cs = append(cs, cfg.toolsCheck())
 	}
 	if full || first {
 		cs = append(cs, d.tryNetwork(ctx, projectOf(cfg.Workspace)+"-try"))
@@ -243,6 +242,14 @@ func (cfg Config) withDocker(ctx context.Context, d Deps, info dockerInfo, full 
 		cs = append(cs, d.tryFolder(ctx, proxy, cfg.Workspace), d.tryOutside(ctx, proxy))
 	}
 	return cs, running
+}
+
+// disk is a folder on the disk that Docker's images take.
+func (d Deps) disk(info dockerInfo) string {
+	if m := d.machine(); m.OS == "darwin" || m.WSL != "" || info.DockerRootDir == "" {
+		return d.Home // Docker Desktop's disk is a file in there
+	}
+	return info.DockerRootDir
 }
 
 func (d Deps) free(dir string) (int64, bool) {

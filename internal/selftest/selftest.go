@@ -263,7 +263,8 @@ func tools(ctx context.Context, c *Config) []Result {
 	}{
 		{"curl", []string{"-sS", "-o", "/dev/null", "--max-time", "10", u}, nil},
 		{"wget", []string{"-q", "-O", "/dev/null", "-T", "10", u}, nil},
-		{"node", []string{"-e", "fetch(process.argv[1]).then(()=>process.exit(0),e=>{console.error(String(e.cause||e));process.exit(1)})", u}, nil},
+		// The project's Node, which can be one without fetch.
+		{"node", []string{"-e", "require('https').get(process.argv[1],()=>process.exit(0)).on('error',e=>{console.error(String(e));process.exit(1)})", u}, nil},
 		{"python3", []string{"-c", "import sys,urllib.request; urllib.request.urlopen(sys.argv[1], timeout=10)", u}, nil},
 		{"helm", []string{"pull", "-d", os.TempDir(), u}, []string{"failed to fetch"}},
 		// gh wants a token before it sends anything; it sends its own
