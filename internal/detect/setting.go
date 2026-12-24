@@ -188,10 +188,16 @@ func settingSecret(key, v string) bool {
 	switch {
 	case n.kind == nameSecret:
 		return n.password || !fileForm(v) && !(n.number && isNumber(v))
-	case (n.kind == nameSilent || settingKey(key)) && (!Random(v) || nameList(key, v)):
+	case (n.kind == nameSilent || settingKey(key)) && (!Random(v) || nameList(key, v) || dottedName(v)):
 		return false
 	}
 	return !n.setting(v)
+}
+
+// dottedName reports whether v is the name of a module or a namespace, three words or more
+// with dots between them: DatabaseOptions__MigrationsAssembly=FSH.Starter.Migrations.PostgreSQL.
+func dottedName(v string) bool {
+	return strings.Count(v, ".") > 1 && !strings.ContainsAny(v, "0123456789") && plainWords(v, ".", 0, 0)
 }
 
 // nameList reports whether v is a list of names under a name for several things, as a

@@ -672,3 +672,26 @@ func TestRandomValueIsNoSetting(t *testing.T) {
 		}
 	}
 }
+
+// The name of a module under a name that says nothing is a setting.
+func TestDottedNameInASetting(t *testing.T) {
+	for _, line := range []string{
+		"DatabaseOptions__MigrationsAssembly=FSH.Starter.Migrations.PostgreSQL", // fullstackhero/dotnet-starter-kit
+		"APP_FACTORY=Granite.Orders.Startup",
+	} {
+		if got := redactEnv(t, line); got != line {
+			t.Errorf("%s became %s", line, got)
+		}
+	}
+	random := testkit.Entropy(24, 9971)
+	for _, c := range [][2]string{
+		{"DatabaseOptions__MigrationsAssembly=", random[:8] + "." + random[8:16] + "." + random[16:]},
+		{"DatabaseOptions__MigrationsAssembly=", "FSH.Starter.Migrations." + random},
+		{"MY_THING=", "FSH.Starter.Migrations.PostgreSQL4817"},
+		{"DB_PASSWORD=", "Granite.Orders.Startup"}, {"API_KEY=", "Granite.Orders.Startup"},
+	} {
+		if got := redactEnv(t, c[0]+c[1]); strings.Contains(got, c[1]) {
+			t.Errorf("%s shows its value", c[0])
+		}
+	}
+}
