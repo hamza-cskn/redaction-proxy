@@ -58,7 +58,9 @@ func TestListedWordIsBound(t *testing.T) {
 		"main.js": "const secret = process.env.DATABASE_URL; // changeme\n",
 	})
 	env := r.readProj(".env")
-	if strings.Contains(env, "secret") || strings.Contains(env, "changeme") || strings.Contains(env, "4821") || len(marker.FindAll(env)) != 3 {
+	// Without the markers: the digits of one can hold 4821.
+	left := marker.Pattern.ReplaceAllString(env, "")
+	if strings.Contains(left, "secret") || strings.Contains(left, "changeme") || strings.Contains(left, "4821") || len(marker.FindAll(env)) != 3 {
 		t.Fatalf(".env as the sandbox sees it: %q", env)
 	}
 	for _, c := range []struct{ value, host string }{{"secret", "db.example.com"}, {"changeme", "cache.example.com"}, {"4821", "my.example.com"}} {
