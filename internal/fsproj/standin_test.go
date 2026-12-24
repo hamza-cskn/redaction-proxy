@@ -81,6 +81,47 @@ func TestPublicKeyFitsTheStandin(t *testing.T) {
 	}
 }
 
+// A .env file has a key on one line, with the two characters \n where its lines end, and
+// the program puts the line ends back: it signs its tokens with JWT_PRIVATE_KEY and checks
+// them with JWT_PUBLIC_KEY (NarHakobyan/awesome-nest-boilerplate). Both have a marker
+// there, which is no key. The launcher registers the private one before the project is
+// read, as a value declared, so its marker doesn't say that it is a key.
+func TestKeyOnOneLineOfASetting(t *testing.T) {
+	_, keyPEM, k := tlsPair(t)
+	der, err := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oneLine := func(p string) string { return strings.ReplaceAll(strings.TrimSpace(p), "\n", `\n`) }
+	r := newRig(t, true, map[string]string{"README.md": "# Tokens\n"})
+	if _, err := r.st.Register(oneLine(keyPEM), marker.Declared, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "discover", Key: "JWT_PRIVATE_KEY"}); err != nil {
+		t.Fatal(err)
+	}
+	r.writeReal(".env", "NODE_ENV=production\nJWT_PRIVATE_KEY="+oneLine(keyPEM)+
+		"\nJWT_PUBLIC_KEY="+oneLine(string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})))+"\nJWT_EXPIRATION_TIME=3600\n")
+	r.sync()
+	got := strings.ReplaceAll(r.readProj(".env"), `\n`, "\n")
+	testkit.AssertNoKeyMaterial(t, got, ".env", der, x509.MarshalPKCS1PrivateKey(k), k.D.Bytes())
+	if !strings.HasPrefix(got, "NODE_ENV=production\nJWT_PRIVATE_KEY=") || !strings.HasSuffix(got, "\nJWT_EXPIRATION_TIME=3600\n") {
+		t.Fatalf("the settings around the keys changed:\n%s", got)
+	}
+	_, value, _ := strings.Cut(got, "JWT_PRIVATE_KEY=")
+	private, _ := pem.Decode([]byte(value))
+	_, value, _ = strings.Cut(got, "JWT_PUBLIC_KEY=")
+	public, _ := pem.Decode([]byte(value))
+	fits := false
+	if private != nil && public != nil {
+		key, err := x509.ParsePKCS1PrivateKey(private.Bytes)
+		if err != nil {
+			other, _ := x509.ParsePKCS8PrivateKey(private.Bytes)
+			key, _ = other.(*rsa.PrivateKey)
+		}
+		pub, err := x509.ParsePKIXPublicKey(public.Bytes)
+		fits = err == nil && key != nil && key.PublicKey.Equal(pub)
+	}
+	testkit.Check(t, testkit.Wrong, fits, "no pair of keys that a program reads:\n%s", got)
+}
+
 // A certificate and its key in workspace files are projected as a dummy
 // pair programs parse and that still matches, in the files and in a Secret
 // manifest's base64; the real files stay as they are, and what the sandbox
