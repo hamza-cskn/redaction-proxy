@@ -470,6 +470,33 @@ func TestKeyInAPathIsNoKnownValue(t *testing.T) {
 	testkit.Check(t, testkit.Leak, !strings.Contains(got[1], "hunter22"), "a weak password in a message like a path of keys is no known value: %q", got[1])
 }
 
+// A message's own words are no password: a field of its format in a shell's quotes, and
+// the word in front of an option's name (authelia/authelia, internal/configuration/
+// validator/const.go and cmd/authelia-scripts/cmd/helpers_docker.go).
+func TestWordsOfAMessageAreNoPassword(t *testing.T) {
+	for _, line := range []string{
+		"errA = \"identity_validation: reset_password: option 'jwt_secret' is required when the reset password functionality isn't disabled\"\n",
+		"errB = \"authentication_backend: file: password: option 'algorithm' \" +\n\t\"must be one of %s but it's configured as '%s'\"\n",
+		"errC = \"session: redis: password: option '%s' is required\"\n",
+		"fmt.Sprintf(`token=$(curl -X \"POST\" -d '{\"username\": \"'%s'\", \"password\": \"'%s'\"}' https://hub.docker.com/v2/users/login/)`, username, password)\n",
+	} {
+		if got := redactAll(t, ProfileDefault, line)[0]; got != line {
+			t.Errorf("%q became %q", line, got)
+		}
+	}
+	random := testkit.Entropy(20, 64)
+	for _, tc := range [][2]string{
+		{"err = \"file: password: % 'algorithm' is unknown\"\n", random}, {"err = \"file: password: % 'algorithm' is unknown\"\n", "sunshine4817"},
+		{"password: % 'the old one' is gone\n", "sunshine"}, {"file: password: %\n", "sunshine"}, {"file: password: % is the new one\n", "sunshine"},
+		{"{\"password\": \"'%'\"}\n", random}, {"{\"password\": \"'%%s'\"}\n", "sunshine"},
+	} {
+		line := strings.ReplaceAll(tc[0], "%", tc[1])
+		if got := redactAll(t, ProfileDefault, line)[0]; strings.Contains(got, tc[1]) {
+			t.Errorf("%q shows it: %q", line, got)
+		}
+	}
+}
+
 // A name right behind another one is taken for its value, and refused as one:
 // what the first name's match ran over is then searched again.
 func TestSecretBehindTwoNames(t *testing.T) {

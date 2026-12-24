@@ -367,6 +367,19 @@ func called(text string, s, e int) bool {
 	return callRE.MatchString(text[s:min(len(text), e+1)]) && !bracketedIPRE.MatchString(text[e:min(len(text), e+48)])
 }
 
+// beforeOption reports whether text[s:e], behind the key at k in an error's path of keys, is
+// a word about one of the keys below it, whose name follows in quotes: "session: redis:
+// password: option 'sentinel_password' is required".
+func beforeOption(text string, k, s, e int) bool {
+	return strings.Trim(text[s:e], "abcdefghijklmnopqrstuvwxyz") == "" && keyAboveRE.MatchString(text[max(0, k-64):k]) &&
+		optionNameRE.MatchString(text[e:min(len(text), e+64)])
+}
+
+var (
+	keyAboveRE   = re(`(?:^|[^A-Za-z0-9_])[a-z][a-z0-9_]*: $`)
+	optionNameRE = re("^ ['\"`][A-Za-z0-9_.%\\-]+['\"`](?: [a-z'\"`]|$)")
+)
+
 var (
 	callRE        = re(`^[A-Za-z]+(?:\.[A-Za-z]+)+\($`)
 	bracketedIPRE = re(`^\([ \[]*(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9A-Fa-f]{0,4}:[0-9A-Fa-f:]*:)`)
@@ -552,6 +565,9 @@ func matchAssignment(text string, m []int) (int, int, marker.Type, bool) {
 	}
 	if t != marker.Password && spokenAsCode(text, s) && strings.Contains(v, " ") {
 		return 0, 0, "", false // no passphrase: PEMBlockTypePrivateKey = `RSA PRIVATE KEY`
+	}
+	if bare && t == marker.Password && beforeOption(text, m[2], s, e) {
+		return 0, 0, "", false
 	}
 	if bare {
 		s, e = bareValue(text, s, e, "")

@@ -124,6 +124,9 @@ func isPlaceholder(v string) bool {
 	if lv == "" {
 		return true
 	}
+	if in := strings.Trim(lv, `'"`); in != lv && verbRE.FindString(in) == in && in != "" {
+		return true // '%s', in a shell's quotes inside of a format
+	}
 	for _, p := range []string{"$", "%", "<", "{{", "#{", "={{", "var(--"} {
 		if strings.HasPrefix(lv, p) {
 			return !signFirst(v)
