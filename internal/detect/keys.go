@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"encoding/base64"
 	"regexp"
 	"slices"
 	"strings"
@@ -49,6 +50,10 @@ const (
 	// nothing but its look tells that it is one (linesOf). As far from two
 	// lines is compared what stands beside them (sameBeside).
 	keyGap = 200
+	// longGap is how far a line may be that is longer than programs wrap a key's, if
+	// neither its beginning nor the lines before it say that it is a key (keyStart). A
+	// log's record has as much beside a line, a program's other data is further away.
+	longGap = 4 << 10
 	// keyLineLen is the shortest run of base64 characters that is a line of
 	// a key with code around it. PEM wraps at 64, OpenSSH at 70 characters.
 	keyLineLen = 40
@@ -58,15 +63,71 @@ const (
 )
 
 // keyWidths are how many characters programs put in a line of a key: OpenPGP.js 60,
-// PEM 64, OpenSSH 70, MIME 76. A longer line is a key that is not wrapped.
+// PEM 64, OpenSSH 70, MIME 76. A longer line is a key that is not wrapped, or none.
 var keyWidths = []int{60, 64, 70, 76}
 
-// asWide reports whether run, a line of a key by its look, is as long as that. The
-// base64 of an armor has no "-" and no "_".
-func asWide(run string) bool {
-	n := len(b64EscapedRE.ReplaceAllString(run, "+"))
-	return (n > keyWidths[len(keyWidths)-1] || slices.Contains(keyWidths, n)) && !strings.ContainsAny(run, "-_")
+// unwrapped follows the lines of a text that are longer than programs wrap a key's: one
+// begins a key, and a log may cut it in pieces.
+type unwrapped struct{ left int }
+
+// width reports whether run, a line of a key by its look, is as long as programs make
+// one, or longer and a key by its beginning, or a piece of the one that began before.
+// long says that it is longer. The base64 of an armor has no "-" and no "_".
+func (u *unwrapped) width(run string) (wide, long bool) {
+	run = b64EscapedRE.ReplaceAllString(run, "+")
+	switch {
+	case strings.ContainsAny(run, "-_"):
+		return false, false
+	case len(run) <= keyWidths[len(keyWidths)-1]:
+		return slices.Contains(keyWidths, len(run)), false
+	}
+	n, begins := keyStart(run)
+	if begins {
+		u.left = n
+	}
+	wide = begins || u.left > 0
+	u.left -= len(run)
+	return wide, true
 }
+
+// keyStart reports whether run, a run of base64, begins as a key or a certificate does,
+// and how many characters a DER one has: a sequence that says how long it is, with a
+// number or a sequence first (30 82 04 a2 02 …). The others are OpenSSH's, with its name
+// at the start, and OpenPGP's packet of a key, with its version behind its length.
+func keyStart(run string) (n int, ok bool) {
+	b, err := base64.StdEncoding.DecodeString(run[:24])
+	switch {
+	case err != nil:
+		return 0, false
+	case strings.HasPrefix(string(b), "openssh-key-v1"):
+		return 0, true
+	case b[0] == 0x30:
+		size, head := int(b[1]), 2
+		if k := size - 0x80; k > 0 && k < 4 {
+			size, head = 0, 2+k
+			for _, c := range b[2:head] {
+				size = size<<8 | int(c)
+			}
+		} else if k >= 0 {
+			return 0, false
+		}
+		return (head + size + 2) / 3 * 4, b[head] == 0x02 || b[head] == 0x30
+	case b[0] == 0xc5 || b[0] == 0xc6: // the new form: one byte for a length below 192, two, or five
+		at := 2
+		if b[1] == 0xff {
+			at = 6
+		} else if b[1] >= 0xc0 {
+			at = 3
+		}
+		return 0, pgpVersion(b[at])
+	case b[0]&0xfc == 0x94 || b[0]&0xfc == 0x98: // the old one: one byte, two or four
+		at, sized := map[byte]int{0: 2, 1: 3, 2: 5}[b[0]&3]
+		return 0, sized && pgpVersion(b[at])
+	}
+	return 0, false
+}
+
+func pgpVersion(b byte) bool { return b >= 3 && b <= 6 }
 
 // keyBlocks finds keys and certificates by their armor. A block is one
 // value, from its BEGIN to its END line (D-75). An armor line alone is no
@@ -165,8 +226,10 @@ func keyBlocks(text string) []Finding {
 }
 
 // linesOf returns those of ts that are lines of the key whose armor line is at last:
-// they are as long as programs make a key's lines, or long enough and near the one
-// before, or with the same beside them. ts are in the order away from there.
+// they are as long as programs make a key's lines, or a key by their beginning, or long
+// enough and near the one before, or with the same beside them. ts are in the order away
+// from there. A program has other data in base64, and far from a constant with an armor
+// line it is no key: Yarn has the patches that it applies.
 func linesOf(text string, last [2]int, ts []keyText) (out []keyText) {
 	same := [2]int{allBeside, allBeside}
 	for _, t := range ts {
@@ -175,7 +238,8 @@ func linesOf(text string, last [2]int, ts []keyText) (out []keyText) {
 		}
 		at := [2]int{t.start, t.end}
 		with := sameBeside(text, last, at)
-		if !t.wide && max(at[0]-last[1], last[0]-at[1]) > keyGap && with != [2]int{allBeside, allBeside} {
+		gap := max(at[0]-last[1], last[0]-at[1])
+		if !t.wide && gap > keyGap && !(t.long && gap <= longGap) && with != [2]int{allBeside, allBeside} {
 			continue
 		}
 		if len(out) > 0 { // last is a line of the key
@@ -340,7 +404,8 @@ type keyText struct {
 	start, end int
 	head       bool   // it follows the BEGIN line the same way
 	line       bool   // it has a line as long as a key's
-	wide       bool   // it has one as long as programs make them (keyWidths)
+	wide       bool   // it has one as long as programs make them, or a key's by its beginning (unwrapped)
+	long       bool   // it has one that is longer
 	same       [2]int // how much it and the lines before it have beside them alike (sameBeside)
 	size       int    // of its lines that no word is as long and random as
 }
@@ -360,6 +425,7 @@ func keyTexts(text string, from, to int, prefix string, opens, closes bool) (ts 
 	s := keyScanner{text: text[:to], pos: from, prefix: prefix, broken: from == 0}
 	glued := opens // nothing but glue since the BEGIN line or the last of ts
 	short := false // the last of ts ends in a short line, as a key does
+	var one unwrapped
 	for {
 		clean := s.glue()
 		glued = glued && clean && !s.code
@@ -393,7 +459,8 @@ func keyTexts(text string, from, to int, prefix string, opens, closes bool) (ts 
 		if strong {
 			t.size += len(run)
 			if len(run) >= keyLineLen && !textLike(run) && strings.Trim(run, "0123456789abcdefABCDEF") != "" {
-				t.line, t.wide = true, t.wide || asWide(run)
+				wide, long := one.width(run)
+				t.line, t.wide, t.long = true, t.wide || wide, t.long || long
 			}
 		}
 		s.skip(end)

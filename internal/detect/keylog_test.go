@@ -240,6 +240,102 @@ func TestLongTextBelowAnArmorLineStays(t *testing.T) {
 	}
 }
 
+// oneLine is a key or a certificate of n bytes that is not wrapped: its head says how it
+// begins, and in DER how long it is.
+func oneLine(n int, head ...byte) string {
+	b := keyBytes("not wrapped", n)
+	copy(b, head)
+	if head[0] == 0x30 {
+		b[1], b[2], b[3] = 0x82, byte((n-4)>>8), byte(n-4)
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+// unwrappedKeys are the forms of one, by the armor's words.
+var unwrappedKeys = map[string]string{
+	"RSA PRIVATE KEY":       oneLine(1190, 0x30, 0, 0, 0, 0x02, 0x01, 0x00),
+	"PRIVATE KEY":           oneLine(1216, 0x30, 0, 0, 0, 0x02, 0x01, 0x00),
+	"ENCRYPTED PRIVATE KEY": oneLine(1300, 0x30, 0, 0, 0, 0x30, 0x4e),
+	"PUBLIC KEY":            oneLine(294, 0x30, 0, 0, 0, 0x30, 0x0d),
+	"CERTIFICATE":           oneLine(900, 0x30, 0, 0, 0, 0x30, 0x82),
+	"OPENSSH PRIVATE KEY":   oneLine(1800, []byte("openssh-key-v1\x00")...),
+	"PGP PRIVATE KEY BLOCK": oneLine(2100, 0x95, 0x03, 0x98, 0x04),
+	"PGP PUBLIC KEY BLOCK":  oneLine(1100, 0xc6, 0xc0, 0x8d, 0x04),
+}
+
+// A program with an armor line as a constant has other data in base64 too. Yarn's bundle
+// has the code of sigstore in it, and further down the patches that it applies to
+// packages: as lines of a key they were a marker each, and the next "yarn install" said
+// "Decompression failed" (toss/es-toolkit, .yarn/releases/yarn-4.12.0.cjs).
+func TestDataFarFromAnArmorLineStays(t *testing.T) {
+	code := strings.Repeat("function a(t){switch(t.keyType){case \"rsa\":return b(t);default:throw new Error(\"no such type\")}}", 60)
+	patches := ""
+	for i, n := range []int{1185, 1449, 45021} { // bytes, as there
+		b := keyBytes("a patch", n)
+		b[0] = []byte{0x1b, 0x1b, 0x9b}[i] // brotli
+		patches += fmt.Sprintf("var p%d;function q%d(){return typeof p%d>\"u\"&&(p%d=z.brotliDecompressSync(Buffer.from(\"%s\",\"base64\")).toString()),p%d}", i, i, i, i, base64.StdEncoding.EncodeToString(b), i)
+	}
+	for kind := range unwrappedKeys {
+		for name, text := range map[string]string{
+			"BEGIN": "var tJ=\"" + testkit.PEM("BEGIN "+kind) + "\";" + code + patches,
+			"END":   patches + code + "var tJ=\"" + testkit.PEM("END "+kind) + "\";",
+		} {
+			res, _ := redactFresh(t, Config{}, text, ProfileDefault)
+			if res.Text != text {
+				t.Errorf("%s %s: %d of %d bytes are left", name, kind, len(res.Text), len(text))
+			}
+		}
+	}
+}
+
+// A key that is not wrapped is one by how it begins, however far away its armor line
+// is. A log cuts a long line in pieces, and says something else beside each: they are
+// the key's up to the length that it has.
+func TestUnwrappedKeyFarFromItsArmor(t *testing.T) {
+	const far = 9000
+	for kind, x := range unwrappedKeys {
+		begin, end := testkit.PEM("BEGIN "+kind), testkit.PEM("END "+kind)
+		for name, ls := range map[string][]string{"whole": {begin, x, end}, "its start": {begin, x}, "its end": {x, end}} {
+			res, _ := redactFresh(t, Config{}, inALog(ls, far, true), ProfileDefault)
+			testkit.AssertNoLeak(t, res.Text, kind+", "+name, x)
+		}
+		if raw, _ := base64.StdEncoding.DecodeString(x); raw[0] != 0x30 {
+			continue // its length is in none of its first bytes
+		}
+		ls := []string{begin}
+		for i := 0; i < len(x); i += 500 {
+			ls = append(ls, x[i:min(len(x), i+500)])
+		}
+		if last := len(ls) - 1; len(ls[last]) < 80 {
+			ls = append(ls[:last-1], ls[last-1]+ls[last]) // a short end is told by the lines above it
+		}
+		res, _ := redactFresh(t, Config{}, inALog(ls, far, true), ProfileDefault)
+		testkit.AssertNoLeak(t, res.Text, kind+" in pieces", ls[1:]...)
+	}
+}
+
+// Nothing tells these from a program's other data: far from its armor line, a key that is
+// not wrapped and begins like no key, as its body is encrypted, and a piece of one whose
+// beginning is lost.
+func TestUnwrappedKeyKnownGaps(t *testing.T) {
+	x := unwrappedKeys["RSA PRIVATE KEY"]
+	encrypted := base64.StdEncoding.EncodeToString(append([]byte{0x01}, keyBytes("encrypted", 1191)...))
+	for name, c := range map[string]struct {
+		ls   []string
+		left string
+	}{
+		"encrypted":         {[]string{testkit.PEM("BEGIN " + "RSA PRIVATE KEY"), "Proc-Type: 4,ENCRYPTED", encrypted}, encrypted},
+		"without its start": {[]string{x[500:1000], x[1000:], testkit.PEM("END " + "RSA PRIVATE KEY")}, x[500:1000]},
+	} {
+		res, _ := redactFresh(t, Config{}, inALog(c.ls, 9000, true), ProfileDefault)
+		w, leak := testkit.FindLeak(res.Text, c.left)
+		testkit.Check(t, testkit.Leak, !leak, "%s: %q is shown", name, w)
+		// Near its armor line it is one, whatever stands beside it.
+		res, _ = redactFresh(t, Config{}, inALog(c.ls, 1500, true), ProfileDefault)
+		testkit.AssertNoLeak(t, res.Text, name+", near its armor line", c.left)
+	}
+}
+
 // A key is read up to the other half of its armor, so all of a text behind a line that
 // opens one. Whatever stands there, that takes as long as it is.
 func TestTimeOfAKeyInALog(t *testing.T) {
