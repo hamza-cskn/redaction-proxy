@@ -174,11 +174,24 @@ func settingSecret(key, v string) bool {
 	switch {
 	case n.kind == nameSecret:
 		return n.password || !fileForm(v) && !(n.number && isNumber(v))
-	case (n.kind == nameSilent || settingKey(key)) && !Random(v):
+	case (n.kind == nameSilent || settingKey(key)) && (!Random(v) || nameList(key, v)):
 		return false
 	}
 	return !n.setting(v)
 }
+
+// nameList reports whether v is a list of names under a name for several things, as a
+// program is told what to show or to load: APP_SWITCHER_APPS=sfu,p2p,c2c,cloud. Each is one
+// as in a slug, or as short as p2p.
+func nameList(key, v string) bool {
+	toks, its := splitIdent(key), strings.Split(v, ",")
+	return len(toks) > 0 && strings.HasSuffix(toks[len(toks)-1], "s") && len(its) > 2 && !slices.ContainsFunc(its, func(it string) bool {
+		it = strings.TrimSpace(it)
+		return !shortNameRE.MatchString(it) && !slug("x-"+it)
+	})
+}
+
+var shortNameRE = re(`^[a-z][a-z0-9]{1,2}$`)
 
 const (
 	// maxNumber is the most digits a setting's number has. A longer one can

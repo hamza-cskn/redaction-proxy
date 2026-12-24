@@ -137,6 +137,7 @@ var plainSettings = []string{
 	`SESSION_SAVE_HANDLER=files`,
 	`OAUTH2_PROXY_PROMPT=login`,
 	`WEBHOOK_EVENTS=push,pull_request`,
+	`APP_SWITCHER_APPS=sfu,p2p,c2c,bro,cme,cloud # Apps to show, in order`, // miroslavpejic85/mirotalk
 	// An algorithm whose name is no word.
 	`PASSWORD_HASH_ALGORITHM=argon2id`,
 	`KEY_CURVE=secp256k1`,
@@ -243,6 +244,9 @@ func TestSecretsInSettingsStayHidden(t *testing.T) {
 		{`OAUTH_ID=sunshine`, "sunshine"},
 		{`DATABASE_AUTHENTICATOR=` + b62[:18], b62[:18]},
 		{`AUTH_SSO_PROVIDERS=authelia,` + b62[:18], b62[:18]},
+		{`APP_SWITCHER_APPS=` + b62[:6] + "," + b62[6:13] + "," + b62[13:20], b62[6:13]},
+		{`APP_SWITCHER_APPS=sfu,p2p,` + b62[:18], b62[:18]},
+		{`APP_SWITCHER_TOKENS=sfu,p2p,cloud`, "cloud"},
 		{`PASSWORD_HASH_ALGORITHM=argon2id$` + b62[:22], b62[:22]},
 		{`PASSWORD_HASH=argon2id`, "argon2id"},
 		{`SMTP_AUTH=plain-sunshine`, "sunshine"},
@@ -287,16 +291,15 @@ func TestSettingsLeftHidden(t *testing.T) {
 	const words, address = "words under a silent name", "an address like any other"
 	const long = "a number long enough to be matched in the code as well"
 	for _, tc := range []struct{ line, note string }{
-		{`APP_SWITCHER_APPS=sfu,p2p,c2c,bro,cme,cloud # Apps to show, in order`, words}, // miroslavpejic85/mirotalk
-		{`SENTRY_DSN="your-dsn"`, words},                                                // epicweb-dev/epic-stack
-		{`SESSION_KEY=elixir_boilerplate`, "the application's name, under a key's"},     // mirego/elixir-boilerplate
-		{`LOG_STREAM_KEY = 'log:stream'`, "the name of a stream, under a key's"},        // insistence/RuoYi-Vue3-FastAPI
-		{`WINDOWS_SSO_KEY=AUTH_USER`, "the name of a variable, under a key's"},          // firefly-iii/firefly-iii
-		{`OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800`, long},                              // insistence/RuoYi-Vue3-FastAPI
-		{`SESSION_RETENTION_PERIOD=31556952`, long},                                     // mastodon/mastodon
-		{`DOCKER_COMPOSE_APP_MW_AI_TOKEN_LIMIT_DAILY=1000000`, long},                    // mindwendel/mindwendel
-		{`EMAILS_FROM_EMAIL=info@example.com`, address},                                 // fastapi/full-stack-fastapi-template
-		{`EMAIL_FROM=no-reply@localhost`, address},                                      // igorbenav/FastAPI-boilerplate
+		{`SENTRY_DSN="your-dsn"`, words},                                            // epicweb-dev/epic-stack
+		{`SESSION_KEY=elixir_boilerplate`, "the application's name, under a key's"}, // mirego/elixir-boilerplate
+		{`LOG_STREAM_KEY = 'log:stream'`, "the name of a stream, under a key's"},    // insistence/RuoYi-Vue3-FastAPI
+		{`WINDOWS_SSO_KEY=AUTH_USER`, "the name of a variable, under a key's"},      // firefly-iii/firefly-iii
+		{`OIDC_REFRESH_TOKEN_IDLE_SECONDS = 604800`, long},                          // insistence/RuoYi-Vue3-FastAPI
+		{`SESSION_RETENTION_PERIOD=31556952`, long},                                 // mastodon/mastodon
+		{`DOCKER_COMPOSE_APP_MW_AI_TOKEN_LIMIT_DAILY=1000000`, long},                // mindwendel/mindwendel
+		{`EMAILS_FROM_EMAIL=info@example.com`, address},                             // fastapi/full-stack-fastapi-template
+		{`EMAIL_FROM=no-reply@localhost`, address},                                  // igorbenav/FastAPI-boilerplate
 	} {
 		got := redactEnv(t, tc.line)
 		testkit.Check(t, testkit.FalsePositive, got == tc.line, "%s became %s (%s)", tc.line, got, tc.note)

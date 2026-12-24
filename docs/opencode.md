@@ -1709,7 +1709,8 @@ it stops. The name decides first, then the value's form:
   few words that such a setting takes stay: `SMTP_AUTH=login`,
   `SESSION_SECURE_COOKIE=auto`, `JWT_TOKEN_LOCATION=cookies`.
 - **A name that says nothing** (`APP_NAME`) hides a value that looks
-  random, unless it has one of these forms.
+  random, unless it has one of these forms, or is a list of three names or
+  more under a name for several things (`SWITCHER_APPS=sfu,p2p,c2c,bro`).
 - **Words alone are no such form**: `AUTH_ADMIN=sunshine` and
   `MY_THING=CorrectHorseBatteryStaple` stay hidden, and so does a number of
   six digits or more (`604800`), which is matched in the code too. Some
