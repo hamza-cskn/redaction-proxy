@@ -25,6 +25,15 @@
     "repo.packagist.org",
     "binaries.prisma.sh"
   ],
+  "downloads": [
+    "fonts.googleapis.com",
+    "fonts.bunny.net",
+    "cdn.jsdelivr.net",
+    "api.cdnjs.com",
+    "cdn.sheetjs.com",
+    "registry.npmjs.com",
+    "packagist.org"
+  ],
   "passthrough": [],
   "registries": ["services.gradle.org", "downloads.gradle.org", "plugins-artifacts.gradle.org"],
   "data_hosts": [],

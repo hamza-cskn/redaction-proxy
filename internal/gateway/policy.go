@@ -31,8 +31,11 @@ const (
 //	db.internal:5432     one port; "host:*" allows every port
 //	10.1.0.0/16:5432     addresses, for connections to IP literals
 type PolicyConfig struct {
-	Mode        Mode     `json:"mode"`
-	Allow       []string `json:"allow"`
+	Mode  Mode     `json:"mode"`
+	Allow []string `json:"allow"`
+	// Downloads are hosts, written as in Allow and without a port, that a
+	// program may only read from: GET and HEAD, on port 443.
+	Downloads   []string `json:"downloads"`
 	Passthrough []string `json:"passthrough"` // TLS not decrypted: pinned or embedded roots (D-44)
 	Registries  []string `json:"registries"`  // public package registries besides the built-in ones (§11)
 	DataHosts   []string `json:"data_hosts"`  // hosts that hold your data: unscannable responses are blocked (§11)
@@ -52,6 +55,7 @@ type Policy struct {
 	Mode        Mode
 	mu          sync.RWMutex // guards allow, which the console adds to (Allow)
 	allow       []allowRule
+	downloads   []*regexp.Regexp
 	passthrough []*regexp.Regexp
 	public      []*regexp.Regexp
 	registries  []*regexp.Regexp
@@ -88,7 +92,7 @@ var publicSurface = mustPatterns(
 
 // publicRegistries serve public packages: their archives pass unscanned (§11).
 var publicRegistries = mustPatterns(
-	"registry.npmjs.org", "registry.yarnpkg.com", "files.pythonhosted.org", "pypi.org",
+	"registry.npmjs.org", "registry.npmjs.com", "registry.yarnpkg.com", "files.pythonhosted.org", "pypi.org",
 	"proxy.golang.org", "sum.golang.org", "crates.io", "static.crates.io", "index.crates.io",
 	"rubygems.org", "*.rubygems.org", "repo.maven.apache.org", "repo1.maven.org", "plugins.gradle.org",
 	"registry-1.docker.io", "production.cloudflare.docker.com", "auth.docker.io",
@@ -187,7 +191,7 @@ func ParsePolicy(c PolicyConfig) (*Policy, error) {
 	for _, list := range []struct {
 		in  []string
 		out *[]*regexp.Regexp
-	}{{c.Passthrough, &p.passthrough}, {c.Registries, &p.registries}, {c.DataHosts, &p.dataHosts}, {c.Uninspected, &p.uninspected}} {
+	}{{c.Downloads, &p.downloads}, {c.Passthrough, &p.passthrough}, {c.Registries, &p.registries}, {c.DataHosts, &p.dataHosts}, {c.Uninspected, &p.uninspected}} {
 		for _, e := range list.in {
 			re, err := hostPattern(e)
 			if err != nil {
@@ -344,8 +348,24 @@ func (p *Policy) AllowedBy(host string, port uint16) (string, bool) {
 			return r.entry, true
 		}
 	}
+	if port == 443 && matchAny(p.downloads, host) {
+		return downloadsEntry, true
+	}
 	return "", false
 }
+
+// downloadsEntry is what AllowedBy says of a host that is open by PolicyConfig.Downloads.
+const downloadsEntry = "downloads"
+
+// ReadOnly reports whether host is open for GET and HEAD alone: an allow entry, the
+// console's too, opens it for everything.
+func (p *Policy) ReadOnly(host string) bool {
+	entry, _ := p.AllowedBy(host, 443)
+	return entry == downloadsEntry
+}
+
+// OnlyReads says of such a host what is open there, to the user and to the client.
+const OnlyReads = "this host is open for downloads only (GET and HEAD, over HTTPS)"
 
 // matches reports whether the rule allows host (normalized) on port.
 func (r allowRule) matches(host string, port uint16) bool {

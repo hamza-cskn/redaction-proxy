@@ -148,7 +148,11 @@ proxy follows a registry's redirect (`docs/opencode.md`, the policy), it dials
 addresses of the public internet and no others. A file that can't be redacted
 comes in from an allowed host only if all its addresses are such ones.
 
-GitHub is the one place that can be open in part. With `public_github` in the
+Two entries of the policy open a host in part. The hosts in `downloads` (in the
+default policy `fonts.googleapis.com`, `fonts.bunny.net`, `cdn.jsdelivr.net`,
+`api.cdnjs.com`, `cdn.sheetjs.com`, `registry.npmjs.com` and `packagist.org`) are
+reached on port 443, and the inspector lets only GET and HEAD without a body
+through. The other is GitHub. With `public_github` in the
 policy, as in the default one, a connection to four of its hosts goes to the
 proxy's inspection without an `allow` entry, over TLS on port 443 only, and of
 the requests in it only downloads that need no login go on (`docs/opencode.md`,

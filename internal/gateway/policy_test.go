@@ -173,7 +173,23 @@ func TestDefaultPolicyFile(t *testing.T) {
 			t.Errorf("%s: its redirects aren't followed", host)
 		}
 	}
-	for _, host := range []string{"github.com", "release-assets.githubusercontent.com", "storage.googleapis.com", "example.com", "api.anthropic.com"} {
+	// Fonts and libraries that a build fetches: to read from, over HTTPS.
+	for _, host := range []string{"fonts.googleapis.com", "fonts.bunny.net", "cdn.jsdelivr.net", "api.cdnjs.com", "cdn.sheetjs.com", "registry.npmjs.com", "packagist.org"} {
+		if !p.Allowed(host, 443) || !p.ReadOnly(host) || p.Allowed(host, 80) || p.Allowed(host, 22) {
+			t.Errorf("%s: isn't open for downloads over HTTPS, or for more", host)
+		}
+		if evil := host + ".evil.example"; p.Allowed(evil, 443) || p.Allowed("x."+host, 443) || p.Allowed("x"+host, 443) {
+			t.Errorf("a host that looks like %s is open", host)
+		}
+	}
+	if p.ReadOnly("registry.npmjs.org") {
+		t.Error("the npm registry takes no POST any more")
+	}
+	if err := p.Allow("cdn.jsdelivr.net"); err != nil || p.ReadOnly("cdn.jsdelivr.net") || !p.Allowed("cdn.jsdelivr.net", 80) {
+		t.Errorf("the user's allow doesn't open the rest of a host: %v", err)
+	}
+	for _, host := range []string{"github.com", "release-assets.githubusercontent.com", "storage.googleapis.com", "example.com", "api.anthropic.com",
+		"fonts.gstatic.com", "cdnjs.cloudflare.com", "npmjs.com", "googleapis.com"} {
 		if p.Allowed(host, 443) {
 			t.Errorf("%s is allowed", host)
 		}

@@ -49,6 +49,14 @@ It needs Docker and a [key for a model](#the-models-key), and no flags:
   can't reach those hosts: only for a plain download without a login or a
   value in it, over HTTPS, to an address of the public internet. Nobody
   else's redirect is followed.
+- **Hosts of fonts and libraries are open for downloads:** `fonts.googleapis.com`,
+  `fonts.bunny.net`, `cdn.jsdelivr.net`, `api.cdnjs.com`, `cdn.sheetjs.com`,
+  `registry.npmjs.com` and `packagist.org`, the `downloads` of the default policy.
+  A program there may ask for something (GET and HEAD, over HTTPS) and send nothing:
+  a POST, an upload or a WebSocket gets a 403 that says so, until you type `allow`
+  with the host. A policy file of your own has them only if you write them there.
+  Files that these hosts name on others stay closed: Google's font files
+  (`fonts.gstatic.com`) and cdnjs' own (`cdnjs.cloudflare.com`) take an `allow`.
 - **GitHub is open for downloads that need no login**, and your account there
   is never used. `"public_github": true` in the policy says so: the default
   policy has it, one of your own only if you write it there. Open are a
@@ -587,6 +595,7 @@ with the server in `allow` with its port and in `uninspected`:
 `policy.json` lists the hosts the sandbox may reach (`allow`), and those it
 may reach uninspected (`uninspected`: raw TCP, passthrough TLS, binary
 responses), e.g. `{"allow": ["registry.npmjs.org", "api.stripe.com"]}`.
+`downloads` lists hosts that it may only read from, with GET and HEAD.
 `"public_github": true` opens GitHub for downloads without a login; leave it
 out, or write `false`, and GitHub is blocked like any other host.
 Its `mode` is `default` or `paranoid`: in `paranoid` a plain word found

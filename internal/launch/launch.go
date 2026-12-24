@@ -1262,7 +1262,8 @@ func checkDeclared(f string) error {
 }
 
 // DefaultPolicy is the policy of a launch without -policy-file: the public
-// package registries, and GitHub for downloads without a login
+// package registries, hosts of fonts and libraries for downloads, and GitHub
+// for downloads without a login
 // (deploy/default-policy.json).
 const DefaultPolicy = `{
   "mode": "default",
@@ -1290,6 +1291,15 @@ const DefaultPolicy = `{
     "api.nuget.org",
     "repo.packagist.org",
     "binaries.prisma.sh"
+  ],
+  "downloads": [
+    "fonts.googleapis.com",
+    "fonts.bunny.net",
+    "cdn.jsdelivr.net",
+    "api.cdnjs.com",
+    "cdn.sheetjs.com",
+    "registry.npmjs.com",
+    "packagist.org"
   ],
   "passthrough": [],
   "registries": ["services.gradle.org", "downloads.gradle.org", "plugins-artifacts.gradle.org"],

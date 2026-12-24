@@ -232,12 +232,16 @@ func (g *Gateway) record(event string, d Destination, entry, reason string) {
 	g.cfg.Audit.Record(audit.Event{Event: event, Face: "gateway", Host: host, Port: d.Port, Entry: entry, Reason: reason})
 }
 
-// NotADownload tells the console of a request to a host of GitHub's that is
-// open for downloads without a login only (Policy.PublicGitHub), and that
-// this was none.
+// NotADownload tells the console of a request to a host that is open for
+// downloads only, and that this was none: GitHub's, without a login
+// (Policy.PublicGitHub), and those of Policy.ReadOnly.
 func (g *Gateway) NotADownload(d Destination) {
-	g.record(audit.Blocked, d, "", "not a download without a login")
-	g.blocked(d, OnlyDownloads, "to allow everything there, type: allow "+d.Host)
+	reason, short := OnlyDownloads, "not a download without a login"
+	if g.cfg.Policy.ReadOnly(d.Host) {
+		reason, short = OnlyReads, "not a download"
+	}
+	g.record(audit.Blocked, d, "", short)
+	g.blocked(d, reason, "to allow everything there, type: allow "+d.Host)
 }
 
 // HeldBack tells the console that a file from d, a host the sandbox may reach,

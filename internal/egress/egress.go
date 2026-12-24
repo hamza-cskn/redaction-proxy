@@ -483,6 +483,14 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		h.refuseClosed(w, &blocked{reason: why, missing: asksAPI(d.Host, r)})
 		return
 	}
+	if p := e.cfg.Policy; p != nil && p.ReadOnly(d.Host) &&
+		(r.Method != http.MethodGet && r.Method != http.MethodHead || r.ContentLength != 0 || r.Header.Get("Upgrade") != "") {
+		if e.cfg.NotADownload != nil {
+			e.cfg.NotADownload(d)
+		}
+		h.refuse(w, http.StatusForbidden, gateway.OnlyReads+"; for anything else the user allows it on the proxy's console")
+		return
+	}
 	switch {
 	case isWebSocket(r):
 		h.upgrade(w, r)
