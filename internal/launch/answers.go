@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,13 +17,8 @@ import (
 // asked are the requests for approval that wait, or those the user has said
 // no ("denied") or yes ("allowed") to; false: the proxy doesn't say.
 func (r *Running) asked(of string) (ps []store.Approval, ok bool) {
-	resp, err := r.console(http.MethodGet, "approvals?of="+of)
-	if err != nil {
-		return nil, false
-	}
-	defer resp.Body.Close()
-	ok = resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&ps) == nil
-	return ps, ok
+	err := r.read(context.Background(), "approvals?of="+of, &ps)
+	return ps, err == nil
 }
 
 const silent = "The proxy doesn't answer."
@@ -59,7 +55,7 @@ func (r *Running) answer(f []string) string {
 	if err != nil || n < 0 || verdict != "approve" && verdict != "deny" {
 		return "Nothing was decided. " + r.whichOne()
 	}
-	resp, err := r.console(http.MethodPost, "decide?verdict="+verdict+"&n="+url.QueryEscape(number))
+	resp, err := r.console(context.Background(), http.MethodPost, "decide?verdict="+verdict+"&n="+url.QueryEscape(number))
 	if err != nil {
 		return "Nothing was decided. " + silent
 	}

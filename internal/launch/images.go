@@ -124,12 +124,12 @@ func (m *madeImage) context() (map[string][]byte, string, error) {
 // madeOf reports whether an image is there, and what the launcher made it
 // of; "" for one it didn't make.
 func (d Deps) madeOf(ctx context.Context, tag string) (sum string, there bool) {
-	out, err := d.Run(ctx, nil, nil, "docker", "image", "inspect", "--format", "{{json .Config.Labels}}", tag)
+	out, err := d.Run.docker(ctx, "image", "inspect", "--format", "{{json .Config.Labels}}", tag)
 	if err != nil {
 		return "", false
 	}
 	var labels map[string]string
-	json.Unmarshal(out, &labels)
+	json.Unmarshal([]byte(out), &labels)
 	return labels[filesLabel], true
 }
 
@@ -183,13 +183,13 @@ func (cfg *Config) images(ctx context.Context, d Deps, proxy *madeImage) error {
 // made. One that a sandbox runs from stays: Docker refuses.
 func (d Deps) dropOlder(ctx context.Context, tag string) {
 	repo, _, _ := strings.Cut(tag, ":")
-	out, err := d.Run(ctx, nil, nil, "docker", "image", "ls", "--filter", "label="+filesLabel, "--format", "{{.Repository}}:{{.Tag}}", repo)
+	out, err := d.Run.docker(ctx, "image", "ls", "--filter", "label="+filesLabel, "--format", "{{.Repository}}:{{.Tag}}", repo)
 	if err != nil {
 		return
 	}
-	for _, old := range strings.Fields(string(out)) {
+	for _, old := range strings.Fields(out) {
 		if old != tag && ownTagRE.MatchString(old) {
-			d.Run(ctx, nil, nil, "docker", "image", "rm", old)
+			d.Run.docker(ctx, "image", "rm", old)
 		}
 	}
 }

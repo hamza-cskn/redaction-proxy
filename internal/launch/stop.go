@@ -110,9 +110,9 @@ func Reset(ctx context.Context, workspace, stateDir string, forget bool, d Deps)
 	// The image the launcher built is named after the state's container ID.
 	if b, err := os.ReadFile(filepath.Join(k.StateDir, statedir.IDFile)); err == nil {
 		if id := strings.TrimSpace(string(b)); idRE.MatchString(id) {
-			out, err := d.Run(ctx, nil, nil, "docker", "image", "rm", sandboxTag(id))
-			if err != nil && !strings.Contains(strings.ToLower(string(out)), "no such image") {
-				return 0, d.dockerSaid("removing the sandbox's image", string(out), err)
+			out, err := d.Run.docker(ctx, "image", "rm", sandboxTag(id))
+			if err != nil && !strings.Contains(strings.ToLower(out), "no such image") {
+				return 0, d.dockerSaid("removing the sandbox's image", out, err)
 			}
 		}
 	}

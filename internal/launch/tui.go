@@ -33,7 +33,7 @@ func tuiNetwork(project string) string { return project + "-tui" }
 // beside the one to the outside for the agent's when it starts.
 func (d docker) openForTUI(ctx context.Context) error {
 	name := tuiNetwork(d.project)
-	d.run(ctx, nil, nil, "docker", "network", "rm", name) // of a launch that was cut off
+	d.run.docker(ctx, "network", "rm", name) // of a launch that was cut off
 	id, err := d.compose(ctx, nil, "ps", "-q", "proxy")
 	if err == nil && id == "" {
 		err = errors.New("the proxy is gone")
@@ -45,8 +45,8 @@ func (d docker) openForTUI(ctx context.Context) error {
 		{"network", "create", "-d", "macvlan", "--internal", "--label", tuiLabel + "=" + d.project, name},
 		{"network", "connect", "--alias", "proxy", name, id},
 	} {
-		if out, err := d.run(ctx, nil, nil, "docker", args...); err != nil {
-			return &commandError{"making the network for OpenCode's window", string(out), err}
+		if out, err := d.run.docker(ctx, args...); err != nil {
+			return &commandError{"making the network for OpenCode's window", out, err}
 		}
 	}
 	return nil
@@ -56,9 +56,9 @@ func (d docker) openForTUI(ctx context.Context) error {
 // down" with args), and the network between the two, which Docker keeps
 // while somebody is on it.
 func (d docker) takeDown(ctx context.Context, args ...string) (string, error) {
-	out, err := d.run(ctx, nil, nil, "docker", "ps", "-q", "--filter", "label="+tuiLabel+"="+d.project)
-	if ids := strings.Fields(string(out)); err == nil && len(ids) > 0 {
-		d.run(ctx, nil, nil, "docker", append([]string{"stop", "-t", "3"}, ids...)...)
+	out, err := d.run.docker(ctx, "ps", "-q", "--filter", "label="+tuiLabel+"="+d.project)
+	if ids := strings.Fields(out); err == nil && len(ids) > 0 {
+		d.run.docker(ctx, append([]string{"stop", "-t", "3"}, ids...)...)
 	}
 	said, err := d.compose(ctx, nil, append([]string{"down"}, args...)...)
 	if err != nil {
@@ -66,7 +66,7 @@ func (d docker) takeDown(ctx context.Context, args ...string) (string, error) {
 		said, err = d.compose(ctx, nil, append([]string{"down"}, args...)...)
 	}
 	if err == nil {
-		d.run(ctx, nil, nil, "docker", "network", "rm", tuiNetwork(d.project)) // an editor's sandbox has none
+		d.run.docker(ctx, "network", "rm", tuiNetwork(d.project)) // an editor's sandbox has none
 	}
 	return said, err
 }

@@ -486,8 +486,8 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	token := randomHex(32)
 	// A launch that fails leaves nothing behind that wasn't there before: of
 	// the volumes, those with the agent's sessions stay.
-	vols, err := d.Run(ctx, nil, nil, "docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+project)
-	fresh := err == nil && strings.TrimSpace(string(vols)) == ""
+	vols, err := d.Run.docker(ctx, "volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+project)
+	fresh := err == nil && strings.TrimSpace(vols) == ""
 	undo := func() {
 		if err := dc.down(fresh); err != nil {
 			left = err.Error()
@@ -600,13 +600,8 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 // seq is the number of the proxy's last event; 0 if the console doesn't
 // say.
 func (r *Running) seq() uint64 {
-	resp, err := r.console(http.MethodGet, "status")
-	if err != nil {
-		return 0
-	}
-	defer resp.Body.Close()
 	var s struct{ Seq uint64 }
-	json.NewDecoder(resp.Body).Decode(&s)
+	r.read(context.Background(), "status", &s)
 	return s.Seq
 }
 
@@ -649,10 +644,7 @@ func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Ev
 	var said string
 	var flood bool
 	for ctx.Err() == nil {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
-			fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/events?after=%d", r.HostPort, r.after), nil)
-		req.Header.Set("Authorization", "Bearer "+r.ConsoleToken)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := r.console(ctx, http.MethodGet, fmt.Sprintf("events?after=%d", r.after))
 		if silent++; err == nil {
 			sc := bufio.NewScanner(resp.Body)
 			if resp.StatusCode == http.StatusOK {
@@ -723,13 +715,38 @@ func (r *Running) silence(ctx context.Context) (why string, gone bool) {
 }
 
 // console calls the proxy's console.
-func (r *Running) console(method, path string) (*http.Response, error) {
-	req, err := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/%s", r.HostPort, path), nil)
+func (r *Running) console(ctx context.Context, method, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/%s", r.HostPort, path), nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+r.ConsoleToken)
 	return http.DefaultClient.Do(req)
+}
+
+// read reads into v what the console has at path.
+func (r *Running) read(ctx context.Context, path string, v any) error {
+	resp, err := r.console(ctx, http.MethodGet, path)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the console says %s", resp.Status)
+	}
+	return json.NewDecoder(resp.Body).Decode(v)
+}
+
+// say calls the console and returns the answer's text, and whether the call
+// did what was asked.
+func (r *Running) say(method, path string) (string, bool) {
+	resp, err := r.console(context.Background(), method, path)
+	if err != nil {
+		return err.Error(), false
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return strings.TrimSpace(string(b)), resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent
 }
 
 // Commands is the console's help line. What was replaced without an event
@@ -743,25 +760,6 @@ func (r *Running) Command(line string) string {
 	if len(f) == 0 {
 		return ""
 	}
-	// get calls the console and returns the answer's body, and whether
-	// the call did what was asked.
-	get := func(method, path string) (string, bool) {
-		resp, err := r.console(method, path)
-		if err != nil {
-			return err.Error(), false
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return strings.TrimSpace(string(b)), resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent
-	}
-	// value names a value in a query: an event's number, or a marker ID, a
-	// marker or a stand-in.
-	value := func(s string) string {
-		if _, err := strconv.ParseUint(s, 10, 64); err == nil && len(s) < marker.IDLen {
-			return "n=" + s
-		}
-		return "id=" + url.QueryEscape(s)
-	}
 	if len(f) == 2 && word(f[0]) == "deny" {
 		if a, err := database.Parse(f[1]); err == nil {
 			return r.closeDatabase(a)
@@ -773,68 +771,21 @@ func (r *Running) Command(line string) string {
 	case f[0] == "databases" && len(f) == 1:
 		return r.allDatabases()
 	case f[0] == "list" && len(f) == 1:
-		var b strings.Builder
-		b.WriteString(r.questions())
-		var es []alarm.Event
-		if body, ok := get(http.MethodGet, "alarms"); ok && json.Unmarshal([]byte(body), &es) == nil && len(es) > 0 {
-			const last = 20
-			b.WriteString("alarms and notices about values")
-			if len(es) > last {
-				fmt.Fprintf(&b, " (the last %d of %d)", last, len(es))
-				es = es[len(es)-last:]
-			}
-			b.WriteString(":\n")
-			for _, e := range es {
-				b.WriteString(Describe(e) + "\n")
-			}
-		}
-		return strings.TrimSpace(b.String())
+		return strings.TrimSpace(r.questions() + r.alarms())
 	case f[0] == "fp" && len(f) == 2:
-		if body, ok := get(http.MethodPost, "exempt?"+value(f[1])); !ok {
+		if body, ok := r.say(http.MethodPost, "exempt?"+valueQuery(f[1])); !ok {
 			return clean(body)
 		}
 		return "that value is no longer treated as a secret: it is not hidden again, from the sandbox and the model either, and its markers stay as they are"
 	case f[0] == "show" && (len(f) == 2 || len(f) == 3 && f[1] == "approval"):
-		q := value(f[len(f)-1])
 		if len(f) == 3 {
-			q = "approval=" + url.QueryEscape(f[2])
+			return r.show("approval=" + url.QueryEscape(f[2]))
 		}
-		body, ok := get(http.MethodGet, "value?"+q)
-		var v console.Value
-		if !ok || json.Unmarshal([]byte(body), &v) != nil {
-			return clean(body)
-		}
-		// The value as it is, unless it could draw on the terminal.
-		if strings.ContainsFunc(v.Value, func(c rune) bool { return !unicode.IsPrint(c) }) {
-			v.Value = strconv.Quote(v.Value)
-		}
-		return "a " + clean(v.Type) + " value, " + clean(v.Origin) + ":\n" + v.Value
+		return r.show(valueQuery(f[1]))
 	case f[0] == "allow" && len(f) == 2:
-		body, ok := get(http.MethodPost, "allow?entry="+url.QueryEscape(f[1]))
-		if !ok {
-			return "not allowed: " + clean(body)
-		}
-		// The launcher opens what the user typed, and nothing that the proxy says instead.
-		a, _ := database.Parse(f[1])
-		if s := (database.State{}); json.Unmarshal([]byte(body), &s) == nil && s.Open {
-			if s.Address != a {
-				return "not allowed: the proxy answered for another address"
-			}
-			return r.openDatabase(s)
-		}
-		// The proxy took the entry: it is a valid one.
-		entry := strings.ToLower(f[1])
-		if err := rememberAllow(r.stateDir, entry); err != nil {
-			why := clean(err.Error())
-			if t, ok := Full(err).(*Trouble); ok {
-				why = t.Cause
-			}
-			return fmt.Sprintf("the sandbox may now reach %s, until the sandbox stops: it could not be remembered (%s). "+
-				"To keep it, add %q to \"allow\" in your policy file.", entry, why, entry)
-		}
-		return fmt.Sprintf("the sandbox may now reach %s. It is remembered for this project's next launches (launch -forget drops it).", entry)
+		return r.allow(f[1])
 	case f[0] == "resume" && len(f) == 1:
-		if body, ok := get(http.MethodPost, "resume"); !ok {
+		if body, ok := r.say(http.MethodPost, "resume"); !ok {
 			return clean(body)
 		}
 		return "resumed"
@@ -844,6 +795,76 @@ func (r *Running) Command(line string) string {
 		return "\"" + f[0] + "\" is typed another way. " + Commands
 	}
 	return "\"" + clean(f[0]) + "\" is no command here. " + Commands
+}
+
+// valueQuery names a value in a query: an event's number, or a marker ID, a
+// marker or a stand-in.
+func valueQuery(s string) string {
+	if _, err := strconv.ParseUint(s, 10, 64); err == nil && len(s) < marker.IDLen {
+		return "n=" + s
+	}
+	return "id=" + url.QueryEscape(s)
+}
+
+// alarms is the second part of "list": the last events about values.
+func (r *Running) alarms() string {
+	var es []alarm.Event
+	if body, ok := r.say(http.MethodGet, "alarms"); !ok || json.Unmarshal([]byte(body), &es) != nil || len(es) == 0 {
+		return ""
+	}
+	const last = 20
+	head := "alarms and notices about values"
+	if len(es) > last {
+		head += fmt.Sprintf(" (the last %d of %d)", last, len(es))
+		es = es[len(es)-last:]
+	}
+	var b strings.Builder
+	b.WriteString(head + ":\n")
+	for _, e := range es {
+		b.WriteString(Describe(e) + "\n")
+	}
+	return b.String()
+}
+
+// show is the answer to "show", for the value that the query names.
+func (r *Running) show(query string) string {
+	body, ok := r.say(http.MethodGet, "value?"+query)
+	var v console.Value
+	if !ok || json.Unmarshal([]byte(body), &v) != nil {
+		return clean(body)
+	}
+	// The value as it is, unless it could draw on the terminal.
+	if strings.ContainsFunc(v.Value, func(c rune) bool { return !unicode.IsPrint(c) }) {
+		v.Value = strconv.Quote(v.Value)
+	}
+	return "a " + clean(v.Type) + " value, " + clean(v.Origin) + ":\n" + v.Value
+}
+
+// allow is the answer to "allow", for the entry as it was typed.
+func (r *Running) allow(typed string) string {
+	body, ok := r.say(http.MethodPost, "allow?entry="+url.QueryEscape(typed))
+	if !ok {
+		return "not allowed: " + clean(body)
+	}
+	// The launcher opens what the user typed, and nothing that the proxy says instead.
+	a, _ := database.Parse(typed)
+	if s := (database.State{}); json.Unmarshal([]byte(body), &s) == nil && s.Open {
+		if s.Address != a {
+			return "not allowed: the proxy answered for another address"
+		}
+		return r.openDatabase(s)
+	}
+	// The proxy took the entry: it is a valid one.
+	entry := strings.ToLower(typed)
+	if err := rememberAllow(r.stateDir, entry); err != nil {
+		why := clean(err.Error())
+		if t, ok := Full(err).(*Trouble); ok {
+			why = t.Cause
+		}
+		return fmt.Sprintf("the sandbox may now reach %s, until the sandbox stops: it could not be remembered (%s). "+
+			"To keep it, add %q to \"allow\" in your policy file.", entry, why, entry)
+	}
+	return fmt.Sprintf("the sandbox may now reach %s. It is remembered for this project's next launches (launch -forget drops it).", entry)
 }
 
 // clean is text for the console that may hold the sandbox's: a path, a

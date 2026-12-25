@@ -105,16 +105,16 @@ func (cfg *Config) tools(ctx context.Context, d Deps, s *Saved, extra string) (s
 
 // look asks Docker for the base and for the images that are there.
 func (b *toolbox) look(ctx context.Context) error {
-	out, err := b.Run(ctx, nil, nil, "docker", "image", "inspect", "--format", "{{.Id}}", b.base)
+	out, err := b.Run.docker(ctx, "image", "inspect", "--format", "{{.Id}}", b.base)
 	if err != nil {
-		return errors.New(lastLine(string(out), err))
+		return errors.New(lastLine(out, err))
 	}
-	b.id = strings.TrimSpace(string(out))
-	if out, err = b.Run(ctx, nil, nil, "docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", toolsRepo); err != nil {
-		return errors.New(lastLine(string(out), err))
+	b.id = strings.TrimSpace(out)
+	if out, err = b.Run.docker(ctx, "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", toolsRepo); err != nil {
+		return errors.New(lastLine(out, err))
 	}
 	b.have = map[string]bool{}
-	for _, tag := range strings.Fields(string(out)) {
+	for _, tag := range strings.Fields(out) {
 		b.have[tag] = true
 	}
 	return nil
@@ -375,19 +375,19 @@ func (d Deps) dropTools(ctx context.Context, had, uses []string) {
 			continue
 		}
 		on := func(more ...string) []string {
-			out, err := d.Run(ctx, nil, nil, "docker", append([]string{"image", "ls", "--filter", "label=" + toolsLabel + m[1]}, more...)...)
+			out, err := d.Run.docker(ctx, append([]string{"image", "ls", "--filter", "label=" + toolsLabel + m[1]}, more...)...)
 			if err != nil {
 				return nil
 			}
-			return strings.Fields(string(out))
+			return strings.Fields(out)
 		}
 		// A sandbox's image that was made anew leaves the old one without a
 		// name. Docker refuses to remove one that a container is made of.
 		for _, id := range on("--filter", "dangling=true", "--format", "{{.ID}}") {
-			d.Run(ctx, nil, nil, "docker", "image", "rm", id)
+			d.Run.docker(ctx, "image", "rm", id)
 		}
 		if all := on("--format", "{{.Repository}}:{{.Tag}}"); slices.Equal(all, []string{tag}) {
-			d.Run(ctx, nil, nil, "docker", "image", "rm", tag)
+			d.Run.docker(ctx, "image", "rm", tag)
 		}
 	}
 }

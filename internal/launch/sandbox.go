@@ -37,6 +37,12 @@ func Exec(ctx context.Context, stdin io.Reader, env []string, name string, args 
 	return out, err
 }
 
+// docker runs a docker command.
+func (run Runner) docker(ctx context.Context, args ...string) (string, error) {
+	out, err := run(ctx, nil, nil, "docker", args...)
+	return string(out), err
+}
+
 // gitConfig is a value of the host's git configuration for the workspace,
 // "" if it has none.
 func gitConfig(ctx context.Context, run Runner, workspace, key string) string {
@@ -181,8 +187,8 @@ func BuildSandbox(ctx context.Context, run Runner, tag, base, proxyImage, start 
 			return err
 		}
 	}
-	if out, err := run(ctx, nil, nil, "docker", "build", "-q", "-t", tag, dir); err != nil {
-		return &commandError{step: "building the sandbox's image", out: string(out), err: err}
+	if out, err := run.docker(ctx, "build", "-q", "-t", tag, dir); err != nil {
+		return &commandError{"building the sandbox's image", out, err}
 	}
 	return nil
 }

@@ -59,7 +59,7 @@ func (i dockerInfo) has(plugin string) bool {
 var hint, tooLong = 5 * time.Second, time.Minute
 
 // askDocker is "docker info", and whether it was given up.
-func (d Deps) askDocker(ctx context.Context) (out []byte, hung bool, err error) {
+func (d Deps) askDocker(ctx context.Context) (out string, hung bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, tooLong)
 	defer cancel()
 	done, said := make(chan struct{}), make(chan struct{})
@@ -73,7 +73,7 @@ func (d Deps) askDocker(ctx context.Context) (out []byte, hung bool, err error) 
 			}
 		}
 	}()
-	out, err = d.Run(ctx, nil, nil, "docker", "info", "--format", "{{json .}}")
+	out, err = d.Run.docker(ctx, "info", "--format", "{{json .}}")
 	close(done)
 	<-said
 	return out, err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded), err
@@ -99,12 +99,12 @@ func (d Deps) docker(ctx context.Context) (dockerInfo, Check) {
 		return info, c
 	}
 	// The answer is one line; an error stands beside it.
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out, "\n") {
 		if strings.HasPrefix(line, "{") {
 			json.Unmarshal([]byte(line), &info)
 		}
 	}
-	switch t := m.explain(string(out)); {
+	switch t := m.explain(out); {
 	case info.ServerVersion != "" && info.OSType == "windows":
 		c.Problem, c.Fix = "Docker Desktop is set to Windows containers", "right-click the whale in Windows' taskbar, then: Switch to Linux containers"
 	case info.ServerVersion != "" && slices.Contains(info.SecurityOptions, "name=rootless"):
@@ -124,10 +124,10 @@ func (d Deps) docker(ctx context.Context) (dockerInfo, Check) {
 		if t.Cause == notRunning && m.OS == "darwin" {
 			c.Start = []string{"open", "-a", "Docker"}
 		}
-	case strings.Contains(string(out), `"host":{`) || strings.Contains(strings.ToLower(string(out)), "podman"):
+	case strings.Contains(out, `"host":{`) || strings.Contains(strings.ToLower(out), "podman"):
 		c.Problem, c.Fix = "this is Podman under Docker's name: redactproxy is made for Docker only", m.getDocker()
 	default:
-		c.Problem, c.Fix = "Docker doesn't answer: "+clean(lastLine(string(out), cmp.Or(err, errors.New("no word")))), m.startDocker()
+		c.Problem, c.Fix = "Docker doesn't answer: "+clean(lastLine(out, cmp.Or(err, errors.New("no word")))), m.startDocker()
 	}
 	return info, c
 }
@@ -200,8 +200,8 @@ func (cfg Config) withDocker(ctx context.Context, d Deps, info dockerInfo, full 
 	project := "redactproxy"
 	if cfg.Workspace != "" {
 		project = projectOf(cfg.Workspace)
-		out, _ := d.Run(ctx, nil, nil, "docker", "compose", "-p", project, "ps", "-q")
-		running = strings.TrimSpace(string(out)) != ""
+		out, _ := d.Run.docker(ctx, "compose", "-p", project, "ps", "-q")
+		running = strings.TrimSpace(out) != ""
 	}
 
 	images := Check{Name: "images"}
@@ -274,18 +274,18 @@ func (d Deps) free(dir string) (int64, bool) {
 func (d Deps) tryNetwork(ctx context.Context, name string) Check {
 	c := Check{Name: "network"}
 	// One of a check that was cut off would be in the way.
-	d.Run(ctx, nil, nil, "docker", "network", "rm", name)
-	out, err := d.Run(ctx, nil, nil, "docker", "network", "create", "-d", "macvlan", "--internal", name)
+	d.Run.docker(ctx, "network", "rm", name)
+	out, err := d.Run.docker(ctx, "network", "create", "-d", "macvlan", "--internal", name)
 	if err == nil {
-		out, err = d.Run(context.WithoutCancel(ctx), nil, nil, "docker", "network", "rm", name)
+		out, err = d.Run.docker(context.WithoutCancel(ctx), "network", "rm", name)
 	}
 	if err == nil {
 		return c
 	}
-	if t := d.machine().explain(string(out)); t != nil {
+	if t := d.machine().explain(out); t != nil {
 		c.Problem, c.Fix = t.Cause, t.Fix
 	} else {
-		c.Problem, c.Fix = "Docker can't make the sandbox's network: "+clean(lastLine(string(out), err)), "restart Docker, then run redactproxy doctor"
+		c.Problem, c.Fix = "Docker can't make the sandbox's network: "+clean(lastLine(out, err)), "restart Docker, then run redactproxy doctor"
 	}
 	return c
 }
@@ -294,14 +294,14 @@ func (d Deps) tryNetwork(ctx context.Context, name string) Check {
 // Desktop shares some of the disk only.
 func (d Deps) tryFolder(ctx context.Context, image, workspace string) Check {
 	c := Check{Name: "files"}
-	out, err := d.Run(ctx, nil, nil, "docker", "run", "--rm", "--network", "none", "--mount", bindMount(workspace, "/try", "readonly"), "--entrypoint", "/bin/ls", image, "-A", "/try")
-	t := d.machine().explain(string(out))
+	out, err := d.Run.docker(ctx, "run", "--rm", "--network", "none", "--mount", bindMount(workspace, "/try", "readonly"), "--entrypoint", "/bin/ls", image, "-A", "/try")
+	t := d.machine().explain(out)
 	switch entries, rerr := os.ReadDir(workspace); {
 	case err != nil && t != nil:
 		c.Problem, c.Fix = t.Cause, t.Fix
 	case err != nil:
-		c.Problem, c.Fix = "a container can't open the project's folder: "+clean(lastLine(string(out), err)), "restart Docker, then run redactproxy doctor"
-	case rerr == nil && len(entries) > 0 && strings.TrimSpace(string(out)) == "":
+		c.Problem, c.Fix = "a container can't open the project's folder: "+clean(lastLine(out, err)), "restart Docker, then run redactproxy doctor"
+	case rerr == nil && len(entries) > 0 && strings.TrimSpace(out) == "":
 		c.Problem, c.Fix = "a container sees the project's folder empty", d.machine().shareFolder()
 	}
 	return c

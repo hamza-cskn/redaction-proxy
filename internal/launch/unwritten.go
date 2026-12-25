@@ -2,10 +2,8 @@ package launch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -27,18 +25,8 @@ type Unwritten struct {
 func (r *Running) Unwritten() Unwritten {
 	ctx, cancel := context.WithTimeout(context.Background(), lastWord)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/__redactproxy/unwritten", r.HostPort), nil)
-	if err != nil {
-		return Unwritten{}
-	}
-	req.Header.Set("Authorization", "Bearer "+r.ConsoleToken)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return Unwritten{}
-	}
-	defer resp.Body.Close()
 	var u fsproj.Unwritten
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&u) != nil {
+	if r.read(ctx, "unwritten", &u) != nil {
 		return Unwritten{}
 	}
 	return Unwritten{u.Files, !u.Kept}

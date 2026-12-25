@@ -2,7 +2,6 @@ package launch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -40,17 +39,9 @@ func (l *localPorts) may(port uint16) bool {
 }
 
 // databases asks the proxy which databases are open, and which the files name.
-func (r *Running) databases() ([]database.State, error) {
-	resp, err := r.console(http.MethodGet, "databases")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("the console says %s", resp.Status)
-	}
-	var out []database.State
-	return out, json.NewDecoder(resp.Body).Decode(&out)
+func (r *Running) databases() (all []database.State, err error) {
+	err = r.read(context.Background(), "databases", &all)
+	return all, err
 }
 
 // listenInside starts what has those databases on the sandbox's own loopback
@@ -173,14 +164,8 @@ func (r *Running) openDatabase(s database.State) string {
 func (r *Running) closeDatabase(a database.Address) string {
 	r.ports.set(a.String(), false)
 	forgot := rememberDatabase(r.stateDir, a.String(), false)
-	resp, err := r.console(http.MethodPost, "deny?entry="+a.String())
-	if err != nil {
-		return "not closed: " + clean(err.Error())
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
-		return "not closed: " + clean(strings.TrimSpace(string(b)))
+	if body, ok := r.say(http.MethodPost, "deny?entry="+a.String()); !ok {
+		return "not closed: " + clean(body)
 	}
 	line := fmt.Sprintf("the sandbox can't use the database at %s any more. To open it again, type: allow %s", a, a)
 	if a.Host != database.Local {
