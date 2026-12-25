@@ -22,14 +22,25 @@ func aptEach(packages ...string) string {
 		" && apt-get install -y --no-install-recommends $have && rm -rf /var/lib/apt/lists/*"
 }
 
+// tryApt brings packages of Debian's: all of them, or else those that can be
+// installed.
+func (n *Need) tryApt(name string, packages []string) {
+	n.try(name, "RUN "+apt(packages...))
+	n.try(name, "RUN "+aptEach(packages...))
+}
+
 // table reads lines of "name other-name = package package": what each of the
-// names asks for.
+// names asks for. On a line without "=", each name is the package's own.
 func table(s string) map[string][]string {
 	t := map[string][]string{}
 	for line := range strings.Lines(s) {
-		names, packages, _ := strings.Cut(line, " = ")
+		names, packages, found := strings.Cut(line, " = ")
 		for _, name := range strings.Fields(names) {
-			t[name] = strings.Fields(packages)
+			if found {
+				t[name] = strings.Fields(packages)
+			} else {
+				t[name] = []string{name}
+			}
 		}
 	}
 	return t
@@ -186,123 +197,37 @@ var asks = []struct {
 // here. Behind "=" is this Debian's name for one that another Debian, Ubuntu
 // or Alpine calls otherwise.
 var known = table(`
+	libssl-dev libffi-dev libyaml-dev libcurl4-openssl-dev libsqlite3-dev python3-dev libxml2-dev libicu-dev
+	libsasl2-dev libkrb5-dev libxmlsec1-dev libgmp-dev libevent-dev libuv1-dev libc-ares-dev libhiredis-dev
+	libmemcached-dev librdkafka-dev libzmq3-dev libjsoncpp-dev uuid-dev libbrotli-dev libzstd-dev liblz4-dev
+	libsnappy-dev liblzma-dev libbz2-dev libxxhash-dev libfmt-dev libspdlog-dev libgtest-dev doctest-dev
+	libboost-all-dev libseccomp-dev libsystemd-dev libudev-dev libusb-1.0-0-dev libdbus-1-dev libpcap-dev
+	freetds-dev libmagic-dev libvips-dev libmagickwand-dev libpng-dev libwebp-dev libheif-dev libcairo2-dev
+	libpango1.0-dev libfontconfig1 libfontconfig1-dev fontconfig libgdiplus libarchive-dev libgeos-dev
+	libproj-dev libsndfile1 portaudio19-dev libasound2-dev libsqlite3-mod-spatialite cmake ninja-build autoconf
+	automake libtool bison flex nasm swig gperf clang lld mold protobuf-compiler gettext postgresql-client
+	postgresql redis-tools memcached sqlite3 ffmpeg imagemagick graphicsmagick graphviz ghostscript poppler-utils
+	librsvg2-bin tesseract-ocr unpaper qpdf pandoc inotify-tools age rsync socat elfutils valgrind shellcheck
 	libpq-dev libpq5 postgresql-server-dev = libpq-dev
 	default-libmysqlclient-dev libmysqlclient-dev libmariadb-dev libmariadb-dev-compat = default-libmysqlclient-dev
-	libssl-dev = libssl-dev
-	libffi-dev = libffi-dev
-	libyaml-dev = libyaml-dev
-	libcurl4-openssl-dev = libcurl4-openssl-dev
-	libsqlite3-dev = libsqlite3-dev
 	zlib1g-dev libz-dev = zlib1g-dev
 	pkg-config pkgconf = pkg-config
-	python3-dev = python3-dev
-	libxml2-dev = libxml2-dev
 	libxslt1-dev libxslt-dev = libxslt1-dev
-	libicu-dev = libicu-dev
 	libidn-dev libidn11-dev = libidn-dev
 	libldap-dev libldap2-dev = libldap-dev
-	libsasl2-dev = libsasl2-dev
-	libkrb5-dev = libkrb5-dev
-	libxmlsec1-dev = libxmlsec1-dev
-	libgmp-dev = libgmp-dev
-	libevent-dev = libevent-dev
-	libuv1-dev = libuv1-dev
-	libc-ares-dev = libc-ares-dev
-	libhiredis-dev = libhiredis-dev
-	libmemcached-dev = libmemcached-dev
-	librdkafka-dev = librdkafka-dev
-	libzmq3-dev = libzmq3-dev
-	libjsoncpp-dev = libjsoncpp-dev
-	uuid-dev = uuid-dev
-	libbrotli-dev = libbrotli-dev
-	libzstd-dev = libzstd-dev
-	liblz4-dev = liblz4-dev
-	libsnappy-dev = libsnappy-dev
-	liblzma-dev = liblzma-dev
-	libbz2-dev = libbz2-dev
-	libxxhash-dev = libxxhash-dev
-	libfmt-dev = libfmt-dev
-	libspdlog-dev = libspdlog-dev
-	libgtest-dev = libgtest-dev
-	doctest-dev = doctest-dev
-	libboost-all-dev = libboost-all-dev
-	libseccomp-dev = libseccomp-dev
 	libpam0g-dev libpam-dev = libpam0g-dev
-	libsystemd-dev = libsystemd-dev
-	libudev-dev = libudev-dev
-	libusb-1.0-0-dev = libusb-1.0-0-dev
-	libdbus-1-dev = libdbus-1-dev
-	libpcap-dev = libpcap-dev
 	unixodbc-dev unixodbc = unixodbc-dev
-	freetds-dev = freetds-dev
 	libmagic1 libmagic1t64 = libmagic1
-	libmagic-dev = libmagic-dev
 	libvips libvips42 libvips42t64 = libvips42
-	libvips-dev = libvips-dev
-	libmagickwand-dev = libmagickwand-dev
 	libjpeg-dev libjpeg62-turbo-dev libjpeg-turbo8-dev = libjpeg-dev
-	libpng-dev = libpng-dev
-	libwebp-dev = libwebp-dev
 	libtiff-dev libtiff5-dev = libtiff-dev
 	libfreetype-dev libfreetype6-dev = libfreetype-dev
-	libheif-dev = libheif-dev
-	libcairo2-dev = libcairo2-dev
-	libpango1.0-dev = libpango1.0-dev
-	libfontconfig1 = libfontconfig1
-	libfontconfig1-dev = libfontconfig1-dev
-	fontconfig = fontconfig
-	libgdiplus = libgdiplus
-	libarchive-dev = libarchive-dev
-	libgeos-dev = libgeos-dev
-	libproj-dev = libproj-dev
-	libsndfile1 = libsndfile1
 	libportaudio2 libportaudio2t64 = libportaudio2
-	portaudio19-dev = portaudio19-dev
-	libasound2-dev = libasound2-dev
-	libsqlite3-mod-spatialite = libsqlite3-mod-spatialite
-	cmake = cmake
 	meson = meson ninja-build
-	ninja-build = ninja-build
-	autoconf = autoconf
-	automake = automake
-	libtool = libtool
-	bison = bison
-	flex = flex
-	nasm = nasm
-	swig = swig
-	gperf = gperf
-	clang = clang
-	lld = lld
-	mold = mold
-	protobuf-compiler = protobuf-compiler
-	gettext = gettext
-	postgresql-client = postgresql-client
-	postgresql = postgresql
 	default-mysql-client mysql-client mariadb-client = default-mysql-client
 	redis-server redis = redis-server
-	redis-tools = redis-tools
-	memcached = memcached
-	sqlite3 = sqlite3
-	ffmpeg = ffmpeg
-	imagemagick = imagemagick
-	graphicsmagick = graphicsmagick
-	graphviz = graphviz
-	ghostscript = ghostscript
-	poppler-utils = poppler-utils
-	librsvg2-bin = librsvg2-bin
-	tesseract-ocr = tesseract-ocr
-	unpaper = unpaper
-	qpdf = qpdf
-	pandoc = pandoc
-	inotify-tools = inotify-tools
-	age = age
-	rsync = rsync
-	socat = socat
 	tcl tcl8.6 = tcl8.6
-	tclx tclx8.4 = tclx8.4
-	elfutils = elfutils
-	valgrind = valgrind
-	shellcheck = shellcheck`)
+	tclx tclx8.4 = tclx8.4`)
 
 // native are the build tools of C and C++ and of languages that Debian has
 // itself, by the file in the root that they read.
@@ -347,8 +272,7 @@ func debian(p *project) []Need {
 	var ns []Need
 	if slices.ContainsFunc(usual, func(name string) bool { return want[name] }) {
 		n := Need{MB: 30}
-		n.try(systemLibraries, "RUN "+apt(usual...))
-		n.try(systemLibraries, "RUN "+aptEach(usual...))
+		n.tryApt(systemLibraries, usual)
 		ns = append(ns, n)
 	}
 	var more []string
@@ -360,8 +284,7 @@ func debian(p *project) []Need {
 	if more != nil {
 		slices.Sort(more)
 		n := Need{MB: 40}
-		n.try(systemLibraries, "RUN "+apt(more...))
-		n.try(systemLibraries, "RUN "+aptEach(more...))
+		n.tryApt(systemLibraries, more)
 		ns = append(ns, n)
 	}
 	return ns

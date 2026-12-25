@@ -104,8 +104,7 @@ func php(p *project) []Need {
 			}
 		}
 		if packages != nil {
-			more.try(phpExtensions, "RUN "+apt(packages...))
-			more.try(phpExtensions, "RUN "+aptEach(packages...))
+			more.tryApt(phpExtensions, packages)
 		}
 	} else {
 		image := "php:" + want.String() + "-cli-bookworm"
