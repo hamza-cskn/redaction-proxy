@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,13 +87,8 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	cmd := r.URL.Query()["command"]
 	archive := execOfTar(r)
-	out := r.Clone(r.Context())
-	out.RequestURI = ""
+	out := outgoing(r)
 	out.Body, out.ContentLength = nil, 0
-	out.Trailer, out.TransferEncoding = nil, nil
-	for _, k := range hopHeaders {
-		out.Header.Del(k)
-	}
 	// No extension: a compressed message couldn't be read.
 	out.Header.Del("Sec-Websocket-Extensions")
 	if _, blk := h.prepare(out, nil); blk != nil {
@@ -103,12 +97,7 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Header.Set("Connection", "Upgrade")
 	out.Header.Set("Upgrade", "websocket")
-	out.URL.Scheme = h.scheme
-	out.URL.Host = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
-	out.Host = out.URL.Host
-	if (h.scheme == "https" && d.Port == 443) || (h.scheme == "http" && d.Port == 80) {
-		out.Host = d.Host
-	}
+	h.address(out)
 
 	// The upstream side is a connection of its own, in HTTP/1.1.
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)

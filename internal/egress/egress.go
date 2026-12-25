@@ -246,7 +246,6 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 
 var (
 	errMisdirected = errors.New("egress: server name differs from the name the client resolved")
-	errBlocked     = errors.New("egress: request blocked")
 	errEncoding    = errors.New("egress: unsupported content encoding")
 	errStacked     = errors.New("egress: stacked content encodings")
 )
@@ -543,51 +542,33 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	out := r.Clone(r.Context())
-	out.RequestURI = ""
-	// The body goes on buffered, with a length, and without the trailer.
-	out.Trailer, out.TransferEncoding = nil, nil
-	for _, k := range hopHeaders {
-		out.Header.Del(k)
-	}
+	out := outgoing(r)
 	out.Header.Del("Content-Encoding") // the body is sent on decoded
-	if body, err = func() ([]byte, error) {
-		var blk *blocked
-		if isPush(r) {
-			blk = h.checkPush(r, body)
-		}
-		b := body
-		switch {
-		case h.github: // it holds nothing to put back
-			h.sayDownload()
-			asAnybody(out)
-		case blk == nil:
-			b, blk = h.prepare(out, body)
-		}
-		if blk != nil {
-			h.reject(w, blk)
-			return nil, errBlocked
-		}
-		return b, nil
-	}(); err != nil {
+	var blk *blocked
+	if isPush(r) {
+		blk = h.checkPush(r, body)
+	}
+	switch {
+	case h.github: // it holds nothing to put back
+		h.sayDownload()
+		asAnybody(out)
+	case blk == nil:
+		body, blk = h.prepare(out, body)
+	}
+	if blk != nil {
+		h.reject(w, blk)
 		return
 	}
-	out.URL.Scheme = h.scheme
-	out.URL.Host = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
-	out.Host = out.URL.Host
-	if (h.scheme == "https" && d.Port == 443) || (h.scheme == "http" && d.Port == 80) {
-		out.Host = d.Host
-	}
+	h.address(out)
 	// The transport asks for gzip and decodes it: what arrives is scannable.
 	out.Header.Del("Accept-Encoding")
-	out.Body = io.NopCloser(strings.NewReader(string(body)))
+	out.Body = io.NopCloser(bytes.NewReader(body))
 	out.ContentLength = int64(len(body))
 	resp, err := h.transportFor(r).RoundTrip(out)
 	if err != nil {
 		h.unreached(w, err)
 		return
 	}
-	defer resp.Body.Close()
 	if resp = h.sendOn(w, out, resp); resp == nil {
 		return
 	}
@@ -596,6 +577,33 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	h.relay(w, resp)
+}
+
+// outgoing returns a copy of r to be sent on, without what is for the client's own
+// connection.
+func outgoing(r *http.Request) *http.Request {
+	out := r.Clone(r.Context())
+	out.RequestURI = ""
+	out.Trailer, out.TransferEncoding = nil, nil
+	for _, k := range hopHeaders {
+		out.Header.Del(k)
+	}
+	return out
+}
+
+// address sends out to the connection's destination.
+func (h *handler) address(out *http.Request) {
+	out.URL.Scheme = h.scheme
+	out.URL.Host = net.JoinHostPort(h.d.Host, strconv.Itoa(int(h.d.Port)))
+	out.Host = h.upstreamHost()
+}
+
+// upstreamHost is the Host the request goes on with.
+func (h *handler) upstreamHost() string {
+	if h.scheme == "https" && h.d.Port == 443 || h.scheme == "http" && h.d.Port == 80 {
+		return h.d.Host
+	}
+	return net.JoinHostPort(h.d.Host, strconv.Itoa(int(h.d.Port)))
 }
 
 // transportFor is the upstream side for r: HTTP/2 in clear for a client
@@ -626,20 +634,14 @@ func (h *handler) grpc(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusBadGateway, "gRPC can't be redacted: it goes only to hosts the policy lists as uninspected")
 		return
 	}
-	out := r.Clone(r.Context())
-	out.RequestURI = ""
-	out.Trailer, out.TransferEncoding = nil, nil
-	for _, k := range hopHeaders {
-		out.Header.Del(k)
-	}
+	out := outgoing(r)
 	out.Header.Set("Te", "trailers") // a gRPC server wants it said
 	if _, blk := h.prepare(out, nil); blk != nil {
 		h.reject(w, blk)
 		return
 	}
-	out.URL.Scheme = h.scheme
-	out.URL.Host = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
-	out.Host = out.URL.Host
+	h.address(out)
+	out.Host = out.URL.Host // with its port, whichever that is
 	out.Body = io.NopCloser(&knownReader{h: h, r: r.Body, s: e.cfg.Engine.NewSentScanner()})
 	out.ContentLength = -1
 	resp, err := h.transportFor(r).RoundTrip(out)

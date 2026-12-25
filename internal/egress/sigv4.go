@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -628,14 +627,6 @@ func (h *handler) sigV4OpenToken(out *http.Request, auth string) (*sigV4, *block
 	}
 	out.Header.Del("Authorization")
 	return s, nil
-}
-
-// upstreamHost is the Host the request goes on with.
-func (h *handler) upstreamHost() string {
-	if (h.scheme == "https" && h.d.Port == 443) || (h.scheme == "http" && h.d.Port == 80) {
-		return h.d.Host
-	}
-	return net.JoinHostPort(h.d.Host, strconv.Itoa(int(h.d.Port)))
 }
 
 var sha256HexRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
