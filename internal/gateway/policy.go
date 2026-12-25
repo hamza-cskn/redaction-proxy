@@ -62,7 +62,6 @@ type Policy struct {
 	allow       []allowRule
 	downloads   []*regexp.Regexp
 	passthrough []*regexp.Regexp
-	public      []*regexp.Regexp
 	registries  []*regexp.Regexp
 	dataHosts   []*regexp.Regexp
 	uninspected []*regexp.Regexp
@@ -179,7 +178,7 @@ func ReadPolicyConfig(path string) (PolicyConfig, error) {
 
 // ParsePolicy validates a policy.
 func ParsePolicy(c PolicyConfig) (*Policy, error) {
-	p := &Policy{Mode: c.Mode, public: publicSurface, registries: slices.Clone(publicRegistries), github: c.PublicGitHub, databases: c.Databases}
+	p := &Policy{Mode: c.Mode, registries: slices.Clone(publicRegistries), github: c.PublicGitHub, databases: c.Databases}
 	for _, e := range c.Databases {
 		if _, err := database.Parse(e); err != nil {
 			return nil, fmt.Errorf("policy databases %q: %w", e, err)
@@ -330,12 +329,7 @@ func mustPatterns(ps ...string) []*regexp.Regexp {
 func normHost(h string) string { return strings.TrimSuffix(strings.ToLower(h), ".") }
 
 func matchAny(res []*regexp.Regexp, host string) bool {
-	for _, re := range res {
-		if re.MatchString(host) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return re.MatchString(host) })
 }
 
 // Allowed reports whether the agent may connect to host (a name or an IP
@@ -380,22 +374,13 @@ const OnlyReads = "this host is open for downloads only (GET and HEAD, over HTTP
 
 // matches reports whether the rule allows host (normalized) on port.
 func (r allowRule) matches(host string, port uint16) bool {
-	if r.ports != nil && !containsPort(r.ports, port) {
+	if r.ports != nil && !slices.Contains(r.ports, port) {
 		return false
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return r.host == nil && r.prefix.Contains(addr.Unmap())
 	}
 	return r.host != nil && r.host.MatchString(host)
-}
-
-func containsPort(ps []uint16, p uint16) bool {
-	for _, x := range ps {
-		if x == p {
-			return true
-		}
-	}
-	return false
 }
 
 // Passthrough reports whether TLS to host is tunneled undecrypted.
@@ -436,7 +421,7 @@ func (p *Policy) DataHost(host string) bool { return matchAny(p.dataHosts, normH
 
 // PublicSurface reports whether host is on the built-in list of services
 // with public surfaces.
-func (p *Policy) PublicSurface(host string) bool { return matchAny(p.public, normHost(host)) }
+func (p *Policy) PublicSurface(host string) bool { return PublicSurface(host) }
 
 // PublicSurface is that list itself.
 func PublicSurface(host string) bool { return matchAny(publicSurface, normHost(host)) }

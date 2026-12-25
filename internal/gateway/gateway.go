@@ -759,18 +759,7 @@ func (g *Gateway) barred(a netip.Addr) bool {
 func (g *Gateway) never(a netip.Addr) bool { return neverOf(a, g.cfg.Never) }
 
 func neverOf(a netip.Addr, own func() []netip.Addr) bool {
-	if never(a) {
-		return true
-	}
-	if own == nil {
-		return false
-	}
-	for _, n := range own() {
-		if n.Unmap() == a.Unmap() {
-			return true
-		}
-	}
-	return false
+	return never(a) || own != nil && slices.ContainsFunc(own(), func(n netip.Addr) bool { return n.Unmap() == a.Unmap() })
 }
 
 // never: addresses the gateway never dials, whatever the policy says:
