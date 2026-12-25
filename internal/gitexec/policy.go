@@ -276,6 +276,11 @@ type Request struct {
 	Paths   []string // its other arguments: revisions and paths
 }
 
+// has reports whether the command has one of opts.
+func (r Request) has(opts ...string) bool {
+	return slices.ContainsFunc(r.Opts, func(o string) bool { return slices.Contains(opts, o) })
+}
+
 // Check applies the policy to a git command line (without "git"). Errors
 // are for the agent to read.
 func Check(argv []string) (Request, error) {

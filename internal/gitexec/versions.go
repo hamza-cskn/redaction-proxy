@@ -3,6 +3,7 @@ package gitexec
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -222,7 +223,7 @@ func (g *gitLines) patches(o output, i int) {
 					vs = g.sides(o, ids, names)
 				}
 				names = append(names, "", "")
-				g.files = append(g.files, gitFile{name: cmp(names[1], names[0]), from: i, of: vs, quoted: quoted})
+				g.files = append(g.files, gitFile{name: cmp.Or(names[1], names[0]), from: i, of: vs, quoted: quoted})
 			}
 			if len(vs) != m[3]-m[2] {
 				break
@@ -277,7 +278,7 @@ func (g *gitLines) sides(o output, ids, names []string) []*version {
 	g.from.renamed = g.from.renamed || len(ids) > 2 // a merge's
 	vs := make([]*version, len(ids))
 	for i, id := range ids {
-		name, of := cmp(names[0], names[1]), g.from.sides[0]
+		name, of := cmp.Or(names[0], names[1]), g.from.sides[0]
 		if i == len(ids)-1 {
 			name, of = names[1], g.from.sides[1]
 		}
@@ -379,7 +380,7 @@ func (g *gitLines) blame(req Request) {
 			file, rev = rev, file // git takes them in this order too
 		}
 		if _, end, ok := cutLast(rev, ".."); ok {
-			rev = cmp(end, "HEAD")
+			rev = cmp.Or(end, "HEAD")
 		}
 	}
 	name, id := g.s.inRepo(g.dir, file), ""
@@ -391,7 +392,7 @@ func (g *gitLines) blame(req Request) {
 		v.asked, v.why = true, noVersion
 	}
 	g.files = append(g.files, gitFile{name: name, to: len(g.out), of: []*version{v}})
-	porcelain := slices.Contains(req.Opts, "--porcelain") || slices.Contains(req.Opts, "--line-porcelain")
+	porcelain := req.has("--porcelain", "--line-porcelain")
 	for i := 0; i < len(g.out); {
 		l, next := lineAt(g.out, i)
 		n, s := len(g.lines), i // the line starts behind a tab, or its number
@@ -449,7 +450,7 @@ func (g *gitLines) contents(req Request, out []byte) (first, last []content, res
 		if why != "" {
 			return nil, nil, nil, fmt.Errorf("%s is %s", a, why)
 		}
-		asked = append(asked, content{cmp(file, a), g.version(file, id, !named || g.secret(file)), b})
+		asked = append(asked, content{cmp.Or(file, a), g.version(file, id, !named || g.secret(file)), b})
 	}
 	for ; len(asked) > 0; asked = asked[1:] {
 		c, n := asked[0], 0

@@ -117,9 +117,7 @@ func (s *Server) encoded(ctx context.Context, root string, list *exec.Cmd) (in, 
 	if err != nil {
 		return nil, nil, err
 	}
-	check := s.command(ctx, root, []string{"check-attr", "-z", "--stdin", attribute})
-	check.Stdin = bytes.NewReader(files)
-	out, err := check.Output()
+	out, err := s.output(ctx, root, string(files), "check-attr", "-z", "--stdin", attribute)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -195,9 +193,6 @@ func (s *Server) onFiles(ctx context.Context, dir string, req Request, cmd *exec
 // command takes into the repository, or may write out of it (writes). It is nil
 // for a command that does neither.
 func filesOf(req Request) (list []string, writes bool) {
-	has := func(opts ...string) bool {
-		return slices.ContainsFunc(req.Opts, func(o string) bool { return slices.Contains(opts, o) })
-	}
 	paths := req.Paths
 	if len(paths) == 0 {
 		paths = []string{":/"}
@@ -207,7 +202,7 @@ func filesOf(req Request) (list []string, writes bool) {
 	case "add":
 		return changed, false
 	case "commit":
-		if has("-a", "--all", "-am") || len(req.Paths) > 0 {
+		if req.has("-a", "--all", "-am") || len(req.Paths) > 0 {
 			return changed, false
 		}
 		return nil, false
@@ -220,16 +215,16 @@ func filesOf(req Request) (list []string, writes bool) {
 		}
 		return nil, false
 	case "switch", "checkout":
-		if len(req.Paths) == 1 && has("-c", "--create", "-C", "--force-create", "-b", "-B") {
+		if len(req.Paths) == 1 && req.has("-c", "--create", "-C", "--force-create", "-b", "-B") {
 			return nil, false // a new branch, here
 		}
 		return all, true
 	case "reset":
-		if has("--hard", "--merge", "--keep") {
+		if req.has("--hard", "--merge", "--keep") {
 			return all, true
 		}
 	case "restore":
-		if !has("--staged", "-S") || has("--worktree", "-W") {
+		if !req.has("--staged", "-S") || req.has("--worktree", "-W") {
 			return all, true
 		}
 	case "merge", "rebase", "cherry-pick", "revert", "pull":

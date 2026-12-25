@@ -243,7 +243,7 @@ func (s *Server) byKnownNames(ctx context.Context, dir string, req Request) (_ R
 		return req, why, nil
 	case slices.Equal(list, paths):
 		return req, nil, nil
-	case slices.Contains(req.Opts, "--follow") && slices.ContainsFunc(all, func(n name) bool { return n.shown != "" }):
+	case req.has("--follow") && slices.ContainsFunc(all, func(n name) bool { return n.shown != "" }):
 		return req, errors.New("--follow is for one file: give its name, without a pattern"), nil
 	case sub == "clean" && slices.ContainsFunc(list, func(a string) bool { return strings.HasPrefix(a, take) }):
 		// By its name git clean takes a directory without being told to (-d).
@@ -351,14 +351,11 @@ func noMatch(p string) error { return fmt.Errorf("pathspec '%s' did not match an
 // others. Where git takes a directory with nothing but new files for one name,
 // it is among them.
 func (s *Server) within(ctx context.Context, dir string, req Request, revs []string) (files []string, complains bool, err error) {
-	has := func(opts ...string) bool {
-		return slices.ContainsFunc(req.Opts, func(o string) bool { return slices.Contains(opts, o) })
-	}
 	root, sub := s.repoOf(dir), req.Args[0]
 	tracked, untracked := []string{"-c"}, []string{"-o", "--exclude-standard"}
 	switch complains = true; sub {
 	case "log", "show", "rev-list":
-		if revs = append(revs, "HEAD"); has("--all", "--branches", "--tags", "--remotes") {
+		if revs = append(revs, "HEAD"); req.has("--all", "--branches", "--tags", "--remotes") {
 			revs = append(revs, "--all")
 		}
 		files, err := s.history(ctx, dir, root, revs)
@@ -366,25 +363,25 @@ func (s *Server) within(ctx context.Context, dir string, req Request, revs []str
 	case "diff", "reset":
 		complains, revs, untracked = false, append(revs, "HEAD"), nil
 	case "status":
-		if complains, revs = false, []string{"HEAD"}; has("--ignored") {
+		if complains, revs = false, []string{"HEAD"}; req.has("--ignored") {
 			untracked = []string{"-o"}
 		}
 	case "clean":
 		complains = false
 	case "add":
-		if has("-u", "--update") {
+		if req.has("-u", "--update") {
 			untracked = nil
-		} else if has("-f", "--force") {
+		} else if req.has("-f", "--force") {
 			untracked = []string{"-o"}
 		}
 	case "stash":
-		if !has("-u", "--include-untracked") { // with it, it is the "git add" in it that complains
+		if !req.has("-u", "--include-untracked") { // with it, it is the "git add" in it that complains
 			untracked = nil
 		}
 	case "commit":
 		revs, untracked = []string{"HEAD"}, nil
 	case "restore":
-		if untracked = nil; has("-S", "--staged") {
+		if untracked = nil; req.has("-S", "--staged") {
 			revs = append(revs, "HEAD")
 		}
 	case "checkout": // of a commit, or of the index
@@ -392,9 +389,9 @@ func (s *Server) within(ctx context.Context, dir string, req Request, revs []str
 			tracked = nil
 		}
 	case "rm":
-		complains, untracked = !has("--ignore-unmatch"), nil
+		complains, untracked = !req.has("--ignore-unmatch"), nil
 	case "ls-files": // what it lists itself, and from where it runs
-		complains, root, untracked = has("--error-unmatch"), dir, nil
+		complains, root, untracked = req.has("--error-unmatch"), dir, nil
 		tracked = []string{}
 		for _, o := range req.Opts {
 			if o != "--error-unmatch" {
@@ -507,12 +504,11 @@ func (s *Server) history(ctx context.Context, dir, root string, revs []string) (
 // commit, by its first parent or as it stands where there is none: so all that
 // any tree has are named.
 func (s *Server) readPast(ctx context.Context, dir string, p *past, tips []string) error {
-	cmd := s.command(ctx, dir, []string{"-c", "log.showRoot=true", "log", "-z", "--format=", "--name-only", "--no-renames", "--diff-merges=first-parent", "--stdin"})
-	cmd.Stdin = strings.NewReader(strings.Join(tips, "\n") + "\n^" + strings.Join(p.tips, "\n^") + "\n")
-	if len(p.tips) == 0 {
-		cmd.Stdin = strings.NewReader(strings.Join(tips, "\n") + "\n")
+	revs := strings.Join(tips, "\n") + "\n"
+	for _, known := range p.tips {
+		revs += "^" + known + "\n"
 	}
-	out, err := cmd.Output()
+	out, err := s.output(ctx, dir, revs, "-c", "log.showRoot=true", "log", "-z", "--format=", "--name-only", "--no-renames", "--diff-merges=first-parent", "--stdin")
 	if err != nil {
 		return err
 	}
@@ -612,9 +608,6 @@ var (
 // files. Git has no way to leave one out, so the pattern goes, and the refs that
 // match it are named.
 func (s *Server) refPatterns(ctx context.Context, dir string, req Request) (_ Request, why, err error) {
-	has := func(opts ...string) bool {
-		return slices.ContainsFunc(req.Opts, func(o string) bool { return slices.Contains(opts, o) })
-	}
 	sub := req.Args[0]
 	req.Args = eachFormat(req.Args, func(format string, _, _ *regexp.Regexp) string {
 		return describes.ReplaceAllStringFunc(format, func(ph string) string {
@@ -640,10 +633,10 @@ func (s *Server) refPatterns(ctx context.Context, dir string, req Request) (_ Re
 	switch {
 	case sub == "tag" && slices.ContainsFunc(req.Opts, listsTags.MatchString):
 		listed = []string{"refs/tags/"}
-	case sub == "branch" && has("-l", "--list", "--contains", "--merged", "--no-merged"):
-		if listed = []string{"refs/heads/"}; has("-r", "--remotes") {
+	case sub == "branch" && req.has("-l", "--list", "--contains", "--merged", "--no-merged"):
+		if listed = []string{"refs/heads/"}; req.has("-r", "--remotes") {
 			listed = []string{"refs/remotes/"}
-		} else if has("-a", "--all") {
+		} else if req.has("-a", "--all") {
 			listed = append(listed, "refs/remotes/")
 		}
 	case !slices.Contains([]string{"describe", "log", "show", "rev-list"}, sub):
@@ -671,10 +664,7 @@ func (s *Server) refPatterns(ctx context.Context, dir string, req Request) (_ Re
 				rest = append(rest, name+"="+r)
 			}
 		case listed == nil && attached && (name == "--branches" || name == "--tags" || name == "--remotes"):
-			kind := map[string]string{"--branches": "refs/heads/"}[name]
-			if kind == "" {
-				kind = "refs/" + name[2:] + "/"
-			}
+			kind := map[string]string{"--branches": "refs/heads/", "--tags": "refs/tags/", "--remotes": "refs/remotes/"}[name]
 			if refs, why, err = s.refsFor(ctx, dir, value, kind); refs == nil {
 				rest = append(rest, a)
 				continue
@@ -749,14 +739,13 @@ func (s *Server) refspecs(ctx context.Context, dir string, req Request) (why, er
 			continue
 		}
 		from, _, _ := strings.Cut(strings.TrimLeft(r, "+^"), ":")
-		if ref, ok := strings.CutPrefix(from, "refs/"); req.Args[0] == "push" && !slices.Contains(req.Opts, "--prune") {
+		if ref, ok := strings.CutPrefix(from, "refs/"); req.Args[0] == "push" && !req.has("--prune") {
 			if !ok { // git finds nothing by it
 				continue
 			}
-			if refs, why, err := s.refsFor(ctx, dir, ref, "refs/"); err != nil || refs == nil && why == nil {
-				if err != nil {
-					return nil, err
-				}
+			if refs, why, err := s.refsFor(ctx, dir, ref, "refs/"); err != nil {
+				return nil, err
+			} else if refs == nil && why == nil {
 				continue
 			}
 		}
@@ -776,8 +765,8 @@ func farPatterns(req Request) (Request, []glob) {
 	for _, p := range req.Paths[1:] {
 		asked = append(asked, newGlob("", "*/"+p, false))
 	}
-	req.Args = append(slices.DeleteFunc(slices.Clone(req.Args), func(a string) bool { return a == "--" || !strings.HasPrefix(a, "-") }), "--", req.Paths[0])
-	req.Args = append([]string{"ls-remote"}, req.Args...)
+	opts := slices.DeleteFunc(slices.Clone(req.Args), func(a string) bool { return a == "--" || !strings.HasPrefix(a, "-") })
+	req.Args = slices.Concat([]string{"ls-remote"}, opts, []string{"--", req.Paths[0]})
 	req.Paths = req.Paths[:1]
 	return req, asked
 }
@@ -793,7 +782,7 @@ func onlyRefs(r Reply, req Request, asked []glob) Reply {
 			out.WriteString(l)
 		}
 	}
-	if r.Stdout = out.String(); r.Stdout == "" && slices.Contains(req.Opts, "--exit-code") {
+	if r.Stdout = out.String(); r.Stdout == "" && req.has("--exit-code") {
 		r.Code = 2
 	}
 	return r

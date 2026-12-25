@@ -420,7 +420,7 @@ func (s *Server) Answers(ctx context.Context) bool {
 // index nor with the workspace's files. Such a command never goes into the folder of a
 // submodule. Of one a patch in the history has the commit alone (diff.submodule in gitCmd).
 func besideFiles(req Request) bool {
-	return req.Args[0] == "describe" && !slices.Contains(req.Opts, "--dirty") ||
+	return req.Args[0] == "describe" && !req.has("--dirty") ||
 		slices.Contains([]string{"version", "remote", "config", "rev-parse", "rev-list", "merge-base", "show-ref", "symbolic-ref", "branch", "tag", "log", "show"}, req.Args[0])
 }
 
@@ -523,6 +523,13 @@ func (s *Server) command(ctx context.Context, dir string, args []string) *exec.C
 	return s.gitCmd(ctx, dir, true, args)
 }
 
+// output is what command prints when it reads stdin.
+func (s *Server) output(ctx context.Context, dir, stdin string, args ...string) ([]byte, error) {
+	cmd := s.command(ctx, dir, args)
+	cmd.Stdin = strings.NewReader(stdin)
+	return cmd.Output()
+}
+
 // gitCmd is git with args: on the repository dir is in (the workspace's, or
 // one inside it), or on none (a clone makes its own).
 func (s *Server) gitCmd(ctx context.Context, dir string, repo bool, args []string) *exec.Cmd {
@@ -615,14 +622,14 @@ func (s *Server) dir(from, change string) (string, error) {
 		dir = change
 	}
 	rel, err := filepath.Rel(s.cfg.Sandbox, dir)
-	if err != nil || !filepath.IsLocal(rel) && rel != "." {
+	if err != nil || !filepath.IsLocal(rel) {
 		return "", errors.New("git runs inside the workspace only")
 	}
 	real, err := filepath.EvalSymlinks(filepath.Join(s.cfg.WorkTree, rel))
 	if err != nil {
 		return "", fmt.Errorf("no directory %s", dir)
 	}
-	if rel, err := filepath.Rel(root, real); err != nil || !filepath.IsLocal(rel) && rel != "." {
+	if rel, err := filepath.Rel(root, real); err != nil || !filepath.IsLocal(rel) {
 		return "", errors.New("git runs inside the workspace only")
 	}
 	return real, nil

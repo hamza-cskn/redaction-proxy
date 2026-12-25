@@ -66,23 +66,20 @@ type sources struct {
 // is another commit.
 func (s *Server) sourcesOf(ctx context.Context, dir string, req Request) *sources {
 	sub, args := req.Args[0], req.Paths
-	has := func(opts ...string) bool {
-		return slices.ContainsFunc(req.Opts, func(o string) bool { return slices.Contains(opts, o) })
-	}
 	f := &sources{s: s, root: s.repoOf(dir), pull: sub == "pull"}
 	rel, _ := filepath.Rel(s.cfg.WorkTree, f.root)
 	f.repo = filepath.ToSlash(rel)
 	switch sub {
 	case "merge", "pull", "rebase", "cherry-pick", "revert":
 	case "checkout", "restore": // one side of a conflict, under the name of the other
-		if !has("--ours", "--theirs") {
+		if !req.has("--ours", "--theirs") {
 			return nil
 		}
 	case "stash":
 		if len(args) == 0 || args[0] != "pop" && args[0] != "apply" {
 			return nil
 		}
-		f.index = has("--index")
+		f.index = req.has("--index")
 	case "commit": // the last step of a merge can bring back what git had put aside
 		if f.state("MERGE_AUTOSTASH") == "" {
 			return nil
@@ -124,13 +121,13 @@ func (s *Server) sourcesOf(ctx context.Context, dir string, req Request) *source
 			}
 		}
 		from, branch := "@{upstream}", "HEAD"
-		if len(args) > 0 && !has("--root") {
+		if len(args) > 0 && !req.has("--root") {
 			from, args = args[0], args[1:]
 		}
 		if len(args) > 0 {
 			branch = args[0]
 		}
-		if has("--root") {
+		if req.has("--root") {
 			f.picks = append(f.picks, f.commits(ctx, "--no-merges", branch)...)
 		} else {
 			f.picks = append(f.picks, f.commits(ctx, "--no-merges", branch, "^"+from)...)
@@ -155,9 +152,7 @@ func (s *Server) sourcesOf(ctx context.Context, dir string, req Request) *source
 
 // git is the output of a command that reads the repository.
 func (f *sources) git(ctx context.Context, stdin string, args ...string) ([]byte, error) {
-	cmd := f.s.command(ctx, f.root, args)
-	cmd.Stdin = strings.NewReader(stdin)
-	return cmd.Output()
+	return f.s.output(ctx, f.root, stdin, args...)
 }
 
 // commits is what rev-list says of args: nothing if one is no revision.

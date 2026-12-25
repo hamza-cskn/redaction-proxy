@@ -34,14 +34,11 @@ func apart(args []string) (out []string) {
 // them the sandbox never saw, and git keeps no copy. rest is what is left for git, which
 // gets neither option; with -X that is nothing.
 func (s *Server) cleanIgnored(ctx context.Context, c Call, req Request) (rest Request, reply Reply, more bool, err error) {
-	has := func(short, long string) bool {
-		return slices.Contains(req.Opts, short) || slices.Contains(req.Opts, long)
-	}
-	dry := has("-n", "--dry-run")
+	dry := req.has("-n", "--dry-run")
 	switch {
-	case has("-x", "") && has("-X", ""):
+	case req.has("-x") && req.has("-X"):
 		return req, reply, false, errors.New("options '-x' and '-X' cannot be used together")
-	case !dry && !has("-f", "--force"):
+	case !dry && !req.has("-f", "--force"):
 		return req, reply, false, errors.New("clean.requireForce is true and -f not given: refusing to clean")
 	case s.cfg.CleanOwn == nil:
 		return req, reply, false, errors.New("git clean: ignored files are not deleted in this sandbox")
@@ -63,7 +60,7 @@ func (s *Server) cleanIgnored(ctx context.Context, c Call, req Request) (rest Re
 	if len(paths) == 0 && at != "." {
 		paths = []string{at}
 	}
-	removed, err := s.cfg.CleanOwn(ctx, paths, has("-d", ""), dry)
+	removed, err := s.cfg.CleanOwn(ctx, paths, req.has("-d"), dry)
 	if err != nil {
 		return req, reply, false, err
 	}
@@ -72,10 +69,10 @@ func (s *Server) cleanIgnored(ctx context.Context, c Call, req Request) (rest Re
 		says = "Would remove "
 	}
 	for _, f := range removed {
-		if name, err := filepath.Rel(at, f); err == nil && !has("-q", "--quiet") {
+		if name, err := filepath.Rel(at, f); err == nil && !req.has("-q", "--quiet") {
 			reply.Stdout += says + name + f[len(strings.TrimSuffix(f, "/")):] + "\n"
 		}
 	}
 	req.Args = slices.DeleteFunc(slices.Clone(req.Args), func(a string) bool { return a == "-x" })
-	return req, reply, has("-x", ""), nil
+	return req, reply, req.has("-x"), nil
 }

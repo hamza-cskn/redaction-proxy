@@ -1,6 +1,7 @@
 package gitexec
 
 import (
+	"cmp"
 	"context"
 	"path"
 	"path/filepath"
@@ -78,7 +79,7 @@ func inTree(name string) (rev, file string, in bool) {
 func ends(arg string) []string {
 	arg = strings.TrimPrefix(arg, "^")
 	if a, b, ok := strings.Cut(arg, ".."); ok {
-		return []string{arg, cmp(a, "HEAD"), cmp(strings.TrimPrefix(b, "."), "HEAD")}
+		return []string{arg, cmp.Or(a, "HEAD"), cmp.Or(strings.TrimPrefix(b, "."), "HEAD")}
 	}
 	return []string{arg}
 }
@@ -122,9 +123,7 @@ func (s *Server) objects(ctx context.Context, dir string, req Request, o *output
 	if len(all) == 0 {
 		return
 	}
-	cmd := s.command(ctx, dir, []string{"cat-file", "--batch-check=%(objecttype)"})
-	cmd.Stdin = strings.NewReader(ask.String())
-	out, err := cmd.Output()
+	out, err := s.output(ctx, dir, ask.String(), "cat-file", "--batch-check=%(objecttype)")
 	types := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 	if err != nil || len(types) != 2*len(all) { // a name with a line break
 		o.unnamed, o.from.lost = true, true

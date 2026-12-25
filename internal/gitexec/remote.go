@@ -3,6 +3,7 @@ package gitexec
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -381,28 +382,26 @@ func (s *Server) ownAddresses(ctx context.Context, root string) {
 // reword makes the commit at HEAD again if own changes its text, and leaves no
 // trace of the first one in the reflogs.
 func (s *Server) reword(ctx context.Context, root string, own func([]byte) []byte) error {
-	git := func(in []byte, args ...string) (string, error) {
-		cmd := s.command(ctx, root, args)
-		cmd.Stdin = bytes.NewReader(in)
-		out, err := cmd.Output()
+	git := func(in string, args ...string) (string, error) {
+		out, err := s.output(ctx, root, in, args...)
 		return string(out), err
 	}
-	was, err := git(nil, "cat-file", "commit", "HEAD")
-	now := own([]byte(was))
-	if err != nil || string(now) == was {
+	was, err := git("", "cat-file", "commit", "HEAD")
+	now := string(own([]byte(was)))
+	if err != nil || now == was {
 		return nil // no commit yet, or none of these
 	}
 	id, err := git(now, "hash-object", "-t", "commit", "-w", "--stdin")
 	if err != nil {
 		return err
 	}
-	why, _ := git(nil, "log", "-g", "-1", "--format=%gs", "HEAD", "--")
-	if _, err := git(nil, "update-ref", "-m", strings.TrimSpace(why), "HEAD", strings.TrimSpace(id)); err != nil {
+	why, _ := git("", "log", "-g", "-1", "--format=%gs", "HEAD", "--")
+	if _, err := git("", "update-ref", "-m", strings.TrimSpace(why), "HEAD", strings.TrimSpace(id)); err != nil {
 		return err
 	}
-	branch, _ := git(nil, "symbolic-ref", "-q", "HEAD")
+	branch, _ := git("", "symbolic-ref", "-q", "HEAD")
 	for _, ref := range append(strings.Fields(branch), "HEAD") {
-		git(nil, "reflog", "delete", "--rewrite", ref+"@{1}")
+		git("", "reflog", "delete", "--rewrite", ref+"@{1}")
 	}
 	return nil
 }
@@ -444,7 +443,7 @@ func (s *Server) forwardHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	t := se.targets[i]
 	if t.unsupported != "" || t.ssh {
-		http.Error(w, se.note("%s: %s", t.url, cmp(t.unsupported, "not an https remote")), http.StatusForbidden)
+		http.Error(w, se.note("%s: %s", t.url, cmp.Or(t.unsupported, "not an https remote")), http.StatusForbidden)
 		return
 	}
 	if !s.cfg.Allowed(t.host, t.port) {
@@ -509,13 +508,6 @@ func (s *Server) forwardHTTP(w http.ResponseWriter, r *http.Request) {
 		io.Copy(flushed{w}, resp.Body)
 		return
 	}
-}
-
-func cmp(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 type flushed struct{ w http.ResponseWriter }
@@ -588,7 +580,7 @@ func (s *Server) forwardSSH(c net.Conn) {
 		return
 	}
 	conn.SetDeadline(time.Now().Add(30 * time.Second))
-	cc, chans, reqs, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{User: cmp(t.user, "git"),
+	cc, chans, reqs, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{User: cmp.Or(t.user, "git"),
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(s.cfg.SSHKeys...)}, HostKeyCallback: check, HostKeyAlgorithms: algos})
 	if err != nil {
 		s.cfg.Log.Warn("git remote: ssh failed", "err", err)
@@ -745,7 +737,7 @@ func (s *Server) cloneInto(dir string, req Request) error {
 		dest = physical(filepath.Join(dir, req.Paths[1]), 0)
 	}
 	rel, err := filepath.Rel(root, dest)
-	if err != nil || !filepath.IsLocal(rel) && rel != "." {
+	if err != nil || !filepath.IsLocal(rel) {
 		return errors.New("a clone goes inside the workspace only")
 	}
 	for _, c := range strings.Split(filepath.ToSlash(rel), "/") {
