@@ -161,6 +161,9 @@ func besideRelease(text string, s, e int) bool {
 // ipWords are about a machine's address too, besides hostWords.
 var ipWords = words("ip ips ipv4 cidr subnet dns nameserver gateway route remote peer listen bind via ping tcp udp allow deny")
 
+// railsPartRE ends in the name of one of Rails' gems, whose versions have four parts.
+var railsPartRE = re(`(?:^|[^A-Za-z0-9_.\-])(?:railties|action(?:cable|mailbox|mailer|pack|text|view)|active(?:job|model|record|storage|support)) $`)
+
 // urlPathRE is a URL up to somewhere in its path, which is its group.
 var urlPathRE = re("://[^/ \t\"'`]+/([^ \t\"'`]*)$")
 
@@ -184,6 +187,9 @@ func maybeVersion(text string, f Finding) bool {
 	if blank(before) && blank(after) || strings.HasSuffix(before, "//") || strings.HasSuffix(before, "@") ||
 		byteAt(after, 0) == ':' && isDigit(byteAt(after, 1)) {
 		return false // a list of machines, a URL's host, a machine's port
+	}
+	if railsPartRE.MatchString(before) {
+		return true // whatever else the comment is about: :urls_expire_in, activestorage 8.1.4.1
 	}
 	if m := urlPathRE.FindStringSubmatch(before); m != nil {
 		before = m[1] // the setting's name is about its host

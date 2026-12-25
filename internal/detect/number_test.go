@@ -193,9 +193,10 @@ func TestNumberLikeAVersionIsKnownNowhere(t *testing.T) {
 		return n != 0
 	}
 	for _, line := range []string{
-		"# (activestorage/app/models/active_storage/blob.rb, activestorage %).\n",                             // pglombardo/PasswordPusher
-		"- Update jackson-databind to % (fixes CVE-2020-25649) [\\#463](https://github.com/auth0/java-jwt)\n", // auth0/java-jwt
-		"| Storage | AWSSDK.S3 | % |\n", // fullstackhero/dotnet-starter-kit
+		"# (activestorage/app/models/active_storage/blob.rb, activestorage %).\n", // pglombardo/PasswordPusher
+		"  # mattr_accessor :urls_expire_in, activestorage %), which\n",
+		"- Update jackson-databind to % (fixes CVE-2020-25649) [\\#463](https://github.com/auth0/java-jwt)\n",          // auth0/java-jwt
+		"| Storage | AWSSDK.S3 | % |\n",                                                                                // fullstackhero/dotnet-starter-kit
 		"\"sourceUrl\": \"https://repo.jellyfin.org/releases/plugin/cover-art-archive/cover-art-archive_%.zip\",\n",    // jellyfin/jellyfin
 		"\"moduleUrl\": \"https://repo1.maven.org/maven2/org/aspectj/aspectjweaver/%/aspectjweaver-%-sources.jar\",\n", // Stirling-Tools/Stirling-PDF
 		"Kernel: from 4.4.63.30 to %\n",
@@ -222,6 +223,9 @@ func TestNumberLikeAVersionIsKnownNowhere(t *testing.T) {
 		if !known(t, ProfileDefault, line, "5.9.12.7") {
 			t.Errorf("%q leaves the address unknown", line)
 		}
+	}
+	if !known(t, ProfileDefault, "the urls of storage %, which\n", "5.9.12.7") {
+		t.Error("a word for an address without a gem's name leaves it unknown")
 	}
 	// In a secret file each value is one.
 	if !known(t, ProfileSecretHeavy, "UPSTREAM=%\n", "5.9.12.7") {
