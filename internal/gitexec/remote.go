@@ -797,13 +797,11 @@ func (s *Server) scan(file, at, text string, added [][2]int, p detect.Profile) (
 	return s.engine.ScanFile(file, text, added, p, s.refs(at)...), nil
 }
 
-// pushCheck scans what a push would add to the remote: the added lines of
-// the commits the remote does not have. A value of a secret type that the
-// remote's tree (as last fetched) does not hold stops the push and waits for
-// the user's approval in the console; approved for the host, it passes. A
-// marker or a stand-in stops it for good: the remote would get that, not the
-// value. It returns why the push is refused; a Reply when git itself refuses
-// it.
+// pushCheck scans the lines that a push would add to the remote. A value of a
+// secret type that the remote's tree (as last fetched) does not hold stops the
+// push until the user approves it for the host in the console. A marker or a
+// stand-in stops it for good: the remote would get that, not the value. It
+// returns why the push is refused; a Reply when git itself refuses it.
 func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *session) (*Reply, error) {
 	t, srcs, dsts, refused, err := s.pushPlan(ctx, dir, req, se)
 	if refused != nil || err != nil || len(srcs) == 0 {

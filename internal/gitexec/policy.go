@@ -1,10 +1,10 @@
 // Package gitexec runs git for the sandbox. The sandbox's .git is empty: a shim
 // sends each git command that concerns the user's repository to the proxy
 // (route.go), which runs the real git on the real repository and returns the
-// output redacted. The sandbox reads a projection
-// of the working tree (internal/fsproj), so the server syncs it before and
-// after each command: git sees the sandbox's edits with their real values,
-// and what git writes into the working tree reaches the sandbox redacted.
+// output redacted. The sandbox reads a projection of the working tree
+// (internal/fsproj), which is synced before and after each command: git sees the
+// sandbox's edits with their real values, and what it writes reaches the sandbox
+// redacted.
 //
 // Git runs next to the proxy's keys, so what the agent may ask for is an
 // allowlist: subcommands and, for each, the exact options. Nothing here

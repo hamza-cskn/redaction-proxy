@@ -17,11 +17,10 @@ var gone = regexp.MustCompile(`(?m)^error: unable to (?:unlink old '(.+)'|create
 // it said. common is what the command had for the repository's common directory.
 //
 // Of a folder that a Mac shares with a container Linux remembers for a second what a
-// name led to. Where a branch has README.md in the place of Readme.md, git looks for
-// the new one, which that disk finds, deletes the old one, finds the new one still, and
-// can't put its own there. It goes over to the branch all the same, and the user has
-// neither: the next "commit -a" deleted it for everybody. A merge ends there (failed).
-// So each is written as the index has it.
+// name led to. Where a branch has README.md in the place of Readme.md, git deletes the
+// old one, still finds a file by the new name and doesn't put its own there. It goes
+// over to the branch all the same, and "commit -a" would delete the file for everybody.
+// A merge ends there (failed). So each is written as the index has it.
 func (s *Server) bringBack(ctx context.Context, root, common string, stderr *capped, failed bool) {
 	names := map[string]bool{}
 	for _, m := range gone.FindAllStringSubmatch(stderr.String(), -1) {

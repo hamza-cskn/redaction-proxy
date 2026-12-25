@@ -16,7 +16,7 @@ import (
 //
 // The shim tells them apart, in the sandbox, where the image's git can be called
 // without it. So no rule rests on this. The proxy asks no less of what it gets,
-// and what can't be told goes there, as all did before.
+// and what can't be told goes there.
 
 // Options that stand before the command. The first have a value, behind a "=" or
 // in the next argument.
