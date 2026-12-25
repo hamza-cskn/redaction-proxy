@@ -181,9 +181,8 @@ type entry struct {
 	// written: real-form lines the sandbox wrote, with the IDs of the values
 	// the proxy put in them. Values found there later that aren't among
 	// them are values the sandbox wrote in clear.
-	written    map[string]map[string]bool
-	told       map[string]bool // the large values the user was told of: line after line holds a part of one
-	quarantine bool            // stopped: a conflict the user has to look at
+	written map[string]map[string]bool
+	told    map[string]bool // the large values the user was told of: line after line holds a part of one
 	// cuts: the text behind each cut the file held when projected, as it
 	// stands in the file.
 	cuts map[string]string
@@ -1112,9 +1111,6 @@ func (p *Projector) pass(ctx context.Context) (err error) {
 
 // syncEntry handles one projected file whose real path still exists.
 func (p *Projector) syncEntry(e *entry) error {
-	if e.quarantine {
-		return nil
-	}
 	rfi, err := p.real.Lstat(e.real)
 	if err != nil {
 		return unlessGone(notShown, err)
@@ -1510,7 +1506,7 @@ func (p *Projector) rescrub(e *entry) {
 
 func (p *Projector) scrubAgain(e *entry) error {
 	e.behind = false
-	if e.quarantine || e.kind != kindText {
+	if e.kind != kindText {
 		return nil
 	}
 	for line, ids := range e.written {
@@ -1668,7 +1664,7 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 			return nil
 		}
 		if d.IsDir() {
-			if gitName(d.Name()) || p.skips(d.Name()) || p.local[f+"/"] {
+			if gitName(d.Name()) || p.skips(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
