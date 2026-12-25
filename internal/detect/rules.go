@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"redactproxy/internal/marker"
@@ -718,6 +719,9 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 	if t != marker.Password && sameWords(key, value) {
 		return false // what it is called where it is asked for: BASIC_AUTH = "basic-auth"
 	}
+	if t != marker.Password && otherScript(value) {
+		return false // a description: :param signing_key: 签名密钥
+	}
 	if t != marker.Password && doneToRE.MatchString(key) && oneOfRE.MatchString(value) && plainWords(value, "_-", 0, 0) {
 		return false // whether that may be done: deleteCredential: 'require_approval'
 	}
@@ -752,6 +756,12 @@ var (
 	// oneOfRE is one of the values that a program knows: two words or more.
 	oneOfRE = re(`^[a-z]+(?:[_\-][a-z]+)+$`)
 )
+
+// otherScript reports whether value is words in letters that aren't Latin, and nothing
+// else. People choose a password so; no program makes a key or a token of them.
+func otherScript(value string) bool {
+	return strings.IndexFunc(value, func(r rune) bool { return unicode.Is(unicode.Latin, r) || unicode.IsDigit(r) }) < 0 && spokenText(value)
+}
 
 // longerName reports whether value is words, and among them all that key has before its
 // last one, at least two that stand for no secret: ASK_EMBEDDING_CREDENTIAL:

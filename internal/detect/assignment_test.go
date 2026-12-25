@@ -215,3 +215,30 @@ func TestLongerNameIsNoKey(t *testing.T) {
 		t.Errorf("a secret file's name says it: %q", got)
 	}
 }
+
+// What a key is for stands behind its name in a program's comments, and in what a user
+// reads. One such line made the words a known value, and the menu's text in the
+// database's file a marker that was too long for its column.
+func TestWordsInAnotherScriptAreNoKey(t *testing.T) {
+	for _, line := range []string{
+		"        :param signing_key: 签名密钥\n", // insistence/RuoYi-FastAPI, module_identity/service/session_service.py
+		"const text = { apiKey: '缓存列表管理', refreshToken: \"токен обновления\" };\n",
+	} {
+		if got := redactAll(t, ProfileDefault, line)[0]; got != line {
+			t.Errorf("%q became %q", line, got)
+		}
+		e, _ := newEngine(t, Config{Paranoid: true})
+		if got := shownIn(t, e, "a.txt", line); got == line {
+			t.Errorf("paranoid shows %q", line)
+		}
+	}
+	// A password can be such words, and a key has other signs.
+	for _, line := range []string{"password: '缓存列表管理'\n", "db_password = \"гранитный вомбат\"\n", "api_key: '" + testkit.Entropy(20, 85) + "密钥'\n"} {
+		if got := redactAll(t, ProfileDefault, line)[0]; got == line {
+			t.Errorf("%q is shown", line)
+		}
+	}
+	if got := redactEnv(t, "API_KEY=缓存列表管理"); strings.Contains(got, "缓存列表管理") {
+		t.Errorf("shown in a secret file: %q", got)
+	}
+}
