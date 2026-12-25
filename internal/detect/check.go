@@ -55,6 +55,10 @@ func emailOK(text string, s, e int) bool {
 	switch domain {
 	case "example.com", "example.org", "example.net":
 		return false
+	case "openssh.com", "libssh.org":
+		// What SSH calls an algorithm or a message that isn't in its standard:
+		// chacha20-poly1305@openssh.com (RFC 4251, 6).
+		return local != "zlib" && !strings.Contains(local, "-")
 	case "li.org":
 		return local != "ll" // gettext's, in the head of every new translation
 	}

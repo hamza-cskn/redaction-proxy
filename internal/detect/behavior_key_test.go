@@ -390,38 +390,29 @@ func TestBehaviorKeySSH(t *testing.T) {
 			same: true, fp: testkit.FalsePositive},
 		{name: "key type names in prose are kept", text: "Use ssh-ed25519 keys; ssh-rsa and ecdsa-sha2-nistp256 are still accepted.", same: true},
 		{name: "sshd_config algorithm list is kept", text: "HostKeyAlgorithms ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512\n", same: true},
-		// The email rule takes an algorithm name for an address.
 		{name: "sshd_config algorithm names with @openssh.com are kept", text: "PubkeyAcceptedAlgorithms ssh-ed25519,sk-ssh-ed25519@openssh.com\nKexAlgorithms curve25519-sha256@libssh.org\n",
-			same: true, fp: testkit.FalsePositive},
+			same: true},
 		{name: "ssh-keygen command is kept", text: `ssh-keygen -t ed25519 -C "deploy" -f ./id_ed25519 -N ""`, same: true},
 	}
 
-	// Key types: the ones the rule lists, and the ones it doesn't.
-	//
-	// The types named something@openssh.com are caught today, but by
-	// accident and as the wrong type: the email rule takes the type name for
-	// an address (sk-ssh-ed25519-cert-v01 reads as an OpenAI key instead),
-	// and the blob holds the same name in base64, so it goes as a known
-	// value. Wanted is one publickey marker; when the email rule stops
-	// matching algorithm names, these become leaks.
+	// Key types: the ones the rule lists, and the one it doesn't. No other rule
+	// finds a key of a type named something@openssh.com.
 	for _, k := range []struct {
-		typ        string
-		leak, span testkit.Gap
+		typ  string
+		leak testkit.Gap
 	}{
 		{typ: "ssh-dss"}, {typ: "ecdsa-sha2-nistp384"}, {typ: "ecdsa-sha2-nistp521"},
 		{typ: "sk-ssh-ed25519@openssh.com"}, {typ: "sk-ecdsa-sha2-nistp256@openssh.com"},
 		// Certificates and newer types.
-		{typ: "ssh-ed25519-cert-v01@openssh.com", span: testkit.Wrong}, {typ: "ssh-rsa-cert-v01@openssh.com", span: testkit.Wrong},
-		{typ: "ecdsa-sha2-nistp256-cert-v01@openssh.com", span: testkit.Wrong}, {typ: "sk-ssh-ed25519-cert-v01@openssh.com", span: testkit.Wrong},
-		{typ: "ssh-xmss@openssh.com", span: testkit.Wrong},
-		// Not listed in the rule, but its name ends with a listed type
-		// (sk-ecdsa-...@openssh.com): the output is the one wanted marker.
+		{typ: "ssh-ed25519-cert-v01@openssh.com"}, {typ: "ssh-rsa-cert-v01@openssh.com"},
+		{typ: "ecdsa-sha2-nistp256-cert-v01@openssh.com"}, {typ: "sk-ssh-ed25519-cert-v01@openssh.com"},
+		{typ: "ssh-xmss@openssh.com"},
 		{typ: "webauthn-sk-ecdsa-sha2-nistp256@openssh.com"},
 		{typ: "ssh-ed448", leak: testkit.Leak},
 	} {
 		line := other(k.typ)
 		cases = append(cases, certCase{name: "key type " + k.typ, text: line + " host-key\n", secrets: []string{blobOf(line)},
-			want: "[publickey] host-key\n", leak: k.leak, span: k.span})
+			want: "[publickey] host-key\n", leak: k.leak})
 	}
 	certRun(t, cases)
 }

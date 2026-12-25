@@ -201,7 +201,7 @@ func builtinRules() []rule {
 		// Private keys, public keys and certificates in their armor are found by
 		// keyBlocks (keys.go), URL passwords by urlPasswords (url.go).
 		{name: "ssh-public-key", typ: marker.PublicKey, prio: 95, keywords: []string{"ssh-", "ecdsa-"},
-			re: re(`\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) AAAA[0-9A-Za-z+/]{20,}={0,3}`)},
+			re: re(`\b(?:webauthn-)?(?:sk-)?(?:ssh-(?:rsa|dss|ed25519|xmss)|ecdsa-sha2-nistp(?:256|384|521))(?:-cert-v0[01])?(?:@openssh\.com)? AAAA[0-9A-Za-z+/]{20,}={0,3}`)},
 
 		// Provider credentials, aligned with the legacy proxy's formats. A
 		// token may follow a separator (MY_npm_...) but not a letter or digit.
