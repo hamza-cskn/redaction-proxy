@@ -177,12 +177,11 @@ type observer struct {
 }
 
 func newObserver(st *store.Store, resp *http.Response, max int64) *observer {
-	ct, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
 	enc := strings.ToLower(resp.Header.Get("Content-Encoding"))
 	if enc == "identity" {
 		enc = ""
 	}
-	return &observer{st: st, sse: strings.EqualFold(strings.TrimSpace(ct), "text/event-stream"), enc: enc,
+	return &observer{st: st, sse: isStream(resp), enc: enc,
 		length: resp.ContentLength, max: max, thinking: map[string]*[2]strings.Builder{}}
 }
 
