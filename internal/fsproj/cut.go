@@ -123,18 +123,15 @@ func (e *entry) holdsHidden(real string) bool {
 // short cut or one that reads as text, only what stands around it says that it
 // is a secret, and the sandbox can write that.
 func (p *Projector) shows(e *entry, proj, real string) bool {
-	var hidden [][2]int
 	cs := e.hidden(proj)
-	if len(cs) > mostCuts {
+	if len(cs) == 0 || len(cs) > mostCuts {
+		return len(cs) > 0
+	}
+	hidden, err := p.cfg.Engine.Hidden(e.real, real, p.profile(e.real), p.shown(e.real))
+	if err != nil {
 		return true
 	}
-	for i, c := range cs {
-		if i == 0 {
-			var err error
-			if hidden, err = p.cfg.Engine.Hidden(e.real, real, p.profile(e.real), p.shown(e.real)); err != nil {
-				return true
-			}
-		}
+	for _, c := range cs {
 		text := e.cuts[c]
 		if strings.Contains(proj, text) {
 			continue // the sandbox has it already: a word, say

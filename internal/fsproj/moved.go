@@ -56,8 +56,7 @@ func (p *Projector) stayHidden(name string, old, m *merged) (bool, error) {
 		if err != nil || len(open) == 0 {
 			return err == nil, err
 		}
-		in := detect.InStrings(m.real) // elsewhere in a JSON document nothing hides it
-		can := slices.DeleteFunc(slices.Clone(open), func(v value) bool { return !in(v.s, v.e) })
+		can := m.inStrings(open)
 		if placed, err := p.place(name, m, can, told); err != nil {
 			return false, err
 		} else if placed || p.widen(name, can, told) {
@@ -91,9 +90,20 @@ func (p *Projector) placeNew(name string, old, m *merged, told map[string]bool) 
 	if err != nil || len(open) == 0 {
 		return err
 	}
-	in := detect.InStrings(m.real)
-	_, err = p.place(name, m, slices.DeleteFunc(open, func(v value) bool { return !in(v.s, v.e) }), told)
+	_, err = p.place(name, m, m.inStrings(open), told)
 	return err
+}
+
+// inStrings returns those of vals that can be hidden where they stand in m: elsewhere in
+// a JSON document than in its strings nothing hides one.
+func (m *merged) inStrings(vals []value) (out []value) {
+	in := detect.InStrings(m.real)
+	for _, v := range vals {
+		if in(v.s, v.e) {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // newly returns the values of m that would show in the file name if the store
@@ -428,51 +438,65 @@ func (p *Projector) nextHidden(name string, m *merged, ref string) ([][2]int, fu
 // names of the code's, which git shows in any case (detect's Redact), what is
 // too short to be matched, and what the sandbox reads elsewhere (readInClear).
 func (p *Projector) inClearAlone(name string, old, m *merged) ([]value, error) {
-	profile, mark := p.nextProfile(name), "+"
-	if profile == detect.ProfileSecretHeavy {
-		mark = "" // as gitexec reads the lines of a secret file
-	}
 	read := map[string][][2]int{} // many lines are the same
-	var err error
-	alone := func(m *merged, of func(v value) bool) (out []value) {
+	open := func(m *merged, of func(v value) bool) (out []value, err error) {
 		from, to := 0, 0
 		var hidden [][2]int
 		for _, v := range m.vals {
-			if err != nil || !of(v) {
+			if !of(v) {
 				continue
 			}
 			if v.s >= to {
 				from, to = m.lineAt(v.s)
 				line, ok := m.real[from:to], false
 				if hidden, ok = read[line]; !ok {
-					hidden, err = p.cfg.Engine.HiddenInOutput(mark+line, profile)
-					at, e := p.byPlace(p.shown(name), line, true)
-					for _, h := range at {
-						hidden = append(hidden, [2]int{h[0] + len(mark), h[1] + len(mark)})
+					if hidden, err = p.hiddenAlone(name, line); err != nil {
+						return nil, err
 					}
-					err = cmp.Or(err, e)
-					hidden = inOrder(hidden)
 					read[line] = hidden
 				}
 			}
-			if !hides(hidden, v.s-from+len(mark), v.e-from+len(mark)) {
+			if !hides(hidden, v.s-from, v.e-from) {
 				out = append(out, v)
 			}
 		}
-		return out
+		return out, nil
 	}
-	open := alone(m, func(v value) bool {
+	now, err := open(m, func(v value) bool {
 		ent, ok := p.cfg.Store.InScope(v.id)
 		return v.as != "" && ok && !ent.Name && !detect.Anywhere(ent) && !detect.TooShort(ent.Value) && !p.readInClear(ent)
 	})
-	ids, was := map[string]bool{}, map[string]bool{}
-	for _, v := range open {
+	if err != nil {
+		return nil, err
+	}
+	ids, before := map[string]bool{}, map[string]bool{}
+	for _, v := range now {
 		ids[v.id] = true
 	}
-	for _, v := range alone(old, func(v value) bool { return ids[v.id] }) {
-		was[v.id] = true
+	was, err := open(old, func(v value) bool { return ids[v.id] })
+	for _, v := range was {
+		before[v.id] = true
 	}
-	return slices.DeleteFunc(open, func(v value) bool { return was[v.id] }), err
+	return slices.DeleteFunc(now, func(v value) bool { return before[v.id] }), err
+}
+
+// hiddenAlone returns the parts of line that are hidden when git prints it alone, as a
+// line of the file name.
+func (p *Projector) hiddenAlone(name, line string) ([][2]int, error) {
+	profile, mark := p.nextProfile(name), "+"
+	if profile == detect.ProfileSecretHeavy {
+		mark = "" // as gitexec reads the lines of a secret file
+	}
+	hidden, err := p.cfg.Engine.HiddenInOutput(mark+line, profile)
+	if err != nil {
+		return nil, err
+	}
+	for i := range hidden {
+		hidden[i][0] -= len(mark)
+		hidden[i][1] -= len(mark)
+	}
+	at, err := p.byPlace(p.shown(name), line, true)
+	return inOrder(append(hidden, at...)), err
 }
 
 // inOrder returns the parts of a text as hides wants them.
