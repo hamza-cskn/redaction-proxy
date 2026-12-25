@@ -43,23 +43,25 @@ func PortSigns(text string) []string {
 	return out
 }
 
+// ConnString is what says of a password that it stands in a connection string between
+// semicolons. Redis' clients read none: a project that has Redis too means the other one.
+const ConnString = ";"
+
 // LocalPorts tells which port of the user's computer a text means by each password in it. It
 // reads the text once, and only for a password that is for that computer.
 func LocalPorts(text string) func(port, by string) string {
 	named := sync.OnceValue(func() []string { return slices.Compact(slices.Sorted(slices.Values(Ports(text)))) })
-	only := sync.OnceValue(func() (kind database.Kind) {
+	kinds := sync.OnceValue(func() (kinds []database.Kind) {
 		for _, s := range kindRE.FindAllString(text, -1) {
-			if k := kindOf(s); kind != "" && k != kind {
-				return ""
-			} else {
-				kind = k
+			if k := kindOf(s); !slices.Contains(kinds, k) {
+				kinds = append(kinds, k)
 			}
 		}
-		return kind
+		return kinds
 	})
 	// port is the one that the text gives, and by the names that say which database it is.
 	// Without a port it is that one's usual port, or if by says none, the one of the only
-	// database that the text names. "" if it can't be told.
+	// database that the text names and the password can be for. "" if it can't be told.
 	return func(port, by string) string {
 		if port != "" {
 			n, err := strconv.ParseUint(port, 10, 16)
@@ -70,10 +72,14 @@ func LocalPorts(text string) func(port, by string) string {
 		}
 		kind := kindOf(by)
 		if kind == "" {
-			kind = only()
-		}
-		if kind == "" {
-			return ""
+			may := kinds()
+			if by == ConnString {
+				may = slices.DeleteFunc(slices.Clone(may), func(k database.Kind) bool { return k == database.Redis })
+			}
+			if len(may) != 1 {
+				return ""
+			}
+			kind = may[0]
 		}
 		return strconv.Itoa(int(kind.Port()))
 	}

@@ -116,7 +116,7 @@ func inferBindings(real, text string) []binding {
 	low := strings.ToLower(text)
 	if strings.Contains(low, "password=") || strings.Contains(low, "pwd=") {
 		for _, b := range connBindings(text) {
-			add(b, b.port, "")
+			add(b, b.port, detect.ConnString)
 		}
 	}
 	if strings.Contains(low, "pass") || strings.Contains(low, "pwd") {
