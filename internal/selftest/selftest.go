@@ -1,9 +1,8 @@
 // Package selftest checks from inside the agent container that the sandbox
-// can't get around the proxy: every
-// name resolves to a synthetic address, DNS servers, IP literals, UDP and
-// IPv6 out on the internet are unreachable, Docker's own resolver knows no
-// name out there, Anthropic is reachable only through the LLM endpoint, and a canary goes through that endpoint. It also
-// reports which tools trust the proxy CA. Each isolation check is shown to
+// can't get around the proxy: every name resolves to a synthetic address, DNS
+// servers, IP literals, UDP and IPv6 out on the internet are unreachable,
+// Docker's own resolver knows no name out there, Anthropic is reachable only
+// through the LLM endpoint. It also reports which tools trust the proxy CA. Each isolation check is shown to
 // notice its own way out by the tests, which run it in a leaky sandbox.
 package selftest
 

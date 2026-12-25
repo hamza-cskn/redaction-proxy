@@ -34,11 +34,12 @@ const pkcs8Label = "PRIVATE" + " KEY"
 
 // Data returns text, a projected workspace file, with a stand-in in place
 // of the marker of each certificate and key the proxy can parse, placed
-// where Apply places one; one that is PEM on one line anywhere but in JSON. A value the credential files already have a
-// stand-in for takes that one. Values with the same public key get the
-// same stand-in key, whichever file each is in, and a public key gets the
-// public half of it: what the sandbox signs with the one it checks with the
-// other. Of several keys with one public key written the same way (PEM, or
+// where Apply places one; one that is PEM on one line anywhere but in JSON.
+//
+// A value the credential files already have a stand-in for takes that one.
+// Values with the same public key get the same stand-in key, whichever file each
+// is in, and a public key gets the public half of it: what the sandbox signs
+// with the one it checks with the other. Of several keys with one public key written the same way (PEM, or
 // base64 of it), the first gets it and the others keep their markers, so
 // that a stand-in means one value. A stand-in that came to be a value itself
 // stays as it is.

@@ -36,6 +36,7 @@ type Standins struct {
 // markers of each client certificate and its key, and the pairs it placed.
 // The key of a certificate may be in another file (Peers); either gets its
 // half.
+//
 // A value kept as base64 (a kubeconfig's *-data field) takes the stand-in
 // in base64, a token that fits wherever the marker stood. A PEM value
 // takes a multi-line block, so only where the file stays valid: escaped in

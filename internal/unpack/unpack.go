@@ -1,8 +1,7 @@
 // Package unpack decodes the untrusted containers the gateway must look
 // inside — git packs, gzip streams, zip archives — optionally in a separate
-// process. The child holds no keys and runs under
-// resource limits; it only turns bytes into decompressed content, and the
-// proxy does the scanning.
+// process. The child holds no keys and runs under resource limits; it only turns
+// bytes into decompressed content, and the proxy does the scanning.
 package unpack
 
 import (

@@ -77,8 +77,8 @@ func (s *Server) agentConfig(ctx context.Context, repo string) (why, remotes str
 
 // agentWrites reports whether path is, or would be, a file the agent can
 // write: in the workspace and not in its .git, nor in the .git of the
-// repository at repo. Directories are compared
-// as files, not by name: a name can differ in case or go through a link.
+// repository at repo. Directories are compared as files, not by name: a name
+// can differ in case or go through a link.
 func (s *Server) agentWrites(path, repo string) bool {
 	root, err := os.Stat(s.cfg.WorkTree)
 	if err != nil {

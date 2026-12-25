@@ -1,9 +1,9 @@
-// Package sinkhole is the agent container's DNS server.
-// Every A query is answered with a synthetic address from 198.18.0.0/16 (the
-// other half of the range is for the stand-ins of addresses), every AAAA query
-// with an empty answer. No query is ever forwarded, so DNS can't carry data out of the sandbox. The gateway maps a
-// connection to a synthetic address back to the name the agent asked for,
-// checks the allowlist and resolves the real address itself.
+// Package sinkhole is the agent container's DNS server. Every A query is
+// answered with a synthetic address from 198.18.0.0/16 (the other half of the
+// range is for the stand-ins of addresses), every AAAA query with an empty
+// answer. No query is ever forwarded, so DNS can't carry data out of the
+// sandbox. The gateway maps a connection to a synthetic address back to the name
+// the agent asked for, checks the allowlist and resolves the real address itself.
 package sinkhole
 
 import (

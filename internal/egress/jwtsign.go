@@ -30,8 +30,8 @@ import (
 // signing: the launcher binds the key of a service account's file the user
 // mounted to the host the file names (SigningKey). Toward any other host,
 // and for any other key (a key file of its own, a workspace file's), the
-// user is asked. The header and
-// the claims go as the sandbox wrote them, but for the markers in them.
+// user is asked. The header and the claims go as the sandbox wrote them, but
+// for the markers in them.
 
 // assertionFields are the form fields that carry an assertion (RFC 7521).
 var assertionFields = map[string]bool{"assertion": true, "client_assertion": true}

@@ -1,8 +1,7 @@
-// Package scrub is the pre-session scrub: before a
-// session starts, secret files in the workspace, the container's
-// environment and mounted credential files are scanned; their secrets go to
-// the store, and the sandbox gets copies holding markers. Nothing is changed
-// in place: the copies go into an overlay.
+// Package scrub is the pre-session scrub: before a session starts, secret files
+// in the workspace, the container's environment and mounted credential files are
+// scanned; their secrets go to the store, and the sandbox gets copies holding
+// markers. Nothing is changed in place: the copies go into an overlay.
 package scrub
 
 import (

@@ -1,7 +1,6 @@
-// Package sshagent is the ssh-agent socket: the proxy
-// holds the SSH keys, and the sandbox can list them and have data signed but
-// can't read, add, remove or lock them. The protocol comes from
-// golang.org/x/crypto/ssh/agent.
+// Package sshagent is the ssh-agent socket: the proxy holds the SSH keys, and the
+// sandbox can list them and have data signed but can't read, add, remove or lock
+// them. The protocol comes from golang.org/x/crypto/ssh/agent.
 package sshagent
 
 import (

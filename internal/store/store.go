@@ -1,5 +1,5 @@
-// Package store is the persistent marker store: the
-// marker↔value mapping, encrypted on disk with AES-256-GCM.
+// Package store is the persistent marker store: the marker↔value mapping,
+// encrypted on disk with AES-256-GCM.
 package store
 
 import (
@@ -428,9 +428,9 @@ const KeyRule = "store-key"
 // positive) and keeps it from being registered again. Its markers no longer
 // resolve: what holds them shows them as they are. So do the pieces of it that
 // were found in other text: another value that has one too finds it again. The same
-// password as a URL has it is none either (ReadAs). A
-// vendor's key is not exempted, nor the store's own; what the user declared
-// isn't either, which the console sees to (it knows the declared file).
+// password as a URL has it is none either (ReadAs). A vendor's key is not
+// exempted, nor the store's own; what the user declared isn't either, which the
+// console sees to (it knows the declared file).
 func (s *Store) Exempt(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
