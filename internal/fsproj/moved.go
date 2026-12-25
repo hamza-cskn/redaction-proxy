@@ -221,28 +221,26 @@ func (p *Projector) tellMoved(name string, ent store.Entry, detail string) {
 // what is that already, or more, wherever its bytes are. It reports whether
 // that changes anything. told has the ones the user was told of.
 func (p *Projector) widen(name string, vals []value, told map[string]bool) bool {
-	wider := map[string]bool{}
+	wider, done := false, map[string]bool{}
 	for _, v := range vals {
 		ent, ok := p.cfg.Store.InScope(v.id)
-		if _, done := wider[v.id]; done || !ok || detect.TooShort(ent.Value) {
+		if done[v.id] || !ok || detect.TooShort(ent.Value) {
 			continue
 		}
+		done[v.id] = true
 		how := store.AsWord
 		if ent.Everywhere == store.AsWord || detect.Anywhere(ent) {
 			how = store.AsBytes
 		}
-		wider[v.id] = p.cfg.Store.MatchEverywhere(v.id, how)
-		if wider[v.id] && !told[v.id] {
+		if !p.cfg.Store.MatchEverywhere(v.id, how) {
+			continue
+		}
+		if wider = true; !told[v.id] {
 			told[v.id] = true
 			p.tellMoved(name, ent, "the value is hidden everywhere from now on, until you say it is no secret")
 		}
 	}
-	for _, w := range wider {
-		if w {
-			return true
-		}
-	}
-	return false
+	return wider
 }
 
 // settle has the next projection of the file name hide and show the moved
@@ -655,7 +653,8 @@ func (p *Projector) arrived(real string, info fileInfo, moved map[int64]map[stri
 		return nil // gone meanwhile
 	}
 	if same := moved[fi.Size()]; same != nil {
-		for _, e := range same[string(mustRead(p.real, real))] {
+		b, _ := p.real.ReadFile(real)
+		for _, e := range same[string(b)] {
 			if err := p.keepHidden(real, e); err != nil {
 				return err
 			}

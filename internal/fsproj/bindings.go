@@ -342,7 +342,7 @@ var kubeTopRE = regexp.MustCompile(`^[A-Za-z]`)
 func kubeItems(text, key string) []string {
 	var items []*strings.Builder
 	in, indent := false, -1
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if kubeTopRE.MatchString(line) {
 			in = strings.HasPrefix(line, key+":")
 			continue

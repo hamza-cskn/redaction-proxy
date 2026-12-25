@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"slices"
 	"syscall"
 )
 
@@ -73,8 +74,13 @@ func (p *Projector) makeWay(dir string) error {
 		dirs = append(dirs, f)
 		return err
 	})
-	for i := len(dirs) - 1; i >= 0 && err == nil; i-- {
-		err = p.real.Remove(dirs[i])
+	if err != nil {
+		return err
 	}
-	return err
+	for _, d := range slices.Backward(dirs) {
+		if err := p.real.Remove(d); err != nil {
+			return err
+		}
+	}
+	return nil
 }

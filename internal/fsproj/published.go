@@ -26,7 +26,7 @@ var wrapperList string
 
 var wrappers = sync.OnceValue(func() map[string]bool {
 	known := map[string]bool{}
-	for _, l := range strings.Split(strings.TrimSpace(wrapperList), "\n") {
+	for l := range strings.SplitSeq(strings.TrimSpace(wrapperList), "\n") {
 		if h, _, _ := strings.Cut(l, " "); h != "#" {
 			known[h] = true
 		}

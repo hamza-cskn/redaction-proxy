@@ -3,7 +3,6 @@ package fsproj
 import (
 	"context"
 	"io/fs"
-	"path"
 	"slices"
 	"strings"
 )
@@ -17,12 +16,7 @@ import (
 func (p *Projector) CleanOwn(ctx context.Context, paths []string, dirs, dry bool) (removed []string, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	own := map[string]bool{} // folders with something in them that stays in the sandbox
-	for f := range p.local {
-		for d := path.Dir(f); d != "." && !own[d]; d = path.Dir(d) {
-			own[d] = true
-		}
-	}
+	own := dirsOf(p.local) // folders with something in them that stays in the sandbox
 	ignored := func(f, end string) (bool, error) {
 		real, ok := p.realName(f)
 		if !ok {

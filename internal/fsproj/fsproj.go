@@ -452,7 +452,7 @@ func (p *Projector) listed(ctx context.Context) (map[string]fileInfo, error) {
 			return nil, err
 		}
 		var fs []string
-		for _, f := range strings.Split(string(out), "\x00") {
+		for f := range strings.SplitSeq(string(out), "\x00") {
 			if f != "" && !hasGitDir(dir+f) {
 				fs = append(fs, dir+f)
 			}
@@ -1214,9 +1214,7 @@ func (p *Projector) writeBack(e *entry, p1 []byte, pfi fs.FileInfo) error {
 	if _, ok := m.enc.bytes(m.real); !ok {
 		return p.conflict(e, p1, "a value has a letter that the file's new encoding doesn't have: the sandbox's version is in the state directory")
 	}
-	for l, ids := range written {
-		e.written[l] = ids
-	}
+	maps.Copy(e.written, written)
 	mode := hostMode(pfi.Mode().Perm(), e.mode)
 	if whole || m.real != string(e.r0) || mode != e.mode {
 		if newer, err := p.newer(e); newer || err != nil {
@@ -1910,16 +1908,4 @@ func (p *Projector) notice(kind, real string, set ...func(*alarm.Event)) {
 	p.raise(e)
 }
 
-func mustRead(r *os.Root, f string) []byte {
-	b, _ := r.ReadFile(f)
-	return b
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	ks := make([]string, 0, len(m))
-	for k := range m {
-		ks = append(ks, k)
-	}
-	slices.Sort(ks)
-	return ks
-}
+func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

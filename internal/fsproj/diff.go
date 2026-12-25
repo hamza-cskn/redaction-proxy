@@ -1,22 +1,13 @@
 package fsproj
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // splitLines splits s into lines that keep their terminators, so joining
 // them gives s back byte for byte.
-func splitLines(s string) []string {
-	var out []string
-	for s != "" {
-		i := strings.IndexByte(s, '\n')
-		if i < 0 {
-			out = append(out, s)
-			break
-		}
-		out = append(out, s[:i+1])
-		s = s[i+1:]
-	}
-	return out
-}
+func splitLines(s string) []string { return slices.Collect(strings.Lines(s)) }
 
 // match reports, for each line of b, the index of the line of a it is kept
 // from, or -1 if b inserted it: the longest common subsequence by Myers'
@@ -42,18 +33,13 @@ func match(a, b []string, maxCost int) []int {
 	if n == 0 || m == 0 {
 		return out
 	}
-	maxD := n + m
-	if maxD > maxCost {
-		maxD = maxCost
-	}
+	maxD := min(n+m, maxCost)
 	off := maxD + 1
 	v := make([]int, 2*maxD+3)
 	var trace [][]int
 	found := -1
 	for d := 0; d <= maxD && found < 0; d++ {
-		snap := make([]int, len(v))
-		copy(snap, v)
-		trace = append(trace, snap)
+		trace = append(trace, slices.Clone(v))
 		for k := -d; k <= d; k += 2 {
 			var x int
 			if k == -d || (k != d && v[off+k-1] < v[off+k+1]) {
