@@ -323,11 +323,11 @@ func (p *Projector) projectAll(set map[string]fileInfo) error {
 }
 
 // learnNames tells the store which of the values that only a guess found the
-// code has as names: time.Local, named in a comment, or String? from a line
-// of documentation. And which of the others are a word that it has as one: a
-// password sunshine, and a variable of that name. Such a value is hidden where it was found, and the code
-// stays code. It is done before the sandbox starts: afterwards the sandbox
-// could put a password into the code, by its marker, and read it there.
+// code has as names, time.Local in a comment, and which of the others are a word
+// that it has as one: a password sunshine, and a variable of that name. Such a
+// value is hidden where it was found, and the code stays code. It is done before
+// the sandbox starts: afterwards the sandbox could put a password into the code,
+// by its marker, and read it there.
 func (p *Projector) learnNames() {
 	names, words, files := p.names, map[string]bool{}, sortedKeys(p.byReal)
 	p.names = nil
@@ -339,30 +339,33 @@ func (p *Projector) learnNames() {
 			}
 		}
 	}
-	left := map[string]bool{}
-	for _, id := range append(p.cfg.Store.Names(names, store.Origin{Source: store.SourceFile, Rule: "name"}), p.cfg.Store.Words(sortedKeys(words))...) {
-		left[id] = true
-	}
+	left := setOf(append(p.cfg.Store.Names(names, store.Origin{Source: store.SourceFile, Rule: "name"}), p.cfg.Store.Words(sortedKeys(words))...))
 	for i, f := range files {
 		p.step("checking %s again", i, len(files))
-		e := p.byReal[f]
-		for id := range e.holders {
-			if left[id] {
-				p.rescrub(e)
-				break
-			}
-		}
-		// Its name, too: what the code imports is called so.
-		named := slices.ContainsFunc(standin.FindAll(p.cfg.Store, e.proj), func(m marker.Match) bool { return left[m.ID] })
-		if was, ne := e.proj, p.byReal[f]; named && ne != nil && ne.proj == was {
-			if err := alone(func() error { return p.reproject(ne) }); err != nil {
-				p.hide(ne, err)
-			} else if ne = p.byReal[f]; ne == nil || ne.proj != was {
-				p.unproject(was)
-			}
-		}
+		p.showNames(p.byReal[f], left)
 	}
 	p.step("checking %s again", len(files), len(files))
+}
+
+// showNames projects e again if it has a marker of ids, values that are shown now, in it
+// or in its name: what the code imports is called so.
+func (p *Projector) showNames(e *entry, ids map[string]bool) {
+	for id := range e.holders {
+		if ids[id] {
+			p.rescrub(e)
+			break
+		}
+	}
+	named := slices.ContainsFunc(standin.FindAll(p.cfg.Store, e.proj), func(m marker.Match) bool { return ids[m.ID] })
+	ne := p.byReal[e.real]
+	if !named || ne == nil || ne.proj != e.proj {
+		return
+	}
+	if err := alone(func() error { return p.reproject(ne) }); err != nil {
+		p.hide(ne, err)
+	} else if ne = p.byReal[e.real]; ne == nil || ne.proj != e.proj {
+		p.unproject(e.proj)
+	}
 }
 
 // Run syncs until ctx is done: on every change inotify reports, shortly
