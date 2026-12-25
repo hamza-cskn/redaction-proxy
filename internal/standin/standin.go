@@ -329,6 +329,16 @@ func laravelKey(st *store.Store, id, value string) (string, bool) {
 	return "", false
 }
 
+// Blank returns s with NUL bytes in place of each marker and stand-in, for a
+// search for values in clear.
+func Blank(st *store.Store, s string) string {
+	b := []byte(s)
+	for _, m := range FindAll(st, s) {
+		clear(b[m.Start:m.End])
+	}
+	return string(b)
+}
+
 // Markers rewrites every stand-in in s as the marker it is a spelling of.
 func Markers(st *store.Store, s string) string {
 	var b strings.Builder

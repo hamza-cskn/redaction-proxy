@@ -164,13 +164,7 @@ func (t *Translator) resolveAfter(before, s string) string {
 // Clear alarms the values the dictionary knows that stand in clear in s,
 // a string from the sandbox: a guess, alarmed on whatever path it came.
 func (t *Translator) Clear(s string) {
-	masked := []byte(s)
-	for _, m := range standin.FindAll(t.cfg.Store, s) {
-		for i := m.Start; i < m.End; i++ {
-			masked[i] = 0
-		}
-	}
-	for _, h := range t.cfg.Engine.SentHits(string(masked)) {
+	for _, h := range t.cfg.Engine.SentHits(standin.Blank(t.cfg.Store, s)) {
 		t.InClear(h.ID, string(h.Type))
 	}
 }

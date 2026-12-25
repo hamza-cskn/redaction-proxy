@@ -267,13 +267,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	find := func(s string) []marker.Match { return standin.FindAll(st, s) }
 	// A dictionary value in clear in a name the sandbox looks up or dials.
 	known := func(s string) (string, string, bool) {
-		b := []byte(s)
-		for _, m := range find(s) {
-			for i := m.Start; i < m.End; i++ {
-				b[i] = 0
-			}
-		}
-		if hits := eng.SentHits(string(b)); len(hits) > 0 {
+		if hits := eng.SentHits(standin.Blank(st, s)); len(hits) > 0 {
 			return hits[0].ID, string(hits[0].Type), true
 		}
 		return "", "", false
