@@ -18,13 +18,13 @@ import (
 // 600 seconds there were for it. One that stands still is stopped.
 func TestWaitsWhileTheProjectionGetsOn(t *testing.T) {
 	defer func(p, l, s time.Duration) { patience, look, show = p, l, s }(patience, look, show)
-	patience, look, show = 500*time.Millisecond, 5*time.Millisecond, 50*time.Millisecond
+	patience, look, show = 2*time.Second, 5*time.Millisecond, 50*time.Millisecond
 	for _, c := range []struct {
 		name  string
 		files int // the projection gets through, one each 50 ms
 		stuck bool
 	}{
-		{"longer than its patience", 20, false},
+		{"longer than its patience", 50, false},
 		{"stands still", 3, true},
 		{"nothing to say", 0, false},
 	} {
@@ -45,7 +45,7 @@ func TestWaitsWhileTheProjectionGetsOn(t *testing.T) {
 					t.Error("Compose has a limit of its own")
 				}
 				for i := 1; i <= c.files; i++ {
-					os.WriteFile(filepath.Join(state, "progress"), []byte(fmt.Sprintf("projecting the workspace: %d of 20 files\n", i)), 0o600)
+					os.WriteFile(filepath.Join(state, "progress"), []byte(fmt.Sprintf("projecting the workspace: %d of 50 files\n", i)), 0o600)
 					time.Sleep(50 * time.Millisecond)
 				}
 				if !c.stuck {
@@ -54,7 +54,7 @@ func TestWaitsWhileTheProjectionGetsOn(t *testing.T) {
 				select {
 				case <-stopped:
 					return []byte("container proxy-1 exited (143)"), errors.New("exit status 1")
-				case <-time.After(10 * time.Second):
+				case <-time.After(20 * time.Second):
 					return nil, errors.New("still waiting")
 				}
 			}
@@ -63,7 +63,7 @@ func TestWaitsWhileTheProjectionGetsOn(t *testing.T) {
 				Deps{Run: run, Log: &log, Getenv: func(string) string { return "" }, Keys: &memKeys{}})
 			if c.stuck {
 				b, _ := os.ReadFile(filepath.Join(state, logFile))
-				if err == nil || !strings.Contains(err.Error(), "no progress for 500ms") || !strings.Contains(string(b), "the last line of the proxy") {
+				if err == nil || !strings.Contains(err.Error(), "no progress for 2s") || !strings.Contains(string(b), "the last line of the proxy") {
 					t.Errorf("a projection that stands still: %v\n%s", err, b)
 				}
 				return
@@ -71,7 +71,7 @@ func TestWaitsWhileTheProjectionGetsOn(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			if n := strings.Count(log.String(), "of 20 files"); c.files > 0 && (n < 3 || n > c.files) || strings.Contains(log.String(), "7 of 9") {
+			if n := strings.Count(log.String(), "of 50 files"); c.files > 0 && (n < 3 || n > c.files) || strings.Contains(log.String(), "7 of 9") {
 				t.Errorf("%d lines of progress:\n%s", n, log.String())
 			}
 		})

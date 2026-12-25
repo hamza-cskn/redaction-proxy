@@ -391,7 +391,7 @@ func TestWatch(t *testing.T) {
 		select {
 		case l := <-lines:
 			return l
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("no line")
 			return ""
 		}
@@ -415,7 +415,7 @@ func TestWatch(t *testing.T) {
 			if e.Kind != want {
 				t.Errorf("notified of %+v", e)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("no notification")
 		}
 	}

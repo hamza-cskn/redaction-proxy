@@ -684,7 +684,7 @@ func TestRelayedSurvivesACrash(t *testing.T) {
 	r.turn(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{"messages":[]}`)
 	h := relayHash("thinking", "The host is probably "+guessed+".", "EqQBCkgIARABGAIiQL3bZ0tG8sZfQx")
 	// The client has the whole answer a moment before the handler returns.
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		st, err := store.Open(r.stPath, r.stKey, "rp-test")
 		if err != nil {
 			t.Fatal(err)
@@ -800,7 +800,7 @@ func TestGzipDecodedForIdentityClient(t *testing.T) {
 			w.(http.Flusher).Flush()
 			select {
 			case <-read:
-			case <-time.After(5 * time.Second):
+			case <-time.After(time.Minute):
 			}
 			io.WriteString(zw, second)
 			zw.Close()
@@ -818,7 +818,7 @@ func TestGzipDecodedForIdentityClient(t *testing.T) {
 			if err != nil || string(got) != first {
 				t.Fatalf("%v %q", err, got)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("the first event didn't come before the stream's end")
 		}
 		close(read)

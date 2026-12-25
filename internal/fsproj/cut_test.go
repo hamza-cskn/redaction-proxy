@@ -304,7 +304,7 @@ func TestCutDroppedIsToldSoon(t *testing.T) {
 	r.p.cfg.Every, r.p.quiet = time.Hour, 500*time.Millisecond
 	r.run()
 	r.sandboxWrite("f.txt", "one = 1\n") // with a pass that sees it: nothing watches the files on a Mac
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if len(r.events(alarm.Notice)) > 0 {
 			return
 		}

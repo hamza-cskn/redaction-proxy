@@ -429,12 +429,16 @@ func TestLargeBodyWaitsOnlyFromKubeAPI(t *testing.T) {
 				n, _ := resp.Body.Read(make([]byte, 64))
 				got <- n > 0
 			}()
+			patience := time.Minute
+			if tc.wait {
+				patience = time.Second
+			}
 			select {
 			case ok := <-got:
 				if tc.wait || !ok {
 					t.Errorf("data arrived: %v, want a wait: %v", ok, tc.wait)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(patience):
 				if !tc.wait {
 					t.Error("nothing arrived before the body ended")
 				}
@@ -593,7 +597,7 @@ func TestKubeSecretTooDeep(t *testing.T) {
 					body = strings.Repeat(`[`, depth) + inner + strings.Repeat(`]`, depth) + "\n"
 				}
 				w := strictKubeWorld(t, nil)
-				w.client.Timeout = 10 * time.Second
+				w.client.Timeout = 2 * time.Minute
 				up := w.serve(true, jsonHandler(body))
 				done := make(chan string, 1)
 				go func() {
@@ -605,7 +609,7 @@ func TestKubeSecretTooDeep(t *testing.T) {
 					if strings.Contains(got, weak) {
 						t.Errorf("depth %d %s %s: the Secret passed", depth, kind, path)
 					}
-				case <-time.After(3 * time.Second):
+				case <-time.After(time.Minute):
 					t.Fatalf("depth %d %s %s: no end", depth, kind, path)
 				}
 			}

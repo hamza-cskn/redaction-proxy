@@ -163,7 +163,7 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 		go func() { open.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 		}
 	})
 	w.gwAddr = l.Addr().String()

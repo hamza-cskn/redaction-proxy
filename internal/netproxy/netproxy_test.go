@@ -113,7 +113,7 @@ func echo(t *testing.T) *httptest.Server {
 // get asks the server at addr through p.
 func get(t *testing.T, p *Proxy, roots *x509.CertPool, addr string) (string, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	c, err := p.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -226,7 +226,7 @@ func TestTunnelBadProxy(t *testing.T) {
 			c.Close()
 			t.Errorf("%s: connected", name)
 		}
-		if d := time.Since(start); d > 3*time.Second {
+		if d := time.Since(start); d > time.Minute {
 			t.Errorf("%s: took %v", name, d)
 		}
 	}

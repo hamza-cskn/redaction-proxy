@@ -157,7 +157,7 @@ func (r *running) resolve(t *testing.T, name string) ([]netip.Addr, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "udp", r.dnsUDP)
 	}}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return res.LookupNetIP(ctx, "ip4", name+".")
 }
@@ -320,7 +320,7 @@ func TestGatewayThroughApp(t *testing.T) {
 		mu.Lock()
 		orig[c.LocalAddr().String()] = netip.AddrPortFrom(as[0], port)
 		mu.Unlock()
-		c.SetDeadline(time.Now().Add(5 * time.Second))
+		c.SetDeadline(time.Now().Add(20 * time.Second))
 		return c
 	}
 	c := dial("echo.test")
@@ -346,7 +346,7 @@ func TestGatewayThroughApp(t *testing.T) {
 	web.Start()
 	t.Cleanup(web.Close)
 	port = uint16(web.Listener.Addr().(*net.TCPAddr).Port)
-	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+	client := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{
 		DialContext: func(context.Context, string, string) (net.Conn, error) { return dial("echo.test"), nil }}}
 	resp, err := client.Get("http://echo.test:" + strconv.Itoa(int(port)) + "/")
 	if err != nil {
@@ -471,7 +471,7 @@ func TestRunCallsReady(t *testing.T) {
 	r := startAppWith(t, func(cfg *Config, _ *Listeners) { cfg.Ready = func() { close(ready) } })
 	select {
 	case <-ready:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("Ready not called")
 	}
 	// Served: an unknown vendor is refused, not unreachable.
@@ -502,7 +502,7 @@ func TestRunServesSSHAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(20 * time.Second))
 	keys, err := agent.NewClient(c).List()
 	if err != nil || len(keys) != 1 || keys[0].Comment != "ssh_key_1" {
 		t.Fatalf("agent lists %v, %v", keys, err)

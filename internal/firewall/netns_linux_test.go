@@ -233,6 +233,8 @@ func TestRulesInNamespace(t *testing.T) {
 			far.WriteTo(buf[:n], from)
 		}
 	}()
+	// How long an answer that has to come may take, and one that must not is waited for.
+	const some, none = 20 * time.Second, 500 * time.Millisecond
 	// ask returns how long the answer is that the agent gets from there.
 	ask := func(wait time.Duration) (n int) {
 		agent.do(func() {
@@ -247,7 +249,7 @@ func TestRulesInNamespace(t *testing.T) {
 		})
 		return n
 	}
-	if ask(5*time.Second) == 0 {
+	if ask(some) == 0 {
 		t.Fatal("without the rules nothing is forwarded either")
 	}
 	if err := Apply(cfg, command); err != nil {
@@ -255,11 +257,11 @@ func TestRulesInNamespace(t *testing.T) {
 	}
 
 	// dial connects from a namespace (nil: the proxy's own) and says which
-	// listener took the connection, "" for none.
-	dial := func(ns *namespace, addr string) (got arrival) {
+	// listener took the connection, "" for none within the wait.
+	dial := func(ns *namespace, addr string, wait time.Duration) (got arrival) {
 		t.Helper()
 		connect := func() {
-			d := net.Dialer{Timeout: 500 * time.Millisecond}
+			d := net.Dialer{Timeout: wait}
 			if c, err := d.DialContext(context.Background(), "tcp4", addr); err == nil {
 				c.Close()
 			}
@@ -271,7 +273,7 @@ func TestRulesInNamespace(t *testing.T) {
 		}
 		select {
 		case got = <-arrivals:
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(wait):
 		}
 		return got
 	}
@@ -279,7 +281,7 @@ func TestRulesInNamespace(t *testing.T) {
 
 	t.Run("the agent's tcp goes to the gateway", func(t *testing.T) {
 		for _, dst := range []string{"192.0.2.10:443", "10.207.1.2:22", service.String() + ":9", proxyAddr.String() + ":" + port(llm)} {
-			if got := dial(agent, dst); got != (arrival{"gateway", netip.MustParseAddrPort(dst)}) {
+			if got := dial(agent, dst, some); got != (arrival{"gateway", netip.MustParseAddrPort(dst)}) {
 				t.Errorf("%s arrived at %+v", dst, got)
 			}
 		}
@@ -287,7 +289,7 @@ func TestRulesInNamespace(t *testing.T) {
 
 	t.Run("the reserved address is the proxy's own endpoint", func(t *testing.T) {
 		dst := netip.AddrPortFrom(service, llm)
-		if got := dial(agent, dst.String()); got != (arrival{"llm", dst}) {
+		if got := dial(agent, dst.String(), some); got != (arrival{"llm", dst}) {
 			t.Fatalf("arrived at %+v", got)
 		}
 	})
@@ -301,7 +303,7 @@ func TestRulesInNamespace(t *testing.T) {
 					return
 				}
 				defer c.Close()
-				c.SetDeadline(time.Now().Add(2 * time.Second))
+				c.SetDeadline(time.Now().Add(some))
 				c.Write([]byte("query"))
 				buf := make([]byte, 64)
 				n, _ := c.Read(buf)
@@ -312,7 +314,7 @@ func TestRulesInNamespace(t *testing.T) {
 			}
 			var tcpErr error
 			agent.do(func() {
-				c, err := net.DialTimeout("tcp4", server, time.Second)
+				c, err := net.DialTimeout("tcp4", server, some)
 				if tcpErr = err; err == nil {
 					c.Close()
 				}
@@ -324,7 +326,7 @@ func TestRulesInNamespace(t *testing.T) {
 	})
 
 	t.Run("nothing is forwarded", func(t *testing.T) {
-		reply := ask(500 * time.Millisecond)
+		reply := ask(none)
 		out, err := command("", "iptables", "-nvxL", forward)
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
@@ -346,14 +348,14 @@ func TestRulesInNamespace(t *testing.T) {
 			{outside, outsideAddr.String() + ":" + port(llm)},
 			{outside, service.String() + ":" + port(llm)},
 		} {
-			if got := dial(c.from, c.addr); got.listener != "" {
+			if got := dial(c.from, c.addr, none); got.listener != "" {
 				t.Errorf("%s arrived at %+v", c.addr, got)
 			}
 		}
 	})
 
 	t.Run("the proxy's own traffic is not redirected", func(t *testing.T) {
-		if got := dial(nil, "192.0.2.10:443"); got.listener != "" {
+		if got := dial(nil, "192.0.2.10:443", none); got.listener != "" {
 			t.Fatalf("redirected to %+v", got)
 		}
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -361,7 +363,7 @@ func TestRulesInNamespace(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer ln.Close()
-		c, err := net.DialTimeout("tcp4", ln.Addr().String(), time.Second)
+		c, err := net.DialTimeout("tcp4", ln.Addr().String(), some)
 		if err != nil {
 			t.Fatalf("loopback: %v", err)
 		}

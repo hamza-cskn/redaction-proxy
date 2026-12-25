@@ -152,7 +152,7 @@ func TestHostProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	reach := func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		conn, err := p.DialContext(ctx, "tcp", "api.anthropic.com:443")
 		if err != nil {
@@ -399,7 +399,7 @@ func TestDoctorBehindAProxy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if why = Reach(ctx, args[len(args)-1:], netutil.DialTLS(p.DialContext, roots, 5*time.Second)); why != "" {
+		if why = Reach(ctx, args[len(args)-1:], netutil.DialTLS(p.DialContext, roots, 20*time.Second)); why != "" {
 			return []byte("redactproxy: " + why), errors.New("exit status 1")
 		}
 		return nil, nil

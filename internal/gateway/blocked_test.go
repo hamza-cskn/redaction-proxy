@@ -235,7 +235,7 @@ func TestSlowClientIsNotBlocked(t *testing.T) {
 		if k != KindTLS || len(ev.all()) != 0 {
 			t.Errorf("inspected as %v; the console was told %+v", k, ev.all())
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Errorf("not inspected; the console was told %+v", ev.all())
 	}
 

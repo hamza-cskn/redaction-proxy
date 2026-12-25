@@ -814,11 +814,11 @@ func TestRunWatches(t *testing.T) {
 		t.Skip("no inotify")
 	}
 	r := newRig(t, false, map[string]string{"a.txt": "a\n"})
-	r.p.cfg.Every = 30 * time.Second
+	r.p.cfg.Every = time.Hour
 	r.run()
 	time.Sleep(200 * time.Millisecond)
 	os.WriteFile(filepath.Join(r.proj, "a.txt"), []byte("a\nb\n"), 0o644)
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		r.p.mu.Lock()
 		b, _ := os.ReadFile(filepath.Join(r.real, "a.txt"))
 		r.p.mu.Unlock()

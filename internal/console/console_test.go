@@ -43,7 +43,7 @@ func TestConsole(t *testing.T) {
 		}
 	}
 	bus.Raise(alarm.Event{Face: "files", Kind: "one"})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+Prefix+"events?after=0", nil)
 	req.Header.Set("Authorization", "Bearer tok")

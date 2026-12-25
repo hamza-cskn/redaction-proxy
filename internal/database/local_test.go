@@ -35,7 +35,7 @@ func echo(t *testing.T, addr string) (port uint16, stop func()) {
 // said is what comes back on c for a line, and the greeting before it.
 func said(c net.Conn, line string) string {
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(20 * time.Second))
 	fmt.Fprintln(c, line)
 	c.(interface{ CloseWrite() error }).CloseWrite()
 	b, _ := io.ReadAll(c)

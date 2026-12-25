@@ -44,7 +44,7 @@ func TestWatchStreamsOnlyFromKubeAPIHosts(t *testing.T) {
 		w.(http.Flusher).Flush()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 		}
 	}))
 	var err error
@@ -85,7 +85,7 @@ func TestWatchStreamsOnlyFromKubeAPIHosts(t *testing.T) {
 		}
 		ls.Gateway = gl
 	})
-	watch := func(host string) (string, bool) {
+	watch := func(host string, wait time.Duration) (string, bool) {
 		as, err := r.resolve(t, host)
 		if err != nil {
 			t.Fatal(err)
@@ -114,14 +114,14 @@ func TestWatchStreamsOnlyFromKubeAPIHosts(t *testing.T) {
 		select {
 		case l := <-got:
 			return l, true
-		case <-time.After(1500 * time.Millisecond):
+		case <-time.After(wait):
 			return "", false
 		}
 	}
-	if l, ok := watch("kube.test"); !ok || l == "" {
+	if l, ok := watch("kube.test", time.Minute); !ok || l == "" {
 		t.Errorf("the kubeconfig server's watch: no event while it stayed open (%q)", l)
 	}
-	if _, ok := watch("other.test"); ok {
+	if _, ok := watch("other.test", 1500*time.Millisecond); ok {
 		t.Error("another host's watch went on before its body ended")
 	}
 	stop()

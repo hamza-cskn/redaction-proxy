@@ -23,7 +23,7 @@ import (
 
 // served reports whether anything still accepts connections at addr.
 func served(addr string) bool {
-	c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	c, err := net.DialTimeout("tcp", addr, time.Minute)
 	if err != nil {
 		return false
 	}

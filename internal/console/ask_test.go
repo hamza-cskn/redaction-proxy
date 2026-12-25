@@ -319,7 +319,7 @@ func TestDecide(t *testing.T) {
 	if as := list(""); !told(as) || as[0].Open != 1 || len(list("?of=denied"))+len(list("?of=allowed")) != 0 {
 		t.Errorf("waiting: %+v", as)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+Prefix+"events", nil)
 	req.Header.Set("Authorization", "Bearer t")

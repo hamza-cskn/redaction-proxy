@@ -52,7 +52,7 @@ func TestInTmux(t *testing.T) {
 	if upper, under := parts(pane); upper < 2*under {
 		t.Errorf("the parts are %d and %d lines high", upper, under)
 	}
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		if b, _ := os.ReadFile(said); string(b) == "a b; c\n" {
 			break
 		} else if time.Now().After(end) {

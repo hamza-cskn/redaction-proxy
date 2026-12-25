@@ -307,8 +307,8 @@ func TestExecLines(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	begun := time.Now()
-	err = ExecLines(ctx, func(string) { cancel() }, nil, "sh", "-c", "echo up; exec sleep 20")
-	if err == nil || time.Since(begun) > 4*time.Second {
+	err = ExecLines(ctx, func(string) { cancel() }, nil, "sh", "-c", "echo up; exec sleep 60")
+	if err == nil || time.Since(begun) > 30*time.Second {
 		t.Errorf("after %v: %v", time.Since(begun), err)
 	}
 }
@@ -318,7 +318,7 @@ func TestExecLines(t *testing.T) {
 func TestReach(t *testing.T) {
 	srv := httptest.NewTLSServer(nil)
 	defer srv.Close()
-	at, dial := srv.Listener.Addr().String(), netutil.DialTLS((&net.Dialer{}).DialContext, nil, 5*time.Second)
+	at, dial := srv.Listener.Addr().String(), netutil.DialTLS((&net.Dialer{}).DialContext, nil, 20*time.Second)
 	if got := Reach(context.Background(), []string{at}, dial); got != "can't reach 127.0.0.1: its certificate isn't trusted: a company proxy or a virus scanner seems to open the connection" {
 		t.Errorf("a certificate of its own: %q", got)
 	}

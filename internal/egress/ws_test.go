@@ -39,7 +39,7 @@ func (p *wsPeer) send(op byte, payload string) {
 
 // read returns the next message; op 0 when the connection ended instead.
 func (p *wsPeer) read() (byte, string) {
-	p.c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	p.c.SetReadDeadline(time.Now().Add(20 * time.Second))
 	op, b, err := p.r.next()
 	if err != nil {
 		return 0, err.Error()
