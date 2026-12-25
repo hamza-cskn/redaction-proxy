@@ -242,6 +242,55 @@ func TestLongerNameIsNoKey(t *testing.T) {
 	}
 }
 
+// shownInCode tests that names.ts has every line as it is, and that paranoid mode and a file of
+// settings go on hiding the value of each, its last string.
+func shownInCode(t *testing.T, lines []string) {
+	t.Helper()
+	for _, text := range lines {
+		e, _ := newEngine(t, Config{})
+		if got := shownIn(t, e, "names.ts", text); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+		e, _ = newEngine(t, Config{Paranoid: true})
+		if got := shownIn(t, e, "names.ts", text); got == text {
+			t.Errorf("paranoid shows %q", text)
+		}
+		if got := redactAll(t, ProfileDefault, text)[0]; got == text {
+			t.Errorf("shown in settings: %q", text)
+		}
+	}
+}
+
+// hiddenInCode tests that names.ts has none of the lines as it is.
+func hiddenInCode(t *testing.T, lines []string) {
+	t.Helper()
+	for _, text := range lines {
+		e, _ := newEngine(t, Config{})
+		if got := shownIn(t, e, "names.ts", text); got == text {
+			t.Errorf("%q is shown", text)
+		}
+	}
+}
+
+// A value that says "credential" is the code's name for one, as one that says "token" is. As a
+// marker it was no member of its type any more, and the program didn't build.
+func TestCredentialsNameIsNoKey(t *testing.T) {
+	shownInCode(t, []string{
+		"const RESOURCE_TYPES = {\n\tfolders: 'folder',\n\tcredentials: 'credential',\n} as const;\n", // n8n-io/n8n, packages/cli/src/modules/promotions.ee/promotion-preview.ts
+		"\tcredentials: 'credentials_entity',\n",                                                      // packages/@n8n/db, CreateChatHubTables
+		"\tmissing_credential: 'agents.builder.validation.issue.missingCredential' as BaseTextKey,\n", // packages/frontend/editor-ui
+		"export const NO_CREDENTIAL = 'Credential not found';\n",
+	})
+	secret := testkit.Entropy(20, 87)
+	hiddenInCode(t, []string{
+		"const credential = 'credential-" + secret + "';\n", "const credential = 'credential_4817_wombats';\n",
+		"const credential = 'granite-wombats';\n", "const password = 'my-credential-wombats';\n",
+	})
+	if got := redactEnv(t, "SERVICE_CREDENTIAL=wombats-credential"); strings.Contains(got, "wombats") {
+		t.Errorf("shown in a secret file: %q", got)
+	}
+}
+
 // What a key is for stands behind its name in a program's comments, and in what a user
 // reads. One such line made the words a known value, and the menu's text in the
 // database's file a marker that was too long for its column.

@@ -82,7 +82,7 @@ func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type
 	if r.match != nil {
 		s, e, t, ok = r.match(text, m)
 		if ok && src != nil && r.name == "assignment" && t != marker.Password {
-			if key, v := text[m[2]:m[3]], text[s:e]; longerName(key, v) || loginKind(key, v) {
+			if key, v := text[m[2]:m[3]], text[s:e]; longerName(key, v) || loginKind(key, v) || saysCredential(v) {
 				return 0, 0, "", false // what the code calls it, with more words: mcpApiKey: 'mcp-server-api'
 			}
 		}
@@ -759,6 +759,13 @@ func longerName(key, value string) bool {
 		}
 	}
 	return shared > 1
+}
+
+// saysCredential reports whether value is words and one of them is "credential": credentials:
+// 'credential', 'credentials_entity', 'agents.issue.missingCredential'. That a value says
+// password, token or secret makes it none anywhere (plausibleValue); this word does in code only.
+func saysCredential(value string) bool {
+	return strings.Contains(strings.ToLower(value), "credential") && plainWords(value, "_-.:, ", 0, 0)
 }
 
 // noPassword is what stands in code where there is no "password" or no "pass": the
