@@ -59,6 +59,13 @@ func TestParanoidLeavesPlainSettings(t *testing.T) {
 	}
 }
 
+// What a name is called with is no value of it, and the function's name is none.
+func TestParanoidLeavesCalls(t *testing.T) {
+	checkBesides(t, []besides{
+		{"Users.sq", "UPDATE users SET\n    email = COALESCE(:email, email),\n    hashed_password = COALESCE(:hashed_password, hashed_password),\n    password = %s(1),\n    old_password = %s (old_password)\n", []string{"Sommer", "Tiger"}},
+	})
+}
+
 // A label's value is the one of its own element, not the next one that has no blank in it.
 func TestParanoidLeavesTheNextLabel(t *testing.T) {
 	checkBesides(t, []besides{

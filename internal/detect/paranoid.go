@@ -385,8 +385,8 @@ func waryValues(text string) (out []Finding) {
 			}
 			s, e, quoted := at+m[g], at+m[g+1], g < 8
 			if v := unmasked(text[s:e]); m[2] == 0 || at+m[2] < 3 || text[at+m[2]-3:at+m[2]] != "://" {
-				if r == waryLabelRE && strings.Contains(text[at+m[3]:s], "</value>") {
-					// another one's value
+				if r == waryLabelRE && strings.Contains(text[at+m[3]:s], "</value>") || !quoted && calledWith(text[e:], key) {
+					// another one's value, a function's name
 				} else if t, ok := waryType(EnglishName(key), v); ok && waryValue(key, v, quoted, t) && !(t == marker.Password && userNamed(text, at+m[2], at+m[3], v)) &&
 					!((r == waryArgRE || r == waryListRE) && t != marker.Password && migration(v)) && !(r == waryListRE && !shaped(v, true) && !(Random(v) && !inWords(v))) {
 					out = append(out, Finding{Start: s, End: e, Type: t, Rule: "wary-assignment", prio: 30, Guess: true})
@@ -396,6 +396,14 @@ func waryValues(text string) (out []Finding) {
 		}
 	}
 	return out
+}
+
+// calledWith reports whether rest, behind a word that stands without quotes, calls it with
+// what key names: hashed_password = COALESCE(:hashed_password, hashed_password).
+func calledWith(rest, key string) bool {
+	args, _, ok := strings.Cut(rest, ")")
+	i := strings.Index(args, key)
+	return ok && strings.HasPrefix(rest, "(") && i > 0 && whole(args, i, i+len(key))
 }
 
 var migrationRE = re(`^[0-9]{4}(?:_+[a-z0-9]+)+$`)
