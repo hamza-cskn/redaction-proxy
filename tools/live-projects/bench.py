@@ -128,6 +128,27 @@ def table(names, repos, results):
     return text
 
 
+def paranoid_table(names, repos, results):
+    """For a run of only the two: results: project -> (without, paranoid)."""
+    rows, more, ran, opened = [], [], 0, 0
+    for n in names:
+        b, z = results.get(n, ({}, {}))
+        if opens(b) is True and opens(z) is not None:
+            ran, opened = ran + 1, opened + opens(z)
+        rows.append('| [%s](%s) | %s | %s | %s | %s |' % (n, repos[n]['repo'], state(b), state(z) if z else '-', z.get('typed', '-'), leaks(z)))
+        if z and not z.get('ok'):
+            step, text = failure(z)
+            more.append('\n'.join(['<details><summary>%s</summary>' % n, '', 'In paranoid mode, `%s` failed:' % step, '',
+                                   code(text) or '    (it wrote nothing)', '', '</details>', '']))
+    text = '\n'.join(['**%d of %d open in paranoid mode with nothing prepared by hand.**' % (opened, ran), '',
+                      '| project | without | paranoid | typed lines | leaks |', '|---|---|---|---|---|'] + rows + ['', ''])
+    for m in more:
+        if len((text + m).encode()) > 900000:
+            return text + 'The others are in bench.json.'
+        text += m + '\n'
+    return text
+
+
 def main():
     repos = json.load(open(os.path.join(HERE, 'repos.json')))
     names = listed(open(os.path.join(HERE, 'bench.txt')).read(), repos)
@@ -141,6 +162,12 @@ def main():
         def load(n, mode):
             f = os.path.join(what[1], '%s-%s.json' % (n, mode))
             return json.load(open(f)) if os.path.exists(f) else {}
+        par = {n: (load(n, 'baseline'), load(n, 'paranoid')) for n in names}
+        if any(z for _, z in par.values()):
+            json.dump([{'project': n, 'repo': repos[n]['repo'], 'commit': repos[n]['commit'], 'without': b, 'paranoid': z} for n, (b, z) in par.items()],
+                      open(os.path.join(what[1], 'bench.json'), 'w'), indent=1)
+            print(paranoid_table(names, repos, par))
+            return
         results = {n: tuple(load(n, mode) for mode in ('baseline', 'proxy', 'answered', 'bare')) for n in names}
         json.dump([{'project': n, 'repo': repos[n]['repo'], 'commit': repos[n]['commit'], 'not_allowed': repos[n].get('registries', []),
                     'without': b, 'with': p, 'answered': a, 'bare': z} for n, (b, p, a, z) in results.items()], open(os.path.join(what[1], 'bench.json'), 'w'), indent=1)

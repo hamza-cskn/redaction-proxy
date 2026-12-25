@@ -1,7 +1,7 @@
 """Opens real projects the way a user and an agent would, with and without
 redaction proxy, and measures where each one gets stuck (docs/live-projects.md).
 
-    python3 tools/live-projects/run.py SRC_DIR OUT_DIR [project ...] [--mode=baseline|proxy|both|answered|bare]
+    python3 tools/live-projects/run.py SRC_DIR OUT_DIR [project ...] [--mode=baseline|proxy|both|answered|bare|paranoid]
 
 SRC_DIR/<project>/repo is a clone of the project (projects.py names the
 repository); it is copied, never run on this machine: every command of the
@@ -25,7 +25,8 @@ with nobody there, and tells what it takes. bare: nobody answers and nothing
 is prepared: no tools for the sandbox, and the services run on this machine,
 where the project's files call them localhost, as on a developer's computer;
 the only lines in the policy are what that developer would type to open them
-("databases", counted as "typed"), and the launcher stays running. Then it checks that no
+("databases", counted as "typed"), and the launcher stays running. paranoid: bare
+in all of that, with the policy's "mode": "paranoid". Then it checks that no
 generated secret is in what the sandbox sees: its files, its processes'
 environment and command lines, every step's output, and the proxy's log."""
 import base64, json, os, re, secrets, shlex, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
@@ -47,6 +48,8 @@ HOST_SUFFIX = os.environ.get('HOST_SUFFIX', '.rplive.internal')
 DB_ON_HOST = bool(os.environ.get('DB_ON_HOST'))
 UNATTENDED = bool(os.environ.get('UNATTENDED'))
 UID, GID = os.getuid(), os.getgid()
+# The modes with nothing prepared by hand.
+AS_BARE = ('bare', 'paranoid')
 # The databases that the sandbox can use on this computer, by the service's image.
 SANDBOX_DATABASES = ('postgres', 'mysql', 'mariadb', 'redis')
 # The one project whose bare run also looks at how that way to them behaves.
@@ -177,8 +180,8 @@ def fill_all(v, S):
 class Run:
     def __init__(self, name, mode, src, out):
         self.name, self.mode, self.p = name, mode, PROJECTS[name]
-        self.alone = UNATTENDED and mode != 'answered' or mode == 'bare'
-        self.on_host = mode == 'bare' or DB_ON_HOST and mode != 'baseline'
+        self.alone = UNATTENDED and mode != 'answered' or mode in AS_BARE
+        self.on_host = mode in AS_BARE or DB_ON_HOST and mode != 'baseline'
         self.out = out
         # A new directory each run: Docker Desktop may still know a removed one.
         self.dir = os.path.join(out, 'runs', '%s-%s-%d' % (name, mode, time.time()))
@@ -190,8 +193,8 @@ class Run:
         # Not secrets: a path and the services' host names, for the templates.
         self.S['ws'] = self.ws
         for alias in self.p.get('services', {}):
-            self.S['h_' + alias] = 'localhost' if mode == 'bare' else 'host.docker.internal' if self.on_host else alias + HOST_SUFFIX
-        self.tag = '%s-%s%s' % (name, mode, '-dbonhost' if self.on_host and mode != 'bare' else '')
+            self.S['h_' + alias] = 'localhost' if mode in AS_BARE else 'host.docker.internal' if self.on_host else alias + HOST_SUFFIX
+        self.tag = '%s-%s%s' % (name, mode, '-dbonhost' if self.on_host and mode not in AS_BARE else '')
         self.log = open(os.path.join(out, self.tag + '.log'), 'w')
         self.seen = []  # everything the sandbox printed
         self.result = {'project': name, 'mode': mode, 'steps': [], 'friction': [], 'ok': False, 'opens': False, 'stuck_at': None}
@@ -277,7 +280,7 @@ class Run:
         serving = False
         for s in fill_all(self.p['steps'], self.S):
             label, tries, t0 = self.label(s), 0, time.time()
-            if self.mode == 'bare' and label in self.p.get('bare_leaves_out', ()):
+            if self.mode in AS_BARE and label in self.p.get('bare_leaves_out', ()):
                 self.result.setdefault('left_out', []).append(label)
                 self.say('--- step %s: left out, it needs what only the recipe\'s own image has' % label)
                 continue
@@ -389,6 +392,9 @@ class Run:
     def bare(self):
         self.proxy()
 
+    def paranoid(self):
+        self.proxy()
+
     def proxy(self):
         bin_ = os.path.join(self.out, 'redactproxy')
         r = run(bin_, 'discover', '-workspace', self.ws, '-out', os.path.join(self.dir, 'declared.json'), check=False)
@@ -401,10 +407,12 @@ class Run:
                                    'not_planted': [v for v in found if v not in planted and not any(v in p for p in planted)],
                                    'lines': [l for l in r.stdout.splitlines() if '\t' in l]}
         policy = json.load(open(os.path.join(ROOT, 'deploy', 'default-policy.json')))
-        hosts = [fill(h, self.S) for h in self.p.get('db_hosts', [])] if self.mode != 'bare' else []
+        hosts = [fill(h, self.S) for h in self.p.get('db_hosts', [])] if self.mode not in AS_BARE else []
         policy['allow'] += hosts
         policy['uninspected'] = sorted({h.split(':')[0] for h in hosts})
-        if self.mode == 'bare':  # nothing opens by itself: the user's word
+        if self.mode == 'paranoid':
+            policy['mode'] = 'paranoid'
+        if self.mode in AS_BARE:  # nothing opens by itself: the user's word
             policy['databases'] = to_open(self.p)
             self.result['typed'] = len(policy['databases'])
         extra = {'services': {}}
@@ -425,7 +433,7 @@ class Run:
             policy['registries'] += self.p['registries']
             self.result['setup'].append('policy registries: %s' % ', '.join(self.p['registries']))
         dockerfile = None
-        if self.tools() and self.mode != 'bare':
+        if self.tools() and self.mode not in AS_BARE:
             dockerfile = os.path.join(self.dir, 'sandbox.Dockerfile')
             write(dockerfile, self.tools() + '\n')
             self.result['setup'].append('-sandbox-dockerfile: %d line(s)' % len(self.p['tools']))
@@ -436,7 +444,7 @@ class Run:
         t0 = time.time()
         try:
             # Tools by hand or by the launcher, never both: so it shows which does what.
-            t.up(policy, extra, sandbox_dockerfile=dockerfile, no_tools=self.mode != 'bare', stay=self.mode == 'bare')
+            t.up(policy, extra, sandbox_dockerfile=dockerfile, no_tools=self.mode not in AS_BARE, stay=self.mode in AS_BARE)
         except SystemExit as e:
             self.result['stuck_at'] = 'launch'
             text = str(e)[-3000:]
@@ -458,14 +466,14 @@ class Run:
         self.blocked = {}  # destination -> the console's advice
         if not self.on_host:
             self.ready(lambda alias: t.container('rplive-' + alias))
-        if self.mode == 'bare':
+        if self.mode in AS_BARE:
             self.result['databases'] = self.databases()
         self.result['ok'] = self.steps()
         self.result['memory'] = self.memory()  # memory.peak: the most the steps took
         self.result['refused'] = sorted(self.blocked)
         self.result['console'] = self.words()
         self.leaks()
-        if self.mode == 'bare' and self.name == CHECKED:  # last: it ends the launcher
+        if self.mode in AS_BARE and self.name == CHECKED:  # last: it ends the launcher
             self.result['database_checks'] = self.database_checks()
 
     def databases(self):

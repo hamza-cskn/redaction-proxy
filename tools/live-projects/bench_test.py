@@ -66,6 +66,15 @@ class Bench(unittest.TestCase):
         self.assertIn('\n    [install] QUESTION 0: may the agent?\n      deny 0\n', text)
         self.assertIn('h0 stands for time.Local (host, a.go)', text)
 
+    def test_paranoid_table(self):
+        ok = result(('test', True, ''), leaks={}, searched={'sandbox files': 9})
+        bad = result(('install', False, 'why it stopped'), leaks={'db': ['step output']}, searched={'sandbox files': 9}, typed=1)
+        text = bench.paranoid_table(list(NAMES), NAMES, {'open': (ok, dict(ok, typed=0)), 'stuck': (ok, bad),
+                                                        'own': (result(('install', False, 'x')), {}), 'gone': (ok, {})})
+        self.assertIn('**1 of 2 open in paranoid mode', text)
+        self.assertIn('| [stuck](https://github.com/a/stuck) | opens | stuck at `install` | 1 | **db: step output** |', text)
+        self.assertIn('\n    why it stopped', text)
+
     def test_table_fits(self):
         long = result(('install', False, 'x' * 399 + '\n' + 'y\n' * 29), leaks={}, searched={'sandbox files': 1},
                       console=[{'step': 'install', 'text': 'z' * 399}] * 20)
@@ -131,6 +140,12 @@ class Bench(unittest.TestCase):
                         exec=lambda cmd, timeout=0: (int(cmd == 'b'), ''), events=lambda: [])
         self.assertTrue(r.steps())
         self.assertEqual((r.result['left_out'], [s['step'] for s in r.result['steps']]), (['test'], ['build']))
+
+    def test_paranoid_is_bare(self):
+        r = self.runner(mode='paranoid', p={'bare_leaves_out': ['test'], 'steps': [['build', 'a'], ['test', 'b']]},
+                        exec=lambda cmd, timeout=0: (int(cmd == 'b'), ''), events=lambda: [])
+        self.assertTrue(r.steps())
+        self.assertEqual(r.result['left_out'], ['test'])
 
     def test_a_step_that_ends_with_0(self):
         said = {'curl -o /tmp/a x': (0, '500'), 'cat /tmp/a': (0, '{"error": "no database"}')}

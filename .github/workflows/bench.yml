@@ -1,7 +1,8 @@
 # Real projects, each opened without and with redaction proxy, and nobody at
 # its console: which of them open with no help. A push to claude/bench runs
 # those that tools/live-projects/bench.txt names; the run's page gets one
-# table (docs/live-projects.md).
+# table (docs/live-projects.md). With "[paranoid]" in the message of the last
+# commit they run only without the proxy and, with nothing prepared, in paranoid mode.
 #
 # This runs the projects' own code. The computer it runs on is GitHub's and
 # gone afterwards, there is no secret on it, and nothing here may write to
@@ -49,6 +50,7 @@ jobs:
       PROJECTS: tools/live-projects/repos.json
       SKIP_PROXY_BUILD: 1 # "make images" did
       UNATTENDED: 1
+      PARANOID: ${{ contains(github.event.head_commit.message, '[paranoid]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,7 +71,7 @@ jobs:
           echo "::stop-commands::$(openssl rand -hex 16)"
           exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=baseline
       - name: With it, and nobody at the console
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.PARANOID != 'true' }}
         timeout-minutes: 50
         run: |
           echo "::stop-commands::$(openssl rand -hex 16)"
@@ -77,7 +79,7 @@ jobs:
       # For a project that opens without it and stops with nobody there: what
       # would somebody have to answer, and does it open then?
       - name: With it, and somebody who answers
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.PARANOID != 'true' }}
         timeout-minutes: 60
         run: |
           echo "::stop-commands::$(openssl rand -hex 16)"
@@ -89,12 +91,19 @@ jobs:
       # database in the policy, and the services where a user has them, on the
       # computer itself: what a person has who types "redactproxy launch".
       - name: With it, nobody at the console, and nothing prepared
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.PARANOID != 'true' }}
         timeout-minutes: 50
         run: |
           echo "::stop-commands::$(openssl rand -hex 16)"
           jq -e .opens "$RUNNER_TEMP/out/$PROJECT-baseline.json" > /dev/null || exit 0
           exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=bare
+      - name: The same, in paranoid mode
+        if: ${{ !cancelled() && env.PARANOID == 'true' }}
+        timeout-minutes: 50
+        run: |
+          echo "::stop-commands::$(openssl rand -hex 16)"
+          jq -e .opens "$RUNNER_TEMP/out/$PROJECT-baseline.json" > /dev/null || exit 0
+          exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=paranoid
       - if: always()
         run: df -h /
       - if: always()
