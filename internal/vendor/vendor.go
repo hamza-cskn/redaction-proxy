@@ -563,7 +563,7 @@ func (f *sseFilter) emit(ev []byte, out func([]byte)) {
 		}
 	}
 	if !isError && len(data) > 0 {
-		isError = errorData(strings.Join(data, "\n"))
+		isError = errorData(strings.Join(data, "\n"), f.turn != nil)
 	}
 	if !isError {
 		if f.turn != nil {
@@ -578,8 +578,8 @@ func (f *sseFilter) emit(ev []byte, out func([]byte)) {
 }
 
 // errorData reports whether an event's data is a JSON object with a
-// top-level "error" key.
-func errorData(data string) bool {
+// top-level "error" key. set: null under it is no error.
+func errorData(data string, set bool) bool {
 	if !strings.Contains(data, `"error"`) {
 		return false
 	}
@@ -587,8 +587,8 @@ func errorData(data string) bool {
 	if json.Unmarshal([]byte(data), &top) != nil {
 		return false
 	}
-	_, ok := top["error"]
-	return ok
+	e, ok := top["error"]
+	return ok && !(set && string(e) == "null")
 }
 
 // acceptsGzip reports whether an Accept-Encoding header takes gzip. A

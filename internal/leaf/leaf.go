@@ -109,13 +109,16 @@ func (t *Translator) Redact(s string) string {
 
 // Resolve is one string from the sandbox, made ready for the user.
 func (t *Translator) Resolve(s string) string {
-	return t.remembered(s, t.resolveAfter("", s, false))
+	return t.remembered(s, t.resolveAfter("", s, nil))
 }
 
-// ResolveIn is Resolve for text that a program writes into a file. json: it is
-// lines of a JSON document, and a value has the escapes that it needs there.
-func (t *Translator) ResolveIn(s string, json bool) string {
-	return t.remembered(s, t.resolveAfter("", s, json))
+// Place returns real as it has to stand at s[start:end], in place of what stands for
+// e's value there.
+type Place func(s string, start, end int, e store.Entry, real string) string
+
+// ResolveIn is Resolve for text that a program writes into a file.
+func (t *Translator) ResolveIn(s string, place Place) string {
+	return t.remembered(s, t.resolveAfter("", s, place))
 }
 
 func (t *Translator) remembered(sent, shown string) string {
@@ -140,8 +143,8 @@ func (t *Translator) Forget() { t.echo.clear() }
 
 // resolveAfter replaces the markers of s with values; a known value in
 // clear is left as it is, and alarmed. s follows before in a stream: a URL
-// that began in before is still a URL in s. json: s is lines of a JSON document.
-func (t *Translator) resolveAfter(before, s string, json bool) string {
+// that began in before is still a URL in s.
+func (t *Translator) resolveAfter(before, s string, place Place) string {
 	if s == "" {
 		return s
 	}
@@ -180,8 +183,8 @@ func (t *Translator) resolveAfter(before, s string, json bool) string {
 			real = detect.Spellings(t.cfg.Store, e, times)[0]
 		}
 		real = standin.Spelled(s[m.Start:m.End], real)
-		if json {
-			real = detect.InJSON(s, m.Start, real)
+		if place != nil {
+			real = place(s, m.Start, m.End, e, real)
 		}
 		b.WriteString(s[last:m.Start])
 		b.WriteString(real)

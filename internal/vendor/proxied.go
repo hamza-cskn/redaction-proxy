@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -74,6 +75,14 @@ type direct struct {
 	told map[string]bool
 	// cuts is the text behind each cut (detect.IsCut): the store doesn't have it.
 	cuts map[string]string
+	// spelled is how a value stands in a string of a JSON file where that has other
+	// escapes than it needs ("\/"), by the file and what stands for the value; "": in
+	// more than one way.
+	spelled map[string]string
+	// weak are the values that a rule hides where it finds them and nowhere else, as the
+	// store had them at weakAt (restored.go).
+	weak   []store.Entry
+	weakAt uint64
 }
 
 // sent is a string as it went out, with all that the store knew at version.
@@ -87,7 +96,7 @@ const maxDone = 64 << 20
 
 func newDirect(cfg Config) *direct {
 	return &direct{version: cfg.Store.Version(), Proxied: *cfg.Proxied, eng: cfg.Engine, store: cfg.Store, alarms: cfg.Alarms,
-		done: map[[32]byte]sent{}, told: map[string]bool{}, cuts: map[string]string{},
+		done: map[[32]byte]sent{}, told: map[string]bool{}, cuts: map[string]string{}, spelled: map[string]string{}, weakAt: ^uint64(0),
 		resolv: leaf.New(leaf.Config{Face: "vendor", Shown: "the agent", Engine: cfg.Engine, Store: cfg.Store, Alarms: cfg.Alarms,
 			// The agent may write the URL into a file, or call it: it needs the value.
 			Bound: func(id, host string) bool { return true },
@@ -280,7 +289,7 @@ func (d *direct) hide(file, key, s string) (string, error) {
 		d.keep(id, sent{was.text, version})
 		return was.text, nil
 	}
-	out, err := d.search(file, key, s)
+	out, err := d.search(file, key, d.hideRestored(s))
 	if err != nil {
 		return "", err
 	}
@@ -352,7 +361,7 @@ func (d *direct) search(file, key, s string) (string, error) {
 		last = n.start
 		for _, c := range cuts {
 			at, end := n.at(c.Start), n.at(c.End-1)+1
-			d.noteCut(c.By, n.text[c.Start:c.End])
+			d.noteReal(file, c.By, n.text[c.Start:c.End], detect.JSONDocument(n.text))
 			b.WriteString(s[last:at] + c.By)
 			last = end
 		}
@@ -370,7 +379,7 @@ func (d *direct) searchPart(b *strings.Builder, file, key, s string, p detect.Pr
 	if s == "" {
 		return nil
 	}
-	res := detect.Result{Text: s}
+	res, doc := detect.Result{Text: s}, file != "" && detect.JSONDocument(s)
 	var err error
 	if file != "" {
 		res, err = d.eng.RedactFile(file, s, p, o)
@@ -378,18 +387,40 @@ func (d *direct) searchPart(b *strings.Builder, file, key, s string, p detect.Pr
 	if err == nil && res.Text == s && (file == "" || !strings.Contains(s, "\n")) {
 		res, err = d.eng.RedactField(key, s, p, o)
 	}
+	last := 0
 	for _, sp := range res.Spans {
-		d.noteCut(res.Text[sp.Start:sp.End], sp.Real)
+		by := res.Text[sp.Start:sp.End]
+		b.WriteString(res.Text[last:sp.Start])
+		if last = sp.End; doc && len(standin.FindAll(d.store, by)) == 0 && !detect.IsCut(by) {
+			by = sp.Real // no value: the escapes beside one are the file's own
+		} else {
+			d.noteReal(file, by, sp.Real, doc)
+		}
+		b.WriteString(by)
 	}
-	b.WriteString(res.Text)
+	b.WriteString(res.Text[last:])
 	return err
 }
 
-func (d *direct) noteCut(by, real string) {
+// noteReal keeps what the store doesn't have of the value that stood as real where by
+// stands now. doc: in a JSON document, with its escapes.
+func (d *direct) noteReal(file, by, real string, doc bool) {
+	value := real
+	if doc && json.Unmarshal([]byte(`"`+real+`"`), &value) != nil {
+		doc, value = false, real
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if detect.IsCut(by) {
-		d.mu.Lock()
-		d.cuts[by] = real
-		d.mu.Unlock()
+		d.cuts[by] = value
+	}
+	if usual, err := jsontree.Encode(value); doc && file != "" && err == nil {
+		at := file + "\x00" + by
+		if was, ok := d.spelled[at]; ok && was != real || !ok && string(usual) != `"`+real+`"` {
+			if d.spelled[at] = real; ok {
+				d.spelled[at] = ""
+			}
+		}
 	}
 }
 
@@ -451,9 +482,11 @@ func numberedRuns(s string) (runs []numbered) {
 }
 
 // tell puts a line on the console, once for each what.
-func (d *direct) tell(what, kind, detail string) {
+func (d *direct) tell(what, kind, detail string) { d.raiseOnce(what, kind, "", "", detail) }
+
+func (d *direct) raiseOnce(what, kind, id, typ, detail string) {
 	if d.first(what) {
-		d.alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "vendor", Kind: kind, Detail: detail})
+		d.alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "vendor", Kind: kind, MarkerID: id, Type: typ, Detail: detail})
 	}
 }
 
@@ -494,7 +527,13 @@ func (d *direct) request(r *http.Request, b *bound, sub string, body []byte) (*h
 		return nil, err
 	}
 	up := *b.upstream
-	up.Path = strings.TrimRight(up.Path, "/") + "/" + mask(sub)
+	parts := strings.Split(sub, "/")
+	for i, p := range parts {
+		if !isTerm(p) {
+			parts[i] = mask(p)
+		}
+	}
+	up.Path = strings.TrimRight(up.Path, "/") + "/" + strings.Join(parts, "/")
 	up.RawPath, up.RawQuery = "", query
 	out, err := http.NewRequestWithContext(r.Context(), r.Method, up.String(), bytes.NewReader(body))
 	if err != nil {
@@ -516,8 +555,9 @@ func (d *direct) request(r *http.Request, b *bound, sub string, body []byte) (*h
 	return out, nil
 }
 
-// ownNames say whose account it is, to the vendor that gave it.
-var ownNames = []string{"Openai-Organization", "Openai-Project"}
+// ownNames say whose account it is, to the vendor that gave it, and in what form it
+// talks: words of the API's.
+var ownNames = []string{"Openai-Organization", "Openai-Project", "Openai-Beta", "Anthropic-Version", "Anthropic-Beta", "Accept", "Content-Type"}
 
 var errElsewhere = errors.New("the model's maker sent the request on to another host, and it wasn't followed")
 
@@ -557,9 +597,6 @@ func (h *Handler) relay(w http.ResponseWriter, resp *http.Response, id string) {
 			obs := newObserver(h.cfg.Store, resp, h.cfg.MaxBody)
 			obs.write(body)
 			obs.finish()
-			if err := h.cfg.Store.Flush(); err != nil {
-				h.cfg.Log.Warn("vendor: store flush failed", "err", err)
-			}
 		}
 		out, err := d.answer(body)
 		if err != nil {
@@ -570,6 +607,7 @@ func (h *Handler) relay(w http.ResponseWriter, resp *http.Response, id string) {
 		if len(body) > 0 {
 			w.Header().Set("Content-Length", strconv.Itoa(len(out)))
 		}
+		h.flush()
 		w.WriteHeader(resp.StatusCode)
 		w.Write(out)
 		return
@@ -591,4 +629,11 @@ func (h *Handler) relay(w http.ResponseWriter, resp *http.Response, id string) {
 	}
 	w.Header().Del("Content-Length")
 	h.pump(w, resp, src, &sseFilter{h: h, id: id, max: h.cfg.MaxBody, turn: newTurn(d)}, id)
+	h.flush() // with what the agent has now (restored.go)
+}
+
+func (h *Handler) flush() {
+	if err := h.cfg.Store.Flush(); err != nil {
+		h.cfg.Log.Warn("vendor: store flush failed", "err", err)
+	}
 }

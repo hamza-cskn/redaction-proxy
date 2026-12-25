@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"encoding/json"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/leaf"
 )
@@ -41,6 +43,25 @@ var names = setOf("type", "role", "id", "model", "name", "object", "status", "in
 	"response_id", "previous_response_id", "user_id", "media_type", "mimeType", "mime_type", "finish_reason", "stop_reason", "service_tier",
 	"system_fingerprint", "responseId", "modelVersion", "finishReason", "obfuscation", "sequence_number")
 
+// words are the keys under which an API has a word of its own, and an unknown kind of
+// message may have a text.
+var words = setOf("effort", "reasoning_effort", "detail", "verbosity", "mode", "ttl", "format", "syntax", "truncation", "tool_choice", "display", "speed",
+	"phase", "encoding", "modalities", "include", "responseMimeType", "responseModalities", "allowedFunctionNames")
+
+// wordRE is a word as the APIs have them, "tool_use" or "image/png". A password can be the
+// same word, and in its place there it is none: hidden, the vendor would refuse all.
+var wordRE = regexp.MustCompile(`^[A-Za-z][A-Za-z_./-]{0,63}$`)
+
+func isTerm(s string) bool { return wordRE.MatchString(s) && !detect.Random(s) }
+
+// term is name for what the API reads itself.
+func (w *walker) term(key, s string) string {
+	if key == "model" || isTerm(s) && key != "id" && key != "user_id" {
+		return s
+	}
+	return w.name(s)
+}
+
 // seals are the keys of what the vendor encrypted or signed.
 var seals = setOf("signature", "encrypted_content", "encrypted_index", "encrypted_stdout", "thoughtSignature", "thought_signature")
 
@@ -74,7 +95,9 @@ func (w *walker) under(file, key string, v any) any {
 	case string:
 		switch {
 		case names[key]:
-			return w.name(x)
+			return w.term(key, x)
+		case words[key] && isTerm(x):
+			return x
 		case seals[key]:
 			return w.sealed(x)
 		case leaf.Binary(x):
@@ -110,7 +133,7 @@ func (w *walker) object(file string, x jsontree.Object) jsontree.Object {
 	case isSealed(x):
 		for i, m := range x {
 			if out[i] = m; !w.pass[&x[i]] {
-				out[i].Value = w.seal(m.Value)
+				out[i] = w.sealedMember(m)
 			}
 		}
 		return out
@@ -144,7 +167,7 @@ func (w *walker) object(file string, x jsontree.Object) jsontree.Object {
 		default:
 			v = w.under(file, m.Key, m.Value)
 		}
-		out[i] = jsontree.Member{Key: w.name(m.Key), Value: v}
+		out[i] = jsontree.Member{Key: w.term("", m.Key), Value: v}
 	}
 	return out
 }
@@ -156,11 +179,35 @@ func isSealed(x jsontree.Object) bool {
 	return typ == "thinking" || typ == "redacted_thinking" || strings.HasPrefix(typ, "reasoning.")
 }
 
+// seal is what stands in such an object, at any depth.
 func (w *walker) seal(v any) any {
-	if s, ok := v.(string); ok {
-		return w.sealed(s)
+	switch x := v.(type) {
+	case string:
+		return w.sealed(x)
+	case jsontree.Array:
+		out := make(jsontree.Array, len(x))
+		for i, e := range x {
+			out[i] = w.seal(e)
+		}
+		return out
+	case jsontree.Object:
+		out := make(jsontree.Object, len(x))
+		for i, m := range x {
+			out[i] = w.sealedMember(m)
+		}
+		return out
 	}
 	return v
+}
+
+func (w *walker) sealedMember(m jsontree.Member) jsontree.Member {
+	if !isTerm(m.Key) {
+		m.Key = w.sealed(m.Key)
+	}
+	if s, ok := m.Value.(string); !ok || !names[m.Key] || !isTerm(s) {
+		m.Value = w.seal(m.Value)
+	}
+	return m
 }
 
 // uri is a data URI in base64.
@@ -169,7 +216,7 @@ func (w *walker) uri(s string) string {
 	if !ok {
 		return w.text("", s)
 	}
-	return head + ";base64," + w.blob(strings.TrimPrefix(head, "data:"), data)
+	return w.text("", head) + ";base64," + w.blob(strings.TrimPrefix(head, "data:"), data)
 }
 
 // input rewrites the input of the tool call id.

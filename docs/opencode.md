@@ -1002,9 +1002,17 @@ has your real secrets and the whole network. Only the model doesn't see them.
   password from `.env` is hidden in a log too. A file's name counts, where the agent's
   tool says it.
 - **To the agent** go the real values in the place of each marker and stand-in, in
-  texts and above all in the inputs of its tools, so that no marker is written into a
-  file of yours. In a JSON file, or one line of it, a value has the escapes that it
+  texts and above all in the inputs of its tools. What it read from a file it writes
+  back as it was, and in a JSON file, or one line of it, a value has the escapes that it
   needs. The input of a tool arrives whole and not in pieces.
+- **Where a marker stays one, or a value may be wrong, the console says so.** Look at
+  the file then:
+  - A marker that the model misspelled stands for nothing. Nobody guesses for what: it
+    is left as it is.
+  - A value of more than 8 KiB has a short mark in its place, and what it stands for is
+    known until the proxy ends. After a restart the agent has to read the file again.
+  - A value with a quote, a backslash or several lines goes as it is into a command, or
+    into a file other than its own. How it has to be quoted there is in no data.
 - **The next request** has the same markers for the same values, so the vendor's
   prompt cache holds. It breaks once when a value becomes known in the middle of a
   session.
@@ -1043,11 +1051,18 @@ What it doesn't cover:
 - **A weak value is hidden where a rule finds it** and not wherever it is quoted, as in
   `default` ("A known value in clear"). A value that you add to a file while it runs is
   known once it passes in a request.
+- **A password that is an ordinary word** (`sunshine`) is hidden where a rule finds it
+  and where the agent has it from a marker of the model's, after a restart too: the
+  proxy tells that place by the characters beside the word. If the agent writes a new
+  text around it, the word goes in clear. Hidden everywhere it would change your code.
+- **A value that nothing marks as one** goes in clear if it isn't in a file that the
+  start learned: `cat ~/.vault-token` prints a bare word, and no name beside it says
+  what it is.
+- **A word of the API's** (`user`, `tool_use`, the name of a tool or a model) stays where
+  the API reads it, even if a password is the same.
 - **The model can use a value without seeing it**: a marker that it writes into a
   command or a URL is the real value when the agent runs it. What a page or a file
   tells the model to do can so send a secret away. The sandbox is what prevents that.
-- **In a shell command** the value stands as it is. If it has a quote in it, the command
-  may break.
 - **The model's maker sees** your user name and folders in paths.
 
 ### Finding secrets beforehand

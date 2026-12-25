@@ -15,16 +15,29 @@ import (
 // What the vendor signed stays as it is, or it would refuse it the next time.
 type toAgent struct{ d *direct }
 
-func (a toAgent) text(_, s string) string      { return a.d.show(s, false) }
-func (a toAgent) name(s string) string         { return a.d.resolv.ResolveIn(s, false) }
-func (a toAgent) sealed(s string) string       { return s }
-func (a toAgent) blob(_, s string) string      { return s }
-func (a toAgent) arg(file, _, s string) string { return a.d.show(s, isJSON(file, s)) }
+func (a toAgent) text(_, s string) string { return a.d.show(nil, s) }
+func (a toAgent) name(s string) string    { return a.d.resolv.ResolveIn(s, nil) }
+func (a toAgent) sealed(s string) string  { return s }
+func (a toAgent) blob(_, s string) string { return s }
+func (a toAgent) arg(file, key, s string) string {
+	return a.d.show(&target{file: a.d.inWorkspace(file), key: key, json: isJSON(file, key, s)}, s)
+}
 
-// isJSON reports whether s, for the file, is lines of a JSON document: a value has
-// the escapes there that a string of it needs.
-func isJSON(file, s string) bool {
-	return slices.Contains([]string{".json", ".jsonc", ".jsonl", ".ipynb"}, strings.ToLower(path.Ext(file))) || detect.JSONDocument(s)
+// jsonFiles are the endings of files in JSON.
+var jsonFiles = []string{".json", ".jsonc", ".jsonl", ".ipynb"}
+
+// isJSON reports whether s, under key in a tool's input for the file, is lines of a JSON
+// document: a value has the escapes there that a string of it needs. A file that isn't
+// JSON by its name is, if s is all of it. A quoted string alone is no document: it is
+// more often a piece of code.
+func isJSON(file, key, s string) bool {
+	ext := strings.ToLower(path.Ext(file))
+	if ext == ".ipynb" && key == "new_source" { // a cell's code, by itself
+		return false
+	}
+	return slices.Contains(jsonFiles, ext) ||
+		(file == "" || slices.Contains([]string{"content", "contents", "file_text"}, key)) &&
+			strings.IndexAny(strings.TrimLeft(s, " \t\r\n\ufeff"), "{[") == 0 && detect.JSONDocument(s)
 }
 
 // packed is the input of a tool as a string. One that was cut off is no JSON any
@@ -32,7 +45,7 @@ func isJSON(file, s string) bool {
 func (a toAgent) packed(s string, unpack func(any) any) string {
 	v, err := jsontree.Parse([]byte(s))
 	if _, isText := v.(string); err != nil || isText {
-		return a.d.show(s, strings.HasPrefix(strings.TrimSpace(s), "{"))
+		return a.d.show(&target{json: strings.HasPrefix(strings.TrimSpace(s), "{")}, s)
 	}
 	b, err := jsontree.Encode(unpack(v))
 	if err != nil {
@@ -44,33 +57,6 @@ func (a toAgent) packed(s string, unpack func(any) any) string {
 	}
 	a.d.resolv.Remember(string(b), s)
 	return string(b)
-}
-
-// show returns s with the values. json: it is lines of a JSON document.
-func (d *direct) show(s string, json bool) string {
-	out := d.uncut(d.resolv.ResolveIn(s, json), json)
-	d.resolv.Remember(out, s)
-	return out
-}
-
-// uncut puts back what was too large for a marker.
-func (d *direct) uncut(s string, json bool) string {
-	var b strings.Builder
-	last := 0
-	for _, m := range detect.CutPattern.FindAllStringIndex(s, -1) {
-		d.mu.Lock()
-		real, ok := d.cuts[s[m[0]:m[1]]]
-		d.mu.Unlock()
-		if !ok {
-			continue
-		}
-		if json {
-			real = detect.InJSON(s, m[0], real)
-		}
-		b.WriteString(s[last:m[0]] + real)
-		last = m[1]
-	}
-	return b.String() + s[last:]
 }
 
 // answer returns an answer's body, a JSON document, as the agent gets it.
@@ -159,7 +145,7 @@ func (t *turn) piece(key, s string, input bool, again func(string) jsontree.Obje
 
 // show returns s, the next of p that the agent gets, with what had been cut.
 func (t *turn) show(p *part, s string) string {
-	s = t.d.uncut(s, false)
+	s = t.d.uncut(s, nil)
 	p.shown.WriteString(s)
 	return s
 }
@@ -178,6 +164,7 @@ func (t *turn) done(prefix string) (out []jsontree.Object) {
 			rest = t.w.inputText("", p.said.String())
 		} else {
 			rest = t.show(p, t.d.resolv.Chunk(&p.stream, p.word)+t.d.resolv.Rest(&p.stream))
+			t.d.show(nil, p.said.String()) // for what is kept, and told, of the whole
 			t.d.resolv.Remember(p.shown.String(), p.said.String())
 		}
 		if rest != "" {
