@@ -93,7 +93,7 @@ func TestMySQLGreetingHandedOver(t *testing.T) {
 	h.realHost("db.test")
 	h.realHost("plain.test")
 	c := h.connect(t, netip.AddrPortFrom(h.lookup(t, "db.test"), up.port))
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(20 * time.Second))
 	want := append([]byte("handled:"), greetingBytes...)
 	got := make([]byte, len(want))
 	if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(got, want) {
@@ -103,7 +103,7 @@ func TestMySQLGreetingHandedOver(t *testing.T) {
 
 	// A host that is not under "uninspected" is not watched: raw as before.
 	c = h.connect(t, netip.AddrPortFrom(h.lookup(t, "plain.test"), up.port))
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(20 * time.Second))
 	got = make([]byte, len(greetingBytes))
 	if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(got, greetingBytes) || k.calls.Load() != 1 {
 		t.Fatalf("an unwatched host: got %q, %v, %d calls", got, err, k.calls.Load())
@@ -128,7 +128,7 @@ func TestServerFirstIsNotMySQL(t *testing.T) {
 			io.WriteString(c, "got "+line)
 		})
 		c := h.connect(t, netip.AddrPortFrom(h.lookup(t, "mail.test"), up.port))
-		c.SetDeadline(time.Now().Add(5 * time.Second))
+		c.SetDeadline(time.Now().Add(20 * time.Second))
 		got := make([]byte, len(first))
 		// The three bytes that read as a greeting's are held until more
 		// come: the client speaks without them.
@@ -182,7 +182,7 @@ func TestClientSpokeBeforeTheGreeting(t *testing.T) {
 	h.realHost("odd.test")
 	c := h.connect(t, netip.AddrPortFrom(h.lookup(t, "odd.test"), up.port))
 	time.Sleep(200 * time.Millisecond)
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(20 * time.Second))
 	io.WriteString(c, "first")
 	b := make([]byte, len(greetingBytes))
 	if _, err := io.ReadFull(c, b); err != nil || !bytes.Equal(b, greetingBytes) {
@@ -202,32 +202,34 @@ func TestMySQLPort(t *testing.T) {
 	var k taken
 	var port atomic.Int32
 	var dials atomic.Int32
-	h := newGW(t, harnessOpts{mysql: k.handler, strict: true, sniff: 3 * time.Second,
+	opts := harnessOpts{mysql: k.handler, strict: true, sniff: time.Minute, // longer than the client's deadline
 		policy: PolicyConfig{Allow: []string{"db.test:*", "closed.test:*"}, Uninspected: []string{"db.test"}},
 		dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dials.Add(1)
 			return (&net.Dialer{}).DialContext(ctx, network, fmt.Sprintf("127.0.0.1:%d", port.Load()))
-		}})
+		}}
 	up := startUpstream(t, mysqlServer)
 	port.Store(int32(up.port))
-	// Strict mode dials no loopback address: the names lead elsewhere, and
-	// the dial to the server.
-	h.mu.Lock()
-	h.hosts["db.test"], h.hosts["closed.test"] = netip.MustParseAddr("10.9.9.9"), netip.MustParseAddr("10.9.9.9")
-	h.mu.Unlock()
-	start := time.Now()
-	c := h.connect(t, netip.AddrPortFrom(h.lookup(t, "db.test"), 3306))
+	connect := func(name string, port uint16) net.Conn {
+		h := newGW(t, opts)
+		// Strict mode dials no loopback address: the name leads elsewhere, and
+		// the dial to the server.
+		h.mu.Lock()
+		h.hosts[name] = netip.MustParseAddr("10.9.9.9")
+		h.mu.Unlock()
+		return h.connect(t, netip.AddrPortFrom(h.lookup(t, name), port))
+	}
+	c := connect("db.test", 3306)
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	want := append([]byte("handled:"), greetingBytes...)
 	got := make([]byte, len(want))
 	if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Fatalf("the greeting took %v: the client was waited for", d)
-	}
 
-	c = h.connect(t, netip.AddrPortFrom(h.lookup(t, "closed.test"), 3306))
+	// One that is refused is waited for.
+	opts.sniff = 0
+	c = connect("closed.test", 3306)
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	b, _ := io.ReadAll(c)
 	if string(b) != "refused: "+notOpen {
@@ -237,7 +239,7 @@ func TestMySQLPort(t *testing.T) {
 		t.Fatalf("%d dials: the refused connection was dialed", dials.Load())
 	}
 	// Another port's refusal is silent, as it was.
-	c = h.connect(t, netip.AddrPortFrom(h.lookup(t, "closed.test"), 3307))
+	c = connect("closed.test", 3307)
 	closedWithoutData(t, c)
 	if k.calls.Load() != 2 {
 		t.Fatalf("%d calls", k.calls.Load())

@@ -372,6 +372,10 @@ const (
 // rigSecret, when set, is the server's password in place of a random one.
 var rigSecret string
 
+// rigLogin is how long the proxies of the rigs wait for a login: longer than one takes on
+// a busy machine. The test of the wait makes it short.
+var rigLogin = time.Minute
+
 // listedWord has the rigs made in f use a word of detect's list as the
 // server's password: one that is matched nowhere but where it was found.
 func listedWord(t *testing.T, f func()) {
@@ -424,7 +428,7 @@ func newRig(t *testing.T, mode gateway.Mode, serverTLS int) *rig {
 	}
 	var gw *gateway.Gateway
 	face := New(Config{CA: r.ca, Engine: detect.New(r.st, detect.Config{}), Store: r.st, UpstreamRoots: roots, Alarms: r.bus, Log: log,
-		LoginTimeout: 2 * time.Second,
+		LoginTimeout: rigLogin,
 		Dial:         func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
 	book := database.NewBook(database.Config{Open: []string{"localhost:5432", "named.test:5432"}, Dial: func(ctx context.Context, port uint16) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", r.upstream.Load().(string))
@@ -1024,6 +1028,8 @@ func TestClientRefused(t *testing.T) {
 // The deadline is the login's: a server or a client that says nothing is
 // dropped, a session that is logged in may idle.
 func TestLoginDeadlineOnly(t *testing.T) {
+	defer func(d time.Duration) { rigLogin = d }(rigLogin)
+	rigLogin = 2 * time.Second
 	r := newRig(t, gateway.ModeDefault, noTLS)
 	r.srv.set(func(k *conf) { k.method = "silent" })
 	start := time.Now()

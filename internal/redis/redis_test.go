@@ -355,7 +355,7 @@ func newRig(t *testing.T, serverTLS int) *rig {
 	var gw *gateway.Gateway
 	dial := func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }
 	eng := detect.New(r.st, detect.Config{})
-	face := New(Config{Engine: eng, Store: r.st, UpstreamRoots: roots, Alarms: r.bus, Log: log, Dial: dial, Linger: 300 * time.Millisecond})
+	face := New(Config{Engine: eng, Store: r.st, UpstreamRoots: roots, Alarms: r.bus, Log: log, Dial: dial, Linger: time.Minute})
 	eg := egress.New(egress.Config{Policy: policy, CA: r.ca, Engine: eng, Store: r.st, UpstreamRoots: roots, Log: log, Strict: true,
 		Alarms: r.bus, Dial: dial, Redis: face.ServeTLS})
 	book := database.NewBook(database.Config{Open: []string{"localhost:6379", "named.test:6379"}, Dial: func(ctx context.Context, port uint16) (net.Conn, error) {
@@ -512,7 +512,7 @@ func (r *rig) alarms() []alarm.Event {
 // reached waits until the server has read want commands, and returns them.
 func (r *rig) reached(want int) []string {
 	r.t.Helper()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
 		if _, cmds, _, _ := r.srv.read(); len(cmds) >= want || time.Now().After(end) {
 			return cmds
 		}

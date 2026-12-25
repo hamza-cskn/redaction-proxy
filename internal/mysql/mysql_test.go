@@ -457,6 +457,11 @@ const (
 // rigSecret, when set, is the server's password in place of a random one.
 var rigSecret string
 
+// How long the proxies of the rigs wait for a login, and for a client that may speak
+// first. No test's client waits as long: one that has to, on MySQL's port, fails. A test
+// that waits for the end of one makes it short.
+var rigLogin, rigSniff = time.Minute, time.Minute
+
 // listedWord has the rigs made in f use a word of detect's list as the
 // server's password: one that is matched nowhere but where it was found.
 func listedWord(t *testing.T, f func()) {
@@ -507,11 +512,9 @@ func newRig(t *testing.T, serverTLS int) *rig {
 		t.Fatal(err)
 	}
 	face := New(Config{CA: r.ca, Engine: detect.New(r.st, detect.Config{}), Store: r.st, UpstreamRoots: roots, Alarms: r.bus, Log: log,
-		LoginTimeout: 2 * time.Second})
-	// The sniffer's wait is longer than any test waits for a login: none
-	// pays it on MySQL's port.
+		LoginTimeout: rigLogin})
 	gw := gateway.New(gateway.Config{Policy: policy, Names: names{r}, Store: r.st, Strict: true, Log: log, MySQL: face.Serve,
-		SniffTimeout: time.Second,
+		SniffTimeout: rigSniff,
 		OrigDst: func(net.Conn) (netip.AddrPort, error) {
 			return netip.AddrPortFrom(netip.MustParseAddr("198.18.0.7"), uint16(r.port.Load())), nil
 		},
@@ -821,13 +824,9 @@ func TestLoginMarker(t *testing.T) {
 				r := newRig(t, serverTLS)
 				r.srv.set(func(k *conf) { k.plugin, k.split = plugin, o.split })
 				o.password = r.marker
-				start := time.Now()
 				res := r.connect(o)
 				if !res.ok || res.fast != (plugin == cachingSHA2) || res.full || res.switched != "" {
 					t.Fatalf("%s, server TLS %d, client %+v: %+v\n%s", plugin, serverTLS, o, res, r.logs)
-				}
-				if d := time.Since(start); !o.split && d > 700*time.Millisecond {
-					t.Errorf("%s, server TLS %d, client %+v: the login took %v, as if the client was waited for", plugin, serverTLS, o, d)
 				}
 				seen, at := r.srv.read()
 				// The proxy speaks TLS to a server that has it, whatever
@@ -1353,6 +1352,8 @@ func TestUnreadAnswers(t *testing.T) {
 // Toward a host that is allowed but not under "uninspected", a connection
 // to MySQL's port is refused in MySQL's words, with no server reached.
 func TestPolicy(t *testing.T) {
+	defer func(d time.Duration) { rigSniff = d }(rigSniff)
+	rigSniff = time.Second // a connection that is refused waits for the client
 	r := newRig(t, noTLS)
 	r.host.Store("closed.test")
 	res := r.connect(opts{password: r.marker})
@@ -1367,6 +1368,8 @@ func TestPolicy(t *testing.T) {
 // A MySQL server on another port is known by its greeting, once the
 // client has been waited for.
 func TestAnotherPort(t *testing.T) {
+	defer func(d time.Duration) { rigSniff = d }(rigSniff)
+	rigSniff = time.Second
 	r := newRig(t, noTLS)
 	r.port.Store(3307)
 	start := time.Now()
@@ -1378,6 +1381,8 @@ func TestAnotherPort(t *testing.T) {
 // The deadline is the login's: a server or a client that says nothing is
 // dropped, a session that is logged in may idle.
 func TestLoginDeadlineOnly(t *testing.T) {
+	defer func(d time.Duration) { rigLogin = d }(rigLogin)
+	rigLogin = 2 * time.Second
 	r := newRig(t, noTLS)
 	r.srv.set(func(k *conf) { k.script = "silent" })
 	start := time.Now()
