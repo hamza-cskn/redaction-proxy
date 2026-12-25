@@ -90,7 +90,7 @@ func (c *source) isName(text string, f Finding) bool {
 		return false
 	case f.Type == marker.Hostname || f.Type == marker.Email:
 		first := v[:max(strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' }), 0)]
-		return first == "" || keywords[first] || strings.ToLower(v) != v || packageRE.MatchString(text[strings.LastIndexByte(text[:f.Start], '\n')+1:f.Start]) || standsAgain(text, first, f.Start)
+		return first == "" || keywords[first] || strings.ToLower(v) != v || packageRE.MatchString(lineBefore(text, f.Start, lineWindow)) || standsAgain(text, first, f.Start)
 	}
 	return !oneNameRE.MatchString(v) || !strings.ContainsAny(v, "0123456789") || standsAgain(text, v, f.Start)
 }
@@ -184,11 +184,11 @@ func openValue(text string, s, e int) (out []Finding, end int) {
 		return nil, 0
 	}
 	for at := s + 1; at < e+n; {
-		line := at + strings.IndexByte(text[at:]+"\n", '\n')
-		if from, to := trimSpace(text, at, min(line, e+n)); to-from >= 4 {
+		line := min(endOfLine(text, at), e+n)
+		if from, to := trimSpace(text, at, line); to-from >= 4 {
 			out = append(out, Finding{Start: from, End: to, Type: marker.Token, Rule: "wary-setting", prio: 30})
 		}
-		at = line + 1
+		at = line
 	}
 	return out, e + n
 }
@@ -348,13 +348,15 @@ const (
 	waryIs = `["'\x60\])*_]*[ \t]*(?::[ \t]*[A-Za-z][\w.\[\]]*[ \t]*=|:=|=>|={1,3}|!={1,2}|[:：])[ \t]*[*_]{0,2}[ \t]*`
 	// waryOr stands before what is taken where there is no value.
 	waryOr = `(?:\bor\b|\|\||\?\?|\?:)`
+	// waryEnd is what ends a value without quotes.
+	waryEnd = "\\s\"'\x60,;<>(){}\\[\\]"
 	// waryQuoted is a value in quotes, groups 2 and 3.
 	waryQuoted = `(?:"([^"\r\n]+)"|'([^'\r\n]+)')`
 )
 
 var (
-	// waryPairRE is name = value, with a value in quotes or without, group 4.
-	waryPairRE = regexp.MustCompile(`(?i)` + waryKey + waryIs + `(?:` + waryQuoted + `|([^\s"'\x60,;<>(){}\[\]]+))`)
+	// waryPairRE is name = value, with a value in quotes or the first letter of one without.
+	waryPairRE = regexp.MustCompile(`(?i)` + waryKey + waryIs + `(?:` + waryQuoted + `|([^` + waryEnd + `]))`)
 	// waryElseRE is what stands for a name's value where there is none: … or "value",
 	// ?? 'value', maybe behind another one: X or y or "value".
 	waryElseRE = regexp.MustCompile(`(?i)` + waryKey + `\b["'\x60\])}]*(?:[ \t]*,[ \t]*(?:none|null|nil|undefined|false|""|'')[ \t]*\))?[ \t]*(?:` + waryOr + `[ \t]*[\w.$\[\]'"()\->:]{1,80}[ \t]*){0,3}` + waryOr + `[ \t]*` + waryQuoted)
@@ -370,28 +372,45 @@ var (
 		waryQuoted + `|>([^<>\s]+)<)`)
 )
 
-// waryValues finds the values under a secret's name in any text.
+// waryRunRE is a value without quotes.
+var waryRunRE = re(`^[^` + waryEnd + `]+`)
+
+// waryValues finds the values under a secret's name in any text. One without quotes can
+// be as long as the text and full of names, each with a value to the same end: it is read
+// once, a long one is judged by its beginning, and what is in one that was taken is not.
 func waryValues(text string) (out []Finding) {
+	end, taken := 0, false // of the last value without quotes
 	for _, r := range []*regexp.Regexp{waryPairRE, waryElseRE, waryArgRE, waryListRE, waryLabelRE} {
-		for at := 0; at < len(text); {
+		for at, next := 0, 0; at < len(text); at = next {
 			m := r.FindStringSubmatchIndex(text[at:])
 			if m == nil {
 				break
 			}
+			next = at + max(m[3], m[2]+1) // the value can be a name with one of its own
 			key, g := text[at+m[2]:at+m[3]], 4
 			for g+2 < len(m) && m[g] < 0 {
 				g += 2
 			}
 			s, e, quoted := at+m[g], at+m[g+1], g < 8
-			if v := unmasked(text[s:e]); m[2] == 0 || at+m[2] < 3 || text[at+m[2]-3:at+m[2]] != "://" {
+			judged := e
+			if r == waryPairRE && !quoted {
+				if s >= end {
+					end, taken = s+len(waryRunRE.FindString(text[s:])), false
+				}
+				if e = end; taken && e-s > maxValueLine {
+					continue
+				}
+				judged = min(e, s+maxValueLine)
+			}
+			if v := unmasked(text[s:judged]); m[2] == 0 || at+m[2] < 3 || text[at+m[2]-3:at+m[2]] != "://" {
 				if r == waryLabelRE && strings.Contains(text[at+m[3]:s], "</value>") || !quoted && calledWith(text[e:], key) || routeTo(text[:at+m[2]], v) {
 					// another one's value, a function's name, what answers at an address
 				} else if t, ok := waryType(EnglishName(key), v); ok && waryValue(key, v, quoted, t) && !(t == marker.Password && userNamed(text, at+m[2], at+m[3], v)) &&
 					!((r == waryArgRE || r == waryListRE) && t != marker.Password && migration(v)) && !(r == waryListRE && !shaped(v, true) && !(Random(v) && !inWords(v))) {
 					out = append(out, Finding{Start: s, End: e, Type: t, Rule: "wary-assignment", prio: 30, Guess: true})
+					taken = true
 				}
 			}
-			at += max(m[3], m[2]+1) // the value can be a name with one of its own
 		}
 	}
 	return out
@@ -400,7 +419,7 @@ func waryValues(text string) (out []Finding) {
 // calledWith reports whether rest, behind a word that stands without quotes, calls it with
 // what key names: hashed_password = COALESCE(:hashed_password, hashed_password).
 func calledWith(rest, key string) bool {
-	args, _, ok := strings.Cut(rest, ")")
+	args, _, ok := strings.Cut(rest[:min(len(rest), maxValueLine)], ")")
 	i := strings.Index(args, key)
 	return ok && strings.HasPrefix(rest, "(") && i > 0 && whole(args, i, i+len(key))
 }
@@ -483,20 +502,24 @@ func waryNumbers(text string) (out []Finding) {
 // secret as a whole, and no words itself: a list of a language's words is none.
 func wordsBetween(text string, all []Finding) (out []Finding) {
 	for _, f := range all {
-		from := strings.LastIndexByte(text[:f.Start], '\n') + 1
-		to := f.End + strings.IndexByte(text[f.End:]+"\n", '\n')
-		if inCode(f.Rule) || f.End-f.Start < 16 || inWords(text[f.Start:f.End]) || strings.TrimSpace(text[from:f.Start]) != "" || strings.TrimSpace(text[f.End:to]) != "" {
+		if inCode(f.Rule) || f.End-f.Start < 16 {
 			continue
 		}
-		beside := [][2]int{{to + 1, to + 1 + strings.IndexByte(text[min(to+1, len(text)):]+"\n", '\n')}}
+		blankInLine := func(r rune) bool { return r != '\n' && unicode.IsSpace(r) }
+		from := len(strings.TrimRightFunc(text[:f.Start], blankInLine))
+		to := len(text) - len(strings.TrimLeftFunc(text[f.End:], blankInLine))
+		if from > 0 && text[from-1] != '\n' || to < len(text) && text[to] != '\n' || inWords(text[f.Start:f.End]) {
+			continue
+		}
+		var beside []span
+		if to < len(text) {
+			beside = append(beside, span{to + 1, endOfLine(text, to+1)})
+		}
 		if from > 0 {
-			beside = append(beside, [2]int{strings.LastIndexByte(text[:from-1], '\n') + 1, from - 1})
+			beside = append(beside, span{startOfLine(text, from-1), from - 1})
 		}
 		for _, l := range beside {
-			if l[0] >= len(text) {
-				continue
-			}
-			s, e := trimSpace(text, l[0], l[1])
+			s, e := trimSpace(text, l.s, l.e)
 			if v := text[s:e]; len(v) >= 4 && wordForm(v) && !drawn(v) && !waryPlaceholder(v) {
 				out = append(out, Finding{Start: s, End: e, Type: marker.Token, Rule: "wary-word", prio: 30, Guess: true})
 			}

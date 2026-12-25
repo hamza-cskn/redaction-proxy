@@ -189,7 +189,8 @@ func TestLinear(t *testing.T) {
 		before, unit string
 		read         func(s string)
 	}{
-		"names in YAML, paranoid": {"", "sunflower, ", func(s string) { paranoid.NamesIn("a.yml", s, map[string]marker.Type{}, map[string]bool{}) }},
+		"settings in one string, paranoid": {"", `PASSWORD=x\n`, func(s string) { paranoid.Scan(s, detect.ProfileDefault) }},
+		"names in YAML, paranoid":          {"", "sunflower, ", func(s string) { paranoid.NamesIn("a.yml", s, map[string]marker.Type{}, map[string]bool{}) }},
 		"parts that are shown": {"", "x ", func(s string) {
 			var shown [][2]int
 			for i := 0; i < len(s); i += 16 {
