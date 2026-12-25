@@ -59,34 +59,8 @@ func (p *Projector) sandboxNew(ctx context.Context) error {
 
 // takeNew writes f, a file that the sandbox created, to the real disk as real.
 func (p *Projector) takeNew(ctx context.Context, names *diskNames, f, real string) error {
-	if p.byReal[real] != nil {
-		return nil // projected under another name meanwhile
-	}
-	if p.barred(real) {
-		p.local[f] = true
-		p.notice("a file the sandbox created would land in .git, in the proxy's own directory or behind a link; not written", real)
-		return nil
-	}
-	disk, there := names.path(real)
-	if ignored, err := p.ignored(ctx, disk); err != nil {
+	if may, err := p.mayTake(ctx, names, f, real); !may {
 		return err
-	} else if ignored && !scrub.SecretFile(real) {
-		p.local[f] = true
-		return nil
-	}
-	fi, err := p.real.Lstat(real)
-	if there = there && err == nil; there && fi.IsDir() {
-		if err := p.makeWay(real); err != nil {
-			return err
-		}
-	} else if there && p.has(disk) {
-		return staysUndone(notWritten, errOneName) // it goes there once the sandbox has deleted that one
-	} else if _, failed := p.undone[real]; there && failed {
-		return nil // it isn't projected yet
-	} else if there {
-		p.local[f] = true // a real file the projection didn't include
-		p.notice("a file the sandbox created exists on the real side but isn't projected; not written", real)
-		return nil
 	}
 	pfi, err := p.proj.Lstat(f)
 	if err != nil {
@@ -127,6 +101,42 @@ func (p *Projector) takeNew(ctx context.Context, names *diskNames, f, real strin
 		p.local[f] = true
 	}
 	return err
+}
+
+// mayTake reports whether the real disk can have the sandbox's new file f as real, and
+// makes way for it. If not, f stays in the sandbox (local), or the next pass asks again.
+func (p *Projector) mayTake(ctx context.Context, names *diskNames, f, real string) (bool, error) {
+	if p.byReal[real] != nil {
+		return false, nil // projected under another name meanwhile
+	}
+	if p.barred(real) {
+		p.local[f] = true
+		p.notice("a file the sandbox created would land in .git, in the proxy's own directory or behind a link; not written", real)
+		return false, nil
+	}
+	disk, there := names.path(real)
+	if ignored, err := p.ignored(ctx, disk); err != nil {
+		return false, err
+	} else if ignored && !scrub.SecretFile(real) {
+		p.local[f] = true
+		return false, nil
+	}
+	fi, err := p.real.Lstat(real)
+	if !there || err != nil {
+		return true, nil
+	}
+	if fi.IsDir() {
+		err := p.makeWay(real)
+		return err == nil, err
+	}
+	if p.has(disk) {
+		return false, staysUndone(notWritten, errOneName) // it goes there once the sandbox has deleted that one
+	}
+	if _, failed := p.undone[real]; !failed { // or it isn't projected yet
+		p.local[f] = true
+		p.notice("a file the sandbox created exists on the real side but isn't projected; not written", real)
+	}
+	return false, nil
 }
 
 // realName resolves the markers in a projected name, for a file the sandbox
