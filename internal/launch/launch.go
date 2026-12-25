@@ -809,7 +809,7 @@ func valueQuery(s string) string {
 // alarms is the second part of "list": the last events about values.
 func (r *Running) alarms() string {
 	var es []alarm.Event
-	if body, ok := r.say(http.MethodGet, "alarms"); !ok || json.Unmarshal([]byte(body), &es) != nil || len(es) == 0 {
+	if r.read(context.Background(), "alarms", &es) != nil || len(es) == 0 {
 		return ""
 	}
 	const last = 20

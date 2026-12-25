@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -422,5 +423,18 @@ func TestWatch(t *testing.T) {
 	case e := <-notified:
 		t.Errorf("a notice notified: %+v", e)
 	default:
+	}
+}
+
+// The list has the alarms however long the names in them are: the sandbox
+// chooses those.
+func TestListLongNames(t *testing.T) {
+	c := newConsoleRig(t)
+	id := c.register(t, "S3cretPassw0rd!", marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "discover"})
+	for i := range 400 {
+		c.bus.Raise(alarm.Event{Face: "files", Kind: "known value written to a file", MarkerID: id, Type: "password", Path: strconv.Itoa(i) + strings.Repeat("/long", 800)})
+	}
+	if got := c.r.Command("list"); !strings.Contains(got, "(the last 20 of 400)") {
+		t.Errorf("list: %.300q", got)
 	}
 }
