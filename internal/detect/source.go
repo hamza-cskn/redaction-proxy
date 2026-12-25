@@ -254,6 +254,9 @@ func alone(rule string, t marker.Type, v string) bool {
 // that nothing but a guess speaks for, where one stands as a name of its own, and to
 // words those of the others that are a word (CodeWord), in every mode.
 func (e *Engine) NamesIn(name, text string, names map[string]marker.Type, words map[string]bool) {
+	if e.paranoid {
+		e.certainNames(name, text, words)
+	}
 	src, hits := e.namesAt(name, text, func(en *store.Entry) bool { return en.Guess && !e.paranoid || CodeWord(en.Value) })
 	for _, h := range hits {
 		if h.en.Guess && !e.paranoid {

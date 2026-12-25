@@ -21,7 +21,11 @@ func foundAtStart(p *projected) {
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	found, err := discover.Dir(p.real)
+	search := discover.Search
+	if readers.Paranoid {
+		search = discover.SearchParanoid
+	}
+	found, _, err := search(p.real)
 	if err != nil {
 		p.t.Fatal(err)
 	}

@@ -1410,6 +1410,29 @@ your own text from turning into markers:
   code). A value that this mode found and that
   the default mode doesn't take for a secret is visible again when you go
   back.
+
+  Your code stays code in this mode too. Visible is what is certainly a name
+  or a version:
+  - a package and its version in a manifest, a lock file or a list of
+    requirements (`"next-auth": "5.0.0-beta.25"`, `jsonwebtoken = "10"`,
+    `JAVA_VERSION=17.0.21.1-ms`), but no address of a private network there;
+  - a migration behind its app (`("auth", "0011_update_proxy_permissions")`),
+    and a list of names with a secret's word in it
+    (`select('username', 'password', 'email')`);
+  - a list of words, one a line (a language's keywords): a word in it that is
+    known as a value is hidden alone;
+  - a setting whose value says where something is or how long, under a name
+    that is no secret's: `TZ=Europe/Amsterdam`, `6.hours`, `file:./data.db`,
+    `http://localhost:3000`.
+
+  And a value that is found as a secret in one place, and that the project
+  has as a name when the session starts, is hidden only where a rule finds
+  it. A word is a name in the code, also as a part of a longer one
+  (`policies` in `default_policies`). A word joined with signs or digits
+  (`base64url`, `change-email`) is one where it is called, imported, needed
+  as a package, an object's key, an address's host or a file's name. **So a
+  password `sommer-wind` is in clear elsewhere if a package is called so.**
+  `Tiger2024`, and what looks random, is hidden everywhere.
 - **A name in your code is hidden only where it was found.** A comment
   that says `time.Local`, or a docblock with `password: string|null`,
   makes a host's name and a password of what the code next to it is made
