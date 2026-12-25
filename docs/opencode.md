@@ -1366,7 +1366,8 @@ your own text from turning into markers:
   of the workspace at the start and the copies of mounted files follow it.
   Hidden there, and visible in every other mode:
   - under a secret's name: a value whose name says that it is a setting
-    (`TOKEN_LIMIT`, `PASSWORD_HINT`), a name of the project, a file's name, a
+    (`TOKEN_LIMIT`, `PASSWORD_HINT`), a name of the project, a file's name, the
+    words of the name itself with others in code (`mcpApiKey: 'mcp-server-api'`), a
     list of words, a value that says it was removed (`[hidden]`), a version, an
     algorithm's name, a phrase from a language file or a form, a number in
     the code (`ER_NO_PWD: 45057`, `x = 4111…`);

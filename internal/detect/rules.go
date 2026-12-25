@@ -81,7 +81,11 @@ func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type
 		}
 	}
 	if r.match != nil {
-		return r.match(text, m)
+		s, e, t, ok = r.match(text, m)
+		if ok && src != nil && r.name == "assignment" && t != marker.Password && longerName(text[m[2]:m[3]], text[s:e]) {
+			return 0, 0, "", false // what the code calls it, with more words: mcpApiKey: 'mcp-server-api'
+		}
+		return s, e, t, ok
 	}
 	s, e = m[2*r.group], m[2*r.group+1]
 	return s, e, r.typ, s >= 0 && s < e && (r.check == nil || r.check(text, s, e)) && !masked(text[s:e])
@@ -743,11 +747,32 @@ var fetchModes = words("omit same-origin include")
 var (
 	// doneToRE is the start of a name that says what is done to a key or a token:
 	// createCredential, rotate_api_key, DELETE_TOKEN.
-	doneToRE = re(`^(?:(?:create|add|read|view|list|get|edit|update|rotate|revoke|delete|remove|share|manage|use|allow|require|enable|disable)(?:[_\-]|[A-Z])|` +
-		`(?:CREATE|ADD|READ|VIEW|LIST|GET|EDIT|UPDATE|ROTATE|REVOKE|DELETE|REMOVE|SHARE|MANAGE|USE|ALLOW|REQUIRE|ENABLE|DISABLE)_)`)
+	doneToRE = re(`^(?:(?:ask|create|add|read|view|list|get|edit|update|rotate|revoke|delete|remove|share|manage|use|allow|require|enable|disable)(?:[_\-]|[A-Z])|` +
+		`(?:ASK|CREATE|ADD|READ|VIEW|LIST|GET|EDIT|UPDATE|ROTATE|REVOKE|DELETE|REMOVE|SHARE|MANAGE|USE|ALLOW|REQUIRE|ENABLE|DISABLE)_)`)
 	// oneOfRE is one of the values that a program knows: two words or more.
 	oneOfRE = re(`^[a-z]+(?:[_\-][a-z]+)+$`)
 )
+
+// longerName reports whether value is words, and among them all that key has before its
+// last one, at least two that stand for no secret: ASK_EMBEDDING_CREDENTIAL:
+// 'agent_builder_ask_embedding_credential'. A key that somebody made up has the others
+// too: encryption_key: 'a_not_so_secure_encryption_key'.
+func longerName(key, value string) bool {
+	if !oneOfRE.MatchString(value) || !plainWords(value, "_-", 0, 0) || keyPart(key, value) {
+		return false
+	}
+	toks, words, shared := splitIdent(key), splitIdent(value), 0
+	for i, w := range toks {
+		if slices.ContainsFunc(words, func(v string) bool { return strings.EqualFold(v, w) }) {
+			if !secretWordRE.MatchString(w) {
+				shared++
+			}
+		} else if i < len(toks)-1 {
+			return false
+		}
+	}
+	return shared > 1
+}
 
 // credentialWords are the words of a key that say what its value is, not
 // whose it is.

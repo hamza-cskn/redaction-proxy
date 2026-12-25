@@ -174,3 +174,44 @@ func TestChoiceUnderWhatIsDone(t *testing.T) {
 		t.Errorf("words under a key's name are shown in a secret file: %q", got)
 	}
 }
+
+// What a tool, a token's use or a page is called has the words of its name in code, and
+// some more. As a marker it was another one than where the program asks for it.
+func TestLongerNameIsNoKey(t *testing.T) {
+	names := []string{
+		"\tmcpApiKey: 'mcp-server-api',\n", // n8n-io/n8n, packages/@n8n/backend-services/src/services/token-purposes.ts
+		"\tASK_CREDENTIAL: 'agent_builder_ask_credential',\n\tASK_EMBEDDING_CREDENTIAL: 'agent_builder_ask_embedding_credential',\n", // packages/@n8n/api-types/src/builder-tool-names.ts
+		"\tAPPLY_WORKFLOW_CREDENTIALS: 'workflow_builder_apply_workflow_credentials',\n",
+	}
+	for _, line := range names {
+		e, _ := newEngine(t, Config{})
+		if got := shownIn(t, e, "names.ts", line); got != line {
+			t.Errorf("%q became %q", line, got)
+		}
+		_, v, _ := strings.Cut(strings.TrimSuffix(line, "',\n"), "'")
+		e, _ = newEngine(t, Config{Paranoid: true})
+		if got := shownIn(t, e, "names.ts", line); strings.Contains(got, v) {
+			t.Errorf("paranoid shows %q", got)
+		}
+	}
+	// Other words are a passphrase, and one that nobody can read is a key. A password can
+	// have its name's words.
+	secret, words := testkit.Entropy(20, 83), "granite"+"_"+"wombats"
+	for _, line := range []string{
+		"mcpApiKey: 'mcp-api-" + strings.ToLower(secret) + "',\n", "mcpApiKey: 'mcp-api-xkqjavbtzr',\n", "mcpApiKey: '" + words + "_api',\n",
+		"apiKey: 'api-" + words + "',\n", "adminLoginPassword: 'admin-login-wombats',\n",
+		"EncryptionKey: 'a_not_so_secure_encryption_key',\n", // authelia/authelia, internal/suites/const.go
+	} {
+		e, _ := newEngine(t, Config{})
+		if got := shownIn(t, e, "names.ts", line); got == line {
+			t.Errorf("%q is shown", line)
+		}
+	}
+	// In a file of settings a name is no name of the code's.
+	if got := redactAll(t, ProfileDefault, "mcpApiKey: 'mcp-server-api'\n")[0]; strings.Contains(got, "mcp-server-api") {
+		t.Errorf("shown in settings: %q", got)
+	}
+	if got := redactEnv(t, "MCP_API_KEY=mcp-server-api"); strings.Contains(got, "mcp-server-api") {
+		t.Errorf("a secret file's name says it: %q", got)
+	}
+}
