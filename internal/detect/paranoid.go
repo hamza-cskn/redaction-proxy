@@ -442,12 +442,12 @@ func waryNumbers(text string) (out []Finding) {
 }
 
 // wordsBetween finds the words that stand on a line of their own beside a line that is a
-// secret as a whole.
+// secret as a whole, and no words itself: a list of a language's words is none.
 func wordsBetween(text string, all []Finding) (out []Finding) {
 	for _, f := range all {
 		from := strings.LastIndexByte(text[:f.Start], '\n') + 1
 		to := f.End + strings.IndexByte(text[f.End:]+"\n", '\n')
-		if inCode(f.Rule) || f.End-f.Start < 16 || strings.TrimSpace(text[from:f.Start]) != "" || strings.TrimSpace(text[f.End:to]) != "" {
+		if inCode(f.Rule) || f.End-f.Start < 16 || inWords(text[f.Start:f.End]) || strings.TrimSpace(text[from:f.Start]) != "" || strings.TrimSpace(text[f.End:to]) != "" {
 			continue
 		}
 		beside := [][2]int{{to + 1, to + 1 + strings.IndexByte(text[min(to+1, len(text)):]+"\n", '\n')}}
@@ -465,6 +465,32 @@ func wordsBetween(text string, all []Finding) (out []Finding) {
 		}
 	}
 	return out
+}
+
+// listedNameRE is a word or a name in one case, as a list of them has on each line.
+var listedNameRE = re(`^(?:[A-Z]+[A-Z0-9]*(?:[_\-][A-Z0-9]+)*|[a-z]+[a-z0-9]*(?:[_\-][a-z0-9]+)*)$`)
+
+// wordList reports whether block, lines of nothing but letters, digits and a few signs, is
+// a list of names and no value folded over its lines: four or more, each a name in one
+// case, two of three made of nothing but words, and not all of one length. A word in it
+// that is known as a value is hidden alone then, and the list (a language's keywords, one
+// a line) is no value.
+func wordList(block string) bool {
+	lines, words, widths := strings.Fields(block), 0, map[int]bool{}
+	for i, l := range lines {
+		if i < len(lines)-1 {
+			widths[len(l)] = true // a folded value's last line can be shorter
+		}
+		if !listedNameRE.MatchString(l) {
+			return false
+		}
+		if !slices.ContainsFunc(strings.FieldsFunc(strings.ToLower(l), func(r rune) bool { return r == '_' || r == '-' }), func(w string) bool {
+			return !wordOnly(w) || len(w) > maxShort && !readsAsText(w)
+		}) {
+			words++
+		}
+	}
+	return len(lines) >= 4 && len(widths) > 1 && 3*words >= 2*len(lines)
 }
 
 // waryKeyLines finds the lines of a private key in a text that has an armor line of one,

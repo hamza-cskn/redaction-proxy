@@ -3,6 +3,8 @@ package detect
 import (
 	"strings"
 	"testing"
+
+	"redactproxy/internal/testkit"
 )
 
 // besides is a text that stays as it is in paranoid mode, but for the secrets in it.
@@ -86,4 +88,30 @@ func TestParanoidLeavesLists(t *testing.T) {
 		{"relations.jsonl", "{\"columns\":[{\"name\":\"password\",\"type\":\"text\"}],\"password\":\"%s\"}\n", []string{"Sommer2024"}},
 		{"spec.rb", "expect(token).to be_nil\nget '/token', {}, 'HTTP_ACCEPT' => 'application/json'\npassword = ENV['PASSWORD'] || x || '%s'\n", []string{"sommerzeit"}},
 	})
+}
+
+// A list of names, one a line, is no value folded over its lines: a word in it that is
+// known as a value is hidden alone. What is folded is hidden whole.
+func TestParanoidLeavesWordLists(t *testing.T) {
+	e, _ := newEngine(t, Config{Paranoid: true})
+	if got := shownIn(t, e, "policy.py", "rule = Sequence(\"PASSWORD\", \"EXPIRE\")\n"); strings.Contains(got, "EXPIRE") {
+		t.Fatalf("the word is not known: %q", got)
+	}
+	list := "ABORT\nALTER\nBIT_LENGTH\nCOLUMN\nDELETE\nEXPIRE\nLIMIT\nREGR_R2\nVARCHAR2\nVIEW\nVOLUME\n"
+	got := shownIn(t, e, "keywords.py", "reserved = \"\"\""+list+"\"\"\"\n")
+	for _, line := range strings.Fields(list) {
+		if strings.Contains(got, line) != (line != "EXPIRE") {
+			t.Errorf("%s in the list: %q", line, got)
+		}
+	}
+	if n := strings.Count(got, "\n"); n != strings.Count(list, "\n")+1 {
+		t.Errorf("%d lines are left: %q", n, got)
+	}
+	folded := testkit.Entropy(60, 9612) + "\n" + testkit.Entropy(60, 9613) + "\nEXPIRE\n" + testkit.Entropy(60, 9614) + "\n"
+	got = shownIn(t, e, "notes.txt", folded)
+	for _, line := range strings.Fields(folded) {
+		if strings.Contains(got, line) {
+			t.Errorf("a line of a folded value is shown: %q", got)
+		}
+	}
 }

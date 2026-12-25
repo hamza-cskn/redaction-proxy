@@ -98,6 +98,7 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 	own, named := ownValues(text, found), namedSpans(found)
 	for _, bl := range foldedBlocks(text) {
 		h := bl.read(text, own)
+		bl.rows = bl.rows || e.paranoid && !bl.lone && wordList(text[bl.s:bl.e])
 		switch {
 		case bl.lone && bl.rows:
 			continue // a value without the word below it
