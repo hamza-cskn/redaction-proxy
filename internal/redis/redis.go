@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -284,10 +285,8 @@ func (s *session) refuse(reason string) {
 func (s *session) watch(pw dblogin.Password, forms ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, k := range s.secrets {
-		if k.id == pw.ID {
-			return
-		}
+	if slices.ContainsFunc(s.secrets, func(k secret) bool { return k.id == pw.ID }) {
+		return
 	}
 	for _, f := range forms {
 		s.secrets = append(s.secrets, secret{[]byte(f), pw.ID, string(pw.Type)})
