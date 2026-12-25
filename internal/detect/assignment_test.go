@@ -341,6 +341,17 @@ func TestConditionsStringIsNoName(t *testing.T) {
 	})
 }
 
+// A shorter name of the same thing is no key.
+func TestEndOfTheNameIsNoKey(t *testing.T) {
+	shownInCode(t, []string{
+		"\thttpMultipleHeadersAuth: 'multipleHeadersAuth',\n", // n8n-io/n8n, packages/frontend/editor-ui, useMcpServerAdapter.ts
+	})
+	hiddenInCode(t, []string{
+		"\tmultipleHeadersAuth: 'granite-wombats',\n", "\tmultipleHeadersAuth: 'headers-auth-" + testkit.Entropy(20, 91) + "',\n",
+		"\tadminLoginPass: 'login-pass',\n",
+	})
+}
+
 // What a key is for stands behind its name in a program's comments, and in what a user
 // reads. One such line made the words a known value, and the menu's text in the
 // database's file a marker that was too long for its column.

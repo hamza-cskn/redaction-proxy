@@ -82,8 +82,8 @@ func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type
 	if r.match != nil {
 		s, e, t, ok = r.match(text, m)
 		if ok && src != nil && r.name == "assignment" && t != marker.Password {
-			if key, v := text[m[2]:m[3]], text[s:e]; longerName(key, v) || loginKind(key, v) || saysCredential(v) || src.starts(s) && ((typeDeclared(text, m[2]) || otherBranch(text, m[2])) && programsName(v) || ofNamedType(text, m[2], v)) {
-				return 0, 0, "", false // what the code calls it, with more words: mcpApiKey: 'mcp-server-api'
+			if codesName(text, m, s, e, src) {
+				return 0, 0, "", false
 			}
 		}
 		return s, e, t, ok
@@ -741,6 +741,16 @@ func otherScript(value string) bool {
 	return strings.IndexFunc(value, func(r rune) bool { return unicode.Is(unicode.Latin, r) || unicode.IsDigit(r) }) < 0 && spokenText(value)
 }
 
+// codesName reports whether text[s:e], which the assignment m gives to a key's or a token's name
+// in a source file, is what the code calls something: mcpApiKey: 'mcp-server-api'.
+func codesName(text string, m []int, s, e int, src *source) bool {
+	key, v := text[m[2]:m[3]], text[s:e]
+	if longerName(key, v) || loginKind(key, v) || saysCredential(v) || endsName(key, v) {
+		return true
+	}
+	return src.starts(s) && programsName(v) && (typeDeclared(text, m[2]) || otherBranch(text, m[2]) || ofNamedType(text, m[2]))
+}
+
 // longerName reports whether value is words, and among them all that key has before its last
 // one, at least two that stand for no secret: ASK_EMBEDDING_CREDENTIAL:
 // 'agent_builder_ask_embedding_credential'.
@@ -768,16 +778,16 @@ func saysCredential(value string) bool {
 	return strings.Contains(strings.ToLower(value), "credential") && plainWords(value, "_-.:, ", 0, 0)
 }
 
-// ofNamedType reports whether value is words, and its key, at ks, is in a list whose type says
-// that the values are names: an enum's members, and a table to a type of the program's own.
+// ofNamedType reports whether the key at ks is in a list whose type says that the values are
+// names: an enum's members, and a table to a type of the program's own.
 //
 //	const ICONS: Record<ResourceType, IconName> = { folder: 'folder', credential: 'key-round' }
 //
 // A type that is called after a secret says nothing: Record<Stage, ApiKey>.
-func ofNamedType(text string, ks int, value string) bool {
+func ofNamedType(text string, ks int) bool {
 	from := max(0, ks-maxTable)
 	open := from + strings.LastIndexAny(text[from:ks], "{}")
-	if open < from || text[open] != '{' || !programsName(value) {
+	if open < from || text[open] != '{' {
 		return false
 	}
 	m := namedTypeRE.FindStringSubmatch(text[max(from, open-maxTypeName):open])
@@ -812,6 +822,13 @@ func programsName(value string) bool {
 }
 
 var programsNameRE = re(`^[A-Za-z_][A-Za-z_.:\-]*$`)
+
+// endsName reports whether value is the last words of key, two at least:
+// httpMultipleHeadersAuth: 'multipleHeadersAuth'.
+func endsName(key, value string) bool {
+	toks, ends := splitIdent(key), splitIdent(value)
+	return len(ends) > 1 && len(ends) < len(toks) && slices.Equal(toks[len(toks)-len(ends):], ends)
+}
 
 // noPassword is what stands in code where there is no "password" or no "pass": the
 // type of a field that shows it, and a test's verdict.
