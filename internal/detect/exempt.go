@@ -203,7 +203,8 @@ func (t *surroundings) drawn(f Finding) bool {
 }
 
 // stays reports whether text, a version by its place in a JSON document of o,
-// holds nothing that is a value all the same.
+// holds nothing that is a value all the same: in paranoid mode a private network's
+// address is one.
 func (e *Engine) stays(text string, o store.Origin) bool {
-	return !e.paranoid && !o.Chosen && !slices.ContainsFunc(e.knownValues().find(text), func(f Finding) bool { return !o.InFile || f.moved() })
+	return !(e.paranoid && privateIn(text)) && !o.Chosen && !slices.ContainsFunc(e.knownValues().find(text), func(f Finding) bool { return !o.InFile || f.moved() })
 }

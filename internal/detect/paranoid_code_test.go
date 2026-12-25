@@ -124,3 +124,17 @@ func TestParanoidLeavesNamesOfTheFile(t *testing.T) {
 		{"app.resx", "<value>System.Drawing, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>\n<data name=\"Password\"><value>%s</value></data>\n", []string{"Sommer"}},
 	})
 }
+
+// A version in a manifest or a lock file is none of the package's secrets, though its
+// name says auth, token or password, and a version of four numbers is no address.
+func TestParanoidLeavesVersions(t *testing.T) {
+	checkBesides(t, []besides{
+		{"package.json", "{\"dependencies\": {\"next-auth\": \"5.0.0-beta.25\", \"jsonwebtoken\": \"9\", \"my-auth\": \"workspace:*\", \"pbkdf2-password\": \"1.2.1\"}, \"config\": {\"password\": \"%s\"}}\n", []string{"Sommer2024"}},
+		{"Cargo.toml", "[package]\nname = \"a\"\n\n[dependencies]\njsonwebtoken = \"10\"\nauth-token = \"^2.1\"\n\n[package.metadata]\ntoken = \"%s\"\n", []string{"sommerzeit9"}},
+		{"pnpm-lock.yaml", "importers:\n  .:\n    dependencies:\n      next-auth:\n        specifier: ^4.22.1\n        version: 4.22.1(next@13.3.2)\npackages:\n  /a@1.0.0:\n    dependencies:\n      next-auth: 4.22.1(next@13.3.2-canary.13)(react@18.2.0)\n    peerDependencies:\n      next-auth: ^4\npassword: %s\n", []string{"sommerzeit"}},
+		{"build.gradle", "dependencies {\n  implementation 'io.jsonwebtoken:jjwt-api:0.11.2'\n  runtimeOnly 'org.xerial:sqlite-jdbc:3.36.0.3'\n}\next.password = '%s'\next.host = '%s'\n", []string{"sommerzeit", "10.4.7.19"}},
+		{"libs.versions.toml", "[versions]\narrow = \"2.3.0.1\"\n\n[other]\nhost = \"%s\"\n", []string{"34.120.5.6"}},
+		{"requirements.txt", "detect-secrets==0.971\nmypy==0.971\nclick-plugins==1.1.1.2\n--extra-index-url https://ci:%s@pypi.acme.com/simple\n", []string{"sommerzeit"}},
+		{"Dockerfile", "ARG JAVA_VERSION=17.0.21.1-ms\nARG DB_HOST=%s\nENV DB_PASSWORD=%s\n", []string{"34.120.5.6", "sommerzeit"}},
+	})
+}

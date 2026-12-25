@@ -187,7 +187,7 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 		extra = append(extra, inAnyLanguage(masked, func(text string) []Finding { return signedValues(text, true) })...)
 	}
 	if e.paranoid && valuesOf(p, o) && !o.InJSON {
-		extra = append(extra, restLines(masked, p == ProfileSecretHeavy)...)
+		extra = append(extra, spareVersions(masked, restLines(masked, p == ProfileSecretHeavy))...)
 	}
 	if o.InLogins {
 		extra = append(extra, loginLines(masked)...)
@@ -539,7 +539,10 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown []
 			if (place.version(key, s) || place.locked(key, s)) && e.stays(s, o) {
 				continue
 			}
-			if published(key, s) && e.stays(s, o) {
+			if e.paranoid && place.required(key, s) && e.stays(s, o) {
+				continue
+			}
+			if !e.paranoid && published(key, s) && e.stays(s, o) {
 				continue // on a page, for everybody
 			}
 			k := key

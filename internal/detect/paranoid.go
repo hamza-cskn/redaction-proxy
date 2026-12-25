@@ -62,7 +62,7 @@ func (e *Engine) wary(text string, p Profile, src *source, all []Finding) []Find
 			return src.isName(text, f) || f.Rule == "wary-word" && src.code(f.Start, f.End) || src.namesIt(text, f)
 		})
 	}
-	return slices.DeleteFunc(out, func(f Finding) bool { return f.Start >= f.End || noSecret(text, f) })
+	return spareVersions(text, slices.DeleteFunc(out, func(f Finding) bool { return f.Start >= f.End || noSecret(text, f) }))
 }
 
 var (

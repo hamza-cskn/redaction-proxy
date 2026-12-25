@@ -420,3 +420,52 @@ func (p *jsonPlace) locked(key, v string) bool {
 func holdsAddress(v string) bool {
 	return slices.ContainsFunc(fourPartRE.FindAllString(v, -1), func(n string) bool { return addressShaped(n) || privateAddress(n) })
 }
+
+var (
+	// majorRE is a version of one number, as a manifest may ask for one: 9, ^4, >=3.
+	majorRE = re(`^` + aCompare + `?v?[0-9]{1,3}$`)
+	// packageLineRE is a line that gives a package (1) such a version (3).
+	packageLineRE = re(`^[ \t]*["']?(` + aPackage + `)["']?[ \t]*([:=])[ \t]*["']?(` + aCompare + `?v?[0-9]{1,3})["']?[ \t]*,?[ \t]*(?:#.*)?$`)
+	// specRE is what a manifest says of a package in place of a version: where it is, or
+	// which one: workspace:*, npm:other@^1.0, latest. No address with a login in it.
+	specRE = re(`^(?:(?:workspace|npm|catalog|patch|file|link|portal|github):[A-Za-z0-9@._/^~*#+\-]*|latest|next|\*)$`)
+)
+
+// spareVersions marks which of fs are none in a file, and in other texts that nobody
+// chose, as judge does: what the structure of a manifest or a lock file says is a
+// version, or a package with its own (versions.place). That is no guess, so it holds in
+// paranoid mode too. A private network's address is hidden there all the same.
+func spareVersions(text string, fs []Finding) []Finding {
+	v := versions{text: text}
+	for i, f := range fs {
+		if !privateIn(text[f.Start:f.End]) && (v.place(f) || v.major(f)) {
+			fs[i].spared, fs[i].open = true, true
+		}
+	}
+	return fs
+}
+
+// major reports whether f is a version of one number in a block of packages.
+func (v *versions) major(f Finding) bool {
+	if f.End-f.Start > lineWindow || !majorRE.MatchString(v.text[f.Start:f.End]) {
+		return false
+	}
+	at, line, whole := v.line(f.Start, f.End)
+	m := packageLineRE.FindStringSubmatchIndex(line)
+	if !whole || m == nil || f.Start-at < m[6] || f.End-at > m[7] || credentialWords[strings.ToLower(line[m[2]:m[3]])] {
+		return false
+	}
+	return v.in(at, map[byte]memberKind{'=': memberTable | memberVersions, ':': memberKey}[line[m[4]]])
+}
+
+// required reports whether v, the value of key in the object p is in, says which one of a
+// package a project needs, in words or by one number.
+func (p *jsonPlace) required(key, v string) bool {
+	return len(p.keys) > 0 && dependencyKeyRE.MatchString(p.keys[len(p.keys)-1]) && !credentialWords[strings.ToLower(key)] &&
+		(majorRE.MatchString(v) || specRE.MatchString(v))
+}
+
+// privateIn reports whether one of v's numbers of four parts is a private network's address.
+func privateIn(v string) bool {
+	return slices.ContainsFunc(fourPartRE.FindAllString(v, -1), privateAddress)
+}
