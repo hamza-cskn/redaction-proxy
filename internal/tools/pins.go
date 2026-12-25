@@ -88,6 +88,31 @@ func byDepth(pins []pin) []pin {
 	return pins
 }
 
+// patterns say where a file of some kind names a version: in a pattern's first group.
+type patterns map[string]*regexp.Regexp
+
+// named are the versions that the first n matches in each file name, or all of them (-1).
+func (p *project) named(at patterns, n int) (pins []pin) {
+	p.match(at, n, func(f file, s string) { pins = appendPin(pins, s, f.depth) })
+	return pins
+}
+
+// asked are the ranges that the files allow, of those that name one.
+func (p *project) asked(at patterns) (allowed []limits) {
+	p.match(at, 1, func(_ file, s string) { allowed = append(allowed, parseLimits(s, plain)) })
+	return allowed
+}
+
+func (p *project) match(at patterns, n int, fn func(f file, s string)) {
+	for _, f := range p.files {
+		if re := at[f.kind]; re != nil {
+			for _, m := range re.FindAllStringSubmatch(f.text, n) {
+				fn(f, m[1])
+			}
+		}
+	}
+}
+
 // versionsOf are the pins' versions.
 func versionsOf(pins []pin) (vs []version) {
 	for _, p := range pins {

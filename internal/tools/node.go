@@ -71,19 +71,11 @@ func node(p *project) []Need {
 // node are the versions to try; none: the base's own does.
 func (p *project) node() []version {
 	pkgs := p.packages()
-	var all, near []limits
-	depth := -1
+	var asked ranges
 	for _, pkg := range pkgs {
-		if ls := parseLimits(pkg.Engines["node"], npm); ls != nil {
-			all = append(all, ls)
-			if depth < 0 {
-				depth = pkg.depth
-			}
-			if pkg.depth == depth {
-				near = append(near, ls)
-			}
-		}
+		asked.add(parseLimits(pkg.Engines["node"], npm), pkg.depth)
 	}
+	near := asked.near
 	base := allows(near, nodeBase)
 	pins := append(p.nodeFiles(), p.pinned("nodejs", "node")...)
 	for _, pkg := range pkgs {
@@ -91,7 +83,7 @@ func (p *project) node() []version {
 	}
 	for _, at := range byDepth(pins) {
 		line := at.v.short(1)
-		if len(all) > 0 && !slices.ContainsFunc(all, func(ls limits) bool { return ls.allow(line.newest()) }) {
+		if len(near) > 0 && !slices.ContainsFunc(asked.all, func(ls limits) bool { return ls.allow(line.newest()) }) {
 			continue // older than what the project asks for by now
 		}
 		// A project that says that it runs on the base's needs no other. An
@@ -106,7 +98,7 @@ func (p *project) node() []version {
 			return nil
 		}
 		for _, ls := range near {
-			for _, v := range ls.exact() {
+			for _, v := range ls.full("=") {
 				return []version{v, v.short(1)}
 			}
 		}

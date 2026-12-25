@@ -25,25 +25,10 @@ func ruby(p *project) []Need {
 		return nil
 	}
 	named := append(p.versionFiles(".ruby-version"), p.pinned("ruby")...)
-	var allowed []limits
-	for _, f := range p.all("Gemfile", "gems.rb", "Gemfile.lock", "gems.locked", "*.gemspec") {
-		switch f.kind {
-		case "Gemfile", "gems.rb":
-			if m := rubyLineRE.FindStringSubmatch(f.text); m != nil {
-				allowed = append(allowed, parseLimits(m[1], plain))
-			}
-		case "*.gemspec":
-			if m := rubyGemRE.FindStringSubmatch(f.text); m != nil {
-				allowed = append(allowed, parseLimits(m[1], plain))
-			}
-		default:
-			if m := rubyLockRE.FindStringSubmatch(f.text); m != nil {
-				named = appendPin(named, m[1], f.depth)
-			}
-		}
-	}
+	named = append(named, p.named(patterns{"Gemfile.lock": rubyLockRE, "gems.locked": rubyLockRE}, 1)...)
+	allowed := p.asked(patterns{"Gemfile": rubyLineRE, "gems.rb": rubyLineRE, "*.gemspec": rubyGemRE})
 	for _, ls := range allowed {
-		for _, v := range ls.exact() {
+		for _, v := range ls.full("=") {
 			named = append(named, pin{v: v})
 		}
 	}

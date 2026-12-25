@@ -1,6 +1,9 @@
 package tools
 
-import "regexp"
+import (
+	"regexp"
+	"slices"
+)
 
 var (
 	mixRE         = regexp.MustCompile(`(?m)^\s*elixir:\s*"([^"]*)"`)
@@ -24,18 +27,8 @@ func elixir(p *project) []Need {
 	if !p.has("mix.exs") && len(pins) == 0 {
 		return nil
 	}
-	for _, f := range p.all("Dockerfile") {
-		if m := elixirArgRE.FindStringSubmatch(f.text); m != nil {
-			pins = appendPin(pins, m[1], f.depth)
-		}
-	}
-	pins = append(pins, p.inBase(elixirImageRE)...)
-	var allowed []limits
-	for _, f := range p.all("mix.exs") {
-		if m := mixRE.FindStringSubmatch(f.text); m != nil {
-			allowed = append(allowed, parseLimits(m[1], plain))
-		}
-	}
+	pins = slices.Concat(pins, p.named(patterns{"Dockerfile": elixirArgRE}, 1), p.inBase(elixirImageRE))
+	allowed := p.asked(patterns{"mix.exs": mixRE})
 	n := Need{MB: 130, of: "elixir"}
 	try := func(v version) {
 		for _, k := range elixirKnown {

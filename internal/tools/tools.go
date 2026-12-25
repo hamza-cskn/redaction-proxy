@@ -55,16 +55,7 @@ const home = "/home/sandbox"
 
 // finders know one tool each. Their order is that of the layers: what is
 // large stands first, so that projects share it.
-var finders = []func(*project) []Need{one(golang), one(java), one(dotnet), one(rust), ruby, elixir, php, python, gcc, other, node, debian, pythonTools, nodeTools}
-
-func one(f func(*project) *Need) func(*project) []Need {
-	return func(p *project) []Need {
-		if n := f(p); n != nil {
-			return []Need{*n}
-		}
-		return nil
-	}
-}
+var finders = []func(*project) []Need{golang, java, dotnet, rust, ruby, elixir, php, python, gcc, other, node, debian, pythonTools, nodeTools}
 
 // Find returns what the project in dir needs.
 func Find(dir string) ([]Need, error) {
@@ -98,5 +89,5 @@ func (p *project) codeAlone(ext string) bool {
 // newest that this program knows of. The image of a version that is newer
 // still may be there or not.
 func nearestTo(named, newest version) []version {
-	return slices.CompactFunc([]version{named, newest}, func(a, b version) bool { return a.compare(b) == 0 })
+	return slices.Compact([]version{named, newest})
 }

@@ -40,7 +40,7 @@ func python(p *project) []Need {
 
 // python are the versions to try; none: the base's own does.
 func (p *project) python() []version {
-	pins := append(append(p.versionFiles(".python-version"), p.pinned("python")...), p.versionFiles("runtime.txt")...)
+	pins := slices.Concat(p.versionFiles(".python-version"), p.pinned("python"), p.versionFiles("runtime.txt"))
 	allowed, near := p.pythonLimits()
 	for _, at := range pins {
 		if at.v.named < 2 || len(near) > 0 && !allAllow(near, at.v) {
@@ -71,7 +71,7 @@ func (p *project) python() []version {
 	}
 	for _, all := range [][]limits{allowed, near} {
 		for _, ls := range all {
-			for _, v := range ls.exact() {
+			for _, v := range ls.full("=") {
 				return pythonTries(v, near)
 			}
 		}
@@ -98,15 +98,10 @@ func pythonTries(v version, near []limits) []version {
 	return []version{line}
 }
 
-// allows reports whether every one lets this very version pass.
-func allows(all []limits, v version) bool {
-	return !slices.ContainsFunc(all, func(ls limits) bool { return !ls.allow(v) })
-}
-
 // pythonLimits are the versions that the project's manifests allow, and of
 // these the ones nearest to the root.
 func (p *project) pythonLimits() (all, near []limits) {
-	depth := -1
+	var r ranges
 	for _, f := range p.all("pyproject.toml", "setup.py", "setup.cfg", "Pipfile") {
 		said := ""
 		switch f.kind {
@@ -125,19 +120,9 @@ func (p *project) pythonLimits() (all, near []limits) {
 				said = m[1]
 			}
 		}
-		ls := parseLimits(said, plain)
-		if ls == nil {
-			continue
-		}
-		all = append(all, ls)
-		if depth < 0 {
-			depth = f.depth
-		}
-		if f.depth == depth {
-			near = append(near, ls)
-		}
+		r.add(parseLimits(said, plain), f.depth)
 	}
-	return all, near
+	return r.all, r.near
 }
 
 // pythonTools are the tools that hold a project's packages, each in a place of
@@ -168,7 +153,7 @@ func pythonTools(p *project) []Need {
 				vs = append(versionsOf(appendPin(nil, m[1], 0)), vs...)
 			}
 		}
-		add("poetry", slices.CompactFunc(vs, func(a, b version) bool { return a == b })...)
+		add("poetry", slices.Compact(vs)...)
 	}
 	if p.has("pdm.lock") {
 		add("pdm", ver(2, 30, 0))
@@ -184,24 +169,12 @@ func pythonTools(p *project) []Need {
 		newest := ver(0, 14, 0)
 		vs := []version{newest}
 		if !ls.allow(newest) {
-			vs = append(ls.named(), newest)
+			vs = append(ls.full(">=", "="), newest) // those that the limits begin at
 		}
 		add("uv", vs...)
 		break
 	}
 	return ns
-}
-
-// named are the full versions that the limits begin at.
-func (ls limits) named() (vs []version) {
-	for _, l := range ls {
-		for _, one := range l {
-			if (one.op == ">=" || one.op == "=") && one.v.named == 3 {
-				vs = append(vs, one.v)
-			}
-		}
-	}
-	return vs
 }
 
 // table reports whether one of these TOML files has a table, or one below it.

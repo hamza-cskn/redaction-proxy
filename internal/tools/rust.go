@@ -19,13 +19,13 @@ var (
 
 // rust is the toolchain that a file pins, or the newest: Rust compiles what it
 // compiled before, and the oldest that a crate allows is for its users.
-func rust(p *project) *Need {
+func rust(p *project) []Need {
 	if !p.has("Cargo.toml") && len(p.pinned("rust")) == 0 {
 		return nil
 	}
 	channel, more := p.toolchain()
 	add := "rustup component add clippy rustfmt"
-	n := &Need{MB: 330, of: "rust"}
+	n := Need{MB: 330, of: "rust"}
 	name, images := "Rust", []string{"rust:1-slim-bookworm"}
 	if v, ok := parseVersion(channel); ok && v.named > 1 {
 		name = "Rust " + v.short(2).String()
@@ -52,7 +52,7 @@ func rust(p *project) *Need {
 		}
 		name = "Rust"
 	}
-	return n
+	return []Need{n}
 }
 
 func rustInstall(toolchain string) string {
@@ -62,33 +62,36 @@ func rustInstall(toolchain string) string {
 // toolchain is the channel that the project pins, and the commands for the
 // parts it asks for.
 func (p *project) toolchain() (channel, more string) {
-	for _, f := range p.all("rust-toolchain.toml", "rust-toolchain") {
-		channel = tomlValue(f.text, "toolchain", "channel")
-		if channel == "" { // the old form: a line with the name
-			channel = strings.TrimSpace(f.text)
+	files := p.all("rust-toolchain.toml", "rust-toolchain")
+	if len(files) == 0 {
+		if pins := p.pinned("rust"); len(pins) > 0 {
+			channel = pins[0].v.String()
 		}
-		asked := func(key string, known []string) (some []string) {
-			for _, e := range toml(f.text) {
-				if e.table == "toolchain" && e.key == key {
-					for _, k := range known {
-						if slices.Contains(stringsOf(e.value), k) || slices.Contains(stringsOf(e.value), k+"-preview") {
-							some = append(some, k)
-						}
-					}
+		return channel, ""
+	}
+	text := files[0].text
+	channel = tomlValue(text, "toolchain", "channel")
+	if channel == "" { // the old form: a line with the name
+		channel = strings.TrimSpace(text)
+	}
+	add := func(command, key string, known []string) {
+		var asked []string
+		for _, e := range toml(text) {
+			if e.table != "toolchain" || e.key != key {
+				continue
+			}
+			names := stringsOf(e.value)
+			for _, k := range known {
+				if slices.Contains(names, k) || slices.Contains(names, k+"-preview") {
+					asked = append(asked, k)
 				}
 			}
-			return some
 		}
-		if some := asked("components", rustParts); some != nil {
-			more += " && rustup component add " + strings.Join(some, " ")
+		if asked != nil {
+			more += " && " + command + " " + strings.Join(asked, " ")
 		}
-		if some := asked("targets", rustTargets); some != nil {
-			more += " && rustup target add " + strings.Join(some, " ")
-		}
-		return channel, more
 	}
-	if pins := p.pinned("rust"); len(pins) > 0 {
-		return pins[0].v.String(), ""
-	}
-	return "", ""
+	add("rustup component add", "components", rustParts)
+	add("rustup target add", "targets", rustTargets)
+	return channel, more
 }

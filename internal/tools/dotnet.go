@@ -16,7 +16,7 @@ var dotnetNewest = ver(11, 0)
 
 // dotnet is the SDK that global.json asks for, or the one for the newest
 // framework that a project of it is built for: an SDK builds for older ones.
-func dotnet(p *project) *Need {
+func dotnet(p *project) []Need {
 	sdk, exact, any := p.globalJSON()
 	if !p.has("*.csproj") && sdk.named == 0 && len(p.pinned("dotnet", "dotnet-core")) == 0 {
 		return nil
@@ -45,7 +45,7 @@ func dotnet(p *project) *Need {
 	if exact && sdk.named == 3 {
 		tags = append(tags, sdk)
 	}
-	n := &Need{MB: 360, of: "dotnet"}
+	n := Need{MB: 360, of: "dotnet"}
 	for _, v := range append(tags, nearestTo(want, dotnetNewest)...) {
 		n.try(".NET "+v.short(2).String(),
 			"COPY --from=mcr.microsoft.com/dotnet/sdk:"+v.String()+" /usr/share/dotnet /usr/share/dotnet",
@@ -53,7 +53,7 @@ func dotnet(p *project) *Need {
 			"ENV DOTNET_ROOT=/usr/share/dotnet DOTNET_ROLL_FORWARD=Major DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 PATH=/usr/share/dotnet:$PATH:"+home+"/.dotnet/tools",
 			"RUN "+apt("libicu72")+" && dotnet --version")
 	}
-	return n
+	return []Need{n}
 }
 
 // globalJSON is the SDK's version in the global.json nearest to the root,

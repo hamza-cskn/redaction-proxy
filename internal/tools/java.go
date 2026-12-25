@@ -37,8 +37,8 @@ type javaBuild struct {
 
 // java is the JDK that the build files name. The build's own tool limits it
 // from both sides: Gradle 7.4 knows Java up to 17, Spring Boot 3 begins there.
-func java(p *project) *Need {
-	pins := append(append(p.pinned("java"), p.versionFiles(".java-version")...), p.sdkman()...)
+func java(p *project) []Need {
+	pins := slices.Concat(p.pinned("java"), p.versionFiles(".java-version"), p.sdkman())
 	builds := p.javaBuilds()
 	if len(builds) == 0 && len(pins) == 0 && !p.codeAlone(".java") {
 		return nil
@@ -55,11 +55,11 @@ func java(p *project) *Need {
 			want = pins[0].java()
 		}
 	}
-	n := &Need{MB: 220, of: "java"}
+	n := Need{MB: 220, of: "java"}
 	for _, v := range slices.Compact([]int{hasJDK(want, 99), javaDefault}) {
 		is := strconv.Itoa(v)
 		name, image, on := "Java "+is, "eclipse-temurin:"+is+"-jdk", "/opt/java/openjdk/bin"
-		lines := []string{}
+		var lines []string
 		if maven {
 			image = "maven:3-eclipse-temurin-" + is
 			lines = append(lines, "COPY --from="+image+" /usr/share/maven /usr/share/maven")
@@ -73,13 +73,14 @@ func java(p *project) *Need {
 			lines = append(lines, "COPY --from="+from+" /opt/gradle /opt/gradle")
 			name, on = name+" with Gradle", on+":/opt/gradle/bin"
 		}
-		n.try(name, append(append([]string{"COPY --from=" + image + " /opt/java/openjdk /opt/java/openjdk"}, lines...),
+		lines = append([]string{"COPY --from=" + image + " /opt/java/openjdk /opt/java/openjdk"}, lines...)
+		n.try(name, append(lines,
 			// Before 18 a JDK reads and writes text as the system's language has it.
 			"ENV JAVA_HOME=/opt/java/openjdk LANG=C.UTF-8 PATH="+on+":$PATH",
 			// Java draws text (a chart, a captcha, a PDF) with the system's fonts.
 			"RUN "+apt("fontconfig")+" && java -version")...)
 	}
-	return n
+	return []Need{n}
 }
 
 // javaBuilds are the builds of the project.
@@ -243,11 +244,5 @@ var sdkmanRE = regexp.MustCompile(`(?m)^\s*(?:java|java\.runtime\.version)\s*=\s
 
 // sdkman are the versions in .sdkmanrc, and in Heroku's system.properties.
 func (p *project) sdkman() []pin {
-	var pins []pin
-	for _, f := range p.all(".sdkmanrc", "system.properties") {
-		if m := sdkmanRE.FindStringSubmatch(f.text); m != nil {
-			pins = appendPin(pins, m[1], f.depth)
-		}
-	}
-	return byDepth(pins)
+	return byDepth(p.named(patterns{".sdkmanrc": sdkmanRE, "system.properties": sdkmanRE}, 1))
 }

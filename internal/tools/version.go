@@ -3,6 +3,7 @@ package tools
 import (
 	"cmp"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -200,22 +201,39 @@ func (ls limits) allow(v version) bool {
 	return len(ls) == 0
 }
 
-// allAllow reports whether each of several manifests lets the image of a
-// version pass: 3.12 is its latest patch.
-func allAllow(all []limits, v version) bool {
-	for _, ls := range all {
-		if !ls.allow(v.newest()) {
-			return false
-		}
-	}
-	return true
+// allows reports whether each of several manifests lets this very version pass.
+func allows(all []limits, v version) bool {
+	return !slices.ContainsFunc(all, func(ls limits) bool { return !ls.allow(v) })
 }
 
-// exact are the full versions that the limits name with "=".
-func (ls limits) exact() (vs []version) {
+// allAllow is allows for the image of a version: 3.12 is its latest patch.
+func allAllow(all []limits, v version) bool { return allows(all, v.newest()) }
+
+// ranges are the versions that a project's manifests allow, taken in from the
+// nearest to the root on.
+type ranges struct {
+	all, near []limits // near: of those that lie nearest to the root
+	depth     int
+}
+
+func (r *ranges) add(ls limits, depth int) {
+	if ls == nil {
+		return
+	}
+	if r.all == nil {
+		r.depth = depth
+	}
+	r.all = append(r.all, ls)
+	if depth == r.depth {
+		r.near = append(r.near, ls)
+	}
+}
+
+// full are the full versions that the limits name with one of these signs.
+func (ls limits) full(ops ...string) (vs []version) {
 	for _, l := range ls {
 		for _, one := range l {
-			if one.op == "=" && one.v.named == 3 {
+			if slices.Contains(ops, one.op) && one.v.named == 3 {
 				vs = append(vs, one.v)
 			}
 		}
