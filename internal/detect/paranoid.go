@@ -211,7 +211,7 @@ func warySetting(text, key string, ks int, v string) (fs []Finding, all bool) {
 	if toks := splitIdent(name); len(toks) > 0 && lettersWords[toks[len(toks)-1]] && inOrder(bare) {
 		return nil, false // PASSWORD_CHARACTERS
 	}
-	if !ok && (loopbackRE.MatchString(bare) || durationRE.MatchString(bare)) {
+	if !ok && (loopbackRE.MatchString(bare) || durationRE.MatchString(bare) || sameSiteRE.MatchString(name+"="+bare)) {
 		return nil, false
 	}
 	secretish := secretishRE.MatchString(name)
@@ -240,6 +240,8 @@ var (
 	loopbackRE = re(`^https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::[0-9]{1,5})?/?$`)
 	// durationRE is a time, as programs write one: 30 days, 6.hours, 15min.
 	durationRE = re(`(?i)^[0-9]{1,6}[ .]?(?:ms|s|secs?|seconds?|m|mins?|minutes?|h|hours?|d|days?|w|weeks?|months?|y|years?)$`)
+	// sameSiteRE is a cookie's attribute with one of the words that it can have.
+	sameSiteRE = re(`(?i)same_?site=(?:strict|lax)$`)
 	// fileURLRE is the address of a file, with options: file:./data.db?connection_limit=1.
 	fileURLRE   = re(`^(?:file|sqlite3?):[A-Za-z0-9_./\-]+(?:\?[A-Za-z_]+=[A-Za-z0-9_]+(?:&[A-Za-z_]+=[A-Za-z0-9_]+)*)?$`)
 	somewhereRE = re(`^(?:[A-Za-z0-9_.\-]+/)+[A-Za-z0-9_.\-]+$`)

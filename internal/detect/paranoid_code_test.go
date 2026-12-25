@@ -45,9 +45,9 @@ func checkBesides(t *testing.T, cs []besides) {
 // nowhere else.
 func TestParanoidLeavesPlainSettings(t *testing.T) {
 	checkBesides(t, []besides{
-		{".env", "TZ=Europe/Amsterdam\nDATABASE_URL=\"file:./data.db?connection_limit=1\"\nDB_DATA_PATH=\"migrations/data.py\"\nRESET_PASSWORD_WITHIN=6.hours\nNEXTAUTH_URL=http://localhost:3000\n" +
-			"GITHUB_CLIENT_ID=MOCK_GITHUB_CLIENT_ID\nORIGINS=[\"http://localhost:3006\",\"http://localhost:8000\"]\nDB_PASSWORD=%s\nAUTH_X=%s\nSIGNING=%s\n",
-			[]string{"6.hours.or.less", "http://sommer9", "file:./" + "xk7Qz9vBn2LmRt4W"}},
+		{".env", "TZ=Europe/Amsterdam\nDATABASE_URL=\"file:./data.db?connection_limit=1\"\nDB_DATA_PATH=\"migrations/data.py\"\nRESET_PASSWORD_WITHIN=6.hours\nNEXTAUTH_URL=http://localhost:3000\nAUTH_COOKIE_SAMESITE=\"Strict\"\nSESSION_SAME_SITE=lax\n" +
+			"GITHUB_CLIENT_ID=MOCK_GITHUB_CLIENT_ID\nORIGINS=[\"http://localhost:3006\",\"http://localhost:8000\"]\nDB_PASSWORD=%s\nAUTH_X=%s\nSIGNING=%s\nCOOKIE_SAMESITE=%s\nCOOKIE_PASSWORD=%s\n",
+			[]string{"6.hours.or.less", "http://sommer9", "file:./" + "xk7Qz9vBn2LmRt4W", "sommerzeit", "strict"}},
 	})
 	for v, known := range map[string]bool{"Strict": false, "6.hours": false, "Europe/Amsterdam": false, "file:./data.db?connection_limit=1": false, "Tiger" + "2024": true} {
 		if got := strings.Join(ParanoidSecrets("AUTH_COOKIE_MODE", v), " "); (got != "") != known {
