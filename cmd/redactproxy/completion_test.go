@@ -138,6 +138,30 @@ func TestCompletionMatchesSource(t *testing.T) {
 	}
 }
 
+// The script names the flags whose value is a path: each is a flag that there is.
+func TestCompletionPathFlags(t *testing.T) {
+	var all []string
+	for _, flags := range completionFlags {
+		all = append(all, strings.Fields(flags)...)
+	}
+	_, cases, _ := strings.Cut(bashCompletion, "case $prev in\n")
+	cases, _, _ = strings.Cut(cases, "\n\tesac")
+	named := 0
+	for l := range strings.Lines(cases) {
+		if l = strings.TrimSpace(l); !strings.HasPrefix(l, "-") {
+			continue
+		}
+		for _, f := range strings.Split(strings.TrimSuffix(l, ")"), "|") {
+			if named++; !slices.Contains(all, f) {
+				t.Errorf("the script names %s, which is no flag of any command", f)
+			}
+		}
+	}
+	if named == 0 {
+		t.Error("the script names no flag")
+	}
+}
+
 // What the shell offers, from the script itself.
 func TestCompletionBash(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {

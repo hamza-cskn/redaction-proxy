@@ -75,10 +75,10 @@ _redactproxy() {
 	local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} flags=""
 	COMPREPLY=()
 	case $prev in
-	-workspace|-state-dir|-workspace-real|-projection|-host-workspace|-overlay)
+	-workspace|-state-dir|-workspace-real|-projection|-host-workspace)
 		COMPREPLY=($(compgen -d -- "$cur"))
 		return ;;
-	-policy-file|-env-file|-env-out|-sandbox-dockerfile|-ssh-key|-ssh-key-file|-ssh-known-hosts|-mount|-upstream-ca-file|-network-proxy-file|-network-ca-file|-declared-file|-store|-store-key-file|-out|-ca-file|-ca-cert-out|-vendor-keys-file|-ready-file|-console-token-file|-ui-password-file|-acp-password-file|-sandbox-password-file|-manifest|-ssh-agent-socket|-databases-socket)
+	-policy-file|-env-file|-sandbox-dockerfile|-ssh-key|-ssh-key-file|-ssh-known-hosts|-mount|-upstream-ca-file|-network-proxy-file|-network-ca-file|-declared-file|-store|-store-key-file|-out|-ca-file|-ca-cert-out|-vendor-keys-file|-ready-file|-console-token-file|-ui-password-file|-acp-password-file|-sandbox-password-file|-ssh-agent-socket|-databases-socket)
 		COMPREPLY=($(compgen -f -- "$cur"))
 		return ;;
 	esac
