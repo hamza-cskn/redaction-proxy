@@ -66,6 +66,14 @@ func TestParanoidLeavesCalls(t *testing.T) {
 	})
 }
 
+// An address in a program's routes that ends in a secret's name is no name of what answers there.
+func TestParanoidLeavesRoutes(t *testing.T) {
+	checkBesides(t, []besides{
+		{"routes.rb", "match \"/users/:user_id/web_requests/:agent_id/:secret\" => \"web_requests#handle_request\", :as => :web_requests\nget \"/a/:secret\" => \"%s\"\nget \"/b/:token\" => \"%s\"\nx = {:secret => \"%s\", \"/db/password\" => \"%s\"}\n",
+			[]string{testkit.Entropy(20, 9621), "sunshine" + "4817", "correct-horse-battery", "sommerzeit"}},
+	})
+}
+
 // A label's value is the one of its own element, not the next one that has no blank in it.
 func TestParanoidLeavesTheNextLabel(t *testing.T) {
 	checkBesides(t, []besides{
