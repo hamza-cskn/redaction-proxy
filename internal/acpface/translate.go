@@ -83,7 +83,7 @@ func (c *conn) forAgent(k kind, s string) (string, bool) {
 		return "", false
 	case k == id:
 		return s, len(s) <= maxID
-	case k == text && strings.HasPrefix(s, "data:") && strings.Contains(s[:min(len(s), 80)], ";base64,"):
+	case k == text && leaf.Binary(s):
 		c.why = "binary attachments don't pass the redaction proxy"
 		return "", false
 	case k == text, k == link && !isLink:

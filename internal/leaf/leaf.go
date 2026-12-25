@@ -68,6 +68,11 @@ func (t *Translator) RedactPath(rest string) string {
 	return strings.Join(parts, "/")
 }
 
+// Binary reports whether s is a data URI in base64: nobody can redact that.
+func Binary(s string) bool {
+	return strings.HasPrefix(s, "data:") && strings.Contains(s[:min(len(s), 80)], ";base64,")
+}
+
 // Redact is one string for the sandbox: a leaf the user's side got from us
 // goes back as it was; anything else is the user's and is redacted.
 func (t *Translator) Redact(s string) string {

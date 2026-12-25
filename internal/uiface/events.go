@@ -3,7 +3,7 @@ package uiface
 type evPolicy int
 
 const (
-	evDrop    evPolicy = iota // never reaches the TUI
+	evDrop    evPolicy = iota // never reaches the TUI: any type that is not in events
 	evResolve                 // markers resolved, values in clear alarmed
 	evPass                    // no content: as is
 )
@@ -109,11 +109,4 @@ var events = map[string]evPolicy{
 	"websearch.updated":              evResolve,
 	"worktree.resolved":              evResolve,
 	"worktree.updated":               evResolve,
-}
-
-func eventPolicy(t string) evPolicy {
-	if p, ok := events[t]; ok {
-		return p
-	}
-	return evDrop
 }
