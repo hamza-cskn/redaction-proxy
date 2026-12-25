@@ -12199,7 +12199,7 @@
    ],
    [
     "probe",
-    "curl -s -H 'Host: pythondiscord.local:8000' -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/admin/login/",
+    "curl -s -H \"Host: $(sed -n 's/^ *domain=\"\\(.*\\)\",$/\\1/p' manage.py)\" -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:8000/admin/login/",
     {
      "says": [
       "200"
@@ -12211,7 +12211,7 @@
    ],
    [
     "write",
-    "set -a; . ./.env; set +a; curl -s -H 'Host: pythondiscord.local:8000' -o /tmp/write.out -w '%{http_code}' -X POST -H \"Authorization: Token $DEFAULT_BOT_API_KEY\" \"http://127.0.0.1:8000/api/bot/off-topic-channel-names?name=rplive-channel\"",
+    "set -a; . ./.env; set +a; curl -s -H \"Host: $(sed -n 's/^ *domain=\"\\(.*\\)\",$/\\1/p' manage.py)\" -o /tmp/write.out -w '%{http_code}' -X POST -H \"Authorization: Token $DEFAULT_BOT_API_KEY\" \"http://127.0.0.1:8000/api/bot/off-topic-channel-names?name=rplive-channel\"",
     {
      "says": [
       "201"
@@ -12223,7 +12223,7 @@
    ],
    [
     "read back",
-    "set -a; . ./.env; set +a; curl -s -H 'Host: pythondiscord.local:8000' -o /tmp/read.out -w '%{http_code}' -H \"Authorization: Token $DEFAULT_BOT_API_KEY\" http://127.0.0.1:8000/api/bot/off-topic-channel-names",
+    "set -a; . ./.env; set +a; curl -s -H \"Host: $(sed -n 's/^ *domain=\"\\(.*\\)\",$/\\1/p' manage.py)\" -o /tmp/read.out -w '%{http_code}' -H \"Authorization: Token $DEFAULT_BOT_API_KEY\" http://127.0.0.1:8000/api/bot/off-topic-channel-names",
     {
      "says": [
       "200"
@@ -13114,7 +13114,7 @@
    ],
    [
     "write",
-    "set -a; . ./.env; set +a; T=$(curl -s -H 'Content-Type: application/json' -H 'tenant: root' -d \"{\\\"email\\\":\\\"admin@root.com\\\",\\\"password\\\":\\\"$Seed__DefaultAdminPassword\\\"}\" http://localhost:5030/api/v1/identity/token/issue | jq -r .accessToken); curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -H 'tenant: root' -H 'Idempotency-Key: rplive-1' -H \"Authorization: Bearer $T\" -d '{\"firstName\":\"Ada\",\"lastName\":\"Rplive\",\"email\":\"rplive@example.com\",\"userName\":\"rplive\",\"password\":\"Passw0rd!x-rplive\",\"confirmPassword\":\"Passw0rd!x-rplive\"}' http://localhost:5030/api/v1/identity/register",
+    "set -a; . ./.env; set +a; E=$(sed -n 's/.*\"email\": *\"\\([^\"]*\\)\".*/\\1/p' src/Host/FSH.Starter.Api/Requests/Identity/identity-token.http | head -n 1); T=$(curl -s -H 'Content-Type: application/json' -H 'tenant: root' -d \"{\\\"email\\\":\\\"$E\\\",\\\"password\\\":\\\"$Seed__DefaultAdminPassword\\\"}\" http://localhost:5030/api/v1/identity/token/issue | jq -r .accessToken); curl -s -o /tmp/x.out -w '%{http_code}' -H 'Content-Type: application/json' -H 'tenant: root' -H 'Idempotency-Key: rplive-1' -H \"Authorization: Bearer $T\" -d '{\"firstName\":\"Ada\",\"lastName\":\"Rplive\",\"email\":\"rplive@example.com\",\"userName\":\"rplive\",\"password\":\"Passw0rd!x-rplive\",\"confirmPassword\":\"Passw0rd!x-rplive\"}' http://localhost:5030/api/v1/identity/register",
     {
      "says": [
       "201"
@@ -13126,7 +13126,7 @@
    ],
    [
     "read back",
-    "set -a; . ./.env; set +a; T=$(curl -s -H 'Content-Type: application/json' -H 'tenant: root' -d \"{\\\"email\\\":\\\"admin@root.com\\\",\\\"password\\\":\\\"$Seed__DefaultAdminPassword\\\"}\" http://localhost:5030/api/v1/identity/token/issue | jq -r .accessToken); curl -s -o /tmp/x.out -w '%{http_code}' -H 'tenant: root' -H \"Authorization: Bearer $T\" http://localhost:5030/api/v1/identity/users",
+    "set -a; . ./.env; set +a; E=$(sed -n 's/.*\"email\": *\"\\([^\"]*\\)\".*/\\1/p' src/Host/FSH.Starter.Api/Requests/Identity/identity-token.http | head -n 1); T=$(curl -s -H 'Content-Type: application/json' -H 'tenant: root' -d \"{\\\"email\\\":\\\"$E\\\",\\\"password\\\":\\\"$Seed__DefaultAdminPassword\\\"}\" http://localhost:5030/api/v1/identity/token/issue | jq -r .accessToken); curl -s -o /tmp/x.out -w '%{http_code}' -H 'tenant: root' -H \"Authorization: Bearer $T\" http://localhost:5030/api/v1/identity/users",
     {
      "says": [
       "200"
