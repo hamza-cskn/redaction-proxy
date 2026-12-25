@@ -352,6 +352,27 @@ func TestEndOfTheNameIsNoKey(t *testing.T) {
 	})
 }
 
+// A pattern that finds a key's header has none in it, and with a marker in it the file is no
+// JavaScript any more.
+func TestHeadersPatternIsNoKey(t *testing.T) {
+	for _, text := range []string{
+		"const p = /\\b(api-key:\\s+)[^\\s\"']+/i;\n", // danny-avila/LibreChat, packages/api/src/protection/detectors/pattern.ts
+		"const p = /x-api-key:\\s*([A-Za-z0-9_-]{20,})/i;\n",
+	} {
+		for _, paranoid := range []bool{false, true} { // no character of a key is in it
+			e, _ := newEngine(t, Config{Paranoid: paranoid})
+			if got := shownIn(t, e, "names.ts", text); got != text {
+				t.Errorf("paranoid %v: %q became %q", paranoid, text, got)
+			}
+		}
+	}
+	secret := testkit.Entropy(20, 92)
+	hiddenInCode(t, []string{
+		"const p = /x-api-key:\\s+" + secret + "/i;\n", "const p = /x-api-key:\\s*(" + secret + ")/i;\n",
+		"const p = /x-api-key:\\s*[" + secret + "]/i;\n", "const h = 'x-api-key: " + secret + "';\n",
+	})
+}
+
 // What a key is for stands behind its name in a program's comments, and in what a user
 // reads. One such line made the words a known value, and the menu's text in the
 // database's file a marker that was too long for its column.

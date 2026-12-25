@@ -86,6 +86,9 @@ func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type
 				return 0, 0, "", false
 			}
 		}
+		if src != nil && r.name == "api-key-header" && valuePatternRE.MatchString(text[s:e]) {
+			return 0, 0, "", false
+		}
 		return s, e, t, ok
 	}
 	s, e = m[2*r.group], m[2*r.group+1]
@@ -740,6 +743,11 @@ var (
 func otherScript(value string) bool {
 	return strings.IndexFunc(value, func(r rune) bool { return unicode.Is(unicode.Latin, r) || unicode.IsDigit(r) }) < 0 && spokenText(value)
 }
+
+// valuePatternRE is the rest of a regular expression that finds a header, up to a quote or a comma in it:
+// /\b(api-key:\s+)[^\s"']+/i. It has classes of characters and how many there may be, and no
+// character of a key, so it is no guess: with a marker in it the program doesn't parse.
+var valuePatternRE = re(`^\\s(?:\\[sSwWdDbB]|\[\^?(?:\\.|\w-\w|[^A-Za-z0-9\]\\])*(?:\]|$)|[()|?*+^$.]|\{[0-9]+,?[0-9]*(?:\}|$))*$`)
 
 // codesName reports whether text[s:e], which the assignment m gives to a key's or a token's name
 // in a source file, is what the code calls something: mcpApiKey: 'mcp-server-api'.
