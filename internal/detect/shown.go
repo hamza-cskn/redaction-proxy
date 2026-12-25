@@ -64,17 +64,12 @@ func (e *Engine) redactAround(text string, shown [][2]int, p Profile, o store.Or
 		slices.SortFunc(shown, func(a, b [2]int) int { return a[0] - b[0] })
 	}
 	for _, w := range windows(text, shown, p, src) {
-		var res Result
-		for i := 0; i < 3; i++ { // as redact does
-			v := e.store.Version()
+		res, err := e.settled(func() (Result, error) {
 			fs := slices.DeleteFunc(e.scanWith(w.text, p, o, w.src, w.known...), func(f Finding) bool { return !meets(shown, w.s+f.Start, w.s+f.End) })
-			var err error
-			if res, err = e.apply(w.text, fs, o); err != nil {
-				return nil, err
-			}
-			if e.store.Version() == v {
-				break
-			}
+			return e.apply(w.text, fs, o)
+		})
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, res.cuts(w.s)...)
 	}

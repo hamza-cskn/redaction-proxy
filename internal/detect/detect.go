@@ -351,19 +351,31 @@ func ofFile(name string, o store.Origin) store.Origin {
 // dryRun is e for a text that isn't there yet: every finding is cut, and none
 // is registered.
 func (e *Engine) dryRun() *Engine {
-	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own, known: e.knownValues(), moved: e.movedValues(), dry: true}
+	d := e.like()
+	d.known, d.moved, d.dry = e.knownValues(), e.movedValues(), true
+	return d
 }
 
-func (e *Engine) redact(text string, p Profile, o store.Origin, src *source) (_ Result, err error) {
-	defer caught(&err)
+// like returns an engine with the store and the rules of e.
+func (e *Engine) like() *Engine {
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own}
+}
+
+// settled returns what once does when the store learns nothing from it, or the third time.
+func (e *Engine) settled(once func() (Result, error)) (Result, error) {
 	for i := 0; ; i++ {
 		v := e.store.Version()
-		res, err := e.redactOnce(text, p, o, src)
+		res, err := once()
 		res.Seen = v
 		if err != nil || e.store.Version() == v || i == 2 {
 			return res, err
 		}
 	}
+}
+
+func (e *Engine) redact(text string, p Profile, o store.Origin, src *source) (_ Result, err error) {
+	defer caught(&err)
+	return e.settled(func() (Result, error) { return e.redactOnce(text, p, o, src) })
 }
 
 func (e *Engine) redactOnce(text string, p Profile, o store.Origin, src *source) (Result, error) {
@@ -790,13 +802,7 @@ func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule 
 			return e.Redact(value, p, o)
 		}
 		f := Finding{Start: 0, End: len(value), Type: t, Rule: rule, prio: 60}
-		for i := 0; ; i++ {
-			v := e.store.Version()
-			res, err := e.apply(value, e.scanWith(value, p, o, nil, f), o)
-			if err != nil || e.store.Version() == v || i == 2 {
-				return res, err
-			}
-		}
+		return e.settled(func() (Result, error) { return e.apply(value, e.scanWith(value, p, o, nil, f), o) })
 	}
 	if !ok || !keyedValueOK(key, judged, true, t) {
 		if e.paranoid && !e.holdsRegisteredMarker(value) {
@@ -906,8 +912,7 @@ func (e *Engine) RedactAfter(prefix, text string, p Profile, o store.Origin) (Re
 func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Origin) (_ Result, err error) {
 	defer caught(&err)
 	full, off := prefix+text+after, len(prefix)
-	for i := 0; ; i++ {
-		v := e.store.Version()
+	return e.settled(func() (Result, error) {
 		var kept []Finding
 		for _, f := range e.scanWith(full, p, o, nil) {
 			if f.End <= off || f.Start >= off+len(text) {
@@ -918,11 +923,8 @@ func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Or
 			f.Value = text[f.Start:f.End]
 			kept = append(kept, f)
 		}
-		res, err := e.apply(text, kept, o)
-		if err != nil || e.store.Version() == v || i == 2 {
-			return res, err
-		}
-	}
+		return e.apply(text, kept, o)
+	})
 }
 
 // A value too large for the store, or one that can't be judged within the
