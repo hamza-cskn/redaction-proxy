@@ -12,7 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/crypto/ssh"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -23,6 +23,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"redactproxy/internal/acpface"
 	"redactproxy/internal/acplink"
@@ -212,33 +214,37 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	book := database.NewBook(database.Config{Open: open, Closed: []uint16{cfg.HostPort},
 		Never: func(a netip.Addr) bool { return gateway.NoDatabase(a, cfg.Never) },
 		Dial:  database.Computer{Socket: cfg.DatabasesSocket, Name: cfg.DatabasesHost, Net: cfg.Dial}.Dial})
+	// The sandbox starts once the proxy is healthy: the projections are
+	// complete before anything in the sandbox reads them.
+	project := func(fc fsproj.Config) (*fsproj.Projector, error) {
+		fc.Engine, fc.Store, fc.Alarms, fc.Log = eng, st, bus, cfg.Log
+		p, err := fsproj.New(fc)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.Initial(ctx); err != nil {
+			p.Close()
+			return nil, err
+		}
+		return p, nil
+	}
 	var files *fsproj.Projector
 	if cfg.Files != nil {
 		fc := *cfg.Files
 		fc.Databases = book.Names
-		fc.Engine, fc.Store, fc.Alarms, fc.Log = eng, st, bus, cfg.Log
-		if files, err = fsproj.New(fc); err != nil {
+		if files, err = project(fc); err != nil {
 			return err
 		}
 		defer files.Close()
-		// The sandbox starts once the proxy is healthy: the projection is
-		// complete before anything in the sandbox reads it.
-		if err := files.Initial(ctx); err != nil {
-			return err
-		}
 	}
-	var dirs []*fsproj.Projector
+	var trees []*fsproj.Projector
 	for _, fc := range cfg.Dirs {
-		fc.Engine, fc.Store, fc.Alarms, fc.Log = eng, st, bus, cfg.Log
-		dir, err := fsproj.New(fc)
+		dir, err := project(fc)
 		if err != nil {
 			return err
 		}
 		defer dir.Close()
-		if err := dir.Initial(ctx); err != nil {
-			return err
-		}
-		dirs = append(dirs, dir)
+		trees = append(trees, dir)
 	}
 	h, err := vendor.New(vendor.Config{Keys: cfg.VendorKeys, Upstreams: cfg.VendorUpstreams, Engine: eng, Store: st,
 		Alarms: bus, Client: cfg.Client, Log: cfg.Log, Debug: cfg.DebugVendor})
@@ -247,7 +253,6 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	}
 	// The trees share what is known, and a vendor's key is known only now:
 	// nothing of it is in clear in what was projected before.
-	trees := dirs
 	if files != nil {
 		trees = append(trees, files)
 	}
@@ -302,33 +307,11 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			go func() { errc <- keys.Serve(ls.SSHAgent) }()
 			cfg.Log.Info("ssh-agent socket listening", "path", ls.SSHAgent.Addr().String(), "keys", len(cfg.SSHKeys))
 		}
-		if files != nil {
-			go files.Run(ctx)
-		}
-		for _, dir := range dirs {
-			go dir.Run(ctx)
+		for _, tree := range trees {
+			go tree.Run(ctx)
 		}
 		if ls.Git != nil {
-			gc := *cfg.Git
-			gc.Sync, gc.WhileGit, gc.Secret, gc.Ref, gc.Reads, gc.Barred, gc.Log, gc.Store = files.Sync, files.WhileGit, files.Secret, files.Ref, files.Reads, files.Own, cfg.Log, st
-			gc.Stays, gc.CleanOwn = files.Stays, files.CleanOwn
-			if gw != nil {
-				// Its remotes are reached as the sandbox's destinations are:
-				// hosts of the allowlist, through the gateway's connection.
-				gc.Allowed, gc.Roots = cfg.Policy.Allowed, cfg.UpstreamRoots
-				gc.Dial = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
-					return gw.DialDestination(ctx, gateway.Destination{Host: host, Port: port})
-				}
-				gc.DialVerified = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
-					return gw.DialVerified(ctx, gateway.Destination{Host: host, Port: port})
-				}
-				for _, k := range cfg.SSHKeys { // the ssh-agent's keys; sshagent.New has parsed them
-					if signer, err := ssh.ParsePrivateKey(k.PEM); err == nil {
-						gc.SSHKeys = append(gc.SSHKeys, signer)
-					}
-				}
-			}
-			gitSrv := gitexec.New(gc, eng)
+			gitSrv := gitexec.New(gitConfig(cfg, st, files, gw), eng)
 			defer gitSrv.Close()
 			// Before the sandbox starts, and only where git answers there: "go build"
 			// asks the repository that it finds for its commit, and stops if every
@@ -364,24 +347,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			}
 			mux := http.NewServeMux()
 			mux.Handle(console.Prefix, cons)
-			// A value inside a URL is shown toward a host it is bound to, in
-			// whatever position: the host as bindings hold it.
-			bound := func(id, host string) bool { return st.BoundHost(id, netutil.NormHost(host)) }
-			if cfg.ACP != nil {
-				face := acpface.New(acpface.Config{Workspace: cfg.ACP.HostWorkspace, Engine: eng, Store: st, Alarms: bus, Bound: bound})
-				acp = acplink.NewRoute(cfg.ACP.Password, cfg.ACP.Bridge, cfg.ACP.BridgePassword, face.Relay, cfg.Log)
-				mux.Handle(acplink.Path, acp)
-			}
-			if cfg.UI != nil {
-				mux.Handle("/", uiface.New(uiface.Config{Sandbox: cfg.UI.Sandbox, SandboxPassword: cfg.UI.SandboxPassword,
-					Password: cfg.UI.Password, HostWorkspace: cfg.UI.HostWorkspace, Engine: eng, Store: st, Alarms: bus,
-					Bound: bound,
-					Log:   cfg.Log, Client: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Minute}}}))
-			} else {
-				mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-					http.Error(w, "redaction proxy: the UI face is not available", http.StatusServiceUnavailable)
-				})
-			}
+			acp = userFace(mux, cfg, st, eng, bus)
 			host = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 			go func() { errc <- host.Serve(ls.Host) }()
 			cfg.Log.Info("host listener serving", "addr", ls.Host.Addr().String())
@@ -409,18 +375,10 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	// Shutdown closes only the listener Serve has begun with: when a
 	// part stops right away, Serve may not have, and Run would return
 	// with the LLM endpoint still open.
-	ls.LLM.Close()
-	if ls.DNSUDP != nil {
-		ls.DNSUDP.Close()
-	}
-	if ls.DNSTCP != nil {
-		ls.DNSTCP.Close()
-	}
-	if ls.Gateway != nil {
-		ls.Gateway.Close()
-	}
-	if ls.SSHAgent != nil {
-		ls.SSHAgent.Close()
+	for _, l := range []io.Closer{ls.LLM, ls.DNSUDP, ls.DNSTCP, ls.Gateway, ls.SSHAgent} {
+		if l != nil {
+			l.Close()
+		}
 	}
 	if host != nil {
 		host.Close() // event streams never go idle
@@ -441,6 +399,57 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		err = nil
 	}
 	return err
+}
+
+// gitConfig is the git endpoint's configuration, with files, the projection of
+// the repository that it runs in. gw may be nil: then it has no remotes.
+func gitConfig(cfg Config, st *store.Store, files *fsproj.Projector, gw *gateway.Gateway) gitexec.Config {
+	gc := *cfg.Git
+	gc.Log, gc.Store = cfg.Log, st
+	gc.Sync, gc.WhileGit, gc.Secret, gc.Ref, gc.Reads = files.Sync, files.WhileGit, files.Secret, files.Ref, files.Reads
+	gc.Barred, gc.Stays, gc.CleanOwn = files.Own, files.Stays, files.CleanOwn
+	if gw == nil {
+		return gc
+	}
+	// Its remotes are reached as the sandbox's destinations are: hosts of the
+	// allowlist, through the gateway's connection.
+	gc.Allowed, gc.Roots = cfg.Policy.Allowed, cfg.UpstreamRoots
+	gc.Dial = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+		return gw.DialDestination(ctx, gateway.Destination{Host: host, Port: port})
+	}
+	gc.DialVerified = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+		return gw.DialVerified(ctx, gateway.Destination{Host: host, Port: port})
+	}
+	for _, k := range cfg.SSHKeys { // the ssh-agent's keys; sshagent.New has parsed them
+		if signer, err := ssh.ParsePrivateKey(k.PEM); err == nil {
+			gc.SSHKeys = append(gc.SSHKeys, signer)
+		}
+	}
+	return gc
+}
+
+// userFace adds to mux what the user's side talks to the agent by: the ACP face,
+// whose route it returns, or the UI face.
+func userFace(mux *http.ServeMux, cfg Config, st *store.Store, eng *detect.Engine, bus *alarm.Bus) (acp *acplink.Route) {
+	// A value inside a URL is shown toward a host it is bound to, in
+	// whatever position: the host as bindings hold it.
+	bound := func(id, host string) bool { return st.BoundHost(id, netutil.NormHost(host)) }
+	if cfg.ACP != nil {
+		face := acpface.New(acpface.Config{Workspace: cfg.ACP.HostWorkspace, Engine: eng, Store: st, Alarms: bus, Bound: bound})
+		acp = acplink.NewRoute(cfg.ACP.Password, cfg.ACP.Bridge, cfg.ACP.BridgePassword, face.Relay, cfg.Log)
+		mux.Handle(acplink.Path, acp)
+	}
+	if cfg.UI != nil {
+		mux.Handle("/", uiface.New(uiface.Config{Sandbox: cfg.UI.Sandbox, SandboxPassword: cfg.UI.SandboxPassword,
+			Password: cfg.UI.Password, HostWorkspace: cfg.UI.HostWorkspace, Engine: eng, Store: st, Alarms: bus,
+			Bound: bound,
+			Log:   cfg.Log, Client: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Minute}}}))
+	} else {
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "redaction proxy: the UI face is not available", http.StatusServiceUnavailable)
+		})
+	}
+	return acp
 }
 
 // workspaceFile reads files of the user's workspace for the console, none
