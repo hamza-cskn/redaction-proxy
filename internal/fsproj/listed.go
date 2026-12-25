@@ -25,79 +25,11 @@ type fileInfo struct {
 // listed lists the real paths workspaceSet chooses from: tracked files,
 // untracked files that aren't ignored, and ignored secret files.
 func (p *Projector) listed(ctx context.Context) (map[string]fileInfo, error) {
-	set := map[string]fileInfo{}
 	if p.cfg.Git == nil {
-		err := fs.WalkDir(p.real.FS(), ".", func(f string, d fs.DirEntry, err error) error {
-			if err != nil && f != "." && !isGone(err) {
-				p.keepKnown(set, f, err)
-				return nil
-			} else if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				if gitName(d.Name()) || p.skips(d.Name()) {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			set[f] = fileInfo{secret: scrub.SecretFile(f)}
-			return nil
-		})
-		return set, err
+		return p.listTree()
 	}
-	// dir is "" for the workspace's repository, or the path (with its
-	// slash) of a repository inside it: git lists that one as a directory,
-	// and its own git lists its files (a clone the agent asked the proxy
-	// for, internal/gitexec).
-	list := func(dir string, args ...string) ([]string, error) {
-		out, err := p.gitIn(ctx, dir, append([]string{"ls-files", "-z"}, args...)...)
-		if err != nil {
-			return nil, err
-		}
-		var fs []string
-		for f := range strings.SplitSeq(string(out), "\x00") {
-			if f != "" && !hasGitDir(dir+f) {
-				fs = append(fs, dir+f)
-			}
-		}
-		return fs, nil
-	}
-	var add func(dir string, depth int) error
-	add = func(dir string, depth int) error {
-		tracked, err := list(dir, "--cached")
-		if err != nil {
-			return fmt.Errorf("fsproj: git ls-files: %w", err)
-		}
-		for _, f := range tracked {
-			set[f] = fileInfo{tracked: true, repo: dir}
-		}
-		untracked, err := list(dir, "--others", "--exclude-standard")
-		if err != nil {
-			return err
-		}
-		for _, f := range untracked {
-			if strings.HasSuffix(f, "/") {
-				if !p.skipped(f) && depth < 8 {
-					if err := add(f, depth+1); err != nil {
-						p.keepKnown(set, strings.TrimSuffix(f, "/"), err)
-					}
-				}
-			} else if !p.skipped(f) {
-				set[f] = fileInfo{secret: scrub.SecretFile(f)}
-			}
-		}
-		ignored, err := list(dir, "--others", "--ignored", "--exclude-standard")
-		if err != nil {
-			return err
-		}
-		for _, f := range ignored {
-			if scrub.SecretFile(f) && !p.skipped(f) && !strings.HasSuffix(f, "/") {
-				set[f] = fileInfo{secret: true}
-			}
-		}
-		return nil
-	}
-	if err := add("", 0); err != nil {
+	set := map[string]fileInfo{}
+	if err := p.listRepo(ctx, set, "", 0); err != nil {
 		return nil, err
 	}
 	// git lists deleted tracked files until the change is staged.
@@ -112,6 +44,83 @@ func (p *Projector) listed(ctx context.Context) (map[string]fileInfo, error) {
 		}
 	}
 	return set, p.otherCase(ctx, missing, set)
+}
+
+// listTree is listed for a workspace without git.
+func (p *Projector) listTree() (map[string]fileInfo, error) {
+	set := map[string]fileInfo{}
+	err := fs.WalkDir(p.real.FS(), ".", func(f string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil && f != "." && !isGone(err):
+			p.keepKnown(set, f, err)
+		case err != nil:
+			return err
+		case !d.IsDir():
+			set[f] = fileInfo{secret: scrub.SecretFile(f)}
+		case gitName(d.Name()) || p.skips(d.Name()):
+			return fs.SkipDir
+		}
+		return nil
+	})
+	return set, err
+}
+
+// maxNested is how deep repositories inside one another are listed.
+const maxNested = 8
+
+// listRepo adds to set what the repository dir has, "" for the workspace's own. One
+// inside it git lists as a directory, with a slash behind it, and that one's git lists
+// its files: a clone that the agent asked the proxy for (internal/gitexec).
+func (p *Projector) listRepo(ctx context.Context, set map[string]fileInfo, dir string, depth int) error {
+	tracked, err := p.lsFiles(ctx, dir, "--cached")
+	if err != nil {
+		return fmt.Errorf("fsproj: git ls-files: %w", err)
+	}
+	for _, f := range tracked {
+		set[f] = fileInfo{tracked: true, repo: dir}
+	}
+	untracked, err := p.lsFiles(ctx, dir, "--others", "--exclude-standard")
+	if err != nil {
+		return err
+	}
+	for _, f := range untracked {
+		inner, isDir := strings.CutSuffix(f, "/")
+		switch {
+		case p.skipped(f):
+		case !isDir:
+			set[f] = fileInfo{secret: scrub.SecretFile(f)}
+		case depth < maxNested:
+			if err := p.listRepo(ctx, set, f, depth+1); err != nil {
+				p.keepKnown(set, inner, err)
+			}
+		}
+	}
+	ignored, err := p.lsFiles(ctx, dir, "--others", "--ignored", "--exclude-standard")
+	if err != nil {
+		return err
+	}
+	for _, f := range ignored {
+		if scrub.SecretFile(f) && !p.skipped(f) && !strings.HasSuffix(f, "/") {
+			set[f] = fileInfo{secret: true}
+		}
+	}
+	return nil
+}
+
+// lsFiles returns the workspace's names for what git lists in the repository dir, but
+// for what is in a .git.
+func (p *Projector) lsFiles(ctx context.Context, dir string, args ...string) ([]string, error) {
+	out, err := p.gitIn(ctx, dir, append([]string{"ls-files", "-z"}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for f := range strings.SplitSeq(string(out), "\x00") {
+		if f != "" && !hasGitDir(dir+f) {
+			files = append(files, dir+f)
+		}
+	}
+	return files, nil
 }
 
 // gitIn runs git in dir, a repository inside the workspace with its slash, or in
@@ -186,8 +195,7 @@ func (p *Projector) foldsCase(ctx context.Context, repo string) bool {
 	is, asked := p.folds[repo]
 	if !asked {
 		out, err := p.gitIn(ctx, repo, "config", "--type=bool", "core.ignorecase")
-		var ee interface{ ExitCode() int }
-		if is = strings.TrimSpace(string(out)) == "true"; err == nil || errors.As(err, &ee) && ee.ExitCode() == 1 { // or it isn't set
+		if is = strings.TrimSpace(string(out)) == "true"; err == nil || saysNo(err) { // or it isn't set
 			p.folds[repo] = is
 		}
 	}
@@ -256,6 +264,7 @@ func (p *Projector) skipped(f string) bool {
 	return slices.ContainsFunc(dirs[:len(dirs)-1], p.skips)
 }
 
+// ignored reports whether git ignores the real path, or it is in one of skipDirs.
 func (p *Projector) ignored(ctx context.Context, real string) (bool, error) {
 	if p.skipped(real) {
 		return true, nil
@@ -264,12 +273,15 @@ func (p *Projector) ignored(ctx context.Context, real string) (bool, error) {
 		return false, nil
 	}
 	_, err := p.cfg.Git(ctx, "check-ignore", "-q", "--", real)
-	var ee interface{ ExitCode() int }
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.As(err, &ee) && ee.ExitCode() == 1:
-		return false, nil
+	if err != nil && !saysNo(err) {
+		return false, fmt.Errorf("fsproj: git check-ignore: %w", err)
 	}
-	return false, fmt.Errorf("fsproj: git check-ignore: %w", err)
+	return err == nil, nil
+}
+
+// saysNo reports whether git ended with 1, its answer "no" to a question. Any other
+// error is none.
+func saysNo(err error) bool {
+	var ended interface{ ExitCode() int }
+	return errors.As(err, &ended) && ended.ExitCode() == 1
 }

@@ -57,22 +57,11 @@ func (p *Projector) findLists(set map[string]fileInfo) (found bool, err error) {
 	}
 	now := map[string]bool{}
 	for f := range set {
-		dir, base := path.Split(anycase.Fold(f))
-		if !strings.HasPrefix(base, "pgbouncer") || !strings.HasSuffix(base, ".ini") {
-			continue
-		}
-		b, err := p.real.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		for _, m := range authFileRE.FindAllStringSubmatch(string(b), -1) {
-			for _, name := range []string{m[1], path.Base(m[1])} {
-				name = path.Join(dir, anycase.Fold(name))
-				if _, list := p.lists[name]; !list {
-					found = true
-				}
-				p.lists[name], now[name] = true, true
+		for _, name := range p.listsNamedIn(f) {
+			if _, list := p.lists[name]; !list {
+				found = true
 			}
+			p.lists[name], now[name] = true, true
 		}
 	}
 	for f, named := range p.lists {
@@ -92,4 +81,21 @@ func (p *Projector) findLists(set map[string]fileInfo) (found bool, err error) {
 		}
 	}
 	return found, nil
+}
+
+// listsNamedIn returns, by anycase.Fold, the paths that a list has which the real
+// file f names, if that is a pgbouncer.ini.
+func (p *Projector) listsNamedIn(f string) (names []string) {
+	dir, base := path.Split(anycase.Fold(f))
+	if !strings.HasPrefix(base, "pgbouncer") || !strings.HasSuffix(base, ".ini") {
+		return nil
+	}
+	b, err := p.real.ReadFile(f)
+	if err != nil {
+		return nil
+	}
+	for _, m := range authFileRE.FindAllStringSubmatch(string(b), -1) {
+		names = append(names, path.Join(dir, anycase.Fold(m[1])), path.Join(dir, anycase.Fold(path.Base(m[1]))))
+	}
+	return names
 }
