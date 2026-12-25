@@ -10,6 +10,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
@@ -64,140 +65,169 @@ func (p *Projector) project(real string, info fileInfo) error {
 	return err
 }
 
-func (p *Projector) projectFile(real string, fi fs.FileInfo, info fileInfo) (err error) {
+// projectFile is project for what is at the real path: fi.
+func (p *Projector) projectFile(real string, fi fs.FileInfo, info fileInfo) error {
 	e := &entry{real: real, mode: fi.Mode().Perm(), rKey: keyOf(fi), tracked: info.tracked, secret: info.secret,
 		holders: map[string]bool{}, written: map[string]map[string]bool{}}
-	var r0, p0 []byte
 	var spans []detect.Span
+	var ok bool
+	var err error
 	switch {
 	case fi.Mode()&fs.ModeSymlink != 0:
-		target, err := p.real.Readlink(real)
-		if err != nil {
-			return nil
-		}
-		e.kind, r0 = kindLink, []byte(target)
-		res, err := p.cfg.Engine.Redact(target, detect.ProfileDefault, p.origin(real))
-		if err != nil {
-			return err
-		}
-		p0, e.seen = []byte(res.Text), res.Seen
+		ok, err = p.redactLink(e)
 	case !fi.Mode().IsRegular():
 		p.Withheld[real] = "not a regular file"
-		return nil
 	case fi.Size() > p.cfg.MaxFile:
 		p.Withheld[real] = "larger than the projection limit"
-		return nil
 	default:
-		if r0, err = p.real.ReadFile(real); err != nil {
-			return unlessGone(notShown, err)
-		}
-		if c := container(r0); c != "" && !published(r0) {
-			p.Withheld[real] = c + ": a scrubber can't see into it"
-			return nil
-		}
-		text, enc, ok := readText(r0)
-		if !ok {
-			e.seen = p.cfg.Store.Version()
-			var ents []store.Entry
-			p0, ents = p.cover(r0)
-			if moved, err := p.byPlace(p.shown(real), string(r0), false); err != nil {
-				return err
-			} else if p0 == nil || moved != nil {
-				p.Withheld[real] = "binary file holding a known value"
-				return nil
-			}
-			for _, ent := range ents {
-				e.holders[ent.ID] = true
-				if identifier(ent.Type) {
-					p.held[ent.ID] = true
-				}
-			}
-			if len(ents) > 0 {
-				p.cfg.Log.Info("projected with the addresses in it covered", "path", p.shown(real), "addresses", len(ents))
-			} else if mixed, err := p.mixed(real, r0); err != nil {
-				return err
-			} else if mixed {
-				p.Withheld[real] = mixedText
-				return nil
-			}
-			e.kind = kindBinary
-			break
-		}
-		r0, e.enc = []byte(text), enc
-		if p.byGit != nil {
-			was := ""
-			if old := p.byReal[real]; old != nil {
-				was = string(old.r0)
-			}
-			p.hostsBySandbox(real, was, text) // kept with what brought finds
-			if err := p.brought(real, text, enc); err != nil {
-				return err
-			}
-		}
-		if err := p.comes(real, text); err != nil {
-			return err
-		}
-		bs := p.newBindings(real, string(r0))
-		res, err := p.cfg.Engine.RedactFile(real, string(r0), p.profile(real), p.origin(real))
-		if err != nil {
-			return err
-		}
-		p0, e.seen, spans = []byte(res.Text), res.Seen, res.Spans
-		if p.names != nil {
-			maps.Copy(p.names, res.Names)
-		}
-		if e.ends, e.cuts, ok = align(string(r0), res); !ok {
-			p.Withheld[real] = "what the sandbox changed in it could not be brought back"
-			return nil
-		}
-		if out := e.file(p0); !bytes.Equal(out, p0) {
-			if open, err := p.inTheOpen(real, out, p0); err != nil {
-				return err
-			} else if open {
-				p.Withheld[real] = mixedText
-				return nil
-			}
-		}
-		bindCredentials(p.cfg.Store, p.cfg.Engine, real, string(r0), bs, false)
+		spans, ok, err = p.redactFile(e)
 	}
-	ms := standin.FindAll(p.cfg.Store, string(p0))
+	if err != nil || !ok {
+		return err
+	}
+	ms := standin.FindAll(p.cfg.Store, string(e.p0))
 	for _, m := range ms {
 		if ent, ok := p.cfg.Store.InScope(m.ID); ok && ent.Type == m.Type {
-			e.holders[m.ID] = true
-			if identifier(m.Type) {
-				p.held[m.ID] = true
-			}
+			p.hold(e, m.ID, m.Type)
 		}
 	}
 	e.vals = p.valuesIn(ms, spans)
-	e.json = len(e.holders) > 0 && detect.JSONDocument(string(r0))
-	projName, err := p.projectName(real)
-	if err != nil {
+	e.json = len(e.holders) > 0 && detect.JSONDocument(string(e.r0))
+	if e.proj, err = p.projectName(real); err != nil {
 		return err
 	}
-	e.proj, e.r0, e.p0 = projName, r0, p0
-	if p.isLeft(e) { // e.pKey is none: the next pass sees a change
-	} else if err := p.room(e); err != nil {
-		return err
-	} else if err := p.writeProj(e); err != nil {
-		// Half of it, or nothing, is there now. It is a new file for the next
-		// pass, not one that the sandbox deleted or changed.
-		p.proj.RemoveAll(projName)
-		if old := p.byReal[real]; old != nil {
-			p.proj.Remove(old.proj)
-			p.forget(old)
+	if !p.isLeft(e) { // or e.pKey stays none, and the next pass sees a change
+		if err := p.room(e); err != nil {
+			return err
 		}
-		return err
+		if err := p.writeProj(e); err != nil {
+			// Half of it, or nothing, is there now. It is a new file for the next
+			// pass, not one that the sandbox deleted or changed.
+			p.proj.RemoveAll(e.proj)
+			if old := p.byReal[real]; old != nil {
+				p.proj.Remove(old.proj)
+				p.forget(old)
+			}
+			return err
+		}
 	}
-	p.byReal[real], p.byProj[projName] = e, e
+	p.byReal[real], p.byProj[e.proj] = e, e
 	p.noteLines(e)
 	p.noteURLs(e)
-	delete(p.deleted, projName)
-	delete(p.local, projName)
+	delete(p.deleted, e.proj)
+	delete(p.local, e.proj)
 	if p.profile(real) != p.nextProfile(real) {
-		return p.keepHidden(e.real, e)
+		return p.keepHidden(real, e)
 	}
 	return nil
+}
+
+// hold notes that the sandbox gets the marker id in e.
+func (p *Projector) hold(e *entry, id string, t marker.Type) {
+	e.holders[id] = true
+	if identifier(t) {
+		p.held[id] = true
+	}
+}
+
+// redactLink reads the link e and redacts its target. It reports false if there is
+// none any more.
+func (p *Projector) redactLink(e *entry) (bool, error) {
+	target, err := p.real.Readlink(e.real)
+	if err != nil {
+		return false, nil
+	}
+	res, err := p.cfg.Engine.Redact(target, detect.ProfileDefault, p.origin(e.real))
+	e.kind, e.r0, e.p0, e.seen = kindLink, []byte(target), []byte(res.Text), res.Seen
+	return true, err
+}
+
+// redactFile reads the file e and redacts it. It reports false if it is gone, or
+// withheld.
+func (p *Projector) redactFile(e *entry) (spans []detect.Span, ok bool, err error) {
+	b, err := p.real.ReadFile(e.real)
+	if err != nil {
+		return nil, false, unlessGone(notShown, err)
+	}
+	if c := container(b); c != "" && !published(b) {
+		p.Withheld[e.real] = c + ": a scrubber can't see into it"
+		return nil, false, nil
+	}
+	text, enc, isText := readText(b)
+	if !isText {
+		ok, err = p.redactBinary(e, b)
+		return nil, ok, err
+	}
+	e.r0, e.enc = []byte(text), enc
+	return p.redactText(e, text)
+}
+
+// redactBinary is redactFile for b, a file that is no text.
+func (p *Projector) redactBinary(e *entry, b []byte) (bool, error) {
+	e.kind, e.r0, e.seen = kindBinary, b, p.cfg.Store.Version()
+	var covered []store.Entry
+	e.p0, covered = p.cover(b)
+	if moved, err := p.byPlace(p.shown(e.real), string(b), false); err != nil {
+		return false, err
+	} else if e.p0 == nil || moved != nil {
+		p.Withheld[e.real] = "binary file holding a known value"
+		return false, nil
+	}
+	for _, ent := range covered {
+		p.hold(e, ent.ID, ent.Type)
+	}
+	if len(covered) > 0 {
+		p.cfg.Log.Info("projected with the addresses in it covered", "path", p.shown(e.real), "addresses", len(covered))
+		return true, nil
+	}
+	mixed, err := p.mixed(e.real, b)
+	if err != nil {
+		return false, err
+	}
+	if mixed {
+		p.Withheld[e.real] = mixedText
+	}
+	return !mixed, nil
+}
+
+// redactText is redactFile for the text of e. The spans are what is hidden in it.
+func (p *Projector) redactText(e *entry, text string) (spans []detect.Span, ok bool, err error) {
+	if p.byGit != nil {
+		was := ""
+		if old := p.byReal[e.real]; old != nil {
+			was = string(old.r0)
+		}
+		p.hostsBySandbox(e.real, was, text) // kept with what brought finds
+		if err := p.brought(e.real, text, e.enc); err != nil {
+			return nil, false, err
+		}
+	}
+	if err := p.comes(e.real, text); err != nil {
+		return nil, false, err
+	}
+	bs := p.newBindings(e.real, text)
+	res, err := p.cfg.Engine.RedactFile(e.real, text, p.profile(e.real), p.origin(e.real))
+	if err != nil {
+		return nil, false, err
+	}
+	e.p0, e.seen = []byte(res.Text), res.Seen
+	if p.names != nil {
+		maps.Copy(p.names, res.Names)
+	}
+	if e.ends, e.cuts, ok = align(text, res); !ok {
+		p.Withheld[e.real] = "what the sandbox changed in it could not be brought back"
+		return nil, false, nil
+	}
+	if out := e.file(e.p0); !bytes.Equal(out, e.p0) {
+		if open, err := p.inTheOpen(e.real, out, e.p0); err != nil {
+			return nil, false, err
+		} else if open {
+			p.Withheld[e.real] = mixedText
+			return nil, false, nil
+		}
+	}
+	bindCredentials(p.cfg.Store, p.cfg.Engine, e.real, text, bs, false)
+	return res.Spans, true, nil
 }
 
 // projectName redacts each component of a real path.
