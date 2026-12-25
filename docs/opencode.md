@@ -1373,6 +1373,8 @@ your own text from turning into markers:
     (`TOKEN_LIMIT`, `PASSWORD_HINT`), a name of the project, a file's name, the
     words of the name itself with others in code (`mcpApiKey: 'mcp-server-api'`), how
     somebody logs in there (`SERVICE_AUTH = 'microsoftOAuth2Api'`), words
+    that say "credential" there or that a type makes names of
+    (`credential: 'key-round'` in a `Record<ResourceType, IconName>`), words
     in letters that aren't Latin under a key's name (`signing_key: 签名密钥`), a
     list of words, a value that says it was removed (`[hidden]`), a version, an
     algorithm's name, a phrase from a language file or a form, a number in
