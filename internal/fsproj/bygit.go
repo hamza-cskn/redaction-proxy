@@ -73,6 +73,7 @@ type gitsWork struct {
 	GitsWork
 	joined map[string]bool // the real files that are none of these versions
 	lines  lines           // their lines that the sandbox hasn't seen
+	again  bool            // the next pass needs this too (askAgain)
 }
 
 // WhileGit runs git for the sandbox, a command that changes the user's files,
@@ -164,18 +165,49 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 		return // whole versions only
 	}
 	defer w.End()
-	type file struct {
-		name, text string
-		enc        encoding
-	}
-	var joined []file
-	was := slices.Clone(gone)
 	for f, hs := range w.Made {
 		w.Made[f] = slices.DeleteFunc(slices.Clone(hs), func(h string) bool { return slices.Contains(w.From[f], h) })
 	}
+	joined, was := p.joinedFiles(set, gone)
+	names := map[string]bool{} // of the files whose lines are asked for
+	ask := func(f, text string) {
+		names[f] = true
+		eachLine(text, nil, func(l string, _ int, _ []value) {
+			if _, seen := p.lines[l]; !seen && !w.label(l, set) {
+				w.lines[strings.Clone(l)] = nil
+			}
+		})
+	}
+	for f, text := range joined {
+		ask(f, text)
+	}
+	every := func(string) bool { return true }
+	p.versions(w.Made, every, func(f, text string, _ encoding) error { ask(f, text); return nil })
+	if len(names) == 0 {
+		return
+	}
+	for _, e := range was {
+		w.lines.note(string(e.r0), e.vals)
+	}
+	p.hideRest(p.askVersions(names))
+	p.versions(w.Made, every, func(f, text string, enc encoding) error {
+		if err := alone(func() error { return p.lookAtMade(f, text, enc) }); err != nil {
+			p.cfg.Log.Error("a version that git made was not looked at", "path", p.shown(f), "err", err)
+		}
+		return nil
+	})
+}
+
+// joinedFiles returns the texts of the real files that changed and are none of the
+// versions that git had them from, and notes them. was are the files that their lines can
+// be from, gone and those that git changed, as they were. A version that git made and
+// that is in its file is none to look at any more.
+func (p *Projector) joinedFiles(set map[string]fileInfo, gone []*entry) (joined map[string]string, was []*entry) {
+	w := p.byGit
+	joined, was = map[string]string{}, slices.Clone(gone)
 	for _, f := range sortedKeys(set) {
-		e := p.byReal[f]
-		if e != nil && e.kind == kindText && len(w.Made[f]) > 0 {
+		e, made := p.byReal[f], w.Made[f]
+		if e != nil && e.kind == kindText && len(made) > 0 {
 			was = append(was, e)
 		}
 		fi, err := p.real.Lstat(f)
@@ -186,41 +218,29 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 		if err != nil || e != nil && bytes.Equal(b, e.file(e.r0)) {
 			continue
 		}
-		if e != nil && e.kind == kindText && len(w.Made[f]) == 0 {
+		if e != nil && e.kind == kindText && len(made) == 0 {
 			was = append(was, e)
 		}
-		if text, enc, ok := readText(b); ok && !isOne(w.From[f], b) {
+		if text, _, ok := readText(b); ok && !isOne(w.From[f], b) {
 			w.joined[f] = true
-			joined = append(joined, file{f, text, enc})
-			if hs := w.Made[f]; len(hs) > 0 {
-				id := blob(b, len(hs[0]))
-				w.Made[f] = slices.DeleteFunc(hs, func(h string) bool { return h == id })
+			joined[f] = text
+			if len(made) > 0 {
+				id := blob(b, len(made[0]))
+				w.Made[f] = slices.DeleteFunc(made, func(h string) bool { return h == id })
 			}
 		}
 	}
-	names := map[string]bool{}
-	asks := func(f, text string, _ encoding) error {
-		names[f] = true
-		eachLine(text, nil, func(l string, _ int, _ []value) {
-			if _, seen := p.lines[l]; !seen && !w.label(l, set) {
-				w.lines[strings.Clone(l)] = nil
-			}
-		})
-		return nil
-	}
-	for _, f := range joined {
-		asks(f.name, f.text, f.enc)
-	}
-	every := func(string) bool { return true }
-	if p.versions(w.Made, every, asks); len(names) == 0 {
-		return
-	}
-	for _, e := range was {
-		w.lines.note(string(e.r0), e.vals)
-	}
+	return joined, was
+}
+
+// askVersions notes what the versions that git took lines from hide in those that are
+// asked for: until each is known, and for as long as p.forVersions. It reports false if one
+// could not be read, or not in time. names has the files that the lines are in.
+func (p *Projector) askVersions(names map[string]bool) bool {
+	w := p.byGit
+	all, until := true, time.Now().Add(p.forVersions)
 	// Most lines are of a version with the file's own name. Those of a file
 	// that got another one are in the others.
-	all, until := true, time.Now().Add(p.forVersions)
 	for _, own := range []bool{true, false} {
 		if !w.lines.unknown() {
 			break
@@ -239,7 +259,13 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 		})
 		all = all && read
 	}
-	known := p.cfg.Engine.MatchingAll()
+	return all
+}
+
+// hideRest says what is hidden in the lines that no version has: every known value, or if
+// not all versions were read, all of the line.
+func (p *Projector) hideRest(all bool) {
+	w, known := p.byGit, p.cfg.Engine.MatchingAll()
 	for l, vals := range w.lines {
 		switch {
 		case vals != nil:
@@ -251,21 +277,19 @@ func (p *Projector) trace(set map[string]fileInfo, gone []*entry) {
 			}
 		}
 	}
-	p.versions(w.Made, every, func(f, text string, enc encoding) error {
-		if err := alone(func() error {
-			m := &merged{real: text, enc: enc, vals: p.staysHidden(text, true)}
-			if _, err := p.stayHidden(f, &merged{}, m); err != nil {
-				return err
-			}
-			if err := p.noteMoved(f, &merged{}, m, nil); err != nil {
-				return err
-			}
-			return p.cfg.Store.Flush()
-		}); err != nil {
-			p.cfg.Log.Error("a version that git made was not looked at", "path", p.shown(f), "err", err)
-		}
-		return nil
-	})
+}
+
+// lookAtMade has hidden, wherever git shows it, what is hidden in the lines of text: a
+// version of the file f that git made.
+func (p *Projector) lookAtMade(f, text string, enc encoding) error {
+	m := &merged{real: text, enc: enc, vals: p.staysHidden(text, true)}
+	if _, err := p.stayHidden(f, &merged{}, m); err != nil {
+		return err
+	}
+	if err := p.noteMoved(f, &merged{}, m, nil); err != nil {
+		return err
+	}
+	return p.cfg.Store.Flush()
 }
 
 // lineAsValue is all of a line as one value, which is hidden in its place alone. One

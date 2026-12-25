@@ -268,19 +268,9 @@ func (p *Projector) Initial(ctx context.Context) (err error) {
 	p.names = map[string]marker.Type{}
 	back := p.cfg.Store.Recall()
 	defer back()
-	for i, f := range sortedKeys(set) {
-		p.step("projecting %s", i, len(set))
-		if err := p.project(f, set[f]); err != nil {
-			var u *undone
-			if !errors.As(err, &u) {
-				return err
-			} else if u.what == notKept {
-				return p.cantSetAside(f, err)
-			}
-			p.fails(notShown, f, err) // the first pass tries again
-		}
+	if err := p.projectAll(set); err != nil {
+		return err
 	}
-	p.step("projecting %s", len(set), len(set))
 	found := p.keptPlaces()
 	back()
 	p.learnNames()
@@ -308,6 +298,27 @@ func (p *Projector) Initial(ctx context.Context) (err error) {
 		return err
 	}
 	p.cfg.Log.Info("workspace projected", "files", len(p.byReal), "withheld", len(p.Withheld))
+	return nil
+}
+
+// projectAll projects the files of set for the first time. One that can't be is left to
+// the first pass.
+func (p *Projector) projectAll(set map[string]fileInfo) error {
+	for i, f := range sortedKeys(set) {
+		p.step("projecting %s", i, len(set))
+		err := p.project(f, set[f])
+		if err == nil {
+			continue
+		}
+		var u *undone
+		if !errors.As(err, &u) {
+			return err
+		} else if u.what == notKept {
+			return p.cantSetAside(f, err)
+		}
+		p.fails(notShown, f, err)
+	}
+	p.step("projecting %s", len(set), len(set))
 	return nil
 }
 
@@ -371,14 +382,7 @@ func (p *Projector) Run(ctx context.Context) error {
 			p.cfg.Log.Error("sync failed", "err", err)
 		}
 		if p.unshown() { // each try leaves events of its own, and would be the reason for the next one
-			select {
-			case <-time.After(150 * time.Millisecond):
-			case <-ctx.Done():
-			}
-			select {
-			case <-changed:
-			default:
-			}
+			swallow(ctx, changed)
 		}
 	}
 	for {
@@ -386,14 +390,8 @@ func (p *Projector) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-changed:
-			select {
-			case <-time.After(150 * time.Millisecond):
-			case <-ctx.Done():
+			if swallow(ctx, changed); ctx.Err() != nil {
 				return nil
-			}
-			select { // events from our own writes, during the pause
-			case <-changed:
-			default:
 			}
 			sync()
 		case <-p.due:
@@ -424,6 +422,19 @@ func (p *Projector) shown(real string) string {
 		return real
 	}
 	return path.Join(p.cfg.Name, real)
+}
+
+// swallow waits a moment, and takes what comes meanwhile on changed: a burst of writes,
+// or events from our own.
+func swallow(ctx context.Context, changed <-chan struct{}) {
+	select {
+	case <-time.After(150 * time.Millisecond):
+	case <-ctx.Done():
+	}
+	select {
+	case <-changed:
+	default:
+	}
 }
 
 // Sync is one pass in both directions.
@@ -462,42 +473,17 @@ func (p *Projector) pass(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	// Real side: new, changed and deleted files.
-	gone, taken := p.gone(set), true
+	gone := p.gone(set)
 	if p.byGit != nil {
 		p.trace(set, gone)
+		p.byGit.again = false
 		defer func() {
-			if taken {
+			if !p.byGit.again {
 				p.byGit = nil
 			}
 		}()
 	}
-	moved := movedFrom(gone)
-	for _, f := range sortedKeys(set) {
-		e := p.byReal[f]
-		if e == nil {
-			if _, withheld := p.Withheld[f]; withheld {
-				continue
-			}
-			if err := alone(func() error { return p.arrived(f, set[f], moved) }); err != nil {
-				p.fails(notShown, f, err)
-				taken = false
-			}
-			continue
-		}
-		if err := alone(func() error { return p.syncEntry(e) }); err != nil {
-			what := p.fails(notWritten, f, err)
-			taken = taken && what != notShown && what != notShownYet
-		}
-	}
-	for f, e := range p.byReal {
-		if _, ok := set[f]; !ok {
-			if err := alone(func() error { return p.realGone(e) }); err != nil {
-				p.fails(notKept, f, err)
-			}
-		}
-	}
-	// Projection side: files the sandbox created.
+	p.syncReal(set, movedFrom(gone))
 	if err := p.sandboxNew(ctx); err != nil {
 		return err
 	}
@@ -517,6 +503,44 @@ func (p *Projector) pass(ctx context.Context) (err error) {
 	}
 	p.version = v
 	return staysUndone(notSaved, p.cfg.Store.Flush())
+}
+
+// syncReal takes over, both ways, what changed in the files of the workspace: set. moved
+// has those that are gone (movedFrom).
+func (p *Projector) syncReal(set map[string]fileInfo, moved map[int64]map[string][]*entry) {
+	for _, f := range sortedKeys(set) {
+		e := p.byReal[f]
+		if e == nil {
+			if _, withheld := p.Withheld[f]; withheld {
+				continue
+			}
+			if err := alone(func() error { return p.arrived(f, set[f], moved) }); err != nil {
+				p.fails(notShown, f, err)
+				p.askAgain()
+			}
+			continue
+		}
+		if err := alone(func() error { return p.syncEntry(e) }); err != nil {
+			if what := p.fails(notWritten, f, err); what == notShown || what == notShownYet {
+				p.askAgain()
+			}
+		}
+	}
+	for f, e := range p.byReal {
+		if _, ok := set[f]; !ok {
+			if err := alone(func() error { return p.realGone(e) }); err != nil {
+				p.fails(notKept, f, err)
+			}
+		}
+	}
+}
+
+// askAgain keeps what git did for the sandbox for the next pass: a file that it changed
+// could not be projected in this one.
+func (p *Projector) askAgain() {
+	if p.byGit != nil {
+		p.byGit.again = true
+	}
 }
 
 // syncEntry handles one projected file whose real path still exists.
