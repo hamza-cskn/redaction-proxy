@@ -815,6 +815,39 @@ func (s *Server) scan(file, at, text string, added [][2]int, p detect.Profile) (
 // value. It returns why the push is refused; a Reply when git itself refuses
 // it.
 func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *session) (*Reply, error) {
+	t, srcs, dsts, refused, err := s.pushPlan(ctx, dir, req, se)
+	if refused != nil || err != nil || len(srcs) == 0 {
+		return refused, err
+	}
+	if t == nil || t.name == "" {
+		return nil, errors.New("the proxy could not tell which remote the push goes to")
+	}
+	// A tag can be on a file or a directory. It takes that along, and git log
+	// says nothing of it.
+	list, err := s.output(ctx, dir, strings.Join(srcs, "^{commit}\n")+"^{commit}\n", "cat-file", "--batch-check=%(objecttype)")
+	if err != nil {
+		return nil, errors.New("the proxy could not run git")
+	}
+	for i, kind := range strings.Split(strings.TrimSuffix(string(list), "\n"), "\n") {
+		if kind != "commit" && i < len(srcs) {
+			return nil, fmt.Errorf("%s is not a commit, but a tag or a ref on a file or a directory: what the push would add "+
+				"can't be scanned in this sandbox. Push a branch, or the tag of a commit", srcs[i])
+		}
+	}
+	found, err := s.pushScan(ctx, dir, t.name, srcs)
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	if s.cfg.Store == nil {
+		return nil, errors.New("the push adds a secret, and there is no console to approve it")
+	}
+	return nil, s.pushHeld(found, t.host, s.remoteHolds(ctx, dir, t.name, dsts, found))
+}
+
+// pushPlan has git say what the push would do: the remote it goes to, and the refs
+// that it sends, here (srcs) and there (dsts). Of a push that git refuses it returns
+// the reply.
+func (s *Server) pushPlan(ctx context.Context, dir string, req Request, se *session) (t *target, srcs, dsts []string, refused *Reply, err error) {
 	var stdout, stderr capped
 	// Quiet, git would not say what it pushes.
 	args := slices.DeleteFunc(slices.Clone(req.Args[1:]), func(a string) bool { return a == "-q" || a == "--quiet" })
@@ -823,13 +856,11 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	if err := dry.Run(); err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
-			return nil, errors.New("the proxy could not run git")
+			return nil, nil, nil, nil, errors.New("the proxy could not run git")
 		}
 		// Git refuses the push as it would the real one.
-		return &Reply{Stdout: stdout.String(), Stderr: stderr.String(), Code: exit.ExitCode()}, nil
+		return nil, nil, nil, &Reply{Stdout: stdout.String(), Stderr: stderr.String(), Code: exit.ExitCode()}, nil
 	}
-	var t *target
-	var srcs, dsts []string
 	for _, line := range strings.Split(stdout.String(), "\n") {
 		if to, ok := strings.CutPrefix(line, "To "); ok {
 			if u, err := url.Parse(to); err == nil {
@@ -842,40 +873,35 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 			srcs, dsts = append(srcs, m[2]), append(dsts, m[3])
 		}
 	}
-	if len(srcs) == 0 {
-		return nil, nil
-	}
-	if t == nil || t.name == "" {
-		return nil, errors.New("the proxy could not tell which remote the push goes to")
-	}
-	// A tag can be on a file or a directory. It takes that along, and git log
-	// says nothing of it.
-	kinds := s.command(ctx, dir, []string{"cat-file", "--batch-check=%(objecttype)"})
-	kinds.Stdin = strings.NewReader(strings.Join(srcs, "^{commit}\n") + "^{commit}\n")
-	list, err := kinds.Output()
-	if err != nil {
-		return nil, errors.New("the proxy could not run git")
-	}
-	for i, kind := range strings.Split(strings.TrimSuffix(string(list), "\n"), "\n") {
-		if kind != "commit" && i < len(srcs) {
-			return nil, fmt.Errorf("%s is not a commit, but a tag or a ref on a file or a directory: what the push would add "+
-				"can't be scanned in this sandbox. Push a branch, or the tag of a commit", srcs[i])
-		}
-	}
-	// The remote's tree, as last fetched: the branches pushed to, and its
-	// default branch.
-	var trees []string
-	for _, d := range append(dsts, "refs/heads/HEAD") {
-		ref := "refs/remotes/" + t.name + "/" + strings.TrimPrefix(d, "refs/heads/")
-		if strings.HasPrefix(d, "refs/heads/") && !slices.Contains(trees, ref) &&
-			s.command(ctx, dir, []string{"rev-parse", "-q", "--verify", ref + "^{commit}"}).Run() == nil {
-			trees = append(trees, ref)
-		}
-	}
+	return t, srcs, dsts, nil, nil
+}
+
+// pushFinding is a value in what a push adds, and the file that it is in.
+type pushFinding struct {
+	detect.Finding
+	file string
+}
+
+// pushScanner reads the patches of a push, file by file.
+type pushScanner struct {
+	s      *Server
+	repo   string // the repository's directory in the workspace
+	file   string
+	text   strings.Builder // of the file: the lines that it gets, and those beside them
+	added  [][2]int        // where the first are in it
+	found  []pushFinding
+	marked string // the first file that gets a marker or a stand-in
+	cut    string // a cut pattern that the file gets
+	failed error  // of a file that can't be searched
+}
+
+// pushScan returns the values of the secret types in what the commits srcs add to
+// what the remote has.
+func (s *Server) pushScan(ctx context.Context, dir, remote string, srcs []string) ([]pushFinding, error) {
 	// As text: git prints nothing of a file that a .gitattributes calls binary
 	// (-diff), or that has a zero byte.
 	log := s.command(ctx, dir, slices.Concat([]string{"log", "-p", "-m", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
-		"--format=", "-U" + strconv.Itoa(beside), "--not", "--remotes=" + t.name, "--not"}, srcs))
+		"--format=", "-U" + strconv.Itoa(beside), "--not", "--remotes=" + remote, "--not"}, srcs))
 	out, err := log.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -883,133 +909,151 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	if err := log.Start(); err != nil {
 		return nil, errors.New("the proxy could not run git")
 	}
-	type found struct {
-		f    detect.Finding
-		file string
-	}
-	var all []found
-	var failed error // of a file that can't be searched
-	repo, _ := filepath.Rel(s.cfg.WorkTree, s.repoOf(dir))
-	file, marked := "", ""
-	var text strings.Builder // of the file: the lines that it gets, and those beside them
-	var added [][2]int       // where the first are in it
-	scan := func(more bool) {
-		part, lines := text.String(), added
-		added = nil
-		if text.Reset(); more { // what comes now is read with the end of this
-			from := len(part) - min(len(part)/2, 64<<10)
-			from += strings.IndexByte(part[from:], '\n') + 1
-			text.WriteString(part[from:])
-			for _, l := range lines {
-				if l[1] > from {
-					added = append(added, [2]int{max(l[0]-from, 0), l[1] - from})
-				}
-			}
-		}
-		if len(lines) == 0 {
-			return
-		}
-		var b strings.Builder
-		for _, l := range lines {
-			b.WriteString(part[l[0]:l[1]])
-		}
-		sent := b.String()
-		if s.cfg.Store != nil && marked == "" {
-			for _, m := range standin.FindAll(s.cfg.Store, sent) {
-				held := sent[m.Start:m.End]
-				if s.cfg.Store.Registered(m.ID) && (strings.HasPrefix(held, "__redacted_") || standin.EmailForm(held) || standin.IsKey(sent, m)) {
-					marked = file
-				}
-			}
-		}
-		p := detect.ProfileDefault
-		if s.secretFile(file) {
-			p = detect.ProfileSecretHeavy
-		}
-		in, err := s.scan(file, filepath.ToSlash(filepath.Join(repo, file)), part, lines, p)
-		if err != nil && failed == nil {
-			failed = fmt.Errorf("%s can't be searched for secrets, so nothing is pushed: %w. Take it out of the commits", file, err)
-		}
-		for _, f := range in {
-			if slices.Contains(secretTypes, f.Type) && !slices.ContainsFunc(all, func(x found) bool { return x.f.Value == f.Value }) {
-				all = append(all, found{f, file})
-			}
-		}
-		// The stand-ins of what is no email address read as real ones too.
-		if s.cfg.Store != nil && marked == "" && slices.ContainsFunc(standin.FindAll(s.cfg.Store, sent), func(m marker.Match) bool {
-			return m.Type == marker.IP || m.Type == marker.Hostname || m.Type == marker.JWT
-		}) {
-			marked = file
-		}
-	}
-	cut, left := "", 0 // lines of the new version that the hunk still has
-	for lines := bufio.NewReader(out); cut == ""; {
-		line, rerr := lines.ReadString('\n')
-		switch {
-		case left > 0 && line != "" && strings.Contains("+ \n", line[:1]):
-			left--
-			l, at := line[1:], text.Len()
-			if l == "" { // an empty line can come without its blank (diff.suppressBlankEmpty)
-				l = line
-			}
-			l = readable(l)
-			if text.WriteString(l); line[0] == '+' {
-				cut = detect.CutPattern.FindString(l)
-				if n := len(added); n > 0 && added[n-1][1] == at {
-					added[n-1][1] = text.Len()
-				} else {
-					added = append(added, [2]int{at, text.Len()})
-				}
-			}
-			if text.Len() > s.pushPart {
-				scan(true)
-			}
-		case left > 0:
-		case strings.HasPrefix(line, "+++ "):
-			scan(false)
-			file = patchName(strings.TrimSuffix(line[4:], "\n"))
-		case strings.HasPrefix(line, "diff --git "):
-			scan(false)
-		case strings.HasPrefix(line, "@@ "):
-			left = hunkLines(line)
-		}
-		if err = rerr; err != nil {
-			break
-		}
-	}
+	p := &pushScanner{s: s}
+	p.repo, _ = filepath.Rel(s.cfg.WorkTree, s.repoOf(dir))
+	err = p.read(bufio.NewReader(out))
 	out.Close() // git can still be writing
-	if ended := log.Wait(); cut != "" {
+	if ended := log.Wait(); p.cut != "" {
 		return nil, fmt.Errorf("the push would send %s in place of the text it stands for (%s): only the file it was cut from holds that text. "+
-			"Rename that file with git mv, which works on the real files, and take the cut out of the commits", cut, file)
+			"Rename that file with git mv, which works on the real files, and take the cut out of the commits", p.cut, p.file)
 	} else if ended != nil || err != io.EOF {
 		return nil, errors.New("the proxy could not read all that the push would add, so nothing is pushed; try again")
 	}
-	if scan(false); failed != nil {
-		return nil, failed
+	if p.scan(false); p.failed != nil {
+		return nil, p.failed
 	}
-	if marked != "" {
+	if p.marked != "" {
 		return nil, fmt.Errorf("the push would send a marker or a stand-in in place of a value (%s): the commit holds it as it is. "+
-			"Write the file again and commit, or take it out of the commits", marked)
+			"Write the file again and commit, or take it out of the commits", p.marked)
 	}
-	if len(all) == 0 {
-		return nil, nil
-	}
-	if s.cfg.Store == nil {
-		return nil, errors.New("the push adds a secret, and there is no console to approve it")
-	}
-	// Which of them the remote already holds: one search of its trees for
-	// every line of every value.
-	var held []byte
-	if len(trees) > 0 {
-		var patterns strings.Builder
-		for _, x := range all {
-			patterns.WriteString(strings.TrimSpace(x.f.Value) + "\n")
+	return p.found, nil
+}
+
+// read reads patches up to their end, io.EOF then, or up to a cut pattern.
+func (p *pushScanner) read(patches *bufio.Reader) error {
+	left := 0 // lines of the new version that the hunk still has
+	for {
+		line, err := patches.ReadString('\n')
+		switch {
+		case left > 0 && line != "" && strings.Contains("+ \n", line[:1]):
+			left--
+			if p.add(line); p.cut != "" {
+				return err
+			}
+		case left > 0:
+		case strings.HasPrefix(line, "+++ "):
+			p.scan(false)
+			p.file = patchName(strings.TrimSuffix(line[4:], "\n"))
+		case strings.HasPrefix(line, "diff --git "):
+			p.scan(false)
+		case strings.HasPrefix(line, "@@ "):
+			left = hunkLines(line)
 		}
-		grep := s.command(ctx, dir, slices.Concat([]string{"grep", "-h", "-o", "-I", "-F", "-f", "-"}, trees))
-		grep.Stdin = strings.NewReader(patterns.String())
-		held, _ = grep.Output() // exit 1: none
+		if err != nil {
+			return err
+		}
 	}
-	has := func(v string) bool {
+}
+
+// add takes a line of the new version, with its sign.
+func (p *pushScanner) add(line string) {
+	l, at := line[1:], p.text.Len()
+	if l == "" { // an empty line can come without its blank (diff.suppressBlankEmpty)
+		l = line
+	}
+	l = readable(l)
+	if p.text.WriteString(l); line[0] == '+' {
+		p.cut = detect.CutPattern.FindString(l)
+		if n := len(p.added); n > 0 && p.added[n-1][1] == at {
+			p.added[n-1][1] = p.text.Len()
+		} else {
+			p.added = append(p.added, [2]int{at, p.text.Len()})
+		}
+	}
+	if p.text.Len() > p.s.pushPart {
+		p.scan(true)
+	}
+}
+
+// scan searches what there is of the file. If more of it comes, that is read with
+// the end of this.
+func (p *pushScanner) scan(more bool) {
+	part, lines := p.text.String(), p.added
+	p.added = nil
+	if p.text.Reset(); more {
+		from := len(part) - min(len(part)/2, 64<<10)
+		from += strings.IndexByte(part[from:], '\n') + 1
+		p.text.WriteString(part[from:])
+		for _, l := range lines {
+			if l[1] > from {
+				p.added = append(p.added, [2]int{max(l[0]-from, 0), l[1] - from})
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString(part[l[0]:l[1]])
+	}
+	sent, st := b.String(), p.s.cfg.Store
+	if st != nil && p.marked == "" {
+		for _, m := range standin.FindAll(st, sent) {
+			held := sent[m.Start:m.End]
+			if st.Registered(m.ID) && (strings.HasPrefix(held, "__redacted_") || standin.EmailForm(held) || standin.IsKey(sent, m)) {
+				p.marked = p.file
+			}
+		}
+	}
+	profile := detect.ProfileDefault
+	if p.s.secretFile(p.file) {
+		profile = detect.ProfileSecretHeavy
+	}
+	found, err := p.s.scan(p.file, filepath.ToSlash(filepath.Join(p.repo, p.file)), part, lines, profile)
+	if err != nil && p.failed == nil {
+		p.failed = fmt.Errorf("%s can't be searched for secrets, so nothing is pushed: %w. Take it out of the commits", p.file, err)
+	}
+	for _, f := range found {
+		if slices.Contains(secretTypes, f.Type) && !slices.ContainsFunc(p.found, func(x pushFinding) bool { return x.Value == f.Value }) {
+			p.found = append(p.found, pushFinding{f, p.file})
+		}
+	}
+	// The stand-ins of what is no email address read as real ones too.
+	if st != nil && p.marked == "" && slices.ContainsFunc(standin.FindAll(st, sent), func(m marker.Match) bool {
+		return m.Type == marker.IP || m.Type == marker.Hostname || m.Type == marker.JWT
+	}) {
+		p.marked = p.file
+	}
+}
+
+// remoteHolds returns the lines of the values found that the remote's tree has, as
+// last fetched: that of the branches pushed to (dsts), and of its default branch.
+func (s *Server) remoteHolds(ctx context.Context, dir, remote string, dsts []string, found []pushFinding) []byte {
+	var trees []string
+	for _, d := range append(dsts, "refs/heads/HEAD") {
+		ref := "refs/remotes/" + remote + "/" + strings.TrimPrefix(d, "refs/heads/")
+		if strings.HasPrefix(d, "refs/heads/") && !slices.Contains(trees, ref) &&
+			s.command(ctx, dir, []string{"rev-parse", "-q", "--verify", ref + "^{commit}"}).Run() == nil {
+			trees = append(trees, ref)
+		}
+	}
+	if len(trees) == 0 {
+		return nil
+	}
+	var patterns strings.Builder
+	for _, f := range found {
+		patterns.WriteString(strings.TrimSpace(f.Value) + "\n")
+	}
+	held, _ := s.output(ctx, dir, patterns.String(), slices.Concat([]string{"grep", "-h", "-o", "-I", "-F", "-f", "-"}, trees)...) // exit 1: none
+	return held
+}
+
+// pushHeld puts the values found before the user, but for those whose every line is
+// in held, and those that the user has approved for host. It returns why the push
+// waits, or that the user said no; nil if there is nothing to ask.
+func (s *Server) pushHeld(found []pushFinding, host string, held []byte) error {
+	isHeld := func(v string) bool {
 		for _, l := range strings.Split(strings.TrimSpace(v), "\n") {
 			if l = strings.TrimSpace(l); l != "" && !bytes.Contains(held, []byte(l)) {
 				return false
@@ -1019,33 +1063,34 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	}
 	var files []string
 	denied := false
-	for _, x := range all {
-		if has(x.f.Value) {
+	for _, f := range found {
+		if isHeld(f.Value) {
 			continue
 		}
-		mk, err := s.cfg.Store.Register(x.f.Value, x.f.Type, store.Origin{Source: store.SourceFile, Ref: "git push", Rule: x.f.Rule, Guess: x.f.Guess, Unmatched: x.f.InPlace()})
+		mk, err := s.cfg.Store.Register(f.Value, f.Type, store.Origin{Source: store.SourceFile, Ref: "git push", Rule: f.Rule, Guess: f.Guess, Unmatched: f.InPlace()})
 		ms := marker.FindAll(mk)
 		if err != nil || len(ms) != 1 {
-			return nil, errors.New("the proxy could not register a value of the push")
+			return errors.New("the proxy could not register a value of the push")
 		}
-		if s.cfg.Store.Approved(ms[0].ID, t.host, pushPosition) {
+		id := ms[0].ID
+		if s.cfg.Store.Approved(id, host, pushPosition) {
 			continue
 		}
-		if s.cfg.Store.Queue(store.Approval{ID: ms[0].ID, Host: t.host, Position: pushPosition, Reason: "a secret the remote does not hold yet, in a git push"}) {
+		if s.cfg.Store.Queue(store.Approval{ID: id, Host: host, Position: pushPosition, Reason: "a secret the remote does not hold yet, in a git push"}) {
 			denied = true
 		}
-		s.cfg.Log.Warn("git push held", "marker_id", ms[0].ID, "type", string(x.f.Type), "rule", x.f.Rule)
-		if !slices.Contains(files, x.file) {
-			files = append(files, x.file)
+		s.cfg.Log.Warn("git push held", "marker_id", id, "type", string(f.Type), "rule", f.Rule)
+		if !slices.Contains(files, f.file) {
+			files = append(files, f.file)
 		}
 	}
 	if len(files) == 0 {
-		return nil, nil
+		return nil
 	}
 	if denied {
-		return nil, fmt.Errorf("the push adds secrets the remote does not hold yet (in %s), and the user said no to it in the "+
+		return fmt.Errorf("the push adds secrets the remote does not hold yet (in %s), and the user said no to it in the "+
 			"proxy's console: take the values out of the commits", strings.Join(files, ", "))
 	}
-	return nil, fmt.Errorf("the push adds secrets the remote does not hold yet (in %s). It waits for the user's approval in the "+
+	return fmt.Errorf("the push adds secrets the remote does not hold yet (in %s). It waits for the user's approval in the "+
 		"proxy's console; push again once it is given, or take the values out of the commits", strings.Join(files, ", "))
 }
