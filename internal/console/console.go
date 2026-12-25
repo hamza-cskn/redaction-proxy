@@ -1,6 +1,7 @@
-// Package console is the proxy's out-of-band channel to the user: the launcher's terminal reads alarms from it and sends the user's
-// decisions back. It shares the host-facing listener with the UI face under
-// Prefix, behind a token of its own that the TUI never has.
+// Package console is the proxy's out-of-band channel to the user: the
+// launcher's terminal reads alarms from it and sends the user's decisions back.
+// It shares the host-facing listener with the UI face under Prefix, behind a
+// token of its own that the TUI never has.
 package console
 
 import (
@@ -81,84 +82,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "redaction proxy: console token required", http.StatusUnauthorized)
 		return
 	}
-	switch r.URL.Path {
-	case Prefix + "events":
+	switch path, _ := strings.CutPrefix(r.URL.Path, Prefix); path {
+	case "events":
 		h.events(w, r)
-	case Prefix + "resume":
-		if r.Method != http.MethodPost {
-			http.Error(w, "POST only", http.StatusMethodNotAllowed)
-			return
+	case "resume":
+		if posted(w, r, true) {
+			h.Alarms.Resume()
+			w.WriteHeader(http.StatusNoContent)
 		}
-		h.Alarms.Resume()
-		w.WriteHeader(http.StatusNoContent)
-	case Prefix + "approvals":
-		if h.Approvals == nil {
-			json.NewEncoder(w).Encode([]store.Approval{})
-			return
+	case "approvals":
+		h.approvals(w, r)
+	case "decide":
+		if posted(w, r, h.Approvals != nil) {
+			h.decide(w, r)
 		}
-		// ?of=denied and ?of=allowed are those that were decided.
-		of := map[string]func() []store.Approval{"": h.Approvals.Pending, "denied": h.Approvals.Denied, "allowed": h.Approvals.Allowed}[r.URL.Query().Get("of")]
-		if of == nil {
-			http.NotFound(w, r)
-			return
+	case "exempt":
+		if posted(w, r, h.Approvals != nil) {
+			h.exempt(w, r)
 		}
-		as := of()
-		for i := range as {
-			Explain(h.Approvals, h.File, &as[i])
-		}
-		json.NewEncoder(w).Encode(as)
-	case Prefix + "decide":
-		if r.Method != http.MethodPost || h.Approvals == nil {
-			http.Error(w, "POST only", http.StatusMethodNotAllowed)
-			return
-		}
-		n, err := strconv.Atoi(r.URL.Query().Get("n"))
-		verdict := r.URL.Query().Get("verdict")
-		if err != nil || (verdict != "approve" && verdict != "deny") {
-			http.Error(w, "want ?n=N&verdict=approve|deny", http.StatusBadRequest)
-			return
-		}
-		a, err := h.Approvals.DecideNumber(n, verdict == "approve")
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
-			return
-		}
-		switch err := h.Approvals.Flush(); {
-		case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
-			a.Unsaved = full
-		case err != nil:
-			a.Unsaved = err.Error()
-		}
-		event := audit.ApprovalDenied
-		if verdict == "approve" {
-			event = audit.ApprovalGranted
-		}
-		h.Audit.Record(audit.Event{Event: event, Host: a.Host, MarkerID: a.ID, Type: string(a.Type), Position: a.Position, By: audit.ByUser})
-		Explain(h.Approvals, h.File, &a)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(a)
-	case Prefix + "exempt":
-		if r.Method != http.MethodPost || h.Approvals == nil {
-			http.Error(w, "POST only", http.StatusMethodNotAllowed)
-			return
-		}
-		e, ok := h.entry(r)
-		if !ok {
-			http.Error(w, "no value with that number, marker or stand-in", http.StatusNotFound)
-			return
-		}
-		if slices.Contains(h.Declared, e.Value) {
-			http.Error(w, "you declared this value a secret: take it out of the -declared-file and start again", http.StatusForbidden)
-			return
-		}
-		if err := h.Approvals.Exempt(e.ID); err != nil {
-			http.Error(w, strings.TrimPrefix(err.Error(), "store: "), http.StatusForbidden)
-			return
-		}
-		h.Approvals.Flush()
-		h.Audit.Record(audit.Event{Event: audit.FalsePositive, MarkerID: e.ID, Type: string(e.Type), By: audit.ByUser})
-		w.WriteHeader(http.StatusNoContent)
-	case Prefix + "alarms":
+	case "alarms":
 		// The kept events about a value the store still holds, each with
 		// its count. A request for approval is in the list of those.
 		out := []alarm.Event{}
@@ -168,67 +110,157 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		json.NewEncoder(w).Encode(out)
-	case Prefix + "value":
-		// The one way a value reaches the console: the user asked for it.
-		if h.Approvals == nil {
-			http.NotFound(w, r)
-			return
+	case "value":
+		h.value(w, r)
+	case "allow":
+		if posted(w, r, h.Allow != nil) {
+			h.allow(w, r)
 		}
-		e, ok := h.entry(r)
-		if !ok {
-			http.Error(w, "no value with that number, marker or stand-in", http.StatusNotFound)
-			return
+	case "deny":
+		if posted(w, r, h.Databases != nil) {
+			h.deny(w, r)
 		}
-		if e.Value == "" {
-			http.Error(w, "the value is too large to be kept, look where it stands: a "+string(e.Type)+" value, "+origin(e), http.StatusNotFound)
-			return
-		}
-		json.NewEncoder(w).Encode(Value{Type: string(e.Type), Origin: origin(e) + h.standin(e.ID), Value: e.Value})
-	case Prefix + "allow":
-		if r.Method != http.MethodPost || h.Allow == nil {
-			http.Error(w, "POST only", http.StatusMethodNotAllowed)
-			return
-		}
-		entry := r.URL.Query().Get("entry")
-		if s, ok, err := h.Databases.Allow(entry); ok && err == nil {
-			h.Audit.Record(audit.Event{Event: audit.PolicyAllow, Entry: s.String(), By: audit.ByUser})
-			json.NewEncoder(w).Encode(s)
-			return
-		} else if ok {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if err := h.Allow(entry); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		h.Audit.Record(audit.Event{Event: audit.PolicyAllow, Entry: entry, By: audit.ByUser})
-		w.WriteHeader(http.StatusNoContent)
-	case Prefix + "deny":
-		if r.Method != http.MethodPost || h.Databases == nil {
-			http.Error(w, "POST only", http.StatusMethodNotAllowed)
-			return
-		}
-		entry := r.URL.Query().Get("entry")
-		if err := h.Databases.Deny(entry); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		h.Audit.Record(audit.Event{Event: audit.PolicyDeny, Entry: entry, By: audit.ByUser})
-		w.WriteHeader(http.StatusNoContent)
-	case Prefix + "databases":
+	case "databases":
 		json.NewEncoder(w).Encode(h.Databases.List())
-	case Prefix + "unwritten":
+	case "unwritten":
 		if h.Unwritten == nil {
 			http.NotFound(w, r)
 			return
 		}
 		json.NewEncoder(w).Encode(h.Unwritten(r.Context()))
-	case Prefix + "status":
+	case "status":
 		json.NewEncoder(w).Encode(map[string]any{"frozen": h.Alarms.Frozen(), "seq": h.Alarms.Seq()})
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// posted reports whether r is a POST and the proxy has the part that it is for,
+// and refuses it otherwise.
+func posted(w http.ResponseWriter, r *http.Request, has bool) bool {
+	if r.Method != http.MethodPost || !has {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return false
+	}
+	return true
+}
+
+// approvals lists the requests that wait; with ?of=denied and ?of=allowed those
+// that were decided.
+func (h *Handler) approvals(w http.ResponseWriter, r *http.Request) {
+	if h.Approvals == nil {
+		json.NewEncoder(w).Encode([]store.Approval{})
+		return
+	}
+	of := map[string]func() []store.Approval{"": h.Approvals.Pending, "denied": h.Approvals.Denied, "allowed": h.Approvals.Allowed}[r.URL.Query().Get("of")]
+	if of == nil {
+		http.NotFound(w, r)
+		return
+	}
+	as := of()
+	for i := range as {
+		Explain(h.Approvals, h.File, &as[i])
+	}
+	json.NewEncoder(w).Encode(as)
+}
+
+// decide takes the user's answer to request ?n=.
+func (h *Handler) decide(w http.ResponseWriter, r *http.Request) {
+	n, err := strconv.Atoi(r.URL.Query().Get("n"))
+	verdict := r.URL.Query().Get("verdict")
+	if err != nil || (verdict != "approve" && verdict != "deny") {
+		http.Error(w, "want ?n=N&verdict=approve|deny", http.StatusBadRequest)
+		return
+	}
+	a, err := h.Approvals.DecideNumber(n, verdict == "approve")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	switch err := h.Approvals.Flush(); {
+	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
+		a.Unsaved = full
+	case err != nil:
+		a.Unsaved = err.Error()
+	}
+	event := audit.ApprovalDenied
+	if verdict == "approve" {
+		event = audit.ApprovalGranted
+	}
+	h.Audit.Record(audit.Event{Event: event, Host: a.Host, MarkerID: a.ID, Type: string(a.Type), Position: a.Position, By: audit.ByUser})
+	Explain(h.Approvals, h.File, &a)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(a)
+}
+
+// exempt takes the user's word that a value is no secret.
+func (h *Handler) exempt(w http.ResponseWriter, r *http.Request) {
+	e, ok := h.entry(r)
+	if !ok {
+		http.Error(w, noValue, http.StatusNotFound)
+		return
+	}
+	if slices.Contains(h.Declared, e.Value) {
+		http.Error(w, "you declared this value a secret: take it out of the -declared-file and start again", http.StatusForbidden)
+		return
+	}
+	if err := h.Approvals.Exempt(e.ID); err != nil {
+		http.Error(w, strings.TrimPrefix(err.Error(), "store: "), http.StatusForbidden)
+		return
+	}
+	h.Approvals.Flush()
+	h.Audit.Record(audit.Event{Event: audit.FalsePositive, MarkerID: e.ID, Type: string(e.Type), By: audit.ByUser})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+const noValue = "no value with that number, marker or stand-in"
+
+// value is the one way a value reaches the console: the user asked for it.
+func (h *Handler) value(w http.ResponseWriter, r *http.Request) {
+	if h.Approvals == nil {
+		http.NotFound(w, r)
+		return
+	}
+	e, ok := h.entry(r)
+	if !ok {
+		http.Error(w, noValue, http.StatusNotFound)
+		return
+	}
+	if e.Value == "" {
+		http.Error(w, "the value is too large to be kept, look where it stands: a "+string(e.Type)+" value, "+origin(e), http.StatusNotFound)
+		return
+	}
+	json.NewEncoder(w).Encode(Value{Type: string(e.Type), Origin: origin(e) + h.standin(e.ID), Value: e.Value})
+}
+
+// allow opens ?entry=: a database, or a destination of the policy's.
+func (h *Handler) allow(w http.ResponseWriter, r *http.Request) {
+	entry := r.URL.Query().Get("entry")
+	s, isDatabase, err := h.Databases.Allow(entry)
+	if !isDatabase {
+		err = h.Allow(entry)
+	}
+	switch {
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case isDatabase:
+		h.Audit.Record(audit.Event{Event: audit.PolicyAllow, Entry: s.String(), By: audit.ByUser})
+		json.NewEncoder(w).Encode(s)
+	default:
+		h.Audit.Record(audit.Event{Event: audit.PolicyAllow, Entry: entry, By: audit.ByUser})
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// deny closes the database ?entry=.
+func (h *Handler) deny(w http.ResponseWriter, r *http.Request) {
+	entry := r.URL.Query().Get("entry")
+	if err := h.Databases.Deny(entry); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	h.Audit.Record(audit.Event{Event: audit.PolicyDeny, Entry: entry, By: audit.ByUser})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // Value is what the console is told of one value when the user asks to
