@@ -168,10 +168,12 @@ type Running struct {
 	// share a window; "": they don't.
 	Back     string
 	dc       docker
-	stateDir string    // where "allow" is remembered (Saved)
-	local    io.Closer // leads to the databases on this computer (database.Relay)
-	ports    *localPorts
-	network  *hostNetwork
+	stateDir string // where "allow" is remembered (Saved)
+	// The project's folder, and an image that is there: for showFolder.
+	workspace, image string
+	local            io.Closer // leads to the databases on this computer (database.Relay)
+	ports            *localPorts
+	network          *hostNetwork
 	// What Watch has shown so far, for the next one: after is the last event,
 	// quiet the last of the self-test's.
 	watched      bool
@@ -404,7 +406,8 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		return nil, err
 	}
 	r := &Running{local: local, ports: ports, Project: project, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort,
-		ConsoleToken: randomHex(32), UIPassword: link.Password, dc: dc, stateDir: cfg.StateDir, network: nw}
+		ConsoleToken: randomHex(32), UIPassword: link.Password, dc: dc, stateDir: cfg.StateDir, network: nw,
+		workspace: cfg.Workspace, image: p.ProxyImage}
 	faceEnv := UIPasswordEnv
 	if a.acp {
 		faceEnv = ACPPasswordEnv
@@ -445,7 +448,11 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 // it fails is the caller's to take down.
 func (r *Running) start(ctx context.Context, d Deps, a agent, keys []string, link Link, allowedURL string, saved *Saved) error {
 	fmt.Fprintln(d.Log, "Starting the sandbox ...")
-	if out, err := r.dc.up(ctx, keys, r.stateDir, d.Log); err != nil {
+	out, err := r.dc.up(ctx, keys, r.stateDir, d.Log)
+	if err != nil && d.machine().OS == "darwin" && unseenRE.MatchString(out) && d.showFolder(ctx, r.image, r.workspace) {
+		out, err = r.dc.up(ctx, keys, r.stateDir, d.Log)
+	}
+	if err != nil {
 		// The proxy's log says why, and is gone once the containers are.
 		log, _ := r.dc.compose(ctx, nil, "logs", "--no-color", "--tail", "50", "proxy")
 		return d.failed(r.stateDir, "starting the containers", err, out, log)

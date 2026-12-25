@@ -48,6 +48,7 @@ func (m Machine) troubles() []known {
 		{`(?i)cannot connect to the docker daemon|failed to connect to the docker API|error during connect`, notRunning, m.startDocker()},
 		{`(?m)^(?:.*network.*: )?Error response from daemon: operation not (?:supported|permitted)\s*$`, cantNetwork, cantNetworkFix},
 		{`(?s)(?:Bind for|bind host port|listen tcp4?|exposing port TCP) 127\.0\.0\.1:(\d+).*(?:allocated|in use)`, "port $1 was taken by another program in the meantime", "start it again: it takes the next free port"},
+		{unseenRE.String(), "Docker Desktop doesn't see this project's folder, as happens when the folder around it was deleted and made again", m.restartDocker()},
 		{`(?i)Mounts denied|is not shared from the host|bind source path does not exist`, "Docker may not read this project's folder", m.shareFolder()},
 		{`(?i)no space left on device`, "the disk is full", "free some space (docker system df shows what Docker's images take, docker image prune removes those that nothing uses), then start it again"},
 		{`(?i)all predefined address pools|non-overlapping IPv4 address pool`, "Docker has no addresses left for another network", "docker network prune, which removes the networks that nothing uses"},
