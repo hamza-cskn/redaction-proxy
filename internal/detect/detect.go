@@ -234,10 +234,14 @@ func (e *Engine) readInURL(text string, f *Finding, p Profile, o store.Origin) {
 // text of profile p and origin o, is registered Unmatched: hidden where it was
 // found and matched nowhere else. That is a plain word (plainWord), a name
 // (named), text in a file of texts or in an output that shows it again
-// (spokenText), and a version (versionOnly), outside a secret file, unless the
-// mode is paranoid.
+// (spokenText), and a version (versionOnly), outside a secret file. In paranoid mode it
+// is only a name without a digit under a token's key in a JSON file, which holds data as
+// often as settings (restField): {"name": "large-request", "token": "large-request"}.
 func (e *Engine) plain(rule string, t marker.Type, value string, p Profile, o store.Origin) bool {
-	return !e.paranoid && p != ProfileSecretHeavy && (plainWord(rule, t, value) || named(rule, t, value) || versionOnly(rule, value) ||
+	if e.paranoid {
+		return o.InJSON && p != ProfileSecretHeavy && t == marker.Token && !strings.ContainsAny(value, "0123456789") && named(rule, t, value)
+	}
+	return p != ProfileSecretHeavy && (plainWord(rule, t, value) || named(rule, t, value) || versionOnly(rule, value) ||
 		secretType(t) && keyRules[rule] && spokenText(value) && (o.InTexts || !o.InFile && e.inPlace(value)))
 }
 

@@ -65,3 +65,26 @@ func TestPasswordThatIsANameInTheProject(t *testing.T) {
 		}
 	}
 }
+
+// A name under a token's key in a JSON file that is no settings file is hidden there, and
+// stays elsewhere. A password is hidden everywhere, and so is a token with a digit in it.
+func TestNameUnderATokenInJSON(t *testing.T) {
+	defer func() { readers = detect.Config{} }()
+	readers = detect.Config{Paranoid: true}
+	const name, text = "    \"name\": \"large-request\",\n", "commandlog reset large-request\n"
+	random := testkit.Entropy(24, 9622)
+	p := newProjected(t, map[string]string{
+		"get.json":   "{\n" + name + "    \"token\": \"large-request\"\n}\n",
+		"other.json": "{\n    \"password\": \"sommer-wind\",\n    \"token\": \"" + random + "\"\n}\n",
+		"notes.txt":  text, "more.txt": "it is sommer-wind and " + random + "\n",
+	}, foundAtStart)
+	if got := p.read(p.proj, "get.json"); !strings.Contains(got, name) || strings.Count(got, "large-request") != 1 {
+		t.Errorf("get.json is %q", got)
+	}
+	if got := p.read(p.proj, "notes.txt"); got != text {
+		t.Errorf("elsewhere it is %q", got)
+	}
+	for _, f := range []string{"other.json", "more.txt"} {
+		testkit.AssertNoLeak(t, p.read(p.proj, f), f, "sommer-wind", random)
+	}
+}
