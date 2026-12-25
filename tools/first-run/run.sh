@@ -104,6 +104,8 @@ try() {
 	if ! within 3000 is_ready || ! kill -0 "$pid" 2>/dev/null; then
 		wrong "$name" "the sandbox comes up" "no"
 		sed 's/^/    /' "$log"
+		whole=$(sed -n 's/.*everything it said: //p' "$log") # reset takes that away
+		[ ! -f "$whole" ] || sed 's/^/    | /' "$whole"
 		exec 3>&-
 		stop
 		yes | "$bin" reset -workspace "$dir" >/dev/null || :
