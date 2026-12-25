@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"redactproxy/internal/marker"
 	"redactproxy/internal/testkit"
@@ -289,20 +288,17 @@ func TestTimeOfALineOfANotebook(t *testing.T) {
 	}
 	text := jsonLines(t, object{"cells": cells, "nbformat": 4})
 	at := startOfLine(text, len(text)/2)
-	took := func(shown [][2]int) time.Duration {
-		best := time.Hour
-		for range 5 {
+	show := func(shown [2]int) func() {
+		return func() {
 			e, _ := newEngine(t, Config{})
-			start := testkit.Spent()
-			if _, err := e.RedactShown("a.ipynb", text, shown, ProfileDefault, fromFile); err != nil {
+			if _, err := e.RedactShown("a.ipynb", text, [][2]int{shown}, ProfileDefault, fromFile); err != nil {
 				t.Fatal(err)
 			}
-			best = min(best, testkit.Spent()-start)
 		}
-		return best
 	}
-	if line, all := took([][2]int{{at, endOfLine(text, at)}}), took([][2]int{{0, len(text)}}); line > all/3 {
-		t.Errorf("a line takes %v, the whole %v", line, all)
+	const most = 1. / 3
+	if by := testkit.Times(show([2]int{0, len(text)}), show([2]int{at, endOfLine(text, at)}), most); by > most {
+		t.Errorf("a line takes %.2f times as long as the whole", by)
 	}
 }
 
@@ -315,20 +311,17 @@ func TestTimeOfASourceMap(t *testing.T) {
 		list = append(list, css)
 		members[fmt.Sprintf("file%d.css", i)] = css
 	}
-	took := func(v any) time.Duration {
+	read := func(v any) func() {
 		text := jsonLines(t, object{"version": 3, "sourcesContent": v})
-		best := time.Hour
-		for range 5 {
+		return func() {
 			e, _ := newEngine(t, Config{})
-			start := testkit.Spent()
 			if _, err := e.Redact(text, ProfileDefault, fromFile); err != nil {
 				t.Fatal(err)
 			}
-			best = min(best, testkit.Spent()-start)
 		}
-		return best
 	}
-	if l, m := took(list), took(members); l > m*3/2 {
-		t.Errorf("a list of texts takes %v, the same texts under a name each %v", l, m)
+	const most = 1.5
+	if by := testkit.Times(read(members), read(list), most); by > most {
+		t.Errorf("a list of texts takes %.2f times as long as the same texts under a name each", by)
 	}
 }
