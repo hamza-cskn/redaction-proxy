@@ -14,8 +14,6 @@ package vendor
 import (
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -629,8 +627,7 @@ func readLimited(body io.Reader, encoding string, limit int64) ([]byte, error) {
 }
 
 func (h *Handler) refuse(w http.ResponseWriter, status int, reason, id string) {
-	sum := sha256.Sum256([]byte(id))
-	h.cfg.Log.Warn("vendor request refused", "reason", reason, "status", status, "vendor_sha256", hex.EncodeToString(sum[:6]))
+	h.cfg.Log.Warn("vendor request refused", "reason", reason, "status", status, "vendor_sha256", netutil.Hashed(id))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	fmt.Fprintf(w, `{"error":{"type":"redaction_proxy","message":%q}}`, "redaction proxy: "+reason)

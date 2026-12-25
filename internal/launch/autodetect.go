@@ -3,6 +3,7 @@ package launch
 import (
 	"encoding/json"
 	"fmt"
+	"golang.org/x/crypto/ssh"
 	"io"
 	"net/netip"
 	"net/url"
@@ -12,9 +13,8 @@ import (
 	"slices"
 	"strings"
 
-	"golang.org/x/crypto/ssh"
-
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/netutil"
 )
 
 // Offer is a credential file found at its standard place in the user's
@@ -103,7 +103,7 @@ func Detect(home string, log io.Writer) []Offer {
 // policy can't name or the proxy can't reach: an entry without a port
 // covers 80 and 443.
 func allowEntry(host, port string) string {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	host = netutil.NormHost(host)
 	if a, err := netip.ParseAddr(host); host == "localhost" || err == nil && (a.IsLoopback() || a.Is6()) {
 		return ""
 	}

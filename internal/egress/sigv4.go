@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -312,7 +313,7 @@ func (h *handler) sigV4Allowed(p store.KeyPair, secret store.Entry, provider boo
 		h.signedBy = p.KeyID
 	}
 	if unasked || e.cfg.Store.Approved(secret.ID, d.Host, PosSigV4) {
-		e.cfg.Log.Info("request signed with its key", "marker_id", secret.ID, "host_sha256", hashed(d.Host))
+		e.cfg.Log.Info("request signed with its key", "marker_id", secret.ID, "host_sha256", netutil.Hashed(d.Host))
 		return nil
 	}
 	const reason = "a signing key signs unasked only from a mounted credential file, or issued under such a key, toward its provider's hosts"

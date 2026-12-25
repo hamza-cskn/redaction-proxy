@@ -12,6 +12,7 @@ import (
 
 	"redactproxy/internal/audit"
 	"redactproxy/internal/database"
+	"redactproxy/internal/netutil"
 )
 
 // A database that the user opened is open at one port and in its own protocol
@@ -117,7 +118,7 @@ func (g *Gateway) mysql(c net.Conn, d Destination) {
 	first, greeting := mysqlGreeting(up)
 	up.SetReadDeadline(time.Time{})
 	if !greeting {
-		g.cfg.Log.Warn("connection blocked", "reason", "no MySQL server is there", "host_sha256", hashed(d.Host), "port", d.Port)
+		g.cfg.Log.Warn("connection blocked", "reason", "no MySQL server is there", "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 		c.Close()
 		up.Close()
 		return

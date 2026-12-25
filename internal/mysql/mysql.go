@@ -31,6 +31,7 @@ import (
 	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -125,12 +126,12 @@ func (f *Face) Serve(c, up net.Conn, d gateway.Destination, refused string) {
 	}
 	defer up.Close()
 	up.SetDeadline(deadline)
-	l := &login{f: f, client: c, up: up, d: d, host: dblogin.NormHost(d.Host)}
+	l := &login{f: f, client: c, up: up, d: d, host: netutil.NormHost(d.Host)}
 	if err := l.run(); err != nil {
 		var r refusal
 		switch {
 		case errors.As(err, &r):
-			f.cfg.Log.Warn("mysql connection refused", "reason", r.msg, "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
+			f.cfg.Log.Warn("mysql connection refused", "reason", r.msg, "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 			if l.greeted {
 				l.toClient(errorPacket(l.cseq+1, r.code, r.state, r.msg))
 			} else {
@@ -138,7 +139,7 @@ func (f *Face) Serve(c, up net.Conn, d gateway.Destination, refused string) {
 			}
 		case err != errForwarded:
 			// A network error's text may name an address: not logged.
-			f.cfg.Log.Warn("mysql connection ended before the login was done", "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
+			f.cfg.Log.Warn("mysql connection ended before the login was done", "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 		}
 		return
 	}
@@ -146,7 +147,7 @@ func (f *Face) Serve(c, up net.Conn, d gateway.Destination, refused string) {
 	up.SetDeadline(time.Time{})
 	// Nothing was read ahead of a packet's last byte on either side, so
 	// no byte is lost.
-	dblogin.Relay(l.client, l.up)
+	netutil.Join(l.client, l.up)
 }
 
 // login is one login: the server's side of it toward the client, the
@@ -353,10 +354,10 @@ func (l *login) serverTLS() *tls.Config {
 	if want == "" {
 		want = l.d.Host
 	}
-	want = dblogin.NormHost(want)
+	want = netutil.NormHost(want)
 	return &tls.Config{
 		GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if h.ServerName != "" && dblogin.NormHost(h.ServerName) != want {
+			if h.ServerName != "" && netutil.NormHost(h.ServerName) != want {
 				return nil, errors.New("mysql: server name differs from the name the client resolved")
 			}
 			return l.f.cfg.CA.Leaf(want)
@@ -405,7 +406,7 @@ func (l *login) answer(pw dblogin.Password, plugin string, nonce []byte, send fu
 }
 
 func (l *login) log(pw dblogin.Password, method string) {
-	l.f.cfg.Log.Info("mysql login: marker de-redacted", "marker_id", pw.ID, "method", method, "tls_verified", l.verified, "host_sha256", dblogin.Hashed(l.host))
+	l.f.cfg.Log.Info("mysql login: marker de-redacted", "marker_id", pw.ID, "method", method, "tls_verified", l.verified, "host_sha256", netutil.Hashed(l.host))
 }
 
 // authenticate is the rest of a marker's login, after the first answer

@@ -8,9 +8,7 @@ package sinkhole
 
 import (
 	"container/list"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"hash/fnv"
 	"io"
@@ -23,6 +21,7 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/dns"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netutil"
 )
 
 // Target is what a synthetic address stands for.
@@ -163,8 +162,7 @@ func (s *Server) Answer(pkt []byte) []byte {
 	}
 	rcode, addrs := s.resolve(q)
 	// The name may carry data (DNS exfiltration): only a hash is logged.
-	sum := sha256.Sum256([]byte(q.Question.Name))
-	s.cfg.Log.Debug("dns query", "name_sha256", hex.EncodeToString(sum[:6]), "type", q.Question.Type, "rcode", rcode)
+	s.cfg.Log.Debug("dns query", "name_sha256", netutil.Hashed(q.Question.Name), "type", q.Question.Type, "rcode", rcode)
 	return dns.Response(q, rcode, addrs, s.cfg.TTL)
 }
 

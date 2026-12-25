@@ -11,9 +11,7 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -247,7 +245,7 @@ func (g *Gateway) record(event string, d Destination, entry, reason string) {
 // recordBlocked is record for a connection that is blocked, and writes it to
 // the log too, where names are hashed.
 func (g *Gateway) recordBlocked(d Destination, entry, reason string) {
-	g.cfg.Log.Warn("connection blocked", "reason", reason, "host_sha256", hashed(d.Host), "port", d.Port)
+	g.cfg.Log.Warn("connection blocked", "reason", reason, "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 	g.record(audit.Blocked, d, entry, reason)
 }
 
@@ -299,7 +297,7 @@ func (g *Gateway) notAllowed(d Destination) {
 	a, err := netip.ParseAddr(d.Host)
 	named := err != nil
 	switch {
-	case g.cfg.Databases != nil && database.IsLocal(normHost(d.Host)) && database.ByPort(d.Port) != "":
+	case g.cfg.Databases != nil && database.IsLocal(netutil.NormHost(d.Host)) && database.ByPort(d.Port) != "":
 		g.blocked(d, reason, openHint(d))
 	case d.Marker:
 		g.blocked(d, reason, "the name stands for a value of the store: allow that value's real name or address")
@@ -317,7 +315,7 @@ func (g *Gateway) notAllowed(d Destination) {
 		// Only a command that would be taken, and would open this.
 		r, err := parseAllow(entry)
 		switch {
-		case err != nil || !r.matches(normHost(d.Host), d.Port):
+		case err != nil || !r.matches(netutil.NormHost(d.Host), d.Port):
 			g.blocked(d, reason, "an allow entry can't name it: it takes a host name with a dot, an address or a range")
 		case entry != consoleName(Destination{Host: entry}):
 			g.blocked(d, reason, `its name is not shown whole here: to allow it, add it to "allow" in the policy file and start again`)
@@ -357,13 +355,6 @@ func (g *Gateway) Serve(l net.Listener) error {
 		}
 		go g.handle(c)
 	}
-}
-
-// hashed is how names appear in logs: they may be secrets (internal
-// hostnames) or carry data, so never in clear.
-func hashed(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:6])
 }
 
 func (g *Gateway) handle(c net.Conn) {
@@ -541,10 +532,7 @@ type prefixConn struct {
 
 func (p *prefixConn) Read(b []byte) (int, error) { return p.r.Read(b) }
 
-func (p *prefixConn) CloseWrite() error {
-	closeWrite(p.Conn)
-	return nil
-}
+func (p *prefixConn) CloseWrite() error { return netutil.CloseWrite(p.Conn) }
 
 var httpMethods = [][]byte{[]byte("GET "), []byte("POST "), []byte("PUT "), []byte("HEAD "), []byte("DELETE "),
 	[]byte("PATCH "), []byte("OPTIONS "), []byte("CONNECT "), []byte("TRACE "),
@@ -826,7 +814,7 @@ func (g *Gateway) connect(d Destination) net.Conn {
 	defer cancel()
 	up, err := g.DialDestination(ctx, d)
 	if err != nil {
-		g.cfg.Log.Warn("upstream connection failed", "host_sha256", hashed(d.Host), "port", d.Port)
+		g.cfg.Log.Warn("upstream connection failed", "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 		return nil
 	}
 	return up
@@ -854,7 +842,7 @@ func (g *Gateway) tunnel(c net.Conn, d Destination, watch bool) {
 		go func() {
 			n, err := io.Copy(up, c)
 			if !errors.Is(err, os.ErrDeadlineExceeded) {
-				closeWrite(up)
+				netutil.CloseWrite(up)
 			}
 			done <- copied{n, err}
 		}()
@@ -886,14 +874,8 @@ func (g *Gateway) tunnel(c net.Conn, d Destination, watch bool) {
 		}
 	}
 	io.Copy(c, fromServer)
-	closeWrite(c)
+	netutil.CloseWrite(c)
 	if done != nil {
 		<-done
-	}
-}
-
-func closeWrite(c net.Conn) {
-	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		cw.CloseWrite()
 	}
 }

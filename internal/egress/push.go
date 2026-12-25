@@ -7,6 +7,7 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gitpack"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/unpack"
 )
@@ -66,13 +67,13 @@ var errPushMarker = &blocked{reason: "pushes containing markers are blocked: rep
 
 func (h *handler) checkObject(text string) *blocked {
 	if strings.Contains(text, detect.CutText) {
-		h.e.cfg.Log.Warn("push blocked", "reason", "cut text in pushed content", "host_sha256", hashed(h.d.Host))
+		h.e.cfg.Log.Warn("push blocked", "reason", "cut text in pushed content", "host_sha256", netutil.Hashed(h.d.Host))
 		return errPushMarker
 	}
 	for _, m := range standin.FindAll(h.e.cfg.Store, text) {
 		if h.e.cfg.Store.Registered(m.ID) {
 			h.e.cfg.Log.Warn("push blocked", "reason", "marker in pushed content", "marker_id", m.ID,
-				"type", string(m.Type), "host_sha256", hashed(h.d.Host))
+				"type", string(m.Type), "host_sha256", netutil.Hashed(h.d.Host))
 			return errPushMarker
 		}
 	}
@@ -83,7 +84,7 @@ func (h *handler) checkObject(text string) *blocked {
 		}
 		if v := h.rules.real(e, h.d.Host, PosBody); !v.allow {
 			h.e.cfg.Log.Warn("push blocked", "reason", v.reason, "marker_id", hit.ID, "type", string(e.Type),
-				"host_sha256", hashed(h.d.Host))
+				"host_sha256", netutil.Hashed(h.d.Host))
 			return &blocked{reason: v.reason, queue: v.queue, id: hit.ID, pos: PosBody}
 		}
 	}

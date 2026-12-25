@@ -34,6 +34,7 @@ import (
 	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 )
 
@@ -123,19 +124,19 @@ func (f *Face) Serve(c net.Conn, d gateway.Destination, refused string) {
 	if err == nil {
 		// To the user's own computer no network lies between: nobody else reads the
 		// password there, or answers in the server's place.
-		err = (&login{f: f, client: client, up: up, host: dblogin.NormHost(d.Host), port: d.Port, verified: verified || d.Database.Host == database.Local}).run(pkt)
+		err = (&login{f: f, client: client, up: up, host: netutil.NormHost(d.Host), port: d.Port, verified: verified || d.Database.Host == database.Local}).run(pkt)
 	}
 	if err != nil {
 		var r refusal
 		switch {
 		case errors.As(err, &r):
-			f.cfg.Log.Warn("postgres connection refused", "reason", r.msg, "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
+			f.cfg.Log.Warn("postgres connection refused", "reason", r.msg, "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 			if code != cancelRequest {
 				client.Write(errorResponse(r.code, r.msg))
 			}
 		case err != errForwarded:
 			// A network error's text may name an address: not logged.
-			f.cfg.Log.Warn("postgres connection ended before the login was done", "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
+			f.cfg.Log.Warn("postgres connection ended before the login was done", "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 		}
 		return
 	}
@@ -143,7 +144,7 @@ func (f *Face) Serve(c net.Conn, d gateway.Destination, refused string) {
 	rawUp.SetDeadline(time.Time{})
 	// Nothing was read ahead of the login's last message on either side,
 	// so no byte is lost.
-	dblogin.Relay(client, up)
+	netutil.Join(client, up)
 }
 
 // accept reads the client's packets up to its startup packet or cancel
@@ -194,11 +195,11 @@ func (f *Face) serverTLS(d gateway.Destination) *tls.Config {
 	if want == "" {
 		want = d.Host
 	}
-	want = dblogin.NormHost(want)
+	want = netutil.NormHost(want)
 	return &tls.Config{
 		NextProtos: []string{"postgresql"},
 		GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if h.ServerName != "" && dblogin.NormHost(h.ServerName) != want {
+			if h.ServerName != "" && netutil.NormHost(h.ServerName) != want {
 				return nil, errors.New("postgres: server name differs from the name the client resolved")
 			}
 			return f.cfg.CA.Leaf(want)
@@ -424,6 +425,6 @@ func scramRefusal(err error) error {
 // value.
 func (l *login) log(pw dblogin.Password, method string) {
 	if pw.Secret {
-		l.f.cfg.Log.Info("postgres login: marker de-redacted", "marker_id", pw.ID, "method", method, "tls_verified", l.verified, "host_sha256", dblogin.Hashed(l.host))
+		l.f.cfg.Log.Info("postgres login: marker de-redacted", "marker_id", pw.ID, "method", method, "tls_verified", l.verified, "host_sha256", netutil.Hashed(l.host))
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -167,7 +168,7 @@ func (h *handler) signAssertion(tok string) (string, *blocked) {
 	host := h.d.Host
 	if !signsFor(st.Bindings(key.ID), host) && !h.rules.approved(key.ID, host, PosSign) {
 		const reason = "a key signs an assertion unasked only toward the host its mounted credential file is for"
-		h.e.cfg.Log.Warn("assertion: blocked", "marker_id", key.ID, "host_sha256", hashed(host), "reason", reason)
+		h.e.cfg.Log.Warn("assertion: blocked", "marker_id", key.ID, "host_sha256", netutil.Hashed(host), "reason", reason)
 		return "", &blocked{reason: reason, queue: true, id: key.ID, pos: PosSign}
 	}
 	real := rsaKey(store.PEMValue(key.Value))
@@ -213,6 +214,6 @@ func (h *handler) signAssertion(tok string) (string, *blocked) {
 	if err != nil {
 		return "", &blocked{reason: "the assertion could not be signed"}
 	}
-	h.e.cfg.Log.Info("assertion signed with the real key", "marker_id", key.ID, "host_sha256", hashed(host))
+	h.e.cfg.Log.Info("assertion signed with the real key", "marker_id", key.ID, "host_sha256", netutil.Hashed(host))
 	return parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }

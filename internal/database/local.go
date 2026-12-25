@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"redactproxy/internal/netutil"
 )
 
 // A database on the user's own computer listens on that one's loopback, and the sandbox has
@@ -116,7 +118,7 @@ func Relay(dir string, may func(port uint16) bool) (io.Closer, error) {
 		}
 		defer up.Close()
 		if _, err := c.Write([]byte("+")); err == nil {
-			join(c, up)
+			netutil.Join(c, up)
 		}
 	})
 	return l, nil
@@ -148,20 +150,6 @@ func serve(l net.Listener, do func(net.Conn)) {
 			do(c)
 		}()
 	}
-}
-
-// join copies both ways until both sides are done.
-func join(a, b net.Conn) {
-	one := func(to, from net.Conn) {
-		io.Copy(to, from)
-		if cw, ok := to.(interface{ CloseWrite() error }); ok {
-			cw.CloseWrite()
-		}
-	}
-	done := make(chan struct{})
-	go func() { one(a, b); close(done) }()
-	one(b, a)
-	<-done
 }
 
 // turned tells who follows that the ports may have changed. b.mu is held.
@@ -199,12 +187,7 @@ func (u *unheard) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func (u *unheard) CloseWrite() error {
-	if cw, ok := u.Conn.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite()
-	}
-	return nil
-}
+func (u *unheard) CloseWrite() error { return netutil.CloseWrite(u.Conn) }
 
 func (b *Book) answers(port uint16, up bool) {
 	b.mu.Lock()
@@ -352,7 +335,7 @@ func Listen(ctx context.Context, dial func(ctx context.Context, network, addr st
 				have[port] = listen(on, port, func(c net.Conn) {
 					if up, err := to(port); err == nil {
 						defer up.Close()
-						join(c, up)
+						netutil.Join(c, up)
 					}
 				})
 			}

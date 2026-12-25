@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 )
 
@@ -48,7 +49,7 @@ func (e *Egress) realPair(sd *store.Standin, d gateway.Destination) *tls.Certifi
 	}
 	pair, err := tls.X509KeyPair(store.PEMValue(cert.Value), store.PEMValue(key.Value))
 	if err != nil {
-		e.cfg.Log.Warn("client certificate stand-in without a usable real pair", "host_sha256", hashed(d.Host))
+		e.cfg.Log.Warn("client certificate stand-in without a usable real pair", "host_sha256", netutil.Hashed(d.Host))
 		return nil
 	}
 	return &pair
@@ -68,7 +69,7 @@ func (e *Egress) clientCert(sd *store.Standin, d gateway.Destination) func(*tls.
 		}
 		if !slices.Contains(sd.Hosts, d.Host) && !e.cfg.Store.Approved(sd.Key, d.Host, PosClientCert) {
 			const reason = "a client certificate goes only to the host its key is bound to"
-			e.cfg.Log.Warn("client certificate withheld", "reason", reason, "host_sha256", hashed(d.Host))
+			e.cfg.Log.Warn("client certificate withheld", "reason", reason, "host_sha256", netutil.Hashed(d.Host))
 			e.cfg.Store.Queue(store.Approval{ID: sd.Key, Host: d.Host, Position: PosClientCert, Reason: reason})
 			e.flush()
 			return none, nil
@@ -80,10 +81,10 @@ func (e *Egress) clientCert(sd *store.Standin, d gateway.Destination) func(*tls.
 		// A server that names no issuer takes any (k3s's front listener
 		// checks the certificate itself).
 		if len(cri.AcceptableCAs) > 0 && !slices.ContainsFunc(cri.AcceptableCAs, func(dn []byte) bool { return bytes.Equal(dn, real.Leaf.RawIssuer) }) {
-			e.cfg.Log.Warn("client certificate withheld", "reason", "the server doesn't ask for its issuer", "host_sha256", hashed(d.Host))
+			e.cfg.Log.Warn("client certificate withheld", "reason", "the server doesn't ask for its issuer", "host_sha256", netutil.Hashed(d.Host))
 			return none, nil
 		}
-		e.cfg.Log.Info("client certificate presented", "host_sha256", hashed(d.Host))
+		e.cfg.Log.Info("client certificate presented", "host_sha256", netutil.Hashed(d.Host))
 		return real, nil
 	}
 }

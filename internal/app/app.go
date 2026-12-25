@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/crypto/ssh"
 	"log/slog"
 	"maps"
 	"net"
@@ -23,8 +24,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"redactproxy/internal/acpface"
 	"redactproxy/internal/acplink"
 	"redactproxy/internal/alarm"
@@ -32,7 +31,6 @@ import (
 	"redactproxy/internal/ca"
 	"redactproxy/internal/console"
 	"redactproxy/internal/database"
-	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/egress"
 	"redactproxy/internal/fsproj"
@@ -41,6 +39,7 @@ import (
 	"redactproxy/internal/marker"
 	"redactproxy/internal/mysql"
 	"redactproxy/internal/netproxy"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/postgres"
 	"redactproxy/internal/redis"
 	"redactproxy/internal/sinkhole"
@@ -367,7 +366,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			mux.Handle(console.Prefix, cons)
 			// A value inside a URL is shown toward a host it is bound to, in
 			// whatever position: the host as bindings hold it.
-			bound := func(id, host string) bool { return st.BoundHost(id, dblogin.NormHost(host)) }
+			bound := func(id, host string) bool { return st.BoundHost(id, netutil.NormHost(host)) }
 			if cfg.ACP != nil {
 				face := acpface.New(acpface.Config{Workspace: cfg.ACP.HostWorkspace, Engine: eng, Store: st, Alarms: bus, Bound: bound})
 				acp = acplink.NewRoute(cfg.ACP.Password, cfg.ACP.Bridge, cfg.ACP.BridgePassword, face.Relay, cfg.Log)
@@ -485,7 +484,7 @@ func hideKnown(eng *detect.Engine) func(string) string {
 // hashed, as everywhere; the audit trail gets it as aud's Hide does.
 func announceApprovals(st *store.Store, bus *alarm.Bus, log *slog.Logger, aud *audit.Log) {
 	st.OnQueue = func(a store.Approval) {
-		log.Info("approval queued", "number", a.N, "marker_id", a.ID, "type", string(a.Type), "position", a.Position, "host_sha256", dblogin.Hashed(a.Host))
+		log.Info("approval queued", "number", a.N, "marker_id", a.ID, "type", string(a.Type), "position", a.Position, "host_sha256", netutil.Hashed(a.Host))
 		aud.Record(audit.Event{Event: audit.ApprovalAsked, Host: a.Host, MarkerID: a.ID, Type: string(a.Type), Position: a.Position, Reason: a.Reason})
 		bus.Raise(alarm.Event{Severity: alarm.Notice, Face: "approval", Kind: "a request waits for your approval",
 			MarkerID: a.ID, Type: string(a.Type), Dest: a.Host, Approval: &a, ConsoleOnly: true})

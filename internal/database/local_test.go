@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/testkit"
 )
 
@@ -148,7 +149,7 @@ func TestListenFollowsTheDatabase(t *testing.T) {
 				b.Follow(there)
 			} else if up, err := b.Dial(ctx, to.Port()); err == nil {
 				defer up.Close()
-				join(there, up)
+				netutil.Join(there, up)
 			}
 		}()
 		return here, nil

@@ -177,6 +177,6 @@ func (h *handler) saySentOn(host string) {
 	if _, said := h.e.sentOn.LoadOrStore(h.d.Host+" "+host, true); said {
 		return
 	}
-	h.e.cfg.Log.Info("a registry's redirect is followed", "registry_sha256", hashed(h.d.Host), "host_sha256", hashed(host))
+	h.e.cfg.Log.Info("a registry's redirect is followed", "registry_sha256", netutil.Hashed(h.d.Host), "host_sha256", netutil.Hashed(host))
 	h.e.cfg.Audit.Record(audit.Event{Event: audit.Allowed, Face: "egress", Host: host, Port: 443, Entry: h.d.Host, Reason: "a registry keeps the file there"})
 }

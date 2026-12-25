@@ -10,6 +10,7 @@ import (
 
 	"redactproxy/internal/audit"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 )
 
@@ -178,7 +179,7 @@ func (h *handler) refuseClosed(w http.ResponseWriter, blk *blocked) {
 	}
 	// As GitHub says it: a program that can do without goes on, where it ends at
 	// another refusal. Whoever has a login would take it for the truth.
-	h.e.cfg.Log.Warn("request blocked", "reason", blk.reason, "host_sha256", hashed(h.d.Host), "status", http.StatusNotFound)
+	h.e.cfg.Log.Warn("request blocked", "reason", blk.reason, "host_sha256", netutil.Hashed(h.d.Host), "status", http.StatusNotFound)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusNotFound)
 	json.NewEncoder(w).Encode(map[string]string{"message": "Not Found (redaction proxy: " + blk.reason + ")", "status": "404"})
@@ -203,7 +204,7 @@ func (h *handler) sayDownload() {
 	if _, said := h.e.github.LoadOrStore(h.d.Host, true); said {
 		return
 	}
-	h.e.cfg.Log.Info("a download from GitHub without a login", "host_sha256", hashed(h.d.Host))
+	h.e.cfg.Log.Info("a download from GitHub without a login", "host_sha256", netutil.Hashed(h.d.Host))
 	h.e.cfg.Audit.Record(audit.Event{Event: audit.Allowed, Face: "egress", Host: h.d.Host, Port: 443, Entry: "public_github", Reason: "a download without a login"})
 }
 

@@ -24,6 +24,7 @@ import (
 	"redactproxy/internal/audit"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -702,7 +703,7 @@ func TestSentOnIsSaid(t *testing.T) {
 		if got := strings.Count(trail, line); got != 1 {
 			t.Errorf("%s is in the trail %d times:\n%s", to[1], got, trail)
 		}
-		if got := strings.Count(logs, `msg="a registry's redirect is followed" registry_sha256=`+hashed(to[0])+" host_sha256="+hashed(to[1])); got != 1 {
+		if got := strings.Count(logs, `msg="a registry's redirect is followed" registry_sha256=`+netutil.Hashed(to[0])+" host_sha256="+netutil.Hashed(to[1])); got != 1 {
 			t.Errorf("%s is in the log %d times", to[1], got)
 		}
 	}

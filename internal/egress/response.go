@@ -465,7 +465,7 @@ func (k *knownLog) Write(p []byte) (int, error) {
 	if hit := k.s.Write(p); hit != nil {
 		k.found = true
 		k.h.e.cfg.Log.Warn("known value in a published file, passed on", "type", string(hit.Type), "marker_id", hit.ID,
-			"host_sha256", hashed(k.h.d.Host))
+			"host_sha256", netutil.Hashed(k.h.d.Host))
 	}
 	return len(p), nil
 }

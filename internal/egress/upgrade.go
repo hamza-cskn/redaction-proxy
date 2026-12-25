@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"redactproxy/internal/detect"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 )
 
@@ -215,7 +216,7 @@ func (s *wsSession) toUp(op byte, p []byte) error {
 // the reason names a rule, never a value.
 func (s *wsSession) cut(code uint16, reason string) {
 	s.cutOnce.Do(func() {
-		s.h.e.cfg.Log.Warn("connection cut off", "reason", reason, "host_sha256", hashed(s.h.d.Host))
+		s.h.e.cfg.Log.Warn("connection cut off", "reason", reason, "host_sha256", netutil.Hashed(s.h.d.Host))
 		p := append(binary.BigEndian.AppendUint16(nil, code), "redaction proxy: "+reason...)
 		s.toClient(wsClose, p[:min(len(p), 125)])
 		s.toUp(wsClose, p[:2])

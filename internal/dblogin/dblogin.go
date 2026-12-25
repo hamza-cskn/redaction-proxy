@@ -1,21 +1,17 @@
 // Package dblogin holds what the database logins (internal/postgres,
 // internal/redis) have in common: the decision on the password a client
-// sent, and the copying of bytes once a login is done.
+// sent.
 package dblogin
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"io"
 	"log/slog"
-	"net"
-	"strings"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
 	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -85,7 +81,7 @@ func (p Passwords) Resolve(sent, host string, port uint16) (Password, error) {
 	}
 	if !p.Store.Bound(e.ID, host, position) && !p.Store.Bound(e.ID, host, store.Login) && !p.Store.Approved(e.ID, host, position) {
 		denied := p.Store.Queue(store.Approval{ID: e.ID, Host: host, Position: position, Reason: "a database password that is not bound to this host"})
-		p.Log.Warn(p.Face+" login: marker blocked", "marker_id", e.ID, "type", string(e.Type), "host_sha256", Hashed(host), "approval", true)
+		p.Log.Warn(p.Face+" login: marker blocked", "marker_id", e.ID, "type", string(e.Type), "host_sha256", netutil.Hashed(host), "approval", true)
 		if denied {
 			return Password{}, Refusal("the password's marker is not bound to this host, and the user said no to it on the redactproxy console")
 		}
@@ -93,34 +89,4 @@ func (p Passwords) Resolve(sent, host string, port uint16) (Password, error) {
 	}
 	p.Audit.Record(audit.Event{Event: audit.Swapped, Face: p.Face, Host: host, MarkerID: e.ID, Type: string(e.Type), Position: position})
 	return Password{Value: e.AsRead(), Secret: true, ID: e.ID, Type: e.Type}, nil
-}
-
-// Hashed is how a host name appears in logs: it may be a secret (an
-// internal name), so never in clear.
-func Hashed(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:6])
-}
-
-// NormHost is a host name as bindings and approvals hold it.
-func NormHost(h string) string { return strings.TrimSuffix(strings.ToLower(h), ".") }
-
-// Relay copies bytes both ways until both sides are done.
-func Relay(client, up net.Conn) {
-	done := make(chan struct{})
-	go func() {
-		io.Copy(up, client)
-		CloseWrite(up)
-		close(done)
-	}()
-	io.Copy(client, up)
-	CloseWrite(client)
-	<-done
-}
-
-// CloseWrite ends c's outgoing side, where the connection can.
-func CloseWrite(c net.Conn) {
-	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		cw.CloseWrite()
-	}
 }

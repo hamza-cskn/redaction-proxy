@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"redactproxy/internal/netutil"
 )
 
 // Settings name the proxy, as the launcher finds it in its environment and
@@ -114,7 +116,7 @@ func loopback(host string) bool {
 
 // Covers reports whether a connection to host goes through the proxy.
 func (p *Proxy) Covers(host string, port uint16) bool {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	host = netutil.NormHost(host)
 	if p == nil || loopback(host) {
 		return false
 	}

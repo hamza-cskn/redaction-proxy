@@ -30,6 +30,7 @@ import (
 	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 )
 
@@ -84,19 +85,19 @@ func (f *Face) ServeTLS(c net.Conn, d gateway.Destination) { f.serve(c, d, true,
 
 func (f *Face) serve(c net.Conn, d gateway.Destination, encrypted bool, refused string) {
 	defer c.Close()
-	s := &session{Conn: c, f: f, host: dblogin.NormHost(d.Host), port: d.Port, encrypted: encrypted}
+	s := &session{Conn: c, f: f, host: netutil.NormHost(d.Host), port: d.Port, encrypted: encrypted}
 	if refused == "" {
 		refused = s.connect(d)
 	}
 	if refused != "" {
-		f.cfg.Log.Warn("redis connection refused", "reason", refused, "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
+		f.cfg.Log.Warn("redis connection refused", "reason", refused, "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 		s.refuse(refused)
 		return
 	}
 	defer s.up.Close()
 	// The session reads as what goes to the server and is written what
 	// goes to the client.
-	dblogin.Relay(s, s.up)
+	netutil.Join(s, s.up)
 }
 
 // connect reaches the server, over TLS if the client came over TLS. It
@@ -146,7 +147,7 @@ func answers(ctx context.Context, up net.Conn) bool {
 	return stop() && pongRE.Match(said)
 }
 
-// session is one connection, as dblogin.Relay copies it: read, it gives
+// session is one connection, as netutil.Join copies it: read, it gives
 // what goes to the server (the client's bytes, with the password put in);
 // written, it takes what goes to the client (the server's bytes, watched
 // for that password).
@@ -214,7 +215,7 @@ func (s *session) next() error {
 		if i := passwordArg(args); i >= 0 {
 			pw, err := s.f.passwords.Resolve(string(args[i]), s.host, s.port)
 			if err != nil {
-				s.f.cfg.Log.Warn("redis login refused", "reason", err.Error(), "host_sha256", dblogin.Hashed(s.host))
+				s.f.cfg.Log.Warn("redis login refused", "reason", err.Error(), "host_sha256", netutil.Hashed(s.host))
 				s.refuse(err.Error())
 				return err
 			}
@@ -231,7 +232,7 @@ func (s *session) next() error {
 					s.watch(pw, string(encode([][]byte{[]byte(pw.Value)})[len("*1\r\n"):]), "'"+pw.Value+"'", "`"+pw.Value+"`")
 				}
 				s.f.cfg.Log.Info("redis login: marker de-redacted", "marker_id", pw.ID, "method", string(bytes.ToLower(args[0])), "tls_verified", s.encrypted,
-					"host_sha256", dblogin.Hashed(s.host))
+					"host_sha256", netutil.Hashed(s.host))
 				args[i] = []byte(pw.Value)
 				cmd = encode(args)
 			}
@@ -347,6 +348,6 @@ func (s *session) CloseWrite() error {
 		s.Conn.Write(s.held)
 		s.held = nil
 	}
-	dblogin.CloseWrite(s.Conn)
+	netutil.CloseWrite(s.Conn)
 	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"redactproxy/internal/audit"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -518,7 +519,7 @@ func escape(v string, esc escaping) (string, bool) {
 // that got a value so isn't sent on (sendsOn).
 func (h *handler) logDecision(what, id string, t marker.Type, pos Position, v verdict) {
 	h.valued = h.valued || v.allow
-	attrs := []any{"marker_id", id, "type", string(t), "position", pos.String(), "host_sha256", hashed(h.d.Host)}
+	attrs := []any{"marker_id", id, "type", string(t), "position", pos.String(), "host_sha256", netutil.Hashed(h.d.Host)}
 	if v.allow && strings.HasPrefix(what, "marker in request") {
 		host := h.d.Host
 		if h.d.Marker {

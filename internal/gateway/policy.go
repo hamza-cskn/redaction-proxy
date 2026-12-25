@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"redactproxy/internal/database"
+	"redactproxy/internal/netutil"
 )
 
 // Mode is the de-redaction mode.
@@ -233,7 +234,7 @@ func (p *Policy) Allow(entry string) error {
 
 // Anthropic reports whether host is one of Anthropic's, which no allow
 // entry opens.
-func (p *Policy) Anthropic(host string) bool { return matchAny(neverAllowed, normHost(host)) }
+func (p *Policy) Anthropic(host string) bool { return matchAny(neverAllowed, netutil.NormHost(host)) }
 
 func parseAllow(e string) (allowRule, error) {
 	host, port := e, ""
@@ -279,7 +280,7 @@ var labelRE = regexp.MustCompile(`^(?:\*|[a-z0-9_*](?:[a-z0-9_*\-]{0,61}[a-z0-9_
 // hostPattern compiles a host pattern: a leading "*." matches one or more
 // labels, and a "*" inside a label matches any run of label characters.
 func hostPattern(p string) (*regexp.Regexp, error) {
-	p = strings.TrimSuffix(strings.ToLower(p), ".")
+	p = netutil.NormHost(p)
 	labels := strings.Split(p, ".")
 	if p == "" || p == "*" || len(labels) < 2 {
 		return nil, fmt.Errorf("policy: %q: not a host pattern", p)
@@ -326,8 +327,6 @@ func mustPatterns(ps ...string) []*regexp.Regexp {
 	return out
 }
 
-func normHost(h string) string { return strings.TrimSuffix(strings.ToLower(h), ".") }
-
 func matchAny(res []*regexp.Regexp, host string) bool {
 	return slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return re.MatchString(host) })
 }
@@ -342,7 +341,7 @@ func (p *Policy) Allowed(host string, port uint16) bool {
 // AllowedBy is Allowed, with the allow entry that lets the connection
 // through.
 func (p *Policy) AllowedBy(host string, port uint16) (string, bool) {
-	host = normHost(host)
+	host = netutil.NormHost(host)
 	if host == "" || matchAny(neverAllowed, host) {
 		return "", false
 	}
@@ -384,21 +383,27 @@ func (r allowRule) matches(host string, port uint16) bool {
 }
 
 // Passthrough reports whether TLS to host is tunneled undecrypted.
-func (p *Policy) Passthrough(host string) bool { return matchAny(p.passthrough, normHost(host)) }
+func (p *Policy) Passthrough(host string) bool {
+	return matchAny(p.passthrough, netutil.NormHost(host))
+}
 
 // Uninspected reports whether the user let host go uninspected.
-func (p *Policy) Uninspected(host string) bool { return matchAny(p.uninspected, normHost(host)) }
+func (p *Policy) Uninspected(host string) bool {
+	return matchAny(p.uninspected, netutil.NormHost(host))
+}
 
 // Registry reports whether host is a public package registry.
-func (p *Policy) Registry(host string) bool { return matchAny(p.registries, normHost(host)) }
+func (p *Policy) Registry(host string) bool { return matchAny(p.registries, netutil.NormHost(host)) }
 
 // PublishedFiles reports whether host serves nothing but files published to
 // everyone. A registry that the user's policy adds never counts as one: it
 // may be the company's own.
-func (p *Policy) PublishedFiles(host string) bool { return matchAny(publishedFiles, normHost(host)) }
+func (p *Policy) PublishedFiles(host string) bool {
+	return matchAny(publishedFiles, netutil.NormHost(host))
+}
 
 // SendsOn reports whether the proxy follows host's redirects itself.
-func (p *Policy) SendsOn(host string) bool { return matchAny(sendingOn, normHost(host)) }
+func (p *Policy) SendsOn(host string) bool { return matchAny(sendingOn, netutil.NormHost(host)) }
 
 // Databases returns PolicyConfig.Databases.
 func (p *Policy) Databases() []string { return p.databases }
@@ -408,20 +413,20 @@ func (p *Policy) Databases() []string { return p.databases }
 // itself (it holds the user's data, or nobody looks into its connections) is
 // what the policy says, and not this.
 func (p *Policy) PublicGitHub(host string) bool {
-	return p.github && matchAny(publicGitHub, normHost(host)) &&
+	return p.github && matchAny(publicGitHub, netutil.NormHost(host)) &&
 		!p.DataHost(host) && !p.Passthrough(host) && !p.Uninspected(host)
 }
 
 // GitHubFiles reports whether GitHub keeps on host what it sends a download
 // on to.
-func GitHubFiles(host string) bool { return matchAny(githubFiles, normHost(host)) }
+func GitHubFiles(host string) bool { return matchAny(githubFiles, netutil.NormHost(host)) }
 
 // DataHost reports whether host holds the user's data.
-func (p *Policy) DataHost(host string) bool { return matchAny(p.dataHosts, normHost(host)) }
+func (p *Policy) DataHost(host string) bool { return matchAny(p.dataHosts, netutil.NormHost(host)) }
 
 // PublicSurface reports whether host is on the built-in list of services
 // with public surfaces.
 func (p *Policy) PublicSurface(host string) bool { return PublicSurface(host) }
 
 // PublicSurface is that list itself.
-func PublicSurface(host string) bool { return matchAny(publicSurface, normHost(host)) }
+func PublicSurface(host string) bool { return matchAny(publicSurface, netutil.NormHost(host)) }

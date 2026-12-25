@@ -9,10 +9,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"errors"
 	"io"
 	"log"
@@ -160,11 +158,6 @@ func (e *Egress) flush() {
 	}
 }
 
-func hashed(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:6])
-}
-
 // Inspect handles one connection; it is a gateway.Inspector.
 func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 	defer c.Close()
@@ -192,7 +185,7 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 		})
 		tc.SetDeadline(time.Now().Add(15 * time.Second))
 		if err := tc.Handshake(); err != nil {
-			e.cfg.Log.Warn("connection blocked", "reason", "tls handshake failed", "host_sha256", hashed(d.Host))
+			e.cfg.Log.Warn("connection blocked", "reason", "tls handshake failed", "host_sha256", netutil.Hashed(d.Host))
 			return
 		}
 		tc.SetDeadline(time.Time{})
@@ -218,7 +211,7 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 			c = pc
 		}
 		if database {
-			e.cfg.Log.Warn("connection blocked", "reason", "it is not the protocol of the database that is open there", "host_sha256", hashed(d.Host))
+			e.cfg.Log.Warn("connection blocked", "reason", "it is not the protocol of the database that is open there", "host_sha256", netutil.Hashed(d.Host))
 			return
 		}
 	}
@@ -304,7 +297,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, erro
 // HTTP Host) is the one it resolved, so a connection to one allowed host
 // can't be steered to another.
 func sameName(name string, d gateway.Destination) bool {
-	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	name = netutil.NormHost(name)
 	if d.Asked != "" {
 		return name == d.Asked
 	}
@@ -720,7 +713,7 @@ func (h *handler) knownIn(hit *detect.KnownHit, attrs ...any) error {
 	if hit == nil {
 		return nil
 	}
-	h.e.cfg.Log.Warn("known value in response", append([]any{"type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(h.d.Host)}, attrs...)...)
+	h.e.cfg.Log.Warn("known value in response", append([]any{"type", string(hit.Type), "marker_id", hit.ID, "host_sha256", netutil.Hashed(h.d.Host)}, attrs...)...)
 	return errKnownValue
 }
 
@@ -728,7 +721,7 @@ func (h *handler) knownIn(hit *detect.KnownHit, attrs ...any) error {
 // what was done about it.
 func (h *handler) knownOut(hit *detect.KnownHit, done string) {
 	e := h.e
-	e.cfg.Log.Warn("known value in a stream to a service", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(h.d.Host))
+	e.cfg.Log.Warn("known value in a stream to a service", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", netutil.Hashed(h.d.Host))
 	if e.cfg.Strict {
 		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(hit.Type), Face: "egress", Kind: "known value in clear in a stream to a service", MarkerID: hit.ID,
 			Type: string(hit.Type), Dest: h.d.Host, Detail: done})
@@ -753,7 +746,7 @@ func (h *handler) unreachedAt(w http.ResponseWriter, d gateway.Destination, what
 // refuse answers with an error the agent can read. The reason names a
 // rule, never a value.
 func (h *handler) refuse(w http.ResponseWriter, status int, reason string) {
-	h.e.cfg.Log.Warn("request blocked", "reason", reason, "host_sha256", hashed(h.d.Host), "status", status)
+	h.e.cfg.Log.Warn("request blocked", "reason", reason, "host_sha256", netutil.Hashed(h.d.Host), "status", status)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(status)
 	io.WriteString(w, "redaction proxy: "+reason+"\n")
