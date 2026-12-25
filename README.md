@@ -89,8 +89,11 @@ A database on another server opens the same way, with `allow db.dev.example.com:
 - **It doesn't hide your code.** The model sees your project, without the secrets.
 - **It doesn't hide what is in your database.** The password stays hidden, the rows
   don't. Use a test database, never real customer data.
-- **It can miss a secret** that doesn't look like one. List those in a file and
-  pass it with `-declared-file`.
+- **It can miss a secret** that doesn't look like one. In a setting whose name
+  says format or limit, for example, it takes a word or a number for no secret,
+  since your app needs it to start. `redactproxy -paranoid` hides such values
+  too, and more projects won't start; type it at each start. A secret you know
+  of goes in a file that you pass with `-declared-file`.
 - **It doesn't stop the agent from changing your project.** Its edits and deletes
   reach your real files. Deleted ones are kept in a trash folder, but keep your
   project in git anyway.
