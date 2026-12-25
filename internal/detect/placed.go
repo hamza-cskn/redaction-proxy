@@ -145,8 +145,7 @@ func pastStress(text string, k, v int) int {
 	if m == nil {
 		return v
 	}
-	line := text[max(0, k-maxSpanLine):k]
-	line = line[strings.LastIndexByte(line, '\n')+1:]
+	line := lineBefore(text, k, maxSpanLine)
 	if !strings.Contains(line, strings.TrimSuffix(strings.Replace(m[1], "</", "<", 1), ">")) {
 		return v
 	}
@@ -167,8 +166,7 @@ func valueBelow(text string, k, i int) int {
 	if m == nil || m[6] >= 0 && m[7]-m[6] >= m[3]-m[2] || text[i+m[5]-1] == ':' {
 		return 0
 	}
-	line := text[max(0, k-maxSpanLine):k]
-	line = line[strings.LastIndexByte(line, '\n')+1:]
+	line := lineBefore(text, k, maxSpanLine)
 	if m[3]-m[2] <= len(line) || strings.Trim(line, " \t+-\"'") != "" { // if password:
 		return 0
 	}

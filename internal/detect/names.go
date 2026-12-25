@@ -132,9 +132,8 @@ func keyOfObject(name, text string, h span) bool {
 	if s != h.s || e != h.e || !keyFilesRE.MatchString(path.Base(name)) {
 		return false
 	}
-	line := text[strings.LastIndexByte(text[:s], '\n')+1 : s]
 	behind := text[e:min(len(text), e+2)]
-	return yamlKeyRE.MatchString(line) && (behind == ":" || behind == ": " || behind == ":\n" || behind == ":\r" || behind == " =")
+	return yamlKeyRE.MatchString(lineBefore(text, s, lineWindow)) && (behind == ":" || behind == ": " || behind == ":\n" || behind == ":\r" || behind == " =")
 }
 
 // inPackage reports whether text[h] is in the name of a package that its line needs,

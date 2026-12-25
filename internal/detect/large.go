@@ -472,7 +472,7 @@ func (k *knownSet) largeFindings(text string) []Finding {
 // begins at next, on the line below, have only blanks before and between them.
 func below(text string, s, e, next int) bool {
 	between := text[e:next]
-	return strings.Count(between, "\n") == 1 && blank(between) && blank(text[strings.LastIndexByte(text[:s], '\n')+1:s])
+	return strings.Count(between, "\n") == 1 && blank(between) && blank(text[startOfLine(text, s):s])
 }
 
 // inBlocks fits what largeFindings found in text to its folded blocks. From
@@ -496,7 +496,7 @@ func inBlocks(text string, fs []Finding, blocks []foldBlock) []Finding {
 		}
 		in := fs[:n]
 		fs = fs[n:]
-		if signed(text[strings.LastIndexByte(text[:bl.s], '\n')+1 : bl.e]) {
+		if signed(text[startOfLine(text, bl.s):bl.e]) {
 			kept = append(kept, in...)
 		} else if j := slices.IndexFunc(in, func(f Finding) bool { return f.Rule == ruleLarge }); j >= 0 {
 			f := in[j]

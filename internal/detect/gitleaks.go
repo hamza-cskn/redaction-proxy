@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -199,6 +200,7 @@ func compileGitleaks(data []byte) []rule {
 			g.Allowlists[0].Regexes[0] += `['"]?$`
 		}
 		lists := append(compileAllowlists(g.Allowlists), global...)
+		ofLine := slices.ContainsFunc(lists, func(a allowlist) bool { return a.target == "line" }) // no rule's today: each match would read its line
 		group, minEntropy := g.SecretGroup, g.Entropy
 		r.match = func(text string, m []int) (int, int, marker.Type, bool) {
 			s, e := gitleaksSecret(m, group)
@@ -215,7 +217,10 @@ func compileGitleaks(data []byte) []rule {
 			if minEntropy != 0 && entropy(secret) <= minEntropy {
 				return 0, 0, "", false
 			}
-			match, line := text[m[0]:m[1]], lineAround(text, m[0], m[1])
+			match, line := text[m[0]:m[1]], ""
+			if ofLine {
+				line = lineAround(text, m[0], m[1])
+			}
 			for i := range lists {
 				if lists[i].allows(secret, match, line) {
 					return 0, 0, "", false
@@ -298,12 +303,7 @@ func gitleaksSecret(m []int, group int) (int, int) {
 
 // lineAround returns the whole lines the span [s, e) touches.
 func lineAround(text string, s, e int) string {
-	ls := strings.LastIndexByte(text[:s], '\n') + 1
-	le := strings.IndexByte(text[e:], '\n')
-	if le < 0 {
-		return text[ls:]
-	}
-	return text[ls : e+le]
+	return strings.TrimSuffix(text[startOfLine(text, s):endOfLine(text, e)], "\n")
 }
 
 func gitleaksType(id string) marker.Type {

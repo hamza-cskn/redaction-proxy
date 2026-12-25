@@ -410,7 +410,7 @@ func wrappedB64(text string, s, e int) (ends []wrapEnd, joined string) {
 		if len(ends) == 0 && k-i > width {
 			// Only a first line that starts after other text (its key)
 			// is shorter than the rest.
-			if strings.TrimLeft(text[strings.LastIndexByte(text[:s], '\n')+1:s], " \t") == "" {
+			if strings.TrimLeft(text[startOfLine(text, s):s], " \t") == "" {
 				break
 			}
 			width = k - i

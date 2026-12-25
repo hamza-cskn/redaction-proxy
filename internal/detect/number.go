@@ -181,8 +181,7 @@ func maybeVersion(text string, f Finding) bool {
 	if f.Rule != "ipv4" || !fourParts(v) || addressShaped(v) || privateAddress(v) {
 		return false
 	}
-	before := text[max(0, s-versionWindow):s]
-	before = before[strings.LastIndexByte(before, '\n')+1:]
+	before := lineBefore(text, s, versionWindow)
 	after, _, _ := strings.Cut(text[e:min(len(text), e+versionWindow)], "\n")
 	if blank(before) && blank(after) || strings.HasSuffix(before, "//") || strings.HasSuffix(before, "@") ||
 		byteAt(after, 0) == ':' && isDigit(byteAt(after, 1)) {

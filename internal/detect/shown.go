@@ -268,12 +268,12 @@ func readFor(text string, known []Finding, shown [][2]int, values ...span) []spa
 	var ws []span
 	add := func(s, e int) {
 		s, e = max(s-Nearby, 0), min(e+Nearby, len(text))
-		ws = append(ws, span{max(startOfLine(text, s), s-Nearby), min(endOfLine(text, e), e+Nearby)})
+		ws = append(ws, span{s - len(lineBefore(text, s, Nearby)), e + endOfLine(text[e:min(len(text), e+Nearby)], 0)})
 	}
-	last := [2]int{-1, -1}
+	last, lines := [2]int{-1, -1}, lineStarts{text: text}
 	for _, p := range shown {
 		if p[1] > last[1] { // else it is in the same block as the one before
-			last = [2]int{foldedAbove(text, p[0]), foldedBelow(text, p[1])}
+			last = [2]int{foldedAbove(text, lines.start(p[0]), p[0]), foldedBelow(text, p[1])}
 			add(last[0], last[1])
 		}
 	}
@@ -299,8 +299,34 @@ func readFor(text string, known []Finding, shown [][2]int, values ...span) []spa
 	return out
 }
 
-// startOfLine returns where the line starts that has text[i].
+// startOfLine returns where the line starts that has text[i]. A line can be as long as the
+// text: for many places in one, there is lineStarts.
 func startOfLine(text string, i int) int { return strings.LastIndexByte(text[:i], '\n') + 1 }
+
+// lineStarts finds the lines of places that are in order. It reads the text once.
+type lineStarts struct {
+	text   string
+	at, of int // of: where the line starts that has text[at]
+}
+
+func (l *lineStarts) start(i int) int {
+	if i < l.of {
+		return startOfLine(l.text, i)
+	}
+	if i > l.at {
+		if n := strings.LastIndexByte(l.text[l.at:i], '\n'); n >= 0 {
+			l.of = l.at + n + 1
+		}
+		l.at = i
+	}
+	return l.of
+}
+
+// lineBefore returns what stands before text[i] in its line, at most n bytes of it.
+func lineBefore(text string, i, n int) string {
+	s := text[max(0, i-n):i]
+	return s[strings.LastIndexByte(s, '\n')+1:]
+}
 
 // endOfLine returns where the line ends that has text[i], its line break included.
 func endOfLine(text string, i int) int {
@@ -311,9 +337,9 @@ func endOfLine(text string, i int) int {
 }
 
 // foldedAbove returns where the block of base64 or hex starts that text[i] can be
-// in (foldedBlocks), or i.
-func foldedAbove(text string, i int) int {
-	for s := startOfLine(text, i); s > 0; {
+// in (foldedBlocks), or i. Its line starts at s.
+func foldedAbove(text string, s, i int) int {
+	for s > 0 {
 		above := startOfLine(text, s-1)
 		if l := strings.TrimSpace(text[above:s]); !blockAlpha(l) {
 			return s

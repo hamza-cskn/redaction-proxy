@@ -147,9 +147,9 @@ func inCommands(text string, x *regexp.Regexp, words []string) (out [][]int) {
 		if at == len(text) {
 			return out
 		}
-		s := max(i, strings.LastIndexByte(text[:at], '\n')+1)
+		s := max(i, startOfLine(text, at))
 		for s > i && s > 1 && text[s-2] == '\\' {
-			s = max(i, strings.LastIndexByte(text[:s-1], '\n')+1)
+			s = max(i, startOfLine(text, s-1))
 		}
 		for i = at; i < len(text) && (text[i] != '\n' || text[i-1] == '\\'); {
 			i++
@@ -179,8 +179,7 @@ var sentenceRE = re(`(?i)(?:(?:^|[\s("'*/])([a-z]+)|[.,!?]|/\*+|//|^[ \t]*\*)[ \
 // it or writes it to a file. What stands before it is read as far as a word
 // goes: a line can hold as many directives as a file has room for.
 func inSentence(text string, i, s, e int) bool {
-	before := text[max(0, i-formWindow):i]
-	m := sentenceRE.FindStringSubmatch(before[strings.LastIndexByte(before, '\n')+1:])
+	m := sentenceRE.FindStringSubmatch(lineBefore(text, i, formWindow))
 	return m != nil && !writers[strings.ToLower(m[1])] && wordOnly(strings.TrimRight(text[s:e], ".,;:!?)"))
 }
 

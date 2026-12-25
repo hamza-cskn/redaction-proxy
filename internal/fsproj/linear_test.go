@@ -9,8 +9,10 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/leaf"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/standin"
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -173,6 +175,34 @@ func TestLinear(t *testing.T) {
 				text := s.String()
 				return func() { detect.Logins(file, text); detect.LoginHosts(text) }
 			}
+		}
+	}
+	// One line of many places, for which its beginning or its end was looked for each time.
+	guessing := readers
+	guessing.Paranoid = true
+	paranoid := detect.New(r.st, guessing)
+	origin := store.Origin{Source: store.SourceSandbox, Ref: "a.txt"}
+	if _, err := paranoid.RedactAs("sunflower", marker.Password, "", origin); err != nil {
+		t.Fatal(err)
+	}
+	for name, x := range map[string]struct {
+		before, unit string
+		read         func(s string)
+	}{
+		"names in YAML, paranoid": {"", "sunflower, ", func(s string) { paranoid.NamesIn("a.yml", s, map[string]marker.Type{}, map[string]bool{}) }},
+		"parts that are shown": {"", "x ", func(s string) {
+			var shown [][2]int
+			for i := 0; i < len(s); i += 16 {
+				shown = append(shown, [2]int{i, i + 1})
+			}
+			if _, err := r.eng.RedactShown("a.txt", s, shown, detect.ProfileDefault, origin); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		work["one line of "+name] = func(size int) func() {
+			s := x.before + strings.Repeat(x.unit, size/len(x.unit))
+			return func() { x.read(s) }
 		}
 	}
 	for name, w := range work {

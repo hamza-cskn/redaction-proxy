@@ -65,7 +65,7 @@ func looksRandom(f Finding) bool { return strings.HasPrefix(f.Rule, "secret-heav
 func (bl *foldBlock) read(text string, own []span) blockHead {
 	i := sort.Search(len(own), func(i int) bool { return own[i].s >= bl.s })
 	rows := i < len(own) && own[i].s < bl.e
-	first := strings.LastIndexByte(text[:bl.s], '\n') + 1
+	first := startOfLine(text, bl.s)
 	diff := signed(text[first:bl.e])
 	// Behind KEY= or a quote the first line is of a value, never a word.
 	named := bl.named || !blank(text[first:bl.s])
