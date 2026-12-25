@@ -19,6 +19,12 @@ import (
 	"redactproxy/internal/testkit"
 )
 
+// Dir is Search for a test that has nothing left out.
+func Dir(root string) ([]Finding, error) {
+	found, _, err := Search(root)
+	return found, err
+}
+
 func found(fs []Finding) []string {
 	var out []string
 	for _, f := range fs {

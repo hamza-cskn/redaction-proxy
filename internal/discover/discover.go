@@ -63,16 +63,10 @@ type Unread struct {
 	Err  error
 }
 
-// Dir finds secrets in the configuration files under root.
-func Dir(root string) ([]Finding, error) {
-	found, _, err := Search(root)
-	return found, err
-}
-
-// Search is Dir, and says what it leaves out. The data of a database in a container
-// (./data/postgres) belongs to another user than the project: nothing stops for it.
-// The proxy, which is this user too, can't read it either, so the sandbox doesn't get
-// it.
+// Search finds secrets in the configuration files under root, and says what it leaves
+// out. The data of a database in a container (./data/postgres) belongs to another user
+// than the project: nothing stops for it. The proxy, which is this user too, can't read
+// it either, so the sandbox doesn't get it.
 func Search(root string) (found []Finding, unread []Unread, err error) {
 	return search(root, false)
 }
