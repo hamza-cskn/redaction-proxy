@@ -385,7 +385,9 @@ func waryValues(text string) (out []Finding) {
 			}
 			s, e, quoted := at+m[g], at+m[g+1], g < 8
 			if v := unmasked(text[s:e]); m[2] == 0 || at+m[2] < 3 || text[at+m[2]-3:at+m[2]] != "://" {
-				if t, ok := waryType(EnglishName(key), v); ok && waryValue(key, v, quoted, t) && !(t == marker.Password && userNamed(text, at+m[2], at+m[3], v)) &&
+				if r == waryLabelRE && strings.Contains(text[at+m[3]:s], "</value>") {
+					// another one's value
+				} else if t, ok := waryType(EnglishName(key), v); ok && waryValue(key, v, quoted, t) && !(t == marker.Password && userNamed(text, at+m[2], at+m[3], v)) &&
 					!((r == waryArgRE || r == waryListRE) && t != marker.Password && migration(v)) && !(r == waryListRE && !shaped(v, true) && !(Random(v) && !inWords(v))) {
 					out = append(out, Finding{Start: s, End: e, Type: t, Rule: "wary-assignment", prio: 30, Guess: true})
 				}

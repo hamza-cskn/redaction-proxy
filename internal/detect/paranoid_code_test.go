@@ -59,6 +59,14 @@ func TestParanoidLeavesPlainSettings(t *testing.T) {
 	}
 }
 
+// A label's value is the one of its own element, not the next one that has no blank in it.
+func TestParanoidLeavesTheNextLabel(t *testing.T) {
+	checkBesides(t, []besides{
+		{"Users.en.resx", "<data name=\"Set Password\" xml:space=\"preserve\">\n  <value>Set Password</value>\n</data>\n<data name=\"Site\" xml:space=\"preserve\">\n  <value>Site</value>\n</data>\n<data name=\"Password\" xml:space=\"preserve\">\n  <value>%s</value>\n</data>\n", []string{"Sommer"}},
+		{"login.html", "<label name=\"password\">Password</label> <input value=\"%s\">\n", []string{"sommerzeit"}},
+	})
+}
+
 // A line of a list that is a text in quotes sets nothing.
 func TestParanoidLeavesQuotedTexts(t *testing.T) {
 	checkBesides(t, []besides{
