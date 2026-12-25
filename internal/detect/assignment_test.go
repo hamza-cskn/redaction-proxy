@@ -328,6 +328,19 @@ func TestTypesLiteralIsNoKey(t *testing.T) {
 	})
 }
 
+// The first of two strings that a condition chooses from is no name of the second.
+func TestConditionsStringIsNoName(t *testing.T) {
+	shownInCode(t, []string{
+		"return requiresOAuth ? 'com_nav_mcp_status_needs_auth' : 'com_nav_mcp_status_disconnected';\n", // danny-avila/LibreChat, client/src/components/MCP/mcpServerUtils.ts
+		"const error = token ? 'invalid_auth' : 'not_authed';\n",                                        // n8n-io/n8n, packages/@n8n/ai-gym-ts/src/providers/slack/service.ts
+	})
+	secret, words := testkit.Entropy(20, 90), "granite"+"-"+"wombats"
+	hiddenInCode(t, []string{
+		"return dev ? 'test_token' : '" + secret + "';\n", "return dev ? 'test_token' : 'wombats-4817';\n",
+		"return dev ? 'my_password' : '" + words + "';\n", "return { 'api_token': '" + words + "' };\n",
+	})
+}
+
 // What a key is for stands behind its name in a program's comments, and in what a user
 // reads. One such line made the words a known value, and the menu's text in the
 // database's file a marker that was too long for its column.

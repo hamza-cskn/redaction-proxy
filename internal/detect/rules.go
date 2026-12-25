@@ -82,7 +82,7 @@ func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type
 	if r.match != nil {
 		s, e, t, ok = r.match(text, m)
 		if ok && src != nil && r.name == "assignment" && t != marker.Password {
-			if key, v := text[m[2]:m[3]], text[s:e]; longerName(key, v) || loginKind(key, v) || saysCredential(v) || src.starts(s) && (typeDeclared(text, m[2]) && programsName(v) || ofNamedType(text, m[2], v)) {
+			if key, v := text[m[2]:m[3]], text[s:e]; longerName(key, v) || loginKind(key, v) || saysCredential(v) || src.starts(s) && ((typeDeclared(text, m[2]) || otherBranch(text, m[2])) && programsName(v) || ofNamedType(text, m[2], v)) {
 				return 0, 0, "", false // what the code calls it, with more words: mcpApiKey: 'mcp-server-api'
 			}
 		}
@@ -798,6 +798,12 @@ func typeDeclared(text string, ks int) bool {
 }
 
 var typeRE = re(`(?:^|[\n;])[ \t]*(?:(?:export|declare)[ \t]+)*type[ \t]+$`)
+
+// otherBranch reports whether what was read as a key, at ks, is one of the two strings that a
+// condition chooses from, and so names nothing: ok ? 'status_needs_auth' : 'status_off'.
+func otherBranch(text string, ks int) bool {
+	return ks > 0 && strings.IndexByte(`"'`, text[ks-1]) >= 0 && strings.HasSuffix(strings.TrimRight(text[max(0, ks-64):ks-1], " \t\r\n"), "?")
+}
 
 // programsName reports whether value is words joined as a program joins them, without a digit:
 // missing_authorization_header, key-round, agents.webhook.jwtAuth, azureOpenAiApi.
