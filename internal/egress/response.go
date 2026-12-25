@@ -159,12 +159,10 @@ func isHop(k string) bool {
 func (h *handler) redactHeader(k, v string, o store.Origin) (string, error) {
 	eng := h.engine()
 	if h.publicRegistry() {
-		// A public registry's headers are no secrets of the user's: its
-		// CDN's cookie (Cloudflare's __cf_bm on every npm answer), an ETag
-		// and a digest on every rubygems answer. Taken for secrets, each
-		// was one more value in the store, and every new value rebuilds
-		// the known-value matcher and re-scrubs the projection. Known
-		// values are masked, as in the body.
+		// A public registry's headers are no secrets of the user's: its CDN's
+		// cookie, an ETag, a digest. Every value the store takes for one
+		// rebuilds the known-value matcher and scrubs the projection again.
+		// Known values are masked, as in the body.
 		masked, _ := eng.MaskKnown(v)
 		return masked, nil
 	}
@@ -295,9 +293,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 				return errors.New("egress: Kubernetes Secrets too large to redact by their structure")
 			}
 		}
-		// On every host, not only Kubernetes API hosts: stricter than main,
-		// which passes a YAML Secret through default redaction, and kept
-		// so on purpose, as YAML isn't redacted by structure here.
+		// On every host: YAML isn't redacted by its structure here.
 		if fits && yaml && kubeIndicated(buf, true) {
 			return errKubeSecretYAML
 		}
@@ -335,7 +331,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 	var seen []byte
 	secret := func(b string) bool {
 		if !kube {
-			return false // as on main: other hosts' streams go through
+			return false // other hosts' streams go through
 		}
 		seen = append(seen, b...)
 		hit := kubeIndicated(seen, yaml)
@@ -419,9 +415,8 @@ func partsOf(r io.Reader) (_ <-chan bodyPart, stop func()) {
 	return parts, func() { close(done) }
 }
 
-// kubeSecretLimit bounds a text body over the text buffer, read whole
-// before any of it goes out, so a Secret anywhere in it is found first;
-// one that holds a Secret is redacted whole, by its structure. Past it,
+// kubeSecretLimit bounds a text body over the text buffer that is read whole
+// before any of it goes out, so a Secret anywhere in it is found first. Past it,
 // the rest streams, cut off where a Secret shows.
 const kubeSecretLimit = 64 << 20
 

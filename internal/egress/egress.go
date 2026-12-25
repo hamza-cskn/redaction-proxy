@@ -198,12 +198,9 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 		tc.SetDeadline(time.Time{})
 		c, scheme = tc, "https"
 		standin = e.standinOf(tc.ConnectionState().PeerCertificates)
-		// A Redis client's TLS begins like any other; what it then says
-		// does not. HTTP begins with a method's letter or, in HTTP/2, a
-		// protocol agreed on in the handshake, which a Redis client does
-		// not offer; a Redis command begins with "*". Only a host the
-		// policy lets go uninspected is looked at so: for every other one
-		// nothing changes.
+		// Inside TLS a Redis client's command begins with "*", HTTP/1.1 with a
+		// method's letter, and for HTTP/2 the handshake has agreed on it. Only
+		// a host the policy lets go uninspected is looked at so.
 		database := d.Database.Host != "" // where nothing but Redis goes (gateway)
 		if e.cfg.Redis != nil && tc.ConnectionState().NegotiatedProtocol == "" && (database || e.cfg.Policy.Uninspected(d.Host)) {
 			br := bufio.NewReader(tc)
@@ -264,11 +261,9 @@ var (
 
 // readBody reads a request body, decoding gzip, up to limit bytes. The
 // body is read to its end, so its trailer, if any, is in r.Trailer.
-// Codings are taken from every Content-Encoding line: a body in more than
-// one (after identity) isn't decoded whole, so it is refused, not sent on
-// with a layer unscanned. Spread over several lines, where only the first
-// used to be read, that is errStacked; a list on one line is errEncoding,
-// as any coding the scanner doesn't know.
+// Codings are taken from every Content-Encoding line. More than one (after
+// identity) is refused, so that no layer goes on unscanned: errStacked if they
+// are on several lines, errEncoding on one, as for a coding that isn't known.
 func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
@@ -404,10 +399,8 @@ type handler struct {
 	// the connection over is done with it.
 	release func()
 	// resolved are the values put back from base64 markers for the request
-	// being served (ServeHTTP works on its own copy of the handler, as
-	// HTTP/2 serves several at a time on a connection); its response is
-	// redacted against them (scrubResolved), and never streamed, so the
-	// sweep sees it whole.
+	// being served. Its response is redacted against them (scrubResolved), and
+	// never streamed, so the sweep sees it whole.
 	resolved []resolvedValue
 	// signedBy is the key ID (store.KeyPair.KeyID) of the key the request
 	// being served was signed again with, unasked, toward its provider
@@ -450,9 +443,8 @@ func asked(denied bool) string {
 	return "; the user is asked on the proxy's console: try again once they have allowed it"
 }
 
-// checkTrailer refuses a known value in a request trailer's names or
-// values. Strict: a secret-shaped name too, as in a header (prepare): HTTP
-// changes a name's case, so a value in one isn't matched as it was sent.
+// checkTrailer refuses a known value in a request trailer's names or values.
+// Strict: a secret-shaped name too, as in a header (prepare).
 func (h *handler) checkTrailer(r *http.Request) *blocked {
 	for k, vs := range r.Trailer {
 		if h.e.cfg.Strict && secretShaped(k) {
@@ -467,7 +459,8 @@ func (h *handler) checkTrailer(r *http.Request) *blocked {
 	return nil
 }
 
-// secretShaped reports whether a header's name could be a secret.
+// secretShaped reports whether a header's name could be a secret. HTTP changes a
+// name's case, so a value in one isn't matched as it was sent.
 func secretShaped(name string) bool {
 	return slices.ContainsFunc(strings.Split(name, "-"), func(s string) bool { return len(s) > 20 })
 }
@@ -477,7 +470,7 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Connection", "Proxy
 	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// One handler per request: HTTP/2 serves several at a time.
+	// One handler per request: HTTP/2 serves several at a time on a connection.
 	one := *h
 	one.resolved, one.plainValues, one.valued, one.github = nil, nil, false, false
 	one.serve(w, r)

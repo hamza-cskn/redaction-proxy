@@ -91,7 +91,7 @@ func (h *handler) redactKubeSecrets(body []byte, kube bool, o store.Origin) ([]b
 	v, err := jsontree.Parse(body)
 	if err != nil {
 		if !kube {
-			return body, nil // as on main: only an API server's text is searched
+			return body, nil // only an API server's text is searched
 		}
 		// Several JSON documents (a watch read whole) or text around one:
 		// each Secret by the object around it, or cut off.
@@ -353,15 +353,12 @@ func (h *handler) secretObject(obj jsontree.Object, o store.Origin) (jsontree.Ob
 	return obj, changed || c, err
 }
 
-// secretValues replaces every value of m by its marker, and reports
-// whether any changed. Where the value is
-// base64 (data), the store holds the decoded value and the marker goes in
-// base64 too, so a client still decodes it and the proxy puts the real
-// value back in base64 (deRedactB64); a value that decodes to binary, which
-// the store can't hold as text, becomes its marker as is. Where the value
-// is plain (stringData), it becomes its marker. A value that isn't a
-// string becomes the marker of its JSON. A helm release (helm) is redacted
-// inside instead.
+// secretValues replaces every value of m by its marker, and reports whether any
+// changed. In base64 (data), the store holds the decoded value and the marker goes
+// in base64 too, so that a client still decodes it (deRedactB64 puts the value
+// back); but one that decodes to binary, which the store can't hold as text, becomes
+// its marker as is. A value that isn't a string becomes the marker of its JSON. A
+// helm release (helm) is redacted inside instead.
 func (h *handler) secretValues(m jsontree.Object, b64, helm bool, o store.Origin) (jsontree.Object, bool, error) {
 	return replaced(m, func(mem jsontree.Member) (jsontree.Member, bool, error) {
 		s, ok := mem.Value.(string)

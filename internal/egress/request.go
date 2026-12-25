@@ -114,8 +114,6 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	if h.e.cfg.Strict {
 		// Header names carry data too; they are checked, never rewritten.
 		for k := range out.Header {
-			// HTTP changes a name's case, so a value in one isn't matched
-			// as it was sent: a secret-shaped name is refused outright.
 			if secretShaped(k) {
 				return nil, &blocked{reason: "a header name shaped like a secret", real: true, pos: PosHeader}
 			}
