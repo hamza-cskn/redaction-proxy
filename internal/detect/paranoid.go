@@ -324,6 +324,8 @@ const (
 	waryKey = `([\p{L}\p{N}_.\-]*(?:` + `password|passwd|passphrase|pwd|pass|secret|token|api_?key|access_?key|private_?key|secret_?key|(?:auth|signing|encryption|master|license|app)_?key|credentials?|auth|` + waryNames +
 		`)(?:[_\-]?(?:confirm|confirmation|repeat|repeated|again|verify|2))?)`
 	waryIs = `["'\x60\])*_]*[ \t]*(?::[ \t]*[A-Za-z][\w.\[\]]*[ \t]*=|:=|=>|={1,3}|!={1,2}|[:：])[ \t]*[*_]{0,2}[ \t]*`
+	// waryOr stands before what is taken where there is no value.
+	waryOr = `(?:\bor\b|\|\||\?\?|\?:)`
 	// waryQuoted is a value in quotes, groups 2 and 3.
 	waryQuoted = `(?:"([^"\r\n]+)"|'([^'\r\n]+)')`
 )
@@ -331,8 +333,15 @@ const (
 var (
 	// waryPairRE is name = value, with a value in quotes or without, group 4.
 	waryPairRE = regexp.MustCompile(`(?i)` + waryKey + waryIs + `(?:` + waryQuoted + `|([^\s"'\x60,;<>(){}\[\]]+))`)
-	// waryElseRE is the default behind a name: … or "value", ?? 'value', get("NAME", 'value').
-	waryElseRE = regexp.MustCompile(`(?i)` + waryKey + `\b[^\r\n;]{0,200}?(?:\bor\b|\|\||\?\?|\?:|["'],)[ \t]*` + waryQuoted)
+	// waryElseRE is what stands for a name's value where there is none: … or "value",
+	// ?? 'value', maybe behind another one: X or y or "value".
+	waryElseRE = regexp.MustCompile(`(?i)` + waryKey + `\b["'\x60\])}]*(?:[ \t]*,[ \t]*(?:none|null|nil|undefined|false|""|'')[ \t]*\))?[ \t]*(?:` + waryOr + `[ \t]*[\w.$\[\]'"()\->:]{1,80}[ \t]*){0,3}` + waryOr + `[ \t]*` + waryQuoted)
+	// waryArgRE is a value behind its name in a call, or in a pair of its own:
+	// getenv("NAME", 'value'), put("password", "value"), ("password", "value").
+	waryArgRE = regexp.MustCompile(`(?i)\([ \t]*["']` + waryKey + `["'][ \t]*,[ \t]*` + waryQuoted)
+	// waryListRE is what stands behind a name in a list, often another name: a value is
+	// one there by its shape alone (shaped).
+	waryListRE = regexp.MustCompile(`(?i)["']` + waryKey + `["'][ \t]*,[ \t]*` + waryQuoted)
 	// waryLabelRE is a value beside its label: {label: 'Password', value: 'x'}, <input name="password" value="x">,
 	// <data name="Password"><value>x</value>.
 	waryLabelRE = regexp.MustCompile(`(?i)\b(?:label|name|title|key|id)["']?\s*[:=]\s*["']([^"'\r\n]*(?:password|passwd|passphrase|pwd|secret|token|api[_ ]?key))["'][^{}]{0,300}?\bvalue(?:["']?\s*[:=]\s*` +
@@ -341,7 +350,7 @@ var (
 
 // waryValues finds the values under a secret's name in any text.
 func waryValues(text string) (out []Finding) {
-	for _, r := range []*regexp.Regexp{waryPairRE, waryElseRE, waryLabelRE} {
+	for _, r := range []*regexp.Regexp{waryPairRE, waryElseRE, waryArgRE, waryListRE, waryLabelRE} {
 		for at := 0; at < len(text); {
 			m := r.FindStringSubmatchIndex(text[at:])
 			if m == nil {
@@ -353,7 +362,8 @@ func waryValues(text string) (out []Finding) {
 			}
 			s, e, quoted := at+m[g], at+m[g+1], g < 8
 			if v := unmasked(text[s:e]); m[2] == 0 || at+m[2] < 3 || text[at+m[2]-3:at+m[2]] != "://" {
-				if t, ok := waryType(EnglishName(key), v); ok && waryValue(key, v, quoted, t) && !(t == marker.Password && userNamed(text, at+m[2], at+m[3], v)) {
+				if t, ok := waryType(EnglishName(key), v); ok && waryValue(key, v, quoted, t) && !(t == marker.Password && userNamed(text, at+m[2], at+m[3], v)) &&
+					!((r == waryArgRE || r == waryListRE) && t != marker.Password && migration(v)) && !(r == waryListRE && !shaped(v, true) && !(Random(v) && !inWords(v))) {
 					out = append(out, Finding{Start: s, End: e, Type: t, Rule: "wary-assignment", prio: 30, Guess: true})
 				}
 			}
@@ -363,13 +373,26 @@ func waryValues(text string) (out []Finding) {
 	return out
 }
 
+var migrationRE = re(`^[0-9]{4}(?:_+[a-z0-9]+)+$`)
+
+// migration reports whether v is the name of a migration, which others name with its
+// app in front: ("auth", "0009_alter_user_last_name_max_length"). It is a number and
+// words, and a file is called so.
+func migration(v string) bool {
+	return migrationRE.MatchString(v) && !slices.ContainsFunc(strings.Split(v, "_"), Random)
+}
+
+// assemblyKeyRE is the name of what .NET tells an assembly's maker by, in its full name
+// (System.Drawing, Version=4.0.0.0, PublicKeyToken=…): the end of a public key's hash.
+var assemblyKeyRE = re(`(?i)^public_?key_?token$`)
+
 // waryValue reports whether v, under key, can be a secret.
 func waryValue(key, v string, quoted bool, t marker.Type) bool {
 	lv := strings.ToLower(v)
 	if strings.NewReplacer("-", "", "_", "").Replace(lv) == strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(key)) && quoted && lv != strings.ToLower(key) {
 		return true // TIGER_TOKEN = "tiger-token"
 	}
-	if len(v) < 4 || waryPlaceholder(v) || t == marker.Password && namedInKey(key, v) || strings.EqualFold(key, "pwd") && isPathLike(v) || saysSecret(lv) {
+	if len(v) < 4 || waryPlaceholder(v) || assemblyKeyRE.MatchString(key) || t == marker.Password && namedInKey(key, v) || strings.EqualFold(key, "pwd") && isPathLike(v) || saysSecret(lv) {
 		return false
 	}
 	if !quoted && (strings.ContainsAny(v, "()[]{}<>$%") || dottedIdent.MatchString(v) || camelIdentifier(v) || tagNameRE.MatchString(v)) {

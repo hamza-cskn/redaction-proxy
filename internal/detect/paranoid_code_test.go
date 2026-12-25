@@ -64,3 +64,26 @@ func TestParanoidLeavesQuotedTexts(t *testing.T) {
 		{"config.yml", "notes:\n  - \"auth: tests of the login\"\n  - \"password: %s\"\n", []string{"Sommer im Garten"}},
 	})
 }
+
+// The name of a migration behind its app's is no value of it.
+func TestParanoidLeavesMigrations(t *testing.T) {
+	checkBesides(t, []besides{
+		{"0001_initial.py", "class Migration:\n    dependencies = [\n        (\"auth\", \"0008_alter_user_username_max_length\"),\n        ('auth', '0011_update_proxy_permissions'),\n        ('oauth', '0002_auto_20200919_1900'),\n    ]\n", nil},
+		{"0002_users.py", "deps = [('auth', '0012_alter_user_first_name_max_length')]\nPAIRS = [(\"password\", \"%s\"), ('auth_token', '%s')]\nput(\"password\", \"%s\")\n",
+			[]string{"2024_sommer", "1234_" + "xk7Qz9vBn2LmRt4W", "0001_tiger"}},
+	})
+}
+
+// What stands in a list behind a secret's name, or far behind it, is no value of it. What
+// stands for a value that isn't set is one, and what a call gives a name.
+func TestParanoidLeavesLists(t *testing.T) {
+	checkBesides(t, []besides{
+		{"users.ts", "const u = await knex('users').select('id', 'username', 'password', 'email')\nconst pw = process.env.DB_PASSWORD || '%s'\n", []string{"sommerzeit"}},
+		{"routes.py", "@bp.route('/reset_password/<token>', methods=['GET', 'POST'])\ndef f():\n    return os.environ.get('SECRET_KEY') or '%s'\n", []string{"nobody-will-guess"}},
+		{"Request.php", "<?php\n$rules = ['password' => ['required', 'confirmed', 'min:8'], 'terms' => ['accepted']];\n$pw = env('DB_PASSWORD', '%s');\n", []string{"sommerzeit"}},
+		{"create.ts", "await q.query(`CREATE TABLE \"user\" (\"password\" character varying, \"provider\" character varying, \"socialId\" character varying)`);\nawait q.set(\"password\", \"%s\");\n", []string{"sommerzeit"}},
+		{"User.php", "<?php\nprotected $hidden = ['password', 'remember_token'];\nlogin('anna', 'password', '%s');\n$a = ['password', '%s'];\n", []string{"Sommer2024", "sommer9!"}},
+		{"relations.jsonl", "{\"columns\":[{\"name\":\"password\",\"type\":\"text\"}],\"password\":\"%s\"}\n", []string{"Sommer2024"}},
+		{"spec.rb", "expect(token).to be_nil\nget '/token', {}, 'HTTP_ACCEPT' => 'application/json'\npassword = ENV['PASSWORD'] || x || '%s'\n", []string{"sommerzeit"}},
+	})
+}
