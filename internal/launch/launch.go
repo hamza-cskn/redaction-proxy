@@ -1091,7 +1091,7 @@ type scrubbed struct {
 // pair authority signs (scrub.Standins); the workspace gets none. The
 // workspace itself is the proxy's to project.
 func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(string) string, log io.Writer) (scrubbed, error) {
-	sc := scrubbed{vendorKeys: map[string]string{}, vendorMarkers: map[string]string{}}
+	sc := scrubbed{vendorKeys: map[string]string{}, vendorMarkers: map[string]string{}, files: map[string]string{}}
 	st, err := store.Open(filepath.Join(cfg.StateDir, storeFile), key, id)
 	if err != nil {
 		return sc, err
@@ -1118,22 +1118,44 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		}
 		sc.vendorKeys[v.ID], sc.vendorMarkers[v.ID] = k, mk
 	}
+	if err := cfg.registerFound(st); err != nil {
+		return sc, err
+	}
+	eng := detect.New(st, detect.Config{DeclaredDomains: SplitList(cfg.DeclaredDomains), ProjectNames: cfg.names, Paranoid: cfg.Paranoid, Also: cfg.also})
+	tellKeys(log, eng, st, cfg.discovered)
+	copies, err := cfg.scrubFiles(&sc, st, eng, authority, log)
+	if err != nil {
+		return sc, err
+	}
+	if sc.env, err = cfg.environment(getenv, log); err != nil {
+		return sc, err
+	}
+	if sc.env, err = scrub.Env(sc.env, eng); err != nil {
+		return sc, err
+	}
+	if copies > 0 || len(sc.env) > 0 {
+		fmt.Fprintf(log, "The sandbox gets %s and %s, with stand-ins for their secrets.\n", count(copies, "credential file"), count(len(sc.env), "variable"))
+	}
+	return sc, st.Flush()
+}
+
+// registerFound puts the values that the user declared, and those that discover
+// found, into the store.
+func (cfg Config) registerFound(st *store.Store) error {
 	// Declared values are secrets in the sandbox's copies too, as the
 	// proxy registers them when it starts (app.ParseDeclared, checked).
 	var declared []string
 	if cfg.DeclaredFile != "" {
 		b, err := os.ReadFile(cfg.DeclaredFile)
 		if err != nil {
-			return sc, err
+			return err
 		}
-		values, _, err := app.ParseDeclared(b)
-		if err != nil {
-			return sc, fmt.Errorf("launch: the declared-secrets file: %w", err)
+		if declared, _, err = app.ParseDeclared(b); err != nil {
+			return fmt.Errorf("launch: the declared-secrets file: %w", err)
 		}
-		declared = values
-		for _, v := range values {
+		for _, v := range declared {
 			if _, err := st.Register(v, marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"}); err != nil {
-				return sc, err
+				return err
 			}
 		}
 	}
@@ -1158,20 +1180,22 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 			t = marker.Token
 		}
 		if _, err := st.Register(f.Value, t, store.Origin{Source: store.SourceFile, Ref: f.Source, Rule: "discover", Key: f.Key, Changed: cfg.changed(f.Source)}); err != nil {
-			return sc, err
+			return err
 		}
 	}
-	eng := detect.New(st, detect.Config{DeclaredDomains: SplitList(cfg.DeclaredDomains), ProjectNames: cfg.names, Paranoid: cfg.Paranoid, Also: cfg.also})
-	tellKeys(log, eng, st, cfg.discovered)
-	standins := &scrub.Standins{CA: authority, Store: st}
+	return nil
+}
+
+// scrubFiles writes the sandbox's copies of the credential files, says in sc
+// where they are and what the proxy has to know of them, and returns how many
+// there are.
+func (cfg Config) scrubFiles(sc *scrubbed, st *store.Store, eng *detect.Engine, authority *ca.CA, log io.Writer) (int, error) {
 	mounts := filepath.Join(cfg.StateDir, "mounts")
 	if err := os.RemoveAll(mounts); err != nil { // copies from an earlier launch
-		return sc, err
+		return 0, err
 	}
+	standins := &scrub.Standins{CA: authority, Store: st}
 	targets := slices.Sorted(maps.Keys(cfg.Mounts))
-	copies := map[string][]byte{}
-	sc.files = map[string]string{}
-	standinKeys := map[string]string{} // stand-in key PEM → the mount it went to
 	// A certificate and its key in files of their own pair up too.
 	for _, target := range targets {
 		if b, err := os.ReadFile(cfg.Mounts[target]); err == nil {
@@ -1180,123 +1204,130 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 			}
 		}
 	}
+	copies := map[string][]byte{}
+	standinKeys := map[string]string{} // stand-in key PEM → the mount it went to
 	for i, target := range targets {
-		b, err := os.ReadFile(cfg.Mounts[target])
+		b, placed, err := cfg.scrubFile(target, sc, st, eng, standins, log)
 		if err != nil {
-			return sc, err
+			return 0, err
 		}
-		if slices.Contains(cfg.currentContext, target) {
-			var ok bool
-			if b, _, _, ok = kubeCurrentContext(b); !ok {
-				return sc, fmt.Errorf("launch: %s: the current context can't be told from the others", cfg.Mounts[target])
-			}
-		}
-		real := b
-		if b, err = scrub.File(target, b, eng); err != nil {
-			return sc, fmt.Errorf("launch: %s can't be searched for secrets, and the sandbox may not have it as it is: %w", cfg.Mounts[target], err)
-		}
-		text, placed, err := standins.Apply(string(b))
-		if err != nil {
-			return sc, err
-		}
-		b = []byte(text)
 		for _, p := range placed {
 			standinKeys[strings.TrimSuffix(p.KeyPEM, "\n")] = target
-		}
-		// A credential that names its destination is bound to it (§6).
-		fsproj.BindCredentials(st, eng, target, string(real))
-		// A stand-in goes unasked only where this file binds the real key.
-		for _, sd := range placed {
-			sd.Hosts = nil
-			for _, bd := range st.Bindings(sd.Key) {
-				if bd.Ref == target && bd.Position == "auth" && !slices.Contains(sd.Hosts, bd.Host) {
-					sd.Hosts = append(sd.Hosts, bd.Host)
-				}
-			}
-			st.AddStandin(sd)
-		}
-		// A key that signs assertions (a service account's, a GitHub App's)
-		// goes as a stand-in the sandbox signs with; the proxy signs again
-		// with the real key. A file that names its host (a service
-		// account's) binds its values to it: there the key signs unasked,
-		// and the file's other values go back in what it signs. Any other
-		// key signs by the user's approval.
-		if hosts, ok := egress.SigningKey(real); ok && len(placed) == 0 {
-			for _, m := range standin.FindAll(st, string(b)) {
-				for _, h := range hosts {
-					st.Bind(m.ID, store.Binding{Host: h, Position: egress.PosSign.String(), Ref: target})
-				}
-			}
-			if text, err = standins.Data(string(b)); err != nil {
-				return sc, err
-			}
-			b = []byte(text)
-		}
-		if isKubeconfig(real) {
-			var cas []string
-			var dropped int
-			b, cas, dropped = kubeSandboxCopy(b, real, placed)
-			sc.upstreamCAs = append(sc.upstreamCAs, cas...)
-			for _, h := range fsproj.KubeServers(string(real)) {
-				if !slices.Contains(sc.kubeHosts, h) {
-					sc.kubeHosts = append(sc.kubeHosts, h)
-				}
-			}
-			fmt.Fprintf(log, "%s: the sandbox's copy goes without %d CA and client-certificate fields (stand-ins stay); the proxy checks the clusters' CAs\n", target, dropped)
 		}
 		name := strconv.Itoa(i) + "-" + path.Base(target)
 		copies[name], sc.files[target] = b, filepath.Join(mounts, name)
 	}
 	if cfg.SSHKnownHosts != "" {
 		if _, ok := cfg.Mounts[knownHostsFile]; ok {
-			return sc, fmt.Errorf("launch: -mount on %s and -ssh-known-hosts", knownHostsFile)
+			return 0, fmt.Errorf("launch: -mount on %s and -ssh-known-hosts", knownHostsFile)
 		}
 		b, err := os.ReadFile(cfg.SSHKnownHosts)
 		if err != nil {
-			return sc, err
+			return 0, err
 		}
 		if b, err = knownHostsCopy(b, eng); err != nil {
-			return sc, err
+			return 0, err
 		}
 		copies["ssh_known_hosts"], sc.files[knownHostsFile] = b, filepath.Join(mounts, "ssh_known_hosts")
 	}
 	if err := scrub.WriteOverlay(mounts, copies); err != nil {
-		return sc, err
+		return 0, err
 	}
 	// A stand-in key is useless outside, but a key the sandbox holds: what
 	// the agent shows of it is redacted as any key. Registered once the
 	// copies are written, so they keep it.
 	for k, target := range standinKeys {
 		if _, err := st.Register(k, marker.PrivateKey, store.Origin{Source: store.SourceFile, Ref: target, Rule: "standin", InSandbox: true}); err != nil {
-			return sc, err
+			return 0, err
 		}
 	}
+	return len(copies), nil
+}
+
+// scrubFile is the sandbox's copy of the credential file mounted at target,
+// and the stand-in pairs that were placed in it.
+func (cfg Config) scrubFile(target string, sc *scrubbed, st *store.Store, eng *detect.Engine, standins *scrub.Standins, log io.Writer) ([]byte, []store.Standin, error) {
+	file := cfg.Mounts[target]
+	real, err := os.ReadFile(file)
+	if err != nil {
+		return nil, nil, err
+	}
+	if slices.Contains(cfg.currentContext, target) {
+		var ok bool
+		if real, _, _, ok = kubeCurrentContext(real); !ok {
+			return nil, nil, fmt.Errorf("launch: %s: the current context can't be told from the others", file)
+		}
+	}
+	b, err := scrub.File(target, real, eng)
+	if err != nil {
+		return nil, nil, fmt.Errorf("launch: %s can't be searched for secrets, and the sandbox may not have it as it is: %w", file, err)
+	}
+	text, placed, err := standins.Apply(string(b))
+	if err != nil {
+		return nil, nil, err
+	}
+	// A credential that names its destination is bound to it (§6).
+	fsproj.BindCredentials(st, eng, target, string(real))
+	// A stand-in goes unasked only where this file binds the real key.
+	for _, sd := range placed {
+		sd.Hosts = nil
+		for _, bd := range st.Bindings(sd.Key) {
+			if bd.Ref == target && bd.Position == "auth" && !slices.Contains(sd.Hosts, bd.Host) {
+				sd.Hosts = append(sd.Hosts, bd.Host)
+			}
+		}
+		st.AddStandin(sd)
+	}
+	// A key that signs assertions (a service account's, a GitHub App's)
+	// goes as a stand-in the sandbox signs with; the proxy signs again
+	// with the real key. A file that names its host (a service
+	// account's) binds its values to it: there the key signs unasked,
+	// and the file's other values go back in what it signs. Any other
+	// key signs by the user's approval.
+	if hosts, ok := egress.SigningKey(real); ok && len(placed) == 0 {
+		for _, m := range standin.FindAll(st, text) {
+			for _, h := range hosts {
+				st.Bind(m.ID, store.Binding{Host: h, Position: egress.PosSign.String(), Ref: target})
+			}
+		}
+		if text, err = standins.Data(text); err != nil {
+			return nil, nil, err
+		}
+	}
+	if !isKubeconfig(real) {
+		return []byte(text), placed, nil
+	}
+	b, cas, dropped := kubeSandboxCopy([]byte(text), real, placed)
+	sc.upstreamCAs = append(sc.upstreamCAs, cas...)
+	for _, h := range fsproj.KubeServers(string(real)) {
+		sc.kubeHosts = addHost(sc.kubeHosts, h)
+	}
+	fmt.Fprintf(log, "%s: the sandbox's copy goes without %d CA and client-certificate fields (stand-ins stay); the proxy checks the clusters' CAs\n", target, dropped)
+	return b, placed, nil
+}
+
+// environment is what the user gives the sandbox of variables, unscrubbed: the
+// lines of -env-file, and the launcher's own that -env names.
+func (cfg Config) environment(getenv func(string) string, log io.Writer) (env []string, err error) {
 	if cfg.EnvFile != "" {
 		b, err := os.ReadFile(cfg.EnvFile)
 		if err != nil {
-			return sc, err
+			return nil, err
 		}
 		for _, line := range strings.Split(string(b), "\n") {
 			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
-				sc.env = append(sc.env, line)
+				env = append(env, line)
 			}
 		}
 	}
-	// The launcher's own variables the user named.
 	for _, name := range cfg.Env {
 		if v := getenv(name); v != "" {
-			sc.env = append(sc.env, name+"="+v)
+			env = append(env, name+"="+v)
 		} else {
 			fmt.Fprintf(log, "warning: -env %s: not set in the launcher's environment\n", name)
 		}
 	}
-	if sc.env, err = scrub.Env(sc.env, eng); err != nil {
-		return sc, err
-	}
-	if len(copies) > 0 || len(sc.env) > 0 {
-		fmt.Fprintf(log, "The sandbox gets %s and %s, with stand-ins for their secrets.\n", count(len(copies), "credential file"), count(len(sc.env), "variable"))
-	}
-	return sc, st.Flush()
+	return env, nil
 }
 
 type docker struct {
