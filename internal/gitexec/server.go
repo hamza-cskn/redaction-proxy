@@ -172,7 +172,7 @@ func (s *Server) Run(ctx context.Context, c Call) (reply Reply) {
 		}
 		return refuse(errors.New(res.Text))
 	}
-	if s.cfg.Sync != nil && req.Args[0] != "version" {
+	if s.cfg.Sync != nil && sub != "version" {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if err := s.cfg.Sync(ctx); err != nil {
@@ -186,17 +186,15 @@ func (s *Server) Run(ctx context.Context, c Call) (reply Reply) {
 			}
 		}()
 	}
-	if s.cfg.Barred != nil {
-		if err := s.cfg.Barred(); err != nil {
-			return refuse(err)
-		}
+	if err := s.barred(); err != nil {
+		return refuse(err)
 	}
 	// After the sync: a directory the sandbox just made is there by now.
 	dir, err := s.dir(c.Dir, req.Dir)
 	if err != nil {
 		return refuse(err)
 	}
-	if sub == "clean" && (slices.Contains(req.Opts, "-x") || slices.Contains(req.Opts, "-X")) {
+	if sub == "clean" && req.has("-x", "-X") {
 		rest, own, more, err := s.cleanIgnored(ctx, c, req)
 		if err != nil {
 			return refuseNaming(err)
@@ -206,29 +204,15 @@ func (s *Server) Run(ctx context.Context, c Call) (reply Reply) {
 		req = rest
 		defer func() { reply.Stdout, reply.Stderr = own.Stdout+reply.Stdout, own.Stderr+reply.Stderr }()
 	}
-	var se *session
-	var held *pin // the repository's remotes
-	if sub != "version" {
-		repo := s.repoOf(dir)
-		why, remotes, err := s.agentConfig(ctx, repo)
-		if err != nil {
-			return failed("git not run", err)
-		} else if why != "" {
-			return refuse(fmt.Errorf("%s; git is not available in this sandbox for this repository", why))
-		}
-		// The remotes' URLs lead to this server for the one command. Not
-		// where git prints its settings: the agent reads the real ones.
-		if held = s.pinOf(repo, remotes); held != nil && !held.rewrites && remotes == held.pinned && sub != "config" && sub != "remote" {
-			targets := held.targets
-			if sub == "clone" {
-				targets = append(slices.Clone(targets), parseTarget("", req.Paths[0]))
-			}
-			if se, err = s.open(targets); err != nil {
-				return failed("git not run", err)
-			}
-			defer s.close(se)
-			ctx = context.WithValue(ctx, sessionKey{}, se)
-		}
+	se, held, why, err := s.session(ctx, dir, req)
+	if err != nil {
+		return failed("git not run", err)
+	} else if why != nil {
+		return refuse(why)
+	}
+	if se != nil {
+		defer s.close(se)
+		ctx = context.WithValue(ctx, sessionKey{}, se)
 	}
 	if far {
 		if err := s.remote(req, se, held); err != nil {
@@ -248,21 +232,21 @@ func (s *Server) Run(ctx context.Context, c Call) (reply Reply) {
 				"repository's own configuration; unstage it with: git reset -- %s", path, path))
 		}
 	}
-	req, why, err := s.byKnownNames(ctx, dir, req)
+	req, why, err = s.byKnownNames(ctx, dir, req)
 	if err != nil {
 		return failed("git not run", err)
 	} else if why != nil {
 		return refuseNaming(why)
 	}
 	req, asked := farPatterns(req)
-	if sub == "add" && (slices.Contains(req.Opts, "-f") || slices.Contains(req.Opts, "--force")) {
+	if sub == "add" && req.has("-f", "--force") {
 		if path, err := s.ignoredSecret(ctx, dir, req.Paths); err != nil {
 			return failed("git not run", err)
 		} else if path != "" {
 			return refuseNaming(fmt.Errorf("%s is a secret file the repository ignores; it is not added by force in this sandbox", path))
 		}
 	}
-	if sub == "push" && !slices.Contains(req.Opts, "--dry-run") && !slices.Contains(req.Opts, "-n") {
+	if sub == "push" && !req.has("--dry-run", "-n") {
 		if reply, err := s.pushCheck(ctx, dir, req, se); err != nil {
 			return refuseNaming(err)
 		} else if reply != nil {
@@ -280,10 +264,8 @@ func (s *Server) Run(ctx context.Context, c Call) (reply Reply) {
 		if err := s.cfg.Sync(ctx); err != nil {
 			return failed("git not run: the workspace was not synced", err)
 		}
-		if s.cfg.Barred != nil {
-			if err := s.cfg.Barred(); err != nil {
-				return refuse(err)
-			}
+		if err := s.barred(); err != nil {
+			return refuse(err)
 		}
 		// What is left is a command like the others.
 		var cancel context.CancelFunc
@@ -292,47 +274,14 @@ func (s *Server) Run(ctx context.Context, c Call) (reply Reply) {
 		defer cancel()
 	}
 	o := s.outputOf(ctx, dir, req)
-	cmd := s.command(ctx, dir, o.args)
-	// The proxy's git looks for hooks in a place where none are. A tool that asks
-	// for theirs gets the one that the sandbox has, not a folder of the user's that
-	// hooks run from; and the setting is told as the user has it.
-	at := slices.Index(cmd.Args, sub)
-	if slices.Contains(req.Opts, "--git-path") {
-		cmd.Args = slices.Insert(cmd.Args, at, "-c", "core.hooksPath="+filepath.Join(s.repoOf(dir), ".git", "hooks"))
-	} else if sub == "config" && len(req.Paths) == 1 && strings.EqualFold(req.Paths[0], "core.hooksPath") {
-		cmd.Args = slices.Insert(cmd.Args, at+1, "--local")
-	}
-	if sub == "clone" {
-		cmd = s.gitCmd(ctx, dir, false, slices.Concat([]string{"clone", "--template=", "--no-recurse-submodules"}, req.Args[1:]))
-	}
 	var stdout, stderr capped
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	run := cmd.Run
-	switch {
-	case sub == "clone":
-		run = func() error { return s.guardJars(ctx, s.cfg.WorkTree, true, cmd.Run, &stderr) }
-	case !slices.Contains(withoutFiles, sub):
-		onFiles, done, why, err := s.onFiles(ctx, dir, req, cmd, &stderr)
-		if err != nil {
-			return failed("git not run", err)
-		} else if why != nil {
-			return refuseNaming(why)
-		}
-		defer done()
-		run = onFiles
+	run, end, why, err := s.prepare(ctx, dir, req, o.args, &stdout, &stderr)
+	if err != nil {
+		return failed("git not run", err)
+	} else if why != nil {
+		return refuseNaming(why)
 	}
-	if sub == "fetch" || sub == "pull" {
-		alone := run
-		run = func() error {
-			err := alone()
-			s.ownAddresses(ctx, s.repoOf(dir))
-			return err
-		}
-	}
-	if s.cfg.WhileGit != nil && slices.Contains(writing, sub) {
-		inside := run
-		run = func() error { return s.whileGit(ctx, dir, req, inside) }
-	}
+	defer end()
 	code := 0
 	if err := run(); err != nil {
 		var exit *exec.ExitError
@@ -357,6 +306,77 @@ func (s *Server) Run(ctx context.Context, c Call) (reply Reply) {
 	}
 	o.numbers = s.numbersIn(ctx, dir, out, stderr.Bytes())
 	return onlyRefs(s.reply(req, o, se, out, []byte(fetched+newLines(stderr.String(), fetched)+said), code), req, asked)
+}
+
+// session returns the pinned remotes of the repository that dir is in (held), and opens
+// a session to them if they are still the ones that it has. why is set if git may not
+// run in that repository.
+func (s *Server) session(ctx context.Context, dir string, req Request) (se *session, held *pin, why, err error) {
+	sub := req.Args[0]
+	if sub == "version" {
+		return nil, nil, nil, nil
+	}
+	repo := s.repoOf(dir)
+	reason, remotes, err := s.agentConfig(ctx, repo)
+	if err != nil {
+		return nil, nil, nil, err
+	} else if reason != "" {
+		return nil, nil, fmt.Errorf("%s; git is not available in this sandbox for this repository", reason), nil
+	}
+	// The remotes' URLs lead to this server for the one command. Not
+	// where git prints its settings: the agent reads the real ones.
+	held = s.pinOf(repo, remotes)
+	if held == nil || held.rewrites || remotes != held.pinned || sub == "config" || sub == "remote" {
+		return nil, held, nil, nil
+	}
+	targets := held.targets
+	if sub == "clone" {
+		targets = append(slices.Clone(targets), parseTarget("", req.Paths[0]))
+	}
+	se, err = s.open(targets)
+	return se, held, nil, err
+}
+
+// prepare returns how to run git with args, which are req's, in dir, with all that a
+// command of its kind needs around it. done comes after it. why is set if the command
+// can't run here.
+func (s *Server) prepare(ctx context.Context, dir string, req Request, args []string, stdout, stderr *capped) (run func() error, done func(), why, err error) {
+	sub := req.Args[0]
+	cmd := s.command(ctx, dir, args)
+	// The proxy's git looks for hooks in a place where none are. A tool that asks
+	// for theirs gets the one that the sandbox has, not a folder of the user's that
+	// hooks run from; and the setting is told as the user has it.
+	at := slices.Index(cmd.Args, sub)
+	if req.has("--git-path") {
+		cmd.Args = slices.Insert(cmd.Args, at, "-c", "core.hooksPath="+filepath.Join(s.repoOf(dir), ".git", "hooks"))
+	} else if sub == "config" && len(req.Paths) == 1 && strings.EqualFold(req.Paths[0], "core.hooksPath") {
+		cmd.Args = slices.Insert(cmd.Args, at+1, "--local")
+	}
+	if sub == "clone" {
+		cmd = s.gitCmd(ctx, dir, false, slices.Concat([]string{"clone", "--template=", "--no-recurse-submodules"}, req.Args[1:]))
+	}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	run, done = cmd.Run, func() {}
+	if sub == "clone" {
+		run = func() error { return s.guardJars(ctx, s.cfg.WorkTree, true, cmd.Run, stderr) }
+	} else if !slices.Contains(withoutFiles, sub) {
+		if run, done, why, err = s.onFiles(ctx, dir, req, cmd, stderr); why != nil || err != nil {
+			return nil, nil, why, err
+		}
+	}
+	if sub == "fetch" || sub == "pull" {
+		alone := run
+		run = func() error {
+			err := alone()
+			s.ownAddresses(ctx, s.repoOf(dir))
+			return err
+		}
+	}
+	if s.cfg.WhileGit != nil && slices.Contains(writing, sub) {
+		inside := run
+		run = func() error { return s.whileGit(ctx, dir, req, inside) }
+	}
+	return run, done, nil, nil
 }
 
 // reply is git's output for the sandbox: redacted, and with the remotes'
@@ -402,11 +422,19 @@ func (s *Server) reply(req Request, o output, se *session, stdout, stderr []byte
 	return reply
 }
 
+// barred says why no git may run now.
+func (s *Server) barred() error {
+	if s.cfg.Barred == nil {
+		return nil
+	}
+	return s.cfg.Barred()
+}
+
 // Answers reports whether git answers for the workspace's repository, or refuses
 // what looks at its files for what the repository holds.
 func (s *Server) Answers(ctx context.Context) bool {
 	dir, err := s.dir(s.cfg.Sandbox, "")
-	if err != nil || s.cfg.Barred != nil && s.cfg.Barred() != nil {
+	if err != nil || s.barred() != nil {
 		return false
 	}
 	if why, _, err := s.agentConfig(ctx, dir); err != nil || why != "" {
