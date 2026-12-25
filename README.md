@@ -98,6 +98,14 @@ A database on another server opens the same way, with `allow db.dev.example.com:
   reach your real files. Deleted ones are kept in a trash folder, but keep your
   project in git anyway.
 
+## Without a sandbox
+
+`redactproxy -proxied` needs no Docker: your own agent, such as Claude Code, runs on
+your computer as always, and only what it sends to its model goes through the proxy. The
+model sees stand-ins, and the agent gets the real values back. It protects less: the
+commands that the agent runs have your real secrets and the whole network.
+[More](docs/opencode.md#proxied-mode).
+
 ## Good to know
 
 - **To stop it,** press Ctrl-C in the first window or close it. If that window

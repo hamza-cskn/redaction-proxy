@@ -652,7 +652,8 @@ the rest of the policy as it is, the default one or yours. It isn't
 remembered: the next launch without it has the policy's own mode. The console
 says at the start that the mode is on. A sandbox that runs already keeps its
 mode: a second launch is refused, with this flag as with another policy file.
-Stop it first (Ctrl-C, or `redactproxy stop`).
+Stop it first (Ctrl-C, or `redactproxy stop`). There is no `mode` for a start without
+a sandbox: only the command line can ask for that (see "Proxied mode").
 
 A host that is missing shows on the console when the
 sandbox dials it, and `allow HOST` there opens it without a restart
@@ -969,6 +970,84 @@ another server").
   pools use to reset a connection) sends the marker's scramble to the
   server, which refuses it.
 
+### Proxied mode
+
+`redactproxy -proxied` starts no sandbox and needs no Docker. Your own agent (Claude
+Code, OpenCode, ...) runs on your computer, on your real files, and only its traffic
+to the model goes through the proxy.
+
+```
+cd my-project
+redactproxy -proxied
+```
+
+It prints the address, and for Claude Code the line to type in another window:
+`ANTHROPIC_BASE_URL=http://127.0.0.1:7100/<token>/v/anthropic claude`. Any other agent
+gets the address of its model's maker as its base URL; OpenCode has it as
+`provider.<id>.options.baseURL` in its settings. The agent keeps its own key or login.
+
+**It protects less than the sandbox,** and says so at each start: what the agent runs
+has your real secrets and the whole network. Only the model doesn't see them.
+
+|  | `default`, `paranoid` | `proxied` |
+|---|---|---|
+| The model sees | stand-ins | stand-ins |
+| The agent's commands see | stand-ins | your real secrets |
+| The network of these commands | the policy's hosts | all of it |
+| A file the agent changes | goes through the proxy | is changed at once |
+
+- **To the model** goes what the agent sends, after the rules of `default` have
+  searched it: prompts, files it read, output of commands, inputs of its tools. The
+  start learns the values of the project's files first, as a sandbox's does, so a
+  password from `.env` is hidden in a log too. A file's name counts, where the agent's
+  tool says it.
+- **To the agent** go the real values in the place of each marker and stand-in, in
+  texts and above all in the inputs of its tools, so that no marker is written into a
+  file of yours. In a JSON file, or one line of it, a value has the escapes that it
+  needs. The input of a tool arrives whole and not in pieces.
+- **The next request** has the same markers for the same values, so the vendor's
+  prompt cache holds. It breaks once when a value becomes known in the middle of a
+  session.
+- **What the vendor signed** (Anthropic's thinking) stays as it is, both ways. Where
+  the agent shows it to you, you see markers in it.
+- **Your key** goes as the agent sends it, in its header, to the vendor in the
+  address and to no other. Anywhere else it is hidden. Cookies aren't passed on.
+- **The address is a secret.** Who has it can send a marker and have the model repeat
+  it, which gives the value. So it has a random token, listens on this computer's
+  loopback alone, and other users and web pages don't know it. It is kept in the
+  project's state directory (`proxied/token`) and stays the same, so it can stand in
+  an agent's settings.
+- **Which mode it is, is asked for at each start.** It isn't remembered, and no file can
+  turn it on: a policy with `"mode": "proxied"` is an error. So is `-paranoid` beside it, and a
+  flag that is for the sandbox. `-workspace`, `-state-dir`, `-port`, `-declared-file`
+  and `-declared-domains` work; the last two are taken from the sandbox's launches of
+  this project if you leave them out.
+- **On the console** you can type `list`, `show N`, `fp N`, `resume` and `stop`. Once it
+  is stopped the agent reaches no model: it doesn't go around the proxy by itself.
+
+It covers Anthropic's messages, OpenAI's chat completions (and what DeepSeek, xAI and
+OpenRouter have like them), OpenAI's responses and Google's `generateContent`, as whole
+answers and as streams. JSON of another shape is searched and resolved too, string by
+string, but a marker that a stream cuts in two stays a marker there. What can't be
+searched isn't sent, and the agent and the console are told: a form with a file, a
+compressed body other than gzip, a WebSocket.
+
+What it doesn't cover:
+
+- **Pictures and PDFs** go to the model as they are. The console says so for each.
+- **What the agent sends elsewhere** isn't seen here: its telemetry, web searches, MCP
+  servers.
+- **Bedrock, Vertex, Azure and Codex with a ChatGPT login** have no address here.
+- **A weak value is hidden where a rule finds it** and not wherever it is quoted, as in
+  `default` ("A known value in clear"). A value that you add to a file while it runs is
+  known once it passes in a request.
+- **The model can use a value without seeing it**: a marker that it writes into a
+  command or a URL is the real value when the agent runs it. What a page or a file
+  tells the model to do can so send a secret away. The sandbox is what prevents that.
+- **In a shell command** the value stands as it is. If it has a quote in it, the command
+  may break.
+- **The model's maker sees** your user name and folders in paths.
+
 ### Finding secrets beforehand
 
 ```
@@ -1011,6 +1090,9 @@ eval "$(redactproxy completion bash)"    # or: completion zsh, after compinit
 completes the subcommands, their flags and the proxy's own flags.
 
 ## The faces
+
+In proxied mode there is no sandbox, and only the LLM vendor's face and the console
+are there (`internal/vendor/proxied.go`; "Proxied mode").
 
 - **Filesystem** (`internal/fsproj`). The sandbox sees a projection of the
   workspace, never a bind mount.
