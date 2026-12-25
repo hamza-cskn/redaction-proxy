@@ -96,6 +96,7 @@ const (
 	resolvFile   = "resolv.conf"  // in the state directory
 	composeFile  = "compose.json" // there too
 	caStore      = "ca.bin"       // the proxy's CA, with its key
+	storeFile    = "store.bin"    // the store
 	llmPort      = 8080
 	gitPort      = 8081
 	hostPort     = 7100 // inside the proxy container
@@ -255,7 +256,7 @@ func (p Project) Compose() ([]byte, error) {
 		Command: []string{
 			fmt.Sprintf("-listen=:%d", llmPort), fmt.Sprintf("-dns-listen=:%d", dnsPort), fmt.Sprintf("-gateway-listen=:%d", gatewayPort),
 			fmt.Sprintf("-host-listen=:%d", hostPort), "-ready-file=" + readyFile,
-			"-policy-file=" + policyMount, "-store=" + stateMount + "/store.bin", "-ca-file=" + stateMount + "/ca.bin",
+			"-policy-file=" + policyMount, "-store=" + stateMount + "/" + storeFile, "-ca-file=" + stateMount + "/" + caStore,
 			"-store-key-file=/run/secrets/store_key", "-console-token-file=/run/secrets/console_token",
 			"-databases-socket=" + stateMount + "/" + database.Socket, fmt.Sprintf("-published-port=%d", p.HostPort),
 			"-container-id=" + p.ContainerID, "-vendor-keys-file=/run/secrets/vendor_keys",
@@ -285,8 +286,7 @@ func (p Project) Compose() ([]byte, error) {
 			{Type: "volume", Source: "projection", Target: projMount},
 		},
 		// Readable by all: the health check runs as root without DAC_OVERRIDE.
-		Tmpfs:   []string{fmt.Sprintf("%s:uid=%d,gid=%d,mode=0755", path.Dir(readyFile), p.UID, p.GID)},
-		Secrets: []secretRef{{"store_key", "store_key"}, {"console_token", "console_token"}, {"vendor_keys", "vendor_keys"}, {face, face}, {"sandbox_password", "sandbox_password"}},
+		Tmpfs: []string{fmt.Sprintf("%s:uid=%d,gid=%d,mode=0755", path.Dir(readyFile), p.UID, p.GID)},
 		Healthcheck: &healthcheck{
 			Test:     []string{"CMD", "/usr/local/bin/redactproxy", "health", readyFile},
 			Interval: "1s", Timeout: "5s", Retries: 86400, // a day: the launcher sees whether it gets on, and gives up before (up)
@@ -297,9 +297,17 @@ func (p Project) Compose() ([]byte, error) {
 		// root. The proxy runs as the launcher's user, who can't write the
 		// image's files anyway.
 	}
-	secrets := map[string]secret{"store_key": {Environment: StoreKeyEnv}, "console_token": {Environment: ConsoleTokenEnv},
-		"vendor_keys": {Environment: VendorKeysEnv}, face: {Environment: faceEnv}, "sandbox_password": {Environment: SandboxPassEnv}}
-	for _, id := range sortedIDs(p.VendorUpstreams) {
+	secrets := map[string]secret{}
+	give := func(name string, s secret) { // the proxy has it as /run/secrets/name
+		secrets[name] = s
+		proxy.Secrets = append(proxy.Secrets, secretRef{name, name})
+	}
+	give("store_key", secret{Environment: StoreKeyEnv})
+	give("console_token", secret{Environment: ConsoleTokenEnv})
+	give("vendor_keys", secret{Environment: VendorKeysEnv})
+	give(face, secret{Environment: faceEnv})
+	give("sandbox_password", secret{Environment: SandboxPassEnv})
+	for _, id := range slices.Sorted(maps.Keys(p.VendorUpstreams)) {
 		proxy.Command = append(proxy.Command, "-vendor-upstream="+id+"="+p.VendorUpstreams[id])
 	}
 	if p.UpstreamCA != "" {
@@ -307,8 +315,7 @@ func (p Project) Compose() ([]byte, error) {
 		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.UpstreamCA, Target: upCAMount, ReadOnly: true})
 	}
 	if p.Network.Proxy != "" {
-		secrets["network_proxy"] = secret{Environment: NetworkProxyEnv}
-		proxy.Secrets = append(proxy.Secrets, secretRef{"network_proxy", "network_proxy"})
+		give("network_proxy", secret{Environment: NetworkProxyEnv})
 	}
 	if p.Virtual {
 		proxy.Command = append(proxy.Command, "-databases-host="+database.DockersName)
@@ -318,8 +325,7 @@ func (p Project) Compose() ([]byte, error) {
 		proxy.Command = append(proxy.Command, "-kube-api-host="+h)
 	}
 	if p.DeclaredFile != "" {
-		secrets["declared_secrets"] = secret{File: p.DeclaredFile}
-		proxy.Secrets = append(proxy.Secrets, secretRef{"declared_secrets", "declared_secrets"})
+		give("declared_secrets", secret{File: p.DeclaredFile})
 		proxy.Command = append(proxy.Command, "-declared-file=/run/secrets/declared_secrets")
 	}
 	if p.DeclaredDomains != "" {
@@ -357,8 +363,7 @@ func (p Project) Compose() ([]byte, error) {
 			"-git-user-name="+p.GitUserName, "-git-user-email="+p.GitUserEmail)
 		env[gitexec.URLEnv], env[gitexec.WorkTreeEnv] = fmt.Sprintf("http://%s:%d", ServiceAddr, gitPort), workspaceDir
 		if p.GitKnownHosts != "" {
-			secrets["git_known_hosts"] = secret{File: p.GitKnownHosts}
-			proxy.Secrets = append(proxy.Secrets, secretRef{"git_known_hosts", "git_known_hosts"})
+			give("git_known_hosts", secret{File: p.GitKnownHosts})
 			proxy.Command = append(proxy.Command, "-git-known-hosts=/run/secrets/git_known_hosts")
 		}
 	}
@@ -375,8 +380,7 @@ func (p Project) Compose() ([]byte, error) {
 		// take the store key's place.
 		for i, k := range p.SSHKeys {
 			name := fmt.Sprintf("ssh_key_%d", i+1)
-			secrets[name] = secret{File: k}
-			proxy.Secrets = append(proxy.Secrets, secretRef{name, name})
+			give(name, secret{File: k})
 			proxy.Command = append(proxy.Command, "-ssh-key-file=/run/secrets/"+name)
 		}
 	}
@@ -407,12 +411,7 @@ func (p Project) Compose() ([]byte, error) {
 		CPUPeriod:    cpuPeriod,
 		CPUQuota:     max(runtime.NumCPU()-1, 1) * cpuPeriod,
 	}
-	targets := make([]string, 0, len(p.Files))
-	for t := range p.Files {
-		targets = append(targets, t)
-	}
-	slices.Sort(targets)
-	for _, t := range targets {
+	for _, t := range slices.Sorted(maps.Keys(p.Files)) {
 		// A file of the home directory goes beside it: the entrypoint
 		// copies it in (homeFiles). Mounted in place, its directory would
 		// be root's, and the file read-only.
@@ -427,7 +426,7 @@ func (p Project) Compose() ([]byte, error) {
 	// proxy has the real one and fills a volume, the sandbox mounts the
 	// volume. Nothing the image has at that path is copied into it: the
 	// proxy would take it for the sandbox's files and write it back.
-	for i, t := range sortedIDs(p.Dirs) {
+	for i, t := range slices.Sorted(maps.Keys(p.Dirs)) {
 		n := strconv.Itoa(i + 1)
 		real, proj, vol := realMount+"-"+n, projMount+"-"+n, "projection-"+n
 		volumes[vol] = struct{}{}
@@ -505,8 +504,8 @@ func (p Project) check() error {
 		return errors.New("launch: the declared-secrets file must be an absolute path")
 	}
 	for target, src := range p.Files {
-		inside := func(dir string) bool { return target == dir || strings.HasPrefix(target, dir+"/") }
-		if !path.IsAbs(target) || path.Clean(target) != target || !filepath.IsAbs(src) || inside(workspaceDir) || inside(sshDir) || inside(homeFiles) || target == sandboxHome {
+		if !path.IsAbs(target) || path.Clean(target) != target || !filepath.IsAbs(src) || target == sandboxHome ||
+			under(target, workspaceDir) || under(target, sshDir) || under(target, homeFiles) {
 			return fmt.Errorf("launch: credential file %q", target)
 		}
 	}
@@ -554,15 +553,6 @@ func OpenCodeConfig(providers map[string]any) (string, error) {
 	}
 	b, err := json.Marshal(cfg)
 	return string(b), err
-}
-
-func sortedIDs(m map[string]string) []string {
-	ids := make([]string, 0, len(m))
-	for id := range m {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	return ids
 }
 
 // VendorBase is the base URL of a vendor's provider in the sandbox: the

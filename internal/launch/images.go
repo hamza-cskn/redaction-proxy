@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,9 +95,7 @@ func (d Deps) proxyImage(named string) (string, *madeImage, error) {
 func (m *madeImage) context() (map[string][]byte, string, error) {
 	files := map[string][]byte{}
 	with := map[string]string{m.file: m.file, networkCA: networkCA}
-	for to, from := range m.with {
-		with[to] = from
-	}
+	maps.Copy(with, m.with)
 	for to, from := range with {
 		b, err := deploy.Files.ReadFile(from)
 		if err != nil {
@@ -115,12 +114,7 @@ func (m *madeImage) context() (map[string][]byte, string, error) {
 		}
 		io.WriteString(h, sum)
 	}
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		sum := sha256.Sum256(files[name])
 		fmt.Fprintf(h, "%s %x\n", name, sum)
 	}

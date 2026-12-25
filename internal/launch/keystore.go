@@ -171,12 +171,18 @@ func storeKey(getenv func(string) string, keys Keystore) ([]byte, error) {
 	return hex.DecodeString(v)
 }
 
+// ParseStoreKey reads a store key: 64 hex characters.
+func ParseStoreKey(s string) ([]byte, bool) {
+	key, err := hex.DecodeString(s)
+	return key, err == nil && len(key) == 32
+}
+
 // keptKey is storeKey for one that must be there: ErrNotFound if there is none.
 func keptKey(getenv func(string) string, keys Keystore) ([]byte, error) {
 	v := strings.TrimSpace(getenv(StoreKeyEnv))
 	if v != "" {
-		key, err := hex.DecodeString(v)
-		if err != nil || len(key) != 32 {
+		key, ok := ParseStoreKey(v)
+		if !ok {
 			return nil, errors.New("launch: " + StoreKeyEnv + " must be 64 hex characters")
 		}
 		return key, nil
@@ -188,8 +194,8 @@ func keptKey(getenv func(string) string, keys Keystore) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	key, err := hex.DecodeString(v)
-	if err != nil || len(key) != 32 {
+	key, ok := ParseStoreKey(v)
+	if !ok {
 		return nil, errors.New("launch: the store key in the keystore is not 64 hex characters")
 	}
 	return key, nil

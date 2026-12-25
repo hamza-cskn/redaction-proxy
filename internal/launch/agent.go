@@ -133,11 +133,9 @@ const (
 // ReadLink returns the link to the sandbox of a workspace.
 func ReadLink(workspace, stateDir string) (Link, error) {
 	var l Link
-	if stateDir == "" {
-		var err error
-		if stateDir, err = StateDir(workspace); err != nil {
-			return l, err
-		}
+	stateDir, err := StateDirOr(stateDir, workspace)
+	if err != nil {
+		return l, err
 	}
 	b, err := os.ReadFile(filepath.Join(stateDir, linkFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -165,11 +163,9 @@ type UI struct {
 
 // ReadUI reads what the project's last launch kept for the TUI.
 func ReadUI(workspace, stateDir string) (UI, error) {
-	if stateDir == "" {
-		var err error
-		if stateDir, err = StateDir(workspace); err != nil {
-			return UI{}, err
-		}
+	stateDir, err := StateDirOr(stateDir, workspace)
+	if err != nil {
+		return UI{}, err
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, linkFile)); err == nil {
 		return UI{}, fmt.Errorf("the sandbox of %s runs Claude Code for an editor (docs/acp.md); the TUI is for OpenCode: redactproxy launch -agent opencode", workspace)

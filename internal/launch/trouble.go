@@ -115,6 +115,15 @@ func (d Deps) failed(stateDir, step string, err error, out, proxyLog string) err
 	return t
 }
 
+// dockerFailed is failed for err if that is a docker command's, else err.
+func (d Deps) dockerFailed(stateDir string, err error) error {
+	var c *commandError
+	if errors.As(err, &c) {
+		return d.failed(stateDir, c.step, c.err, c.out, "")
+	}
+	return err
+}
+
 // keep writes what Docker and the proxy said into the state directory, and
 // where that is into t.
 func (d Deps) keep(stateDir, step string, err error, out, proxyLog string, t *Trouble) {

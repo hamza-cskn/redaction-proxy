@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/detect"
@@ -50,7 +52,7 @@ func (cfg *Config) splitDirs(home string, log io.Writer) error {
 			return fmt.Errorf("launch: -%s %s: it lies in redactproxy's own directory; give a file of yours", flag, file)
 		}
 	}
-	for _, target := range sortedIDs(cfg.Mounts) {
+	for _, target := range slices.Sorted(maps.Keys(cfg.Mounts)) {
 		host := cfg.Mounts[target]
 		if fi, err := os.Stat(host); err != nil || !fi.IsDir() {
 			if ownPath(host) {
@@ -98,7 +100,7 @@ func (cfg *Config) splitDirs(home string, log io.Writer) error {
 			}
 		}
 	}
-	for _, t := range sortedIDs(dirs) {
+	for _, t := range slices.Sorted(maps.Keys(dirs)) {
 		fmt.Fprintf(log, "%s is the sandbox's %s: a projection, as the workspace is\n", dirs[t], t)
 	}
 	cfg.Mounts, cfg.dirs = files, dirs
@@ -148,7 +150,7 @@ func (d Deps) unread(target string, unread []discover.Unread) {
 func (cfg Config) discoverDirs(d Deps) ([]discover.Finding, []string, error) {
 	var found []discover.Finding
 	var names []string
-	for _, t := range sortedIDs(cfg.dirs) {
+	for _, t := range slices.Sorted(maps.Keys(cfg.dirs)) {
 		f, err := d.search(cfg.dirs[t], t, cfg.Paranoid)
 		if err != nil {
 			return nil, nil, err

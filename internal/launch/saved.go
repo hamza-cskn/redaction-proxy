@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -119,10 +120,7 @@ func remember(cfg *Config) (Saved, error) {
 	if cfg.Given["mount"] {
 		s.Mounts = cfg.Mounts
 	} else if len(s.Mounts) > 0 {
-		cfg.Mounts = map[string]string{}
-		for t, h := range s.Mounts {
-			cfg.Mounts[t] = h
-		}
+		cfg.Mounts = maps.Clone(s.Mounts)
 	}
 	if cfg.Given["any-folder"] {
 		s.AnyFolder = cfg.AnyFolder

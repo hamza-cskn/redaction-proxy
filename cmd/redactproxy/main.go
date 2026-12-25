@@ -355,7 +355,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	if err := parseFlags(fs, args); err != nil {
 		return app.Config{}, addrs{}, err
 	}
-	cfg := app.Config{KubeAPIHosts: kubeHosts, StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: splitList(*domains), ProjectNames: splitList(*names), Log: log,
+	cfg := app.Config{KubeAPIHosts: kubeHosts, StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: launch.SplitList(*domains), ProjectNames: launch.SplitList(*names), Log: log,
 		AuditPath: filepath.Join(filepath.Dir(*storePath), "audit.ndjson"), DatabasesSocket: *databases, DatabasesHost: *databasesHost, HostPort: uint16(*published),
 		VendorKeys: map[string]string{}, VendorUpstreams: map[string]string{}, DebugVendor: *debugVendor}
 	if *vendorFile != "" {
@@ -374,12 +374,9 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		}
 		cfg.VendorUpstreams[id] = u
 	}
-	keyHex, err := readSecret(*storeKeyFile, "store-key-file")
-	if err != nil {
+	var err error
+	if cfg.StoreKey, err = readStoreKey(*storeKeyFile); err != nil {
 		return app.Config{}, addrs{}, err
-	}
-	if cfg.StoreKey, err = hex.DecodeString(keyHex); err != nil || len(cfg.StoreKey) != 32 {
-		return app.Config{}, addrs{}, errors.New("-store-key-file must hold 64 hex characters")
 	}
 	if *declaredFile != "" {
 		b, err := os.ReadFile(*declaredFile)
@@ -805,13 +802,9 @@ func approvalsCmd(args []string, out io.Writer) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	keyHex, err := readSecret(*storeKeyFile, "store-key-file")
+	key, err := readStoreKey(*storeKeyFile)
 	if err != nil {
 		return err
-	}
-	key, err := hex.DecodeString(keyHex)
-	if err != nil || len(key) != 32 {
-		return errors.New("-store-key-file must hold 64 hex characters")
 	}
 	st, err := store.Open(*storePath, key, *containerID)
 	if err != nil {
@@ -874,12 +867,15 @@ func readSecret(path, flagName string) (string, error) {
 	return s, nil
 }
 
-func splitList(s string) []string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
+// readStoreKey reads the file of -store-key-file.
+func readStoreKey(path string) ([]byte, error) {
+	s, err := readSecret(path, "store-key-file")
+	if err != nil {
+		return nil, err
 	}
-	return out
+	key, ok := launch.ParseStoreKey(s)
+	if !ok {
+		return nil, errors.New("-store-key-file must hold 64 hex characters")
+	}
+	return key, nil
 }

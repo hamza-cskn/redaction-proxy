@@ -50,13 +50,11 @@ type Kept struct {
 // WhatIsKept looks at what Reset would remove. A directory that is none of
 // the launcher's is an error: -state-dir was mistyped.
 func WhatIsKept(workspace, stateDir string, d Deps) (Kept, error) {
-	k := Kept{StateDir: stateDir}
-	if stateDir == "" {
-		var err error
-		if k.StateDir, err = StateDir(workspace); err != nil {
-			return k, err
-		}
+	state, err := StateDirOr(stateDir, workspace)
+	if err != nil {
+		return Kept{}, err
 	}
+	k := Kept{StateDir: state}
 	entries, err := os.ReadDir(k.StateDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return k, nil
@@ -80,10 +78,7 @@ func WhatIsKept(workspace, stateDir string, d Deps) (Kept, error) {
 	return k, nil
 }
 
-// storeFile is the store in a state directory.
-const storeFile = "store.bin"
-
-// openKept opens it, and returns its key; nil if there is none.
+// openKept opens the store in a state directory, and returns its key; nil if there is none.
 func openKept(dir string, d Deps) (*store.Store, []byte, error) {
 	file := filepath.Join(dir, storeFile)
 	if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {

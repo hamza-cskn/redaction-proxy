@@ -181,7 +181,6 @@ type Running struct {
 	// Back are the keys that lead from OpenCode to the console where both
 	// share a window; "": they don't.
 	Back     string
-	Results  []selftest.Result
 	dc       docker
 	stateDir string    // where "allow" is remembered (Saved)
 	local    io.Closer // leads to the databases on this computer (database.Relay)
@@ -206,6 +205,14 @@ func StateDir(workspace string) (string, error) {
 	return filepath.Join(home, statedir.Home, projectOf(workspace)), nil
 }
 
+// StateDirOr is the state directory the user named, or else the default one.
+func StateDirOr(named, workspace string) (string, error) {
+	if named != "" {
+		return named, nil
+	}
+	return StateDir(workspace)
+}
+
 // Launch starts the sandbox (§3): the settings of the project's earlier
 // launches (Saved), the credential files the user lets it have
 // (credentialFiles), the store key from the environment or the keystore, the
@@ -225,11 +232,8 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	}()
 	cfg.Workspace = OnDisk(cfg.Workspace)
 	project := projectOf(cfg.Workspace)
-	if cfg.StateDir == "" {
-		var err error
-		if cfg.StateDir, err = StateDir(cfg.Workspace); err != nil {
-			return nil, err
-		}
+	if cfg.StateDir, err = StateDirOr(cfg.StateDir, cfg.Workspace); err != nil {
+		return nil, err
 	}
 	// Before anything is made: a state directory in the workspace would be
 	// the sandbox's.
@@ -378,12 +382,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	fmt.Fprintln(d.Log, "Preparing the sandbox ...")
 	uid, gid := os.Getuid(), os.Getgid()
 	build := func(base string) error {
-		err := BuildSandbox(ctx, d.Run, sandboxImage, base, cfg.ProxyImage, a.start, authority.CertPEM(), uid, gid, gitHosts(policy.Allow), extra)
-		var c *commandError
-		if errors.As(err, &c) {
-			err = d.failed(cfg.StateDir, c.step, c.err, c.out, "")
-		}
-		return err
+		return d.dockerFailed(cfg.StateDir, BuildSandbox(ctx, d.Run, sandboxImage, base, cfg.ProxyImage, a.start, authority.CertPEM(), uid, gid, gitHosts(policy.Allow), extra))
 	}
 	if err := build(base); err != nil {
 		// The user's own lines may have been written for the base alone.
@@ -541,11 +540,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if !a.acp {
 		if err := dc.openForTUI(ctx); err != nil {
 			undo()
-			var c *commandError
-			if errors.As(err, &c) {
-				err = d.failed(cfg.StateDir, c.step, c.err, c.out, "")
-			}
-			return nil, err
+			return nil, d.dockerFailed(cfg.StateDir, err)
 		}
 	}
 	bridge := ""
@@ -586,7 +581,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	} else {
 		tui = append([]string{"tui"}, Target(cfg.Workspace, cfg.StateDir)...)
 	}
-	r := &Running{local: local, ports: ports, Project: project, TUI: tui, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, Results: results, dc: dc,
+	r := &Running{local: local, ports: ports, Project: project, TUI: tui, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, dc: dc,
 		stateDir: cfg.StateDir, network: nw}
 	if err := cmp.Or(noRelay, dc.listenInside(ctx)); err != nil {
 		fmt.Fprintf(d.Log, "warning: the sandbox can't use the databases on this computer: %s\n", clean(err.Error()))
@@ -937,16 +932,9 @@ func (c Config) check() (gateway.PolicyConfig, error) {
 		return gateway.PolicyConfig{}, errors.New("launch: the proxy image and the sandbox's base image are required")
 	}
 	for _, k := range c.SSHKeys {
-		if !filepath.IsAbs(k) {
-			return gateway.PolicyConfig{}, fmt.Errorf("launch: SSH key %s must be an absolute path", k)
-		}
-		// Stat first: opening a FIFO would block.
-		if fi, err := os.Stat(k); err != nil || !fi.Mode().IsRegular() {
-			return gateway.PolicyConfig{}, fmt.Errorf("launch: SSH key %s is not a regular file", k)
-		}
-		b, err := os.ReadFile(k)
+		b, err := readNamed("SSH key", k)
 		if err != nil {
-			return gateway.PolicyConfig{}, fmt.Errorf("launch: SSH key: %w", err)
+			return gateway.PolicyConfig{}, err
 		}
 		// Parsed here as the proxy will: an encrypted or invalid key fails
 		// before any container starts.
@@ -1048,7 +1036,7 @@ type scrubbed struct {
 // workspace itself is the proxy's to project.
 func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(string) string, log io.Writer) (scrubbed, error) {
 	sc := scrubbed{vendorKeys: map[string]string{}, vendorMarkers: map[string]string{}}
-	st, err := store.Open(filepath.Join(cfg.StateDir, "store.bin"), key, id)
+	st, err := store.Open(filepath.Join(cfg.StateDir, storeFile), key, id)
 	if err != nil {
 		return sc, err
 	}
@@ -1117,18 +1105,14 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 			return sc, err
 		}
 	}
-	eng := detect.New(st, detect.Config{DeclaredDomains: splitDomains(cfg.DeclaredDomains), ProjectNames: cfg.names, Paranoid: cfg.Paranoid, Also: cfg.also})
+	eng := detect.New(st, detect.Config{DeclaredDomains: SplitList(cfg.DeclaredDomains), ProjectNames: cfg.names, Paranoid: cfg.Paranoid, Also: cfg.also})
 	tellKeys(log, eng, st, cfg.discovered)
 	standins := &scrub.Standins{CA: authority, Store: st}
 	mounts := filepath.Join(cfg.StateDir, "mounts")
 	if err := os.RemoveAll(mounts); err != nil { // copies from an earlier launch
 		return sc, err
 	}
-	targets := make([]string, 0, len(cfg.Mounts))
-	for t := range cfg.Mounts {
-		targets = append(targets, t)
-	}
-	slices.Sort(targets)
+	targets := slices.Sorted(maps.Keys(cfg.Mounts))
 	copies := map[string][]byte{}
 	sc.files = map[string]string{}
 	standinKeys := map[string]string{} // stand-in key PEM → the mount it went to
@@ -1327,21 +1311,30 @@ func (d docker) selftest(ctx context.Context, allowedURL, bridge string) ([]self
 // (app.ParseDeclared), so a bad one fails before any container starts.
 // An error never quotes the file's content.
 func checkDeclared(f string) error {
-	if !filepath.IsAbs(f) {
-		return fmt.Errorf("launch: the declared-secrets file %s must be an absolute path", f)
-	}
-	// Stat first: opening a FIFO would block.
-	if fi, err := os.Stat(f); err != nil || !fi.Mode().IsRegular() {
-		return fmt.Errorf("launch: the declared-secrets file %s is not a regular file", f)
-	}
-	b, err := os.ReadFile(f)
+	b, err := readNamed("the declared-secrets file", f)
 	if err != nil {
-		return fmt.Errorf("launch: the declared-secrets file: %w", err)
+		return err
 	}
 	if _, _, err := app.ParseDeclared(b); err != nil {
 		return fmt.Errorf("launch: the declared-secrets file %s: %w", f, err)
 	}
 	return nil
+}
+
+// readNamed reads a file that the user named; what says what it is.
+func readNamed(what, file string) ([]byte, error) {
+	if !filepath.IsAbs(file) {
+		return nil, fmt.Errorf("launch: %s %s must be an absolute path", what, file)
+	}
+	// Stat first: opening a FIFO would block.
+	if fi, err := os.Stat(file); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("launch: %s %s is not a regular file", what, file)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("launch: %s: %w", what, err)
+	}
+	return b, nil
 }
 
 // DefaultPolicy is the policy of a launch without -policy-file: the public
@@ -1392,7 +1385,8 @@ const DefaultPolicy = `{
 }
 `
 
-func splitDomains(s string) []string {
+// SplitList is a list with commas in between, without its empty places.
+func SplitList(s string) []string {
 	var out []string
 	for _, d := range strings.Split(s, ",") {
 		if d = strings.TrimSpace(d); d != "" {
