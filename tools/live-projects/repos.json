@@ -3972,7 +3972,7 @@
    ],
    [
     "login",
-    "curl -s -b /tmp/jar -c /tmp/jar -o /tmp/page.html http://127.0.0.1:5000/Identity/Account/Login && T=$(grep -o 'name=\"__RequestVerificationToken\" type=\"hidden\" value=\"[^\"]*\"' /tmp/page.html | head -1 | sed 's/.*value=\"//;s/\"$//') && curl -s -b /tmp/jar -c /tmp/jar -o /tmp/login.out -w '%{http_code}' --data-urlencode \"__RequestVerificationToken=$T\" --data-urlencode 'Input.Email=demouser@eshop.test' --data-urlencode 'Input.Password=Pass@word1' http://127.0.0.1:5000/Identity/Account/Login",
+    "curl -s -b /tmp/jar -c /tmp/jar -o /tmp/page.html http://127.0.0.1:5000/Identity/Account/Login && T=$(grep -o 'name=\"__RequestVerificationToken\" type=\"hidden\" value=\"[^\"]*\"' /tmp/page.html | head -1 | sed 's/.*value=\"//;s/\"$//') && curl -s -b /tmp/jar -c /tmp/jar -o /tmp/login.out -w '%{http_code}' --data-urlencode \"__RequestVerificationToken=$T\" --data-urlencode 'Input.Email=demouser@eshop.test' --data-urlencode \"Input.Password=$(sed -n 's/.*DEFAULT_PASSWORD = \"\\(.*\\)\";.*/\\1/p' src/ApplicationCore/AuthorizationConstants.cs)\" http://127.0.0.1:5000/Identity/Account/Login",
     {
      "says": [
       "302"
@@ -6323,7 +6323,7 @@
    ],
    [
     "probe",
-    "curl -s -o /dev/null -c /tmp/ca.jar -H 'Content-Type: application/json' -d '{\"email\":\"administrator@localhost\",\"password\":\"Administrator1!\"}' 'http://127.0.0.1:5000/api/Users/login?useCookies=true'; curl -s -b /tmp/ca.jar -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:5000/api/TodoLists",
+    "P=$(sed -n 's/.*CreateAsync(administrator, \"\\(.*\\)\");.*/\\1/p' src/Infrastructure/Data/ApplicationDbContextInitialiser.cs); curl -s -o /dev/null -c /tmp/ca.jar -H 'Content-Type: application/json' -d \"{\\\"email\\\":\\\"administrator@localhost\\\",\\\"password\\\":\\\"$P\\\"}\" 'http://127.0.0.1:5000/api/Users/login?useCookies=true'; curl -s -b /tmp/ca.jar -o /tmp/probe.out -w '%{http_code}' http://127.0.0.1:5000/api/TodoLists",
     {
      "says": [
       "200"
@@ -15200,7 +15200,7 @@
    ],
    [
     "write",
-    "export RAILS_ENV=development; rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar 'http://localhost:3000/auth/sign_in' | grep -o 'name=\"authenticity_token\" value=\"[^\"]*\"' | head -n 1 | sed 's/.*value=\"//; s/\"$//'); curl -s -o /dev/null -c /tmp/jar -b /tmp/jar --data-urlencode \"authenticity_token=$T\" -d 'user[email]=admin@localhost' -d 'user[password]=mastodonadmin' http://localhost:3000/auth/sign_in; K=$(curl -s -c /tmp/jar -b /tmp/jar http://localhost:3000/home | grep -o '\"access_token\":\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4); curl -s -o /tmp/x.out -w '%{http_code}' -H \"Authorization: Bearer $K\" -d 'status=Rplive+status' http://localhost:3000/api/v1/statuses; jq -r .id /tmp/x.out > /tmp/status.id",
+    "export RAILS_ENV=development; rm -f /tmp/jar; T=$(curl -s -c /tmp/jar -b /tmp/jar 'http://localhost:3000/auth/sign_in' | grep -o 'name=\"authenticity_token\" value=\"[^\"]*\"' | head -n 1 | sed 's/.*value=\"//; s/\"$//'); curl -s -o /dev/null -c /tmp/jar -b /tmp/jar --data-urlencode \"authenticity_token=$T\" -d 'user[email]=admin@localhost' --data-urlencode \"user[password]=$(sed -n \"s/^ *password: '\\(.*\\)',$/\\1/p\" db/seeds/04_admin.rb)\" http://localhost:3000/auth/sign_in; K=$(curl -s -c /tmp/jar -b /tmp/jar http://localhost:3000/home | grep -o '\"access_token\":\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4); curl -s -o /tmp/x.out -w '%{http_code}' -H \"Authorization: Bearer $K\" -d 'status=Rplive+status' http://localhost:3000/api/v1/statuses; jq -r .id /tmp/x.out > /tmp/status.id",
     {
      "says": [
       "200"
