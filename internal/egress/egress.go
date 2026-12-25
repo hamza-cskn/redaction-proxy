@@ -29,6 +29,7 @@ import (
 	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 	"redactproxy/internal/unpack"
 )
@@ -146,6 +147,16 @@ func (e *Egress) rules() *rules {
 // approved reports the user's approvals, kept in the store (§8).
 func (e *Egress) approved(id, host string, pos Position) bool {
 	return e.cfg.Store.Approved(id, host, pos.String())
+}
+
+// flush writes what the store has learned.
+func (e *Egress) flush() {
+	if e.cfg.Store == nil {
+		return
+	}
+	if err := e.cfg.Store.Flush(); err != nil {
+		e.cfg.Log.Error("marker store flush failed", "err", err)
+	}
 }
 
 func hashed(s string) string {
@@ -425,9 +436,7 @@ func (h *handler) reject(w http.ResponseWriter, blk *blocked) {
 		// The user decides on the console (§8), which is told of each new
 		// request (store.OnQueue); the agent doesn't wait.
 		reason += asked(e.cfg.Store.Queue(store.Approval{ID: blk.id, Host: d.Host, Position: blk.pos.String(), Reason: blk.reason}))
-		if err := e.cfg.Store.Flush(); err != nil {
-			e.cfg.Log.Error("marker store flush failed", "err", err)
-		}
+		e.flush()
 	}
 	h.refuse(w, http.StatusForbidden, reason)
 }
@@ -658,29 +667,22 @@ func (h *handler) grpc(w http.ResponseWriter, r *http.Request) {
 	if resp.Body == http.NoBody {
 		return // status in the headers and nothing more
 	}
-	flusher, _ := w.(http.Flusher)
-	if flusher != nil {
-		flusher.Flush()
-	}
+	live := netutil.NewLive(w)
+	live.Flush()
 	s := h.engine().NewKnownScanner()
 	chunk := make([]byte, 32<<10)
 	for {
 		n, rerr := resp.Body.Read(chunk)
 		if n > 0 {
-			if hit := s.Write(chunk[:n]); hit != nil {
-				e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(d.Host))
+			if h.knownIn(s.Write(chunk[:n])) != nil {
 				panic(http.ErrAbortHandler)
 			}
-			if _, err := w.Write(chunk[:n]); err != nil {
+			if _, err := live.Write(chunk[:n]); err != nil {
 				panic(http.ErrAbortHandler)
-			}
-			if flusher != nil {
-				flusher.Flush()
 			}
 		}
 		if rerr == io.EOF {
-			if hit := s.End(); hit != nil {
-				e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(d.Host))
+			if h.knownIn(s.End()) != nil {
 				panic(http.ErrAbortHandler)
 			}
 			break
@@ -692,11 +694,7 @@ func (h *handler) grpc(w http.ResponseWriter, r *http.Request) {
 	if !h.relayHeader(w, resp.Trailer, http.TrailerPrefix, o) {
 		panic(http.ErrAbortHandler)
 	}
-	if e.cfg.Store != nil {
-		if err := e.cfg.Store.Flush(); err != nil {
-			e.cfg.Log.Error("marker store flush failed", "err", err)
-		}
-	}
+	e.flush()
 }
 
 // knownReader reads a body that goes on as it comes, scanned for known
@@ -719,6 +717,16 @@ func (k *knownReader) Read(p []byte) (int, error) {
 		return 0, errKnownValue
 	}
 	return n, err
+}
+
+// knownIn logs a known value found in what the host answers, with attrs. It returns
+// errKnownValue then, and nil for no hit.
+func (h *handler) knownIn(hit *detect.KnownHit, attrs ...any) error {
+	if hit == nil {
+		return nil
+	}
+	h.e.cfg.Log.Warn("known value in response", append([]any{"type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(h.d.Host)}, attrs...)...)
+	return errKnownValue
 }
 
 // knownOut records a known value found in a stream on its way out, and

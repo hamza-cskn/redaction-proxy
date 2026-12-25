@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -40,6 +41,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/leaf"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 	"redactproxy/internal/vendor"
 )
@@ -365,7 +367,7 @@ func (f *Face) downstreamBody(ct string, b []byte) []byte {
 
 // stream relays the server's events: each "data:" line is one event.
 func (f *Face) stream(w http.ResponseWriter, body io.Reader) {
-	fl, _ := w.(http.Flusher)
+	live := netutil.NewLive(w)
 	st := streams{}
 	sc := bufio.NewScanner(body)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
@@ -374,10 +376,7 @@ func (f *Face) stream(w http.ResponseWriter, body io.Reader) {
 		data, ok := strings.CutPrefix(line, "data: ")
 		if !ok {
 			if strings.HasPrefix(line, ":") { // heartbeats
-				io.WriteString(w, line+"\n\n")
-				if fl != nil {
-					fl.Flush()
-				}
+				io.WriteString(live, line+"\n\n")
 			}
 			continue
 		}
@@ -388,12 +387,7 @@ func (f *Face) stream(w http.ResponseWriter, body io.Reader) {
 		if !ok {
 			continue
 		}
-		w.Write([]byte("data: "))
-		w.Write(out)
-		w.Write([]byte("\n\n"))
-		if fl != nil {
-			fl.Flush()
-		}
+		live.Write(slices.Concat([]byte("data: "), out, []byte("\n\n")))
 	}
 }
 

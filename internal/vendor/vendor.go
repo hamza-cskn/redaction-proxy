@@ -373,13 +373,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Del("Content-Length") // a masked error event changes it
 	}
 	w.WriteHeader(resp.StatusCode)
-	fl, _ := w.(http.Flusher)
-	relay := func(p []byte) {
-		w.Write(p)
-		if fl != nil {
-			fl.Flush()
-		}
-	}
+	live := netutil.NewLive(w)
+	relay := func(p []byte) { live.Write(p) }
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := src.Read(buf)

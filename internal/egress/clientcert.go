@@ -70,9 +70,7 @@ func (e *Egress) clientCert(sd *store.Standin, d gateway.Destination) func(*tls.
 			const reason = "a client certificate goes only to the host its key is bound to"
 			e.cfg.Log.Warn("client certificate withheld", "reason", reason, "host_sha256", hashed(d.Host))
 			e.cfg.Store.Queue(store.Approval{ID: sd.Key, Host: d.Host, Position: PosClientCert, Reason: reason})
-			if err := e.cfg.Store.Flush(); err != nil {
-				e.cfg.Log.Error("marker store flush failed", "err", err)
-			}
+			e.flush()
 			return none, nil
 		}
 		real := e.realPair(sd, d)

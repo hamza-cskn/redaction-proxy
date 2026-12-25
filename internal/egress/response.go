@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"redactproxy/internal/detect"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 )
 
@@ -116,11 +117,7 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayBinary(w, br)
 	}
-	if e.cfg.Store != nil {
-		if ferr := e.cfg.Store.Flush(); ferr != nil {
-			e.cfg.Log.Error("marker store flush failed", "err", ferr)
-		}
-	}
+	e.flush()
 	if err != nil && !errors.Is(err, errRefused) {
 		// The status is out: cut the connection so the client sees a broken
 		// response rather than a complete one.
@@ -346,7 +343,7 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return err
 		}
 	}
-	flusher, _ := w.(http.Flusher)
+	live := netutil.NewLive(w)
 	var s interface {
 		Write(text string) (string, error)
 		Lines(text string) (string, error) // Write, for a text that comes slowly
@@ -357,21 +354,14 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 		s = newJSONStream(h, o)
 	case streaming:
 		s = newEventStream(h, o)
-		if flusher != nil {
-			flusher.Flush() // the first event may come much later
-		}
+		live.Flush() // the first event may come much later
 	}
 	emit := func(t string) error {
 		if t == "" {
 			return nil
 		}
-		if _, err := io.WriteString(w, h.scrubResolved(t)); err != nil {
-			return err
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return nil
+		_, err := io.WriteString(live, h.scrubResolved(t))
+		return err
 	}
 	// A Secret is never streamed as text: one that shows only past the
 	// buffer, or in a stream, cuts the response off before its data.
@@ -537,35 +527,28 @@ func (h *handler) relayKnown(w http.ResponseWriter, r io.Reader) error {
 // be the start of a known value; a known value cuts the response off.
 func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader) error {
 	s := h.engine().NewKnownScanner()
-	flusher, _ := w.(http.Flusher)
-	var held []byte // scanned but not yet passed on
+	live := netutil.NewLive(w) // downloads stream through
+	var held []byte            // scanned but not yet passed on
 	var sent int64
 	chunk := make([]byte, 32<<10)
 	for {
 		n, rerr := r.Read(chunk)
 		if n > 0 {
 			held = append(held, chunk[:n]...)
-			if hit := s.Write(chunk[:n]); hit != nil {
-				h.e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
-					"host_sha256", hashed(h.d.Host))
-				return errKnownValue
+			if err := h.knownIn(s.Write(chunk[:n])); err != nil {
+				return err
 			}
 			if safe := s.Safe(); safe > sent {
 				k := int(safe - sent)
-				if _, err := w.Write(held[:k]); err != nil {
+				if _, err := live.Write(held[:k]); err != nil {
 					return err
-				}
-				if flusher != nil {
-					flusher.Flush() // downloads stream through
 				}
 				held, sent = append(held[:0], held[k:]...), safe
 			}
 		}
 		if rerr == io.EOF {
-			if hit := s.End(); hit != nil {
-				h.e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
-					"host_sha256", hashed(h.d.Host))
-				return errKnownValue
+			if err := h.knownIn(s.End()); err != nil {
+				return err
 			}
 			_, err := w.Write(held)
 			return err
@@ -601,10 +584,8 @@ func kubeStream(contentType string, req *http.Request) bool {
 // watch off, so no line of a document goes out alone.
 func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Origin, contentType string) error {
 	e := h.e
-	flusher, _ := w.(http.Flusher)
-	if flusher != nil {
-		flusher.Flush()
-	}
+	live := netutil.NewLive(w)
+	live.Flush()
 	var pending []byte
 	first := true
 	flushed := time.Now()
@@ -647,18 +628,13 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 			if len(line) < len(pending) {
 				out += "\n"
 			}
-			if _, err := io.WriteString(w, h.scrubResolved(out)); err != nil {
+			if _, err := io.WriteString(live, h.scrubResolved(out)); err != nil {
 				return err
-			}
-			if flusher != nil {
-				flusher.Flush()
 			}
 			pending = pending[:0]
 			// A watch can last for hours: what it taught the store is kept.
-			if time.Since(flushed) > 5*time.Second && e.cfg.Store != nil {
-				if err := e.cfg.Store.Flush(); err != nil {
-					e.cfg.Log.Error("marker store flush failed", "err", err)
-				}
+			if time.Since(flushed) > 5*time.Second {
+				e.flush()
 				flushed = time.Now()
 			}
 		}
@@ -689,22 +665,15 @@ func kubeLogFollow(contentType string, req *http.Request) bool {
 
 // relayFollow redacts a followed log as its lines come.
 func (h *handler) relayFollow(w http.ResponseWriter, r io.Reader, o store.Origin) error {
-	flusher, _ := w.(http.Flusher)
-	if flusher != nil {
-		flusher.Flush()
-	}
+	live := netutil.NewLive(w)
+	live.Flush()
 	s := &lineStream{h: h, o: o, kube: true}
 	emit := func(t string, err error) error {
 		if err != nil || t == "" {
 			return err
 		}
-		if _, err := io.WriteString(w, t); err != nil {
-			return err
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return nil
+		_, err = io.WriteString(live, t)
+		return err
 	}
 	chunk := make([]byte, 32<<10)
 	for {

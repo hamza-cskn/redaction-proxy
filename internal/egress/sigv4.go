@@ -328,9 +328,7 @@ func (h *handler) sigV4Allowed(p store.KeyPair, secret store.Entry, provider boo
 	}
 	const reason = "a signing key signs unasked only from a mounted credential file, or issued under such a key, toward its provider's hosts"
 	denied := e.cfg.Store.Queue(store.Approval{ID: secret.ID, Host: d.Host, Position: PosSigV4, Reason: reason})
-	if err := e.cfg.Store.Flush(); err != nil {
-		e.cfg.Log.Error("marker store flush failed", "err", err)
-	}
+	e.flush()
 	return &blocked{reason: reason + asked(denied)}
 }
 

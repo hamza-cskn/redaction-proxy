@@ -172,11 +172,7 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 		outs: map[byte]*chanOut{}, ins: map[byte]*detect.KnownScanner{}}
 	s.archive = s.channels && archive && len(cmd) > 1 && strings.HasPrefix(cmd[1], "c")
 	s.run(&wsReader{r: brw.Reader, limit: e.cfg.BufferLimit}, &wsReader{r: ubr, limit: e.cfg.BufferLimit})
-	if e.cfg.Store != nil {
-		if err := e.cfg.Store.Flush(); err != nil {
-			e.cfg.Log.Error("marker store flush failed", "err", err)
-		}
-	}
+	e.flush()
 }
 
 // wsSession is one WebSocket connection being relayed.
@@ -348,10 +344,7 @@ func (s *wsSession) inward(r *wsReader) {
 				if s.inScan == nil {
 					s.inScan = e.cfg.Engine.NewKnownScanner()
 				}
-				if hit := s.inScan.Write(p); hit != nil {
-					e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(s.h.d.Host))
-					err = errKnownValue
-				} else {
+				if err = s.h.knownIn(s.inScan.Write(p)); err == nil {
 					err = s.toClient(wsBinary, p)
 				}
 			}
@@ -577,9 +570,7 @@ func (h *handler) redactTar(dst io.Writer, src io.Reader, o store.Origin) error 
 				}
 				body = []byte(res.Text)
 			} else if hits := h.engine().KnownHits(string(body)); len(hits) > 0 {
-				e.cfg.Log.Warn("known value in response", "type", string(hits[0].Type), "marker_id", hits[0].ID,
-					"host_sha256", hashed(h.d.Host), "in", "archive")
-				return errKnownValue
+				return h.knownIn(&hits[0], "in", "archive")
 			}
 			hdr.Size = int64(len(body))
 			if err := tw.WriteHeader(hdr); err != nil {
@@ -602,10 +593,8 @@ func (h *handler) redactTar(dst io.Writer, src io.Reader, o store.Origin) error 
 			if hit == nil && rerr == io.EOF {
 				hit = s.End()
 			}
-			if hit != nil {
-				e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
-					"host_sha256", hashed(h.d.Host), "in", "archive")
-				return errKnownValue
+			if err := h.knownIn(hit, "in", "archive"); err != nil {
+				return err
 			}
 			if _, err := tw.Write(chunk[:n]); err != nil {
 				return err

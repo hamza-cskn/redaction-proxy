@@ -505,19 +505,9 @@ func (s *Server) forwardHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		w.WriteHeader(resp.StatusCode)
-		io.Copy(flushed{w}, resp.Body)
+		io.Copy(netutil.NewLive(w), resp.Body)
 		return
 	}
-}
-
-type flushed struct{ w http.ResponseWriter }
-
-func (f flushed) Write(p []byte) (int, error) {
-	n, err := f.w.Write(p)
-	if fl, ok := f.w.(http.Flusher); ok {
-		fl.Flush()
-	}
-	return n, err
 }
 
 // forwardSSH answers git's own protocol ("git://") on the loopback and
