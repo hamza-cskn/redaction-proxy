@@ -3,9 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -18,11 +16,26 @@ func workspaceArg(p string) (string, error) {
 	return launch.OnDisk(abs), err
 }
 
+// absolute makes the paths absolute that a command line named; an empty one
+// stays: it wasn't named.
+func absolute(paths ...*string) error {
+	for _, p := range paths {
+		if *p == "" {
+			continue
+		}
+		abs, err := filepath.Abs(*p)
+		if err != nil {
+			return err
+		}
+		*p = abs
+	}
+	return nil
+}
+
 // stopCmd takes down a project's sandbox from outside its console, for when
 // that window is gone. The agent's sessions stay for the next start.
 func stopCmd(args []string) error {
-	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("stop")
 	arg := fs.String("workspace", ".", "the project whose sandbox is stopped")
 	if err := parseFlags(fs, args); err != nil {
 		return err
@@ -53,8 +66,7 @@ func stopCmd(args []string) error {
 // can answer. What nobody else would know of the project's files stays, and it
 // says so, or that it is lost.
 func resetCmd(args []string) error {
-	fs := flag.NewFlagSet("reset", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("reset")
 	arg := fs.String("workspace", ".", "the project whose sandbox is removed")
 	state := fs.String("state-dir", "", "its state directory (default ~/.redactproxy/<project>)")
 	yes := fs.Bool("yes", false, "remove it without asking")

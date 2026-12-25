@@ -152,6 +152,13 @@ func helpAsked(args []string) bool {
 	return len(args) > 0 && slices.Contains([]string{"-h", "-help", "--help", "help"}, args[0])
 }
 
+// newFlags is a command's flag set. It prints nothing by itself: parseFlags does.
+func newFlags(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
 // parseFlags parses a command's flags. Asked for help, it prints them and
 // returns flag.ErrHelp, which is no failure.
 func parseFlags(fs *flag.FlagSet, args []string) error {
@@ -177,71 +184,78 @@ type addrs struct {
 	ready             string // file written once the proxy serves
 }
 
+// run is what the command line says: a command, or the proxy itself, which
+// starts with flags only. The test of the shell completion reads this chain.
 func run(log *slog.Logger, args []string) error {
-	if len(args) > 0 && args[0] == "approvals" {
-		return approvalsCmd(args[1:], os.Stdout)
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return serve(log, args)
 	}
-	if len(args) > 0 && args[0] == "unpack" {
-		return unpackCmd(args[1:], os.Stdin, os.Stdout)
+	name, args := args[0], args[1:]
+	if name == "approvals" {
+		return approvalsCmd(args, os.Stdout)
 	}
-	if len(args) > 0 && args[0] == "health" {
-		return healthCmd(args[1:])
+	if name == "unpack" {
+		return unpackCmd(args, os.Stdin, os.Stdout)
 	}
-	if len(args) > 0 && args[0] == "launch" {
-		return launchCmd(args[1:])
+	if name == "health" {
+		return healthCmd(args)
 	}
-	if len(args) > 0 && args[0] == "acp" {
-		return acpCmd(args[1:])
+	if name == "launch" {
+		return launchCmd(args)
 	}
-	if len(args) > 0 && args[0] == "acp-bridge" {
-		return acpBridgeCmd(args[1:])
+	if name == "acp" {
+		return acpCmd(args)
 	}
-	if len(args) > 0 && args[0] == "stop" {
-		return stopCmd(args[1:])
+	if name == "acp-bridge" {
+		return acpBridgeCmd(args)
 	}
-	if len(args) > 0 && args[0] == "reset" {
-		return resetCmd(args[1:])
+	if name == "stop" {
+		return stopCmd(args)
 	}
-	if len(args) > 0 && args[0] == "discover" {
-		return discoverCmd(args[1:], os.Stdout, kubectl)
+	if name == "reset" {
+		return resetCmd(args)
 	}
-	if len(args) > 0 && args[0] == "completion" {
-		return completionCmd(args[1:], os.Stdout)
+	if name == "discover" {
+		return discoverCmd(args, os.Stdout, kubectl)
 	}
-	if len(args) > 0 && args[0] == "selftest" {
-		return selftestCmd(args[1:], os.Getenv, os.Stdout, selftest.Run)
+	if name == "completion" {
+		return completionCmd(args, os.Stdout)
 	}
-	if len(args) > 0 && args[0] == "databases" { // in the sandbox, by the launcher
-		return databasesCmd(args[1:])
+	if name == "selftest" {
+		return selftestCmd(args, os.Getenv, os.Stdout, selftest.Run)
 	}
-	if len(args) > 0 && args[0] == "firewall" {
-		return firewallCmd(log, args[1:], runCommand, os.ReadFile)
+	if name == "databases" { // in the sandbox, by the launcher
+		return databasesCmd(args)
 	}
-	if len(args) > 0 && args[0] == "routes" {
-		return routesCmd(args[1:], dockerLookup, runCommand)
+	if name == "firewall" {
+		return firewallCmd(log, args, runCommand, os.ReadFile)
 	}
-	if len(args) > 0 && args[0] == "key" {
-		return keyCmd(args[1:], screen{os.Stdout}, deps(launch.Exec, os.Stderr).Vault)
+	if name == "routes" {
+		return routesCmd(args, dockerLookup, runCommand)
 	}
-	if len(args) > 0 && args[0] == "reach" { // doctor's, in a container
-		return reachCmd(args[1:])
+	if name == "key" {
+		return keyCmd(args, screen{os.Stdout}, deps(launch.Exec, os.Stderr).Vault)
 	}
-	if len(args) > 0 && args[0] == "tui" {
-		return tuiCmd(args[1:])
+	if name == "reach" { // doctor's, in a container
+		return reachCmd(args)
 	}
-	if len(args) > 0 && args[0] == "audit" {
-		return auditCmd(args[1:], os.Stdout)
+	if name == "tui" {
+		return tuiCmd(args)
 	}
-	if len(args) > 0 && args[0] == "doctor" {
-		return doctorCmd(args[1:], screen{os.Stdout}, launch.Exec)
+	if name == "audit" {
+		return auditCmd(args, os.Stdout)
 	}
-	if len(args) > 0 && args[0] == "version" {
+	if name == "doctor" {
+		return doctorCmd(args, screen{os.Stdout}, launch.Exec)
+	}
+	if name == "version" {
 		return versionCmd(os.Stdout)
 	}
-	// The proxy itself starts with flags only.
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		return unknownCommand(args[0])
-	}
+	return unknownCommand(name)
+}
+
+// serve is the proxy.
+func serve(log *slog.Logger, args []string) error {
 	cfg, at, err := parse(log, args)
 	if err != nil {
 		return err
@@ -258,25 +272,19 @@ func run(log *slog.Logger, args []string) error {
 			return err
 		}
 	}
-	if at.gateway != "" {
-		if ls.Gateway, err = net.Listen("tcp", at.gateway); err != nil {
-			return err
-		}
+	if ls.Gateway, err = listenAt(at.gateway); err != nil {
+		return err
 	}
 	if at.sshAgent != "" {
 		if ls.SSHAgent, err = sshagent.Listen(at.sshAgent); err != nil {
 			return err
 		}
 	}
-	if at.host != "" {
-		if ls.Host, err = net.Listen("tcp", at.host); err != nil {
-			return err
-		}
+	if ls.Host, err = listenAt(at.host); err != nil {
+		return err
 	}
-	if at.git != "" {
-		if ls.Git, err = net.Listen("tcp", at.git); err != nil {
-			return err
-		}
+	if ls.Git, err = listenAt(at.git); err != nil {
+		return err
 	}
 	if at.ready != "" {
 		cfg.Ready = func() {
@@ -290,6 +298,14 @@ func run(log *slog.Logger, args []string) error {
 	return app.Run(ctx, cfg, ls)
 }
 
+// listenAt listens on a TCP address; "" is none.
+func listenAt(addr string) (net.Listener, error) {
+	if addr == "" {
+		return nil, nil
+	}
+	return net.Listen("tcp", addr)
+}
+
 // gitIn is git with args in real, a repository of the user's, for what it tracks
 // and ignores (fsproj). It reads no settings of theirs, and so not whether they
 // trust the repository of another user: their own git said yes, or the launcher
@@ -300,11 +316,21 @@ func gitIn(ctx context.Context, real string, args []string) *exec.Cmd {
 	return cmd
 }
 
+// gitOf is gitIn for the projection of real; nil where that is no repository.
+func gitOf(real string) func(ctx context.Context, args ...string) ([]byte, error) {
+	if fi, err := os.Lstat(filepath.Join(real, ".git")); err != nil || !fi.IsDir() {
+		return nil
+	}
+	return func(ctx context.Context, args ...string) ([]byte, error) {
+		out, err := gitIn(ctx, real, args).Output()
+		return out, gitexec.Said(err)
+	}
+}
+
 // parse turns the command line into the app's configuration, reading the
 // secret files it names. Secret values are never logged.
-func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
-	fs := flag.NewFlagSet("redactproxy", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+func parse(log *slog.Logger, args []string) (cfg app.Config, at addrs, err error) {
+	fs := newFlags("redactproxy")
 	var (
 		listen       = fs.String("listen", "127.0.0.1:8080", "address of the vendor face, the sandbox's LLM traffic")
 		dnsListen    = fs.String("dns-listen", "", "address of the DNS sinkhole, UDP and TCP; empty disables it")
@@ -353,39 +379,38 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	fs.Var(&kubeHosts, "kube-api-host", "a Kubernetes API server of a mounted kubeconfig, whose watches stream event by event (repeatable; the launcher sets it)")
 	fs.Var(&sshKeyFiles, "ssh-key-file", "an unencrypted SSH private key the ssh-agent socket signs with (repeatable)")
 	if err := parseFlags(fs, args); err != nil {
-		return app.Config{}, addrs{}, err
+		return cfg, at, err
 	}
-	cfg := app.Config{KubeAPIHosts: kubeHosts, StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: launch.SplitList(*domains), ProjectNames: launch.SplitList(*names), Log: log,
+	cfg = app.Config{KubeAPIHosts: kubeHosts, StorePath: *storePath, ContainerID: *containerID, DeclaredDomains: launch.SplitList(*domains), ProjectNames: launch.SplitList(*names), Log: log,
 		AuditPath: filepath.Join(filepath.Dir(*storePath), "audit.ndjson"), DatabasesSocket: *databases, DatabasesHost: *databasesHost, HostPort: uint16(*published),
 		VendorKeys: map[string]string{}, VendorUpstreams: map[string]string{}, DebugVendor: *debugVendor}
 	if *vendorFile != "" {
 		s, err := readSecret(*vendorFile, "vendor-keys-file")
 		if err != nil {
-			return app.Config{}, addrs{}, err
+			return cfg, at, err
 		}
 		if err := json.Unmarshal([]byte(s), &cfg.VendorKeys); err != nil {
-			return app.Config{}, addrs{}, errors.New("-vendor-keys-file must hold a JSON object of strings")
+			return cfg, at, errors.New("-vendor-keys-file must hold a JSON object of strings")
 		}
 	}
 	for _, kv := range vendorUps {
 		id, u, ok := strings.Cut(kv, "=")
 		if pu, err := url.Parse(u); !ok || err != nil || pu.Scheme == "" || pu.Host == "" {
-			return app.Config{}, addrs{}, fmt.Errorf("-vendor-upstream %q: want id=URL", kv)
+			return cfg, at, fmt.Errorf("-vendor-upstream %q: want id=URL", kv)
 		}
 		cfg.VendorUpstreams[id] = u
 	}
-	var err error
 	if cfg.StoreKey, err = readStoreKey(*storeKeyFile); err != nil {
-		return app.Config{}, addrs{}, err
+		return cfg, at, err
 	}
 	if *declaredFile != "" {
 		b, err := os.ReadFile(*declaredFile)
 		if err != nil {
-			return app.Config{}, addrs{}, fmt.Errorf("-declared-file: %w", err)
+			return cfg, at, fmt.Errorf("-declared-file: %w", err)
 		}
 		values, short, err := app.ParseDeclared(b)
 		if err != nil {
-			return app.Config{}, addrs{}, fmt.Errorf("-declared-file: %w", err)
+			return cfg, at, fmt.Errorf("-declared-file: %w", err)
 		}
 		for _, i := range short {
 			log.Warn("short declared secret matches widely", "entry", i)
@@ -393,68 +418,59 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		cfg.Declared = values
 	}
 	if (*sshSocket == "") != (len(sshKeyFiles) == 0) {
-		return app.Config{}, addrs{}, errors.New("-ssh-agent-socket and -ssh-key-file go together")
+		return cfg, at, errors.New("-ssh-agent-socket and -ssh-key-file go together")
 	}
 	for _, f := range sshKeyFiles {
 		b, err := os.ReadFile(f)
 		if err != nil {
-			return app.Config{}, addrs{}, fmt.Errorf("-ssh-key-file: %w", err)
+			return cfg, at, fmt.Errorf("-ssh-key-file: %w", err)
 		}
 		cfg.SSHKeys = append(cfg.SSHKeys, sshagent.File{Name: filepath.Base(f), PEM: b})
 	}
 	if *hostListen != "" {
 		if cfg.ConsoleToken, err = readSecret(*consoleFile, "console-token-file"); err != nil {
-			return app.Config{}, addrs{}, err
+			return cfg, at, err
 		}
 	}
 	if *sandboxURL != "" {
 		u, err := url.Parse(*sandboxURL)
 		if err != nil || u.Host == "" {
-			return app.Config{}, addrs{}, errors.New("invalid -sandbox-url")
+			return cfg, at, errors.New("invalid -sandbox-url")
 		}
 		cfg.UI = &app.UIConfig{Sandbox: u, HostWorkspace: *hostWS}
 		if cfg.UI.Password, err = readSecret(*uiPwFile, "ui-password-file"); err != nil {
-			return app.Config{}, addrs{}, err
+			return cfg, at, err
 		}
 		if cfg.UI.SandboxPassword, err = readSecret(*sandboxPwFile, "sandbox-password-file"); err != nil {
-			return app.Config{}, addrs{}, err
+			return cfg, at, err
 		}
 	}
 	if *acpBridge != "" {
 		cfg.ACP = &app.ACPConfig{Bridge: *acpBridge, HostWorkspace: *hostWS}
 		if cfg.ACP.Password, err = readSecret(*acpPwFile, "acp-password-file"); err != nil {
-			return app.Config{}, addrs{}, err
+			return cfg, at, err
 		}
 		if cfg.ACP.BridgePassword, err = readSecret(*sandboxPwFile, "sandbox-password-file"); err != nil {
-			return app.Config{}, addrs{}, err
+			return cfg, at, err
 		}
 	}
 	if (*realDir == "") != (*projDir == "") {
-		return app.Config{}, addrs{}, errors.New("-workspace-real and -projection go together")
+		return cfg, at, errors.New("-workspace-real and -projection go together")
 	}
 	// A repository's file list is git's: what it ignores stays out.
-	gitOf := func(real string) func(ctx context.Context, args ...string) ([]byte, error) {
-		if fi, err := os.Lstat(filepath.Join(real, ".git")); err != nil || !fi.IsDir() {
-			return nil
-		}
-		return func(ctx context.Context, args ...string) ([]byte, error) {
-			out, err := gitIn(ctx, real, args).Output()
-			return out, gitexec.Said(err)
-		}
-	}
 	if *realDir != "" {
 		cfg.Files = &fsproj.Config{Real: *realDir, Proj: *projDir, State: filepath.Dir(*storePath), Git: gitOf(*realDir)}
 	}
 	for _, d := range dirs {
 		v := strings.SplitN(d, "=", 3)
 		if len(v) != 3 || v[0] == "" || v[1] == "" || !path.IsAbs(v[2]) || path.Clean(v[2]) != v[2] || v[2] == "/" {
-			return app.Config{}, addrs{}, fmt.Errorf("-dir %q: want real=projection=name, the name an absolute path", d)
+			return cfg, at, fmt.Errorf("-dir %q: want real=projection=name, the name an absolute path", d)
 		}
 		cfg.Dirs = append(cfg.Dirs, fsproj.Config{Real: v[0], Proj: v[1], Name: v[2], State: filepath.Dir(*storePath), Git: gitOf(v[0])})
 	}
 	if *gitListen != "" {
 		if *realDir == "" || *gitWorkTree == "" {
-			return app.Config{}, addrs{}, errors.New("-git-listen needs -workspace-real and -git-worktree")
+			return cfg, at, errors.New("-git-listen needs -workspace-real and -git-worktree")
 		}
 		cfg.Git = &gitexec.Config{WorkTree: *realDir, Sandbox: *gitWorkTree, UserName: *gitName, UserEmail: *gitEmail,
 			KnownHosts: *gitKnownHosts}
@@ -462,12 +478,12 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	through, networkRoots, err := hostNetwork(*networkProxy, *networkCA, dialer.DialContext)
 	if err != nil {
-		return app.Config{}, addrs{}, err
+		return cfg, at, err
 	}
 	cfg.NetworkProxy, cfg.UpstreamRoots = through, networkRoots
 	if *gwListen != "" {
 		if cfg.Policy, err = readPolicy(*policyFile); err != nil {
-			return app.Config{}, addrs{}, err
+			return cfg, at, err
 		}
 		// The proxy's own lookups and connections aren't redirected: the
 		// rules match what arrives from the agent (docs/network.md).
@@ -480,16 +496,16 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 		cfg.CAPath, cfg.CACertOut = *caFile, *caCertOut
 		self, err := os.Executable()
 		if err != nil {
-			return app.Config{}, addrs{}, err
+			return cfg, at, err
 		}
 		cfg.Unpack = unpackProcess(self).Each
 		if *upstreamCA != "" {
 			if cfg.UpstreamRoots, err = readRoots("-upstream-ca-file", *upstreamCA, *networkCA); err != nil {
-				return app.Config{}, addrs{}, err
+				return cfg, at, err
 			}
 		}
 	}
-	at := addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, host: *hostListen, git: *gitListen, ready: *readyFile}
+	at = addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, host: *hostListen, git: *gitListen, ready: *readyFile}
 	tr := &http.Transport{
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
@@ -509,8 +525,7 @@ func parse(log *slog.Logger, args []string) (app.Config, addrs, error) {
 // before the proxy, which then runs as the launcher's user with no
 // capabilities.
 func firewallCmd(log *slog.Logger, args []string, run firewall.Runner, readFile func(string) ([]byte, error)) error {
-	fs := flag.NewFlagSet("firewall", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("firewall")
 	var c firewall.Config
 	port := func(dst *uint16) func(string) error {
 		return func(v string) error {
@@ -559,8 +574,7 @@ func firewallCmd(log *slog.Logger, args []string, run firewall.Runner, readFile 
 // container is up, in a container that shares the agent's namespace and has
 // NET_ADMIN, which the agent never has.
 func routesCmd(args []string, lookup func(context.Context, string) ([]netip.Addr, error), run firewall.Runner) error {
-	fs := flag.NewFlagSet("routes", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("routes")
 	name := fs.String("proxy", "proxy", "the proxy container's name on the sandbox network")
 	if err := parseFlags(fs, args); err != nil {
 		return err
@@ -681,8 +695,7 @@ func verifiedDial(p *netproxy.Proxy, roots *x509.CertPool, dial netproxy.Dialer,
 
 // reachCmd looks out of a container, the way the proxy in one goes.
 func reachCmd(args []string) error {
-	fs := flag.NewFlagSet("reach", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("reach")
 	proxyFile, caFile := fs.String("network-proxy-file", "", ""), fs.String("network-ca-file", "", "")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -709,8 +722,7 @@ func runCommand(stdin, name string, args ...string) ([]byte, error) {
 // check; it fails if an isolation check failed.
 func selftestCmd(args []string, getenv func(string) string, out io.Writer,
 	run func(context.Context, selftest.Config) []selftest.Result) error {
-	fs := flag.NewFlagSet("selftest", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("selftest")
 	allowed := fs.String("allowed-url", "", "an allowlisted HTTPS URL, to check which tools trust the proxy CA")
 	bridge := fs.String("bridge", "", "the address of the agent's bridge, to check that it refuses a wrong password")
 	if err := parseFlags(fs, args); err != nil {
@@ -794,8 +806,7 @@ func unpackCmd(args []string, in io.Reader, out io.Writer) error {
 // proxy isn't using the store; a "deny" there only takes the request off the
 // list. Usage: redactproxy approvals [flags] list | approve N | deny N
 func approvalsCmd(args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("approvals", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("approvals")
 	storePath := fs.String("store", "/var/lib/redactproxy/store.bin", "marker store file")
 	storeKeyFile := fs.String("store-key-file", "", "file holding the store key as 64 hex characters")
 	containerID := fs.String("container-id", "", "launcher-assigned ID of the agent container")

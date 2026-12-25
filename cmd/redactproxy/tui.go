@@ -5,14 +5,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -24,8 +22,7 @@ import (
 // the sandbox's own image and runs in a container of its own; with -host it
 // is the one installed on this computer.
 func tuiCmd(args []string) error {
-	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("tui")
 	arg := fs.String("workspace", ".", "the project whose sandbox the TUI opens")
 	state := fs.String("state-dir", "", "its state directory (default ~/.redactproxy/<project>)")
 	host := fs.Bool("host", false, "use the OpenCode installed on this computer, with your own settings and clipboard; it must be the sandbox's version")
@@ -37,10 +34,8 @@ func tuiCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if *state != "" {
-		if *state, err = filepath.Abs(*state); err != nil {
-			return err
-		}
+	if err := absolute(state); err != nil {
+		return err
 	}
 	ui, err := launch.ReadUI(ws, *state)
 	if err != nil {

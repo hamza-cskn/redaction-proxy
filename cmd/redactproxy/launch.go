@@ -27,8 +27,7 @@ import (
 
 // launchFlags parses the launcher's command line.
 func launchFlags(args []string) (launch.Config, error) {
-	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("launch")
 	var c launch.Config
 	var mounts, sshKeys, env stringList
 	fs.StringVar(&c.Workspace, "workspace", ".", "the workspace OpenCode works in; the sandbox sees a projection of it")
@@ -64,14 +63,8 @@ func launchFlags(args []string) (launch.Config, error) {
 	c.Given = map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { c.Given[f.Name] = true })
 	c.Env = env
-	for _, p := range []*string{&c.Workspace, &c.PolicyFile, &c.StateDir, &c.EnvFile, &c.UpstreamCA, &c.SSHKnownHosts, &c.DeclaredFile, &c.SandboxDockerfile} {
-		if *p != "" {
-			abs, err := filepath.Abs(*p)
-			if err != nil {
-				return c, err
-			}
-			*p = abs
-		}
+	if err := absolute(&c.Workspace, &c.PolicyFile, &c.StateDir, &c.EnvFile, &c.UpstreamCA, &c.SSHKnownHosts, &c.DeclaredFile, &c.SandboxDockerfile); err != nil {
+		return c, err
 	}
 	c.Workspace = launch.OnDisk(c.Workspace)
 	for _, k := range sshKeys {

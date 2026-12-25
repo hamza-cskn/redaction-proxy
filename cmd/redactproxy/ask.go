@@ -93,14 +93,10 @@ func secret(ctx context.Context, out io.Writer, question string) (string, error)
 	fd := int(os.Stdin.Fd())
 	shows, _ := term.GetState(fd)
 	fmt.Fprint(out, question)
-	type hiddenLine struct {
-		text []byte
-		err  error
-	}
-	got := make(chan hiddenLine, 1)
+	got := make(chan line, 1)
 	go func() {
 		b, err := hidden(fd)
-		got <- hiddenLine{b, err}
+		got <- line{string(b), err}
 	}()
 	defer fmt.Fprintln(out)
 	select {
@@ -113,7 +109,7 @@ func secret(ctx context.Context, out io.Writer, question string) (string, error)
 		if errors.Is(g.err, io.EOF) { // nobody answers
 			g.err = nil
 		}
-		return strings.TrimSpace(string(g.text)), g.err
+		return strings.TrimSpace(g.text), g.err
 	}
 }
 

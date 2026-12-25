@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -20,8 +19,7 @@ import (
 // -out it writes them as a declared-secrets file (D-64) for the proxy's
 // -declared-file, readable by the user only; it never overwrites one.
 func discoverCmd(args []string, out io.Writer, run discover.Runner) error {
-	fs := flag.NewFlagSet("discover", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("discover")
 	workspace := fs.String("workspace", ".", "the workspace whose configuration files are read")
 	kubeContext := fs.String("kube-context", "", "a kubectl context whose Secrets are read too")
 	outFile := fs.String("out", "", "write the values as a declared-secrets file (JSON array) here")

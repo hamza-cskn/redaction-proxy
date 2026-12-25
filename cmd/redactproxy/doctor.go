@@ -4,11 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"redactproxy/internal/launch"
@@ -18,22 +16,15 @@ import (
 // before it starts, and tries what only trying tells. It says for each
 // problem what fixes it, leaves nothing changed and asks nothing.
 func doctorCmd(args []string, out io.Writer, run launch.Runner) error {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("doctor")
 	ws := fs.String("workspace", ".", "the project whose launch is checked")
 	computer := fs.Bool("computer", false, "check this computer alone, not a project: what the installer ends with")
 	state := fs.String("state-dir", "", "its state directory (default ~/.redactproxy/<project>)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	for _, p := range []*string{ws, state} {
-		if *p != "" {
-			abs, err := filepath.Abs(*p)
-			if err != nil {
-				return err
-			}
-			*p = abs
-		}
+	if err := absolute(ws, state); err != nil {
+		return err
 	}
 	cfg := launch.Config{Workspace: *ws, StateDir: *state}
 	home, _ := os.UserHomeDir()
