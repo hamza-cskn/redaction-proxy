@@ -72,8 +72,7 @@ func (p *Projector) stayHidden(name string, old, m *merged) (bool, error) {
 		m.takeBack(open)
 		for _, v := range open {
 			ent, _ := p.cfg.Store.InScope(v.id)
-			p.notice("a marker written where nothing would hide its value stays a marker: the file has no real value there", name,
-				func(ev *alarm.Event) { ev.MarkerID, ev.Type, ev.OfMarker = v.id, string(ent.Type), true })
+			p.notice("a marker written where nothing would hide its value stays a marker: the file has no real value there", name, ofMarker(v.id, ent.Type))
 		}
 	}
 }
@@ -671,5 +670,5 @@ func (p *Projector) arrived(real string, info fileInfo, moved map[int64]map[stri
 
 // merged is e as it is.
 func (e *entry) merged() *merged {
-	return &merged{string(e.r0), string(e.p0), e.ends, e.vals, e.enc}
+	return &merged{real: string(e.r0), proj: string(e.p0), ends: e.ends, vals: e.vals, enc: e.enc}
 }
