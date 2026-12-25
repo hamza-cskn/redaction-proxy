@@ -316,6 +316,18 @@ func TestValueOfANamedTypeIsNoKey(t *testing.T) {
 	})
 }
 
+// A type's name is no key: danny-avila/LibreChat has a color there that other lines have too, and
+// as a marker it was no member of the type.
+func TestTypesLiteralIsNoKey(t *testing.T) {
+	shownInCode(t, []string{
+		"export type RenamedThemeColorToken = 'rgb-category-icon';\n", // packages/data-provider/src/theme.ts
+	})
+	hiddenInCode(t, []string{
+		"export type ApiKey = '" + testkit.Entropy(20, 89) + "';\n", "export type ApiKey = 'wombats-4817';\n",
+		"export const themeColorToken = 'rgb-category-icon';\n", "type AdminPassword = 'granite-wombats';\n",
+	})
+}
+
 // What a key is for stands behind its name in a program's comments, and in what a user
 // reads. One such line made the words a known value, and the menu's text in the
 // database's file a marker that was too long for its column.

@@ -82,7 +82,7 @@ func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type
 	if r.match != nil {
 		s, e, t, ok = r.match(text, m)
 		if ok && src != nil && r.name == "assignment" && t != marker.Password {
-			if key, v := text[m[2]:m[3]], text[s:e]; longerName(key, v) || loginKind(key, v) || saysCredential(v) || src.starts(s) && ofNamedType(text, m[2], v) {
+			if key, v := text[m[2]:m[3]], text[s:e]; longerName(key, v) || loginKind(key, v) || saysCredential(v) || src.starts(s) && (typeDeclared(text, m[2]) && programsName(v) || ofNamedType(text, m[2], v)) {
 				return 0, 0, "", false // what the code calls it, with more words: mcpApiKey: 'mcp-server-api'
 			}
 		}
@@ -790,6 +790,14 @@ const (
 )
 
 var namedTypeRE = re(`(?:\benum\s+(\w+)|\bRecord<[^=;{}]*,\s*([A-Z]\w*)(?:\s*\|\s*(?:undefined|null))?\s*>[>\s]*=)\s*$`)
+
+// typeDeclared reports whether the name at ks is a type's: what stands behind it is what its
+// values can be, and no value: export type RenamedColorToken = 'rgb-category-icon'.
+func typeDeclared(text string, ks int) bool {
+	return typeRE.MatchString(text[max(0, ks-64):ks])
+}
+
+var typeRE = re(`(?:^|[\n;])[ \t]*(?:(?:export|declare)[ \t]+)*type[ \t]+$`)
 
 // programsName reports whether value is words joined as a program joins them, without a digit:
 // missing_authorization_header, key-round, agents.webhook.jwtAuth, azureOpenAiApi.
