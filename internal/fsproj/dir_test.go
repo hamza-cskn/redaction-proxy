@@ -17,7 +17,7 @@ func dirRig(t *testing.T, files map[string]string) (r, d *rig) {
 	t.Helper()
 	r = newRig(t, false, map[string]string{"main.txt": "main\n"})
 	dir := t.TempDir()
-	d = &rig{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(dir, "proj"), st: r.st, eng: r.eng, bus: r.bus}
+	d = &rig{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(testkit.Volume(t), "proj"), st: r.st, eng: r.eng, bus: r.bus}
 	for _, p := range []string{d.real, d.proj} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			t.Fatal(err)
@@ -116,4 +116,17 @@ func TestDirLinkOutBringsNothingIn(t *testing.T) {
 	if b, _ := os.ReadFile(outside); !strings.Contains(string(b), "token: ") {
 		t.Fatalf("the file outside the directory was written: %q", b)
 	}
+}
+
+// What a document gives as a password's value is no secret if the code has it as a
+// name. Only the workspace's code says so: the names are learned before a directory
+// beside it is read.
+func TestDirNamesOfItsCode(t *testing.T) {
+	files := map[string]string{"a.go": "auth = cf_auth_type\n", "README.md": "Set `password: cf_auth_type` before you start.\n"}
+	if got := newRig(t, false, files).readProj("a.go"); got != files["a.go"] {
+		t.Errorf("in the workspace: %q", got)
+	}
+	_, d := dirRig(t, files)
+	got := d.readProj("a.go")
+	testkit.Check(t, testkit.FalsePositive, got == files["a.go"], "in a directory beside it: %q", got)
 }

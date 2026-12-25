@@ -1,5 +1,5 @@
 // Package marker creates and recognizes redaction markers of the form
-// __redacted_<type>_<hexid>__ (design §4, D-10, D-12).
+// __redacted_<type>_<hexid>__.
 package marker
 
 import (
@@ -16,7 +16,7 @@ const IDLen = 32
 // Type is a marker type: lowercase letters and digits only, never "_".
 type Type string
 
-// The type vocabulary (D-60).
+// The type vocabulary.
 const (
 	Password     Type = "password"
 	PasswordHash Type = "passwordhash"
@@ -43,7 +43,7 @@ var personal = map[Type]bool{
 	Card: true, IBAN: true, NationalID: true,
 }
 
-// Personal reports whether t is personal data, which is never de-redacted (R6).
+// Personal reports whether t is personal data, which is never de-redacted.
 func (t Type) Personal() bool { return personal[t] }
 
 var typeRE = regexp.MustCompile(`^[a-z0-9]+$`)
@@ -72,7 +72,7 @@ func NewMinter(key []byte) (*Minter, error) {
 }
 
 // ID returns the 128-bit ID of value as 32 lowercase hex characters.
-// The same value always gets the same ID (N1).
+// The same value always gets the same ID.
 func (m *Minter) ID(value string) string {
 	h := hmac.New(sha256.New, m.key)
 	h.Write([]byte(value))

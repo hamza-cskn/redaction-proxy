@@ -21,6 +21,8 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -29,6 +31,7 @@ import (
 	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 )
 
@@ -83,19 +86,19 @@ func (f *Face) ServeTLS(c net.Conn, d gateway.Destination) { f.serve(c, d, true,
 
 func (f *Face) serve(c net.Conn, d gateway.Destination, encrypted bool, refused string) {
 	defer c.Close()
-	s := &session{Conn: c, f: f, host: dblogin.NormHost(d.Host), encrypted: encrypted}
+	s := &session{Conn: c, f: f, host: netutil.NormHost(d.Host), port: d.Port, encrypted: encrypted}
 	if refused == "" {
 		refused = s.connect(d)
 	}
 	if refused != "" {
-		f.cfg.Log.Warn("redis connection refused", "reason", refused, "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
+		f.cfg.Log.Warn("redis connection refused", "reason", refused, "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 		s.refuse(refused)
 		return
 	}
 	defer s.up.Close()
 	// The session reads as what goes to the server and is written what
 	// goes to the client.
-	dblogin.Relay(s, s.up)
+	netutil.Join(s, s.up)
 }
 
 // connect reaches the server, over TLS if the client came over TLS. It
@@ -120,11 +123,32 @@ func (s *session) connect(d gateway.Destination) string {
 		}
 		up = tc
 	}
+	if !answers(ctx, up) {
+		up.Close()
+		return "no Redis server answers there (one that speaks only TLS needs rediss://)"
+	}
 	s.up = up
 	return ""
 }
 
-// session is one connection, as dblogin.Relay copies it: read, it gives
+// pongRE is what a Redis says to a PING, to one that hasn't logged in too: -NOAUTH ….
+var pongRE = regexp.MustCompile(`^(?:\+PONG|-[A-Z]+ [^\r\n]*)\r\n$`)
+
+// answers reports whether a Redis is at the other end of up. A port that is open for one can
+// have something else by now, and what the sandbox sends goes on as it is.
+func answers(ctx context.Context, up net.Conn) bool {
+	stop := context.AfterFunc(ctx, func() { up.SetDeadline(time.Unix(1, 0)) })
+	_, err := up.Write([]byte("*1\r\n$4\r\nPING\r\n"))
+	var said []byte
+	for b := make([]byte, 512); err == nil && len(said) < len(b) && !bytes.HasSuffix(said, []byte("\n")); {
+		var n int
+		n, err = up.Read(b)
+		said = append(said, b[:n]...)
+	}
+	return stop() && pongRE.Match(said)
+}
+
+// session is one connection, as netutil.Join copies it: read, it gives
 // what goes to the server (the client's bytes, with the password put in);
 // written, it takes what goes to the client (the server's bytes, watched
 // for that password).
@@ -133,6 +157,7 @@ type session struct {
 	up        net.Conn
 	f         *Face
 	host      string
+	port      uint16
 	encrypted bool // the client came over TLS, and so the server is spoken to
 
 	// Toward the server. Commands are read whole while they set the
@@ -189,22 +214,26 @@ func (s *session) next() error {
 	default:
 		cmd := s.in[:n]
 		if i := passwordArg(args); i >= 0 {
-			pw, err := s.f.passwords.Resolve(string(args[i]), s.host)
+			pw, err := s.f.passwords.Resolve(string(args[i]), s.host, s.port)
 			if err != nil {
-				s.f.cfg.Log.Warn("redis login refused", "reason", err.Error(), "host_sha256", dblogin.Hashed(s.host))
+				s.f.cfg.Log.Warn("redis login refused", "reason", err.Error(), "host_sha256", netutil.Hashed(s.host))
 				s.refuse(err.Error())
 				return err
 			}
 			if pw.Secret {
 				// A value that is matched nowhere but where it was found
-				// (a word of detect's list such as "redis", a short
-				// number) is not watched for: ordinary replies hold the
-				// word, and it is hidden nowhere else either.
+				// (a plain word, a short number) is one only as a whole
+				// reply, or as an argument that an error quotes: ordinary
+				// replies hold the word (myapp:session). One of detect's
+				// list, such as "redis", is everybody's, and hidden
+				// nowhere else either.
 				if e, ok := s.f.cfg.Store.Lookup(pw.ID); ok && detect.Matched(e) {
-					s.watch(pw)
+					s.watch(pw, pw.Value)
+				} else if ok && !detect.CommonWord(pw.Value) {
+					s.watch(pw, string(encode([][]byte{[]byte(pw.Value)})[len("*1\r\n"):]), "'"+pw.Value+"'", "`"+pw.Value+"`")
 				}
 				s.f.cfg.Log.Info("redis login: marker de-redacted", "marker_id", pw.ID, "method", string(bytes.ToLower(args[0])), "tls_verified", s.encrypted,
-					"host_sha256", dblogin.Hashed(s.host))
+					"host_sha256", netutil.Hashed(s.host))
 				args[i] = []byte(pw.Value)
 				cmd = encode(args)
 			}
@@ -252,16 +281,16 @@ func (s *session) refuse(reason string) {
 }
 
 // watch has the server's replies on this connection watched for a
-// password from now on: before the password goes to the server.
-func (s *session) watch(pw dblogin.Password) {
+// password from now on, in these forms: before the password goes to the server.
+func (s *session) watch(pw dblogin.Password, forms ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, k := range s.secrets {
-		if k.id == pw.ID {
-			return
-		}
+	if slices.ContainsFunc(s.secrets, func(k secret) bool { return k.id == pw.ID }) {
+		return
 	}
-	s.secrets = append(s.secrets, secret{[]byte(pw.Value), pw.ID, string(pw.Type)})
+	for _, f := range forms {
+		s.secrets = append(s.secrets, secret{[]byte(f), pw.ID, string(pw.Type)})
+	}
 }
 
 var errCameBack = errors.New("redis: a password the proxy put in came back from the server")
@@ -272,7 +301,7 @@ var errCameBack = errors.New("redis: a password the proxy put in came back from 
 // in an error. If it appears, the connection is closed before a byte of
 // it reaches the sandbox. Only bytes that may begin the password are
 // kept back for the next write, so a reply is not delayed: it ends in a
-// line break, which begins no password.
+// line break, which begins no form of a password.
 func (s *session) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -318,6 +347,6 @@ func (s *session) CloseWrite() error {
 		s.Conn.Write(s.held)
 		s.held = nil
 	}
-	dblogin.CloseWrite(s.Conn)
+	netutil.CloseWrite(s.Conn)
 	return nil
 }

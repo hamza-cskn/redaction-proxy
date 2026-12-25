@@ -1,0 +1,3 @@
+# Every file as it was committed, on every system. Git for Windows would put
+# carriage returns into the scripts that run in the Linux containers.
+* -text

@@ -217,11 +217,11 @@ func TestPlainWordInTextStream(t *testing.T) {
 	stream := func(e *Engine, p Profile, cut int) string {
 		t.Helper()
 		ts := e.NewTextStream(p, store.Origin{Source: store.SourceSandbox})
-		a, err := ts.Write(text[:cut])
+		a, err := writeNow(ts, text[:cut])
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, _ := ts.Write(text[cut:])
+		b, _ := writeNow(ts, text[cut:])
 		c, _ := ts.Close()
 		return a + b + c
 	}
@@ -244,5 +244,77 @@ func TestPlainWordInTextStream(t *testing.T) {
 	stream(e, ProfileSecretHeavy, len(text)/2)
 	if unmatched(t, st, "sunshine") {
 		t.Error("a secret file's stream registered the word Unmatched")
+	}
+}
+
+// A program compares a password with the one that is given a second time: both are
+// hidden, and the same way. A word was hidden under the first name only, and Rails
+// said "Password confirmation doesn't match Password".
+func TestPasswordGivenTwice(t *testing.T) {
+	for _, text := range []string{
+		"    password: '%',\n    password_confirmation: '%',\n    confirmed_at: Time.now.utc,\n", // mastodon/mastodon, db/seeds/04_admin.rb
+		"User.create!(password: \"%\", password_confirmation: \"%\")\n",
+		"await register({ password: '%', passwordConfirm: '%' })\n",
+		"await register({ password: '%', passwordConfirmation: '%' })\n",
+		"data = {'password1': '%', 'password2': '%'}\n", // Django's form
+		"{\"password\": \"%\", \"password_repeat\": \"%\"}",
+		"{\"newPassword\": \"%\", \"confirmNewPassword\": \"%\"}",
+	} {
+		for _, pw := range []string{"mastodonadmin", testkit.Entropy(16, 5)} {
+			line := strings.ReplaceAll(text, "%", pw)
+			got := redactAll(t, ProfileDefault, line)[0]
+			ms := marker.Pattern.FindAllString(got, -1)
+			if strings.Contains(got, pw) || len(ms) != 2 || ms[0] != ms[1] {
+				t.Errorf("%q became %q", line, got)
+			}
+		}
+	}
+	// No password's second name.
+	for _, line := range []string{
+		"pass2: 'inline-functions'\n", "bypass1 = \"vacuum\"\n", "confirmation: 'mastodonadmin'\n", "confirm: \"mastodonadmin\"\n",
+		"password_confirmation: params[:password_confirmation]\n", "passwordConfirm: values.password,\n", "password2: string;\n",
+	} {
+		if got := redactAll(t, ProfileDefault, line)[0]; got != line {
+			t.Errorf("%q became %q", line, got)
+		}
+	}
+}
+
+// What a form says under a password's confirmation is no password (danny-avila/LibreChat,
+// client/src/locales, pglombardo/PasswordPusher, config/locales).
+func TestLabelOfAPasswordsConfirmation(t *testing.T) {
+	for _, text := range []string{
+		"{\n  \"com_auth_password_confirm\": \"Confirmer le mot de passe\",\n}\n",
+		"        password_confirmation: Confirm password\n        name: x\n",
+		"      new_password_confirmation: Confirmaci\u00f3 de la nova contrasenya",
+		"        'password_confirmation' => '\u0baa\u0bbe\u0bb8\u0bcd \u0b89\u0bb1\u0bc1\u0ba4\u0bbf',\n",
+	} {
+		if got := redactAll(t, ProfileDefault, text)[0]; got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+	eng, _ := newEngine(t, Config{})
+	file := "{\n  \"com_auth_password_confirm\": \"Confirmer le mot de passe\"\n}\n"
+	if res, err := eng.RedactFile("translation.json", file, ProfileDefault, store.Origin{Source: store.SourceFile, InFile: true}); err != nil || res.Text != file {
+		t.Errorf("a file of translations became %q, %v", res.Text, err)
+	}
+	phrase := strings.Join([]string{"granite", "wombats", "sing", "loudly"}, " ")
+	random := testkit.Entropy(16, 9961)
+	for _, c := range [][2]string{
+		{"password: '" + phrase + "',\npassword_confirmation: '" + phrase + "',\n", phrase},
+		{"{\"password\": \"" + phrase + "\", \"password_confirmation\": \"" + phrase + "\"}\n", phrase},
+		{"connect(\"app\", DB_PASSWORD_2=\"" + phrase + "\")\n", phrase},
+		{"password_confirmation: '" + random + "',\n", random},
+		{"password_confirmation: '" + random + " " + random + "',\n", random},
+		{"password_confirmation: " + random + "\n", random},
+		{"password_confirmation: 'sunshine',\n", "sunshine"},
+		{"password_confirmation: 'granite wombats 4817',\n", "wombats"},
+	} {
+		if got := redactAll(t, ProfileDefault, c[0])[0]; strings.Contains(got, c[1]) {
+			t.Errorf("%q shows it: %q", c[0], got)
+		}
+	}
+	if got := redactEnv(t, "PASSWORD_CONFIRMATION='"+phrase+"'"); strings.Contains(got, "wombats") {
+		t.Errorf("a secret file shows it: %q", got)
 	}
 }

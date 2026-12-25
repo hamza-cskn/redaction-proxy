@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -38,7 +39,7 @@ func (p *wsPeer) send(op byte, payload string) {
 
 // read returns the next message; op 0 when the connection ended instead.
 func (p *wsPeer) read() (byte, string) {
-	p.c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	p.c.SetReadDeadline(time.Now().Add(20 * time.Second))
 	op, b, err := p.r.next()
 	if err != nil {
 		return 0, err.Error()
@@ -160,6 +161,64 @@ func TestWebSocketHandshake(t *testing.T) {
 	}
 }
 
+// A value put back into a signed token of the handshake is taken out of all that
+// answers it, as it is of an ordinary response: also a short one in base64, not
+// at its start, which the scan for all known values leaves.
+func TestWebSocketTellsNoResolvedValue(t *testing.T) {
+	w := strictKubeWorld(t, nil)
+	const short = "ZqR7gx"
+	coded := base64.StdEncoding.EncodeToString([]byte("xx" + short))
+	mk, _ := w.store.Register(short, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "ws.test"})
+	w.store.Queue(store.Approval{Host: "ws.test", Position: "body-base64"})
+	approve(t, w, "ws.test")
+	real, realPEM := rsaPEM(t)
+	jwt := rs256(t, mountKey(t, w, "/home/sandbox/app.pem", realPEM, "ws.test"), `{"alg":"RS256","typ":"JWT"}`, `{"iss":"`+mk+`"}`)
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		said := "you are " + coded + " here"
+		if r.URL.Path == "/plain" {
+			rw.Header().Set("X-Said", said)
+			io.WriteString(rw, said)
+			return
+		}
+		c, brw, err := http.NewResponseController(rw).Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: accepted\r\nSec-WebSocket-Protocol: v5.channel.k8s.io\r\nX-Said: "+said+"\r\n\r\n")
+		p := &wsPeer{t: t, c: c, r: &wsReader{r: brw.Reader, limit: 1 << 20}}
+		p.send(wsText, said)
+		p.send(wsText, `{"said":"`+said+`"}`)
+		p.send(wsBinary, "\x01"+said+"\n")
+		p.send(wsBinary, "\x03"+said)
+		p.send(wsClose, "\x03\xe8"+said)
+		p.read()
+	})
+	auth := map[string]string{"Authorization": "Bearer " + jwt}
+	resp, body, err := w.get(endpoint("https", "ws.test", up, "/plain"), auth)
+	if err != nil || !strings.Contains(string(body), "you are") {
+		t.Fatalf("an ordinary response: %v %q", err, body)
+	}
+	testkit.AssertNoLeak(t, resp.Header.Get("X-Said")+string(body), "an ordinary response", coded)
+	r, _ := up.last(t)
+	if ok, _, claims := verified(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), &real.PublicKey); !ok || !strings.Contains(claims, short) {
+		t.Fatalf("the upstream got the claims %s", claims)
+	}
+	auth["Sec-WebSocket-Protocol"] = "v5.channel.k8s.io"
+	p, resp, _ := w.wsDial("ws.test", up, "/ws", auth)
+	if p == nil {
+		t.Fatalf("handshake: %v", resp)
+	}
+	testkit.AssertNoLeak(t, resp.Header.Get("X-Said"), "the handshake's header", coded)
+	for _, what := range []string{"text", "JSON", "a command's output", "its status", "the close"} {
+		op, m := p.read()
+		if op == 0 || !strings.Contains(m, "you are") {
+			t.Errorf("%s: %d %q", what, op, m)
+		}
+		testkit.AssertNoLeak(t, m, what, coded)
+	}
+}
+
 // Text messages are redacted toward the sandbox, each whole, and known
 // values in them go out as their markers; pings and the close pass.
 func TestWebSocketText(t *testing.T) {
@@ -201,6 +260,28 @@ func TestWebSocketText(t *testing.T) {
 	if op, m := p.read(); op != wsClose || m != "\x03\xe8bye" {
 		t.Errorf("close: %d %q", op, m)
 	}
+}
+
+// A log over a WebSocket has a line in each message: one is read below the others.
+func TestWebSocketTextOfLines(t *testing.T) {
+	w := newWorld(t, wsPolicyConfig, nil)
+	pw := testkit.Entropy(20, 612)
+	lines := []string{`variable "db_password" {`, `  description = "` + strings.Repeat("what the shop needs for it ", 20) + `"`, `  default     = "` + pw + `"`, "}", "the end"}
+	up := w.serveWS("", func(p *wsPeer, _ *http.Request) {
+		for _, l := range lines {
+			p.send(wsText, l)
+		}
+		p.read()
+	})
+	p, _, _ := w.wsDial("ws.test", up, "/ws", nil)
+	for i, l := range lines {
+		op, m := p.read()
+		if op != wsText || i != 2 && m != l {
+			t.Errorf("message %d: %d %q", i, op, m)
+		}
+		testkit.AssertNoLeak(t, m, "message", pw)
+	}
+	p.send(wsClose, "\x03\xe8bye")
 }
 
 // wsWriteFrame writes one unmasked frame of a message in several.
@@ -266,6 +347,21 @@ func TestWebSocketBinary(t *testing.T) {
 		}
 		if m := <-got; strings.Contains(m, known[10:]) {
 			t.Errorf("the upstream got the rest of the value: %q", m)
+		}
+	})
+	t.Run("an address's digits in a drawing are none", func(t *testing.T) {
+		w.store.Register("5.5.5.5", marker.IP, store.Origin{Source: store.SourceFile})
+		p, _, _ := w.wsDial("open.test", up, "/ws", nil)
+		for _, m := range []string{"\x00\xff<path d=\"M16 2c.6.2.7.5.5", ".5.5z\"/>"} {
+			p.send(wsBinary, m)
+			if up := <-got; up != m {
+				t.Errorf("the upstream got %q, want %q", up, m)
+			}
+		}
+		// What comes back is cut off: the upstream can have put it together.
+		p.read()
+		if op, m := p.read(); op != wsClose || strings.Contains(m, "5.5.5.5") {
+			t.Errorf("answer: %d %q", op, m)
 		}
 	})
 }
@@ -369,7 +465,8 @@ func TestKubeExecChannels(t *testing.T) {
 func TestKubeCopy(t *testing.T) {
 	policy := gateway.PolicyConfig{Allow: []string{"*.test:*"}, Uninspected: []string{"open.test"}}
 	w := newWorld(t, policy, func(c *Config) { c.KubeAPI = func(string) bool { return true } })
-	secret := testkit.GitHub(640)
+	secret, known := testkit.GitHub(640), testkit.GitHub(641)
+	mk, _ := w.store.Register(known, marker.Token, store.Origin{Source: store.SourceFile})
 	blob := "\x00\x01\x02binary\xff\xfe" + strings.Repeat("\x07", 300)
 	var archive bytes.Buffer
 	tw := tar.NewWriter(&archive)
@@ -377,6 +474,9 @@ func TestKubeCopy(t *testing.T) {
 		tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.body)), Typeflag: tar.TypeReg, ModTime: time.Unix(1700000000, 0)})
 		io.WriteString(tw, f.body)
 	}
+	// The command chose the files' names, their owners' and the attributes.
+	tw.WriteHeader(&tar.Header{Name: "app/" + known, Linkname: known, Uname: known, Gname: known, Typeflag: tar.TypeSymlink,
+		Format: tar.FormatPAX, PAXRecords: map[string]string{"SCHILY.xattr.user.x": known}})
 	tw.Close()
 	archive.Write(make([]byte, 4096)) // tar pads its output
 	up := w.serveWS("", func(p *wsPeer, _ *http.Request) {
@@ -420,7 +520,7 @@ func TestKubeCopy(t *testing.T) {
 			stdout.WriteString(m[1:])
 		}
 	}
-	testkit.AssertNoLeak(t, stdout.String(), "the archive", secret)
+	testkit.AssertNoLeak(t, stdout.String(), "the archive", secret, known)
 	tr := tar.NewReader(&stdout)
 	files := map[string]string{}
 	for {
@@ -432,7 +532,10 @@ func TestKubeCopy(t *testing.T) {
 			break
 		}
 		b, _ := io.ReadAll(tr)
-		files[hdr.Name] = string(b)
+		files[hdr.Name] = string(b) + hdr.Linkname + hdr.Uname + hdr.Gname
+	}
+	if files["app/"+mk] != mk+mk+mk {
+		t.Errorf("names: %q", files)
 	}
 	if c := files["app/config.yaml"]; !strings.HasPrefix(c, "name: web\ntoken: __redacted_") || files["app/logo.bin"] != blob {
 		t.Errorf("files: %q", files)

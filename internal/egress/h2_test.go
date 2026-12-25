@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -141,8 +142,8 @@ func grpcFrame(msg string) []byte {
 	return append(b, msg...)
 }
 
-// grpcEcho answers each message with itself, as it comes, and ends with a
-// status trailer.
+// grpcEcho answers each message with itself, or with its size, as it comes,
+// and ends with a status trailer.
 func grpcEcho(rw http.ResponseWriter, r *http.Request) {
 	rw.Header().Set("Content-Type", "application/grpc")
 	rw.Header().Set("X-Auth-Seen", r.Header.Get("Authorization"))
@@ -161,6 +162,9 @@ func grpcEcho(rw http.ResponseWriter, r *http.Request) {
 		msg := make([]byte, binary.BigEndian.Uint32(hdr[1:]))
 		if _, err := io.ReadFull(r.Body, msg); err != nil {
 			return
+		}
+		if r.URL.Path == "/svc/Size" {
+			msg = []byte(strconv.Itoa(len(msg)))
 		}
 		rw.Write(grpcFrame(string(msg)))
 		rw.(http.Flusher).Flush()
@@ -257,6 +261,23 @@ func TestGRPC(t *testing.T) {
 			t.Errorf("the call ended well, with %q", b)
 		}
 		testkit.AssertNoLeak(t, string(b), "the echo", other)
+	})
+	t.Run("an address's digits in a drawing are none", func(t *testing.T) {
+		w.store.Register("5.5.5.5", marker.IP, store.Origin{Source: store.SourceFile})
+		resp, pw, err := call("grpc.test", "/svc/Size", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		icon := `\x12\x20<path d="M16 2c.6.2.7.5.5.5.5z"/>`
+		pw.Write(grpcFrame(icon))
+		if got := read(resp); got != strconv.Itoa(len(icon)) {
+			t.Fatalf("got %q", got)
+		}
+		go pw.Write(grpcFrame("IP 5.5.5.5.443 > 192.0.2.7.51234"))
+		if b, err := io.ReadAll(resp.Body); err == nil {
+			t.Errorf("the call ended well, with %q", b)
+		}
 	})
 	t.Run("refused toward another host", func(t *testing.T) {
 		n := up.count()

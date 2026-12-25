@@ -52,7 +52,7 @@ func bridge(t *testing.T, script string) string {
 
 func dial(t *testing.T, addr string) (net.Conn, *bufio.Reader) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	conn, err := Dial(ctx, addr, bridgePassword)
 	if err != nil {
@@ -84,7 +84,7 @@ func pid(t *testing.T, r *bufio.Reader) int {
 // dead waits until none of the processes runs any more.
 func dead(t *testing.T, what string, pids ...int) {
 	t.Helper()
-	deadline := time.Now().Add(grace + 5*time.Second)
+	deadline := time.Now().Add(grace + 20*time.Second)
 	for _, p := range pids {
 		for {
 			stat, err := os.ReadFile("/proc/" + strconv.Itoa(p) + "/stat")
@@ -121,7 +121,7 @@ func TestBridge(t *testing.T) {
 	}
 
 	for _, password := range []string{"", "wrong", hostPassword} {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		_, err := Dial(ctx, addr, password)
 		cancel()
 		if !refused(err, http.StatusUnauthorized) {

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -29,8 +30,8 @@ import (
 // signing: the launcher binds the key of a service account's file the user
 // mounted to the host the file names (SigningKey). Toward any other host,
 // and for any other key (a key file of its own, a workspace file's), the
-// user is asked. The header and
-// the claims go as the sandbox wrote them, but for the markers in them.
+// user is asked. The header and the claims go as the sandbox wrote them, but
+// for the markers in them.
 
 // assertionFields are the form fields that carry an assertion (RFC 7521).
 var assertionFields = map[string]bool{"assertion": true, "client_assertion": true}
@@ -167,7 +168,7 @@ func (h *handler) signAssertion(tok string) (string, *blocked) {
 	host := h.d.Host
 	if !signsFor(st.Bindings(key.ID), host) && !h.rules.approved(key.ID, host, PosSign) {
 		const reason = "a key signs an assertion unasked only toward the host its mounted credential file is for"
-		h.e.cfg.Log.Warn("assertion: blocked", "marker_id", key.ID, "host_sha256", hashed(host), "reason", reason)
+		h.e.cfg.Log.Warn("assertion: blocked", "marker_id", key.ID, "host_sha256", netutil.Hashed(host), "reason", reason)
 		return "", &blocked{reason: reason, queue: true, id: key.ID, pos: PosSign}
 	}
 	real := rsaKey(store.PEMValue(key.Value))
@@ -176,7 +177,7 @@ func (h *handler) signAssertion(tok string) (string, *blocked) {
 	}
 	// The markers in the header and the claims: the values of the key's own
 	// credential file go with it; any other as a marker in base64 does.
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		text := string(dec[i])
 		var b strings.Builder
 		last := 0
@@ -189,22 +190,16 @@ func (h *handler) signAssertion(tok string) (string, *blocked) {
 				return "", &blocked{reason: "marker not issued in this container"}
 			}
 			if !signsFor(st.Bindings(e.ID), host) {
-				own := e.Source == store.SourceResponse && e.Ref == host || st.BoundHost(e.ID, host)
-				v := h.rules.b64(e, host, own)
-				h.logDecision("marker in request (assertion)", m.ID, e.Type, PosBody, v)
-				if !v.allow {
-					id := m.ID
-					if own {
-						id = ""
-					}
-					return "", &blocked{reason: v.reason, queue: v.queue, id: id, pos: PosBodyB64}
+				if blk := h.allowB64("marker in request (assertion)", e); blk != nil {
+					return "", blk
 				}
 			}
-			val, ok := escape(e.Value, escJSON)
+			val, ok := escape(h.sentAs(e, text, m.Start, m.End, escJSON), escJSON)
 			if !ok {
-				return "", &blocked{reason: "the value can't be placed in this field safely"}
+				return "", errUnplaceable
 			}
 			h.resolveSwept(e)
+			h.sent(e, text, m.Start, m.End)
 			b.WriteString(text[last:m.Start])
 			b.WriteString(val)
 			last = m.End
@@ -219,6 +214,6 @@ func (h *handler) signAssertion(tok string) (string, *blocked) {
 	if err != nil {
 		return "", &blocked{reason: "the assertion could not be signed"}
 	}
-	h.e.cfg.Log.Info("assertion signed with the real key", "marker_id", key.ID, "host_sha256", hashed(host))
+	h.e.cfg.Log.Info("assertion signed with the real key", "marker_id", key.ID, "host_sha256", netutil.Hashed(host))
 	return parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }

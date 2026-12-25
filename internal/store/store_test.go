@@ -285,14 +285,28 @@ func TestNonSecret(t *testing.T) {
 		"192.0.2.1", "192.0.2.0/24", "198.51.100.2", "203.0.113.7", "2001:db8::1", "2001:db8::/32",
 		"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112", "208.67.222.222", "208.67.220.220",
 		"2001:4860:4860::8888", "2001:4860:4860::8844", "2606:4700:4700::1111", "2606:4700:4700::1001", "2620:fe::fe",
-		"::ffff:8.8.8.8"} {
+		"::ffff:8.8.8.8",
+		// GitHub's and example.com's, which tests take for a public address (epicweb-dev/epic-stack).
+		"140.82.112.4", "140.82.127.255", "140.82.112.0/20", "143.55.64.1", "185.199.108.153", "192.30.252.0/22",
+		"2606:50c0:8000::153", "2a0a:a440::1", "93.184.216.34", "93.184.215.14", "2606:2800:220:1:248:1893:25c8:1946",
+		// Networks larger than anybody's: the halves of a VPN's default route
+		// (netbox), the rest of the Internet as WireGuard's AllowedIPs lists
+		// it, IPv6's global unicast space.
+		"0.0.0.0/1", "128.0.0.0/1", "64.0.0.0/2", "32.0.0.0/3", "16.0.0.0/4", "240.0.0.0/4", "160.0.0.0/5", "12.0.0.0/6", "2000::/3", "::/0"} {
 		if !NonSecret(v) {
 			t.Errorf("%q is taken for a secret", v)
 		}
 	}
 	for _, v := range []string{"10.0.0.1", "172.17.0.2", "172.18.0.1", "192.168.1.1", "100.64.0.1", "fd12:3456::1", "fe80::1",
 		"169.254.10.20", "8.8.8.9", "1.1.1.2", "8.8.8.0/24", "198.19.4.5", "255.255.255.0", "192.0.3.1", "2001:db9::1",
-		"localhost.corp", "db.internal", "127.0.0.1:6443", "S3cretPassw0rd!", ""} {
+		// The neighbours of the networks that are everybody's.
+		"140.82.111.255", "140.82.128.1", "143.55.63.1", "143.55.80.1", "185.199.107.1", "185.199.112.1", "192.30.251.9", "192.31.0.1",
+		"140.82.0.0/16", "93.184.216.35", "93.184.216.0/24", "2606:50c1::1", "2a0a:a448::1", "2606:2800:220:1:248:1893:25c8:1947",
+		"localhost.corp", "db.internal", "127.0.0.1:6443", "S3cretPassw0rd!", "",
+		// Private space as a whole is hidden like a part of it, and a short
+		// prefix length makes no network of an address (http://10.0.0.5/2).
+		"10.0.0.0/8", "10.0.0.0/7", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fd00::/8", "fe80::/10", "2a01:4f8::/32",
+		"10.0.0.5/2", "10.0.0.5/0", "fd12:3456::1/3"} {
 		if NonSecret(v) {
 			t.Errorf("%q is taken for no secret", v)
 		}
@@ -322,14 +336,14 @@ func TestApprovalNumbers(t *testing.T) {
 	if len(told) != 3 || told[0].N != 0 || told[1].N != 1 || told[2].N != 2 || told[1].Host != "b.internal" || told[1].Type != marker.Password {
 		t.Fatalf("announced: %+v", told)
 	}
-	if err := s.DecideNumber(0, false); err != nil {
-		t.Fatal(err)
+	if a, err := s.DecideNumber(0, false); err != nil || a.Host != "a.internal" {
+		t.Fatal(a, err)
 	}
-	if err := s.DecideNumber(0, true); err == nil {
-		t.Fatal("a decided request's number was decided again")
+	if a, err := s.DecideNumber(2, true); err != nil || a.Host != "c.internal" {
+		t.Fatal(a, err)
 	}
-	if err := s.DecideNumber(2, true); err != nil {
-		t.Fatal(err)
+	if _, err := s.DecideNumber(9, true); err == nil {
+		t.Fatal("a number without a request was decided")
 	}
 	if !s.Approved(id, "c.internal", "auth") || s.Approved(id, "b.internal", "auth") {
 		t.Fatal("the number named another request")
@@ -339,14 +353,79 @@ func TestApprovalNumbers(t *testing.T) {
 		t.Fatalf("pending: %+v", p)
 	}
 	s.Flush()
-	// After a restart the numbers are the list's.
+	// After a restart they are the same: an old question may still stand on
+	// the screen, and "deny 2" takes back what was allowed then.
 	s2, _ := Open(path, key(1), "c1")
-	if p := s2.Pending(); len(p) != 2 || p[0].N != 0 || p[1].N != 1 {
+	if p := s2.Pending(); len(p) != 2 || p[0].N != 1 || p[1].N != 3 {
 		t.Fatalf("after a reload: %+v", p)
 	}
 	s2.Queue(Approval{ID: id, Host: "e.internal", Position: "auth"})
-	if p := s2.Pending(); p[2].N != 2 {
+	if p := s2.Pending(); p[2].N != 4 {
 		t.Fatalf("after a reload: %+v", p)
+	}
+	if a, err := s2.DecideNumber(2, false); err != nil || a.Host != "c.internal" || s2.Approved(id, "c.internal", "auth") {
+		t.Fatalf("taking back an approval: %+v, %v", a, err)
+	}
+	s2.Flush()
+	if s3, _ := Open(path, key(1), "c1"); s3.Approved(id, "c.internal", "auth") {
+		t.Fatal("an approval that was taken back is there again")
+	}
+}
+
+// A no holds for the same value, place and field until the store is closed:
+// it isn't asked again but counted, whatever else is asked, and the user can
+// take it back. Only the numbers the user gives decide anything.
+func TestDenied(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.bin")
+	s, _ := Open(path, key(1), "c1")
+	mk, _ := s.Register("S3cretPassw0rd!", marker.Password, Origin{Source: SourceFile, Ref: ".env", Rule: "assignment"})
+	id := marker.FindAll(mk)[0].ID
+	told := 0
+	s.OnQueue = func(Approval) { told++ }
+	ask := func(host, pos string) bool { return s.Queue(Approval{ID: id, Host: host, Position: pos}) }
+	if ask("a.internal", "auth") || told != 1 {
+		t.Fatalf("the first time: told %d times", told)
+	}
+	s.DecideNumber(0, false)
+	for range 5 {
+		if !ask("a.internal", "auth") {
+			t.Fatal("asked again after a no")
+		}
+	}
+	if d := s.Denied(); told != 1 || len(s.Pending()) != 0 || len(d) != 1 || d[0].N != 0 || d[0].Count != 6 || s.Approved(id, "a.internal", "auth") {
+		t.Fatalf("after a no: told %d times, pending %+v, denied %+v", told, s.Pending(), d)
+	}
+	// Another field, another place, another value: these are other questions.
+	mk2, _ := s.Register("An0therPassw0rd!", marker.Password, Origin{Source: SourceFile, Ref: ".env", Rule: "assignment"})
+	if ask("a.internal", "body") || ask("b.internal", "auth") || s.Queue(Approval{ID: marker.FindAll(mk2)[0].ID, Host: "a.internal", Position: "auth"}) || told != 4 {
+		t.Fatalf("the no covers what it wasn't given for: told %d times", told)
+	}
+	// No number of repetitions approves one.
+	for range 50 {
+		ask("a.internal", "body")
+	}
+	if s.Approved(id, "a.internal", "body") || len(s.Allowed()) != 0 {
+		t.Fatal("approved by asking often")
+	}
+	// Taken back, and taken back again.
+	if a, err := s.DecideNumber(0, true); err != nil || a.Count != 6 || !s.Approved(id, "a.internal", "auth") || len(s.Denied()) != 0 {
+		t.Fatalf("a no that is taken back: %+v, %v", a, err)
+	}
+	if _, err := s.DecideNumber(0, false); err != nil || s.Approved(id, "a.internal", "auth") || len(s.Allowed()) != 0 || !ask("a.internal", "auth") {
+		t.Fatalf("a yes that is taken back: %v", err)
+	}
+	// It holds for this session only; what waits then is asked anew, once.
+	s.Flush()
+	s2, _ := Open(path, key(1), "c1")
+	var again []Approval
+	s2.OnQueue = func(a Approval) { again = append(again, a) }
+	for range 3 {
+		if s2.Queue(Approval{ID: id, Host: "a.internal", Position: "auth"}) || s2.Queue(Approval{ID: id, Host: "b.internal", Position: "auth"}) {
+			t.Fatal("a no of an earlier session holds")
+		}
+	}
+	if len(again) != 2 || again[0].Host != "a.internal" || again[1].Host != "b.internal" || again[1].N != 2 || again[1].Count != 2 {
+		t.Fatalf("asked in the next session: %+v", again)
 	}
 }
 
@@ -362,10 +441,32 @@ func TestExemptRefusals(t *testing.T) {
 	}
 	vendor := idOf(s.Register("sk-vendor-key-000000000000", marker.APIKey, Origin{Source: SourceFile, Ref: "vendor:anthropic", Rule: "vendor-key"}))
 	found := idOf(s.Register("blue", marker.Password, Origin{Source: SourceFile, Ref: ".env", Rule: "discover"}))
+	own := idOf(s.Register(strings.Repeat("01", 32), marker.Declared, Origin{Source: SourceFile, Rule: KeyRule}))
+	if err := s.Exempt(own); err == nil || s.Exempted(strings.Repeat("01", 32)) {
+		t.Errorf("the store's own key: %v", err)
+	}
 	if err := s.Exempt(vendor); err == nil || !strings.Contains(err.Error(), "vendor") {
 		t.Errorf("a vendor's key: %v", err)
 	}
 	if err := s.Exempt(found); err != nil || !s.Exempted("blue") {
 		t.Errorf("a value found in a file: %v", err)
+	}
+}
+
+// The password of a URL is read without its escapes, once for each time they were made, and
+// nothing else is: not a URL as a whole, nor text that only looks like an escape.
+func TestAsRead(t *testing.T) {
+	for _, c := range []struct{ rule, value, want string }{
+		{"url-password", "Zq7%2FkP2m%21x", "Zq7/kP2m!x"},
+		{"url-password", "Zq7+kP2m", "Zq7+kP2m"},
+		{"url-password", "Zq7%kP2m%2F", "Zq7%kP2m%2F"}, // no program reads this one
+		{Escaped + "url-password", "Zq7%252FkP2m", "Zq7/kP2m"},
+		{"assignment", "Zq7%2FkP2m", "Zq7%2FkP2m"},
+		{"decoded/url-password", "https%3A%2F%2Fapp%3AZq7", "https%3A%2F%2Fapp%3AZq7"},
+		{"url-password", "https://app:Zq7%2FkP2m@db", "https://app:Zq7%2FkP2m@db"},
+	} {
+		if got := AsRead(c.rule, c.value); got != c.want {
+			t.Errorf("%s: %q is read as %q", c.rule, c.value, got)
+		}
 	}
 }

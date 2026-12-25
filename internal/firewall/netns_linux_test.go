@@ -106,17 +106,58 @@ func (ns *namespace) link(t *testing.T, name string, addr netip.Addr) {
 	}
 }
 
-// The rules and the routes in real network namespaces: the test container's
-// own is the proxy's, and two new ones are the agent's and the proxy's other
+// jumps counts what leads to the proxy's rules in the firewall of the
+// namespace the test runs in.
+func jumps() int {
+	n := 0
+	for _, tool := range []string{"iptables-save", "ip6tables-save"} {
+		out, _ := command("", tool)
+		n += strings.Count(string(out), " -j REDACTPROXY")
+	}
+	return n
+}
+
+// The rules and the routes in real network namespaces, all of the test's own:
+// one is the proxy's, the others are the agent's and the proxy's other
 // network. It needs root with NET_ADMIN and SYS_ADMIN, and iptables (make
 // test-linux runs it so); elsewhere it skips.
+//
+// The rules drop what reaches a machine from outside and what Docker forwards,
+// and nothing takes them away. So the test runs itself again in a namespace
+// that goes with its process, and the machine's own rules stay as they were.
 func TestRulesInNamespace(t *testing.T) {
+	const inside = "REDACTPROXY_TEST_NETNS"
 	if os.Getuid() != 0 {
-		t.Skip("needs root with NET_ADMIN and SYS_ADMIN in a throwaway container (make test-linux)")
+		t.Skip("needs root with NET_ADMIN and SYS_ADMIN (make test-linux)")
 	}
 	if _, err := exec.LookPath("iptables-restore"); err != nil {
 		t.Skip("iptables not installed")
 	}
+	if os.Getenv(inside) == "" {
+		before := jumps()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRulesInNamespace$", "-test.v")
+		cmd.Env = append(os.Environ(), inside+"=1")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET}
+		out, err := cmd.CombinedOutput()
+		if after := jumps(); after != before {
+			t.Errorf("this machine's own firewall has %d jumps to the proxy's rules, before the test %d", after, before)
+		}
+		if out := string(out); err != nil && !strings.Contains(out, "--- FAIL") || strings.Contains(out, "--- SKIP") {
+			t.Skipf("no new network namespace (needs SYS_ADMIN, make test-linux): %v\n%s", err, out)
+		} else if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	// Where nothing is forwarded, no rule can drop it. The namespace has the setting
+	// that the machine has: on where Docker runs or ran, and off after a restart.
+	const forwards = "/proc/sys/net/ipv4/ip_forward"
+	if b, err := os.ReadFile(forwards); err != nil || strings.TrimSpace(string(b)) != "1" {
+		if err := os.WriteFile(forwards, []byte("1"), 0o644); err != nil {
+			t.Fatalf("the test's namespace doesn't forward: %v", err)
+		}
+	}
+	must(t, "ip", "link", "set", "lo", "up")
 	agent, outside := newNamespace(t), newNamespace(t)
 	proxyAddr := netip.MustParseAddr("10.207.0.1")
 	agent.link(t, "rpagent", proxyAddr)
@@ -172,16 +213,55 @@ func TestRulesInNamespace(t *testing.T) {
 	}()
 	service := netip.MustParseAddr("192.0.2.1")
 	cfg := Config{Interface: "rpagent", Service: service, Ports: []uint16{llm}, DNSPort: dnsPort, GatewayPort: gw}
+
+	// The other network's far end is one hop past the proxy, and answers. It has to
+	// without the rules: then it is they that keep its answer from the agent.
+	const farEnd = "10.207.1.2:123"
+	var far net.PacketConn
+	outside.do(func() { far, err = net.ListenPacket("udp4", farEnd) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { far.Close() })
+	go func() {
+		buf := make([]byte, 8)
+		for {
+			n, from, err := far.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			far.WriteTo(buf[:n], from)
+		}
+	}()
+	// How long an answer that has to come may take, and one that must not is waited for.
+	const some, none = 20 * time.Second, 500 * time.Millisecond
+	// ask returns how long the answer is that the agent gets from there.
+	ask := func(wait time.Duration) (n int) {
+		agent.do(func() {
+			c, err := net.Dial("udp4", farEnd)
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(wait))
+			c.Write([]byte("ntp"))
+			n, _ = c.Read(make([]byte, 8))
+		})
+		return n
+	}
+	if ask(some) == 0 {
+		t.Fatal("without the rules nothing is forwarded either")
+	}
 	if err := Apply(cfg, command); err != nil {
 		t.Fatal(err)
 	}
 
 	// dial connects from a namespace (nil: the proxy's own) and says which
-	// listener took the connection, "" for none.
-	dial := func(ns *namespace, addr string) (got arrival) {
+	// listener took the connection, "" for none within the wait.
+	dial := func(ns *namespace, addr string, wait time.Duration) (got arrival) {
 		t.Helper()
 		connect := func() {
-			d := net.Dialer{Timeout: 500 * time.Millisecond}
+			d := net.Dialer{Timeout: wait}
 			if c, err := d.DialContext(context.Background(), "tcp4", addr); err == nil {
 				c.Close()
 			}
@@ -193,7 +273,7 @@ func TestRulesInNamespace(t *testing.T) {
 		}
 		select {
 		case got = <-arrivals:
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(wait):
 		}
 		return got
 	}
@@ -201,7 +281,7 @@ func TestRulesInNamespace(t *testing.T) {
 
 	t.Run("the agent's tcp goes to the gateway", func(t *testing.T) {
 		for _, dst := range []string{"192.0.2.10:443", "10.207.1.2:22", service.String() + ":9", proxyAddr.String() + ":" + port(llm)} {
-			if got := dial(agent, dst); got != (arrival{"gateway", netip.MustParseAddrPort(dst)}) {
+			if got := dial(agent, dst, some); got != (arrival{"gateway", netip.MustParseAddrPort(dst)}) {
 				t.Errorf("%s arrived at %+v", dst, got)
 			}
 		}
@@ -209,7 +289,7 @@ func TestRulesInNamespace(t *testing.T) {
 
 	t.Run("the reserved address is the proxy's own endpoint", func(t *testing.T) {
 		dst := netip.AddrPortFrom(service, llm)
-		if got := dial(agent, dst.String()); got != (arrival{"llm", dst}) {
+		if got := dial(agent, dst.String(), some); got != (arrival{"llm", dst}) {
 			t.Fatalf("arrived at %+v", got)
 		}
 	})
@@ -223,7 +303,7 @@ func TestRulesInNamespace(t *testing.T) {
 					return
 				}
 				defer c.Close()
-				c.SetDeadline(time.Now().Add(2 * time.Second))
+				c.SetDeadline(time.Now().Add(some))
 				c.Write([]byte("query"))
 				buf := make([]byte, 64)
 				n, _ := c.Read(buf)
@@ -234,7 +314,7 @@ func TestRulesInNamespace(t *testing.T) {
 			}
 			var tcpErr error
 			agent.do(func() {
-				c, err := net.DialTimeout("tcp4", server, time.Second)
+				c, err := net.DialTimeout("tcp4", server, some)
 				if tcpErr = err; err == nil {
 					c.Close()
 				}
@@ -246,18 +326,7 @@ func TestRulesInNamespace(t *testing.T) {
 	})
 
 	t.Run("nothing is forwarded", func(t *testing.T) {
-		// The other network's far end is one hop past the proxy.
-		var reply int
-		agent.do(func() {
-			c, err := net.Dial("udp4", "10.207.1.2:123")
-			if err != nil {
-				return
-			}
-			defer c.Close()
-			c.SetDeadline(time.Now().Add(500 * time.Millisecond))
-			c.Write([]byte("ntp"))
-			reply, _ = c.Read(make([]byte, 8))
-		})
+		reply := ask(none)
 		out, err := command("", "iptables", "-nvxL", forward)
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
@@ -279,14 +348,14 @@ func TestRulesInNamespace(t *testing.T) {
 			{outside, outsideAddr.String() + ":" + port(llm)},
 			{outside, service.String() + ":" + port(llm)},
 		} {
-			if got := dial(c.from, c.addr); got.listener != "" {
+			if got := dial(c.from, c.addr, none); got.listener != "" {
 				t.Errorf("%s arrived at %+v", c.addr, got)
 			}
 		}
 	})
 
 	t.Run("the proxy's own traffic is not redirected", func(t *testing.T) {
-		if got := dial(nil, "192.0.2.10:443"); got.listener != "" {
+		if got := dial(nil, "192.0.2.10:443", none); got.listener != "" {
 			t.Fatalf("redirected to %+v", got)
 		}
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -294,7 +363,7 @@ func TestRulesInNamespace(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer ln.Close()
-		c, err := net.DialTimeout("tcp4", ln.Addr().String(), time.Second)
+		c, err := net.DialTimeout("tcp4", ln.Addr().String(), some)
 		if err != nil {
 			t.Fatalf("loopback: %v", err)
 		}

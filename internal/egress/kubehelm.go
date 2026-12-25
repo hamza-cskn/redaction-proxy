@@ -15,7 +15,6 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
-	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -38,16 +37,6 @@ const (
 	// marker.
 	helmReleaseLimit = 32 << 20
 )
-
-// helmSecret reports whether obj, a Secret, says it holds a helm release.
-func helmSecret(obj jsontree.Object) bool {
-	for _, m := range obj {
-		if s, ok := m.Value.(string); ok && m.Key == "type" && s == helmReleaseType {
-			return true
-		}
-	}
-	return false
-}
 
 // helmRelease redacts value, a release as helm encodes it, inside, and
 // returns it encoded again; a release nothing was found in comes back as
@@ -94,7 +83,7 @@ func (h *handler) helmRelease(value string, o store.Origin) (string, bool, error
 		if err != nil || len(dec) == 0 || !utf8.Valid(dec) || bytes.IndexByte(dec, 0) >= 0 {
 			return v, false, nil
 		}
-		res, err := h.e.cfg.Engine.RedactEncoded(string(dec), detect.ProfileDefault, o)
+		res, err := h.engine().RedactEncoded(string(dec), detect.ProfileDefault, o)
 		if err != nil || res.Text == string(dec) {
 			return v, false, err
 		}
@@ -107,7 +96,7 @@ func (h *handler) helmRelease(value string, o store.Origin) (string, bool, error
 	if err != nil {
 		return "", false, nil
 	}
-	res, err := h.e.cfg.Engine.RedactEncoded(string(enc), detect.ProfileDefault, o)
+	res, err := h.engine().RedactEncoded(string(enc), detect.ProfileDefault, o)
 	if err != nil {
 		return "", false, err
 	}
@@ -135,26 +124,6 @@ func (h *handler) helmRelease(value string, o store.Origin) (string, bool, error
 		return "", false, nil
 	}
 	return helmPack(enc, zipped), true, nil
-}
-
-// eachItem replaces every object in v, an array, by f's result.
-func eachItem(v any, f func(jsontree.Object) (jsontree.Object, bool, error)) (any, bool, error) {
-	arr, ok := v.(jsontree.Array)
-	if !ok {
-		return v, false, nil
-	}
-	out, changed := make(jsontree.Array, len(arr)), false
-	for i, it := range arr {
-		out[i] = it
-		if obj, ok := it.(jsontree.Object); ok {
-			nv, c, err := f(obj)
-			if err != nil {
-				return nil, false, err
-			}
-			out[i], changed = nv, changed || c
-		}
-	}
-	return out, changed, nil
 }
 
 // helmChartData replaces what a release holds of its chart in base64: the
@@ -243,11 +212,11 @@ func (h *handler) helmSecretDoc(doc string, o store.Origin) (string, error) {
 		if strings.HasSuffix(body, "\n") {
 			trail, body = "\n", body[:len(body)-1]
 		}
-		res, err := h.e.cfg.Engine.RedactAs("\n"+body, marker.Token, "kube-secret", o)
+		m, err := h.asKubeSecret("\n"+body, o)
 		if err != nil {
 			return "", err
 		}
-		return lead + "#" + res.Text + trail, nil
+		return lead + "#" + m + trail, nil
 	}
 	lines := strings.SplitAfter(doc, "\n")
 	blank := func(l string) bool {
@@ -316,8 +285,8 @@ func (h *handler) helmSecretDoc(doc string, o store.Origin) (string, error) {
 			}
 			encode := false
 			if m[1] == "data" {
-				if dec, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(value), "")); err == nil && len(dec) > 0 && utf8.Valid(dec) {
-					value, encode = string(dec), true
+				if text, ok := textInB64(strings.Join(strings.Fields(value), "")); ok {
+					value, encode = text, true
 				}
 			}
 			if h.onlyMarkers(value) {
@@ -381,11 +350,14 @@ func yamlValueSpan(entry string, first, keyEnd int, rest string, more bool) (int
 	return start, start + len(rest), true
 }
 
-// onlyMarkers reports whether s is registered markers and nothing else but
-// white space.
+// onlyMarkers reports whether s is registered markers, or stand-ins, and
+// nothing else but white space.
 func (h *handler) onlyMarkers(s string) bool {
-	ms := marker.FindAll(s)
-	if len(ms) == 0 || h.e.cfg.Store == nil {
+	if h.e.cfg.Store == nil {
+		return false
+	}
+	ms := standin.FindAll(h.e.cfg.Store, s)
+	if len(ms) == 0 {
 		return false
 	}
 	last := 0
@@ -452,7 +424,7 @@ func (h *handler) helmWrite(out *http.Request, body []byte) ([]byte, *blocked) {
 	}
 	doc, err := jsontree.Parse(js)
 	secret, ok := doc.(jsontree.Object)
-	if err != nil || !ok || !helmSecret(secret) {
+	if err != nil || !ok || !says(secret, "type", helmReleaseType) {
 		return body, nil
 	}
 	changed := false
@@ -553,8 +525,8 @@ func (h *handler) helmPutBackRelease(raw []byte) ([]byte, *blocked) {
 	if err != nil {
 		return raw, nil
 	}
-	// What is left would be written to the cluster as a marker: one in a
-	// base64 run too long to read, or under more base64 than is read.
+	// What is left would be written to the cluster as a marker: one under
+	// more base64 than is read.
 	left := false
 	eachString(out, func(s string) string {
 		left = left || b64MarkerLeft(s, helmScanDepth)
@@ -609,31 +581,17 @@ func eachString(v any, f func(string) string) (any, bool) {
 		s := f(v)
 		return s, s != v
 	case jsontree.Object:
-		var out jsontree.Object
-		for i, m := range v {
-			if nv, c := eachString(m.Value, f); c {
-				if out == nil {
-					out = append(jsontree.Object(nil), v...)
-				}
-				out[i] = jsontree.Member{Key: m.Key, Value: nv}
-			}
-		}
-		if out != nil {
-			return out, true
-		}
+		out, changed, _ := replaced(v, func(m jsontree.Member) (jsontree.Member, bool, error) {
+			nv, c := eachString(m.Value, f)
+			return jsontree.Member{Key: m.Key, Value: nv}, c, nil
+		})
+		return out, changed
 	case jsontree.Array:
-		var out jsontree.Array
-		for i, it := range v {
-			if nv, c := eachString(it, f); c {
-				if out == nil {
-					out = append(jsontree.Array(nil), v...)
-				}
-				out[i] = nv
-			}
-		}
-		if out != nil {
-			return out, true
-		}
+		out, changed, _ := replaced(v, func(it any) (any, bool, error) {
+			nv, c := eachString(it, f)
+			return nv, c, nil
+		})
+		return out, changed
 	}
 	return v, false
 }
@@ -660,7 +618,7 @@ func (h *handler) helmPutBack(text string, esc escaping, depth int) (string, *bl
 			}
 			enc, err := json.Marshal(back)
 			if err != nil {
-				blk = &blocked{reason: "the value can't be placed in this field safely"}
+				blk = errUnplaceable
 				return lit
 			}
 			return string(enc)
@@ -701,24 +659,24 @@ func (h *handler) helmPutBack(text string, esc escaping, depth int) (string, *bl
 		if !st.Registered(m.ID) {
 			continue // marker-shaped text, not a marker
 		}
-		e, ok := st.InScope(m.ID)
-		if !ok || e.Type != m.Type {
-			h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
-			return "", &blocked{reason: "a helm release with a marker not issued in this container"}
+		e, blk := h.issued(m, "a helm release with a marker not issued in this container")
+		if blk != nil {
+			return "", blk
 		}
 		// The API server's own value goes back to it unasked.
-		if own := e.Source == store.SourceResponse && e.Ref == h.d.Host || st.BoundHost(e.ID, h.d.Host); !own {
+		if !h.ownValue(e) {
 			v := h.rules.marker(e, h.d.Host, PosBody)
 			h.logDecision("marker in request (helm release)", m.ID, e.Type, PosBody, v)
 			if !v.allow {
 				return "", &blocked{reason: "a helm release isn't written with a marker in it: " + v.reason, queue: v.queue, id: m.ID, pos: PosBody}
 			}
 		}
-		val, ok := escape(e.Value, esc)
+		val, ok := escape(h.sentAs(e, text, m.Start, m.End, esc), esc)
 		if !ok {
-			return "", &blocked{reason: "the value can't be placed in this field safely"}
+			return "", errUnplaceable
 		}
 		h.resolveSwept(e)
+		h.sent(e, text, m.Start, m.End)
 		b.WriteString(text[last:m.Start])
 		b.WriteString(val)
 		last = m.End

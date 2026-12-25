@@ -10,14 +10,14 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 )
 
 // Validators and helpers for the rules. Each validator gets the whole text
 // and the candidate span, so it can look at the context around it.
-
-func notPlaceholder(text string, s, e int) bool { return !isPlaceholder(text[s:e]) }
 
 var fileExts = map[string]bool{
 	"png": true, "jpg": true, "jpeg": true, "gif": true, "svg": true, "webp": true, "ico": true,
@@ -37,18 +37,30 @@ func emailOK(text string, s, e int) bool {
 	if fileExts[domain[strings.LastIndexByte(domain, '.')+1:]] {
 		return false // logo@2x.png
 	}
+	if standin.EmailForm(v) {
+		return false // one the store doesn't know: see EmailForm
+	}
+	if i := fieldIn(text, s, s+at); i >= 0 && !mailboxRE.MatchString(text[max(0, i-maxUserinfo):i]) {
+		return false // user%d@acme.com
+	}
 	// URL userinfo (scheme://user:pass@host) is not an email address; the
 	// password and host rules handle it.
 	ws := s
 	for ws > 0 && strings.IndexByte(" \t\r\n\"'<>()[]{}", text[ws-1]) < 0 {
 		ws--
 	}
-	if strings.Contains(text[ws:s], "://") {
+	if strings.Contains(text[ws:s], "://") || ws > 0 && strings.IndexByte("()[]{}", text[ws-1]) >= 0 && endsURLPassword(text, s+at) {
 		return false
 	}
 	switch domain {
 	case "example.com", "example.org", "example.net":
 		return false
+	case "openssh.com", "libssh.org":
+		// What SSH calls an algorithm or a message that isn't in its standard:
+		// chacha20-poly1305@openssh.com (RFC 4251, 6).
+		return local != "zlib" && !strings.Contains(local, "-")
+	case "li.org":
+		return local != "ll" // gettext's, in the head of every new translation
 	}
 	for _, suf := range []string{".example", ".invalid", ".test", ".localhost"} {
 		if strings.HasSuffix(domain, suf) {
@@ -58,12 +70,22 @@ func emailOK(text string, s, e int) bool {
 	return true
 }
 
+// IsAddress reports whether v, the value of the setting key, is an email address. A password or
+// a key may have the form of one: there the name says what it is.
+func IsAddress(key, v string) bool {
+	t, ok := keyType(EnglishName(key))
+	return (!ok || t == marker.Token) && standin.IsEmail(v)
+}
+
 func phoneOK(text string, s, e int) bool {
 	if s > 0 {
 		c := text[s-1]
 		if isAlnum(c) || strings.IndexByte("+_./", c) >= 0 {
 			return false // x+12345678 is arithmetic, not a phone number
 		}
+	}
+	if _, err := netip.ParseAddr(text[s+1 : e]); err == nil {
+		return false // the plus is a patch's: +10.20.30.41 db1
 	}
 	n := len(digitsOnly(text[s:e]))
 	return n >= 8 && n <= 15
@@ -84,8 +106,17 @@ func inGUID(text string, s, e int) bool {
 	return guidRE.MatchString(text[s:e])
 }
 
+// inFraction reports whether text[s:e] is the digits on one side of a
+// decimal point: 0.442430344268235, 464269060800000.0.
+func inFraction(text string, s, e int) bool {
+	if digitsOnly(text[s:e]) != text[s:e] {
+		return false
+	}
+	return s > 1 && text[s-1] == '.' && isDigit(text[s-2]) || e+1 < len(text) && text[e] == '.' && isDigit(text[e+1])
+}
+
 func cardOK(text string, s, e int) bool {
-	if inGUID(text, s, e) {
+	if inGUID(text, s, e) || inFraction(text, s, e) {
 		return false
 	}
 	d := digitsOnly(text[s:e])
@@ -156,21 +187,19 @@ var (
 	// gemDeclRE is a line of a Gemfile or a gemspec up to a version:
 	// gem "rails", "8.1.4.1" and spec.add_dependency "rails", ">= 6.1".
 	gemDeclRE = regexp.MustCompile(`^[ \t]*(?:gem|[A-Za-z_.]*add_(?:runtime_|development_)?dependency)[ \t(]+["'][A-Za-z0-9_.\-]+["'][ \t]*,[ \t]*(?:["'][^"'\n]*["'][ \t]*,[ \t]*)*["'](?:[~<>=!]{1,2}[ \t]*)?$`)
-	// gemLockRE is a whole line of a Gemfile.lock: an indented gem's name
-	// and its versions in brackets, in the checksums with a hash after
-	// them. The name has no dot, so a host's doesn't read as one.
-	gemLockRE = regexp.MustCompile(`^[ \t]+[A-Za-z][A-Za-z0-9_\-]* \((?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z.\-]*(?:, (?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z.\-]*)*\)(?: sha256=[0-9a-f]{64})?$`)
+	// gemLockRE is a whole line of a Gemfile.lock: an indented gem's name and its versions in
+	// brackets, in the checksums with a hash after them. The name has no dot, so a host's
+	// doesn't read as one.
+	gemLockRE = regexp.MustCompile(`^[ \t]+[A-Za-z][A-Za-z0-9_\-]* \((?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z_.\-]*(?:, (?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z_.\-]*)*\)(?: sha256=[0-9a-f]{64})?$`)
 	// gemPathRE ends at the version of an installed gem's directory
-	// (…/gems/railties-8.1.4.1/lib), gemFileRE starts after the version of
-	// a gem's file (rails-8.1.4.1.gem), and gemNameRE ends at the version
-	// in either.
+	// (…/gems/railties-8.1.4.1/lib), gemFileRE starts after that of a gem's file
+	// (rails-8.1.4.1.gem), and gemNameRE ends at the version in either.
 	gemPathRE = regexp.MustCompile(`(?:^|/)gems/[A-Za-z][A-Za-z0-9_\-]*-$`)
 	gemNameRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9_\-]*-$`)
 	gemFileRE = regexp.MustCompile(`^\.gem(?:spec)?(?:[^A-Za-z0-9_]|$)`)
-	// bundlerLineRE is a line of Bundler's progress up to the version
-	// (Installing rails 8.1.4.1), with the gem's name in group 1, and
-	// bundlerRestRE what may follow the version. The agent reads these
-	// lines, and an address found in them would be a known value in the
+	// bundlerLineRE is a line of Bundler's progress up to the version (Installing rails
+	// 8.1.4.1), with the gem's name in group 1, and bundlerRestRE what may follow the version.
+	// An address found in these lines, which the agent reads, would be a known value in the
 	// Gemfile from then on.
 	bundlerLineRE = regexp.MustCompile(`^(?:Using|Fetching|Installing) ([A-Za-z][A-Za-z0-9_\-]{2,}) $`)
 	bundlerRestRE = regexp.MustCompile(`^(?: \(was [^)\n]*\)| with native extensions)?$`)
@@ -179,9 +208,9 @@ var (
 	railsRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.\-])Rails $`)
 )
 
-// matchIPv4 finds an IPv4 address with the legacy proxy's boundaries: not
-// inside a longer dotted number, letters around it allowed. Version strings
-// are skipped (design §10.2), and a CIDR suffix is part of the value.
+// matchIPv4 finds an IPv4 address, not inside a longer dotted number, letters around it
+// allowed. A CIDR suffix is part of the value. A version by its context is none (exemptions,
+// design §10.2).
 func matchIPv4(text string, m []int) (int, int, marker.Type, bool) {
 	s, e := m[0], m[1]
 	if a, err := netip.ParseAddr(text[s:e]); err != nil || !a.Is4() {
@@ -193,15 +222,14 @@ func matchIPv4(text string, m []int) (int, int, marker.Type, bool) {
 	if e < len(text) && (isDigit(text[e]) || (text[e] == '.' && e+1 < len(text) && isDigit(text[e+1]))) {
 		return 0, 0, "", false
 	}
-	if versionContext(text, s, e) {
-		return 0, 0, "", false
-	}
 	if e+1 < len(text) && text[e] == '/' {
 		j := e + 1
 		for j < len(text) && j < e+3 && isDigit(text[j]) {
 			j++
 		}
-		if j > e+1 && (j >= len(text) || !isDigit(text[j])) {
+		// The start of another address is no prefix length: Java writes a
+		// host without a name as 10.4.8.15/10.4.8.15:9092.
+		if j > e+1 && !isDigit(byteAt(text, j)) && !(byteAt(text, j) == '.' && isDigit(byteAt(text, j+1))) {
 			if n, _ := strconv.Atoi(text[e+1 : j]); n <= 32 {
 				e = j
 			}
@@ -213,30 +241,28 @@ func matchIPv4(text string, m []int) (int, int, marker.Type, bool) {
 // versionWindow is how far around a four-part number its line is read.
 const versionWindow = 256
 
-// versionContext reports whether the four-part number text[s:e] is a
-// version by what stands around it. Rails' versions have four parts
-// (8.1.4.1): as an address its Gemfile can't be resolved. Only a context
-// that says "version" counts. A name alone before the number does not
-// (server 10.0.0.1), nor do brackets around it (PING db (10.0.0.1)), nor
-// "=" (IP = 10.0.0.1): there an address stays an address.
+// versionContext reports whether the four-part number text[s:e] is a version by what stands
+// around it. Rails' versions have four parts (8.1.4.1): as an address its Gemfile can't be
+// resolved. Only a context that says "version" counts, not a name alone before the number
+// (server 10.0.0.1), nor brackets around it, nor "=".
 func versionContext(text string, s, e int) bool {
+	if isVersion(text, s, e) {
+		return true
+	}
+	before, after, start, _ := wholeLine(text, s, e)
+	return otherNumber(before, text[s:e], after, start) || start && releaseHeading(text, s, e, before, after)
+}
+
+// isVersion is versionContext without the places that rather say that it is another
+// number than an address (otherNumber, releaseHeading).
+func isVersion(text string, s, e int) bool {
 	if s > 0 && strings.IndexByte("vV^~", text[s-1]) >= 0 { // not @: user@10.0.0.1 is a host
 		return true
 	}
 	if versionCtxRE.MatchString(text[max(0, s-16):s]) {
 		return true
 	}
-	// The line up to the number, and after it. A line cut by the window
-	// has no start or no end, and is no line of a lockfile.
-	before, start := text[max(0, s-versionWindow):s], s <= versionWindow
-	if i := strings.LastIndexByte(before, '\n'); i >= 0 {
-		before, start = before[i+1:], true
-	}
-	after, end := text[e:min(len(text), e+versionWindow)], len(text)-e <= versionWindow
-	if i := strings.IndexByte(after, '\n'); i >= 0 {
-		after, end = after[:i], true
-	}
-	after = strings.TrimSuffix(after, "\r")
+	before, after, start, end := wholeLine(text, s, e)
 	switch {
 	case versionOpRE.MatchString(before), gemPathRE.MatchString(before):
 		return true
@@ -259,13 +285,23 @@ func versionContext(text string, s, e int) bool {
 	return m != nil && !notGems[m[1]] && bundlerRestRE.MatchString(after)
 }
 
-// addressShaped reports whether the four-part number v is written as
-// addresses are and versions are not: with a part of three digits
-// (192.168.1.10, 10.0.0.100), or with more than six digits in all
-// (10.20.30.40). Of the 29 four-part gem versions and the 163 addresses in
-// the measured projects, none of the versions is and 136 of the addresses
-// are; the longest versions have six digits (10.4.21.0). It decides only
-// where the context is weak: 10.0.0.1 is shaped like 8.1.4.1.
+// wholeLine returns the line of text up to s, and from e on, and whether they are
+// whole. A line cut by the window has no start or no end, and is no line of a lockfile.
+func wholeLine(text string, s, e int) (before, after string, start, end bool) {
+	before, start = text[max(0, s-versionWindow):s], s <= versionWindow
+	if i := strings.LastIndexByte(before, '\n'); i >= 0 {
+		before, start = before[i+1:], true
+	}
+	after, end = text[e:min(len(text), e+versionWindow)], len(text)-e <= versionWindow
+	if i := strings.IndexByte(after, '\n'); i >= 0 {
+		after, end = after[:i], true
+	}
+	return before, strings.TrimSuffix(after, "\r"), start, end
+}
+
+// addressShaped reports whether the four-part number v is written as addresses are and versions
+// are not: with a part of three digits (192.168.1.10), or with more than six digits in all
+// (10.20.30.40). It decides only where the context is weak: 10.0.0.1 is shaped like 8.1.4.1.
 func addressShaped(v string) bool {
 	digits, part := 0, 0
 	for i := 0; i < len(v); i++ {
@@ -287,10 +323,19 @@ var notGems = words("from host proxy server address gateway node peer")
 
 func notFollowedByDigit(text string, s, e int) bool { return e >= len(text) || !isDigit(text[e]) }
 
-// tokenOK: a provider token may follow a separator (MY_npm_...) but not a
-// letter or digit. As in the legacy proxy's paranoic mode, token-shaped
-// file names (sk-test-production-deployment.yaml) are redacted too.
+// tokenOK: a provider token may follow a separator (MY_npm_...) but not a letter or digit.
+// Token-shaped file names (sk-test-production-deployment.yaml) are redacted too.
 func tokenOK(text string, s, e int) bool { return s == 0 || !isAlnum(text[s-1]) }
+
+func gitlabOK(text string, s, e int) bool { return tokenOK(text, s, e) && !gitlabWords(text[s:e]) }
+
+// gitlabWords reports whether v has words behind the sign of GitLab's tokens: glpat-tooshort. A
+// token has 20 characters or more there, and what is shorter and no words can be the start of
+// one.
+func gitlabWords(v string) bool {
+	v, ok := strings.CutPrefix(v, "glpat-")
+	return ok && len(v) < 20 && textLike(v)
+}
 
 // jwtOK accepts dotted base64url whose header decodes to a JSON object with
 // a string "alg" (JWT and JWE). Signatures are not checked.
@@ -300,7 +345,7 @@ func jwtOK(text string, s, e int) bool {
 	}
 	tok := text[s:e]
 	header := strings.TrimRight(tok[:strings.IndexByte(tok, '.')], "=")
-	if header == "" || len(header) > 5464 {
+	if header == "" {
 		return false
 	}
 	b, err := base64.RawURLEncoding.DecodeString(header)
@@ -318,6 +363,11 @@ func jwtOK(text string, s, e int) bool {
 	return ok
 }
 
+// colourNumbersRE matches the numbers of a colour that a terminal is told, for the letters,
+// behind them or under them: 38:2::255:0:0. As an address it would be in a range that nobody
+// has.
+var colourNumbersRE = re(`^[345]8:2(?::(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})?){3,7}$`)
+
 func ipv6OK(text string, s, e int) bool {
 	if s > 0 && (isAlnum(text[s-1]) || strings.IndexByte("_:.", text[s-1]) >= 0) {
 		return false // inside an identifier, like std::vector
@@ -333,7 +383,7 @@ func ipv6OK(text string, s, e int) bool {
 		addr = addr[:i]
 	}
 	a, err := netip.ParseAddr(addr)
-	if err != nil || !a.Is6() {
+	if err != nil || !a.Is6() || colourNumbersRE.MatchString(addr) {
 		return false
 	}
 	if addr == "::1" {
@@ -346,9 +396,11 @@ func ipv6OK(text string, s, e int) bool {
 	}
 	hasDigit := strings.ContainsAny(addr, "0123456789")
 	switch colons := strings.Count(addr, ":"); {
+	case colons == 7: // or the bytes of a key's id: 01:23:45:67:89:ab:cd:ef
+		return hasDigit && allotted(a)
 	case colons >= 3 && hasDigit:
 		return true
-	case colons == 2 && hasDigit:
+	case colons == 2 && hasDigit && allotted(a):
 		// Short forms like 1::2 are usually code (Python slices).
 		for _, g := range strings.Split(addr, ":") {
 			if len(g) >= 3 {
@@ -359,9 +411,38 @@ func ipv6OK(text string, s, e int) bool {
 	return false
 }
 
+// allotted reports whether a is in one of the blocks of IPv6 that somebody can have an
+// address of (IANA's registry). Nobody has 10::abc, a range of lines with a sign too many.
+func allotted(a netip.Addr) bool {
+	b := a.As16()
+	n := int(b[0])<<8 | int(b[1])
+	return n == 0 || n == 0x64 || n == 0x100 || n >= 0x2000 && n < 0x4000 || n == 0x5f00 || n >= 0xfc00
+}
+
+// candidateRE is the name that a browser gives itself for a call (WebRTC), a new one for each
+// page, so as not to tell its machine's address.
+var candidateRE = re(`(?i)^[0-9a-f]{8}(?:-[0-9a-f]{4}){2,3}(?:-[0-9a-f]{12})?\.local$`)
+
+// pasetoRE is how a PASETO of the standard's versions begins, one with a key that both sides
+// have: v4.local.<data>.
+var pasetoRE = re(`^v[1-4]\.local$`)
+
 func hostOK(text string, s, e int) bool {
 	if s > 0 && text[s-1] == '.' {
 		return false // a dotfile such as .env.local
+	}
+	if s > 0 && text[s-1] == '$' {
+		return false // a variable's field: $env.local
+	}
+	switch strings.ToLower(text[s:e]) {
+	case "cluster.local", "svc.cluster.local", "pod.cluster.local":
+		return false // the domain every cluster has, no machine in it
+	}
+	if candidateRE.MatchString(text[s:e]) || pasetoRE.MatchString(text[s:e]) {
+		return false
+	}
+	if s > 1 && text[s-1] == '/' && isAlnum(text[s-2]) && strings.HasPrefix(text[s:e], "vnd.") {
+		return false // a type of file: application/vnd.dtg.local
 	}
 	if e < len(text) {
 		c := text[e]
@@ -440,13 +521,10 @@ func hasSuffixAny(s string, sufs ...string) bool {
 	return false
 }
 
+// allSame reports whether s is one character repeated, or empty.
 func allSame(s string) bool {
-	for i := 1; i < len(s); i++ {
-		if s[i] != s[0] {
-			return false
-		}
-	}
-	return true
+	_, n := utf8.DecodeRuneInString(s)
+	return strings.Count(s, s[:n])*n == len(s)
 }
 
 func digitsOnly(s string) string {

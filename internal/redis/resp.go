@@ -3,6 +3,7 @@ package redis
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strconv"
 )
 
@@ -100,12 +101,7 @@ func is(arg []byte, name string) bool { return bytes.EqualFold(arg, []byte(name)
 var setup = []string{"AUTH", "HELLO", "CLIENT", "SELECT", "PING", "ECHO", "INFO", "COMMAND", "READONLY", "READWRITE"}
 
 func isSetup(name []byte) bool {
-	for _, s := range setup {
-		if is(name, s) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(setup, func(s string) bool { return is(name, s) })
 }
 
 // passwordArg is the index of the password in a command that logs in,

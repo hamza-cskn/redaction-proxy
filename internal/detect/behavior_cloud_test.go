@@ -158,6 +158,8 @@ func TestBehaviorCloudWildcardDNS(t *testing.T) {
 	ipRun(t, []ipCase{
 		{name: "nip.io dotted", text: "10.0.0.1.nip.io", want: []string{"ip=10.0.0.1"}, keep: []string{"<ip>.nip.io"}},
 		{name: "nip.io dotted with a name", text: "app.10.0.0.1.nip.io", want: []string{"ip=10.0.0.1"}, keep: []string{"app.<ip>.nip.io"}},
+		{name: "nip.io dotted with a name that ends in a digit", text: "web1.10.0.0.1.nip.io", hide: []string{"10.0.0.1"}, gap: testkit.Leak,
+			note: "catchable: a name goes on behind it; an address known from elsewhere is found (address_test.go)"},
 		{name: "sslip.io dotted", text: "10.0.0.1.sslip.io", want: []string{"ip=10.0.0.1"}, keep: []string{"<ip>.sslip.io"}},
 		{name: "nip.io dashed", text: "10-0-0-1.nip.io", hide: []string{"10-0-0-1"}, gap: testkit.Leak, note: "catchable: A-B-C-D before .nip.io"},
 		{name: "nip.io dashed with a name", text: "app-10-0-0-1.nip.io", hide: []string{"10-0-0-1"}, gap: testkit.Leak, note: "catchable"},

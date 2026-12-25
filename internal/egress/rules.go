@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/gateway"
@@ -12,7 +13,7 @@ import (
 	"redactproxy/internal/store"
 )
 
-// Position is where in a request a value sits (§6: field binding).
+// Position is where in a request a value sits: a secret is bound to a field.
 type Position int
 
 const (
@@ -38,21 +39,21 @@ func (p Position) String() string {
 type verdict struct {
 	allow  bool
 	warn   bool   // allowed, but logged as a warning
-	queue  bool   // blocked; an approval could allow it (§8)
+	queue  bool   // blocked; an approval could allow it
 	reason string // names a rule, never a value
 }
 
 // Approved reports whether the user approved de-redacting the value with
-// this marker ID to host at pos (§8).
+// this marker ID to host at pos.
 type Approved func(id, host string, pos Position) bool
 
-// rules are the de-redaction and binding rules (§6, §7, §9).
+// rules are the de-redaction and binding rules.
 type rules struct {
 	mode     gateway.Mode
 	policy   *gateway.Policy
 	approved Approved
 	// bindings, if set, reports the store's bindings: where a value came
-	// with its destination attached (brief §6).
+	// with its destination attached.
 	bindings func(id, host string, pos Position) bool
 }
 
@@ -63,31 +64,59 @@ func newRules(p *gateway.Policy, approved Approved) *rules {
 	return &rules{mode: p.Mode, policy: p, approved: approved}
 }
 
-// providerHosts binds the secrets a detection rule names to the provider's
-// hosts (D-53).
+// providers are the hosts of the provider whose secrets a detection rule
+// names.
+var providers = map[string][]string{
+	"github-token":       {"github.com", "*.github.com", "*.githubusercontent.com"},
+	"gitlab-token":       {"gitlab.com", "*.gitlab.com"},
+	"slack-token":        {"slack.com", "*.slack.com"},
+	"stripe-key":         {"api.stripe.com"},
+	"openai-key":         {"api.openai.com"},
+	"google-api-key":     {"*.googleapis.com"},
+	"google-oauth-token": {"*.googleapis.com"},
+	"huggingface-token":  {"huggingface.co", "*.huggingface.co"},
+	"aws-access-key-id":  {"*.amazonaws.com"},
+	"aws-sigv4":          {"*.amazonaws.com", "*.amazonaws.com.cn"}, // no detection rule: where a mounted key signs unasked (sigv4.go)
+	"npm-token":          {"registry.npmjs.org"},
+	"pypi-token":         {"upload.pypi.org", "pypi.org", "test.pypi.org"},
+	"sendgrid-key":       {"api.sendgrid.com"},
+}
+
+// providerHosts are the same hosts, to be matched: a secret is bound to them.
 var providerHosts = map[string][]*regexp.Regexp{}
 
 func init() {
-	for rule, hosts := range map[string][]string{
-		"github-token":       {"github.com", "*.github.com", "*.githubusercontent.com"},
-		"gitlab-token":       {"gitlab.com", "*.gitlab.com"},
-		"slack-token":        {"slack.com", "*.slack.com"},
-		"stripe-key":         {"api.stripe.com"},
-		"openai-key":         {"api.openai.com"},
-		"google-api-key":     {"*.googleapis.com"},
-		"google-oauth-token": {"*.googleapis.com"},
-		"huggingface-token":  {"huggingface.co", "*.huggingface.co"},
-		"aws-access-key-id":  {"*.amazonaws.com"},
-		"aws-sigv4":          {"*.amazonaws.com", "*.amazonaws.com.cn"}, // no detection rule: where a mounted key signs unasked (sigv4.go)
-		"npm-token":          {"registry.npmjs.org"},
-		"pypi-token":         {"upload.pypi.org", "pypi.org", "test.pypi.org"},
-		"sendgrid-key":       {"api.sendgrid.com"},
-	} {
+	for rule, hosts := range providers {
 		for _, h := range hosts {
 			re := "^" + strings.ReplaceAll(regexp.QuoteMeta(h), `\*\.`, `(?:[a-z0-9_\-]+\.)+`) + "$"
 			providerHosts[rule] = append(providerHosts[rule], regexp.MustCompile(re))
 		}
 	}
+}
+
+// kinds are what a person calls the secrets that a rule finds, and where else
+// they may belong: a server of that kind that a company runs itself.
+var kinds = map[string]struct{ name, own string }{
+	"github-token": {"a GitHub token", "your company's own GitHub"}, "gitlab-token": {"a GitLab token", "a GitLab of your own"},
+	"slack-token": {name: "a Slack token"}, "stripe-key": {name: "a Stripe key"}, "openai-key": {name: "an OpenAI key"},
+	"google-api-key": {name: "a Google key"}, "google-oauth-token": {name: "a Google token"}, "huggingface-token": {name: "a Hugging Face token"},
+	"aws-access-key-id": {name: "an AWS key ID"}, "npm-token": {name: "an npm token"}, "pypi-token": {name: "a PyPI token"},
+	"sendgrid-key": {name: "a SendGrid key"},
+}
+
+// Provider says what a person calls the secrets that rule finds and where they
+// belong, for one who asks about host; there: that is one of their provider's.
+// kind is "" for a rule of no provider's.
+func Provider(rule, host string) (kind, home string, there bool) {
+	k := kinds[rule]
+	if k.name == "" {
+		return "", "", false
+	}
+	home = strings.TrimPrefix(providers[rule][0], "*.") + ", not there"
+	if k.own != "" {
+		home = strings.TrimPrefix(providers[rule][0], "*.") + ", or to " + k.own
+	}
+	return k.name, home, bound(store.Entry{Rule: rule}, host, PosAuth)
 }
 
 // bound reports whether e belongs to host at pos: an issued secret to its
@@ -100,12 +129,11 @@ func bound(e store.Entry, host string, pos Position) bool {
 	if e.Source == store.SourceResponse {
 		return e.Ref == host || e.Type == marker.JWT && audNames(e.Value, host)
 	}
-	for _, re := range providerHosts[e.Rule] {
-		if re.MatchString(host) {
-			return true
-		}
-	}
-	return false
+	return anyMatch(providerHosts[e.Rule], host)
+}
+
+func anyMatch(res []*regexp.Regexp, host string) bool {
+	return slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return re.MatchString(host) })
 }
 
 // audNames reports whether the audience of jwt, its "aud" claim, names
@@ -172,14 +200,6 @@ var signerHosts = [][]*regexp.Regexp{{regexp.MustCompile(`^(?:[a-z0-9_\-]+\.)+go
 // signing assertions (PosSign): a binding only the launcher makes, for a
 // credential file the user mounted.
 func signsFor(bs []store.Binding, host string) bool {
-	match := func(res []*regexp.Regexp, h string) bool {
-		for _, re := range res {
-			if re.MatchString(h) {
-				return true
-			}
-		}
-		return false
-	}
 	for _, b := range bs {
 		if b.Position != PosSign.String() {
 			continue
@@ -188,7 +208,7 @@ func signsFor(bs []store.Binding, host string) bool {
 			return true
 		}
 		for _, group := range signerHosts {
-			if match(group, b.Host) && match(group, host) {
+			if anyMatch(group, b.Host) && anyMatch(group, host) {
 				return true
 			}
 		}
@@ -221,7 +241,7 @@ func (r *rules) marker(e store.Entry, host string, pos Position) verdict {
 func (r *rules) real(e store.Entry, host string, pos Position) verdict {
 	if r.bindings != nil {
 		// Strict: the sandbox holds no real value, so one in clear is a leak
-		// or a guess (invariant 3).
+		// or a guess.
 		return verdict{reason: "a value the sandbox must not have, in clear"}
 	}
 	if !e.InSandbox {

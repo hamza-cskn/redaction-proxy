@@ -15,7 +15,9 @@
 package leaf
 
 import (
+	"cmp"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -37,6 +39,9 @@ type Config struct {
 	// Bound reports whether the value with marker id belongs to host: the
 	// display holder rule for URLs. Nil: no value is shown inside a URL.
 	Bound func(id, host string) bool
+	// Clear is what is said of a known value in clear in what Resolve reads;
+	// "": that the sandbox showed it.
+	Clear string
 }
 
 // Translator translates the leaves of one face. It is safe for concurrent
@@ -67,6 +72,11 @@ func (t *Translator) RedactPath(rest string) string {
 	return strings.Join(parts, "/")
 }
 
+// Binary reports whether s is a data URI in base64: nobody can redact that.
+func Binary(s string) bool {
+	return strings.HasPrefix(s, "data:") && strings.Contains(s[:min(len(s), 80)], ";base64,")
+}
+
 // Redact is one string for the sandbox: a leaf the user's side got from us
 // goes back as it was; anything else is the user's and is redacted.
 func (t *Translator) Redact(s string) string {
@@ -77,9 +87,16 @@ func (t *Translator) Redact(s string) string {
 	if err != nil {
 		return "[redaction proxy: not sent]"
 	}
-	for _, m := range standin.FindAll(t.cfg.Store, res.Text) {
-		if strings.Contains(s, res.Text[m.Start:m.End]) {
-			continue // the user typed the marker itself
+	ms := standin.FindAll(t.cfg.Store, res.Text)
+	typed := map[string]bool{} // the markers the user typed
+	if len(ms) > 0 {
+		for _, m := range standin.FindAll(t.cfg.Store, s) {
+			typed[s[m.Start:m.End]] = true
+		}
+	}
+	for _, m := range ms {
+		if typed[res.Text[m.Start:m.End]] {
+			continue
 		}
 		t.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: t.cfg.Face, Kind: "a value you typed was redacted before the sandbox",
 			MarkerID: m.ID, Type: string(m.Type)}) // the console's line says how to exempt it
@@ -92,17 +109,42 @@ func (t *Translator) Redact(s string) string {
 
 // Resolve is one string from the sandbox, made ready for the user.
 func (t *Translator) Resolve(s string) string {
-	out := t.resolveAfter("", s)
-	if out != s {
-		t.echo.put(out, s)
-	}
-	return out
+	return t.remembered(s, t.resolveAfter("", s, nil))
 }
+
+// Place returns real as it has to stand at s[start:end], in place of what stands for
+// e's value there.
+type Place func(s string, start, end int, e store.Entry, real string) string
+
+// ResolveIn is Resolve for text that a program writes into a file.
+func (t *Translator) ResolveIn(s string, place Place) string {
+	return t.remembered(s, t.resolveAfter("", s, place))
+}
+
+func (t *Translator) remembered(sent, shown string) string {
+	t.Remember(shown, sent)
+	return shown
+}
+
+// Remember notes that the user's side has shown in place of sent. Resolve does so
+// itself; of a stream only the caller knows the whole.
+func (t *Translator) Remember(shown, sent string) {
+	if shown != sent {
+		t.echo.put(shown, sent)
+	}
+}
+
+// Recall returns what shown was before it was resolved.
+func (t *Translator) Recall(shown string) (sent string, ok bool) { return t.echo.get(shown) }
+
+// Forget empties the echo table: a value is none any more, and what stood for it
+// means nothing.
+func (t *Translator) Forget() { t.echo.clear() }
 
 // resolveAfter replaces the markers of s with values; a known value in
 // clear is left as it is, and alarmed. s follows before in a stream: a URL
 // that began in before is still a URL in s.
-func (t *Translator) resolveAfter(before, s string) string {
+func (t *Translator) resolveAfter(before, s string, place Place) string {
 	if s == "" {
 		return s
 	}
@@ -113,6 +155,8 @@ func (t *Translator) resolveAfter(before, s string) string {
 	}
 	full, off := before+s, len(before)
 	urls := urlSpans(full)
+	var at *urlSpan // the URL that host is of
+	host := ""
 	var b strings.Builder
 	last := 0
 	for _, m := range ms {
@@ -121,18 +165,29 @@ func (t *Translator) resolveAfter(before, s string) string {
 			continue
 		}
 		if u := within(urls, off+m.Start, off+m.End); u != nil && !(off+m.Start == u.hostStart && off+m.End == u.hostEnd) {
-			host := full[u.hostStart:u.hostEnd]
-			if hm := standin.FindAll(t.cfg.Store, host); len(hm) == 1 && hm[0].Start == 0 && hm[0].End == len(host) {
-				if he, ok := t.cfg.Store.InScope(hm[0].ID); ok {
-					host = he.Value
+			if at != u {
+				at, host = u, full[u.hostStart:u.hostEnd]
+				if hm := standin.FindAll(t.cfg.Store, host); len(hm) == 1 && hm[0].Start == 0 && hm[0].End == len(host) {
+					if he, ok := t.cfg.Store.InScope(hm[0].ID); ok {
+						host = he.Value
+					}
 				}
+				host = strings.ToLower(host)
 			}
-			if t.cfg.Bound == nil || !t.cfg.Bound(m.ID, strings.ToLower(host)) {
-				continue // shown as a marker: a click sends nothing (§5.1)
+			if t.cfg.Bound == nil || !t.cfg.Bound(m.ID, host) {
+				continue // shown as a marker: a click sends nothing
 			}
 		}
+		real := e.Value
+		if times := detect.InURL(full, off+m.Start, off+m.End); times > 0 { // a URL that the user can copy
+			real = detect.Spellings(t.cfg.Store, e, times)[0]
+		}
+		real = standin.Spelled(s[m.Start:m.End], real)
+		if place != nil {
+			real = place(s, m.Start, m.End, e, real)
+		}
 		b.WriteString(s[last:m.Start])
-		b.WriteString(e.Value)
+		b.WriteString(real)
 		last = m.End
 	}
 	b.WriteString(s[last:])
@@ -142,13 +197,7 @@ func (t *Translator) resolveAfter(before, s string) string {
 // Clear alarms the values the dictionary knows that stand in clear in s,
 // a string from the sandbox: a guess, alarmed on whatever path it came.
 func (t *Translator) Clear(s string) {
-	masked := []byte(s)
-	for _, m := range standin.FindAll(t.cfg.Store, s) {
-		for i := m.Start; i < m.End; i++ {
-			masked[i] = 0
-		}
-	}
-	for _, h := range t.cfg.Engine.KnownHits(string(masked)) {
+	for _, h := range t.cfg.Engine.SentHits(standin.Blank(t.cfg.Store, s)) {
 		t.InClear(h.ID, string(h.Type))
 	}
 }
@@ -166,7 +215,7 @@ func (t *Translator) InClear(id, typ string) {
 	if seen {
 		return
 	}
-	t.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(marker.Type(typ)), Face: t.cfg.Face, Kind: "known value in clear in what the sandbox showed", MarkerID: id, Type: typ,
+	t.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(marker.Type(typ)), Face: t.cfg.Face, Kind: cmp.Or(t.cfg.Clear, "known value in clear in what the sandbox showed"), MarkerID: id, Type: typ,
 		Detail: "shown in " + t.cfg.Shown + " as it is"})
 }
 
@@ -193,11 +242,11 @@ func urlSpans(s string) []urlSpan {
 	return out
 }
 
+// within returns the one of us, in order, that has all from start to end in it.
 func within(us []urlSpan, start, end int) *urlSpan {
-	for i := range us {
-		if start >= us[i].start && end <= us[i].end {
-			return &us[i]
-		}
+	i := sort.Search(len(us), func(i int) bool { return us[i].end >= end })
+	if i < len(us) && us[i].start <= start {
+		return &us[i]
 	}
 	return nil
 }
@@ -245,6 +294,12 @@ func (e *echoTable) put(resolved, orig string) {
 		}
 	}
 	e.m[resolved] = orig
+}
+
+func (e *echoTable) clear() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.m, e.order = map[string]string{}, nil
 }
 
 func (e *echoTable) get(s string) (string, bool) {

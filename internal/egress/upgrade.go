@@ -10,13 +10,13 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"redactproxy/internal/detect"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 )
 
@@ -88,13 +88,8 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	cmd := r.URL.Query()["command"]
 	archive := execOfTar(r)
-	out := r.Clone(r.Context())
-	out.RequestURI = ""
+	out := outgoing(r)
 	out.Body, out.ContentLength = nil, 0
-	out.Trailer, out.TransferEncoding = nil, nil
-	for _, k := range hopHeaders {
-		out.Header.Del(k)
-	}
 	// No extension: a compressed message couldn't be read.
 	out.Header.Del("Sec-Websocket-Extensions")
 	if _, blk := h.prepare(out, nil); blk != nil {
@@ -103,12 +98,7 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Header.Set("Connection", "Upgrade")
 	out.Header.Set("Upgrade", "websocket")
-	out.URL.Scheme = h.scheme
-	out.URL.Host = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
-	out.Host = out.URL.Host
-	if (h.scheme == "https" && d.Port == 443) || (h.scheme == "http" && d.Port == 80) {
-		out.Host = d.Host
-	}
+	h.address(out)
 
 	// The upstream side is a connection of its own, in HTTP/1.1.
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -121,8 +111,7 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 		up, err = e.cfg.Dial(ctx, d)
 	}
 	if err != nil {
-		e.cfg.Log.Warn("upstream request failed", "host_sha256", hashed(d.Host))
-		h.refuse(w, http.StatusBadGateway, "upstream request failed")
+		h.unreached(w, err)
 		return
 	}
 	defer up.Close()
@@ -133,8 +122,7 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 		resp, err = http.ReadResponse(ubr, out)
 	}
 	if err != nil {
-		e.cfg.Log.Warn("upstream request failed", "host_sha256", hashed(d.Host))
-		h.refuse(w, http.StatusBadGateway, "upstream request failed")
+		h.unreached(w, err)
 		return
 	}
 	up.SetDeadline(time.Time{})
@@ -160,7 +148,7 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 				h.refuse(w, http.StatusBadGateway, "response could not be scanned")
 				return
 			}
-			hdr.Add(k, rv)
+			hdr.Add(k, h.scrubResolved(rv))
 		}
 	}
 	hdr.Set("Connection", "Upgrade")
@@ -179,16 +167,13 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 	if _, err := client.Write(b.Bytes()); err != nil {
 		return
 	}
+	o.Chosen = kubeChannels(resp.Header.Get("Sec-Websocket-Protocol"))
 	s := &wsSession{h: h, o: o, client: client, up: up, binary: uninspected,
-		channels: kubeChannels(resp.Header.Get("Sec-Websocket-Protocol")),
-		outs:     map[byte]*chanOut{}, ins: map[byte]*detect.KnownScanner{}}
+		channels: o.Chosen, text: h.engine().NewTextStream(detect.ProfileDefault, o),
+		outs: map[byte]*chanOut{}, ins: map[byte]*detect.KnownScanner{}}
 	s.archive = s.channels && archive && len(cmd) > 1 && strings.HasPrefix(cmd[1], "c")
 	s.run(&wsReader{r: brw.Reader, limit: e.cfg.BufferLimit}, &wsReader{r: ubr, limit: e.cfg.BufferLimit})
-	if e.cfg.Store != nil {
-		if err := e.cfg.Store.Flush(); err != nil {
-			e.cfg.Log.Error("marker store flush failed", "err", err)
-		}
-	}
+	e.flush()
 }
 
 // wsSession is one WebSocket connection being relayed.
@@ -203,6 +188,7 @@ type wsSession struct {
 	outs       map[byte]*chanOut
 	ins        map[byte]*detect.KnownScanner // per channel toward the upstream; 0 without channels
 	inScan     *detect.KnownScanner          // binary messages from the upstream
+	text       *detect.TextStream            // text messages from it, but for JSON
 	tarIn      *io.PipeWriter
 	tarDone    chan error
 	cutOnce    sync.Once
@@ -230,7 +216,7 @@ func (s *wsSession) toUp(op byte, p []byte) error {
 // the reason names a rule, never a value.
 func (s *wsSession) cut(code uint16, reason string) {
 	s.cutOnce.Do(func() {
-		s.h.e.cfg.Log.Warn("connection cut off", "reason", reason, "host_sha256", hashed(s.h.d.Host))
+		s.h.e.cfg.Log.Warn("connection cut off", "reason", reason, "host_sha256", netutil.Hashed(s.h.d.Host))
 		p := append(binary.BigEndian.AppendUint16(nil, code), "redaction proxy: "+reason...)
 		s.toClient(wsClose, p[:min(len(p), 125)])
 		s.toUp(wsClose, p[:2])
@@ -282,9 +268,9 @@ func (s *wsSession) outward(r *wsReader) bool {
 			s.toUp(wsClose, p[:min(len(p), 125)])
 			return true
 		case wsText:
-			text, hits := e.cfg.Engine.MaskKnown(string(p))
+			text, hits := e.cfg.Engine.MaskSent(string(p))
 			for i := range hits {
-				s.h.knownOut(&hits[i], "sent as its marker")
+				s.h.knownOut(&hits[i], hits[i].Sent())
 			}
 			err = s.toUp(wsText, []byte(text))
 		case wsBinary:
@@ -300,7 +286,7 @@ func (s *wsSession) outward(r *wsReader) bool {
 			}
 			sc := s.ins[ch]
 			if sc == nil {
-				sc = e.cfg.Engine.NewKnownScanner()
+				sc = e.cfg.Engine.NewSentScanner()
 				s.ins[ch] = sc
 			}
 			if hit := sc.Write(data); hit != nil {
@@ -336,8 +322,8 @@ func (s *wsSession) inward(r *wsReader) {
 		case wsClose:
 			if err = s.finish(); err == nil && len(p) > 2 {
 				var res detect.Result
-				res, err = e.cfg.Engine.Redact(string(p[2:]), detect.ProfileDefault, s.o)
-				p = append(p[:2:2], res.Text...)
+				res, err = s.h.engine().Redact(string(p[2:]), detect.ProfileDefault, s.o)
+				p = append(p[:2:2], s.h.scrubResolved(res.Text)...)
 			}
 			if err == nil {
 				s.toClient(wsClose, p[:min(len(p), 125)])
@@ -346,7 +332,7 @@ func (s *wsSession) inward(r *wsReader) {
 		case wsText:
 			var text string
 			if text, err = s.redact(p); err == nil {
-				err = s.toClient(wsText, []byte(text))
+				err = s.toClient(wsText, []byte(s.h.scrubResolved(text)))
 			}
 		case wsBinary:
 			switch {
@@ -359,10 +345,7 @@ func (s *wsSession) inward(r *wsReader) {
 				if s.inScan == nil {
 					s.inScan = e.cfg.Engine.NewKnownScanner()
 				}
-				if hit := s.inScan.Write(p); hit != nil {
-					e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(s.h.d.Host))
-					err = errKnownValue
-				} else {
+				if err = s.h.knownIn(s.inScan.Write(p)); err == nil {
 					err = s.toClient(wsBinary, p)
 				}
 			}
@@ -378,13 +361,17 @@ func (s *wsSession) inward(r *wsReader) {
 	}
 }
 
-// redact redacts a text message whole, as a text response is.
+// redact redacts a text message whole, as a text response is. One that is no JSON
+// can be a line of a log: it is read below the ones before it.
 func (s *wsSession) redact(p []byte) (string, error) {
 	buf, err := s.h.redactKubeSecrets(p, s.h.kubeAPI(), s.o)
 	if err != nil {
 		return "", err
 	}
-	res, err := s.h.e.cfg.Engine.Redact(string(buf), detect.ProfileDefault, s.o)
+	if !detect.JSONDocument(string(buf)) {
+		return s.text.By(s.h.engine()).Message(string(buf))
+	}
+	res, err := s.h.engine().Redact(string(buf), detect.ProfileDefault, s.o)
 	return res.Text, err
 }
 
@@ -433,11 +420,11 @@ func (s *wsSession) channel(p []byte) error {
 		if err := s.finish(); err != nil {
 			return err
 		}
-		res, err := s.h.e.cfg.Engine.Redact(string(data), detect.ProfileDefault, s.o)
+		res, err := s.h.engine().Redact(string(data), detect.ProfileDefault, s.o)
 		if err != nil {
 			return err
 		}
-		return s.toClient(wsBinary, append([]byte{ch}, res.Text...))
+		return s.toClient(wsBinary, append([]byte{ch}, s.h.scrubResolved(res.Text)...))
 	case ch == chanClose:
 		// What is held of the channel's output goes first.
 		if len(data) == 1 {
@@ -489,7 +476,7 @@ func (c *chanOut) send(t string, err error) error {
 	if err != nil || t == "" {
 		return err
 	}
-	return c.s.toClient(wsBinary, append([]byte{c.ch}, t...))
+	return c.s.toClient(wsBinary, append([]byte{c.ch}, c.s.h.scrubResolved(t)...))
 }
 
 func (c *chanOut) write(data []byte) error {
@@ -499,7 +486,7 @@ func (c *chanOut) write(data []byte) error {
 	if err := c.send(c.ls.write(data)); err != nil {
 		return err
 	}
-	if len(c.ls.pending) > 0 {
+	if c.ls.stream().Holds() {
 		gen := c.gen
 		time.AfterFunc(wsIdle, func() {
 			c.mu.Lock()
@@ -539,6 +526,22 @@ func (w *chanWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// redactTarHeader redacts what an archive says of a file besides its content.
+// The command that made it chose the names, of the file and of its owner.
+func (h *handler) redactTarHeader(hdr *tar.Header, o store.Origin) error {
+	for _, name := range []*string{&hdr.Name, &hdr.Linkname, &hdr.Uname, &hdr.Gname} {
+		res, err := h.engine().Redact(*name, detect.ProfileDefault, o)
+		if err != nil {
+			return err
+		}
+		if res.Text != *name {
+			*name, hdr.Format = res.Text, tar.FormatUnknown // a marker is longer than some formats' names
+		}
+	}
+	hdr.PAXRecords, hdr.Xattrs = nil, nil // attributes and comments; the rest is in hdr
+	return nil
+}
+
 // redactTar copies a tar archive from src to dst entry by entry: a file
 // that is text is redacted as text, any other scanned for known values,
 // one of which ends the copy in an error.
@@ -553,21 +556,22 @@ func (h *handler) redactTar(dst io.Writer, src io.Reader, o store.Origin) error 
 		if err != nil {
 			return err
 		}
+		if err := h.redactTarHeader(hdr, o); err != nil {
+			return err
+		}
 		if hdr.Typeflag == tar.TypeReg && hdr.Size <= int64(e.cfg.BufferLimit) {
 			body, err := io.ReadAll(tr)
 			if err != nil {
 				return err
 			}
 			if utf8.Valid(body) && bytes.IndexByte(body, 0) < 0 {
-				res, err := e.cfg.Engine.Redact(string(body), detect.ProfileDefault, o)
+				res, err := h.engine().Redact(string(body), detect.ProfileDefault, o)
 				if err != nil {
 					return err
 				}
-				body = []byte(res.Text)
-			} else if hits := e.cfg.Engine.KnownHits(string(body)); len(hits) > 0 {
-				e.cfg.Log.Warn("known value in response", "type", string(hits[0].Type), "marker_id", hits[0].ID,
-					"host_sha256", hashed(h.d.Host), "in", "archive")
-				return errKnownValue
+				body = []byte(h.scrubResolved(res.Text))
+			} else if hits := h.engine().KnownHits(string(body)); len(hits) > 0 {
+				return h.knownIn(&hits[0], "in", "archive")
 			}
 			hdr.Size = int64(len(body))
 			if err := tw.WriteHeader(hdr); err != nil {
@@ -582,7 +586,7 @@ func (h *handler) redactTar(dst io.Writer, src io.Reader, o store.Origin) error 
 			return err
 		}
 		// Too large to hold: it streams through the known-value scan.
-		s := e.cfg.Engine.NewKnownScanner()
+		s := h.engine().NewKnownScanner()
 		chunk := make([]byte, 32<<10)
 		for {
 			n, rerr := tr.Read(chunk)
@@ -590,10 +594,8 @@ func (h *handler) redactTar(dst io.Writer, src io.Reader, o store.Origin) error 
 			if hit == nil && rerr == io.EOF {
 				hit = s.End()
 			}
-			if hit != nil {
-				e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
-					"host_sha256", hashed(h.d.Host), "in", "archive")
-				return errKnownValue
+			if err := h.knownIn(hit, "in", "archive"); err != nil {
+				return err
 			}
 			if _, err := tw.Write(chunk[:n]); err != nil {
 				return err

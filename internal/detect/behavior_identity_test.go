@@ -440,8 +440,8 @@ func TestIdentSplitOverChunks(t *testing.T) {
 			for cut := 1; cut < len(v); cut++ {
 				e, st := identEngine(t)
 				s := e.NewTextStream(ProfileDefault, identOrigin)
-				a, _ := s.Write("the value is " + v[:cut])
-				b, _ := s.Write(v[cut:] + " ok")
+				a, _ := writeNow(s, "the value is "+v[:cut])
+				b, _ := writeNow(s, v[cut:]+" ok")
 				c, _ := s.Close()
 				out := a + b + c
 				if identLeft(out, v) != "" || identRestore(st, out) != "the value is "+v+" ok" || testkit.Markers(out) != 1 {
@@ -470,7 +470,7 @@ func TestIdentSplitOverChunks(t *testing.T) {
 		out := ""
 		for _, part := range []string{"x " + pw[:8], pw[8:] + " y"} {
 			s := e.NewTextStream(ProfileDefault, identOrigin)
-			a, _ := s.Write(part)
+			a, _ := writeNow(s, part)
 			b, _ := s.Close()
 			out += a + b + "|"
 		}
@@ -481,7 +481,7 @@ func TestIdentSplitOverChunks(t *testing.T) {
 		out := ""
 		for _, part := range []string{"x " + tok[:20], tok[20:] + " y"} {
 			s := e.NewTextStream(ProfileDefault, identOrigin)
-			a, _ := s.Write(part)
+			a, _ := writeNow(s, part)
 			b, _ := s.Close()
 			out += a + b + "|"
 		}

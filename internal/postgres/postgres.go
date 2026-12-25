@@ -30,9 +30,11 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
 	"redactproxy/internal/ca"
+	"redactproxy/internal/database"
 	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 )
 
@@ -77,8 +79,8 @@ var errForwarded = errors.New("postgres: the server's error went to the client")
 // resolve decides what the password a client sent stands for: the rule
 // the database logins share, refused under Postgres' code for a login that
 // is not let in.
-func (f *Face) resolve(sent, host string) (dblogin.Password, error) {
-	pw, err := dblogin.Passwords{Face: "postgres", Engine: f.cfg.Engine, Store: f.cfg.Store, Alarms: f.cfg.Alarms, Log: f.cfg.Log, Audit: f.cfg.Audit}.Resolve(sent, host)
+func (f *Face) resolve(sent, host string, port uint16) (dblogin.Password, error) {
+	pw, err := dblogin.Passwords{Face: "postgres", Engine: f.cfg.Engine, Store: f.cfg.Store, Alarms: f.cfg.Alarms, Log: f.cfg.Log, Audit: f.cfg.Audit}.Resolve(sent, host, port)
 	var r dblogin.Refusal
 	if errors.As(err, &r) {
 		return pw, refusal{"28000", string(r)}
@@ -120,19 +122,21 @@ func (f *Face) Serve(c net.Conn, d gateway.Destination, refused string) {
 		return
 	}
 	if err == nil {
-		err = (&login{f: f, client: client, up: up, host: dblogin.NormHost(d.Host), verified: verified}).run(pkt)
+		// To the user's own computer no network lies between: nobody else reads the
+		// password there, or answers in the server's place.
+		err = (&login{f: f, client: client, up: up, host: netutil.NormHost(d.Host), port: d.Port, verified: verified || d.Database.Host == database.Local}).run(pkt)
 	}
 	if err != nil {
 		var r refusal
 		switch {
 		case errors.As(err, &r):
-			f.cfg.Log.Warn("postgres connection refused", "reason", r.msg, "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
+			f.cfg.Log.Warn("postgres connection refused", "reason", r.msg, "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 			if code != cancelRequest {
 				client.Write(errorResponse(r.code, r.msg))
 			}
 		case err != errForwarded:
 			// A network error's text may name an address: not logged.
-			f.cfg.Log.Warn("postgres connection ended before the login was done", "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
+			f.cfg.Log.Warn("postgres connection ended before the login was done", "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 		}
 		return
 	}
@@ -140,7 +144,7 @@ func (f *Face) Serve(c net.Conn, d gateway.Destination, refused string) {
 	rawUp.SetDeadline(time.Time{})
 	// Nothing was read ahead of the login's last message on either side,
 	// so no byte is lost.
-	dblogin.Relay(client, up)
+	netutil.Join(client, up)
 }
 
 // accept reads the client's packets up to its startup packet or cancel
@@ -168,7 +172,7 @@ func (f *Face) accept(c net.Conn, d gateway.Destination) (net.Conn, uint32, []by
 			// the client sent after it in clear is the handshake's to
 			// refuse, not a message read later as if it came encrypted
 			// (the buffer-stuffing of CVE-2021-23214).
-			tc := tls.Server(c, f.serverTLS(d))
+			tc := tls.Server(c, dblogin.ServerTLS(f.cfg.CA, d, "postgresql"))
 			if err := tc.Handshake(); err != nil {
 				return c, 0, nil, err
 			}
@@ -184,30 +188,9 @@ func (f *Face) accept(c net.Conn, d gateway.Destination) (net.Conn, uint32, []by
 	return c, 0, nil, refusal{"08P01", "the client asks for encryption again and again"}
 }
 
-// serverTLS is the proxy as the server the client asked for: a leaf of
-// its CA for the name the client resolved, as for HTTPS, and no other.
-func (f *Face) serverTLS(d gateway.Destination) *tls.Config {
-	want := d.Asked
-	if want == "" {
-		want = d.Host
-	}
-	want = dblogin.NormHost(want)
-	return &tls.Config{
-		NextProtos: []string{"postgresql"},
-		GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if h.ServerName != "" && dblogin.NormHost(h.ServerName) != want {
-				return nil, errors.New("postgres: server name differs from the name the client resolved")
-			}
-			return f.cfg.CA.Leaf(want)
-		},
-	}
-}
-
 // upstreamTLS offers the server TLS and uses it if the server does. It
-// reports whether the server's certificate verified, against the roots
-// and for the name egress verifies with: a server whose certificate does
-// not is still spoken to in TLS, but is not sent a password that someone
-// in the middle could use.
+// reports whether the server's certificate verified: one whose certificate
+// does not is sent no password that someone in the middle could use.
 func (f *Face) upstreamTLS(raw net.Conn, host string) (net.Conn, bool, error) {
 	if _, err := raw.Write(binary.BigEndian.AppendUint32(be32(8), sslRequest)); err != nil {
 		return nil, false, err
@@ -227,22 +210,7 @@ func (f *Face) upstreamTLS(raw net.Conn, host string) (net.Conn, bool, error) {
 		return nil, false, refusal{"08P01", "the server answered the request for TLS with neither yes nor no"}
 	}
 	verified := false
-	tc := tls.Client(raw, &tls.Config{
-		ServerName: host,
-		NextProtos: []string{"postgresql"},
-		// Verified below, so that a certificate that fails is known as
-		// one, and the connection still encrypted.
-		InsecureSkipVerify: true,
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			opts := x509.VerifyOptions{Roots: f.cfg.UpstreamRoots, DNSName: host, Intermediates: x509.NewCertPool()}
-			for _, c := range cs.PeerCertificates[1:] {
-				opts.Intermediates.AddCert(c)
-			}
-			_, err := cs.PeerCertificates[0].Verify(opts)
-			verified = err == nil
-			return nil
-		},
-	})
+	tc := tls.Client(raw, dblogin.ClientTLS(host, f.cfg.UpstreamRoots, &verified, "postgresql"))
 	if err := tc.Handshake(); err != nil {
 		return nil, false, refusal{"08006", "the TLS handshake with the server failed"}
 	}
@@ -255,7 +223,8 @@ type login struct {
 	f          *Face
 	client, up net.Conn
 	host       string
-	verified   bool // up is TLS and the server's certificate verified
+	port       uint16
+	verified   bool // up is TLS and the server's certificate verified, or it is this computer's
 	user       string
 	answered   bool // the server was given the password's proof once
 }
@@ -362,7 +331,7 @@ func (l *login) password() (dblogin.Password, error) {
 	case typ != 'p' || len(body) == 0 || strings.IndexByte(string(body), 0) != len(body)-1:
 		return dblogin.Password{}, refusal{"08P01", "the client sent something else than a password"}
 	}
-	return l.f.resolve(string(body[:len(body)-1]), l.host)
+	return l.f.resolve(string(body[:len(body)-1]), l.host, l.port)
 }
 
 // scram logs in with SCRAM-SHA-256, and takes the server for the one that
@@ -408,10 +377,8 @@ func (l *login) scram() error {
 
 // scramRefusal tells the client which rule of the exchange the server broke.
 func scramRefusal(err error) error {
-	for _, e := range []error{errScramMessage, errScramNonce, errScramIterations, errScramWeak, errScramSignature} {
-		if err == e {
-			return refusal{"28000", e.Error()}
-		}
+	if slices.Contains([]error{errScramMessage, errScramNonce, errScramIterations, errScramWeak, errScramSignature}, err) {
+		return refusal{"28000", err.Error()}
 	}
 	return err
 }
@@ -420,6 +387,6 @@ func scramRefusal(err error) error {
 // value.
 func (l *login) log(pw dblogin.Password, method string) {
 	if pw.Secret {
-		l.f.cfg.Log.Info("postgres login: marker de-redacted", "marker_id", pw.ID, "method", method, "tls_verified", l.verified, "host_sha256", dblogin.Hashed(l.host))
+		l.f.cfg.Log.Info("postgres login: marker de-redacted", "marker_id", pw.ID, "method", method, "tls_verified", l.verified, "host_sha256", netutil.Hashed(l.host))
 	}
 }

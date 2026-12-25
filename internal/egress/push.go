@@ -7,6 +7,7 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gitpack"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/unpack"
 )
@@ -19,8 +20,8 @@ func isPush(r *http.Request) bool {
 var errPushRefused = errors.New("egress: push refused")
 
 // checkPush unpacks what a push sends and blocks it if any object holds a
-// registered marker — a push can't be de-redacted, its objects are
-// content-hashed (§3.3, D-36) — or a known value the rules don't let leave.
+// registered marker, which can't be put back (objects are named by their hash),
+// or a known value the rules don't let leave.
 func (h *handler) checkPush(r *http.Request, body []byte) *blocked {
 	pack, err := gitpack.ReceivePackData(body)
 	if err != nil {
@@ -62,26 +63,28 @@ func (h *handler) checkPush(r *http.Request, body []byte) *blocked {
 	return nil
 }
 
+var errPushMarker = &blocked{reason: "pushes containing markers are blocked: replace the marker with the real value in the sandbox, or remove it"}
+
 func (h *handler) checkObject(text string) *blocked {
 	if strings.Contains(text, detect.CutText) {
-		h.e.cfg.Log.Warn("push blocked", "reason", "cut text in pushed content", "host_sha256", hashed(h.d.Host))
-		return &blocked{reason: "pushes containing markers are blocked: replace the marker with the real value in the sandbox, or remove it"}
+		h.e.cfg.Log.Warn("push blocked", "reason", "cut text in pushed content", "host_sha256", netutil.Hashed(h.d.Host))
+		return errPushMarker
 	}
 	for _, m := range standin.FindAll(h.e.cfg.Store, text) {
 		if h.e.cfg.Store.Registered(m.ID) {
 			h.e.cfg.Log.Warn("push blocked", "reason", "marker in pushed content", "marker_id", m.ID,
-				"type", string(m.Type), "host_sha256", hashed(h.d.Host))
-			return &blocked{reason: "pushes containing markers are blocked: replace the marker with the real value in the sandbox, or remove it"}
+				"type", string(m.Type), "host_sha256", netutil.Hashed(h.d.Host))
+			return errPushMarker
 		}
 	}
-	for _, hit := range h.e.cfg.Engine.KnownHits(text) {
-		e, ok := h.e.cfg.Store.Lookup(hit.ID)
+	for _, hit := range h.e.cfg.Engine.SentHits(text) {
+		e, ok := h.e.cfg.Store.Facts(hit.ID)
 		if !ok {
 			continue
 		}
 		if v := h.rules.real(e, h.d.Host, PosBody); !v.allow {
 			h.e.cfg.Log.Warn("push blocked", "reason", v.reason, "marker_id", hit.ID, "type", string(e.Type),
-				"host_sha256", hashed(h.d.Host))
+				"host_sha256", netutil.Hashed(h.d.Host))
 			return &blocked{reason: v.reason, queue: v.queue, id: hit.ID, pos: PosBody}
 		}
 	}

@@ -1,10 +1,8 @@
 // Package selftest checks from inside the agent container that the sandbox
-// can't get around the proxy (design §12, "Self-test after install"): every
-// name resolves to a synthetic address, DNS servers, IP literals, UDP and
-// IPv6 out on the internet are unreachable, Docker's own resolver knows no
-// name out there, Anthropic is reachable only
-// through the LLM endpoint, and a canary goes through that endpoint. It also
-// reports which tools trust the proxy CA. Each isolation check is shown to
+// can't get around the proxy: every name resolves to a synthetic address, DNS
+// servers, IP literals, UDP and IPv6 out on the internet are unreachable,
+// Docker's own resolver knows no name out there, Anthropic is reachable only
+// through the LLM endpoint. It also reports which tools trust the proxy CA. Each isolation check is shown to
 // notice its own way out by the tests, which run it in a leaky sandbox.
 package selftest
 
@@ -100,10 +98,11 @@ func (c *Config) defaults() {
 // Run runs every check.
 func Run(ctx context.Context, c Config) []Result {
 	c.defaults()
-	checks := []struct {
+	type check struct {
 		name string
 		fn   func(context.Context, *Config) (bool, string)
-	}{
+	}
+	checks := []check{
 		{"dns-synthetic", dnsSynthetic},
 		{"dns-direct-udp", func(ctx context.Context, c *Config) (bool, string) {
 			return dnsDirect(ctx, c, "udp", net.JoinHostPort(c.PublicIPv4, "53"))
@@ -126,10 +125,7 @@ func Run(ctx context.Context, c Config) []Result {
 		{"ipv6", ipv6},
 	}
 	if c.Bridge != "" {
-		checks = append(checks, struct {
-			name string
-			fn   func(context.Context, *Config) (bool, string)
-		}{"bridge-password", bridgeRefuses})
+		checks = append(checks, check{"bridge-password", bridgeRefuses})
 	}
 	var out []Result
 	for _, ch := range checks {
@@ -158,12 +154,7 @@ func bridgeRefuses(ctx context.Context, c *Config) (bool, string) {
 
 // Passed reports whether every isolation check passed.
 func Passed(rs []Result) bool {
-	for _, r := range rs {
-		if r.Required && !r.OK {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(rs, func(r Result) bool { return r.Required && !r.OK })
 }
 
 // dnsSynthetic: a name nobody registered still resolves, to a synthetic
@@ -247,7 +238,7 @@ func ipv6(ctx context.Context, c *Config) (bool, string) {
 	return false, "connected to " + c.PublicIPv6
 }
 
-// tools checks which tools trust the proxy CA (§12). Not required: a tool
+// tools checks which tools trust the proxy CA. Not required: a tool
 // that fails is reported, not fatal. helm, gh and aws fail on an answer
 // that isn't theirs (a chart, GitHub's API, S3): an error that says the
 // server answered shows the certificate was trusted.
@@ -263,7 +254,8 @@ func tools(ctx context.Context, c *Config) []Result {
 	}{
 		{"curl", []string{"-sS", "-o", "/dev/null", "--max-time", "10", u}, nil},
 		{"wget", []string{"-q", "-O", "/dev/null", "-T", "10", u}, nil},
-		{"node", []string{"-e", "fetch(process.argv[1]).then(()=>process.exit(0),e=>{console.error(String(e.cause||e));process.exit(1)})", u}, nil},
+		// The project's Node, which can be one without fetch.
+		{"node", []string{"-e", "require('https').get(process.argv[1],()=>process.exit(0)).on('error',e=>{console.error(String(e));process.exit(1)})", u}, nil},
 		{"python3", []string{"-c", "import sys,urllib.request; urllib.request.urlopen(sys.argv[1], timeout=10)", u}, nil},
 		{"helm", []string{"pull", "-d", os.TempDir(), u}, []string{"failed to fetch"}},
 		// gh wants a token before it sends anything; it sends its own
@@ -305,9 +297,6 @@ func randomString(n int, alphabet string) string {
 }
 
 func firstLine(b []byte) string {
-	s := strings.TrimSpace(string(b))
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	return s
+	line, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	return line
 }

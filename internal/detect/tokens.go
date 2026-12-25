@@ -14,27 +14,23 @@ import (
 	"unicode/utf8"
 )
 
-// Token efficiency, after Betterleaks (github.com/betterleaks/betterleaks,
-// MIT; see cl100k/LICENSE.betterleaks): the bytes of a value per token of
-// a language model's tokenizer. A tokenizer's vocabulary is made of what
-// text and code are full of, so a name or a phrase takes few, long tokens
-// (meta.diff.header.to-file: 24 bytes in 7) and a random value many short
-// ones (a hex key of 32: about 20). Entropy can't tell the two apart: it
-// counts characters, and a name has as many different ones as a key.
+// Token efficiency, after Betterleaks (github.com/betterleaks/betterleaks, MIT; see
+// cl100k/LICENSE.betterleaks): the bytes of a value per token of a language model's tokenizer.
+// Its vocabulary is made of what text and code are full of, so a name or a phrase takes few,
+// long tokens and a random value many short ones. Entropy can't tell the two apart: a name has
+// as many different characters as a key.
 //
-// The vocabulary is OpenAI's cl100k_base (github.com/openai/tiktoken, MIT;
-// see cl100k/NOTICE), imported by tools/cl100k/update.sh. Tokens are only
-// counted, with Betterleaks' counting-only byte pair merge; the split
-// before it is written out by hand in place of tiktoken's regular
+// The vocabulary is OpenAI's cl100k_base (github.com/openai/tiktoken, MIT; see cl100k/NOTICE),
+// imported by tools/cl100k/update.sh. Tokens are only counted, with Betterleaks' counting-only
+// byte pair merge; the split before it is written out by hand in place of tiktoken's regular
 // expression, which needs a lookahead that Go's regexp lacks.
 
 //go:embed cl100k/cl100k_base.tiktoken.gz
 var cl100kGzip []byte
 
-// cl100kRanks maps each token to its rank: the lower, the earlier the
-// merge. It is loaded on first use (about 100,000 tokens). The data is
-// embedded, so an error is a broken import: it panics, and the tests load
-// it.
+// cl100kRanks maps each token to its rank: the lower, the earlier the merge. It is loaded on
+// first use. The data is embedded, so an error is a broken import: it panics, and the tests
+// load it.
 var cl100kRanks = sync.OnceValue(func() map[string]uint32 {
 	gz, err := gzip.NewReader(bytes.NewReader(cl100kGzip))
 	if err != nil {
@@ -61,10 +57,9 @@ var cl100kRanks = sync.OnceValue(func() map[string]uint32 {
 // in the length of a piece, and no name or phrase is this long.
 const maxTextLike = 256
 
-// textLike reports whether v reads as text, a name or a phrase rather
-// than as a random value: 2.5 bytes or more per token, Betterleaks'
-// threshold. A value without a letter is not judged: every number of
-// three digits is a token, so a random number reads like a word.
+// textLike reports whether v reads as text, a name or a phrase rather than as a random value:
+// 2.5 bytes or more per token, Betterleaks' threshold. A value without a letter is not judged:
+// every number of three digits is a token, so a random number reads like a word.
 func textLike(v string) bool {
 	if len(v) > maxTextLike || strings.IndexFunc(v, unicode.IsLetter) < 0 {
 		return false
@@ -72,6 +67,41 @@ func textLike(v string) bool {
 	n := tokenCount(v)
 	return n > 0 && 2*len(v) >= 5*n
 }
+
+// keyPart reports whether v, the value of name, is one word and a part of it no text: what a
+// provider makes, behind the prefix that says what it is (dp.st.prd.…). Every part of a name
+// reads as text (my-client-secret), but for some that say nothing: short ones and numbers, what
+// name has too (TAVILY_KEY: system-tavily-api-key), and a word for a secret in another language
+// (Zugriffstoken). A constant's name is one as a whole.
+func keyPart(name, v string) bool {
+	if len(v) > maxTextLike || !oneWordRE.MatchString(v) || constantNameRE.MatchString(v) {
+		return false
+	}
+	name = strings.ToLower(name)
+	for part := range strings.FieldsFuncSeq(v, func(r rune) bool { return !isAlnum(byte(r)) }) {
+		if len(part) <= maxShort || strings.IndexFunc(part, unicode.IsLetter) < 0 || readsAsText(part) {
+			continue
+		}
+		lower := strings.ToLower(part)
+		if !strings.Contains(name, lower) && (!lettersOnly(part) || !saysSecret(lower)) {
+			return true
+		}
+	}
+	return false
+}
+
+const maxShort = 4 // characters of a part that says nothing
+
+// constantNameRE is the name of a constant or of an environment's variable, of two
+// words and more: AWS_FOURTH_SECRET_ACCESS_KEY, __E2E_USER_PASSWORD__.
+var constantNameRE = re(`^_*(?:[A-Z]+[0-9]{0,2}|[A-Z0-9]{1,4})(?:_+(?:[A-Z]+[0-9]{0,2}|[A-Z0-9]{1,4}))+_*$`)
+
+func lettersOnly(v string) bool {
+	return strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }) < 0
+}
+
+// oneWordRE is what keys and names are made of, and no document, list or command.
+var oneWordRE = re(`^[A-Za-z0-9_.~$:+/=\-]+$`)
 
 // tokenCount returns the number of cl100k_base tokens of text.
 func tokenCount(text string) int {

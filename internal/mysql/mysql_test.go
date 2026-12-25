@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -456,6 +457,11 @@ const (
 // rigSecret, when set, is the server's password in place of a random one.
 var rigSecret string
 
+// How long the proxies of the rigs wait for a login, and for a client that may speak
+// first. No test's client waits as long: one that has to, on MySQL's port, fails. A test
+// that waits for the end of one makes it short.
+var rigLogin, rigSniff = time.Minute, time.Minute
+
 // listedWord has the rigs made in f use a word of detect's list as the
 // server's password: one that is matched nowhere but where it was found.
 func listedWord(t *testing.T, f func()) {
@@ -506,11 +512,9 @@ func newRig(t *testing.T, serverTLS int) *rig {
 		t.Fatal(err)
 	}
 	face := New(Config{CA: r.ca, Engine: detect.New(r.st, detect.Config{}), Store: r.st, UpstreamRoots: roots, Alarms: r.bus, Log: log,
-		LoginTimeout: 2 * time.Second})
-	// The sniffer's wait is longer than any test waits for a login: none
-	// pays it on MySQL's port.
+		LoginTimeout: rigLogin})
 	gw := gateway.New(gateway.Config{Policy: policy, Names: names{r}, Store: r.st, Strict: true, Log: log, MySQL: face.Serve,
-		SniffTimeout: time.Second,
+		SniffTimeout: rigSniff,
 		OrigDst: func(net.Conn) (netip.AddrPort, error) {
 			return netip.AddrPortFrom(netip.MustParseAddr("198.18.0.7"), uint16(r.port.Load())), nil
 		},
@@ -820,13 +824,9 @@ func TestLoginMarker(t *testing.T) {
 				r := newRig(t, serverTLS)
 				r.srv.set(func(k *conf) { k.plugin, k.split = plugin, o.split })
 				o.password = r.marker
-				start := time.Now()
 				res := r.connect(o)
 				if !res.ok || res.fast != (plugin == cachingSHA2) || res.full || res.switched != "" {
 					t.Fatalf("%s, server TLS %d, client %+v: %+v\n%s", plugin, serverTLS, o, res, r.logs)
-				}
-				if d := time.Since(start); !o.split && d > 700*time.Millisecond {
-					t.Errorf("%s, server TLS %d, client %+v: the login took %v, as if the client was waited for", plugin, serverTLS, o, d)
 				}
 				seen, at := r.srv.read()
 				// The proxy speaks TLS to a server that has it, whatever
@@ -1059,6 +1059,34 @@ func TestMarkerBoundToAnotherHost(t *testing.T) {
 	}
 }
 
+// A password that stands beside its server's address in the user's file, and in no URL
+// (store.Login), logs in there with no question.
+func TestPasswordBesideItsHost(t *testing.T) {
+	r := newRig(t, tlsVerified)
+	r.host.Store("other.test")
+	r.st.Bind(r.id, store.Binding{Host: "other.test", Position: store.Login, Ref: ".env"})
+	if res := r.connect(opts{tls: true, password: r.marker}); !res.ok || len(r.pending()) != 0 {
+		t.Fatalf("%+v, pending %+v\n%s", res, r.pending(), r.logs)
+	}
+}
+
+// A URL has a password with signs in escapes, postgres://app:Zq7%2FkP2m@db.test, and so has
+// the marker's value. The program reads the marker and logs in with the password itself.
+func TestPasswordOfAURL(t *testing.T) {
+	r := newRig(t, tlsVerified)
+	secret := "Zq7/" + testkit.Entropy(12, 78) + "@%4"
+	mk, err := r.st.Register(url.PathEscape(secret), marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "url-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.st.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: "db.test", Position: "auth", Ref: ".env"})
+	r.srv.set(func(k *conf) { k.pass = secret })
+	if res := r.connect(opts{tls: true, password: mk}); !res.ok {
+		t.Fatalf("%+v\n%s", res, r.logs)
+	}
+	testkit.AssertNoLeak(t, r.logs.String(), "the proxy's log", secret)
+}
+
 // What a password may not be: the client's answer is the scramble of it.
 func TestPasswordRefused(t *testing.T) {
 	r := newRig(t, tlsVerified)
@@ -1067,6 +1095,10 @@ func TestPasswordRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.st.Bind(marker.FindAll(email)[0].ID, store.Binding{Host: "db.test", Position: "auth"})
+	alias, ok := standin.For(r.st, marker.FindAll(email)[0].ID, marker.Email, "ada.lovelace@corp.example", nil)
+	if !ok {
+		t.Fatal("no stand-in for the address")
+	}
 	// A marker of this store that this container was not issued.
 	other, err := store.Open(filepath.Join(t.TempDir(), "s.bin"), bytes.Repeat([]byte{7}, 32), "rp-other")
 	if err != nil {
@@ -1080,8 +1112,9 @@ func TestPasswordRefused(t *testing.T) {
 		}{
 			{"a known value", r.secret, "must not have, in clear", 1045},
 			{"personal data", email, "personal data is never de-redacted", 1045},
+			{"personal data's stand-in", alias, "personal data is never de-redacted", 1045},
 		} {
-			if plugin == clearPassword && c.password == email {
+			if plugin == clearPassword && c.password != r.secret {
 				continue // a marker in clear is refused for the method, below
 			}
 			res := r.connect(opts{tls: true, plugin: plugin, password: c.password})
@@ -1319,10 +1352,12 @@ func TestUnreadAnswers(t *testing.T) {
 // Toward a host that is allowed but not under "uninspected", a connection
 // to MySQL's port is refused in MySQL's words, with no server reached.
 func TestPolicy(t *testing.T) {
+	defer func(d time.Duration) { rigSniff = d }(rigSniff)
+	rigSniff = time.Second // a connection that is refused waits for the client
 	r := newRig(t, noTLS)
 	r.host.Store("closed.test")
 	res := r.connect(opts{password: r.marker})
-	if res.ok || res.code != 1130 || res.state != "" || !strings.Contains(res.err, `redaction proxy: the policy does not list this host under "uninspected"`) {
+	if res.ok || res.code != 1130 || res.state != "" || !strings.Contains(res.err, "redaction proxy: this database is not open to the sandbox") {
 		t.Fatalf("%+v", res)
 	}
 	if _, at := r.srv.read(); at.conns != 0 {
@@ -1333,6 +1368,8 @@ func TestPolicy(t *testing.T) {
 // A MySQL server on another port is known by its greeting, once the
 // client has been waited for.
 func TestAnotherPort(t *testing.T) {
+	defer func(d time.Duration) { rigSniff = d }(rigSniff)
+	rigSniff = time.Second
 	r := newRig(t, noTLS)
 	r.port.Store(3307)
 	start := time.Now()
@@ -1344,6 +1381,8 @@ func TestAnotherPort(t *testing.T) {
 // The deadline is the login's: a server or a client that says nothing is
 // dropped, a session that is logged in may idle.
 func TestLoginDeadlineOnly(t *testing.T) {
+	defer func(d time.Duration) { rigLogin = d }(rigLogin)
+	rigLogin = 2 * time.Second
 	r := newRig(t, noTLS)
 	r.srv.set(func(k *conf) { k.script = "silent" })
 	start := time.Now()

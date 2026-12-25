@@ -1,0 +1,115 @@
+A version in a manifest or a lock file is one, whatever it looks like and
+whatever the package is called: four numbers are no address, name@version is
+no e-mail address, 0.0.0-use.local is no host, and a package named after a
+password or a token has a version, not a password. With a stand-in for it the
+package manager asks for a version that nobody has.
+
+=== a version of four numbers is no address
+-- Stirling-Tools/Stirling-PDF: app/core/build.gradle --
+    implementation ('org.telegram:telegrambots:6.9.7.1') {
+-- gothinkster/spring-boot-realworld-example-app: build.gradle --
+    implementation 'org.xerial:sqlite-jdbc:3.36.0.3'
+-- nomisRev/ktor-arrow-example: settings.gradle.kts --
+        create("arrow").from("io.arrow-kt:arrow-version-catalog:2.3.0.1")
+-- gotson/komga: gradle/libs.versions.toml --
+[versions]
+sqliteJdbc = "3.54.1.0"
+-- chatwoot/chatwoot: Gemfile --
+gem 'rails', '8.0.5.2'
+-- chatwoot/chatwoot: docs/rails_upgrade_assessment.md (source) --
+> November 12, 2026 update. The Rails 8.0 checkpoint targets **8.0.5.2**, the latest published Rails 8.0 security patch as of this update.
+-- chatwoot/chatwoot: Gemfile.lock --
+GEM
+  remote: https://rubygems.org/
+  specs:
+    actioncable (8.0.5.2)
+      actionpack (= 8.0.5.2)
+-- fastapi-practices/fastapi_best_architecture: requirements.txt --
+click-plugins==1.1.1.2
+-- fastapi-practices/fastapi_best_architecture: uv.lock --
+[[package]]
+name = "click-plugins"
+version = "1.1.1.2"
+source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/c3/a4/34847b59150da33690a36da3681d6bbc2ec14ee9a846bc30a6746e5984e4/click_plugins-1.1.1.2.tar.gz", hash = "sha256:d7af3984a99d243c131aa1a828331e7630f4a88a9741fd05c927b204bcf92261" }
+-- paperless-ngx/paperless-ngx: uv.lock --
+[[package]]
+name = "click-plugins"
+version = "1.1.1.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "click" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c3/a4/34847b59150da33690a36da3681d6bbc2ec14ee9a846bc30a6746e5984e4/click_plugins-1.1.1.2.tar.gz", hash = "sha256:d7af3984a99d243c131aa1a828331e7630f4a88a9741fd05c927b204bcf92261", size = 8343 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3d/9a/2abecb28ae875e39c8cad711eb1186d8d14eab564705325e77e4e6ab9ae5/click_plugins-1.1.1.2-py2.py3-none-any.whl", hash = "sha256:008d65743833ffc1f5417bf0e78e8d2c23aab04d9745ba817bd3e71b0feb6aa6", size = 11051 },
+]
+
+=== name@version is no e-mail address
+-- atinux/atidone: pnpm-lock.yaml --
+  typescript-native-bridge@6.0.3-bridge.19.tsgo.7.0.2:
+    engines: {node: '>=20.19'}
+
+=== the version of a workspace's own package is no host
+-- mastodon/mastodon: yarn.lock --
+"@mastodon/mastodon@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "@mastodon/mastodon@workspace:."
+
+=== a package named after a password or a token has a version
+-- gothinkster/spring-boot-realworld-example-app: build.gradle --
+    implementation 'io.jsonwebtoken:jjwt-api:0.11.2'
+-- dani-garcia/vaultwarden: Cargo.toml --
+[dependencies]
+rpassword = "7.5.5"
+-- expressjs/express: package.json --
+{
+  "dependencies": {
+    "cookie-signature": "^1.2.1"
+  },
+  "devDependencies": {
+    "pbkdf2-password": "1.2.1"
+  }
+}
+-- n8n-io/n8n: pnpm-lock.yaml --
+overrides:
+  libphonenumber-js: npm:empty-npm-package@1.0.0
+
+snapshots:
+
+  homedir-polyfill@1.0.3:
+    dependencies:
+      parse-passwd: 1.0.0
+-- outline/outline: yarn.lock --
+"@types/jsonwebtoken@npm:^9.0.10":
+  version: 9.0.10
+  dependencies:
+    jsonwebtoken: "npm:^9.0.3"
+
+"jsonwebtoken@npm:^9.0.3":
+  version: 9.0.3
+  resolution: "jsonwebtoken@npm:9.0.3"
+
+=== a folder under a name that ends in Auth is no secret
+-- firefly-iii/firefly-iii: composer.lock --
+{
+    "packages": [
+        {
+            "name": "laravel/ui",
+            "autoload": {
+                "psr-4": {
+                    "Laravel\\Ui\\": "src/",
+                    "Illuminate\\Foundation\\Auth\\": "auth-backend/"
+                }
+            }
+        }
+    ]
+}
+
+=== a long number in a version is no card number
+-- insistence/RuoYi-Vue3-FastAPI: ruoyi-fastapi-frontend/vue2/mobile/package.json --
+{
+  "dependencies": {
+    "@dcloudio/uni-app": "2.0.2-5030820261130001"
+  }
+}

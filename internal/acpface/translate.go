@@ -3,6 +3,7 @@ package acpface
 import (
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/jsontree"
@@ -82,7 +83,7 @@ func (c *conn) forAgent(k kind, s string) (string, bool) {
 		return "", false
 	case k == id:
 		return s, len(s) <= maxID
-	case k == text && strings.HasPrefix(s, "data:") && strings.Contains(s[:min(len(s), 80)], ";base64,"):
+	case k == text && leaf.Binary(s):
 		c.why = "binary attachments don't pass the redaction proxy"
 		return "", false
 	case k == text, k == link && !isLink:
@@ -152,17 +153,9 @@ func (c *conn) tree(v any, toAgent bool) any {
 func (c *conn) knownKey(v any) bool {
 	switch t := v.(type) {
 	case jsontree.Object:
-		for _, m := range t {
-			if c.f.text.Known(m.Key) || c.knownKey(m.Value) {
-				return true
-			}
-		}
+		return slices.ContainsFunc(t, func(m jsontree.Member) bool { return c.f.text.Known(m.Key) || c.knownKey(m.Value) })
 	case jsontree.Array:
-		for _, e := range t {
-			if c.knownKey(e) {
-				return true
-			}
-		}
+		return slices.ContainsFunc(t, c.knownKey)
 	}
 	return false
 }

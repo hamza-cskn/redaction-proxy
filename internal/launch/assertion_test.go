@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -63,7 +63,7 @@ func TestScrubAllSigningKeys(t *testing.T) {
 		if b == nil {
 			return false
 		}
-		_, err := x509.ParsePKCS8PrivateKey(b.Bytes)
+		_, err := x509.ParsePKCS1PrivateKey(b.Bytes) // as the real one is
 		return err == nil
 	}
 
@@ -73,7 +73,7 @@ func TestScrubAllSigningKeys(t *testing.T) {
 	}
 	p8, _ := x509.MarshalPKCS8PrivateKey(k)
 	testkit.AssertNoKeyMaterial(t, copyOf("sa.json"), "the sandbox's service account", x509.MarshalPKCS1PrivateKey(k), p8, k.D.Bytes())
-	if !standinKey(got["private_key"]) || len(marker.FindAll(got["client_email"])) != 1 {
+	if !standinKey(got["private_key"]) || !strings.HasSuffix(got["client_email"], "@"+standin.EmailDomain) {
 		t.Fatalf("the sandbox's service account: %v", got)
 	}
 	if h := signs(saPEM); len(h) != 1 || h[0] != "oauth2.googleapis.com" {

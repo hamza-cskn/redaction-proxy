@@ -95,7 +95,7 @@ func (s *Store) ResetMounted() {
 		}
 	}
 	if len(s.signed) > 0 {
-		s.signed, s.dirty = nil, true
+		s.signed, s.dirty = map[string]string{}, true
 	}
 }
 
@@ -107,9 +107,6 @@ func (s *Store) SetSignedName(host, name string) {
 	defer s.mu.Unlock()
 	if s.signed[host] == name {
 		return
-	}
-	if s.signed == nil {
-		s.signed = map[string]string{}
 	}
 	s.signed[host] = name
 	s.dirty = true

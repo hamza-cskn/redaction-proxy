@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -19,8 +18,7 @@ import (
 // auditCmd prints the last events of the audit trail of the project in
 // this directory, one line each, or checks the trail's chain (-verify).
 func auditCmd(args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("audit")
 	n := fs.Int("n", 50, "how many of the last events to print; 0 prints all")
 	verify := fs.Bool("verify", false, "check that no line was changed, taken out or moved")
 	state := fs.String("state-dir", "", "the project's state directory (default ~/.redactproxy/<project>)")

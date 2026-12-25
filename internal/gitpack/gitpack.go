@@ -1,7 +1,7 @@
 // Package gitpack reads git packfiles, so the gateway can scan what a push
-// sends (design §3.3, D-36, D-37). Deltas are resolved; a delta against an
-// object outside the pack (a thin pack) yields the bytes it inserts. Packs
-// come from the sandbox, so every size is bounded.
+// sends. Deltas are resolved; a delta against an object outside the pack (a thin
+// pack) yields the bytes it inserts. Packs come from the sandbox, so every size
+// is bounded.
 package gitpack
 
 import (

@@ -3,21 +3,27 @@ package fsproj
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/mail"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/anycase"
+	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -31,14 +37,23 @@ type rig struct {
 	p          *Projector
 	cfg        Config
 	key        []byte
+	named      []string // the databases that the launch tells the user of
 }
 
+// readers is the detector's configuration in every rig: a test can put a reader in
+// that fails (failing).
+var readers detect.Config
+
 // newRig projects files into a fresh projection. With git, the workspace is
-// a repository and the files are committed.
+// a repository and the files are committed. The projection is on a disk like
+// that of Docker's volumes; the workspace may be on a Mac's (testkit.Volume).
 func newRig(t *testing.T, git bool, files map[string]string) *rig {
 	t.Helper()
-	dir := t.TempDir()
-	r := &rig{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(dir, "proj")}
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // git says where it really is, and a Mac's is behind a link
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(testkit.Volume(t), "proj")}
 	for _, d := range []string{r.real, r.proj, filepath.Join(dir, "state")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -49,11 +64,10 @@ func newRig(t *testing.T, git bool, files map[string]string) *rig {
 	}
 	key := make([]byte, 32)
 	rand.Read(key)
-	var err error
 	if r.st, err = store.Open(filepath.Join(dir, "state", "store.bin"), key, "rp-test"); err != nil {
 		t.Fatal(err)
 	}
-	r.eng = detect.New(r.st, detect.Config{})
+	r.eng = detect.New(r.st, readers)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	r.bus = alarm.New(alarm.Config{FreezeAfter: 100, Log: quiet})
 	cfg := Config{Real: r.real, Proj: r.proj, State: filepath.Join(dir, "state"), Engine: r.eng, Store: r.st, Alarms: r.bus, Log: quiet}
@@ -71,14 +85,19 @@ func newRig(t *testing.T, git bool, files map[string]string) *rig {
 			return exec.CommandContext(ctx, "git", append([]string{"-C", r.real}, args...)...).Output()
 		}
 	}
-	if r.p, err = New(cfg); err != nil {
+	cfg.Databases = func(names []database.Named) {
+		for _, n := range names {
+			r.named = append(r.named, n.String()+" "+string(n.Kind))
+		}
+	}
+	r.cfg, r.key = cfg, key
+	if r.p, err = New(r.cfg); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.p.Close)
 	if err := r.p.Initial(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	r.cfg, r.key = cfg, key
 	return r
 }
 
@@ -86,25 +105,24 @@ func newRig(t *testing.T, git bool, files map[string]string) *rig {
 // registers what the launcher does ahead of the proxy.
 func (r *rig) relaunch(before func(*store.Store)) {
 	r.t.Helper()
-	if err := r.st.Flush(); err != nil {
-		r.t.Fatal(err)
-	}
+	r.must(r.tryRelaunch(before))
+}
+
+func (r *rig) tryRelaunch(before func(*store.Store)) error {
+	r.t.Helper()
+	r.must(r.st.Flush())
 	var err error
-	if r.st, err = store.Open(filepath.Join(r.cfg.State, "store.bin"), r.key, "rp-test"); err != nil {
-		r.t.Fatal(err)
-	}
+	r.st, err = store.Open(filepath.Join(r.cfg.State, "store.bin"), r.key, "rp-test")
+	r.must(err)
 	if before != nil {
 		before(r.st)
 	}
-	r.eng = detect.New(r.st, detect.Config{})
-	r.cfg.Store, r.cfg.Engine = r.st, r.eng
-	if r.p, err = New(r.cfg); err != nil {
-		r.t.Fatal(err)
-	}
+	r.eng = detect.New(r.st, readers)
+	r.cfg.Store, r.cfg.Engine, r.named = r.st, r.eng, nil
+	r.p, err = New(r.cfg)
+	r.must(err)
 	r.t.Cleanup(r.p.Close)
-	if err := r.p.Initial(context.Background()); err != nil {
-		r.t.Fatal(err)
-	}
+	return r.p.Initial(context.Background())
 }
 
 func (r *rig) writeReal(f, c string) {
@@ -150,6 +168,14 @@ func (r *rig) sync() {
 	if err := r.p.Sync(context.Background()); err != nil {
 		r.t.Fatal(err)
 	}
+}
+
+// run starts Run. The test ends after it: it writes to the directory that goes then.
+func (r *rig) run() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.p.Run(ctx); close(done) }()
+	r.t.Cleanup(func() { cancel(); <-done })
 }
 
 func (r *rig) events(sev alarm.Severity) []alarm.Event {
@@ -521,6 +547,52 @@ func TestMySQLBindings(t *testing.T) {
 	testkit.AssertNoLeak(t, env+r.readProj("appsettings.json"), "the projection", pw(90), pw(91), pw(92), pw(93), pw(94), pw(95), pw(96), pw(97), pw(98))
 }
 
+// The data source name of Go's MySQL driver, in any file and with the
+// scheme golang-migrate puts in front: the password is bound to the server
+// in the parentheses, and what the sandbox has is a name the driver reads.
+func TestMySQLDriverDSNBindings(t *testing.T) {
+	pw := func(seed uint64) string { return testkit.Entropy(24, 1730+seed) }
+	files := map[string]string{
+		".env": "MYSQL_DSN=app:" + pw(0) + "@tcp(env.internal.example:3306)/shop?parseTime=true\n" +
+			"MIGRATE=mysql://app:" + pw(1) + "@tcp(migrate.internal.example:3306)/shop\n",
+		"config.yaml": "database:\n  source: app:" + pw(2) + "/@x@tcp(Yaml.internal.example)/shop?charset=utf8\n",
+		"main.go":     "db, err := sql.Open(\"mysql\", \"app:" + pw(3) + "@(go.internal.example:3306)/shop\")\n",
+		"v6.yaml":     "source: app:" + pw(4) + "@tcp([2001:db8:0:1::5]:3306)/shop\n",
+		// No server on the network, and one that only the program knows.
+		"local.yaml": "source: app:" + pw(5) + "@unix(/run/mysqld.sock)/shop\nother: app:" + pw(6) + "@cloudsql(proj:europe:main)/shop\n" +
+			"migrate: mysql://app:" + pw(7) + "@unix(/run/mysqld.sock)/shop\nshort: \"app:" + pw(8) + "@/shop\"\n",
+	}
+	r := newRig(t, false, files)
+	hosts := []string{"env.internal.example", "migrate.internal.example", "yaml.internal.example", "go.internal.example", "2001:db8:0:1::5", "", "", "", ""}
+	for i, host := range hosts {
+		v := pw(uint64(i))
+		if i == 2 {
+			v += "/@x"
+		}
+		id := marker.FindAll(r.marker(v))[0].ID
+		if host != "" && !r.st.Bound(id, host, "auth") {
+			t.Errorf("the password is not bound to %s", host)
+		}
+		if bs := r.st.Bindings(id); len(bs) > 1 || host == "" && len(bs) > 0 {
+			t.Errorf("password %d is bound elsewhere: %+v", i, bs)
+		}
+	}
+	// As the driver reads one: the last "/", the last "@" before it, the
+	// first ":".
+	line := strings.SplitN(r.readProj("config.yaml"), "source: ", 2)[1]
+	login := line[:strings.LastIndexByte(line, '/')]
+	at := strings.LastIndexByte(login, '@')
+	user, sent, _ := strings.Cut(login[:at], ":")
+	if user != "app" || sent != r.marker(pw(2)+"/@x") || login[at:] == "" {
+		t.Errorf("the driver reads the user %q and the password %q in %q", user, sent, line)
+	}
+	for f := range files {
+		for i := range hosts {
+			testkit.AssertNoLeak(t, r.readProj(f), f, pw(uint64(i)))
+		}
+	}
+}
+
 // A line the sandbox wrote binds nothing: a value it may hold the marker of
 // is not bound to another host, whoever changes the file afterwards and
 // however often the workspace is projected.
@@ -696,6 +768,25 @@ current-context: ctx-a
 	}
 }
 
+// A user of a kubeconfig has a token, a key, a password. Of one made to have
+// thousands, each of which would go with each context, only the first ones may
+// go to its servers.
+func TestKubeconfigUserOfManyPasswords(t *testing.T) {
+	var kc strings.Builder
+	kc.WriteString("clusters:\n- name: a\n  cluster: {server: https://a.k8s.example}\nusers:\n- name: ua\n  user:\n")
+	for i := range 1000 {
+		fmt.Fprintf(&kc, "    password: p%d\n", i)
+	}
+	kc.WriteString("contexts:\n")
+	for range 1000 {
+		kc.WriteString("- context: {cluster: a, user: ua}\n")
+	}
+	bs := inferBindings("config", kc.String())
+	if len(bs) == 0 || len(bs) > 16*1000 || bs[0] != (binding{value: "p0", host: "a.k8s.example"}) {
+		t.Errorf("%d bindings, %+v", len(bs), bs[:min(1, len(bs))])
+	}
+}
+
 // A placeholder credential in a URL is no secret: it is neither bound nor
 // put in the dictionary, so the word stays usable everywhere.
 func TestPlaceholderCredentialsNotBound(t *testing.T) {
@@ -716,16 +807,18 @@ func TestPlaceholderCredentialsNotBound(t *testing.T) {
 	}
 }
 
-// Run picks a change up through inotify well before the slow poll.
+// Run picks a change up through inotify well before the slow poll. Only
+// Linux has it, and only there a projection is run: in the proxy's container.
 func TestRunWatches(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("no inotify")
+	}
 	r := newRig(t, false, map[string]string{"a.txt": "a\n"})
-	r.p.cfg.Every = 30 * time.Second
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go r.p.Run(ctx)
+	r.p.cfg.Every = time.Hour
+	r.run()
 	time.Sleep(200 * time.Millisecond)
 	os.WriteFile(filepath.Join(r.proj, "a.txt"), []byte("a\nb\n"), 0o644)
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		r.p.mu.Lock()
 		b, _ := os.ReadFile(filepath.Join(r.real, "a.txt"))
 		r.p.mu.Unlock()
@@ -782,6 +875,11 @@ func TestGitName(t *testing.T) {
 	for _, n := range []string{".gitignore", ".gitattributes", ".github", "git", ".git2", "a.git", ".gi", "git~2", ".gitx.", ""} {
 		if gitName(n) {
 			t.Errorf("%q is taken for .git", n)
+		}
+	}
+	for _, n := range []string{"HEAD", "head", "HE\u200cAD", "HEAD.", "HEAD::$DATA"} {
+		if !anycase.Is(n, "config", "HEAD") || anycase.Is("A"+n, "config", "HEAD") {
+			t.Errorf("%q: HEAD %v, with an A before it %v", n, anycase.Is(n, "config", "HEAD"), anycase.Is("A"+n, "config", "HEAD"))
 		}
 	}
 	for _, f := range []string{".GIT/config", "a/.Git/hooks/x", "a/.git", ".git", "sub/GIT~1/config"} {
@@ -905,6 +1003,97 @@ func TestStandinRoundTripAndNotice(t *testing.T) {
 	}
 	n := r.events(alarm.Notice)
 	if len(n) != 1 || !strings.Contains(n[0].Kind, "stand-in") || n[0].Path != "notes.txt" || n[0].Type != "ip" {
+		t.Fatalf("notices: %+v", n)
+	}
+}
+
+// An email address goes the same way: its stand-in is an address, and
+// becomes the real one in whatever file or file name the sandbox writes, as
+// text or as a URL has it.
+func TestEmailStandinRoundTrip(t *testing.T) {
+	const addr = "alice.smith@acme-tools.io"
+	r := newRig(t, false, map[string]string{"package.json": `{"author":"Alice Smith <` + addr + `>","version":"1.0.0"}` + "\n",
+		"users/" + addr + ".txt": "x\n", "notes.txt": "x\n"})
+	var pkg struct{ Author string }
+	if err := json.Unmarshal([]byte(r.readProj("package.json")), &pkg); err != nil {
+		t.Fatal(err)
+	}
+	a, err := mail.ParseAddress(pkg.Author)
+	if err != nil || a.Name != "Alice Smith" || !strings.HasSuffix(a.Address, "@"+standin.EmailDomain) {
+		t.Fatalf("the projection's author is %q (%v): want an address standing in", pkg.Author, err)
+	}
+	alias, enc := a.Address, strings.Replace(a.Address, "@", "%40", 1)
+	if got := r.readProj("users/" + alias + ".txt"); got != "x\n" {
+		t.Fatalf("the file named by the address: %q", got)
+	}
+	r.sandboxWrite("package.json", strings.Replace(r.readProj("package.json"), "1.0.0", "1.1.0", 1))
+	r.sandboxWrite("notes.txt", "to "+alias+", mailto:"+alias+"\nhttps://crm.test/?q="+enc+"\n")
+	r.sandboxWrite("seed.sql", "INSERT INTO users (email) VALUES ('"+alias+"');\n")
+	r.sandboxWrite("users/"+alias+".json", "{}\n")
+	r.sandboxWrite("users/"+enc+".html", "x\n")
+	for f, want := range map[string]string{
+		"package.json":                           `{"author":"Alice Smith <` + addr + `>","version":"1.1.0"}` + "\n",
+		"notes.txt":                              "to " + addr + ", mailto:" + addr + "\nhttps://crm.test/?q=alice.smith%40acme-tools.io\n",
+		"seed.sql":                               "INSERT INTO users (email) VALUES ('" + addr + "');\n",
+		"users/" + addr + ".json":                "{}\n",
+		"users/alice.smith%40acme-tools.io.html": "x\n",
+	} {
+		if got := r.readReal(f); got != want {
+			t.Errorf("%s on disk: %q, want %q", f, got, want)
+		}
+	}
+	if n := r.events(alarm.Notice); len(n) != 0 {
+		t.Fatalf("notices for an address the workspace holds: %+v", n)
+	}
+	// An address the workspace doesn't hold stays a stand-in, and the user
+	// is told: nothing in the file says it isn't one.
+	res, err := r.eng.Redact("owner: bob@acme-tools.io", detect.ProfileDefault, store.Origin{Source: store.SourceResponse, Ref: "crm.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sandboxWrite("notes.txt", res.Text+"\n")
+	if got := r.readReal("notes.txt"); got != res.Text+"\n" || !strings.HasSuffix(res.Text, "@"+standin.EmailDomain) {
+		t.Fatalf("notes.txt on disk: %q, want the stand-in kept", got)
+	}
+	if n := r.events(alarm.Notice); len(n) != 1 || !strings.Contains(n[0].Kind, "stand-in") || n[0].Type != "email" {
+		t.Fatalf("notices: %+v", n)
+	}
+}
+
+// A role's or an example's address in a secret file is a token whose
+// stand-in is an address: what reads the file starts, the files that hold
+// the address get it back, and another file is told apart as a token's is.
+func TestEnvAddressRoundTrip(t *testing.T) {
+	const addr = "admin@example.com"
+	r := newRig(t, false, map[string]string{".env": "FIRST_SUPERUSER=" + addr + "\nPORT=3000\n", "seed.js": "login('" + addr + "')\n", "notes.txt": "x\n"})
+	line, _, _ := strings.Cut(r.readProj(".env"), "\n")
+	alias := strings.TrimPrefix(line, "FIRST_SUPERUSER=")
+	if a, err := mail.ParseAddress(alias); err != nil || a.Address != alias || !strings.HasSuffix(alias, "@"+standin.EmailDomain) {
+		t.Fatalf("the projection has %q (%v): want an address standing in", line, err)
+	}
+	if got := r.readProj("seed.js"); got != "login('"+alias+"')\n" {
+		t.Fatalf("seed.js in the projection: %q", got)
+	}
+	r.sandboxWrite(".env", strings.Replace(r.readProj(".env"), "3000", "3001", 1))
+	r.sandboxWrite("seed.js", "login('"+alias+"', 1)\n")
+	r.sandboxWrite(".env.local", "MAIL_TO="+alias+"\n")
+	for f, want := range map[string]string{
+		".env":       "FIRST_SUPERUSER=" + addr + "\nPORT=3001\n",
+		"seed.js":    "login('" + addr + "', 1)\n",
+		".env.local": "MAIL_TO=" + addr + "\n",
+	} {
+		if got := r.readReal(f); got != want {
+			t.Errorf("%s on disk: %q, want %q", f, got, want)
+		}
+	}
+	if n := r.events(alarm.Notice); len(n) != 0 {
+		t.Fatalf("notices for an address the files hold: %+v", n)
+	}
+	r.sandboxWrite("notes.txt", "to "+alias+"\n")
+	if got := r.readReal("notes.txt"); got != "to "+alias+"\n" {
+		t.Fatalf("notes.txt on disk: %q, want the stand-in kept", got)
+	}
+	if n := r.events(alarm.Notice); len(n) != 1 || !strings.Contains(n[0].Kind, "stand-in") || n[0].Type != "token" {
 		t.Fatalf("notices: %+v", n)
 	}
 }

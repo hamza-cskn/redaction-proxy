@@ -88,8 +88,9 @@ func newGitWorldWith(t *testing.T, tweak func(*Config)) *gitWorld {
 	port := l.Addr().(*net.TCPAddr).Port
 	g.fwd = "git.test:" + strconv.Itoa(port)
 	g.url = "https://" + g.fwd + "/repo.git"
-	g.env = append(g.env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.curloptResolve",
-		"GIT_CONFIG_VALUE_0="+g.fwd+":127.0.0.1")
+	// Past the proxy of the computer's own network, if it has one: it knows no git.test.
+	g.env = append(g.env, "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=http.curloptResolve",
+		"GIT_CONFIG_VALUE_0="+g.fwd+":127.0.0.1", "GIT_CONFIG_KEY_1=http.proxy", "GIT_CONFIG_VALUE_1=")
 	return g
 }
 

@@ -1,0 +1,183 @@
+An address of a person is hidden, but what stands in its place has to be an
+address too: uv, Composer, Django and many others read it and stop at a
+marker. A network has to be one as well, and as large as the real one. The
+names and addresses here are made up.
+
+=== an address in a pyproject.toml
+-- JacobCoffee/niapi: pyproject.toml --
+[project]
+authors = [
+    {name = "Jo Doe", email = "<%= email, valid %>"},
+]
+# Also in duo-labs/py_webauthn, holoviz/lumen, igorbenav/FastAPI-boilerplate, web-push-libs/pywebpush.
+-- sqlfluff/sqlfluff: pyproject.toml --
+[project]
+authors = [{ name = "Jo Doe", email = "<%= email, valid %>" }]
+# Also in microsoft/graphrag, psf/requests.
+-- fastapi-practices/fastapi_best_architecture: pyproject.toml --
+[project]
+authors = [
+  { name = "Jo Doe", email = "<%= email, valid %>" },
+]
+-- jpadilla/pyjwt: pyproject.toml --
+[project]
+authors = [
+    { email = "<%= email, valid %>", name = "Jo Doe" },
+]
+-- langchain-ai/react-agent: pyproject.toml --
+[project]
+authors = [
+    { name = "Jo Doe", email = "<%= email 1234567+jo@users.noreply.github.com, valid %>" },
+]
+-- psycopg/psycopg: psycopg/pyproject.toml --
+[[project.authors]]
+name = "Jo Doe"
+email = "<%= email, valid %>"
+-- pyauth/pyotp: pyproject.toml --
+[project]
+authors = [{ name = "Jo Doe"}, {email = "<%= email, valid %>" }]
+
+=== an address in a composer.json
+-- firebase/php-jwt: composer.json --
+{
+    "authors": [
+        {
+            "name": "Jo Doe",
+            "email": "<%= email jo+pear@acme-tools.io, valid %>",
+            "role": "Developer"
+        }
+    ]
+}
+# Also in composer/packagist, firefly-iii/firefly-iii.
+-- slimphp/Slim-Skeleton: composer.json --
+{
+    "authors": [
+        {
+            "name": "Jo Doe",
+            "email": "<%= email, valid %>"
+        }
+    ]
+}
+
+=== an address in a .env
+-- brocoders/nestjs-boilerplate: .env --
+MAIL_DEFAULT_EMAIL=<%= email noreply@example.com, valid %>
+-- fastapi/full-stack-fastapi-template: .env --
+FIRST_SUPERUSER=<%= email admin@example.com, valid %>
+FIRST_SUPERUSER_PASSWORD=<%= password %>
+-- igorbenav/FastAPI-boilerplate: backend/.env --
+ADMIN_EMAIL=<%= email admin@example.com, valid %>
+-- koldakov/futuramaapi: .env --
+EMAIL_FROM_DEFAULT=<%= email default@from.email, valid %>
+
+=== an address in a YAML file
+-- LukeMathWalker/zero-to-production: configuration/base.yaml --
+email_client:
+  sender_email: "<%= email, valid %>"
+-- melloware/quarkus-monorepo: src/main/webui/openapi.yaml --
+info:
+  contact:
+    email: <%= email, valid %>
+
+=== an address that a program puts into its database
+-- TheOdinProject/theodinproject: db/seeds/test_users_and_admins.rb --
+  AdminUser.find_or_create_by!(email: '<%= email, valid %>') do |admin_user|
+-- chatwoot/chatwoot: db/seeds.rb --
+  user = User.new(name: 'John', email: '<%= email, valid %>', type: 'SuperAdmin')
+-- rubyforgood/human-essentials: db/seeds.rb --
+  organization.email = "<%= email, valid %>"
+-- symfony/demo: src/DataFixtures/AppFixtures.php --
+<?php
+            ['Jane Doe', 'jane_admin', 'kitten', '<%= email a, valid %>', [User::ROLE_ADMIN]],
+            ['Tom Doe', 'tom_admin', 'kitten', '<%= email b, valid %>', [User::ROLE_ADMIN]],
+
+=== an address that a form or a query sends
+-- filamentphp/demo: app/Filament/Pages/Auth/Login.php --
+<?php
+            'email' => '<%= email, valid %>',
+-- notiz-dev/nestjs-prisma-starter: graphql/auth.graphql --
+  login(data: { email: "<%= email, valid %>", password: "secret42" }) {
+
+=== an address in a page and in git's list of names
+-- django/djangoproject.com: djangoproject/templates/conduct/reporting.html --
+      <a href="mailto:<%= email, valid %>"><%= email, valid %></a>
+-- go-gitea/gitea: .mailmap --
+Jo Doe <<%= email a, valid %>> <<%= email b, valid %>>
+Jo Doe <<%= email a, valid %>> J. Doe <<%= email a, valid %>>
+
+=== an address that a format makes is none, and go vet wants its verb
+-- gothinkster/golang-gin-realworld-example-app: users/unit_test.go --
+package users
+
+func userModelMocker(n int) []UserModel {
+	for i := offset + 1; i <= (offset + n); i++ {
+		userModel := UserModel{
+			Username: fmt.Sprintf("user%v", i),
+			Email:    fmt.Sprintf("user%v@linkedin.com", i),
+			Bio:      fmt.Sprintf("bio%v", i),
+		}
+	}
+}
+-- techschool/simplebank: util/random.go --
+package util
+
+func RandomEmail() string {
+	return fmt.Sprintf("%s@email.com", RandomString(6))
+}
+
+=== a host that a format makes is none
+-- danny-avila/LibreChat: helm/librechat/templates/_helpers.tpl --
+{{- printf "redis://%s-master.%s.svc.cluster.local:6379" (include "common.names.fullname" .Subcharts.redis) (.Release.Namespace | lower) -}}
+-- hashicorp/terraform-provider-aws: internal/service/amp/scraper_test.go --
+package amp_test
+
+func testAccScraperConfig(rName string) string {
+	return fmt.Sprintf(`
+resource "aws_service_discovery_private_dns_namespace" "test" {
+  name = "%[1]s.local"
+}
+`, rName)
+}
+
+=== a variable in the place of a URL's password is none
+-- Azure-Samples/msdocs-flask-postgresql-sample-app: azureproject/development.py --
+DATABASE_URI = 'postgresql+psycopg2://{dbuser}:{dbpass}@{dbhost}/{dbname}'.format(
+-- DjangoGirls/djangogirls: djangogirls/settings.py --
+    default=f"postgres://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
+-- rust-lang/bors: src/bors/gitops.rs --
+        let url = format!(
+            "https://bors:{}@github.com/{target_repo}.git",
+            token.expose_secret(),
+        );
+
+=== a network gets a network of the same size
+-- paperless-ngx/paperless-ngx: src/paperless/network.py --
+    ipaddress.ip_network("<%= network 100.64.0.0/10, valid %>"),
+-- pglombardo/PasswordPusher: lib/password_pusher/trusted_proxies.rb --
+      <%= network 10.0.0.0/8, valid %>
+      <%= network 172.16.0.0/12, valid %>
+      <%= network 192.168.0.0/16, valid %>
+      <%= network 169.254.0.0/16, valid %>
+      <%= network 100.64.0.0/10, valid %>
+-- plausible/analytics: priv/ip/iana-ipv4-special-registry.csv --
+<%= network 169.254.0.0/16, valid %>,Link Local,[RFC 3927],2005-05,N/A,True,True,False,False,True
+<%= network 192.168.0.0/16, valid %>,Private-Use,[RFC 1918],1996-02,N/A,True,True,True,False,False
+
+=== a public address gets a public one
+gap: wrong, 198.19.0.0/16 is for tests of networks, and a program that refuses internal addresses refuses it
+-- epicweb-dev/epic-stack: app/utils/download.server.test.ts --
+	test('allows public IPv4 and IPv6 addresses', () => {
+		const allowed = [
+			'1.1.1.1',
+			'<%= address 52.95.110.7, valid %>',
+		]
+	})
+
+=== GitHub's own address is everybody's
+-- epicweb-dev/epic-stack: app/utils/download.server.test.ts --
+	test('allows public IPv4 and IPv6 addresses', () => {
+		const allowed = [
+			'1.1.1.1',
+			'140.82.112.4',
+		]
+	})

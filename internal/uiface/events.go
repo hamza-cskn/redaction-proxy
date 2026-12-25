@@ -3,14 +3,14 @@ package uiface
 type evPolicy int
 
 const (
-	evDrop    evPolicy = iota // never reaches the TUI
+	evDrop    evPolicy = iota // never reaches the TUI: any type that is not in events
 	evResolve                 // markers resolved, values in clear alarmed
 	evPass                    // no content: as is
 )
 
 // events classifies every event type of OpenCode 2.2.7's server
 // (testdata/openapi-2.2.7.json). Unknown types are dropped. tui.* events
-// are dropped: they let the sandbox drive the TUI (§5.1).
+// are dropped: they let the sandbox drive the TUI.
 var events = map[string]evPolicy{
 	"server.connected":               evPass,
 	"agent.updated":                  evResolve,
@@ -109,11 +109,4 @@ var events = map[string]evPolicy{
 	"websearch.updated":              evResolve,
 	"worktree.resolved":              evResolve,
 	"worktree.updated":               evResolve,
-}
-
-func eventPolicy(t string) evPolicy {
-	if p, ok := events[t]; ok {
-		return p
-	}
-	return evDrop
 }

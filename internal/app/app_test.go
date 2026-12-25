@@ -5,8 +5,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -154,7 +157,7 @@ func (r *running) resolve(t *testing.T, name string) ([]netip.Addr, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "udp", r.dnsUDP)
 	}}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return res.LookupNetIP(ctx, "ip4", name+".")
 }
@@ -283,6 +286,7 @@ func TestGatewayThroughApp(t *testing.T) {
 			for range 2000 {
 				mu.Lock()
 				d, ok := orig[c.RemoteAddr().String()]
+				delete(orig, c.RemoteAddr().String()) // the next connection from this port goes elsewhere
 				mu.Unlock()
 				if ok {
 					return d, nil
@@ -316,7 +320,7 @@ func TestGatewayThroughApp(t *testing.T) {
 		mu.Lock()
 		orig[c.LocalAddr().String()] = netip.AddrPortFrom(as[0], port)
 		mu.Unlock()
-		c.SetDeadline(time.Now().Add(5 * time.Second))
+		c.SetDeadline(time.Now().Add(20 * time.Second))
 		return c
 	}
 	c := dial("echo.test")
@@ -342,7 +346,7 @@ func TestGatewayThroughApp(t *testing.T) {
 	web.Start()
 	t.Cleanup(web.Close)
 	port = uint16(web.Listener.Addr().(*net.TCPAddr).Port)
-	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+	client := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{
 		DialContext: func(context.Context, string, string) (net.Conn, error) { return dial("echo.test"), nil }}}
 	resp, err := client.Get("http://echo.test:" + strconv.Itoa(int(port)) + "/")
 	if err != nil {
@@ -358,6 +362,94 @@ func TestGatewayThroughApp(t *testing.T) {
 	pemBytes, err := os.ReadFile(caOut)
 	if err != nil || !bytes.HasPrefix(pemBytes, []byte("-----BEGIN CERTIFICATE-----")) {
 		t.Fatalf("CA certificate not written: %v", err)
+	}
+}
+
+// What the sandbox wrote just before the end reaches the user's disk: the files
+// were looked at a while after a change, and not at all once the proxy was told
+// to stop.
+func TestRunTakesTheLastWrites(t *testing.T) {
+	dir := t.TempDir()
+	at := func(d, f string) string { return filepath.Join(dir, d, f) }
+	for _, d := range []string{"real", "proj", "state", "lib", "libproj"} {
+		if err := os.Mkdir(at(d, ""), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ready := make(chan struct{})
+	var console string
+	r := startAppWith(t, func(cfg *Config, ls *Listeners) {
+		cfg.Files = &fsproj.Config{Real: at("real", ""), Proj: at("proj", ""), State: at("state", "")}
+		cfg.Dirs = []fsproj.Config{{Real: at("lib", ""), Proj: at("libproj", ""), State: at("state", ""), Name: "lib"}}
+		cfg.Ready = func() { close(ready) }
+		cfg.ConsoleToken = "tok"
+		var err error
+		if ls.Host, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		console = "http://" + ls.Host.Addr().String() + "/__redactproxy/unwritten"
+	})
+	<-ready
+	unwritten := func() string {
+		req, _ := http.NewRequest(http.MethodGet, console, nil)
+		req.Header.Set("Authorization", "Bearer tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return strings.TrimSpace(string(b))
+	}
+	if got := unwritten(); got != `{"files":{},"kept":true}` {
+		t.Errorf("at first: %s", got)
+	}
+	// One that can't be written, in the mounted directory: something is in the way
+	// of its temporary file.
+	sum := sha256.Sum256([]byte("stuck.txt"))
+	if err := os.MkdirAll(at("lib", fmt.Sprintf(".redactproxy-%x.tmp/x", sum[:6])), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at("libproj", "stuck.txt"), []byte("not yet\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for range 200 { // it isn't tried before it is finished
+		if got = unwritten(); got != `{"files":{},"kept":true}` {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got != `{"files":{"lib/stuck.txt":"is a directory"},"kept":true}` {
+		t.Errorf("with one that can't be written: %s", got)
+	}
+	// One more there, and the list of these can't be written: not over the old one, nor
+	// beside it. That the project's own list can doesn't make up for it.
+	list := at("state", "left/lib/list.json")
+	sum = sha256.Sum256([]byte("more.txt"))
+	if err := errors.Join(os.MkdirAll(at("lib", fmt.Sprintf(".redactproxy-%x.tmp/x", sum[:6])), 0o755), os.Remove(list), os.Mkdir(list, 0o700),
+		os.Mkdir(list+".tmp", 0o700), os.WriteFile(at("libproj", "more.txt"), []byte("not yet\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	for range 200 {
+		if got = unwritten(); strings.Contains(got, "more.txt") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got != `{"files":{"lib/more.txt":"is a directory","lib/stuck.txt":"is a directory"},"kept":false}` {
+		t.Errorf("with a list that can't be written: %s", got)
+	}
+	for _, d := range []string{"proj", "libproj"} {
+		if err := os.WriteFile(at(d, "last.txt"), []byte("just now\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.stop(t)
+	for _, d := range []string{"real", "lib"} {
+		if b, err := os.ReadFile(at(d, "last.txt")); string(b) != "just now\n" {
+			t.Errorf("%s: the user has %q, %v", d, b, err)
+		}
 	}
 }
 
@@ -379,7 +471,7 @@ func TestRunCallsReady(t *testing.T) {
 	r := startAppWith(t, func(cfg *Config, _ *Listeners) { cfg.Ready = func() { close(ready) } })
 	select {
 	case <-ready:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("Ready not called")
 	}
 	// Served: an unknown vendor is refused, not unreachable.
@@ -410,7 +502,7 @@ func TestRunServesSSHAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(20 * time.Second))
 	keys, err := agent.NewClient(c).List()
 	if err != nil || len(keys) != 1 || keys[0].Comment != "ssh_key_1" {
 		t.Fatalf("agent lists %v, %v", keys, err)

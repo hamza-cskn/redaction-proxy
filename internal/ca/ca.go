@@ -1,4 +1,4 @@
-// Package ca is the proxy's per-install certificate authority (design §12).
+// Package ca is the proxy's per-install certificate authority.
 // Its private key stays in the proxy, encrypted at rest with a key derived
 // from the store key; only its certificate is handed out, to be installed
 // in the agent container's trust stores. Leaf certificates are minted per
@@ -26,9 +26,10 @@ import (
 	"math/big"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
+
+	"redactproxy/internal/statedir"
 )
 
 const (
@@ -102,7 +103,7 @@ func create(path string, aead cipher.AEAD) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	serial, err := Serial()
 	if err != nil {
 		return nil, err
 	}
@@ -134,22 +135,16 @@ func create(path string, aead cipher.AEAD) (*CA, error) {
 		return nil, err
 	}
 	out := aead.Seal(append([]byte(fileMagic), nonce...), nonce, plain, []byte(fileMagic))
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	// O_EXCL: two starts racing must not each write a different CA.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+	// Two starts racing must not each write a different CA.
+	if err := statedir.WriteNew(path, out, 0o600); err != nil {
 		return nil, fmt.Errorf("ca: create: %w", err)
 	}
-	if _, err := f.Write(out); err != nil {
-		f.Close()
-		return nil, err
-	}
-	if err := f.Close(); err != nil {
-		return nil, err
-	}
 	return fromDER(certDER, keyDER)
+}
+
+// Serial returns a random serial number for a certificate.
+func Serial() (*big.Int, error) {
+	return rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
 }
 
 func fromDER(certDER, keyDER []byte) (*CA, error) {
@@ -202,7 +197,7 @@ func (c *CA) mint(name string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	serial, err := Serial()
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +242,7 @@ func (c *CA) ClientStandin(name string) (certPEM, keyPEM []byte, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	serial, err := Serial()
 	if err != nil {
 		return nil, nil, err
 	}

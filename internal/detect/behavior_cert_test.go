@@ -221,11 +221,6 @@ func certBreaks() []certBreak {
 	}
 	d5 := strings.Repeat("-", 5)
 	onlyBefore := []string{certBefore}
-	all := func(g certGaps) map[string]certGaps {
-		return map[string]certGaps{"cert": g, "pub": g, "priv": g, "ssh": g}
-	}
-	// An unterminated block runs to the end of the text.
-	eatsRest := all(certGaps{fp: testkit.FalsePositive})
 	// With broken armor lines the block is not seen. A body that is complete
 	// DER is still found by its content, but the armor lines stay; a body
 	// that isn't DER (an OpenSSH key) passes whole.
@@ -243,17 +238,17 @@ func certBreaks() []certBreak {
 			return certBefore + "\n" + k.begin() + "\n" + nl(l[:m]) + "\n" + l[m][:20], certBefore + "\n" + k.mark()
 		}},
 		// The base64 run ends at the blank line: what follows is not key material.
-		{name: "missing END, then a blank line and other text", gaps: eatsRest, build: func(k certKind, l []string) (string, string) {
+		{name: "missing END, then a blank line and other text", build: func(k certKind, l []string) (string, string) {
 			return certBefore + "\n" + k.begin() + "\n" + nl(l) + "\n\n" + certAfter + "\n", certBefore + "\n" + k.mark() + "\n\n" + certAfter + "\n"
 		}},
-		{name: "missing BEGIN, the tail of a block", gaps: map[string]certGaps{"cert": {leak: testkit.Leak}, "pub": {leak: testkit.Leak}, "priv": {fp: testkit.FalsePositive}, "ssh": {fp: testkit.FalsePositive}}, build: func(k certKind, l []string) (string, string) {
+		{name: "missing BEGIN, the tail of a block", build: func(k certKind, l []string) (string, string) {
 			return certBefore + "\n\n" + nl(l[1:]) + "\n" + k.end() + "\n" + certAfter + "\n", certBefore + "\n\n" + k.mark() + "\n" + certAfter + "\n"
 		}},
 		{name: "body cut in the middle of a line, END present", build: func(k certKind, l []string) (string, string) {
 			m := len(l) / 2
 			return wrapStd(k, k.begin()+"\n"+nl(l[:m])+"\n"+l[m][:20]+"\n"+k.end()), std(k)
 		}},
-		{name: "END label of another block type", gaps: eatsRest, build: func(k certKind, l []string) (string, string) {
+		{name: "END label of another block type", build: func(k certKind, l []string) (string, string) {
 			return wrapStd(k, k.begin()+"\n"+nl(l)+"\n"+testkit.PEM("END "+k.other)), std(k)
 		}},
 		{name: "two blocks glued without a line break", build: func(k certKind, l []string) (string, string) {
@@ -375,7 +370,7 @@ func certCode(n int) string {
 
 // An armor line without its other half must not swallow the document. Each
 // case puts 400 lines of code after (or before) the armor line and wants
-// all of it kept; the log says how many lines are redacted today.
+// all of it kept.
 func TestBehaviorCertUnterminatedReach(t *testing.T) {
 	f := keyFix()
 	code := certCode(400)
@@ -392,30 +387,29 @@ func TestBehaviorCertUnterminatedReach(t *testing.T) {
 		name         string
 		head, tail   string // the text is head + code + tail
 		secrets      []string
-		leak, eaten  testkit.Gap
 		wantHeadKept bool // the head is harmless and must stay too
 	}{
-		{name: "cut certificate file, then code", head: cut(bC, certL), secrets: certL, eaten: testkit.FalsePositive},
-		{name: "cut public key file, then code", head: cut(bPub, pubL), secrets: pubL, eaten: testkit.FalsePositive},
-		{name: "cut private key file, then code", head: cut(bPriv, privL), secrets: privL, eaten: testkit.FalsePositive},
-		{name: "BEGIN CERTIFICATE named in prose, then code", head: "Look for the " + bC + " line in the bundle.\n", wantHeadKept: true, eaten: testkit.FalsePositive},
-		{name: "BEGIN PUBLIC KEY named in prose, then code", head: "Look for the " + bPub + " line in the file.\n", wantHeadKept: true, eaten: testkit.FalsePositive},
-		{name: "BEGIN PRIVATE KEY named in prose, then code", head: "Never commit a file with a " + bPriv + " line.\n", wantHeadKept: true, eaten: testkit.FalsePositive},
-		{name: "BEGIN OPENSSH PRIVATE KEY named in prose, then code", head: "The file starts with " + bSSH + ".\n", wantHeadKept: true, eaten: testkit.FalsePositive},
-		{name: "BEGIN CERTIFICATE in a string literal of the code", head: "if strings.Contains(data, \"" + bC + "\") { return parse(data) }\n", wantHeadKept: true, eaten: testkit.FalsePositive},
-		{name: "BEGIN CERTIFICATE in a grep command, then its output", head: "$ grep -c -- '" + bC + "' bundle.pem\n3\n", wantHeadKept: true, eaten: testkit.FalsePositive},
-		{name: "PuTTY header named in prose, then code", head: "A .ppk file starts with PuTTY-User-Key-File-3: and the key type.\n", wantHeadKept: true, eaten: testkit.FalsePositive},
+		{name: "cut certificate file, then code", head: cut(bC, certL), secrets: certL},
+		{name: "cut public key file, then code", head: cut(bPub, pubL), secrets: pubL},
+		{name: "cut private key file, then code", head: cut(bPriv, privL), secrets: privL},
+		{name: "BEGIN CERTIFICATE named in prose, then code", head: "Look for the " + bC + " line in the bundle.\n", wantHeadKept: true},
+		{name: "BEGIN PUBLIC KEY named in prose, then code", head: "Look for the " + bPub + " line in the file.\n", wantHeadKept: true},
+		{name: "BEGIN PRIVATE KEY named in prose, then code", head: "Never commit a file with a " + bPriv + " line.\n", wantHeadKept: true},
+		{name: "BEGIN OPENSSH PRIVATE KEY named in prose, then code", head: "The file starts with " + bSSH + ".\n", wantHeadKept: true},
+		{name: "BEGIN CERTIFICATE in a string literal of the code", head: "if strings.Contains(data, \"" + bC + "\") { return parse(data) }\n", wantHeadKept: true},
+		{name: "BEGIN CERTIFICATE in a grep command, then its output", head: "$ grep -c -- '" + bC + "' bundle.pem\n3\n", wantHeadKept: true},
+		{name: "PuTTY header named in prose, then code", head: "A .ppk file starts with PuTTY-User-Key-File-3: and the key type.\n", wantHeadKept: true},
 		// Both armor lines in one sentence: only the words between them are at stake.
-		{name: "BEGIN and END CERTIFICATE named in one sentence, then code", head: "Copy everything between " + bC + " and " + eC + ".\n", wantHeadKept: true, eaten: testkit.FalsePositive},
-		{name: "awk range over both armor lines, then code", head: "awk '/" + bC + "/,/" + eC + "/' bundle.pem\n", wantHeadKept: true, eaten: testkit.FalsePositive},
+		{name: "BEGIN and END CERTIFICATE named in one sentence, then code", head: "Copy everything between " + bC + " and " + eC + ".\n", wantHeadKept: true},
+		{name: "awk range over both armor lines, then code", head: "awk '/" + bC + "/,/" + eC + "/' bundle.pem\n", wantHeadKept: true},
 		// Look-alikes that must never match.
 		{name: "armor built from pieces in code", head: "block := \"-----BEGIN \" + label + \"-----\\n\"\nre := `-----BEGIN (RSA |EC )?PRIVATE KEY-----`\n", wantHeadKept: true},
 		{name: "label without dashes", head: "pem.Block{Type: \"CERTIFICATE\"} and the words BEGIN PRIVATE KEY alone.\n", wantHeadKept: true},
 
-		{name: "code, then END PRIVATE KEY named in prose", tail: "The key file must end with the " + ePriv + " line.\n", wantHeadKept: true, eaten: testkit.FalsePositive},
+		{name: "code, then END PRIVATE KEY named in prose", tail: "The key file must end with the " + ePriv + " line.\n", wantHeadKept: true},
 		{name: "code, then END CERTIFICATE named in prose", tail: "The bundle must end with the " + eC + " line.\n", wantHeadKept: true},
-		{name: "code, then the tail of a private key block", tail: "\n" + strings.Join(privL, "\n") + "\n" + ePriv + "\n", secrets: privL, eaten: testkit.FalsePositive},
-		{name: "code, then the tail of a certificate block", tail: "\n" + strings.Join(certL, "\n") + "\n" + eC + "\n", secrets: certL, leak: testkit.Leak},
+		{name: "code, then the tail of a private key block", tail: "\n" + strings.Join(privL, "\n") + "\n" + ePriv + "\n", secrets: privL},
+		{name: "code, then the tail of a certificate block", tail: "\n" + strings.Join(certL, "\n") + "\n" + eC + "\n", secrets: certL},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			text := c.head + code + c.tail
@@ -426,7 +420,7 @@ func TestBehaviorCertUnterminatedReach(t *testing.T) {
 					leaked = w
 				}
 			}
-			testkit.Check(t, c.leak, leaked == "", "%q of the key body is left", leaked)
+			testkit.Check(t, testkit.Works, leaked == "", "%q of the key body is left", leaked)
 			lost := 0
 			for _, l := range codeLines {
 				if !strings.Contains(res.Text, l) {
@@ -437,13 +431,12 @@ func TestBehaviorCertUnterminatedReach(t *testing.T) {
 			if c.wantHeadKept {
 				harmless = res.Text == text
 			}
-			testkit.Check(t, c.eaten, harmless, "%d of %d code lines are redacted; %d of %d bytes are left, %d markers",
+			testkit.Check(t, testkit.Works, harmless, "%d of %d code lines are redacted; %d of %d bytes are left, %d markers",
 				lost, len(codeLines), len(res.Text), len(text), testkit.Markers(res.Text))
 		})
 	}
 
-	// The reach has no limit: with 3000 lines of code after the armor line,
-	// all 3000 go. Wanted: all kept.
+	// The same with 3000 lines.
 	long := certCode(3000)
 	for _, c := range []struct{ name, head string }{
 		{"cut private key file, then 3000 lines of code", cut(bPriv, privL)},
@@ -453,12 +446,12 @@ func TestBehaviorCertUnterminatedReach(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			res, _ := redactFresh(t, Config{}, c.head+long, ProfileDefault)
 			kept := strings.Count(res.Text, "func step")
-			testkit.Check(t, testkit.FalsePositive, kept == 3000, "%d of 3000 code lines are redacted; %d of %d bytes are left, %d markers",
+			testkit.Check(t, testkit.Works, kept == 3000, "%d of 3000 code lines are redacted; %d of %d bytes are left, %d markers",
 				3000-kept, len(res.Text), len(c.head)+len(long), testkit.Markers(res.Text))
 		})
 	}
 
-	// In a JSON document the damage stops at the end of the string.
+	// In a JSON document a block ends with its string.
 	doc := func(first string) string {
 		return testkit.Stringify(jsontree.Obj("messages", jsontree.Array{
 			jsontree.Obj("role", "user", "content", first),
@@ -468,10 +461,10 @@ func TestBehaviorCertUnterminatedReach(t *testing.T) {
 	certRun(t, []certCase{
 		{name: "JSON: an unterminated block ends with its string", text: doc("Look for the " + bC + " line"), keep: []string{`"content":"func step0000`, "func step0399"}},
 		{name: "JSON: the rest of the string with the armor line is kept", text: doc("Look for the " + bC + " line, then run the tests."),
-			keep: []string{"then run the tests."}, fp: testkit.FalsePositive},
-		// Debatable: an armor line alone is no secret, but redacting it costs nothing.
-		{name: "a BEGIN line with nothing after it: the text before is kept", text: certBefore + "\n" + bC + "\n", keep: []string{certBefore}},
-		{name: "a BEGIN PRIVATE KEY line with nothing after it: the text before is kept", text: certBefore + "\n" + bPriv, keep: []string{certBefore}},
+			keep: []string{"then run the tests."}},
+		// An armor line alone is no secret.
+		{name: "a BEGIN line with nothing after it is kept", text: certBefore + "\n" + bC + "\n", same: true},
+		{name: "a BEGIN PRIVATE KEY line with nothing after it is kept", text: certBefore + "\n" + bPriv, same: true},
 	})
 }
 

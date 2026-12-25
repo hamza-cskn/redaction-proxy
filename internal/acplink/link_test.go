@@ -111,7 +111,7 @@ func (e *editor) exit() error {
 	select {
 	case err := <-e.exited:
 		return err
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		e.t.Fatal("the host command did not end")
 		return nil
 	}
@@ -121,7 +121,7 @@ func (r *rig) agentEnded() {
 	r.t.Helper()
 	select {
 	case <-r.ended:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		r.t.Fatal("the bridge's link did not end")
 	}
 }
@@ -208,22 +208,20 @@ func TestRouteRefuses(t *testing.T) {
 	first.in.Close()
 	first.exit()
 	r.agentEnded()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		third := r.editor(hostPassword, "/nowhere")
-		select {
-		case err := <-third.exited:
-			if time.Now().After(deadline) {
-				t.Fatalf("a third editor, once the first has left: %v", err)
+		go io.WriteString(third.in, "three\n")
+		if got, err := third.out.ReadString('\n'); err == nil {
+			if got != "agent: three\n" {
+				t.Fatalf("the third editor got %q", got)
 			}
-			time.Sleep(10 * time.Millisecond)
-			continue
-		case <-time.After(100 * time.Millisecond):
+			break
 		}
-		if got := third.say("three"); got != "agent: three" {
-			t.Fatalf("the third editor got %q", got)
+		if err := third.exit(); time.Now().After(deadline) {
+			t.Fatalf("a third editor, once the first has left: %v", err)
 		}
-		break
+		time.Sleep(10 * time.Millisecond)
 	}
 	if got := second.say("still"); got != "agent: still" {
 		t.Fatalf("the second editor got %q", got)

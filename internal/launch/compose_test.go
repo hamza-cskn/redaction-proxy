@@ -15,6 +15,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"redactproxy/internal/gitexec"
+	"redactproxy/internal/marker"
+	"redactproxy/internal/store"
 )
 
 func project() Project {
@@ -457,6 +459,45 @@ func TestConfigDeclaredFile(t *testing.T) {
 		if strings.Contains(err.Error(), "s3cr3t") {
 			t.Errorf("%s: the error shows the file's content: %v", name, err)
 		}
+	}
+}
+
+// A store that another version wrote, with what this one doesn't know, stops the
+// launch before anything is read by it: the user is told to reset first, or to
+// go back.
+func TestStoreOfAnotherVersionStopsTheLaunch(t *testing.T) {
+	key := make([]byte, 32)
+	for name, write := range map[string]func(t *testing.T, path string){
+		"a format to come": func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte("RPSTORE9"+strings.Repeat("x", 100)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a stand-in to come": func(t *testing.T, path string) {
+			st, err := store.Open(path, key, "c")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mk, _ := st.Register("ada@acme.example", marker.Email, store.Origin{Source: store.SourceFile})
+			st.SetAlias(marker.FindAll(mk)[0].ID, "e0123456789ab@mail.redacted.example")
+			if err := st.Flush(); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := t.TempDir()
+			path := filepath.Join(state, "store.bin")
+			write(t, path)
+			before, _ := os.ReadFile(path)
+			_, err := scrubAll(Config{StateDir: state}, key, "c", proxyCA(t), func(string) string { return "" }, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "redactproxy reset") {
+				t.Errorf("error: %v", err)
+			}
+			if after, _ := os.ReadFile(path); string(after) != string(before) {
+				t.Error("the store was written all the same")
+			}
+		})
 	}
 }
 

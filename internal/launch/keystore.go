@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"redactproxy/internal/statedir"
 )
 
 // Keystore keeps the launcher's secrets on the host between launches: the
@@ -25,7 +27,7 @@ const (
 	keystoreService = "redactproxy"
 	// StoreKeyAccount is the store key's item: one key for all of the
 	// user's projects.
-	StoreKeyAccount = "store-key"
+	StoreKeyAccount = statedir.KeyFile
 )
 
 // MacKeychain is the macOS login keychain, through the security tool.
@@ -100,23 +102,19 @@ func (k KeyFile) Get(account string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(b) == 0 {
+		return "", ErrNotFound
+	}
 	return strings.TrimSpace(string(b)), nil
 }
 
 // Set never replaces an item: a key that is there opens stores.
 func (k KeyFile) Set(account, value string) error {
-	if err := os.MkdirAll(k.Dir, 0o700); err != nil {
-		return err
+	file := filepath.Join(k.Dir, account)
+	if fi, err := os.Stat(file); err == nil && fi.Size() == 0 {
+		os.Remove(file) // no key: what a full disk left of one
 	}
-	f, err := os.OpenFile(filepath.Join(k.Dir, account), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.WriteString(value + "\n"); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return statedir.WriteNew(file, []byte(value+"\n"), 0o600)
 }
 
 // orFile is a keystore with a key file behind it: what First can't give
@@ -162,10 +160,29 @@ func HostKeystore(goos string, run Runner, dir string) Keystore {
 // storeKey returns the store key: the launcher's environment has the first
 // word, then the keystore, where a new key is put on the first launch.
 func storeKey(getenv func(string) string, keys Keystore) ([]byte, error) {
+	key, err := keptKey(getenv, keys)
+	if !errors.Is(err, ErrNotFound) {
+		return key, err
+	}
+	v := randomHex(32)
+	if err := keys.Set(StoreKeyAccount, v); err != nil {
+		return nil, err
+	}
+	return hex.DecodeString(v)
+}
+
+// ParseStoreKey reads a store key: 64 hex characters.
+func ParseStoreKey(s string) ([]byte, bool) {
+	key, err := hex.DecodeString(s)
+	return key, err == nil && len(key) == 32
+}
+
+// keptKey is storeKey for one that must be there: ErrNotFound if there is none.
+func keptKey(getenv func(string) string, keys Keystore) ([]byte, error) {
 	v := strings.TrimSpace(getenv(StoreKeyEnv))
 	if v != "" {
-		key, err := hex.DecodeString(v)
-		if err != nil || len(key) != 32 {
+		key, ok := ParseStoreKey(v)
+		if !ok {
 			return nil, errors.New("launch: " + StoreKeyEnv + " must be 64 hex characters")
 		}
 		return key, nil
@@ -174,15 +191,11 @@ func storeKey(getenv func(string) string, keys Keystore) ([]byte, error) {
 		return nil, ErrNoStoreKey
 	}
 	v, err := keys.Get(StoreKeyAccount)
-	if errors.Is(err, ErrNotFound) {
-		v = randomHex(32)
-		err = keys.Set(StoreKeyAccount, v)
-	}
 	if err != nil {
 		return nil, err
 	}
-	key, err := hex.DecodeString(v)
-	if err != nil || len(key) != 32 {
+	key, ok := ParseStoreKey(v)
+	if !ok {
 		return nil, errors.New("launch: the store key in the keystore is not 64 hex characters")
 	}
 	return key, nil

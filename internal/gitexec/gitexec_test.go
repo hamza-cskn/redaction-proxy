@@ -79,8 +79,8 @@ func TestCheckRefuses(t *testing.T) {
 		// Programs and configuration of the agent's choosing.
 		"-c core.pager=sh status", "-c alias.x=!sh x", "--exec-path=/tmp status", "--git-dir=/tmp/x status",
 		"--work-tree=/ status", "--namespace=x status", "--bare status", "--super-prefix=x status",
-		"-P status", "rev-parse --git-dir", "rev-parse --git-common-dir",
-		"rev-parse --absolute-git-dir", "rev-parse --resolve-git-dir x", "-p log", "--config-env=a=b status", "log --ext-diff", "show --textconv",
+		"-P status",
+		"rev-parse --resolve-git-dir x", "-p log", "--config-env=a=b status", "log --ext-diff", "show --textconv",
 		"diff --output=/var/lib/redactproxy/store.bin", "log --output=x", "commit -m x -S", "tag -s v1", "tag -v v1",
 		"commit -e", "add -p", "add -i", "add -e", "blame --contents x a.go", "config --global --list",
 		"config --file /etc/passwd --list", "config user.name mallory", "config --local core.pager sh",
@@ -100,10 +100,17 @@ func TestCheckRefuses(t *testing.T) {
 		// files, and nothing outside the workspace.
 		"reset -p", "checkout -p", "restore -p a.go", "stash push -p", "stash -a", "stash create", "stash branch x",
 		"rebase -i HEAD~2", "rebase --exec sh main", "rebase -x sh main", "merge -s x main", "merge -e main",
-		"cherry-pick -e abc", "revert -e abc", "clean -fdx", "clean -X", "clean -i", "clean -e x -f",
+		"cherry-pick -e abc", "revert -e abc", "clean -fdxi", "clean -i", "clean -e x -f",
 		"checkout HEAD -- ../x", "mv a.go ../b.go", "rm /etc/passwd", "restore --source=HEAD /abs",
 		"checkout --recurse-submodules main", "worktree add ../x",
 		"sparse-checkout set x", "read-tree HEAD", "checkout-index -a", "am x",
+		// Ways to put lines of files together that the projection would not be
+		// told of (sources.go).
+		"apply x.patch", "apply --cached x.patch", "apply -3 x.patch", "am -3 x", "checkout -m main", "checkout --conflict=diff3 a.go",
+		"switch -m main", "switch --merge main", "restore --merge a.go", "restore --conflict=diff3 a.go", "read-tree -m HEAD main",
+		"update-index --cacheinfo 100644,abc,x.go", "merge-file a b c", "merge-tree main x", "commit-tree abc", "mktree", "rerere",
+		"format-patch -1", "unpack-file abc", "stash store abc", "merge -s ours main", "merge --autostash main",
+		"cherry-pick --strategy=ours abc", "rebase --strategy=ours main", "rebase --apply main", "replace --edit abc",
 		// Searches by a pattern of the agent's: they tell what a hidden
 		// value is.
 		"grep AKIA", "grep -c ^AKIA1 -- .env", "log -S secret", "log -Gsecret", "log --grep=x", "log -L /x/,+1:a.go",
@@ -188,6 +195,58 @@ func (s *Server) git(t *testing.T, dir string, args ...string) Reply {
 	return s.Run(context.Background(), Call{Args: args, Dir: dir})
 }
 
+// Git asks whose a repository is when it looks for one. Here it is told which, in
+// each command: the sandbox works in a repository of another user that the user
+// trusts, and in its own clones on such a disk.
+func TestRunInSomebodyElsesRepository(t *testing.T) {
+	s, root, _ := repo(t)
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	// So git's own tests have it take a repository for somebody else's.
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec "+real+" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	behaviorHost(t, root, "init", "-q", "lib")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	if out, err := exec.Command("git", "-C", root, "status").CombinedOutput(); err == nil {
+		t.Fatalf("the user's own git takes it for theirs: %s", out)
+	}
+	for _, dir := range []string{root, filepath.Join(root, "lib")} {
+		if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"status", "--short"}, {"add", "new.txt"}, {"commit", "-m", "new"}, {"log", "-1", "--stat"}, {"stash"}} {
+			if r := s.git(t, dir, args...); r.Code != 0 {
+				t.Errorf("%s: git %v: %+v", dir, args, r)
+			}
+		}
+	}
+}
+
+// What git said is in the log, which has no secret in it.
+func TestWhatGitSaidIsLogged(t *testing.T) {
+	s, root, token := repo(t)
+	var log bytes.Buffer
+	s.cfg.Log = slog.New(slog.NewTextHandler(&log, nil))
+	_, err := s.command(context.Background(), root, []string{"log", token}).Output()
+	said := s.told(err)
+	if !strings.HasPrefix(said, "exit status 128: fatal: ambiguous argument '") {
+		t.Errorf("logged: %s", said)
+	}
+	testkit.AssertNoLeak(t, said, "the log", token)
+	if err := os.WriteFile(filepath.Join(root, ".git/index"), []byte("no index"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.git(t, root, "status"); r.Code == 0 || strings.Contains(r.Stderr, "exit status") || !strings.Contains(log.String(), "exit status 128: fatal: ") {
+		t.Errorf("%+v, logged %s", r, log.String())
+	}
+}
+
 func TestRunRedactsAndCommits(t *testing.T) {
 	s, root, token := repo(t)
 	// Git's output never carries the value, whatever shows the file.
@@ -250,7 +309,7 @@ func TestRunRunsNothingOfTheAgents(t *testing.T) {
 		t.Fatal("a program of the agent's ran")
 	}
 	// Refusals say why, and run nothing.
-	for _, args := range [][]string{{"-c", "core.pager=touch " + mark, "log"}, {"rebase", "--exec", "touch " + mark, "HEAD"}, {"clean", "-fdx"}} {
+	for _, args := range [][]string{{"-c", "core.pager=touch " + mark, "log"}, {"rebase", "--exec", "touch " + mark, "HEAD"}, {"clean", "-X"}} {
 		if r := s.git(t, root, args...); r.Code != refused || !strings.HasPrefix(r.Stderr, "fatal: ") || r.Stdout != "" {
 			t.Fatalf("git %v: %+v", args, r)
 		}
@@ -345,7 +404,7 @@ func TestRunIgnoresEmbeddedRepositories(t *testing.T) {
 			t.Fatalf("git %v: %+v", in, r)
 		}
 		for _, args := range [][]string{{"status"}, {"diff"}, {"diff", "--cached"}, {"add", "-A"}, {"add", "-u"}, {"add", "."},
-			{"commit", "-m", "with nested"}, {"commit", "-a", "-m", "with nested"}, {"log", "-p"}} {
+			{"commit", "-m", "with nested"}, {"commit", "-a", "-m", "with nested"}, {"describe", "--dirty", "--always"}, {"describe", "--always", "--dirty=-x"}} {
 			r := s.git(t, root, args...)
 			ran(args, r)
 			if r.Code != refused || !strings.Contains(r.Stderr, "git reset -- nested") {
@@ -359,6 +418,28 @@ func TestRunIgnoresEmbeddedRepositories(t *testing.T) {
 		if r := s.git(t, root, "status", "--short"); r.Code != 0 {
 			t.Fatalf("status after unstaging: %+v", r)
 		}
+	}
+
+	// In the history too, with everything set that has git look into a submodule for
+	// a patch: the user's own settings, and .gitmodules, which the sandbox writes.
+	plain("commit", "-q", "-a", "-m", "two") // what git would show the difference of
+	host := func(args ...string) string { return strings.TrimSpace(behaviorHost(t, root, args...)) }
+	at := func(rev string) string {
+		return "160000," + strings.TrimSpace(behaviorHost(t, nested, "rev-parse", rev)) + ",nested"
+	}
+	os.WriteFile(filepath.Join(root, ".gitmodules"), []byte("[submodule \"nested\"]\n\tpath = nested\n\turl = ./nested\n\tignore = none\n"), 0o644)
+	host("config", "diff.submodule", "diff")
+	host("update-index", "--add", "--cacheinfo", at("HEAD~1"))
+	host("commit", "-q", "-m", "a submodule")
+	host("update-index", "--cacheinfo", at("HEAD"))
+	host("commit", "-q", "-m", "another commit of it")
+	os.Remove(mark)
+	for _, args := range [][]string{{"log", "-p"}, {"log", "-p", "--stat", "-n", "1"}, {"show", "HEAD"}, {"show", "HEAD:nested"}, {"show", "--stat", "HEAD~1"}, {"log", "--oneline", "--", "nested"},
+		{"rev-parse", "HEAD:nested"}, {"branch", "-a", "-v"}, {"tag", "-n"}, {"describe", "--always"}, {"rev-list", "--count", "HEAD"}, {"remote", "-v"}, {"config", "--list"}} {
+		ran(args, s.git(t, root, args...))
+	}
+	if r := s.git(t, root, "log", "-p", "-n", "1"); r.Code != 0 || !strings.Contains(r.Stdout, "another commit of it") {
+		t.Errorf("log -p: %+v", r)
 	}
 }
 
@@ -386,6 +467,10 @@ func TestRunCancelledLeavesNoLock(t *testing.T) {
 			t.Fatalf("git add never took the index lock: %+v", <-done)
 		}
 	}
+	// Git makes the file first, and only then notes that it is to go with
+	// a signal (create_tempfile_mode in its tempfile.c). A signal between
+	// the two leaves the lock, whoever sends it.
+	time.Sleep(50 * time.Millisecond)
 	cancel()
 	<-done
 	if _, err := os.Stat(lock); err == nil {

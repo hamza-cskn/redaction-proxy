@@ -2,11 +2,11 @@ package egress
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -52,14 +53,7 @@ const (
 
 // sigV4Host reports whether host is AWS's: where a mounted key signs
 // unasked.
-func sigV4Host(host string) bool {
-	for _, re := range providerHosts["aws-sigv4"] {
-		if re.MatchString(host) {
-			return true
-		}
-	}
-	return false
-}
+func sigV4Host(host string) bool { return anyMatch(providerHosts["aws-sigv4"], host) }
 
 // sigV4Scope is what a signature is good for: a day, a region, a service.
 type sigV4Scope struct{ day, region, service string }
@@ -196,12 +190,7 @@ func sigV4Query(ps []sigV4Param) string {
 		}
 		out = append(out, sigV4Param{awsEscape(k, false), awsEscape(v, false)})
 	}
-	slices.SortFunc(out, func(a, b sigV4Param) int {
-		if c := strings.Compare(a.k, b.k); c != 0 {
-			return c
-		}
-		return strings.Compare(a.v, b.v)
-	})
+	slices.SortFunc(out, func(a, b sigV4Param) int { return cmp.Or(strings.Compare(a.k, b.k), strings.Compare(a.v, b.v)) })
 	return sigV4RawQuery(out)
 }
 
@@ -288,6 +277,16 @@ func (h *handler) sigV4Key(written string) (p store.KeyPair, secret store.Entry,
 	return p, secret, keyID, ok
 }
 
+// signedWith returns what the sandbox may have signed with where secret belongs: its
+// marker, the value itself (at 1) and its stand-in.
+func (h *handler) signedWith(secret store.Entry) []string {
+	with := []string{secret.Marker(), secret.Value}
+	if a, ok := h.e.cfg.Store.Alias(secret.ID); ok {
+		with = append(with, a)
+	}
+	return with
+}
+
 // sigV4Token reports whether written is the marker of p's session token,
 // and gives the token.
 func (h *handler) sigV4Token(p store.KeyPair, written string) (string, bool) {
@@ -314,15 +313,13 @@ func (h *handler) sigV4Allowed(p store.KeyPair, secret store.Entry, provider boo
 		h.signedBy = p.KeyID
 	}
 	if unasked || e.cfg.Store.Approved(secret.ID, d.Host, PosSigV4) {
-		e.cfg.Log.Info("request signed with its key", "marker_id", secret.ID, "host_sha256", hashed(d.Host))
+		e.cfg.Log.Info("request signed with its key", "marker_id", secret.ID, "host_sha256", netutil.Hashed(d.Host))
 		return nil
 	}
 	const reason = "a signing key signs unasked only from a mounted credential file, or issued under such a key, toward its provider's hosts"
-	e.cfg.Store.Queue(store.Approval{ID: secret.ID, Host: d.Host, Position: PosSigV4, Reason: reason})
-	if err := e.cfg.Store.Flush(); err != nil {
-		e.cfg.Log.Error("marker store flush failed", "err", err)
-	}
-	return &blocked{reason: reason}
+	denied := e.cfg.Store.Queue(store.Approval{ID: secret.ID, Host: d.Host, Position: PosSigV4, Reason: reason})
+	e.flush()
+	return &blocked{reason: reason + asked(denied)}
 }
 
 var (
@@ -442,7 +439,7 @@ func (h *handler) sigV4OpenHeader(out *http.Request, body []byte, auth string) (
 		payload = sha256Hex(body)
 	}
 	ps := sigV4Params(out.URL.RawQuery)
-	which, path, _, ok := sigV4Check(sig, sc, out.Header.Get("X-Amz-Date"), []string{secret.Marker(), secret.Value}, []string{payload}, sc.service == "s3",
+	which, path, _, ok := sigV4Check(sig, sc, out.Header.Get("X-Amz-Date"), h.signedWith(secret), []string{payload}, sc.service == "s3",
 		func(path int, payload string) (string, bool) {
 			return sigV4Canonical(out.Method, sigV4Path(out.URL.EscapedPath(), path), ps, signed, hdr, payload)
 		})
@@ -493,7 +490,7 @@ func (h *handler) sigV4OpenQuery(out *http.Request, body []byte, ps []sigV4Param
 	hdr := sigV4Headers(out, out.Host, len(body))
 	signed := strings.Split(sigV4Value(ps, "X-Amz-SignedHeaders"), ";")
 	which, path, payload, ok := sigV4Check(sigV4Value(ps, "X-Amz-Signature"), sc, sigV4Value(ps, "X-Amz-Date"),
-		[]string{secret.Marker(), secret.Value}, payloads, sc.service == "s3",
+		h.signedWith(secret), payloads, sc.service == "s3",
 		func(path int, payload string) (string, bool) {
 			return sigV4Canonical(out.Method, sigV4Path(out.URL.EscapedPath(), path), ps, signed, hdr, payload)
 		})
@@ -543,6 +540,19 @@ var (
 	eksHostRE = regexp.MustCompile(`^sts(?:\.[a-z0-9-]+)?\.amazonaws\.com(?:\.cn)?$`)
 )
 
+// eksSigned are the headers that an EKS token's signature covers.
+var eksSigned = []string{"host", eksClusterHeader}
+
+// eksHeaders gives them for a token to STS at host, for cluster.
+func eksHeaders(host, cluster string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		if name == eksClusterHeader {
+			return cluster, true
+		}
+		return host, name == "host"
+	}
+}
+
 func (h *handler) sigV4OpenToken(out *http.Request, auth string) (*sigV4, *blocked) {
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(strings.TrimPrefix(auth, "Bearer "+eksTokenPrefix), "="))
 	if err != nil {
@@ -576,17 +586,11 @@ func (h *handler) sigV4OpenToken(out *http.Request, auth string) (*sigV4, *block
 	if !ok {
 		return nil, &blocked{reason: "an EKS token goes only to a cluster a mounted kubeconfig names with its server"}
 	}
-	hdr := func(name string) (string, bool) {
-		if name == eksClusterHeader {
-			return cluster, true
-		}
-		return u.Host, name == "host"
-	}
 	payloads := []string{sha256Hex(nil), sigV4Unsigned}
 	which, _, payload, ok := sigV4Check(sigV4Value(ps, "X-Amz-Signature"), sc, sigV4Value(ps, "X-Amz-Date"),
-		[]string{secret.Marker(), secret.Value}, payloads, true,
+		h.signedWith(secret), payloads, true,
 		func(_ int, payload string) (string, bool) {
-			return sigV4Canonical(http.MethodGet, "/", ps, []string{"host", eksClusterHeader}, hdr, payload)
+			return sigV4Canonical(http.MethodGet, "/", ps, eksSigned, eksHeaders(u.Host, cluster), payload)
 		})
 	switch {
 	case !ok:
@@ -620,33 +624,18 @@ func (h *handler) sigV4OpenToken(out *http.Request, auth string) (*sigV4, *block
 	return s, nil
 }
 
-// upstreamHost is the Host the request goes on with.
-func (h *handler) upstreamHost() string {
-	if (h.scheme == "https" && h.d.Port == 443) || (h.scheme == "http" && h.d.Port == 80) {
-		return h.d.Host
-	}
-	return net.JoinHostPort(h.d.Host, strconv.Itoa(int(h.d.Port)))
-}
-
 var sha256HexRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // sigV4Close signs the request as it leaves, body included, with the real
 // key. A header the proxy doesn't send on as it came is signed no more.
 func (h *handler) sigV4Close(out *http.Request, body []byte, s *sigV4) *blocked {
 	if s.form == sigV4InToken {
-		sc := sigV4Scope{}
-		_, sc, _ = sigV4Credential(sigV4Value(s.eksQuery, "X-Amz-Credential"))
-		hdr := func(name string) (string, bool) {
-			if name == eksClusterHeader {
-				return s.cluster, true
-			}
-			return s.eksHost, name == "host"
-		}
+		_, sc, _ := sigV4Credential(sigV4Value(s.eksQuery, "X-Amz-Credential"))
 		payload := sha256Hex(nil)
 		if s.unsigned {
 			payload = sigV4Unsigned
 		}
-		c, _ := sigV4Canonical(http.MethodGet, "/", s.eksQuery, []string{"host", eksClusterHeader}, hdr, payload)
+		c, _ := sigV4Canonical(http.MethodGet, "/", s.eksQuery, eksSigned, eksHeaders(s.eksHost, s.cluster), payload)
 		sig := sigV4Sign(s.secret, sc, sigV4Value(s.eksQuery, "X-Amz-Date"), c)
 		u := "https://" + s.eksHost + "/?" + sigV4RawQuery(s.eksQuery) + "&X-Amz-Signature=" + sig
 		out.Header.Set("Authorization", "Bearer "+eksTokenPrefix+base64.RawURLEncoding.EncodeToString([]byte(u)))
@@ -734,7 +723,7 @@ func (h *handler) learnKeyPairs(text string) {
 	}
 	known := func(v string) (string, bool) {
 		for _, hit := range h.e.cfg.Engine.KnownHits(v) {
-			if hit.Start == 0 && hit.End == len(v) {
+			if hit.Start == 0 && hit.End == len(v) && !hit.Large {
 				return hit.ID, true
 			}
 		}

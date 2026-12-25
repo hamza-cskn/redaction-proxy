@@ -9,29 +9,33 @@ import (
 )
 
 // completionFlags are the flags of each subcommand, and under "" those of
-// the proxy itself (no subcommand). launch, reset, approvals, discover,
+// the proxy itself (no subcommand). launch, stop, reset, approvals, discover,
 // audit and completion are what a user types, acp what an editor starts; the others
 // run in the containers.
 var completionFlags = map[string]string{
 	"": "-listen -dns-listen -gateway-listen -policy-file -ca-file -ca-cert-out -vendor-keys-file -vendor-upstream " +
-		"-store -store-key-file -container-id -declared-file -declared-domains -ssh-agent-socket -ssh-key-file " +
-		"-debug-vendor -ready-file -upstream-ca-file -host-listen -console-token-file -ui-password-file " +
+		"-store -store-key-file -container-id -declared-file -declared-domains -project-names -ssh-agent-socket -ssh-key-file " +
+		"-debug-vendor -ready-file -upstream-ca-file -network-proxy-file -network-ca-file -host-listen -console-token-file -ui-password-file " +
 		"-sandbox-url -sandbox-password-file -host-workspace -acp-bridge -acp-password-file -workspace-real -projection -dir -kube-api-host " +
-		"-git-listen -git-worktree -git-user-name -git-user-email -git-known-hosts",
-	"launch": "-workspace -policy-file -state-dir -proxy-image -sandbox-base -env-file -port -mount -ssh-key " +
+		"-git-listen -git-worktree -git-user-name -git-user-email -git-known-hosts -databases-socket -databases-host -published-port",
+	"launch": "-workspace -policy-file -paranoid -proxied -state-dir -proxy-image -sandbox-base -env-file -port -mount -ssh-key " +
 		"-ssh-known-hosts -upstream-ca-file -declared-file -allowed-url -env -declared-domains -kube-context " +
-		"-sandbox-dockerfile -sandbox-memory -forget -home-credentials -agent",
+		"-sandbox-dockerfile -no-tools -sandbox-memory -forget -any-folder -no-window -home-credentials -agent",
 	"acp":        "-workspace -state-dir",
 	"acp-bridge": "-listen -one",
-	"reset":      "-workspace -state-dir",
+	"stop":       "-workspace",
+	"reset":      "-workspace -state-dir -yes -forget",
+	"key":        "",
 	"approvals":  "-store -store-key-file -container-id",
 	"discover":   "-workspace -kube-context -out",
 	"completion": "",
 	"version":    "",
-	"doctor":     "-workspace -state-dir",
+	"doctor":     "-workspace -state-dir -computer",
 	"audit":      "-n -verify -state-dir",
-	"tui":        "-workspace -state-dir",
+	"tui":        "-workspace -state-dir -host -hold",
 	"selftest":   "-allowed-url -bridge",
+	"databases":  "",
+	"reach":      "-network-ca-file -network-proxy-file",
 	"firewall":   "-service -port -dns-port -gateway-port -host-port",
 	"routes":     "-proxy",
 	"unpack":     "",
@@ -71,10 +75,10 @@ _redactproxy() {
 	local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} flags=""
 	COMPREPLY=()
 	case $prev in
-	-workspace|-state-dir|-workspace-real|-projection|-host-workspace|-overlay)
+	-workspace|-state-dir|-workspace-real|-projection|-host-workspace)
 		COMPREPLY=($(compgen -d -- "$cur"))
 		return ;;
-	-policy-file|-env-file|-env-out|-sandbox-dockerfile|-ssh-key|-ssh-key-file|-ssh-known-hosts|-mount|-upstream-ca-file|-declared-file|-store|-store-key-file|-out|-ca-file|-ca-cert-out|-vendor-keys-file|-ready-file|-console-token-file|-ui-password-file|-acp-password-file|-sandbox-password-file|-manifest|-ssh-agent-socket)
+	-policy-file|-env-file|-sandbox-dockerfile|-ssh-key|-ssh-key-file|-ssh-known-hosts|-mount|-upstream-ca-file|-network-proxy-file|-network-ca-file|-declared-file|-store|-store-key-file|-out|-ca-file|-ca-cert-out|-vendor-keys-file|-ready-file|-console-token-file|-ui-password-file|-acp-password-file|-sandbox-password-file|-ssh-agent-socket|-databases-socket)
 		COMPREPLY=($(compgen -f -- "$cur"))
 		return ;;
 	esac

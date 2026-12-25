@@ -1,0 +1,121 @@
+# A release. Pushing a tag v1.2.3 builds it, tries it on each kind of
+# computer it is for, and leaves a draft on GitHub, which nobody else sees
+# until you press "Publish" (docs/releasing.md).
+#
+# Every action is pinned to a commit: what a tag names can change, and what
+# runs here writes the program that others give their secrets to.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # Go takes the program's version from the tag
+          persist-credentials: false
+      - name: The Go that the Dockerfile builds with
+        id: go
+        run: sed -n 's/^FROM golang:\([0-9.]*\)-.*/version=\1/p' Dockerfile >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false # nothing another run left goes into a release
+      - run: go vet ./...
+      - run: make test
+      - run: make dist VERSION="$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  try:
+    needs: build
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Install it as a user does, and start it
+        run: |
+          REDACTPROXY_FROM="$PWD/dist" sh dist/install.sh | tee said.txt
+          grep -q '^docker ' said.txt # it ends with what the computer lacks
+          for d in "$HOME/.local/bin" "$HOME/bin" /usr/local/bin; do
+            if [ -x "$d/redactproxy" ]; then
+              test "$("$d/redactproxy" version)" = "redactproxy $GITHUB_REF_NAME"
+              exit
+            fi
+          done
+          exit 1
+
+  try-windows:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      # The PowerShell every Windows has, not the newer one; and a WSL with no
+      # Linux in it, as on a computer that never used one.
+      - name: The installer says what is missing
+        shell: cmd
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist\install.ps1 > said.txt
+          type said.txt
+          findstr /C:"Not installed:" said.txt && findstr /C:"wsl --install" /C:"wsl --update" said.txt
+
+  draft:
+    needs: [build, try, try-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # makes the draft
+      id-token: write # signs, in this workflow's name, what it built
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: A draft with all of it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          files="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME"
+          cat > notes.md <<END
+          Install or update, on macOS, Linux and in WSL:
+
+              curl -fsSL $files/install.sh | sh
+
+          On Windows, in PowerShell:
+
+              irm $files/install.ps1 | iex
+
+          To see first that a file was built here, from this repository:
+
+              gh attestation verify install.sh -R $GH_REPO
+          END
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "redactproxy $GITHUB_REF_NAME" --notes-file notes.md --generate-notes dist/*

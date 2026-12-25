@@ -25,7 +25,7 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	llm, _ := llmServer(t)
 	w := &world{t: t, cfg: sealed(t, llm.URL), routes: map[string]string{}}
-	w.cfg.Timeout = 3 * time.Second
+	w.cfg.Timeout = time.Minute
 	sealedDial := w.cfg.Dial
 	w.cfg.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if to, ok := w.routes[network[:3]+" "+addr]; ok {

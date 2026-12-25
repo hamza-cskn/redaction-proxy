@@ -6,10 +6,9 @@ import (
 	"unicode/utf8"
 )
 
-// Declared secrets (D-64) follow the legacy proxy's user-defined secrets
-// rules: exact, case-sensitive literals, whitespace kept, at most 1024
-// entries of 4096 bytes. Empty and whitespace-only entries, single ASCII
-// characters and the marker namespace are rejected.
+// Declared secrets (D-64) are exact, case-sensitive literals, whitespace kept, at most 1024
+// entries of 4096 bytes. Empty and whitespace-only entries, single ASCII characters and the
+// marker namespace are rejected.
 
 // ErrDeclared never contains an entry, so it is safe to log.
 var ErrDeclared = errors.New("declared secrets must be nonempty literal strings, not single-character ASCII entries " +

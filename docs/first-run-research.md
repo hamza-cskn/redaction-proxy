@@ -160,7 +160,7 @@ Ranked by impact over effort. S is under a day, M is one to three days, L is mor
 - Don't ask about home credential files on the first launch. Start without them, and print one line: "Found ~/.kube/config and 2 more. To let the agent use them: redactproxy launch -home-credentials". (Item 9 of the earlier review.) This is stricter than today's default, not looser.
 - Self-test: one line, `checks: 14 passed`, and the full list only on a failure.
 - Model key: if none is set and there is a terminal, ask once with hidden input and keep it in the keychain next to the store key (`internal/launch/keystore.go`); `redactproxy key forget` removes it. The key at rest in the login keychain is no worse than the line people put in `~/.zshrc`, but it is a new stored secret: make it a question, not a default.
-- When the workspace has `go.mod`, `Cargo.toml` or `pom.xml` and the base image lacks the toolchain, say so at launch with the ready-made `-sandbox-dockerfile` lines.
+- When the workspace has `go.mod`, `Cargo.toml` or `pom.xml` and the base image lacks the toolchain, say so at launch with the ready-made `-sandbox-dockerfile` lines. (Done, and more: the launch brings it, docs/opencode.md.)
 - README: put the main path first; add the platform line and the clone step until recommendation 2 lands; say which path a Claude Code user should take today.
 
 ### 6. Optional, needs the owner's decision: publish the proxy image. Effort S after 2. Security: a new thing to trust.

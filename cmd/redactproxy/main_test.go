@@ -16,15 +16,20 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"redactproxy/internal/ca"
 	"redactproxy/internal/firewall"
+	"redactproxy/internal/gitexec"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netproxy"
 	"redactproxy/internal/selftest"
 	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 func write(t *testing.T, dir, name, content string) string {
@@ -34,6 +39,55 @@ func write(t *testing.T, dir, name, content string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// The projection's git opens a repository of another user, which the user's own git
+// was asked about before the launch, and no other one. If it can't work, what it
+// says is in the error, not its exit status alone.
+func TestProjectionsGit(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, other := filepath.Join(dir, "real"), filepath.Join(dir, "other")
+	for _, d := range []string{real, other} {
+		if out, err := exec.Command("/usr/bin/git", "init", "-q", d).CombinedOutput(); err != nil {
+			t.Skipf("no git here: %v: %s", err, out)
+		}
+		write(t, d, "main.go", "package main\n")
+	}
+	ctx, list := context.Background(), []string{"ls-files", "--others"}
+	for args, want := range map[string]string{"": "main.go\n", other: ""} {
+		cmd := gitIn(ctx, real, list)
+		if args != "" {
+			cmd = gitIn(ctx, real, append([]string{"-C", args}, list...))
+		}
+		// So git's own tests have it take a repository for somebody else's.
+		cmd.Env = append(cmd.Env, "GIT_TEST_ASSUME_DIFFERENT_OWNER=1")
+		if out, err := cmd.Output(); string(out) != want || (err == nil) != (want != "") {
+			t.Errorf("git -C %q in another user's: %q, %v", args, out, gitexec.Said(err))
+		}
+	}
+	cfg, _, err := parse(slog.New(slog.DiscardHandler), []string{"-store-key-file", write(t, dir, "store.key", strings.Repeat("ab", 32)+"\n"),
+		"-workspace-real", real, "-projection", filepath.Join(dir, "proj")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getuid() == 0 { // really another user's
+		for _, p := range []string{real, filepath.Join(real, ".git")} {
+			if err := os.Chown(p, 54321, 54321); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if out, err := cfg.Files.Git(ctx, list...); err != nil || string(out) != "main.go\n" {
+		t.Errorf("%q, %v", out, err)
+	}
+	write(t, filepath.Join(real, ".git"), "HEAD", "")
+	var exit *exec.ExitError
+	if _, err := cfg.Files.Git(ctx, list...); err == nil || !strings.HasPrefix(err.Error(), "exit status 128: fatal: not a git repository") || !errors.As(err, &exit) {
+		t.Errorf("a broken repository: %v", err)
+	}
 }
 
 // The vendors' keys come as one JSON object; a malformed file is refused.
@@ -167,14 +221,14 @@ func TestApprovalsCommand(t *testing.T) {
 		t.Fatalf("list output:\n%s", out.String())
 	}
 	out.Reset()
-	if err := approvalsCmd(append(common, "approve", "0"), &out); err != nil || out.String() != "approved request 0\n" {
+	if err := approvalsCmd(append(common, "approve", "0"), &out); err != nil || out.String() != "Allowed: the agent may send a password to db.internal.\n" {
 		t.Fatalf("%q %v", out.String(), err)
 	}
 	out.Reset()
-	if err := approvalsCmd(append(common, "deny", "0"), &out); err != nil || out.String() != "denied request 0\n" {
+	if err := approvalsCmd(append(common, "deny", "1"), &out); err != nil || out.String() != "Denied: the agent may not send a password to db.internal in the text of its request. You are asked if it tries again.\n" {
 		t.Fatalf("%q %v", out.String(), err)
 	}
-	for _, bad := range [][]string{{"approve", "5"}, {"approve", "x"}, {"frobnicate"}, {}} {
+	for _, bad := range [][]string{{"approve", "5"}, {"approve", "x"}, {"approve"}, {"frobnicate"}, {}} {
 		if err := approvalsCmd(append(common, bad...), io.Discard); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -182,6 +236,17 @@ func TestApprovalsCommand(t *testing.T) {
 	st2, _ := store.Open(storePath, key, "c1")
 	if !st2.Approved(id, "db.internal", "auth") || st2.Approved(id, "db.internal", "body") || len(st2.Pending()) != 0 {
 		t.Fatal("decisions not saved")
+	}
+	// What was allowed is listed, and can be taken back.
+	out.Reset()
+	if err := approvalsCmd(append(common, "list"), &out); err != nil || !strings.HasPrefix(out.String(), "ALLOWED 0: the agent may send a password to db.internal\n") {
+		t.Fatalf("%q %v", out.String(), err)
+	}
+	if err := approvalsCmd(append(common, "deny", "0"), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if st3, _ := store.Open(storePath, key, "c1"); st3.Approved(id, "db.internal", "auth") {
+		t.Fatal("an approval that was taken back holds")
 	}
 }
 
@@ -344,6 +409,76 @@ func TestParseUpstreamCA(t *testing.T) {
 	for name, file := range map[string]string{"no certificate": write(t, dir, "empty.pem", "nothing"), "absent": filepath.Join(dir, "absent")} {
 		if _, _, err := parse(quiet, []string{"-store-key-file", key, "-gateway-listen", "127.0.0.1:0", "-policy-file", pol, "-upstream-ca-file", file}); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The model is asked through the network's proxy, over HTTP/2, and the CA of
+// that network counts for it as for every host. The CA of one of the user's
+// own hosts or clusters counts for those hosts, never for the model.
+func TestParseNetworkProxy(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, r.Proto) }))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	login := "me:" + testkit.Entropy(12, 6)
+	np := testkit.StartNetProxy(t, map[string]string{"example.com": srv.Listener.Addr().String()}, login)
+	settings := func(url string) string {
+		b, _ := json.Marshal(netproxy.Settings{URL: url})
+		return write(t, dir, "proxy.json", string(b))
+	}
+	through := strings.Replace(np.URL, "http://", "http://"+login+"@", 1)
+	netCA := write(t, dir, "ca.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+	other, err := ca.LoadOrCreate(filepath.Join(dir, "other.bin"), bytes.Repeat([]byte{5}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"-store-key-file", write(t, dir, "store.key", strings.Repeat("ab", 32)), "-gateway-listen", "127.0.0.1:0",
+		"-policy-file", write(t, dir, "policy.json", `{"allow":["example.com"]}`)}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, c := range []struct {
+		name    string
+		flags   []string
+		ok      bool
+		gateway bool // the CA counts for the sandbox's hosts
+	}{
+		{"the network's CA", []string{"-network-proxy-file", settings(through), "-network-ca-file", netCA}, true, true},
+		{"a host's CA", []string{"-network-proxy-file", settings(through), "-upstream-ca-file", netCA}, false, true},
+		{"both", []string{"-network-proxy-file", settings(through), "-network-ca-file", netCA, "-upstream-ca-file", write(t, dir, "other.pem", string(other.CertPEM()))}, true, true},
+	} {
+		cfg, _, err := parse(quiet, append(slices.Clone(base), c.flags...))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		asked := len(np.Asked())
+		resp, err := cfg.Client.Get("https://example.com/v1/messages")
+		if (err == nil) != c.ok {
+			t.Errorf("%s: asking the model: %v", c.name, err)
+		}
+		if err == nil {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if string(b) != "HTTP/2.0" {
+				t.Errorf("%s: spoke %s", c.name, b)
+			}
+		}
+		if got := np.Asked()[asked:]; len(got) != 1 || got[0] != "example.com:443" {
+			t.Errorf("%s: the proxy was asked for %q", c.name, got)
+		}
+		if _, err := srv.Certificate().Verify(x509.VerifyOptions{Roots: cfg.UpstreamRoots}); (err == nil) != c.gateway {
+			t.Errorf("%s: for the sandbox's hosts: %v", c.name, err)
+		}
+		if cfg.NetworkProxy == nil {
+			t.Errorf("%s: the gateway has no network proxy", c.name)
+		}
+	}
+	for name, file := range map[string]string{"not JSON": write(t, dir, "bad.json", through), "another kind of proxy": settings("socks5://" + login + "@proxy.example:1080")} {
+		if _, _, err := parse(quiet, append(slices.Clone(base), "-network-proxy-file", file)); err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if strings.Contains(err.Error(), login) {
+			t.Errorf("%s: the error shows the password: %v", name, err)
 		}
 	}
 }
@@ -549,6 +684,31 @@ func TestParseDir(t *testing.T) {
 	for _, bad := range []string{"/real-1=/projection-1", "/real-1=/projection-1=lib", "/real-1=/projection-1=/", "=/projection-1=/mnt/a", "/real-1=/projection-1=/mnt/../a"} {
 		if _, _, err := parse(quiet, []string{"-store-key-file", key, "-dir", bad}); err == nil {
 			t.Errorf("-dir %s: accepted", bad)
+		}
+	}
+}
+
+// The doctor's look out of a container goes the proxy's way: through the
+// network's proxy, trusting the network's CA.
+func TestReachBehindAProxy(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	login := "me:" + testkit.Entropy(12, 7)
+	np := testkit.StartNetProxy(t, map[string]string{"example.com": srv.Listener.Addr().String()}, login)
+	dir := t.TempDir()
+	proxy := write(t, dir, "proxy.json", `{"https_proxy":"`+strings.Replace(np.URL, "http://", "http://"+login+"@", 1)+`"}`)
+	netCA := write(t, dir, "ca.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+	for _, c := range []struct {
+		args []string
+		want string // in the error; "": none
+	}{
+		{[]string{"-network-proxy-file", proxy, "-network-ca-file", netCA, "example.com:443"}, ""},
+		{[]string{"-network-proxy-file", proxy, "example.com:443"}, "can't reach example.com: its certificate isn't trusted"},
+		{[]string{"-network-proxy-file", proxy, "-network-ca-file", netCA, "forbidden.example.com:443"}, "can't reach forbidden.example.com: the network's proxy (HTTPS_PROXY) refused it: 403 Forbidden"},
+	} {
+		err := reachCmd(c.args)
+		if (err == nil) != (c.want == "") || err != nil && (!strings.HasPrefix(err.Error(), c.want) || strings.Contains(err.Error(), login)) {
+			t.Errorf("%q: %v, want %q", c.args, err, c.want)
 		}
 	}
 }

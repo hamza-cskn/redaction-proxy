@@ -61,6 +61,14 @@ func TestBehaviorEmailShapes(t *testing.T) {
 		emailFound("git author line under the default profile", "Author: Alice <alice@acme-tools.io>", "alice@acme-tools.io"),
 		emailFound("local part is all digits", "to 5551234@acme-tools.io now", "5551234@acme-tools.io"),
 		emailFound("local part with percent", "to alice%sales@acme-tools.io now", "alice%sales@acme-tools.io"),
+		emailFound("local part with a percent-escaped dot", "to alice%2esmith@acme-tools.io now", "alice%2esmith@acme-tools.io"),
+		emailFound("local part with a percent-escaped hyphen", "to alice%2dsmith@acme-tools.io now", "alice%2dsmith@acme-tools.io"),
+		emailFound("route over another host", "to alice%shop.example.net@acme-tools.io now", "alice%shop.example.net@acme-tools.io"),
+		// The mailbox is alice.smith's, whatever number a program puts there.
+		emailFound("field of a format as the tag", `Sprintf("alice.smith+%d@acme-tools.io", i)`, "alice.smith+%d@acme-tools.io"),
+		urlRedact("variable as the tag", "to alice.smith+$i@acme-tools.io now", "acme-tools.io"),
+		emailFound("field of a format before it", `Sprintf("%s alice@acme-tools.io", s)`, "alice@acme-tools.io"),
+		emailFound("name with a dot behind a dollar sign", "to $alice.smith@acme-tools.io now", "alice.smith@acme-tools.io"),
 		emailFound("apostrophe in the local part", "to pat.o'brien@acme-tools.io now", "pat.o'brien@acme-tools.io").leak(),
 		urlRedact("list without spaces", "cc=alice@acme-tools.io,bob@acme-tools.io;carol@acme-tools.io", "alice@acme-tools.io", "bob@acme-tools.io", "carol@acme-tools.io").
 			span("alice@acme-tools.io", marker.Email).span("bob@acme-tools.io", marker.Email).span("carol@acme-tools.io", marker.Email),
@@ -129,7 +137,13 @@ func TestBehaviorEmailNotPersonal(t *testing.T) {
 		urlKeep("github actions bot", "41898282+github-actions[bot]@users.noreply.github.com"),
 		// Debatable: placeholders from documentation, not anyone's address.
 		urlKeep("placeholder addresses", "Enter you@yourcompany.com or name@domain.com or email@email.com").fp(),
-		urlKeep("template in the local part", "${USER}@acme-tools.io and {{ user }}@acme-tools.io and %s@acme-tools.io").fp(),
+		urlKeep("template in the local part", "${USER}@acme-tools.io and {{ user }}@acme-tools.io and %s@acme-tools.io"),
+		// go vet stops a build whose format has lost its verb.
+		urlKeep("field of a format", `fmt.Sprintf("user%v@acme-tools.io", i)`), // gothinkster/golang-gin-realworld-example-app
+		urlKeep("other verbs", `"test%d@acme-tools.io", "u%[1]d@acme-tools.io", "n%03d@acme-tools.io", "%1$s@acme-tools.io", "%(name)s@acme-tools.io", "u%ld@acme-tools.io"`),
+		urlKeep("field and more of the name", `"%s.%s@acme-tools.io", "%s-x@acme-tools.io", "u%d_a@acme-tools.io"`),
+		urlKeep("variables", "$USER@acme-tools.io user$i@acme-tools.io %USERNAME%@acme-tools.io"),
+		urlKeep("variables behind a tag's sign", "${ID}+$ACTOR@acme-tools.io $ID+$ACTOR@acme-tools.io"),
 		urlKeep("template in the domain", "alice@${MAIL_DOMAIN} and alice@{{ domain }}"),
 		urlKeep("validation regex", `^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`),
 		// The host is a secret, the mailbox name isn't.

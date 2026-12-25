@@ -11,14 +11,14 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// URL passwords, ported from the legacy proxy's url-credentials.mjs. Literal
-// URL syntax is scanned, including spaced delimiters and unknown schemes.
-// Templates are not evaluated: anything in the password position of a
-// parseable scheme://user:password@host is a password, whatever it looks
-// like, except one whole ${NAME}. Unparseable URL-like text is skipped.
+// URL passwords. Literal URL syntax is scanned, including spaced delimiters and unknown
+// schemes. Anything in the password position of a parseable scheme://user:password@host is a
+// password, whatever it looks like, except a whole template (template.go). Unparseable URL-like
+// text is skipped.
 
 var (
-	urlSchemeRE   = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*)([ \t]*(?::+[ \t]*)?/(?:[ \t]*/)*)`)
+	// The scheme can be a variable's: f"{scheme}://app:pw@db", driver + "://app:pw@db".
+	urlSchemeRE   = regexp.MustCompile("([A-Za-z][A-Za-z0-9+.\\-]*|[}\"'`])([ \t]*(?::+[ \t]*)?/(?:[ \t]*/)*)")
 	bracketIPv6RE = regexp.MustCompile(`^\[([^\]\s@]+)\]`)
 	spacePunctRE  = regexp.MustCompile(`^[ \t]+[;!—–]`)
 	spaceSchemeRE = regexp.MustCompile(`^[ \t]+[A-Za-z][A-Za-z0-9+.\-]*[ \t]*:[ \t]*/`)
@@ -30,13 +30,20 @@ var (
 	templateRE    = regexp.MustCompile(`^(?:[$#]\{|[$\\]\(|%\(|\{)`)
 )
 
+// maxUserinfo is how much of an address is read around what is judged in it.
+// A password in one has no longest length.
 const maxUserinfo = 512
 
 func isHSpace(c byte) bool { return c == ' ' || c == '\t' }
 
 func isAuthorityEnd(c byte) bool { return strings.IndexByte("@/?#\r\n\"'<>", c) >= 0 }
 
-func isSchemeChar(c byte) bool { return isAlnum(c) || c == '+' || c == '.' || c == '-' }
+// hostPart returns where in s, a URL behind its "://", its host and port end, and
+// where the last "@" before that is, or -1.
+func hostPart(s string) (at, end int) {
+	end = nextIn(s, "/?#")
+	return strings.LastIndexByte(s[:end], '@'), end
+}
 
 func skipHSpace(text string, i int) int {
 	for i < len(text) && isHSpace(text[i]) {
@@ -48,6 +55,13 @@ func skipHSpace(text string, i int) int {
 func spaceAt(text string, i int) bool {
 	r, _ := utf8.DecodeRuneInString(text[i:])
 	return unicode.IsSpace(r)
+}
+
+func skipSpace(text string, i int) int {
+	for i < len(text) && isSpace(text[i]) {
+		i++
+	}
+	return i
 }
 
 func byteAt(text string, i int) byte {
@@ -185,15 +199,12 @@ func portTemplate(v string) string {
 	return ""
 }
 
-func readPortOrPassword(text string, start, authStart int) (end, next int, ok bool) {
+func readPortOrPassword(text string, start int) (end, next int) {
 	end = start + len(portTemplate(text[start:]))
 	for end < len(text) && !isHSpace(text[end]) && !isAuthorityEnd(text[end]) {
-		if end-authStart >= maxUserinfo {
-			return 0, 0, false
-		}
 		end++
 	}
-	return end, skipHSpace(text, end), true
+	return end, skipHSpace(text, end)
 }
 
 func passwordSpan(text string, mStart, mEnd int, sep string) (int, int, bool) {
@@ -205,8 +216,8 @@ func passwordSpan(text string, mStart, mEnd int, sep string) (int, int, bool) {
 	if placeholderRE.MatchString(text[start:]) || endsAfterNumericPort(text, mStart, a, start) {
 		return 0, 0, false
 	}
-	end, next, ok := readPortOrPassword(text, start, a.start)
-	if !ok || byteAt(text, next) != '@' || start == end || next-a.start > maxUserinfo || !a.doubleSlash {
+	end, next := readPortOrPassword(text, start)
+	if byteAt(text, next) != '@' || start == end || !a.doubleSlash || longText(text[start:end]) || howItLooksRE.MatchString(text[start:end]) {
 		return 0, 0, false
 	}
 	hostStart := skipHSpace(text, next+1)
@@ -214,11 +225,43 @@ func passwordSpan(text string, mStart, mEnd int, sep string) (int, int, bool) {
 	for hostEnd < len(text) && !spaceAt(text, hostEnd) && !isAuthorityEnd(text[hostEnd]) {
 		hostEnd++
 	}
-	if hostEnd == hostStart || byteAt(text, hostEnd) == '@' {
+	// Without a host the server is behind a socket (postgres://app:pw@/shop?host=/cloudsql/…),
+	// or the host comes from elsewhere ("https://bot:pw@" + host).
+	if after := byteAt(text, hostEnd); after == '@' || hostEnd == hostStart && (after == '<' || after == '>') {
 		return 0, 0, false
 	}
 	return start, end, true
 }
+
+// endsURLPassword reports whether the "@" at i of text ends the password of a URL.
+func endsURLPassword(text string, i int) bool {
+	from := max(0, i-maxUserinfo)
+	from += strings.LastIndexAny(text[from:i], " \t\r\n\"'<>") + 1
+	if !strings.Contains(text[from:i], "://") {
+		return false
+	}
+	ms := urlSchemeRE.FindAllStringSubmatchIndex(text[from:i], -1)
+	if len(ms) == 0 {
+		return false
+	}
+	m := ms[len(ms)-1]
+	_, e, ok := passwordSpan(text, from+m[0], from+m[1], text[from+m[4]:from+m[5]])
+	return ok && skipHSpace(text, e) == i
+}
+
+// loginAndHost reports whether f, a known address in a file, is the password of a URL and its
+// host there: app:secret@db1.internal elsewhere made one of the two. In a URL each is found by
+// itself, and with one marker for both it would be none. Not where the sandbox put the address,
+// or can choose what stands around it: the host would be the end of somebody's.
+func loginAndHost(text string, f Finding) bool {
+	if f.of == nil || f.of.Declared || f.moved() || f.Type != marker.Email && f.Type != marker.Hostname {
+		return false
+	}
+	at := strings.IndexByte(text[f.Start:f.End], '@')
+	return at > 0 && endsURLPassword(text, f.Start+at)
+}
+
+const urlRule = "url-password"
 
 func urlPasswords(text string) []Finding {
 	if !strings.Contains(text, "/") || !strings.Contains(text, "@") {
@@ -227,9 +270,6 @@ func urlPasswords(text string) []Finding {
 	var out []Finding
 	cursor := 0
 	for _, m := range urlSchemeRE.FindAllStringSubmatchIndex(text, -1) {
-		if m[0] > 0 && isSchemeChar(text[m[0]-1]) {
-			continue
-		}
 		sep := text[m[4]:m[5]]
 		if strings.NewReplacer(" ", "", "\t", "").Replace(sep) == "/" || m[1] < cursor {
 			continue // an ordinary relative path
@@ -238,18 +278,77 @@ func urlPasswords(text string) []Finding {
 		if !ok {
 			continue
 		}
-		// A password that is its user's name (postgres:postgres) is a
-		// default credential, not a secret: as a dictionary value it would
-		// be redacted in every file that names it.
-		// A whole ${NAME} names a variable and holds no value.
-		if pw := text[s:e]; bracedVarRE.MatchString(pw) || defaultName(pw) && strings.EqualFold(userBefore(text, m[1], s), pw) {
+		if defaultPassword(userBefore(text, m[1], s), text[s:e]) || variable(text[s:e], text[m[1]:s]+addressRest(text[e:])) || blanked(text[s:e]) ||
+			stopwords[strings.ToLower(text[s:e])] && hostPortRE.MatchString(text[e:]) {
 			cursor = e
 			continue
 		}
-		out = append(out, Finding{Start: s, End: e, Type: marker.Password, Rule: "url-password", prio: 92})
+		// A word before a host that no resolver may know is an example's.
+		weak := wordOnly(text[s:e]) && nowhereRE.MatchString(text[e:])
+		out = append(out, Finding{Start: s, End: e, Type: marker.Password, Rule: urlRule, prio: 92, weak: weak})
 		cursor = e
 	}
 	return out
+}
+
+// otherForms returns where one of found, the passwords of the URLs in text, stands once more
+// behind the word for one: in the query of a URL (?user=app&password=123), in quotes
+// ("password": "secret"), in a line of a compose file. So short a value, or such a word, says
+// nothing there by itself (plausibleValue). But a program makes the one form of the other, and
+// where only one of them has the marker they are two passwords.
+func otherForms(text string, found []Finding) []Finding {
+	short := map[string]bool{}
+	for _, f := range found {
+		v := text[f.Start:f.End]
+		if !strings.Contains(v, "%") && !plausibleValue("password", v, true, marker.Password) {
+			short[v] = true
+		}
+	}
+	if len(short) == 0 {
+		return nil
+	}
+	var out []Finding
+	for i, x := range otherFormREs {
+		for _, m := range x.FindAllStringSubmatchIndex(text, -1) {
+			s, e := max(m[4], m[6]), max(m[5], m[7])
+			name, v := text[m[2]:m[3]], text[s:e]
+			if !short[v] || i > 0 && name == v { // password=password hands a variable on
+				continue
+			}
+			if t, ok := keyType(name); ok && t == marker.Password {
+				out = append(out, Finding{Start: s, End: e, Type: t, Rule: "url-password-again", prio: 60})
+			}
+		}
+	}
+	return out
+}
+
+// otherFormREs are a name and its value: in quotes, as code and JSON have it, and without,
+// as a URL's query, a command and a line of YAML have it.
+var otherFormREs = []*regexp.Regexp{
+	re(`([A-Za-z][A-Za-z0-9_.\-]*)["']?\]?[ \t]*(?:=>|:=|={1,3}|:)[ \t]*(?:"([^"\\\n]+)"|'([^'\\\n]+)')`),
+	re("([A-Za-z][A-Za-z0-9_.\\-]*)(?:=([^\\s\"'`&;#]+)|:[ \\t]+([^\\s\"'`&;#,]+)[ \\t\\r]*(?:#.*)?(?m:$))"),
+}
+
+// hostPortRE is what is said of an address, not one: user:password@host:port.
+var hostPortRE = re(`(?i)^@host(?:name)?:port(?:[^A-Za-z0-9._\-]|$)`)
+
+// nowhereRE is the rest of an address whose host's last part RFC 6761 keeps free
+// of real ones, or whose host is the word for one: http://alice:port@host/path.
+// Not .test and not example.com, which people use for their own.
+var nowhereRE = re(`(?i)^[ \t]*@[ \t]*(?:(?:[A-Za-z0-9\-]+\.)*(?:example|invalid)|host(?:name)?)(?:[^A-Za-z0-9._\-]|\.?$)`)
+
+// blanked reports whether a program or a writer took out the password v and
+// left a sign for it: ***, …, REDACTED_PASSWORD.
+func blanked(v string) bool {
+	return allSame(v) && !isAlnum(v[0]) || saysRemoved(strings.ToLower(v))
+}
+
+// defaultPassword reports whether pw, given together with user, is no secret. A password that
+// is its user's name (postgres:postgres) is a default credential: as a known value it would be
+// redacted in every file that names it. A whole ${NAME} names a variable and holds no value.
+func defaultPassword(user, pw string) bool {
+	return bracedVarRE.MatchString(pw) || defaultName(pw) && strings.EqualFold(user, pw)
 }
 
 // userBefore returns the user name between a URL's scheme separator and its
