@@ -424,9 +424,10 @@ func TooShort(v string) bool { return len(v) < minTokenLen }
 func TokenOnly(v string) bool { return len(v) < minKnownLen || oneByOne(v) }
 
 // oneByOne reports whether v is letters or digits, each the next of the one before.
+// Behind the last digit or letter an alphabet goes on with another kind (…789abc…).
 func oneByOne(v string) bool {
 	for i := range len(v) {
-		if !isAlnum(v[i]) || i > 0 && v[i] != v[i-1]+1 {
+		if !isAlnum(v[i]) || i > 0 && v[i] != v[i-1]+1 && !(strings.IndexByte("9zZ", v[i-1]) >= 0 && strings.IndexByte("0aA", v[i]) >= 0) {
 			return false
 		}
 	}

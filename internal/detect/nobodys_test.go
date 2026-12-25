@@ -58,8 +58,13 @@ func TestKnownPieceOfAnAlphabet(t *testing.T) {
 	if want := "body := `{\"password\": \"<password>\"}`\nvar letters = []rune(\"abcXYZ0123456789\")\nok := json.Password == \"<password>\"\n"; got != want {
 		t.Errorf("shown as %q", got)
 	}
+	// So is one over two kinds of its characters (hexpm/hexpm; tailwind has the alphabet).
+	got = shownFile(t, "a_test.exs", "password: \"123456789abcdefgh\"\nletters = \"0123456789abcdefghijk\"\n")
+	if want := "password: \"<password>\"\nletters = \"0123456789abcdefghijk\"\n"; got != want {
+		t.Errorf("shown as %q", got)
+	}
 	// Any other value is matched wherever its bytes are.
-	for _, v := range []string{testkit.Entropy(10, 9922), "0123456798", "012345678x"} {
+	for _, v := range []string{testkit.Entropy(10, 9922), "0123456798", "012345678x", "123456789bcdefgh"} {
 		if got := shownFile(t, "a.go", "x := `{\"password\": \""+v+"\"}`\ny := \"abcXYZ"+v+"\"\n"); strings.Contains(got, v) {
 			t.Errorf("%q is shown in %q", v, got)
 		}
