@@ -103,3 +103,74 @@ func TestPartialSkipsWhatAllCertificatesHave(t *testing.T) {
 		}
 	}
 }
+
+// A program has a certificate in one string, and each of its lines is known alone and
+// can't be read (n8n-io/n8n, packages/cli/test/integration/saml/sample-metadata.ts). The
+// name of the algorithm in one of them was found in a recorded answer, and then in every
+// other certificate of the project.
+func TestAlgorithmIsNoPieceOfALine(t *testing.T) {
+	const line = "Qw7nXk2fVb9sLd4hTj6mRc8pYg3zzANBgkqhkiG9w0BAQsFAAOCAgEAx7Qp2LmV"
+	const other = "see Kf3mZt8Rw1Yc5VbNANBgkqhkiG9w0BAQsFAAOCAgEAk9Tg4HsWe2Lp6Dxo there"
+	for _, mode := range []bool{false, true} {
+		e, st := newEngine(t, Config{Paranoid: mode})
+		if _, err := st.Register(line, marker.Certificate, fromFile); err != nil {
+			t.Fatal(err)
+		}
+		if got := shownIn(t, e, "", other); !mode && got != other {
+			t.Errorf("another certificate's line became %q", got)
+		}
+		for _, piece := range []string{line, line[:28], line[40:]} {
+			if got := shownIn(t, e, "", "see "+piece+" there"); strings.Contains(got, piece) {
+				t.Errorf("paranoid %v shows %q", mode, piece)
+			}
+		}
+	}
+}
+
+// A test has a certificate that is cut off after its second line and must be refused
+// (plausible/analytics). It can't be read as a whole, and "signed with RSA and SHA-256"
+// counted as its own: 76 of the 120 authorities that Debian lists had it, and castore's
+// cacerts.pem was written with markers, so no program trusted anybody.
+func TestCutCertificateIsNoPieceOfOthers(t *testing.T) {
+	key := func() crypto.Signer {
+		k, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	cert, private := signingCert(t, "Acme Tools", key())
+	other, otherKey := signingCert(t, "Acme Tools", key())
+	cut := func(pem string, lines int) string { return strings.Join(strings.Split(pem, "\n")[:1+lines], "\n") }
+	for _, mode := range []bool{false, true} {
+		e, st := newEngine(t, Config{Paranoid: mode})
+		learn := func(v string, typ marker.Type) {
+			if _, err := st.Register(v, typ, fromFile); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for lines := 1; lines < 12; lines++ {
+			learn(strings.ReplaceAll(cut(cert, lines), "\n", "\n        "), marker.Certificate)
+		}
+		learn(cut(private, 12), marker.PrivateKey)
+		known := e.knownValues()
+		if !mode {
+			for _, o := range []string{other, otherKey} {
+				for _, f := range known.find(o) {
+					t.Errorf("%q of another one is taken for a piece of %s", o[f.Start:f.End], f.Type)
+				}
+			}
+		}
+		// Its serial number and the key that it is for, and all of the private key behind
+		// its public half, are found line by line.
+		for what, l := range map[string]string{"the certificate's first line": strings.Split(cert, "\n")[1],
+			"a line of the private key": strings.Split(private, "\n")[8]} {
+			if len(known.find("see "+l+" there")) == 0 {
+				t.Errorf("paranoid %v: %s is not found", mode, what)
+			}
+		}
+		if shown := shownIn(t, e, "", "see "+strings.Split(cert, "\n")[2]+" there"); mode && strings.Contains(shown, strings.Split(cert, "\n")[2]) {
+			t.Errorf("paranoid shows the second line: %q", shown)
+		}
+	}
+}

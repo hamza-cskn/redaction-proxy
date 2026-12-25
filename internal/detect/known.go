@@ -288,7 +288,9 @@ func buildKnownFor(entries []store.Entry, version uint64, paranoid bool) *knownS
 			}
 			var own []bool
 			if armored(en.Type) && !paranoid {
-				own = ownOf(v)
+				if own = ownOf(v); own == nil {
+					own = ownOfCut(v)
+				}
 			}
 			if paranoid && armored(en.Type) { // each line of it, whatever it says
 				for _, l := range strings.FieldsFunc(v[lo:hi], func(r rune) bool { return !isAlnum(byte(r)) && r != '+' && r != '/' && r != '=' }) {
@@ -301,6 +303,9 @@ func buildKnownFor(entries []store.Entry, version uint64, paranoid bool) *knownS
 				piece := v[off : off+partialChunk]
 				if own != nil && !mostly(own[off:off+partialChunk]) {
 					continue // every other certificate can have it
+				}
+				if own == nil && !paranoid && armored(en.Type) && (algorithmName(piece[:partialEdge]) || algorithmName(piece[partialChunk-partialEdge:])) {
+					continue // so can it if v is one line of one, which can't be read
 				}
 				if repeated(v, piece) {
 					continue // its place in v is ambiguous, so a match can't be extended
