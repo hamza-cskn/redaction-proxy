@@ -1,8 +1,11 @@
 package detect
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -117,21 +120,69 @@ func setIn(text, v string) bool {
 	return ok && oneReferenceRE.MatchString(v) && len(Settings(text)[name]) > 0
 }
 
-// settings are what a text can refer to: set, or where that is nil its own.
+// settings are what a text can refer to: set, or where that is nil its own. A text has room
+// for many references to one setting: what that comes to is told once.
 type settings struct {
-	text string
-	set  map[string][]string
+	text     string
+	set      map[string][]string
+	sections []iniSection // of text
+	forAll   []int        // those of them that are called DEFAULT
+	told     map[toldKey]toldValue
+	written  int // how much of the values stands in the text now
+}
+
+// iniSection is a section of a text, and what it sets, by the names in lower case.
+type iniSection struct {
+	span
+	set map[string][]string // nil: not read yet
+}
+
+type toldKey struct {
+	name    string
+	python  bool
+	section int
+}
+
+type toldValue struct {
+	value string
+	names []string
+}
+
+func newSettings(text string, set map[string][]string) *settings {
+	if set == nil {
+		set = Settings(text)
+	}
+	s := &settings{text: text, set: set, sections: []iniSection{{}}, told: map[toldKey]toldValue{}}
+	for _, m := range iniSectionRE.FindAllStringSubmatchIndex(text, -1) {
+		s.sections[len(s.sections)-1].e = m[0]
+		if strings.EqualFold(text[m[2]:m[3]], "DEFAULT") {
+			s.forAll = append(s.forAll, len(s.sections))
+		}
+		s.sections = append(s.sections, iniSection{span: span{s: m[0]}})
+	}
+	s.sections[len(s.sections)-1].e = len(text)
+	return s
 }
 
 // value returns what the reference r comes to, "" if that can't be told, and the names of
 // the settings that say it.
 func (s *settings) value(r reference) (string, []string) {
+	key := toldKey{r.name, r.python, sort.Search(len(s.sections), func(i int) bool { return s.sections[i].s > r.s }) - 1}
+	if len(s.values(r, key.section)) == 0 {
+		return r.or, []string{r.name}
+	}
+	t, ok := s.told[key]
+	if !ok {
+		t.value, t.names = s.follow(r, key.section)
+		s.told[key] = t
+	}
+	return t.value, t.names
+}
+
+func (s *settings) follow(r reference, section int) (string, []string) {
 	names := []string{r.name}
 	for range 4 { // A_PASSWORD=${B}, B=…
-		vs := s.set[r.name]
-		if r.python {
-			vs = s.section(r)
-		}
+		vs := s.values(r, section)
 		if len(vs) == 0 {
 			return r.or, names
 		} else if len(vs) > 1 {
@@ -147,42 +198,47 @@ func (s *settings) value(r reference) (string, []string) {
 		} else if !passwordEndRE.MatchString(r.name) { // ReferenceLines doesn't say who wrote it
 			return "", nil
 		}
-		next.span = r.span
 		r, names = next, append(names, next.name)
 	}
 	return "", nil
 }
 
-// section returns the values that the setting of r has where Python's settings look for it:
-// in the section that r stands in, or else in the one for all.
-func (s *settings) section(r reference) []string {
-	var own, all string
-	start, name := 0, ""
-	cut := func(end int) {
-		if start <= r.s && r.s < end {
-			own = s.text[start:end]
-		} else if strings.EqualFold(name, "DEFAULT") {
-			all = s.text[start:end]
-		}
+// values returns those that the setting of r has. Python looks for it in the section that
+// refers to it, or else in the one for all.
+func (s *settings) values(r reference, section int) []string {
+	if !r.python {
+		return s.set[r.name]
 	}
-	for _, m := range iniSectionRE.FindAllStringSubmatchIndex(s.text, -1) {
-		cut(m[0])
-		start, name = m[0], s.text[m[2]:m[3]]
+	if vs := s.sections[section].values(s.text, r.name); len(vs) > 0 {
+		return vs
 	}
-	cut(len(s.text))
-	for _, part := range []string{own, all} {
-		var vs []string
-		for n, v := range Settings(part) {
-			if strings.EqualFold(n, r.name) {
-				vs = append(vs, v...)
-			}
-		}
-		if len(vs) > 0 {
-			return vs
+	for _, i := range slices.Backward(s.forAll) {
+		if i != section {
+			return s.sections[i].values(s.text, r.name)
 		}
 	}
 	return nil
 }
+
+func (p *iniSection) values(text, name string) []string {
+	if p.set == nil {
+		p.set = map[string][]string{}
+		for n, vs := range Settings(text[p.s:p.e]) {
+			n = strings.ToLower(n)
+			p.set[n] = append(p.set[n], vs...)
+		}
+	}
+	return p.set[strings.ToLower(name)]
+}
+
+// writes reports whether v, the value of a setting, may stand in the place of one more
+// reference. A long value in the place of each would make a text of gigabytes.
+func (s *settings) writes(v string) bool {
+	s.written += len(v)
+	return s.written <= len(s.text)+maxSpelledOut
+}
+
+const maxSpelledOut = 1 << 16
 
 // WithReferences returns text with a word in the place of each password that it refers to
 // by name, and what the words stand for. A host that it refers to is written out. What a
@@ -193,28 +249,31 @@ func WithReferences(text string, set map[string][]string) (string, []Reference) 
 	if len(places) == 0 {
 		return text, nil
 	}
-	if set == nil {
-		set = Settings(text)
-	}
-	s := &settings{text: text, set: set}
+	s := newSettings(text, set)
 	word := "reference"
 	for strings.Contains(text, word) {
 		word += "x"
 	}
 	var refs []Reference
 	var b strings.Builder
-	last := 0
+	last, line, seen, comment := 0, lineStarts{text: text}, -1, false
 	for _, m := range referenceRE.FindAllStringSubmatchIndex(text, -1) {
 		r := referenceOf(text, m)
-		if commentLineRE.MatchString(text[strings.LastIndexByte(text[:r.s], '\n')+1 : r.s]) {
+		for len(places) > 0 && places[0].s < r.s {
+			places = places[1:]
+		}
+		if at := line.start(r.s); at != seen {
+			seen, comment = at, commentLineRE.MatchString(text[at:r.s])
+		}
+		if comment {
 			continue
 		}
 		by := "$" + r.name // the user in a URL is over at a ":", which a default has
 		if v, names := s.value(r); v == "" {
-		} else if slices.ContainsFunc(places, func(p reference) bool { return p.s == r.s }) {
+		} else if len(places) > 0 && places[0].s == r.s {
 			by = word + strconv.Itoa(len(refs))
 			refs = append(refs, Reference{Word: by, Value: v, Names: names})
-		} else if part, _ := loginName(r.name); part == loginHost && loginHostOf(v) != "" {
+		} else if part, _ := loginName(r.name); part == loginHost && s.writes(v) && loginHostOf(v) != "" {
 			by = v
 		}
 		b.WriteString(text[last:r.s] + by)
@@ -228,16 +287,17 @@ func WithReferences(text string, set map[string][]string) (string, []Reference) 
 // stands.
 func ReferredNames(text string) []string {
 	var out []string
+	seen := map[string]bool{}
 	for _, r := range passwordReferences(text) {
-		if !slices.Contains(out, r.name) {
-			out = append(out, r.name)
+		if !seen[r.name] {
+			seen[r.name], out = true, append(out, r.name)
 		}
 	}
 	return out
 }
 
 // ReferenceLines returns the lines of text that say which password a reference is, each
-// behind the setting's name and a "=", in their order: those that refer to it where a
+// behind the setting's name and a "=", in their order, a long one by its checksum: those that refer to it where a
 // password stands, and those that set it. By them it is told whether a sandbox wrote one. It
 // asks for less than WithReferences does: here are comments too, and settings that have no
 // value yet. also are names that another file refers to.
@@ -257,6 +317,10 @@ func ReferenceLines(text string, also []string) []string {
 	start := 0
 	for line := range strings.Lines(text) {
 		said := "=" + strings.TrimSpace(line)
+		if len(said) > maxUserinfo { // each of the references in it has a copy
+			sum := sha256.Sum256([]byte(said))
+			said = "=" + hex.EncodeToString(sum[:])
+		}
 		if m := setsRE.FindStringSubmatch(line); m != nil && names[strings.ToLower(m[1])] {
 			out = append(out, m[1]+said)
 		}

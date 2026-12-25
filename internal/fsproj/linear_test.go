@@ -181,6 +181,7 @@ func TestLinear(t *testing.T) {
 	guessing := readers
 	guessing.Paranoid = true
 	paranoid := detect.New(r.st, guessing)
+	const file = "HOST=a.example\nPW=b\n"
 	origin := store.Origin{Source: store.SourceSandbox, Ref: "a.txt"}
 	if _, err := paranoid.RedactAs("sunflower", marker.Password, "", origin); err != nil {
 		t.Fatal(err)
@@ -191,6 +192,14 @@ func TestLinear(t *testing.T) {
 	}{
 		"settings in one string, paranoid": {"", `PASSWORD=x\n`, func(s string) { paranoid.Scan(s, detect.ProfileDefault) }},
 		"names in YAML, paranoid":          {"", "sunflower, ", func(s string) { paranoid.NamesIn("a.yml", s, map[string]marker.Type{}, map[string]bool{}) }},
+		"references":                       {file, "$HOST $PW ", func(s string) { detect.WithReferences("PASSWORD=$PW\n"+s, nil) }},
+		"references to a password":         {file, "password=$PW ", func(s string) { detect.WithReferences(s, nil); detect.ReferenceLines(s, nil) }},
+		"references of Python":             {"[a]\n" + file, "password=%(PW)s ", func(s string) { detect.WithReferences(s, nil); detect.ReferredNames(s) }},
+		"references to a long value": {"", "$HOST ", func(s string) {
+			s = "HOST=" + strings.Repeat("a", len(s)) + "\nX=postgres\nPASSWORD=$PW\n" + s
+			detect.WithReferences(s, nil)
+			detect.Databases(s, nil)
+		}},
 		"parts that are shown": {"", "x ", func(s string) {
 			var shown [][2]int
 			for i := 0; i < len(s); i += 16 {

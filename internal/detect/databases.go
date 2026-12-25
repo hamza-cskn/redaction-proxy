@@ -103,14 +103,11 @@ func expanded(text string, set map[string][]string) string {
 	if !strings.Contains(text, "$") && !strings.Contains(text, "%(") {
 		return text
 	}
-	if set == nil {
-		set = Settings(text)
-	}
-	s := settings{text: text, set: set}
+	s := newSettings(text, set)
 	var b strings.Builder
 	last := 0
 	for _, m := range referenceRE.FindAllStringSubmatchIndex(text, -1) {
-		if v, _ := s.value(referenceOf(text, m)); v != "" {
+		if v, _ := s.value(referenceOf(text, m)); v != "" && s.writes(v) {
 			b.WriteString(text[last:m[2]] + v)
 			last = m[3]
 		}
