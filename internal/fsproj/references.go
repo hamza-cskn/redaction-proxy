@@ -36,12 +36,14 @@ func referredBindings(real, text, env string) []binding {
 	for _, h := range slices.Concat(stringHosts(text), loginHosts(text), loginHosts(env)) {
 		told[h] = true
 	}
+	by := map[string]detect.Reference{} // each has a word of its own
+	for _, r := range refs {
+		by[r.Word] = r
+	}
 	var out []binding
 	for _, b := range inferBindings(real, written) {
-		for _, r := range refs {
-			if b.value == r.Word && told[b.host] {
-				out = append(out, binding{value: r.Value, host: b.host, port: b.port, usual: b.usual, login: true, names: strings.Join(r.Names, " ")})
-			}
+		if r, ok := by[b.value]; ok && told[b.host] {
+			out = append(out, binding{value: r.Value, host: b.host, port: b.port, usual: b.usual, login: true, names: strings.Join(r.Names, " ")})
 		}
 	}
 	return out

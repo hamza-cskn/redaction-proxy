@@ -159,6 +159,22 @@ func TestLinear(t *testing.T) {
 			return func() { inferBindings(file, text) }
 		}
 	}
+	// So little is compared for each that only a larger text shows it.
+	for name, x := range map[string]struct {
+		unit  string
+		times int
+	}{
+		"references to many settings": {"P%d=x%d\nr://:$P%d@h\n", 8},
+	} {
+		work[name] = func(size int) func() {
+			var s strings.Builder
+			for i := 0; s.Len() < x.times*size; i++ {
+				s.WriteString(strings.ReplaceAll(x.unit, "%d", strconv.Itoa(i)))
+			}
+			text := s.String() + "U=postgres://u:${PW}@h.example/x\n"
+			return func() { referredBindings("a.env", text, "") }
+		}
+	}
 	// Passwords beside the address of their server (detect.Logins), and what could be one.
 	for name, x := range map[string][2]string{
 		"settings": {"", "A%d_HOST=a\nA%d_PASS=b\n"}, "settings of one name": {"", "HOST=a\nPASS=b%d\n"}, "objects": {"x = {", "a%d: {host: 'a', pass: 'b'},\n"}, "objects in objects": {"x = ", "{host: 'a', pass: 'b', c%d: "},
