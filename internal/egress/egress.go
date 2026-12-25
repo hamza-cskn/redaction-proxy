@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -454,12 +455,8 @@ func asked(denied bool) string {
 // changes a name's case, so a value in one isn't matched as it was sent.
 func (h *handler) checkTrailer(r *http.Request) *blocked {
 	for k, vs := range r.Trailer {
-		if h.e.cfg.Strict {
-			for _, seg := range strings.Split(k, "-") {
-				if len(seg) > 20 {
-					return &blocked{reason: "a trailer name shaped like a secret", real: true, pos: PosHeader}
-				}
-			}
+		if h.e.cfg.Strict && secretShaped(k) {
+			return &blocked{reason: "a trailer name shaped like a secret", real: true, pos: PosHeader}
 		}
 		for _, s := range append([]string{k}, vs...) {
 			if hits := h.e.cfg.Engine.KnownHits(s); len(hits) > 0 {
@@ -468,6 +465,11 @@ func (h *handler) checkTrailer(r *http.Request) *blocked {
 		}
 	}
 	return nil
+}
+
+// secretShaped reports whether a header's name could be a secret.
+func secretShaped(name string) bool {
+	return slices.ContainsFunc(strings.Split(name, "-"), func(s string) bool { return len(s) > 20 })
 }
 
 // hopHeaders apply to one connection and are never forwarded.

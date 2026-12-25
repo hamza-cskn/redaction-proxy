@@ -8,6 +8,8 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,12 +55,10 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	switch {
 	case follow:
 		// A followed log never ends: its lines go out as they come.
-		w.Header().Del("Content-Length")
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayFollow(w, br, o)
 	case lines:
 		// Its headers go out at once, its lines as they come.
-		w.Header().Del("Content-Length")
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayLines(w, br, o, ct)
 	case empty:
@@ -76,25 +76,21 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 		setLength(w, resp)
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayPublished(w, br)
-	case isText(ct, head) && h.publicRegistry():
-		// A public registry's metadata (an npm packument of 20 MB, a PyPI
-		// index) is public: the detectors find maintainers' e-mails and
-		// look-alikes there, thousands per install, and take seconds a
-		// document. Known values are still masked: an author's e-mail a
-		// workspace file holds too (composer.lock), and the user's own.
-		w.Header().Del("Content-Length") // masking may change the length
+	case isText(ct, head):
+		// Redacting may change the length. To a HEAD there is no body to redact.
 		if resp.Request != nil && resp.Request.Method == http.MethodHead {
 			setLength(w, resp)
 		}
 		w.WriteHeader(resp.StatusCode)
-		err = h.relayKnown(w, br)
-	case isText(ct, head):
-		w.Header().Del("Content-Length") // redacting may change the length
-		if resp.Request != nil && resp.Request.Method == http.MethodHead {
-			setLength(w, resp) // no body to redact: the length is what the header says
+		if h.publicRegistry() {
+			// A public registry's metadata (an npm packument, a PyPI index) is
+			// public: the detectors would take seconds for a document, and find
+			// maintainers' e-mails and look-alikes by the thousand. Known values
+			// are masked: the user's own, and what a workspace file holds too.
+			err = h.relayKnown(w, br)
+		} else {
+			err = h.relayText(w, br, o, ct)
 		}
-		w.WriteHeader(resp.StatusCode)
-		err = h.relayText(w, br, o, ct)
 	case len(h.resolved) > 0:
 		// Values just put back could come back in it unseen.
 		h.refuse(w, http.StatusBadGateway, "a binary response to a request with values put back can't be checked")
@@ -149,30 +145,12 @@ func (h *handler) relayHeader(w http.ResponseWriter, hdr http.Header, prefix str
 
 func setLength(w http.ResponseWriter, resp *http.Response) {
 	if resp.ContentLength >= 0 {
-		w.Header().Set("Content-Length", itoa(resp.ContentLength))
+		w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	}
 }
 
 func isHop(k string) bool {
-	for _, h := range hopHeaders {
-		if strings.EqualFold(k, h) {
-			return true
-		}
-	}
-	return false
-}
-
-func itoa(n int64) string {
-	var b [20]byte
-	i := len(b)
-	for {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-		if n == 0 {
-			return string(b[i:])
-		}
-	}
+	return slices.ContainsFunc(hopHeaders, func(h string) bool { return strings.EqualFold(k, h) })
 }
 
 // redactHeader redacts a response header value. A cookie's value is a
@@ -300,32 +278,21 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return err
 		}
 		fits := len(buf) <= e.cfg.BufferLimit
-		if !fits && sweep {
-			more, err := io.ReadAll(io.LimitReader(r, int64(kubeSecretLimit-len(buf))+1))
-			if err != nil {
-				return err
-			}
-			if buf = append(buf, more...); len(buf) > kubeSecretLimit {
-				return errors.New("egress: a response to a request with values put back is too large to sweep whole")
-			}
-			fits = true
-		}
-		if !fits && kube {
-			// Past the text buffer, a Kubernetes API host's body is read
-			// whole, up to
-			// kubeSecretLimit, before any of it goes out: a Secret can name
-			// itself after its data (a last applied configuration, a YAML
-			// list's kind last), so only the whole body tells.
+		if !fits && (sweep || kube) {
+			// A Kubernetes API host's body is read whole too, before any of it
+			// goes out: a Secret can name itself after its data (a last applied
+			// configuration, a YAML list's kind last), so only all of it tells.
 			more, err := io.ReadAll(io.LimitReader(r, int64(kubeSecretLimit-len(buf))+1))
 			if err != nil {
 				return err
 			}
 			buf = append(buf, more...)
-			switch {
-			case kubeIndicated(buf, yaml) && len(buf) > kubeSecretLimit:
+			fits = sweep || kubeIndicated(buf, yaml)
+			switch large := len(buf) > kubeSecretLimit; {
+			case large && sweep:
+				return errors.New("egress: a response to a request with values put back is too large to sweep whole")
+			case large && fits:
 				return errors.New("egress: Kubernetes Secrets too large to redact by their structure")
-			case kubeIndicated(buf, yaml):
-				fits = true // redacted whole, by structure
 			}
 		}
 		// On every host, not only Kubernetes API hosts: stricter than main,

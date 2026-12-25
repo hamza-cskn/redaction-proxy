@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/gateway"
@@ -128,12 +129,11 @@ func bound(e store.Entry, host string, pos Position) bool {
 	if e.Source == store.SourceResponse {
 		return e.Ref == host || e.Type == marker.JWT && audNames(e.Value, host)
 	}
-	for _, re := range providerHosts[e.Rule] {
-		if re.MatchString(host) {
-			return true
-		}
-	}
-	return false
+	return anyMatch(providerHosts[e.Rule], host)
+}
+
+func anyMatch(res []*regexp.Regexp, host string) bool {
+	return slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return re.MatchString(host) })
 }
 
 // audNames reports whether the audience of jwt, its "aud" claim, names
@@ -200,14 +200,6 @@ var signerHosts = [][]*regexp.Regexp{{regexp.MustCompile(`^(?:[a-z0-9_\-]+\.)+go
 // signing assertions (PosSign): a binding only the launcher makes, for a
 // credential file the user mounted.
 func signsFor(bs []store.Binding, host string) bool {
-	match := func(res []*regexp.Regexp, h string) bool {
-		for _, re := range res {
-			if re.MatchString(h) {
-				return true
-			}
-		}
-		return false
-	}
 	for _, b := range bs {
 		if b.Position != PosSign.String() {
 			continue
@@ -216,7 +208,7 @@ func signsFor(bs []store.Binding, host string) bool {
 			return true
 		}
 		for _, group := range signerHosts {
-			if match(group, b.Host) && match(group, host) {
+			if anyMatch(group, b.Host) && anyMatch(group, host) {
 				return true
 			}
 		}

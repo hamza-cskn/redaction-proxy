@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -51,14 +52,7 @@ const (
 
 // sigV4Host reports whether host is AWS's: where a mounted key signs
 // unasked.
-func sigV4Host(host string) bool {
-	for _, re := range providerHosts["aws-sigv4"] {
-		if re.MatchString(host) {
-			return true
-		}
-	}
-	return false
-}
+func sigV4Host(host string) bool { return anyMatch(providerHosts["aws-sigv4"], host) }
 
 // sigV4Scope is what a signature is good for: a day, a region, a service.
 type sigV4Scope struct{ day, region, service string }
@@ -195,12 +189,7 @@ func sigV4Query(ps []sigV4Param) string {
 		}
 		out = append(out, sigV4Param{awsEscape(k, false), awsEscape(v, false)})
 	}
-	slices.SortFunc(out, func(a, b sigV4Param) int {
-		if c := strings.Compare(a.k, b.k); c != 0 {
-			return c
-		}
-		return strings.Compare(a.v, b.v)
-	})
+	slices.SortFunc(out, func(a, b sigV4Param) int { return cmp.Or(strings.Compare(a.k, b.k), strings.Compare(a.v, b.v)) })
 	return sigV4RawQuery(out)
 }
 
@@ -550,6 +539,19 @@ var (
 	eksHostRE = regexp.MustCompile(`^sts(?:\.[a-z0-9-]+)?\.amazonaws\.com(?:\.cn)?$`)
 )
 
+// eksSigned are the headers that an EKS token's signature covers.
+var eksSigned = []string{"host", eksClusterHeader}
+
+// eksHeaders gives them for a token to STS at host, for cluster.
+func eksHeaders(host, cluster string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		if name == eksClusterHeader {
+			return cluster, true
+		}
+		return host, name == "host"
+	}
+}
+
 func (h *handler) sigV4OpenToken(out *http.Request, auth string) (*sigV4, *blocked) {
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(strings.TrimPrefix(auth, "Bearer "+eksTokenPrefix), "="))
 	if err != nil {
@@ -583,17 +585,11 @@ func (h *handler) sigV4OpenToken(out *http.Request, auth string) (*sigV4, *block
 	if !ok {
 		return nil, &blocked{reason: "an EKS token goes only to a cluster a mounted kubeconfig names with its server"}
 	}
-	hdr := func(name string) (string, bool) {
-		if name == eksClusterHeader {
-			return cluster, true
-		}
-		return u.Host, name == "host"
-	}
 	payloads := []string{sha256Hex(nil), sigV4Unsigned}
 	which, _, payload, ok := sigV4Check(sigV4Value(ps, "X-Amz-Signature"), sc, sigV4Value(ps, "X-Amz-Date"),
 		h.signedWith(secret), payloads, true,
 		func(_ int, payload string) (string, bool) {
-			return sigV4Canonical(http.MethodGet, "/", ps, []string{"host", eksClusterHeader}, hdr, payload)
+			return sigV4Canonical(http.MethodGet, "/", ps, eksSigned, eksHeaders(u.Host, cluster), payload)
 		})
 	switch {
 	case !ok:
@@ -633,19 +629,12 @@ var sha256HexRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // key. A header the proxy doesn't send on as it came is signed no more.
 func (h *handler) sigV4Close(out *http.Request, body []byte, s *sigV4) *blocked {
 	if s.form == sigV4InToken {
-		sc := sigV4Scope{}
-		_, sc, _ = sigV4Credential(sigV4Value(s.eksQuery, "X-Amz-Credential"))
-		hdr := func(name string) (string, bool) {
-			if name == eksClusterHeader {
-				return s.cluster, true
-			}
-			return s.eksHost, name == "host"
-		}
+		_, sc, _ := sigV4Credential(sigV4Value(s.eksQuery, "X-Amz-Credential"))
 		payload := sha256Hex(nil)
 		if s.unsigned {
 			payload = sigV4Unsigned
 		}
-		c, _ := sigV4Canonical(http.MethodGet, "/", s.eksQuery, []string{"host", eksClusterHeader}, hdr, payload)
+		c, _ := sigV4Canonical(http.MethodGet, "/", s.eksQuery, eksSigned, eksHeaders(s.eksHost, s.cluster), payload)
 		sig := sigV4Sign(s.secret, sc, sigV4Value(s.eksQuery, "X-Amz-Date"), c)
 		u := "https://" + s.eksHost + "/?" + sigV4RawQuery(s.eksQuery) + "&X-Amz-Signature=" + sig
 		out.Header.Set("Authorization", "Bearer "+eksTokenPrefix+base64.RawURLEncoding.EncodeToString([]byte(u)))

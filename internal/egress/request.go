@@ -83,9 +83,8 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	if blk != nil {
 		return nil, blk
 	}
-	var parts []*part
-	parts = append(parts,
-		&part{pos: PosURL, text: out.URL.EscapedPath(), esc: escPath, set: func(s string) error {
+	parts := []*part{
+		{pos: PosURL, text: out.URL.EscapedPath(), esc: escPath, set: func(s string) error {
 			p, err := url.PathUnescape(s)
 			if err != nil {
 				return err
@@ -93,11 +92,10 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 			out.URL.Path, out.URL.RawPath = p, s
 			return nil
 		}},
-		&part{pos: PosURL, text: out.URL.RawQuery, esc: escQuery, set: func(s string) error { out.URL.RawQuery = s; return nil }},
-	)
+		{pos: PosURL, text: out.URL.RawQuery, esc: escQuery, set: func(s string) error { out.URL.RawQuery = s; return nil }},
+	}
 	for k, vs := range out.Header {
 		for i, v := range vs {
-			vs, i := vs, i
 			pos := PosHeader
 			if authHeaders[strings.ToLower(k)] {
 				pos = PosAuth
@@ -118,10 +116,8 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 		for k := range out.Header {
 			// HTTP changes a name's case, so a value in one isn't matched
 			// as it was sent: a secret-shaped name is refused outright.
-			for _, seg := range strings.Split(k, "-") {
-				if len(seg) > 20 {
-					return nil, &blocked{reason: "a header name shaped like a secret", real: true, pos: PosHeader}
-				}
+			if secretShaped(k) {
+				return nil, &blocked{reason: "a header name shaped like a secret", real: true, pos: PosHeader}
 			}
 			parts = append(parts, &part{pos: PosHeader, text: k, esc: escNone, set: func(string) error { return errors.New("header name") }})
 		}
@@ -379,7 +375,7 @@ const b64Depth = 2
 // detect's test (MayHoldB64Marker) one level up.
 var nestedMarkerB64 = func() (out []string) {
 	for _, m := range detect.MarkerB64 {
-		for k := 0; k < 3; k++ {
+		for k := range 3 {
 			enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + m))
 			out = append(out, enc[(8*k+5)/6:8*(k+len(m))/6])
 		}
@@ -390,17 +386,7 @@ var nestedMarkerB64 = func() (out []string) {
 // mayHoldB64Marker reports whether text may hold a marker under base64, up
 // to depth levels of it.
 func mayHoldB64Marker(text string, depth int) bool {
-	if detect.MayHoldB64Marker(text) {
-		return true
-	}
-	if depth > 1 {
-		for _, m := range nestedMarkerB64 {
-			if strings.Contains(text, m) {
-				return true
-			}
-		}
-	}
-	return false
+	return detect.MayHoldB64Marker(text) || depth > 1 && slices.ContainsFunc(nestedMarkerB64, func(m string) bool { return strings.Contains(text, m) })
 }
 
 // putBackB64 is deRedactB64 for text, written back as esc, to depth levels

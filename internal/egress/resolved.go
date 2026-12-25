@@ -4,7 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/detect"
@@ -100,7 +100,7 @@ func (h *handler) markerSpans(text string) [][2]int {
 			}
 		}
 	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
 	return spans
 }
 
@@ -119,7 +119,7 @@ func (h *handler) scrubPlain(text string) string {
 			text = strings.ReplaceAll(text, f, r.marker)
 		}
 		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
-			for k := 0; k < 3; k++ {
+			for k := range 3 {
 				full := enc.EncodeToString([]byte(strings.Repeat("\x00", k) + r.value))
 				core := full[(8*k+5)/6 : 8*(k+len(r.value))/6]
 				if core == "" {

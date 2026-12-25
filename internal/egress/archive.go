@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/unpack"
@@ -51,7 +52,7 @@ func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.
 		h.refuse(w, http.StatusBadGateway, reason)
 		return errRefused
 	}
-	w.Header().Set("Content-Length", itoa(int64(len(buf))))
+	w.Header().Set("Content-Length", strconv.Itoa(len(buf)))
 	w.WriteHeader(resp.StatusCode)
 	_, err = w.Write(buf)
 	return err
