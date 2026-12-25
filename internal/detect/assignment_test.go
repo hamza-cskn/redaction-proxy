@@ -182,13 +182,16 @@ func TestLongerNameIsNoKey(t *testing.T) {
 		"\tmcpApiKey: 'mcp-server-api',\n", // n8n-io/n8n, packages/@n8n/backend-services/src/services/token-purposes.ts
 		"\tASK_CREDENTIAL: 'agent_builder_ask_credential',\n\tASK_EMBEDDING_CREDENTIAL: 'agent_builder_ask_embedding_credential',\n", // packages/@n8n/api-types/src/builder-tool-names.ts
 		"\tAPPLY_WORKFLOW_CREDENTIALS: 'workflow_builder_apply_workflow_credentials',\n",
+		// packages/nodes-base/nodes/Microsoft/SharePoint/transport/index.ts, and how somebody logs in
+		"export const SERVICE_PRINCIPAL_AUTH = 'microsoftEntraServicePrincipalApi';\n",
+		"\treturn selected === SERVICE_PRINCIPAL_AUTH ? SERVICE_PRINCIPAL_AUTH : 'microsoftOAuth2Api';\n",
 	}
 	for _, line := range names {
 		e, _ := newEngine(t, Config{})
 		if got := shownIn(t, e, "names.ts", line); got != line {
 			t.Errorf("%q became %q", line, got)
 		}
-		_, v, _ := strings.Cut(strings.TrimSuffix(line, "',\n"), "'")
+		v := strings.Split(line, "'")[1]
 		e, _ = newEngine(t, Config{Paranoid: true})
 		if got := shownIn(t, e, "names.ts", line); strings.Contains(got, v) {
 			t.Errorf("paranoid shows %q", got)
@@ -201,6 +204,9 @@ func TestLongerNameIsNoKey(t *testing.T) {
 		"mcpApiKey: 'mcp-api-" + strings.ToLower(secret) + "',\n", "mcpApiKey: 'mcp-api-xkqjavbtzr',\n", "mcpApiKey: '" + words + "_api',\n",
 		"apiKey: 'api-" + words + "',\n", "adminLoginPassword: 'admin-login-wombats',\n",
 		"EncryptionKey: 'a_not_so_secure_encryption_key',\n", // authelia/authelia, internal/suites/const.go
+		"EncryptionKey: 'aNotSoSecureEncryptionKey',\n",
+		"SERVICE_AUTH: 'service" + secret + "OAuth2',\n", "SERVICE_AUTH: '" + words + "OAuth2" + secret + "',\n", "clientSecret: 'microsoftOAuth2Api',\n",
+		"return dev ? servicePrincipalAuth : 'graniteWombatsMarch';\n",
 	} {
 		e, _ := newEngine(t, Config{})
 		if got := shownIn(t, e, "names.ts", line); got == line {

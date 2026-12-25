@@ -81,8 +81,10 @@ func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type
 	}
 	if r.match != nil {
 		s, e, t, ok = r.match(text, m)
-		if ok && src != nil && r.name == "assignment" && t != marker.Password && longerName(text[m[2]:m[3]], text[s:e]) {
-			return 0, 0, "", false // what the code calls it, with more words: mcpApiKey: 'mcp-server-api'
+		if ok && src != nil && r.name == "assignment" && t != marker.Password {
+			if key, v := text[m[2]:m[3]], text[s:e]; longerName(key, v) || loginKind(key, v) {
+				return 0, 0, "", false // what the code calls it, with more words: mcpApiKey: 'mcp-server-api'
+			}
 		}
 		return s, e, t, ok
 	}
@@ -743,7 +745,7 @@ func otherScript(value string) bool {
 // one, at least two that stand for no secret: ASK_EMBEDDING_CREDENTIAL:
 // 'agent_builder_ask_embedding_credential'.
 func longerName(key, value string) bool {
-	if !oneOfRE.MatchString(value) || !plainWords(value, "_-", 0, 0) || keyPart(key, value) {
+	if !oneOfRE.MatchString(value) && !camelIdentifier(value) || !plainWords(value, "_-", 0, 0) || keyPart(key, value) {
 		return false
 	}
 	toks, words, shared := splitIdent(key), splitIdent(value), 0
@@ -758,6 +760,16 @@ func longerName(key, value string) bool {
 	}
 	return shared > 1
 }
+
+// loginKind reports whether value is words that say how somebody logs in, under a name
+// that ends in "auth": SERVICE_PRINCIPAL_AUTH : 'microsoftOAuth2Api'.
+func loginKind(key, value string) bool {
+	m := oauthRE.FindStringIndex(value)
+	return m != nil && strings.HasSuffix(strings.ToLower(key), "auth") && plainWords(value[:m[0]]+"Login"+value[m[1]:], "_-", 0, 0)
+}
+
+// OAuth's digit is none of a word's, and its O no word.
+var oauthRE = re(`[oO][aA]uth[12]?`)
 
 // credentialWords are the words of a key that say what its value is, not
 // whose it is.
