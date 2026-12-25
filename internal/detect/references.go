@@ -99,6 +99,7 @@ func passwordReferences(text string) []reference {
 // .env file does. Where there are more than one, nobody can tell which of them counts.
 func Settings(text string) map[string][]string {
 	out := map[string][]string{}
+	seen := map[[2]string]bool{} // one setting can have a value on each line
 	for _, m := range settingLineRE.FindAllStringSubmatch(text, -1) {
 		v := m[2] + m[3] + m[4]
 		if r := oneReferenceRE.FindStringSubmatchIndex(v); r != nil {
@@ -106,7 +107,8 @@ func Settings(text string) map[string][]string {
 				continue // PASSWORD: ${PASSWORD} hands it on
 			}
 		}
-		if v != "" && !slices.Contains(out[m[1]], v) {
+		if is := [2]string{m[1], v}; v != "" && !seen[is] {
+			seen[is] = true
 			out[m[1]] = append(out[m[1]], v)
 		}
 	}

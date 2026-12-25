@@ -159,12 +159,15 @@ func TestLinear(t *testing.T) {
 			return func() { inferBindings(file, text) }
 		}
 	}
+	// References to a password (references.go), each to a setting of its own, or all to one
+	// that is set again and again.
 	// So little is compared for each that only a larger text shows it.
 	for name, x := range map[string]struct {
 		unit  string
 		times int
 	}{
 		"references to many settings": {"P%d=x%d\nr://:$P%d@h\n", 8},
+		"values of one setting":       {"PW=%d\n", 4},
 	} {
 		work[name] = func(size int) func() {
 			var s strings.Builder
