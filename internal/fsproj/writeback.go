@@ -73,7 +73,7 @@ func (p *Projector) wouldRun(e *entry, p1 []byte) bool {
 	case statedir.Mark(path.Base(e.real), p1):
 		// It would make the directory it is in one of the proxy's own.
 		p.notice("a file that reads as the proxy's own; not written", e.real)
-	case p.isWrapper(e.real) && !published(p1):
+	case p.isWrapper(e.real) && !PublishedWrapper(p1):
 		// The user's own ./gradlew runs it, and no diff shows what it does.
 		p.notice("a Gradle wrapper jar that is not in the list of published ones; not written", e.real)
 	default:

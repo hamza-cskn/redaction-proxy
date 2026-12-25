@@ -149,7 +149,7 @@ func (p *Projector) redactFile(e *entry) (spans []detect.Span, ok bool, err erro
 	if err != nil {
 		return nil, false, unlessGone(notShown, err)
 	}
-	if c := container(b); c != "" && !published(b) {
+	if c := container(b); c != "" && !PublishedWrapper(b) {
 		p.Withheld[e.real] = c + ": a scrubber can't see into it"
 		return nil, false, nil
 	}
