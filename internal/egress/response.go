@@ -42,14 +42,19 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	}
 	// In strict mode a body that can't be redacted stays out, unless it is a file that
 	// everybody gets; held is why it isn't.
-	held := ""
-	if e.cfg.Strict && !empty && !follow && !lines && !isText(ct, head) && !h.publicFiles() && !e.cfg.Policy.Uninspected(h.d.Host) {
+	held, public := "", h.publicFiles()
+	if e.cfg.Strict && !empty && !follow && !lines && !isText(ct, head) && !public && !e.cfg.Policy.Uninspected(h.d.Host) {
 		if held = h.publicFile(resp); held == "" {
+			public = true
 			resp.Header.Del("Set-Cookie") // with it, the client's next request would have a login
 		}
 	}
 	if !h.relayHeader(w, resp.Header, "", o) {
 		return
+	}
+	scanner := h.engine().NewKnownScanner
+	if public {
+		scanner = h.engine().NewPublishedScanner
 	}
 	var err error
 	switch {
@@ -105,13 +110,13 @@ func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 			". The user lets the host's files in by listing it under \"registries\" in the policy file")
 		return
 	case isArchive(ct, head) && !h.publicFiles():
-		err = h.relayArchive(w, resp, br)
+		err = h.relayArchive(w, resp, br, scanner)
 	default:
 		// Public registries' archives, and other binaries, stream through
 		// the known-value scan on their raw bytes.
 		setLength(w, resp)
 		w.WriteHeader(resp.StatusCode)
-		err = h.relayBinary(w, br)
+		err = h.relayBinary(w, br, scanner())
 	}
 	e.flush()
 	if err != nil && !errors.Is(err, errRefused) {
@@ -478,7 +483,7 @@ func (h *handler) relayKnown(w http.ResponseWriter, r io.Reader) error {
 		return err
 	}
 	if len(b) > registryTextLimit {
-		return h.relayBinary(w, io.MultiReader(bytes.NewReader(b), r))
+		return h.relayBinary(w, io.MultiReader(bytes.NewReader(b), r), h.engine().NewKnownScanner())
 	}
 	text, _ := h.engine().MaskKnown(string(b))
 	_, err = io.WriteString(w, text)
@@ -486,9 +491,8 @@ func (h *handler) relayKnown(w http.ResponseWriter, r io.Reader) error {
 }
 
 // relayBinary passes a binary body on byte for byte, holding back what could
-// be the start of a known value; a known value cuts the response off.
-func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader) error {
-	s := h.engine().NewKnownScanner()
+// be the start of a known value; one that s finds cuts the response off.
+func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader, s *detect.KnownScanner) error {
 	live := netutil.NewLive(w) // downloads stream through
 	var held []byte            // scanned but not yet passed on
 	var sent int64

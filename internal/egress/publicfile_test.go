@@ -283,6 +283,28 @@ func TestPublicFileWithAKnownValue(t *testing.T) {
 	}
 }
 
+// In a file that everybody gets an address is none where a longer number goes on: ICU, in
+// tailwind's program, lists digits so, and hexpm/hexpm has 1.2.3.4 in its code.
+func TestPublicFileWithDigits(t *testing.T) {
+	const host = "files.example.com"
+	for body, want := range map[string]bool{
+		"\x00\x000.1.2.3.4.5.6.7.8.9.1.1": true,
+		"\x00\x0011.2.3.4\x00":            true,
+		"\x00\x001.2.3.4\x00":             false,
+		"\x00\x00v.1.2.3.4\x00":           false,
+	} {
+		n := newInternet(t, gateway.PolicyConfig{Allow: []string{host}, PublicGitHub: true}, nil, noText("application/octet-stream", body))
+		if _, err := n.store.Register("1.2.3.4", marker.IP, store.Origin{Source: store.SourceFile, Ref: "local.ex"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range []string{"https://" + host + "/x.bin", "https://" + github + "/o/r/releases/download/v1/x"} {
+			if _, got, err := n.get(u, nil); (err == nil && got == body) != want {
+				t.Errorf("%s: %q as %q, %v", u, body, got, err)
+			}
+		}
+	}
+}
+
 // In paranoid mode no such file comes in, whoever may have it (row 37 of the list of
 // 2026-12-25).
 func TestPublicFileNotInParanoidMode(t *testing.T) {

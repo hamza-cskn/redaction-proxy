@@ -29,7 +29,7 @@ func isArchive(contentType string, head []byte) bool {
 // relayArchive decompresses and scans an archive before passing it on.
 // One too big to scan is refused from a host that holds the user's
 // data and streamed with the raw byte scan from any other.
-func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.Reader) error {
+func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.Reader, scanner func() *detect.KnownScanner) error {
 	e := h.e
 	buf, err := io.ReadAll(io.LimitReader(r, e.cfg.ArchiveLimit+1))
 	if err != nil {
@@ -42,9 +42,9 @@ func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.
 		}
 		setLength(w, resp)
 		w.WriteHeader(resp.StatusCode)
-		return h.relayBinary(w, io.MultiReader(bytes.NewReader(buf), r))
+		return h.relayBinary(w, io.MultiReader(bytes.NewReader(buf), r), scanner())
 	}
-	if err := h.scanArchive(resp.Request.Context(), buf); err != nil {
+	if err := h.scanArchive(resp.Request.Context(), buf, scanner); err != nil {
 		reason := "archive could not be scanned"
 		if errors.Is(err, errKnownValue) {
 			reason = "archive holds a value the sandbox must not receive"
@@ -60,8 +60,8 @@ func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.
 
 // scanArchive looks for known values in an archive's decompressed
 // contents: a gzip stream (a tarball's files sit in it uncompressed) or
-// every file of a zip, each with its own scanner.
-func (h *handler) scanArchive(ctx context.Context, buf []byte) error {
+// every file of a zip, each with a scanner of its own.
+func (h *handler) scanArchive(ctx context.Context, buf []byte, scanner func() *detect.KnownScanner) error {
 	kind := unpack.KindZip
 	if bytes.HasPrefix(buf, []byte{0x1f, 0x8b}) {
 		kind = unpack.KindGzip
@@ -76,7 +76,7 @@ func (h *handler) scanArchive(ctx context.Context, buf []byte) error {
 					return err
 				}
 			}
-			s, cur = h.engine().NewKnownScanner(), c.Member
+			s, cur = scanner(), c.Member
 		}
 		return found(s.Write(c.Data))
 	})

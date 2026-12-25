@@ -1014,6 +1014,9 @@ type KnownScanner struct {
 	// drawn is set for what the sandbox sends: an address in a drawing is
 	// none there (drawable).
 	drawn *drawnStream
+	// published is set for a file that everybody gets: an address behind a
+	// number and its point is none there (inNumber).
+	published bool
 
 	large largeScan
 }
@@ -1025,6 +1028,15 @@ func (e *Engine) NewKnownScanner() *KnownScanner { return &KnownScanner{k: e.kno
 // (SentHits).
 func (e *Engine) NewSentScanner() *KnownScanner {
 	return &KnownScanner{k: e.knownValues(), drawn: new(drawnStream)}
+}
+
+// NewPublishedScanner is NewKnownScanner for a file that a host gives to
+// everybody. The sandbox had no part in what stands beside an address there, so
+// that can say that it is none: ICU, which is in every program that brings Node
+// along, lists digits as 0.1.2.3.4.5.6.7.8.9, and many tests have 1.2.3.4 for an
+// address.
+func (e *Engine) NewPublishedScanner() *KnownScanner {
+	return &KnownScanner{k: e.knownValues(), published: true}
 }
 
 // ScanKnown returns the first known value in b, which is all there is to
@@ -1072,6 +1084,9 @@ func (s *KnownScanner) Write(p []byte) *KnownHit {
 				if s.drawn != nil && pat.kind == kindRaw && drawable(en) && s.drawn.hold(en) {
 					continue
 				}
+				if s.published && pat.kind == kindRaw && drawable(en) && s.inNumber(pat.n) {
+					continue
+				}
 				return hit(en)
 			}
 			// The byte before the pattern, if the stream has one.
@@ -1084,6 +1099,19 @@ func (s *KnownScanner) Write(p []byte) *KnownHit {
 		s.n++
 	}
 	return nil
+}
+
+// inNumber reports whether the address of n bytes that ends at the byte being
+// scanned goes on a longer number, as where matchIPv4 finds none.
+func (s *KnownScanner) inNumber(n int) bool {
+	at := func(i int64) byte {
+		if i < 0 {
+			return 0
+		}
+		return s.last[i%int64(len(s.last))]
+	}
+	b := s.n - int64(n)
+	return isDigit(at(b)) || at(b) == '.' && isDigit(at(b-1))
 }
 
 // End says the stream is over: it returns the known value that ended it, a token or an address
