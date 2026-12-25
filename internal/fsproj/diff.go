@@ -28,66 +28,68 @@ func match(a, b []string, maxCost int) []int {
 		out[len(b)-1-suf] = len(a) - 1 - suf
 		suf++
 	}
-	ma, mb := a[pre:len(a)-suf], b[pre:len(b)-suf]
-	n, m := len(ma), len(mb)
-	if n == 0 || m == 0 {
+	a, b = a[pre:len(a)-suf], b[pre:len(b)-suf]
+	if len(a) == 0 || len(b) == 0 {
 		return out
 	}
-	maxD := min(n+m, maxCost)
-	off := maxD + 1
-	v := make([]int, 2*maxD+3)
-	var trace [][]int
-	found := -1
-	for d := 0; d <= maxD && found < 0; d++ {
-		trace = append(trace, slices.Clone(v))
-		for k := -d; k <= d; k += 2 {
-			var x int
-			if k == -d || (k != d && v[off+k-1] < v[off+k+1]) {
-				x = v[off+k+1]
-			} else {
-				x = v[off+k-1] + 1
-			}
-			y := x - k
-			for x < n && y < m && ma[x] == mb[y] {
-				x++
-				y++
-			}
-			v[off+k] = x
-			if x >= n && y >= m {
-				found = d
-				break
-			}
-		}
-	}
-	if found < 0 {
+	keep := func(x, y int) { out[pre+y] = pre + x }
+	trace, ok := shortestEdit(a, b, maxCost)
+	if !ok {
 		return out // too different: every line counts as written anew
 	}
 	// Walk back through the snapshots.
-	x, y := n, m
-	for d := found; d > 0; d-- {
-		vp := trace[d]
-		k := x - y
-		var pk int
-		if k == -d || (k != d && vp[off+k-1] < vp[off+k+1]) {
-			pk = k + 1
+	off := (len(trace[0]) - 1) / 2
+	x, y := len(a), len(b)
+	for d := len(trace) - 1; d > 0; d-- {
+		v, k := trace[d], x-y
+		if k == -d || (k != d && v[off+k-1] < v[off+k+1]) {
+			k++
 		} else {
-			pk = k - 1
+			k--
 		}
-		px := vp[off+pk]
-		py := px - pk
+		px := v[off+k]
+		py := px - k
 		for x > px && y > py && x > 0 && y > 0 {
 			x--
 			y--
-			out[pre+y] = pre + x
+			keep(x, y)
 		}
 		x, y = px, py
 	}
 	for x > 0 && y > 0 {
 		x--
 		y--
-		out[pre+y] = pre + x
+		keep(x, y)
 	}
 	return out
+}
+
+// shortestEdit finds how few lines have to go from a and come from b to make one of the
+// other. For each number of them up to that, it returns how far into a each diagonal came
+// with fewer: the diagonal k is in the place k behind the middle. It reports false if it
+// takes more than most.
+func shortestEdit(a, b []string, most int) (trace [][]int, ok bool) {
+	n, m := len(a), len(b)
+	most = min(n+m, most)
+	off := most + 1
+	v := make([]int, 2*most+3)
+	for d := 0; d <= most; d++ {
+		trace = append(trace, slices.Clone(v))
+		for k := -d; k <= d; k += 2 {
+			x := v[off+k-1] + 1
+			if k == -d || (k != d && v[off+k-1] < v[off+k+1]) {
+				x = v[off+k+1]
+			}
+			for y := x - k; x < n && y < m && a[x] == b[y]; y++ {
+				x++
+			}
+			v[off+k] = x
+			if x >= n && x-k >= m {
+				return trace, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // hunk is a place where an edit changed a text: lines [i, ni) of the new
