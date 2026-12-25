@@ -174,6 +174,7 @@ func New(cfg Config) (*Handler, error) {
 	h := &Handler{cfg: cfg, vendors: map[string]*bound{}}
 	if cfg.Proxied != nil {
 		h.direct = newDirect(cfg)
+		h.cfg.Client = staysThere(cfg.Client)
 	}
 	for id := range cfg.Keys {
 		if _, ok := ByID(id); !ok {
@@ -293,6 +294,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) send(w http.ResponseWriter, r *http.Request, out *http.Request, id string) {
 	resp, err := h.cfg.Client.Do(out)
 	if err != nil {
+		if errors.Is(err, errElsewhere) {
+			h.tell(out.URL.Host, errElsewhere.Error()+": your key and the request stay here", "")
+			h.refuse(w, http.StatusBadGateway, errElsewhere.Error(), id)
+			return
+		}
 		reason := "upstream request failed"
 		why, hint := netproxy.Why(err)
 		if why == "" {
@@ -374,6 +380,9 @@ func (h *Handler) outgoing(r *http.Request, b *bound, sub, key string, body []by
 
 // answer relays the vendor's answer to r.
 func (h *Handler) answer(w http.ResponseWriter, r *http.Request, resp *http.Response, id string) {
+	if h.direct != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		resp.Header.Del("Location") // the agent would go there past the proxy
+	}
 	for k, vs := range resp.Header {
 		switch strings.ToLower(k) {
 		case "connection", "transfer-encoding", "keep-alive", "set-cookie":

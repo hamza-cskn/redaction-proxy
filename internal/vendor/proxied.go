@@ -519,6 +519,24 @@ func (d *direct) request(r *http.Request, b *bound, sub string, body []byte) (*h
 // ownNames say whose account it is, to the vendor that gave it.
 var ownNames = []string{"Openai-Organization", "Openai-Project"}
 
+var errElsewhere = errors.New("the model's maker sent the request on to another host, and it wasn't followed")
+
+// staysThere is c, but for a redirect to another host: Go would take the key along, and
+// the agent's text. One to another path of the same host is followed.
+func staysThere(c *http.Client) *http.Client {
+	out := *c
+	out.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if at := via[0].URL; req.URL.Scheme != at.Scheme || req.URL.Host != at.Host {
+			return errElsewhere
+		}
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+	return &out
+}
+
 // relay passes an answer of vendor id on to the agent, with the values. The agent
 // gets it decoded.
 func (h *Handler) relay(w http.ResponseWriter, resp *http.Response, id string) {

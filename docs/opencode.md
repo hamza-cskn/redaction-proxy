@@ -1011,7 +1011,9 @@ has your real secrets and the whole network. Only the model doesn't see them.
 - **What the vendor signed** (Anthropic's thinking) stays as it is, both ways. Where
   the agent shows it to you, you see markers in it.
 - **Your key** goes as the agent sends it, in its header, to the vendor in the
-  address and to no other. Anywhere else it is hidden. Cookies aren't passed on.
+  address and to no other. Anywhere else it is hidden. Cookies aren't passed on. If the
+  vendor redirects to another host, the proxy doesn't follow: neither the key nor the
+  request goes there, the agent gets an error, and the console says so.
 - **The address is a secret.** Who has it can send a marker and have the model repeat
   it, which gives the value. So it has a random token, listens on this computer's
   loopback alone, and other users and web pages don't know it. It is kept in the
