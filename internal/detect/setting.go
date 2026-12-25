@@ -37,6 +37,8 @@ type settingName struct {
 	place  bool // or a file or a directory
 	number bool // the value can be a number: SESSION_MAX_AGE
 
+	image    bool // the value can be a container image's name
+	flags    bool // or a command line's options
 	measure  bool // of these, one that ends in what the number counts: IDLE_SECONDS
 	password bool // of nameSecret: a password's, where no form tells a setting
 	webhook  bool // a webhook's, whose address is the secret
@@ -67,6 +69,8 @@ var (
 	// thingWords end a name that says nothing about a secret, and say that
 	// the value is what something is called: DATASOURCE_USERNAME, MONGO_DB.
 	thingWords = words("user username db dbname database schema bucket queue topic namespace cluster project")
+	// flagWords end the name of what a program is started with: NODE_OPTIONS, JAVA_OPTS.
+	flagWords = words("options opts args flags")
 
 	// measureWords end a name by what its number counts, and perWords may stand
 	// behind one of them: TOKEN_EXPIRES_IN, TOKEN_LIMIT_DAILY.
@@ -155,6 +159,7 @@ func readName(key string) settingName {
 		unit = toks[len(toks)-2]
 	}
 	n.measure = measureWords[unit]
+	n.image, n.flags = last == "image", flagWords[last]
 	n.what = about(last) && !n.host && !n.place
 	if !secretish.MatchString(strings.Join(toks, "_")) {
 		n.what, n.number = n.what || thingWords[last], true // MAX_CONN, REDIS_DB=0
@@ -278,7 +283,7 @@ var itemRE = re(`(?:"([^"]*)"[ \t]*:[ \t]*|([A-Za-z_][A-Za-z0-9_.:\-]*)[ \t]*=[ 
 // has the form of one, reads as words where the name says what they are, or
 // is a list of these.
 func (n settingName) setting(v string) bool {
-	if n.form(v) || n.number && isNumber(v) || n.measure && plainNumberRE.MatchString(v) && len(digitsOnly(v)) <= maxMeasure || hostPattern(v) {
+	if n.form(v) || n.number && isNumber(v) || n.measure && plainNumberRE.MatchString(v) && len(digitsOnly(v)) <= maxMeasure || hostPattern(v) || n.image && plainImage(v) || n.flags && plainFlags(v) {
 		return true
 	}
 	// Between two items is a comma, a semicolon or a blank, and around the
@@ -304,6 +309,30 @@ func (n settingName) setting(v string) bool {
 		}
 		return it != "" && !n.form(it) && !(named && plainWords(it, `-_.:\`, 4, 8))
 	}) && strings.Trim(v[end:], " \t,;[]{}()") == ""
+}
+
+// imageNameRE is a container image's name with its tag (group 1), and maybe its digest.
+var imageNameRE = re(`^([a-z0-9][a-z0-9._\-]*(?::[0-9]{1,5}/|/|:)[A-Za-z0-9._:/\-]+)(?:@sha256:[0-9a-f]{64})?$`)
+
+// plainImage reports whether v is an image's name in words and short numbers:
+// postgres:16-alpine.
+func plainImage(v string) bool {
+	m := imageNameRE.FindStringSubmatch(v)
+	return m != nil && !secretInRE.MatchString(m[1]) && plainWords(m[1], "-_.:/", 4, 8)
+}
+
+// flagRE is one option of a command line: --max-old-space-size=4096, -Xmx2g.
+var flagRE = re(`^--?([A-Za-z][A-Za-z0-9_.:+\-]*)(?:=(.+))?$`)
+
+// plainFlags reports whether v is options of a command line whose names and values are
+// words, short numbers, paths and the like, and none is a secret's.
+func plainFlags(v string) bool {
+	fs := strings.Fields(v)
+	return len(fs) > 0 && !slices.ContainsFunc(fs, func(f string) bool {
+		m := flagRE.FindStringSubmatch(f)
+		return m == nil || secretInRE.MatchString(m[1]) || secretName(m[1]) || !plainWords(m[1], "-_.:+", 4, 8) ||
+			m[2] != "" && !(settingName{}).form(m[2]) && (secretInRE.MatchString(m[2]) || !plainWords(m[2], "-_.:,", 4, 8))
+	})
 }
 
 // secretName reports whether key, a name inside of a value (a parameter of

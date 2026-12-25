@@ -695,3 +695,40 @@ func TestDottedNameInASetting(t *testing.T) {
 		}
 	}
 }
+
+// A container image and what a program is started with look random by their digits. As
+// markers they stopped docker compose ("invalid reference format") and node ("bad
+// option").
+func TestImagesAndOptionsStayReadable(t *testing.T) {
+	inMode := func(paranoid bool, line string) string {
+		e, _ := newEngine(t, Config{Paranoid: paranoid})
+		return shownIn(t, e, ".env", line+"\n")
+	}
+	for _, line := range []string{
+		"IMAGE=postgres:16-alpine", "REDIS_IMAGE=redis:7.2-bookworm", "POSTGRES_IMAGE=postgres:16.2-alpine3.19",
+		"APP_IMAGE=bitnami/postgresql:16.1.0-debian-12-r4", "APP_IMAGE=registry.acme.example:5000/team/app:1.2-slim",
+		"IMAGE=postgres:16-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2",
+		"NODE_OPTIONS=--max-old-space-size=4096", "NODE_ARGS=--max-old-space-size=4096 --import=./src/tracing2.mjs",
+	} {
+		if got := inMode(false, line); got != line+"\n" {
+			t.Errorf("%s became %q", line, got)
+		}
+	}
+	for _, line := range []string{"IMAGE=postgres:16-alpine", "NODE_OPTIONS=--max-old-space-size=4096"} {
+		if got := inMode(true, line); got == line+"\n" {
+			t.Errorf("paranoid shows %s", line)
+		}
+	}
+	random, pw := testkit.Entropy(20, 84), "wombats"+"4817"
+	for _, line := range []string{
+		"IMAGE=" + random, "IMAGE=app:" + random, "IMAGE=acme/" + random + ":1.2", "IMAGE=mysecret:16-alpine",
+		"RUN_ARGS=--id=" + random, "RUN_ARGS=-" + random, "JAVA_OPTS=-Dkeystore.password=" + pw + " -Xmx1g", "NODE_ARGS=--api-key=" + pw + "-alpine16",
+		"MY_THING=--max-old-space-size=4096", "API_KEY_OPTIONS=--max-old-space-size=4096",
+	} {
+		for _, paranoid := range []bool{false, true} {
+			if got := inMode(paranoid, line); got == line+"\n" {
+				t.Errorf("paranoid %v shows %s", paranoid, line)
+			}
+		}
+	}
+}

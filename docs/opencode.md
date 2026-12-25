@@ -2043,7 +2043,10 @@ it stops. The name decides first, then the value's form:
   `SESSION_SECURE_COOKIE=auto`, `JWT_TOKEN_LOCATION=cookies`.
 - **A name that says nothing** (`APP_NAME`) hides a value that looks
   random, unless it has one of these forms, or is a list of three names or
-  more under a name for several things (`SWITCHER_APPS=sfu,p2p,c2c,bro`).
+  more under a name for several things (`SWITCHER_APPS=sfu,p2p,c2c,bro`), a
+  container's image in words and short numbers (`DB_IMAGE=postgres:16-alpine`)
+  or such options of a command line (`NODE_OPTIONS=--max-old-space-size=4096`),
+  none of them named like a secret.
 - **Words alone are no such form**: `AUTH_ADMIN=sunshine` and
   `MY_THING=CorrectHorseBatteryStaple` stay hidden, and so does a number of
   six digits or more under any other name that has to do with logins
