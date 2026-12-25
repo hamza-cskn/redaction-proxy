@@ -90,11 +90,9 @@ func php(p *project) []Need {
 			want = phpKnown[i]
 		}
 	}
-	bin := home + "/.config/composer/vendor/bin"
-	composer := "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
 	n, more := Need{MB: 100, of: "php"}, Need{MB: 10, of: "php"}
 	if want == phpDebian {
-		n.try("PHP 8.2", composer, "ENV PATH=$PATH:"+bin,
+		n.try("PHP 8.2", phpComposer, "ENV PATH=$PATH:"+phpBin,
 			"RUN "+apt("php8.2-cli", "php8.2-xml", "php8.2-mbstring", "php8.2-curl", "php8.2-zip", "php8.2-intl", "php8.2-gd",
 				"php8.2-bcmath", "php8.2-mysql", "php8.2-pgsql", "php8.2-sqlite3")+" && php --version && composer --version")
 		var packages []string
@@ -107,55 +105,71 @@ func php(p *project) []Need {
 			more.tryApt(phpExtensions, packages)
 		}
 	} else {
-		image := "php:" + want.String() + "-cli-bookworm"
 		n.MB = 300
-		n.try("PHP "+want.String(),
-			"COPY --from="+image+" /usr/local /usr/local",
-			"COPY --from="+image+" /usr/src/php.tar.xz /usr/src/php.tar.xz",
-			composer,
-			"ENV PHP_INI_DIR=/usr/local/etc/php PATH=$PATH:"+bin,
-			"RUN "+apt("libargon2-1", "libcurl4", "libonig5", "libreadline8", "libsodium23", "libsqlite3-0", "libxml2",
-				"autoconf", "pkgconf", "re2c", "libicu-dev", "libzip-dev", "libpng-dev", "libjpeg62-turbo-dev", "libwebp-dev", "libfreetype-dev", "libpq-dev")+
-				" && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype"+
-				` && docker-php-ext-install -j"$(nproc)" pdo_mysql mysqli pdo_pgsql pgsql intl zip gd bcmath exif pcntl`+
-				// What the image leaves to its user: errors go to a log, and
-				// composer needs more than the 128 MB a page may have.
-				" && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini"+
-				" && php --version && composer --version")
-		var libs, source, pecl []string
-		for _, e := range phpMore {
-			if !extensions[e.name] {
-				continue
-			}
-			libs = append(libs, e.libs...)
-			if e.pecl {
-				pecl = append(pecl, e.name)
-			} else {
-				source = append(source, e.name)
-			}
-		}
-		var do []string
-		if libs != nil {
-			slices.Sort(libs)
-			do = append(do, apt(slices.Compact(libs)...))
-		}
-		if source != nil {
-			do = append(do, "for e in "+strings.Join(source, " ")+`; do if docker-php-ext-install -j"$(nproc)" $e; then n=1; else echo "no $e"; fi; done`)
-		}
-		if pecl != nil {
-			// It asks about options: an empty line takes what it proposes.
-			do = append(do, "for e in "+strings.Join(pecl, " ")+`; do if yes '' | pecl install $e && docker-php-ext-enable $e; then n=1; else echo "no $e"; fi; done`)
-		}
-		if do != nil {
-			// Not each of them is ready for the newest PHP. One that fails
-			// takes none of the others along (Left).
-			more.try(phpExtensions, "RUN n=0 && "+strings.Join(do, " && ")+" && [ $n = 1 ] && php --version")
-		}
+		n.tryPHPImage(want)
+		more.tryCompiled(extensions)
 	}
 	if more.Tries == nil {
 		return []Need{n}
 	}
 	return []Need{n, more}
+}
+
+const (
+	phpBin      = home + "/.config/composer/vendor/bin"
+	phpComposer = "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"
+)
+
+// tryPHPImage brings PHP from its image, and what most projects want of its
+// extensions.
+func (n *Need) tryPHPImage(v version) {
+	image := "php:" + v.String() + "-cli-bookworm"
+	n.try("PHP "+v.String(),
+		"COPY --from="+image+" /usr/local /usr/local",
+		"COPY --from="+image+" /usr/src/php.tar.xz /usr/src/php.tar.xz",
+		phpComposer,
+		"ENV PHP_INI_DIR=/usr/local/etc/php PATH=$PATH:"+phpBin,
+		"RUN "+apt("libargon2-1", "libcurl4", "libonig5", "libreadline8", "libsodium23", "libsqlite3-0", "libxml2",
+			"autoconf", "pkgconf", "re2c", "libicu-dev", "libzip-dev", "libpng-dev", "libjpeg62-turbo-dev", "libwebp-dev", "libfreetype-dev", "libpq-dev")+
+			" && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype"+
+			` && docker-php-ext-install -j"$(nproc)" pdo_mysql mysqli pdo_pgsql pgsql intl zip gd bcmath exif pcntl`+
+			// What the image leaves to its user: errors go to a log, and
+			// composer needs more than the 128 MB a page may have.
+			" && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && echo memory_limit=-1 > /usr/local/etc/php/conf.d/zz-cli.ini"+
+			" && php --version && composer --version")
+}
+
+// tryCompiled compiles the other extensions that are asked for, for the
+// image's PHP.
+func (n *Need) tryCompiled(extensions map[string]bool) {
+	var libs, source, pecl, do []string
+	for _, e := range phpMore {
+		if !extensions[e.name] {
+			continue
+		}
+		libs = append(libs, e.libs...)
+		if e.pecl {
+			pecl = append(pecl, e.name)
+		} else {
+			source = append(source, e.name)
+		}
+	}
+	if libs != nil {
+		slices.Sort(libs)
+		do = append(do, apt(slices.Compact(libs)...))
+	}
+	if source != nil {
+		do = append(do, "for e in "+strings.Join(source, " ")+`; do if docker-php-ext-install -j"$(nproc)" $e; then n=1; else echo "no $e"; fi; done`)
+	}
+	if pecl != nil {
+		// It asks about options: an empty line takes what it proposes.
+		do = append(do, "for e in "+strings.Join(pecl, " ")+`; do if yes '' | pecl install $e && docker-php-ext-enable $e; then n=1; else echo "no $e"; fi; done`)
+	}
+	if do != nil {
+		// Not each of them is ready for the newest PHP. One that fails
+		// takes none of the others along (Left).
+		n.try(phpExtensions, "RUN n=0 && "+strings.Join(do, " && ")+" && [ $n = 1 ] && php --version")
+	}
 }
 
 // composer are the versions of PHP that the project and its packages allow,

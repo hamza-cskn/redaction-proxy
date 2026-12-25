@@ -175,30 +175,26 @@ func (v version) next(parts int) version {
 
 // allow reports whether the limits let v pass.
 func (ls limits) allow(v version) bool {
-	for _, l := range ls {
-		ok := true
-		for _, one := range l {
-			c := v.compare(one.v)
-			switch one.op {
-			case ">=":
-				ok = ok && c >= 0
-			case ">":
-				ok = ok && c > 0
-			case "<":
-				ok = ok && c < 0
-			case "<=":
-				ok = ok && c <= 0
-			case "=":
-				ok = ok && one.v.covers(v)
-			case "!=":
-				ok = ok && !one.v.covers(v)
-			}
-		}
-		if ok {
-			return true
-		}
+	return len(ls) == 0 || slices.ContainsFunc(ls, func(l []limit) bool {
+		return !slices.ContainsFunc(l, func(one limit) bool { return !one.allows(v) })
+	})
+}
+
+func (l limit) allows(v version) bool {
+	c := v.compare(l.v)
+	switch l.op {
+	case ">=":
+		return c >= 0
+	case ">":
+		return c > 0
+	case "<":
+		return c < 0
+	case "<=":
+		return c <= 0
+	case "!=":
+		return !l.v.covers(v)
 	}
-	return len(ls) == 0
+	return l.v.covers(v) // "="
 }
 
 // allows reports whether each of several manifests lets this very version pass.

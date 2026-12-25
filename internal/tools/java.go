@@ -91,7 +91,7 @@ func (p *project) javaBuilds() []*javaBuild {
 	var all []*javaBuild
 	for _, f := range files {
 		if f.kind == "pom.xml" || strings.HasPrefix(f.kind, "build.gradle") {
-			if p.buildOf(at, f.dir) == nil {
+			if buildOf(at, f.dir) == nil {
 				b := &javaBuild{most: 99}
 				at[f.dir] = b
 				all = append(all, b)
@@ -99,7 +99,7 @@ func (p *project) javaBuilds() []*javaBuild {
 		}
 	}
 	for _, f := range files {
-		if b := p.buildOf(at, f.dir); b != nil {
+		if b := buildOf(at, f.dir); b != nil {
 			b.read(f)
 		}
 	}
@@ -107,7 +107,7 @@ func (p *project) javaBuilds() []*javaBuild {
 }
 
 // buildOf is the build that a directory belongs to.
-func (p *project) buildOf(at map[string]*javaBuild, dir string) *javaBuild {
+func buildOf(at map[string]*javaBuild, dir string) *javaBuild {
 	for {
 		if b := at[dir]; b != nil || dir == "." {
 			return b

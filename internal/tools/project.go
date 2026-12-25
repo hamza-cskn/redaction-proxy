@@ -34,9 +34,9 @@ type project struct {
 }
 
 type file struct {
-	dir, name, kind string
-	depth           int
-	text            string
+	dir, kind string
+	depth     int
+	text      string
 }
 
 // never are directories of files that a tool put there.
@@ -77,32 +77,30 @@ func read(fsys fs.FS, all bool) *project {
 		entries += len(in)
 		for _, e := range in {
 			at := path.Join(dir, e.Name())
-			switch {
-			case e.IsDir():
-				if depth < maxDepth && looked(at, all) {
-					dirs = append(dirs, at)
-				}
-			case !e.Type().IsRegular():
-			default:
-				p.count(e.Name(), depth)
-				k := kind(dir, e.Name())
-				if k == "" || len(p.files) >= maxFiles || size >= maxText {
-					continue
-				}
-				most := maxFile
-				switch {
-				case locks[k]:
-					most = maxLock
-				case atTop[k]:
-					most = 4 << 10
-				case silent[k]:
-					most = 0
-				}
-				text := head(fsys, at, most)
-				size += len(text)
-				p.paths[at] = len(p.files)
-				p.files = append(p.files, file{dir: dir, name: e.Name(), kind: k, depth: depth, text: text})
+			if e.IsDir() && depth < maxDepth && looked(at, all) {
+				dirs = append(dirs, at)
 			}
+			if !e.Type().IsRegular() {
+				continue
+			}
+			p.count(e.Name(), depth)
+			k := kind(dir, e.Name())
+			if k == "" || len(p.files) >= maxFiles || size >= maxText {
+				continue
+			}
+			most := maxFile
+			switch {
+			case locks[k]:
+				most = maxLock
+			case atTop[k]:
+				most = 4 << 10
+			case silent[k]:
+				most = 0
+			}
+			text := head(fsys, at, most)
+			size += len(text)
+			p.paths[at] = len(p.files)
+			p.files = append(p.files, file{dir: dir, kind: k, depth: depth, text: text})
 		}
 	}
 	return p
