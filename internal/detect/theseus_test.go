@@ -10,8 +10,8 @@ import (
 )
 
 // The ship of Theseus: the same characters are a secret in one place and nothing in the
-// next, and they alone don't say which (docs/live-projects.md, "Theseus'un gemisi
-// boşluğu"). Each way to tell them apart gives something up. What is given up today
+// next, and they alone don't say which (docs/live-projects.md, "The Ship of Theseus
+// gap"). Each way to tell them apart gives something up. What is given up today
 // stands here with its mark, both sides of it.
 func TestShipOfTheseus(t *testing.T) {
 	// dani-garcia/vaultwarden: the password of the database that its tests use is a part of

@@ -161,4 +161,4 @@ sudo mkdir -p /usr/local/bin && sudo ln -sf "$PWD/redaction-proxy/bin/redactprox
 - [Running it](docs/opencode.md): settings, databases, kubectl, SSH, known limits
 - [Git in the sandbox](docs/git.md)
 - [How the network is closed off](docs/network.md)
-- [What works and what doesn't, case by case](docs/use-cases.md) (Turkish)
+- [What works and what doesn't, case by case](docs/use-cases.md)
