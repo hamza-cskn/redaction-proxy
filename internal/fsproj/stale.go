@@ -106,14 +106,7 @@ func (p *Projector) tellKept(found map[string]map[string]int) {
 	}
 	entries := p.cfg.Store.Entries()
 	for id, files := range now {
-		whole := id
-		if ent, _ := p.cfg.Store.Lookup(id); ent.Rule == "known-value-partial" {
-			if i := slices.IndexFunc(entries, func(w store.Entry) bool {
-				return w.Kept && len(w.Value) > len(ent.Value) && w.Rule != ent.Rule && strings.Contains(w.Value, ent.Value)
-			}); i >= 0 {
-				whole = entries[i].ID
-			}
-		}
+		whole := p.pieceOf(id, entries)
 		for f, n := range files {
 			if n -= found[id][f]; n > 0 {
 				if by[whole] == nil {
@@ -139,6 +132,20 @@ func (p *Projector) tellKept(found map[string]map[string]int) {
 			ev.Detail = fmt.Sprintf("places where no rule finds a secret: %d, files: %d", k.places, len(k.files))
 		})
 	}
+}
+
+// pieceOf returns the ID of the kept value that id's is a piece of, or id.
+func (p *Projector) pieceOf(id string, entries []store.Entry) string {
+	ent, _ := p.cfg.Store.Lookup(id)
+	if ent.Rule != "known-value-partial" {
+		return id
+	}
+	if i := slices.IndexFunc(entries, func(w store.Entry) bool {
+		return w.Kept && len(w.Value) > len(ent.Value) && w.Rule != ent.Rule && strings.Contains(w.Value, ent.Value)
+	}); i >= 0 {
+		return entries[i].ID
+	}
+	return id
 }
 
 const keptKind = "a value that only an earlier version of the proxy took for a secret stays hidden"

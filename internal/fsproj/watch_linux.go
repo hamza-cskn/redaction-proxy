@@ -26,6 +26,13 @@ func watch(ctx context.Context, roots []string, changed chan<- struct{}) bool {
 		unix.IN_MOVED_TO | unix.IN_ATTRIB | unix.IN_DELETE_SELF
 	var mu sync.Mutex
 	dirs := map[int]string{}
+	see := func(dir string, mask uint32) {
+		if wd, err := unix.InotifyAddWatch(fd, dir, mask); err == nil {
+			mu.Lock()
+			dirs[wd] = dir
+			mu.Unlock()
+		}
+	}
 	add := func(root string) {
 		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || !d.IsDir() {
@@ -37,18 +44,10 @@ func watch(ctx context.Context, roots []string, changed chan<- struct{}) bool {
 			if gitName(d.Name()) && p != root {
 				// The real repository changes on commits: its index and
 				// HEAD matter (tracked files), its objects don't.
-				if wd, err := unix.InotifyAddWatch(fd, p, unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO); err == nil {
-					mu.Lock()
-					dirs[wd] = p
-					mu.Unlock()
-				}
+				see(p, unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO)
 				return fs.SkipDir
 			}
-			if wd, err := unix.InotifyAddWatch(fd, p, mask); err == nil {
-				mu.Lock()
-				dirs[wd] = p
-				mu.Unlock()
-			}
+			see(p, mask)
 			return nil
 		})
 	}

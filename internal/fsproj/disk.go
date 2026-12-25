@@ -169,18 +169,7 @@ func (p *Projector) named(set map[string]fileInfo) map[string]fileInfo {
 		return set
 	}
 	p.gitHad = set
-	forms := map[string]string{} // for a path on the disk, what its last part is called
-	for _, f := range sortedKeys(at) {
-		if !set[f].tracked || ascii(f) {
-			continue
-		}
-		as, is := strings.Split(f, "/"), strings.Split(at[f], "/")
-		for i := range is {
-			if up := path.Join(is[:i+1]...); forms[up] == "" && anycase.Fold(as[i]) != anycase.Fold(is[i]) {
-				forms[up] = as[i]
-			}
-		}
-	}
+	forms := gitsForms(set, at)
 	out := map[string]fileInfo{}
 	for f, info := range set {
 		is := cmp.Or(at[f], f)
@@ -204,6 +193,24 @@ func (p *Projector) named(set map[string]fileInfo) map[string]fileInfo {
 		}
 	}
 	return out
+}
+
+// gitsForms returns, for a path on the disk, what the repository calls its last part, where
+// that is more than another case of it. at has the disk's names for git's.
+func gitsForms(set map[string]fileInfo, at map[string]string) map[string]string {
+	forms := map[string]string{}
+	for _, f := range sortedKeys(at) {
+		if !set[f].tracked || ascii(f) {
+			continue
+		}
+		as, is := strings.Split(f, "/"), strings.Split(at[f], "/")
+		for i := range is {
+			if up := path.Join(is[:i+1]...); forms[up] == "" && anycase.Fold(as[i]) != anycase.Fold(is[i]) {
+				forms[up] = as[i]
+			}
+		}
+	}
+	return forms
 }
 
 // gitMoved takes over the names that git has just given files for the sandbox, in case
