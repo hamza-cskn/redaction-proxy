@@ -266,8 +266,14 @@ func hostList(text string, v int) (hosts []string, end int) {
 // with their server as StackExchange.Redis takes it: Redis=cache:6379,password=…,ssl=True.
 // One host, with its port, and in no comment.
 func redisLogins(text string) (out []Login) {
+	line, comment := 0, false // up to i; read once, however long the line is
 	for i := range len(text) {
+		if text[i] == '\n' {
+			line, comment = i+1, false
+		}
 		if text[i] != ':' && text[i] != '=' {
+			before := text[line : i+1]
+			comment = comment || text[i] == '#' || text[i] == ';' || strings.HasSuffix(before, "//") || strings.HasSuffix(before, "<!--")
 			continue
 		}
 		v := skipHSpace(text, i+1)
@@ -279,8 +285,7 @@ func redisLogins(text string) (out []Login) {
 			continue
 		}
 		s, e := keyBefore(text, i)
-		before := text[strings.LastIndexByte(text[:s], '\n')+1 : s]
-		if s == e || otherServiceRE.MatchString(text[s:e]) || strings.ContainsAny(before, "#;") || strings.Contains(before, "//") || strings.Contains(before, "<!--") {
+		if s == e || comment || otherServiceRE.MatchString(text[s:e]) {
 			continue
 		}
 		value := text[at:restOfLine(text, at)]

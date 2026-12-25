@@ -161,7 +161,7 @@ func TestLinear(t *testing.T) {
 	for name, x := range map[string][2]string{
 		"settings": {"", "A%d_HOST=a\nA%d_PASS=b\n"}, "settings of one name": {"", "HOST=a\nPASS=b%d\n"}, "objects": {"x = {", "a%d: {host: 'a', pass: 'b'},\n"}, "objects in objects": {"x = ", "{host: 'a', pass: 'b', c%d: "},
 		"objects of mail's": {"x = ", "{smtp%d: {"}, "sections in sections": {"", "a%d:\n host: a\n pass: b\n"}, "lists in lists": {"", "- - host: a%d\n"}, "a name of names": {"", "host_pass_%d_"}, "values without an end": {"", "pass%d=\"a\nhost='b\n"},
-		"signs": {"", "host=:%d"}, "comments": {"", "/* host: 'a%d', pass: 'b' "}, "strings that go on": {"x = {", "host: 'a%d' +\n// a\n"},
+		"hosts with a port in one line": {"", "2001:db8:d1b1:7400 h47.redacted.test "}, "signs": {"", "host=:%d"}, "comments": {"", "/* host: 'a%d', pass: 'b' "}, "strings that go on": {"x = {", "host: 'a%d' +\n// a\n"},
 	} {
 		for _, file := range []string{"a.yml", "a.js"} {
 			work["logins of "+name+" in "+file] = func(size int) func() {
