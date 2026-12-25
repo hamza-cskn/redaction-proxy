@@ -15,7 +15,6 @@ import (
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
-	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -38,16 +37,6 @@ const (
 	// marker.
 	helmReleaseLimit = 32 << 20
 )
-
-// helmSecret reports whether obj, a Secret, says it holds a helm release.
-func helmSecret(obj jsontree.Object) bool {
-	for _, m := range obj {
-		if s, ok := m.Value.(string); ok && m.Key == "type" && s == helmReleaseType {
-			return true
-		}
-	}
-	return false
-}
 
 // helmRelease redacts value, a release as helm encodes it, inside, and
 // returns it encoded again; a release nothing was found in comes back as
@@ -137,26 +126,6 @@ func (h *handler) helmRelease(value string, o store.Origin) (string, bool, error
 	return helmPack(enc, zipped), true, nil
 }
 
-// eachItem replaces every object in v, an array, by f's result.
-func eachItem(v any, f func(jsontree.Object) (jsontree.Object, bool, error)) (any, bool, error) {
-	arr, ok := v.(jsontree.Array)
-	if !ok {
-		return v, false, nil
-	}
-	out, changed := make(jsontree.Array, len(arr)), false
-	for i, it := range arr {
-		out[i] = it
-		if obj, ok := it.(jsontree.Object); ok {
-			nv, c, err := f(obj)
-			if err != nil {
-				return nil, false, err
-			}
-			out[i], changed = nv, changed || c
-		}
-	}
-	return out, changed, nil
-}
-
 // helmChartData replaces what a release holds of its chart in base64: the
 // data of each template and file, and the values' schema.
 func helmChartData(rel jsontree.Object, f func(any) (any, bool, error)) (jsontree.Object, error) {
@@ -243,11 +212,11 @@ func (h *handler) helmSecretDoc(doc string, o store.Origin) (string, error) {
 		if strings.HasSuffix(body, "\n") {
 			trail, body = "\n", body[:len(body)-1]
 		}
-		res, err := h.e.cfg.Engine.RedactAs("\n"+body, marker.Token, "kube-secret", o)
+		m, err := h.asKubeSecret("\n"+body, o)
 		if err != nil {
 			return "", err
 		}
-		return lead + "#" + res.Text + trail, nil
+		return lead + "#" + m + trail, nil
 	}
 	lines := strings.SplitAfter(doc, "\n")
 	blank := func(l string) bool {
@@ -316,8 +285,8 @@ func (h *handler) helmSecretDoc(doc string, o store.Origin) (string, error) {
 			}
 			encode := false
 			if m[1] == "data" {
-				if dec, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(value), "")); err == nil && len(dec) > 0 && utf8.Valid(dec) {
-					value, encode = string(dec), true
+				if text, ok := textInB64(strings.Join(strings.Fields(value), "")); ok {
+					value, encode = text, true
 				}
 			}
 			if h.onlyMarkers(value) {
@@ -455,7 +424,7 @@ func (h *handler) helmWrite(out *http.Request, body []byte) ([]byte, *blocked) {
 	}
 	doc, err := jsontree.Parse(js)
 	secret, ok := doc.(jsontree.Object)
-	if err != nil || !ok || !helmSecret(secret) {
+	if err != nil || !ok || !says(secret, "type", helmReleaseType) {
 		return body, nil
 	}
 	changed := false
@@ -612,31 +581,17 @@ func eachString(v any, f func(string) string) (any, bool) {
 		s := f(v)
 		return s, s != v
 	case jsontree.Object:
-		var out jsontree.Object
-		for i, m := range v {
-			if nv, c := eachString(m.Value, f); c {
-				if out == nil {
-					out = append(jsontree.Object(nil), v...)
-				}
-				out[i] = jsontree.Member{Key: m.Key, Value: nv}
-			}
-		}
-		if out != nil {
-			return out, true
-		}
+		out, changed, _ := replaced(v, func(m jsontree.Member) (jsontree.Member, bool, error) {
+			nv, c := eachString(m.Value, f)
+			return jsontree.Member{Key: m.Key, Value: nv}, c, nil
+		})
+		return out, changed
 	case jsontree.Array:
-		var out jsontree.Array
-		for i, it := range v {
-			if nv, c := eachString(it, f); c {
-				if out == nil {
-					out = append(jsontree.Array(nil), v...)
-				}
-				out[i] = nv
-			}
-		}
-		if out != nil {
-			return out, true
-		}
+		out, changed, _ := replaced(v, func(it any) (any, bool, error) {
+			nv, c := eachString(it, f)
+			return nv, c, nil
+		})
+		return out, changed
 	}
 	return v, false
 }
