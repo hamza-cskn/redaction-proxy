@@ -8,6 +8,7 @@ package alarm
 
 import (
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -136,13 +137,7 @@ func (b *Bus) Raise(e Event) {
 	}
 	if e.Severity == Alarm {
 		cut := e.Time.Add(-b.cfg.Window)
-		kept := b.alarms[:0]
-		for _, t := range b.alarms {
-			if t.After(cut) {
-				kept = append(kept, t)
-			}
-		}
-		b.alarms = append(kept, e.Time)
+		b.alarms = append(slices.DeleteFunc(b.alarms, func(t time.Time) bool { return !t.After(cut) }), e.Time)
 		if b.cfg.FreezeAfter > 0 && len(b.alarms) >= b.cfg.FreezeAfter && !b.frozen {
 			b.frozen = true
 			b.cfg.Log.Error("session frozen", "alarms", len(b.alarms))
@@ -150,15 +145,9 @@ func (b *Bus) Raise(e Event) {
 	}
 	// The console gets an event once: line after line of the same value
 	// for the same reason hides the next one that matters.
-	repeat := false
-	for i := range b.recent {
-		if e.repeats(b.recent[i]) {
-			b.recent[i].Count++
-			repeat = true
-			break
-		}
-	}
-	if !repeat {
+	if i := slices.IndexFunc(b.recent, e.repeats); i >= 0 {
+		b.recent[i].Count++
+	} else {
 		b.seq++
 		e.Seq, e.Count = b.seq, 1
 		b.recent = append(b.recent, e)
