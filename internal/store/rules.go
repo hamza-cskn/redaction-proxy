@@ -47,9 +47,7 @@ func (s *Store) SetRules(id string) []Entry {
 	for i := range s.large {
 		s.large[i].Stale = s.large[i].Unjudged
 	}
-	// Since tells of values that came, not of those that left.
-	s.version++
-	s.base, s.learned, s.dirty = s.version, nil, true
+	s.anew()
 	return out
 }
 
@@ -95,8 +93,7 @@ func (s *Store) Recall() (back func()) {
 	if len(kept) == 0 {
 		return func() {}
 	}
-	s.version++
-	s.base, s.learned, s.dirty = s.version, nil, true
+	s.anew()
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()

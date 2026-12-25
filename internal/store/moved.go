@@ -313,8 +313,7 @@ func (s *Store) Carry(from *Store) int {
 	s.rules = from.rules                // others will ask about them (SetRules)
 	s.ran, s.gone = from.ran, from.gone // what a sandbox wrote is no word of the user's
 	s.watched, s.named = from.watched, maps.Clone(from.named)
-	s.version++
-	s.base, s.learned, s.dirty = s.version, nil, true
+	s.anew()
 	s.matchers++
 	return n
 }

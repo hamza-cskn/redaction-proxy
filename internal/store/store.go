@@ -439,10 +439,14 @@ func (s *Store) Exempt(id string) error {
 			}
 		}
 	}
-	s.version++
-	s.learned, s.base = nil, s.version
-	s.dirty = true
+	s.anew()
 	return nil
+}
+
+// anew notes a change of which Since can't tell: a value left. s.mu is held.
+func (s *Store) anew() {
+	s.version++
+	s.base, s.learned, s.dirty = s.version, nil, true
 }
 
 // drop takes the value with this ID out. s.mu is held.
@@ -836,9 +840,7 @@ func (s *Store) Names(names map[string]marker.Type, o Origin) []string {
 		}
 		e.Name, e.Unmatched, e.Kept = true, true, false
 	}
-	// Since tells of values that came, not of one that left.
-	s.version++
-	s.base, s.learned, s.dirty = s.version, nil, true
+	s.anew()
 	return left
 }
 
@@ -862,8 +864,7 @@ func (s *Store) Words(values []string) []string {
 		left = append(left, e.ID)
 	}
 	if len(left) > 0 {
-		s.version++
-		s.base, s.learned, s.dirty = s.version, nil, true
+		s.anew()
 	}
 	return left
 }
