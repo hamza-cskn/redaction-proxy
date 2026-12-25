@@ -177,12 +177,7 @@ func (r *rule) around(text string) (out [][]int) {
 			e = max(e, at[i][1])
 		}
 		for _, m := range r.re.FindAllStringSubmatchIndex(text[s:e], -1) {
-			for k := range m {
-				if m[k] >= 0 {
-					m[k] += s
-				}
-			}
-			out = append(out, m)
+			out = append(out, shifted(m, s))
 		}
 	}
 	return out

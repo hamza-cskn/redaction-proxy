@@ -39,6 +39,13 @@ func isHSpace(c byte) bool { return c == ' ' || c == '\t' }
 
 func isAuthorityEnd(c byte) bool { return strings.IndexByte("@/?#\r\n\"'<>", c) >= 0 }
 
+// hostPart returns where in s, a URL behind its "://", its host and port end, and
+// where the last "@" before that is, or -1.
+func hostPart(s string) (at, end int) {
+	end = nextIn(s, "/?#")
+	return strings.LastIndexByte(s[:end], '@'), end
+}
+
 func skipHSpace(text string, i int) int {
 	for i < len(text) && isHSpace(text[i]) {
 		i++

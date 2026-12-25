@@ -158,14 +158,19 @@ func inCommands(text string, x *regexp.Regexp, words []string) (out [][]int) {
 			continue // a single word, such as a picture in base64
 		}
 		for _, m := range x.FindAllStringSubmatchIndex(spaced(text[s:i]), -1) {
-			for k := range m {
-				if m[k] >= 0 {
-					m[k] += s
-				}
-			}
-			out = append(out, m)
+			out = append(out, shifted(m, s))
 		}
 	}
+}
+
+// shifted returns m, the groups of a match in text[s:], as offsets of text.
+func shifted(m []int, s int) []int {
+	for k := range m {
+		if m[k] >= 0 {
+			m[k] += s
+		}
+	}
+	return m
 }
 
 // sentenceRE is what stands on a line before a directive of redis.conf that
@@ -685,11 +690,7 @@ func beforeHost(text string, ks, s, e int) int {
 	if !strings.HasSuffix(text[:ks], "://") {
 		return e
 	}
-	auth := text[s:e]
-	if i := strings.IndexAny(auth, "/?#"); i >= 0 {
-		auth = auth[:i]
-	}
-	if at := strings.LastIndexByte(auth, '@'); at > 0 {
+	if at, _ := hostPart(text[s:e]); at > 0 {
 		return s + at
 	}
 	return e
@@ -1239,10 +1240,7 @@ func randomURLParts(v string, off int) []Finding {
 	var out []Finding
 	if i := strings.Index(v, "://"); i >= 0 {
 		auth := v[i+3:]
-		if j := strings.IndexAny(auth, "/?#"); j >= 0 {
-			auth = auth[:j]
-		}
-		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+		if at, _ := hostPart(auth); at >= 0 {
 			if c := strings.IndexByte(auth[:at], ':'); c >= 0 && c+1 < at &&
 				!defaultPassword(auth[:c], auth[c+1:at]) && !variable(auth[c+1:at], v[:i+3+c]+v[i+3+at:]) {
 				out = append(out, Finding{Start: off + i + 3 + c + 1, End: off + i + 3 + at, Type: marker.Password, Rule: "secret-heavy-url", prio: 65})
@@ -1297,25 +1295,17 @@ func urlParts(v string) [][2]int {
 		return nil
 	}
 	start := i + 3
-	authEnd := len(v)
-	if j := strings.IndexAny(v[start:], "/?#"); j >= 0 {
-		authEnd = start + j
-	}
+	at, authEnd := hostPart(v[start:])
+	authEnd += start
 	var parts [][2]int
-	if at := strings.LastIndexByte(v[start:authEnd], '@'); at >= 0 {
-		user := v[start : start+at]
-		if c := strings.IndexByte(user, ':'); c >= 0 {
-			user = user[:c]
-		}
+	if at >= 0 {
+		user, _, _ := strings.Cut(v[start:start+at], ":")
 		parts = append(parts, [2]int{start, start + len(user)})
 	}
 	// pieces adds the non-empty pieces of v[from:to] split at sep.
 	pieces := func(from, to int, sep byte, value bool) {
 		for from < to {
-			end := to
-			if j := strings.IndexByte(v[from:to], sep); j >= 0 {
-				end = from + j
-			}
+			end := from + nextIn(v[from:to], string(sep))
 			ps := from
 			if eq := strings.IndexByte(v[from:end], '='); value && eq >= 0 {
 				ps = from + eq + 1
@@ -1326,15 +1316,9 @@ func urlParts(v string) [][2]int {
 			from = end + 1
 		}
 	}
-	pathEnd := len(v)
-	if j := strings.IndexAny(v[authEnd:], "?#"); j >= 0 {
-		pathEnd = authEnd + j
-	}
+	pathEnd := authEnd + nextIn(v[authEnd:], "?#")
 	pieces(authEnd, pathEnd, '/', false)
-	fragment := len(v)
-	if j := strings.IndexByte(v[pathEnd:], '#'); j >= 0 {
-		fragment = pathEnd + j
-	}
+	fragment := pathEnd + nextIn(v[pathEnd:], "#")
 	if pathEnd < fragment && v[pathEnd] == '?' {
 		pieces(pathEnd+1, fragment, '&', true)
 	}

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"redactproxy/internal/marker"
@@ -133,40 +134,33 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 		}
 		blocks = append(blocks, bl)
 	}
-	for _, m := range b64Cand.FindAllStringIndex(text, -1) {
-		if dec, ok := decodeB64(text[m[0]:m[1]], base64.RawStdEncoding); ok {
-			try(m[0], m[1], dec, false)
-		}
-	}
-	for _, m := range b64URLCand.FindAllStringIndex(text, -1) {
-		c := text[m[0]:m[1]]
-		if !strings.ContainsAny(c, "-_") {
-			continue // already tried as standard base64
-		}
-		if dec, ok := decodeB64(c, base64.RawURLEncoding); ok {
-			try(m[0], m[1], dec, false)
-		}
-	}
-	for _, m := range hexCand.FindAllStringIndex(text, -1) {
-		if dec, err := hex.DecodeString(text[m[0]:m[1]]); err == nil {
-			try(m[0], m[1], dec, false)
-		}
-	}
-	for _, m := range pctCand.FindAllStringIndex(text, -1) {
-		// Decoded leniently: a stray % stays, so broken encoding can't hide a
-		// value. The legacy proxy rejected such requests instead, which locks
-		// the conversation if the text stays in the history.
-		c := text[m[0]:m[1]]
-		if dec := lenientUnescape(c); dec != c {
-			try(m[0], m[1], []byte(dec), true)
-		}
-	}
-	for _, m := range escCand.FindAllStringIndex(text, -1) {
-		if dec, ok := unescape(text[m[0]:m[1]]); ok {
-			try(m[0], m[1], []byte(dec), false)
+	for _, enc := range encodings {
+		for _, m := range enc.runs(text) {
+			if dec, ok := enc.decode(text[m[0]:m[1]]); ok {
+				try(m[0], m[1], dec, enc.escaped)
+			}
 		}
 	}
 	return out, blocks
+}
+
+// encodings are those a run of text can be in.
+var encodings = []struct {
+	runs    func(text string) [][]int
+	decode  func(run string) ([]byte, bool)
+	escaped bool // with percent signs
+}{
+	{runs: b64Cand.all, decode: func(c string) ([]byte, bool) { return decodeB64(c, base64.RawStdEncoding) }},
+	{runs: b64URLCand.all, decode: func(c string) ([]byte, bool) {
+		if !strings.ContainsAny(c, "-_") {
+			return nil, false // already tried as standard base64
+		}
+		return decodeB64(c, base64.RawURLEncoding)
+	}},
+	{runs: hexCand.all, decode: func(c string) ([]byte, bool) { dec, err := hex.DecodeString(c); return dec, err == nil }},
+	// Leniently: a stray % stays, so broken encoding can't hide a value.
+	{runs: pctCand.all, escaped: true, decode: func(c string) ([]byte, bool) { dec := lenientUnescape(c); return []byte(dec), dec != c }},
+	{runs: escCand.all, decode: func(c string) ([]byte, bool) { dec, ok := unescape(c); return []byte(dec), ok }},
 }
 
 // wrapWidth is the least width that programs wrap base64 at: PEM's 64, MIME's 76, 60 of
@@ -613,12 +607,8 @@ func loginSpan(s string) (login, host [2]int) {
 		return login, host
 	}
 	i += len("://")
-	at := s[i:]
-	if n := strings.IndexAny(at, "/?#"); n >= 0 {
-		at = at[:n]
-	}
-	if n := strings.LastIndexByte(at, '@'); n > 0 {
-		login, host = [2]int{i, i + n}, [2]int{i + n + 1, i + len(at)}
+	if n, end := hostPart(s[i:]); n > 0 {
+		login, host = [2]int{i, i + n}, [2]int{i + n + 1, i + end}
 	}
 	return login, host
 }
@@ -683,7 +673,7 @@ func unescape(s string) (string, bool) {
 		case r >= 0xd800 && r < 0xdc00:
 			pending = r
 		case r >= 0xdc00 && r < 0xe000 && pending != 0:
-			b.WriteRune(0x10000 + (pending-0xd800)<<10 + (r - 0xdc00))
+			b.WriteRune(utf16.DecodeRune(pending, r))
 			pending = 0
 		default:
 			b.WriteRune(r)

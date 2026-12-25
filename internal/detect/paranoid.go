@@ -309,10 +309,7 @@ var pairSecretRE = re(`(?i)(?:^|[;\s])(?:[a-z ]*password|pwd|pass|[a-z]*(?:key|s
 func waryLogin(v string) (out []Finding) {
 	if m := urlValueRE.FindStringIndex(v); m != nil {
 		auth := v[m[1]:]
-		if i := strings.IndexAny(auth, "/?#"); i >= 0 {
-			auth = auth[:i]
-		}
-		at := strings.LastIndexByte(auth, '@')
+		at, _ := hostPart(auth)
 		if c := strings.IndexByte(auth[:max(at, 0)], ':'); c >= 0 && c+1 < at && !standsFor(auth[c+1:at]) {
 			out = append(out, Finding{Start: m[1] + c + 1, End: m[1] + at, Type: marker.Password, Rule: "wary-login", prio: 30})
 		}

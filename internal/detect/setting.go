@@ -442,16 +442,11 @@ func plainURL(v string) bool {
 	}
 	v = variableRE.ReplaceAllString(v, "x")
 	auth := v[strings.Index(v, "://")+3:]
-	if i := strings.IndexAny(auth, "/?#"); i >= 0 {
-		auth = auth[:i]
+	at, end := hostPart(auth)
+	if user, pw, ok := strings.Cut(auth[:max(at, 0)], ":"); ok && pw != "x" && !defaultPassword(user, pw) {
+		return false
 	}
-	if i := strings.LastIndexByte(auth, '@'); i >= 0 {
-		if user, pw, ok := strings.Cut(auth[:i], ":"); ok && pw != "x" && !defaultPassword(user, pw) {
-			return false
-		}
-		auth = auth[i+1:]
-	}
-	for _, h := range strings.Split(auth, ",") {
+	for _, h := range strings.Split(auth[at+1:end], ",") {
 		h = strings.TrimSuffix(h, ":x")
 		if _, err := netip.ParseAddrPort(h); err != nil && !strings.HasPrefix(h, "[") && !plainHost(h) {
 			return false
@@ -615,14 +610,11 @@ func SettingSecrets(key, v string) []string {
 	case ok:
 		return nil
 	}
-	if fs, ok := urlSecrets(key, v, 0); ok {
-		var parts []string
-		for _, f := range fs {
-			parts = append(parts, v[f.Start:f.End])
-		}
-		return parts
+	fs, ok := urlSecrets(key, v, 0)
+	if !ok {
+		fs, ok = connSecrets(v, 0)
 	}
-	if fs, ok := connSecrets(v, 0); ok {
+	if ok {
 		var parts []string
 		for _, f := range fs {
 			parts = append(parts, v[f.Start:f.End])
