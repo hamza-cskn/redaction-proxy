@@ -56,3 +56,11 @@ func TestParanoidLeavesPlainSettings(t *testing.T) {
 		}
 	}
 }
+
+// A line of a list that is a text in quotes sets nothing.
+func TestParanoidLeavesQuotedTexts(t *testing.T) {
+	checkBesides(t, []besides{
+		{"pyproject.toml", "[tool.pytest.ini_options]\nmarkers = [\n  \"auth: marks tests related to authentication\",\n  \"token: tests of the tokens alone\",\n]\n\n[tool.app]\npassword = \"%s\"\n", []string{"sommerzeit"}},
+		{"config.yml", "notes:\n  - \"auth: tests of the login\"\n  - \"password: %s\"\n", []string{"Sommer im Garten"}},
+	})
+}

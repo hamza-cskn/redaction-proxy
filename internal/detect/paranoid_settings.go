@@ -62,6 +62,9 @@ func restLines(text string, heavy bool) (out []Finding) {
 	}
 	for _, m := range restLineRE.FindAllStringSubmatchIndex(text, -1) {
 		s, e := settingSpan(text, m[10], m[11])
+		if m[8] >= 0 && m[4] > m[0] && strings.IndexByte(`"'`, text[m[4]-1]) >= 0 && text[m[5]] == ':' && quotedText(text[m[4]:m[11]], text[m[4]-1]) {
+			continue
+		}
 		if s < e && s == m[10] && m[4] > m[0] && strings.IndexByte(`"'`, text[m[4]-1]) >= 0 && text[e-1] == text[m[4]-1] {
 			e-- // - "DB_PASSWORD=x"
 		}
@@ -84,6 +87,16 @@ func restLines(text string, heavy bool) (out []Finding) {
 		}
 	}
 	return out
+}
+
+// quotedText reports whether line, behind the quote q, is a text of some words in quotes
+// and no setting: "auth: marks the tests of it", in a list. Behind a password's name it
+// can be one.
+func quotedText(line string, q byte) bool {
+	in, behind, ok := strings.Cut(line, string(q))
+	name, v, _ := strings.Cut(in, ":")
+	t, _ := waryType(EnglishName(name), v)
+	return ok && t != marker.Password && strings.Trim(behind, " \t,") == "" && len(strings.Fields(v)) > 2 && !strings.ContainsAny(v, "0123456789")
 }
 
 // restOf returns what is secret in v, the value of key. typed says that it stands
