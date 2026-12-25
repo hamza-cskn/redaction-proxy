@@ -100,6 +100,8 @@ type Config struct {
 	// Paranoid: the policy's mode is paranoid, whatever its file says. After check it
 	// says which one holds, for the scrub and for discover.
 	Paranoid bool
+	// Proxied: no sandbox, the agent runs on this computer (Proxied). It is never saved.
+	Proxied bool
 	// stopped is when the project's last sandbox was gone (Saved.Stopped).
 	stopped time.Time
 	// dirs are the directories of Mounts, taken out of it (splitDirs):
@@ -178,6 +180,7 @@ type Running struct {
 	// quiet the last of the self-test's.
 	watched      bool
 	after, quiet uint64
+	proxied      bool // there is no sandbox (Proxied)
 }
 
 // ErrNoStoreKey: the launcher's environment holds no store key.

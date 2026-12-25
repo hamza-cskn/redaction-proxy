@@ -33,6 +33,7 @@ func launchFlags(args []string) (launch.Config, error) {
 	fs.StringVar(&c.Workspace, "workspace", ".", "the workspace OpenCode works in; the sandbox sees a projection of it")
 	fs.StringVar(&c.PolicyFile, "policy-file", "", "the gateway policy (JSON): mode, allow, downloads, passthrough, uninspected, registries, data_hosts, public_github (default: the public package registries, and GitHub for downloads without a login)")
 	fs.BoolVar(&c.Paranoid, "paranoid", false, "hide what is only perhaps a secret too: the policy's mode is paranoid for this launch, whatever its file says, and the rest of it stays (docs/opencode.md, \"Paranoid mode\")")
+	fs.BoolVar(&c.Proxied, "proxied", false, "start no sandbox: your own agent runs on this computer, with your real secrets and the whole network, and only what it sends to its model is searched for secrets; for this launch, never remembered (docs/opencode.md, \"Proxied mode\")")
 	fs.StringVar(&c.StateDir, "state-dir", "", "where the store, the CA and the compose file live (default ~/.redactproxy/<project>)")
 	fs.StringVar(&c.ProxyImage, "proxy-image", "", "the proxy's image (default: made of this very program; one built in a checkout that can't be: "+launch.CheckoutProxyImage+", from make images)")
 	fs.StringVar(&c.Agent, "agent", "", "the agent in the sandbox: opencode, in a window of its own (default), or claude, Claude Code for an editor that speaks ACP (docs/acp.md)")
@@ -98,6 +99,9 @@ func launchCmd(args []string) error {
 	c, err := launchFlags(args)
 	if err != nil {
 		return err
+	}
+	if c.Proxied {
+		return proxiedCmd(c)
 	}
 	// A folder the sandbox never gets: nothing else matters then.
 	home, _ := os.UserHomeDir()

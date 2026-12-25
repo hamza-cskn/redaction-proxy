@@ -66,7 +66,7 @@ func start(args []string, goos string) int {
 	case len(args) == 0 && terminal(os.Stdin) && terminal(os.Stdout):
 		// The name alone, typed in a project: what everybody wants first.
 		args = []string{"launch"}
-	case len(args) > 0 && (args[0] == "-paranoid" || args[0] == "--paranoid"): // no flag of the proxy's
+	case len(args) > 0 && slices.Contains([]string{"-paranoid", "--paranoid", "-proxied", "--proxied"}, args[0]): // no flag of the proxy's
 		args = append([]string{"launch"}, args...)
 	case len(args) == 0: // the proxy itself never starts without flags
 		fmt.Fprint(os.Stderr, usage)
@@ -127,6 +127,10 @@ usage: redactproxy <command> [flags]
   version     print this build's version
 
 "redactproxy <command> -h" lists a command's flags.
+
+"redactproxy -paranoid" hides what is only perhaps a secret too. "redactproxy -proxied"
+starts no sandbox and needs no Docker: your own agent runs on this computer, with your
+real secrets, and only what it sends to its model is searched for them.
 `
 
 // plainErrors are the commands a person types: their failure is printed
@@ -506,18 +510,21 @@ func parse(log *slog.Logger, args []string) (cfg app.Config, at addrs, err error
 		}
 	}
 	at = addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, host: *hostListen, git: *gitListen, ready: *readyFile}
-	tr := &http.Transport{
-		DialContext:           dialer.DialContext,
+	cfg.Client = modelClient(cfg.NetworkProxy, networkRoots, dialer.DialContext)
+	return cfg, at, nil
+}
+
+// modelClient asks the models. It goes the way the sandbox's HTTPS goes, and trusts
+// the network's CAs too, but not those of the user's own hosts and clusters.
+func modelClient(p *netproxy.Proxy, roots *x509.CertPool, dial netproxy.Dialer) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DialContext:           dial,
 		ForceAttemptHTTP2:     true,
 		ResponseHeaderTimeout: 10 * time.Minute,
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
-	}
-	// The model goes the way the sandbox's HTTPS goes, and trusts the
-	// network's CAs too, but not those of the user's own hosts and clusters.
-	tr.DialTLSContext = verifiedDial(cfg.NetworkProxy, networkRoots, dialer.DialContext, "h2", "http/1.1")
-	cfg.Client = &http.Client{Transport: tr}
-	return cfg, at, nil
+		DialTLSContext:        verifiedDial(p, roots, dial, "h2", "http/1.1"),
+	}}
 }
 
 // firewallCmd installs the rules of the proxy's network namespace

@@ -2,6 +2,7 @@ package launch
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -105,6 +106,9 @@ var again = 2 * time.Second
 // silence is why the proxy doesn't answer its console, and whether it is
 // gone for good.
 func (r *Running) silence(ctx context.Context) (why string, gone bool) {
+	if r.proxied { // it is this very program
+		return "The proxy doesn't answer at the moment. This window tries on.", false
+	}
 	out, err := r.dc.compose(ctx, nil, "ps", "-q", "proxy")
 	switch {
 	case err != nil:
@@ -158,12 +162,41 @@ func (r *Running) say(method, path string) (string, bool) {
 // has no number: an address in a settings file.
 const Commands = "You can type: list, approve N, deny N, show N, fp N (or show and fp with what stands in a value's place), allow HOST[:PORT], databases, deny HOST:PORT, resume, stop. Ctrl-C stops everything too."
 
+// ProxiedCommands is the help line where there is no sandbox.
+const ProxiedCommands = "You can type: list, show N, fp N (or show and fp with what the model sees in a value's place), resume, stop. Ctrl-C stops it too."
+
+// proxiedCommand is Command where there is no sandbox: nothing asks for approval.
+func (r *Running) proxiedCommand(f []string) string {
+	switch {
+	case f[0] == "list" && len(f) == 1:
+		return cmp.Or(strings.TrimSpace(r.alarms()), "nothing was hidden yet in what the agent sent")
+	case f[0] == "fp" && len(f) == 2:
+		if body, ok := r.say(http.MethodPost, "exempt?"+valueQuery(f[1])); !ok {
+			return clean(body)
+		}
+		return "that value is no longer treated as a secret: the model gets it as it is from now on"
+	case f[0] == "show" && len(f) == 2:
+		return r.show(valueQuery(f[1]))
+	case f[0] == "resume" && len(f) == 1:
+		if body, ok := r.say(http.MethodPost, "resume"); !ok {
+			return clean(body)
+		}
+		return "resumed"
+	case f[0] == "help" || f[0] == "?":
+		return ProxiedCommands
+	}
+	return "\"" + clean(f[0]) + "\" is no command here, or is typed another way. " + ProxiedCommands
+}
+
 // Command runs one console command the user typed. It returns what to
 // print.
 func (r *Running) Command(line string) string {
 	f := strings.Fields(line)
 	if len(f) == 0 {
 		return ""
+	}
+	if r.proxied {
+		return r.proxiedCommand(f)
 	}
 	if len(f) == 2 && word(f[0]) == "deny" {
 		if a, err := database.Parse(f[1]); err == nil {

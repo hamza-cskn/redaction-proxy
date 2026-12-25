@@ -189,6 +189,8 @@ func ParsePolicy(c PolicyConfig) (*Policy, error) {
 	case "":
 		p.Mode = ModeDefault
 	case ModeDefault, ModeParanoid:
+	case "proxied": // a file, which may lie in the project, can't take the sandbox away
+		return nil, errors.New("policy: \"proxied\" is no mode of a policy: it takes the sandbox away, so only the command line can ask for it, each time (redactproxy -proxied)")
 	default:
 		return nil, fmt.Errorf("policy: unknown mode %q", c.Mode)
 	}

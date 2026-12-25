@@ -303,6 +303,28 @@ func tellKeys(log io.Writer, eng *detect.Engine, st *store.Store, found []discov
 		strings.Join(names, ", "), more, standin.KeyHead)
 }
 
+// usable returns each value of found once, without those too short to look for
+// everywhere, and how many these are.
+func usable(found []discover.Finding) (values []discover.Finding, short int) {
+	seen := map[string]bool{}
+	for _, f := range found {
+		if _, _, err := detect.ValidateDeclared([]string{f.Value}); err != nil {
+			continue
+		} else if utf8.RuneCountInString(f.Value) < 4 {
+			short++
+		} else if !seen[f.Value] {
+			seen[f.Value], values = true, append(values, f)
+		}
+	}
+	return values, short
+}
+
+func sayShort(w io.Writer, short int) {
+	if short > 0 {
+		fmt.Fprintf(w, "Values shorter than four characters stay as they are, they would match everywhere: %d.\n", short)
+	}
+}
+
 // discover finds the workspace's secrets where their place says what they
 // are (internal/discover), and a kubectl context's if the user named one.
 // They are declared values: matched exactly wherever they show up. Only
@@ -329,26 +351,13 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 		return nil, err
 	}
 	found = append(found, more...)
-	var values []discover.Finding
-	seen := map[string]bool{}
-	short := 0
-	for _, f := range found {
-		if _, _, err := detect.ValidateDeclared([]string{f.Value}); err != nil {
-			continue
-		} else if utf8.RuneCountInString(f.Value) < 4 {
-			short++
-		} else if !seen[f.Value] {
-			seen[f.Value], values = true, append(values, f)
-		}
-	}
+	values, short := usable(found)
 	if len(values) == 0 {
 		fmt.Fprintln(d.Log, "No secrets found in the project's settings files.")
 	} else {
 		fmt.Fprintf(d.Log, "Found %s in the project's settings files: the agent gets stand-ins.\n", count(len(values), "secret"))
 	}
-	if short > 0 {
-		fmt.Fprintf(d.Log, "Values shorter than four characters stay as they are, they would match everywhere: %d.\n", short)
-	}
+	sayShort(d.Log, short)
 	if dirs := installed(cfg.Workspace); len(dirs) > 0 {
 		fmt.Fprintf(d.Log, "Not shared: %s. The agent installs its own in the sandbox, the first time; they stay there.\n", strings.Join(dirs, " and "))
 	}
