@@ -178,6 +178,13 @@ func TestLaunchOverAnother(t *testing.T) {
 	if err := start(running, &memKeys{}); err == nil || err.Error() != "the sandbox of "+ws+" is running already\n  fix: redactproxy tui opens OpenCode in it; Ctrl-C in its own window stops it, and so does: redactproxy stop" {
 		t.Errorf("running: %v", err)
 	}
+	// So it is with another mode or policy: the one that runs isn't taken for the one asked for.
+	for _, c := range []Config{{Paranoid: true}, {PolicyFile: "/other.json", Given: map[string]bool{"policy-file": true}}} {
+		c.Workspace, c.StateDir = ws, t.TempDir()
+		if _, err := Launch(context.Background(), c, Deps{Run: running, Log: io.Discard, Getenv: func(string) string { return "" }, Keys: &memKeys{}}); err == nil || !strings.Contains(err.Error(), "is running already") {
+			t.Errorf("running, and %+v: %v", c, err)
+		}
+	}
 }
 
 // stop takes a sandbox down and leaves its state; it says when there is none.

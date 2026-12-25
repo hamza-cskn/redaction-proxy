@@ -645,7 +645,16 @@ HOST:PORT` does on the console ("A database on your own computer").
 Its `mode` is `default` or `paranoid`: in `paranoid` a plain word found
 as a password and a guessed value that is also a name in your code are
 matched everywhere (see "A known value in clear"), and what the rules
-otherwise leave visible by a guess is hidden (see "Paranoid mode"). A host that is missing shows on the console when the
+otherwise leave visible by a guess is hidden (see "Paranoid mode").
+`redactproxy -paranoid`, or `redactproxy launch -paranoid` with other flags,
+turns `paranoid` on for that launch, whatever `mode` the file has, and leaves
+the rest of the policy as it is, the default one or yours. It isn't
+remembered: the next launch without it has the policy's own mode. The console
+says at the start that the mode is on. A sandbox that runs already keeps its
+mode: a second launch is refused, with this flag as with another policy file.
+Stop it first (Ctrl-C, or `redactproxy stop`).
+
+A host that is missing shows on the console when the
 sandbox dials it, and `allow HOST` there opens it without a restart
 ([The console](#the-console)); the other lists need the file and a new
 launch.
@@ -1351,7 +1360,8 @@ your own text from turning into markers:
 
   With `"mode": "paranoid"` in the policy there is no such exception:
   every such word is matched everywhere, and your code pays for it.
-- **Paranoid mode** (`"mode": "paranoid"` in the policy) also hides what the
+- **Paranoid mode** (`redactproxy -paranoid`, or `"mode": "paranoid"` in the
+  policy) also hides what the
   rules otherwise leave visible because it is probably no secret. The search
   of the workspace at the start and the copies of mounted files follow it.
   Hidden there, and visible in every other mode:

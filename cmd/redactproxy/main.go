@@ -66,6 +66,8 @@ func start(args []string, goos string) int {
 	case len(args) == 0 && terminal(os.Stdin) && terminal(os.Stdout):
 		// The name alone, typed in a project: what everybody wants first.
 		args = []string{"launch"}
+	case len(args) > 0 && (args[0] == "-paranoid" || args[0] == "--paranoid"): // no flag of the proxy's
+		args = append([]string{"launch"}, args...)
 	case len(args) == 0: // the proxy itself never starts without flags
 		fmt.Fprint(os.Stderr, usage)
 		return 2

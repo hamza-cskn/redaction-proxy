@@ -149,7 +149,7 @@ func (cfg Config) discoverDirs(d Deps) ([]discover.Finding, []string, error) {
 	var found []discover.Finding
 	var names []string
 	for _, t := range sortedIDs(cfg.dirs) {
-		f, err := d.search(cfg.dirs[t], t, cfg.paranoid)
+		f, err := d.search(cfg.dirs[t], t, cfg.Paranoid)
 		if err != nil {
 			return nil, nil, err
 		}

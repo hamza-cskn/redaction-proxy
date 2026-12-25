@@ -133,7 +133,7 @@ func TestDiscoverFollowsTheMode(t *testing.T) {
 	write(t, ws+"/appsettings.json", `{"Auth": {"SecretLabel": "Sunshine77"}}`)
 	write(t, dir+"/settings", "it is Tiger2024 here\n")
 	for _, mode := range []bool{false, true} {
-		cfg := Config{Workspace: ws, StateDir: t.TempDir(), Mounts: map[string]string{"/etc/settings": dir + "/settings"}, paranoid: mode}
+		cfg := Config{Workspace: ws, StateDir: t.TempDir(), Mounts: map[string]string{"/etc/settings": dir + "/settings"}, Paranoid: mode}
 		found, err := cfg.discover(context.Background(), Deps{Log: io.Discard})
 		if err != nil {
 			t.Fatal(err)

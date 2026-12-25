@@ -111,8 +111,9 @@ type Config struct {
 	discovered []discover.Finding
 	// names are what the project calls itself (detect.OwnNames).
 	names []string
-	// paranoid is the policy's mode, for the scrub and for discover.
-	paranoid bool
+	// Paranoid: the policy's mode is paranoid, whatever its file says. After check it
+	// says which one holds, for the scrub and for discover.
+	Paranoid bool
 	// stopped is when the project's last sandbox was gone (Saved.Stopped).
 	stopped time.Time
 	// dirs are the directories of Mounts, taken out of it (splitDirs):
@@ -281,7 +282,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.paranoid = policy.Mode == gateway.ModeParanoid
+	cfg.Paranoid = policy.Mode == gateway.ModeParanoid
 	if err := d.withModelKey(ctx, a); err != nil {
 		return nil, err
 	}
@@ -320,7 +321,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	for _, e := range policy.Databases {
 		ports.set(e, true)
 	}
-	if cfg.PolicyFile == "" || len(allow)+len(saved.Databases) > 0 {
+	if cfg.PolicyFile == "" || cfg.Paranoid || len(allow)+len(saved.Databases) > 0 {
 		b, err := json.MarshalIndent(policy, "", "  ")
 		if err != nil {
 			return nil, err
@@ -572,6 +573,9 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		}
 	} else {
 		fmt.Fprintf(d.Log, "Self-test passed: %s.\n", count(len(results), "check"))
+	}
+	if cfg.Paranoid {
+		fmt.Fprintln(d.Log, "Paranoid mode is on: what is only perhaps a secret is hidden too.")
 	}
 	if len(policy.Passthrough) > 0 { // §12: no de-redaction, no response scanning
 		fmt.Fprintf(d.Log, "not inspected (passed through): %s\n", strings.Join(policy.Passthrough, ", "))
@@ -962,6 +966,9 @@ func (c Config) check() (gateway.PolicyConfig, error) {
 	if c.PolicyFile != "" {
 		pc, err = gateway.ReadPolicyConfig(c.PolicyFile)
 	}
+	if c.Paranoid {
+		pc.Mode = gateway.ModeParanoid
+	}
 	if err == nil {
 		_, err = gateway.ParsePolicy(pc)
 	}
@@ -1110,7 +1117,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 			return sc, err
 		}
 	}
-	eng := detect.New(st, detect.Config{DeclaredDomains: splitDomains(cfg.DeclaredDomains), ProjectNames: cfg.names, Paranoid: cfg.paranoid, Also: cfg.also})
+	eng := detect.New(st, detect.Config{DeclaredDomains: splitDomains(cfg.DeclaredDomains), ProjectNames: cfg.names, Paranoid: cfg.Paranoid, Also: cfg.also})
 	standins := &scrub.Standins{CA: authority, Store: st}
 	mounts := filepath.Join(cfg.StateDir, "mounts")
 	if err := os.RemoveAll(mounts); err != nil { // copies from an earlier launch
@@ -1401,7 +1408,7 @@ func splitDomains(s string) []string {
 // A value under five characters would match widely and is left to the
 // detectors.
 func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, error) {
-	found, err := d.search(cfg.Workspace, "", cfg.paranoid)
+	found, err := d.search(cfg.Workspace, "", cfg.Paranoid)
 	if err != nil {
 		return nil, err
 	}

@@ -82,6 +82,15 @@ func TestLaunchOpensAWindow(t *testing.T) {
 	if run("launch", "-no-window=false"); opened() == "" {
 		t.Error("-no-window=false opens none")
 	}
+	// The flag alone starts the sandbox too, for this once.
+	for _, c := range []struct {
+		args []string
+		on   bool
+	}{{[]string{"-paranoid"}, true}, {[]string{"launch", "-paranoid"}, true}, {[]string{"--paranoid", "-no-window=false"}, true}, {nil, false}} {
+		if said := run(c.args...); strings.Contains(said, "\nParanoid mode is on: ") != c.on {
+			t.Errorf("%q said:\n%s", c.args, said)
+		}
+	}
 }
 
 // The new window has another environment: which Docker is meant goes along.
