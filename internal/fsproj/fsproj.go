@@ -321,22 +321,23 @@ func (p *Projector) Initial(ctx context.Context) (err error) {
 
 // learnNames tells the store which of the values that only a guess found the
 // code has as names: time.Local, named in a comment, or String? from a line
-// of documentation. Such a value is hidden where it was found, and the code
+// of documentation. And which of the others are a word that it has as one: a
+// password sunshine, and a variable of that name. Such a value is hidden where it was found, and the code
 // stays code. It is done before the sandbox starts: afterwards the sandbox
 // could put a password into the code, by its marker, and read it there.
 func (p *Projector) learnNames() {
-	names, files := p.names, sortedKeys(p.byReal)
+	names, words, files := p.names, map[string]bool{}, sortedKeys(p.byReal)
 	p.names = nil
 	for i, f := range files {
 		p.step("reading the names in %s", i, len(files))
 		if e := p.byReal[f]; e.kind == kindText {
-			if err := alone(func() error { p.cfg.Engine.NamesIn(e.real, string(e.r0), names); return nil }); err != nil {
+			if err := alone(func() error { p.cfg.Engine.NamesIn(e.real, string(e.r0), names, words); return nil }); err != nil {
 				p.cfg.Log.Error("the names in a file are not known", "path", f, "err", err) // more stays hidden
 			}
 		}
 	}
 	left := map[string]bool{}
-	for _, id := range p.cfg.Store.Names(names, store.Origin{Source: store.SourceFile, Rule: "name"}) {
+	for _, id := range append(p.cfg.Store.Names(names, store.Origin{Source: store.SourceFile, Rule: "name"}), p.cfg.Store.Words(sortedKeys(words))...) {
 		left[id] = true
 	}
 	for i, f := range files {
@@ -346,6 +347,15 @@ func (p *Projector) learnNames() {
 			if left[id] {
 				p.rescrub(e)
 				break
+			}
+		}
+		// Its name, too: what the code imports is called so.
+		named := slices.ContainsFunc(standin.FindAll(p.cfg.Store, e.proj), func(m marker.Match) bool { return left[m.ID] })
+		if was, ne := e.proj, p.byReal[f]; named && ne != nil && ne.proj == was {
+			if err := alone(func() error { return p.reproject(ne) }); err != nil {
+				p.hide(ne, err)
+			} else if ne = p.byReal[f]; ne == nil || ne.proj != was {
+				p.unproject(was)
 			}
 		}
 	}
@@ -1318,6 +1328,11 @@ func (p *Projector) merge(e *entry, p1 string, enc encoding, written map[string]
 		proj.WriteString(l)
 		ends = append(ends, real.Len())
 	}
+	starts := make([]int, len(nl)) // of the new lines, in p1
+	for i := range nl[:max(0, len(nl)-1)] {
+		starts[i+1] = starts[i] + len(nl[i])
+	}
+	code := sync.OnceValue(func() map[int]string { return p.cfg.Engine.WordsInCode(e.real, p1) })
 	foreign := false
 	j := 0
 	for _, h := range append(hs, hunk{len(nl), len(nl), len(pl), len(pl)}) {
@@ -1327,11 +1342,12 @@ func (p *Projector) merge(e *entry, p1 string, enc encoding, written map[string]
 		if drops(h) {
 			continue // its lines stay
 		}
-		for _, l := range nl[h.i:h.ni] {
+		for i, l := range nl[h.i:h.ni] {
 			// A line the sandbox wrote: a value in clear in it (a guess,
 			// or a leak) becomes its marker, which then resolves as any
-			// marker does, only in a file that holds the value.
-			masked, alarmed := p.mask(e, l)
+			// marker does, only in a file that holds the value. A word that is a
+			// name in the code there stays one: the user's code has to run.
+			masked, alarmed := p.mask(e, l, func(at int, id string) bool { return code()[starts[h.i+i]+at] == id })
 			line, in, ids := p.resolve(e, masked, alarmed)
 			written[line] = ids
 			r, in, own := e.fill(line, in)
@@ -1363,13 +1379,23 @@ func (e *entry) tell(id string) bool {
 }
 
 // mask turns the dictionary values in clear in a line the sandbox wrote
-// into their markers, and alarms each. It returns the IDs it alarmed.
-func (p *Projector) mask(e *entry, line string) (string, map[string]bool) {
-	out, hits := p.cfg.Engine.MarkKnown(line)
+// into their markers, and alarms each. It returns the IDs it alarmed. A value that code
+// says is a name in the code, by where it is in the line and its ID, stays as it is.
+func (p *Projector) mask(e *entry, line string, code func(at int, id string) bool) (string, map[string]bool) {
+	var names []detect.KnownHit
+	out, hits := p.cfg.Engine.MarkKnownBut(line, func(h detect.KnownHit) bool {
+		if h.Large || code == nil || !code(h.Start, h.ID) {
+			return false
+		}
+		names = append(names, h)
+		return true
+	})
 	var alarmed map[string]bool
-	for _, h := range hits {
+	for i, h := range append(names, hits...) {
 		detail := "taken to the real disk as its marker"
-		if h.Large {
+		if i < len(names) {
+			detail = "taken to the real disk as it is: it is a name in the code there"
+		} else if h.Large {
 			if !e.tell(h.ID) {
 				continue
 			}
@@ -1756,7 +1782,7 @@ func (p *Projector) takeNew(ctx context.Context, names *diskNames, f, real strin
 // created: identifiers the repository holds resolve; a name with any other
 // marker stays in the sandbox.
 func (p *Projector) realName(proj string) (string, bool) {
-	proj, _ = p.mask(&entry{real: proj}, proj) // a value in clear: as its marker
+	proj, _ = p.mask(&entry{real: proj}, proj, nil) // a value in clear: as its marker
 	stays := func() (string, bool) {
 		p.notice("a file name with a marker that isn't put back in names stays in the sandbox", "")
 		return "", false

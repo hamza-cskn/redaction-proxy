@@ -441,7 +441,7 @@ func plainPart(v string, sp [2]int, after, digits int) bool {
 		return true
 	}
 	if byteAt(v, sp[1]) == '@' && strings.HasSuffix(v[:sp[0]], "://") {
-		return CommonWord(part) // Sentry's DSN: https://key@host/1
+		return everyones(part) // Sentry's DSN: https://key@host/1
 	}
 	if name, ok := strings.CutSuffix(v[:sp[0]], "="); ok && secretName(name[strings.LastIndexAny(name, "?&")+1:]) {
 		return fileForm(part)

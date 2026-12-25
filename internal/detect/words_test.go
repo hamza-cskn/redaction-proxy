@@ -394,3 +394,44 @@ func TestLongWordInAStream(t *testing.T) {
 		}
 	}
 }
+
+// What can be a name in code, and what is hidden there as well.
+func TestCodeWord(t *testing.T) {
+	for v, want := range map[string]bool{
+		"tiger": true, "sunshineLane": true, "cf_auth_type": true, "time.Local": true, "correct_horse_battery": true, "TigerService": true,
+		"Tiger" + "2024": false, "hunter" + "2": false, "kfjqwpdl": false, "correct-horse-battery": false, "two words": false, "tiger!": false,
+		testkit.Entropy(24, 9410): false,
+	} {
+		if CodeWord(v) != want {
+			t.Errorf("%q: %v", v, !want)
+		}
+	}
+}
+
+// A language's own word is matched nowhere, whoever found it as a password, in a store
+// from before as well. The user's own declaration holds.
+func TestKeywordIsNotMatched(t *testing.T) {
+	const code = "class A { import(b) { return new this.class } }"
+	for _, cfg := range []Config{{}, paranoid} {
+		for _, c := range []struct {
+			typ    marker.Type
+			o      store.Origin
+			hidden bool
+		}{
+			{marker.Declared, store.Origin{Source: store.SourceFile, Rule: "discover"}, false},
+			{marker.Password, store.Origin{Source: store.SourceFile, Rule: "secret-heavy-line"}, false},
+			{marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"}, true},
+		} {
+			e, st := newEngine(t, cfg)
+			if _, err := st.Register("class", c.typ, c.o); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := e.RedactFile("a.js", code, ProfileDefault, fromFile); err != nil || (res.Text != code) != c.hidden {
+				t.Errorf("%+v, paranoid %v: %q %v", c.o, cfg.Paranoid, res.Text, err)
+			}
+			if res, err := e.RedactFile("a.js", "f({password: \"class\"})", ProfileDefault, fromFile); err != nil || strings.Contains(res.Text, "class") {
+				t.Errorf("%+v, paranoid %v: the password shows: %q %v", c.o, cfg.Paranoid, res.Text, err)
+			}
+		}
+	}
+}

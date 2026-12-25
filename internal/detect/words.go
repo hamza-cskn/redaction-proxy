@@ -85,10 +85,26 @@ var keywords = words(
 // CommonWord reports whether v is on the list, whatever its case, is one
 // character repeated (xxxx, ****, 0000), or the name of an algorithm: the
 // docstring of "hashed_password: Argon2 hash for …" tells how it is made, and
-// the code beside it calls an Argon2PasswordHasher.
+// the code beside it calls an Argon2PasswordHasher. So is a word that a language
+// has for itself (keywords): code can't do without it.
 func CommonWord(v string) bool {
+	return everyones(v) || keywords[strings.ToLower(strings.TrimSpace(v))]
+}
+
+// everyones is CommonWord without the words of the languages.
+func everyones(v string) bool {
 	lv := strings.ToLower(strings.TrimSpace(v))
 	return lv != "" && (allSame(lv) || stopwords[lv] || defaults[lv] || algorithms[lv])
+}
+
+// CodeWord reports whether v can be a name in code, and nothing says that it is more:
+// words of letters, joined as names are (sunshine, tigerCount, cf_auth_type,
+// time.Local). One with a digit in it is none, nor is a random one: Tiger2024 is
+// hidden in the code as well.
+func CodeWord(v string) bool {
+	letters := strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) && r != '_' && r != '.' }) < 0
+	return letters && len(v) <= maxTextLike && !slices.ContainsFunc(strings.FieldsFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }), func(w string) bool { return !wordLike(w) }) &&
+		(len(v) < 8 || textLike(v))
 }
 
 // wordOnly reports whether v is letters and nothing else, and can be

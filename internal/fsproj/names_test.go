@@ -119,3 +119,57 @@ func TestSandboxMakesNoNames(t *testing.T) {
 		r.relaunch(nil)
 	}
 }
+
+// A password that is a word, and that the sandbox writes as a name in the code before the
+// code had one like it, stays one on the real disk: a marker there would break it. It is
+// a guess all the same, and the console says so; where it is no code it becomes a marker,
+// as any known value.
+func TestNewNameStaysCode(t *testing.T) {
+	defer func() { readers = detect.Config{} }()
+	for _, readers.Paranoid = range []bool{false, true} {
+		r := newRig(t, false, map[string]string{".env": "DB_PASSWORD=tiger\n", "a.js": "let a = 1\n"})
+		mk := r.marker("tiger")
+		const code = "let tiger = 1\nf(tiger, tigers)\n"
+		for _, f := range []string{"new.js", "a.js"} {
+			r.sandboxWrite(f, code)
+			if got := r.readReal(f); got != code {
+				t.Errorf("paranoid %v: %s on the real disk: %q", readers.Paranoid, f, got)
+			}
+		}
+		if len(r.bus.Recent(0)) == 0 {
+			t.Errorf("paranoid %v: nobody was told", readers.Paranoid)
+		}
+		r.sandboxWrite("text.js", "x = \"tiger\"\n")
+		if got := r.readReal("text.js"); got != "x = \""+mk+"\"\n" {
+			t.Errorf("paranoid %v: text.js on the real disk: %q", readers.Paranoid, got)
+		}
+		// Edited again, now and in the next run, whatever the sandbox sees there.
+		for run := range 2 {
+			r.sandboxWrite("new.js", r.readProj("new.js")+"// more\n")
+			if got, want := r.readReal("new.js"), code+strings.Repeat("// more\n", run+1); got != want {
+				t.Errorf("paranoid %v, run %d: new.js on the real disk: %q", readers.Paranoid, run, got)
+			}
+			r.relaunch(nil)
+		}
+	}
+}
+
+// Nor does the sandbox make a word of a password by its marker, in paranoid mode or not:
+// written into the code it is the password there, and hidden, now and in the next run.
+func TestSandboxMakesNoWords(t *testing.T) {
+	defer func() { readers = detect.Config{} }()
+	for _, readers.Paranoid = range []bool{false, true} {
+		r := newRig(t, false, map[string]string{".env": "DB_PASSWORD=tiger\n", "a.js": "f({password: \"tiger\"})\n"})
+		mk := r.marker("tiger")
+		r.sandboxWrite("a.js", "f({password: \""+mk+"\"})\nlet "+mk+" = 1\n")
+		if got := r.readReal("a.js"); got != "f({password: \"tiger\"})\nlet tiger = 1\n" {
+			t.Errorf("paranoid %v: a.js on the real disk: %q", readers.Paranoid, got)
+		}
+		for range 2 {
+			if got := r.readProj("a.js"); strings.Contains(got, "tiger") {
+				t.Errorf("paranoid %v: the sandbox sees %q", readers.Paranoid, got)
+			}
+			r.relaunch(nil)
+		}
+	}
+}

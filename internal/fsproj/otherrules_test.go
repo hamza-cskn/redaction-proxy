@@ -330,13 +330,25 @@ func TestPasswordInTheCodeBeforeTheUpdate(t *testing.T) {
 }
 
 // What says that a value is a secret can be more than a guess, as a line of
-// settings is: then it is none of the code's names, also in the first update.
+// settings is. One that is a word stays a name in the code all the same (the user's
+// decision of 2026-12-25), and is hidden where a rule finds it; what that costs is a
+// text that no rule reads. Any other is none of the code's names, also in the first
+// update.
 func TestPasswordOfASettingInTheCode(t *testing.T) {
 	const pass = "sunny_harbor_lane"
 	r := newRig(t, false, map[string]string{"a.js": "start(" + pass + ")\n", "README.md": "Staging answers to " + pass + " for now.\n"})
 	r.updated(took{value: pass, t: marker.Password, o: store.Origin{Source: store.SourceFile, Ref: "app.yml", Rule: "key-context"}})
+	if got := r.readProj("a.js"); got != "start("+pass+")\n" {
+		t.Errorf("the code is %q", got)
+	}
+	got := r.readProj("README.md")
+	testkit.Check(t, testkit.Leak, !strings.Contains(got, pass), "README.md: %q", got)
+
+	const other = "session.key4" // no word: it has a digit
+	r = newRig(t, false, map[string]string{"a.js": "start(" + other + ")\n", "README.md": "Staging answers to " + other + " for now.\n"})
+	r.updated(took{value: other, t: marker.Password, o: store.Origin{Source: store.SourceFile, Ref: "app.yml", Rule: "key-context"}})
 	for f, got := range r.files(r.proj) {
-		testkit.AssertNoLeak(t, got, f, pass)
+		testkit.AssertNoLeak(t, got, f, other)
 	}
 }
 

@@ -15,7 +15,7 @@ type OwnNames map[string]bool
 func NewOwnNames(names []string) OwnNames {
 	own := OwnNames{}
 	for _, n := range names {
-		if n = strings.Join(nameWords(n), ""); len(n) >= minTokenLen && textLike(n) && !CommonWord(n) && !saysSecret(n) {
+		if n = strings.Join(nameWords(n), ""); len(n) >= minTokenLen && textLike(n) && !everyones(n) && !saysSecret(n) {
 			own[n] = true
 		}
 	}

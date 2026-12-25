@@ -1312,7 +1312,8 @@ your own text from turning into markers:
   - a word from a secret file (`.env`, `.npmrc`, `*.tfvars`, PgBouncer's
     `userlist.txt` or the file its settings name as `auth_file`, a mounted
     credential file, the environment), also when another file had it
-    first, and after a restart;
+    first, and after a restart; but see "A password that is a word doesn't
+    break your code" below;
   - a word that is the password of a URL, or that another rule finds by
     its place (`.netrc`; `requirepass sunshine` in a configuration or a
     command, not `the requirepass option` in a sentence), or that a JSON
@@ -1388,9 +1389,32 @@ your own text from turning into markers:
   file, as the code shows it. **So a real password that is also a name in
   your code is in clear outside that place**, with no alarm. This is
   settled before the sandbox starts: it can't make a password a name by
-  writing its marker into the code. A value from a secret file, a URL's
-  password (`user:password@`), a declared value and a random one are
-  matched in the code as well, and in `paranoid` mode every value is.
+  writing its marker into the code. In `paranoid` mode this holds for words
+  only, as below.
+- **A password that is a word doesn't break your code**, in every mode, also
+  when it comes from `.env`, a URL or a command. With `DB_PASSWORD=class` or
+  `DB_PASSWORD=tiger` the value is hidden where a rule finds it as a secret:
+  in `.env`, in `password: tiger`, in `{password: "tiger"}`. It is matched
+  nowhere else, so the code, its strings and comments, file names, git's
+  output and requests stay as they are, if the word is
+  - one that a language has for itself (`class`, `import`, `return`; the list
+    is `keywords` in `internal/detect/words.go`), or
+  - a name of letters, `_` and dots that reads as words and that stands in the
+    code of a source file when the session starts.
+
+  In a string it isn't hidden either: `typeof x === "function"` and
+  `getAttribute("class")` are code too, and a marker in a string beside the word
+  in clear would tell which word is the password. **What it costs:** such a
+  password is in clear wherever no rule takes it for one, with no alarm.
+  Declare it (`-declared-file`) to have it matched everywhere all the same.
+  A value with a digit or a sign in it (`Tiger2024`) or a random one is hidden in
+  the code as well. What stays open:
+  - a name that is new after the session started shows as a marker to the
+    sandbox. What the sandbox writes as a name in the code of a source file
+    reaches your disk as the word; in a string or a comment, as the marker;
+  - a password whose marker a sandbox of an earlier session had, before the
+    code used the word, stays hidden in the code: that sandbox may have put it
+    there. A new state directory settles it.
 - **Ordinary words are not matched.** A word that code, configuration and
   documentation are full of and that is also a typical example or default
   password (`password`, `secret`, `test`, `root`, `admin`, `user`, `guest`,

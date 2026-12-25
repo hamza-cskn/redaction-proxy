@@ -251,38 +251,63 @@ func alone(rule string, t marker.Type, v string) bool {
 }
 
 // NamesIn adds to names what the code of the file has of the known values
-// that nothing but a guess speaks for, where one stands as a name of its own.
-func (e *Engine) NamesIn(name, text string, names map[string]marker.Type) {
+// that nothing but a guess speaks for, where one stands as a name of its own, and to
+// words those of the others that are a word (CodeWord), in every mode.
+func (e *Engine) NamesIn(name, text string, names map[string]marker.Type, words map[string]bool) {
+	src, hits := e.namesAt(name, text, func(en *store.Entry) bool { return en.Guess && !e.paranoid || CodeWord(en.Value) })
+	for _, h := range hits {
+		if h.en.Guess && !e.paranoid {
+			src.name(h.en.Value, h.en.Type)
+		} else {
+			words[h.en.Value] = true
+		}
+	}
+	if src != nil {
+		maps.Copy(names, src.names)
+	}
+}
+
+// WordsInCode returns where the code of the file, which the sandbox wrote, has a known
+// value that is a word as a name, by its marker's ID. The user declared none of them.
+func (e *Engine) WordsInCode(name, text string) map[int]string {
+	_, hits := e.namesAt(name, text, func(en *store.Entry) bool { return !en.ByUser() && en.Everywhere == 0 && CodeWord(en.Value) })
+	at := map[int]string{}
+	for _, h := range hits {
+		at[h.s] = h.en.ID
+	}
+	return at
+}
+
+// codeHit is a known value in the code of a source file.
+type codeHit struct {
+	span
+	en *store.Entry
+}
+
+// namesAt returns the known values that ok says and that stand in the code of the file as
+// a name of their own.
+func (e *Engine) namesAt(name, text string, ok func(*store.Entry) bool) (*source, []codeHit) {
 	k := e.knownValues()
-	if e.paranoid || languageOf(name) == nil || k.empty() {
-		return
+	if languageOf(name) == nil || k.empty() {
+		return nil, nil
 	}
-	type hit struct {
-		span
-		en *store.Entry
-	}
-	var hits []hit
+	var hits []codeHit
 	k.each(text, func(en *store.Entry, p knownPat, end int) {
 		s := end - p.n
 		own := (s == 0 || !isWordByte(text[s-1]) || !isWordByte(text[s])) &&
 			(end == len(text) || !isWordByte(text[end-1]) || !isWordByte(text[end]))
-		if en.Guess && p.kind == kindRaw && own {
-			hits = append(hits, hit{span{s, end}, en})
+		if p.kind == kindRaw && own && ok(en) {
+			hits = append(hits, codeHit{span{s, end}, en})
 		}
 	})
 	if len(hits) == 0 {
-		return
+		return nil, nil
 	}
 	src := readSource(name, text)
 	if src == nil {
-		return
+		return nil, nil
 	}
-	for _, h := range hits {
-		if src.code(h.s, h.e) {
-			src.name(h.en.Value, h.en.Type)
-		}
-	}
-	maps.Copy(names, src.names)
+	return src, slices.DeleteFunc(hits, func(h codeHit) bool { return !src.code(h.s, h.e) })
 }
 
 // readSource reads text, the content of the file name. It returns nil when

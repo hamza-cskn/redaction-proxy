@@ -110,7 +110,7 @@ type Entry struct {
 	// of an earlier run.
 	Learned uint64 `json:"-"`
 	// Guess: nothing but guesses speak for the value (Origin.Guess). Name:
-	// and it is a name in the code (Names).
+	// it is a name in the code (Names, Words).
 	Guess bool `json:"guess,omitempty"`
 	Name  bool `json:"name,omitempty"`
 	// Everywhere: matched in all text, whatever word it is, in the way
@@ -140,6 +140,12 @@ type Entry struct {
 	read  string
 	// earlier: of an earlier run, and not registered in this one yet.
 	earlier bool
+}
+
+// ByUser reports whether the user declared the value, by hand. What discover finds is
+// declared too, by its rule.
+func (e *Entry) ByUser() bool {
+	return (e.Declared || e.Type == marker.Declared) && e.Rule != "discover"
 }
 
 // Marker returns the entry's marker.
@@ -749,7 +755,7 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 			s.learn(id)
 		}
 		if e.Guess && !o.Guess {
-			e.Guess, e.Name = false, false
+			e.Guess, e.Name, e.Again = false, false, e.Again || e.Name
 			s.dirty = true
 		}
 		if ofAnother(e.Rule) && !ofAnother(o.Rule) && o.Rule != "" && !o.Unmatched { // a secret of its own
@@ -760,10 +766,12 @@ func (s *Store) Register(value string, t marker.Type, o Origin) (string, error) 
 			e.Unmatched = false
 			s.learn(id)
 		}
-		if t == marker.Declared && e.Type != marker.Declared && !e.Declared {
+		user := o.Rule == "" || o.Rule == KeyRule // and not the search at the start, or a rule that knows the value
+		if t == marker.Declared && (e.Type != marker.Declared && !e.Declared && !e.Name || user && !e.ByUser()) {
 			// A declaration wins over an earlier rule's or response's
-			// registration, as a matched one does over an unmatched one.
-			e.Declared, e.Unmatched, e.Kept = true, false, false
+			// registration, as a matched one does over an unmatched one. The
+			// user's wins over what the code has as a name (Words), too.
+			e.Declared, e.Unmatched, e.Kept, e.Name = true, false, false, false
 			e.Source, e.Ref, e.Rule, e.Key, e.Foreign = o.Source, o.Ref, o.Rule, o.Key, s.foreign(o)
 			s.learn(id)
 		}
@@ -830,11 +838,37 @@ func (s *Store) Names(names map[string]marker.Type, o Origin) []string {
 	return left
 }
 
+// Words is Names for secrets that more than a guess speaks for, a password from .env
+// that is a word: values are those that the code has as names. Each is Unmatched from
+// then on, whoever finds it again, unless the user declared it. It is no name for Named:
+// a rule that finds it hides it in all text.
+func (s *Store) Words(values []string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settled {
+		return nil
+	}
+	var left []string
+	for _, v := range values {
+		e := s.byID[s.minter.ID(v)]
+		if e == nil || e.Value != v || e.Stale || e.Unmatched || e.Settled && !e.Again || e.Everywhere > 0 || e.ByUser() || e.Rule == "vendor-key" {
+			continue
+		}
+		e.Name, e.Unmatched, e.Kept = true, true, false
+		left = append(left, e.ID)
+	}
+	if len(left) > 0 {
+		s.version++
+		s.base, s.learned, s.dirty = s.version, nil, true
+	}
+	return left
+}
+
 // Named reports whether value is a name in the code that nothing but
 // guesses speak for (Names).
 func (s *Store) Named(value string) bool {
 	e, ok := s.Find(value)
-	return ok && e.Name
+	return ok && e.Name && e.Guess
 }
 
 // MatchEverywhere has the value with marker ID id matched in all text from

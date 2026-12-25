@@ -391,11 +391,15 @@ func howMatched(en store.Entry) matching {
 		return matchNowhere
 	case store.NonSecret(v): // every machine's: a store from before may hold one
 		return matchNowhere
+	case en.ByUser():
+		if len(v) >= 2 {
+			return matchAnywhere
+		}
+	case CommonWord(v): // discover declares none, but one of before may have
 	case en.Type == marker.Declared || en.Declared:
 		if len(v) >= 2 {
 			return matchAnywhere
 		}
-	case CommonWord(v):
 	case !TokenOnly(v):
 		return matchAnywhere
 	case len(v) >= minTokenLen && (len(v) >= minKnownLen || digitsOnly(v) != v):
@@ -980,7 +984,12 @@ func (e *Engine) MaskSent(text string) (string, []KnownHit) {
 // MarkKnown is MaskSent for text that goes to the real disk. A part of a
 // large value stays as it is, and is returned: no marker gives it back.
 func (e *Engine) MarkKnown(text string) (string, []KnownHit) {
-	return e.maskKnown(text, e.SentHits, false)
+	return e.MarkKnownBut(text, func(KnownHit) bool { return false })
+}
+
+// MarkKnownBut is MarkKnown without the values that but says.
+func (e *Engine) MarkKnownBut(text string, but func(KnownHit) bool) (string, []KnownHit) {
+	return e.maskKnown(text, func(s string) []KnownHit { return slices.DeleteFunc(e.SentHits(s), but) }, false)
 }
 
 func (e *Engine) maskKnown(text string, find func(string) []KnownHit, cut bool) (string, []KnownHit) {

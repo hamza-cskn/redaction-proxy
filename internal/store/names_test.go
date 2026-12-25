@@ -149,3 +149,65 @@ func TestMatchEverywhere(t *testing.T) {
 		t.Error("still a secret after the user said it is none")
 	}
 }
+
+// A word that the code has as a name is matched nowhere, though more than a guess says
+// that it is a secret, until the user declares it.
+func TestWords(t *testing.T) {
+	const v = "sunshine"
+	type step func(s *Store)
+	reg := func(typ marker.Type, o Origin) step {
+		return func(s *Store) {
+			o.Source = SourceFile
+			if _, err := s.Register(v, typ, o); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	found, rule, guess := reg(marker.Declared, Origin{Rule: "discover"}), reg(marker.Password, Origin{Rule: "secret-heavy-line"}), reg(marker.Password, Origin{Guess: true})
+	user := reg(marker.Declared, Origin{Ref: "declared"})
+	words := func(s *Store) { s.Words([]string{v}) }
+	names := func(s *Store) { s.Names(map[string]marker.Type{v: marker.Password}, Origin{Source: SourceFile}) }
+	settle := func(s *Store) { s.Settle() }
+	launch := func(s *Store) { s.settled = false } // the next one
+	known := reg(marker.Declared, Origin{Rule: "known-value"})
+	for _, c := range []struct {
+		what    string
+		steps   []step
+		matched bool
+	}{
+		{"found, seen again, and a word", []step{found, known, words, known}, false},
+		{"found", []step{found}, true},
+		{"found, and a word", []step{found, words}, false},
+		{"found again, by a rule and by the next launch", []step{found, words, settle, rule, launch, found}, false},
+		{"by a rule first, then by discover", []step{rule, words, settle, launch, found, words}, false},
+		{"by a rule and by discover, then a word", []step{rule, found, words}, false},
+		{"a word that nobody found", []step{words, found}, true},
+		{"the sandbox had its marker", []step{found, settle, launch, words}, true},
+		{"it was a name before, by a guess", []step{guess, names, settle, launch, found, words}, false},
+		{"declared by the user", []step{user, words}, true},
+		{"declared by the user after it was found", []step{found, user, words}, true},
+		{"declared by the user after it was a word", []step{found, words, user, words}, true},
+		{"as a word for all text", []step{found, func(s *Store) { e, _ := s.Find(v); s.MatchEverywhere(e.ID, AsWord) }, words}, true},
+	} {
+		path, key := filepath.Join(t.TempDir(), "store.bin"), make([]byte, 32)
+		s, err := Open(path, key, "c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range c.steps {
+			f(s)
+		}
+		if e, ok := s.Find(v); !ok || e.Unmatched == c.matched || s.Named(v) {
+			t.Errorf("%s: %v %+v", c.what, ok, e)
+		}
+		if err := s.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if s, err = Open(path, key, "c"); err != nil {
+			t.Fatal(err)
+		}
+		if e, ok := s.Find(v); !ok || e.Unmatched == c.matched {
+			t.Errorf("%s, opened again: %v %+v", c.what, ok, e)
+		}
+	}
+}
