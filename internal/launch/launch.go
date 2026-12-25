@@ -260,24 +260,14 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err := cfg.splitDirs(d.Home, d.Log); err != nil {
 		return nil, err
 	}
-	if cfg.HostPort == 0 {
-		cfg.HostPort = 7100
-	}
-	if d.PortFree != nil && !d.PortFree(cfg.HostPort) {
-		next := freePortAfter(cfg.HostPort)
-		if cfg.Given["port"] || next == 0 {
-			return nil, &Trouble{Cause: fmt.Sprintf("port %d is in use by another program or project", cfg.HostPort), Fix: "leave -port out: a free one is taken then"}
-		}
-		fmt.Fprintf(d.Log, "Port %d is in use, so this project gets %d. It keeps it.\n", cfg.HostPort, next)
-		cfg.HostPort, saved.HostPort = next, next // tui and acp look it up there
+	if err := cfg.takePort(d, &saved); err != nil {
+		return nil, err
 	}
 	a, ok := agents[cmp.Or(cfg.Agent, "opencode")]
 	if !ok {
 		return nil, fmt.Errorf("launch: -agent %s: the agents are opencode and claude", cfg.Agent)
 	}
-	if cfg.SandboxBase == "" {
-		cfg.SandboxBase = a.base
-	}
+	cfg.SandboxBase = cmp.Or(cfg.SandboxBase, a.base)
 	var own *madeImage
 	if cfg.ProxyImage, own, err = d.proxyImage(cfg.ProxyImage); err != nil {
 		return nil, err
@@ -300,40 +290,12 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err := saved.save(cfg.StateDir); err != nil {
 		return nil, err
 	}
-	// Nothing is added to the user's policy but what they said yes to.
-	allow, err := cfg.credentialFiles(d, policy, &saved)
-	if err != nil {
+	if err := cfg.complete(d, &policy, &saved); err != nil {
 		return nil, err
-	}
-	// And the entries they typed on the console of an earlier launch.
-	if parsed, err := gateway.ParsePolicy(policy); err == nil {
-		for _, e := range saved.Allow {
-			if _, err := gateway.ParsePolicy(gateway.PolicyConfig{Allow: []string{e}}); err != nil {
-				fmt.Fprintf(d.Log, "warning: a remembered allow entry is left out: %v\n", err)
-			} else if !allowed(parsed, e) {
-				allow = addHost(allow, e)
-			}
-		}
-	}
-	policy.Allow = append(policy.Allow, allow...)
-	for _, e := range saved.Databases {
-		if _, err := database.Parse(e); err == nil {
-			policy.Databases = append(policy.Databases, e)
-		}
 	}
 	ports := &localPorts{console: uint16(cfg.HostPort), open: map[uint16]bool{}}
 	for _, e := range policy.Databases {
 		ports.set(e, true)
-	}
-	if cfg.PolicyFile == "" || cfg.Paranoid || len(allow)+len(saved.Databases) > 0 {
-		b, err := json.MarshalIndent(policy, "", "  ")
-		if err != nil {
-			return nil, err
-		}
-		cfg.PolicyFile = filepath.Join(cfg.StateDir, "policy.json")
-		if err := statedir.Write(cfg.PolicyFile, b, 0o644); err != nil {
-			return nil, err
-		}
 	}
 	key, err := storeKey(d.Getenv, d.Keys)
 	if err != nil {
@@ -349,11 +311,10 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	}
 	// Before the proxy starts, the launcher is the store's only user.
 	cfg.stopped = saved.Stopped
-	found, err := cfg.discover(ctx, d)
-	if err != nil {
+	if cfg.discovered, err = cfg.discover(ctx, d); err != nil {
 		return nil, err
 	}
-	cfg.discovered, cfg.names = found, slices.Sorted(maps.Keys(detect.NewOwnNames(discover.OwnNames(cfg.Workspace))))
+	cfg.names = slices.Sorted(maps.Keys(detect.NewOwnNames(discover.OwnNames(cfg.Workspace))))
 	sc, err := scrubAll(cfg, key, id, authority, d.Getenv, d.Log)
 	if err != nil {
 		return nil, otherKey(err)
@@ -378,11 +339,17 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err != nil {
 		return nil, err
 	}
-	sandboxImage := sandboxTag(id)
+	p := Project{
+		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxTag(id), Agent: cfg.Agent,
+		StateDir: cfg.StateDir, UID: os.Getuid(), GID: os.Getgid(), PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
+		Files: sc.files, Dirs: cfg.dirs, SandboxEnv: sc.env, HostPort: cfg.HostPort, SandboxPassword: randomHex(24),
+		ClaudeToken: sc.vendorMarkers["claude-agent"], AnthropicKey: sc.vendorMarkers["anthropic"], VendorUpstreams: cfg.VendorUpstreams,
+		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, ProjectNames: strings.Join(cfg.names, ","),
+		KubeAPIHosts: sc.kubeHosts, SandboxMemory: cfg.SandboxMemory, Network: *nw,
+	}
 	fmt.Fprintln(d.Log, "Preparing the sandbox ...")
-	uid, gid := os.Getuid(), os.Getgid()
 	build := func(base string) error {
-		return d.dockerFailed(cfg.StateDir, BuildSandbox(ctx, d.Run, sandboxImage, base, cfg.ProxyImage, a.start, authority.CertPEM(), uid, gid, gitHosts(policy.Allow), extra))
+		return d.dockerFailed(cfg.StateDir, BuildSandbox(ctx, d.Run, p.SandboxImage, base, p.ProxyImage, a.start, authority.CertPEM(), p.UID, p.GID, gitHosts(policy.Allow), extra))
 	}
 	if err := build(base); err != nil {
 		// The user's own lines may have been written for the base alone.
@@ -392,86 +359,26 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		fmt.Fprintf(d.Log, "The sandbox is without the tools that this project needs: its image can't be made on top of them. -no-tools leaves them out at once.\n  %v\n", err)
 	}
 	d.dropTools(ctx, had, saved.Tools)
-	// The vendors with a key go through the vendor face, the key as its
-	// marker. Listing the others would let OpenCode pick one by default.
-	providers := map[string]any{}
-	for _, v := range vendor.Vendors {
-		mk := sc.vendorMarkers[v.ID]
-		switch {
-		case mk == "":
-		case v.ID == "claude-agent":
-			// Claude Code takes the token from its environment
-			// (Project.ClaudeToken) and the base URL from the provider.
-			providers[v.ID] = map[string]any{"settings": map[string]any{"baseURL": VendorBase(v.ID, v.BasePath)}}
-		default:
-			providers[v.ID] = map[string]any{"settings": map[string]any{"baseURL": VendorBase(v.ID, v.BasePath), "apiKey": mk}}
-		}
-	}
 	if len(sc.vendorMarkers) == 0 {
 		fmt.Fprintln(d.Log, "warning: no LLM vendor key in the environment (ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, OPENAI_API_KEY, ...)")
 	}
-	oc, err := OpenCodeConfig(providers)
-	if err != nil {
+	if p.OpenCode, err = OpenCodeConfig(providers(sc.vendorMarkers)); err != nil {
 		return nil, err
 	}
-	// The password of the agent's face on the host listener is kept for
-	// who connects there: the TUI's in a file to read it from, the
-	// editor's in the link "redactproxy acp" reads. A launch leaves no
-	// link of an earlier one behind.
-	sandboxPassword, uiPassword := randomHex(24), randomHex(24)
-	link := Link{Port: cfg.HostPort, Password: uiPassword, Workspace: cfg.Workspace}
-	kept, name, faceEnv := []byte(uiPassword+"\n"), uiPasswordFile, UIPasswordEnv
-	if err := os.Remove(filepath.Join(cfg.StateDir, linkFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	link := Link{Port: cfg.HostPort, Password: randomHex(24), Workspace: cfg.Workspace}
+	if err := link.keep(cfg.StateDir, a.acp); err != nil {
 		return nil, err
 	}
-	if a.acp {
-		if kept, err = json.Marshal(link); err != nil {
-			return nil, err
-		}
-		name, faceEnv = linkFile, ACPPasswordEnv
-	}
-	if err := statedir.Write(filepath.Join(cfg.StateDir, name), kept, 0o600); err != nil {
+	if p.UpstreamCA, err = cfg.upstreamCA(sc.upstreamCAs); err != nil {
 		return nil, err
 	}
-	// The proxy trusts the given CAs and the clusters' from kubeconfigs.
-	upstreamCA := cfg.UpstreamCA
-	if len(sc.upstreamCAs) > 0 {
-		var bundle []byte
-		if upstreamCA != "" {
-			if bundle, err = os.ReadFile(upstreamCA); err != nil {
-				return nil, err
-			}
-			bundle = append(bundle, '\n')
-		}
-		bundle = append(bundle, strings.Join(sc.upstreamCAs, "\n")...)
-		upstreamCA = filepath.Join(cfg.StateDir, "upstream-ca.pem")
-		if err := statedir.Write(upstreamCA, bundle, 0o644); err != nil {
-			return nil, err
-		}
+	if err := p.addGit(ctx, d.Run, cfg.SSHKnownHosts); err != nil {
+		return nil, err
 	}
-	// A repository's git runs in the proxy, as the host's committer.
-	git, gitName, gitEmail := false, "", ""
-	if fi, err := os.Stat(filepath.Join(cfg.Workspace, ".git")); err == nil && fi.IsDir() {
-		git = true
-		gitName, gitEmail = gitConfig(ctx, d.Run, cfg.Workspace, "user.name"), gitConfig(ctx, d.Run, cfg.Workspace, "user.email")
+	if p.Virtual, err = d.dockerIsVirtual(ctx); err != nil {
+		p.Virtual = false // no name is asked for that Docker may not know
 	}
-	gitKnownHosts := ""
-	if git && cfg.SSHKnownHosts != "" {
-		if gitKnownHosts, err = filepath.Abs(cfg.SSHKnownHosts); err != nil {
-			return nil, err
-		}
-	}
-	virtual, err := d.dockerIsVirtual(ctx)
-	if err != nil {
-		virtual = false // no name is asked for that Docker may not know
-	}
-	compose, err := Project{Virtual: virtual,
-		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxImage, Agent: cfg.Agent,
-		StateDir: cfg.StateDir, UID: uid, GID: gid, PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
-		Files: sc.files, Dirs: cfg.dirs, SandboxEnv: sc.env, HostPort: cfg.HostPort, OpenCode: oc, SandboxPassword: sandboxPassword, ClaudeToken: sc.vendorMarkers["claude-agent"], AnthropicKey: sc.vendorMarkers["anthropic"], VendorUpstreams: cfg.VendorUpstreams, UpstreamCA: upstreamCA,
-		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, ProjectNames: strings.Join(cfg.names, ","), KubeAPIHosts: sc.kubeHosts,
-		Git: git, GitUserName: gitName, GitUserEmail: gitEmail, GitKnownHosts: gitKnownHosts, SandboxMemory: cfg.SandboxMemory, Network: *nw,
-	}.Compose()
+	compose, err := p.Compose()
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +390,6 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 		return nil, err
 	}
 	dc.files = append([]string{file}, cfg.Extra...)
-	token := randomHex(32)
 	// A launch that fails leaves nothing behind that wasn't there before: of
 	// the volumes, those with the agent's sessions stay.
 	vols, err := d.Run.docker(ctx, "volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+project)
@@ -503,7 +409,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	// The proxy looks from its start which of this computer's databases answer. Without
 	// that the sandbox has all but these.
 	local, noRelay := database.Relay(cfg.StateDir, ports.may)
-	if virtual {
+	if p.Virtual {
 		noRelay = nil // the proxy has Docker's name for this computer
 	}
 	defer func() {
@@ -511,63 +417,23 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 			local.Close()
 		}
 	}()
-	fmt.Fprintln(d.Log, "Starting the sandbox ...")
 	vendorKeys, err := json.Marshal(sc.vendorKeys)
 	if err != nil {
 		return nil, err
 	}
-	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), ConsoleTokenEnv + "=" + token, VendorKeysEnv + "=" + string(vendorKeys),
-		faceEnv + "=" + uiPassword, SandboxPassEnv + "=" + sandboxPassword, NetworkProxyEnv + "=" + nw.Proxy}
-	if out, err := dc.up(ctx, keys, cfg.StateDir, d.Log); err != nil {
-		// The proxy's log says why, and is gone once the containers are.
-		log, _ := dc.compose(ctx, nil, "logs", "--no-color", "--tail", "50", "proxy")
-		undo()
-		return nil, d.failed(cfg.StateDir, "starting the containers", err, out, log)
-	}
-	// Only the proxy's first start knows them. A launch that ends before the user has
-	// answered leaves them to the next.
-	if all, err := (&Running{HostPort: cfg.HostPort, ConsoleToken: token}).databases(); err == nil && len(closedHere(all)) > 0 {
-		saved.Unasked = closedHere(all)
-		saved.save(cfg.StateDir)
-	}
-	// The sandbox's routes: everything goes to the proxy (docs/network.md).
-	// The agent's server is already up, but nothing reaches it from outside
-	// before the proxy does, and it has no route out until now.
-	if out, err := dc.compose(ctx, nil, "run", "--rm", "--no-deps", "-T", "routes"); err != nil {
-		undo()
-		return nil, d.failed(cfg.StateDir, "setting the sandbox's routes", err, out, "")
-	}
-	if !a.acp {
-		if err := dc.openForTUI(ctx); err != nil {
-			undo()
-			return nil, d.dockerFailed(cfg.StateDir, err)
-		}
-	}
-	bridge := ""
+	r := &Running{local: local, ports: ports, Project: project, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort,
+		ConsoleToken: randomHex(32), UIPassword: link.Password, dc: dc, stateDir: cfg.StateDir, network: nw}
+	faceEnv := UIPasswordEnv
 	if a.acp {
-		bridge = fmt.Sprintf("127.0.0.1:%d", sandboxPort)
+		faceEnv = ACPPasswordEnv
+	} else {
+		r.TUI = append([]string{"tui"}, Target(cfg.Workspace, cfg.StateDir)...)
 	}
-	results, err := dc.selftest(ctx, cfg.AllowedURL, bridge)
-	if a.acp && err == nil {
-		// From here, as an editor would: the agent answers.
-		actx, cancel := context.WithTimeout(ctx, time.Minute)
-		r := announces(actx, link)
-		cancel()
-		if results = append(results, r); !r.OK {
-			err = &Trouble{Cause: "the sandbox was stopped: " + a.name + " in it doesn't answer: " + r.Detail, Fix: "start it once more"}
-		}
-	}
-	if err != nil {
+	keys := []string{StoreKeyEnv + "=" + hex.EncodeToString(key), ConsoleTokenEnv + "=" + r.ConsoleToken, VendorKeysEnv + "=" + string(vendorKeys),
+		faceEnv + "=" + link.Password, SandboxPassEnv + "=" + p.SandboxPassword, NetworkProxyEnv + "=" + nw.Proxy}
+	if err := r.start(ctx, d, a, keys, link, cfg.AllowedURL, &saved); err != nil {
 		undo()
 		return nil, err
-	}
-	// One line when all is well; each check's when one is not.
-	if slices.ContainsFunc(results, func(r selftest.Result) bool { return !r.OK }) {
-		for _, r := range results {
-			fmt.Fprintf(d.Log, "  %-17s %s\n", r.Check, status(r))
-		}
-	} else {
-		fmt.Fprintf(d.Log, "Self-test passed: %s.\n", count(len(results), "check"))
 	}
 	if cfg.Paranoid {
 		fmt.Fprintln(d.Log, "Paranoid mode is on: what is only perhaps a secret is hidden too.")
@@ -575,14 +441,9 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if len(policy.Passthrough) > 0 { // §12: no de-redaction, no response scanning
 		fmt.Fprintf(d.Log, "not inspected (passed through): %s\n", strings.Join(policy.Passthrough, ", "))
 	}
-	var tui []string
 	if a.acp {
 		fmt.Fprintln(d.Log, a.ready(cfg.Workspace, cfg.StateDir, cfg.HostPort))
-	} else {
-		tui = append([]string{"tui"}, Target(cfg.Workspace, cfg.StateDir)...)
 	}
-	r := &Running{local: local, ports: ports, Project: project, TUI: tui, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort, ConsoleToken: token, UIPassword: uiPassword, dc: dc,
-		stateDir: cfg.StateDir, network: nw}
 	if err := cmp.Or(noRelay, dc.listenInside(ctx)); err != nil {
 		fmt.Fprintf(d.Log, "warning: the sandbox can't use the databases on this computer: %s\n", clean(err.Error()))
 	}
@@ -595,6 +456,180 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	}
 	up = true
 	return r, nil
+}
+
+// start starts the containers, closes the sandbox's other ways out and tests
+// that. keys are the variables that hold the proxy's secrets. What runs when
+// it fails is the caller's to take down.
+func (r *Running) start(ctx context.Context, d Deps, a agent, keys []string, link Link, allowedURL string, saved *Saved) error {
+	fmt.Fprintln(d.Log, "Starting the sandbox ...")
+	if out, err := r.dc.up(ctx, keys, r.stateDir, d.Log); err != nil {
+		// The proxy's log says why, and is gone once the containers are.
+		log, _ := r.dc.compose(ctx, nil, "logs", "--no-color", "--tail", "50", "proxy")
+		return d.failed(r.stateDir, "starting the containers", err, out, log)
+	}
+	// Only the proxy's first start knows them. A launch that ends before the user has
+	// answered leaves them to the next.
+	if all, err := r.databases(); err == nil && len(closedHere(all)) > 0 {
+		saved.Unasked = closedHere(all)
+		saved.save(r.stateDir)
+	}
+	// The sandbox's routes: everything goes to the proxy (docs/network.md).
+	// The agent's server is already up, but nothing reaches it from outside
+	// before the proxy does, and it has no route out until now.
+	if out, err := r.dc.compose(ctx, nil, "run", "--rm", "--no-deps", "-T", "routes"); err != nil {
+		return d.failed(r.stateDir, "setting the sandbox's routes", err, out, "")
+	}
+	bridge := ""
+	if a.acp {
+		bridge = fmt.Sprintf("127.0.0.1:%d", sandboxPort)
+	} else if err := r.dc.openForTUI(ctx); err != nil {
+		return d.dockerFailed(r.stateDir, err)
+	}
+	results, err := r.dc.selftest(ctx, allowedURL, bridge)
+	if err != nil {
+		return err
+	}
+	if a.acp {
+		// From here, as an editor would: the agent answers.
+		actx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		said := announces(actx, link)
+		if results = append(results, said); !said.OK {
+			return &Trouble{Cause: "the sandbox was stopped: " + a.name + " in it doesn't answer: " + said.Detail, Fix: "start it once more"}
+		}
+	}
+	// One line when all is well; each check's when one is not.
+	if !slices.ContainsFunc(results, func(r selftest.Result) bool { return !r.OK }) {
+		fmt.Fprintf(d.Log, "Self-test passed: %s.\n", count(len(results), "check"))
+		return nil
+	}
+	for _, r := range results {
+		fmt.Fprintf(d.Log, "  %-17s %s\n", r.Check, status(r))
+	}
+	return nil
+}
+
+// takePort settles which port of this computer the proxy gets: the project's,
+// or the next free one where another program has that.
+func (cfg *Config) takePort(d Deps, saved *Saved) error {
+	cfg.HostPort = cmp.Or(cfg.HostPort, 7100)
+	if d.PortFree == nil || d.PortFree(cfg.HostPort) {
+		return nil
+	}
+	next := freePortAfter(cfg.HostPort)
+	if cfg.Given["port"] || next == 0 {
+		return &Trouble{Cause: fmt.Sprintf("port %d is in use by another program or project", cfg.HostPort), Fix: "leave -port out: a free one is taken then"}
+	}
+	fmt.Fprintf(d.Log, "Port %d is in use, so this project gets %d. It keeps it.\n", cfg.HostPort, next)
+	cfg.HostPort, saved.HostPort = next, next // tui and acp look it up there
+	return nil
+}
+
+// complete adds to the user's policy what they said yes to, and nothing else:
+// the hosts of their credential files, and what they opened on the console of
+// an earlier launch. cfg.PolicyFile is then the file with all of it.
+func (cfg *Config) complete(d Deps, policy *gateway.PolicyConfig, saved *Saved) error {
+	allow, err := cfg.credentialFiles(d, *policy, saved)
+	if err != nil {
+		return err
+	}
+	if parsed, err := gateway.ParsePolicy(*policy); err == nil {
+		for _, e := range saved.Allow {
+			if _, err := gateway.ParsePolicy(gateway.PolicyConfig{Allow: []string{e}}); err != nil {
+				fmt.Fprintf(d.Log, "warning: a remembered allow entry is left out: %v\n", err)
+			} else if !allowed(parsed, e) {
+				allow = addHost(allow, e)
+			}
+		}
+	}
+	policy.Allow = append(policy.Allow, allow...)
+	for _, e := range saved.Databases {
+		if _, err := database.Parse(e); err == nil {
+			policy.Databases = append(policy.Databases, e)
+		}
+	}
+	if cfg.PolicyFile != "" && !cfg.Paranoid && len(allow)+len(saved.Databases) == 0 {
+		return nil // the user's own says it all
+	}
+	b, err := json.MarshalIndent(policy, "", "  ")
+	if err != nil {
+		return err
+	}
+	cfg.PolicyFile = filepath.Join(cfg.StateDir, "policy.json")
+	return statedir.Write(cfg.PolicyFile, b, 0o644)
+}
+
+// providers are the vendors with a key, for OpenCode: they go through the
+// vendor face, the key as its marker. Listing the others would let OpenCode
+// pick one by default.
+func providers(markers map[string]string) map[string]any {
+	ps := map[string]any{}
+	for _, v := range vendor.Vendors {
+		mk := markers[v.ID]
+		if mk == "" {
+			continue
+		}
+		settings := map[string]any{"baseURL": VendorBase(v.ID, v.BasePath)}
+		// Claude Code takes the token from its environment
+		// (Project.ClaudeToken) and the base URL from the provider.
+		if v.ID != "claude-agent" {
+			settings["apiKey"] = mk
+		}
+		ps[v.ID] = map[string]any{"settings": settings}
+	}
+	return ps
+}
+
+// keep writes down the password of the agent's face on the host listener for
+// who connects there: for the TUI alone in a file, for an editor in the link
+// that "redactproxy acp" reads. No link of an earlier launch stays.
+func (l Link) keep(stateDir string, acp bool) error {
+	file := filepath.Join(stateDir, linkFile)
+	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if !acp {
+		return statedir.Write(filepath.Join(stateDir, uiPasswordFile), []byte(l.Password+"\n"), 0o600)
+	}
+	b, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	return statedir.Write(file, b, 0o600)
+}
+
+// upstreamCA is the file with the CAs that the proxy trusts besides the
+// system's: the user's, and those of the clusters in their kubeconfigs.
+func (cfg Config) upstreamCA(clusters []string) (string, error) {
+	if len(clusters) == 0 {
+		return cfg.UpstreamCA, nil
+	}
+	var bundle []byte
+	if cfg.UpstreamCA != "" {
+		b, err := os.ReadFile(cfg.UpstreamCA)
+		if err != nil {
+			return "", err
+		}
+		bundle = append(b, '\n')
+	}
+	bundle = append(bundle, strings.Join(clusters, "\n")...)
+	file := filepath.Join(cfg.StateDir, "upstream-ca.pem")
+	return file, statedir.Write(file, bundle, 0o644)
+}
+
+// addGit gives the project a git where the workspace is a repository: it runs
+// in the proxy, as the host's committer.
+func (p *Project) addGit(ctx context.Context, run Runner, knownHosts string) (err error) {
+	if fi, err := os.Stat(filepath.Join(p.Workspace, ".git")); err != nil || !fi.IsDir() {
+		return nil
+	}
+	p.Git = true
+	p.GitUserName, p.GitUserEmail = gitConfig(ctx, run, p.Workspace, "user.name"), gitConfig(ctx, run, p.Workspace, "user.email")
+	if knownHosts != "" {
+		p.GitKnownHosts, err = filepath.Abs(knownHosts)
+	}
+	return err
 }
 
 // seq is the number of the proxy's last event; 0 if the console doesn't
