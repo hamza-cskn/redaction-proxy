@@ -82,7 +82,7 @@ func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type
 	if r.match != nil {
 		s, e, t, ok = r.match(text, m)
 		if ok && src != nil && r.name == "assignment" && t != marker.Password {
-			if key, v := text[m[2]:m[3]], text[s:e]; longerName(key, v) || loginKind(key, v) || saysCredential(v) {
+			if key, v := text[m[2]:m[3]], text[s:e]; longerName(key, v) || loginKind(key, v) || saysCredential(v) || src.starts(s) && ofNamedType(text, m[2], v) {
 				return 0, 0, "", false // what the code calls it, with more words: mcpApiKey: 'mcp-server-api'
 			}
 		}
@@ -767,6 +767,37 @@ func longerName(key, value string) bool {
 func saysCredential(value string) bool {
 	return strings.Contains(strings.ToLower(value), "credential") && plainWords(value, "_-.:, ", 0, 0)
 }
+
+// ofNamedType reports whether value is words, and its key, at ks, is in a list whose type says
+// that the values are names: an enum's members, and a table to a type of the program's own.
+//
+//	const ICONS: Record<ResourceType, IconName> = { folder: 'folder', credential: 'key-round' }
+//
+// A type that is called after a secret says nothing: Record<Stage, ApiKey>.
+func ofNamedType(text string, ks int, value string) bool {
+	from := max(0, ks-maxTable)
+	open := from + strings.LastIndexAny(text[from:ks], "{}")
+	if open < from || text[open] != '{' || !programsName(value) {
+		return false
+	}
+	m := namedTypeRE.FindStringSubmatch(text[max(from, open-maxTypeName):open])
+	return m != nil && !saysSecret(strings.ToLower(m[1]+m[2]))
+}
+
+const (
+	maxTable    = 4096 // how far before a key its list's beginning is looked for
+	maxTypeName = 256
+)
+
+var namedTypeRE = re(`(?:\benum\s+(\w+)|\bRecord<[^=;{}]*,\s*([A-Z]\w*)(?:\s*\|\s*(?:undefined|null))?\s*>[>\s]*=)\s*$`)
+
+// programsName reports whether value is words joined as a program joins them, without a digit:
+// missing_authorization_header, key-round, agents.webhook.jwtAuth, azureOpenAiApi.
+func programsName(value string) bool {
+	return programsNameRE.MatchString(value) && textLike(value) && plainWords(strings.Join(splitIdent(value), "_"), "_", 0, 0)
+}
+
+var programsNameRE = re(`^[A-Za-z_][A-Za-z_.:\-]*$`)
 
 // noPassword is what stands in code where there is no "password" or no "pass": the
 // type of a field that shows it, and a test's verdict.

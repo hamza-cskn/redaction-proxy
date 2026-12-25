@@ -291,6 +291,31 @@ func TestCredentialsNameIsNoKey(t *testing.T) {
 	}
 }
 
+// The type of a list says that its values are names, whatever their keys are called.
+func TestValueOfANamedTypeIsNoKey(t *testing.T) {
+	shownInCode(t, []string{
+		// n8n-io/n8n, packages/cli/src/modules/mcp/mcp-server-middleware.service.ts
+		"const REASONS: Partial<Record<RefusalReason, AuthFailureReason>> = {\n\t'no-credential': 'missing_authorization_header',\n\t'malformed-credential': 'invalid_bearer_format',\n};\n",
+		// packages/modules/promotions/frontend/src/promotionPreview.tree.ts
+		"const ICONS: Record<ResourceType, IconName> = {\n\tfolder: 'folder',\n\tcredential: 'key-round',\n};\n",
+		// packages/frontend/editor-ui, AgentChannelWebhookAuth.vue
+		"const LABELS: Record<Kind, BaseTextKey> = {\n\tjwtAuth: 'agents.channels.webhook.authentication.jwtAuth',\n};\n",
+		// packages/@n8n/nodes-langchain/nodes/llms/LmChatAzureOpenAi/types.ts
+		"export const enum AuthenticationType {\n\tApiKey = 'azureOpenAiApi',\n}\n",
+	})
+	secret, words := testkit.Entropy(20, 88), "granite"+"-"+"wombats"
+	hiddenInCode(t, []string{
+		"const KEYS: Record<Stage, string> = {\n\tapiKey: '" + words + "',\n};\n",
+		"const KEYS: Record<Stage, ApiKey> = {\n\tapiKey: '" + words + "',\n};\n",
+		"const ICONS: Record<ResourceType, IconName> = {\n\tcredential: '" + secret + "',\n};\n",
+		"const ICONS: Record<ResourceType, IconName> = {\n\tcredential: 'wombats-4817',\n};\n",
+		"const ICONS: Record<ResourceType, IconName> = {\n\tpassword: '" + words + "',\n};\n",
+		"const ICONS: Record<ResourceType, IconName> = { a: 'b' };\nconst apiKey = '" + words + "';\n",
+		"enum TestSecrets {\n\tApiKey = '" + words + "',\n}\n",
+		"enum Kind { A = 'a' }\nconst config = { apiKey: '" + words + "' };\n",
+	})
+}
+
 // What a key is for stands behind its name in a program's comments, and in what a user
 // reads. One such line made the words a known value, and the menu's text in the
 // database's file a marker that was too long for its column.
