@@ -15,7 +15,7 @@ import (
 )
 
 // A credential that comes with its destination attached is bound to it
-// silently (brief §6): it may then go to that host, in the auth position,
+// silently: it may then go to that host, in the auth position,
 // and nowhere else. These are the forms recognised.
 var (
 	// scheme://user:password@host — git credentials, DATABASE_URL, .env.

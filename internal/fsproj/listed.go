@@ -141,7 +141,7 @@ func (p *Projector) gitIn(ctx context.Context, dir string, args ...string) ([]by
 // in another case. Git takes both names for one file's where it was told so
 // (core.ignorecase), as on the disks of a Mac and of Windows, and lists the old
 // one alone when it was changed. Where the disk itself finds the file by that,
-// nothing is missing (asOnDisk).
+// nothing is missing.
 func (p *Projector) otherCase(ctx context.Context, missing map[string]string, set map[string]fileInfo) error {
 	dirs := map[string]map[string][]string{} // the names in a directory, by anycase.Fold
 	in := func(dir string) (map[string][]string, error) {

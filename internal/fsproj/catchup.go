@@ -10,10 +10,9 @@ import (
 )
 
 // maxLooks is how often CatchUp goes through the files. Each look finds what
-// the one before it taught, and one or two do in nearly every workspace. Nine
-// is the most seen, in one where the rules took thousands of names and pieces
-// for secrets. A bound that is met costs the sandbox files that a workspace
-// has, so it is well above that.
+// the one before it taught, and one or two do in nearly every workspace. A
+// bound that is met costs the sandbox files that a workspace has, so it is well
+// above the nine that were ever seen.
 var maxLooks = 16
 
 // CatchUp hides what is known now and was not yet when a file was projected:

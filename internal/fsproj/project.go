@@ -16,7 +16,7 @@ import (
 	"redactproxy/internal/store"
 )
 
-// Containers a text scrubber can't see into (§5.3), by their magic.
+// Containers a text scrubber can't see into, by their magic.
 var containers = []struct {
 	name  string
 	magic []byte

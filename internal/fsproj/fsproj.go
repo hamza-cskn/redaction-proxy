@@ -1,17 +1,17 @@
-// Package fsproj is the proxy's filesystem face (brief §5.3): the sandbox
-// sees a scrubbed projection of the workspace, never the workspace itself.
+// Package fsproj is the proxy's filesystem face: the sandbox sees a scrubbed
+// projection of the workspace, never the workspace itself.
 //
 // Inward, every projected file is redacted, its name too, and the real .git,
 // ignored paths and encoded containers are withheld. Outward, a file the
 // sandbox changed goes back to the real disk by a line merge: lines the
 // sandbox kept are copied from the real file byte for byte, and only lines
-// it wrote are looked at. Those may not hold a dictionary value in clear
-// (that is a leak or a guess: the write is refused and an alarm raised), and
-// a marker in them becomes its value only if the file holds that value
-// (invariant 4): the value was in the file when it was projected, the file
-// is an untracked secret file, or the value is an identifier the repository
-// already contains. Any other marker stays a marker on the real disk. Text
-// too large for a marker is only in the real file, and stays there (cut.go).
+// it wrote are looked at. A known value in clear in them is a leak or a guess:
+// it is alarmed, and taken as its marker. A marker becomes its value only if
+// the file holds that value: it was in the file when that was projected, the
+// file is an untracked secret file, or the value is an identifier the
+// repository already contains. Any other marker stays one on the real disk.
+// Text too large for a marker is only in the real file, and stays there
+// (cut.go).
 //
 // Every real-side path is opened through an os.Root: nothing the sandbox
 // names can lead out of the workspace, through ".." or a symlink.
@@ -63,8 +63,8 @@ type Config struct {
 	Every   time.Duration // the sync interval; default 1s
 }
 
-// Projector keeps the projection and the workspace in step. Sync is not
-// safe for concurrent use; Run calls it in one goroutine.
+// Projector keeps the projection and the workspace in step. A pass (sync) goes over
+// both, one at a time.
 type Projector struct {
 	cfg     Config
 	real    *os.Root
@@ -228,11 +228,15 @@ func New(cfg Config) (*Projector, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fsproj: projection: %w", err)
 	}
-	return &Projector{cfg: cfg, real: real, proj: proj, byReal: map[string]*entry{}, byProj: map[string]*entry{},
-		forVersions: forVersions, undone: map[string][2]string{}, failures: map[string]failure{}, told: map[[3]string]bool{}, folds: map[string]bool{}, repos: map[string]bool{},
-		local: map[string]bool{}, held: map[string]bool{}, deleted: map[string]map[string]string{},
-		quiet: racyWindow, due: make(chan struct{}, 1), waiting: map[string]*entry{}, coverOwner: map[string][]store.Entry{},
-		coversAfter: map[uint64]map[string]bool{}, coversBefore: map[uint64]map[string]bool{}, Withheld: map[string]string{}}, nil
+	return &Projector{
+		cfg: cfg, real: real, proj: proj,
+		quiet: racyWindow, forVersions: forVersions, due: make(chan struct{}, 1),
+		byReal: map[string]*entry{}, byProj: map[string]*entry{}, Withheld: map[string]string{},
+		local: map[string]bool{}, waiting: map[string]*entry{}, deleted: map[string]map[string]string{},
+		held: map[string]bool{}, folds: map[string]bool{}, repos: map[string]bool{},
+		undone: map[string][2]string{}, failures: map[string]failure{}, told: map[[3]string]bool{},
+		coverOwner: map[string][]store.Entry{}, coversAfter: map[uint64]map[string]bool{}, coversBefore: map[uint64]map[string]bool{},
+	}, nil
 }
 
 // Close releases both trees.
@@ -242,7 +246,7 @@ func (p *Projector) Close() {
 }
 
 // identifier types: they reference each other across files, so a file may
-// receive one the repository already contains (§6).
+// receive one the repository already contains.
 func identifier(t marker.Type) bool {
 	return t == marker.IP || t == marker.Hostname || t == marker.Email
 }
