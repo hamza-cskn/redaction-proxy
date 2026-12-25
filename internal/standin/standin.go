@@ -14,7 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -474,13 +474,8 @@ func FindAll(st *store.Store, s string) []marker.Match {
 			}
 		}
 	}
-	if strings.Contains(s, "eyJ") {
-		for _, m := range jwtRE.FindAllStringIndex(s, -1) {
-			add(m[0], m[1], s[m[0]:m[1]])
-		}
-	}
-	if strings.Contains(s, "base64:") {
-		for _, m := range appRE.FindAllStringIndex(s, -1) {
+	for _, re := range []*regexp.Regexp{jwtRE, appRE} {
+		for _, m := range re.FindAllStringIndex(s, -1) {
 			add(m[0], m[1], s[m[0]:m[1]])
 		}
 	}
@@ -492,7 +487,7 @@ func FindAll(st *store.Store, s string) []marker.Match {
 	if len(out) == n {
 		return out
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Start < out[j].Start })
+	slices.SortStableFunc(out, func(a, b marker.Match) int { return a.Start - b.Start })
 	kept := out[:0]
 	for _, m := range out {
 		if len(kept) == 0 || m.Start >= kept[len(kept)-1].End {

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -412,12 +413,7 @@ func Kube(ctx context.Context, run Runner, kubeContext string) ([]Finding, error
 			continue
 		}
 		src := "kube:" + kubeContext + "/" + it.Metadata.Namespace + "/" + it.Metadata.Name
-		keys := make([]string, 0, len(it.Data))
-		for k := range it.Data {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
+		for _, k := range slices.Sorted(maps.Keys(it.Data)) {
 			if k == "namespace" || strings.HasSuffix(k, "ca.crt") {
 				continue // public: a name, a CA certificate
 			}

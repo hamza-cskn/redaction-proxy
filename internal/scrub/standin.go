@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"maps"
 	"slices"
 	"strings"
 
@@ -42,7 +43,6 @@ type Standins struct {
 // own. Anywhere else the marker stays.
 func (sd *Standins) Apply(text string) (string, []store.Standin, error) {
 	inJSON := json.Valid([]byte(text))
-	ms := marker.FindAll(text)
 	certs, keys := map[string]*x509.Certificate{}, map[string]crypto.Signer{}
 	entries := map[string]store.Entry{}
 	var ids []string
@@ -92,7 +92,7 @@ func (sd *Standins) Apply(text string) (string, []store.Standin, error) {
 	}
 	repl := map[string]string{}
 	var placed []store.Standin
-	for _, kid := range sortedKeys(best) {
+	for _, kid := range slices.Sorted(maps.Keys(best)) {
 		id := best[kid]
 		if !here[id] && !here[kid] {
 			continue // a pair of the other files
@@ -114,7 +114,7 @@ func (sd *Standins) Apply(text string) (string, []store.Standin, error) {
 	}
 	var b strings.Builder
 	last := 0
-	for _, m := range ms {
+	for _, m := range marker.FindAll(text) {
 		r, ok := repl[m.ID]
 		if !ok {
 			continue
@@ -122,8 +122,7 @@ func (sd *Standins) Apply(text string) (string, []store.Standin, error) {
 		switch {
 		case b64Value(entries[m.ID].Value), lineAlone(text, m.Start, m.End):
 		case inJSON:
-			q, _ := json.Marshal(r)
-			r = string(q[1 : len(q)-1])
+			r = escaped(r)
 		default:
 			continue
 		}
@@ -133,6 +132,12 @@ func (sd *Standins) Apply(text string) (string, []store.Standin, error) {
 	}
 	b.WriteString(text[last:])
 	return b.String(), placed, nil
+}
+
+// escaped is s as it stands in a JSON string.
+func escaped(s string) string {
+	q, _ := json.Marshal(s)
+	return string(q[1 : len(q)-1])
 }
 
 // b64Value reports whether a registered value is base64 rather than PEM.
@@ -171,15 +176,6 @@ func matchingKey(c *x509.Certificate, keys map[string]crypto.Signer, ids []strin
 		}
 	}
 	return ""
-}
-
-func sortedKeys(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	slices.Sort(out)
-	return out
 }
 
 // parseCert returns the first certificate in p, PEM, when every block in p
@@ -230,15 +226,15 @@ func parseKey(p []byte) crypto.Signer {
 }
 
 func parseKeyDER(der []byte) crypto.Signer {
-	var k any
-	var err error
-	if k, err = x509.ParsePKCS8PrivateKey(der); err != nil {
-		if k, err = x509.ParsePKCS1PrivateKey(der); err != nil {
-			if k, err = x509.ParseECPrivateKey(der); err != nil {
-				return nil
-			}
-		}
+	if k, err := x509.ParsePKCS8PrivateKey(der); err == nil {
+		s, _ := k.(crypto.Signer)
+		return s
 	}
-	s, _ := k.(crypto.Signer)
-	return s
+	if k, err := x509.ParsePKCS1PrivateKey(der); err == nil {
+		return k
+	}
+	if k, err := x509.ParseECPrivateKey(der); err == nil {
+		return k
+	}
+	return nil
 }

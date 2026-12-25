@@ -75,8 +75,7 @@ func (sd *Standins) Data(text string) (string, error) {
 			continue
 		}
 		if r = standinText(e.Value, r); !b64Value(e.Value) && !oneLine(e.Value) && !line {
-			q, _ := json.Marshal(r)
-			r = string(q[1 : len(q)-1])
+			r = escaped(r)
 		}
 		b.WriteString(text[last:m.Start])
 		b.WriteString(r)
