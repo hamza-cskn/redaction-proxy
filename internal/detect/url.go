@@ -39,8 +39,6 @@ func isHSpace(c byte) bool { return c == ' ' || c == '\t' }
 
 func isAuthorityEnd(c byte) bool { return strings.IndexByte("@/?#\r\n\"'<>", c) >= 0 }
 
-func isSchemeChar(c byte) bool { return isAlnum(c) || c == '+' || c == '.' || c == '-' }
-
 func skipHSpace(text string, i int) int {
 	for i < len(text) && isHSpace(text[i]) {
 		i++

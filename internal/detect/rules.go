@@ -1024,7 +1024,8 @@ var (
 	envLineRE  = re(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.\-]*)(?:[ \t]*=[ \t]*|:[ \t]+)([^\r\n]*)`)
 	yamlDataRE = re(`(?m)^[ \t]+[A-Za-z0-9_.\-]+:[ \t]+([A-Za-z0-9+/]{8,}={0,2})[ \t]*$`)
 	loneKeyRE  = re(`^\s*([0-9a-f]{32})\s*$`)
-	secretish  = re(`(?i)key|secret|token|pass|pwd|auth|credential|private|dsn|conn|signing|salt|cert|cookie|session|webhook`)
+	// secretish is in a name that has to do with secrets.
+	secretish = re(`(?i)key|secret|token|pass|pwd|auth|credential|private|dsn|conn|signing|salt|cert|cookie|session|webhook`)
 )
 
 var benignEnv = map[string]bool{

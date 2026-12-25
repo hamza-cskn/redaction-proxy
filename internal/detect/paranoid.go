@@ -151,9 +151,6 @@ func waryType(key, v string) (marker.Type, bool) {
 	return marker.APIKey, waryNameRE.MatchString(key)
 }
 
-// secretishRE is in a name that has to do with secrets.
-var secretishRE = re(`(?i)key|secret|token|pass|pwd|auth|credential|private|dsn|conn|signing|salt|cert|cookie|session|webhook`)
-
 // waryLines finds the values in a secret file: all under a name that has to do with
 // secrets, but where its last word says that it is a setting (settingKey), and under
 // any other name what looks random.
@@ -214,7 +211,7 @@ func warySetting(text, key string, ks int, v string) (fs []Finding, all bool) {
 	if !ok && (loopbackRE.MatchString(bare) || durationRE.MatchString(bare) || sameSiteRE.MatchString(name+"="+bare)) {
 		return nil, false
 	}
-	secretish := secretishRE.MatchString(name)
+	secretish := secretish.MatchString(name)
 	if !ok {
 		if fs = waryLogin(v); urlValueRE.MatchString(v) && (len(fs) > 0 || !secretish) || len(fs) > 0 {
 			return fs, false

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"redactproxy/internal/marker"
@@ -754,7 +755,7 @@ func jsonEscape(v string, ascii bool) string {
 			fmt.Fprintf(&b, `\u%04x`, r)
 		case ascii && (r > 0x7e || r == '<' || r == '>' || r == '&'):
 			if r > 0xffff {
-				r1, r2 := utf16Pair(r)
+				r1, r2 := utf16.EncodeRune(r)
 				fmt.Fprintf(&b, `\u%04x\u%04x`, r1, r2)
 			} else {
 				fmt.Fprintf(&b, `\u%04x`, r)
@@ -764,11 +765,6 @@ func jsonEscape(v string, ascii bool) string {
 		}
 	}
 	return b.String()
-}
-
-func utf16Pair(r rune) (rune, rune) {
-	r -= 0x10000
-	return 0xd800 + (r>>10)&0x3ff, 0xdc00 + r&0x3ff
 }
 
 // b64Embedded returns the characters of the standard base64 encoding of v
