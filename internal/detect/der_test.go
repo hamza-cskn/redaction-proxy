@@ -8,7 +8,9 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -209,6 +211,83 @@ func TestCutCertificateIsNoPieceOfOthers(t *testing.T) {
 		}
 		if shown := shownIn(t, e, "", "see "+strings.Split(cert, "\n")[2]+" there"); mode && strings.Contains(shown, strings.Split(cert, "\n")[2]) {
 			t.Errorf("paranoid shows the second line: %q", shown)
+		}
+	}
+}
+
+// A name that has a dot is no host's for that: all of it is hidden where a piece of the
+// certificate with nothing but the name stands. Of a host's, only an ending that
+// everybody can have is shown.
+func TestPartialHidesTheOwnersName(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, open := range map[string]string{
+		"vault.k7Qm2Xv9Lp4Rt8Wz3Bn6HcYd5Fg1Js0":               "",
+		"J.P.Morgan-Project-Falcon-Acquisition-Of-Initech":    "",
+		"Acme Tools Secret Project Falcon":                    "",
+		"https://id.example/8f14e45fceea167a5a36dedd4bea2543": "",
+		"svc@corp.projectfalconacquisition":                   "",
+		"db1.projectfalcon":                                   "",
+		"Project Falcon Of Initech.internal":                  "",
+		"svc@projectfalconacquisition.internal":               "",
+		"a7.acme-tools.internal":                              "internal",
+		"*.projectfalcon.localdomain":                         "localdomain",
+	} {
+		for bytes := range 3 { // the name's place in the base64
+			c := &x509.Certificate{SerialNumber: new(big.Int).Lsh(big.NewInt(0x41), uint(8*bytes)), Subject: pkix.Name{CommonName: name},
+				NotBefore: time.Unix(1.7e9, 0), NotAfter: time.Unix(2.1e9, 0)}
+			signer := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Some CA"}, NotBefore: c.NotBefore, NotAfter: c.NotAfter}
+			der, err := x509.CreateCertificate(rand.Reader, c, signer, key.Public(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := base64.StdEncoding.EncodeToString(der)
+			e, st := newEngine(t, Config{})
+			if _, err := st.Register(v, marker.Certificate, fromFile); err != nil {
+				t.Fatal(err)
+			}
+			at := strings.Index(string(der), name)
+			start, end := (at*8+5)/6, (at+len(name)-len(open))*8/6 // the characters that only the name is in
+			from := (at - 8) * 8 / 6
+			hidden := make([]bool, len(v))
+			for _, f := range e.knownValues().find(v[from : (at+len(name)+8)*8/6]) {
+				for i := f.Start; i < f.End; i++ {
+					hidden[from+i] = true
+				}
+			}
+			if i := slices.Index(hidden[start:end], false); i >= 0 {
+				t.Errorf("%s, serial number of %d bytes: the name shows from its character %d on in base64", name, bytes+1, i)
+			}
+		}
+	}
+}
+
+// Where a certificate says which one it was signed with, the serial number of that one has
+// the tag of a host's name. It is a number, whatever its bytes read as.
+func TestSignersNumberIsNoHost(t *testing.T) {
+	const number = "projectfalcon.internal"
+	field := func(tag byte, v string) string { return string([]byte{tag, byte(len(v))}) + v }
+	for what, tc := range map[string]struct {
+		der  string
+		open int
+	}{
+		"who signed": {field(0x30, field(0x80, "the key's sign")+field(0xa1, field(0x82, "ca.example"))+field(0x82, number)), 0},
+		"a host":     {field(0x30, field(0x81, "jo@acme.example")+field(0x82, number)), len("internal")},
+	} {
+		own := make([]bool, len(tc.der))
+		if !markOwn([]byte(tc.der), own) {
+			t.Fatalf("%s: not read", what)
+		}
+		shown := 0
+		for _, is := range own[len(own)-len(number):] {
+			if !is {
+				shown++
+			}
+		}
+		if shown != tc.open {
+			t.Errorf("%s: %d bytes are not its own, want %d", what, shown, tc.open)
 		}
 	}
 }

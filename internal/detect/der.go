@@ -18,6 +18,10 @@ const minOwnNumber = 16
 // hostTag is the tag of a host's name among the names that a certificate is for.
 const hostTag = 2
 
+// signerTag is the tag of who signed, where a certificate says with which key (RFC 5280,
+// 4.2.1.1). The serial number behind it has the tag of a host's name.
+const signerTag = 1
+
 // ownOf reports for each byte of v, a certificate or a key in base64, whether it writes what is
 // its own: a long number, the name of its owner. What is between them stands in thousands of
 // others, such as the authorities that pip brings: an algorithm, a length, a date, the name of
@@ -153,6 +157,7 @@ func markOwn(der []byte, own []bool) bool { return markNumbers(der, own, true) }
 // markNumbers is markOwn for a structure that can be cut off, with zeros for the rest,
 // and marks the names only if names says so.
 func markNumbers(der []byte, own []bool, names bool) bool {
+	signer := false // what comes next is the serial number of who signed, no host
 	for len(der) > 0 {
 		if der[0] == 0 && !names {
 			return true // no structure begins so: behind the cut
@@ -171,8 +176,11 @@ func markNumbers(der []byte, own []bool, names bool) bool {
 			}
 		case v.Class == asn1.ClassContextSpecific && v.Tag == hostTag,
 			v.Class == asn1.ClassUniversal && (v.Tag == asn1.TagUTF8String || v.Tag == asn1.TagPrintableString || v.Tag == asn1.TagIA5String):
-			for i := range in[:hostsOwn(v.Bytes)] {
+			for i := range in {
 				in[i] = names
+			}
+			if !signer {
+				clear(in[len(in)-len(openEnding(v.Bytes)):])
 			}
 		case v.Class == asn1.ClassUniversal && (v.Tag == asn1.TagInteger || v.Tag == asn1.TagBitString || v.Tag == asn1.TagOctetString):
 			// An extension, and a key in a structure that names its kind, are
@@ -186,16 +194,23 @@ func markNumbers(der []byte, own []bool, names bool) bool {
 				in[i] = nested && in[i] || !nested && len(in) >= minOwnNumber
 			}
 		}
+		signer = v.Class == asn1.ClassContextSpecific && v.Tag == signerTag && v.IsCompound
 		der, own = rest, own[n:]
 	}
 	return true
 }
 
-// hostsOwn returns how much of a name is its own. If it reads as a host's, its last part is
-// not: "internal" and the algorithm behind it are in the certificates of others as well.
-func hostsOwn(name []byte) int {
-	if i := bytes.LastIndexByte(name, '.'); i >= 0 && !bytes.ContainsAny(name[i:], " ") {
-		return i
+// openHostRE is the name of a host, or of all hosts below one, with an ending that is
+// reserved for everybody. A shorter one than these fills no piece, and one that is not
+// here can say whose the host is.
+var openHostRE = re(`(?i)^(?:\*\.)?` + hostLabel + `+(internal|example|invalid|localhost|localdomain)$`)
+
+// openEnding returns the end of name that is none of its own: "internal" at the end of a
+// host's name, and the algorithm behind it, are in the certificates of others as well. Of
+// any other text all is its own.
+func openEnding(name []byte) []byte {
+	if m := openHostRE.FindSubmatch(name); m != nil {
+		return m[1]
 	}
-	return len(name)
+	return nil
 }
