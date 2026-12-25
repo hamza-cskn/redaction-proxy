@@ -30,6 +30,34 @@ func (p *projected) seen(value, text string) string {
 	return ""
 }
 
+// withoutCommits returns out without the names of the commits ids, long and short ones. They
+// are made from the time of the commit as well, and can have the digits of a value.
+func withoutCommits(out, ids string) string {
+	return hashes.ReplaceAllStringFunc(out, func(h string) string {
+		if strings.Contains("\n"+ids, "\n"+h) {
+			return ""
+		}
+		return h
+	})
+}
+
+// The first commit of TestDoorsOfGit had this name when it was made at 15:53:18 UTC on
+// 2026-12-25, and git's log seemed to show the password 40017.
+func TestCommitsNameShowsNothing(t *testing.T) {
+	const id = "191d8b8bec159c33a400174d24760b737a164224"
+	d := testkit.Door{Kind: testkit.Kind{Value: "40017"}}
+	for out, want := range map[string]bool{
+		"commit " + id + "\n+specifier: \">=1.0,<\"\n":      false,
+		"^" + id[:24] + " (Host 2026-12-25 1) a\n":          false,
+		"commit " + id + "\n+specifier: \">=1.0,<40017\"\n": true,
+		"+key: 8b8bec159c33a400174d24760b\n":                true, // no commit is called so
+	} {
+		if got := d.Shows(withoutCommits(out, "0000000000000000000000000000000000000001\n"+id+"\n")); got != want {
+			t.Errorf("%q: %v", out, got)
+		}
+	}
+}
+
 // What the sandbox moves is hidden in what git prints of it, whatever stands
 // around it. So is what it did not touch.
 func TestDoorsOfGit(t *testing.T) {
@@ -43,10 +71,10 @@ func TestDoorsOfGit(t *testing.T) {
 		show = append(show, "HEAD:"+d.File)
 	}
 	p := newProjected(t, tree, nil)
-	hashes := regexp.MustCompile(`(?m)^index .*$|__redacted_[a-z]+_[0-9a-f]{32}__`)
+	marks := regexp.MustCompile(`(?m)^index .*$|__redacted_[a-z]+_[0-9a-f]{32}__`)
 	closed := func(what, out string, all bool) {
 		t.Helper()
-		out = hashes.ReplaceAllString(out, "") // with the digits of a number, by chance
+		out = withoutCommits(marks.ReplaceAllString(out, ""), p.host("rev-list", "--all")) // with the digits of a number, by chance
 		n := 0
 		for _, d := range ds {
 			if strings.Contains(out, d.File) {
