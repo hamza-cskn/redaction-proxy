@@ -171,7 +171,7 @@ func markNumbers(der []byte, own []bool, names bool) bool {
 			}
 		case v.Class == asn1.ClassContextSpecific && v.Tag == hostTag,
 			v.Class == asn1.ClassUniversal && (v.Tag == asn1.TagUTF8String || v.Tag == asn1.TagPrintableString || v.Tag == asn1.TagIA5String):
-			for i := range in {
+			for i := range in[:hostsOwn(v.Bytes)] {
 				in[i] = names
 			}
 		case v.Class == asn1.ClassUniversal && (v.Tag == asn1.TagInteger || v.Tag == asn1.TagBitString || v.Tag == asn1.TagOctetString):
@@ -189,4 +189,13 @@ func markNumbers(der []byte, own []bool, names bool) bool {
 		der, own = rest, own[n:]
 	}
 	return true
+}
+
+// hostsOwn returns how much of a name is its own. If it reads as a host's, its last part is
+// not: "internal" and the algorithm behind it are in the certificates of others as well.
+func hostsOwn(name []byte) int {
+	if i := bytes.LastIndexByte(name, '.'); i >= 0 && !bytes.ContainsAny(name[i:], " ") {
+		return i
+	}
+	return len(name)
 }

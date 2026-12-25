@@ -21,8 +21,18 @@ import (
 func signingCert(t *testing.T, name string, key crypto.Signer) (cert, private string) {
 	t.Helper()
 	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 158))
+	return signingCertNo(t, serial, name, key)
+}
+
+// signingCertNo is signingCert with the serial number.
+func signingCertNo(t *testing.T, serial *big.Int, name string, key crypto.Signer) (cert, private string) {
+	t.Helper()
+	common := name + " Root"
+	if strings.Contains(name, ".") {
+		common = name
+	}
 	c := &x509.Certificate{
-		SerialNumber: serial, Subject: pkix.Name{Country: []string{"US"}, Organization: []string{name}, CommonName: name + " Root"},
+		SerialNumber: serial, Subject: pkix.Name{Country: []string{"US"}, Organization: []string{name}, CommonName: common},
 		DNSNames:  []string{"db1." + strings.ToLower(strings.ReplaceAll(name, " ", "-")) + ".internal"},
 		NotBefore: time.Unix(1.7e9, 0), NotAfter: time.Unix(2.1e9, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 	}
@@ -100,6 +110,34 @@ func TestPartialSkipsWhatAllCertificatesHave(t *testing.T) {
 	for _, v := range []string{"", "MIIE", certs[0][:200] + "\n", strings.Replace(keys[0], "A", "%", 3), strings.Repeat("MIIEvQIBADANBgkqhkiG9w0B", 9)} {
 		if ownOf(v) != nil {
 			t.Errorf("%.40q is read as a certificate", v)
+		}
+	}
+}
+
+// "internal" at the end of a host's name, with the algorithm behind it, was a piece of the
+// one certificate where the pieces fell so: that hangs on how long its serial number is. The
+// name can be the owner's as well as one of those that the certificate is for.
+func TestPartialSkipsWhereHostsEnd(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, names := range [][2]string{{"Acme Tools", "Public Trust"}, {"a7.acme-tools.internal", "b.public-trust.internal"}} {
+		theirs, _ := signingCertNo(t, big.NewInt(0x5b), names[1], other)
+		for bytes := range 20 {
+			serial := new(big.Int).Lsh(big.NewInt(0x41), uint(8*bytes))
+			cert, _ := signingCertNo(t, serial, names[0], key)
+			e, st := newEngine(t, Config{})
+			if _, err := st.Register(cert, marker.Certificate, fromFile); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range e.knownValues().find(theirs) {
+				t.Errorf("serial number of %d bytes: %q of another certificate is taken for a piece of this one", bytes+1, theirs[f.Start:f.End])
+			}
 		}
 	}
 }
