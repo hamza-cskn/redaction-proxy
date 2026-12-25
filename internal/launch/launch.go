@@ -199,12 +199,8 @@ func StateDirOr(named, workspace string) (string, error) {
 	return StateDir(workspace)
 }
 
-// Launch starts the sandbox (§3): the settings of the project's earlier
-// launches (Saved), the credential files the user lets it have
-// (credentialFiles), the store key from the environment or the keystore, the
-// scrub of the sandbox's environment and credential files (§9), the sandbox
-// image with the CA (§12), both containers, the sandbox's routes, and the
-// self-test. A failed self-test stops the containers again.
+// Launch starts the sandbox (§3). It fails closed: a sandbox that isn't
+// proven shut by the self-test is stopped again.
 func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	left := "" // what Docker didn't take down when the user stopped the launch
 	defer func() {

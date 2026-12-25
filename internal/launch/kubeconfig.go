@@ -64,11 +64,9 @@ func kubeSandboxCopy(scrubbed, real []byte, placed []store.Standin) (copy []byte
 	return copy, cas, dropped
 }
 
-// kubeFieldValue returns the value of a field whose own line holds first
-// and ends at end, indented by indent, as one run: without quotes, and
-// joined with the lines that continue it (kubeValueEnd), a block
-// scalar's or a wrapped plain value's. Base64 has no white space of its
-// own, so none is kept.
+// kubeFieldValue returns, without quotes and white space, the base64 value of
+// a field: first is what stands on its own line, which ends at end and is
+// indented by indent, and the lines that continue it follow (kubeValueEnd).
 func kubeFieldValue(b []byte, first string, end, indent int) string {
 	first = strings.Trim(strings.TrimSpace(first), `"'`)
 	if kubeBlockRE.MatchString(first) {

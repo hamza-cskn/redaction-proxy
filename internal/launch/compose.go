@@ -207,14 +207,13 @@ var (
 )
 
 // The sandbox's limits: a fork bomb or a runaway build stops at them, and
-// the proxy and the machine go on. Threads count as processes: a Gradle
-// daemon with its workers, or rustc on every core, runs to a few hundred,
-// a Postgres a few dozen; 4096 leaves room for all of them at once. 8 GB is
-// a large webpack or a parallel Rust build with room to spare; with no
-// swap on top, memory that runs out ends the process instead of slowing
-// the machine. The CPU limit leaves one core to the proxy and the host. It
-// is a quota, not "cpus": Docker refuses "cpus" above the CPUs it has,
-// which inside Docker Desktop's VM can be fewer than the host's.
+// the proxy and the machine go on. Threads count as processes, of which a
+// Gradle daemon or rustc on every core has a few hundred. 8 GB hold a large
+// webpack or a parallel Rust build. There is no swap on top: what runs out of
+// memory ends instead of slowing the machine.
+// The CPU limit leaves one core to the proxy and the host. It is a quota, not
+// "cpus": Docker refuses "cpus" above the CPUs it has, which inside Docker
+// Desktop's VM can be fewer than the host's.
 const (
 	sandboxPids          = 4096
 	defaultSandboxMemory = "8g"

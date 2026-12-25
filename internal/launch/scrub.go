@@ -110,16 +110,13 @@ func (cfg Config) registerFound(st *store.Store) error {
 			}
 		}
 	}
-	// So are the values discover found where their place says what they
-	// are: they go into the store and nowhere else. A declared value is
-	// matched wherever its bytes are, which a value of four or five
-	// characters must not be: that one is registered as a password, and
-	// so matched as a whole token (detect's rule on short values). Its
-	// origin is the file it was found in: the console says so, and the
-	// user may say there that it is no secret ("fp"), which holds for the
-	// launches after. What they declared by hand as well stays declared. An
-	// address (SMTP_AUTH_USER) is the token a secret file's line makes it,
-	// which has an address for a stand-in.
+	// So are the values discover found where their place says what they are.
+	// A declared value is matched wherever its bytes are, which a value of
+	// four or five characters must not be: that one is registered as a
+	// password, and so matched as a whole token (detect's rule on short
+	// values). Its origin is its file, and not "declared", so the user may say
+	// on the console that it is no secret ("fp"), for later launches too. An
+	// address (SMTP_AUTH_USER) is a token, which has an address for a stand-in.
 	for _, f := range cfg.discovered {
 		if slices.Contains(declared, f.Value) || st.Exempted(f.Value) {
 			continue

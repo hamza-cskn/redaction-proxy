@@ -74,10 +74,9 @@ const (
 	nodeCA = "--use-openssl-ca"
 )
 
-// sandboxEntrypoint starts the agent's server in the projection: its last
-// line is the agent's (agent.start). The sandbox
-// has no repository: the real one is never projected (brief §5.3), its .git
-// is empty, and git in the workspace is a shim that asks the proxy
+// sandboxEntrypoint starts the agent's server in the projection: its last line
+// is the agent's (agent.start). The sandbox has no repository (brief §5.3):
+// .git is empty, and git in the workspace is a shim that asks the proxy
 // (internal/gitexec).
 var sandboxEntrypoint = `#!/bin/sh
 set -e
@@ -91,14 +90,12 @@ cd /workspace
 `
 
 // SandboxDockerfile is the layer the launcher puts on the sandbox's base
-// image: the proxy CA in the trust stores (§12), the proxy binary for the
-// self-test, the entrypoint, and a home owned by the user the sandbox runs
-// as, so the home volume starts writable, and a passwd entry for that user
-// if the image has none. Settings for tools that aren't
-// installed do nothing. Where the image has git, git over SSH to gitHosts
-// goes over HTTPS instead, where the gateway can inspect it. The git shim
-// goes in front of it. extra are the user's own lines (sandboxExtra), run
-// as root before the launcher's environment and user are set.
+// image: the proxy's CA (§12), the self-test, the entrypoint, and a home and a
+// passwd entry for the user the sandbox runs as. Settings for tools that
+// aren't installed do nothing. Git over SSH to gitHosts goes over HTTPS
+// instead, where the gateway can inspect it. extra are the user's own lines
+// (sandboxExtra), run as root before the launcher's environment and user are
+// set.
 func SandboxDockerfile(base, proxyImage string, uid, gid int, gitHosts []string, extra string) string {
 	var git []string
 	for _, h := range gitHosts {

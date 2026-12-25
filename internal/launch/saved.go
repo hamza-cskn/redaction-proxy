@@ -243,12 +243,10 @@ func (s Saved) save(stateDir string) error {
 
 // credentialFiles adds the credential files of the user's home (Detect) to
 // cfg, and returns the hosts they name for the policy's allow list: only
-// the files the user let it have. With -home-credentials (HomeCredentials)
-// it has them all, and that is saved as a yes for each. Without it, a file
-// with a yes saved for every host it names is used; one with no answer, or
-// that names a host the yes didn't cover, is left out, said once in one
-// line, and saved as a no. Nothing is asked. A -mount on a file's place
-// stands in front of it.
+// the files the user let it have. Nothing is asked: -home-credentials is a yes
+// to all of them, and is saved for each. Without it, a file is used that has a
+// yes saved for every host it names; any other is left out, said once in one
+// line, and saved as a no. A -mount on a file's place stands in front of it.
 func (cfg *Config) credentialFiles(d Deps, pc gateway.PolicyConfig, s *Saved) ([]string, error) {
 	if d.Home == "" {
 		return nil, nil

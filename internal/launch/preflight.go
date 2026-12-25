@@ -136,13 +136,12 @@ func (d Deps) docker(ctx context.Context) (dockerInfo, Check) {
 // than they keep.
 const needed = 4 << 30
 
-// Preflight checks what a launch of the workspace needs, with the
-// project's saved settings: Docker and its plugins, the images, a model
-// key, the port. Before the images are made, which takes long, and when full
-// is asked for (doctor), it also tries what only trying tells: the sandbox's
-// network, the project's folder in a container, a way out from one. It says
-// all that is wrong at once, and leaves nothing changed. Without a workspace
-// it checks the computer alone, for any project.
+// Preflight checks what a launch of the workspace needs, with the project's
+// saved settings. What only trying tells (the sandbox's network, the project's
+// folder in a container, a way out from one) it tries before the images are
+// made, which takes long, and when full is asked for (doctor). It says all
+// that is wrong at once, and leaves nothing changed. Without a workspace it
+// checks the computer alone, for any project.
 func Preflight(ctx context.Context, cfg Config, d Deps, full bool) []Check {
 	if cfg.StateDir == "" && cfg.Workspace != "" {
 		cfg.StateDir, _ = StateDir(cfg.Workspace)
@@ -356,10 +355,9 @@ func (d Deps) tryOutside(ctx context.Context, image string) Check {
 }
 
 // OpenCodeCheck says when the host's OpenCode, the TUI, is missing or not
-// the version of the sandbox's base image: the UI face knows that
-// version's requests and refuses any other's. No Name: nothing to check
-// (a base image of the user's own naming), or nothing known (an answer
-// that is no version).
+// the version of the sandbox's base image: the UI face knows that version's
+// requests and refuses any other's. No Name: nothing to check or nothing
+// known.
 func OpenCodeCheck(ctx context.Context, run Runner, sandboxBase string) Check {
 	i := strings.LastIndexByte(sandboxBase, ':')
 	if i < 0 || versionRE.FindString(sandboxBase[i+1:]) != sandboxBase[i+1:] {
