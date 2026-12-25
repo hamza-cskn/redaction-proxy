@@ -83,12 +83,7 @@ func signedValues(text string, settings bool) []Finding {
 	// None of those begins with a sign that ends one, password=#Zq7kP2mWv9x, or stands
 	// behind a quote that has no other on its line: it can be closed on a later one, and
 	// so it stays.
-	for i := 0; i < len(text); i++ {
-		n := strings.IndexAny(text[i:], "=:")
-		if n < 0 {
-			break
-		}
-		i += n
+	for i := nextSign(text, 0); i >= 0; i = nextSign(text, i+1) {
 		s := skipHSpace(text, i+1)
 		c := byteAt(text, s)
 		if c == 0 || strings.IndexByte(signsThatEnd, c) < 0 {

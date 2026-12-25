@@ -37,12 +37,7 @@ var byLastLetter = func() (by [256][]string) {
 func assignments(text string, from, to int) [][]int {
 	var ms [][]int
 	run := 0
-	for i := from; i < len(text); i++ { // from: where the last value ends
-		n := strings.IndexAny(text[i:], "=:")
-		if n < 0 {
-			break
-		}
-		i += n
+	for i := nextSign(text, from); i >= 0; i = nextSign(text, i+1) { // from: where the last value ends
 		ks, ke, ok := keyAt(text, from, i)
 		if ks >= to {
 			break
@@ -50,12 +45,9 @@ func assignments(text string, from, to int) [][]int {
 		if !ok {
 			continue
 		}
-		v := i + 1
-		switch op := byteAt(text, v); {
-		case text[i] == '=' && op == '>', text[i] == ':' && op == '=':
-			v++
-		case text[i] == ':' && strings.HasSuffix(text[:ks], "${"): // a shell's, Compose's
-			switch op {
+		v := pastSign(text, i)
+		if v == i+1 && text[i] == ':' && strings.HasSuffix(text[:ks], "${") { // a shell's, Compose's
+			switch byteAt(text, v) {
 			case '-': // ${DB_PASSWORD:-the default}
 				v++
 			case '?', '+': // ${DB_PASSWORD:?what to say without one}
@@ -87,6 +79,22 @@ func assignments(text string, from, to int) [][]int {
 		i = from - 1
 	}
 	return ms
+}
+
+// nextSign returns where the next "=" or ":" is in text[i:], or -1.
+func nextSign(text string, i int) int {
+	if n := strings.IndexAny(text[i:], "=:"); n >= 0 {
+		return i + n
+	}
+	return -1
+}
+
+// pastSign returns where text goes on behind the "=", ":", ":=" or "=>" at i.
+func pastSign(text string, i int) int {
+	if op := byteAt(text, i+1); text[i] == '=' && op == '>' || text[i] == ':' && op == '=' {
+		return i + 2
+	}
+	return i + 1
 }
 
 // keyAt returns where the key stands whose "=" or ":" is at i of text, in no text

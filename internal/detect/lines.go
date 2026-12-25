@@ -72,17 +72,8 @@ func namedLines(text string, src *source) (out []Finding) {
 		ls, bare := r.read(ks, skipHSpace(text, v), colon, seedNameRE.MatchString(name))
 		out = append(out, r.judge(name, ls, setting(bare), Finding{Rule: "assignment", prio: 60})...)
 	}
-	for i := 0; i < len(text); i++ {
-		n := strings.IndexAny(text[i:], "=:")
-		if n < 0 {
-			break
-		}
-		i += n
-		v := i + 1
-		if op := byteAt(text, v); text[i] == '=' && op == '>' || text[i] == ':' && op == '=' {
-			v++
-		}
-		read(i, v, text[i] == ':')
+	for i := nextSign(text, 0); i >= 0; i = nextSign(text, i+1) {
+		read(i, pastSign(text, i), text[i] == ':')
 	}
 	if src != nil {
 		return out
