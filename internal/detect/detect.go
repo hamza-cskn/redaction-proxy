@@ -1196,7 +1196,9 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 		wary = e.wary(text, src, rs.wary, out)
 	}
 	if src != nil {
-		out = src.fit(text, append(out, namedLiterals(text, src)...))
+		out = slices.DeleteFunc(src.fit(text, append(out, namedLiterals(text, src)...)), func(f Finding) bool {
+			return f.Rule == "assignment" && noPassword[strings.ToLower(text[f.Start:f.End])]
+		})
 	}
 	for i := range out {
 		out[i].Guess = out[i].Guess || p != ProfileSecretHeavy && guessed(out[i].Rule)

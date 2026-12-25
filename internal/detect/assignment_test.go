@@ -175,6 +175,26 @@ func TestChoiceUnderWhatIsDone(t *testing.T) {
 	}
 }
 
+// A field that shows a password has the type text, and a test that doesn't pass fails.
+func TestNoPasswordInCode(t *testing.T) {
+	for _, line := range []string{
+		"\t\t\toutcome: score.pass ? 'pass' : 'fail',\n", // n8n-io/n8n, packages/cli/src/modules/agent-evals/agent-eval-judge.ts
+		"const status = r.errored ? 'error' : r.pass ? 'PASS' : 'FAIL';\n",
+		"  return <input type={hidden ? \"password\" : \"text\"} />;\n",
+	} {
+		e, _ := newEngine(t, Config{})
+		if got := shownIn(t, e, "judge.tsx", line); got != line {
+			t.Errorf("%q became %q", line, got)
+		}
+	}
+	for name, text := range map[string]string{"judge.tsx": "const o = prod ? 'pass' : 'wombats';\n", ".env": "DB_PASSWORD=fail\n"} {
+		e, _ := newEngine(t, Config{})
+		if got := shownIn(t, e, name, text); got == text {
+			t.Errorf("%s: %q is shown", name, text)
+		}
+	}
+}
+
 // What a tool, a token's use or a page is called has the words of its name in code, and
 // some more. As a marker it was another one than where the program asks for it.
 func TestLongerNameIsNoKey(t *testing.T) {

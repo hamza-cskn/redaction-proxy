@@ -761,6 +761,13 @@ func longerName(key, value string) bool {
 	return shared > 1
 }
 
+// noPassword is what stands in code where there is no "password" or no "pass": the
+// type of a field that shows it, and a test's verdict.
+//
+//	type={hidden ? 'password' : 'text'}
+//	outcome: score.pass ? 'pass' : 'fail'
+var noPassword = words("text fail failed")
+
 // loginKind reports whether value is words that say how somebody logs in, under a name
 // that ends in "auth": SERVICE_PRINCIPAL_AUTH : 'microsoftOAuth2Api'.
 func loginKind(key, value string) bool {
