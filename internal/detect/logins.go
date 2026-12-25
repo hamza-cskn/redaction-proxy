@@ -108,9 +108,13 @@ func holdsLoginWord(name string) bool {
 	return false
 }
 
+// tcpScheme says no more than a host with a port does: tcp://db:5432 (Authelia).
+const tcpScheme = "tcp://"
+
 // loginHostOf returns the host that v names, with a port or without one, as a request
 // to it has it, or "" if v is anything else. It can be the user's own computer.
 func loginHostOf(v string) string {
+	v = strings.TrimPrefix(v, tcpScheme)
 	if a, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(v, "["), "]")); err == nil {
 		return strings.ToLower(a.String())
 	}
@@ -183,6 +187,9 @@ func Logins(name, text string) []Login {
 	r := pairReader{text: text, json: json, logins: &loginReader{src: src, yaml: ext == ".yml" || ext == ".yaml",
 		strict: json || src != nil || strings.HasPrefix(ext, ".json"), other: otherServiceRE.MatchString(path.Base(name))}}
 	r.read()
+	if src == nil && !r.logins.other {
+		r.logins.out = append(r.logins.out, redisLogins(text)...)
+	}
 	if r.logins.out == nil {
 		return nil
 	}
@@ -206,12 +213,18 @@ func LoginHosts(text string) []string {
 			continue
 		}
 		s, e := keyBefore(text, i)
-		if part, _ := loginName(text[s:e]); part != loginHost && part != loginURL {
-			continue
-		}
 		v := i + 1
 		for v < len(text) && (isSpace(text[v]) || strings.IndexByte("=>\"'`", text[v]) >= 0) {
 			v++
+		}
+		hosts, _ := hostList(text, v)
+		for _, h := range hosts {
+			if h = loginHostOf(h); h != "" {
+				out = append(out, text[s:e]+"="+h)
+			}
+		}
+		if part, _ := loginName(text[s:e]); len(hosts) > 0 || part != loginHost && part != loginURL {
+			continue
 		}
 		value := text[v:min(len(text), v+maxNamed)]
 		if n := strings.IndexAny(value, " \t\r\n\"'`,;<>{}()"); n >= 0 {
@@ -223,6 +236,65 @@ func LoginHosts(text string) []string {
 		}
 		if h != "" {
 			out = append(out, text[s:e]+"="+h)
+		}
+	}
+	return out
+}
+
+// redisHostRE is one of the hosts that StackExchange.Redis takes, with its port, and what
+// stands behind it (group 2).
+var redisHostRE = re("^((?:[A-Za-z0-9][A-Za-z0-9_.\\-]*|\\[[0-9A-Fa-f:]+\\]):[0-9]{1,5})(?:([ \t]*,[ \t]*)|[\"'`\\s]|$)")
+
+// hostList returns the hosts with a port that a value begins with that starts at v of
+// text, and where what stands behind them starts: cache:6379,password=….
+func hostList(text string, v int) (hosts []string, end int) {
+	for v < len(text) && (isAlnum(text[v]) || text[v] == '[') {
+		m := redisHostRE.FindStringSubmatchIndex(text[v:min(len(text), v+maxNamed)])
+		if m == nil {
+			break
+		}
+		hosts = append(hosts, text[v:v+m[3]])
+		if m[4] < 0 {
+			return hosts, v + m[3]
+		}
+		v += m[5]
+	}
+	return hosts, v
+}
+
+// redisLogins returns the passwords of text, a file of settings, that stand in one string
+// with their server as StackExchange.Redis takes it: Redis=cache:6379,password=…,ssl=True.
+// One host, with its port, and in no comment.
+func redisLogins(text string) (out []Login) {
+	for i := range len(text) {
+		if text[i] != ':' && text[i] != '=' {
+			continue
+		}
+		v := skipHSpace(text, i+1)
+		if v < len(text) && strings.IndexByte("\"'", text[v]) >= 0 {
+			v++
+		}
+		hosts, at := hostList(text, v)
+		if len(hosts) != 1 {
+			continue
+		}
+		s, e := keyBefore(text, i)
+		before := text[strings.LastIndexByte(text[:s], '\n')+1 : s]
+		if s == e || otherServiceRE.MatchString(text[s:e]) || strings.ContainsAny(before, "#;") || strings.Contains(before, "//") || strings.Contains(before, "<!--") {
+			continue
+		}
+		value := text[at:restOfLine(text, at)]
+		if n := strings.IndexAny(value, " \t\"'"); n >= 0 {
+			value = value[:n]
+		}
+		var passwords []string
+		for _, p := range connPairs(value, 0, redisPairRE) {
+			if p.name == "password" {
+				passwords = append(passwords, value[p.s:p.e])
+			}
+		}
+		if host := loginHostOf(hosts[0]); host != "" && len(passwords) == 1 && passwords[0] != "" {
+			out = append(out, Login{Password: passwords[0], Host: host, Port: portBehind(hosts[0]), By: "redis"})
 		}
 	}
 	return out
@@ -320,7 +392,7 @@ func (r *pairReader) login(o *pairObject, ks, ke, v int) {
 		if part == loginURL {
 			return
 		}
-	case strings.Contains(value, "://"):
+	case strings.Contains(value, "://") && !(part == loginHost && strings.HasPrefix(value, tcpScheme)):
 		if m.host, m.own = loginURLOf(value); m.host == "" && part == loginURL {
 			return // a web server's, a file's, or one that is made of the other settings
 		}
@@ -331,7 +403,7 @@ func (r *pairReader) login(o *pairObject, ks, ke, v int) {
 	case part == loginURL:
 		return
 	default:
-		m.host, m.port = loginHostOf(value), portBehind(value)
+		m.host, m.port = loginHostOf(value), portBehind(strings.TrimPrefix(value, tcpScheme))
 	}
 	o.logins = append(o.logins, m)
 	if words := splitIdent(name); part == loginURL && len(words) > 1 && strings.HasSuffix(words[len(words)-2], "dbc") {
@@ -432,6 +504,25 @@ func (r *pairReader) pairLogins(o *pairObject) {
 		}
 		n.doubt = n.doubt || m.host == "" || n.host != "" && n.host != m.host
 		n.host, n.sure = m.host, n.sure || !m.own
+	}
+	own := map[string]bool{} // names with a password that says nobody's
+	for _, m := range o.logins {
+		own[m.rest] = own[m.rest] || m.part == loginPassword
+	}
+	for i, m := range o.logins {
+		if m.part != loginPassword || by[m.rest].sure {
+			continue
+		}
+		// DATABASE_USER_PASSWORD beside DATABASE_HOST, where no DATABASE_PASSWORD stands.
+		before, behind, _ := strings.Cut(m.rest, "*")
+		before, ok := strings.CutSuffix(strings.TrimSuffix(before, "name"), "user")
+		rest := before + "*" + behind
+		n := by[rest]
+		if !ok || before == "" || n == nil || own[rest] {
+			continue
+		}
+		n.doubt = n.doubt || by[m.rest].host != "" || by[m.rest].doubt || n.password != nil && !slices.Equal(n.password, m.values)
+		n.password, o.logins[i].rest = m.values, rest
 	}
 	for _, m := range o.logins {
 		n := by[m.rest]

@@ -802,7 +802,11 @@ db.dev.example.com:5432` (above).
     environment's for itself; a database's URL without a password beside the
     password of the same name (`POSTGRES_URL=jdbc:postgresql://db:5432/app`
     and `POSTGRES_PASS`, `spring.datasource.url` and
-    `spring.datasource.password`).
+    `spring.datasource.password`); the user's password where the name has no
+    other (`DATABASE_HOST` and `DATABASE_USER_PASSWORD`); an address with its
+    scheme (`address: tcp://db:5432`); and in a file of settings one string as
+    StackExchange.Redis takes it, with one host and its port
+    (`Redis=cache:6379,password=…`).
   - *A password that the file refers to by name* counts as if it stood there:
     `POSTGRES_PASSWORD=…` and
     `DATABASE_URL=postgresql://app:${POSTGRES_PASSWORD}@db/app` in one file,

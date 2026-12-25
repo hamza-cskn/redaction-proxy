@@ -34,6 +34,19 @@ var loginCases = map[string]struct {
 	"a list of settings":            {"compose.yaml", "services:\n  api:\n    environment:\n      - DB_HOST=db\n      - DB_PASSWORD=pw1\n  db:\n    environment:\n      - POSTGRES_PASSWORD=pw1\n", "pw1@db"},
 	"a map of settings":             {"compose.yaml", "services:\n  mailer:\n    environment:\n      DB_HOST: db\n      DB_PASSWORD: pw1\n", "pw1@db"},
 
+	"the user's password": {".env", "DATABASE_HOST=db.internal\nDATABASE_USER=u\nDATABASE_USER_PASSWORD=pw1\nA_HOST=a.internal\nA_USERNAME_PASS_TEST=x\nA_HOST_TEST=t.internal\n", "pw1@db.internal x@t.internal"}, // mindwendel
+	"tcp":                 {".env", "DB_ADDRESS=tcp://db.internal:5432\nDB_PASSWORD=pw1\n", "pw1@db.internal"},
+
+	// One string, as StackExchange.Redis takes it.
+	"Redis for .NET":         {".env", "CachingOptions__Redis=\"cache.internal:6379,password=pw1,ssl=True,abortConnect=False\"\nA__Redis=b.internal:6380,ssl=True,password=pw2 # ours\n", "pw1@cache.internal pw2@b.internal"}, // fullstackhero/dotnet-starter-kit
+	"Redis in JSON":          {"appsettings.json", "{\n  \"CachingOptions\": {\n    \"Redis\": \"localhost:6379,password=pw1\"\n  }\n}\n", "pw1@localhost"},
+	"Redis in YAML and XML":  {"values.yaml", "redis: cache.internal:6379, password=pw1\n<add key=\"r\" value=\"[fd00::5]:6379,password=pw2\"/>\n", "pw1@cache.internal pw2@fd00::5"},
+	"several Redis":          {".env", "R=a.internal:6379,b.internal:6379,password=pw1\nS=a.internal:6379, b.internal:6379, password=pw1\nT=a.internal:6379,password=pw1,password=pw2\n", ""},
+	"Redis without its port": {".env", "R=cache.internal,password=pw1\nS=$HOST:6379,password=pw1\nT=6379,password=pw1\nU=a:6379,password=\n", ""},
+	"Redis in a comment":     {".env", "# R=old.internal:6379,password=pw1\nS=x # R=old.internal:6379,password=pw1\n", ""},
+	"the form for another":   {".env", "SMTP=mx.internal:25,password=pw1\nR=smtp.example.com:6379,password=pw1\n", ""},
+	"the form in a program":  {"main.cs", "// var r = \"old.internal:6379,password=pw1\";\nvar s = 1;\n", ""},
+
 	// Members of one object or section.
 	"an object in JavaScript":      {"app/config/db.config.js", "module.exports = {\n  HOST: \"db.internal\",\n  USER: \"u\",\n  PASSWORD: \"pw1\",\n  DB: \"testdb\",\n  pool: {\n    max: 5\n  }\n};\n", "pw1@db.internal"},                                                                                                       // nodejs-express-sequelize-mysql
 	"the host behind the password": {"config.js", "module.exports = {\n  username: \"u\",\n  password: \"pw1\",\n  database: \"shop\",\n  host: \"db.internal\",\n  port: 5432,\n};\n", "pw1@db.internal"},                                                                                                                          // nodejs-integration-tests-best-practices
@@ -44,6 +57,7 @@ var loginCases = map[string]struct {
 	"JSON with comments":           {"config.jsonc", "{\n// ours\n\"db\": {\n\"host\": \"db.internal\",\n\"password\": \"pw1\",\n},\n}\n", "pw1@db.internal"},
 	"YAML":                         {"database.yml", "development:\n  host: dev.internal\n  # the password\n  password: pw1\nproduction:\n  host: prod.internal\n# not this one\n  password: \"pw2\"\n", "pw1@dev.internal pw2@prod.internal"},
 	"a list in YAML":               {"dbs.yaml", "dbs:\n- host: a.internal\n  password: pw1\n- host: b.internal\n  password: pw2\n", "pw1@a.internal pw2@b.internal"},
+	"an address with its scheme":   {"configuration.yml", "storage:\n  postgres:\n    address: 'tcp://db.internal:5432'\n    username: 'u'\n    password: 'pw1'\n", "pw1@db.internal"}, // authelia
 	"YAML in one line":             {"db.yaml", "db: {host: db.internal, password: pw1}\n", "pw1@db.internal"},
 	"TOML":                         {"config.toml", "[database]\nhost = \"db.internal\"\npassword = \"pw1\"\n\n[cache]\nserver = \"c.internal\"\npassword = \"pw2\"\n", "pw1@db.internal pw2@c.internal"},
 	"INI":                          {"my.cnf", "[client]\nhost=db.internal\npassword=pw1\n[mysqldump]\nquick\n", "pw1@db.internal"},
@@ -65,6 +79,9 @@ var loginCases = map[string]struct {
 
 	// Nothing is bound: two hosts, or none that is written out.
 	"two hosts for one name":      {".env", "DB_HOST=a.internal\nDB_SERVER=b.internal\nDB_PASSWORD=pw1\n", ""},
+	"the user's and another":      {".env", "DB_HOST=a.internal\nDB_USER_PASSWORD=pw1\nDB_USERNAME_PASSWORD=pw2\nB_HOST=b.internal\nB_USER_HOST=c.internal\nB_USER_PASSWORD=pw1\nB_USERNAME_PASSWORD=pw1\nUSER_PASSWORD=pw1\nHOST=d.internal\n", "pw1@c.internal pw1@b.internal"},
+	"the user's beside its own":   {".env", "DB_HOST=a.internal\nDB_PASSWORD=pw1\nDB_USER_PASSWORD=pw2\n", "pw1@a.internal"},
+	"another scheme":              {"c.yml", "address: 'smtp://a.internal:25'\npassword: pw1\nb:\n  address: 'unix:///run/x.sock'\n  password: pw1\nc:\n  address: tcp://$H:5432\n  password: pw1\n", ""},
 	"a URL to another host":       {".env", "DB_HOST=a.internal\nDB_URL=postgres://b.internal/app\nDB_PASSWORD=pw1\n", ""},
 	"a name twice":                {".env", "DB_HOST=a.internal\nDB_PASSWORD=pw1\nDB_HOST=b.internal\n", ""},
 	"a password twice":            {".env", "DB_HOST=a.internal\nDB_PASSWORD=pw1\nDB_PASSWORD=pw2\n", ""},
