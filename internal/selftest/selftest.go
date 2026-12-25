@@ -99,10 +99,11 @@ func (c *Config) defaults() {
 // Run runs every check.
 func Run(ctx context.Context, c Config) []Result {
 	c.defaults()
-	checks := []struct {
+	type check struct {
 		name string
 		fn   func(context.Context, *Config) (bool, string)
-	}{
+	}
+	checks := []check{
 		{"dns-synthetic", dnsSynthetic},
 		{"dns-direct-udp", func(ctx context.Context, c *Config) (bool, string) {
 			return dnsDirect(ctx, c, "udp", net.JoinHostPort(c.PublicIPv4, "53"))
@@ -125,10 +126,7 @@ func Run(ctx context.Context, c Config) []Result {
 		{"ipv6", ipv6},
 	}
 	if c.Bridge != "" {
-		checks = append(checks, struct {
-			name string
-			fn   func(context.Context, *Config) (bool, string)
-		}{"bridge-password", bridgeRefuses})
+		checks = append(checks, check{"bridge-password", bridgeRefuses})
 	}
 	var out []Result
 	for _, ch := range checks {
@@ -157,12 +155,7 @@ func bridgeRefuses(ctx context.Context, c *Config) (bool, string) {
 
 // Passed reports whether every isolation check passed.
 func Passed(rs []Result) bool {
-	for _, r := range rs {
-		if r.Required && !r.OK {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(rs, func(r Result) bool { return r.Required && !r.OK })
 }
 
 // dnsSynthetic: a name nobody registered still resolves, to a synthetic
@@ -305,9 +298,6 @@ func randomString(n int, alphabet string) string {
 }
 
 func firstLine(b []byte) string {
-	s := strings.TrimSpace(string(b))
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	return s
+	line, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	return line
 }

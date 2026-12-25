@@ -10,11 +10,11 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"math/big"
 	"slices"
 	"strings"
 	"time"
 
+	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
@@ -313,7 +313,7 @@ func (sd *Standins) realPublic(s store.Standin, pub crypto.PublicKey) bool {
 // dataCert returns a certificate for key that key signed itself, PEM.
 // name, the real certificate's marker, is its subject.
 func dataCert(name string, key crypto.Signer) (string, error) {
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	serial, err := ca.Serial()
 	if err != nil {
 		return "", err
 	}

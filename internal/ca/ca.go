@@ -103,7 +103,7 @@ func create(path string, aead cipher.AEAD) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	serial, err := Serial()
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +140,11 @@ func create(path string, aead cipher.AEAD) (*CA, error) {
 		return nil, fmt.Errorf("ca: create: %w", err)
 	}
 	return fromDER(certDER, keyDER)
+}
+
+// Serial returns a random serial number for a certificate.
+func Serial() (*big.Int, error) {
+	return rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
 }
 
 func fromDER(certDER, keyDER []byte) (*CA, error) {
@@ -192,7 +197,7 @@ func (c *CA) mint(name string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	serial, err := Serial()
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +242,7 @@ func (c *CA) ClientStandin(name string) (certPEM, keyPEM []byte, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	serial, err := Serial()
 	if err != nil {
 		return nil, nil, err
 	}
