@@ -19,7 +19,8 @@ import (
 // so nothing is hidden less.
 //
 // Two things stay visible in this mode as well. What is no value: a variable (${X},
-// %s, {password}), an expression, a word that a list of the first rules has (words.go).
+// %s, {password}), an expression, and outside of secret files and files of settings
+// (restLines) a word that a list of the first rules has (words.go).
 // And in the code of a source file what is a name there (isName).
 
 // wary finds in text what the readers for every mode leave visible by a guess. all is
@@ -66,7 +67,9 @@ var (
 	oneNameRE    = re(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	bareNumberRE = re(`^[0-9][0-9_]{2,}[0-9]$`)
 	// packageRE is a line up to the name of a package: package com.acme.internal
-	packageRE   = re(`^\s*(?:package|namespace|using|import|from|module|require|use|include|extends|@)[\w\s.]*$`)
+	packageRE = re(`^\s*(?:package|namespace|using|import|from|module|require|use|include|extends|@)[\w\s.]*$`)
+	// tagNameRE is a tag that says where a value comes from: password: !vault |
+	tagNameRE   = re(`^!(?:vault|secret|env|env_var|Ref|Sub|GetAtt|ImportValue|Join|file|var|reference)$`)
 	algorithmRE = re(`[A-Za-z][A-Za-z0-9_\-]{3,}`)
 	ipv4RE      = re(`(?:\d{1,3}\.){3}\d{1,3}`)
 )
@@ -219,6 +222,11 @@ func ParanoidSecrets(key, v string) (out []string) {
 	for _, f := range fs {
 		out = append(out, v[f.Start:f.End])
 	}
+	for _, f := range restOf(key, v, false, false, true) {
+		if s := v[f.Start:f.End]; !f.placed && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
 	for _, s := range SettingSecrets(key, v) {
 		if !slices.Contains(out, s) {
 			out = append(out, s)
@@ -319,7 +327,7 @@ func waryValue(key, v string, quoted bool, t marker.Type) bool {
 	if len(v) < 4 || waryPlaceholder(v) || t == marker.Password && namedInKey(key, v) || strings.EqualFold(key, "pwd") && isPathLike(v) || saysSecret(lv) {
 		return false
 	}
-	if !quoted && (strings.ContainsAny(v, "()[]{}<>$%") || dottedIdent.MatchString(v) || camelIdentifier(v)) {
+	if !quoted && (strings.ContainsAny(v, "()[]{}<>$%") || dottedIdent.MatchString(v) || camelIdentifier(v) || tagNameRE.MatchString(v)) {
 		return false
 	}
 	return t == marker.Password || !isPathLike(v) && len(v) >= 8 && entropy(v) >= 3 && !namespacedRE.MatchString(v)

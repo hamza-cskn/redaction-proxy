@@ -67,7 +67,7 @@ func TestPasswordThatIsAWordInTheCode(t *testing.T) {
 				p := newProjected(t, tree, foundAtStart)
 				for run := 1; run <= 2; run++ { // the second is the next launch
 					gap := testkit.Works
-					if w == "function" { // on the list of the words that are nobody's secret (stopwords)
+					if w == "function" && !paranoid { // on the list of the words that are nobody's secret (stopwords)
 						gap = testkit.Leak
 					}
 					testkit.Check(t, gap, !strings.Contains(p.read(p.proj, where), w), "%s, run %d: %s shows it: %q", in, run, where, p.read(p.proj, where))
@@ -132,4 +132,59 @@ func listed(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return strings.Join(out, " ")
+}
+
+// What only paranoid mode hides in a file of settings, however short it is, comes back
+// as it was: in a file that the sandbox changes, and the same words in the code and in a
+// new file are left alone.
+func TestShortPasswordsRoundTrip(t *testing.T) {
+	defer func() { readers = detect.Config{} }()
+	readers = detect.Config{Paranoid: true}
+	values := []string{"a", "7", "ab", "abc", "30d", "secret", "true", "function", "11111111", "billing", "4821", "$Hun" + "ter2!x", "%Tig" + "er9", "<Tig" + "er9!>"}
+	env, yml, code := "", "", "let a = 7;\n"
+	for i, v := range values {
+		name := string(rune('A'+i)) + "X_PASSWORD"
+		if v == "billing" {
+			name = "BILLING_X_PASSWORD"
+		}
+		env += name + "=" + v + "\n"
+		yml += strings.ToLower(name) + ": \"" + v + "\"\n"
+		if !strings.ContainsAny(v, "$%<") {
+			code += "// a " + v + " here " + v + "\n"
+		}
+	}
+	doc := "{\n" + strings.ReplaceAll(strings.TrimSuffix(strings.ReplaceAll(yml, "\n", ",\n"), ",\n"), "x_password:", "x_password\":")
+	doc = strings.ReplaceAll(doc, "\n", "\n  \"") + "\n}\n"
+	tree := map[string]string{".env": env, "config.yml": yml, "settings.json": doc, "a.js": code}
+	p := newProjected(t, tree, foundAtStart)
+	for run := 1; run <= 2; run++ {
+		for _, f := range []string{".env", "config.yml", "settings.json"} {
+			for how, got := range map[string]string{"the file": p.read(p.proj, f), "git show": p.git("show", "HEAD:"+f).Stdout, "git log": p.git("log", "-p", "--", f).Stdout, "git blame": p.git("blame", f).Stdout} {
+				for _, l := range strings.Split(got, "\n") {
+					if strings.Contains(strings.ToLower(l), "x_password") && !strings.Contains(l, "__redacted_") {
+						t.Errorf("run %d, %s, %s shows %q", run, f, how, l)
+					}
+				}
+			}
+		}
+		if got := p.read(p.proj, "a.js"); got != tree["a.js"] {
+			t.Errorf("run %d: the code is %q", run, got)
+		}
+		p.write(p.proj, "new.js", code)
+		for _, f := range []string{".env", "config.yml", "settings.json"} {
+			p.write(p.proj, f, p.read(p.proj, f)+"\n")
+			tree[f] += "\n"
+		}
+		p.git("status")
+		tree["new.js"] = code
+		for f, want := range tree {
+			if got := p.read(p.real, f); got != want {
+				t.Errorf("run %d: %s on the real disk: %q", run, f, got)
+			}
+		}
+		p.host("add", "-A")
+		p.host("commit", "-q", "-m", "more")
+		foundAtStart(p)
+		p.launch()
+	}
 }

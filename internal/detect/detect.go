@@ -58,6 +58,7 @@ type Finding struct {
 	plain      bool         // a plain word: registered Unmatched (plainWord)
 	weak       bool         // on weak evidence, plain unless paranoid: a plain word in a secret file under a name that is no secret's, a word of the text's (rule.weak)
 	of         *store.Entry // the known value it is, nil for what a rule found
+	placed     bool         // a guess of paranoid mode's that is a word or a number: registered Unmatched (restLines)
 	spared     bool         // none in a file, by what stands around it (exemptions)
 	open       bool         // nor in another text, as nobody knows it, unless the sandbox chose what stands around it
 	line       *valueLine   // the line that it is of a value over several (lines.go)
@@ -185,6 +186,9 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 		extra = append(extra, inAnyLanguage(masked, barePasswords)...)
 		extra = append(extra, inAnyLanguage(masked, func(text string) []Finding { return signedValues(text, true) })...)
 	}
+	if e.paranoid && valuesOf(p, o) && !o.InJSON {
+		extra = append(extra, restLines(masked, p == ProfileSecretHeavy)...)
+	}
 	if o.InLogins {
 		extra = append(extra, loginLines(masked)...)
 		if e.paranoid {
@@ -197,7 +201,7 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 	})
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
-		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p, o) ||
+		fs[i].plain = fs[i].placed || fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p, o) ||
 			!e.paranoid && p != ProfileSecretHeavy && maybeVersion(text, fs[i]) || fs[i].Type == marker.Password && e.own.Has(fs[i].Value)
 		if l := fs[i].line; l != nil && l.whole != "" && !e.plain(fs[i].Rule, fs[i].Type, l.whole, p, o) {
 			fs[i].whole = l.whole
@@ -336,6 +340,7 @@ func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res R
 // ofFile is o for the content of the file name.
 func ofFile(name string, o store.Origin) store.Origin {
 	o.InFile, o.InTexts, o.InSettings, o.InLogins = true, languageFile(name), settingsFileRE.MatchString(name), loginsFile(name)
+	o.InJSON, o.InCode = strings.HasSuffix(strings.ToLower(name), ".json"), languageOf(name) != nil
 	return o
 }
 
@@ -790,6 +795,13 @@ func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule 
 		if e.paranoid && !e.holdsRegisteredMarker(value) {
 			if t, ok := waryField(key, value, p); ok {
 				return e.whole(value, t, "wary-setting", o)
+			}
+			if fs := restField(key, value, p); valuesOf(p, o) && len(fs) > 0 {
+				if fs[0].Start == 0 && fs[0].End == len(value) {
+					o.Unmatched = o.Unmatched || fs[0].placed
+					return e.whole(value, fs[0].Type, fs[0].Rule, o)
+				}
+				return e.apply(value, e.scanWith(value, p, o, nil, fs...), o)
 			}
 		}
 		return e.Redact(value, p, o)
@@ -1424,7 +1436,7 @@ func merge(text string, fs []Finding) []Finding {
 			if f.prio > last.prio || f.prio == last.prio && f.line != nil && last.line == nil { // of a longer value, it says less by itself
 				last.Type, last.Rule, last.prio, last.weak = f.Type, f.Rule, f.prio, f.weak
 			}
-			last.cut, last.Guess = last.cut || f.cut, last.Guess && f.Guess
+			last.cut, last.Guess, last.placed = last.cut || f.cut, last.Guess && f.Guess, last.placed && f.placed
 			if last.line == nil {
 				last.line = f.line
 			}

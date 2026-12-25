@@ -1376,16 +1376,38 @@ your own text from turning into markers:
     `Authorization: Basic`, the message of `${VAR:?message}`, the host and the
     account in a signed Azure URL, the lines of a certificate that say who
     issued it, a seed phrase whose checksum is wrong;
+  - in secret files (`.env` and the like) and in settings files (YAML, JSON,
+    TOML, ini, properties, a Dockerfile), under a secret's name, whatever
+    value stands there: `DB_PASSWORD=secret`, `=function`, `=abc`, `=30d`,
+    `=11111111`, `=$Hunter2!x`, `BILLING_PASSWORD=billing`,
+    `api_key: sunshine9`. A word, a number or a short value is hidden only
+    there: your code keeps its `function`, and other files their `4821`;
+  - in the same files, a parameter of a URL with a secret's name (`?pw=…`),
+    what stands behind `/hooks/` if it has a digit, and a word in a comment
+    that looks like a password (`# old password Hunter2!x`);
+  - in the same files, under a name that says nothing (`MASTER`, `NOTE`),
+    only what has a password's shape: letters, digits and a sign like `!`
+    or `$` together (`Hunter2!x`; outside of secret files it needs a capital
+    and eight characters too). In secret files also a capital, small letters
+    and a digit in one piece (`Hunter2`), and four or more words in small
+    letters joined by `-`, `_` or `.` (`correct-horse-battery-staple`). Under
+    a setting's name with a secret's word (`SECRET_NAME`, `PASSWORD_MODE`)
+    letters with a digit are enough;
   - a translation catalogue with an address in it, and a file that nobody
     can read from a host other than a package registry: these don't come in.
 
   The table with an example of each is `guessRows` in
   `internal/detect/paranoid_test.go`. It costs settings, texts and versions
   that show as markers. What stays visible in paranoid mode too: what is no
-  value (`${DB_PASSWORD}`, `%s`, `***`, `password: getPassword()`,
-  `ENC[…]`), and what the older rules below say, such as a value that begins
-  like a template, a password that repeats its user's name, or the words that
-  are everybody's default passwords. A value that this mode found and that
+  value (an empty one, `null`, `${DB_PASSWORD}`, `$PW`, `%s`, `{{ .Values.x }}`,
+  `<your password>`, `***`, `password: getPassword()`, `ENC[…]`), a switch
+  (`REQUIRE_PASSWORD=true`), and under a name that says nothing every other
+  value: `PORT=3000`, `NODE_ENV=production`, `APP_NAME=shop`, and so a password
+  like `NOTE=sunshine` or `NOTE=sunshine9`, or a passphrase of three words or
+  with blanks. In a JSON file that is no secret file values under names that
+  say nothing stay, and words under `token`. Outside of secret and settings
+  files the older rules below hold in this mode too (`password: "secret"` in
+  code). A value that this mode found and that
   the default mode doesn't take for a secret is visible again when you go
   back.
 - **A name in your code is hidden only where it was found.** A comment
