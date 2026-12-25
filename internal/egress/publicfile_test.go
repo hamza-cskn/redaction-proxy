@@ -290,8 +290,11 @@ func TestPublicFileWithDigits(t *testing.T) {
 	for body, want := range map[string]bool{
 		"\x00\x000.1.2.3.4.5.6.7.8.9.1.1": true,
 		"\x00\x0011.2.3.4\x00":            true,
-		"\x00\x001.2.3.4\x00":             false,
-		"\x00\x00v.1.2.3.4\x00":           false,
+		// cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz numbers what it reads, and
+		// danny-avila/LibreChat has 0.1.2.3 in a test.
+		string(zipOf(map[string]string{"xlsx.js": "/* 21.2.3.4.32 srgbClr CT_SRgbColor */"})): true,
+		"\x00\x001.2.3.4\x00":   false,
+		"\x00\x00v.1.2.3.4\x00": false,
 	} {
 		n := newInternet(t, gateway.PolicyConfig{Allow: []string{host}, PublicGitHub: true}, nil, noText("application/octet-stream", body))
 		if _, err := n.store.Register("1.2.3.4", marker.IP, store.Origin{Source: store.SourceFile, Ref: "local.ex"}); err != nil {
