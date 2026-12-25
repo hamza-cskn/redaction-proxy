@@ -148,7 +148,7 @@ func (h *handler) upgrade(w http.ResponseWriter, r *http.Request) {
 				h.refuse(w, http.StatusBadGateway, "response could not be scanned")
 				return
 			}
-			hdr.Add(k, rv)
+			hdr.Add(k, h.scrubResolved(rv))
 		}
 	}
 	hdr.Set("Connection", "Upgrade")
@@ -323,7 +323,7 @@ func (s *wsSession) inward(r *wsReader) {
 			if err = s.finish(); err == nil && len(p) > 2 {
 				var res detect.Result
 				res, err = s.h.engine().Redact(string(p[2:]), detect.ProfileDefault, s.o)
-				p = append(p[:2:2], res.Text...)
+				p = append(p[:2:2], s.h.scrubResolved(res.Text)...)
 			}
 			if err == nil {
 				s.toClient(wsClose, p[:min(len(p), 125)])
@@ -332,7 +332,7 @@ func (s *wsSession) inward(r *wsReader) {
 		case wsText:
 			var text string
 			if text, err = s.redact(p); err == nil {
-				err = s.toClient(wsText, []byte(text))
+				err = s.toClient(wsText, []byte(s.h.scrubResolved(text)))
 			}
 		case wsBinary:
 			switch {
@@ -424,7 +424,7 @@ func (s *wsSession) channel(p []byte) error {
 		if err != nil {
 			return err
 		}
-		return s.toClient(wsBinary, append([]byte{ch}, res.Text...))
+		return s.toClient(wsBinary, append([]byte{ch}, s.h.scrubResolved(res.Text)...))
 	case ch == chanClose:
 		// What is held of the channel's output goes first.
 		if len(data) == 1 {
@@ -476,7 +476,7 @@ func (c *chanOut) send(t string, err error) error {
 	if err != nil || t == "" {
 		return err
 	}
-	return c.s.toClient(wsBinary, append([]byte{c.ch}, t...))
+	return c.s.toClient(wsBinary, append([]byte{c.ch}, c.s.h.scrubResolved(t)...))
 }
 
 func (c *chanOut) write(data []byte) error {
@@ -569,7 +569,7 @@ func (h *handler) redactTar(dst io.Writer, src io.Reader, o store.Origin) error 
 				if err != nil {
 					return err
 				}
-				body = []byte(res.Text)
+				body = []byte(h.scrubResolved(res.Text))
 			} else if hits := h.engine().KnownHits(string(body)); len(hits) > 0 {
 				return h.knownIn(&hits[0], "in", "archive")
 			}

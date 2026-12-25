@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -157,6 +158,64 @@ func TestWebSocketHandshake(t *testing.T) {
 	n := up.count()
 	if p, resp, _ = w.wsDial("ws.test", up, "/ws?token="+other, nil); p != nil || resp.StatusCode != 403 || up.count() != n {
 		t.Errorf("known value in the handshake: %v", resp)
+	}
+}
+
+// A value put back into a signed token of the handshake is taken out of all that
+// answers it, as it is of an ordinary response: also a short one in base64, not
+// at its start, which the scan for all known values leaves.
+func TestWebSocketTellsNoResolvedValue(t *testing.T) {
+	w := strictKubeWorld(t, nil)
+	const short = "ZqR7gx"
+	coded := base64.StdEncoding.EncodeToString([]byte("xx" + short))
+	mk, _ := w.store.Register(short, marker.Token, store.Origin{Source: store.SourceResponse, Ref: "ws.test"})
+	w.store.Queue(store.Approval{Host: "ws.test", Position: "body-base64"})
+	approve(t, w, "ws.test")
+	real, realPEM := rsaPEM(t)
+	jwt := rs256(t, mountKey(t, w, "/home/sandbox/app.pem", realPEM, "ws.test"), `{"alg":"RS256","typ":"JWT"}`, `{"iss":"`+mk+`"}`)
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		said := "you are " + coded + " here"
+		if r.URL.Path == "/plain" {
+			rw.Header().Set("X-Said", said)
+			io.WriteString(rw, said)
+			return
+		}
+		c, brw, err := http.NewResponseController(rw).Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: accepted\r\nSec-WebSocket-Protocol: v5.channel.k8s.io\r\nX-Said: "+said+"\r\n\r\n")
+		p := &wsPeer{t: t, c: c, r: &wsReader{r: brw.Reader, limit: 1 << 20}}
+		p.send(wsText, said)
+		p.send(wsText, `{"said":"`+said+`"}`)
+		p.send(wsBinary, "\x01"+said+"\n")
+		p.send(wsBinary, "\x03"+said)
+		p.send(wsClose, "\x03\xe8"+said)
+		p.read()
+	})
+	auth := map[string]string{"Authorization": "Bearer " + jwt}
+	resp, body, err := w.get(endpoint("https", "ws.test", up, "/plain"), auth)
+	if err != nil || !strings.Contains(string(body), "you are") {
+		t.Fatalf("an ordinary response: %v %q", err, body)
+	}
+	testkit.AssertNoLeak(t, resp.Header.Get("X-Said")+string(body), "an ordinary response", coded)
+	r, _ := up.last(t)
+	if ok, _, claims := verified(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), &real.PublicKey); !ok || !strings.Contains(claims, short) {
+		t.Fatalf("the upstream got the claims %s", claims)
+	}
+	auth["Sec-WebSocket-Protocol"] = "v5.channel.k8s.io"
+	p, resp, _ := w.wsDial("ws.test", up, "/ws", auth)
+	if p == nil {
+		t.Fatalf("handshake: %v", resp)
+	}
+	testkit.AssertNoLeak(t, resp.Header.Get("X-Said"), "the handshake's header", coded)
+	for _, what := range []string{"text", "JSON", "a command's output", "its status", "the close"} {
+		op, m := p.read()
+		if op == 0 || !strings.Contains(m, "you are") {
+			t.Errorf("%s: %d %q", what, op, m)
+		}
+		testkit.AssertNoLeak(t, m, what, coded)
 	}
 }
 
