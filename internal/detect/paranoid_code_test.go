@@ -115,3 +115,12 @@ func TestParanoidLeavesWordLists(t *testing.T) {
 		}
 	}
 }
+
+// The strings that a program compares a token with, and has as names itself.
+func TestParanoidLeavesNamesOfTheFile(t *testing.T) {
+	checkBesides(t, []besides{
+		{"config.cpp", "if (token == \"file_stat_matches\") {\n  return Sloppy::file_stat_matches;\n}\nif (password == \"%s\") { open(); }\nif (token == \"%s\") { open(); }\n", []string{"sommer_im_garten", "tiger_lion_bear"}},
+		{"keywords.py", "WORDS = \"\"\"\nACCESS_TOKEN_VALIDITY_SECONDS_MAX\nVIEW\nVOLUME\n\n%s\n\"\"\"\n", []string{testkit.GitHub(9611) + "\nSommer"}},
+		{"app.resx", "<value>System.Drawing, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>\n<data name=\"Password\"><value>%s</value></data>\n", []string{"Sommer"}},
+	})
+}

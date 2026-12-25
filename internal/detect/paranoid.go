@@ -58,7 +58,9 @@ func (e *Engine) wary(text string, p Profile, src *source, all []Finding) []Find
 				out = append(out, f)
 			}
 		}
-		out = slices.DeleteFunc(out, func(f Finding) bool { return src.isName(text, f) || f.Rule == "wary-word" && src.code(f.Start, f.End) })
+		out = slices.DeleteFunc(out, func(f Finding) bool {
+			return src.isName(text, f) || f.Rule == "wary-word" && src.code(f.Start, f.End) || src.namesIt(text, f)
+		})
 	}
 	return slices.DeleteFunc(out, func(f Finding) bool { return f.Start >= f.End || noSecret(text, f) })
 }
@@ -91,6 +93,27 @@ func (c *source) isName(text string, f Finding) bool {
 		return first == "" || keywords[first] || strings.ToLower(v) != v || packageRE.MatchString(text[strings.LastIndexByte(text[:f.Start], '\n')+1:f.Start]) || standsAgain(text, first, f.Start)
 	}
 	return !oneNameRE.MatchString(v) || !strings.ContainsAny(v, "0123456789") || standsAgain(text, v, f.Start)
+}
+
+var snakeRE = re(`^[A-Za-z]+(?:_[A-Za-z]+)+$`)
+
+// namesIt reports whether f, a string that a guess takes for a token or a key, is a name
+// of some words that the code of this file has as well: if (token == "file_stat_matches")
+// { return Sloppy::file_stat_matches; }. As a password it could be one all the same.
+func (c *source) namesIt(text string, f Finding) bool {
+	v := text[f.Start:f.End]
+	if f.Rule != "wary-assignment" || f.Type == marker.Password || !snakeRE.MatchString(v) || !CodeWord(v) {
+		return false
+	}
+	for i := 0; ; i += len(v) {
+		n := strings.Index(text[i:], v)
+		if n < 0 {
+			return false
+		}
+		if i += n; whole(text, i, i+len(v)) && c.code(i, i+len(v)) {
+			return true
+		}
+	}
 }
 
 // standsAgain reports whether text has the name v at another place than at.
