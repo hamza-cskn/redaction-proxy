@@ -3,7 +3,9 @@ package launch
 import (
 	"context"
 	"io"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,6 +121,43 @@ func TestDiscoveredAddress(t *testing.T) {
 		}
 		if got := strings.HasSuffix(res.Text, "@"+standin.EmailDomain+"."); got != address {
 			t.Errorf("%s becomes %q, want an address: %v", value, res.Text, address)
+		}
+	}
+}
+
+// The search at the start and the launcher's scrub follow the policy's mode: what only
+// paranoid mode takes for a secret in .env is known then, and hidden in a mounted copy.
+func TestDiscoverFollowsTheMode(t *testing.T) {
+	ws, dir := filepath.Join(t.TempDir(), "acme_tiger"), t.TempDir()
+	write(t, ws+"/.env", "DB_PASSWORD_FORMAT=Tiger2024\nTOKEN_LIMIT=4821733905\nAPP_NAME=Laravel\nBACKUPS=tiger,lion,Hunter2,Staple7\n")
+	write(t, ws+"/appsettings.json", `{"Auth": {"SecretLabel": "Sunshine77"}}`)
+	write(t, dir+"/settings", "it is Tiger2024 here\n")
+	for _, mode := range []bool{false, true} {
+		cfg := Config{Workspace: ws, StateDir: t.TempDir(), Mounts: map[string]string{"/etc/settings": dir + "/settings"}, paranoid: mode}
+		found, err := cfg.discover(context.Background(), Deps{Log: io.Discard})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var values []string
+		for _, f := range found {
+			values = append(values, f.Value)
+		}
+		slices.Sort(values)
+		want := ""
+		if mode {
+			want = "4821733905 Sunshine77 Tiger2024 tiger,lion,Hunter2,Staple7"
+		}
+		if got := strings.Join(values, " "); got != want {
+			t.Errorf("paranoid %v: found %q, want %q", mode, got, want)
+		}
+		cfg.discovered = found
+		sc, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(sc.files["/etc/settings"])
+		if err != nil || strings.Contains(string(b), "Tiger2024") == mode {
+			t.Errorf("paranoid %v: the mounted copy: %q, %v", mode, b, err)
 		}
 	}
 }

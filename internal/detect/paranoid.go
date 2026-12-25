@@ -1,0 +1,440 @@
+package detect
+
+import (
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
+)
+
+// Paranoid mode. In every other mode the rules leave visible what in real projects
+// was a setting, a version, a name or a label far more often than a secret. That is a
+// guess, and in paranoid mode the user wants none: what those guesses leave visible is
+// hidden there (wary), and what comes out of it is a name with a marker for a value
+// where a program wanted a table's name. The readers of the other modes run as always,
+// so nothing is hidden less.
+//
+// Two things stay visible in this mode as well. What is no value: a variable (${X},
+// %s, {password}), an expression, a word that a list of the first rules has (words.go).
+// And in the code of a source file what is a name there (isName).
+
+// wary finds in text what the readers for every mode leave visible by a guess. all is
+// what these found before it was fitted to src.
+func (e *Engine) wary(text string, p Profile, src *source, all []Finding) []Finding {
+	var out []Finding
+	if p == ProfileSecretHeavy {
+		out = waryLines(text)
+	}
+	out = append(out, waryValues(text)...)
+	for i := range waryForms {
+		r := &waryForms[i]
+		for _, m := range r.re.FindAllStringSubmatchIndex(text, -1) {
+			if s, e := m[2*r.group], m[2*r.group+1]; s >= 0 && (r.check == nil || r.check(text, s, e)) {
+				out = append(out, Finding{Start: s, End: e, Type: r.typ, Rule: "wary-" + r.name, prio: r.prio})
+			}
+		}
+	}
+	out = append(out, waryNumbers(text)...)
+	out = append(out, wordsBetween(text, all)...)
+	out = append(out, waryKeyLines(text)...)
+	out = append(out, waryPhrases(text)...)
+	out = append(out, e.alphabets(text)...)
+	for _, m := range algorithmRE.FindAllStringIndex(text, -1) { // a password that is an algorithm's name (howMatched)
+		if v := text[m[0]:m[1]]; algorithms[strings.ToLower(v)] && whole(text, m[0], m[1]) {
+			if en, ok := e.store.Find(v); ok && !en.Unmatched && !en.Stale && secretType(en.Type) {
+				out = append(out, Finding{Start: m[0], End: m[1], Type: en.Type, Rule: "wary-word", prio: 40})
+			}
+		}
+	}
+	if src != nil {
+		for _, f := range all { // what fit takes for code
+			if f.line == nil && (inCode(f.Rule) || numberNames[f.Rule] != nil) && src.code(f.Start, f.End) {
+				f.End = src.valueEnd(text, f.Start, f.End)
+				out = append(out, f)
+			}
+		}
+		out = slices.DeleteFunc(out, func(f Finding) bool { return src.isName(text, f) })
+	}
+	return slices.DeleteFunc(out, func(f Finding) bool { return f.Start >= f.End || noSecret(text, f) })
+}
+
+var (
+	oneNameRE    = re(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	bareNumberRE = re(`^[0-9][0-9_]{2,}[0-9]$`)
+	// packageRE is a line up to the name of a package: package com.acme.internal
+	packageRE   = re(`^\s*(?:package|namespace|using|import|from|module|require|use|include|extends|@)[\w\s.]*$`)
+	algorithmRE = re(`[A-Za-z][A-Za-z0-9_\-]{3,}`)
+	ipv4RE      = re(`(?:\d{1,3}\.){3}\d{1,3}`)
+)
+
+// isName reports whether f, in the code of a source file, is a name there and no value:
+// a word, or what the file has at another place too, a variable and what sets it. What
+// is left is Sunshine9, a number, and a host or an address that begins with no such
+// name. An expression is code.
+func (c *source) isName(text string, f Finding) bool {
+	if !c.code(f.Start, f.End) {
+		return false
+	}
+	v := text[f.Start:f.End]
+	switch {
+	case f.Type == marker.IP || numberNames[f.Rule] != nil || bareNumberRE.MatchString(v):
+		return false
+	case f.Type == marker.Hostname || f.Type == marker.Email:
+		first := v[:max(strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' }), 0)]
+		return first == "" || keywords[first] || strings.ToLower(v) != v || packageRE.MatchString(text[strings.LastIndexByte(text[:f.Start], '\n')+1:f.Start]) || standsAgain(text, first, f.Start)
+	}
+	return !oneNameRE.MatchString(v) || !strings.ContainsAny(v, "0123456789") || standsAgain(text, v, f.Start)
+}
+
+// standsAgain reports whether text has the name v at another place than at.
+func standsAgain(text, v string, at int) bool {
+	for i := 0; ; i++ {
+		n := strings.Index(text[i:], v)
+		if n < 0 {
+			return false
+		}
+		if i += n; i != at && whole(text, i, i+len(v)) {
+			return true
+		}
+	}
+}
+
+// waryPlaceholder reports whether v is no value, without the guesses of isPlaceholder:
+// that it says that something was removed, a choice, a pattern.
+func waryPlaceholder(v string) bool {
+	lv := strings.ToLower(strings.TrimSpace(v))
+	return lv == "" || allSame(lv) || stopwords[lv] || strings.IndexByte("$%<", lv[0]) >= 0 && !signFirst(v) || strings.HasPrefix(lv, "{{") || strings.HasPrefix(lv, "#{") ||
+		exampleIDs[lv] || standin.EmailForm(lv) || slices.ContainsFunc(emulatorKeys, func(k string) bool { return strings.HasPrefix(lv, k) })
+}
+
+// waryNames are words that end a secret's name in other languages, and mean something
+// else as well (otherNames has the clear ones).
+const waryNames = `anahtar[ıi]?|gizli|clé|cle|clave|chave|chiave|klucz|klíč|klic|schlüssel|schluessel|geheim|sleutel|sandi|ключ|κωδικός`
+
+var waryNameRE = regexp.MustCompile(`(?i)(?:^|[_.\-])(?:` + waryNames + `)$`)
+
+// waryType is typeOf, for those too.
+func waryType(key, v string) (marker.Type, bool) {
+	if t, ok := typeOf(key, v); ok {
+		return t, true
+	}
+	return marker.APIKey, waryNameRE.MatchString(key)
+}
+
+// secretishRE is in a name that has to do with secrets.
+var secretishRE = re(`(?i)key|secret|token|pass|pwd|auth|credential|private|dsn|conn|signing|salt|cert|cookie|session|webhook`)
+
+// waryLines finds the values in a secret file: all under a name that has to do with
+// secrets, but where its last word says that it is a setting (settingKey), and under
+// any other name what looks random.
+func waryLines(text string) (out []Finding) {
+	for _, m := range envLineRE.FindAllStringSubmatchIndex(text, -1) {
+		key := text[m[2]:m[3]]
+		s, e := settingSpan(text, m[4], m[5])
+		if long, end := openValue(text, m[4], m[5]); long != nil {
+			if _, ok := warySetting(text, key, m[2], text[m[4]+1:end]); ok {
+				out = append(out, long...)
+			}
+			continue
+		}
+		fs, _ := warySetting(text, key, m[2], text[s:e])
+		for _, f := range fs {
+			f.Start, f.End = f.Start+s, f.End+s
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// openValue returns the lines of a value whose quote is closed on another line of text.
+// The other modes don't read one longer than maxLines.
+func openValue(text string, s, e int) (out []Finding, end int) {
+	if s >= e || strings.IndexByte("\"'", text[s]) < 0 || strings.IndexByte(text[s+1:e], text[s]) >= 0 {
+		return nil, 0
+	}
+	n := strings.IndexByte(text[e:], text[s])
+	if n < maxLines { // namedLines reads it
+		return nil, 0
+	}
+	for at := s + 1; at < e+n; {
+		line := at + strings.IndexByte(text[at:]+"\n", '\n')
+		if from, to := trimSpace(text, at, min(line, e+n)); to-from >= 4 {
+			out = append(out, Finding{Start: from, End: to, Type: marker.Token, Rule: "wary-setting", prio: 30})
+		}
+		at = line + 1
+	}
+	return out, e + n
+}
+
+// warySetting returns what is secret in v, the value of key at ks of text, and whether
+// all of it is.
+func warySetting(text, key string, ks int, v string) (fs []Finding, all bool) {
+	name, bare := EnglishName(key), unmasked(v)
+	if len(bare) < 4 || waryPlaceholder(bare) || benignEnv[strings.ToUpper(key)] || key == "apiVersion" && kubeAPIVersionRE.MatchString(v) ||
+		key == "type" && kubeSecretTypes[v] || published(key, bare) {
+		return waryLogin(v), false
+	}
+	t, ok := waryType(name, bare)
+	if ok && t == marker.Password && (namedInKey(name, bare) || userNamed(text, ks, ks+len(key), bare)) {
+		return nil, false
+	}
+	if toks := splitIdent(name); len(toks) > 0 && lettersWords[toks[len(toks)-1]] && inOrder(bare) {
+		return nil, false // PASSWORD_CHARACTERS
+	}
+	secretish := secretishRE.MatchString(name)
+	if !ok {
+		if fs = waryLogin(v); urlValueRE.MatchString(v) && (len(fs) > 0 || !secretish) || len(fs) > 0 {
+			return fs, false
+		}
+	}
+	if !ok && !(secretish && !settingKey(name)) && !Random(bare) {
+		return nil, false
+	}
+	if !ok {
+		t = marker.Token
+	}
+	return []Finding{{End: len(v), Type: t, Rule: "wary-setting", prio: 30}}, true
+}
+
+// waryField reports whether value, which a document has under key, is a secret as a
+// whole in paranoid mode, and its type.
+func waryField(key, value string, p Profile) (marker.Type, bool) {
+	if t, ok := waryType(key, value); ok && waryValue(key, value, true, t) {
+		return t, true
+	} else if p == ProfileSecretHeavy {
+		if fs, all := warySetting("", key, 0, value); all {
+			return fs[0].Type, true
+		}
+	}
+	return "", false
+}
+
+// ParanoidSecrets is SettingSecrets for paranoid mode.
+func ParanoidSecrets(key, v string) (out []string) {
+	fs, _ := warySetting("", key, 0, v)
+	for _, f := range fs {
+		out = append(out, v[f.Start:f.End])
+	}
+	for _, s := range SettingSecrets(key, v) {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// pairSecretRE is a password or a key in a connection string.
+var pairSecretRE = re(`(?i)(?:^|[;\s])(?:[a-z ]*password|pwd|pass|[a-z]*(?:key|secret|token|signature))\s*=\s*("[^"]*"|'[^']*'|[^;\s]+)`)
+
+// waryLogin returns the password in v, a URL or a connection string, whatever it is.
+func waryLogin(v string) (out []Finding) {
+	if m := urlValueRE.FindStringIndex(v); m != nil {
+		auth := v[m[1]:]
+		if i := strings.IndexAny(auth, "/?#"); i >= 0 {
+			auth = auth[:i]
+		}
+		at := strings.LastIndexByte(auth, '@')
+		if c := strings.IndexByte(auth[:max(at, 0)], ':'); c >= 0 && c+1 < at && !standsFor(auth[c+1:at]) {
+			out = append(out, Finding{Start: m[1] + c + 1, End: m[1] + at, Type: marker.Password, Rule: "wary-login", prio: 30})
+		}
+		return out
+	}
+	if !strings.Contains(v, "=") || !strings.ContainsAny(v, "; ") {
+		return nil
+	}
+	for _, m := range pairSecretRE.FindAllStringSubmatchIndex(v, -1) {
+		if s, e := trimQuotes(v, m[2], m[3]); s < e && !standsFor(v[s:e]) {
+			out = append(out, Finding{Start: s, End: e, Type: marker.Password, Rule: "wary-login", prio: 30})
+		}
+	}
+	return out
+}
+
+// standsFor reports whether v stands for a value: ${PW}, $PW, %s, {password}, <pw>, ***.
+func standsFor(v string) bool {
+	return waryPlaceholder(v) || strings.HasPrefix(v, "{") && strings.HasSuffix(v, "}") && waryNamed(v[1:len(v)-1])
+}
+
+// waryNamed reports whether v names a password rather than being one: {db_password}, {pw}.
+func waryNamed(v string) bool {
+	_, ok := keyType(v)
+	return ok || stopwords[strings.ToLower(v)] || strings.EqualFold(v, "pw")
+}
+
+const (
+	// waryKey ends in a secret's word; waryIs stands between it and a value, with a
+	// type (PASSWORD: str =) or Markdown's stars.
+	waryKey = `([\p{L}\p{N}_.\-]*(?:` + `password|passwd|passphrase|pwd|pass|secret|token|api_?key|access_?key|private_?key|secret_?key|(?:auth|signing|encryption|master|license|app)_?key|credentials?|auth|` + waryNames +
+		`)(?:[_\-]?(?:confirm|confirmation|repeat|repeated|again|verify|2))?)`
+	waryIs = `["'\x60\])*_]*[ \t]*(?::[ \t]*[A-Za-z][\w.\[\]]*[ \t]*=|:=|=>|={1,3}|!={1,2}|[:：])[ \t]*[*_]{0,2}[ \t]*`
+	// waryQuoted is a value in quotes, groups 2 and 3.
+	waryQuoted = `(?:"([^"\r\n]+)"|'([^'\r\n]+)')`
+)
+
+var (
+	// waryPairRE is name = value, with a value in quotes or without, group 4.
+	waryPairRE = regexp.MustCompile(`(?i)` + waryKey + waryIs + `(?:` + waryQuoted + `|([^\s"'\x60,;<>(){}\[\]]+))`)
+	// waryElseRE is the default behind a name: … or "value", ?? 'value', get("NAME", 'value').
+	waryElseRE = regexp.MustCompile(`(?i)` + waryKey + `\b[^\r\n;]{0,200}?(?:\bor\b|\|\||\?\?|\?:|["'],)[ \t]*` + waryQuoted)
+	// waryLabelRE is a value beside its label: {label: 'Password', value: 'x'}, <input name="password" value="x">,
+	// <data name="Password"><value>x</value>.
+	waryLabelRE = regexp.MustCompile(`(?i)\b(?:label|name|title|key|id)["']?\s*[:=]\s*["']([^"'\r\n]*(?:password|passwd|passphrase|pwd|secret|token|api[_ ]?key))["'][^{}]{0,300}?\bvalue(?:["']?\s*[:=]\s*` +
+		waryQuoted + `|>([^<>\s]+)<)`)
+)
+
+// waryValues finds the values under a secret's name in any text.
+func waryValues(text string) (out []Finding) {
+	for _, r := range []*regexp.Regexp{waryPairRE, waryElseRE, waryLabelRE} {
+		for at := 0; at < len(text); {
+			m := r.FindStringSubmatchIndex(text[at:])
+			if m == nil {
+				break
+			}
+			key, g := text[at+m[2]:at+m[3]], 4
+			for g+2 < len(m) && m[g] < 0 {
+				g += 2
+			}
+			s, e, quoted := at+m[g], at+m[g+1], g < 8
+			if v := unmasked(text[s:e]); m[2] == 0 || at+m[2] < 3 || text[at+m[2]-3:at+m[2]] != "://" {
+				if t, ok := waryType(EnglishName(key), v); ok && waryValue(key, v, quoted, t) && !(t == marker.Password && userNamed(text, at+m[2], at+m[3], v)) {
+					out = append(out, Finding{Start: s, End: e, Type: t, Rule: "wary-assignment", prio: 30, Guess: true})
+				}
+			}
+			at += max(m[3], m[2]+1) // the value can be a name with one of its own
+		}
+	}
+	return out
+}
+
+// waryValue reports whether v, under key, can be a secret.
+func waryValue(key, v string, quoted bool, t marker.Type) bool {
+	lv := strings.ToLower(v)
+	if strings.NewReplacer("-", "", "_", "").Replace(lv) == strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(key)) && quoted && lv != strings.ToLower(key) {
+		return true // TIGER_TOKEN = "tiger-token"
+	}
+	if len(v) < 4 || waryPlaceholder(v) || t == marker.Password && namedInKey(key, v) || strings.EqualFold(key, "pwd") && isPathLike(v) || saysSecret(lv) {
+		return false
+	}
+	if !quoted && (strings.ContainsAny(v, "()[]{}<>$%") || dottedIdent.MatchString(v) || camelIdentifier(v)) {
+		return false
+	}
+	return t == marker.Password || !isPathLike(v) && len(v) >= 8 && entropy(v) >= 3 && !namespacedRE.MatchString(v)
+}
+
+// waryForms are what a rule of the other modes knows by its form, without the guess by
+// which it leaves one out.
+var waryForms = []struct {
+	name  string
+	typ   marker.Type
+	prio  int
+	group int
+	re    *regexp.Regexp
+	check func(text string, s, e int) bool
+}{
+	// A name with a bracket behind it (vault.corp(x)), and how a PASETO begins (v4.local).
+	{name: "host", typ: marker.Hostname, prio: 40, re: re(`(?i)\b(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+(?:internal|local|lan|corp|home\.arpa)\b`),
+		check: func(text string, s, e int) bool {
+			return (byteAt(text, e) == '(' || pasetoRE.MatchString(text[s:e])) && (s == 0 || strings.IndexByte(".$@-", text[s-1]) < 0) &&
+				!(byteAt(text, e) == '.' && isAlnum(byteAt(text, e+1)))
+		}},
+	// A webhook's end, however short.
+	{name: "webhook", typ: marker.Token, prio: 80, group: 1, re: re(`https://(?:hooks\.slack\.com/(?:services|workflows|triggers)/(?:[A-Za-z0-9_\-]+/)*|` +
+		`[A-Za-z0-9\-]+\.webhook\.office\.com/webhookb2/[0-9A-Za-z\-]+@[0-9A-Za-z\-]+/IncomingWebhook/|(?:[a-z]+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/)([A-Za-z0-9_\-]{4,})`),
+		check: func(text string, s, e int) bool { return !waryPlaceholder(text[s:e]) && notBeforeMarker(text, s, e) }},
+	// What a shell says where a variable of a URL is not set: ${PW:?sunshine9}.
+	{name: "message", typ: marker.Password, prio: 80, group: 1, re: re(`://[^\s/@:]*:\$\{[A-Za-z_][A-Za-z0-9_]*:?[?+]([^{}\s@]+)\}@`)},
+	// An address that Azure signed, all of it.
+	{name: "signed", typ: marker.Token, prio: 80, re: re(`https?://[^\s/?#@"'<>]+/[^\s?#"'<>]*\?(?:[^\s#"'<>]*&)?sig=[A-Za-z0-9%+/_\-=]{32,}(?:&[^\s#"'<>]*)?`)},
+}
+
+// waryNumbers finds the IPv4 addresses that only a guess takes for a version, or for the
+// numbers of a drawing.
+func waryNumbers(text string) (out []Finding) {
+	for _, m := range ipv4RE.FindAllStringIndex(text, -1) {
+		s, e := m[0], m[1]
+		if a, err := netip.ParseAddr(text[s:e]); err != nil || !a.Is4() || s > 0 && (isDigit(text[s-1]) || text[s-1] == '.' && s > 1 && isDigit(text[s-2])) ||
+			e < len(text) && (isDigit(text[e]) || text[e] == '.' && isDigit(byteAt(text, e+1))) || isVersion(text, s, e) {
+			continue
+		}
+		out = append(out, Finding{Start: s, End: e, Type: marker.IP, Rule: "wary-ipv4", prio: 40})
+	}
+	return out
+}
+
+// wordsBetween finds the words that stand on a line of their own beside a line that is a
+// secret as a whole.
+func wordsBetween(text string, all []Finding) (out []Finding) {
+	for _, f := range all {
+		from := strings.LastIndexByte(text[:f.Start], '\n') + 1
+		to := f.End + strings.IndexByte(text[f.End:]+"\n", '\n')
+		if inCode(f.Rule) || f.End-f.Start < 16 || strings.TrimSpace(text[from:f.Start]) != "" || strings.TrimSpace(text[f.End:to]) != "" {
+			continue
+		}
+		beside := [][2]int{{to + 1, to + 1 + strings.IndexByte(text[min(to+1, len(text)):]+"\n", '\n')}}
+		if from > 0 {
+			beside = append(beside, [2]int{strings.LastIndexByte(text[:from-1], '\n') + 1, from - 1})
+		}
+		for _, l := range beside {
+			if l[0] >= len(text) {
+				continue
+			}
+			s, e := trimSpace(text, l[0], l[1])
+			if v := text[s:e]; len(v) >= 4 && wordForm(v) && !drawn(v) && !waryPlaceholder(v) {
+				out = append(out, Finding{Start: s, End: e, Type: marker.Token, Rule: "wary-word", prio: 30, Guess: true})
+			}
+		}
+	}
+	return out
+}
+
+// waryKeyLines finds the lines of a private key in a text that has an armor line of one,
+// however far away.
+func waryKeyLines(text string) (out []Finding) {
+	if !slices.ContainsFunc(armorLines(text), func(a armorLine) bool { return a.typ == marker.PrivateKey }) {
+		return nil
+	}
+	for _, m := range keyRunRE.FindAllStringIndex(text, -1) {
+		if m[1]-m[0] >= keyWidths[0] && opaquePieces(text[m[0]:m[1]]) {
+			out = append(out, Finding{Start: m[0], End: m[1], Type: marker.PrivateKey, Rule: "wary-key-line", prio: 40})
+		}
+	}
+	return out
+}
+
+// phraseRE is as many words as a wallet's phrase has at least, with a blank between two.
+var phraseRE = re(`\b[a-z]{3,8}(?: [a-z]{3,8}){11,}\b`)
+
+// waryPhrases finds the phrases whose checksum is wrong: words of the list alone, in no
+// order.
+func waryPhrases(text string) (out []Finding) {
+	for _, m := range phraseRE.FindAllStringIndex(text, -1) {
+		ws := strings.Fields(text[m[0]:m[1]])
+		if len(ws) > maxSeed || len(ws)%3 != 0 || publicSeed(ws) || slices.IsSorted(ws) ||
+			slices.ContainsFunc(ws, func(w string) bool { _, ok := seedNumbers()[w]; return !ok }) {
+			continue
+		}
+		out = append(out, seedFinding(m[0], m[1]))
+	}
+	return out
+}
+
+// alphabets finds the known values that are a piece of the alphabet inside a longer word.
+func (e *Engine) alphabets(text string) (out []Finding) {
+	for i := 0; i < len(text); {
+		j := i + 1
+		for j < len(text) && isAlnum(text[j]) && text[j] == text[j-1]+1 {
+			j++
+		}
+		if j-i >= minKnownLen {
+			if en, ok := e.store.Find(text[i:j]); ok && matched(en) && secretType(en.Type) {
+				out = append(out, Finding{Start: i, End: j, Type: en.Type, Rule: "wary-alphabet", prio: 40})
+			}
+		}
+		i = j
+	}
+	return out
+}

@@ -69,6 +69,19 @@ func words(groups ...string) map[string]bool {
 	return m
 }
 
+// keywords are the words that a language has for itself, of those whose source files are
+// read here (languages). As the name of a variable most of them can't stand.
+var keywords = words(
+	"abstract alias and as assert async await base begin bool boolean break byte case catch chan char checked class clone const constructor continue",
+	"crate debugger declare def default defer del delegate delete do double dyn echo elif else elseif elsif empty end endif endforeach endfor endwhile enum",
+	"ensure event except exit explicit export extends extern fallthrough false final finally fixed float fn for foreach from func function get global go goto",
+	"guard if impl implements implicit import in include inline instanceof insteadof int interface internal is isset keyof lambda let lock long loop",
+	"match mod module mut namespace native new next nil none nonlocal not null number object operator or out override package params parent pass print",
+	"private protected public raise range readonly redo ref register require rescue retry return sealed self set short signed sizeof stackalloc",
+	"static strictfp string struct super switch symbol synchronized template then this throw throws trait transient true try type typedef typeof",
+	"undef undefined union unless unknown unsafe unset unsigned until use using val var virtual void volatile when where while with xor yield",
+)
+
 // CommonWord reports whether v is on the list, whatever its case, is one
 // character repeated (xxxx, ****, 0000), or the name of an algorithm: the
 // docstring of "hashed_password: Argon2 hash for …" tells how it is made, and

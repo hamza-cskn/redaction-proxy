@@ -149,7 +149,13 @@ func TestCodeIsNoSecret(t *testing.T) {
 		}
 		for _, cfg := range []Config{{}, paranoid} {
 			e, _ := newEngine(t, cfg)
-			if res, err := e.RedactFile(c.name, c.text, ProfileDefault, fromFile); err != nil || res.Text != c.text {
+			res, err := e.RedactFile(c.name, c.text, ProfileDefault, fromFile)
+			// A number is no name of the code's, and in paranoid mode it is hidden
+			// (the user's decision of 2026-12-25).
+			if n := numbersInCode[c.name]; n != "" && cfg.Paranoid && !strings.Contains(res.Text, n) {
+				continue
+			}
+			if err != nil || res.Text != c.text {
 				t.Errorf("%s, %s (%+v): %q %v\nwant %q", c.repo, c.name, cfg, res.Text, err, c.text)
 			}
 		}
@@ -164,6 +170,9 @@ func TestCodeIsNoSecret(t *testing.T) {
 		}
 	}
 }
+
+// numbersInCode are the numbers in the lines of TestCodeIsNoSecret that a rule finds.
+var numbersInCode = map[string]string{"errors.js": "45057", "ffc.h": "3909821048582988049"}
 
 // inSource puts the secrets into a case's text.
 var inSource = strings.NewReplacer("VALUE", "hunter2"+"xyz", "SESSION", testkit.Entropy(16, 9331), "NUMBER", "4815"+"1623",
@@ -191,6 +200,7 @@ func TestNumberInSource(t *testing.T) {
 		{"a.js", "const IBAN = 1 // an iban", account},
 		{"a.txt", "VISA", visa},
 
+		// In paranoid mode these are hidden as well (the user's decision of 2026-12-25).
 		{"a.js", "const discarded = VISA;", ""},
 		{"a.js", "const wildcard = VISA, cardinality = MASTER;", ""},
 		{"a.py", "x = f(VISA)", ""},
@@ -200,6 +210,12 @@ func TestNumberInSource(t *testing.T) {
 			e, _ := newEngine(t, cfg)
 			text := r.Replace(c.text)
 			res, err := e.RedactFile(c.name, text, ProfileDefault, fromFile)
+			if c.hidden == "" && cfg.Paranoid {
+				if err != nil || strings.Contains(res.Text, visa) || strings.Contains(res.Text, master) || strings.Contains(res.Text, "536-22-") {
+					t.Errorf("%s (%+v): %q became %q %v", c.name, cfg, text, res.Text, err)
+				}
+				continue
+			}
 			if err != nil || c.hidden == "" && res.Text != text || c.hidden != "" && strings.Contains(res.Text, c.hidden) {
 				t.Errorf("%s (%+v): %q became %q %v", c.name, cfg, text, res.Text, err)
 			}

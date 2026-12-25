@@ -644,8 +644,8 @@ out, or write `false`, and GitHub is blocked like any other host.
 HOST:PORT` does on the console ("A database on your own computer").
 Its `mode` is `default` or `paranoid`: in `paranoid` a plain word found
 as a password and a guessed value that is also a name in your code are
-matched everywhere (see "A known value in clear"), and nothing else
-differs. A host that is missing shows on the console when the
+matched everywhere (see "A known value in clear"), and what the rules
+otherwise leave visible by a guess is hidden (see "Paranoid mode"). A host that is missing shows on the console when the
 sandbox dials it, and `allow HOST` there opens it without a restart
 ([The console](#the-console)); the other lists need the file and a new
 launch.
@@ -1350,6 +1350,33 @@ your own text from turning into markers:
 
   With `"mode": "paranoid"` in the policy there is no such exception:
   every such word is matched everywhere, and your code pays for it.
+- **Paranoid mode** (`"mode": "paranoid"` in the policy) also hides what the
+  rules otherwise leave visible because it is probably no secret. The search
+  of the workspace at the start and the copies of mounted files follow it.
+  Hidden there, and visible in every other mode:
+  - under a secret's name: a value whose name says that it is a setting
+    (`TOKEN_LIMIT`, `PASSWORD_HINT`), a name of the project, a file's name, a
+    list of words, a value that says it was removed (`[hidden]`), a version, an
+    algorithm's name, a phrase from a language file or a form, a number in
+    the code (`ER_NO_PWD: 45057`, `x = 4111…`);
+  - an address of four numbers where a version stands, if no word next to
+    it says that it is one;
+  - the names in a file of logins, a login with everybody's password in
+    `Authorization: Basic`, the message of `${VAR:?message}`, the host and the
+    account in a signed Azure URL, the lines of a certificate that say who
+    issued it, a seed phrase whose checksum is wrong;
+  - a translation catalogue with an address in it, and a file that nobody
+    can read from a host other than a package registry: these don't come in.
+
+  The table with an example of each is `guessRows` in
+  `internal/detect/paranoid_test.go`. It costs settings, texts and versions
+  that show as markers. What stays visible in paranoid mode too: what is no
+  value (`${DB_PASSWORD}`, `%s`, `***`, `password: getPassword()`,
+  `ENC[…]`), and what the older rules below say, such as a value that begins
+  like a template, a password that repeats its user's name, or the words that
+  are everybody's default passwords. A value that this mode found and that
+  the default mode doesn't take for a secret is visible again when you go
+  back.
 - **A name in your code is hidden only where it was found.** A comment
   that says `time.Local`, or a docblock with `password: string|null`,
   makes a host's name and a password of what the code next to it is made

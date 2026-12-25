@@ -121,8 +121,12 @@ func (cfg Config) changed(source string) store.Changed {
 }
 
 // search is discover.Search for dir, which the sandbox knows as target.
-func (d Deps) search(dir, target string) ([]discover.Finding, error) {
-	found, unread, err := discover.Search(dir)
+func (d Deps) search(dir, target string, paranoid bool) ([]discover.Finding, error) {
+	search := discover.Search
+	if paranoid {
+		search = discover.SearchParanoid
+	}
+	found, unread, err := search(dir)
 	d.unread(target, unread)
 	return found, err
 }
@@ -145,7 +149,7 @@ func (cfg Config) discoverDirs(d Deps) ([]discover.Finding, []string, error) {
 	var found []discover.Finding
 	var names []string
 	for _, t := range sortedIDs(cfg.dirs) {
-		f, err := d.search(cfg.dirs[t], t)
+		f, err := d.search(cfg.dirs[t], t, cfg.paranoid)
 		if err != nil {
 			return nil, nil, err
 		}

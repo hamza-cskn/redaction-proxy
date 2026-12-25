@@ -461,7 +461,7 @@ func (e *Engine) scanInEnglish(text string, p Profile, depth int, src *source) [
 	}
 	return slices.DeleteFunc(r.back(fs), func(f Finding) bool {
 		return strings.HasPrefix(f.Rule, "known-value") || // they are looked for in text as it is
-			f.isSentence(text)
+			!e.paranoid && f.isSentence(text)
 	})
 }
 

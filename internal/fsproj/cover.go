@@ -102,7 +102,7 @@ func (p *Projector) cover(b []byte) ([]byte, []store.Entry) {
 		return b, nil
 	}
 	f, ok := fieldsOf(b)
-	if !ok {
+	if !ok || p.cfg.Engine.Paranoid() { // what else is in it nobody knows
 		return nil, nil
 	}
 	out := bytes.Clone(b)

@@ -248,30 +248,29 @@ const versionWindow = 256
 // (server 10.0.0.1), nor do brackets around it (PING db (10.0.0.1)), nor
 // "=" (IP = 10.0.0.1): there an address stays an address.
 func versionContext(text string, s, e int) bool {
+	if isVersion(text, s, e) {
+		return true
+	}
+	before, after, start, _ := wholeLine(text, s, e)
+	return otherNumber(before, text[s:e], after, start) || start && releaseHeading(text, s, e, before, after)
+}
+
+// isVersion is versionContext without the places that rather say that it is another
+// number than an address (otherNumber, releaseHeading).
+func isVersion(text string, s, e int) bool {
 	if s > 0 && strings.IndexByte("vV^~", text[s-1]) >= 0 { // not @: user@10.0.0.1 is a host
 		return true
 	}
 	if versionCtxRE.MatchString(text[max(0, s-16):s]) {
 		return true
 	}
-	// The line up to the number, and after it. A line cut by the window
-	// has no start or no end, and is no line of a lockfile.
-	before, start := text[max(0, s-versionWindow):s], s <= versionWindow
-	if i := strings.LastIndexByte(before, '\n'); i >= 0 {
-		before, start = before[i+1:], true
-	}
-	after, end := text[e:min(len(text), e+versionWindow)], len(text)-e <= versionWindow
-	if i := strings.IndexByte(after, '\n'); i >= 0 {
-		after, end = after[:i], true
-	}
-	after = strings.TrimSuffix(after, "\r")
+	before, after, start, end := wholeLine(text, s, e)
 	switch {
 	case versionOpRE.MatchString(before), gemPathRE.MatchString(before):
 		return true
 	case gemNameRE.MatchString(before) && gemFileRE.MatchString(after):
 		return true
-	case start && gemDeclRE.MatchString(before), otherNumber(before, text[s:e], after, start),
-		start && releaseHeading(text, s, e, before, after):
+	case start && gemDeclRE.MatchString(before):
 		return true
 	case addressShaped(text[s:e]):
 		// From here on only the line's shape says "version".
@@ -286,6 +285,20 @@ func versionContext(text string, s, e int) bool {
 	}
 	m := bundlerLineRE.FindStringSubmatch(before)
 	return m != nil && !notGems[m[1]] && bundlerRestRE.MatchString(after)
+}
+
+// wholeLine returns the line of text up to s, and from e on, and whether they are
+// whole. A line cut by the window has no start or no end, and is no line of a lockfile.
+func wholeLine(text string, s, e int) (before, after string, start, end bool) {
+	before, start = text[max(0, s-versionWindow):s], s <= versionWindow
+	if i := strings.LastIndexByte(before, '\n'); i >= 0 {
+		before, start = before[i+1:], true
+	}
+	after, end = text[e:min(len(text), e+versionWindow)], len(text)-e <= versionWindow
+	if i := strings.IndexByte(after, '\n'); i >= 0 {
+		after, end = after[:i], true
+	}
+	return before, strings.TrimSuffix(after, "\r"), start, end
 }
 
 // addressShaped reports whether the four-part number v is written as

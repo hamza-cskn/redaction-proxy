@@ -68,6 +68,8 @@ type knownSet struct {
 	built   uint64
 	spent   int     // states of every more since built
 	large   *larges // the values that are no entries (large.go); nil: none
+
+	paranoid bool // built for that mode (buildKnownFor)
 }
 
 // ForAnswers returns the engine for what host answers. It is e, and matches
@@ -122,7 +124,7 @@ func (e *Engine) answered() *knownSet {
 		}
 	}
 	if len(more) > 0 {
-		n.more = buildKnown(more, k.version)
+		n.more = buildKnownFor(more, k.version, e.paranoid)
 	}
 	e.known, e.sent = &n, sent
 	return e.known
@@ -150,7 +152,7 @@ func (e *Engine) knownValues() *knownSet {
 		}
 		k := e.known.grow(e.store)
 		if k == nil {
-			k = buildKnown(e.store.Entries(), v)
+			k = buildKnownFor(e.store.Entries(), v, e.paranoid)
 			k.built = v
 		}
 		vals, ok := e.store.Larges(n, from)
@@ -177,7 +179,7 @@ func (k *knownSet) grow(st *store.Store) *knownSet {
 		return nil
 	}
 	n := *k
-	n.version, n.more = v, buildKnown(learned, v)
+	n.version, n.more = v, buildKnownFor(learned, v, k.paranoid)
 	n.spent += len(n.more.ac.by)
 	return &n
 }
@@ -228,11 +230,17 @@ func (k *knownSet) first(a, b []int32) (en *store.Entry, p knownPat, _, _ []int3
 func (k *knownSet) empty() bool { return len(k.pats) == 0 && k.more == nil }
 
 func buildKnown(entries []store.Entry, version uint64) *knownSet {
+	return buildKnownFor(entries, version, false)
+}
+
+// buildKnownFor is buildKnown for a mode. In paranoid mode every piece of a certificate
+// is one of it, those that others have as well too.
+func buildKnownFor(entries []store.Entry, version uint64, paranoid bool) *knownSet {
 	// The store's order is a map's. A piece two values share goes to the
 	// first: longer values first, then by value, so the matcher is the same
 	// on every build.
 	sort.Slice(entries, func(i, j int) bool { return before(&entries[i], &entries[j]) })
-	k := &knownSet{version: version, entries: entries}
+	k := &knownSet{version: version, entries: entries, paranoid: paranoid}
 	seen := map[string]bool{}
 	var strs []string
 	add := func(s string, p knownPat) {
@@ -279,8 +287,15 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 				lo = max(lo, strings.LastIndexByte(v, '.')+1)
 			}
 			var own []bool
-			if armored(en.Type) {
+			if armored(en.Type) && !paranoid {
 				own = ownOf(v)
+			}
+			if paranoid && armored(en.Type) { // each line of it, whatever it says
+				for _, l := range strings.FieldsFunc(v[lo:hi], func(r rune) bool { return !isAlnum(byte(r)) && r != '+' && r != '/' && r != '=' }) {
+					if len(l) >= keyLineLen {
+						add(l, knownPat{entry: i, kind: kindEncoded})
+					}
+				}
 			}
 			for off := lo; off+partialChunk <= hi; off += partialStep {
 				piece := v[off : off+partialChunk]

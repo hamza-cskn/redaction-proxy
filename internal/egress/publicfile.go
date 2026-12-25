@@ -3,6 +3,8 @@ package egress
 import (
 	"net/http"
 	"strings"
+
+	"redactproxy/internal/gateway"
 )
 
 // A file that is no text can't be redacted: a font, a picture, a library, a
@@ -24,6 +26,8 @@ import (
 func (h *handler) publicFile(resp *http.Response) string {
 	p, r, host := h.e.cfg.Policy, resp.Request, strings.ToLower(h.d.Host)
 	switch {
+	case p.Mode == gateway.ModeParanoid:
+		return "in paranoid mode a file that can't be read comes only from a registry"
 	case h.e.cfg.Public == nil || h.scheme != "https" || h.d.Port != 443 || h.d.Marker || !publicName.MatchString(host):
 		return "this host isn't asked over HTTPS by a name of the public internet"
 	case p.DataHost(host) || h.kubeAPI():

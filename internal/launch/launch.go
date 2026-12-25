@@ -111,6 +111,8 @@ type Config struct {
 	discovered []discover.Finding
 	// names are what the project calls itself (detect.OwnNames).
 	names []string
+	// paranoid is the policy's mode, for the scrub and for discover.
+	paranoid bool
 	// stopped is when the project's last sandbox was gone (Saved.Stopped).
 	stopped time.Time
 	// dirs are the directories of Mounts, taken out of it (splitDirs):
@@ -279,6 +281,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.paranoid = policy.Mode == gateway.ModeParanoid
 	if err := d.withModelKey(ctx, a); err != nil {
 		return nil, err
 	}
@@ -1107,7 +1110,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 			return sc, err
 		}
 	}
-	eng := detect.New(st, detect.Config{DeclaredDomains: splitDomains(cfg.DeclaredDomains), ProjectNames: cfg.names, Also: cfg.also})
+	eng := detect.New(st, detect.Config{DeclaredDomains: splitDomains(cfg.DeclaredDomains), ProjectNames: cfg.names, Paranoid: cfg.paranoid, Also: cfg.also})
 	standins := &scrub.Standins{CA: authority, Store: st}
 	mounts := filepath.Join(cfg.StateDir, "mounts")
 	if err := os.RemoveAll(mounts); err != nil { // copies from an earlier launch
@@ -1398,7 +1401,7 @@ func splitDomains(s string) []string {
 // A value under five characters would match widely and is left to the
 // detectors.
 func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, error) {
-	found, err := d.search(cfg.Workspace, "")
+	found, err := d.search(cfg.Workspace, "", cfg.paranoid)
 	if err != nil {
 		return nil, err
 	}

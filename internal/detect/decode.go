@@ -75,7 +75,7 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 		if len(fs) == 0 {
 			return
 		}
-		if escaped && signedRE.MatchString(text[s:end]) && !slices.ContainsFunc(fs, func(f Finding) bool {
+		if escaped && !e.paranoid && signedRE.MatchString(text[s:end]) && !slices.ContainsFunc(fs, func(f Finding) bool {
 			from, to := escapedSpan(text[s:end], f.Start, f.End)
 			return !inSpan(sure, s+from, s+to)
 		}) {

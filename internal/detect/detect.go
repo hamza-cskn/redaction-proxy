@@ -81,7 +81,8 @@ type Config struct {
 	// ProjectNames are what the project calls itself (OwnNames).
 	ProjectNames []string
 	// Paranoid is the policy's paranoid mode: a plain word found as a
-	// password is a known value like any other (plainWord).
+	// password is a known value like any other (plainWord), and what a rule
+	// leaves visible by a guess is hidden (wary).
 	Paranoid bool
 	// Also is asked too what is a secret in a text, behind all readers: what it
 	// says is taken as it is. Tests give one that fails.
@@ -129,6 +130,9 @@ func New(st *store.Store, cfg Config) *Engine {
 	e.takeOver()
 	return e
 }
+
+// Paranoid reports whether the mode is paranoid.
+func (e *Engine) Paranoid() bool { return e.paranoid }
 
 // Scan returns the sensitive spans of text, merged so they don't overlap,
 // in order. Registered markers are never findings (D-80).
@@ -183,6 +187,9 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 	}
 	if o.InLogins {
 		extra = append(extra, loginLines(masked)...)
+		if e.paranoid {
+			extra = append(extra, loginNames(masked)...)
+		}
 	}
 	fs := append(e.scan(masked, p, 0, src), extra...)
 	fs = slices.DeleteFunc(fs, func(f Finding) bool {
@@ -780,6 +787,11 @@ func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule 
 		}
 	}
 	if !ok || !keyedValueOK(key, judged, true, t) {
+		if e.paranoid && !e.holdsRegisteredMarker(value) {
+			if t, ok := waryField(key, value, p); ok {
+				return e.whole(value, t, "wary-setting", o)
+			}
+		}
 		return e.Redact(value, p, o)
 	}
 	// A recognizable value keeps its own, more specific type.
@@ -950,7 +962,8 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 		// What the workspace's code has as a name, the sandbox reads there.
 		// In git's output, and in any other text that is no file, it stays
 		// as well: a file the sandbox writes from it has to be the same.
-		name := f.Guess && o.Source != store.SourceFile && e.store.Named(f.Value)
+		// Not in paranoid mode, if a rule finds it there.
+		name := f.Guess && !e.paranoid && o.Source != store.SourceFile && e.store.Named(f.Value)
 		if !name && !e.store.Exempted(f.Value) {
 			kept = append(kept, f)
 		}
@@ -1145,6 +1158,10 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 	if containsAny(lower, secretStems) {
 		out = append(append(out, namedLines(text, src)...), signedValues(text, false)...)
 	}
+	var wary []Finding
+	if e.paranoid {
+		wary = e.wary(text, p, src, out)
+	}
 	if src != nil {
 		out = src.fit(text, append(out, namedLiterals(text, src)...))
 	}
@@ -1182,7 +1199,7 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 		out = kept
 	}
 	out = slices.DeleteFunc(out, func(f Finding) bool {
-		return noSecret(text, f) || f.of == nil && (defaultBasic(text, f) || setIn(text, text[f.Start:f.End]))
+		return noSecret(text, f) || f.of == nil && (!e.paranoid && defaultBasic(text, f) || setIn(text, text[f.Start:f.End]))
 	})
 	around, own := surroundingsOf(text), []Finding(nil)
 	for i := range out {
@@ -1190,7 +1207,7 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 			own = append(own, out[i])
 		}
 	}
-	out = typed(append(out, beside(text, large, own)...))
+	out = typed(append(append(out, beside(text, large, own)...), wary...))
 	if e.also != nil {
 		out = append(out, e.also(text)...)
 	}

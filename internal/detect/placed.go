@@ -219,6 +219,15 @@ func loginLines(text string) (out []Finding) {
 	return out
 }
 
+// loginNames returns the users' names in text, the content of a list of logins: only
+// paranoid mode hides them.
+func loginNames(text string) (out []Finding) {
+	for _, m := range loginLineRE.FindAllStringSubmatchIndex(text, -1) {
+		out = append(out, Finding{Start: m[2], End: m[3], Type: marker.Token, Rule: "wary-login", prio: 30})
+	}
+	return out
+}
+
 // soleLine is what namedByFile finds in the parts of text that somebody adds to the
 // file name. One line can be all that is new in a long file (@endcomponent, in
 // password-reset.blade.php). Only a name with no ending, or with .txt, says that

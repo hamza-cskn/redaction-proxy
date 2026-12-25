@@ -18,6 +18,7 @@ import (
 	"unicode/utf16"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
@@ -828,6 +829,24 @@ func TestCoversAreLinear(t *testing.T) {
 	for name, w := range work {
 		if by := testkit.Growth(64<<10, testkit.MostGrowth, w); by >= testkit.MostGrowth {
 			t.Errorf("%s: four times as much takes %.0f times as long", name, by)
+		}
+	}
+}
+
+// In paranoid mode a catalogue with an address in it stays out: what else it holds
+// nobody knows (row 36 of the list of 2026-12-25).
+func TestCoveredNotInParanoidMode(t *testing.T) {
+	head, source := translated()
+	mo := catalogue(head, "cart", "DB_PASSWORD="+testkit.Entropy(24, 9503))
+	for _, mode := range []bool{false, true} {
+		readers.Paranoid = mode
+		t.Cleanup(func() { readers = detect.Config{} })
+		r := newRig(t, false, map[string]string{"a.po": source, "a.mo": mo})
+		if _, err := os.Stat(filepath.Join(r.proj, "a.mo")); (err != nil) != mode {
+			t.Errorf("paranoid %v: a.mo in the projection: %v", mode, err)
+		}
+		if r.readReal("a.mo") != mo {
+			t.Errorf("paranoid %v: the real a.mo changed", mode)
 		}
 	}
 }

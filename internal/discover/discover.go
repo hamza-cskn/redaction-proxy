@@ -74,7 +74,20 @@ func Dir(root string) ([]Finding, error) {
 // The proxy, which is this user too, can't read it either, so the sandbox doesn't get
 // it.
 func Search(root string) (found []Finding, unread []Unread, err error) {
-	own := detect.NewOwnNames(OwnNames(root))
+	return search(root, false)
+}
+
+// SearchParanoid is Search for paranoid mode: nothing is left out as a setting
+// (detect.ParanoidSecrets), and what the project calls itself is a secret like any other.
+func SearchParanoid(root string) (found []Finding, unread []Unread, err error) {
+	return search(root, true)
+}
+
+func search(root string, paranoid bool) (found []Finding, unread []Unread, err error) {
+	own := detect.OwnNames(nil)
+	if !paranoid {
+		own = detect.NewOwnNames(OwnNames(root))
+	}
 	err = walk(root, func(path, rel string, d fs.DirEntry, err error) error {
 		if err != nil {
 			unread = append(unread, Unread{rel, reason(err)})
@@ -98,6 +111,9 @@ func Search(root string) (found []Finding, unread []Unread, err error) {
 			err = func() (err error) {
 				defer detect.Caught(&err)
 				found = append(found, read(rel, b)...)
+				if paranoid {
+					found = append(found, wary(fileKind(rel), rel, b)...)
+				}
 				return nil
 			}()
 		}
@@ -140,6 +156,31 @@ var readers = map[string]func(rel string, b []byte) []Finding{
 	"dotenv": func(rel string, b []byte) []Finding { return dotenv(rel, string(b)) },
 	"envrc":  func(rel string, b []byte) []Finding { return dotenv(rel, shellSettings(string(b))) },
 	"json":   settings,
+}
+
+// wary finds what only paranoid mode takes for a secret in a file of that kind.
+func wary(kind, rel string, b []byte) (out []Finding) {
+	add := func(key, v string) {
+		for _, s := range detect.ParanoidSecrets(key, v) {
+			if !placeholder(s) {
+				out = append(out, Finding{Source: rel, Key: key, Value: s})
+			}
+		}
+	}
+	if kind == "json" {
+		eachLeaf(b, add)
+		return out
+	}
+	text := string(b)
+	if kind == "envrc" {
+		text = shellSettings(text)
+	}
+	eachLine(text, func(key, v string, start int) {
+		if !detect.DefaultCredential(text, start, start+len(key), v) {
+			add(key, v)
+		}
+	})
+	return out
 }
 
 func fileKind(rel string) string {
@@ -192,8 +233,17 @@ func shellSettings(text string) string {
 }
 
 // dotenv reads NAME=value lines. In quotes a value can have several.
-func dotenv(src, text string) []Finding {
-	var out []Finding
+func dotenv(src, text string) (out []Finding) {
+	eachLine(text, func(key, v string, start int) {
+		if !detect.DefaultCredential(text, start, start+len(key), v) {
+			out = append(out, value(src, key, v)...)
+		}
+	})
+	return out
+}
+
+// eachLine calls do for each NAME=value of text, and where it starts.
+func eachLine(text string, do func(key, v string, start int)) {
 	at, end := 0, 0 // where the line starts in text, and where the last value of several lines ends
 	for _, line := range strings.SplitAfter(text, "\n") {
 		start := at + len(line) - len(strings.TrimLeft(line, " \t"))
@@ -213,20 +263,29 @@ func dotenv(src, text string) []Finding {
 		if lines, e := detect.SettingLines(text, start+i+1); e > 0 {
 			v, end = lines, e
 		}
-		if !detect.DefaultCredential(text, start, start+len(key), v) {
-			out = append(out, value(src, key, v)...)
-		}
+		do(key, v, start)
 	}
-	return out
 }
 
 // settings walks a JSON document (appsettings.json, secrets.json).
-func settings(src string, b []byte) []Finding {
+func settings(src string, b []byte) (out []Finding) {
+	eachLeaf(b, func(path, v string) {
+		// Everything under ConnectionStrings is one, whatever its name.
+		if strings.HasPrefix(strings.ToLower(path), "connectionstrings:") {
+			out = append(out, connection(src, path, v)...)
+			return
+		}
+		out = append(out, value(src, path, v)...)
+	})
+	return out
+}
+
+// eachLeaf calls do for each string of the document b, and the names that lead to it.
+func eachLeaf(b []byte, do func(path, v string)) {
 	var doc any
 	if json.Unmarshal(b, &doc) != nil {
-		return nil
+		return
 	}
-	var out []Finding
 	var walk func(path string, v any)
 	walk = func(path string, v any) {
 		path = path[max(0, len(path)-maxPath):]
@@ -244,16 +303,10 @@ func settings(src string, b []byte) []Finding {
 				walk(fmt.Sprintf("%s:%d", path, i), c)
 			}
 		case string:
-			// Everything under ConnectionStrings is one, whatever its name.
-			if strings.HasPrefix(strings.ToLower(path), "connectionstrings:") {
-				out = append(out, connection(src, path, v)...)
-				return
-			}
-			out = append(out, value(src, path, v)...)
+			do(path, v)
 		}
 	}
 	walk("", doc)
-	return out
 }
 
 // value is what a NAME=value pair holds: the value of a secret's name, and

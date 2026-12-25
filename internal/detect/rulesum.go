@@ -46,8 +46,14 @@ var ruleSet = sync.OnceValue(func() string {
 // goes stale only if these would not hide it everywhere.
 func (e *Engine) takeOver() {
 	var ids []string
-	for _, en := range e.store.SetRules(ruleSet()) {
+	set := ruleSet()
+	if e.paranoid { // its rules are others, and what they find is known in this mode only
+		set += " paranoid"
+	}
+	for _, en := range e.store.SetRules(set) {
 		switch {
+		case e.paranoid: // whatever rules found it
+			e.store.Keep(en.ID, en.Guess)
 		case e.bySelf(en):
 			ids = append(ids, en.ID)
 		case e.wouldHide(en):

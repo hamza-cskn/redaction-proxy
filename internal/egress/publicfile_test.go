@@ -282,3 +282,16 @@ func TestPublicFileWithAKnownValue(t *testing.T) {
 		}
 	}
 }
+
+// In paranoid mode no such file comes in, whoever may have it (row 37 of the list of
+// 2026-12-25).
+func TestPublicFileNotInParanoidMode(t *testing.T) {
+	const host = "fonts.example.com"
+	for mode, want := range map[gateway.Mode]int{gateway.ModeDefault: http.StatusOK, gateway.ModeParanoid: http.StatusBadGateway} {
+		n := newInternet(t, gateway.PolicyConfig{Mode: mode, Allow: []string{host}}, nil, noText("font/woff2", font))
+		resp, _, err := n.get("https://"+host+"/a.woff2", nil)
+		if err != nil || resp.StatusCode != want {
+			t.Errorf("%s: %v %v, want %d", mode, resp, err, want)
+		}
+	}
+}
