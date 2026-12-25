@@ -1429,7 +1429,10 @@ your own text from turning into markers:
     known as a value is hidden alone;
   - a setting whose value says where something is or how long, under a name
     that is no secret's: `TZ=Europe/Amsterdam`, `6.hours`, `file:./data.db`,
-    `http://localhost:3000`.
+    `http://localhost:3000`, and a cookie's `SAMESITE=Strict`;
+  - a function that is called with what the name says
+    (`hashed_password = COALESCE(:hashed_password, …)`), and what answers at a
+    route (`"/users/:id/:secret" => "web_requests#show"`).
 
   And a value that is found as a secret in one place, and that the project
   has as a name when the session starts, is hidden only where a rule finds
@@ -1438,7 +1441,9 @@ your own text from turning into markers:
   (`base64url`, `change-email`) is one where it is called, imported, needed
   as a package, an object's key, an address's host or a file's name. **So a
   password `sommer-wind` is in clear elsewhere if a package is called so.**
-  `Tiger2024`, and what looks random, is hidden everywhere.
+  `Tiger2024`, and what looks random, is hidden everywhere. In a JSON file that
+  is no secret file, a name without a digit under a token's key
+  (`"token": "large-request"`) is hidden there and nowhere else.
 - **A name in your code is hidden only where it was found.** A comment
   that says `time.Local`, or a docblock with `password: string|null`,
   makes a host's name and a password of what the code next to it is made
