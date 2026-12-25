@@ -188,19 +188,61 @@ func warySetting(text, key string, ks int, v string) (fs []Finding, all bool) {
 	if toks := splitIdent(name); len(toks) > 0 && lettersWords[toks[len(toks)-1]] && inOrder(bare) {
 		return nil, false // PASSWORD_CHARACTERS
 	}
+	if !ok && (loopbackRE.MatchString(bare) || durationRE.MatchString(bare)) {
+		return nil, false
+	}
 	secretish := secretishRE.MatchString(name)
 	if !ok {
 		if fs = waryLogin(v); urlValueRE.MatchString(v) && (len(fs) > 0 || !secretish) || len(fs) > 0 {
 			return fs, false
 		}
 	}
-	if !ok && !(secretish && !settingKey(name)) && !Random(bare) {
+	if !ok && !(secretish && !settingKey(name)) && !(Random(bare) && !saysWhere(bare)) {
 		return nil, false
 	}
 	if !ok {
 		t = marker.Token
 	}
-	return []Finding{{End: len(v), Type: t, Rule: "wary-setting", prio: 30}}, true
+	return []Finding{{End: len(v), Type: t, Rule: "wary-setting", prio: 30, placed: !ok && !keyLike(bare)}}, true
+}
+
+// keyLike reports whether v, whose name doesn't say that it is a secret, looks like one.
+// What doesn't (Strict, 6.hours) is hidden where it stands, and only there.
+func keyLike(v string) bool {
+	return !urlValueRE.MatchString(v) && !isPathLike(v) && !saysWhere(v) && (Random(v) || shaped(v, true) || len(v) >= 8 && bareNumberRE.MatchString(v))
+}
+
+var (
+	// loopbackRE is the address of a server on the same machine, and nothing else.
+	loopbackRE = re(`^https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::[0-9]{1,5})?/?$`)
+	// durationRE is a time, as programs write one: 30 days, 6.hours, 15min.
+	durationRE = re(`(?i)^[0-9]{1,6}[ .]?(?:ms|s|secs?|seconds?|m|mins?|minutes?|h|hours?|d|days?|w|weeks?|months?|y|years?)$`)
+	// fileURLRE is the address of a file, with options: file:./data.db?connection_limit=1.
+	fileURLRE   = re(`^(?:file|sqlite3?):[A-Za-z0-9_./\-]+(?:\?[A-Za-z_]+=[A-Za-z0-9_]+(?:&[A-Za-z_]+=[A-Za-z0-9_]+)*)?$`)
+	somewhereRE = re(`^(?:[A-Za-z0-9_.\-]+/)+[A-Za-z0-9_.\-]+$`)
+	listedRE    = re(`^\[(?:\s*"[^"]*"\s*,?)+\]$`)
+)
+
+// saysWhere reports whether v, which a secret's name doesn't stand before, is made of
+// plain words that say where something is, or which: a file or its address, a time zone,
+// an e-mail address, which has a rule of its own, a constant's name, a list of addresses.
+func saysWhere(v string) bool {
+	if listedRE.MatchString(v) {
+		return !slices.ContainsFunc(strings.FieldsFunc(v, func(r rune) bool { return strings.ContainsRune("[]\", \t", r) }), func(u string) bool {
+			return !urlValueRE.MatchString(u) || len(waryLogin(u)) > 0 || !inWords(u)
+		})
+	}
+	return standin.IsEmail(v) || (fileURLRE.MatchString(v) || somewhereRE.MatchString(v) || constantNameRE.MatchString(v)) && inWords(v)
+}
+
+// inWords reports whether v is words, and numbers of a few digits, with signs between them.
+func inWords(v string) bool {
+	return !slices.ContainsFunc(strings.FieldsFunc(v, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), func(w string) bool {
+		if strings.Trim(w, "0123456789") == "" {
+			return len(w) > 5
+		}
+		return !wordOnly(w) || len(w) > maxShort && !readsAsText(w)
+	})
 }
 
 // waryField reports whether value, which a document has under key, is a secret as a
@@ -209,7 +251,7 @@ func waryField(key, value string, p Profile) (marker.Type, bool) {
 	if t, ok := waryType(key, value); ok && waryValue(key, value, true, t) {
 		return t, true
 	} else if p == ProfileSecretHeavy {
-		if fs, all := warySetting("", key, 0, value); all {
+		if fs, all := warySetting(key, key, 0, value); all {
 			return fs[0].Type, true
 		}
 	}
@@ -218,17 +260,20 @@ func waryField(key, value string, p Profile) (marker.Type, bool) {
 
 // ParanoidSecrets is SettingSecrets for paranoid mode.
 func ParanoidSecrets(key, v string) (out []string) {
-	fs, _ := warySetting("", key, 0, v)
+	fs, _ := warySetting(key, key, 0, v)
 	for _, f := range fs {
-		out = append(out, v[f.Start:f.End])
+		if !f.placed {
+			out = append(out, v[f.Start:f.End])
+		}
 	}
 	for _, f := range restOf(key, v, false, false, true) {
 		if s := v[f.Start:f.End]; !f.placed && !slices.Contains(out, s) {
 			out = append(out, s)
 		}
 	}
+	_, named := waryType(EnglishName(key), v)
 	for _, s := range SettingSecrets(key, v) {
-		if !slices.Contains(out, s) {
+		if !slices.Contains(out, s) && (named || s != v || keyLike(s)) {
 			out = append(out, s)
 		}
 	}
