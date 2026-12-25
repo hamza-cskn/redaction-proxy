@@ -34,7 +34,7 @@ const pkcs8Label = "PRIVATE" + " KEY"
 
 // Data returns text, a projected workspace file, with a stand-in in place
 // of the marker of each certificate and key the proxy can parse, placed
-// where Apply places one. A value the credential files already have a
+// where Apply places one; one that is PEM on one line anywhere but in JSON. A value the credential files already have a
 // stand-in for takes that one. Values with the same public key get the
 // same stand-in key, whichever file each is in, and a public key gets the
 // public half of it: what the sandbox signs with the one it checks with the
@@ -52,22 +52,29 @@ func (sd *Standins) Data(text string) (string, error) {
 	last := 0
 	for _, m := range ms {
 		e, ok := sd.Store.InScope(m.ID)
-		if !ok || e.Type != m.Type || !hasKey(e.Type) {
+		if !ok || e.Type != m.Type {
 			continue
 		}
-		p := store.PEMValue(e.Value)
+		p := pemOf(e.Value)
 		line := lineAlone(text, m.Start, m.End)
-		if p == nil || !b64Value(e.Value) && !inJSON && !line {
+		switch {
+		case p == nil, oneLine(e.Value) && inJSON: // there its \n would be \\n
+			continue
+		case !b64Value(e.Value) && !oneLine(e.Value) && !inJSON && !line:
 			continue
 		}
-		r, err := sd.dataStandin(e, p)
+		t := keyType(e.Type, p)
+		if !hasKey(t) {
+			continue
+		}
+		r, err := sd.dataStandin(e, t, p)
 		if err != nil {
 			return "", err
 		}
 		if r == "" {
 			continue
 		}
-		if r = standinText(e.Value, r); !b64Value(e.Value) && !line {
+		if r = standinText(e.Value, r); !b64Value(e.Value) && !oneLine(e.Value) && !line {
 			q, _ := json.Marshal(r)
 			r = string(q[1 : len(q)-1])
 		}
@@ -77,6 +84,37 @@ func (sd *Standins) Data(text string) (string, error) {
 	}
 	b.WriteString(text[last:])
 	return b.String(), nil
+}
+
+// oneLine reports whether v is PEM on one line, with the two characters \n where its
+// lines end: a .env file has a key so, and a string in code.
+func oneLine(v string) bool {
+	return !b64Value(v) && strings.Contains(v, `\n`) && !strings.Contains(v, "\n")
+}
+
+// pemOf is store.PEMValue, for PEM on one line too.
+func pemOf(v string) []byte {
+	if oneLine(v) {
+		v = strings.NewReplacer(`\r`, "", `\n`, "\n").Replace(v)
+	}
+	return store.PEMValue(v)
+}
+
+// keyType is t, the type of a value whose PEM is p, or what p says of one that was
+// registered by its name (JWT_PRIVATE_KEY in .env) and not by its shape.
+func keyType(t marker.Type, p []byte) marker.Type {
+	if t != marker.Declared {
+		return t
+	}
+	switch label, _, _ := strings.Cut(strings.TrimPrefix(string(p), "-----BEGIN "), "-----"); {
+	case label == "CERTIFICATE":
+		return marker.Certificate
+	case strings.HasSuffix(label, pkcs8Label):
+		return marker.PrivateKey
+	case strings.HasSuffix(label, "PUBLIC KEY"):
+		return marker.PublicKey
+	}
+	return t
 }
 
 // hasKey reports whether a value of type t can have a stand-in as data.
@@ -178,21 +216,21 @@ func privateLike(real []byte, key crypto.Signer) (string, error) {
 	return string(pem.EncodeToMemory(&b)), err
 }
 
-// dataStandin returns the stand-in PEM for e, a certificate or key whose
-// PEM is p, making and recording one if need be; "" when it gets none.
-func (sd *Standins) dataStandin(e store.Entry, p []byte) (string, error) {
-	pub, ok := publicOf(e.Type, p)
+// dataStandin returns the stand-in PEM for e, a certificate or key, of type t,
+// whose PEM is p, making and recording one if need be; "" when it gets none.
+func (sd *Standins) dataStandin(e store.Entry, t marker.Type, p []byte) (string, error) {
+	pub, ok := publicOf(t, p)
 	if !ok {
 		return "", nil
 	}
 	all := sd.Store.AllStandins()
 	for _, s := range all {
 		switch {
-		case e.Type == marker.Certificate && s.Cert == e.ID:
+		case t == marker.Certificate && s.Cert == e.ID:
 			return s.CertPEM, nil
-		case e.Type == marker.PrivateKey && s.Key == e.ID:
+		case t == marker.PrivateKey && s.Key == e.ID:
 			return s.KeyPEM, nil
-		case e.Type == marker.PublicKey && s.Pub == e.ID:
+		case t == marker.PublicKey && s.Pub == e.ID:
 			return s.PubPEM, nil
 		case same(p, s.CertPEM), same(p, s.KeyPEM), same(p, s.PubPEM):
 			return string(p), nil // a stand-in the sandbox wrote out
@@ -222,7 +260,7 @@ func (sd *Standins) dataStandin(e store.Entry, p []byte) (string, error) {
 		o, ok := sd.Store.InScope(id)
 		return ok && standin == mine && b64Value(o.Value) == b64Value(e.Value)
 	}
-	switch e.Type {
+	switch t {
 	case marker.PrivateKey:
 		if slices.ContainsFunc(all, func(s store.Standin) bool { return taken(s.Key, s.KeyPEM, keyPEM) }) {
 			return "", nil
@@ -265,7 +303,7 @@ func (sd *Standins) realPublic(s store.Standin, pub crypto.PublicKey) bool {
 		t  marker.Type
 	}{{s.Cert, marker.Certificate}, {s.Key, marker.PrivateKey}, {s.Pub, marker.PublicKey}} {
 		if e, ok := sd.Store.InScope(v.id); ok {
-			if k, _ := publicOf(v.t, store.PEMValue(e.Value)); k != nil && eq.Equal(k) {
+			if k, _ := publicOf(v.t, pemOf(e.Value)); k != nil && eq.Equal(k) {
 				return true
 			}
 		}

@@ -141,12 +141,17 @@ func b64Value(v string) bool { return !strings.HasPrefix(v, "-----BEGIN ") }
 // standinText is a stand-in PEM block as it takes the place of the marker
 // for real, a registered value: in base64 where the value was, padded as
 // it was, on one line though the value was wrapped over several;
-// otherwise PEM without its final newline, as detection finds a block.
+// otherwise PEM without its final newline, as detection finds a block, on one
+// line if the value was.
 func standinText(real, p string) string {
 	if b64Value(real) {
 		return detect.B64Like(strings.Join(strings.Fields(real), "")).EncodeToString([]byte(p))
 	}
-	return strings.TrimSuffix(p, "\n")
+	p = strings.TrimSuffix(p, "\n")
+	if oneLine(real) {
+		return strings.ReplaceAll(p, "\n", `\n`)
+	}
+	return p
 }
 
 // lineAlone reports whether text[s:e] is a line of its own.

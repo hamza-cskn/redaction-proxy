@@ -119,7 +119,48 @@ func TestKeyOnOneLineOfASetting(t *testing.T) {
 		pub, err := x509.ParsePKIXPublicKey(public.Bytes)
 		fits = err == nil && key != nil && key.PublicKey.Equal(pub)
 	}
-	testkit.Check(t, testkit.Wrong, fits, "no pair of keys that a program reads:\n%s", got)
+	testkit.Check(t, testkit.Works, fits, "no pair of keys that a program reads:\n%s", got)
+
+	// The sandbox edits around them: the real keys stay. In a file that doesn't hold the
+	// key, a stand-in lands as the marker.
+	real, proj := r.readReal(".env"), r.readProj(".env")
+	r.sandboxWrite(".env", strings.Replace(proj, "=3600", "=60", 1))
+	if want := strings.Replace(real, "=3600", "=60", 1); r.readReal(".env") != want {
+		t.Errorf("on the real disk after an edit:\n%s", r.readReal(".env"))
+	}
+	line := strings.Split(proj, "\n")[1]
+	r.sandboxWrite("docs/keys.md", "Set "+line+" first.\n")
+	if got := r.readReal("docs/keys.md"); len(marker.FindAll(got)) != 1 || strings.Contains(got, "BEGIN") {
+		t.Errorf("a stand-in in a file that doesn't hold the key:\n%s", got)
+	}
+}
+
+// The same key in quotes, with an escaped line end behind it, in a program's string and in
+// a file of its own: nothing on the real disk changes, whatever the sandbox writes, and no
+// place shows the key. JSON inside of JSON has its line ends escaped twice: a marker.
+func TestKeyOnOneLineElsewhere(t *testing.T) {
+	_, keyPEM, k := tlsPair(t)
+	line := strings.ReplaceAll(keyPEM, "\n", `\n`)
+	files := map[string]string{
+		".env":      `SIGNING_KEY="` + line + "\"\nPORT=80\n",
+		"sign.js":   `const key = "` + line + "\";\n// 1\n",
+		"key.pem":   keyPEM + "# 1\n",
+		"conf.json": `{"n": 1, "key": "` + strings.ReplaceAll(line, `\`, `\\`) + "\"}\n",
+		"win.env":   `SIGNING_KEY="` + strings.ReplaceAll(line, `\n`, `\r\n`) + "\"\nPORT=81\n",
+	}
+	r := newRig(t, true, files)
+	for f, real := range files {
+		proj := r.readProj(f)
+		testkit.AssertNoKeyMaterial(t, strings.NewReplacer(`\\n`, "\n", `\r`, "", `\n`, "\n").Replace(proj), f, x509.MarshalPKCS1PrivateKey(k), k.D.Bytes())
+		edit := strings.NewReplacer("PORT=8", "PORT=9", "// 1", "// 2", "# 1", "# 2", `"n": 1`, `"n": 2`)
+		r.sandboxWrite(f, edit.Replace(proj))
+		if got := r.readReal(f); got != edit.Replace(real) {
+			t.Errorf("%s on the real disk:\n%s\nin the sandbox:\n%s", f, got, proj)
+		}
+	}
+	if got := r.readProj("sign.js"); !strings.Contains(got, "BEGIN") {
+		t.Errorf("no key in\n%s", got)
+	}
 }
 
 // A certificate and its key in workspace files are projected as a dummy

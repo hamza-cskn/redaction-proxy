@@ -66,7 +66,6 @@ SECRET_KEY_BASE= # Generate secret with `mix phx.gen.secret`
 <%= RSA key, valid %>
 
 === an RSA key in one line of a .env
-gap: wrong, only one in lines has a stand-in that works
 -- NarHakobyan/awesome-nest-boilerplate: .env --
 JWT_PRIVATE_KEY=<%= RSA key in one line, valid %>
 DB_TYPE=postgres
