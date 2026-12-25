@@ -90,7 +90,7 @@ None of them was fixed in this branch.
 
 The same characters are a secret in one place and ordinary text in another; looking only at them, you can't tell which it is. Every way of telling them apart gives something up. Both are known gaps, both are marked in `TestShipOfTheseus` (`internal/detect/theseus_test.go`).
 
-- **A password that looks like a word, inside a longer word.** The password of vaultwarden's test database is `warden`; once the password is learned, the inside of the name `vaultwarden` is hidden too and the project doesn't compile. If the password weren't searched for inside long words, this would close, but then it would stay in clear inside `mywarden1`. For now it is searched for (the user, 2026-12-24: to be talked about later).
+- **A password that looks like a word, inside a longer word.** The password of vaultwarden's test database is `warden`; once the password is learned, the inside of the name `vaultwarden` is hidden too and the project doesn't compile. If the password weren't searched for inside long words, this would close, but then it would stay in clear inside `mywarden1`. For now it is searched for (the user, 2026-12-24: to be talked about later). A host's name does the same: n8n has a test with `app.local`, and its server's `this.app.locals` doesn't compile with a marker in it.
 - **IP or version.** `8.1.4.1` can be both. If there is no word beside it that says it is an address, it is hidden only where it stands and not searched for elsewhere; otherwise downloading the package stopped. The cost: a real public IP written like a version can pass in clear in the places where only known values are searched for.
 
 ## Projects
