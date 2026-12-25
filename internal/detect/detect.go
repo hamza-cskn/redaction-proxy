@@ -100,21 +100,27 @@ type Engine struct {
 	own      OwnNames // the project's
 	dry      bool     // every finding is cut and none registered (dryRun)
 
-	mu    sync.Mutex
-	known *knownSet
-	moved *movedValues
-	blind bool    // only for Hidden, with RulesOnly
-	later *uint64 // only for a Later: values learned after it are found, and nothing else
+	*matchers
+	ruled map[ruledKey]ruled // what the rules found in the texts of one redaction (settled); nil: not kept
+	blind bool               // only for Hidden, with RulesOnly
+	later *uint64            // only for a Later: values learned after it are found, and nothing else
 
 	// Only for what a host answers (ForAnswers), or if all is matched
-	// (MatchingAll): the engine this one is made of, the host, and what that
-	// had got when known was built.
+	// (MatchingAll): the engine this one is made of, and the host.
 	base *Engine
 	host string
 	all  bool
-	sent []store.Sent
 
 	spare func(text string) [][2]int // only for Sparing, of base: these parts are no values
+}
+
+// matchers look for the known values. They are built when a text is read after the store has
+// changed.
+type matchers struct {
+	mu    sync.Mutex
+	known *knownSet
+	moved *movedValues
+	sent  []store.Sent // what the host had got when known was built (ForAnswers)
 }
 
 // New returns an engine that matches known values from st.
@@ -124,7 +130,7 @@ func New(st *store.Store, cfg Config) *Engine {
 	rules = append(rules, placedRules()...)
 	rules = append(rules, gitleaksRules()...)
 	rules = append(rules, hostnameRules(cfg.DeclaredDomains)...)
-	e := &Engine{store: st, sums: newSummer(st.SumKey()), rules: rules, paranoid: cfg.Paranoid, also: cfg.Also}
+	e := &Engine{store: st, sums: newSummer(st.SumKey()), rules: rules, paranoid: cfg.Paranoid, also: cfg.Also, matchers: &matchers{}}
 	if !cfg.Paranoid {
 		e.own = NewOwnNames(cfg.ProjectNames)
 	}
@@ -358,14 +364,21 @@ func (e *Engine) dryRun() *Engine {
 
 // like returns an engine with the store and the rules of e.
 func (e *Engine) like() *Engine {
-	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own}
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own, matchers: &matchers{}}
 }
 
 // settled returns what once does when the store learns nothing from it, or the third time.
-func (e *Engine) settled(once func() (Result, error)) (Result, error) {
+// It is called with e, which keeps what the rules find: they find the same again, and take
+// most of the time.
+func (e *Engine) settled(once func(e *Engine) (Result, error)) (Result, error) {
+	if e.ruled == nil {
+		n := *e
+		n.ruled = map[ruledKey]ruled{}
+		e = &n
+	}
 	for i := 0; ; i++ {
 		v := e.store.Version()
-		res, err := once()
+		res, err := once(e)
 		res.Seen = v
 		if err != nil || e.store.Version() == v || i == 2 {
 			return res, err
@@ -375,7 +388,7 @@ func (e *Engine) settled(once func() (Result, error)) (Result, error) {
 
 func (e *Engine) redact(text string, p Profile, o store.Origin, src *source) (_ Result, err error) {
 	defer caught(&err)
-	return e.settled(func() (Result, error) { return e.redactOnce(text, p, o, src) })
+	return e.settled(func(e *Engine) (Result, error) { return e.redactOnce(text, p, o, src) })
 }
 
 func (e *Engine) redactOnce(text string, p Profile, o store.Origin, src *source) (Result, error) {
@@ -802,7 +815,7 @@ func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule 
 			return e.Redact(value, p, o)
 		}
 		f := Finding{Start: 0, End: len(value), Type: t, Rule: rule, prio: 60}
-		return e.settled(func() (Result, error) { return e.apply(value, e.scanWith(value, p, o, nil, f), o) })
+		return e.settled(func(e *Engine) (Result, error) { return e.apply(value, e.scanWith(value, p, o, nil, f), o) })
 	}
 	if !ok || !keyedValueOK(key, judged, true, t) {
 		if e.paranoid && !e.holdsRegisteredMarker(value) {
@@ -912,7 +925,7 @@ func (e *Engine) RedactAfter(prefix, text string, p Profile, o store.Origin) (Re
 func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Origin) (_ Result, err error) {
 	defer caught(&err)
 	full, off := prefix+text+after, len(prefix)
-	return e.settled(func() (Result, error) {
+	return e.settled(func(e *Engine) (Result, error) {
 		var kept []Finding
 		for _, f := range e.scanWith(full, p, o, nil) {
 			if f.End <= off || f.Start >= off+len(text) {
@@ -1157,12 +1170,23 @@ func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding 
 	return inTheirLines(text, append(e.scanText(text, p, depth, src), e.scanInEnglish(text, p, depth, src)...))
 }
 
-func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Finding {
-	var out []Finding
-	known := e.knownValues()
-	large := known.largeFindings(text)
-	out = append(out, known.find(text)...)
-	out = append(out, keyBlocks(text)...)
+// ruledKey is a text and how it is read. A redaction reads one source, and with it that
+// file and its names in English.
+type ruledKey struct {
+	text     string
+	profile  Profile
+	inSource bool
+}
+
+// ruled is what the rules find in a text, whatever the store knows.
+type ruled struct{ found, wary []Finding }
+
+func (e *Engine) byRules(text string, p Profile, src *source) ruled {
+	key := ruledKey{text, p, src != nil}
+	if r, ok := e.ruled[key]; ok {
+		return r
+	}
+	out := keyBlocks(text)
 	urls := urlPasswords(text)
 	out = append(append(out, urls...), otherForms(text, urls)...)
 	out = append(out, dsnPasswords(text)...)
@@ -1183,9 +1207,26 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 	if containsAny(lower, secretStems) {
 		out = append(append(out, namedLines(text, src)...), signedValues(text, false)...)
 	}
+	r := ruled{found: out}
+	if e.paranoid {
+		r.wary = waryRules(text, p)
+	}
+	if e.ruled != nil {
+		e.ruled[key] = r
+	}
+	return r
+}
+
+func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Finding {
+	var out []Finding
+	known := e.knownValues()
+	large := known.largeFindings(text)
+	out = append(out, known.find(text)...)
+	rs := e.byRules(text, p, src)
+	out = append(out, rs.found...)
 	var wary []Finding
 	if e.paranoid {
-		wary = e.wary(text, p, src, out)
+		wary = e.wary(text, src, rs.wary, out)
 	}
 	if src != nil {
 		out = src.fit(text, append(out, namedLiterals(text, src)...))

@@ -23,10 +23,8 @@ import (
 // (restLines) a word that a list of the first rules has (words.go).
 // And in the code of a source file what is a name there (isName).
 
-// wary finds in text what the readers for every mode leave visible by a guess. all is
-// what these found before it was fitted to src.
-func (e *Engine) wary(text string, p Profile, src *source, all []Finding) []Finding {
-	var out []Finding
+// waryRules finds what wary does by the text alone (byRules).
+func waryRules(text string, p Profile) (out []Finding) {
 	if p == ProfileSecretHeavy {
 		out = waryLines(text)
 	}
@@ -39,8 +37,13 @@ func (e *Engine) wary(text string, p Profile, src *source, all []Finding) []Find
 			}
 		}
 	}
-	out = append(out, waryNumbers(text)...)
-	out = append(out, wordsBetween(text, all)...)
+	return append(out, waryNumbers(text)...)
+}
+
+// wary finds in text what the readers for every mode leave visible by a guess: ruled, and
+// what goes by the store or by all that these found, before it was fitted to src.
+func (e *Engine) wary(text string, src *source, ruled, all []Finding) []Finding {
+	out := append(slices.Clone(ruled), wordsBetween(text, all)...)
 	out = append(out, waryKeyLines(text)...)
 	out = append(out, waryPhrases(text)...)
 	out = append(out, e.alphabets(text)...)

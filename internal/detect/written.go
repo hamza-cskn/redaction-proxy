@@ -116,7 +116,7 @@ func withoutLetters(text string, fs, more []Finding) []Finding {
 	kept := fs[:0]
 	for _, f := range fs {
 		s, ok := behind[place{f.Rule, f.End}]
-		if ok && f.of == nil && f.Start < s && writtenBreak(text, f.Start-1) == s && !strings.HasSuffix(text[:f.Start], `\\`) {
+		if ok && f.Start < s && writtenBreak(text, f.Start-1) == s && !strings.HasSuffix(text[:f.Start], `\\`) {
 			continue
 		}
 		kept = append(kept, f)

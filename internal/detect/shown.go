@@ -64,7 +64,7 @@ func (e *Engine) redactAround(text string, shown [][2]int, p Profile, o store.Or
 		slices.SortFunc(shown, func(a, b [2]int) int { return a[0] - b[0] })
 	}
 	for _, w := range windows(text, shown, p, src) {
-		res, err := e.settled(func() (Result, error) {
+		res, err := e.settled(func(e *Engine) (Result, error) {
 			fs := slices.DeleteFunc(e.scanWith(w.text, p, o, w.src, w.known...), func(f Finding) bool { return !meets(shown, w.s+f.Start, w.s+f.End) })
 			return e.apply(w.text, fs, o)
 		})
