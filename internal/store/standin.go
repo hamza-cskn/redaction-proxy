@@ -149,9 +149,6 @@ func (s *Store) alias(id, alias string) (string, bool) {
 	if of, taken := s.byAlias[alias]; taken && of != id || alias == "" {
 		return "", false
 	}
-	if s.aliases == nil {
-		s.aliases, s.byAlias = map[string]string{}, map[string]string{}
-	}
 	s.aliases[id], s.byAlias[alias] = alias, id
 	s.noteKeyAlias(alias)
 	s.dirty = true
@@ -170,9 +167,6 @@ func (s *Store) noteKeyAlias(alias string) {
 	low := strings.TrimPrefix(strings.ToLower(alias), "0x")
 	if len(low) < KeyStart || !strings.HasPrefix(low, KeyHead) || strings.ContainsAny(low, ".:@") {
 		return
-	}
-	if s.keyAliases == nil {
-		s.keyAliases = map[string][]string{}
 	}
 	if start := low[:KeyStart]; !slices.Contains(s.keyAliases[start], alias) {
 		s.keyAliases[start] = append(slices.Clip(s.keyAliases[start]), alias)

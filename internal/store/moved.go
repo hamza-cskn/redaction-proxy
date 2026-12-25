@@ -105,9 +105,6 @@ func (s *Store) Move(id, file string, how Matching, at ...Place) (new, ok bool) 
 	m := s.moved[id]
 	if m == nil {
 		m = newMoved(how)
-		if s.moved == nil {
-			s.moved = map[string]*moved{}
-		}
 		s.moved[id] = m
 		s.matchers++
 	} else if m.how < how {
@@ -296,9 +293,6 @@ func (s *Store) Carry(from *Store) int {
 		c.Containers, c.InSandbox, c.earlier = nil, false, true
 		s.byID[id] = &c
 		if places := from.moved[id]; places != nil {
-			if s.moved == nil {
-				s.moved = map[string]*moved{}
-			}
 			s.moved[id] = places
 		}
 		n++
@@ -347,9 +341,6 @@ func (s *Store) loadMoved(values map[string]movedValue) error {
 					m.add(f.shown, m.shown, sum)
 				}
 			}
-		}
-		if s.moved == nil {
-			s.moved = map[string]*moved{}
 		}
 		s.moved[id] = m
 	}

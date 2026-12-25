@@ -19,7 +19,6 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -278,8 +277,12 @@ func Open(path string, masterKey []byte, containerID string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{path: path, aead: aead, minter: minter, container: containerID, byID: map[string]*Entry{}, relayed: map[[32]byte]struct{}{}, version: 1, base: 1,
-		sumKey: binary.LittleEndian.Uint64(sumKey)}
+	s := &Store{path: path, aead: aead, minter: minter, container: containerID, version: 1, base: 1,
+		sumKey: binary.LittleEndian.Uint64(sumKey),
+		byID:   map[string]*Entry{}, texts: map[string][]string{}, relayed: map[[32]byte]struct{}{}, exempt: map[[32]byte]bool{},
+		bindings: map[string][]Binding{}, sent: map[string][]Sent{}, moved: map[string]*moved{}, named: map[string]bool{},
+		aliases: map[string]string{}, byAlias: map[string]string{}, keyAliases: map[string][]string{},
+		signed: map[string]string{}, largeAt: map[largeKey]int{}}
 	if err := s.load(); err != nil {
 		return nil, err
 	}
@@ -310,7 +313,7 @@ func (s *Store) load() error {
 	if err != nil {
 		return errors.New("store: decryption failed (wrong key or corrupted file)")
 	}
-	var c contents
+	c := contents{Bindings: s.bindings, Signed: s.signed, Sent: s.sent}
 	if err := json.Unmarshal(plain, &c); err != nil {
 		return errors.New("store: corrupted contents")
 	}
@@ -321,9 +324,6 @@ func (s *Store) load() error {
 	}
 	s.rules, s.ran, s.gone, s.watched = c.Rules, c.Ran, c.Gone, c.Watched
 	for _, h := range c.Named {
-		if s.named == nil {
-			s.named = map[string]bool{}
-		}
 		s.named[h] = true
 	}
 	for _, e := range c.Entries {
@@ -352,9 +352,6 @@ func (s *Store) load() error {
 		s.addLarge(l)
 	}
 	for id, a := range c.Aliases {
-		if s.aliases == nil {
-			s.aliases, s.byAlias = map[string]string{}, map[string]string{}
-		}
 		s.aliases[id], s.byAlias[a] = a, id
 		s.noteKeyAlias(a)
 	}
@@ -364,23 +361,39 @@ func (s *Store) load() error {
 		}
 	}
 	for _, h := range c.Exempt {
-		b, err := hex.DecodeString(h)
-		if err != nil || len(b) != 32 {
+		sum, ok := parseSum(h)
+		if !ok {
 			return errors.New("store: corrupted contents")
 		}
-		if s.exempt == nil {
-			s.exempt = map[[32]byte]bool{}
-		}
-		s.exempt[[32]byte(b)] = true
+		s.exempt[sum] = true
 	}
 	for _, h := range c.Relayed {
-		b, err := hex.DecodeString(h)
-		if err != nil || len(b) != 32 {
+		sum, ok := parseSum(h)
+		if !ok {
 			return errors.New("store: corrupted contents")
 		}
-		s.relayed[[32]byte(b)] = struct{}{}
+		s.relayed[sum] = struct{}{}
 	}
 	return nil
+}
+
+// parseSum reads a SHA-256 sum in hex.
+func parseSum(s string) (sum [32]byte, ok bool) {
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != len(sum) {
+		return sum, false
+	}
+	return [32]byte(b), true
+}
+
+// sumsOf returns the sums that m has, in hex and in order.
+func sumsOf[V any](m map[[32]byte]V) []string {
+	out := make([]string, 0, len(m))
+	for sum := range m {
+		out = append(out, hex.EncodeToString(sum[:]))
+	}
+	slices.Sort(out)
+	return out
 }
 
 // contents is the store file's plaintext.
@@ -426,7 +439,7 @@ func (s *Store) Exempt(id string) error {
 		if !ok {
 			return fmt.Errorf("store: no value with marker ID %s", id)
 		}
-		s.exemptHash(hash)
+		s.exempt[hash] = true
 	} else if e.Rule == "vendor-key" {
 		return errors.New("store: an LLM vendor's key stays a secret: the proxy holds it for the sandbox " +
 			"(to stop using it, start without it in the environment)")
@@ -544,12 +557,7 @@ func NonSecret(value string) bool {
 	if a.IsLoopback() || a.IsUnspecified() {
 		return true
 	}
-	for _, p := range wellKnown {
-		if p.Contains(a) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(wellKnown, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
 // Binding says a value may go to Host in Position: it came with its
@@ -565,13 +573,8 @@ type Binding struct {
 func (s *Store) Bind(id string, b Binding) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, x := range s.bindings[id] {
-		if x.Host == b.Host && x.Position == b.Position {
-			return
-		}
-	}
-	if s.bindings == nil {
-		s.bindings = map[string][]Binding{}
+	if slices.ContainsFunc(s.bindings[id], func(x Binding) bool { return x.Host == b.Host && x.Position == b.Position }) {
+		return
 	}
 	s.bindings[id] = append(s.bindings[id], b)
 	s.dirty = true
@@ -1033,22 +1036,10 @@ func (s *Store) Flush() error {
 	if !s.dirty {
 		return nil
 	}
-	entries := make([]*Entry, 0, len(s.byID))
-	for _, e := range s.byID {
-		entries = append(entries, e)
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
-	relayed := make([]string, 0, len(s.relayed))
-	for h := range s.relayed {
-		relayed = append(relayed, hex.EncodeToString(h[:]))
-	}
-	sort.Strings(relayed)
-	exempt := make([]string, 0, len(s.exempt))
-	for h := range s.exempt {
-		exempt = append(exempt, hex.EncodeToString(h[:]))
-	}
-	sort.Strings(exempt)
-	plain, err := json.Marshal(contents{Rules: s.rules, Entries: entries, Relayed: relayed, Pending: s.pending, Approved: s.approved, Bindings: s.bindings, Exempt: exempt, Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
+	entries := slices.AppendSeq(make([]*Entry, 0, len(s.byID)), maps.Values(s.byID))
+	slices.SortFunc(entries, func(a, b *Entry) int { return strings.Compare(a.ID, b.ID) })
+	plain, err := json.Marshal(contents{Rules: s.rules, Entries: entries, Relayed: sumsOf(s.relayed), Pending: s.pending, Approved: s.approved,
+		Bindings: s.bindings, Exempt: sumsOf(s.exempt), Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
 		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent, Queued: s.queued, Ran: s.ran, Gone: s.gone, Watched: s.watched, Named: s.namedHosts(), Moved: s.movedValues()})
 	if err != nil {
 		return err

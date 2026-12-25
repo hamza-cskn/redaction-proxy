@@ -117,9 +117,6 @@ func (s *Store) addLarge(l Large) {
 	if l.ID == "" {
 		return // taken out before the store was written
 	}
-	if s.largeAt == nil {
-		s.largeAt = map[largeKey]int{}
-	}
 	s.largeAt[largeKey{l.ID, l.Unjudged}] = len(s.large)
 	s.large = append(s.large, l)
 }
@@ -131,8 +128,7 @@ func (s *Store) dropLarge(id string) (hash [32]byte, ok bool) {
 	if !ok {
 		return hash, false
 	}
-	b, err := hex.DecodeString(s.large[i].Hash)
-	if err != nil || len(b) != len(hash) {
+	if hash, ok = parseSum(s.large[i].Hash); !ok {
 		return hash, false
 	}
 	for _, k := range []largeKey{{id, false}, {id, true}} {
@@ -141,7 +137,7 @@ func (s *Store) dropLarge(id string) (hash [32]byte, ok bool) {
 			delete(s.largeAt, k)
 		}
 	}
-	return [32]byte(b), true
+	return hash, true
 }
 
 // Larges returns the large values from the nth on, in the order they were

@@ -1,6 +1,9 @@
 package store
 
-import "slices"
+import (
+	"maps"
+	"slices"
+)
 
 // Login is the Position of a binding that is for a login to a database and for nothing
 // else: the password and the address of its server stand beside each other in a file, on
@@ -32,9 +35,6 @@ func (s *Store) SandboxNamed(hosts []string) (isNew bool) {
 	for _, h := range hosts {
 		if s.named[h] || s.named[tooMany] {
 			continue
-		}
-		if s.named == nil {
-			s.named = map[string]bool{}
 		}
 		s.named[h] = true
 		if len(s.named) > maxHosts {
@@ -77,10 +77,4 @@ func (s *Store) HostsInDoubt() bool {
 }
 
 // namedHosts is what of it the store's file has.
-func (s *Store) namedHosts() (hosts []string) {
-	for h := range s.named {
-		hosts = append(hosts, h)
-	}
-	slices.Sort(hosts)
-	return hosts
-}
+func (s *Store) namedHosts() []string { return slices.Sorted(maps.Keys(s.named)) }

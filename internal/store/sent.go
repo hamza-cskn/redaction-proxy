@@ -28,9 +28,6 @@ func (s *Store) SendTo(id, host string, how Matching) {
 	} else {
 		return
 	}
-	if s.sent == nil {
-		s.sent = map[string][]Sent{}
-	}
 	s.sent[host] = got
 	s.dirty = true
 }

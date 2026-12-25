@@ -55,9 +55,6 @@ func (s *Store) noteText(e *Entry) {
 	if e.Reads == "" || e.Reads == e.ID {
 		return
 	}
-	if s.texts == nil {
-		s.texts = map[string][]string{}
-	}
 	s.texts[e.Reads] = append(s.texts[e.Reads], e.ID)
 }
 
@@ -96,13 +93,6 @@ func (s *Store) exemptEntry(e *Entry) {
 			s.drop(piece.ID)
 		}
 	}
-	s.exemptHash(sha256.Sum256([]byte(e.Value)))
+	s.exempt[sha256.Sum256([]byte(e.Value))] = true
 	s.drop(e.ID)
-}
-
-func (s *Store) exemptHash(hash [32]byte) {
-	if s.exempt == nil {
-		s.exempt = map[[32]byte]bool{}
-	}
-	s.exempt[hash] = true
 }
