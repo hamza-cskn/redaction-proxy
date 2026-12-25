@@ -15,6 +15,7 @@
 package leaf
 
 import (
+	"cmp"
 	"regexp"
 	"sort"
 	"strings"
@@ -38,6 +39,9 @@ type Config struct {
 	// Bound reports whether the value with marker id belongs to host: the
 	// display holder rule for URLs. Nil: no value is shown inside a URL.
 	Bound func(id, host string) bool
+	// Clear is what is said of a known value in clear in what Resolve reads;
+	// "": that the sandbox showed it.
+	Clear string
 }
 
 // Translator translates the leaves of one face. It is safe for concurrent
@@ -105,17 +109,39 @@ func (t *Translator) Redact(s string) string {
 
 // Resolve is one string from the sandbox, made ready for the user.
 func (t *Translator) Resolve(s string) string {
-	out := t.resolveAfter("", s)
-	if out != s {
-		t.echo.put(out, s)
-	}
-	return out
+	return t.remembered(s, t.resolveAfter("", s, false))
 }
+
+// ResolveIn is Resolve for text that a program writes into a file. json: it is
+// lines of a JSON document, and a value has the escapes that it needs there.
+func (t *Translator) ResolveIn(s string, json bool) string {
+	return t.remembered(s, t.resolveAfter("", s, json))
+}
+
+func (t *Translator) remembered(sent, shown string) string {
+	t.Remember(shown, sent)
+	return shown
+}
+
+// Remember notes that the user's side has shown in place of sent. Resolve does so
+// itself; of a stream only the caller knows the whole.
+func (t *Translator) Remember(shown, sent string) {
+	if shown != sent {
+		t.echo.put(shown, sent)
+	}
+}
+
+// Recall returns what shown was before it was resolved.
+func (t *Translator) Recall(shown string) (sent string, ok bool) { return t.echo.get(shown) }
+
+// Forget empties the echo table: a value is none any more, and what stood for it
+// means nothing.
+func (t *Translator) Forget() { t.echo.clear() }
 
 // resolveAfter replaces the markers of s with values; a known value in
 // clear is left as it is, and alarmed. s follows before in a stream: a URL
-// that began in before is still a URL in s.
-func (t *Translator) resolveAfter(before, s string) string {
+// that began in before is still a URL in s. json: s is lines of a JSON document.
+func (t *Translator) resolveAfter(before, s string, json bool) string {
 	if s == "" {
 		return s
 	}
@@ -153,8 +179,12 @@ func (t *Translator) resolveAfter(before, s string) string {
 		if times := detect.InURL(full, off+m.Start, off+m.End); times > 0 { // a URL that the user can copy
 			real = detect.Spellings(t.cfg.Store, e, times)[0]
 		}
+		real = standin.Spelled(s[m.Start:m.End], real)
+		if json {
+			real = detect.InJSON(s, m.Start, real)
+		}
 		b.WriteString(s[last:m.Start])
-		b.WriteString(standin.Spelled(s[m.Start:m.End], real))
+		b.WriteString(real)
 		last = m.End
 	}
 	b.WriteString(s[last:])
@@ -182,7 +212,7 @@ func (t *Translator) InClear(id, typ string) {
 	if seen {
 		return
 	}
-	t.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(marker.Type(typ)), Face: t.cfg.Face, Kind: "known value in clear in what the sandbox showed", MarkerID: id, Type: typ,
+	t.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(marker.Type(typ)), Face: t.cfg.Face, Kind: cmp.Or(t.cfg.Clear, "known value in clear in what the sandbox showed"), MarkerID: id, Type: typ,
 		Detail: "shown in " + t.cfg.Shown + " as it is"})
 }
 
@@ -261,6 +291,12 @@ func (e *echoTable) put(resolved, orig string) {
 		}
 	}
 	e.m[resolved] = orig
+}
+
+func (e *echoTable) clear() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.m, e.order = map[string]string{}, nil
 }
 
 func (e *echoTable) get(s string) (string, bool) {

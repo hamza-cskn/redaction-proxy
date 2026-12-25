@@ -322,6 +322,10 @@ func origin(e store.Entry) string {
 		return "first found in the file " + e.Ref + rule
 	case e.Source == store.SourceResponse:
 		return "first found in a response from " + e.Ref + rule
+	case e.Source == store.SourceAgent && e.Ref != "":
+		return "first found in what the agent read from " + e.Ref + rule
+	case e.Source == store.SourceAgent:
+		return "first found in what the agent sent to its model" + rule
 	case e.Source == store.SourceUser:
 		return "first found in what you typed in the TUI" + rule
 	}

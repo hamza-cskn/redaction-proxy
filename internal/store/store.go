@@ -35,6 +35,7 @@ const (
 	SourceSandbox  Source = "sandbox"  // sandbox output seen on the LLM path
 	SourceResponse Source = "response" // a response from a host (Anthropic or a third party)
 	SourceUser     Source = "user"     // typed or pasted by the user in the TUI
+	SourceAgent    Source = "agent"    // what an agent without a sandbox sends to its model (proxied mode)
 )
 
 // Origin describes one observation of a value. It never holds the value.

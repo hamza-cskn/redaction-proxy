@@ -100,14 +100,8 @@ func eachObject(v any, fn func(jsontree.Object)) {
 	}
 }
 
-// maskRelayed masks a request's keys, strings and numbers but the members
-// of groups the face relayed. ok is false for a body that isn't JSON or
-// holds no relayed group: the caller masks it whole, as for any vendor.
-func maskRelayed(body []byte, st *store.Store, mask func(string) string) (out []byte, ok bool) {
-	v, err := jsontree.Parse(body)
-	if err != nil {
-		return nil, false
-	}
+// relayedMembers returns the members in v of the groups that the face relayed.
+func relayedMembers(v any, st *store.Store) map[*jsontree.Member]bool {
 	pass := map[*jsontree.Member]bool{}
 	eachObject(v, func(o jsontree.Object) {
 		for _, g := range relayGroups(o) {
@@ -118,6 +112,18 @@ func maskRelayed(body []byte, st *store.Store, mask func(string) string) (out []
 			}
 		}
 	})
+	return pass
+}
+
+// maskRelayed masks a request's keys, strings and numbers but the members
+// of groups the face relayed. ok is false for a body that isn't JSON or
+// holds no relayed group: the caller masks it whole, as for any vendor.
+func maskRelayed(body []byte, st *store.Store, mask func(string) string) (out []byte, ok bool) {
+	v, err := jsontree.Parse(body)
+	if err != nil {
+		return nil, false
+	}
+	pass := relayedMembers(v, st)
 	if len(pass) == 0 {
 		return nil, false
 	}
