@@ -329,11 +329,7 @@ func (p *Projector) textOf(e *entry, b []byte) (string, encoding, bool) {
 
 // common returns how many lines of text that aren't all ASCII e has as well.
 func (e *entry) common(text string) int {
-	has := map[string]bool{}
-	for _, l := range splitLines(string(e.p0)) {
-		has[l] = true
-	}
-	n := 0
+	has, n := setOf(splitLines(string(e.p0))), 0
 	for _, l := range splitLines(text) {
 		if has[l] && strings.ContainsFunc(l, func(r rune) bool { return r >= 0x80 }) {
 			n++

@@ -617,4 +617,12 @@ func (p *Projector) notice(kind, real string, set ...func(*alarm.Event)) {
 	p.raise(e)
 }
 
+func setOf(all []string) map[string]bool {
+	set := map[string]bool{}
+	for _, s := range all {
+		set[s] = true
+	}
+	return set
+}
+
 func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

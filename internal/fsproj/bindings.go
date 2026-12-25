@@ -88,24 +88,16 @@ func inferBindings(real, text string) []binding {
 	}
 	hostname := func(h string) string { return strings.ToLower(strings.Trim(h, "[]")) }
 	for _, m := range userinfoRE.FindAllStringSubmatchIndex(text, -1) {
-		host, port := text[m[4]:m[5]], ""
-		if m[6] >= 0 {
-			port = text[m[6]:m[7]]
+		v, err := url.PathUnescape(text[m[2]:m[3]])
+		host, port, ok := urlServer(text, m)
+		if err != nil || !ok {
+			continue
 		}
 		scheme, _, _ := strings.Cut(text[m[0]:m[1]], "://")
-		if strings.HasPrefix(text[m[5]:], "(") { // mysql://user:password@tcp(host:port)/db: golang-migrate
-			a := driverAddrRE.FindStringSubmatch(text[m[3]:])
-			if a == nil {
-				continue
-			}
-			host, port = a[1], a[2]
-		}
-		if v, err := url.PathUnescape(text[m[2]:m[3]]); err == nil {
-			if b := (binding{value: v, host: hostname(host)}); detect.IsDatabase(scheme) {
-				add(b, port, scheme)
-			} else {
-				out = append(out, b)
-			}
+		if b := (binding{value: v, host: hostname(host)}); detect.IsDatabase(scheme) {
+			add(b, port, scheme)
+		} else {
+			out = append(out, b)
 		}
 	}
 	for _, sp := range detect.DSNPasswords(text) {
@@ -144,6 +136,22 @@ func inferBindings(real, text string) []binding {
 		}
 	}
 	return out
+}
+
+// urlServer returns the host and the port in m, a match of userinfoRE in text. It reports
+// false if no server stands there.
+func urlServer(text string, m []int) (host, port string, ok bool) {
+	if strings.HasPrefix(text[m[5]:], "(") { // mysql://user:password@tcp(host:port)/db: golang-migrate
+		a := driverAddrRE.FindStringSubmatch(text[m[3]:])
+		if a == nil {
+			return "", "", false
+		}
+		return a[1], a[2], true
+	}
+	if m[6] >= 0 {
+		port = text[m[6]:m[7]]
+	}
+	return text[m[4]:m[5]], port, true
 }
 
 // dockerHost is the host of a registry as docker's config.json names it: with its port, and
@@ -220,26 +228,39 @@ func KubeServers(text string) []string {
 	var out []string
 	seen := map[string]bool{"": true}
 	for _, b := range kubeItems(text, "clusters") {
-		if u, err := url.Parse(kubeField(b, "server")); err == nil {
-			if h := strings.ToLower(u.Hostname()); !seen[h] {
-				seen[h] = true
-				out = append(out, h)
-			}
+		if h := kubeHost(b); !seen[h] {
+			seen[h] = true
+			out = append(out, h)
 		}
 	}
 	return out
+}
+
+// kubeHost is the host of the server of a cluster in a kubeconfig, "" if it has none.
+func kubeHost(cluster string) string {
+	u, err := url.Parse(kubeField(cluster, "server"))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// kubeHosts returns the hosts of a kubeconfig's clusters by the clusters' names.
+func kubeHosts(text string) map[string]string {
+	hosts := map[string]string{}
+	for _, b := range kubeItems(text, "clusters") {
+		if h := kubeHost(b); h != "" {
+			hosts[kubeField(b, "name")] = h
+		}
+	}
+	return hosts
 }
 
 // kubeBindings binds a kubeconfig user's credentials to the servers of the
 // clusters a context pairs with that user, and to no other: in a file with
 // two clusters, A's token never resolves toward B.
 func kubeBindings(text string) []binding {
-	servers := map[string]string{}
-	for _, b := range kubeItems(text, "clusters") {
-		if u, err := url.Parse(kubeField(b, "server")); err == nil && u.Hostname() != "" {
-			servers[kubeField(b, "name")] = strings.ToLower(u.Hostname())
-		}
-	}
+	servers := kubeHosts(text)
 	creds, had := map[string][]string{}, map[string]int{}
 	for _, b := range kubeItems(text, "users") {
 		name := kubeField(b, "name")
@@ -314,12 +335,7 @@ func awsKeys(text string) []awsKey {
 // eksClusters returns, by the host of a kubeconfig cluster's server, the
 // name of the EKS cluster its context's user asks a token for.
 func eksClusters(text string) map[string]string {
-	servers, names := map[string]string{}, map[string]string{}
-	for _, b := range kubeItems(text, "clusters") {
-		if u, err := url.Parse(kubeField(b, "server")); err == nil && u.Hostname() != "" {
-			servers[kubeField(b, "name")] = strings.ToLower(u.Hostname())
-		}
-	}
+	servers, names := kubeHosts(text), map[string]string{}
 	for _, b := range kubeItems(text, "users") {
 		if m := eksClusterRE.FindStringSubmatch(b); m != nil && strings.Contains(b, "exec:") {
 			names[kubeField(b, "name")] = m[1]
@@ -389,10 +405,7 @@ func (p *Projector) newBindings(real, text string) []binding {
 		return nil
 	}
 	text = p.withMarkers(text)
-	told := map[string]bool{} // no host counts that stringHosts wouldn't say a sandbox wrote
-	for _, h := range stringHosts(text) {
-		told[h] = true
-	}
+	told := setOf(stringHosts(text)) // no host counts that stringHosts wouldn't say a sandbox wrote
 	return slices.DeleteFunc(p.bindingsOf(real, text), func(x binding) bool {
 		switch {
 		case p.cfg.Store.Settled(x.value):
@@ -428,12 +441,9 @@ func (p *Projector) withMarkers(text string) string {
 // (references.go). It reports whether one is new, for the store's file to have it before
 // the workspace does.
 func (p *Projector) hostsBySandbox(real, was, is string) bool {
-	hosts := p.referencesBySandbox(real, was, is)
-	for _, h := range between(detect.LoginHosts(was), detect.LoginHosts(is)) {
-		_, h, _ = strings.Cut(h, "=")
-		hosts = append(hosts, h)
-	}
-	hosts = append(hosts, between(detect.Ports(was), detect.Ports(is))...)
+	hosts := slices.Concat(p.referencesBySandbox(real, was, is),
+		hostsOf(between(detect.LoginHosts(was), detect.LoginHosts(is))),
+		between(detect.Ports(was), detect.Ports(is)))
 	if !slices.Equal(detect.PortSigns(was), detect.PortSigns(is)) {
 		hosts = append(hosts, noPort(real))
 	}
@@ -470,23 +480,7 @@ func BindCredentials(st *store.Store, eng *detect.Engine, name, text string) {
 // can write: that one's signing keys are paired but sign only when asked,
 // and it names no cluster.
 func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, bs []binding, mounted bool) {
-	// known is the marker ID of v, a known value from end to end, or a
-	// value of the store's that is matched nowhere but where a rule found
-	// it (a word of detect's list, a short one, a plain word found as a
-	// password): the file was redacted, so it has its marker there. An
-	// Unmatched value that is no password is no credential: a rule found
-	// none (a Secret's namespace or user name). Nothing is registered here.
-	known := func(v string) (string, bool) {
-		for _, h := range eng.KnownHits(v) {
-			if h.Start == 0 && h.End == len(v) && !h.Large {
-				return h.ID, true
-			}
-		}
-		if e, ok := st.Find(v); ok && !e.Stale && (!e.Unmatched || e.Type == marker.Password) && !detect.Matched(e) {
-			return e.ID, true
-		}
-		return "", false
-	}
+	known := func(v string) (string, bool) { return knownID(st, eng, v) }
 	for _, b := range bs {
 		if b.host == "" {
 			continue
@@ -522,4 +516,22 @@ func bindCredentials(st *store.Store, eng *detect.Engine, name, text string, bs 
 			st.SetSignedName(host, cluster)
 		}
 	}
+}
+
+// knownID is the marker ID of v, a known value from end to end, or a
+// value of the store's that is matched nowhere but where a rule found
+// it (a word of detect's list, a short one, a plain word found as a
+// password): the file was redacted, so it has its marker there. An
+// Unmatched value that is no password is no credential: a rule found
+// none (a Secret's namespace or user name). Nothing is registered here.
+func knownID(st *store.Store, eng *detect.Engine, v string) (string, bool) {
+	for _, h := range eng.KnownHits(v) {
+		if h.Start == 0 && h.End == len(v) && !h.Large {
+			return h.ID, true
+		}
+	}
+	if e, ok := st.Find(v); ok && !e.Stale && (!e.Unmatched || e.Type == marker.Password) && !detect.Matched(e) {
+		return e.ID, true
+	}
+	return "", false
 }

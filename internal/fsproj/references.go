@@ -32,10 +32,8 @@ func referredBindings(real, text, env string) []binding {
 	if len(refs) == 0 {
 		return nil
 	}
-	told := map[string]bool{} // no host counts that hostsBySandbox wouldn't say a sandbox wrote
-	for _, h := range slices.Concat(stringHosts(text), loginHosts(text), loginHosts(env)) {
-		told[h] = true
-	}
+	// No host counts that hostsBySandbox wouldn't say a sandbox wrote.
+	told := setOf(slices.Concat(stringHosts(text), hostsOf(detect.LoginHosts(text)), hostsOf(detect.LoginHosts(env))))
 	by := map[string]detect.Reference{} // each has a word of its own
 	for _, r := range refs {
 		by[r.Word] = r
@@ -49,10 +47,10 @@ func referredBindings(real, text, env string) []binding {
 	return out
 }
 
-func loginHosts(text string) []string {
-	var hosts []string
-	for _, h := range detect.LoginHosts(text) {
-		_, h, _ = strings.Cut(h, "=")
+// hostsOf returns the hosts of logins (detect.LoginHosts).
+func hostsOf(logins []string) (hosts []string) {
+	for _, l := range logins {
+		_, h, _ := strings.Cut(l, "=")
 		hosts = append(hosts, h)
 	}
 	return hosts
