@@ -61,6 +61,15 @@ type Destination struct {
 	Database database.Address
 }
 
+// name is d's host as it may be shown: what the sandbox asked for where that stands
+// for a value of the store.
+func (d Destination) name() string {
+	if d.Marker {
+		return d.Asked
+	}
+	return d.Host
+}
+
 // Inspector handles an HTTP or TLS connection to an allowed destination.
 // It owns c and must close it.
 type Inspector func(c net.Conn, d Destination, k Kind)
@@ -214,36 +223,32 @@ var answerRE = regexp.MustCompile(`(?i)(?:approve|deny)[^a-z0-9]*[0-9]+`)
 // in it: the user could take that for an advice, and type it.
 func Quiet(s string) string { return answerRE.ReplaceAllString(s, "(misleading)") }
 
-// consoleName is d's name for the console: the name the sandbox asked for
-// when that stands for a value of the store, and only the characters a
-// host name or an address is made of. The end of a long one: that says whose
-// it is.
+// consoleName is d's name for the console, with only the characters a host
+// name or an address is made of. The end of a long one: that says whose it is.
 func consoleName(d Destination) string {
-	name := d.Host
-	if d.Marker {
-		name = d.Asked
-	}
-	b := []byte(name)
+	b := []byte(d.name())
 	for i, c := range b {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == ':') {
 			b[i] = '?'
 		}
 	}
-	name = Quiet(string(b))
+	name := Quiet(string(b))
 	if len(name) > maxName {
 		return "…" + name[len(name)-maxName:]
 	}
 	return name
 }
 
-// record writes what became of a connection to d to the audit trail, with
-// the name the sandbox asked for where that stands for a value of the store.
+// record writes what became of a connection to d to the audit trail.
 func (g *Gateway) record(event string, d Destination, entry, reason string) {
-	host := d.Host
-	if d.Marker {
-		host = d.Asked
-	}
-	g.cfg.Audit.Record(audit.Event{Event: event, Face: "gateway", Host: host, Port: d.Port, Entry: entry, Reason: reason})
+	g.cfg.Audit.Record(audit.Event{Event: event, Face: "gateway", Host: d.name(), Port: d.Port, Entry: entry, Reason: reason})
+}
+
+// recordBlocked is record for a connection that is blocked, and writes it to
+// the log too, where names are hashed.
+func (g *Gateway) recordBlocked(d Destination, entry, reason string) {
+	g.cfg.Log.Warn("connection blocked", "reason", reason, "host_sha256", hashed(d.Host), "port", d.Port)
+	g.record(audit.Blocked, d, entry, reason)
 }
 
 // NotADownload tells the console of a request to a host that is open for
@@ -279,8 +284,7 @@ func (g *Gateway) HeldBack(d Destination) {
 // notListed writes down that a connection to d was blocked because the allow
 // list doesn't hold it.
 func (g *Gateway) notListed(d Destination) {
-	g.cfg.Log.Warn("connection blocked", "reason", "not allowlisted", "host_sha256", hashed(d.Host), "port", d.Port)
-	g.record(audit.Blocked, d, "", "not allowlisted")
+	g.recordBlocked(d, "", "not allowlisted")
 	g.notAllowed(d)
 }
 
@@ -381,15 +385,9 @@ func (g *Gateway) handle(c net.Conn) {
 		c.Close()
 		return
 	}
-	if g.cfg.Strict && !d.Marker && g.cfg.Known != nil {
-		if id, typ, ok := g.cfg.Known(d.Host); ok {
-			g.cfg.Alarm(alarm.Event{Face: "gateway", Kind: "a connection to a destination the dictionary knows, named in clear",
-				MarkerID: id, Type: typ, Detail: "refused"})
-			g.cfg.Audit.Record(audit.Event{Event: audit.Blocked, Face: "gateway", Port: d.Port, MarkerID: id, Type: typ,
-				Reason: "a destination the dictionary knows, named in clear"})
-			c.Close()
-			return
-		}
+	if g.namedInClear(d) {
+		c.Close()
+		return
 	}
 	entry, ok := g.cfg.Policy.AllowedBy(d.Host, d.Port)
 	if a, named := g.cfg.Databases.Find(d.Host, d.Port); named && !(ok && g.cfg.Policy.Uninspected(d.Host)) {
@@ -434,41 +432,60 @@ func (g *Gateway) handle(c net.Conn) {
 		login = g.cfg.Redis
 	}
 	raw := kind == KindRaw || kind == KindPostgres || kind == KindRedis
-	if g.cfg.Strict && (raw || g.cfg.Policy.Passthrough(d.Host)) && !g.cfg.Policy.Uninspected(d.Host) {
-		g.cfg.Log.Warn("connection blocked", "reason", "uninspected traffic in strict mode", "host_sha256", hashed(d.Host), "port", d.Port)
-		g.record(audit.Blocked, d, entry, "uninspected traffic in strict mode")
-		reason, hint := "it is not HTTP or TLS the proxy can inspect (a database, another protocol, or TLS the policy passes through), "+
-			`which goes only to a host under "uninspected"`, `to let it through unredacted, add the host to "uninspected" in the policy file and start again`
-		mysql := kind == KindRaw && quiet && d.Port == mysqlPort && g.cfg.MySQL != nil
-		if g.cfg.Databases != nil && (login != nil || mysql) {
-			reason, hint = "it is a database that isn't open", openHint(d)
+	if g.cfg.Strict && (raw || g.cfg.Policy.Passthrough(d.Host)) && !uninspected {
+		g.recordBlocked(d, entry, "uninspected traffic in strict mode")
+		if login == nil && kind == KindRaw && quiet && d.Port == mysqlPort && g.cfg.MySQL != nil {
+			login = func(c net.Conn, d Destination, refused string) { g.cfg.MySQL(c, nil, d, refused) }
 		}
-		g.blocked(d, reason, hint)
-		switch {
-		case login != nil:
-			login(pc, d, notOpen)
-		case mysql:
-			g.cfg.MySQL(pc, nil, d, notOpen)
-		default:
-			pc.Close()
-		}
+		g.refuseUninspected(pc, d, login)
 		return
 	}
 	switch {
-	case login != nil && g.cfg.Policy.Uninspected(d.Host):
+	case login != nil && uninspected:
 		g.record(audit.Allowed, d, entry, "")
 		login(pc, d, "")
 	case raw, kind == KindTLS && g.cfg.Policy.Passthrough(d.Host):
 		g.record(audit.Allowed, d, entry, "")
-		g.tunnel(pc, d, kind == KindRaw && quiet && g.cfg.MySQL != nil && g.cfg.Policy.Uninspected(d.Host))
+		g.tunnel(pc, d, kind == KindRaw && quiet && g.cfg.MySQL != nil && uninspected)
 	case g.cfg.Inspect == nil:
-		g.cfg.Log.Warn("connection blocked", "reason", "inspection unavailable", "host_sha256", hashed(d.Host), "port", d.Port)
-		g.record(audit.Blocked, d, entry, "inspection unavailable")
+		g.recordBlocked(d, entry, "inspection unavailable")
 		pc.Close()
 	default:
 		g.record(audit.Allowed, d, entry, "")
 		g.cfg.Inspect(pc, d, kind)
 	}
+}
+
+// namedInClear raises the alarm for a destination that strict mode refuses: the
+// sandbox named it by a value that it knows by a marker only.
+func (g *Gateway) namedInClear(d Destination) bool {
+	if !g.cfg.Strict || d.Marker || g.cfg.Known == nil {
+		return false
+	}
+	id, typ, ok := g.cfg.Known(d.Host)
+	if ok {
+		g.cfg.Alarm(alarm.Event{Face: "gateway", Kind: "a connection to a destination the dictionary knows, named in clear",
+			MarkerID: id, Type: typ, Detail: "refused"})
+		g.cfg.Audit.Record(audit.Event{Event: audit.Blocked, Face: "gateway", Port: d.Port, MarkerID: id, Type: typ,
+			Reason: "a destination the dictionary knows, named in clear"})
+	}
+	return ok
+}
+
+// refuseUninspected tells the console, and a database's client by login, that
+// strict mode refuses c. login is nil for what is no database.
+func (g *Gateway) refuseUninspected(c net.Conn, d Destination, login func(c net.Conn, d Destination, refused string)) {
+	reason, hint := "it is not HTTP or TLS the proxy can inspect (a database, another protocol, or TLS the policy passes through), "+
+		`which goes only to a host under "uninspected"`, `to let it through unredacted, add the host to "uninspected" in the policy file and start again`
+	if g.cfg.Databases != nil && login != nil {
+		reason, hint = "it is a database that isn't open", openHint(d)
+	}
+	g.blocked(d, reason, hint)
+	if login == nil {
+		c.Close()
+		return
+	}
+	login(c, d, notOpen)
 }
 
 var (
@@ -802,6 +819,19 @@ const dialTimeout = 15 * time.Second
 // this computer's resolver may not answer.
 const lookupTimeout = 3 * time.Second
 
+// connect is DialDestination for a connection that nobody inspects; nil: it
+// failed, and the log says so.
+func (g *Gateway) connect(d Destination) net.Conn {
+	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	defer cancel()
+	up, err := g.DialDestination(ctx, d)
+	if err != nil {
+		g.cfg.Log.Warn("upstream connection failed", "host_sha256", hashed(d.Host), "port", d.Port)
+		return nil
+	}
+	return up
+}
+
 // tunnel copies bytes both ways, uninspected. With watch set, the client
 // has sent nothing yet and the server may be a MySQL server, which speaks
 // first: if its first bytes begin a greeting and the client is still
@@ -810,11 +840,8 @@ const lookupTimeout = 3 * time.Second
 // first, late, is not held up by the watch.
 func (g *Gateway) tunnel(c net.Conn, d Destination, watch bool) {
 	defer c.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-	up, err := g.DialDestination(ctx, d)
-	cancel()
-	if err != nil {
-		g.cfg.Log.Warn("upstream connection failed", "host_sha256", hashed(d.Host), "port", d.Port)
+	up := g.connect(d)
+	if up == nil {
 		return
 	}
 	defer up.Close()

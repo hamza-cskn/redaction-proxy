@@ -100,8 +100,7 @@ func (g *Gateway) database(c net.Conn, d Destination) {
 		g.cfg.Databases.Look(d.Database)
 	default:
 		reason := "it is not the protocol of the database that is open there"
-		g.cfg.Log.Warn("connection blocked", "reason", reason, "host_sha256", hashed(d.Host), "port", d.Port)
-		g.record(audit.Blocked, d, "databases", reason)
+		g.recordBlocked(d, "databases", reason)
 		g.blocked(d, reason, "")
 		pc.Close()
 	}
@@ -109,11 +108,8 @@ func (g *Gateway) database(c net.Conn, d Destination) {
 
 // mysql connects c to a MySQL server, which has to say that it is one.
 func (g *Gateway) mysql(c net.Conn, d Destination) {
-	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-	up, err := g.DialDestination(ctx, d)
-	cancel()
-	if err != nil {
-		g.cfg.Log.Warn("upstream connection failed", "host_sha256", hashed(d.Host), "port", d.Port)
+	up := g.connect(d)
+	if up == nil {
 		c.Close()
 		return
 	}
