@@ -246,6 +246,40 @@ func TestSlowClientIsNotBlocked(t *testing.T) {
 	}
 }
 
+// Nor is one that is slow to speak to an uninspected host taken for a protocol the
+// proxy doesn't know, where the port says that the client speaks first: a login's
+// marker would go to the server as it is.
+func TestSlowClientOfAnUninspectedHost(t *testing.T) {
+	got := make(chan Kind, 1)
+	login := func(k Kind) func(net.Conn, Destination, string) {
+		return func(c net.Conn, _ Destination, _ string) { got <- k; c.Close() }
+	}
+	h := newGW(t, harnessOpts{strict: true, sniff: time.Millisecond, postgres: login(KindPostgres), redis: login(KindRedis),
+		policy:  PolicyConfig{Allow: []string{"db.test:*"}, Uninspected: []string{"db.test"}},
+		inspect: func(c net.Conn, _ Destination, k Kind) { got <- k; c.Close() },
+		dial:    func(context.Context, string, string) (net.Conn, error) { got <- KindRaw; return nil, io.EOF }})
+	h.mu.Lock()
+	h.hosts["db.test"] = v4(10, 9, 9, 9)
+	h.mu.Unlock()
+	for _, c := range []struct {
+		port  uint16
+		first string
+		want  Kind
+	}{
+		{5432, "\x00\x00\x00\x08\x04\xd2\x16\x2f", KindPostgres},
+		{6379, "*1\r\n$4\r\nPING\r\n", KindRedis},
+		{443, clientHello, KindTLS},
+		{80, "GET / HTTP/1.1\r\n\r\n", KindHTTP},
+	} {
+		conn := h.connect(t, netip.AddrPortFrom(h.lookup(t, "db.test"), c.port))
+		time.Sleep(200 * time.Millisecond)
+		io.WriteString(conn, c.first)
+		if k := <-got; k != c.want {
+			t.Errorf("port %d: taken for %v, want %v", c.port, k, c.want)
+		}
+	}
+}
+
 // A name is the sandbox's text: nothing of it reaches the console but
 // letters, digits and the signs of a name, cut to a length, and only so
 // many destinations are told at all.

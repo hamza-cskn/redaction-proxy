@@ -401,7 +401,7 @@ func (g *Gateway) handle(c net.Conn) {
 	switch mysql := d.Port == mysqlPort && g.cfg.MySQL != nil; {
 	case mysql && uninspected:
 		wait = 0
-	case !mysql && !uninspected && g.cfg.Strict:
+	case !mysql && !uninspected && g.cfg.Strict, clientFirst(d.Port):
 		wait = max(wait, patience)
 	}
 	pc, kind, quiet := g.sniff(c, wait)
@@ -602,9 +602,16 @@ func (g *Gateway) sniff(c net.Conn, wait time.Duration) (pc net.Conn, kind Kind,
 const mysqlPort = 3306
 
 // patience is the wait for a client where strict mode refuses the one that
-// speaks second. Its refusal has time; a client that is only slow, as each is
-// on a busy machine, would be refused with it.
+// speaks second, and where none does (clientFirst). A refusal has time; a client
+// that is only slow, as each is on a busy machine, would be refused with it, or
+// taken for a protocol the proxy doesn't know: its markers would stay markers.
 const patience = 3 * time.Second
+
+// clientFirst reports whether the client speaks first in the protocol of the port.
+func clientFirst(port uint16) bool {
+	k := database.ByPort(port)
+	return port == 80 || port == 443 || k == database.Postgres || k == database.Redis
+}
 
 // mysqlGreeting reads a server's first bytes for as long as they may begin
 // the greeting of a MySQL or MariaDB server: a packet's header (the length
