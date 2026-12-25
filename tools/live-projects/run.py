@@ -279,7 +279,7 @@ class Run:
     def steps(self):
         serving = False
         for s in fill_all(self.p['steps'], self.S):
-            label, tries, t0 = self.label(s), 0, time.time()
+            label, tries, first, t0 = self.label(s), 0, None, time.time()
             if self.mode in AS_BARE and label in self.p.get('bare_leaves_out', ()):
                 self.result.setdefault('left_out', []).append(label)
                 self.say('--- step %s: left out, it needs what only the recipe\'s own image has' % label)
@@ -291,11 +291,16 @@ class Run:
                 ok, out = self.step(s)
                 keep = 6000 if ok or not label.startswith('test') else 400000  # which tests failed, and how
                 self.say('--- step %s (try %d): %s\n%s' % (label, tries, 'ok' if ok else 'FAILED', out[-keep:]))
+                if not ok and first is None and s[0] != 'serve' and s[2:] and s[2].get('again') and not out.endswith('[timeout]'):
+                    first = out[-4000:]  # nobody answered anything yet
+                    continue
                 if ok or tries >= 6 or out.endswith('[timeout]') or not self.unstick(label, out):
                     break
                 time.sleep(3)  # the projection writes the files an "fp" changed anew
             entry = {'step': label, 'ok': ok, 'tries': tries, 'seconds': round(time.time() - t0, 1),
                      'tail': '' if ok else '\n'.join(out.splitlines()[-30:])[-4000:]}
+            if first is not None:
+                entry['first_try'] = first
             self.result['steps'].append(entry)
             serving = serving or s[0] == 'serve'
             if not ok:

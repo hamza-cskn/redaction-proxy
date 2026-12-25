@@ -10,7 +10,9 @@ exits 0. Commands run in /workspace as the sandbox's user.
 
 A step can say more than that it exits 0, in a third place: {'says': [...]} is
 what it prints, {'body': [...]} what stands in the file that its curl writes
-(-o); spaces don't count. PROJECTS=file.json takes other projects, in the same
+(-o); spaces don't count. {'again': True} is for a step that the project itself
+fails now and then: it is tried once more, in every mode, and the table says so.
+PROJECTS=file.json takes other projects, in the same
 shape: repos.json has 220, for bench.py."""
 import json, os
 

@@ -36,7 +36,9 @@ def opens(r):
 
 
 def state(r):
-    return {True: 'opens', None: '**no result**'}.get(opens(r)) or 'stuck at `%s`' % r['stuck_at']
+    twice = ['`%s`' % s['step'] for s in r.get('steps', []) if s['ok'] and 'first_try' in s]
+    return ({True: 'opens', None: '**no result**'}.get(opens(r)) or 'stuck at `%s`' % r['stuck_at']) + (
+        ' (%s at the second try)' % ', '.join(twice) if twice else '')
 
 
 def tests(r):

@@ -41,7 +41,7 @@ class Bench(unittest.TestCase):
                 for line in '\n'.join(p.get('tools', [])).replace('\\\n', ' ').split('\n'):
                     self.assertRegex(line, r'^(RUN|COPY|ENV) |^$')
                 for s in p['steps']:
-                    self.assertTrue(len(s) == 4 if s[0] == 'serve' else len(s) in (2, 3) and set(*s[2:]) <= {'says', 'body'}, s)
+                    self.assertTrue(len(s) == 4 if s[0] == 'serve' else len(s) in (2, 3) and set(*s[2:]) <= {'says', 'body', 'again'}, s)
 
     def test_table(self):
         ok = result(('install', True, ''), ('test', True, ''), leaks={}, searched={'sandbox files': 9})
@@ -165,6 +165,20 @@ class Bench(unittest.TestCase):
         self.assertFalse(r.steps())
         self.assertEqual((r.result['opens'], r.result['stuck_at'], len(r.result['steps'])), (False, 'install', 2))
         self.assertEqual(bench.failure(r.result), ('install', 'a'))
+
+    def test_a_step_that_the_project_fails_now_and_then(self):
+        for mode in ('baseline', 'proxy', 'bare', 'paranoid'):
+            for wrote, again, ok, tries in ((['401', '302'], True, True, 2), (['401', '401', '302'], True, False, 2), (['302'], True, True, 1),
+                                            (['401', '302'], False, False, 1), (['[timeout]', '302'], True, False, 1)):
+                with self.subTest(mode=mode, wrote=wrote, again=again):
+                    left = iter(wrote)
+                    r = self.runner(mode=mode, unstick=lambda label, out: False, events=lambda: [], p={'steps': [['signin', 'curl', {'says': ['302'], 'again': again}]]},
+                                    exec=lambda cmd, timeout=0: ((124 if (o := next(left)) == '[timeout]' else 0), o))
+                    r.steps()
+                    step = r.result['steps'][0]
+                    self.assertEqual((step['ok'], step['tries'], r.result['opens']), (ok, tries, ok))
+                    self.assertEqual('first_try' in step, tries == 2)
+                    self.assertEqual(bench.state(r.result), ('opens' if ok else 'stuck at `signin`') + (' (`signin` at the second try)' if ok and tries == 2 else ''))
 
     def test_nobody_answers(self):
         mark = '__redacted_password_%s__' % ('0' * 32)
