@@ -240,10 +240,10 @@ func (s *settings) writes(v string) bool {
 
 const maxSpelledOut = 1 << 16
 
-// WithReferences returns text with a word in the place of each password that it refers to
-// by name, and what the words stand for. A host that it refers to is written out. What a
-// setting is, set says, for a compose file that gets them from the .env beside it; nil: text
-// itself. A reference in a comment is none.
+// WithReferences returns text with a word in the place of each password that it refers to by
+// name, and what the words stand for. A host that it refers to is written out. What a setting
+// is, set says, for a compose file that gets them from the .env beside it; nil: text itself. A
+// reference in a comment is none.
 func WithReferences(text string, set map[string][]string) (string, []Reference) {
 	places := passwordReferences(text)
 	if len(places) == 0 {
@@ -296,11 +296,11 @@ func ReferredNames(text string) []string {
 	return out
 }
 
-// ReferenceLines returns the lines of text that say which password a reference is, each
-// behind the setting's name and a "=", in their order, a long one by its checksum: those that refer to it where a
-// password stands, and those that set it. By them it is told whether a sandbox wrote one. It
-// asks for less than WithReferences does: here are comments too, and settings that have no
-// value yet. also are names that another file refers to.
+// ReferenceLines returns the lines of text that say which password a reference is, each behind
+// the setting's name and a "=", in their order, a long one by its checksum: those that refer to
+// it where a password stands, and those that set it. By them it is told whether a sandbox wrote
+// one. It asks for less than WithReferences does: here are comments too, and settings that have
+// no value yet. also are names that another file refers to.
 func ReferenceLines(text string, also []string) []string {
 	places := passwordReferences(text)
 	names := map[string]bool{}

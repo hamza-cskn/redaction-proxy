@@ -7,15 +7,14 @@ import (
 	"strings"
 )
 
-// A password and the address of the server it is for often stand on lines of their
-// own: DB_HOST and DB_PASSWORD, or host and password in one object. Whoever wrote them
-// there side by side has said where the password goes. Logins reads such pairs, for a
-// login to a database.
+// A password and the address of the server it is for often stand on lines of their own: DB_HOST
+// and DB_PASSWORD, or host and password in one object. Whoever wrote them there side by side
+// has said where the password goes. Logins reads such pairs, for a login to a database.
 //
-// A pair that is read wrongly sends a password to the wrong server, and one that isn't
-// read costs a question. So a pair counts only if it can mean one thing: in one object
-// or section and none around it, one host for the name, written out, and nothing that
-// says that it is another service's. In any doubt there is no pair.
+// A pair that is read wrongly sends a password to the wrong server, and one that isn't read
+// costs a question. So a pair counts only if it can mean one thing: in one object or section
+// and none around it, one host for the name, written out, and nothing that says that it is
+// another service's. In any doubt there is no pair.
 
 // Login is a password and the host of the server that it stands beside. Port is the one
 // that the file gives it, "" for none, and By says of which kind of database it is, if
@@ -201,11 +200,11 @@ func Logins(name, text string) []Login {
 	return slices.DeleteFunc(r.logins.out, func(l Login) bool { return !told[l.Host] })
 }
 
-// LoginHosts returns the hosts that text names where Logins could find one, each behind
-// its setting's name, in the order they stand in. It asks for less than Logins does: here
-// are those in a comment too, and those that have no password beside them. What it says of
-// a line hangs on that line alone, so a host that it finds in what a sandbox wrote is the
-// one that Logins finds there when the user has put a password beside it.
+// LoginHosts returns the hosts that text names where Logins could find one, each behind its
+// setting's name, in order. It asks for less than Logins does: here are those in a comment too,
+// and those that have no password beside them. What it says of a line hangs on that line alone,
+// so a host that it finds in what a sandbox wrote is the one that Logins finds there when the
+// user has put a password beside it.
 func LoginHosts(text string) []string {
 	var out []string
 	for i := range len(text) {

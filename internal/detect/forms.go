@@ -7,11 +7,8 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// Forms that give a secret its name in another way than NAME = "…" and
-// NAME: "…" (assign.go). A value found here is replaced wherever it stands, so
-// a false one is dear. All forms were tried on the files of 226 projects: of the
-// 138 values that they found there and nothing else did, 7 are no secret, and
-// three of those are public keys.
+// Forms that give a secret its name in another way than NAME = "…" and NAME: "…" (assign.go). A
+// value found here is replaced wherever it stands, so a false one is dear.
 
 // formWindow is how many bytes around a name or a value its form is read in.
 const formWindow = 240
@@ -263,10 +260,9 @@ var constantRE = re(`^[A-Z]+(?:[_=][A-Z]+)*$|^[\[<(*]+[A-Za-z_ \-]+[\]>)*]+$`)
 // addressRE is an address with its port: a cluster's node "with password".
 var addressRE = re(`^[0-9]{1,3}(?:\.[0-9]{1,3}){3}:[0-9]+$`)
 
-// formValue reports whether value, which one of the forms here gives name, is
-// a secret, and its type. Under the name of a key or a token a name or a
-// sentence is none: OPENAI_API_KEY is "test-openai-key" in a test, and
-// "user_provided" where the user gives it.
+// formValue reports whether value, which one of the forms here gives name, is a secret, and its
+// type. Under the name of a key or a token a name or a sentence is none: OPENAI_API_KEY is
+// "test-openai-key" in a test.
 func formValue(name, value string) (marker.Type, bool) {
 	v := unmasked(value)
 	t, ok := typeOf(name, v)

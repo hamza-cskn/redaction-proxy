@@ -12,12 +12,11 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// A wallet's seed phrase is all of its keys, written as words that a person can
-// note down (BIP39): 12, 15, 18, 21 or 24 of a list of 2048, eleven bits each,
-// of which the last few are a checksum. So it is known by itself, wherever it
-// stands and whatever stands between its words. Behind a name of its own the
-// words are enough: they are of another language's list, or one is mistyped, and
-// it is somebody's all the same.
+// A wallet's seed phrase is all of its keys, written as words that a person can note down
+// (BIP39): 12, 15, 18, 21 or 24 of a list of 2048, eleven bits each, of which the last few are
+// a checksum. So it is known by itself, wherever it stands and whatever stands between its
+// words. Behind a name of its own the words are enough: they are of another language's list, or
+// one is mistyped, and it is somebody's all the same.
 
 // The English list, which nearly all wallets use, as the proposal has it
 // (github.com/bitcoin/bips, bip-0039/english.txt, MIT).
@@ -138,15 +137,14 @@ func nextWord(text string, i int) (s, e int) {
 	return s, e
 }
 
-// seedsIn finds the phrases among the words at run. Every twelve to 24 of them are
-// judged by themselves, however many stand around them: whoever writes a text could
-// fill any limit, and two phrases below each other would do so too.
+// seedsIn finds the phrases among the words at run. Every twelve to 24 of them are judged by
+// themselves, however many stand around them: whoever writes a text could fill any limit.
 //
-// One in sixteen twelve words have a right checksum by chance, and so a phrase often
-// has one that lies over its end. Where a phrase stands alone, with other signs around
-// it than between its words, that one goes, and a label in front (cash: …) stays
-// readable. But it only goes if no more than a third of its words are left in clear,
-// for it could be the phrase, and the other one be there by chance.
+// One in sixteen twelve words have a right checksum by chance, and so a phrase often has one
+// that lies over its end. Where a phrase stands alone, with other signs around it than between
+// its words, that one goes, and a label in front (cash: …) stays readable. But it only goes if
+// no more than a third of its words are left in clear, for it could be the phrase, and the
+// other one be there by chance.
 func seedsIn(text string, run []seedWord) (out []Finding) {
 	ns, gaps := make([]int, len(run)), make([]string, len(run)) // gaps[i] is before word i
 	for i, w := range run {
@@ -213,11 +211,11 @@ func alike(gaps []string) bool {
 	return !slices.ContainsFunc(gaps[1:], func(g string) bool { return !slices.Equal(strings.Fields(g), first) })
 }
 
-// seedOK reports whether the words with the numbers ns, as many as a phrase has, are
-// one: they have its checksum, the last bits of the last word, and are no list. What is
-// in the order of the alphabet, either way, but for breaks places, is one. So is a table
-// of our list, which breaks the order at the end of each line: at least as many of its
-// words have their next one below them.
+// seedOK reports whether the words with the numbers ns, as many as a phrase has, are one: they
+// have its checksum, the last bits of the last word, and are no list. What is in the order of
+// the alphabet, either way, but for breaks places, is one. So is a table of our list, which
+// breaks the order at the end of each line: at least as many of its words have their next one
+// below them.
 func seedOK(ns []int, breaks int) bool {
 	if breaks < 2 {
 		return false

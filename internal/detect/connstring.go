@@ -8,10 +8,10 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// A connection string says in one value where a program connects to and as whom. Its
-// passwords and keys are secrets, and nothing else in it is: hidden as a whole, the
-// program knows no host, and who answers "no secret" for the whole gives the password
-// away. Three forms are read.
+// A connection string says in one value where a program connects to and as whom. Its passwords
+// and keys are secrets, and nothing else in it is: hidden as a whole, the program knows no
+// host, and who answers "no secret" for the whole gives the password away. Three forms are
+// read.
 
 var (
 	// connPairRE is one "name=value;" of an ADO.NET, ODBC or Azure connection
@@ -79,11 +79,10 @@ func connString(v string) []connPair {
 // connPlaces are the names of where to connect to.
 var connPlaces = words("server host hostaddr hostname datasource addr address networkaddress endpoint accountname")
 
-// connSecrets returns findings, offset by off, for the secrets of v, when v is a
-// connection string. Each password and key is a finding, and so is a random-looking
-// value under another name; the server, the database and the options stay. One with
-// neither a password nor a key has no secret, unless another name says that it has
-// one: then ok is false, and v is judged as a whole.
+// connSecrets returns findings, offset by off, for the secrets of v, when v is a connection
+// string: each password and key, and a random-looking value under another name; the server, the
+// database and the options stay. One with neither a password nor a key has no secret, unless
+// another name says that it has one: then ok is false, and v is judged as a whole.
 func connSecrets(v string, off int) (fs []Finding, ok bool) {
 	secret, other, user := false, false, ""
 	pairs := connString(v)

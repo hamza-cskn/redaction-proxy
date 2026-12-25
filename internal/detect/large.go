@@ -11,17 +11,17 @@ import (
 	"redactproxy/internal/store"
 )
 
-// Large values. A value over maxStoredLen is no entry of the store, so only
-// what stands around it says that it is one: a secret's name, a file's. A
-// diff, a blame, a copy or a new file name doesn't say it. So the store keeps
-// sums of the value's pieces (store.Large), and its text is known by them:
+// Large values. A value over maxStoredLen is no entry of the store, so only what stands around
+// it says that it is one: a secret's name, a file's. A diff, a blame, a copy or a new file name
+// doesn't say it. So the store keeps sums of the value's pieces (store.Large), and its text is
+// known by them:
 //
-//   - windows of largeWin characters, side by side over each run of the value
-//     that has no blank and no quote in it, and one at the run's end. Any
-//     2*largeWin-1 characters of a run hold one, so they are found behind a
-//     diff's sign, in lines wrapped anew and where the text is cut off;
-//   - of a value folded over lines, each line as a whole. It is found where a
-//     line of the text ends with it.
+//   - windows of largeWin characters, side by side over each run of the value that has no blank
+//     and no quote in it, and one at the run's end. Any 2*largeWin-1 characters of a run hold
+//     one, so they are found behind a diff's sign, in lines wrapped anew and where the text is
+//     cut off;
+//   - of a value folded over lines, each line as a whole. It is found where a line of the text
+//     ends with it.
 //
 // A piece that reads as text has no sum: other text has it too.
 
@@ -60,9 +60,8 @@ func mulMod(a, b uint64) uint64 {
 	return s
 }
 
-// summer makes the sums: characters are the digits of a number in a base only
-// the store knows. So the sum of a window follows from that of the window one
-// character before.
+// summer makes the sums: characters are the digits of a number in a base only the store knows.
+// So the sum of a window follows from that of the window one character before.
 type summer struct {
 	base uint64
 	out  [256]uint64 // what takes a character out that leaves the window
@@ -103,10 +102,10 @@ var runByte = func() (t [256]bool) {
 
 const codeSigns = "(){}[]<>;,"
 
-// learnLarge registers v, which rule found and which is cut, as a large value.
-// A block nobody judged is none, only its lines are known, and so it is with
-// what isn't matched in pieces at any size (secretType): a mail in base64 with
-// an address in it. A run past the budget is judged wherever else it stands.
+// learnLarge registers v, which rule found and which is cut, as a large value. A block nobody
+// judged is none, only its lines are known, and so it is with what isn't matched in pieces at
+// any size (secretType): a mail in base64 with an address in it. A run past the budget is
+// judged wherever else it stands.
 func (e *Engine) learnLarge(v string, t marker.Type, rule string, o store.Origin) {
 	unjudged := rule == ruleFolded || !secretType(t)
 	if e.dry || rule == ruleBudget || unjudged && !strings.Contains(v, "\n") || !unjudged && len(v) <= maxStoredLen {
@@ -239,9 +238,8 @@ func opaquePieces(v string) bool {
 	return 2*text <= n
 }
 
-// readsAsText reports whether p, a piece of a value, reads as text. Of random
-// characters, in base64, hex or any others, no piece of 64 reaches 2.25 bytes
-// per token.
+// readsAsText reports whether p, a piece of a value, reads as text: random characters, in
+// base64, hex or any others, have fewer bytes per token.
 func readsAsText(p string) bool {
 	return foreignText(p) || strings.IndexFunc(p, unicode.IsLetter) >= 0 && 4*len(p) >= 9*tokenCount(p)
 }
@@ -255,9 +253,8 @@ type larges struct {
 	lines bool // there are sums of lines
 }
 
-// largeSet holds the sums of some values. A new value's set is joined with
-// those of about its size, so taking in one after the other costs little, and
-// there are few sets to look in.
+// largeSet holds the sums of some values. A new value's set is joined with those of about its
+// size, so taking in one after the other costs little, and there are few sets to look in.
 type largeSet struct {
 	sums   []uint64 // in order
 	of     []int32  // whose each is, in larges.vals
@@ -313,9 +310,8 @@ func joinSets(a, b largeSet) largeSet {
 	return s
 }
 
-// lookup returns the value that has a piece with this sum, a line or a window
-// (kind), and the sum's flags. A judged value comes before an unjudged one,
-// which only counts with all.
+// lookup returns the value that has a piece with this sum, a line or a window (kind), and the
+// sum's flags. A judged value comes before an unjudged one, which only counts with all.
 func (l *larges) lookup(sum, kind uint64, all bool) (val int32, flags uint64, ok bool) {
 	from := sum << sumBits
 	for i := range l.sets {
@@ -475,12 +471,11 @@ func below(text string, s, e, next int) bool {
 	return strings.Count(between, "\n") == 1 && blank(between) && blank(text[startOfLine(text, s):s])
 }
 
-// inBlocks fits what largeFindings found in text to its folded blocks. From
-// the first part of a large value in one to the last it is one value, a line
-// between that nobody knows too. Not in a diff's lines: a sign is a character
-// of base64 as well, and what it says is to stay. Of a value nobody judged
-// half of the block's lines have to be there: this block was judged, and
-// other images begin with the same line.
+// inBlocks fits what largeFindings found in text to its folded blocks. From the first part of a
+// large value in one to the last it is one value, a line between that nobody knows too. Not in
+// a diff's lines: a sign is a character of base64 as well, and what it says is to stay. Of a
+// value nobody judged half of the block's lines have to be there: other images begin with the
+// same line.
 func inBlocks(text string, fs []Finding, blocks []foldBlock) []Finding {
 	lines := func(s, e int) int { return 1 + strings.Count(text[s:e], "\n") }
 	var kept []Finding
@@ -627,9 +622,8 @@ func (s *largeScan) write(l *larges, p []byte) *KnownHit {
 	return nil
 }
 
-// held returns how many of the last bytes a window can still make a part of a
-// large value. A few don't count: they say nothing yet, and a message can end
-// with them.
+// held returns how many of the last bytes a window can still make a part of a large value. A
+// few don't count: they say nothing yet, and a message can end with them.
 func (s *largeScan) held() int {
 	if s.run < largeWin/4 {
 		return 0

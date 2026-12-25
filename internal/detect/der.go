@@ -18,14 +18,11 @@ const minOwnNumber = 16
 // hostTag is the tag of a host's name among the names that a certificate is for.
 const hostTag = 2
 
-// ownOf reports for each byte of v, a certificate or a key in base64, whether it
-// writes what is its own: a long number, the name of its owner. What is between
-// them stands in thousands of others: an algorithm, a length, a date, the name
-// of who signed. pip brings the authorities of the whole web in one file
-// (certifi/cacert.pem), and a piece of a project's certificate that isn't its
-// own would be found in most of them. The public half of a key is none of its
-// own either: it stands in a file for everybody. It returns nil if v can't be
-// read.
+// ownOf reports for each byte of v, a certificate or a key in base64, whether it writes what is
+// its own: a long number, the name of its owner. What is between them stands in thousands of
+// others, such as the authorities that pip brings: an algorithm, a length, a date, the name of
+// who signed. The public half of a key is none of its own either: it stands in a file for
+// everybody. It returns nil if v can't be read.
 func ownOf(v string) []bool {
 	der, at := derOf(v)
 	own := make([]bool, len(der))

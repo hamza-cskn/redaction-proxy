@@ -7,16 +7,14 @@ import (
 	"redactproxy/internal/store"
 )
 
-// Later looks for what a second Redact of a text would find that the first
-// one did not. What the rules find depends on the text alone, so that is
-// where a value stands that the store has learned since: in the text, in a
-// string of a JSON document, or in what an encoded run decodes to. Later
-// goes to the same places by the same code (decoded) without the rules,
-// which are most of what Redact costs. It may see a value that Redact
-// leaves alone, never the other way round.
+// Later looks for what a second Redact of a text would find that the first one did not. What
+// the rules find depends on the text alone, so that is where a value stands that the store has
+// learned since: in the text, in a string of a JSON document, or in what an encoded run decodes
+// to. Later goes to the same places by the same code (decoded) without the slow rules. It may
+// see a value that Redact leaves alone, never the other way round.
 //
-// Values are taken out of the store as well (Exempt). Then a text shows
-// less than it could, and Later does not tell. One goroutine uses it.
+// Values are taken out of the store as well (Exempt). Then a text shows less than it could, and
+// Later does not tell. One goroutine uses it.
 type Later struct {
 	// Version is the store's: what it had learned by then is looked for.
 	Version uint64

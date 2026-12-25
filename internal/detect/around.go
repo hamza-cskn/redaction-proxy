@@ -8,13 +8,11 @@ import (
 	"unicode/utf8"
 )
 
-// Most of gitleaks' rules look for a service's name and for a value that
-// stands behind it. Such an expression takes one or two seconds for a million
-// characters that are a single word, and a picture in a notebook, a font in a
-// style sheet and a source map are one. In as many characters of base64
-// stands every name of four letters by chance (okta, etsy, snyk). A match is
-// nowhere but around the name, so only that is read: as far as a match can
-// reach (rule.reach).
+// Most of gitleaks' rules look for a service's name and for a value that stands behind it. Such
+// an expression is slow on a long text that is a single word, a picture in a notebook or a
+// source map, and in that much base64 stands every name of four letters by chance (okta, etsy).
+// A match is nowhere but around the name, so only that is read: as far as a match can reach
+// (rule.reach).
 
 // maxSpelled is how many words an expression may stand for, to be taken as
 // these words.
@@ -156,10 +154,10 @@ func joined(as, bs []string) (all []string) {
 	return all
 }
 
-// around returns the matches of r in text: what r.re finds in all of it, but
-// read are only the r.reach bytes before and behind each of r.keywords. One
-// more on both sides shows what stands beside a match. One that began or ended
-// at the border of what is read would be longer than there are.
+// around returns the matches of r in text: what r.re finds in all of it, but read are only the
+// r.reach bytes before and behind each of r.keywords. One more on both sides shows what stands
+// beside a match. One that began or ended at the border of what is read would be longer than
+// there are.
 func (r *rule) around(text string) (out [][]int) {
 	if strings.Contains(text, "\u017f") || strings.Contains(text, "\u212a") {
 		return r.re.FindAllStringSubmatchIndex(text, -1) // an s and a k to (?i), and to no search for a word

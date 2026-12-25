@@ -49,10 +49,9 @@ func (r *rule) apply(text, lower string, p Profile, src *source, out []Finding) 
 // in auth={login:{password:"…"}}: each of them costs a look at all behind it.
 const maxNames = 8
 
-// take appends what ms, matches of r in text, find. A name right behind
-// another one is taken for its value. So where a match of a rule with a search
-// of its own finds nothing, what it ran over is searched again, names deep. No
-// name is as long as what is cut at maxNamed characters.
+// take appends what ms, matches of r in text, find. A name right behind another one is taken
+// for its value: where a match of a rule with a search of its own finds nothing, what it ran
+// over is searched again, names deep. No name is as long as what is cut at maxNamed characters.
 func (r *rule) take(text string, ms [][]int, src *source, names int, out []Finding) []Finding {
 	for _, m := range ms {
 		s, e, t, ok := r.value(text, m, src)
@@ -74,9 +73,8 @@ func (r *rule) take(text string, ms [][]int, src *source, names int, out []Findi
 // value returns the secret in m, a match of r in text, and its type.
 func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type, ok bool) {
 	if src != nil && r.name == "assignment" {
-		// t = "New password: ", u = "x": the quote after the key ends
-		// a literal, and what the match ran over is code, maybe with
-		// another assignment in it.
+		// t = "New password: ", u = "x": the quote after the key ends a literal, and the match
+		// ran over code.
 		if s := max(m[4], m[6]); s >= 0 && !src.inLiteral(s) {
 			return 0, 0, "", false
 		}
@@ -92,9 +90,8 @@ func (r *rule) value(text string, m []int, src *source) (s, e int, t marker.Type
 	return s, e, r.typ, s >= 0 && s < e && (r.check == nil || r.check(text, s, e)) && !masked(text[s:e])
 }
 
-// masked reports whether v is the form of a token with nothing in it: behind a prefix that
-// says what it is, one character over and over (ghp_xxxxxxxx…, AKIAXXXXXXXXXXXXXXXX,
-// xoxb-xxxxxxxxx-xxxxxxxxxx-xxxxxxxxxxxx).
+// masked reports whether v is the form of a token with nothing in it: one character over and
+// over behind a prefix (ghp_xxxxxxxx…).
 func masked(v string) bool {
 	if len(v) < minMask || strings.IndexByte("xX0*", v[len(v)-1]) < 0 {
 		return false
@@ -173,16 +170,12 @@ func shifted(m []int, s int) []int {
 	return m
 }
 
-// sentenceRE is what stands on a line before a directive of redis.conf that
-// the text only speaks of: a word ("with the requirepass option"), the end
-// of a sentence, the beginning of a comment in C.
+// sentenceRE is what stands before a directive of redis.conf that the text only speaks of: a
+// word, the end of a sentence, the beginning of a comment in C.
 var sentenceRE = re(`(?i)(?:(?:^|[\s("'*/])([a-z]+)|[.,!?]|/\*+|//|^[ \t]*\*)[ \t]+$`)
 
-// inSentence reports whether the directive at i is only spoken of, and the
-// value a plain word. It is not at the beginning of a line, as an option
-// (--requirepass) or a value ({requirepass x}), nor after a command that sets
-// it or writes it to a file. What stands before it is read as far as a word
-// goes: a line can hold as many directives as a file has room for.
+// inSentence reports whether the directive at i is only spoken of, and the value a plain word:
+// not at the beginning of a line, as an option or a value, nor behind a command that sets it.
 func inSentence(text string, i, s, e int) bool {
 	m := sentenceRE.FindStringSubmatch(lineBefore(text, i, formWindow))
 	return m != nil && !writers[strings.ToLower(m[1])] && wordOnly(strings.TrimRight(text[s:e], ".,;:!?)"))
@@ -216,12 +209,9 @@ func builtinRules() []rule {
 			re: re(`gl(?:pat|oas|dt|rt|rtr|cbt|ptt|ft|imt|agent|wt|soat|ffct)-[A-Za-z0-9_\-]{8,}`)},
 		{name: "slack-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"xox", "xapp-"},
 			re: re(`xox[abposr]-[A-Za-z0-9_\-]{10,}|xapp-[A-Za-z0-9_\-]{10,}`)},
-		// A webhook URL: the secret is the end of its path. The scheme and
-		// the host stay, so the URL is still one with the marker in it. The
-		// vendor gives it 24 or 32 characters at Slack, 32 and a GUID at
-		// Teams and 68 at Discord: a much shorter end is a word of a test
-		// or an example, and would be hidden wherever the code has it. The
-		// IDs in front of it have up to 18 digits.
+		// A webhook's secret is the end of its path; the rest stays, so it is still a URL. A
+		// much shorter end is a word of an example, and would be hidden wherever the code has
+		// it.
 		{name: "slack-webhook", typ: marker.Token, prio: 90, keywords: []string{"hooks.slack.com"}, group: 1, check: notBeforeMarker,
 			re: re(`https://hooks\.slack\.com/(?:services|workflows|triggers)/(?:[A-Za-z0-9_\-]+/)*([A-Za-z0-9_\-]{20,})`)},
 		{name: "teams-webhook", typ: marker.Token, prio: 90, keywords: []string{"webhook.office.com"}, group: 1,
@@ -244,9 +234,8 @@ func builtinRules() []rule {
 			re: re(`hf_[A-Za-z0-9_\-]{20,}`)},
 		{name: "aws-access-key-id", typ: marker.APIKey, prio: 90, check: tokenOK, keywords: []string{"akia", "asia", "abia", "acca", "a3t"},
 			re: re(`(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16,}`)},
-		// Laravel's application key: "base64:" and a key of 32 or 16 bytes,
-		// under any name (APP_KEY in .env, 'key' in a cached config) and
-		// with none (php artisan key:generate --show).
+		// Laravel's application key, under any name (APP_KEY in .env, 'key' in a cached config)
+		// and with none (php artisan key:generate --show).
 		{name: "laravel-key", typ: marker.APIKey, prio: 90, check: laravelKeyOK, keywords: []string{"base64:"},
 			re: re(`base64:(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{22}==)`)},
 		{name: "npm-token", typ: marker.Token, prio: 90, check: tokenOK, keywords: []string{"npm_"},
@@ -328,9 +317,8 @@ func builtinRules() []rule {
 	}
 }
 
-// notBeforeMarker: a path segment isn't the secret when a registered marker
-// (masked as NUL bytes) is the segment after it: the marker stands where
-// the secret was.
+// notBeforeMarker: a path segment isn't the secret when a registered marker (masked as NUL
+// bytes) is the segment after it.
 func notBeforeMarker(text string, s, e int) bool {
 	return !(e+1 < len(text) && text[e] == '/' && text[e+1] == 0)
 }
@@ -367,9 +355,8 @@ func hostnameRules(declared []string) []rule {
 	return rs
 }
 
-// hostIn finds the host in a match of x, a rule for hosts. A label that has
-// the field of a format is none of it: the program needs the field in
-// "%s.db.internal", and "%s.internal" names no machine.
+// hostIn finds the host in a match of x, a rule for hosts. A label with the field of a format
+// is none of it: "%s.db.internal" needs it, and "%s.internal" names no machine.
 func hostIn(x *regexp.Regexp) func(text string, m []int) (s, e int, t marker.Type, ok bool) {
 	return func(text string, m []int) (int, int, marker.Type, bool) {
 		s, e := m[0], m[1]
@@ -383,16 +370,16 @@ func hostIn(x *regexp.Regexp) func(text string, m []int) (s, e int, t marker.Typ
 	}
 }
 
-// called reports whether text[s:e], which ends like a host's name, is a function's
-// where it is called: threading.local(), res.local(key, val). Behind a host such a
-// bracket has its address, or its name has a digit or a dash.
+// called reports whether text[s:e], which ends like a host's name, is a function's where it is
+// called: res.local(key, val). A host with such a bracket has its address there, or a digit or
+// a dash in its name.
 func called(text string, s, e int) bool {
 	return callRE.MatchString(text[s:min(len(text), e+1)]) && !bracketedIPRE.MatchString(text[e:min(len(text), e+48)])
 }
 
-// beforeOption reports whether text[s:e], behind the key at k in an error's path of keys, is
-// a word about one of the keys below it, whose name follows in quotes: "session: redis:
-// password: option 'sentinel_password' is required".
+// beforeOption reports whether text[s:e], behind the key at k in an error's path of keys, is a
+// word about a key below it: "session: redis: password: option 'sentinel_password' is
+// required".
 func beforeOption(text string, k, s, e int) bool {
 	return strings.Trim(text[s:e], "abcdefghijklmnopqrstuvwxyz") == "" && keyAboveRE.MatchString(text[max(0, k-64):k]) &&
 		optionNameRE.MatchString(text[e:min(len(text), e+64)])
@@ -408,12 +395,10 @@ var (
 	bracketedIPRE = re(`^\([ \[]*(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9A-Fa-f]{0,4}:[0-9A-Fa-f:]*:)`)
 )
 
-// spokenOf reports whether the text names v = text[s:e] and sets nothing: a
-// colon follows it (password: pbkdf2: option 'variant' must be one of …), or
-// a mark-up's quotes for code are around it (Pass: `aria-pressed` buttons), or
-// around the setting and v is a name in code (`password=form.pwd`), or it
-// starts the reason for a verdict. A random value is no name, nor is a strong
-// password that doesn't read as one.
+// spokenOf reports whether the text names v = text[s:e] and sets nothing: a colon follows it,
+// or a mark-up's quotes for code are around it (Pass: `aria-pressed` buttons), or around the
+// setting and v is a name in code (`password=form.pwd`), or it starts the reason for a verdict.
+// A random value is no name, nor is a strong password that doesn't read as one.
 func spokenOf(text string, _, s, e int) bool {
 	v := text[s:e]
 	if (randomValue(v) || strongPassword(v)) && !textLike(v) {
@@ -483,10 +468,8 @@ func matchFlag(text string, m []int) (int, int, marker.Type, bool) {
 // portsRE is what docker's -p publishes: docker run --name mongo -p 27017:27017.
 var portsRE = re(`^(?:[0-9.]+:)?[0-9]+(?:-[0-9]+)?:[0-9]+(?:-[0-9]+)?(?:/[a-z]+)?$`)
 
-// xmlElementRE finds an XML element whose name ends in a secret-like word
-// and whose content is text, maybe in a CDATA section: Maven's settings.xml
-// (<password>…</password>), Tomcat and .NET configs. Group 1 is the name,
-// group 2 the text, group 3 the name in the closing tag.
+// xmlElementRE finds an XML element whose name (group 1, again in 3) ends in a secret-like
+// word, and its text (group 2), maybe in a CDATA section.
 var xmlElementRE = re(`(?i)<([A-Za-z0-9_.:\-]*` + secretKeyWord + `)(?:\s[^<>]*)?>\s*(?:<!\[CDATA\[)?([^<>\r\n]+?)(?:\]\]>)?\s*</([A-Za-z0-9_.:\-]+)\s*>`)
 
 func matchXMLElement(text string, m []int) (int, int, marker.Type, bool) {
@@ -509,9 +492,9 @@ func matchXMLElement(text string, m []int) (int, int, marker.Type, bool) {
 	return s, e, t, true
 }
 
-// namedElementRE finds the text of an element that has its name in an
-// attribute, <entry key="db.password">…</entry>, with .NET's <value> in between
-// too, or in the element before: Hadoop's <name>…</name><value>…</value>.
+// namedElementRE finds the text of an element that has its name in an attribute, <entry
+// key="db.password">…</entry>, or in the element before, Hadoop's
+// <name>…</name><value>…</value>.
 var namedElementRE = re(`(?i)(?:<[\w:.\-]+\s(?:[^<>]*?\s)?(?:name|key|id)\s*=\s*["']([\w.:\-]*` + secretKeyWord + `)["'][^<>]*>\s*(?:<value(?:\s[^<>]*)?>\s*)?` +
 	`|<(?:name|key)>\s*([\w.:\-]*` + secretKeyWord + `)\s*</(?:name|key)>\s*<(?:value|string)>\s*)(?:<!\[CDATA\[)?([^<>\s]+)(?:\]\]>)?\s*</`)
 
@@ -527,9 +510,8 @@ func matchNamedElement(text string, m []int) (int, int, marker.Type, bool) {
 var (
 	dottedIdent  = re(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
 	rubySymbolRE = re(`^:[A-Za-z_][A-Za-z0-9_]*[?!]?$`)
-	// namespacedRE is a class's name with its namespace, as PHP writes it
-	// and as JSON escapes it: \App\Http\Middleware\Authenticate::class.
-	// Or a package's with its owner, as npm does: @nestjs/authentication.
+	// namespacedRE is a class's name with its namespace, as PHP writes it and as JSON escapes
+	// it, or a package's with its owner (@nestjs/authentication).
 	namespacedRE = re(`^\\{0,2}[A-Za-z_][A-Za-z0-9_]*(?:\\{1,2}[A-Za-z_][A-Za-z0-9_]*)+(?:::class)?$|^@[a-z0-9\-]+/[a-z\-]+$`)
 	// escapedRE is one to three characters as code writes them: "\ufffd".
 	escapedRE = re(`^(?:\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}){1,3}$`)
@@ -623,13 +605,10 @@ var taggedRE = re(`^!{1,2}[A-Za-z][A-Za-z0-9_:.\-]*[ \t]+[^\s#]`)
 // minified file is one line with thousands of values.
 const maxSpanLine = 4096
 
-// codeSpan returns the bare value text[s:e] without the backquotes of a code
-// span in Markdown and what stands behind it: `password: null`, password:
-// `admin`. In a template literal those of its text have a backslash.
-//
-// They are quotes: behind `KEY=value` the value is judged as one in quotes, be
-// it a name in code (Tfqrzn.gzotzr) or not, unless it has a sign of code. One
-// that has them for itself is read by wrapped; what is left is code.
+// codeSpan returns the bare value text[s:e] without the backquotes of a code span in Markdown
+// and what stands behind it: password: `admin`. In a template literal those of its text have a
+// backslash. The backquotes are quotes: the value of `KEY=value` is judged as one in quotes,
+// unless it has a sign of code. One that has them for itself is read by wrapped.
 func codeSpan(text string, s, e int) (_, _ int, quoted bool) {
 	var quotes [2][][2]int // where each begins and ends: those with a backslash, plain ones
 	for i := s; i < e; i++ {
@@ -671,9 +650,8 @@ func codeSpan(text string, s, e int) (_, _ int, quoted bool) {
 	return s, e, false
 }
 
-// laravelKeyOK accepts a key that stands alone and is random: a longer
-// base64 value goes on after it, and a placeholder is one character over
-// and over.
+// laravelKeyOK accepts a random key that stands alone: a longer base64 value goes on after it,
+// and a placeholder is one character over and over.
 func laravelKeyOK(text string, s, e int) bool {
 	if e < len(text) && (isAlnum(text[e]) || strings.IndexByte("+/=", text[e]) >= 0) {
 		return false
@@ -681,11 +659,9 @@ func laravelKeyOK(text string, s, e int) bool {
 	return tokenOK(text, s, e) && entropy(text[s+len("base64:"):e]) >= 3.5
 }
 
-// beforeHost returns where the bare value text[s:e] ends when its key, at
-// ks, is the user of a URL (https://x-access-token:…@github.com/org): right
-// after "://". The value is then the URL's password, and ends at the last
-// "@" of the authority; the host and path after it are no part of it.
-// Without an "@" the value ends where it did.
+// beforeHost returns where the bare value text[s:e] ends when its key, at ks, is the user of a
+// URL (https://x-access-token:…@github.com/org): at the last "@" of the authority. Without one
+// it ends where it did.
 func beforeHost(text string, ks, s, e int) int {
 	if !strings.HasSuffix(text[:ks], "://") {
 		return e
@@ -733,9 +709,9 @@ func keyedValueOK(key, value string, quoted bool, t marker.Type) bool {
 	return plausibleValue(key, value, quoted, t)
 }
 
-// publicTokenRE is what .NET names a library's publisher by, eight bytes of a
-// hash of its public key: PublicKeyToken=b03f5f7f11d50a3a is Microsoft's. Only
-// that name in one word, and only that length: PUBLIC_KEY_TOKEN may be anybody's.
+// publicTokenRE is what .NET names a library's publisher by, eight bytes of a hash of its
+// public key. Only that name in one word, and only that length: PUBLIC_KEY_TOKEN may be
+// anybody's.
 var publicTokenRE = re(`(?i)^(?:.*[.:])?publickeytoken=[0-9a-f]{16}$`)
 
 // handlerRE is code in a page's attribute, which has the name of an event:
@@ -763,10 +739,9 @@ func otherScript(value string) bool {
 	return strings.IndexFunc(value, func(r rune) bool { return unicode.Is(unicode.Latin, r) || unicode.IsDigit(r) }) < 0 && spokenText(value)
 }
 
-// longerName reports whether value is words, and among them all that key has before its
-// last one, at least two that stand for no secret: ASK_EMBEDDING_CREDENTIAL:
-// 'agent_builder_ask_embedding_credential'. A key that somebody made up has the others
-// too: encryption_key: 'a_not_so_secure_encryption_key'.
+// longerName reports whether value is words, and among them all that key has before its last
+// one, at least two that stand for no secret: ASK_EMBEDDING_CREDENTIAL:
+// 'agent_builder_ask_embedding_credential'.
 func longerName(key, value string) bool {
 	if !oneOfRE.MatchString(value) || !plainWords(value, "_-", 0, 0) || keyPart(key, value) {
 		return false
@@ -791,10 +766,9 @@ var credentialWords = map[string]bool{
 	"token": true, "key": true, "auth": true, "credential": true, "credentials": true,
 }
 
-// namedInKey reports whether value, a password, is a whole word of its key
-// before the last one (POSTGRES_PASSWORD=postgres, MYSQL_ROOT_PASSWORD=root):
-// a default credential, not a secret. As a known value the word would be
-// redacted in every image name, user name and URL scheme that holds it.
+// namedInKey reports whether value, a password, is a whole word of its key before the last one
+// (POSTGRES_PASSWORD=postgres): a default credential. As a known value the word would be hidden
+// in every image name, user name and URL scheme.
 func namedInKey(key, value string) bool {
 	toks := splitIdent(key)
 	for _, w := range toks[:max(len(toks)-1, 0)] {
@@ -812,10 +786,9 @@ var (
 	passwordWord = re(`(?i)(?:password|passwd|passphrase|pwd|pass)$`)
 )
 
-// defaultName reports whether v, the same as user and password, reads as a
-// name (postgres, app_user, admin2) or is too short for a secret (sa, %s):
-// a default credential. Some services take one API token as both, and that
-// is a secret.
+// defaultName reports whether v, the same as user and password, reads as a name (postgres,
+// admin2) or is too short for a secret: a default credential. Some services take one API token
+// as both, and that is a secret.
 func defaultName(v string) bool { return len(v) < 4 || len(v) < 16 && nameRE.MatchString(v) }
 
 var nameRE = re(`^[A-Za-z]+(?:[-_.][A-Za-z]+)*[0-9]{0,4}$`)
@@ -823,11 +796,9 @@ var nameRE = re(`^[A-Za-z]+(?:[-_.][A-Za-z]+)*[0-9]{0,4}$`)
 // userWindow is how far from a password's key its user name is looked for.
 const userWindow = 1024
 
-// userNamed reports whether value, the password under the key
-// text[ks:ke], is the user name given for the same service in the lines
-// around it: the key that differs only in its last word (DB_USER: billing
-// for DB_PASSWORD: billing). A default credential, as user:user is in a
-// URL (urlPasswords). Lines cut by the window are left out.
+// userNamed reports whether value, the password under the key text[ks:ke], is the user name
+// given for the same service in the lines around it (DB_USER: billing for DB_PASSWORD:
+// billing): a default credential. Lines cut by the window are left out.
 func userNamed(text string, ks, ke int, value string) bool {
 	if !defaultName(value) {
 		return false
@@ -881,9 +852,8 @@ func plausibleValue(name, v string, quoted bool, t marker.Type) bool {
 		}
 	}
 	if t != marker.Password {
-		// Keys, tokens and secrets are random: entropy, but only together
-		// with the key-name context (D-41). A class's name with its
-		// namespace is none ("JWTAuth": "Tymon\JWTAuth\Facades\JWTAuth").
+		// Keys, tokens and secrets are random, but entropy says so only together with the key's
+		// name (D-41). A class's name with its namespace is none.
 		if isPathLike(v) && !opaque(v) && !slashKey(v) || len(v) < 8 || entropy(v) < 3.0 || namespacedRE.MatchString(v) {
 			return false
 		}
@@ -891,11 +861,9 @@ func plausibleValue(name, v string, quoted bool, t marker.Type) bool {
 	return true
 }
 
-// camelIdentifier reports whether v reads as a camelCase identifier in
-// code (authTokenValue, getHTTPResponse, opaqueValue123): it names a secret,
-// it isn't one. Every chunk is a word or an acronym of two letters or more
-// (a version such as V2 aside), and digits come only at the end. Random strings almost never pass: they
-// have one-letter chunks, or digits in the middle.
+// camelIdentifier reports whether v reads as a camelCase identifier in code (getHTTPResponse):
+// it names a secret, it isn't one. Every chunk is a word or an acronym of two letters or more
+// (a version such as V2 aside), and digits come only at the end.
 func camelIdentifier(v string) bool {
 	letters := strings.TrimRight(v, "0123456789")
 	if len(letters) < 4 || letters[0] < 'a' || letters[0] > 'z' {
@@ -931,11 +899,9 @@ func camelIdentifier(v string) bool {
 	return words >= 2
 }
 
-// typeOf is keyType for a name whose value is known. Some names say too little by
-// themselves, and enough before a value of the right form: a key of 32 or 64
-// bytes under one that ends in "key" (FERNET_KEY, Azure's AccountKey), a personal
-// access token under PAT, which is a pattern's name too, and a wallet's seed
-// phrase under "mnemonic", which is what a processor's instruction is called.
+// typeOf is keyType for a name whose value is known. Some names say enough only before a value
+// of the right form: a key of 32 or 64 bytes under one that ends in "key", a personal access
+// token under PAT, a wallet's seed phrase under "mnemonic".
 func typeOf(key, value string) (marker.Type, bool) {
 	if t, ok := keyType(key); ok {
 		return t, true
@@ -966,9 +932,8 @@ var (
 // keyType decides from a key name whether its value is a secret, and which type.
 func keyType(key string) (marker.Type, bool) {
 	if strings.Contains(key, "/") || strings.HasSuffix(key, `\`) {
-		// A package's name or a path, not a setting's: composer's
-		// "illuminate/auth": "self.version". Or a PHP namespace, with the
-		// directory of its classes: "Illuminate\Foundation\Auth\": "auth-backend/".
+		// A package's name or a path, not a setting's: composer's "illuminate/auth":
+		// "self.version". Or a PHP namespace, with the directory of its classes.
 		return "", false
 	}
 	toks := splitIdent(once(key))
@@ -1047,9 +1012,8 @@ var kubeSecretTypes = map[string]bool{
 	"bootstrap.kubernetes.io/token": true,
 }
 
-// secretHeavy is the stricter rule set for output of secret-heavy sources
-// (D-72): env-style lines with a secret-like key or a random-looking value,
-// and base64 values in YAML (kubectl get secret -o yaml).
+// secretHeavy is the stricter rule set for output of secret-heavy sources (D-72): env-style
+// lines with a secret-like key or a random-looking value, and base64 values in YAML.
 func secretHeavy(text string) []Finding {
 	var out []Finding
 	lines, end := newLineReader(text, nil), 0 // of the last secret over several lines
@@ -1085,15 +1049,11 @@ func secretHeavy(text string) []Finding {
 			}
 			continue
 		}
-		// A URL is high-entropy by its shape. Its hosts stay usable as an
-		// address (§3.4), and so do its scheme and ports; a random-looking
-		// part that can carry a secret is redacted on its own, and the
-		// url-password rule takes a credential in it. This holds for what
-		// net/url can't parse too (jdbc:mysql://…, unix:///…, several
-		// hosts): the parts are split by hand.
-		// Under a secret-like name (a webhook, a DSN) too, when it has
-		// such a part; with none, the name makes the whole value a secret,
-		// unless nothing in it can be one (plainURL).
+		// A URL is high-entropy by its shape. Its hosts, scheme and ports stay usable (§3.4); a
+		// random-looking part that can carry a secret is redacted on its own, and the
+		// url-password rule takes a credential in it, also in what net/url can't parse. Under a
+		// secret-like name with no such part, all of the value is a secret, unless nothing in
+		// it can be one (plainURL).
 		if fs, url := urlSecrets(key, v, s); !ok && url {
 			out = append(out, fs...)
 			continue
@@ -1101,10 +1061,9 @@ func secretHeavy(text string) []Finding {
 		if ok && t != marker.Password && fileForm(bare) {
 			continue // where the key is: TLS_PRIVATE_KEY=/etc/ssl/tls.key
 		}
-		// A connection string (Server=…;Password=…) keeps where to
-		// connect; its passwords and keys alone are redacted. A value
-		// scanned without its name (an environment variable's) is one
-		// from its first pair on, which reads here as the name.
+		// A connection string keeps where to connect; only its passwords and keys are redacted.
+		// One scanned without its name (an environment variable's) has its first key read here
+		// as the name.
 		fs, conn := connSecrets(v, s)
 		if !conn {
 			fs, conn = connSecrets(text[m[2]:e], m[2])
@@ -1126,9 +1085,8 @@ func secretHeavy(text string) []Finding {
 			out = append(out, Finding{Start: s, End: e, Type: t, Rule: "secret-heavy-env", prio: 65, weak: weak && wordOnly(bare)})
 		}
 	}
-	// A key of 32 hex characters and nothing else is Rails' master key
-	// (config/master.key): no name stands before it, the file is the key.
-	// A commit's or a file's hash is longer.
+	// A key of 32 hex characters and nothing else is Rails' master key: no name stands before
+	// it, the file is the key. A commit's or a file's hash is longer.
 	if m := loneKeyRE.FindStringSubmatchIndex(text); m != nil && entropy(text[m[2]:m[3]]) >= 3.0 {
 		out = append(out, Finding{Start: m[2], End: m[3], Type: marker.APIKey, Rule: "secret-heavy-lone-key", prio: 65})
 	}
@@ -1140,19 +1098,16 @@ func secretHeavy(text string) []Finding {
 	return out
 }
 
-// settingWords are the last words of a name that say its value is a
-// setting, whatever else the name holds: SESSION_DRIVER=file,
-// QUEUE_CONNECTION=sync and DB_CONNECTION=mysql are in every Laravel
-// project's .env, and the application must read them. Hidden, "file"
-// was a known value, and a marker in every package's name that holds it.
+// settingWords are the last words of a name that say its value is a setting, whatever else the
+// name holds (SESSION_DRIVER=file). Hidden, "file" was a known value, and a marker in every
+// name that holds it.
 var settingWords = words(
 	"driver engine connection channel level env environment host hostname port mode type",
 	"lifetime timeout ttl name domain store backend adapter provider method",
 )
 
-// settingKey reports whether key, an environment variable's name, ends in
-// a word that says its value is a setting (settingWords). Such a value is
-// a secret only when it looks random.
+// settingKey reports whether key ends in one of settingWords. Its value is a secret only when
+// it looks random.
 func settingKey(key string) bool {
 	toks := splitIdent(key)
 	return len(toks) > 0 && settingWords[toks[len(toks)-1]]
@@ -1189,10 +1144,9 @@ func randomValue(v string) bool {
 // what makes a value a secret where its name alone does not.
 func Random(v string) bool { return randomValue(v) && !slug(v) }
 
-// wordLike reports whether letters, the letters of a piece of a name, can
-// be words: no run of six consonants, and a vowel in any run of six letters
-// or more of one case. "aaaabbbbccccdddd" and "kfjqwpdl" are no words. A
-// letter beyond ASCII ends a run as a vowel does: 密码 is a word.
+// wordLike reports whether letters, the letters of a piece of a name, can be words: no run of
+// six consonants, and a vowel in any run of six letters or more of one case. A letter beyond
+// ASCII ends a run as a vowel does: 密码 is a word.
 func wordLike(letters string) bool {
 	run := 0
 	for i := 0; i < len(letters); i++ {
@@ -1213,11 +1167,10 @@ var b64ValueRE = re(`^[A-Za-z0-9+/]{8,}={0,2}$`)
 // starts with a slash, as one of 64 of AWS's does.
 func slashKey(v string) bool { return b64ValueRE.MatchString(v) && Random(v) && !pathForm(v, false) }
 
-// secretHeavyB64 reports whether v, a whole value from a secret-heavy source,
-// is base64 that looks like data: padded, random-looking, or standard base64
-// of text, however plain the text (a password). The data of a Kubernetes
-// secret, in YAML or JSON. A plain word of base64 letters decodes to
-// binary, so it isn't taken.
+// secretHeavyB64 reports whether v, a whole value from a secret-heavy source, is base64 that
+// looks like data, as a Kubernetes secret has it: padded, random-looking, or of text, however
+// plain the text (a password). A plain word of base64 letters decodes to binary, so it isn't
+// taken.
 func secretHeavyB64(v string) bool {
 	if !b64ValueRE.MatchString(v) {
 		return false
@@ -1233,9 +1186,8 @@ func secretHeavyB64(v string) bool {
 // a scheme, or schemes as in jdbc:mysql://, then "//".
 var urlValueRE = re(`^[A-Za-z][A-Za-z0-9+.\-]*:(?:[A-Za-z][A-Za-z0-9+.\-]*:)*//`)
 
-// randomURLParts returns findings, offset by off, for the random-looking
-// parts of the URL v, and for its password. The url-password rule finds a
-// password too, but not in a mongodb URL with several hosts.
+// randomURLParts returns findings, offset by off, for the random-looking parts of the URL v,
+// and for its password: the url-password rule finds none in a mongodb URL with several hosts.
 func randomURLParts(v string, off int) []Finding {
 	var out []Finding
 	if i := strings.Index(v, "://"); i >= 0 {
@@ -1262,13 +1214,10 @@ var (
 	slugWord = re(`^(?:(?:[a-z]+|[A-Z][a-z]+|[A-Z]{1,5})[0-9]{0,4}|[0-9]{1,4})$`)
 )
 
-// slug reports whether part, a piece of a URL, is words joined by "-", "_"
-// or ".", as a page's slug or a file name is (getting-started-with-go,
-// app-bundle.min.js, backup-2024.tar.gz): each a word in lower case,
-// capitalized or a short acronym, maybe with a short number after it, or a
-// short number. A word of four letters or more has a vowel. A random value
-// with separators in it (base64url, a UUID) has a piece that is none of
-// these.
+// slug reports whether part, a piece of a URL, is words joined by "-", "_" or ".", as a page's
+// slug or a file name is (app-bundle.min.js, backup-2024.tar.gz): each a word in lower case,
+// capitalized or a short acronym, maybe with a short number after it, or a short number. A
+// random value with separators in it has a piece that is none of these.
 func slug(part string) bool {
 	words := slugSep.Split(strings.Trim(part, "-_."), -1)
 	if len(words) < 2 {
@@ -1285,10 +1234,9 @@ func slug(part string) bool {
 	return true
 }
 
-// urlParts returns the spans, relative to v, of the parts of the URL v that
-// can carry a value: the user name, each path segment, each query value (or
-// parameter without one) and the fragment. The scheme, host and port are
-// none of them.
+// urlParts returns the spans, relative to v, of the parts of the URL v that can carry a value:
+// the user name, each path segment, each query value (or parameter without one) and the
+// fragment.
 func urlParts(v string) [][2]int {
 	i := strings.Index(v, "://")
 	if i < 0 {

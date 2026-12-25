@@ -54,11 +54,9 @@ type knownPat struct {
 	token bool
 }
 
-// knownSet matches the values of the store at a version. A build costs what
-// all of them are long together, and a workspace's first projection learns
-// thousands, a few in each file: so the values learned since the last build
-// of all have a small matcher of their own, more. It finds what one matcher
-// of all values finds, in the same order (first).
+// knownSet matches the values of the store at a version. A build costs what all of them are
+// long together, so the values learned since the last build of all have a small matcher of
+// their own, more. It finds what one matcher of all values finds, in the same order (first).
 type knownSet struct {
 	version uint64
 	entries []store.Entry
@@ -172,11 +170,9 @@ func (e *Engine) knownValues() *knownSet {
 	return e.known
 }
 
-// grow returns k with the values st learned since k was built in a matcher
-// of their own. It returns nil when all have to be built anew: a value was
-// taken out, one is a JSON document or in one, whose pieces depend on the
-// others (wrapperDocs), the small builds have cost as much as that, or
-// most values are new (a response with a thousand) and it costs little more.
+// grow returns k with the values st learned since k was built in a matcher of their own, or nil
+// when all have to be built anew: a value was taken out, one is a JSON document or in one,
+// whose pieces depend on the others (wrapperDocs), or it would cost little more.
 func (k *knownSet) grow(st *store.Store) *knownSet {
 	if k == nil || k.spent > len(k.ac.by) {
 		return nil
@@ -212,9 +208,9 @@ func (k *knownSet) step(at *[2]int32, c byte) (a, b []int32) {
 	return a, b
 }
 
-// first takes the first pattern off a and b, what step returned: the
-// longest. One of the same length in both is the same pattern, and is
-// the entry's that is before the other, as if one matcher held both.
+// first takes the first pattern off a and b, what step returned: the longest. One of the same
+// length in both is the same pattern, and is the entry's that is before the other, as if one
+// matcher held both.
 func (k *knownSet) first(a, b []int32) (en *store.Entry, p knownPat, _, _ []int32) {
 	if len(a) > 0 {
 		p = k.pats[a[0]]
@@ -243,9 +239,8 @@ func buildKnown(entries []store.Entry, version uint64) *knownSet {
 // buildKnownFor is buildKnown for a mode. In paranoid mode every piece of a certificate
 // is one of it, those that others have as well too.
 func buildKnownFor(entries []store.Entry, version uint64, paranoid bool) *knownSet {
-	// The store's order is a map's. A piece two values share goes to the
-	// first: longer values first, then by value, so the matcher is the same
-	// on every build.
+	// The store's order is a map's, and a piece two values share goes to the first: longer
+	// values first, then by value.
 	sort.Slice(entries, func(i, j int) bool { return before(&entries[i], &entries[j]) })
 	k := &knownSet{version: version, entries: entries, paranoid: paranoid}
 	seen := map[string]bool{}
@@ -271,10 +266,9 @@ func buildKnownFor(entries []store.Entry, version uint64, paranoid bool) *knownS
 		if how == matchNowhere {
 			continue
 		}
-		// A form of the value that is itself as short as the value (an
-		// escaped quote in it) is as common as the value: a token too.
-		// Hex and base64 of four bytes are eight characters, matched as
-		// they are.
+		// A form of the value that is itself as short as the value (an escaped quote in it) is
+		// as common as the value: a token too. Hex and base64 of four bytes are eight
+		// characters, matched as they are.
 		token := func(s string) bool { return how == matchToken && len(s) < minKnownLen }
 		add(v, knownPat{entry: i, kind: kindRaw, token: how == matchToken})
 		for _, f := range encodedForms(v) {
@@ -320,29 +314,22 @@ func buildKnownFor(entries []store.Entry, version uint64, paranoid bool) *knownS
 				if b64OfText(piece) {
 					continue // any base64 of the same words holds it
 				}
-				// A key's lines come with text around them: a PGP comment,
-				// an indent, the code that joins them. Another secret has
-				// text in it: the host of an address, a word of a sentence.
-				// A piece of that would match the same words in every other
-				// file.
+				// A key's lines come with text around them, and another secret can have text in
+				// it: a piece of that would match the same words in every other file.
 				if armored(en.Type) && textLike(piece) || ordinary(v, off) {
 					continue
 				}
-				// Nor is what every program has that makes such secrets a
-				// piece of this one: the alphabet an example's key counts
-				// through, the head of an address that AWS signed.
+				// Nor is what every program has that makes such secrets a piece of this one:
+				// the alphabet an example's key counts through, the head of an address that AWS
+				// signed.
 				if counts(piece) || strings.Contains(signedHead, piece) {
 					continue
 				}
-				// Mostly a run v repeats (a prefix on every line of a
-				// key printed by grep -n): it would match that run in
-				// other text, after any character it happens to follow.
-				// What this costs: pieces across a line break of an
-				// indented or prefixed key are skipped. Every 40-byte
-				// window of a key line still holds a piece, so it
-				// matches; a fragment around a line break can go
-				// unmatched up to about 46 bytes (measured on RSA PEM,
-				// plain, indented and grep-prefixed).
+				// Mostly a run v repeats (a prefix on every line of a key printed by grep -n):
+				// it would match that run in other text. What this costs: pieces across a line
+				// break of an indented or prefixed key are skipped, so a fragment around one
+				// can go unmatched up to about 46 bytes. Every 40-byte window of a key line
+				// still holds a piece.
 				if repeated(v, piece[:partialEdge]) || repeated(v, piece[partialChunk-partialEdge:]) {
 					continue
 				}
@@ -367,29 +354,20 @@ const (
 	matchAnywhere          // wherever its bytes occur
 )
 
-// howMatched is the one rule on where a value of the store is matched. It
-// goes by the value as it is now, not by how it was registered, so a store
-// from before is read by today's rule.
+// howMatched is the one rule on where a value of the store is matched. It goes by the value as
+// it is now, not by how it was registered, so an old store is read by today's rule.
 //
-// The user's rule: a value of four or more characters is matched
-// everywhere, except the words of the list (words.go) and what was
-// registered Unmatched (a plain word, plainWord). Two things are
-// added to it, because without them four characters turn other text into
-// markers:
-//   - A value of four or five characters is matched as a whole token only.
-//     As plain bytes it is in hashes, base64 and minified code: of 300
-//     random four-character values of digits, 13 were in 64 KiB of go.sum
-//     lines and 12 in this repository's Go files; as tokens, none and 3.
-//   - A number of four or five digits is not matched at all: it is a port,
-//     a year, a size. 199 of the 10000 four-digit numbers stand as a token
-//     somewhere in this repository's Go files.
-//   - Nor is a piece of the alphabet (0123456789) but as a whole token.
+// A value of four or more characters is matched everywhere, except the words of the list
+// (words.go) and what was registered Unmatched (plainWord). Four characters are in any hash,
+// base64 and minified code, so:
+//   - A value of four or five characters is matched as a whole token only, and so is a piece of
+//     the alphabet (0123456789).
+//   - A number of four or five digits is not matched at all: it is a port, a year, a size.
 //
-// What the user declared is matched wherever its bytes occur, however
-// short and whatever word it is (D-64). A value that the sandbox put where no
-// rule finds it (Everywhere) is matched as a token, or it would be in all
-// words that hold it: a test's password is "test", and so begins testify.
-// Only one that it put between two letters is matched by its bytes.
+// What the user declared is matched wherever its bytes occur, however short and whatever word
+// it is (D-64). A value that the sandbox put where no rule finds it (Everywhere) is matched as
+// a token, or it would be in all words that hold it: a test's password is "test", and so begins
+// testify. Only one that it put between two letters is matched by its bytes.
 func howMatched(en store.Entry) matching {
 	v := en.Value
 	switch {
@@ -441,10 +419,8 @@ func MatchedAt(en store.Entry, text string, s, e int) bool {
 // whatever becomes of it: as a word "on" is in half of a project's files.
 func TooShort(v string) bool { return len(v) < minTokenLen }
 
-// TokenOnly reports whether a value that is not declared would be matched
-// as a whole token only, or not at all: it is too short to be matched
-// wherever its bytes occur, or a piece of the alphabet, which is in every
-// alphabet (…XYZ0123456789).
+// TokenOnly reports whether a value that is not declared would be matched as a whole token
+// only, or not at all: it is too short, or a piece of the alphabet.
 func TokenOnly(v string) bool { return len(v) < minKnownLen || oneByOne(v) }
 
 // oneByOne reports whether v is letters or digits, each the next of the one before.
@@ -457,33 +433,30 @@ func oneByOne(v string) bool {
 	return true
 }
 
-// isWordByte reports whether c continues a token: an ASCII letter, a digit
-// or an underscore. A byte of a character outside ASCII does not: the
-// value in “quotes” or before a dash is still the value.
+// isWordByte reports whether c continues a token: an ASCII letter, a digit or an underscore. A
+// byte outside ASCII does not: the value in “quotes” or before a dash is still the value.
 func isWordByte(c byte) bool { return isAlnum(c) || c == '_' }
 
-// whole reports whether text[s:e] stands as a token of its own: neither
-// neighbour continues it. The ends of the text are borders, and so is a line
-// break that is written in front of it (\n).
+// whole reports whether text[s:e] stands as a token of its own: neither neighbour continues it.
+// A line break that is written in front of it (\n) is a border as well.
 func whole(text string, s, e int) bool {
 	return (s == 0 || !isWordByte(text[s-1]) || behindBreak(text, s)) && (e == len(text) || !isWordByte(text[e]))
 }
 
-// canBePiece reports whether en is left alone as a piece of an open address
-// (inOpenAddress). What the user declared is not (D-64), nor what the sandbox
-// put into one itself (store.MatchEverywhere): with a 1 before its marker
-// 98.51.100.7 would be in clear, as the example 198.51.100.7.
+// canBePiece reports whether en is left alone as a piece of an open address (inOpenAddress).
+// What the user declared is not (D-64), nor what the sandbox put into one itself
+// (store.MatchEverywhere): with a 1 before its marker 98.51.100.7 would be in clear, as the
+// example 198.51.100.7.
 func canBePiece(en *store.Entry) bool {
 	return en.Type == marker.IP && !en.Declared && en.Everywhere != store.AsBytes
 }
 
-// inOpenAddress reports whether the known address text[s:e] is only a piece
-// of an address or a network there that is no secret: the start of
-// 128.0.0.0/1, the end of 2001:db8:1::/64. With a stand-in for the piece it
-// would be none any more. As one in a drawing (drawing.go) it stays in a file
-// and is no known value in what the sandbox says. Everywhere else it is one:
-// the sandbox could have the rest of an open address put next to it
-// (git log --format=2%s, and 34.120.5.6 is in the multicast 234.120.5.6).
+// inOpenAddress reports whether the known address text[s:e] is only a piece of an address or a
+// network there that is no secret: the start of 128.0.0.0/1, which it would be no more with a
+// stand-in. As one in a drawing (drawing.go) it stays in a file and is no known value in what
+// the sandbox says. Everywhere else it is one: the sandbox could have the rest of an open
+// address put next to it (git log --format=2%s, and 34.120.5.6 is in the multicast
+// 234.120.5.6).
 func inOpenAddress(en *store.Entry, text string, s, e int) bool {
 	if !canBePiece(en) {
 		return false
@@ -536,11 +509,9 @@ func jsonDocs(entries []store.Entry) []int {
 	return docs
 }
 
-// wrapperDocs returns the entries that are a JSON document holding
-// another known value (a pull secret's config, known with its password):
-// what is secret in it is matched on its own, and the rest, its keys and
-// its registry's name, is in every document of its kind. Such an entry is
-// matched whole, not in pieces.
+// wrapperDocs returns the entries that are a JSON document holding another known value (a pull
+// secret's config, known with its password). The rest of it, its keys and its registry's name,
+// is in every document of its kind, so it is matched whole, not in pieces.
 func wrapperDocs(entries []store.Entry) map[int]bool {
 	docs := jsonDocs(entries)
 	if len(docs) == 0 {
@@ -572,10 +543,9 @@ func wrapperDocs(entries []store.Entry) map[int]bool {
 	return out
 }
 
-// b64OfText reports whether piece is base64, at any of its four
-// alignments, of plain ASCII text with punctuation or a space in it: a
-// piece of encoded JSON, of a URL, of "user:password". A piece of a random
-// value almost never is.
+// b64OfText reports whether piece is base64, at any of its four alignments, of plain ASCII text
+// with punctuation or a space in it: of JSON, a URL, "user:password". A piece of a random value
+// almost never is.
 func b64OfText(piece string) bool {
 	for off := 0; off < 4; off++ {
 		s := piece[off:]
@@ -633,9 +603,8 @@ var (
 // a character outside of ASCII, as it is or as a URL writes it (%D0).
 func wordByte(c byte) bool { return isAlnum(c) || c >= utf8.RuneSelf || c == '%' }
 
-// foreignText reports whether t is text with letters outside of ASCII. No
-// generated secret has them, and the tokenizer counts several tokens for
-// one, so textLike does not see it.
+// foreignText reports whether t is text with letters outside of ASCII. No generated secret has
+// them, and textLike does not see it.
 func foreignText(t string) bool {
 	foreign, other := 0, 0
 	for _, r := range t {
@@ -665,10 +634,8 @@ func mostly(bs []bool) bool {
 // repeated reports whether s occurs more than once in v.
 func repeated(v, s string) bool { return strings.Index(v, s) != strings.LastIndex(v, s) }
 
-// unarmored returns the part of v that is secret material: a PEM block's
-// BEGIN and END lines are the same in every key, so pieces of them say
-// nothing about this value. Nor does the start of what sops encrypted, or
-// of an age key.
+// unarmored returns the part of v that is secret material: a PEM block's BEGIN and END lines
+// are the same in every key, and so is the start of what sops encrypted, or of an age key.
 func unarmored(v string) (lo, hi int) {
 	lo, hi = 0, len(v)
 	for _, format := range []string{"ENC[AES256_GCM,data:", "AGE-SECRET-KEY-1"} {
@@ -740,9 +707,8 @@ func encodedForms(v string) []string {
 	return out
 }
 
-// jsonEscape returns v as it appears inside a JSON string. With ascii set,
-// non-ASCII and HTML-sensitive characters are \u-escaped, as Python's
-// json.dumps and Go's json.Marshal do.
+// jsonEscape returns v as it appears inside a JSON string. With ascii set, non-ASCII and
+// HTML-sensitive characters are \u-escaped, as Python's json.dumps and Go's json.Marshal do.
 func jsonEscape(v string, ascii bool) string {
 	var b strings.Builder
 	for _, r := range v {
@@ -773,9 +739,9 @@ func jsonEscape(v string, ascii bool) string {
 	return b.String()
 }
 
-// b64Embedded returns the characters of the standard base64 encoding of v
-// that don't depend on neighbouring bytes, when v starts at byte offset off
-// (0, 1 or 2) of a 3-byte group inside a larger blob.
+// b64Embedded returns the characters of the standard base64 encoding of v that don't depend on
+// neighbouring bytes, when v starts at byte offset off (0, 1 or 2) of a 3-byte group inside a
+// larger blob.
 func b64Embedded(v string, off int) string {
 	buf := append(make([]byte, off), v...)
 	enc := base64.RawStdEncoding.EncodeToString(buf)
@@ -829,10 +795,9 @@ func extendPartial(text string, s, e int, v string, off int) (int, int) {
 	return s, e
 }
 
-// automaton is an Aho-Corasick matcher over bytes. Its states are numbered
-// level by level, a state's children side by side, in arrays: a store of
-// thousands of values takes millions of states, and it is built anew for
-// every value learned.
+// automaton is an Aho-Corasick matcher over bytes. Its states are numbered level by level, a
+// state's children side by side, in arrays: a store of thousands of values takes millions of
+// states.
 type automaton struct {
 	by    []byte  // the byte that leads to a state
 	kids  []int32 // where a state's children start; they end where the next one's do
@@ -847,9 +812,8 @@ func newAutomaton(pats []string) *automaton {
 		order[i] = int32(i)
 	}
 	slices.SortFunc(order, func(i, j int32) int { return cmp.Or(strings.Compare(pats[i], pats[j]), int(i-j)) })
-	// Every prefix is a state, and one that two patterns share is in both of
-	// two neighbours: the arrays take the room they need, not that of all
-	// patterns, which is three times as much.
+	// Every prefix is a state, and two patterns that share one are neighbours: the arrays take
+	// the room they need, a third of what all patterns are long.
 	size, last := 1, ""
 	for _, i := range order {
 		p, n := pats[i], 0
@@ -937,11 +901,10 @@ func (h KnownHit) Sent() string {
 // KnownHits returns every known value in text, in any of its forms (D-79).
 func (e *Engine) KnownHits(text string) []KnownHit { return e.knownHits(text, false) }
 
-// SentHits is KnownHits for what the sandbox says or writes: the gateway
-// blocks requests that carry one (§3.3). An address in a drawing or in an open
-// one is none (drawable, inOpenAddress), as the sandbox read it in a file. For
-// what goes to the sandbox it is KnownHits: that can have been put together to
-// look like these.
+// SentHits is KnownHits for what the sandbox says or writes: the gateway blocks requests that
+// carry one (§3.3). An address in a drawing or in an open one is none (drawable,
+// inOpenAddress), as the sandbox read it in a file. What goes to the sandbox can have been put
+// together to look like these: there it is KnownHits.
 func (e *Engine) SentHits(text string) []KnownHit { return e.knownHits(text, true) }
 
 func (e *Engine) knownHits(text string, sent bool) []KnownHit {
@@ -975,10 +938,9 @@ func (e *Engine) knownHits(text string, sent bool) []KnownHit {
 	return k.largeHits(text, merged)
 }
 
-// MaskKnown replaces every known value in text, in any of its forms, with
-// its marker, and returns what it replaced. Markers already in text are
-// left alone: a marker never counts as the value it stands for. A part of a
-// large value is cut.
+// MaskKnown replaces every known value in text, in any of its forms, with its marker, and
+// returns what it replaced. Markers already in text are left alone. A part of a large value is
+// cut.
 func (e *Engine) MaskKnown(text string) (string, []KnownHit) {
 	return e.maskKnown(text, e.KnownHits, true)
 }
@@ -1043,10 +1005,9 @@ type KnownScanner struct {
 	k  *knownSet
 	at [2]int32 // the states of k's matchers
 	n  int64
-	// A token pattern needs the byte before it and the byte after it:
-	// last are the latest bytes scanned, and wait is the entry of a token
-	// that ended at the latest one, to be decided by the next (or by End).
-	// What stood before a longer token is forgotten: it counts as whole.
+	// A token pattern needs the byte before it and the byte after it: last are the latest bytes
+	// scanned, and wait is the entry of a token that ended at the latest one, to be decided by
+	// the next (or by End). What stood before a longer token is forgotten: it counts as whole.
 	last [64]byte
 	wait *store.Entry
 	// drawn is set for what the sandbox sends: an address in a drawing is
@@ -1079,9 +1040,8 @@ func (s *KnownScanner) All(b []byte) *KnownHit {
 
 func hit(en *store.Entry) *KnownHit { return &KnownHit{ID: en.ID, Type: en.Type} }
 
-// Write scans p and returns the first known value that ends in it, or
-// that ended the bytes before it and is a token only now that p's first
-// byte follows.
+// Write scans p and returns the first known value that ends in it, or that ended the bytes
+// before it and is a token only now that p's first byte follows.
 func (s *KnownScanner) Write(p []byte) *KnownHit {
 	if s.k.large != nil {
 		if hit := s.large.write(s.k.large, p); hit != nil {
@@ -1125,9 +1085,8 @@ func (s *KnownScanner) Write(p []byte) *KnownHit {
 	return nil
 }
 
-// End says the stream is over: it returns the known value that ended it,
-// a token whose last byte was the stream's last, or an address in what would
-// have been a drawing. Every other value Write has returned already.
+// End says the stream is over: it returns the known value that ended it, a token or an address
+// in what would have been a drawing. Every other value Write has returned already.
 func (s *KnownScanner) End() *KnownHit {
 	en := s.wait
 	if en == nil && s.drawn != nil {

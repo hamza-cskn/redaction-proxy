@@ -8,10 +8,10 @@ import (
 	"redactproxy/internal/store"
 )
 
-// A key's marker stops programs that look at the form of their keys when they start,
-// so a key gets a stand-in of its form (standin.Key). What is a key, and no password
-// or token, is said by the name it was found under and by how it looks. Both are in the
-// store, so every place that shows the value shows it alike.
+// A key's marker stops programs that look at the form of their keys when they start, so a key
+// gets a stand-in of its form (standin.Key). What is a key, and no password or token, is said
+// by the name it was found under and by how it looks. Both are in the store, so every place
+// that shows the value shows it alike.
 
 // longKey is the length from which it is a key's length that a program asks for, and no
 // more its characters: 64 bytes, what HMAC-SHA512 wants at least.

@@ -8,19 +8,19 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// A password that a program made has signs in it, and it often stands without quotes:
-// password: Zq7#kP2m$v9. The rule for a name and its value (assignments) is for any text.
-// There a value ends at some of these signs (password=abc&user=x), and others make code
-// of it (password = read(file)), so what it cuts or lets by for a sign is read here once
-// more, to the end of the word.
+// A password that a program made has signs in it, and it often stands without quotes: password:
+// Zq7#kP2m$v9. The rule for a name and its value (assignments) is for any text. There a value
+// ends at some of these signs (password=abc&user=x), and others make code of it (password =
+// read(file)), so what it cuts or lets by for a sign is read here once more, to the end of the
+// word.
 
 // signsThatEnd are the signs at which a value without quotes ends (bareEnd).
 const signsThatEnd = `"'#;,&`
 
-// signedValues finds the values without quotes that have such a sign in them. In a file
-// of settings a line is a name and its value, and no code: there any sign belongs to the
-// value. Elsewhere all of the word is the value if there is nothing in it that reads as
-// one (random), and else what stands before a quote or a bracket.
+// signedValues finds the values without quotes that have such a sign in them. In a file of
+// settings a line is a name and its value, and no code: there any sign belongs to the value.
+// Elsewhere all of the word is the value if there is nothing in it that reads as one (random),
+// and else what stands before a quote or a bracket.
 func signedValues(text string, settings bool) []Finding {
 	var out []Finding
 	// first is where the value begins with a sign, or -1.
@@ -187,11 +187,11 @@ var (
 	codeStringRE = re(`^(?:[rRbBuUfF]{1,2}|[LN@])["']`)
 )
 
-// valueEnd returns where the value that starts at s of text ends in any other text: where
-// what is open in front of it is closed (bareValue), at the next setting or command, or at
-// the punctuation of a language that sets no blank behind it: 密码：Zq7，端口：8080. In the
-// query of a URL it is at the name of a place in the page, ?token=x#top. A sign that
-// ends a sentence is of the value where no sentence is: PASSWORD=Zq7#kP2m!
+// valueEnd returns where the value that starts at s of text ends in any other text: where what
+// is open in front of it is closed (bareValue), at the next setting or command, or at the
+// punctuation of a language that sets no blank behind it: 密码：Zq7，端口：8080. In the query of a URL
+// it is at the name of a place in the page, ?token=x#top. A sign that ends a sentence is of the
+// value where no sentence is: PASSWORD=Zq7#kP2m!
 func valueEnd(text string, name, s int, own bool) int {
 	e, sentence := blankFrom(text, s), ".,;:!?"
 	if n := strings.IndexByte(text[s:e], '#'); n >= 0 && fragmentRE.MatchString(text[s+n:e]) && inQuery(text, name) {
@@ -239,20 +239,17 @@ func endsWord(s string) bool {
 	return r == '«' || r == '»' || r >= 0x2000 && (unicode.IsPunct(r) || unicode.IsSpace(r))
 }
 
-// nextRE is the sign between two settings and the name of the second, password=abc&user=x,
-// Password=abc;Encryption Password=x, or between two commands of a shell: P=abc;export P,
-// or a page's sign for a quote or a tag, the end of a link in Markdown, and a line's end in
-// a string of code: "KEY=abc\nLOG=debug".
+// nextRE is the sign between two settings and the name of the second, password=abc&user=x, or
+// between two commands of a shell: P=abc;export P, or a page's sign for a quote or a tag, the
+// end of a link in Markdown, and a line's end in a string of code: "KEY=abc\nLOG=debug".
 var nextRE = re(`^(?:&(?:quot|apos|lt|gt|#3[49]);|\)?\]\(|\\[nrt](?:[\\"'$/]|[A-Za-z_][\w.\-]*[=:]|$)|(?:&amp;|[^)\]\\])[ \t]*["']?[\p{L}_][\p{L}0-9_.\-]*(?: \p{L}[\p{L}0-9_.\-]*){0,3}["']?[ \t]*[:=]|&&|\|\||;[a-z./_\-]{3,}(?:[\s;]|$))`)
 
-// refersTo reports whether v, a setting's value, says where the value is or how it is
-// made: app-${DB_NAME}, app-$DB_NAME, %(name)s, <%= ENV["X"] %>, lookup('env', …). Or it is
-// one that nobody can read, ENC[AES256_GCM,…] (sops), a version with those it goes with,
-// next-auth: 4.22.1(next@13.3.2)(react@18.2.0) (pnpm), what a value looks like,
-// token = r'([a-zA-Z0-9]{44})', the start of lines that are one, trimspace(<<EOT, what is
-// left of one, sk-[REDACTED], the names and values of several, {"id":"x"}, or an address.
-// In YAML (its name ends in a colon) it can begin with the sign of a map, a list, an
-// anchor or a tag.
+// refersTo reports whether v, a setting's value, says where the value is or how it is made:
+// app-${DB_NAME}, <%= ENV["X"] %>, lookup('env', …). Or it is one that nobody can read (sops'
+// ENC[…]), a version with those it goes with (pnpm's 4.22.1(next@13.3.2)), what a value looks
+// like, r'([a-zA-Z0-9]{44})', the start of lines that are one, trimspace(<<EOT, what is left of
+// one, sk-[REDACTED], the names and values of several, {"id":"x"}, or an address. In YAML (its
+// name ends in a colon) it can begin with the sign of a map, a list, an anchor or a tag.
 func refersTo(v string, yaml bool) bool {
 	return v == "" || strings.IndexByte("[{", v[0]) >= 0 || yaml && strings.IndexByte("&*!|>@`", v[0]) >= 0 || refersRE.MatchString(v)
 }

@@ -5,11 +5,10 @@ import (
 	"strings"
 )
 
-// A folded block is one value, or it is a list: a table with one column,
-// tokens one below the other. As one marker the sandbox saw neither the
-// column's name nor how many rows there are, and the store held a value that
-// is none. What is opened here is what is proven to be no part of a value; an
-// unknown line stays hidden with what is found beside it.
+// A folded block is one value, or it is a list: a table with one column, tokens one below the
+// other. As one marker the sandbox would see neither the column's name nor how many rows there
+// are, and the store would hold a value that is none. What is opened here is what is proven to
+// be no part of a value; an unknown line stays hidden with what is found beside it.
 
 // blockHead is the top of a block: the words that stand above its value, or are
 // the first pieces of it, and the first line that is no word.
@@ -25,10 +24,10 @@ type headLine struct{ at, joined, n int }
 // maxHeadWords is how many words above a value are looked at.
 const maxHeadWords = 4
 
-// ownValues returns where the values stand that were found in text from their
-// start to their end, in order: by their form, or as a known value. A piece of
-// a known value, a run that holds one, what stands behind a name and what only
-// looks random in a secret file say nothing about the lines beside them.
+// ownValues returns where the values stand that were found in text from their start to their
+// end, in order: by their form, or as a known value. A piece of a known value, a run that holds
+// one, what stands behind a name and what only looks random in a secret file say nothing about
+// the lines beside them.
 func ownValues(text string, found []Finding) []span {
 	var out []span
 	for _, f := range found {
@@ -42,9 +41,9 @@ func ownValues(text string, found []Finding) []span {
 	return out
 }
 
-// byName reports whether f was found by the name before it, a setting's or a
-// header's. That says where the value starts, not that it ends with its line:
-// a passphrase may go on below, and its words read as any others there.
+// byName reports whether f was found by the name before it, a setting's or a header's. That
+// says where the value starts, not that it ends with its line: a passphrase may go on below,
+// and its words read as any others there.
 func byName(f Finding) bool {
 	switch f.Rule {
 	case "assignment", "env-pair", "xml-element", "api-key-header", "authorization-header", "cookie-header":
@@ -53,15 +52,13 @@ func byName(f Finding) bool {
 	return false
 }
 
-// looksRandom reports whether f was found only because a secret file is
-// expected to hold secrets: that says neither where the value starts nor
-// where it ends.
+// looksRandom reports whether f was found only because a secret file is expected to hold
+// secrets: that says neither where the value starts nor where it ends.
 func looksRandom(f Finding) bool { return strings.HasPrefix(f.Rule, "secret-heavy") }
 
-// read looks at the lines of bl in the text, in which own are the values that
-// stand there whole. It sets bl.rows, whether each line is one of them or a
-// word, and returns the top of the block. In a diff they stand behind its
-// signs.
+// read looks at the lines of bl in the text, in which own are the values that stand there
+// whole. It sets bl.rows, whether each line is one of them or a word, and returns the top of
+// the block. In a diff they stand behind its signs.
 func (bl *foldBlock) read(text string, own []span) blockHead {
 	i := sort.Search(len(own), func(i int) bool { return own[i].s >= bl.s })
 	rows := i < len(own) && own[i].s < bl.e
@@ -110,12 +107,11 @@ func (bl *foldBlock) read(text string, own []span) blockHead {
 	return h
 }
 
-// start returns where in the text the value of the block starts, if the words
-// above it are none of it. They are none when a value starts on the line below
-// them: one that stands there whole, or f, which was found in the joined block.
-// The first piece of a value reads as a word as well (glpat-, AGE-SECRET-KEY),
-// but f starts with it, not below it. In base64 a word is also shorter than
-// the line below it: a value is wrapped at one width.
+// start returns where in the text the value of the block starts, if the words above it are none
+// of it. They are none when a value starts on the line below them: one that stands there whole,
+// or f, which was found in the joined block. The first piece of a value reads as a word as well
+// (glpat-), but f starts with it, not below it. In base64 a word is also shorter than the line
+// below it: a value is wrapped at one width.
 func (h blockHead) start(f Finding) (int, bool) {
 	if h.whole {
 		return h.lines[len(h.lines)-1].at, true
@@ -130,16 +126,15 @@ func (h blockHead) start(f Finding) (int, bool) {
 	return 0, false
 }
 
-// wordAbove reports whether line, above a value or between two, is a word as
-// below one (wordBelow). A number is none here, nor a single letter: they are
-// as well the end of the value above.
+// wordAbove reports whether line, above a value or between two, is a word as below one
+// (wordBelow). A number is none here, nor a single letter: they are as well the end of the
+// value above.
 func wordAbove(line string) bool {
 	return len(line) > 1 && strings.Trim(line, "0123456789") != "" && wordBelow(line)
 }
 
-// passphrase reports whether line, words joined by hyphens, reads as a
-// generated passphrase: three words or more of three letters or more
-// (correct-horse-battery-staple, not x-api-key).
+// passphrase reports whether line, words joined by hyphens, reads as a generated passphrase:
+// three words or more of three letters or more (not x-api-key).
 func passphrase(line string) bool {
 	n := 0
 	for w := range strings.SplitSeq(line, "-") {

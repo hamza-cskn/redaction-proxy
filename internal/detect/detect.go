@@ -81,9 +81,8 @@ type Config struct {
 	DeclaredDomains []string
 	// ProjectNames are what the project calls itself (OwnNames).
 	ProjectNames []string
-	// Paranoid is the policy's paranoid mode: a plain word found as a
-	// password is a known value like any other (plainWord), and what a rule
-	// leaves visible by a guess is hidden (wary).
+	// Paranoid is the policy's paranoid mode: a plain word found as a password is a known value
+	// like any other (plainWord), and what a rule leaves visible by a guess is hidden (wary).
 	Paranoid bool
 	// Also is asked too what is a secret in a text, behind all readers: what it
 	// says is taken as it is. Tests give one that fails.
@@ -147,11 +146,10 @@ func (e *Engine) Scan(text string, p Profile) []Finding {
 	return e.scanWith(text, p, store.Origin{}, nil)
 }
 
-// ScanFile is Scan for lines that somebody adds to the file name: each part of text
-// that is added, in order, is read with what stands around it (RedactShown). It
-// finds too what is a secret there by the language that the file is in
-// (namedLiterals), by the file's own name (soleLine), and by its place in one of
-// files (MovedIn).
+// ScanFile is Scan for lines that somebody adds to the file name: each part of text that is
+// added, in order, is read with what stands around it (RedactShown). It finds too what the
+// file's language (namedLiterals), its name (soleLine), or the place in one of files (MovedIn)
+// makes a secret.
 func (e *Engine) ScanFile(name, text string, added [][2]int, p Profile, files ...string) []Finding {
 	if len(added) == 0 {
 		return nil
@@ -236,13 +234,11 @@ func (e *Engine) readInURL(text string, f *Finding, p Profile, o store.Origin) {
 	}
 }
 
-// plain reports whether value, found by rule as a secret of type t in
-// text of profile p and origin o, is registered Unmatched: hidden where it was
-// found and matched nowhere else. That is a plain word (plainWord), a name
-// (named), text in a file of texts or in an output that shows it again
-// (spokenText), and a version (versionOnly), outside a secret file. In paranoid mode it
-// is only a name without a digit under a token's key in a JSON file, which holds data as
-// often as settings (restField): {"name": "large-request", "token": "large-request"}.
+// plain reports whether value, found by rule as a secret of type t in text of profile p and
+// origin o, is hidden where it was found and matched nowhere else (Unmatched). That is, outside
+// a secret file, a plain word (plainWord), a name (named), text (spokenText) and a version
+// (versionOnly). In paranoid mode it is only a name without a digit under a token's key in a
+// JSON file, which holds data as often as settings: {"token": "large-request"}.
 func (e *Engine) plain(rule string, t marker.Type, value string, p Profile, o store.Origin) bool {
 	if e.paranoid {
 		return o.InJSON && p != ProfileSecretHeavy && t == marker.Token && !strings.ContainsAny(value, "0123456789") && named(rule, t, value)
@@ -258,17 +254,11 @@ func (e *Engine) inPlace(value string) bool {
 	return ok && en.Unmatched
 }
 
-// named reports whether value, found by rule as a secret of type t, is a
-// key, token or secret by its key's name alone that reads as text
-// (textLike). Such a value is random, and after a key's name in code
-// stands any name: token: 'TransientService', "auth": "admin.auth.components",
-// scope: meta.diff.header.to-file. Entropy lets them through: a name has
-// as many different characters as a key. As a known value the name would
-// be a marker wherever the code has it. A secret that a person chose
-// reads as text too (keyboard cat, Summer2024!), so the value is hidden
-// where it was found all the same. What that costs: such a secret, in a
-// file that is no secret file, is in clear outside that place. A password
-// is judged by plainWord alone.
+// named reports whether value, found by rule as a secret of type t, is one by its key's name
+// alone and reads as text (textLike): code has any name there (token: 'TransientService'), and
+// as a known value it would be a marker wherever that stands. What that costs: a secret that a
+// person chose (keyboard cat, Summer2024!), in a file that is no secret file, is in clear
+// outside that place. A password is judged by plainWord alone.
 func named(rule string, t marker.Type, value string) bool {
 	return t != marker.Password && (keyRules[rule] || serviceRules()[rule]) && textLike(value) && !seedNamed("seed", value)
 }
@@ -281,9 +271,8 @@ type Result struct {
 	// Spans are the places where Text isn't the text that was redacted, in
 	// order. RedactEncoded doesn't set them.
 	Spans []Span
-	// Seen is the store's version Redact ends with: every value known then
-	// was looked for in the text. A value learned after it, which may be
-	// one that Redact learned from the text itself, is Later's.
+	// Seen is the store's version Redact ends with: every value known then was looked for in
+	// the text. One learned after it, maybe from the text itself, is Later's.
 	Seen uint64
 	// Names is what a guess took in the code of a file, by its type
 	// (RedactFile): names of the code's, for store.Names.
@@ -313,20 +302,18 @@ func (r Result) Real() string {
 	return b.String()
 }
 
-// Redact replaces every finding in text with its marker and registers the
-// values in the store. When that teaches the store new values, the text is
-// redacted again, so every occurrence of a new value is caught (taint
-// sweep, D-79).
+// Redact replaces every finding in text with its marker and registers the values in the store.
+// When that teaches the store new values, the text is redacted again, for their other places in
+// it (D-79).
 func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) {
 	return e.redact(text, p, o, nil)
 }
 
-// RedactFile is Redact for the content of the file name. In a source file
-// what a name or a shape alone makes a secret is one only outside of the
-// code: in a string, a comment or text (source). And only in a file a known
-// value is none where what stands around it says so (exemptions). What no rule
-// finds there and the sandbox put there by its marker is hidden too, by the
-// file's name (Origin.Ref) and the place (moved.go).
+// RedactFile is Redact for the content of the file name. In a source file what a name or a
+// shape alone makes a secret is one only outside of the code (source). And only in a file a
+// known value is none where what stands around it says so (exemptions). What the sandbox put
+// there by its marker and no rule finds is hidden too, by the file's name (Origin.Ref) and the
+// place (moved.go).
 func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res Result, err error) {
 	defer caught(&err)
 	o = ofFile(name, o)
@@ -398,9 +385,8 @@ func (e *Engine) redactOnce(text string, p Profile, o store.Origin, src *source)
 	return e.apply(text, e.scanWith(text, p, o, src), o)
 }
 
-// Hidden returns the parts of text, the content of the file name, that
-// RedactFile would hide, as [start, end) in text. ref is the file's Origin.Ref.
-// It registers nothing.
+// Hidden returns the parts of text, the content of the file name, that RedactFile would hide.
+// ref is the file's Origin.Ref. It registers nothing.
 func (e *Engine) Hidden(name, text string, p Profile, ref string) ([][2]int, error) {
 	dry := e.dryRun()
 	dry.blind = ref == RulesOnly
@@ -456,16 +442,12 @@ func jsonStrings(text string) [][2]int {
 	return out
 }
 
-// redactJSONText redacts a JSON document string by string, including JSON
-// nested inside strings (tool arguments). A value can't spill into a
-// neighbouring string, Unicode escapes can't hide one, and bytes outside
-// changed strings are kept (ported from the legacy json-text.mjs). A value
-// is redacted with its key as context, so {"password": "…"} is still found,
-// and the lines of a text that is a list of strings with those around
-// (acrossStrings).
-// A number that is a known value becomes a string, but not in a file, which
-// the sandbox would write back so (exemptions). With shown, only the strings in
-// those parts of text are redacted (RedactShown).
+// redactJSONText redacts a JSON document string by string, including JSON nested inside strings
+// (tool arguments): a value can't spill into a neighbouring string, Unicode escapes can't hide
+// one, and bytes outside changed strings are kept. A value has its key as context, and the
+// lines of a list of strings those around them (acrossStrings). A number that is a known value
+// becomes a string, but not in a file, which the sandbox would write back so (exemptions). With
+// shown, only the strings in those parts of text are redacted (RedactShown).
 func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown [][2]int) (Result, bool, error) {
 	if !JSONDocument(text) {
 		return Result{}, false, nil
@@ -656,10 +638,9 @@ func JSONDocument(text string) bool {
 	return t != "" && strings.IndexByte(`{["`, t[0]) >= 0 && json.Valid([]byte(text))
 }
 
-// InJSON returns value as it has to stand at offset at of text, lines of a
-// JSON document: with the escapes of the string it is in, and with those of
-// each document that string holds in turn (a tool's arguments) before. In no
-// string it needs none.
+// InJSON returns value as it has to stand at offset at of text, lines of a JSON document: with
+// the escapes of the string it is in, and before that of each document that string holds in
+// turn (a tool's arguments).
 func InJSON(text string, at int, value string) string {
 	escaped, err := jsontree.Encode(value)
 	if err != nil || len(escaped) == len(value)+2 {
@@ -689,10 +670,9 @@ func InJSON(text string, at int, value string) string {
 	return string(escaped[1 : len(escaped)-1])
 }
 
-// jsonSpans returns the spans of a redacted JSON string: lit is the string
-// as it stood in the document, enc the one written at offset at of the
-// result, and spans those of the text it holds. What Encode writes in
-// another way than lit did (\u00e9, \/) is a span too.
+// jsonSpans returns the spans of a redacted JSON string: lit is the string as it stood in the
+// document, enc the one written at offset at of the result, and spans those of the text it
+// holds. What Encode writes in another way than lit did (\u00e9, \/) is a span too.
 func jsonSpans(lit, enc string, spans []Span, at int) []Span {
 	in, out := make([]int, 0, 2*len(spans)), make([]int, 0, 2*len(spans))
 	longer := 0 // the text before the redaction, up to here
@@ -758,10 +738,9 @@ func keyedSecret(key, value string) bool {
 
 var camelWords = regexp.MustCompile(`^(?:[A-Z]?[a-z]+)+$|^[A-Z]+$`)
 
-// jsonB64 reports whether v, a JSON string under the secret-heavy profile,
-// is base64 data (secretHeavyB64) that is plausibly base64 at all: it
-// decodes as its padding says, and it isn't letters that read as words
-// (DeploymentConfig), or a name with a digit (googleDriveOAuth2Api).
+// jsonB64 reports whether v, a JSON string under the secret-heavy profile, is base64 data
+// (secretHeavyB64) that decodes as its padding says, and no letters that read as words, or a
+// name with a digit (googleDriveOAuth2Api).
 func jsonB64(v string) bool {
 	if !secretHeavyB64(v) || camelWords.MatchString(v) || textLike(v) {
 		return false
@@ -792,9 +771,8 @@ func prevNonSpace(text string, i int) byte {
 	return 0
 }
 
-// RedactField redacts a structured value, using the key it is stored under
-// as context (D-59): under a secret-like key (password, api_key, …) a
-// plausible value is a secret as a whole, even without a recognizable shape.
+// RedactField redacts a structured value with the key it is stored under as context (D-59):
+// under a secret-like key a plausible value is a secret as a whole, even without a shape.
 func (e *Engine) RedactField(key, value string, p Profile, o store.Origin) (Result, error) {
 	return e.redactField(key, value, p, o, "key-context")
 }
@@ -874,9 +852,8 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 	return Result{Text: text, Findings: []Finding{f}, Spans: []Span{{End: len(text), Real: value}}}, nil
 }
 
-// shown returns what the sandbox gets in place of value, whose marker is
-// mk: its stand-in when it has one (an address, a host name, a JWT, a key:
-// what programs parse), else the marker.
+// shown returns what the sandbox gets in place of value, whose marker is mk: its stand-in when
+// it has one (what programs parse: an address, a JWT, a key), else the marker.
 func (e *Engine) shown(mk, value string, o store.Origin) string {
 	m := marker.Pattern.FindStringSubmatch(mk)
 	if m == nil {
@@ -911,16 +888,13 @@ func (e *Engine) plainRegisteredMarker(s string) bool {
 	return false
 }
 
-// RedactAfter redacts text, using prefix only as context for detection. It
-// is for streams: prefix is text already sent on, so a key name in it still
-// marks a value that arrives in text.
+// RedactAfter redacts text of a stream, with prefix, which was sent on already, as context: a
+// key name in it still marks a value that arrives in text.
 func (e *Engine) RedactAfter(prefix, text string, p Profile, o store.Origin) (Result, error) {
 	return e.redactBetween(prefix, text, "", p, o)
 }
 
-// redactBetween is RedactAfter with the text that follows as context too,
-// such as the quote behind a string. A value at the end of text is judged with
-// what comes after it, as it would be in the whole text: a short known value
+// redactBetween is RedactAfter with the text that follows as context too: a short known value
 // is none when the next byte continues its token.
 func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Origin) (_ Result, err error) {
 	defer caught(&err)
@@ -940,11 +914,10 @@ func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Or
 	})
 }
 
-// A value too large for the store, or one that can't be judged within the
-// bounds of a scan, is cut: replaced by a text that begins with cutText
-// (cutOf), which no marker resolves. Every value the store holds is matched
-// in every later scan, so a large one makes each slow; it is known by sums of
-// its pieces instead (large.go).
+// A value too large for the store, or one that can't be judged within the bounds of a scan, is
+// cut: replaced by a text that begins with cutText (cutOf), which no marker resolves. Every
+// value in the store is matched in every later scan; a large one is known by sums of its pieces
+// instead (large.go).
 const (
 	maxStoredLen = 8 << 10
 	cutText      = "__redacted_cut__"
@@ -956,9 +929,8 @@ const (
 	cutIDLen = 12
 )
 
-// CutPattern matches a cut: cutText and the ID of what was cut. The ID
-// tells the cuts of a file apart, so that what the sandbox does to the
-// lines around them never puts one text where another stood.
+// CutPattern matches a cut: cutText and the ID of what was cut. The ID tells the cuts of a file
+// apart, so no text is ever put where another stood.
 var CutPattern = regexp.MustCompile(cutText + `[0-9a-f]{` + strconv.Itoa(cutIDLen) + `}__`)
 
 // IsCut reports whether s is a cut and nothing else.
@@ -982,9 +954,8 @@ func (e *Engine) cuts(text string) [][2]int {
 // cutOf returns what stands in place of value, which is cut.
 func (e *Engine) cutOf(value string) string { return cutText + e.store.ID(value)[:cutIDLen] + "__" }
 
-// cut reports whether value is cut rather than stored: too large, or
-// holding cut text or the marker prefix, whole or in part, which no marker
-// may stand for.
+// cut reports whether value is cut rather than stored: too large, or holding cut text or the
+// marker prefix, whole or in part, which no marker may stand for.
 func cut(value string) bool {
 	const prefix = "__redacted_"
 	return len(value) > maxStoredLen || strings.Contains(value, "redacted_cut") || strings.Contains(value, prefix) ||
@@ -996,10 +967,9 @@ func cut(value string) bool {
 func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error) {
 	kept := fs[:0:0]
 	for _, f := range fs {
-		// What the workspace's code has as a name, the sandbox reads there.
-		// In git's output, and in any other text that is no file, it stays
-		// as well: a file the sandbox writes from it has to be the same.
-		// Not in paranoid mode, if a rule finds it there.
+		// What the workspace's code has as a name, the sandbox reads there. In git's output,
+		// and in any other text that is no file, it stays as well: a file the sandbox writes
+		// from it has to be the same. Not in paranoid mode, if a rule finds it there.
 		name := f.Guess && !e.paranoid && o.Source != store.SourceFile && e.store.Named(f.Value)
 		if !name && !e.store.Exempted(f.Value) {
 			kept = append(kept, f)
@@ -1057,9 +1027,9 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 	return Result{Text: out, Findings: fs, Personal: personal, Spans: spans}, nil
 }
 
-// noteInURL tells the store of f, whose marker is mk, if it is a form in which a URL can
-// have a password: one of a file's that has no escapes where others would, or one of the
-// store's with the escapes of a URL anywhere.
+// noteInURL tells the store of f, whose marker is mk, if it is a form in which a URL can have a
+// password: one of a file's that has no escapes where others would, or one of the store's with
+// the escapes of a URL anywhere.
 func (e *Engine) noteInURL(text string, f *Finding, mk string, o store.Origin) {
 	if f.inURL == 0 && o.InFile && secretType(f.Type) && inEscapes(f.Value) != f.Value && InURL(text, f.Start, f.End) == 1 {
 		if v, err := url.PathUnescape(f.Value); err != nil || v == f.Value {
@@ -1073,9 +1043,9 @@ func (e *Engine) noteInURL(text string, f *Finding, mk string, o store.Origin) {
 	}
 }
 
-// notRead gives the marker of its text, of texts, to a password that has the marker of what
-// a program reads where InURL doesn't find the URL in text any more, which the sandbox gets:
-// who puts the value back there would leave the escapes out. It reports whether there is one.
+// notRead gives the marker of its text, of texts, to a password that has the marker of what a
+// program reads, where InURL doesn't find the URL in the text for the sandbox any more: who
+// puts the value back there would leave the escapes out. It reports whether there is one.
 func notRead(text string, spans []Span, fs []Finding, by, mks, texts []string) (any bool) {
 	for i, s := range spans {
 		if texts[i] != "" && mks[i] != texts[i] && InURL(text, s.Start, s.End) != fs[i].inURL {
@@ -1102,11 +1072,10 @@ func replaced(text string, fs []Finding, by []string) (string, []Span) {
 	return b.String(), spans
 }
 
-// lost reports whether a stand-in in text is not found again where it is
-// (standin.FindAll), so that it could not be taken back, and gives its value the
-// marker, which is found anywhere. An address's is none with a digit beside it
-// (1198.19.0.5), nor behind what may be a group of an IPv6 address
-// (ip6:2001:db8:...).
+// lost gives the marker, which is found anywhere, to the value of a stand-in in text that is
+// not found again where it is (standin.FindAll) and couldn't be taken back: an address's is
+// none with a digit beside it (1198.19.0.5), nor behind what may be a group of an IPv6 address.
+// It reports whether there is one.
 func (e *Engine) lost(text string, spans []Span, by, mks []string) bool {
 	if slices.Equal(by, mks) {
 		return false
@@ -1133,11 +1102,9 @@ func (e *Engine) noValues(text string) [][2]int {
 	return spans
 }
 
-// maskRegistered replaces registered markers, their stand-ins, base64
-// runs that hold a marker, and what is no value (noValues), with NUL bytes so no detector
-// sees them, and returns their spans.
-// Marker-shaped strings that aren't registered are scanned like any other
-// text (D-80).
+// maskRegistered replaces registered markers, their stand-ins, base64 runs that hold a marker,
+// and what is no value (noValues), with NUL bytes so no detector sees them, and returns their
+// spans. Marker-shaped strings that aren't registered are scanned like any other text (D-80).
 func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 	var spans [][2]int
 	for _, m := range standin.FindAll(e.store, text) {
@@ -1241,9 +1208,9 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 	if depth < maxDecodeDepth {
 		fs, blocks := e.decoded(text, p, depth, out)
 		out = append(out, fs...)
-		// What is found in a line of a folded block makes the whole block
-		// one value: never markers per line with lines in clear between.
-		// Not in a list, where each line stands for itself.
+		// What is found in a line of a folded block makes the whole block one value: never
+		// markers per line with lines in clear between. Not in a list, where each line stands
+		// for itself.
 		one := slices.DeleteFunc(slices.Clone(blocks), func(bl foldBlock) bool { return bl.rows })
 		for i := range out {
 			for _, bl := range one {
@@ -1280,9 +1247,8 @@ func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Find
 	return out
 }
 
-// typed gives what a rule found without saying what it is the type of a key. The
-// store takes nothing without a type, and a text with one such finding could not
-// be shown at all, nor the project be opened.
+// typed gives what a rule found without saying what it is the type of a key: the store takes
+// nothing without a type, and a text with one such finding could not be shown at all.
 func typed(fs []Finding) []Finding {
 	for i := range fs {
 		if !fs[i].Type.Valid() {
@@ -1292,19 +1258,18 @@ func typed(fs []Finding) []Finding {
 	return fs
 }
 
-// noSecret reports whether what f found is no secret by its nature
-// (store.NonSecret), or a half of such an address. The IPv4 address at the end
-// of one is a secret by itself, and none by what stands around it (exemptions).
-// A package with its version (packageAtRE) only looks like an e-mail address.
+// noSecret reports whether what f found is no secret by its nature (store.NonSecret), or a half
+// of such an address. The IPv4 address at the end of one is a secret by itself, and none by
+// what stands around it (exemptions). A package with its version (packageAtRE) only looks like
+// an e-mail address.
 func noSecret(text string, f Finding) bool {
 	v := text[f.Start:f.End]
 	return store.NonSecret(wholeAddress(text, f)) && (store.NonSecret(v) || strings.Contains(v, ":")) ||
 		f.Type == marker.Email && packageAtRE.MatchString(v)
 }
 
-// wholeAddress returns what f found, or the address it is a half of: an
-// IPv6 address that ends in an IPv4 one (::ffff:127.0.0.1) is found in two
-// halves, and is a secret or none as a whole.
+// wholeAddress returns what f found, or the address it is a half of: an IPv6 address that ends
+// in an IPv4 one (::ffff:127.0.0.1) is found in two halves.
 func wholeAddress(text string, f Finding) string {
 	const longest = 45 // ::ffff:127.0.0.1, all of it written out
 	s, e := f.Start, f.End
@@ -1326,11 +1291,9 @@ func wholeAddress(text string, f Finding) string {
 // options, each maybe with a value, and nothing else on the line.
 var sshTargetRE = regexp.MustCompile("[\\s;&|(`]ssh(?:[ \t]+-[^\\s@]*(?:[ \t]+[^\\s\\-@][^\\s@]*)?)*[ \t]+$")
 
-// sshTargets drops an email finding that is the target of an ssh command
-// (ssh ops@bastion.corp) when its host is a finding of its own, an
-// internal or declared name: the host is hidden as a host, which the
-// sandbox can connect to, and the user stays. Under any other host the
-// finding stays an email address.
+// sshTargets drops an email finding that is the target of an ssh command (ssh ops@bastion.corp)
+// when its host is a finding of its own: the host is hidden as one, which the sandbox can
+// connect to, and the user stays.
 func sshTargets(text string, fs []Finding) []Finding {
 	var hosts map[[2]int]bool
 	kept := fs[:0:0]
@@ -1366,16 +1329,12 @@ func sshTarget(text string, s int) bool {
 	return sshTargetRE.MatchString(before)
 }
 
-// clipExempt cuts the exempt spans (registered markers) out of findings:
-// a finding keeps the parts of it outside them, without the separators at
-// their ends, so a value next to a marker is still redacted, with the type
-// it was found with. A part is registered like any value and then matched
-// everywhere, so of a secret's part only the words that look like a secret
-// alone are taken: random ones (randomValue), and of a password's part
-// strong ones (strongPassword). "production", "Bearer", "changeme1",
-// "# rotate monthly" or a command next to a marker would make egress
-// matching find them in ordinary traffic. Main dropped every finding that
-// touched a marker.
+// clipExempt cuts the exempt spans (registered markers) out of findings: what is left of one
+// outside them, without the separators at its ends, is still redacted, with its type. A part is
+// registered like any value and then matched everywhere, so of a secret's part only the words
+// that look like a secret alone are taken: random ones, and of a password's part strong ones
+// (strongPassword). "production" or a command next to a marker would be found in ordinary
+// traffic.
 func clipExempt(text string, fs []Finding, spans [][2]int) []Finding {
 	if len(spans) == 0 {
 		return fs
@@ -1411,9 +1370,8 @@ func clipExempt(text string, fs []Finding, spans [][2]int) []Finding {
 	return out
 }
 
-// strongPassword reports whether w reads as a chosen password on its own:
-// eight characters or more with lower and upper case letters and digits,
-// and no "/" (a path or URL). Plain words, hunter2xyz or changeme1 don't.
+// strongPassword reports whether w reads as a chosen password on its own: eight characters or
+// more with lower and upper case letters and digits, and no "/" (a path or URL).
 func strongPassword(w string) bool {
 	return len(w) >= 8 && !strings.Contains(w, "/") && strings.ContainsAny(w, "abcdefghijklmnopqrstuvwxyz") &&
 		strings.ContainsAny(w, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") && strings.ContainsAny(w, "0123456789")
@@ -1421,9 +1379,8 @@ func strongPassword(w string) bool {
 
 func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 
-// clipSpan returns the parts of text[start:end] outside spans. When spans
-// cut it, each part is trimmed of whitespace and separators, and a part
-// left empty is dropped.
+// clipSpan returns the parts of text[start:end] outside spans. When spans cut it, each part is
+// trimmed of whitespace and separators, and an empty one is dropped.
 func clipSpan(text string, start, end int, spans [][2]int) [][2]int {
 	parts := [][2]int{{start, end}}
 	cut := false
@@ -1463,10 +1420,9 @@ func clipSpan(text string, start, end int, spans [][2]int) [][2]int {
 	return kept
 }
 
-// merge joins overlapping findings into one span, so a partial overlap can
-// never leave part of a value unredacted. The merged span takes the type of
-// its highest-priority part. White space at its ends is no part of it: YAML
-// needs the one behind a colon.
+// merge joins overlapping findings into one span, so a partial overlap can never leave part of
+// a value unredacted. It has the type of its highest-priority part, and no white space at its
+// ends: YAML needs the one behind a colon.
 func merge(text string, fs []Finding) []Finding {
 	if len(fs) == 0 {
 		return nil

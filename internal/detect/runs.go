@@ -5,10 +5,9 @@ import (
 	"strings"
 )
 
-// quickRE is a regular expression with a loop over the bytes that finds the
-// same. The expression says what is meant; the loop is what runs. The ones
-// for encoded runs (decode.go) are asked for all text there is, and were
-// four fifths of what a look for known values cost.
+// quickRE is a regular expression with a loop over the bytes that finds the same. The
+// expression says what is meant; the loop is what runs. The ones for encoded runs (decode.go)
+// are asked for all text there is.
 type quickRE struct {
 	*regexp.Regexp
 	all  func(text string) [][]int // FindAllStringIndex

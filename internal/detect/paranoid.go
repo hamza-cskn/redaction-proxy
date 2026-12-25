@@ -11,17 +11,16 @@ import (
 	"redactproxy/internal/standin"
 )
 
-// Paranoid mode. In every other mode the rules leave visible what in real projects
-// was a setting, a version, a name or a label far more often than a secret. That is a
-// guess, and in paranoid mode the user wants none: what those guesses leave visible is
-// hidden there (wary), and what comes out of it is a name with a marker for a value
-// where a program wanted a table's name. The readers of the other modes run as always,
-// so nothing is hidden less.
+// Paranoid mode. In every other mode the rules leave visible what was a setting, a version, a
+// name or a label far more often than a secret. In paranoid mode the user wants no such guess:
+// what they leave visible is hidden there (wary), and what comes out of it is a name with a
+// marker for a value where a program wanted a table's name. The readers of the other modes run
+// as always, so nothing is hidden less.
 //
-// Two things stay visible in this mode as well. What is no value: a variable (${X},
-// %s, {password}), an expression, and outside of secret files and files of settings
-// (restLines) a word that a list of the first rules has (words.go).
-// And in the code of a source file what is a name there (isName).
+// Two things stay visible in this mode as well. What is no value: a variable (${X}, %s,
+// {password}), an expression, and outside of secret files and files of settings (restLines) a
+// word that a list of the first rules has (words.go). And in the code of a source file what is
+// a name there (isName).
 
 // waryRules finds what wary does by the text alone (byRules).
 func waryRules(text string, p Profile) (out []Finding) {
@@ -79,10 +78,10 @@ var (
 	ipv4RE      = re(`(?:\d{1,3}\.){3}\d{1,3}`)
 )
 
-// isName reports whether f, in the code of a source file, is a name there and no value:
-// a word, or what the file has at another place too, a variable and what sets it. What
-// is left is Sunshine9, a number, and a host or an address that begins with no such
-// name. An expression is code.
+// isName reports whether f, in the code of a source file, is a name there and no value: a word,
+// or what the file has at another place too, a variable and what sets it. What is left is
+// Sunshine9, a number, and a host or an address that begins with no such name. An expression is
+// code.
 func (c *source) isName(text string, f Finding) bool {
 	if !c.code(f.Start, f.End) {
 		return false
@@ -100,9 +99,9 @@ func (c *source) isName(text string, f Finding) bool {
 
 var snakeRE = re(`^[A-Za-z]+(?:_[A-Za-z]+)+$`)
 
-// namesIt reports whether f, a string that a guess takes for a token or a key, is a name
-// of some words that the code of this file has as well: if (token == "file_stat_matches")
-// { return Sloppy::file_stat_matches; }. As a password it could be one all the same.
+// namesIt reports whether f, a string that a guess takes for a token or a key, is a name of
+// some words that the code of this file has as well. As a password it could be one all the
+// same.
 func (c *source) namesIt(text string, f Finding) bool {
 	v := text[f.Start:f.End]
 	if f.Rule != "wary-assignment" || f.Type == marker.Password || !snakeRE.MatchString(v) || !CodeWord(v) {
@@ -154,9 +153,9 @@ func waryType(key, v string) (marker.Type, bool) {
 	return marker.APIKey, waryNameRE.MatchString(key)
 }
 
-// waryLines finds the values in a secret file: all under a name that has to do with
-// secrets, but where its last word says that it is a setting (settingKey), and under
-// any other name what looks random.
+// waryLines finds the values in a secret file: all under a name that has to do with secrets,
+// but where its last word says that it is a setting (settingKey), and under any other name what
+// looks random.
 func waryLines(text string) (out []Finding) {
 	for _, m := range envLineRE.FindAllStringSubmatchIndex(text, -1) {
 		key := text[m[2]:m[3]]
@@ -248,9 +247,9 @@ var (
 	listedRE    = re(`^\[(?:\s*"[^"]*"\s*,?)+\]$`)
 )
 
-// saysWhere reports whether v, which a secret's name doesn't stand before, is made of
-// plain words that say where something is, or which: a file or its address, a time zone,
-// an e-mail address, which has a rule of its own, a constant's name, a list of addresses.
+// saysWhere reports whether v, which a secret's name doesn't stand before, is made of plain
+// words that say where something is, or which: a file or its address, a time zone, an e-mail
+// address, which has a rule of its own, a constant's name, a list of addresses.
 func saysWhere(v string) bool {
 	if listedRE.MatchString(v) {
 		return !slices.ContainsFunc(strings.FieldsFunc(v, func(r rune) bool { return strings.ContainsRune("[]\", \t", r) }), func(u string) bool {
@@ -432,9 +431,8 @@ func routeTo(before, v string) bool {
 
 var migrationRE = re(`^[0-9]{4}(?:_+[a-z0-9]+)+$`)
 
-// migration reports whether v is the name of a migration, which others name with its
-// app in front: ("auth", "0009_alter_user_last_name_max_length"). It is a number and
-// words, and a file is called so.
+// migration reports whether v is the name of a migration, a number and words, which others name
+// with its app in front: ("auth", "0009_alter_user_last_name_max_length").
 func migration(v string) bool {
 	return migrationRE.MatchString(v) && !slices.ContainsFunc(strings.Split(v, "_"), Random)
 }
@@ -531,11 +529,10 @@ func wordsBetween(text string, all []Finding) (out []Finding) {
 // listedNameRE is a word or a name in one case, as a list of them has on each line.
 var listedNameRE = re(`^(?:[A-Z]+[A-Z0-9]*(?:[_\-][A-Z0-9]+)*|[a-z]+[a-z0-9]*(?:[_\-][a-z0-9]+)*)$`)
 
-// wordList reports whether block, lines of nothing but letters, digits and a few signs, is
-// a list of names and no value folded over its lines: four or more, each a name in one
-// case, two of three made of nothing but words, and not all of one length. A word in it
-// that is known as a value is hidden alone then, and the list (a language's keywords, one
-// a line) is no value.
+// wordList reports whether block, lines of nothing but letters, digits and a few signs, is a
+// list of names (a language's keywords, one a line) and no value folded over its lines: four or
+// more, each a name in one case, two of three made of nothing but words, and not all of one
+// length. A word in it that is known as a value is hidden alone then.
 func wordList(block string) bool {
 	lines, words, widths := strings.Fields(block), 0, map[int]bool{}
 	for i, l := range lines {

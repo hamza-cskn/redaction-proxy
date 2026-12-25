@@ -13,22 +13,19 @@ import (
 	"redactproxy/internal/store"
 )
 
-// Source files, read into code and what is no code: string literals,
-// comments, regular expressions and the text between tags.
+// Source files, read into code and what is no code: string literals, comments, regular
+// expressions and the text between tags.
 //
-// A rule that takes a value for a secret by its key's name, or a name for a
-// host's by its shape, takes code for one too: password: String?,
-// time.Local. In a language whose strings need quotes a secret stands in a
-// literal, a comment or text, so what such a rule finds between them is
-// code (codeRules). Languages where a bare word is a string are not here: a
-// shell's, YAML, .env, SQL (sqlcmd -U sa -P Test@12345).
+// A rule that takes a value for a secret by its key's name, or a name for a host's by its
+// shape, takes code for one too: password: String?, time.Local. In a language whose strings
+// need quotes a secret stands in a literal, a comment or text, so what such a rule finds
+// between them is code (codeRules). Languages where a bare word is a string are not here: a
+// shell's, YAML, .env, SQL.
 //
-// This is no parser. It knows what a literal, a comment and a bracket look
-// like, and where a "/" starts a regular expression. Code taken for a
-// literal costs a marker in it; a literal taken for code shows a secret. So
-// in doubt it gives up on the file (lexer.bad) and every finding in it
-// stays: at a literal that doesn't end, or brackets that don't pair, which
-// is what reading literals and code the wrong way round leads to.
+// This is no parser. Code taken for a literal costs a marker in it; a literal taken for code
+// shows a secret. So in doubt it gives up on the file (lexer.bad) and every finding in it
+// stays: at a literal that doesn't end, or brackets that don't pair, which is what reading
+// literals and code the wrong way round leads to.
 
 // span is a part of a text, [s, e).
 type span struct{ s, e int }
@@ -73,12 +70,10 @@ func (c *source) starts(i int) bool {
 	return n < len(c.lits) && c.lits[n].in.s == i
 }
 
-// codeRules know a secret by its key's name, by the words before it or by
-// a shape many things have, and so take code for one: password: String?,
-// time.Local. What they find in the code of a source file is code (fit). A
-// rule that knows the form of the secret itself (ghp_…, a private key, a
-// JWT) is not here, nor is the one for a URL's password: what they find is
-// a secret wherever it stands.
+// codeRules know a secret by its key's name, by the words before it or by a shape many things
+// have. What they find in the code of a source file is code (fit). A rule that knows the form
+// of the secret itself (ghp_…, a JWT), or a URL's password, is not here: that is a secret
+// wherever it stands.
 var codeRules = words(
 	"assignment env-pair xml-element api-key-header authorization-header cookie-header",
 	"redis-password netrc-password mysql-password-flag sshpass-password sql-identified-by url-password-again",
@@ -93,9 +88,9 @@ func inCode(rule string) bool { return codeRules[rule] || serviceRules()[rule] }
 // shape alone. A person's address is no guess: code has none of that shape.
 func guessed(rule string) bool { return inCode(rule) && rule != "email" && rule != "phone" }
 
-// name notes v, which a guess took in the code, if it reads as a name. What
-// doesn't is noted nowhere: a random value may be a secret that a language's
-// macro, or a mistake of the lexer's, has put into the code.
+// name notes v, which a guess took in the code, if it reads as a name. What doesn't is noted
+// nowhere: a random value may be a secret that a macro, or a mistake of the lexer's, has put
+// into the code.
 func (c *source) name(v string, t marker.Type) {
 	if !textLike(v) {
 		return
@@ -106,9 +101,8 @@ func (c *source) name(v string, t marker.Type) {
 	c.names[v] = t
 }
 
-// numberNames are the words by which code says that a number in it is what a rule
-// takes it for by its digits. Three in a hundred numbers of 13 to 19 digits have those
-// of a card, and a table of constants is full of numbers.
+// numberNames are the words by which code says that a number in it is what a rule takes it for
+// by its digits. A table of constants has many with those of a card.
 var numberNames = map[string]map[string]bool{
 	"card":   words("card cards cardno cardnumber creditcard debitcard visa mastercard amex pan cc cvc cvv luhn kart carte karte kreditkarte tarjeta"),
 	"iban":   words("iban ibans bank"),
@@ -122,9 +116,9 @@ func saidNear(text string, f Finding, names map[string]bool) bool {
 	return slices.ContainsFunc(splitIdent(near), func(w string) bool { return names[w] })
 }
 
-// fit fits the findings of the rules that take code for a secret (inCode) in
-// the file, whose content is text, to its literals. A number in its code is no
-// card's, but where a word there says so.
+// fit fits the findings of the rules that take code for a secret (inCode) in the file, whose
+// content is text, to its literals. A number in its code is no card's, unless a word there says
+// so.
 func (c *source) fit(text string, fs []Finding) []Finding {
 	var out []Finding
 	for _, f := range fs {
@@ -175,11 +169,11 @@ func (c *source) fitOne(text string, f Finding) []Finding {
 	return slices.DeleteFunc(out, func(g Finding) bool { return !alone(g.Rule, g.Type, unmasked(text[g.Start:g.End])) })
 }
 
-// valueEnd returns where the value that starts at s, in the code, ends: at e, where
-// the rule says so, or before that. A rule for any text runs on to the next blank,
-// and in a minified file that is far. An expression ends at what separates it from
-// the next one, or closes a bracket in front of it, and a string behind that is
-// none of the value: a[a.ALWAYS_AUTH=3]="ALWAYS_AUTH".
+// valueEnd returns where the value that starts at s, in the code, ends: at e, where the rule
+// says so, or before that. A rule for any text runs on to the next blank, which is far in a
+// minified file. An expression ends at what separates it from the next one, or closes a bracket
+// in front of it, and a string behind that is none of the value:
+// a[a.ALWAYS_AUTH=3]="ALWAYS_AUTH".
 func (c *source) valueEnd(text string, s, e int) int {
 	depth := 0
 	for i, n := s, c.after(s); i < e; i++ {
@@ -209,10 +203,9 @@ func (l literal) opens(text string) bool {
 	return l.in.e < l.e && strings.IndexByte("{(", text[l.e-1]) >= 0
 }
 
-// parts returns what is left of f when the expressions between in, its parts
-// in a string, are cut out as a marker is. A password can be words, so every
-// part of one stays, but " and " or "abc-" is in all of the code: a part that
-// reads as text is hidden in its place only.
+// parts returns what is left of f when the expressions between in, its parts in a string, are
+// cut out as a marker is. A password can be words, so every part of one stays, but one that
+// reads as text (" and ") is hidden in its place only: it is in all of the code.
 func parts(text string, f Finding, in []span) []Finding {
 	if f.Type == marker.Password && keyRules[f.Rule] {
 		var out []Finding
@@ -232,10 +225,9 @@ func parts(text string, f Finding, in []span) []Finding {
 // cookieValueRE is a cookie with a value, and not one that Printf puts in.
 var cookieValueRE = re(`=(?:[^\s;%]|%[0-9A-Fa-f]{2})`)
 
-// alone reports whether v, what a string holds of a value that rule found,
-// is one without the code next to it. The rule judged the two together, and
-// before an expression often stands no more than the name of what it gives,
-// which is in all of the code: "key:#{id}", `session=${token}`.
+// alone reports whether v, what a string holds of a value that rule found, is one without the
+// code next to it. The rule judged the two together, and before an expression often stands no
+// more than a name, which is in all of the code: `session=${token}`.
 func alone(rule string, t marker.Type, v string) bool {
 	switch rule {
 	case "assignment", "env-pair", "xml-element":
@@ -250,9 +242,9 @@ func alone(rule string, t marker.Type, v string) bool {
 	return true
 }
 
-// NamesIn adds to names what the code of the file has of the known values
-// that nothing but a guess speaks for, where one stands as a name of its own, and to
-// words those of the others that are a word (CodeWord), in every mode.
+// NamesIn adds to names what the code of the file has of the known values that nothing but a
+// guess speaks for, where one stands as a name of its own, and to words those of the others
+// that are a word (CodeWord), in every mode.
 func (e *Engine) NamesIn(name, text string, names map[string]marker.Type, words map[string]bool) {
 	if e.paranoid {
 		e.certainNames(name, text, words)
@@ -531,9 +523,9 @@ func (l *lexer) skip(n int) bool {
 	return true
 }
 
-// read reads code up to the bracket end, which closes one before the
-// expression, and behind it, or with 0 up to the end of the text. It returns
-// false where a format follows the expression, at its ":".
+// read reads code up to the bracket end, which closes one before the expression, and behind it,
+// or with 0 up to the end of the text. It returns false where a format follows the expression,
+// at its ":".
 func (l *lexer) read(end byte) bool {
 	base := l.base
 	l.base = len(l.open)
@@ -729,9 +721,9 @@ func (l *lexer) inner(end byte) bool {
 	return l.read(end)
 }
 
-// expression reads the one that n bytes at i open in the literal that has
-// started at s, with its content at in. It returns the two for what follows
-// it of the literal, which starts at the bracket that ends the expression.
+// expression reads the one that n bytes at i open in the literal that has started at s, with
+// its content at in. It returns the two for what follows it of the literal, from the bracket
+// that ends the expression.
 func (l *lexer) expression(s, in, n int) (int, int) {
 	end := byte('}')
 	switch l.text[l.i+n-1] {
@@ -830,8 +822,7 @@ func (l *lexer) javaScriptTags(c byte) bool {
 }
 
 // tagAt reports whether the < at i opens a tag, and no parameters of a type: <T,>(x: T) => x.
-// Those of a function's type, set: <T>(id: string, x: T) => void, look like one, but
-// nothing closes it.
+// Those in set: <T>(id: string, x: T) => void look like one, but nothing closes it.
 func (l *lexer) tagAt() bool {
 	head := l.text[l.i:min(l.i+128, len(l.text))]
 	if m := funcTypeRE.FindStringSubmatch(head); m != nil {
@@ -1003,9 +994,9 @@ var (
 	cRawPrefix  = words("R LR uR UR u8R")
 )
 
-// cSharp reads C#'s other literals: @"" without escapes, $"" with
-// expressions, and those between three quotes or more, whose expressions
-// open with as many braces as there are dollars.
+// cSharp reads C#'s other literals: @"" without escapes, $"" with expressions, and those
+// between three quotes or more, whose expressions open with as many braces as there are
+// dollars.
 func (l *lexer) cSharp(c byte) bool {
 	s := l.i
 	if c == '#' && l.lineStart() {
@@ -1361,9 +1352,8 @@ var (
 	heredocRE = re("^<<([~-]?)(?:\"([^\"\r\n]+)\"|'([^'\r\n]+)'|([A-Z_][A-Za-z0-9_]*))")
 )
 
-// command reports whether what starts at i may be the argument of a method
-// without brackets, puts /x/ or assert_match %r{x}: a space stands before
-// it, and none after its first character.
+// command reports whether what starts at i may be the argument of a method without brackets,
+// puts /x/ or assert_match %r{x}: a space stands before it, and none after its first character.
 func (l *lexer) command() bool {
 	w := l.lastWord()
 	return w != "" && (w[0] == '_' || w[0] >= 'a' && w[0] <= 'z') && isSpace(l.text[l.i-1]) && !isSpace(l.peek(1)) && l.peek(1) != '='

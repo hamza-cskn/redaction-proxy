@@ -11,11 +11,10 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// URL passwords, ported from the legacy proxy's url-credentials.mjs. Literal
-// URL syntax is scanned, including spaced delimiters and unknown schemes.
-// Anything in the password position of a parseable
-// scheme://user:password@host is a password, whatever it looks like, except
-// a whole template (template.go). Unparseable URL-like text is skipped.
+// URL passwords. Literal URL syntax is scanned, including spaced delimiters and unknown
+// schemes. Anything in the password position of a parseable scheme://user:password@host is a
+// password, whatever it looks like, except a whole template (template.go). Unparseable URL-like
+// text is skipped.
 
 var (
 	// The scheme can be a variable's: f"{scheme}://app:pw@db", driver + "://app:pw@db".
@@ -250,11 +249,10 @@ func endsURLPassword(text string, i int) bool {
 	return ok && skipHSpace(text, e) == i
 }
 
-// loginAndHost reports whether f, a known address in a file, is the password of a URL and
-// its host there. app:secret@db1.internal elsewhere made one of the two; in
-// postgres://app:secret@db1.internal/shop each is found by itself, and with one marker for
-// both the URL would be none. Not where the sandbox put the address, or can choose what
-// stands around it: the host would be the end of somebody's.
+// loginAndHost reports whether f, a known address in a file, is the password of a URL and its
+// host there: app:secret@db1.internal elsewhere made one of the two. In a URL each is found by
+// itself, and with one marker for both it would be none. Not where the sandbox put the address,
+// or can choose what stands around it: the host would be the end of somebody's.
 func loginAndHost(text string, f Finding) bool {
 	if f.of == nil || f.of.Declared || f.moved() || f.Type != marker.Email && f.Type != marker.Hostname {
 		return false
@@ -296,8 +294,8 @@ func urlPasswords(text string) []Finding {
 // otherForms returns where one of found, the passwords of the URLs in text, stands once more
 // behind the word for one: in the query of a URL (?user=app&password=123), in quotes
 // ("password": "secret"), in a line of a compose file. So short a value, or such a word, says
-// nothing there by itself (plausibleValue). But a program makes the one form of the other,
-// and where only one of them has the marker they are two passwords.
+// nothing there by itself (plausibleValue). But a program makes the one form of the other, and
+// where only one of them has the marker they are two passwords.
 func otherForms(text string, found []Finding) []Finding {
 	short := map[string]bool{}
 	for _, f := range found {
@@ -346,10 +344,9 @@ func blanked(v string) bool {
 	return allSame(v) && !isAlnum(v[0]) || saysRemoved(strings.ToLower(v))
 }
 
-// defaultPassword reports whether pw, given together with user, is no
-// secret. A password that is its user's name (postgres:postgres) is a
-// default credential: as a dictionary value it would be redacted in every
-// file that names it. A whole ${NAME} names a variable and holds no value.
+// defaultPassword reports whether pw, given together with user, is no secret. A password that
+// is its user's name (postgres:postgres) is a default credential: as a known value it would be
+// redacted in every file that names it. A whole ${NAME} names a variable and holds no value.
 func defaultPassword(user, pw string) bool {
 	return bracedVarRE.MatchString(pw) || defaultName(pw) && strings.EqualFold(user, pw)
 }

@@ -8,10 +8,10 @@ import (
 	"strings"
 )
 
-// Failed is why a text could not be searched for secrets: a reader panicked on it,
-// or found what the store doesn't take. Nobody may be shown such a text, but it is
-// one text: nothing else has to stop for it. What it says holds nothing of the
-// text, so the user and the sandbox can be told.
+// Failed is why a text could not be searched for secrets: a reader panicked on it, or found
+// what the store doesn't take. Nobody may be shown such a text, but it is one text: nothing
+// else has to stop for it. What it says holds nothing of the text, so the user and the sandbox
+// can be told.
 type Failed struct{ error }
 
 func (f *Failed) Unwrap() error { return f.error }

@@ -9,18 +9,16 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// A value can have several lines: a block of YAML's, a string with line breaks in
-// it, a here-document. The name in front of it says of all of them what it says of
-// a value on its own line, and they are judged together, as if they were on one. A
-// line break inside a value ended it, and the rest was in clear.
+// A value can have several lines: a block of YAML's, a string with line breaks in it, a
+// here-document. The name in front of it says of all of them what it says of a value on its own
+// line, and they are judged together, as if they were on one: else the lines behind the first
+// would be in clear.
 //
-// Each line is hidden by itself. So the text keeps its lines and their indents, and
-// whatever reads it puts the lines together as its language says: YAML puts a blank
-// for a line break, or nothing for one behind a "\", and takes the indent of a block
-// away. A program in the sandbox does that with the markers, and the request that it
-// sends has the value then that the real program sends. The value as a program reads
-// it is known as well (valueLine.whole): that is how it stands in another text, in
-// the output of printenv or in a document of JSON.
+// Each line is hidden by itself. So the text keeps its lines and their indents, and whatever
+// reads it puts the lines together as its language says: a program in the sandbox does that
+// with the markers, and the request that it sends has the value then that the real program
+// sends. The value as a program reads it is known as well (valueLine.whole): that is how it
+// stands in another text, in the output of printenv or in a document of JSON.
 
 // valueLine is what of such a value stands on one line, text[s:e].
 type valueLine struct {
@@ -104,11 +102,10 @@ var elementLinesREs = []*regexp.Regexp{
 	re(strings.Replace(namedElementRE.String(), `([^<>\s]+)`, `([^<>\s]+(?:\s*\n\s*[^<>\s]+)+)`, 1)),
 }
 
-// read returns the lines of the value at v, whose name starts at k and has a ":"
-// behind it if colon is set, and whether it has no quotes. With rest all of a line
-// without quotes is the value's, as in YAML's value: …, and else one word. A value
-// that ends on the line it starts on is not returned: other rules read it. They do not
-// if the text ends before its quotes do.
+// read returns the lines of the value at v, whose name starts at k and has a ":" behind it if
+// colon is set, and whether it has no quotes. With rest all of a line without quotes is the
+// value's, as in YAML's value: …, and else one word. A value that ends on the line it starts on
+// is not returned: other rules read it. They do not if the text ends before its quotes do.
 func (r *lineReader) read(k, v int, colon, rest bool) (ls []valueLine, bare bool) {
 	text, from := r.text, 0
 	if r.src != nil {
@@ -169,9 +166,9 @@ var (
 	// blockRE is YAML's sign for a text on the lines below.
 	blockRE = re(`^[|>][-+0-9]{0,2}[ \t]*(?:#[^\n]*)?\r?\n`)
 
-	// documentRE is what stands before the lines of a here-document: HCL's <<-EOT,
-	// maybe in a call, and a shell's "$(cat <<'EOF'. Its groups are the sign for an
-	// indent and the word that ends it.
+	// documentRE is what stands before the lines of a here-document: HCL's <<-EOT, maybe in a
+	// call, and a shell's "$(cat <<'EOF'. Its groups are the sign for an indent and the word
+	// that ends it.
 	documentRE = re("^(?:[\"']?(?:\\$\\(|`)[^()`\\n]*?|\\w+\\(\\s*)?<<([-~]?)[ \\t]*[\"'\\\\]?([A-Za-z_]\\w*)[\"']?(?:[ \\t);|&][^\\n]*)?\\r?\\n")
 
 	// openRE opens a string of PowerShell's, @", or one of Python's in a text, r".
@@ -197,10 +194,9 @@ var (
 	joinedByRE = re(`^\s*(\\\r?\n|[+.&~]|<>)?\s*$`)
 )
 
-// column returns where on its line the name at k of text starts, or for one behind
-// other text how far in the line is. first says that there is only the sign of a
-// list, a quote or git's sign before it, on its line or in the string that starts at
-// from.
+// column returns where on its line the name at k of text starts, or for one behind other text
+// how far in the line is. first says that there is only the sign of a list, a quote or git's
+// sign before it, on its line or in the string that starts at from.
 func column(text string, from, k int) (col int, first bool) {
 	s := max(0, k-maxSpanLine)
 	line := text[s:k]
@@ -216,9 +212,8 @@ func column(text string, from, k int) (col int, first bool) {
 	return len(line) - len(strings.TrimLeft(line, " \t")), false
 }
 
-// line returns where the line at i of text ends, and where its text starts without
-// its indent and ends without the blanks behind it. Git's sign is a part of the
-// indent.
+// line returns where the line at i of text ends, and where its text starts without its indent
+// and ends without the blanks behind it. Git's sign is a part of the indent.
 func (r *lineReader) line(text string, i int) (s, e, end int) {
 	end = len(text)
 	if n := strings.IndexByte(text[i:], '\n'); n >= 0 {
@@ -353,10 +348,9 @@ func (r *lineReader) continued(text string, i int) (ls []valueLine) {
 	return ls
 }
 
-// quoted reads the string at i of text that n quotes open. One of YAML's stands under
-// a name at the column col, is further in than that, and has blanks for its line
-// breaks. Else col is -1, and it is kept as it stands. With cut the text may end before
-// the string does.
+// quoted reads the string at i of text that n quotes open. One of YAML's stands under a name at
+// the column col, is further in than that, and has blanks for its line breaks. Else col is -1,
+// and it is kept as it stands. With cut the text may end before the string does.
 func (r *lineReader) quoted(text string, i, n, col int, cut bool) []valueLine {
 	q := text[i : i+n]
 	s, lines := i+n, false
@@ -386,10 +380,9 @@ func (r *lineReader) quoted(text string, i, n, col int, cut bool) []valueLine {
 	return nil
 }
 
-// unended returns the lines of the value that starts at s of text and has no end there:
-// that is the head of a file, or what has come of an answer. For all that can be told it
-// goes on up to another setting, or in YAML to a line that is no further in than its
-// name, at the column col.
+// unended returns the lines of the value that starts at s of text and has no end there: that is
+// the head of a file, or what has come of an answer. For all that can be told it goes on up to
+// another setting, or in YAML to a line that is no further in than its name, at the column col.
 func (r *lineReader) unended(text string, s, col int) (ls []valueLine) {
 	e := len(text)
 	for i := s; i < len(text); {
@@ -415,9 +408,9 @@ func (r *lineReader) unended(text string, s, col int) (ls []valueLine) {
 // that ends one then, but one that opens it, or the apostrophe of don't.
 func opensText(c byte) bool { return isAlnum(c) || strings.IndexByte("$%@!*^-_~([{?=", c) >= 0 }
 
-// kept returns the lines of text[s:e], which a program reads as they stand, but for
-// indent characters at the start of each. A "\" at the end of a line takes the line
-// break away, and with trims the blanks behind it.
+// kept returns the lines of text[s:e], which a program reads as they stand, but for indent
+// characters at the start of each. A "\" at the end of a line takes the line break away, and
+// with trims the blanks behind it.
 func (r *lineReader) kept(text string, s, e, indent int, trims bool) (ls []valueLine) {
 	between := ""
 	for i := s; i <= e; {
@@ -452,9 +445,9 @@ func (r *lineReader) kept(text string, s, e, indent int, trims bool) (ls []value
 	return ls
 }
 
-// indentOf returns the indent that all lines of the string text[s:e] have if it starts
-// below its first line, behind three quotes or the head of a here-document. Most
-// languages take it away, or a call around the string does.
+// indentOf returns the indent that all lines of the string text[s:e] have if it starts below
+// its first line, behind three quotes or the head of a here-document. Most languages take it
+// away, or a call around the string does.
 func (r *lineReader) indentOf(text string, s, e int) int {
 	first, rest, _ := strings.Cut(text[s:e], "\n")
 	switch {
@@ -528,10 +521,10 @@ func (r *lineReader) document(text string, v int, m []int) []valueLine {
 	return nil
 }
 
-// literals returns the lines of the string that is the literal n of a source file and
-// belongs to the name at k, with the strings that the code puts behind it, "…" + "…",
-// or nil if an expression stands in one of them. Quotes open it, or the first line of a
-// here-document: no expression for a pattern, and no list of words, %w[a b].
+// literals returns the lines of the string that is the literal n of a source file and belongs
+// to the name at k, with the strings that the code puts behind it, "…" + "…", or nil if an
+// expression stands in one of them. Quotes open it, or the first line of a here-document: no
+// expression for a pattern, and no list of words, %w[a b].
 func (r *lineReader) literals(n, k int) (ls []valueLine) {
 	lits, line := r.src.lits, func(i int) int { return strings.LastIndexByte(r.text[:i], '\n') }
 	for first := n; ; {
@@ -588,9 +581,9 @@ func setting(bare bool) func(name, v string) (marker.Type, bool) {
 	}
 }
 
-// file reports whether most of ls are settings or members: they are a file then, a
-// document of JSON or the credentials of a cloud. A program has to read it, and what is
-// secret in it has a name there.
+// file reports whether most of ls are settings or members: they are a file then, a document of
+// JSON or the credentials of a cloud. A program has to read it, and what is secret in it has a
+// name there.
 func (r *lineReader) file(ls []valueLine) bool {
 	named, lines := 0, 0
 	for _, l := range ls {
@@ -605,9 +598,9 @@ func (r *lineReader) file(ls []valueLine) bool {
 	return 2*named > lines && len(ls) > 1
 }
 
-// judge returns f for each of the lines ls of the value called name, if is says that
-// it is a secret. Several lines with words in them are a text, and none under the
-// name of a key or a token.
+// judge returns f for each of the lines ls of the value called name, if is says that it is a
+// secret. Several lines with words in them are a text, and none under the name of a key or a
+// token.
 func (r *lineReader) judge(name string, ls []valueLine, is func(name, v string) (marker.Type, bool), f Finding) []Finding {
 	if len(ls) == 0 {
 		return nil
@@ -679,9 +672,9 @@ func asRead(text string, ls []valueLine) string {
 	return b.String()
 }
 
-// SettingLines returns the value of a setting in a .env file that has several lines, in
-// quotes, and starts behind the "=" before at, and where the quote is that ends it; if
-// it has only one, no value and 0.
+// SettingLines returns the value of a setting in a .env file that has several lines, in quotes,
+// and starts behind the "=" before at, and where the quote is that ends it; if it has only one,
+// no value and 0.
 func SettingLines(text string, at int) (value string, end int) {
 	r := lineReader{text: text}
 	at = skipHSpace(text, at)
@@ -753,9 +746,9 @@ func inSpan(spans []span, s, e int) bool {
 	return n < len(spans) && spans[n].s <= s
 }
 
-// inTheirLines leaves out of fs the known values that have a line break in them and
-// stand in a value whose lines were found: that value as a whole. As one marker it
-// would take the lines away.
+// inTheirLines leaves out of fs the known values that have a line break in them and stand in a
+// value whose lines were found: that value as a whole. As one marker it would take the lines
+// away.
 func inTheirLines(text string, fs []Finding) []Finding {
 	spans := namedSpans(fs)
 	if len(spans) == 0 {

@@ -66,9 +66,8 @@ func emailOK(text string, s, e int) bool {
 	return true
 }
 
-// IsAddress reports whether v, the value of the setting key, is an email
-// address. A password or a key may have the form of one: there the name
-// says what it is.
+// IsAddress reports whether v, the value of the setting key, is an email address. A password or
+// a key may have the form of one: there the name says what it is.
 func IsAddress(key, v string) bool {
 	t, ok := keyType(EnglishName(key))
 	return (!ok || t == marker.Token) && standin.IsEmail(v)
@@ -184,21 +183,19 @@ var (
 	// gemDeclRE is a line of a Gemfile or a gemspec up to a version:
 	// gem "rails", "8.1.4.1" and spec.add_dependency "rails", ">= 6.1".
 	gemDeclRE = regexp.MustCompile(`^[ \t]*(?:gem|[A-Za-z_.]*add_(?:runtime_|development_)?dependency)[ \t(]+["'][A-Za-z0-9_.\-]+["'][ \t]*,[ \t]*(?:["'][^"'\n]*["'][ \t]*,[ \t]*)*["'](?:[~<>=!]{1,2}[ \t]*)?$`)
-	// gemLockRE is a whole line of a Gemfile.lock: an indented gem's name
-	// and its versions in brackets, in the checksums with a hash after
-	// them. The name has no dot, so a host's doesn't read as one.
+	// gemLockRE is a whole line of a Gemfile.lock: an indented gem's name and its versions in
+	// brackets, in the checksums with a hash after them. The name has no dot, so a host's
+	// doesn't read as one.
 	gemLockRE = regexp.MustCompile(`^[ \t]+[A-Za-z][A-Za-z0-9_\-]* \((?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z_.\-]*(?:, (?:[~<>=!]{1,2} )?[0-9][0-9A-Za-z_.\-]*)*\)(?: sha256=[0-9a-f]{64})?$`)
 	// gemPathRE ends at the version of an installed gem's directory
-	// (…/gems/railties-8.1.4.1/lib), gemFileRE starts after the version of
-	// a gem's file (rails-8.1.4.1.gem), and gemNameRE ends at the version
-	// in either.
+	// (…/gems/railties-8.1.4.1/lib), gemFileRE starts after that of a gem's file
+	// (rails-8.1.4.1.gem), and gemNameRE ends at the version in either.
 	gemPathRE = regexp.MustCompile(`(?:^|/)gems/[A-Za-z][A-Za-z0-9_\-]*-$`)
 	gemNameRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9_\-]*-$`)
 	gemFileRE = regexp.MustCompile(`^\.gem(?:spec)?(?:[^A-Za-z0-9_]|$)`)
-	// bundlerLineRE is a line of Bundler's progress up to the version
-	// (Installing rails 8.1.4.1), with the gem's name in group 1, and
-	// bundlerRestRE what may follow the version. The agent reads these
-	// lines, and an address found in them would be a known value in the
+	// bundlerLineRE is a line of Bundler's progress up to the version (Installing rails
+	// 8.1.4.1), with the gem's name in group 1, and bundlerRestRE what may follow the version.
+	// An address found in these lines, which the agent reads, would be a known value in the
 	// Gemfile from then on.
 	bundlerLineRE = regexp.MustCompile(`^(?:Using|Fetching|Installing) ([A-Za-z][A-Za-z0-9_\-]{2,}) $`)
 	bundlerRestRE = regexp.MustCompile(`^(?: \(was [^)\n]*\)| with native extensions)?$`)
@@ -207,10 +204,9 @@ var (
 	railsRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.\-])Rails $`)
 )
 
-// matchIPv4 finds an IPv4 address with the legacy proxy's boundaries: not
-// inside a longer dotted number, letters around it allowed. A CIDR suffix is
-// part of the value. A version by its context is none (exemptions, design
-// §10.2).
+// matchIPv4 finds an IPv4 address, not inside a longer dotted number, letters around it
+// allowed. A CIDR suffix is part of the value. A version by its context is none (exemptions,
+// design §10.2).
 func matchIPv4(text string, m []int) (int, int, marker.Type, bool) {
 	s, e := m[0], m[1]
 	if a, err := netip.ParseAddr(text[s:e]); err != nil || !a.Is4() {
@@ -241,12 +237,10 @@ func matchIPv4(text string, m []int) (int, int, marker.Type, bool) {
 // versionWindow is how far around a four-part number its line is read.
 const versionWindow = 256
 
-// versionContext reports whether the four-part number text[s:e] is a
-// version by what stands around it. Rails' versions have four parts
-// (8.1.4.1): as an address its Gemfile can't be resolved. Only a context
-// that says "version" counts. A name alone before the number does not
-// (server 10.0.0.1), nor do brackets around it (PING db (10.0.0.1)), nor
-// "=" (IP = 10.0.0.1): there an address stays an address.
+// versionContext reports whether the four-part number text[s:e] is a version by what stands
+// around it. Rails' versions have four parts (8.1.4.1): as an address its Gemfile can't be
+// resolved. Only a context that says "version" counts, not a name alone before the number
+// (server 10.0.0.1), nor brackets around it, nor "=".
 func versionContext(text string, s, e int) bool {
 	if isVersion(text, s, e) {
 		return true
@@ -301,13 +295,9 @@ func wholeLine(text string, s, e int) (before, after string, start, end bool) {
 	return before, strings.TrimSuffix(after, "\r"), start, end
 }
 
-// addressShaped reports whether the four-part number v is written as
-// addresses are and versions are not: with a part of three digits
-// (192.168.1.10, 10.0.0.100), or with more than six digits in all
-// (10.20.30.40). Of the 29 four-part gem versions and the 163 addresses in
-// the measured projects, none of the versions is and 136 of the addresses
-// are; the longest versions have six digits (10.4.21.0). It decides only
-// where the context is weak: 10.0.0.1 is shaped like 8.1.4.1.
+// addressShaped reports whether the four-part number v is written as addresses are and versions
+// are not: with a part of three digits (192.168.1.10), or with more than six digits in all
+// (10.20.30.40). It decides only where the context is weak: 10.0.0.1 is shaped like 8.1.4.1.
 func addressShaped(v string) bool {
 	digits, part := 0, 0
 	for i := 0; i < len(v); i++ {
@@ -329,16 +319,15 @@ var notGems = words("from host proxy server address gateway node peer")
 
 func notFollowedByDigit(text string, s, e int) bool { return e >= len(text) || !isDigit(text[e]) }
 
-// tokenOK: a provider token may follow a separator (MY_npm_...) but not a
-// letter or digit. As in the legacy proxy's paranoic mode, token-shaped
-// file names (sk-test-production-deployment.yaml) are redacted too.
+// tokenOK: a provider token may follow a separator (MY_npm_...) but not a letter or digit.
+// Token-shaped file names (sk-test-production-deployment.yaml) are redacted too.
 func tokenOK(text string, s, e int) bool { return s == 0 || !isAlnum(text[s-1]) }
 
 func gitlabOK(text string, s, e int) bool { return tokenOK(text, s, e) && !gitlabWords(text[s:e]) }
 
-// gitlabWords reports whether v has words behind the sign of GitLab's tokens:
-// glpat-tooshort. A token has 20 characters or more there, and what is shorter and no
-// words can be the start of one.
+// gitlabWords reports whether v has words behind the sign of GitLab's tokens: glpat-tooshort. A
+// token has 20 characters or more there, and what is shorter and no words can be the start of
+// one.
 func gitlabWords(v string) bool {
 	v, ok := strings.CutPrefix(v, "glpat-")
 	return ok && len(v) < 20 && textLike(v)
@@ -370,9 +359,9 @@ func jwtOK(text string, s, e int) bool {
 	return ok
 }
 
-// colourNumbersRE matches the numbers of a colour that a terminal is told, for the
-// letters, behind them or under them: 38:2::255:0:0. As an address it would be in
-// a range that nobody has.
+// colourNumbersRE matches the numbers of a colour that a terminal is told, for the letters,
+// behind them or under them: 38:2::255:0:0. As an address it would be in a range that nobody
+// has.
 var colourNumbersRE = re(`^[345]8:2(?::(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})?){3,7}$`)
 
 func ipv6OK(text string, s, e int) bool {

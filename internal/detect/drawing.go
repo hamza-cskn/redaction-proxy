@@ -7,18 +7,15 @@ import (
 	"redactproxy/internal/store"
 )
 
-// An SVG's drawing is numbers, and one may start with its point, right behind
-// the number before: c0 .275.225.5.5.5h30 draws with .275, .225, .5, .5 and .5.
-// The 5.5.5.5 that a test has as an address is none in it. A drawing is the
-// path of an attribute d (d="M…"), or the points of a polygon or a polyline,
-// when it is whole and on one line: a file's lines can come from anywhere (a
-// merge).
+// An SVG's drawing is numbers, and one may start with its point, right behind the number
+// before: c0 .275.225.5.5.5h30 has the 5.5.5.5 in it that a test has as an address. A drawing
+// is the path of an attribute d (d="M…"), or the points of a polygon or a polyline, when it is
+// whole and on one line: a file's lines can come from anywhere (a merge).
 //
-// So an address in a drawing stays in a file (RedactFile), and is no known
-// value in what the sandbox says (SentHits), which reads the file. Everywhere
-// else it is one there too, in git's output, in a response, in a file's name:
-// the sandbox could have it put between the two ends of a drawing
-// (git log --format='d="M%an"'). So the stand-in of one can get into a drawing,
+// So an address in a drawing stays in a file (RedactFile), and is no known value in what the
+// sandbox says (SentHits), which reads the file. Everywhere else it is one there too, in git's
+// output, in a response, in a file's name: the sandbox could have it put between the two ends
+// of a drawing (git log --format='d="M%an"'). So the stand-in of one can get into a drawing,
 // and is put back there as anywhere (standin.FindAll).
 const (
 	drawingBytes = "MmZzLlHhVvCcSsQqTtAaEe0123456789.,+- \t"
@@ -117,10 +114,9 @@ func (d *drawnStream) hold(en *store.Entry) bool {
 	return d.held != nil
 }
 
-// drawable reports whether the value of en is no more than numbers where it
-// stands in a drawing: an IPv4 address, unless it is hidden wherever its bytes
-// are, as one that the user declared or that the sandbox put into a drawing
-// (canBePiece).
+// drawable reports whether the value of en is no more than numbers where it stands in a
+// drawing: an IPv4 address, unless it is hidden wherever its bytes are, as one that the user
+// declared or that the sandbox put into a drawing (canBePiece).
 func drawable(en *store.Entry) bool { return canBePiece(en) && dotted(en.Value) }
 
 func dotted(v string) bool { return strings.Trim(v, "0123456789.") == "" }

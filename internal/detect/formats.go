@@ -45,10 +45,9 @@ func formatRules() []rule {
 		// host must hold a letter or a dot, so times like 12:30:45 don't match.
 		{name: "pgpass", typ: marker.Password, prio: 72, keywords: []string{":"}, group: 1, check: notWildcard,
 			re: re(`(?m)^(?:\*|[A-Za-z0-9_\-]*[A-Za-z.][A-Za-z0-9_.\-]*):(?:\*|\d{1,5}):(?:\*|[^:\s\\]+):(?:\*|[^:\s\\]+):((?:\\.|[^:\s\\])+)[ \t]*\r?$`)},
-		// PgBouncer's list of users: "user" "password" on each line, and what
-		// else follows. In other text two quoted words are anything, so only
-		// in a secret file (scrub.SecretFile, and what auth_file names: fsproj).
-		// No other of those has such a line: a comma or a colon stands between.
+		// PgBouncer's list of users: "user" "password" on each line, and what else follows. In
+		// other text two quoted words are anything, so only in a secret file (scrub.SecretFile,
+		// and what auth_file names: fsproj). No other of those has such a line.
 		{name: "pgbouncer-userlist", prio: 72, profiles: []Profile{ProfileSecretHeavy}, keywords: []string{`"`}, match: matchUserList,
 			re: re(`(?m)^[ \t]*(?:[;#]+[ \t]*)?"((?:[^"\r\n]|"")*)"[ \t]*"((?:[^"\r\n]|"")+)"`)},
 		// htpasswd and LDAP userPassword schemes.
@@ -92,14 +91,14 @@ var derRE = re(`\bM[A-P][A-Za-z0-9+/]{29,}={0,2}`)
 // maxDERReads is how many times over the lines of a base64 text are read as DER.
 const maxDERReads = 16
 
-// derBlocks finds certificates, keys and PKCS#12 bundles in base64 without armor, on
-// one line or wrapped at 64 or 76 columns. Any of the lines can begin one. How long it
-// is it says in its first bytes: so much is read, and all of it must be there. What
-// follows in the same lines is hidden with it, as a rule the next key.
+// derBlocks finds certificates, keys and PKCS#12 bundles in base64 without armor, on one line
+// or wrapped at 64 or 76 columns. Any of the lines can begin one. How long it is it says in its
+// first bytes: so much is read, and all of it must be there. What follows in the same lines is
+// hidden with it, as a rule the next key.
 //
-// The lines are decoded once, however many of them look like a beginning. In ordinary
-// base64 hardly one does and goes on for long, but in a text that is made for it each
-// can go on to the end. After maxDERReads the rest of such lines is hidden unread.
+// The lines are decoded once, however many of them look like a beginning. In a text that is
+// made for it each can go on to the end: after maxDERReads the rest of such lines is hidden
+// unread.
 func derBlocks(text string) (out []Finding) {
 	var ls wrappedLines
 	read, done := 0, 0
@@ -207,10 +206,10 @@ type algorithmIdentifier struct {
 	Parameters asn1.RawValue `asn1:"optional"`
 }
 
-// isPrivateKey recognizes a private key by its form: one of any algorithm (PKCS#8), of
-// RSA (PKCS#1), of DSA, or of a curve (SEC 1). x509 knows no DSA and four of the
-// curves. And it computes with the numbers of an RSA key, which takes minutes if they
-// are as long as fits in a hundred kilobytes.
+// isPrivateKey recognizes a private key by its form: one of any algorithm (PKCS#8), of RSA
+// (PKCS#1), of DSA, or of a curve (SEC 1). Not with x509: that knows no DSA and four of the
+// curves, and it computes with the numbers of an RSA key, which takes minutes if they are very
+// long.
 func isPrivateKey(b []byte) bool {
 	all := func(tag int, vs ...asn1.RawValue) bool {
 		return !slices.ContainsFunc(vs, func(v asn1.RawValue) bool {
@@ -288,14 +287,12 @@ func jwkMembers(text string) []Finding {
 	return out
 }
 
-// A JSON object can say that it holds a secret, under a key that names
-// none ("value"): Terraform marks an output with "sensitive": true and a
-// resource's attributes with sensitive_attributes, a parameter store gives
-// its "type" as a secret one, and a vault's secret bundle (Azure Key Vault)
-// carries the secret's "id", a URL under /secrets/. A "value" key alone
-// says nothing. AWS Secrets Manager names the key itself: "SecretString"
-// is the secret, unless it holds a JSON document, whose own keys then say
-// what in it is one.
+// A JSON object can say that it holds a secret, under a key that names none ("value"):
+// Terraform marks an output with "sensitive": true and a resource's attributes with
+// sensitive_attributes, a parameter store gives its "type" as a secret one, and a vault's
+// secret bundle (Azure Key Vault) carries the secret's "id", a URL under /secrets/. AWS Secrets
+// Manager names the key itself: "SecretString" is the secret, unless it holds a JSON document,
+// whose own keys then say what in it is one.
 var (
 	secretTypes = map[string]bool{"secret": true, "securestring": true}
 	secretIDRE  = re(`(?i)^(?:https://[^/\s?#]+)?(?:/[^/\s?#]+)*/secrets/[^/\s?#]+(?:/[^/\s?#]+)*/?$`)

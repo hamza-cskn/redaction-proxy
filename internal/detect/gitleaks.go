@@ -11,10 +11,10 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// gitleaks' rules, imported as data by tools/gitleaks/update.sh (MIT; see
-// gitleaks/LICENSE). They add the provider formats the built-in rules lack.
-// Where both match, the built-in rule names the finding: its priority is
-// higher, and egress binds secrets to hosts by built-in rule names (D-53).
+// gitleaks' rules, imported as data by tools/gitleaks/update.sh (MIT; see gitleaks/LICENSE).
+// They add the provider formats the built-in rules lack. Where both match, the built-in rule
+// names the finding: its priority is higher, and egress binds secrets to hosts by built-in rule
+// names (D-53).
 //
 //go:embed gitleaks/rules.json
 var gitleaksJSON []byte
@@ -36,10 +36,10 @@ var gitleaksExcluded = map[string]string{
 	"microsoft-teams-webhook": "the teams-webhook rule takes the secret part of the URL",
 }
 
-// gitleaksOpen are the rules that know a token by its provider's own prefix,
-// and whose longest one is only the longest that was seen: Vault's batch
-// tokens grow with the policies in them. The end of the token has to follow,
-// so a longer one was none at all. They are compiled without that bound.
+// gitleaksOpen are the rules that know a token by its provider's own prefix, and whose longest
+// one is only the longest that was seen: Vault's batch tokens grow with the policies in them.
+// The end of the token has to follow, so a longer one would be none at all. They are compiled
+// without that bound.
 var gitleaksOpen = words(
 	"aws-amazon-bedrock-api-key-long-lived authress-service-client-access-key gitlab-pat-routable",
 	"gitlab-runner-authentication-token-routable grafana-api-key grafana-cloud-api-token hashicorp-tf-api-token",
@@ -75,10 +75,9 @@ type glRuleset struct {
 	Rules     []glRule      `json:"rules"`
 }
 
-// allowlist is a compiled gitleaks allowlist. Scanned text has no file
-// path and no commit, so allowlists of paths or commits never match: under
-// AND they make the whole allowlist fail, under OR they are left out. Both
-// redact more, never less.
+// allowlist is a compiled gitleaks allowlist. Scanned text has no file path and no commit, so
+// allowlists of paths or commits never match: under AND they make the whole allowlist fail,
+// under OR they are left out. Both redact more, never less.
 type allowlist struct {
 	and       bool
 	target    string // "match", "line" or "" (the secret)
@@ -152,12 +151,10 @@ var serviceRules = sync.OnceValue(func() map[string]bool {
 	return m
 })
 
-// Two of three rules end in listedEnd, the signs that a token may stand before.
-// tokenEnd adds those that end one just as well: the comma of a list or a CSV
-// file, a bracket, a tag, the next part of an address, the quote in a string
-// (\"), a full stop. In the files of 226 projects the comma, the bracket and the
-// quote brought a few tokens and nothing else. A serviceRE rule keeps its end:
-// it takes any word of its length, and before a comma stand words.
+// Two of three rules end in listedEnd, the signs that a token may stand before. tokenEnd adds
+// those that end one just as well: the comma of a list or a CSV file, a bracket, a tag, the
+// next part of an address, the quote in a string (\"), a full stop. A serviceRE rule keeps its
+// end: it takes any word of its length, and before a comma stand words.
 const (
 	listedEnd = `(?:[\x60'"\s;]|\\[nr]|$)`
 	tokenEnd  = `(?:[\x60'"\s;,)\]}<>&|*\\]|[.:!?](?:\s|$)|$)`
@@ -252,12 +249,11 @@ func unquoted(text string, s, e int) (int, int) {
 	return s, e
 }
 
-// curlLogin returns what is secret in text[s:e], a user and a password as curl
-// takes them. A log has the password without the user, so that is a value of its
-// own. What reads as no password (admin:admin, user:password) stays a pair: by
-// itself it is a word. A random user is a value of its own too (curl-key), and the
-// only one where nothing stands behind it, or what a service wants to see there
-// (KEY:x-oauth-basic, KEY:X).
+// curlLogin returns what is secret in text[s:e], a user and a password as curl takes them. A
+// log has the password without the user, so that is a value of its own. What reads as no
+// password (admin:admin) stays a pair: by itself it is a word. A random user is a value of its
+// own too (curl-key), and the only one where nothing stands behind it, or what a service wants
+// to see there (KEY:x-oauth-basic, KEY:X).
 func curlLogin(text string, s, e int) (int, int, marker.Type, bool) {
 	user, pw, found := strings.Cut(text[s:e], ":")
 	if !found || curlVariableRE.MatchString(user) && pw == "" || curlVariableRE.MatchString(pw) {

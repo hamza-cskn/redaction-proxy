@@ -6,10 +6,10 @@ import (
 	"unicode/utf8"
 )
 
-// What stands around a value in a text and is none of it: the quotes of a text
-// (“V”), those of a string in another string (\"V\") and of a page (&quot;V&quot;),
-// the signs and the tags of a mark-up (**V**, <code>V</code>). A value was taken
-// with them, and known nowhere else, or for code, and shown.
+// What stands around a value in a text and is none of it: the quotes of a text (“V”), those of
+// a string in another string (\"V\") and of a page (&quot;V&quot;), the signs and the tags of a
+// mark-up (**V**, <code>V</code>). Taken with them, a value would be known nowhere else; taken
+// for code, it would show.
 
 // wrapKind says what a wrap holds when it holds a value.
 type wrapKind int
@@ -104,10 +104,9 @@ func (w wrap) closedBy(text string, i int) int {
 	return 0
 }
 
-// wrapped returns the value at i of text without what is around it: one in
-// quotes, and to be judged as such. There is none where the line ends first,
-// where something else than a value is in it, or where it goes on behind it
-// (PASSWORD=`a`b).
+// wrapped returns the value at i of text without what is around it: one in quotes, and to be
+// judged as such. There is none where the line ends first, where something else than a value is
+// in it, or where it goes on behind it (PASSWORD=`a`b).
 func wrapped(text string, i int) (s, e int) {
 	var around []wrap
 	kind := asQuotes
@@ -155,10 +154,9 @@ var (
 	passphraseRE = re(`^(?:[\pL']{3,}|\d+)(?:[ \-](?:[\pL']{3,}|\d+)){2,}$`)
 )
 
-// holds returns where the value ends that starts at s behind w's first text, and
-// where w does, 0 if it doesn't on that line. No value has that text in it, or a
-// language's quotes: so no line is read once for each (<b>x<b>x<b>…), and
-// "<b>" + password + "</b>" holds none.
+// holds returns where the value ends that starts at s behind w's first text, and where w does,
+// 0 if it doesn't on that line. No value has that text in it, or a language's quotes: so no
+// line is read once for each (<b>x<b>x<b>…), and "<b>" + password + "</b>" holds none.
 func (w wrap) holds(text string, s int) (e, end int) {
 	escaped, own := w.open[0] == '\\', w.open[len(w.open)-1]
 	for e = s; e < len(text) && text[e] != '\n'; {

@@ -16,10 +16,10 @@ import (
 // goes from the first ":" to that "@", and is not percent-encoded.
 
 var (
-	// dsnNetRE matches what stands behind the password. A tcp or unix
-	// address may be anything, a call in the source too. Another network is
-	// a name the program gave its own dialer (cloudsql), and there may be
-	// none: there the address must look like one, and the slash follow it.
+	// dsnNetRE matches what stands behind the password. A tcp or unix address may be anything,
+	// a call in the source too. Another network is a name the program gave its own dialer
+	// (cloudsql), and there may be none: there the address must look like one, and the slash
+	// follow it.
 	dsnNetRE = re("@(?:(tcp[46]?|unix)\\(|(?:[A-Za-z][A-Za-z0-9_+\\-]*)?\\([A-Za-z0-9_.:\\-\\[\\]%${}<>/ ]*\\)/|/(?:[A-Za-z_][A-Za-z_\\-]*[0-9]{0,4}|[$%{<][^\\s\"'`]*)(?:[?\\s\"'`),;&\\\\]|$))")
 	// dsnTailRE matches all that follows the password in a value that is
 	// one data source name.
@@ -78,10 +78,9 @@ func DSNPasswords(text string) [][2]int {
 	return out
 }
 
-// WholeDSN reads v, a value that stands alone, as a data source name, and
-// returns where its password is, an empty span when it has none
-// (DSNPasswords). Nothing else is around it, so spaces and quotes are the
-// password's.
+// WholeDSN reads v, a value that stands alone, as a data source name, and returns where its
+// password is, an empty span when it has none (DSNPasswords). Nothing else is around it, so
+// spaces and quotes are the password's.
 func WholeDSN(v string) (s, e int, ok bool) {
 	if strings.ContainsAny(v, "\r\n") || len(v) > maxDSNPart && !opaque(v) {
 		return 0, 0, false

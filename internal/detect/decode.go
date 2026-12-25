@@ -14,15 +14,13 @@ import (
 	"redactproxy/internal/store"
 )
 
-// Decoding before detection (D-79): encoded runs are decoded up to
-// maxDecodeDepth levels and scanned. If the decoded text holds a sensitive
-// value, the whole encoded run is redacted.
+// Encoded runs are decoded up to maxDecodeDepth levels and scanned (D-79). With a
+// sensitive value in it, the whole run is redacted.
 
 const (
 	maxDecodeDepth  = 2
 	maxDecodedBytes = 1 << 20 // per scan, to bound the work on many small runs
-	// longRun is the length from which a run is judged whatever the budget
-	// says: its work is no more than that of the text it stands in.
+	// longRun is the length from which a run is judged whatever the budget says.
 	longRun       = 1 << 16
 	printCheckLen = 1024
 )
@@ -41,10 +39,7 @@ var (
 	// KEY=, "- ", <cert>, a quote) and what closes it on its last.
 	blockOpen  = quickRE{re(`^(?:[A-Za-z0-9_.\-]+[ \t]*[:=][ \t]*|-[ \t]+|<[^<>]*>)?["']?`), nil, opens}
 	blockClose = quickRE{re(`(?:["']|</[^<>]*>)$`), nil, closes}
-	// signedRE is the address of a file in Azure's store, good for some minutes: the
-	// login is its signature, and what stands beside that is the store's own: until when,
-	// and the file's name. With all of it for one secret, a feed's redirect to a package
-	// made pieces of that name secrets in every lock file.
+	// signedRE is a signed address in Azure's store: only its signature is a secret.
 	signedRE = re(`^["']?https?://[^\s/?#@]+/[^\s?#]*\?(?:[^\s#]*&)?sig=[A-Za-z0-9%+/_\-]{32}`)
 	emptyRE  = re(`^[A-Za-z_][A-Za-z0-9_\-]{0,63}=$`) // a line that can be a setting without a value
 	wordRE   = re(`^(?:[A-Z]?[a-z]+|[A-Z]+)(?:[_-](?:[A-Z]?[a-z]+|[A-Z]+))*$`)
@@ -69,8 +64,7 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 			}
 			budget -= len(dec)
 		}
-		// A marker in it is no finding, as in text (clipExempt): a value
-		// the sandbox encoded around a marker isn't redacted again.
+		// A marker in it is no finding, as in text (clipExempt).
 		inner, exempt := e.maskRegistered(string(dec))
 		fs := clipExempt(string(dec), noneOpen(e.scan(inner, p, depth+1, nil)), exempt)
 		if len(fs) == 0 {
@@ -92,9 +86,7 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 		best := strongest(fs)
 		out = append(out, Finding{Start: s, End: end, Type: best.Type, Rule: "decoded/" + best.Rule, prio: best.prio, spared: best.spared})
 	}
-	// A block folded over lines is one value: judged joined, and one
-	// marker, or one cut when it can't be judged within the bounds of the
-	// scan. Never a part of it.
+	// A block folded over lines is one value: one marker, or one cut past the budget.
 	var blocks []foldBlock
 	own, named := ownValues(text, found), namedSpans(found)
 	for _, bl := range foldedBlocks(text) {
@@ -182,17 +174,12 @@ type foldBlock struct {
 	rows    bool   // a list, no value: each line is a value or a word (read)
 }
 
-// foldedBlocks returns the blocks of text: two or more lines in a row
-// that hold base64 or hex alphabet only, indented or not; the first may
-// follow what opens a value, the last end in what closes it. No widths,
-// no lengths: a word line above one is in it, until it is judged whether it
-// is of the value (blockHead). Words below it are not (EOF, a list that
-// follows), unless what closes the value is behind them, the value is broken
-// at a hyphen above them, or it is found with the first only (foldedValue);
-// for that one line above a word is a block too. A block of nothing but words
-// is one. A setting without a value (emptySetting) is in none: it ends the one
-// above it, and what stands below it is judged under its name, as after KEY=
-// on one line.
+// foldedBlocks returns the blocks of text: two or more lines in a row of base64 or hex
+// alphabet only, whatever their width. The first may follow what opens a value, the last
+// end in what closes it. A word above is in the block (blockHead judges it), words below
+// only if the value is closed behind them, is broken at a hyphen above them, or is found
+// with the first alone (foldedValue). Nothing but words is no block, and an empty setting
+// ends the block above it and names the one below.
 func foldedBlocks(text string) []foldBlock {
 	var out []foldBlock
 	var cur foldBlock
@@ -295,13 +282,9 @@ func foldedBlocks(text string) []foldBlock {
 	return out
 }
 
-// emptySetting reports whether line, of base64 alphabet, is a setting
-// without a value (API_KEY=): it reads as a name, in one case or of words
-// (CapabilityBoundingSet=), and is not the padded end of the value above
-// it, lines lines of bl with width characters in the last. That can read as
-// a name too (dIA=), but it is no longer than the line before it and fills
-// the value to whole groups of four. A setting's value that starts after its
-// KEY= doesn't go on below it, so one line of it has no such end.
+// emptySetting reports whether line, of base64 alphabet, is a setting without a value
+// (API_KEY=): it reads as a name, and is not the padded end of the value above it, which
+// is no longer than the line before and fills the value to whole groups of four.
 func emptySetting(line string, bl foldBlock, lines, width int) bool {
 	if !emptyRE.MatchString(line) {
 		return false
@@ -314,20 +297,16 @@ func emptySetting(line string, bl foldBlock, lines, width int) bool {
 	return name == strings.ToUpper(name) || name == strings.ToLower(name) || textLike(name)
 }
 
-// wordForm reports whether line can be a word or a number by its form: letters
-// as words have them, or a short run without a digit among them. A line drawn
-// is none of a value either (---, between two documents of YAML).
+// wordForm reports whether line can be a word or a number by its form, or is one drawn (---).
 func wordForm(line string) bool {
 	return len(line) < 8 && wordy(line) || wordRE.MatchString(line) || drawn(line)
 }
 
 func drawn(line string) bool { return strings.Trim(line, "-_") == "" }
 
-// wordBelow reports whether line, the last of a block, is a word or a number
-// rather than the end of its value. A random end of four characters or more
-// seldom has the form of one, one of two or three as often as not. Letters
-// that read as no text can be a value of their own (an app password), and so
-// can a passphrase.
+// wordBelow reports whether line, the last of a block, is a word or a number rather than
+// the end of its value. Letters that read as no text can be a value (an app password), and
+// so can a passphrase.
 func wordBelow(line string) bool {
 	switch {
 	case !wordForm(line):
@@ -340,8 +319,8 @@ func wordBelow(line string) bool {
 	return len(line) < 8 || !passphrase(line) && (textLike(line) || longPartsReadAsText(line))
 }
 
-// longPartsReadAsText is textLike for a name of short parts (repl-mptcp), which
-// are often no text by themselves: a run of eight letters or more has to be.
+// longPartsReadAsText is textLike for a name of short parts (repl-mptcp): only a run of
+// eight letters or more has to be text.
 func longPartsReadAsText(line string) bool {
 	for w := range strings.FieldsFuncSeq(line, func(r rune) bool { return r == '-' || r == '_' }) {
 		if len(w) >= 8 && !textLike(w) {
@@ -365,15 +344,10 @@ func blockAlpha(s string) bool {
 // continuation lines: end in the text, n in the joined run.
 type wrapEnd struct{ end, n int }
 
-// wrappedB64 returns the base64 run that starts at text[s:e] and goes on
-// over the lines below, joined, when text[s:e] ends its line and each
-// line below is base64 and nothing else, indented or not: a YAML block
-// or wrapped plain value, the output of base64. ends has an entry for
-// each continuation line. The lines are wrapped at one width: none is
-// longer than the first (than the second, when the first starts after
-// its key), and a shorter one below the first, or a padded one, is the
-// last. Values of their own, one per line, rarely
-// read so.
+// wrappedB64 returns the base64 run that starts at text[s:e] and goes on over the lines
+// below, joined, with an entry in ends for each of them. The lines are wrapped at one
+// width: none is longer than the first (than the second, if the first starts behind its
+// key), and a shorter or a padded one is the last.
 func wrappedB64(text string, s, e int) (ends []wrapEnd, joined string) {
 	var b strings.Builder
 	b.WriteString(text[s:e])
@@ -420,8 +394,7 @@ func wrappedB64(text string, s, e int) (ends []wrapEnd, joined string) {
 	return ends, b.String()
 }
 
-// decodeB64 decodes a base64 candidate, checking a prefix first so large
-// binary blobs (images) are rejected cheaply.
+// decodeB64 decodes c, a prefix first: a large binary (an image) is rejected cheaply.
 func decodeB64(c string, enc *base64.Encoding) ([]byte, bool) {
 	c = strings.TrimRight(c, "=")
 	if len(c)%4 == 1 {
@@ -452,12 +425,9 @@ func printable(b []byte) bool {
 	return total > 0 && ok*10 >= total*9
 }
 
-// folded judges v, a base64 run joined from the lines it was folded over,
-// as the value it is: what the rules find in it, the text it decodes to
-// included, and under the secret-heavy profile base64 data at all
-// (jsonB64), as a value on one line under its key is. The finding of the
-// highest priority speaks for it, from the start of the first to the end of
-// the last.
+// folded judges v, a base64 run joined from its lines, by what the rules find in it and in
+// what it decodes to, and in the secret-heavy profile as base64 at all (jsonB64). The
+// strongest finding speaks for it, from the start of the first to the end of the last.
 func (e *Engine) folded(v string, p Profile, depth int) (Finding, bool) {
 	if len(v) < 20 {
 		return Finding{}, false
@@ -482,9 +452,8 @@ func noneOpen(fs []Finding) []Finding {
 	return slices.DeleteFunc(fs, func(f Finding) bool { return f.open })
 }
 
-// strongest returns the finding of fs with the highest priority, which speaks
-// for an encoded text that holds them all. That is none in a file only when
-// all of them are (Finding.spared).
+// strongest returns the finding of fs with the highest priority. It is spared only if all
+// of them are (Finding.spared).
 func strongest(fs []Finding) Finding {
 	best, spared := fs[0], true
 	for _, f := range fs {
@@ -497,11 +466,9 @@ func strongest(fs []Finding) Finding {
 	return best
 }
 
-// foldedValue judges bl joined; Start and End are in bl.joined. Where nothing
-// is found it is tried without the words at its top, h: an expression that asks
-// for the edge of a word finds nothing right behind one (an IBAN, an access key
-// ID). And with the word below it, which can be the last piece of a value: one
-// of a fixed length is found with it only, and End is behind bl.joined.
+// foldedValue judges bl joined; Start and End are in bl.joined. Then without the words at
+// its top, h, since \b finds nothing right behind one, and with the word below it, which can
+// be the last piece of a value: then End is behind bl.joined.
 func (e *Engine) foldedValue(bl foldBlock, h blockHead, p Profile, depth int) (Finding, bool) {
 	from := []int{0}
 	for _, l := range h.lines[min(1, len(h.lines)):] {
@@ -536,10 +503,8 @@ func (e *Engine) foldedValue(bl foldBlock, h blockHead, p Profile, depth int) (F
 	return Finding{}, false
 }
 
-// foldedAligned judges bl as base64 that starts after up to two word
-// lines above it (a here-document's head) or a few characters off: the
-// start whose head decodes to text is judged, with or without its last
-// line (a word below it). Each start costs the decoding of a head only.
+// foldedAligned judges bl as base64 that starts after up to two word lines or a few
+// characters off: where the head decodes to text, with or without its last line.
 func (e *Engine) foldedAligned(bl foldBlock, p Profile, depth int) (Finding, bool) {
 	v := bl.joined
 	for _, h := range []int{0, bl.heads[0], bl.heads[1]} {
@@ -568,13 +533,10 @@ func (e *Engine) foldedAligned(bl foldBlock, p Profile, depth int) (Finding, boo
 	return Finding{}, false
 }
 
-// inLogins returns fs, found in s with its percent signs read, where they are in s, if
-// all of them are passwords of URLs: of s itself, postgres://app:Zq7%2FkP2m@db, or of one
-// that is escaped as a whole, ?next=https%3A%2F%2Fapp%3AZq7kP2m%40host. Such a password
-// has a start and an end, and a program goes on reading the host and the path around its
-// marker, and around the host's. Hidden says what is found in s as it is: the host, and
-// often the password too. Any other value takes all of s: what stands beside it, a PIN,
-// may be a secret that no rule knows.
+// inLogins returns fs, found in s with its percent signs read, where they are in s, if all
+// of them are passwords of URLs, escaped alone or with the whole URL: a program goes on
+// reading the host and the path around the marker. hidden says what is found in s as it is.
+// Any other value takes all of s: what stands beside it may be a secret that no rule knows.
 func inLogins(s string, fs []Finding, hidden func(from, to int) bool) ([]Finding, bool) {
 	var out []Finding
 	login, host := loginSpan(s)
@@ -599,8 +561,7 @@ func inLogins(s string, fs []Finding, hidden func(from, to int) bool) ([]Finding
 // loginRules find the password of a URL or of a data source name, and no more than it.
 var loginRules = words("url-password mysql-dsn secret-heavy-url")
 
-// loginSpan returns where the last URL of s has its user and its password, and where its
-// host, all zero if it has no login.
+// loginSpan returns where the last URL of s has its login and its host, zero without a login.
 func loginSpan(s string) (login, host [2]int) {
 	i := strings.LastIndex(s, "://")
 	if i < 0 {

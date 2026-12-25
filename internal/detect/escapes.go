@@ -10,21 +10,20 @@ import (
 	"redactproxy/internal/store"
 )
 
-// A URL has its password in escapes, postgres://app:Zq7%2FkP2m@db, and .env has the same
-// one as it is. The sandbox gets one marker for both, that of what a program reads there: a
-// database that was opened with one is asked with the other, and a program that puts the
-// URL together finds in it what it had, since no escape changes a marker. Two markers would
-// also tell that the password needs escapes.
+// A URL has its password in escapes, postgres://app:Zq7%2FkP2m@db, and .env has the same one as
+// it is. The sandbox gets one marker for both, that of what a program reads there: a program
+// that puts the URL together finds in it what it had, since no escape changes a marker. Two
+// markers would also tell that the password needs escapes.
 //
 // So who puts a value back has to look where the marker stands. In the password of a URL it
 // gets the escapes (Spellings), elsewhere none. InURL says which it is, and is asked in both
 // directions: a URL that it doesn't know for one in the line that the sandbox gets keeps the
 // marker of the text (apply), which is put back as it is anywhere.
 
-// InURL returns how often a program takes the escapes off text[s:e] until it has the
-// password of a URL: once in postgres://app:Zq7%2FkP2m@db, twice if that is in the query of
-// another, ?next=https%3A%2F%2Fapp%3AZq7%252FkP2m%40host. It is 0 where no such password
-// is. What stands in the place says nothing: it is the same for a marker.
+// InURL returns how often a program takes the escapes off text[s:e] until it has the password
+// of a URL: once in postgres://app:Zq7%2FkP2m@db, twice if that is in the query of another,
+// ?next=https%3A%2F%2Fapp%3AZq7%252FkP2m%40host. It is 0 where no such password is. What stands
+// in the place says nothing: it is the same for a marker.
 func InURL(text string, s, e int) int {
 	before, after := text[max(0, s-maxUserinfo):s], text[e:min(len(text), e+maxUserinfo)]
 	before = before[strings.LastIndexAny(before, "\r\n")+1:]
@@ -99,10 +98,10 @@ func stands(v string) bool {
 	return ok && from == s && to == s+len(v) && !strings.Contains(v, "%")
 }
 
-// Spellings returns how the value of en can stand where InURL says times, the best first:
-// as en's own text, if it is one of a URL's (store.Entry.Reads), as the project's URLs have
-// it, or with the escapes that a program gives it. All of them are read as the same. An
-// address is no password, and stands there as it does anywhere.
+// Spellings returns how the value of en can stand where InURL says times, the best first: as
+// en's own text, if it is one of a URL's (store.Entry.Reads), as the project's URLs have it, or
+// with the escapes that a program gives it. All of them are read as the same. An address is no
+// password, and stands there as it does anywhere.
 func Spellings(st *store.Store, en store.Entry, times int) []string {
 	if !secretType(en.Type) {
 		return []string{en.Value}

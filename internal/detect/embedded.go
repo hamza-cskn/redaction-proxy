@@ -6,13 +6,13 @@ import (
 	"strings"
 )
 
-// A page or a template is text with code in it: a script, Razor's @code { … }
-// and @Model.Name, <% … %>, {{ … }} and the attributes that Vue, Angular and
-// Alpine take for an expression. In that code as in any other TimeZoneInfo.Local
-// is no host, and :credentials="credentials" names a variable.
+// A page or a template is text with code in it: a script, Razor's @code { … } and @Model.Name,
+// <% … %>, {{ … }} and the attributes that Vue, Angular and Alpine take for an expression. In
+// that code as in any other TimeZoneInfo.Local is no host, and :credentials="credentials" names
+// a variable.
 //
-// The rest is text, and so is all that isn't understood here: there every
-// finding stays. A string in the code is text too.
+// The rest is text, and so is all that isn't understood here: there every finding stays. A
+// string in the code is text too.
 
 // island is code in a text.
 type island struct {

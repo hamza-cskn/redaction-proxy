@@ -9,9 +9,9 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// armorRE finds the lines that open and close a private key, a certificate
-// or a public key (the last two are secrets too, D-02), and the first line
-// of a PuTTY key file, with its key type. That file has no closing line.
+// armorRE finds the lines that open and close a private key, a certificate or a public key (the
+// last two are secrets too, D-02), and the first line of a PuTTY key file, with its key type.
+// That file has no closing line.
 var armorRE = regexp.MustCompile(`-----(BEGIN|END) (?:` +
 	`((?:[A-Z0-9]+ )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)|` +
 	`((?:TRUSTED |X509 |NEW )?CERTIFICATE(?: REQUEST)?)|` +
@@ -45,14 +45,13 @@ func armorLines(text string) []armorLine {
 }
 
 const (
-	// keyGap is how far from an armor line, or from the last line of the
-	// key, the next line of a key can be when code stands between them, if
-	// nothing but its look tells that it is one (linesOf). As far from two
-	// lines is compared what stands beside them (sameBeside).
+	// keyGap is how far from an armor line, or from the last line of the key, the next line of
+	// a key can be when code stands between them, if nothing but its look tells that it is one
+	// (linesOf). As far from two lines is compared what stands beside them (sameBeside).
 	keyGap = 200
-	// longGap is how far a line may be that is longer than programs wrap a key's, if
-	// neither its beginning nor the lines before it say that it is a key (keyStart). A
-	// log's record has as much beside a line, a program's other data is further away.
+	// longGap is how far a line may be that is longer than programs wrap a key's, if neither
+	// its beginning nor the lines before it say that it is a key (keyStart). A log's record has
+	// as much beside a line, a program's other data is further away.
 	longGap = 4 << 10
 	// keyLineLen is the shortest run of base64 characters that is a line of
 	// a key with code around it. PEM wraps at 64, OpenSSH at 70 characters.
@@ -70,9 +69,9 @@ var keyWidths = []int{60, 64, 70, 76}
 // begins a key, and a log may cut it in pieces.
 type unwrapped struct{ left int }
 
-// width reports whether run, a line of a key by its look, is as long as programs make
-// one, or longer and a key by its beginning, or a piece of the one that began before.
-// long says that it is longer. The base64 of an armor has no "-" and no "_".
+// width reports whether run, a line of a key by its look, is as long as programs make one, or
+// longer and a key by its beginning, or a piece of the one that began before. long says that it
+// is longer. The base64 of an armor has no "-" and no "_".
 func (u *unwrapped) width(run string) (wide, long bool) {
 	run = b64EscapedRE.ReplaceAllString(run, "+")
 	switch {
@@ -90,10 +89,10 @@ func (u *unwrapped) width(run string) (wide, long bool) {
 	return wide, true
 }
 
-// keyStart reports whether run, a run of base64, begins as a key or a certificate does,
-// and how many characters a DER one has: a sequence that says how long it is, with a
-// number or a sequence first (30 82 04 a2 02 …). The others are OpenSSH's, with its name
-// at the start, and OpenPGP's packet of a key, with its version behind its length.
+// keyStart reports whether run, a run of base64, begins as a key or a certificate does, and how
+// many characters a DER one has: a sequence that says how long it is, with a number or a
+// sequence first (30 82 04 a2 02 …). The others are OpenSSH's, with its name at the start, and
+// OpenPGP's packet of a key, with its version behind its length.
 func keyStart(run string) (n int, ok bool) {
 	b, err := base64.StdEncoding.DecodeString(run[:24])
 	switch {
@@ -129,17 +128,15 @@ func keyStart(run string) (n int, ok bool) {
 
 func pgpVersion(b byte) bool { return b >= 3 && b <= 6 }
 
-// keyBlocks finds keys and certificates by their armor. A block is one
-// value, from its BEGIN to its END line (D-75). An armor line alone is no
-// secret: code, tests, error messages and documents name it. So a line
-// without its other half takes the key material next to it (keyTexts) and
-// nothing else. A key that is cut short is hidden as far as it goes, and
-// the code after a BEGIN line in an error message stays. As a part of a
-// "key" that code would be a known value too, and markers everywhere.
+// keyBlocks finds keys and certificates by their armor. A block is one value, from its BEGIN to
+// its END line (D-75). An armor line alone is no secret: code, tests and documents name it. So
+// a line without its other half takes the key material next to it (keyTexts) and nothing else.
+// A key that is cut short is hidden as far as it goes, and the code after a BEGIN line in an
+// error message stays: as a known value it would be markers everywhere.
 //
-// A log says more than the key in each of its lines, as much as it likes and
-// each time something else. So a line as long as programs make a key's is one
-// up to the other half of the armor, whatever stands around it (linesOf).
+// A log says more than the key in each of its lines, and each time something else. So a line as
+// long as programs make a key's is one up to the other half of the armor, whatever stands
+// around it (linesOf).
 func keyBlocks(text string) []Finding {
 	lines := armorLines(text)
 	var out []Finding
@@ -225,11 +222,10 @@ func keyBlocks(text string) []Finding {
 	return out
 }
 
-// linesOf returns those of ts that are lines of the key whose armor line is at last:
-// they are as long as programs make a key's lines, or a key by their beginning, or long
-// enough and near the one before, or with the same beside them. ts are in the order away
-// from there. A program has other data in base64, and far from a constant with an armor
-// line it is no key: Yarn has the patches that it applies.
+// linesOf returns those of ts that are lines of the key whose armor line is at last: they are
+// as long as programs make a key's lines, or a key by their beginning, or long enough and near
+// the one before, or with the same beside them. ts are in the order away from there. A program
+// can have other data in base64, far from a constant with an armor line, which is no key.
 func linesOf(text string, last [2]int, ts []keyText) (out []keyText) {
 	same := [2]int{allBeside, allBeside}
 	for _, t := range ts {
@@ -251,11 +247,11 @@ func linesOf(text string, last [2]int, ts []keyText) (out []keyText) {
 	return out
 }
 
-// lastLine returns the last line of a key with code around each line, where t is the
-// one above it: it is shorter, as a rule, and by itself no key material. But it has
-// beside it what all lines of the key have. It is on the next line of text[:to], or
-// further down if closes says that the END line is at to: others can write to a log
-// too. A word is none, but for one on the next line with the END line below.
+// lastLine returns the last line of a key with code around each line, where t is the one above
+// it: it is shorter, as a rule, and by itself no key material, but it has beside it what all
+// lines of the key have. It is on the next line of text[:to], or further down if closes says
+// that the END line is at to: others can write to a log too. A word is none, but for one on the
+// next line with the END line below.
 func lastLine(text string, t keyText, to int, closes bool) (out [][2]int) {
 	next := t.end + 1 + strings.IndexByte(text[t.end:to], '\n')
 	if next == t.end || t.same == [2]int{} {
@@ -280,9 +276,9 @@ func lastLine(text string, t keyText, to int, closes bool) (out [][2]int) {
 	return out
 }
 
-// keyLines returns the lines of the key text[from:to], a block of keyBlocks, each
-// by itself: for a key whose lines are strings of a document. The armor, a field of
-// a header and the code around a line are none.
+// keyLines returns the lines of the key text[from:to], a block of keyBlocks, each by itself:
+// for a key whose lines are strings of a document. The armor, a field of a header and the code
+// around a line are none.
 func keyLines(text string, from, to int) (out [][2]int) {
 	next := from
 	for _, a := range append(armorLines(text[from:to]), armorLine{start: to - from}) { // what stands before each, and behind the last
@@ -325,10 +321,9 @@ var keyRunRE = re(`(?:[A-Za-z0-9+/_\-]|` + b64Escaped + `)+(?:=|\\+u003[dD]){0,2
 // allBeside is what sameBeside says when all of it is the same.
 const allBeside = keyGap + 1
 
-// sameBeside returns how much stands beside both a and b, two lines of a key, on their
-// lines of text: how many words and signs next to them are the same, before them
-// and behind them, as far as keyGap. The lines of a log or a listing differ in their
-// numbers, times and ids.
+// sameBeside returns how much stands beside both a and b, two lines of a key, on their lines of
+// text: how many words and signs next to them are the same, before them and behind them, as far
+// as keyGap. The lines of a log or a listing differ in their numbers, times and ids.
 func sameBeside(text string, a, b [2]int) (same [2]int) {
 	for k, step := range [2]int{-1, 1} {
 		i, j := a[k]+min(step, 0), b[k]+min(step, 0)
@@ -348,9 +343,9 @@ func sameBeside(text string, a, b [2]int) (same [2]int) {
 	return same
 }
 
-// besideAt returns the word or the sign at i on a line of text, and where the next one
-// is, read forwards or, with -1 for step, backwards. Blanks are none, a word with a
-// digit in it is "0", and the end of the line "".
+// besideAt returns the word or the sign at i on a line of text, and where the next one is, read
+// forwards or, with -1 for step, backwards. Blanks are none, a word with a digit in it is "0",
+// and the end of the line "".
 func besideAt(text string, i, step int) (string, int) {
 	at := func(i int) byte {
 		if i < 0 || i >= len(text) {
@@ -377,10 +372,10 @@ func besideAt(text string, i, step int) (string, int) {
 	return text[min(from, i-step) : max(from, i-step)+1], i
 }
 
-// holdsKey reports whether region, all that stands between a BEGIN and an
-// END line, is a key: nothing but key material, or key material for the
-// most part. The rest is a damaged character, or the code that puts the
-// lines together. With less it is code that holds the two armor lines.
+// holdsKey reports whether region, all that stands between a BEGIN and an END line, is a key:
+// nothing but key material, or key material for the most part. The rest is a damaged character,
+// or the code that puts the lines together. With less it is code that holds the two armor
+// lines.
 func holdsKey(region string, ts []keyText, tail bool) bool {
 	if len(ts) == 1 && ts[0].head && tail {
 		return true
@@ -397,9 +392,8 @@ func holdsKey(region string, ts []keyText, tail bool) bool {
 	return size >= keyLineLen && 2*size >= all
 }
 
-// keyText is a stretch of key material: lines of base64 with nothing
-// between them but what a file, a tool's output or a string literal in
-// code puts there (keyScanner.glue).
+// keyText is a stretch of key material: lines of base64 with nothing between them but what a
+// file, a tool's output or a string literal in code puts there (keyScanner.glue).
 type keyText struct {
 	start, end int
 	head       bool   // it follows the BEGIN line the same way
@@ -410,11 +404,10 @@ type keyText struct {
 	size       int    // of its lines that no word is as long and random as
 }
 
-// keyTexts returns the key material of text[from:to], which ends at an
-// armor line or at the end of the text. opens says that it starts at a
-// BEGIN line, closes that it ends at an END line, and prefix is what may
-// stand before each line of the key. tail reports whether the last stretch
-// reaches the end.
+// keyTexts returns the key material of text[from:to], which ends at an armor line or at the end
+// of the text. opens says that it starts at a BEGIN line, closes that it ends at an END line,
+// and prefix is what may stand before each line of the key. tail reports whether the last
+// stretch reaches the end.
 func keyTexts(text string, from, to int, prefix string, opens, closes bool) (ts []keyText, tail bool) {
 	for from < to && text[from] == '-' { // six dashes
 		from++
@@ -468,10 +461,9 @@ func keyTexts(text string, from, to int, prefix string, opens, closes bool) (ts 
 	}
 }
 
-// keyRun reports whether s, a run of base64 characters, is key material by
-// its look: longer than a word, and nothing that reads as text. A line of a
-// key that holds a long run of one character reads as text too, but is as
-// long as a line and has digits or signs.
+// keyRun reports whether s, a run of base64 characters, is key material by its look: longer
+// than a word, and nothing that reads as text. A line of a key that holds a long run of one
+// character reads as text too, but is as long as a line and has digits or signs.
 func keyRun(s string) bool {
 	return len(s) >= minKeyRun && (!textLike(s) || len(s) >= keyLineLen && strings.ContainsAny(s, "0123456789+/"))
 }
@@ -512,11 +504,10 @@ func (s *keyScanner) skip(i int) { s.pos, s.broken, s.quoted, s.code = i, false,
 var keyFieldRE = re(`^(?:Private-(?:MAC|Hash):|` +
 	`(?:Proc-Type|DEK-Info|Version|Comment|MessageID|Hash|Charset|Encryption|Key-Derivation|Argon2-[A-Za-z]+|Public-Lines|Private-Lines):[^\r\n\\]*)`)
 
-// glue moves over what may stand between two lines of a key: white space,
-// line breaks, written as \n too, colours, a repeated line prefix, the key's own
-// fields, and in code the end of a string literal, an operator and the
-// start of the next literal. It reports whether it stopped at a run of
-// base64 characters or at the end, and not at something else.
+// glue moves over what may stand between two lines of a key: white space, line breaks, written
+// as \n too, colours, a repeated line prefix, the key's own fields, and in code the end of a
+// string literal, an operator and the start of the next literal. It reports whether it stopped
+// at a run of base64 characters or at the end.
 func (s *keyScanner) glue() bool {
 	quote := func() { s.code, s.quoted = !s.code, true }
 	for s.pos < len(s.text) {
@@ -645,11 +636,10 @@ var (
 	longRunRE          = re(`[A-Za-z0-9+/_-]{16,}`)
 )
 
-// linePrefix returns what stands before the armor line at i on its own
-// line, when the lines after it can start the same way: a quote's >, a
-// comment's #, a diff's sign, the path and number of grep -n, and in code
-// the quote that starts the literal. The key itself, on one line with its
-// END line, is none.
+// linePrefix returns what stands before the armor line at i on its own line, when the lines
+// after it can start the same way: a quote's >, a comment's #, a diff's sign, the path and
+// number of grep -n, and in code the quote that starts the literal. The key itself, on one line
+// with its END line, is none.
 func linePrefix(text string, i int) string {
 	p := text[max(0, i-maxLinePrefix):i]
 	nl := strings.LastIndexByte(p, '\n')

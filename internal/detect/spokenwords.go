@@ -6,20 +6,19 @@ import (
 	"unicode/utf8"
 )
 
-// A key's name takes what stands behind it for a secret. In a file with what a
-// program says in some language that is text: the word for a password in Thai,
-// a sentence about one. Hidden where it stands it does no harm. As a known value
-// it does: every file with the word changes, its name too, and a binary file with
-// it is withheld. So what reads as text there is hidden in place only
-// (Engine.plain), like a word of letters (plainWord), unless the mode is paranoid.
+// A key's name takes what stands behind it for a secret. In a file with what a program says in
+// some language that is text: the word for a password in Thai, a sentence about one. As a known
+// value it would change every file with the word, its name too, and withhold a binary file with
+// it. So what reads as text there is hidden in place only (Engine.plain), like a word of
+// letters (plainWord), unless the mode is paranoid.
 //
-// Anywhere else two words under a password's key are a password, as is abcd1234:
-// people choose such ones, and what is found once is hidden everywhere (D-79).
+// Anywhere else two words under a password's key are a password, as is abcd1234: people choose
+// such ones, and what is found once is hidden everywhere (D-79).
 
-// languageFileRE is the path of a file with what a program says: by a directory
-// for it (lang/, config/locales/), by the language and country in its name
-// (messages_pt_BR.properties, docs/nl_NL/), or by its format (gettext's .po).
-// Not by a language alone: ca.json is as well an authority's as it is Catalan.
+// languageFileRE is the path of a file with what a program says: by a directory for it (lang/,
+// config/locales/), by the language and country in its name (messages_pt_BR.properties,
+// docs/nl_NL/), or by its format (gettext's .po). Not by a language alone: ca.json is as well
+// an authority's as it is Catalan.
 var languageFileRE = re(`(?i:(?:^|/)(?:langs?|locales?|i18n|l10n|locali[sz]ation|translations|values-[a-z]{2,3}(?:-r[a-z]{2})?)/)` +
 	`|(?:^|[/._\-])[a-z]{2}[_\-](?:[A-Z]{2}|Han[st])[/.]` +
 	`|(?i:\.(?:po|pot|arb|xlf|xliff|resx|strings|ftl)$)`)
@@ -38,10 +37,9 @@ const (
 // slotRE is what a sentence of a program has in it for a value.
 var slotRE = re(`^(?:\{\{?[A-Za-z0-9_.\-]*\}?\}|\{\{|\}\}|:[a-z_]+|%(?:[0-9]\$)?[sd@]|%[{(][A-Za-z0-9_]+[)}]s?)$`)
 
-// spokenText reports whether v is text in some language: one word or more.
-// Numbers and slots may stand between them, and the signs of a sentence behind
-// them. A word with a digit or another sign in it is none, so with a password
-// behind some words the whole is no text.
+// spokenText reports whether v is text in some language: one word or more. Numbers and slots
+// may stand between them, and the signs of a sentence behind them. A word with a digit or
+// another sign in it is none, so with a password behind some words the whole is no text.
 func spokenText(v string) bool {
 	words := 0
 	for _, f := range strings.Fields(v) {
@@ -62,9 +60,9 @@ func spokenText(v string) bool {
 }
 
 // counts reports whether v was made up by counting, as examples are:
-// a1b2c3d4-e5f6-7890-abcd-ef1234567890, abcdefghijklmnopqrstuvwxyz0123456789.
-// Its letters follow each other in the alphabet and its digits in number, and
-// either starts again after three. A random value does not, for eight characters.
+// a1b2c3d4-e5f6-7890-abcd-ef1234567890. Its letters follow each other in the alphabet and its
+// digits in number, and either starts again after three. A random value does not, for eight
+// characters.
 func counts(v string) bool {
 	next := func(c, last, first byte, run *int) bool {
 		if last != 0 && c == last+1 || last == '9' && c == '0' || last == '0' && c == '1' {

@@ -6,13 +6,11 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// A secret's name and its value are often two members of one object:
-// {"name": "DB_PASSWORD", "value": "…"}, as JSON, YAML, Terraform, a language's
-// literal or an element's attributes write it. Or the object stands under the
-// name: "adminPassword": {"value": "…"}. Both say what DB_PASSWORD = "…" says,
-// and the value is judged as that one's. The borders of the object count, however
-// much stands between the two (a long description, objects inside): the value in the
-// next one is another name's.
+// A secret's name and its value are often two members of one object: {"name": "DB_PASSWORD",
+// "value": "…"}, as JSON, YAML, Terraform, a language's literal or an element's attributes
+// write it. Or the object stands under the name: "adminPassword": {"value": "…"}. Both say what
+// DB_PASSWORD = "…" says, and the value is judged as that one's. The borders of the object
+// count, however much stands between the two: the value in the next one is another name's.
 
 // memberBits holds what the two members are called, in lower case and without
 // "_" and "-", each with a bit of its own: the name's below valueBits.

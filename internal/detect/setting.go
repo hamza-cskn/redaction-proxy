@@ -10,14 +10,12 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// A secret file (.env) holds settings next to its secrets, and the
-// application reads them: a marker for a port, a path or a table's name
-// stops it, and as a known value the same text is a marker in the code too.
-// Under a name that is no secret's (keyType) two things tell a setting: a
-// form that no password has by chance (settingName.form), and words under a
-// name that says what they are (settingName.what). Words alone say nothing:
-// AUTH_ADMIN=sunshine and MY_THING=CorrectHorseBatteryStaple may be
-// passwords, and stay hidden.
+// A secret file (.env) holds settings next to its secrets, and the application reads them: a
+// marker for a port, a path or a table's name stops it, and as a known value the same text is a
+// marker in the code too. Under a name that is no secret's (keyType) two things tell a setting:
+// a form that no password has by chance (settingName.form), and words under a name that says
+// what they are (settingName.what). Words alone say nothing: AUTH_ADMIN=sunshine may be a
+// password, and stays hidden.
 
 // nameKind is what a setting's name says about its value.
 type nameKind uint8
@@ -49,10 +47,9 @@ var (
 	// secret, on its own or at the end of a compound: key, dbpass.
 	secretWordRE = re(`(?:pass(?:word|wd|phrase|code)?|phrase|pwd|secret|token|key|salt|credential|cred|code|pin|otp)s?$`)
 
-	// aboutWords say, after a secret's word, that the value is something
-	// about the secret: how long it lasts, how large it is, where it is
-	// kept, what it is called. So do the words that end a setting's name
-	// (settingWords). "Number" is none: PIN_NUMBER is the PIN.
+	// aboutWords say, after a secret's word, that the value is something about the secret: how
+	// long it lasts, where it is kept, what it is called. So do settingWords. "Number" is none:
+	// PIN_NUMBER is the PIN.
 	aboutWords = words(
 		"size length count limit max min maximum minimum quota rate depth cost rounds iterations retries attempts",
 		"expiry expires expiration expire duration interval period window age within seconds secs minutes mins hours days",
@@ -84,19 +81,18 @@ var (
 	innocentWords = words("author authors keyword keywords keyboard webauthn")
 )
 
-// choices are the words that a setting can be one of, by the last word of its name:
-// SMTP_AUTH=login, SESSION_SECURE_COOKIE=auto, JWT_TOKEN_LOCATION=cookies. That word
-// may stand for a secret too, or for a place, which has other forms, so only what is
-// on the list is a setting.
+// choices are the words that a setting can be one of, by the last word of its name
+// (SMTP_AUTH=login). That word may stand for a secret too, or for a place, which has other
+// forms, so only what is on the list is a setting.
 var choices = map[string]map[string]bool{
 	"auth": loginWays, "authentication": loginWays,
 	"secure": words("auto always never"), "cookie": words("auto always never"),
 	"location": storeKinds, "storage": storeKinds,
 }
 
-// loginWays are how a server lets somebody in, the mechanisms of SMTP, SASL and HTTP,
-// and what it asks of a client's certificate. storeKinds are where a program keeps
-// or looks for something.
+// loginWays are how a server lets somebody in, the mechanisms of SMTP, SASL and HTTP, and what
+// it asks of a client's certificate. storeKinds are where a program keeps or looks for
+// something.
 var (
 	loginWays = words(
 		"none auto automatic plain login cram-md5 crammd5 digest-md5 ntlm gssapi kerberos external xoauth2 oauthbearer",
@@ -181,13 +177,11 @@ func readName(key string) settingName {
 	return n
 }
 
-// settingSecret reports whether v, the value of key in a secret file, is a
-// secret, where key is no secret's name (keyType). A name that ends in a
-// setting's word (settingKey) or says nothing makes it one when it looks
-// random, and one that has to do with secrets always, unless it can only be
-// a setting (setting). Under a name that can be a secret's only a file's
-// name is none, and how many tokens there may be, and under a password's
-// everything is one.
+// settingSecret reports whether v, the value of key in a secret file, is a secret, where key is
+// no secret's name (keyType). Under a name that ends in a setting's word (settingKey) or says
+// nothing it is one when it looks random, and under one that has to do with secrets always,
+// unless it can only be a setting (setting). Under a name that can be a secret's only a file's
+// name is none, and how many tokens there may be, and under a password's everything is one.
 func settingSecret(key, v string) bool {
 	n := readName(key)
 	switch {
@@ -205,9 +199,8 @@ func dottedName(v string) bool {
 	return strings.Count(v, ".") > 1 && !strings.ContainsAny(v, "0123456789") && plainWords(v, ".", 0, 0)
 }
 
-// nameList reports whether v is a list of names under a name for several things, as a
-// program is told what to show or to load: APP_SWITCHER_APPS=sfu,p2p,c2c,cloud. Each is one
-// as in a slug, or as short as p2p.
+// nameList reports whether v is a list of names under a name for several things:
+// APP_SWITCHER_APPS=sfu,p2p,c2c,cloud. Each is one as in a slug, or as short as p2p.
 func nameList(key, v string) bool {
 	toks, its := splitIdent(key), strings.Split(v, ",")
 	return len(toks) > 0 && strings.HasSuffix(toks[len(toks)-1], "s") && len(its) > 2 && !slices.ContainsFunc(its, func(it string) bool {
@@ -219,31 +212,27 @@ func nameList(key, v string) bool {
 var shortNameRE = re(`^[a-z][a-z0-9]{1,2}$`)
 
 const (
-	// maxNumber is the most digits a setting's number has. A longer one can
-	// be a PIN or a birthday too, and one from a secret file is matched in
-	// the code as well (D-64), which a shorter one never is. So a week in
-	// seconds (AUTH_REFRESH=604800) stays hidden in both until that is decided,
-	// unless its name says that it is seconds (maxMeasure).
+	// maxNumber is the most digits a setting's number has. A longer one can be a PIN or a
+	// birthday too, and one from a secret file is matched in the code as well (D-64). So a week
+	// in seconds (AUTH_REFRESH=604800) stays hidden, unless its name says that it is seconds
+	// (maxMeasure).
 	maxNumber = 5
-	// maxMeasure is the most digits a number has under a name that ends in what it
-	// counts (IDLE_SECONDS=604800): some months in milliseconds, or terabytes. No
-	// PIN has such a name.
+	// maxMeasure is the most digits a number has under a name that ends in what it counts
+	// (IDLE_SECONDS=604800): no PIN has such a name.
 	maxMeasure = 13
 	// maxDuration is the most digits a time or a size has under a name that
 	// says nothing about it.
 	maxDuration = 6
-	// shortWord is the longest word that textLike can't judge: oidc and
-	// saml are two tokens each, as four random letters are. One longer than
-	// longWord has room for four letters a token (distinguishedname), which
-	// a random one of that length does not reach.
+	// shortWord is the longest word that textLike can't judge: oidc is two tokens, as four
+	// random letters are. One longer than longWord has room for four letters a token
+	// (distinguishedname), which a random one of that length does not reach.
 	shortWord = 4
 	longWord  = 12
 )
 
 var (
-	// plainNumberRE is a number, unitRE one with the unit that makes it a size
-	// or a time (720h, 1.5GB, 6.hours), and periodRE a time of several parts
-	// (1h30m, PT15M).
+	// plainNumberRE is a number, unitRE one with the unit that makes it a size or a time (720h,
+	// 1.5GB, 6.hours), and periodRE a time of several parts (1h30m, PT15M).
 	plainNumberRE = re(`^[-+]?[0-9][0-9_]*(?:\.[0-9]+)?$`)
 	unitRE        = re(`(?i)^[0-9]+(?:\.[0-9]+)?[ .]?(?:ns|us|ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?|months?|y|years?|b|[kmgt]i?b?|%)$`)
 	periodRE      = re(`^(?:P(?:[0-9]+[YMWD])*(?:T(?:[0-9]+[HMS])+)?|(?:[0-9]+(?:ms|[smhdw])){2,})$`)
@@ -274,14 +263,13 @@ func isNumber(v string) bool {
 		!slices.ContainsFunc(digitsRE.FindAllString(v, -1), func(n string) bool { return len(digitsOnly(n)) > maxNumber })
 }
 
-// itemRE is one item of a list, or a part of a structured value: a value in
-// quotes (groups 3 and 4) or bare (5), maybe with a name before it, in quotes
-// and before ":" (1) or before "=" (2).
+// itemRE is one item of a list, or a part of a structured value: a value in quotes (groups 3
+// and 4) or bare (5), maybe with a name before it, in quotes and before ":" (1) or before "="
+// (2).
 var itemRE = re(`(?:"([^"]*)"[ \t]*:[ \t]*|([A-Za-z_][A-Za-z0-9_.:\-]*)[ \t]*=[ \t]*)?(?:"([^"]*)"|'([^']*)'|([^ \t,;"'\[\]{}()]+))`)
 
-// setting reports whether v, under the name n, can only be a setting: it
-// has the form of one, reads as words where the name says what they are, or
-// is a list of these.
+// setting reports whether v, under the name n, can only be a setting: it has the form of one,
+// reads as words where the name says what they are, or is a list of these.
 func (n settingName) setting(v string) bool {
 	if n.form(v) || n.number && isNumber(v) || n.measure && plainNumberRE.MatchString(v) && len(digitsOnly(v)) <= maxMeasure || hostPattern(v) || n.image && plainImage(v) || n.flags && plainFlags(v) {
 		return true
@@ -344,11 +332,10 @@ func secretName(key string) bool {
 	})
 }
 
-// form reports whether v has a form that no password has by chance: a URL
-// without credentials, a host with its port, a path, a time with its unit
-// or a switch. The name may help: under one that says host, a host needs
-// no port, and under one that says file a path no root and no ending. An
-// e-mail address is none of these: it is hidden like any other.
+// form reports whether v has a form that no password has by chance: a URL without credentials,
+// a host with its port, a path, a time with its unit or a switch. Under a name that says host,
+// a host needs no port, and under one that says file a path no root and no ending. An e-mail
+// address is none of these: it is hidden like any other.
 func (n settingName) form(v string) bool {
 	if urlValueRE.MatchString(v) {
 		return n.plainURL(v)
@@ -368,10 +355,9 @@ func (n settingName) form(v string) bool {
 	return false
 }
 
-// address reports whether v is a host with a port, an IP address, or
-// localhost, or, where the name says host, any host's name in lower case.
-// One with a domain may have a path behind it, as an image's name does
-// (ghcr.io/org/app), but no word for a secret in it.
+// address reports whether v is a host with a port, an IP address, or localhost, or, where the
+// name says host, any host's name in lower case. One with a domain may have a path behind it,
+// as an image's name does (ghcr.io/org/app), but no word for a secret in it.
 func (n settingName) address(v string) bool {
 	host, path, _ := strings.Cut(v, "/")
 	if _, err := netip.ParsePrefix(v); err == nil {
@@ -408,16 +394,15 @@ func plainHost(host string) bool {
 	return true
 }
 
-// hostPattern reports whether v is a regular expression for hosts or
-// origins, as frameworks take one: anchored at both ends, with something of
-// a pattern in it, and words between.
+// hostPattern reports whether v is a regular expression for hosts or origins, as frameworks
+// take one: anchored at both ends, with something of a pattern in it, and words between.
 func hostPattern(v string) bool {
 	return len(v) > 2 && v[0] == '^' && v[len(v)-1] == '$' && strings.ContainsAny(v, `\|[(`) && plainWords(v, `^$\|[](){}?*+.:/-_,`, 4, 4)
 }
 
-// plainURL reports whether the URL v, under the name n, holds no secret
-// (plainURL below) and is none: whoever knows a webhook's address can use
-// it, unless it leads nowhere else than to this machine or its network.
+// plainURL reports whether the URL v, under the name n, holds no secret (plainURL below) and is
+// none: whoever knows a webhook's address can use it, unless it leads nowhere else than to this
+// machine or its network.
 func (n settingName) plainURL(v string) bool {
 	return plainURL(v) && (!n.webhook || localURL(v))
 }
@@ -433,9 +418,8 @@ func localURL(v string) bool {
 	return err == nil && (ip.IsLoopback() || ip.IsPrivate()) || err != nil && !strings.Contains(u.Hostname(), ".")
 }
 
-// plainURL reports whether v is a URL in which nothing can be a secret: no
-// password, and in its host, path, query and fragment only plain names,
-// short numbers and variables (http://localhost:3000/login).
+// plainURL reports whether v is a URL in which nothing can be a secret: no password, and in its
+// host, path, query and fragment only plain names, short numbers and variables.
 func plainURL(v string) bool {
 	if !urlValueRE.MatchString(v) {
 		return false
@@ -455,10 +439,9 @@ func plainURL(v string) bool {
 	return !slices.ContainsFunc(urlParts(v), func(sp [2]int) bool { return !plainPart(v, sp, 2, 4) })
 }
 
-// plainPart reports whether the part v[sp[0]:sp[1]] of the URL v is a plain
-// name or number (plainWords), or names a variable. As a user without a
-// password, and as the value of a parameter with a secret's name, words are
-// a secret all the same.
+// plainPart reports whether the part v[sp[0]:sp[1]] of the URL v is a plain name or number
+// (plainWords), or names a variable. As a user without a password, and as the value of a
+// parameter with a secret's name, words are a secret all the same.
 func plainPart(v string, sp [2]int, after, digits int) bool {
 	part := v[sp[0]:sp[1]]
 	if part == "x" || variableRE.FindString(part) == part {
@@ -476,10 +459,9 @@ func plainPart(v string, sp [2]int, after, digits int) bool {
 // webRE is an address that a program calls.
 var webRE = re(`^(?i:https?|wss?)://[^/?#]`)
 
-// spelledPart reports whether the part v[sp[0]:sp[1]] of the URL v, which doesn't
-// look random, is a secret all the same: what a parameter with a secret's name is
-// given (named), as behind that name on a line of its own, or a passphrase in
-// the path of an address. That is weak evidence: a page's title has its form.
+// spelledPart reports whether the part v[sp[0]:sp[1]] of the URL v, which doesn't look random,
+// is a secret all the same: what a parameter with a secret's name is given (named), or a
+// passphrase in the path of an address. That is weak evidence: a page's title has its form.
 func spelledPart(v string, sp [2]int) (ok, named bool) {
 	part := unmasked(v[sp[0]:sp[1]])
 	if len(part) < 4 || isPlaceholder(part) || variable(part, "") {
@@ -494,18 +476,17 @@ func spelledPart(v string, sp [2]int) (ok, named bool) {
 	return (ok || strings.EqualFold(name, "key")) && (t == marker.Password || !fileForm(part)), true
 }
 
-// fileForm reports whether v says where a secret is, and is none: a path,
-// or the name of a file that holds keys or settings (/etc/ssl/tls.key,
-// file://./gcs_key.json).
+// fileForm reports whether v says where a secret is, and is none: a path, or the name of a file
+// that holds keys or settings (/etc/ssl/tls.key, file://./gcs_key.json).
 func fileForm(v string) bool {
 	p := strings.TrimPrefix(strings.TrimPrefix(v, "file:"), "//")
 	return pathForm(p, false) && (strings.Count(p, "/")+strings.Count(p, `\`) > 1 || fileEndRE.MatchString(p))
 }
 
-// pathForm reports whether v is a path of plain names: one that starts at
-// the root, at home or here, one with a directory and a file's ending in
-// it, or, where the name says that it is a place, one with a directory. The
-// name of a file that can hold a key or settings needs no directory.
+// pathForm reports whether v is a path of plain names: one that starts at the root, at home or
+// here, one with a directory and a file's ending in it, or, where the name says that it is a
+// place, one with a directory. The name of a file that can hold a key or settings needs no
+// directory.
 func pathForm(v string, place bool) bool {
 	v = variableRE.ReplaceAllString(v, "x")
 	if !isPathLike(v) && !fileNameRE.MatchString(v) && !(strings.ContainsAny(v, `/\`) && (place || fileEndRE.MatchString(v))) {
@@ -525,14 +506,12 @@ var algorithms = words(
 	"aes128gcm aes256gcm aes128cbc aes256cbc chacha20poly1305 xchacha20poly1305 a128gcm a192gcm a256gcm a128gcmkw a192gcmkw a256gcmkw",
 )
 
-// plainWords reports whether v is words and short numbers, joined by the
-// characters of seps or by their capitals (GeoLite2-City, LocalAdapter,
-// v1.2). A word may have after digits at its end, and a number digits; a
-// piece of up to three characters may mix them (t4g, 4o). A random value has
-// a piece that is none of these. Its letters can fall like a word's, though:
-// a word with others beside it needs a vowel, or a longer one to every
-// acronym without (X-CSRF-Token), and any other has to read as text
-// (textLike), a long one clearly.
+// plainWords reports whether v is words and short numbers, joined by the characters of seps or
+// by their capitals (GeoLite2-City, v1.2). A word may have after digits at its end, and a
+// number digits; a piece of up to three characters may mix them (t4g, 4o). The letters of a
+// random value can fall like a word's: a word with others beside it needs a vowel, or a longer
+// one to every acronym without (X-CSRF-Token), and any other has to read as text (textLike), a
+// long one clearly.
 func plainWords(v, seps string, after, digits int) bool {
 	ws := strings.FieldsFunc(v, func(r rune) bool { return strings.ContainsRune(seps, r) })
 	long, acronyms := 0, 0
@@ -565,10 +544,9 @@ func plainWords(v, seps string, after, digits int) bool {
 	return len(ws) > 0 && acronyms <= long
 }
 
-// wordChunks reports whether letters, a piece of a name, is words joined by
-// their capitals (LocalAdapter, getHTTPResponse, OpenLDAP): each can be a
-// word (wordLike), and one letter stands alone at most once. A random piece
-// has many such letters, or a digit among them.
+// wordChunks reports whether letters, a piece of a name, is words joined by their capitals
+// (getHTTPResponse, OpenLDAP): each can be a word (wordLike), and one letter stands alone at
+// most once.
 func wordChunks(letters string) bool {
 	if strings.IndexFunc(letters, func(r rune) bool { return !unicode.IsLetter(r) }) >= 0 {
 		return false
@@ -592,11 +570,10 @@ func SettingValue(line string, at int) string {
 	return line[s:e]
 }
 
-// SettingSecrets returns what is secret in v, the value of key in a file of
-// settings: the random parts of a URL, else the whole value or nothing. It
-// is what the secret-heavy profile hides in such a line, but for passwords
-// in URLs and connection strings and for default credentials
-// (DefaultCredential).
+// SettingSecrets returns what is secret in v, the value of key in a file of settings: the
+// random parts of a URL, else the whole value or nothing. It is what the secret-heavy profile
+// hides in such a line, but for passwords in URLs and connection strings and for default
+// credentials (DefaultCredential).
 func SettingSecrets(key, v string) []string {
 	key = EnglishName(key)
 	t, ok := keyType(key)
@@ -627,12 +604,11 @@ func SettingSecrets(key, v string) []string {
 	return []string{v}
 }
 
-// urlSecrets returns findings, offset by off, for what is secret in v, the
-// value of key, when v is a URL: its password and its random parts. ok is
-// false for any other value, and for a URL with none of these under a name
-// that has to do with secrets (a webhook, a DSN): there the whole value is
-// one, unless nothing in it can be (plainURL). Under a password's name it is
-// one in any case.
+// urlSecrets returns findings, offset by off, for what is secret in v, the value of key, when v
+// is a URL: its password and its random parts. ok is false for any other value, and for a URL
+// with none of these under a name that has to do with secrets (a webhook, a DSN): there the
+// whole value is one, unless nothing in it can be (plainURL). Under a password's name it is one
+// in any case.
 func urlSecrets(key, v string, off int) (fs []Finding, ok bool) {
 	n := readName(key)
 	if n.password || !urlValueRE.MatchString(v) {
@@ -642,9 +618,9 @@ func urlSecrets(key, v string, off int) (fs []Finding, ok bool) {
 	return fs, len(fs) > 0 || n.kind == nameSilent || n.plainURL(v)
 }
 
-// DefaultCredential reports whether value, the password under the key
-// text[ks:ke], is the name of its service or of its user: no secret, and as
-// a known value a marker in every name that holds the word.
+// DefaultCredential reports whether value, the password under the key text[ks:ke], is the name
+// of its service or of its user: no secret, and as a known value a marker in every name that
+// holds the word.
 func DefaultCredential(text string, ks, ke int, value string) bool {
 	from := max(0, ks-2*userWindow)
 	if r := inEnglish(text[from:min(len(text), ke+2*userWindow)]); r != nil {
@@ -661,10 +637,9 @@ func DefaultPassword(user, pw string) bool { return defaultPassword(user, pw) }
 // commentRE is the start of a comment after a value.
 var commentRE = re(`[ \t]+#(?:[ \t]|$)`)
 
-// settingSpan returns the span of a setting's value in text[s:e], what
-// stands after its "=" to the end of the line: without its quotes, and
-// without the comment after it, which is no part of the value. A comment is
-// a "#" between blanks. Any other "#" may belong to the value.
+// settingSpan returns the span of a setting's value in text[s:e], what stands after its "=" to
+// the end of the line: without its quotes, and without the comment after it. A comment is a "#"
+// between blanks. Any other "#" may belong to the value.
 func settingSpan(text string, s, e int) (int, int) {
 	if s < e && s > 0 && text[s] == '#' && isHSpace(text[s-1]) && (e == s+1 || isHSpace(text[s+1])) {
 		return s, s // KEY= # a comment
@@ -694,9 +669,9 @@ func settingSpan(text string, s, e int) (int, int) {
 var settingsFileRE = re(`(?i)\.(?:ini|conf|config|cfg|cnf|properties|toml|ya?ml|env)(?:\.(?:bak|backup|old|orig|save|local|prod|production|dev|development|staging|test|example|sample|dist))?$|` +
 	`(?:^|[/.])(?:Dockerfile|Containerfile)(?:\.[A-Za-z0-9_\-]+)?$`)
 
-// barePasswords finds the passwords in text, what a file of settings holds, that
-// read as a name in code: db.password=sunshineState, password: tiger.moon. In code
-// and in a sentence such a value without quotes is a variable (plausibleValue).
+// barePasswords finds the passwords in text, what a file of settings holds, that read as a name
+// in code: password: tiger.moon. In code and in a sentence such a value without quotes is a
+// variable (plausibleValue).
 func barePasswords(text string) []Finding {
 	var out []Finding
 	for _, m := range assignments(text, 0, len(text)) {

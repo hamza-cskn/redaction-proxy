@@ -11,14 +11,12 @@ import (
 	"redactproxy/internal/store"
 )
 
-// JSON has no string of several lines, so a program often writes a text as a
-// list of its lines: a notebook its cells and what they printed, a settings
-// file a private key, a template a script (Fn::Join). A log service puts each
-// line into an object of its own. redactJSONText reads such a document string
-// by string, and a private key, or a name above its value, is in none of them.
-// So these strings are read together as well. What is found in several is
-// hidden in each by itself: the document keeps its strings, and each comes
-// back alone, whatever becomes of the others.
+// JSON has no string of several lines, so a program often writes a text as a list of its lines:
+// a notebook its cells, a settings file a private key, a template a script (Fn::Join). A log
+// service puts each line into an object of its own. redactJSONText reads such a document string
+// by string, and a private key, or a name above its value, is in none of them. So these strings
+// are read together as well. What is found in several is hidden in each by itself: the document
+// keeps its strings, and each comes back alone, whatever becomes of the others.
 
 // lines is strings of a document as one text, each on lines of its own.
 type lines struct {

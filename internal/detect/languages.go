@@ -9,21 +9,19 @@ import (
 	"unicode/utf8"
 )
 
-// The rules know a secret by its name in English. A text with such names in
-// another language is read once more with these in English (inEnglish): there
-// şifre= counts as password= does, in the same places and with the same
-// exceptions. What is found is what the text as it stands holds, and that.
+// The rules know a secret by its name in English. A text with such names in another language is
+// read once more with these in English (inEnglish): there şifre= counts as password= does, in
+// the same places and with the same exceptions. What is found is what the text as it stands
+// holds, and that.
 
-// otherNames are names of secrets in other languages, by what they are in
-// English. A letter with an accent is meant without it too, and "~" is a blank,
-// "_", "-", ".", an apostrophe or nothing. Behind "<" stands one that is none at
-// the end of a longer word (projeton), and before ">" one that is always as it is
-// here (paroles).
+// otherNames are names of secrets in other languages, by what they are in English. A letter
+// with an accent is meant without it too, and "~" is a blank, "_", "-", ".", an apostrophe or
+// nothing. Behind "<" stands one that is none at the end of a longer word (projeton), and
+// before ">" one that is always as it is here (paroles).
 //
-// Left out is what means something else too often: the words for a key alone
-// (anahtar, Schlüssel, clé, clave, chave, chiave, klucz, ключ), for what is
-// hidden (gizli, geheim) and for a code (κωδικός, sandi), and Italian "parola"
-// (otherWord).
+// Left out is what means something else too often: the words for a key alone (anahtar,
+// Schlüssel, clé, ключ), for what is hidden (gizli, geheim) and for a code (κωδικός, sandi),
+// and Italian "parola" (otherWord).
 var otherNames = []struct{ english, names string }{
 	{"password", "şifre parola passwort passwoert kennwort kennwoert mot~de~passe mots~de~passe <mdp> " +
 		"contraseña contrasenia contrasenya clave~de~acceso senha palavra~passe palavra~de~passe " +
@@ -65,10 +63,9 @@ const user = "user"
 // "review", Turkish for "deciphered".
 var notNames = words("desenha desenhas redesenha redesenhas resenha resenhas desifre")
 
-// namesEndRE is how a name can end, without accents: in the plural, or as
-// Turkish says whose it is and what is done with it (şifresi, parolanız,
-// şifrelerini, jetonunuz). Nothing else may: şifreli is encrypted, şifreleme is
-// encryption.
+// namesEndRE is how a name can end, without accents: in the plural, or as Turkish says whose it
+// is and what is done with it (şifresi, parolanız). Nothing else may: şifreli is encrypted,
+// şifreleme is encryption.
 var namesEndRE = re(`^(?:(?:l[ae]r)?(?:[iu]?m(?:[iu]z)?|[iu]?n(?:[iu]z)?|s?[iu])?(?:n?[iuae]|y[iuae]|n?[iu]n|n?d[ae]n?|yl[ae])?|` +
 	`e?[st]|er[ns]?|en|ene|nya)$`)
 
@@ -286,9 +283,8 @@ var (
 	// (şifre123, Passwort!24) from a name with a number: sifre_2 = "…".
 	numberBehindRE = re(`^[!@#$%^&*._+\-]{0,2}[0-9]`)
 	nameGoesOnRE   = re(`^[A-Za-z0-9_.\-]*["'\]]?[ \t]*[=:]`)
-	// italianRE are words beside an Italian "parola", which is one too. None is a
-	// word in Romanian or Turkish, or the name of the language, which a list of them
-	// has.
+	// italianRE are words beside an Italian "parola", which is one too. None is a word in
+	// Romanian or Turkish, or the name of the language, which a list of them has.
 	italianRE = re(`\b(?:letter[ae]|fras[ei]|vocabol[oi]|dizionari[oi]|significat[oi]|definizion[ei]|sinonim[oi]|traduzion[ei]|` +
 		`indovinar?e?|della|delle|dello|degli|nella|nelle|questa|chiave)\b`)
 )
@@ -388,9 +384,9 @@ func inCaseOf(name, english string) string {
 	return english
 }
 
-// other returns where the offset i of the one text (0: the one it was made of,
-// 1: the one in English) is in the other. In a name that is its beginning, or for
-// the end of something its end.
+// other returns where the offset i of the one text (0: the one it was made of, 1: the one in
+// English) is in the other. In a name that is its beginning, or for the end of something its
+// end.
 func (r *reading) other(from, i int, end bool) int {
 	n := sort.Search(len(r.at), func(n int) bool { return r.at[n][from].s > i })
 	if n == 0 {
@@ -483,10 +479,9 @@ func EnglishName(name string) string {
 	return name
 }
 
-// inKeysEnglish returns the name key in English, and value as it is judged under
-// it: with these names in English too, if key is in another language. So
-// "şifre": "Şifreniz" is a label, as "password": "Your password" is, and a
-// document has a password if one of its members has that name.
+// inKeysEnglish returns the name key in English, and value as it is judged under it: with these
+// names in English too, if key is in another language. So "şifre": "Şifreniz" is a label, as
+// "password": "Your password" is.
 func inKeysEnglish(key, value string) (string, string) {
 	r := inEnglish(key)
 	switch {

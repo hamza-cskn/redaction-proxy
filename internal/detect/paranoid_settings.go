@@ -8,11 +8,11 @@ import (
 	"redactproxy/internal/store"
 )
 
-// In a secret file and in a file of settings paranoid mode takes back the first rules'
-// guesses too (2026-12-25): that a value is a template by its first sign, a word that
-// stands for a secret, too short, its user's name, or a setting by a name that says
-// nothing. What is a word or a number is hidden where it stands and known nowhere else
-// (Finding.placed): "function" as a password leaves the code alone.
+// In a secret file and in a file of settings paranoid mode takes back the first rules' guesses
+// too: that a value is a template by its first sign, a word that stands for a secret, too
+// short, its user's name, or a setting by a name that says nothing. What is a word or a number
+// is hidden where it stands and known nowhere else (Finding.placed): "function" as a password
+// leaves the code alone.
 
 // valuesOf reports whether what a text of profile p and origin o has behind a name is a
 // value, and no code.
@@ -222,10 +222,10 @@ var (
 		`^(?i:oauth|pkcs#?|saml|base|ipv|sha|utf|http|tls|python|java|node|php|ruby|ubuntu|debian|windows|win|postgres|mysql|neo|bootstrap|vue|angular|gpt|gpt4|claude|llama|qwen)[0-9]+[a-z]?$`)
 )
 
-// shaped reports whether v has the shape of a password that somebody chose: letters and
-// digits with a sign among them that no name has (Hunter2!x), or in one piece a capital,
-// a small letter and a digit (Hunter2). With named, where the name has to do with
-// secrets, small letters and digits do (sunshine9).
+// shaped reports whether v has the shape of a password that somebody chose: letters and digits
+// with a sign among them that no name has (Hunter2!x), or in one piece a capital, a small
+// letter and a digit (Hunter2). With named, where the name has to do with secrets, small
+// letters and digits do (sunshine9).
 func shaped(v string, named bool) bool {
 	letters := strings.ContainsAny(strings.ToLower(v), "abcdefghijklmnopqrstuvwxyz")
 	if len(v) < 6 || strings.IndexByte("@#-&", v[0]) >= 0 || !letters || !strings.ContainsAny(v, "0123456789") || madeRE.MatchString(v) || urlValueRE.MatchString(v) || strings.ContainsAny(v, `[]()|\`) || algorithms[strings.ToLower(v)] || knownFormRE.MatchString(v) {
@@ -240,10 +240,10 @@ func shaped(v string, named bool) bool {
 	return oneRunRE.MatchString(v) && strings.ToLower(v) != v && strings.ToUpper(v) != v
 }
 
-// restField is restOf for a member of a document. A JSON file that is no secret file is
-// as often data as settings, with labels and sentences in it: only one word under a
-// secret's name counts there, for a key or a token one of four characters or more, and
-// for a token one with a digit in it: "token": "LIMIT".
+// restField is restOf for a member of a document. A JSON file that is no secret file is as
+// often data as settings, with labels and sentences in it: only one word under a secret's name
+// counts there, for a key or a token one of four characters or more, and for a token one with a
+// digit in it.
 func restField(key, v string, p Profile) []Finding {
 	fs := restOf(key, v, false, false, p == ProfileSecretHeavy)
 	if p == ProfileSecretHeavy {

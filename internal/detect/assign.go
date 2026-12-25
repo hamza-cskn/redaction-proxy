@@ -30,10 +30,10 @@ var byLastLetter = func() (by [256][]string) {
 	return by
 }()
 
-// assignments returns the key/value pairs whose key starts in text[from:to]
-// and ends in a secret-like word, each as a regexp's match is: groups 1 to 4
-// are the key and the value in double quotes, in single quotes or in none.
-// The operator is one of = : := =>, and the key may be in quotes too.
+// assignments returns the key/value pairs whose key starts in text[from:to] and ends in a
+// secret-like word, each as a regexp's match is: groups 1 to 4 are the key and the value in
+// double quotes, in single quotes or in none. The operator is one of = : := =>, and the key may
+// be in quotes too.
 func assignments(text string, from, to int) [][]int {
 	var ms [][]int
 	run := 0
@@ -201,10 +201,10 @@ func once(k string) string {
 // a pass2.
 var fullPasswordRE = re(`(?i)(?:password|passwd|passphrase|pwd)$`)
 
-// saysAgain reports whether v, under the name k of a password's confirmation, is what a
-// form says there: words with blanks between them and no digit. If it is a passphrase,
-// that stands under the password's own name as well, and is known from there. Of
-// password2 nobody says so: it may be another password.
+// saysAgain reports whether v, under the name k of a password's confirmation, is what a form
+// says there: words with blanks between them and no digit. A passphrase stands under the
+// password's own name as well, and is known from there. Of password2 nobody says so: it may be
+// another password.
 func saysAgain(k, v string) bool {
 	return once(k) != k && !isDigit(k[len(k)-1]) && strings.Contains(strings.TrimSpace(v), " ") && strings.IndexFunc(v, func(r rune) bool {
 		return !strings.ContainsRune(" -()'\u2019", r) && !unicode.IsLetter(r) && !unicode.IsMark(r)
@@ -224,10 +224,9 @@ func secretKey(k string) bool {
 	return false
 }
 
-// assigned returns the value that starts at i of text and the group that
-// holds it (assignments), 0 when none does. An escaped quote does not end a
-// quoted value, unless no other quote follows: then the "\" is the value's
-// own (YAML's 'abc\'). run is bareEnd's.
+// assigned returns the value that starts at i of text and the group that holds it
+// (assignments), 0 when none does. An escaped quote does not end a quoted value, unless no
+// other quote follows: then the "\" is the value's own (YAML's 'abc\'). run is bareEnd's.
 func assigned(text string, i int, run *int) (group, s, e int) {
 	if i >= len(text) {
 		return 0, 0, 0
@@ -298,11 +297,11 @@ func quoteEnd(text string, s int, q byte, escapes bool) (e, n int) {
 	return e, 0
 }
 
-// bareEnd returns where the value without quotes that starts at s ends: at a
-// space, a quote, a separator or the next setting of the same string. Behind maxNamed characters it ends at a sign
-// of code too, or right there when it is no value of that length. Then the next
-// value can be in the same run of characters: run is where one without a sign
-// of code ends, which is looked for once.
+// bareEnd returns where the value without quotes that starts at s ends: at a space, a quote, a
+// separator or the next setting of the same string. Behind maxNamed characters it ends at a
+// sign of code too, or right there when it is no value of that length. Then the next value can
+// be in the same run of characters: run is where one without a sign of code ends, which is
+// looked for once.
 func bareEnd(text string, s int, run *int) int {
 	n, limit, isCode := 0, 0, false
 	e := len(text)

@@ -5,14 +5,13 @@ import (
 	"strings"
 )
 
-// Four numbers with dots between them are an address by their form, and in many
-// places something else: a browser's version, the number of an algorithm, a
-// section of a standard, a release. Where the place says which, they stay.
+// Four numbers with dots between them are an address by their form, and in many places
+// something else: a browser's version, the number of an algorithm, a section of a standard, a
+// release. Where the place says which, they stay.
 //
-// A name and a slash before them do not say it. Java writes a host and its
-// address that way (kafka/10.4.8.15), and a path has an address between its
-// slashes too. Nor does a sentence about a change: "update the proxy to" goes on
-// with an address.
+// A name and a slash before them do not say it: Java writes a host and its address that way
+// (kafka/10.4.8.15). Nor does a sentence about a change: "update the proxy to" goes on with an
+// address.
 
 const (
 	// aProgram is what a user agent calls a program, and aRelease its version:
@@ -25,10 +24,9 @@ const (
 )
 
 var (
-	// programRE ends at the version of a program, agentRE at that of one behind
-	// another one, and agentStartRE at that of a string's first one, behind which
-	// agentRestRE goes on with another or with a remark. agentNameRE is the
-	// header's name before it.
+	// programRE ends at the version of a program, agentRE at that of one behind another one,
+	// and agentStartRE at that of a string's first one, behind which agentRestRE goes on with
+	// another or with a remark. agentNameRE is the header's name before it.
 	programRE    = re(`(?:^|[^A-Za-z0-9_./\-])` + aProgram + `/$`)
 	agentRE      = re(`(?:^|[^A-Za-z0-9_./\-])(` + aProgram + `)/` + aRelease + aRemark + ` ` + aProgram + `/$`)
 	agentStartRE = re("[\"'`]" + aProgram + `/$`)
@@ -38,10 +36,10 @@ var (
 	// sectionRE ends at a section of a standard, maybe behind others: section
 	// 4.1.2.1, sections 2.4.4 and 2.4.4.1, §3.2.1.4, rfc6749#section-4.1.2.1.
 	sectionRE = re(`(?i)(?:§|(?:^|[^a-z])(?:sections?|clauses?)[ \-]|#sec-|(?:^|[^a-z0-9])rfc[0-9]{3,5}-)[ ]?(?:[0-9]+(?:\.[0-9]+)*(?:,? (?:and|or|to) |, ?|-|–|/)§?)*$`)
-	// objectRE ends at the number of an algorithm or an attribute, behind the
-	// word for one: urn:oid:2.5.4.42, OID_COMMON_NAME = "2.5.4.3". standardRE are
-	// those of X.509: the attributes of a name, the extensions of a certificate
-	// and the keys of RFC 8410. In quotes they say it themselves.
+	// objectRE ends at the number of an algorithm or an attribute, behind the word for one:
+	// urn:oid:2.5.4.42, OID_COMMON_NAME = "2.5.4.3". standardRE are those of X.509, which in
+	// quotes say it themselves: the attributes of a name, the extensions of a certificate and
+	// the keys of RFC 8410.
 	objectRE   = re(`(?i)(?:^|[^a-z])(?:oids?|object ?identifiers?)(?:_[a-z0-9_]*|["'\])]*)[ \t]*(?:=>|:=|[:=(\[{])?[ \t]*["'(\[{]*$`)
 	standardRE = re(`^(?:2\.5\.(?:4|29)\.[0-9]{1,2}|1\.3\.101\.11[0-3])$`)
 
@@ -120,10 +118,9 @@ func agentVersion(before, v, after string) bool {
 	return agentStartRE.MatchString(before) && agentRestRE.MatchString(after)
 }
 
-// releaseHeading reports whether the four numbers text[s:e], in a line that is
-// before them and after behind, are the heading of a release in a list of
-// changes. A page about machines has such headings too, but no date behind
-// them, and none beside them of three numbers.
+// releaseHeading reports whether the four numbers text[s:e], in a line that is before them and
+// after behind, are the heading of a release in a list of changes. A page about machines has
+// such headings too, but no date behind them, and none beside them of three numbers.
 func releaseHeading(text string, s, e int, before, after string) bool {
 	if !headingRE.MatchString(before) {
 		return false
@@ -132,7 +129,7 @@ func releaseHeading(text string, s, e int, before, after string) bool {
 }
 
 // headingWindow is how far around a release's heading another is looked for, and
-// headingsNear how many headings on either side. In the measured projects one is
+// headingsNear how many headings on either side. In real projects one is
 // at most 733 bytes away, with four between.
 const (
 	headingWindow = 2 << 10
@@ -167,15 +164,13 @@ var railsPartRE = re(`(?:^|[^A-Za-z0-9_.\-])(?:railties|action(?:cable|mailbox|m
 // urlPathRE is a URL up to somewhere in its path, which is its group.
 var urlPathRE = re("://[^/ \t\"'`]+/([^ \t\"'`]*)$")
 
-// maybeVersion reports whether f, an address in text, may as well be a version: it is
-// written like one, and nothing before it on its line says address. A comment names
-// the package that it is about (activestorage 8.1.4.1), a table of what a release needs
-// has a number in each row, a file has it in its name. Such a number is hidden where it
-// is, and is no known value: as one it was a marker in each list of versions that a
-// registry gives, and the request for that very package was held back. What that costs:
-// a public address of this form, with no word for one beside it, is in clear in what
-// only known values are looked for in. In a file and in an output the rule for
-// addresses finds it again.
+// maybeVersion reports whether f, an address in text, may as well be a version: it is written
+// like one, and nothing before it on its line says address (activestorage 8.1.4.1). Such a
+// number is hidden where it is, and is no known value: as one it would be a marker in each list
+// of versions that a registry gives, and the request for that very package be held back. What
+// that costs: a public address of this form, with no word for one beside it, is in clear in
+// what only known values are looked for in. In a file and in an output the rule for addresses
+// finds it again.
 func maybeVersion(text string, f Finding) bool {
 	s, e, v := f.Start, f.End, f.Value
 	if f.Rule != "ipv4" || !fourParts(v) || addressShaped(v) || privateAddress(v) {

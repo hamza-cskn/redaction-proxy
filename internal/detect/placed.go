@@ -8,15 +8,13 @@ import (
 	"redactproxy/internal/store"
 )
 
-// Secrets that no name of their own stands in front of, but whose place says what
-// they are: an argument of a call (new PDO(dsn, "app", "V")), the value of a
-// header that a server is told to set, the only word of a file that is called
-// what it holds.
+// Secrets that no name of their own stands in front of, but whose place says what they are: an
+// argument of a call (new PDO(dsn, "app", "V")), the value of a header that a server is told to
+// set, the only word of a file that is called what it holds.
 
-// placedRules are the rules for a secret in a line of code or of settings. The
-// calls of the first group take a user and a password, those of the second one
-// something before them, and those of the third a text and the key to sign it,
-// or a key's number and the key.
+// placedRules are the rules for a secret in a line of code or of settings. The calls of the
+// first group take a user and a password, those of the second one something before them, and
+// those of the third a text and the key to sign it, or a key's number and the key.
 func placedRules() []rule {
 	argument := func(at int, name, calls string, keywords ...string) rule {
 		return rule{name: "argument", prio: 70, keywords: keywords, match: matchArgument(at, name), re: re(calls)}
@@ -226,10 +224,9 @@ func loginNames(text string) (out []Finding) {
 	return out
 }
 
-// soleLine is what namedByFile finds in the parts of text that somebody adds to the
-// file name. One line can be all that is new in a long file (@endcomponent, in
-// password-reset.blade.php). Only a name with no ending, or with .txt, says that
-// there is no other.
+// soleLine is what namedByFile finds in the parts of text that somebody adds to the file name.
+// One line can be all that is new in a long file. Only a name with no ending, or with .txt,
+// says that there is no other.
 func soleLine(name, text string, added [][2]int) []Finding {
 	if ext := path.Ext(bareName(name)); len(added) == 0 || ext != "" && ext != ".txt" {
 		return nil

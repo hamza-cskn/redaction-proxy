@@ -9,17 +9,16 @@ import (
 	"redactproxy/internal/store"
 )
 
-// Git prints lines of files as they once were. A few lines alone don't say what
-// is in them: which language it is, whether a string or a comment goes on there
-// that began above, which name stands over a value or which BEGIN over a line of
-// a key. The whole version of the file says it. But there can be thousands of
-// versions, and all that the rules cost, they cost by the length of a text. So
-// the whole is read into code and strings, documents and blocks, which is quick,
-// and by the rules what stands around the lines that somebody sees.
+// Git prints lines of files as they once were. A few lines alone don't say what is in them:
+// which language it is, whether a string or a comment goes on there that began above, which
+// name stands over a value or which BEGIN over a line of a key. The whole version of the file
+// says it, but there can be thousands of versions, and the rules cost by the length of a text.
+// So the whole is read into code and strings, documents and blocks, which is quick, and by the
+// rules what stands around the lines that somebody sees.
 
-// Nearby is how much text before a value and behind it is read with it. No rule
-// looks further, but for the blocks that go on over lines and the objects that hold
-// a name and its value, which are read whole.
+// Nearby is how much text before a value and behind it is read with it. No rule looks further,
+// but for the blocks that go on over lines and the objects that hold a name and its value,
+// which are read whole.
 const Nearby = tableWindow
 
 // Cut is a part of a text, text[Start:End], and what the sandbox gets for it.
@@ -28,12 +27,11 @@ type Cut struct {
 	By         string
 }
 
-// RedactShown is RedactFile for a file of which only some parts are shown, each
-// [start, end) of text, in order. It returns what is hidden that is in one of
-// them or reaches into it. What stands elsewhere in the file is not registered:
-// nobody sees it. Of a value that stands in one of them more than once, or
-// elsewhere too, a rule may find one place alone: who shows them looks for what
-// the store has learned.
+// RedactShown is RedactFile for a file of which only some parts are shown, each [start, end) of
+// text, in order. It returns what is hidden that is in one of them or reaches into it. What
+// stands elsewhere in the file is not registered: nobody sees it. Of a value that stands in one
+// of them more than once, or elsewhere too, a rule may find one place alone: who shows them
+// looks for what the store has learned.
 func (e *Engine) RedactShown(name, text string, shown [][2]int, p Profile, o store.Origin) (_ []Cut, err error) {
 	defer caught(&err)
 	o = ofFile(name, o)
@@ -176,11 +174,10 @@ func (e *Engine) RedactUnnamed(text string, o store.Origin) (_ [][]Cut, err erro
 	return out, nil
 }
 
-// again returns where else in text a value stands that is in one of the parts
-// that are shown, behind a word for a secret or as the value of a pair, whose name
-// can be anywhere: what a line far below gives to a call is the password at the top
-// of the file. A plain word is one of the code's by far the most often, and is not
-// looked for.
+// again returns where else in text a value stands that is in one of the parts that are shown,
+// behind a word for a secret or as the value of a pair, whose name can be anywhere: what a line
+// far below gives to a call is the password at the top of the file. A plain word is mostly one
+// of the code's, and is not looked for.
 func again(text string, shown [][2]int) [][2]int {
 	looked := map[string]bool{} // for, of the pieces of them
 	for _, p := range shown {
@@ -256,9 +253,8 @@ func meets(parts [][2]int, s, e int) bool {
 	return i < len(parts) && parts[i][0] < e
 }
 
-// readFor returns what of text has to be read for the parts of it that are
-// shown, in order: whole lines, and whole blocks and values, and what is known to be in
-// it.
+// readFor returns what of text has to be read for the parts of it that are shown, in order:
+// whole lines, and whole blocks and values, and what is known to be in it.
 func readFor(text string, known []Finding, shown [][2]int, values ...span) []span {
 	var ws []span
 	add := func(s, e int) {

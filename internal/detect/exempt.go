@@ -8,24 +8,22 @@ import (
 	"redactproxy/internal/store"
 )
 
-// An exemption is a kind of place where a value is none, by what stands
-// around it: an address is a version under a key that says so, and a few
-// numbers in a drawing. Each could be a door out of the sandbox. It can have a
-// value put into such a place that it knows only the marker of, and would read
-// it there. So all of them hold under the same two rules (surroundings.judge):
+// An exemption is a kind of place where a value is none, by what stands around it: an address
+// is a version under a key that says so, and a few numbers in a drawing. Each could be a door
+// out of the sandbox. It can have a value put into such a place that it knows only the marker
+// of, and would read it there. So all of them hold under the same two rules
+// (surroundings.judge):
 //
-//   - What is known to be a value is none only in a file, the user's as it
-//     stands. What git prints, a server answers or a program says, the sandbox
-//     can choose the surroundings of (git log --format='version: %s'). Where it
-//     does (Origin.Chosen), nothing is none.
+//   - What is known to be a value is none only in a file, the user's as it stands. What git
+//     prints, a server answers or a program says, the sandbox can choose the surroundings of
+//     (git log --format='version: %s'). Where it does (Origin.Chosen), nothing is none.
 //   - A value that the sandbox put somewhere by its marker is none nowhere
-//     (store.MatchEverywhere). fsproj.stayHidden makes it one of these when it
-//     would show where it is put back, or leaves the marker there.
+//     (store.MatchEverywhere). fsproj.stayHidden makes it one of these when it would show where
+//     it is put back, or leaves the marker there.
 //
-// They are in this list and nowhere else. The tests put values of every kind
-// into the places of each, by every way the sandbox has (fsproj's
-// TestDoors, gitexec's TestDoorsOfGit, egress' TestDoorsOfAnswers), so that a
-// new one is tried by them too.
+// They are in this list and nowhere else. The tests put values of every kind into the places of
+// each, by every way the sandbox has (fsproj's TestDoors, gitexec's TestDoorsOfGit, egress'
+// TestDoorsOfAnswers), so that a new one is tried by them too.
 type exemption struct {
 	name string
 	// at reports whether f is at such a place of t. Those of a JSON document
@@ -74,9 +72,9 @@ var exemptions = []exemption{
 		places: [][2]string{
 			{"a.txt", "at v%s now\n"},
 			{"b.txt", "it is version %s now\n"},
-			// Another number (otherNumber, releaseHeading). A program's version
-			// in a user agent, a section and what a package was raised to are
-			// no such places for an address like the tests'.
+			// Another number (otherNumber, releaseHeading). A program's version in a user
+			// agent, a section and what a package was raised to are no such places for an
+			// address like the tests'.
 			{"c.txt", "Mozilla/5.0 (X11; en-US; rv:%s) Gecko/20100101\n"},
 			{"d.txt", "urn:oid:%s\n"},
 			{"e.yml", "image: apache/tika:%s\n"},
@@ -123,10 +121,10 @@ var exemptions = []exemption{
 		places: [][2]string{{"a.json", "{\"version\": \"%s\"}\n"}, {"b.json", "{\"dependencies\": {\"a/b\": \"%s\"}}\n"}, {"c.json", "{\"a\": \"{\\\"version\\\": \\\"%s\\\"}\"}\n"}},
 	},
 	{
-		// Every page of the app shows it: Clerk's, Stripe's and Paystack's key
-		// for browsers, Supabase's, Mapbox's and Flutterwave's. The name in
-		// front has to say so and the form as well, so that no other value is
-		// let through, and none that a program holds by a silent name.
+		// Every page of the app shows it: Clerk's, Stripe's and Paystack's key for browsers,
+		// Supabase's, Mapbox's and Flutterwave's. The name in front has to say so and the form
+		// as well, so that no other value is let through, and none that a program holds by a
+		// silent name.
 		name: "a key that is published by its name and its form",
 		at: func(t *surroundings, f Finding) bool {
 			return publicNameRE.MatchString(t.text[max(0, f.Start-maxPublicName):f.Start]) && publicKeyRE.MatchString(t.text[f.Start:f.End])
@@ -161,9 +159,8 @@ func published(key, v string) bool {
 	return publicKeyRE.MatchString(v) && publicNameRE.MatchString(key)
 }
 
-// ExemptPlaces returns the texts of all exemptions, each with the name of a
-// file that can hold it and %s where a value is none, for the tests of what
-// writes one there.
+// ExemptPlaces returns the texts of all exemptions, each with the name of a file that can hold
+// it and %s where a value is none, for the tests of what writes one there.
 func ExemptPlaces() [][2]string {
 	var out [][2]string
 	for _, x := range exemptions {
@@ -202,9 +199,8 @@ func (t *surroundings) drawn(f Finding) bool {
 	return f.Type == marker.IP && dotted(t.text[f.Start:f.End]) && (f.of == nil || canBePiece(f.of)) && t.drawings.hold(f.Start, f.End)
 }
 
-// stays reports whether text, a version by its place in a JSON document of o,
-// holds nothing that is a value all the same: in paranoid mode a private network's
-// address is one.
+// stays reports whether text, a version by its place in a JSON document of o, holds nothing
+// that is a value all the same: in paranoid mode a private network's address is one.
 func (e *Engine) stays(text string, o store.Origin) bool {
 	return !(e.paranoid && privateIn(text)) && !o.Chosen && !slices.ContainsFunc(e.knownValues().find(text), func(f Finding) bool { return !o.InFile || f.moved() })
 }

@@ -6,20 +6,18 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// Where a value ends that stands without quotes of its own: behind a
-// header's name, an option or an equals sign. The rule takes it up to the
-// next space, and with it what closes the string, the call or the element
-// around it. The marker then took a sign that the file needs, and the value
-// with the sign was a known one, replaced in every file that has both.
+// Where a value ends that stands without quotes of its own: behind a header's name, an option
+// or an equals sign. The rule takes it up to the next space, and with it what closes the
+// string, the call or the element around it: a sign that the file needs, and with which the
+// value would be known wrongly.
 
 // maxValueLine is how far before a value its line is read for what is open
 // there. In a longer line nothing is cut off.
 const maxValueLine = 4096
 
-// bareValue returns the span of the value in text[s:e], taken without
-// quotes. A sign at its end is the value's own unless what it closes is
-// open in front of the value. punct holds what ends the value where the
-// rule applies: a ";" in a shell.
+// bareValue returns the span of the value in text[s:e], taken without quotes. A sign at its end
+// is the value's own unless what it closes is open in front of the value. punct holds what ends
+// the value where the rule applies: a ";" in a shell.
 func bareValue(text string, s, e int, punct string) (int, int) {
 	if s >= e {
 		return s, e

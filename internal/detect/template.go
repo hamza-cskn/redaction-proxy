@@ -35,11 +35,10 @@ var (
 	templateOpenRE = re(`\$\{\{|\{\{|[$#]\{|[$\\]\(|%\(|\{|\$[A-Za-z_]`)
 )
 
-// templateForms are the ways to write a template. With alone, one that is
-// all of the password holds none. A password may look like the others, and
-// the legacy proxy's tests hold them to be one: they are a template only
-// where the rest of the address has another of the same kind, as in
-// $USER:$PASS@$HOST and https://bot:{}@host/{repo}.git.
+// templateForms are the ways to write a template. With alone, one that is all of the password
+// holds none. A password may look like the others: they are a template only where the rest of
+// the address has another of the same kind, as in $USER:$PASS@$HOST and
+// https://bot:{}@host/{repo}.git.
 var templateForms = []struct {
 	open, close string
 	alone       bool
@@ -111,11 +110,10 @@ var (
 // maxField is how much is read before a name for the field that it ends.
 const maxField = 48
 
-// fieldIn returns where the field of a format or the variable starts that
-// ends in the name text[s:e], or -1: a program makes that name, as in user%d
-// and $USER, and without the field it makes another, or go vet stops the build.
-// The name begins where the pattern of a rule does, which can be at the last
-// letter of the field.
+// fieldIn returns where the field of a format or the variable starts that ends in the name
+// text[s:e], or -1: a program makes that name, as in user%d and $USER, and without the field it
+// makes another, or go vet stops the build. The name begins where the pattern of a rule does,
+// which can be at the last letter of the field.
 func fieldIn(text string, s, e int) int {
 	from := max(0, s-maxField)
 	for i := from; i < e; i++ {

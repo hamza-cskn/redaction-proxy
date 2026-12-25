@@ -7,25 +7,22 @@ import (
 	"redactproxy/internal/store"
 )
 
-// A text that is too long to be read whole, or that has to go on while it still
-// comes, is read in pieces. The sandbox often chooses how long a text is, so in
-// a long one nothing may show that is hidden in a short one. What makes a value
-// a secret can stand far before it, or behind it, and a value can be longer
-// than a piece. So
+// A text that is too long to be read whole, or that has to go on while it still comes, is read
+// in pieces. The sandbox often chooses how long a text is, so in a long one nothing may show
+// that is hidden in a short one. What makes a value a secret can stand far before it, or behind
+// it, and a value can be longer than a piece. So
 //
-//   - each piece is read with the text before it, and with what follows if
-//     nobody waits for the text;
-//   - a value that isn't at its end yet is held back, or, too long for the
-//     store, cut and left out up to its end;
+//   - each piece is read with the text before it, and with what follows if nobody waits for the text;
+//   - a value that isn't at its end yet is held back, or, too long for the store, cut and left
+//     out up to its end;
 //   - every byte is read a bounded number of times, whatever stays open.
 const (
 	// streamContext is how much of the text already passed on a piece is read
 	// with. A name stands anywhere before its value in the object around both.
 	streamContext = 16 << 10
-	// nearContext is how much of that all rules read with a small piece that goes
-	// on as it comes, such as a line of a log: they take 10 ms for 16 KiB. What
-	// finds a value by what stands far from it reads all of it (farSecrets), and
-	// takes a tenth of a millisecond.
+	// nearContext is how much of that all rules read with a small piece that goes on as it
+	// comes, such as a line of a log. What finds a value by what stands far from it reads all
+	// of it (farSecrets), which is fast.
 	nearContext = 256
 	// streamPiece is how much of a long text is read at once, and streamAhead
 	// how much of it waits for the next piece.
@@ -42,9 +39,8 @@ const (
 	streamBeside = 1000
 )
 
-// TextStream redacts text that arrives in pieces, such as a streamed response
-// (D-55). It never cuts a value in two that the store takes. It is not safe for
-// concurrent use.
+// TextStream redacts text that arrives in pieces, such as a streamed response (D-55). It never
+// cuts a value in two that the store takes. It is not safe for concurrent use.
 type TextStream struct {
 	// Reads, if set, returns how a text reads whose lines have something before
 	// what they say. It is as long as the text, byte for byte.
@@ -112,9 +108,8 @@ func (s *TextStream) Write(text string) (string, error) {
 	return out.String(), nil
 }
 
-// Lines adds a part of a text that is read as it comes, a log that is followed,
-// and returns the lines that have ended. One that is too long is passed on up to
-// a blank.
+// Lines adds a part of a text that is read as it comes, a log that is followed, and returns the
+// lines that have ended. One that is too long is passed on up to a blank.
 func (s *TextStream) Lines(text string) (string, error) {
 	s.pending += text
 	cut := strings.LastIndexByte(s.pending, '\n') + 1
@@ -207,9 +202,9 @@ func (s *TextStream) pass(cut, near int) (_ string, err error) {
 	}
 }
 
-// find returns what is found in the pending text up to at, which is cut unless a
-// value goes on there. One that can be held back is. Another goes on as far as
-// it has come: it is one that is cut in any text, and long if it may go on.
+// find returns what is found in the pending text up to at, which is cut unless a value goes on
+// there. One that can be held back is. Another goes on as far as it has come: it is one that is
+// cut in any text, and long if it may go on.
 func (s *TextStream) find(cut, context int) (kept []Finding, at int, long *longValue) {
 	near, rest := s.sent, s.pending
 	if n := max(len(rest)/4, context); n < streamContext {
@@ -271,9 +266,9 @@ func (s *TextStream) far(n int, rest string) []Finding {
 	return out
 }
 
-// farSecrets finds the secrets of text that something says which can stand far
-// from them: a key's BEGIN line, its type, a name in the same object, which may be
-// one that hasn't ended. Only the last takes time.
+// farSecrets finds the secrets of text that something says which can stand far from them: a
+// key's BEGIN line, its type, a name in the same object, which may be one that hasn't ended.
+// Only the last takes time.
 func farSecrets(text string, pairs bool) []Finding {
 	out := append(keyBlocks(text), jwkMembers(text+"}")...)
 	if !pairs {
@@ -412,11 +407,10 @@ func cutBefore(text string, n int) int {
 	return n
 }
 
-// contextFrom returns where the last n bytes of text begin, or up to as many
-// more: with a line, else with an object of JSON, whose strings read as such only
-// from outside of them, else behind a blank. Within a run of base64 it is at a
-// group of four, if text begins at one: from another character it says something
-// else.
+// contextFrom returns where the last n bytes of text begin, or up to as many more: with a line,
+// else with an object of JSON, whose strings read as such only from outside of them, else
+// behind a blank. Within a run of base64 it is at a group of four, if text begins at one: from
+// another character it says something else.
 func contextFrom(text string, n int) int {
 	if len(text) <= n {
 		return 0

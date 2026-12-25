@@ -15,14 +15,12 @@ import (
 	"redactproxy/internal/store"
 )
 
-// A value that is hidden only where a rule finds it (InPlaceOnly) can be put
-// elsewhere, by its marker. The places are in the store (store.Move), and here
-// they are found in a text: in the content of a file (RedactFile), and in what
-// git prints of files (MovedShown).
+// A value that is hidden only where a rule finds it (InPlaceOnly) can be put elsewhere, by its
+// marker. The places are in the store (store.Move), and here they are found in a text: in the
+// content of a file (RedactFile), and in what git prints of files (MovedShown).
 
-// What a place is told by: the letters and digits next to the value on either
-// side, no space and no sign, as another tool writes other ones and git puts
-// some in front of a line.
+// What a place is told by: the letters and digits next to the value on either side, no space
+// and no sign, as another tool writes other ones and git puts some in front of a line.
 const (
 	placeSide = 24 // so many are all that is looked at
 	placePart = 8  // so many next to it tell the place in any file, when the rest changes
@@ -31,14 +29,13 @@ const (
 	placeLines, placeBytes = 64, 4 << 10
 )
 
-// gitReads are the files that git reads for itself. What they say comes out of
-// it as an author's name or in an error, where no place can be told. A value
-// in one of them is hidden everywhere or not at all.
+// gitReads are the files that git reads for itself. What they say comes out of it as an
+// author's name or in an error, where no place can be told. A value in one of them is hidden
+// everywhere or not at all.
 var gitReads = []string{".mailmap", ".gitattributes", ".gitmodules", ".git-blame-ignore-revs"}
 
-// InPlaceOnly reports whether en, an entry of the store, is a value that is
-// hidden only where a rule finds it, today's or another's: a plain word, a
-// number, a name in the code.
+// InPlaceOnly reports whether en, an entry of the store, is a value that is hidden only where a
+// rule finds it, today's or another's: a plain word, a number, a name in the code.
 func InPlaceOnly(en store.Entry) bool {
 	en.Stale = false
 	return !matched(en)
@@ -65,12 +62,10 @@ func (e *Engine) PlaceOf(text string, s, t int) (_ store.Place, how store.Matchi
 	return e.placeOf(text, s, t, false), how, nil
 }
 
-// placeOf is PlaceOf's first. alone: the lines around that of the value are not
-// the file's.
+// placeOf is PlaceOf's first. alone: the lines around that of the value are not the file's.
 //
-// "value: admin" or "- admin" is on many a line. One that says so little is told
-// by the lines around it, and in its own file by the one above that it belongs
-// to by the indent.
+// "value: admin" or "- admin" is on many a line. One that says so little is told by the lines
+// around it, and in its own file by the one above that it belongs to by the indent.
 func (e *Engine) placeOf(text string, s, t int, alone bool) (at store.Place) {
 	parts := func(signs, of string, least int, before, behind string) (out []uint64) {
 		if len(before) >= least {
@@ -123,9 +118,9 @@ func (e *Engine) placeOf(text string, s, t int, alone bool) (at store.Place) {
 	return at
 }
 
-// nextTo returns the letters and digits next to text[s:t], on its line or
-// with lines on those around it too. What git writes around the sides of a
-// conflict is left out: it is the same in every file.
+// nextTo returns the letters and digits next to text[s:t], on its line or with lines on those
+// around it too. What git writes around the sides of a conflict is left out: it is the same in
+// every file.
 func nextTo(text string, s, t int, lines bool) (before, behind string) {
 	collect := func(i, step int) string {
 		var b []byte
@@ -144,9 +139,9 @@ func nextTo(text string, s, t int, lines bool) (before, behind string) {
 	return collect(s-1, -1), collect(t, 1)
 }
 
-// conflictMark returns the line behind the line end text[i], or the one before it
-// with step -1, if git wrote it before, between or behind the sides of a
-// conflict; "" for any other, and for one that is longer than such a line is.
+// conflictMark returns the line behind the line end text[i], or the one before it with step -1,
+// if git wrote it before, between or behind the sides of a conflict; "" for any other, and for
+// one that is longer than such a line is.
 func conflictMark(text string, i, step int) string {
 	const most = 256
 	line, whole := "", true
@@ -168,9 +163,8 @@ func isConflictMark(line string) bool {
 	return len(line) >= 7 && strings.IndexByte("<|=>", line[0]) >= 0 && strings.Count(line[:7], line[:1]) == 7
 }
 
-// lineAbove returns the last letters and digits of the line that the one with
-// text[at] belongs to: the next one above it with a smaller indent. An item of a
-// list can have that of its key.
+// lineAbove returns the last letters and digits of the line that the one with text[at] belongs
+// to: the next one above it with a smaller indent. An item of a list can have that of its key.
 func lineAbove(text string, at int) string {
 	text = text[max(0, at-placeBytes):at]
 	indent := func(line string) int {
@@ -235,9 +229,9 @@ type MovedValue struct {
 	Seen       store.Seen
 }
 
-// MovedIn returns where the values that were moved are in text, in order. files
-// are those that text may be of, by Origin.Ref; "", it can be of any. alone:
-// text has lines of one, but not as they stand there.
+// MovedIn returns where the values that were moved are in text, in order. files are those that
+// text may be of, by Origin.Ref; "", it can be of any. alone: text has lines of one, but not as
+// they stand there.
 func (e *Engine) MovedIn(text string, alone bool, files ...string) (_ []MovedValue, err error) {
 	defer caught(&err)
 	return e.movedIn(text, everything, alone, files...), nil

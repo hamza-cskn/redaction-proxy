@@ -10,14 +10,12 @@ import (
 	"redactproxy/internal/marker"
 )
 
-// A manifest or a lock file says which version of which package a project
-// needs. A version of four parts looks like an IPv4 address (click-plugins
-// 1.1.1.2), one under a package's name like a password (parse-passwd:
-// 1.0.0), and one behind it like an e-mail address
-// (typescript-native-bridge@6.0.3-bridge.19.tsgo). Replaced, the project
-// can't be installed, and as a known value 1.0.0 is replaced in every other
-// file. What a value looks like does not tell: 24.12.1985 is a birthday,
-// and a password, and a known address may stand behind "==" too. The
+// A manifest or a lock file says which version of which package a project needs. A version of
+// four parts looks like an IPv4 address, one under a package's name like a password
+// (parse-passwd: 1.0.0), and one behind it like an e-mail address
+// (native-bridge@6.0.3-bridge.19.tsgo). Replaced, the project can't be installed, and as a
+// known value 1.0.0 is replaced in every other file. What a value looks like does not tell:
+// 24.12.1985 is a birthday, and a password, and a known address may stand behind "==" too. The
 // structure of the file does.
 
 const (
@@ -31,9 +29,8 @@ const (
 	// several, each maybe with that: ^9.0.3, >=2.14.1,<3.0, ^1.0 || ^2.0.
 	aCompare = `(?:[~^<>=!]{1,3} ?)`
 	aRange   = aCompare + `?` + aVersion + `(?:(?: ?(?:,|\|\|?) ?| (?:- )?)` + aCompare + `?` + aVersion + `)*`
-	// aPackage is a package's name, and aRequired the start of a line, or of
-	// a string, up to a version that a Python package needs:
-	// click==, email-validator[dns]>=2.1,<.
+	// aPackage is a package's name, and aRequired the start of a line, or of a string, up to a
+	// version that a Python package needs: email-validator[dns]>=2.1,<.
 	aPackage  = `[@A-Za-z][A-Za-z0-9_.@/\-]*`
 	aRequired = `[A-Za-z][A-Za-z0-9_.\-]*(?:\[[A-Za-z0-9_,\- ]*\])?[ \t]*(?:` + aCompare + aVersion + `[ \t]*,[ \t]*)*` + aCompare
 )
@@ -45,20 +42,18 @@ var (
 	// peersRE is what pnpm puts behind a version: (react@19.2.0)(next@16.2.10).
 	peersRE = re(`\(.*\)$`)
 	rangeRE = re(`^(?:[a-z]+:)?` + aRange + `$`)
-	// versionPairRE is a line that gives a package (1) its version (3), as
-	// YAML, JSON and TOML do: after ":" or "=" (2), maybe with the package
-	// that stands in for the named one (npm:other@1.0.0), and with what
+	// versionPairRE is a line that gives a package (1) its version (3), after ":" or "=" (2),
+	// maybe with the package that stands in for the named one (npm:other@1.0.0), and with what
 	// pnpm says about its peers in brackets.
 	versionPairRE = re(`^[ \t]*["']?(` + aPackage + `)["']?[ \t]*([:=])[ \t]*["']?((?:[a-z]+:)?(?:` + aPackage + `@)?` + aRange + `)(?:\([^ \t]*\))?["']?[ \t]*,?[ \t]*(?:#.*)?$`)
-	// versionKeyRE ends at a value under a name that says version
-	// (version = ", "version": ", <AssemblyVersion>), maybe inside a range,
-	// which NuGet writes in brackets (Version="[4.0.23.4,5.0)").
+	// versionKeyRE ends at a value under a name that says version, maybe inside a range, which
+	// NuGet writes in brackets (Version="[4.0.23.4,5.0)").
 	versionKeyRE = re(`(?i)(?:version|specifier)["']?[ \t]*[:=>][ \t]*["']?(?:` + aCompare + aVersion + `[ \t]*,[ \t]*)*(?:` + aCompare + `|[\[(][ \t]*(?:` + aVersion + `?[ \t]*,[ \t]*)?)?$`)
 	// versionsKeyRE is the name of a list of versions, as a registry gives it.
 	versionsKeyRE = re(`(?i)versions$`)
-	// upperEndRE ends at the upper end of a range, whose "<" alone says
-	// nothing: "email-validator>=2.1,<", and lowerEndRE goes on after one
-	// that comes first: <3.0.0.0,>=2.1.
+	// upperEndRE ends at the upper end of a range, whose "<" alone says nothing:
+	// "email-validator>=2.1,<", and lowerEndRE goes on after one that comes first:
+	// <3.0.0.0,>=2.1.
 	upperEndRE = re(`(?:^|["'])[ \t]*` + aRequired + `$`)
 	lowerEndRE = re(`^,[ \t]*` + aCompare + `[0-9]`)
 	// requiredRE is a line of a list of requirements: click==8.1.7, in
@@ -68,9 +63,9 @@ var (
 	// comment, an option (--hash=…, -r base.txt), nothing.
 	requiredRestRE = re(`^[ \t]*(?:$|#|-)`)
 
-	// dependencyKeyRE is the key of a block whose members are packages and
-	// their versions, and dependencyTableRE a table's header in TOML.
-	// versionTableRE is that of a table of nothing but versions.
+	// dependencyKeyRE is the key of a block whose members are packages and their versions, and
+	// dependencyTableRE a table's header in TOML. versionTableRE is that of a table of nothing
+	// but versions.
 	dependencyKeyRE   = re(`^(?:[A-Za-z_\-]*[dD]ependencies|require|require-dev|requires)$`)
 	dependencyTableRE = re(`^\[{1,2}[^\]\n]*(?:[dD]ependencies|packages)["']?\]`)
 	versionTableRE    = re(`^\[versions\]`)
@@ -103,9 +98,8 @@ var (
 // lineWindow is how far around a finding its line is read.
 const lineWindow = 1024
 
-// versions finds in one text the places where a manifest or a lock file has
-// a version. The members of its blocks are read once, for the first finding
-// that asks for them.
+// versions finds in one text the places where a manifest or a lock file has a version. The
+// members of its blocks are read once, for the first finding that asks for them.
 type versions struct {
 	text    string
 	read    bool
@@ -129,10 +123,10 @@ const (
 	memberList                            // in a list of requirements
 )
 
-// place reports whether f is a version, or a part of one. An address, a host
-// or a card's number was found by what it looks like, and is none where the
-// file's structure says version. Anything else was found by the name beside it,
-// or is a known value, and is none only when it is the whole version.
+// place reports whether f is a version, or a part of one. An address, a host or a card's number
+// was found by what it looks like, and is none where the file's structure says version.
+// Anything else was found by the name beside it, or is a known value, and is none only when it
+// is the whole version.
 func (v *versions) place(f Finding) bool {
 	found := v.text[f.Start:f.End]
 	if len(found) > lineWindow {
@@ -197,9 +191,9 @@ func (v *versions) listed(line string, at, s, e int) bool {
 	return gemDeclRE.MatchString(line[:s]) || gemLockRE.MatchString(line) && v.in(at, memberGem) || v.pair(line, at, s, e)
 }
 
-// pair reports whether line[s:e] is the version in a line that gives a
-// package its version, in a block of these. In TOML only Gradle's table of
-// versions has some of four parts without a comparison.
+// pair reports whether line[s:e] is the version in a line that gives a package its version, in
+// a block of these. In TOML only Gradle's table of versions has some of four parts without a
+// comparison.
 func (v *versions) pair(line string, at, s, e int) bool {
 	m := versionPairRE.FindStringSubmatchIndex(line)
 	if m == nil || s < m[6] || e > m[7] {
@@ -242,11 +236,10 @@ func (v *versions) in(at int, of memberKind) bool {
 	return i < len(v.members) && v.members[i].start == at && v.members[i].of&of != 0
 }
 
-// readMembers returns the lines of text that are in a block of packages. In
-// YAML, JSON and Bundler's lock file the block of a line is the next line
-// above it that is indented less, in TOML the last table's header. A
-// requirement is one of a list when another stands beside it, whose version
-// can be no address.
+// readMembers returns the lines of text that are in a block of packages. In YAML, JSON and
+// Bundler's lock file the block of a line is the next line above it that is indented less, in
+// TOML the last table's header. A requirement is one of a list when another stands beside it,
+// whose version can be no address.
 func readMembers(text string) []member {
 	type block struct {
 		indent int
@@ -337,10 +330,9 @@ func fourParts(v string) bool {
 	return strings.Count(v, ".") == 3 && strings.Trim(v, "0123456789.") == ""
 }
 
-// packageVersion reports whether v can be the version of the package name,
-// in a block of these. "Password" alone is a setting's name, a date under a
-// name that has the word in it is a birthday, and a private address, or a
-// number that is written like an address, stays one.
+// packageVersion reports whether v can be the version of the package name, in a block of these.
+// "Password" alone is a setting's name, a date under a name that has the word in it is a
+// birthday, and a private address, or a number that is written like an address, stays one.
 func packageVersion(name, v string) bool {
 	if credentialWords[strings.ToLower(name)] || birthdayRE.MatchString(v) && secretName(name) {
 		return false
@@ -348,19 +340,17 @@ func packageVersion(name, v string) bool {
 	return !fourParts(v) || !addressShaped(v) && !privateAddress(v)
 }
 
-// jsonVersion is packageVersion for JSON and YAML. Only Composer has
-// packages with a version of four parts there, and their names have a
-// vendor: "jshttp/mime-db": "1.54.0.1". Under any other an address stays
-// one.
+// jsonVersion is packageVersion for JSON and YAML. Only Composer has packages with a version of
+// four parts there, and their names have a vendor: "jshttp/mime-db": "1.54.0.1". Under any
+// other an address stays one.
 func jsonVersion(name, v string) bool {
 	return packageVersion(name, v) && (!fourParts(v) || strings.Contains(name, "/"))
 }
 
-// versionOnly reports whether v, found as a secret by the name beside it,
-// has a version's form and not that of a date. One line of a manifest,
-// without its block, has nothing else to tell: grep passwd pnpm-lock.yaml
-// prints "parse-passwd: 1.0.0". It is hidden there, and is no known value,
-// which would be a marker in every file that says 1.0.0 (Engine.plain).
+// versionOnly reports whether v, found as a secret by the name beside it, has a version's form
+// and not that of a date. One line of a manifest, without its block, has nothing else to tell
+// (grep passwd pnpm-lock.yaml). It is hidden there, and is no known value, which would be a
+// marker in every file that says 1.0.0 (Engine.plain).
 func versionOnly(rule, v string) bool {
 	return keyRules[rule] && rangeRE.MatchString(v) && !birthdayRE.MatchString(v) && !shortDateRE.MatchString(v)
 }
@@ -373,9 +363,8 @@ func privateAddress(v string) bool {
 // jsonPlace follows the objects of a JSON document from string to string.
 type jsonPlace struct{ keys []string }
 
-// step takes gap, what stands between two strings, and the object key last
-// read before it: that of an object which starts right behind it, and of no
-// other.
+// step takes gap, what stands between two strings, and the object key last read before it: that
+// of an object which starts right behind it, and of no other.
 func (p *jsonPlace) step(gap, key string) {
 	colon := false
 	for i := 0; i < len(gap); i++ {
@@ -407,9 +396,8 @@ func (p *jsonPlace) listed(v string) bool {
 	return len(p.keys) > 0 && versionsKeyRE.MatchString(p.keys[len(p.keys)-1]) && rangeRE.MatchString(v) && !holdsAddress(v)
 }
 
-// locked reports whether v, the value of key, is what NuGet's lock file says of a
-// package, in the block of a framework under "dependencies": "requested": "[4.0.23.4, )",
-// "resolved": "4.0.23.4".
+// locked reports whether v, the value of key, is what NuGet's lock file says of a package, in
+// the block of a framework under "dependencies": "requested": "[4.0.23.4, )".
 func (p *jsonPlace) locked(key, v string) bool {
 	return len(p.keys) == 4 && p.keys[1] == "dependencies" && (key == "requested" || key == "resolved") &&
 		rangeRE.MatchString(strings.Trim(v, "[(, )]")) && !holdsAddress(v)
@@ -431,10 +419,10 @@ var (
 	specRE = re(`^(?:(?:workspace|npm|catalog|patch|file|link|portal|github):[A-Za-z0-9@._/^~*#+\-]*|latest|next|\*)$`)
 )
 
-// spareVersions marks which of fs are none in a file, and in other texts that nobody
-// chose, as judge does: what the structure of a manifest or a lock file says is a
-// version, or a package with its own (versions.place). That is no guess, so it holds in
-// paranoid mode too. A private network's address is hidden there all the same.
+// spareVersions marks which of fs are none in a file, and in other texts that nobody chose, as
+// judge does: what the structure of a manifest or a lock file says is a version, or a package
+// with its own (versions.place). That is no guess, so it holds in paranoid mode too, but for a
+// private network's address.
 func spareVersions(text string, fs []Finding) []Finding {
 	v := versions{text: text}
 	for i, f := range fs {

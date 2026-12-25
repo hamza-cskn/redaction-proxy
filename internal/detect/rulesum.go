@@ -12,15 +12,14 @@ import (
 	"redactproxy/internal/store"
 )
 
-// What the rules took for a secret is in the store, and so is which rules they
-// were (store.SetRules). A number for them would have to go up by hand with
-// every change of a rule, and with every change taken back. The source of this
-// package changes by itself, and is the same in the launcher and in the proxy,
-// which are built for different machines and share a store. A changed comment
-// counts too: then the values are found again once more.
+// What the rules took for a secret is in the store, and so is which rules they were
+// (store.SetRules). A number for them would have to go up by hand with every change of a rule.
+// The source of this package changes by itself, and is the same in the launcher and in the
+// proxy, which are built for different machines and share a store. A changed comment counts
+// too: then the values are found again once more.
 //
-// Its tests are not in it: they end in st.go. TestRuleSet tells when another
-// file does, and is missing here.
+// Its tests are not in it: they end in st.go. TestRuleSet tells when another file does, and is
+// missing here.
 //
 //go:embed *[^t].go *[^s]t.go
 var ruleText embed.FS
@@ -63,10 +62,10 @@ func (e *Engine) takeOver() {
 	e.store.Renew(ids...)
 }
 
-// bySelf reports whether a rule takes the value of en for a secret with nothing
-// around it: a token of a known form, a private key. An address or a host's
-// name is found by its form too, but where that stands can say that it is none
-// (a version, a drawing), and then these rules are to have their way.
+// bySelf reports whether a rule takes the value of en for a secret with nothing around it: a
+// token of a known form, a private key. An address or a host's name is found by its form too,
+// but where that stands can say that it is none (a version, a drawing), and then these rules
+// are to have their way.
 func (e *Engine) bySelf(en store.Entry) bool {
 	return !byForm(en.Type) && slices.ContainsFunc(e.formOf(en.Value), func(f Finding) bool { return !f.Guess && !f.weak })
 }
@@ -84,12 +83,11 @@ func (e *Engine) formOf(v string) []Finding {
 	})
 }
 
-// wouldHide reports whether the rules hide the value of en in all text once they
-// are shown it: one that has a form of its own as it is, any other one as a
-// password in a file of settings. There a number of five digits, a plain word
-// and what says that something is to be filled in are none (howMatched, plain,
-// keyedValueOK), and a name of the code's is one there only (store.Names). In a
-// secret file a plain word is a password too.
+// wouldHide reports whether the rules hide the value of en in all text once they are shown it:
+// one that has a form of its own as it is, any other one as a password in a file of settings.
+// There a number of five digits, a plain word and what says that something is to be filled in
+// are none (howMatched, plain, keyedValueOK), and a name of the code's is one there only
+// (store.Names). In a secret file a plain word is a password too.
 func (e *Engine) wouldHide(en store.Entry) bool {
 	if en.Stale = false; !matched(en) {
 		return false // nor did those who found it
