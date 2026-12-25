@@ -206,7 +206,7 @@ func (l *login) run() error {
 			return malformed("the client asks for TLS in a packet that is no request for it, or of a server that has none")
 		}
 		tlsRequest = p
-		tc := tls.Server(l.client, l.serverTLS())
+		tc := tls.Server(l.client, dblogin.ServerTLS(l.f.cfg.CA, l.d))
 		if err := tc.Handshake(); err != nil {
 			return err
 		}
@@ -347,50 +347,15 @@ func (f *Face) find(plugin string, nonce, answer []byte) string {
 	return value
 }
 
-// serverTLS is the proxy as the server the client asked for: a leaf of
-// its CA for the name the client resolved, as for HTTPS, and no other.
-func (l *login) serverTLS() *tls.Config {
-	want := l.d.Asked
-	if want == "" {
-		want = l.d.Host
-	}
-	want = netutil.NormHost(want)
-	return &tls.Config{
-		GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if h.ServerName != "" && netutil.NormHost(h.ServerName) != want {
-				return nil, errors.New("mysql: server name differs from the name the client resolved")
-			}
-			return l.f.cfg.CA.Leaf(want)
-		},
-	}
-}
-
 // upstreamTLS asks the server for TLS with request, the head of a
-// client's answer, and does the handshake. It records whether the
-// server's certificate verified, against the roots and for the name
-// egress verifies with: a server whose certificate does not is still
-// spoken to in TLS.
+// client's answer, and does the handshake.
 func (l *login) upstreamTLS(request []byte) error {
 	if err := l.toServer(packet(1, request)); err != nil {
 		return err
 	}
 	// The server says nothing to the request: the handshake is next, and
 	// bytes someone in the middle sends in clear fail it.
-	tc := tls.Client(l.up, &tls.Config{
-		ServerName: l.d.Host,
-		// Verified below, so that a certificate that fails is known as
-		// one, and the connection still encrypted.
-		InsecureSkipVerify: true,
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			opts := x509.VerifyOptions{Roots: l.f.cfg.UpstreamRoots, DNSName: l.d.Host, Intermediates: x509.NewCertPool()}
-			for _, c := range cs.PeerCertificates[1:] {
-				opts.Intermediates.AddCert(c)
-			}
-			_, err := cs.PeerCertificates[0].Verify(opts)
-			l.verified = err == nil
-			return nil
-		},
-	})
+	tc := tls.Client(l.up, dblogin.ClientTLS(l.d.Host, l.f.cfg.UpstreamRoots, &l.verified))
 	if err := tc.Handshake(); err != nil {
 		return malformed("the TLS handshake with the server failed")
 	}

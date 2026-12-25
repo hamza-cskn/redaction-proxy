@@ -172,7 +172,7 @@ func (f *Face) accept(c net.Conn, d gateway.Destination) (net.Conn, uint32, []by
 			// the client sent after it in clear is the handshake's to
 			// refuse, not a message read later as if it came encrypted
 			// (the buffer-stuffing of CVE-2021-23214).
-			tc := tls.Server(c, f.serverTLS(d))
+			tc := tls.Server(c, dblogin.ServerTLS(f.cfg.CA, d, "postgresql"))
 			if err := tc.Handshake(); err != nil {
 				return c, 0, nil, err
 			}
@@ -188,30 +188,9 @@ func (f *Face) accept(c net.Conn, d gateway.Destination) (net.Conn, uint32, []by
 	return c, 0, nil, refusal{"08P01", "the client asks for encryption again and again"}
 }
 
-// serverTLS is the proxy as the server the client asked for: a leaf of
-// its CA for the name the client resolved, as for HTTPS, and no other.
-func (f *Face) serverTLS(d gateway.Destination) *tls.Config {
-	want := d.Asked
-	if want == "" {
-		want = d.Host
-	}
-	want = netutil.NormHost(want)
-	return &tls.Config{
-		NextProtos: []string{"postgresql"},
-		GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if h.ServerName != "" && netutil.NormHost(h.ServerName) != want {
-				return nil, errors.New("postgres: server name differs from the name the client resolved")
-			}
-			return f.cfg.CA.Leaf(want)
-		},
-	}
-}
-
 // upstreamTLS offers the server TLS and uses it if the server does. It
-// reports whether the server's certificate verified, against the roots
-// and for the name egress verifies with: a server whose certificate does
-// not is still spoken to in TLS, but is not sent a password that someone
-// in the middle could use.
+// reports whether the server's certificate verified: one whose certificate
+// does not is sent no password that someone in the middle could use.
 func (f *Face) upstreamTLS(raw net.Conn, host string) (net.Conn, bool, error) {
 	if _, err := raw.Write(binary.BigEndian.AppendUint32(be32(8), sslRequest)); err != nil {
 		return nil, false, err
@@ -231,22 +210,7 @@ func (f *Face) upstreamTLS(raw net.Conn, host string) (net.Conn, bool, error) {
 		return nil, false, refusal{"08P01", "the server answered the request for TLS with neither yes nor no"}
 	}
 	verified := false
-	tc := tls.Client(raw, &tls.Config{
-		ServerName: host,
-		NextProtos: []string{"postgresql"},
-		// Verified below, so that a certificate that fails is known as
-		// one, and the connection still encrypted.
-		InsecureSkipVerify: true,
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			opts := x509.VerifyOptions{Roots: f.cfg.UpstreamRoots, DNSName: host, Intermediates: x509.NewCertPool()}
-			for _, c := range cs.PeerCertificates[1:] {
-				opts.Intermediates.AddCert(c)
-			}
-			_, err := cs.PeerCertificates[0].Verify(opts)
-			verified = err == nil
-			return nil
-		},
-	})
+	tc := tls.Client(raw, dblogin.ClientTLS(host, f.cfg.UpstreamRoots, &verified, "postgresql"))
 	if err := tc.Handshake(); err != nil {
 		return nil, false, refusal{"08006", "the TLS handshake with the server failed"}
 	}
@@ -413,10 +377,8 @@ func (l *login) scram() error {
 
 // scramRefusal tells the client which rule of the exchange the server broke.
 func scramRefusal(err error) error {
-	for _, e := range []error{errScramMessage, errScramNonce, errScramIterations, errScramWeak, errScramSignature} {
-		if err == e {
-			return refusal{"28000", e.Error()}
-		}
+	if slices.Contains([]error{errScramMessage, errScramNonce, errScramIterations, errScramWeak, errScramSignature}, err) {
+		return refusal{"28000", err.Error()}
 	}
 	return err
 }
