@@ -266,10 +266,9 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		if !h.e.cfg.Store.Registered(m.ID) {
 			continue // marker-shaped text, not a marker (D-80)
 		}
-		e, ok := h.e.cfg.Store.InScope(m.ID)
-		if !ok || e.Type != m.Type {
-			h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
-			return "", &blocked{reason: "marker not issued in this container"}
+		e, blk := h.issued(m, "marker not issued in this container")
+		if blk != nil {
+			return "", blk
 		}
 		v := h.rules.marker(e, h.d.Host, p.pos)
 		if slices.ContainsFunc(oauth, func(s [2]int) bool { return s[0] <= m.Start && m.End <= s[1] }) {
@@ -285,7 +284,7 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		}
 		val, ok := escape(real, p.esc)
 		if !ok {
-			return "", &blocked{reason: "the value can't be placed in this field safely"}
+			return "", errUnplaceable
 		}
 		if p.esc == escPath && learnedInURL(e) {
 			val = escapePath(e.Value)
@@ -423,25 +422,12 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 			if !h.e.cfg.Store.Registered(m.ID) {
 				continue
 			}
-			e, ok := h.e.cfg.Store.InScope(m.ID)
-			if !ok || e.Type != m.Type {
-				h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
-				return "", &blocked{reason: "marker not issued in this container"}
+			e, blk := h.issued(m, "marker not issued in this container")
+			if blk == nil {
+				blk = h.allowB64("marker in request (base64)", e)
 			}
-			// The host's own value: first learned from its responses (a
-			// value seen there only later keeps its first origin), or bound
-			// to it.
-			own := e.Source == store.SourceResponse && e.Ref == h.d.Host || h.e.cfg.Store.BoundHost(e.ID, h.d.Host)
-			v := h.rules.b64(e, h.d.Host, own)
-			h.logDecision("marker in request (base64)", m.ID, e.Type, PosBody, v)
-			if !v.allow {
-				// The approval asked for is the host's for its own values,
-				// the marker's for any other.
-				id := m.ID
-				if own {
-					id = ""
-				}
-				return "", &blocked{reason: v.reason, queue: v.queue, id: id, pos: PosBodyB64}
+			if blk != nil {
+				return "", blk
 			}
 			h.resolveSwept(e)
 			h.sent(e, dec, m.Start, m.End)
@@ -455,7 +441,7 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 		db.WriteString(dec[dl:])
 		val, ok := escape(detect.B64Like(text[r.Start:r.End]).EncodeToString([]byte(db.String())), esc)
 		if !ok {
-			return "", &blocked{reason: "the value can't be placed in this field safely"}
+			return "", errUnplaceable
 		}
 		b.WriteString(text[last:r.Start])
 		b.WriteString(val)
@@ -467,6 +453,42 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 	b.WriteString(text[last:])
 	return b.String(), nil
 }
+
+// issued returns the value that m stands for, or a block for reason if it was not issued
+// in this container.
+func (h *handler) issued(m marker.Match, reason string) (store.Entry, *blocked) {
+	e, ok := h.e.cfg.Store.InScope(m.ID)
+	if !ok || e.Type != m.Type {
+		h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
+		return e, &blocked{reason: reason}
+	}
+	return e, nil
+}
+
+// ownValue reports whether e is the host's own value: first learned from its responses
+// (one seen there only later keeps its first origin), or bound to it.
+func (h *handler) ownValue(e store.Entry) bool {
+	return e.Source == store.SourceResponse && e.Ref == h.d.Host || h.e.cfg.Store.BoundHost(e.ID, h.d.Host)
+}
+
+// allowB64 decides whether e's marker, found in base64, is put back (rules.b64); what
+// says where, for the log. The approval asked for is the host's for its own values, the
+// marker's for any other.
+func (h *handler) allowB64(what string, e store.Entry) *blocked {
+	own := h.ownValue(e)
+	v := h.rules.b64(e, h.d.Host, own)
+	h.logDecision(what, e.ID, e.Type, PosBody, v)
+	if v.allow {
+		return nil
+	}
+	blk := &blocked{reason: v.reason, queue: v.queue, pos: PosBodyB64}
+	if !own {
+		blk.id = e.ID
+	}
+	return blk
+}
+
+var errUnplaceable = &blocked{reason: "the value can't be placed in this field safely"}
 
 func escape(v string, esc escaping) (string, bool) {
 	switch esc {

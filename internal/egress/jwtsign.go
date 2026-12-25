@@ -176,7 +176,7 @@ func (h *handler) signAssertion(tok string) (string, *blocked) {
 	}
 	// The markers in the header and the claims: the values of the key's own
 	// credential file go with it; any other as a marker in base64 does.
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		text := string(dec[i])
 		var b strings.Builder
 		last := 0
@@ -189,20 +189,13 @@ func (h *handler) signAssertion(tok string) (string, *blocked) {
 				return "", &blocked{reason: "marker not issued in this container"}
 			}
 			if !signsFor(st.Bindings(e.ID), host) {
-				own := e.Source == store.SourceResponse && e.Ref == host || st.BoundHost(e.ID, host)
-				v := h.rules.b64(e, host, own)
-				h.logDecision("marker in request (assertion)", m.ID, e.Type, PosBody, v)
-				if !v.allow {
-					id := m.ID
-					if own {
-						id = ""
-					}
-					return "", &blocked{reason: v.reason, queue: v.queue, id: id, pos: PosBodyB64}
+				if blk := h.allowB64("marker in request (assertion)", e); blk != nil {
+					return "", blk
 				}
 			}
 			val, ok := escape(h.sentAs(e, text, m.Start, m.End, escJSON), escJSON)
 			if !ok {
-				return "", &blocked{reason: "the value can't be placed in this field safely"}
+				return "", errUnplaceable
 			}
 			h.resolveSwept(e)
 			h.sent(e, text, m.Start, m.End)

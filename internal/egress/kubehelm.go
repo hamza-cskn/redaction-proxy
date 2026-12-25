@@ -618,7 +618,7 @@ func (h *handler) helmPutBack(text string, esc escaping, depth int) (string, *bl
 			}
 			enc, err := json.Marshal(back)
 			if err != nil {
-				blk = &blocked{reason: "the value can't be placed in this field safely"}
+				blk = errUnplaceable
 				return lit
 			}
 			return string(enc)
@@ -659,13 +659,12 @@ func (h *handler) helmPutBack(text string, esc escaping, depth int) (string, *bl
 		if !st.Registered(m.ID) {
 			continue // marker-shaped text, not a marker
 		}
-		e, ok := st.InScope(m.ID)
-		if !ok || e.Type != m.Type {
-			h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
-			return "", &blocked{reason: "a helm release with a marker not issued in this container"}
+		e, blk := h.issued(m, "a helm release with a marker not issued in this container")
+		if blk != nil {
+			return "", blk
 		}
 		// The API server's own value goes back to it unasked.
-		if own := e.Source == store.SourceResponse && e.Ref == h.d.Host || st.BoundHost(e.ID, h.d.Host); !own {
+		if !h.ownValue(e) {
 			v := h.rules.marker(e, h.d.Host, PosBody)
 			h.logDecision("marker in request (helm release)", m.ID, e.Type, PosBody, v)
 			if !v.allow {
@@ -674,7 +673,7 @@ func (h *handler) helmPutBack(text string, esc escaping, depth int) (string, *bl
 		}
 		val, ok := escape(h.sentAs(e, text, m.Start, m.End, esc), esc)
 		if !ok {
-			return "", &blocked{reason: "the value can't be placed in this field safely"}
+			return "", errUnplaceable
 		}
 		h.resolveSwept(e)
 		h.sent(e, text, m.Start, m.End)
