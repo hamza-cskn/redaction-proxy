@@ -2231,7 +2231,8 @@ and two fake services; the unit tests cover the same rules in isolation.
   with the one it checks with the other. A signature that the real key made it
   finds wrong, and what it encrypts for a server with that key the server can't
   read. An SSH, PGP or JWK public key stays a marker. Passwords
-  and tokens stay markers, but for Laravel's `APP_KEY=base64:...`: its
+  and tokens stay markers; an application's keys don't (the next point).
+  Laravel's `APP_KEY=base64:...` has a form of its own: its
   stand-in is `base64:` and as many other bytes (32 or 16), the same in
   `.env`, a compose file and the cached configuration, so Laravel in the
   sandbox encrypts its sessions and cookies. What it encrypts only the
@@ -2254,6 +2255,29 @@ and two fake services; the unit tests cover the same rules in isolation.
   gateway still never connects to), and networks larger than anybody's
   (`128.0.0.0/1`). Private ranges stay secrets. The list
   is `wellKnown` in `internal/store/store.go`.
+- **A key's stand-in** begins with `facade` (`FACADE` if the key has capitals
+  only) and is as long as the key, with its kinds of characters: hex for hex, small
+  letters, capitals and digits where the key has them, `=` at the end of base64.
+  Programs check that when they start ("must be exactly 64 hexadecimal
+  characters"). It is no key of yours and no leak: the launcher names those it found
+  in the settings files, the console says it where a line is about one, and `show
+  facade…` prints the real one. Everywhere else it is treated as the marker would
+  be: the real key is back in the files that held it, a request waits or goes as one
+  with the marker, and a commit that holds it isn't pushed.
+  - A key is what has a key's name (`…_KEY`, `…_SECRET`, `…_SALT`,
+    `secret_key_base`, credentials) and looks random: letters, digits and the signs
+    of base64, from 12 characters on, hex from 16, up to 256. From 64 characters on
+    the name is enough, words too: there it is the length that a program asks for.
+  - Everything else keeps its marker: passwords and tokens whatever they look like,
+    a service's keys that say so themselves (`ghp_…`, `sk_live_…`), shorter
+    keys, keys that read as words, a value with quotes, braces or colons.
+  - It tells the sandbox how long the key is and what kinds of characters it has, and
+    nothing else: it is made from a keyed hash, so a guess can't be tried on it.
+  - `+`, `/`, `-` and `_` are never in it, and digits alone become hex: a program
+    that asks for one of those signs, or for digits only, still refuses it. What the
+    sandbox encrypts or signs with it, only the sandbox reads: also what it did
+    with the marker, before a version that has these.
+  - A piece of one, in a log that cuts it, turns back into nothing.
 - **A network's stand-in** (`10.1.0.0/16`, `fc00::/7`) is a network of the
   same size: code that reads a list of trusted or blocked networks takes it,
   and a file the sandbox writes gets the real one back. A large one is from

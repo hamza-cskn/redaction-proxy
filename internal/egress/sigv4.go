@@ -288,6 +288,16 @@ func (h *handler) sigV4Key(written string) (p store.KeyPair, secret store.Entry,
 	return p, secret, keyID, ok
 }
 
+// signedWith returns what the sandbox may have signed with where secret belongs: its
+// marker, the value itself (at 1) and its stand-in.
+func (h *handler) signedWith(secret store.Entry) []string {
+	with := []string{secret.Marker(), secret.Value}
+	if a, ok := h.e.cfg.Store.Alias(secret.ID); ok {
+		with = append(with, a)
+	}
+	return with
+}
+
 // sigV4Token reports whether written is the marker of p's session token,
 // and gives the token.
 func (h *handler) sigV4Token(p store.KeyPair, written string) (string, bool) {
@@ -442,7 +452,7 @@ func (h *handler) sigV4OpenHeader(out *http.Request, body []byte, auth string) (
 		payload = sha256Hex(body)
 	}
 	ps := sigV4Params(out.URL.RawQuery)
-	which, path, _, ok := sigV4Check(sig, sc, out.Header.Get("X-Amz-Date"), []string{secret.Marker(), secret.Value}, []string{payload}, sc.service == "s3",
+	which, path, _, ok := sigV4Check(sig, sc, out.Header.Get("X-Amz-Date"), h.signedWith(secret), []string{payload}, sc.service == "s3",
 		func(path int, payload string) (string, bool) {
 			return sigV4Canonical(out.Method, sigV4Path(out.URL.EscapedPath(), path), ps, signed, hdr, payload)
 		})
@@ -493,7 +503,7 @@ func (h *handler) sigV4OpenQuery(out *http.Request, body []byte, ps []sigV4Param
 	hdr := sigV4Headers(out, out.Host, len(body))
 	signed := strings.Split(sigV4Value(ps, "X-Amz-SignedHeaders"), ";")
 	which, path, payload, ok := sigV4Check(sigV4Value(ps, "X-Amz-Signature"), sc, sigV4Value(ps, "X-Amz-Date"),
-		[]string{secret.Marker(), secret.Value}, payloads, sc.service == "s3",
+		h.signedWith(secret), payloads, sc.service == "s3",
 		func(path int, payload string) (string, bool) {
 			return sigV4Canonical(out.Method, sigV4Path(out.URL.EscapedPath(), path), ps, signed, hdr, payload)
 		})
@@ -584,7 +594,7 @@ func (h *handler) sigV4OpenToken(out *http.Request, auth string) (*sigV4, *block
 	}
 	payloads := []string{sha256Hex(nil), sigV4Unsigned}
 	which, _, payload, ok := sigV4Check(sigV4Value(ps, "X-Amz-Signature"), sc, sigV4Value(ps, "X-Amz-Date"),
-		[]string{secret.Marker(), secret.Value}, payloads, true,
+		h.signedWith(secret), payloads, true,
 		func(_ int, payload string) (string, bool) {
 			return sigV4Canonical(http.MethodGet, "/", ps, []string{"host", eksClusterHeader}, hdr, payload)
 		})

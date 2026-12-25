@@ -3,7 +3,6 @@ characters, a hash that begins with $2b$. The value has to be hidden, and
 what stands in its place has to have the same form, or the program stops.
 
 === a key of so many hex digits
-gap: wrong, a marker is none
 -- outline/outline: .env --
 SECRET_KEY=<%= hex 64, valid %>
 -- pglombardo/PasswordPusher: config/initializers/lockbox.rb --
@@ -15,14 +14,12 @@ export TOKEN_ENCRYPTION_KEY=<%= hex 64, valid %>
 <%= hex 32, valid %>
 
 === a key of exactly 32 characters, or of 40
-gap: wrong, a marker has more
 -- techschool/simplebank: app.env --
 TOKEN_SYMMETRIC_KEY=<%= chars 32, valid %>
 -- python-discord/site: manage.py --
     "DEFAULT_BOT_API_KEY": "<%= chars 40, valid %>",
 
 === a key of 64 characters or more
-gap: wrong, a marker has less
 -- elixirschool/school_house: config/config.exs --
   secret_key_base: "<%= chars 64, valid %>",
 -- hexpm/hexpm: config/dev.exs --
@@ -31,7 +28,6 @@ gap: wrong, a marker has less
 DOCKER_COMPOSE_APP_SECRET_KEY_BASE=<%= chars 64, valid %>
 
 === a key in base64
-gap: wrong, a marker is none
 -- alexey-lapin/realworld-backend-micronaut: service/src/main/resources/application.yml --
           signatures:
             secret:

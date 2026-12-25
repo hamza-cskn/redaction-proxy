@@ -116,3 +116,31 @@ func TestStandinSplitInStream(t *testing.T) {
 		t.Errorf("sent back: %s", got)
 	}
 }
+
+// So does the stand-in of a key, which has no end that a stream could see.
+func TestKeyStandinSplitInStream(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "s"), make([]byte, 32), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := detect.New(st, detect.Config{})
+	key := testkit.Entropy(32, 7701)
+	res, err := eng.Redact("JWT_SECRET="+key+"\n", detect.ProfileSecretHeavy, store.Origin{Source: store.SourceFile, Ref: ".env"})
+	if err != nil || !strings.HasPrefix(res.Text, "JWT_SECRET="+standin.KeyHead) {
+		t.Fatalf("%q %v", res.Text, err)
+	}
+	a := strings.TrimSpace(strings.TrimPrefix(res.Text, "JWT_SECRET="))
+	tr := New(Config{Face: "ui", Shown: "the TUI", Engine: eng, Store: st, Alarms: alarm.New(alarm.Config{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})})
+	for _, form := range [][2]string{{"the key is " + a + ", in .env", "the key is " + key + ", in .env"}, {"JWT_SECRET=" + a, "JWT_SECRET=" + key}} {
+		for cut := 1; cut < len(form[0]); cut++ {
+			var s Stream
+			first := tr.Chunk(&s, form[0][:cut])
+			if strings.Contains(first, standin.KeyHead) {
+				t.Fatalf("cut at %d: a piece of the stand-in reached the user: %q", cut, first)
+			}
+			if got := first + tr.Chunk(&s, form[0][cut:]) + tr.Rest(&s); got != form[1] {
+				t.Fatalf("cut at %d: %q, want %q", cut, got, form[1])
+			}
+		}
+	}
+}

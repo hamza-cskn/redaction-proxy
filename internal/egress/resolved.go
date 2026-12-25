@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"redactproxy/internal/detect"
-	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -74,7 +74,7 @@ func (h *handler) scrubResolved(text string) string {
 	}
 	var b strings.Builder
 	last := 0
-	for _, sp := range markerSpans(text) {
+	for _, sp := range h.markerSpans(text) {
 		if sp[0] < last {
 			continue
 		}
@@ -86,16 +86,16 @@ func (h *handler) scrubResolved(text string) string {
 	return b.String()
 }
 
-// markerSpans are the spans of markers in text and of base64 runs whose
+// markerSpans are the spans of markers and stand-ins in text and of base64 runs whose
 // decoded text holds one, in order.
-func markerSpans(text string) [][2]int {
+func (h *handler) markerSpans(text string) [][2]int {
 	var spans [][2]int
-	for _, m := range marker.FindAll(text) {
+	for _, m := range standin.FindAll(h.e.cfg.Store, text) {
 		spans = append(spans, [2]int{m.Start, m.End})
 	}
 	if detect.MayHoldB64Marker(text) {
 		for _, r := range detect.B64Runs(text) {
-			if len(marker.FindAll(string(r.Decoded))) > 0 {
+			if len(standin.FindAll(h.e.cfg.Store, string(r.Decoded))) > 0 {
 				spans = append(spans, [2]int{r.Start, r.End})
 			}
 		}

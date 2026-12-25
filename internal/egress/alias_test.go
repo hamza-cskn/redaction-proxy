@@ -3,6 +3,7 @@ package egress
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
@@ -339,5 +340,137 @@ func TestStandinEmailRefused(t *testing.T) {
 	up = w.serve(true, jsonHandler(`{"email":"`+addr+`"}`))
 	if _, body, err := w.get(endpoint("https", "api.test", up, "/me"), nil); err != nil || body != `{"email":"`+a+`"}` {
 		t.Errorf("answer %q (%v), want the stand-in %s", body, err, a)
+	}
+}
+
+// keyStandin registers value, a key of the project's, and returns its marker and stand-in.
+func (w *world) keyStandin(value string) (mk, a string) {
+	w.t.Helper()
+	mk, err := w.store.Register(value, marker.APIKey, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "secret-heavy-env"})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	a, ok := standin.Key(w.store, marker.FindAll(mk)[0].ID, value)
+	if !ok {
+		w.t.Fatal("no stand-in for the key")
+	}
+	return mk, a
+}
+
+// A key's stand-in in a request is decided on as its marker is, in either mode, wherever
+// it stands and however it is written: what is refused for one is for the other, and what
+// goes has the real key in both.
+func TestKeyStandinGoesWhereItsMarkerDoes(t *testing.T) {
+	hexKey := hex.EncodeToString([]byte(testkit.Entropy(32, 501)))
+	json := map[string]string{"Content-Type": "application/json"}
+	b64 := base64.StdEncoding.EncodeToString
+	for _, mode := range []gateway.Mode{gateway.ModeDefault, gateway.ModeParanoid} {
+		for _, value := range []string{hexKey, testkit.Entropy(32, 502), b64([]byte(testkit.Entropy(32, 503)))} {
+			// In capitals a marker is none, so the stand-in is compared with a whole one.
+			for name, send := range map[string]func(s string) (method, path string, headers map[string]string, body string){
+				"header": func(s string) (string, string, map[string]string, string) {
+					return "GET", "/", map[string]string{"Authorization": "Bearer " + s}, ""
+				},
+				"another header": func(s string) (string, string, map[string]string, string) {
+					return "GET", "/", map[string]string{"X-Api-Key": s}, ""
+				},
+				"basic": func(s string) (string, string, map[string]string, string) {
+					return "GET", "/", map[string]string{"Authorization": "Basic " + b64([]byte("app:"+s))}, ""
+				},
+				"query": func(s string) (string, string, map[string]string, string) {
+					return "GET", "/?q=" + neturl.QueryEscape(s), nil, ""
+				},
+				"body": func(s string) (string, string, map[string]string, string) {
+					return "POST", "/", json, `{"a":"` + s + `"}`
+				},
+				"body in base64": func(s string) (string, string, map[string]string, string) {
+					return "POST", "/", json, `{"a":"` + b64([]byte(s)) + `"}`
+				},
+				"body in capitals": func(s string) (string, string, map[string]string, string) {
+					if strings.HasPrefix(s, standin.KeyHead) {
+						s = strings.ToUpper(s)
+					}
+					return "POST", "/", json, `{"a":"` + s + `"}`
+				},
+				"body in lines": func(s string) (string, string, map[string]string, string) {
+					return "POST", "/", json, `{"a":"` + s[:20] + `\n` + s[20:] + `"}`
+				},
+				"body in hex": func(s string) (string, string, map[string]string, string) {
+					return "POST", "/", json, `{"a":"` + hex.EncodeToString([]byte(s)) + `"}`
+				},
+				"body cut": func(s string) (string, string, map[string]string, string) {
+					return "POST", "/", json, `{"a":"` + s[:20] + `"}`
+				},
+			} {
+				var codes []int
+				var asked []int
+				var gone []string
+				for _, second := range []bool{false, true} {
+					w := newWorld(t, gateway.PolicyConfig{Mode: mode, Allow: []string{"*.test:*"}}, nil)
+					s, a := w.keyStandin(value)
+					if second {
+						s = a
+					}
+					up := w.serve(true, echoHandler)
+					method, path, headers, body := send(s)
+					resp, answer, err := w.do(method, endpoint("https", "paste.test", up, path), headers, body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					testkit.AssertNoLeak(t, answer, name+": the answer", value)
+					codes, asked = append(codes, resp.StatusCode), append(asked, len(w.store.Pending()))
+					sent := ""
+					if up.count() > 0 {
+						r, b := up.last(t)
+						sent = r.Header.Get("Authorization") + "|" + r.Header.Get("X-Api-Key") + "|" + r.URL.RawQuery + "|" + b
+					}
+					for _, own := range []string{s, neturl.QueryEscape(s), b64([]byte(s)), b64([]byte("app:" + s)), s[:20], hex.EncodeToString([]byte(s)), strings.TrimPrefix(s, s[:20])} {
+						sent = strings.ReplaceAll(sent, own, "(itself)") // what goes as the sandbox wrote it
+					}
+					gone = append(gone, sent)
+				}
+				if codes[0] != codes[1] || asked[0] != asked[1] || gone[0] != gone[1] {
+					t.Errorf("%s, %s of %d characters: the marker and the stand-in: status %v, asked %v, upstream got %q", mode, name, len(value), codes, asked, gone)
+				}
+			}
+		}
+	}
+}
+
+// What a server answers with a key in it has the stand-in that the sandbox sent.
+func TestKeyStandinInAnswer(t *testing.T) {
+	w := newWorld(t, gateway.PolicyConfig{Allow: []string{"*.test:*"}}, nil)
+	key := testkit.Entropy(32, 511)
+	mk, a := w.keyStandin(key)
+	w.store.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: "api.test", Position: "auth", Ref: "test"})
+	up := w.serve(true, func(rw http.ResponseWriter, r *http.Request) {
+		io.WriteString(rw, "you sent "+r.Header.Get("X-Api-Key"))
+	})
+	resp, body, err := w.get(endpoint("https", "api.test", up, "/"), map[string]string{"X-Api-Key": a})
+	if err != nil || resp.StatusCode != 200 || body != "you sent "+a {
+		t.Fatalf("%v %q %v", resp, body, err)
+	}
+	if r, _ := up.last(t); r.Header.Get("X-Api-Key") != key {
+		t.Fatalf("upstream got %q", r.Header.Get("X-Api-Key"))
+	}
+}
+
+// AWS's secret key is a key as well: what is signed with its stand-in is signed again as
+// what is signed with its marker.
+func TestSigV4SignedWithStandin(t *testing.T) {
+	w, _ := strictWorld(t, awsPolicy)
+	k := newAWSKey(w, 60, true, true)
+	a, ok := standin.Key(w.store, k.secretID, k.secret)
+	if !ok {
+		t.Fatal("no stand-in for the secret key")
+	}
+	up := w.serve(true, fakeAWS(k.id, k.secret, k.token, callerIdentity))
+	sts := endpoint("https", "sts.us-east-1.amazonaws.com", up, "/")
+	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"}
+	for _, secret := range []string{a, k.secretMk} {
+		resp, body := awsCall(w, "POST", sts, "Action=GetCallerIdentity&Version=2011-06-15", k.idMk, secret, k.tokenMk, stsScope, form)
+		if resp.StatusCode != 200 || !strings.Contains(body, "arn:aws:iam::123456789012:user/dev") {
+			t.Fatalf("status %d: %s\n%s", resp.StatusCode, body, w.logs)
+		}
 	}
 }

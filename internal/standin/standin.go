@@ -2,9 +2,9 @@
 // IP address, a host name, an e-mail address or a JWT a program in the
 // sandbox can read where a marker would make it fail. A stand-in is an
 // alias of the value's marker, kept in the store both ways, and found
-// wherever markers are found (FindAll). Passwords, tokens and keys have
-// none: they stay markers, but for a token that is an e-mail address and a
-// key a framework reads the length of (Laravel's application key).
+// wherever markers are found (FindAll). Passwords and tokens have none: they
+// stay markers, but for a token that is an e-mail address. A key has one that is
+// as long (key.go).
 package standin
 
 import (
@@ -244,7 +244,7 @@ func Spelled(found, value string) string {
 	if strings.Contains(found, "%40") && strings.Contains(value, "@") {
 		return url.QueryEscape(value)
 	}
-	return value
+	return spelledKey(found, value)
 }
 
 // madeRE is the form email gives a stand-in, with the tag a program may have
@@ -347,7 +347,7 @@ var (
 	nameRE = regexp.MustCompile(`(?i)h[0-9a-f]{16}` + regexp.QuoteMeta(HostSuffix))
 	mailRE = regexp.MustCompile(`(?i)e[0-9a-f]{` + strconv.Itoa(emailHex) + `}(?:@|%40)` + regexp.QuoteMeta(EmailDomain))
 	jwtRE  = regexp.MustCompile(`eyJ[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+`)
-	keyRE  = regexp.MustCompile(`base64:(?:[A-Za-z0-9]{43}=|[A-Za-z0-9]{22}==)`)
+	appRE  = regexp.MustCompile(`base64:(?:[A-Za-z0-9]{43}=|[A-Za-z0-9]{22}==)`)
 )
 
 // wideNetworks calls add for each text in s that is written like a stand-in
@@ -480,10 +480,15 @@ func FindAll(st *store.Store, s string) []marker.Match {
 		}
 	}
 	if strings.Contains(s, "base64:") {
-		for _, m := range keyRE.FindAllStringIndex(s, -1) {
+		for _, m := range appRE.FindAllStringIndex(s, -1) {
 			add(m[0], m[1], s[m[0]:m[1]])
 		}
 	}
+	eachKey(st, s, func(start, end int, alias string, whole bool) {
+		if whole {
+			add(start, end, alias)
+		}
+	})
 	if len(out) == n {
 		return out
 	}

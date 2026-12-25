@@ -1117,6 +1117,9 @@ func secretHeavy(text string) []Finding {
 		weak := !ok
 		if !ok && settingSecret(key, bare) {
 			t, ok = marker.Token, true
+			if keyName(key) {
+				t = marker.APIKey
+			}
 		}
 		if ok {
 			out = append(out, Finding{Start: s, End: e, Type: t, Rule: "secret-heavy-env", prio: 65, weak: weak && wordOnly(bare)})

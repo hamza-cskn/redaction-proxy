@@ -41,6 +41,9 @@ type Handler struct {
 	// Find finds markers and stand-ins in what the user types: a value may
 	// be named by what the sandbox shows in its place.
 	Find func(string) []marker.Match
+	// Standin returns the stand-in of the key with a marker ID, if it has one: that
+	// looks like a key too, so the console says that it is none.
+	Standin func(id string) (string, bool)
 	// Declared are the values of the declared-secrets file: the user said
 	// these are secrets, so none is exempted here.
 	Declared []string
@@ -181,7 +184,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "the value is too large to be kept, look where it stands: a "+string(e.Type)+" value, "+origin(e), http.StatusNotFound)
 			return
 		}
-		json.NewEncoder(w).Encode(Value{Type: string(e.Type), Origin: origin(e), Value: e.Value})
+		json.NewEncoder(w).Encode(Value{Type: string(e.Type), Origin: origin(e) + h.standin(e.ID), Value: e.Value})
 	case Prefix + "allow":
 		if r.Method != http.MethodPost || h.Allow == nil {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -294,12 +297,25 @@ func origin(e store.Entry) string {
 	return "first found in what the sandbox sent (" + e.Ref + ")" + rule
 }
 
+// standin says what the sandbox has in the place of the key with this marker ID, if
+// that looks like a key too.
+func (h *Handler) standin(id string) string {
+	if h.Standin == nil {
+		return ""
+	}
+	a, ok := h.Standin(id)
+	if !ok {
+		return ""
+	}
+	return ", for which the sandbox has the stand-in " + a[:min(len(a), len("base64:")+8)] + "… (no real key)"
+}
+
 // withOrigin fills in where the value of e was first found, whether it can be
 // shown, and what the user is told of a request.
 func (h *Handler) withOrigin(e alarm.Event) alarm.Event {
 	if e.MarkerID != "" && h.Approvals != nil {
 		if en, ok := h.Approvals.Facts(e.MarkerID); ok {
-			e.Origin, e.TooLarge = origin(en), en.Value == ""
+			e.Origin, e.TooLarge = origin(en)+h.standin(en.ID), en.Value == ""
 		}
 	}
 	if e.Approval != nil && h.Approvals != nil {

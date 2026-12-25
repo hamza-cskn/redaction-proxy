@@ -9,6 +9,8 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
+	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
 
@@ -87,8 +89,8 @@ func TestLaravelAppKeyIsAStandin(t *testing.T) {
 }
 
 // Rails' master key is a file of 32 hex characters and nothing else: no
-// name stands before it, the file's own name says what it is.
-func TestRailsMasterKeyIsAMarker(t *testing.T) {
+// name stands before it, the file's own name says what it is. Rails asks for as many.
+func TestRailsMasterKeyIsAStandin(t *testing.T) {
 	b := make([]byte, 16)
 	rand.New(rand.NewSource(12)).Read(b)
 	key := hex.EncodeToString(b)
@@ -96,8 +98,86 @@ func TestRailsMasterKeyIsAMarker(t *testing.T) {
 	for _, f := range []string{"config/master.key", "config/credentials/production.key"} {
 		got := r.readProj(f)
 		testkit.AssertNoLeak(t, got, f, key)
-		if len(marker.FindAll(got)) != 1 {
+		if ms := standin.FindAll(r.st, got); len(ms) != 1 || !standin.IsKey(got, ms[0]) || len(strings.TrimSpace(got)) != len(key) {
 			t.Errorf("%s as the sandbox sees it: %q", f, got)
 		}
+	}
+}
+
+// A key in the sandbox is a stand-in of its form, the same one in every file, and the real
+// key is what the user's files have, whatever the sandbox does around it.
+func TestKeyIsAStandin(t *testing.T) {
+	for _, key := range []string{hex.EncodeToString([]byte(testkit.Entropy(32, 41))), testkit.Entropy(32, 42), base64.StdEncoding.EncodeToString([]byte(testkit.Entropy(32, 43)))} {
+		files := func(k string) map[string]string {
+			return map[string]string{
+				".env": "PORT=80\nJWT_SECRET=" + k + "\n", "config/dev.exs": "config :app,\n  secret_key_base: \"" + k + "\"\n",
+				"docker-compose.yml": "services:\n  app:\n    environment:\n      JWT_SECRET: " + k + "\n",
+			}
+		}
+		r := newRig(t, false, files(key))
+		_, s, _ := strings.Cut(strings.TrimSpace(r.readProj(".env")), "JWT_SECRET=")
+		if len(s) != len(key) || !strings.HasPrefix(s, standin.KeyHead) {
+			t.Fatalf("the sandbox has %q", s)
+		}
+		for f, want := range files(s) {
+			if got := r.readProj(f); got != want {
+				t.Errorf("%s in the sandbox: %q", f, got)
+			}
+		}
+		entries := len(r.st.Entries())
+		for f, text := range map[string]string{
+			".env":               "JWT_SECRET=%\nDEBUG=1\nJWT_OLD=\"%\"\n",
+			".env.testing":       "JWT_SECRET=%\n",
+			"config/dev.exs":     "config :app,\n  secret_key_base: \"%\", port: 4000\n",
+			"docker-compose.yml": "services:\n  web:\n    environment:\n      - JWT_SECRET=%\n",
+		} {
+			r.sandboxWrite(f, strings.ReplaceAll(text, "%", s))
+			if got, want := r.readReal(f), strings.ReplaceAll(text, "%", key); got != want {
+				t.Errorf("%s on the real disk: %q, want %q", f, got, want)
+			}
+			if got, want := r.readProj(f), strings.ReplaceAll(text, "%", s); got != want {
+				t.Errorf("%s in the sandbox: %q, want %q", f, got, want)
+			}
+		}
+		// In a file that never held it the key isn't put, and the user is told.
+		r.sandboxWrite("notes.txt", "key: "+s+"\n")
+		testkit.AssertNoLeak(t, r.readReal("notes.txt"), "notes.txt", key)
+		if ev := r.events(alarm.Notice); len(ev) == 0 || !strings.Contains(ev[len(ev)-1].Kind+ev[len(ev)-1].Detail, "stays a stand-in") {
+			t.Errorf("no notice of notes.txt: %+v", ev)
+		}
+		if n := len(r.st.Entries()); n != entries {
+			t.Errorf("%d entries, %d before", n, entries)
+		}
+	}
+}
+
+// The state of a version that gave keys markers: the sandbox gets the stand-in, and a
+// marker that it still has, in a file it kept or one it could not write before, is the
+// key on the user's disk.
+func TestKeyWithMarkerFromBefore(t *testing.T) {
+	key := testkit.Entropy(32, 51)
+	env := "PORT=80\nJWT_SECRET=" + key + "\n"
+	r := newRig(t, false, map[string]string{"a": "a\n"})
+	mk, err := r.st.Register(key, marker.APIKey, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "secret-heavy-env"})
+	r.must(err)
+	r.relaunch(func(*store.Store) { r.writeReal(".env", env) })
+	got := r.readProj(".env")
+	if !strings.Contains(got, "JWT_SECRET="+standin.KeyHead) {
+		t.Fatalf("the sandbox has %q", got)
+	}
+	_, s, _ := strings.Cut(strings.TrimSpace(got), "JWT_SECRET=")
+	r.sandboxWrite(".env", "PORT=81\nJWT_SECRET="+mk+"\n")
+	r.sandboxWrite(".env.local", "JWT_SECRET="+mk+"\nJWT_NEXT="+s+"\n")
+	want := map[string]string{".env": strings.Replace(env, "80", "81", 1), ".env.local": "JWT_SECRET=" + key + "\nJWT_NEXT=" + key + "\n"}
+	for range 2 {
+		for f, text := range want {
+			if got := r.readReal(f); got != text {
+				t.Errorf("%s on the real disk: %q, want %q", f, got, text)
+			}
+		}
+		r.relaunch(nil) // and stays so
+	}
+	if got := r.readProj(".env"); got != "PORT=81\nJWT_SECRET="+s+"\n" {
+		t.Errorf("after another launch the sandbox has %q", got)
 	}
 }

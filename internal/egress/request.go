@@ -531,18 +531,27 @@ func (h *handler) logDecision(what, id string, t marker.Type, pos Position, v ve
 	}
 }
 
+// shownKey returns what the sandbox gets for e in an answer: a key's stand-in, so that a
+// program that sent it finds it again, else the marker.
+func (h *handler) shownKey(e store.Entry) string {
+	if a, ok := standin.OfKey(h.e.cfg.Store, e.ID); ok {
+		return a
+	}
+	return e.Marker()
+}
+
 // resolveSwept adds a value put back to those its response is swept for. An
 // Unmatched value is an ordinary word, and taken out as one (sent), but a
 // known value inside it is swept as itself.
 func (h *handler) resolveSwept(e store.Entry) {
 	for _, e := range h.forms(e) {
 		if !e.Unmatched {
-			h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: e.Marker()})
+			h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: h.shownKey(e)})
 			continue
 		}
 		for _, hit := range h.e.cfg.Engine.KnownHits(e.Value) {
 			if in, ok := h.e.cfg.Store.Lookup(hit.ID); ok && !in.Unmatched {
-				h.resolved = append(h.resolved, resolvedValue{value: in.Value, marker: in.Marker()})
+				h.resolved = append(h.resolved, resolvedValue{value: in.Value, marker: h.shownKey(in)})
 			}
 		}
 	}

@@ -78,7 +78,7 @@ func TestSecretTakenOutOfTheCode(t *testing.T) {
 				args := strings.Fields(strings.ReplaceAll(args, "F", file.name))
 				out := p.git(args...).Stdout
 				testkit.AssertNoLeak(t, out, fmt.Sprint("git ", args), value)
-				if !strings.Contains(out, "__redacted_") {
+				if !strings.Contains(testkit.KeyMarked(out, "__redacted_"), "__redacted_") {
 					t.Errorf("git %q: %q", args, out)
 				}
 				testkit.AssertNoLeak(t, p.read(p.proj, "notes.txt"), "another file", value)
@@ -184,7 +184,7 @@ func TestNameAboveTheHunk(t *testing.T) {
 			p = p.first()
 			out := p.git(strings.Fields(args)...).Stdout
 			testkit.AssertNoLeak(t, out, "git "+args+" of "+file.name, value)
-			if !strings.Contains(out, "__redacted_") {
+			if !strings.Contains(testkit.KeyMarked(out, "__redacted_"), "__redacted_") {
 				t.Errorf("git %s of %s: %s", args, file.name, out)
 			}
 		}

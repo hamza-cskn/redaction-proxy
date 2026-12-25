@@ -153,8 +153,38 @@ func (s *Store) alias(id, alias string) (string, bool) {
 		s.aliases, s.byAlias = map[string]string{}, map[string]string{}
 	}
 	s.aliases[id], s.byAlias[alias] = alias, id
+	s.noteKeyAlias(alias)
 	s.dirty = true
 	return alias, true
+}
+
+// KeyHead begins the alias of a key, in either case, and KeyStart is how many
+// characters at its beginning tell it from the others (package standin makes them).
+const (
+	KeyHead  = "facade"
+	KeyStart = 12
+)
+
+// noteKeyAlias notes alias by its beginning if it is a key's. s.mu is held.
+func (s *Store) noteKeyAlias(alias string) {
+	low := strings.TrimPrefix(strings.ToLower(alias), "0x")
+	if len(low) < KeyStart || !strings.HasPrefix(low, KeyHead) || strings.ContainsAny(low, ".:@") {
+		return
+	}
+	if s.keyAliases == nil {
+		s.keyAliases = map[string][]string{}
+	}
+	if start := low[:KeyStart]; !slices.Contains(s.keyAliases[start], alias) {
+		s.keyAliases[start] = append(slices.Clip(s.keyAliases[start]), alias)
+	}
+}
+
+// KeyAliases returns the aliases of keys that begin with start, KeyStart characters
+// in any case, behind the "0x" that one may have.
+func (s *Store) KeyAliases(start string) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.keyAliases[strings.ToLower(start)]
 }
 
 // replaced returns the aliases that another took the place of (Realias).

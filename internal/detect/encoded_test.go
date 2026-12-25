@@ -355,9 +355,10 @@ func TestFoldedBase64Whole(t *testing.T) {
 		{"random data", b64(testkit.Entropy(48, 64)), 60, "\n", []Profile{ProfileSecretHeavy}},
 	} {
 		for _, p := range tc.profiles {
-			eng, _ := newEngine(t, Config{})
+			eng, st := newEngine(t, Config{})
 			one, _ := eng.Redact("data:\n  tls.key: "+tc.enc+"\n  other: x\n", p, store.Origin{Source: store.SourceFile})
-			eng, _ = newEngine(t, Config{})
+			ones := standin.FindAll(st, one.Text)
+			eng, st = newEngine(t, Config{})
 			text := "data:\n  tls.key: |" + tc.nl + fold(tc.enc, tc.width, tc.nl) + tc.nl + "  other: x" + tc.nl
 			res, err := eng.Redact(text, p, store.Origin{Source: store.SourceFile})
 			if err != nil {
@@ -369,7 +370,7 @@ func TestFoldedBase64Whole(t *testing.T) {
 					leak = tc.enc[i : i+12]
 				}
 			}
-			ms, ones := marker.FindAll(res.Text), marker.FindAll(one.Text)
+			ms := standin.FindAll(st, res.Text)
 			if leak != "" || len(ms) != 1 || !strings.Contains(res.Text, "  other: x") || len(ones) != 1 || ms[0].Type != ones[0].Type {
 				t.Errorf("%s, %s: %q left, or not one marker of the type on one line (%s):\n%s", tc.name, p, leak, one.Text, res.Text)
 			}

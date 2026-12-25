@@ -13,6 +13,7 @@ import (
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 // What discover finds goes into the store by detect's rule: a value of
@@ -159,5 +160,24 @@ func TestDiscoverFollowsTheMode(t *testing.T) {
 		if err != nil || strings.Contains(string(b), "Tiger2024") == mode {
 			t.Errorf("paranoid %v: the mounted copy: %q, %v", mode, b, err)
 		}
+	}
+}
+
+// The launcher names the keys whose stand-in looks like a key too, and no other secret.
+func TestKeysAreTold(t *testing.T) {
+	ws, state := filepath.Join(t.TempDir(), "proj"), t.TempDir()
+	key := testkit.Entropy(32, 61)
+	write(t, ws+"/.env", "JWT_SECRET="+key+"\nDB_PASSWORD="+testkit.Entropy(20, 62)+"\nAPI_TOKEN="+testkit.Entropy(40, 63)+"\n")
+	cfg := Config{Workspace: ws, StateDir: state}
+	var err error
+	if cfg.discovered, err = cfg.discover(context.Background(), Deps{Log: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	if _, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, &log); err != nil {
+		t.Fatal(err)
+	}
+	if s := log.String(); !strings.Contains(s, "form: JWT_SECRET. ") || !strings.Contains(s, `begins with "`+standin.KeyHead+`" is a stand-in`) || strings.Contains(s, key) {
+		t.Errorf("%q", s)
 	}
 }

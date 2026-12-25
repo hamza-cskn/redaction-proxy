@@ -34,6 +34,7 @@ import (
 	"redactproxy/internal/marker"
 	"redactproxy/internal/netproxy"
 	"redactproxy/internal/netutil"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -578,9 +579,9 @@ func (h *Handler) debugRequest(r *http.Request, id, sub string, body []byte, bou
 		"body_keys", keys, "model", model)
 }
 
-// keyFor returns the key whose marker is cred, if it is bound to vendor id.
+// keyFor returns the key whose marker or stand-in is cred, if it is bound to vendor id.
 func (h *Handler) keyFor(id, cred string) (string, bool) {
-	ms := marker.FindAll(cred)
+	ms := standin.FindAll(h.cfg.Store, cred)
 	if len(ms) != 1 || ms[0].Start != 0 || ms[0].End != len(cred) || ms[0].Type != marker.APIKey {
 		return "", false
 	}

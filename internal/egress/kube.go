@@ -13,6 +13,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -436,7 +437,7 @@ func (h *handler) secretValue(key, value string, o store.Origin) (string, error)
 	// holds a marker, nor one that holds a known value (checked for the
 	// whole body at once, redactKubeSecrets): unmatched, it would carry
 	// what it holds past the matching.
-	o.Unmatched = plainSecretKeys[strings.ToLower(key)] && len(marker.FindAll(value)) == 0 && !detect.MayHoldB64Marker(value)
+	o.Unmatched = plainSecretKeys[strings.ToLower(key)] && len(standin.FindAll(h.e.cfg.Store, value)) == 0 && !detect.MayHoldB64Marker(value)
 	if o.Unmatched {
 		h.plainValues = append(h.plainValues, value)
 	}

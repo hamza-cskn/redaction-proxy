@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"io"
 	"log/slog"
@@ -339,15 +340,16 @@ func TestRemotePushSecretNeedsApproval(t *testing.T) {
 }
 
 // A commit that holds a marker in place of its value is not pushed, nor one
-// that holds the stand-in of an email address, a person's or a setting's.
+// that holds the stand-in of an email address, a person's or a setting's, or of a key.
 func TestRemotePushMarkerRefused(t *testing.T) {
-	for _, value := range []string{"", "alice.smith@acme-tools.io", "MAIL_FROM=noreply@acme-tools.io"} {
+	for _, value := range []string{"", "alice.smith@acme-tools.io", "MAIL_FROM=noreply@acme-tools.io",
+		"JWT_SECRET=" + testkit.Entropy(32, 8111), "APP_KEY=base64:" + base64.StdEncoding.EncodeToString([]byte(testkit.Entropy(32, 8112)))} {
 		o := newOrigin(t, httpsRemote, nil)
 		mark := strings.TrimPrefix(strings.Split(o.read(o.proj, "deploy/app.env"), "\n")[1], "GITHUB_TOKEN=")
 		if value != "" {
 			// Of a response: no file holds it, so none gets the value back.
 			res, err := o.s.engine.Redact(value, detect.ProfileSecretHeavy, store.Origin{Source: store.SourceResponse, Ref: "crm.test"})
-			if err != nil || !strings.HasSuffix(res.Text, "@"+standin.EmailDomain) {
+			if err != nil || !strings.HasSuffix(res.Text, "@"+standin.EmailDomain) && (testkit.Markers(res.Text) != 0 || res.Text == value) {
 				t.Fatalf("%s: %q %v, want a stand-in", value, res.Text, err)
 			}
 			mark = res.Text

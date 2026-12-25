@@ -1118,6 +1118,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		}
 	}
 	eng := detect.New(st, detect.Config{DeclaredDomains: splitDomains(cfg.DeclaredDomains), ProjectNames: cfg.names, Paranoid: cfg.Paranoid, Also: cfg.also})
+	tellKeys(log, eng, st, cfg.discovered)
 	standins := &scrub.Standins{CA: authority, Store: st}
 	mounts := filepath.Join(cfg.StateDir, "mounts")
 	if err := os.RemoveAll(mounts); err != nil { // copies from an earlier launch
@@ -1399,6 +1400,31 @@ func splitDomains(s string) []string {
 		}
 	}
 	return out
+}
+
+// tellKeys says which of the values found have a stand-in that looks like a key too: who
+// sees it in the sandbox must not take it for a leak.
+func tellKeys(log io.Writer, eng *detect.Engine, st *store.Store, found []discover.Finding) {
+	var names []string
+	for _, f := range found {
+		e, ok := st.Find(f.Value)
+		if !ok {
+			continue
+		}
+		if _, ok = eng.KeyStandin(e.ID); ok && !slices.Contains(names, clean(f.Key)) {
+			names = append(names, clean(f.Key))
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	const most = 10
+	more := ""
+	if len(names) > most {
+		more, names = fmt.Sprintf(" and %d more", len(names)-most), names[:most]
+	}
+	fmt.Fprintf(log, "These are keys, and programs check a key's form: %s%s. In the sandbox a key that begins with %q is a stand-in, not yours.\n",
+		strings.Join(names, ", "), more, standin.KeyHead)
 }
 
 // discover finds the workspace's secrets where their place says what they

@@ -925,7 +925,7 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		if s.cfg.Store != nil && marked == "" {
 			for _, m := range standin.FindAll(s.cfg.Store, sent) {
 				held := sent[m.Start:m.End]
-				if s.cfg.Store.Registered(m.ID) && (strings.HasPrefix(held, "__redacted_") || standin.EmailForm(held)) {
+				if s.cfg.Store.Registered(m.ID) && (strings.HasPrefix(held, "__redacted_") || standin.EmailForm(held) || standin.IsKey(sent, m)) {
 					marked = file
 				}
 			}

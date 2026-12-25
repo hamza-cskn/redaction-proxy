@@ -12,9 +12,9 @@ import (
 
 // A marker has a form of its own, and some programs look at the form of a setting
 // before they use it. Each case is the line that stops a public project in the sandbox,
-// with the check that its program makes: the real value passes it, the marker doesn't.
-// Which form a value may have in the sandbox is the user's to decide
-// (docs/open-decisions.md); the value itself stays hidden in any case.
+// with the check that its program makes: the real value passes it, a marker doesn't. So
+// a key has a stand-in of its own form there (standinkey.go). A password keeps its marker
+// (docs/open-decisions.md).
 func TestMarkerThatAProgramRefuses(t *testing.T) {
 	inBase64 := func(shown, _ string) bool {
 		_, err := base64.StdEncoding.DecodeString(shown)
@@ -32,14 +32,15 @@ func TestMarkerThatAProgramRefuses(t *testing.T) {
 	for _, c := range []struct {
 		repo, file, before, value, after string
 		accepts                          func(shown, line string) bool
+		gap                              testkit.Gap // none: a key, which has a stand-in of its form
 	}{
-		{"elunez/eladmin", "application-dev.yml", "jwt:\n  header: Authorization\n  base64-secret: ${JWT_BASE64_SECRET:", key, "}\n", inBase64},
-		{"alexey-lapin/realworld-backend-micronaut", "application.yml", "signatures:\n  secret:\n    generator:\n      secret: ", short, "\n      base64: true\n", inBase64},
-		{"jasontaylordev/CleanArchitecture", "Web.http", "@Password=", "Administrator" + "1!", "\n", identity},
-		{"NimblePros/eShopOnWeb", "AuthorizationConstants.cs", "    public const string DEFAULT_PASSWORD = \"", "Pass" + "@word1", "\";\n", identity},
-		{"mirego/elixir-boilerplate", ".env.dev.local", "TELEMETRY_UI_SHARE_KEY=", testkit.Entropy(15, 9103), "\n", func(shown, _ string) bool { return len(shown) < 16 }},
+		{"elunez/eladmin", "application-dev.yml", "jwt:\n  header: Authorization\n  base64-secret: ${JWT_BASE64_SECRET:", key, "}\n", inBase64, testkit.Works},
+		{"alexey-lapin/realworld-backend-micronaut", "application.yml", "signatures:\n  secret:\n    generator:\n      secret: ", short, "\n      base64: true\n", inBase64, testkit.Works},
+		{"jasontaylordev/CleanArchitecture", "Web.http", "@Password=", "Administrator" + "1!", "\n", identity, testkit.Wrong},
+		{"NimblePros/eShopOnWeb", "AuthorizationConstants.cs", "    public const string DEFAULT_PASSWORD = \"", "Pass" + "@word1", "\";\n", identity, testkit.Wrong},
+		{"mirego/elixir-boilerplate", ".env.dev.local", "TELEMETRY_UI_SHARE_KEY=", testkit.Entropy(15, 9103), "\n", func(shown, _ string) bool { return len(shown) < 16 }, testkit.Works},
 		{"semantic-release/semantic-release", "errors.test.js", "      repositoryUrl: \"https://x-access-token:", "secret" + "-token", "@github.com/owner/repo.git\",\n",
-			func(_, line string) bool { return utf8.RuneCountInString(line) <= 120 }}, // prettier --check
+			func(_, line string) bool { return utf8.RuneCountInString(line) <= 120 }, testkit.Wrong}, // prettier --check
 	} {
 		line := func(text string) string {
 			from := strings.LastIndex(text[:min(len(text), len(c.before))], "\n") + 1
@@ -57,6 +58,6 @@ func TestMarkerThatAProgramRefuses(t *testing.T) {
 			t.Errorf("%s: more than the value changed: %q", c.repo, got)
 			continue
 		}
-		testkit.Check(t, testkit.Wrong, c.accepts(shown, line(got)), "%s: its program refuses %q", c.repo, shown)
+		testkit.Check(t, c.gap, c.accepts(shown, line(got)), "%s: its program refuses %q", c.repo, shown)
 	}
 }

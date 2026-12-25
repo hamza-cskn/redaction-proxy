@@ -211,16 +211,17 @@ type Store struct {
 	denied    []Approval // what the user said no to, for as long as the store is open
 	// When a sandbox could write into the workspace (see era.go).
 	ran, gone, began time.Time
-	watched          bool              // since the first sandbox: the hosts that one names are kept (hosts.go)
-	named            map[string]bool   // those
-	standins         []Standin         // stand-ins for client certificates in mounted files
-	aliases          map[string]string // marker ID → alias (standin.go)
-	byAlias          map[string]string // alias → marker ID
-	keyPairs         []KeyPair         // signing keys (keypair.go)
-	signed           map[string]string // host → the name a signature for it covers
-	settled          bool              // Settle was called: values are registered settled
-	large            []Large           // values too large to be entries (large.go)
-	largeAt          map[largeKey]int  // where each stands in large
+	watched          bool                // since the first sandbox: the hosts that one names are kept (hosts.go)
+	named            map[string]bool     // those
+	standins         []Standin           // stand-ins for client certificates in mounted files
+	aliases          map[string]string   // marker ID → alias (standin.go)
+	byAlias          map[string]string   // alias → marker ID
+	keyAliases       map[string][]string // how the alias of a key begins → those (standin.go)
+	keyPairs         []KeyPair           // signing keys (keypair.go)
+	signed           map[string]string   // host → the name a signature for it covers
+	settled          bool                // Settle was called: values are registered settled
+	large            []Large             // values too large to be entries (large.go)
+	largeAt          map[largeKey]int    // where each stands in large
 	sumKey           uint64
 	rules            string // the rules it is read by (SetRules)
 	version          uint64
@@ -355,6 +356,7 @@ func (s *Store) load() error {
 			s.aliases, s.byAlias = map[string]string{}, map[string]string{}
 		}
 		s.aliases[id], s.byAlias[a] = a, id
+		s.noteKeyAlias(a)
 	}
 	for a, id := range c.Replaced {
 		if _, ok := s.aliases[id]; ok {

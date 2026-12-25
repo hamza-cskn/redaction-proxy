@@ -108,6 +108,7 @@ func TestConsoleValues(t *testing.T) {
 	declared := idOf("declared-by-hand-1", marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"})
 	var allowed []string
 	srv := httptest.NewServer(&Handler{Token: "tok", Alarms: bus, Approvals: st, Declared: []string{"declared-by-hand-1"},
+		Standin: func(id string) (string, bool) { return "facade0123456789abcdef", id == declared },
 		Allow: func(e string) error {
 			if e == "bad" {
 				return errors.New("policy: bad")
@@ -135,6 +136,9 @@ func TestConsoleValues(t *testing.T) {
 	st.Queue(store.Approval{ID: found, Host: "db.internal", Position: "auth"})
 
 	code, body := call(http.MethodGet, "alarms", "tok")
+	if !strings.Contains(body, "the sandbox has the stand-in facade012345678… (no real key)") || strings.Count(body, "stand-in") != 1 {
+		t.Errorf("the key's stand-in isn't told, or another's is: %s", body)
+	}
 	if code != 200 || strings.Contains(body, "blue") || strings.Contains(body, "declared-by-hand") ||
 		!strings.Contains(body, `"seq":2`) || !strings.Contains(body, `"count":3`) || strings.Contains(body, `"seq":1,`) ||
 		!strings.Contains(body, `"origin":"first found in the file .env, by the rule discover"`) {

@@ -138,8 +138,10 @@ func lineValues() map[string][]string {
 	}
 }
 
-// asMarked is text with a "#" for each marker.
-func asMarked(text string) string { return marker.Pattern.ReplaceAllString(text, "#") }
+// asMarked is text with a "#" for each marker and each stand-in of a key.
+func asMarked(text string) string {
+	return marker.Pattern.ReplaceAllString(testkit.KeyMarked(text, "#"), "#")
+}
 
 // The user's question was whether a value of several lines in a Kubernetes file is
 // hidden as one beside its name is. It was in a few of these forms, and from two lines

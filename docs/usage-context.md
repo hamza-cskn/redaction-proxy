@@ -49,7 +49,7 @@ Details: [git.md](git.md).
 - **Secrets you see are not the real values.** Passwords and tokens are
   markers (`__redacted_<type>_<id>__`). IP addresses, host names, e-mail
   addresses, JWTs, certificates and keys get look-alike stand-ins, so programs
-  parse them. So does Laravel's application key.
+  parse them. So do an application's own keys.
 - **Use them as they are.** Put a marker or stand-in where the real value
   would go: a header, a config file, a command line. On its way out the
   proxy puts the real value back, toward the host it belongs to. Toward
@@ -65,6 +65,9 @@ Details: [git.md](git.md).
     from a secret file (`.env`) goes where a token would. Every address has
     that domain, so don't conclude anything from it.
   - JWT: claims readable, signature fake. Sent to its own host it works.
+  - A key (`JWT_SECRET`, `SECRET_KEY_BASE`): begins with `facade`, as long as the
+    real one and of the same kinds of characters. Not a leaked key, and no weak
+    one to replace.
   - Laravel's `APP_KEY`: `base64:` and a key of the real one's length.
     Laravel encrypts with it; what it encrypts is the sandbox's only.
   - Certificate and key: a pair signed by the proxy's CA in mounted files (a

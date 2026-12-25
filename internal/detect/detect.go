@@ -852,7 +852,7 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 }
 
 // shown returns what the sandbox gets in place of value, whose marker is
-// mk: its stand-in when its type has one (an address, a host name, a JWT:
+// mk: its stand-in when it has one (an address, a host name, a JWT, a key:
 // what programs parse), else the marker.
 func (e *Engine) shown(mk, value string, o store.Origin) string {
 	m := marker.Pattern.FindStringSubmatch(mk)
@@ -863,10 +863,13 @@ func (e *Engine) shown(mk, value string, o store.Origin) string {
 		res, err := e.Redact(payload, ProfileDefault, o)
 		return res.Text, err == nil
 	})
-	if !ok {
-		return mk
+	if ok {
+		return a
 	}
-	return a
+	if a, ok = e.KeyStandin(m[2]); ok {
+		return a
+	}
+	return mk
 }
 
 func (e *Engine) holdsRegisteredMarker(s string) bool {
@@ -1123,6 +1126,7 @@ func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 			spans = append(spans, [2]int{m.Start, m.End})
 		}
 	}
+	spans = append(spans, standin.CutKeys(e.store, text)...) // what is left of one is no secret either
 	spans = append(spans, e.registeredB64(text)...)
 	spans = append(spans, e.noValues(text)...)
 	var b []byte

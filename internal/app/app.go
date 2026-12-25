@@ -260,10 +260,11 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	errc := make(chan error, 8)
 	go func() { errc <- srv.Serve(ls.LLM) }()
 	cfg.Log.Info("vendor face listening", "addr", ls.LLM.Addr().String(), "vendors", h.IDs(), "container", cfg.ContainerID)
+	find := func(s string) []marker.Match { return standin.FindAll(st, s) }
 	// A dictionary value in clear in a name the sandbox looks up or dials.
 	known := func(s string) (string, string, bool) {
 		b := []byte(s)
-		for _, m := range marker.FindAll(s) {
+		for _, m := range find(s) {
 			for i := m.Start; i < m.End; i++ {
 				b[i] = 0
 			}
@@ -273,7 +274,6 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 		}
 		return "", "", false
 	}
-	find := func(s string) []marker.Match { return standin.FindAll(st, s) }
 	names := sinkhole.New(sinkhole.Config{Log: cfg.Log, MarkerKnown: func(m marker.Match) bool {
 		e, ok := st.InScope(m.ID)
 		return ok && e.Type == m.Type
@@ -344,7 +344,8 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 			cfg.Log.Info("git endpoint listening", "addr", ls.Git.Addr().String())
 		}
 		if ls.Host != nil {
-			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st, Find: find, Declared: cfg.Declared, Audit: aud}
+			cons := &console.Handler{Token: cfg.ConsoleToken, Alarms: bus, Approvals: st, Find: find, Declared: cfg.Declared,
+				Standin: func(id string) (string, bool) { return standin.OfKey(st, id) }, Audit: aud}
 			if cfg.Files != nil {
 				cons.File = workspaceFile(cfg.Files.Real)
 			}

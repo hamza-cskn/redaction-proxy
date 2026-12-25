@@ -87,13 +87,19 @@ func AssertNoLeak(t testing.TB, text, where string, secrets ...string) {
 // dates, and the numbers of the algorithms.
 func Signature(cert string) string { return cert[len(cert)-200 : len(cert)-160] }
 
+// keyRE is the stand-in of a key (standin.Key); no made-up value looks like one.
+var keyRE = regexp.MustCompile(`(?:facade|FACADE)[A-Za-z0-9]{6,}={0,2}`)
+
+// KeyMarked is s with by in the place of each stand-in of a key.
+func KeyMarked(s, by string) string { return keyRE.ReplaceAllLiteralString(s, by) }
+
 var markerRE = regexp.MustCompile(`__redacted_([a-z0-9]+)_[0-9a-f]{32}__`)
 
-// LegacyView rewrites markers as the legacy proxy's marker names, so the
+// LegacyView rewrites markers and keys' stand-ins as the legacy proxy's marker names, so the
 // legacy suite's expected outputs compare directly. Types the legacy proxy
 // never redacted stay visible as [type].
 func LegacyView(s string) string {
-	return markerRE.ReplaceAllStringFunc(s, func(m string) string {
+	return markerRE.ReplaceAllStringFunc(KeyMarked(s, "[REDACTED_API_KEY]"), func(m string) string {
 		switch t := markerRE.FindStringSubmatch(m)[1]; t {
 		case "password":
 			return "REDACTED_PASSWORD"

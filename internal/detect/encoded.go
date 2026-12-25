@@ -16,12 +16,12 @@ import (
 // anything else besides is scanned as usual: a marker must not carry a
 // value next to it past detection.
 
-// MarkerB64 are the base64 forms of "__redacted_" and of the domain of an
-// email address's stand-in, which a marker or such a stand-in holds, at each
+// MarkerB64 are the base64 forms of "__redacted_", of the domain of an email
+// address's stand-in and of the beginning of a key's, which those hold, at each
 // of the three byte offsets modulo 3: only the characters that depend on
 // those bytes alone. A run holds one only if it contains one of them.
 var MarkerB64 = func() (out []string) {
-	for _, part := range []string{"__redacted_", standin.EmailDomain} {
+	for _, part := range []string{"__redacted_", standin.EmailDomain, standin.KeyHead, strings.ToUpper(standin.KeyHead)} {
 		for k := range 3 {
 			enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + part))
 			out = append(out, enc[(8*k+5)/6:8*(k+len(part))/6])

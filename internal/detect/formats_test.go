@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -43,7 +44,7 @@ func checkFormat(t *testing.T, newEngine func() *Engine, c formatCase) {
 		testkit.AssertNoLeak(t, res.Text, c.name, v)
 		id := e.store.Lookup
 		found := false
-		for _, m := range marker.FindAll(res.Text) {
+		for _, m := range standin.FindAll(e.store, res.Text) {
 			if en, ok := id(m.ID); ok && en.Value == v {
 				found = true
 				if m.Type != typ {

@@ -246,6 +246,7 @@ Proxy'nin işi bozmadan gizlemesi ve yeri gelince geri koyması gereken yüzeyle
 - Reddedilen istek nedenini söylüyor: `redaction proxy: <kural>`, 403 / 421 / 501 / 502. Değer adı vermiyor. `kubectl create configmap` reddinde ne yapılacağını da söylüyor. **Yapılıyor.**
 - Değerin şekli korunuyor: URL'de yalnızca parola marker, `user:<marker>` base64'ü, Secret'ta marker'ın base64'ü, webhook URL'sinde host, keyword connection string'te sunucu ve veritabanı. **Yapılıyor.**
 - Biçim koruyan stand-in. **Yapılıyor:** IP, hostname, e-posta adresi, JWT, sertifika ve anahtar için (`internal/standin`). Parola ve token marker kalıyor (karar); Laravel'in `APP_KEY`'i aynı uzunlukta stand-in.
+- An application's own key (`JWT_SECRET`, `secret_key_base`) has a stand-in of the same length and kinds of characters, which begins with `facade` (decided 2026-12-25). **Done** (`internal/standin/key.go`).
 - Modele `198.19.x.x` ve `.redacted.test` değerlerinin ne olduğunu söyleme. **Yapılmıyor.**
 - kubectl JSON'a zorlanıyor (protobuf `Accept`'ten çıkarılıyor), böylece her yanıt redakte edilebiliyor. **Yapılıyor** (`internal/egress/request.go`).
 - Akan yanıtlar: SSE, `kubectl get -w`, `kubectl logs -f`, exec ve WebSocket metni akıyor. 8 MiB'ı aşan yanıt parça parça geçiyor ve kısası kadar özenle okunuyor: JSON öğe öğe, diğer metin önündeki 16 KiB ile. **Yapılıyor** (`internal/egress/events.go`, `longjson.go`, `internal/detect/stream.go`).

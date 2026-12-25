@@ -17,8 +17,8 @@ const (
 )
 
 // HoldFrom returns where s's tail could still grow into a marker or the
-// stand-in of an email address; the text before it can be sent. A complete
-// one is not held.
+// stand-in of an email address or a key; the text before it can be sent. A
+// complete one is not held, but for a key's: the store alone knows its length.
 func HoldFrom(s string) int {
 	whole := marker.FindAll(s)
 	inside := func(i int) bool {
@@ -29,8 +29,9 @@ func HoldFrom(s string) int {
 		}
 		return false
 	}
-	for i := max(0, len(s)-maxMarker); i < len(s); i++ {
-		if s[i] == '_' && !inside(i) && markerPrefix(s[i:]) || wordStart(s, i) && standin.EmailPrefix(s[i:]) {
+	for i := max(0, len(s)-max(maxMarker, standin.KeyMax+len("0x%3D%3D"))); i < len(s); i++ {
+		if s[i] == '_' && !inside(i) && markerPrefix(s[i:]) || wordStart(s, i) && standin.EmailPrefix(s[i:]) ||
+			(wordStart(s, i) || len(s)-i >= len(standin.KeyHead)) && !inside(i) && standin.KeyPrefix(s[i:]) {
 			return i
 		}
 	}

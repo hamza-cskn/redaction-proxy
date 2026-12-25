@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -51,7 +50,7 @@ func TestEmptySettingsKeepTheirNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := marker.Pattern.ReplaceAllString(res.Text, "#"); got != tc.want {
+		if got := asMarked(res.Text); got != tc.want {
 			t.Errorf("got\n%s\nwant\n%s", got, tc.want)
 		}
 	}
@@ -129,7 +128,7 @@ func TestPaddedLineIsNoEmptySetting(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := marker.Pattern.ReplaceAllString(res.Text, "#"); got != above+tc.name+"\n#\nOTHER: x\n" {
+				if got := asMarked(res.Text); got != above+tc.name+"\n#\nOTHER: x\n" {
 					t.Errorf("%s: %s after %q: got %q", p, tc.name, above, res.Text)
 				}
 			}
