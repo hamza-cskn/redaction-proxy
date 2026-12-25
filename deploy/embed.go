@@ -10,3 +10,10 @@ import "embed"
 
 //go:embed network-ca.pem proxy.Dockerfile proxy-entrypoint.sh opencode.Dockerfile claude.Dockerfile claude/package.json claude/package-lock.json
 var Files embed.FS
+
+// DefaultPolicy is the policy of a launch without -policy-file: the public
+// package registries, hosts of fonts and libraries for downloads, and GitHub
+// for downloads without a login.
+//
+//go:embed default-policy.json
+var DefaultPolicy string

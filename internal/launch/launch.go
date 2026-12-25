@@ -25,6 +25,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"redactproxy/deploy"
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/app"
 	"redactproxy/internal/ca"
@@ -1424,53 +1425,8 @@ func readNamed(what, file string) ([]byte, error) {
 	return b, nil
 }
 
-// DefaultPolicy is the policy of a launch without -policy-file: the public
-// package registries, hosts of fonts and libraries for downloads, and GitHub
-// for downloads without a login
-// (deploy/default-policy.json).
-const DefaultPolicy = `{
-  "mode": "default",
-  "allow": [
-    "registry.npmjs.org",
-    "registry.yarnpkg.com",
-    "nodejs.org",
-    "pypi.org",
-    "files.pythonhosted.org",
-    "proxy.golang.org",
-    "sum.golang.org",
-    "crates.io",
-    "index.crates.io",
-    "static.crates.io",
-    "rubygems.org",
-    "index.rubygems.org",
-    "repo.hex.pm",
-    "builds.hex.pm",
-    "repo.maven.apache.org",
-    "repo1.maven.org",
-    "plugins.gradle.org",
-    "services.gradle.org",
-    "downloads.gradle.org",
-    "plugins-artifacts.gradle.org",
-    "api.nuget.org",
-    "repo.packagist.org",
-    "binaries.prisma.sh"
-  ],
-  "downloads": [
-    "fonts.googleapis.com",
-    "fonts.gstatic.com",
-    "fonts.bunny.net",
-    "cdn.jsdelivr.net",
-    "api.cdnjs.com",
-    "cdn.sheetjs.com",
-    "registry.npmjs.com",
-    "packagist.org"
-  ],
-  "passthrough": [],
-  "registries": ["services.gradle.org", "downloads.gradle.org", "plugins-artifacts.gradle.org"],
-  "data_hosts": [],
-  "public_github": true
-}
-`
+// DefaultPolicy is the policy of a launch without -policy-file.
+var DefaultPolicy = deploy.DefaultPolicy
 
 // SplitList is a list with commas in between, without its empty places.
 func SplitList(s string) []string {
