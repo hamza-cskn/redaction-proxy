@@ -243,6 +243,114 @@ func (p Project) Compose() ([]byte, error) {
 	if a.acp {
 		face, faceEnv, faceFlag = "acp_password", ACPPasswordEnv, fmt.Sprintf("-acp-bridge=sandbox:%d", sandboxPort)
 	}
+	proxy, sandbox := p.proxy(face, faceFlag, label), p.sandbox(a, label)
+	secrets := map[string]secret{}
+	give := func(name string, s secret) { // the proxy has it as /run/secrets/name
+		secrets[name] = s
+		proxy.Secrets = append(proxy.Secrets, secretRef{name, name})
+	}
+	give("store_key", secret{Environment: StoreKeyEnv})
+	give("console_token", secret{Environment: ConsoleTokenEnv})
+	give("vendor_keys", secret{Environment: VendorKeysEnv})
+	give(face, secret{Environment: faceEnv})
+	give("sandbox_password", secret{Environment: SandboxPassEnv})
+	for _, id := range slices.Sorted(maps.Keys(p.VendorUpstreams)) {
+		proxy.Command = append(proxy.Command, "-vendor-upstream="+id+"="+p.VendorUpstreams[id])
+	}
+	if p.UpstreamCA != "" {
+		proxy.Command = append(proxy.Command, "-upstream-ca-file="+upCAMount)
+		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.UpstreamCA, Target: upCAMount, ReadOnly: true})
+	}
+	if p.Network.Proxy != "" {
+		give("network_proxy", secret{Environment: NetworkProxyEnv})
+	}
+	if p.Virtual {
+		proxy.Command = append(proxy.Command, "-databases-host="+database.DockersName)
+	}
+	proxy.Command = append(proxy.Command, p.Network.flags("/run/secrets/network_proxy")...)
+	for _, h := range p.KubeAPIHosts {
+		proxy.Command = append(proxy.Command, "-kube-api-host="+h)
+	}
+	if p.DeclaredFile != "" {
+		give("declared_secrets", secret{File: p.DeclaredFile})
+		proxy.Command = append(proxy.Command, "-declared-file=/run/secrets/declared_secrets")
+	}
+	if p.DeclaredDomains != "" {
+		proxy.Command = append(proxy.Command, "-declared-domains="+p.DeclaredDomains)
+	}
+	if p.ProjectNames != "" {
+		proxy.Command = append(proxy.Command, "-project-names="+p.ProjectNames)
+	}
+	if p.Git {
+		proxy.Command = append(proxy.Command, fmt.Sprintf("-git-listen=:%d", gitPort), "-git-worktree="+workspaceDir,
+			"-git-user-name="+p.GitUserName, "-git-user-email="+p.GitUserEmail)
+		if p.GitKnownHosts != "" {
+			give("git_known_hosts", secret{File: p.GitKnownHosts})
+			proxy.Command = append(proxy.Command, "-git-known-hosts=/run/secrets/git_known_hosts")
+		}
+	}
+	volumes := map[string]struct{}{"projection": {}, "home": {}}
+	if len(p.SSHKeys) > 0 {
+		volumes["ssh-agent"] = struct{}{}
+		proxy.Command = append(proxy.Command, "-ssh-agent-socket="+sshSocket)
+		proxy.Volumes = append(proxy.Volumes, mount{Type: "volume", Source: "ssh-agent", Target: sshDir})
+		sandbox.Volumes = append(sandbox.Volumes, mount{Type: "volume", Source: "ssh-agent", Target: sshDir, ReadOnly: true})
+		// A key's secret is numbered, never named after its file: the name
+		// says nothing of the host, and a key file named store_key can't
+		// take the store key's place.
+		for i, k := range p.SSHKeys {
+			name := fmt.Sprintf("ssh_key_%d", i+1)
+			give(name, secret{File: k})
+			proxy.Command = append(proxy.Command, "-ssh-key-file=/run/secrets/"+name)
+		}
+	}
+	for _, t := range slices.Sorted(maps.Keys(p.Files)) {
+		// A file of the home directory goes beside it: the entrypoint
+		// copies it in (homeFiles). Mounted in place, its directory would
+		// be root's, and the file read-only.
+		at := t
+		if rel, ok := strings.CutPrefix(t, sandboxHome+"/"); ok {
+			at = homeFiles + "/" + rel
+		}
+		sandbox.Volumes = append(sandbox.Volumes, mount{Type: "bind", Source: p.Files[t], Target: at, ReadOnly: true})
+	}
+
+	// A directory beside the workspace is given as the workspace is: the
+	// proxy has the real one and fills a volume, the sandbox mounts the
+	// volume. Nothing the image has at that path is copied into it: the
+	// proxy would take it for the sandbox's files and write it back.
+	for i, t := range slices.Sorted(maps.Keys(p.Dirs)) {
+		n := strconv.Itoa(i + 1)
+		real, proj, vol := realMount+"-"+n, projMount+"-"+n, "projection-"+n
+		volumes[vol] = struct{}{}
+		proxy.Command = append(proxy.Command, "-dir="+real+"="+proj+"="+t)
+		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.Dirs[t], Target: real}, mount{Type: "volume", Source: vol, Target: proj})
+		proxy.Environment["REDACTPROXY_CHOWN"] += " " + proj
+		sandbox.Volumes = append(sandbox.Volumes, mount{Type: "volume", Source: vol, Target: t, Volume: &volumeOpts{NoCopy: true}})
+	}
+
+	b, err := json.MarshalIndent(compose{
+		Name:     p.Name,
+		Services: map[string]service{"proxy": proxy, "sandbox": sandbox, "routes": p.routes(label)},
+		// The sandbox's network has no gateway and no way to the host. A
+		// macvlan network, not a bridge: on a bridge the host drops packets
+		// for addresses outside the network before they reach the proxy.
+		Networks: map[string]network{"sandbox": {Driver: "macvlan", Internal: true}},
+		Secrets:  secrets,
+		Volumes:  volumes,
+	}, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	// Every "$" is literal: Compose substitutes variables into every string
+	// of the file, and "$" has no meaning in JSON syntax.
+	return []byte(strings.ReplaceAll(string(b), "$", "$$")), nil
+}
+
+// proxy is the proxy's service, without what depends on the project's
+// settings. face is the secret with the password of the face on the host
+// listener, and faceFlag says what is behind that one.
+func (p Project) proxy(face, faceFlag string, label map[string]string) service {
 	// The proxy's endpoints the sandbox reaches at ServiceAddr.
 	ports := fmt.Sprintf("-port=%d", llmPort)
 	if p.Git {
@@ -250,7 +358,7 @@ func (p Project) Compose() ([]byte, error) {
 	}
 	firewall := fmt.Sprintf("-service=%s %s -dns-port=%d -gateway-port=%d -host-port=%d",
 		ServiceAddr, ports, dnsPort, gatewayPort, hostPort)
-	proxy := service{
+	return service{
 		Image: p.ProxyImage,
 		// On every address: the firewall rules say who reaches a listener.
 		Command: []string{
@@ -297,44 +405,42 @@ func (p Project) Compose() ([]byte, error) {
 		// root. The proxy runs as the launcher's user, who can't write the
 		// image's files anyway.
 	}
-	secrets := map[string]secret{}
-	give := func(name string, s secret) { // the proxy has it as /run/secrets/name
-		secrets[name] = s
-		proxy.Secrets = append(proxy.Secrets, secretRef{name, name})
-	}
-	give("store_key", secret{Environment: StoreKeyEnv})
-	give("console_token", secret{Environment: ConsoleTokenEnv})
-	give("vendor_keys", secret{Environment: VendorKeysEnv})
-	give(face, secret{Environment: faceEnv})
-	give("sandbox_password", secret{Environment: SandboxPassEnv})
-	for _, id := range slices.Sorted(maps.Keys(p.VendorUpstreams)) {
-		proxy.Command = append(proxy.Command, "-vendor-upstream="+id+"="+p.VendorUpstreams[id])
-	}
-	if p.UpstreamCA != "" {
-		proxy.Command = append(proxy.Command, "-upstream-ca-file="+upCAMount)
-		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.UpstreamCA, Target: upCAMount, ReadOnly: true})
-	}
-	if p.Network.Proxy != "" {
-		give("network_proxy", secret{Environment: NetworkProxyEnv})
-	}
-	if p.Virtual {
-		proxy.Command = append(proxy.Command, "-databases-host="+database.DockersName)
-	}
-	proxy.Command = append(proxy.Command, p.Network.flags("/run/secrets/network_proxy")...)
-	for _, h := range p.KubeAPIHosts {
-		proxy.Command = append(proxy.Command, "-kube-api-host="+h)
-	}
-	if p.DeclaredFile != "" {
-		give("declared_secrets", secret{File: p.DeclaredFile})
-		proxy.Command = append(proxy.Command, "-declared-file=/run/secrets/declared_secrets")
-	}
-	if p.DeclaredDomains != "" {
-		proxy.Command = append(proxy.Command, "-declared-domains="+p.DeclaredDomains)
-	}
-	if p.ProjectNames != "" {
-		proxy.Command = append(proxy.Command, "-project-names="+p.ProjectNames)
-	}
+}
 
+// sandbox is the sandbox's service, without what is mounted for the project's
+// settings.
+func (p Project) sandbox(a agent, label map[string]string) service {
+	return service{
+		Image:       p.SandboxImage,
+		Entrypoint:  []string{"/usr/local/bin/redactproxy-sandbox"},
+		User:        fmt.Sprintf("%d:%d", p.UID, p.GID),
+		Networks:    []string{"sandbox"},
+		DependsOn:   map[string]map[string]string{"proxy": {"condition": "service_healthy"}},
+		CapDrop:     []string{"ALL"},
+		SecurityOpt: []string{"no-new-privileges:true"},
+		Environment: p.sandboxEnv(a),
+		// Volumes only, and one read-only file: no path of the host's
+		// workspace, no host socket, no secret (invariant 1). With SSH keys,
+		// the proxy's ssh-agent socket, read-only (Compose).
+		Volumes: []mount{
+			{Type: "volume", Source: "projection", Target: workspaceDir},
+			{Type: "volume", Source: "home", Target: sandboxHome},
+			{Type: "bind", Source: filepath.Join(p.StateDir, resolvFile), Target: "/etc/resolv.conf", ReadOnly: true},
+		},
+		Tmpfs:        []string{database.SocketDir + ":mode=1777"},
+		Labels:       label,
+		WorkingDir:   workspaceDir,
+		Init:         true,
+		PidsLimit:    sandboxPids,
+		MemLimit:     cmp.Or(p.SandboxMemory, defaultSandboxMemory),
+		MemswapLimit: cmp.Or(p.SandboxMemory, defaultSandboxMemory),
+		CPUPeriod:    cpuPeriod,
+		CPUQuota:     max(runtime.NumCPU()-1, 1) * cpuPeriod,
+	}
+}
+
+// sandboxEnv is the sandbox's environment.
+func (p Project) sandboxEnv(a agent) map[string]string {
 	env := map[string]string{
 		"HOME": sandboxHome,
 		// The sandbox's Claude Code (the agent, or OpenCode's Claude Agent
@@ -359,88 +465,20 @@ func (p Project) Compose() ([]byte, error) {
 	// front of its key's marker or the model's address.
 	maps.Copy(env, a.env(p))
 	if p.Git {
-		proxy.Command = append(proxy.Command, fmt.Sprintf("-git-listen=:%d", gitPort), "-git-worktree="+workspaceDir,
-			"-git-user-name="+p.GitUserName, "-git-user-email="+p.GitUserEmail)
 		env[gitexec.URLEnv], env[gitexec.WorkTreeEnv] = fmt.Sprintf("http://%s:%d", ServiceAddr, gitPort), workspaceDir
-		if p.GitKnownHosts != "" {
-			give("git_known_hosts", secret{File: p.GitKnownHosts})
-			proxy.Command = append(proxy.Command, "-git-known-hosts=/run/secrets/git_known_hosts")
-		}
 	}
-	volumes := map[string]struct{}{"projection": {}, "home": {}}
-	var sandboxSSH []mount
 	if len(p.SSHKeys) > 0 {
-		volumes["ssh-agent"] = struct{}{}
-		proxy.Command = append(proxy.Command, "-ssh-agent-socket="+sshSocket)
-		proxy.Volumes = append(proxy.Volumes, mount{Type: "volume", Source: "ssh-agent", Target: sshDir})
-		sandboxSSH = []mount{{Type: "volume", Source: "ssh-agent", Target: sshDir, ReadOnly: true}}
 		env["SSH_AUTH_SOCK"] = sshSocket
-		// A key's secret is numbered, never named after its file: the name
-		// says nothing of the host, and a key file named store_key can't
-		// take the store key's place.
-		for i, k := range p.SSHKeys {
-			name := fmt.Sprintf("ssh_key_%d", i+1)
-			give(name, secret{File: k})
-			proxy.Command = append(proxy.Command, "-ssh-key-file=/run/secrets/"+name)
-		}
 	}
-	sandbox := service{
-		Image:       p.SandboxImage,
-		Entrypoint:  []string{"/usr/local/bin/redactproxy-sandbox"},
-		User:        fmt.Sprintf("%d:%d", p.UID, p.GID),
-		Networks:    []string{"sandbox"},
-		DependsOn:   map[string]map[string]string{"proxy": {"condition": "service_healthy"}},
-		CapDrop:     []string{"ALL"},
-		SecurityOpt: []string{"no-new-privileges:true"},
-		Environment: env,
-		// Volumes only, and one read-only file: no path of the host's
-		// workspace, no host socket, no secret (invariant 1). With SSH keys,
-		// the proxy's ssh-agent socket, read-only.
-		Volumes: append([]mount{
-			{Type: "volume", Source: "projection", Target: workspaceDir},
-			{Type: "volume", Source: "home", Target: sandboxHome},
-			{Type: "bind", Source: filepath.Join(p.StateDir, resolvFile), Target: "/etc/resolv.conf", ReadOnly: true},
-		}, sandboxSSH...),
-		Tmpfs:        []string{database.SocketDir + ":mode=1777"},
-		Labels:       label,
-		WorkingDir:   workspaceDir,
-		Init:         true,
-		PidsLimit:    sandboxPids,
-		MemLimit:     cmp.Or(p.SandboxMemory, defaultSandboxMemory),
-		MemswapLimit: cmp.Or(p.SandboxMemory, defaultSandboxMemory),
-		CPUPeriod:    cpuPeriod,
-		CPUQuota:     max(runtime.NumCPU()-1, 1) * cpuPeriod,
-	}
-	for _, t := range slices.Sorted(maps.Keys(p.Files)) {
-		// A file of the home directory goes beside it: the entrypoint
-		// copies it in (homeFiles). Mounted in place, its directory would
-		// be root's, and the file read-only.
-		at := t
-		if rel, ok := strings.CutPrefix(t, sandboxHome+"/"); ok {
-			at = homeFiles + "/" + rel
-		}
-		sandbox.Volumes = append(sandbox.Volumes, mount{Type: "bind", Source: p.Files[t], Target: at, ReadOnly: true})
-	}
+	return env
+}
 
-	// A directory beside the workspace is given as the workspace is: the
-	// proxy has the real one and fills a volume, the sandbox mounts the
-	// volume. Nothing the image has at that path is copied into it: the
-	// proxy would take it for the sandbox's files and write it back.
-	for i, t := range slices.Sorted(maps.Keys(p.Dirs)) {
-		n := strconv.Itoa(i + 1)
-		real, proj, vol := realMount+"-"+n, projMount+"-"+n, "projection-"+n
-		volumes[vol] = struct{}{}
-		proxy.Command = append(proxy.Command, "-dir="+real+"="+proj+"="+t)
-		proxy.Volumes = append(proxy.Volumes, mount{Type: "bind", Source: p.Dirs[t], Target: real}, mount{Type: "volume", Source: vol, Target: proj})
-		proxy.Environment["REDACTPROXY_CHOWN"] += " " + proj
-		sandbox.Volumes = append(sandbox.Volumes, mount{Type: "volume", Source: vol, Target: t, Volume: &volumeOpts{NoCopy: true}})
-	}
-
-	// The route helper: once, in the sandbox's network namespace, it sends
-	// everything to the proxy. It has NET_ADMIN there; the sandbox never
-	// does, so the routes stay. "up" leaves it out (the profile): the
-	// launcher runs it and sees it finish.
-	routes := service{
+// routes is the route helper: once, in the sandbox's network namespace, it sends
+// everything to the proxy. It has NET_ADMIN there; the sandbox never
+// does, so the routes stay. "up" leaves it out (the profile): the
+// launcher runs it and sees it finish.
+func (p Project) routes(label map[string]string) service {
+	return service{
 		Image:       p.ProxyImage,
 		Command:     []string{"routes"},
 		Profiles:    []string{"routes"},
@@ -451,23 +489,6 @@ func (p Project) Compose() ([]byte, error) {
 		Labels:      label,
 		ReadOnly:    true,
 	}
-
-	b, err := json.MarshalIndent(compose{
-		Name:     p.Name,
-		Services: map[string]service{"proxy": proxy, "sandbox": sandbox, "routes": routes},
-		// The sandbox's network has no gateway and no way to the host. A
-		// macvlan network, not a bridge: on a bridge the host drops packets
-		// for addresses outside the network before they reach the proxy.
-		Networks: map[string]network{"sandbox": {Driver: "macvlan", Internal: true}},
-		Secrets:  secrets,
-		Volumes:  volumes,
-	}, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	// Every "$" is literal: Compose substitutes variables into every string
-	// of the file, and "$" has no meaning in JSON syntax.
-	return []byte(strings.ReplaceAll(string(b), "$", "$$")), nil
 }
 
 func (p Project) check() error {
