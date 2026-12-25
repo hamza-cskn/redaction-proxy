@@ -26,8 +26,8 @@ func isArchive(contentType string, head []byte) bool {
 	return bytes.HasPrefix(head, []byte{0x1f, 0x8b}) || bytes.HasPrefix(head, []byte("PK\x03\x04"))
 }
 
-// relayArchive decompresses and scans an archive before passing it on
-// (§11). One too big to scan is refused from a host that holds the user's
+// relayArchive decompresses and scans an archive before passing it on.
+// One too big to scan is refused from a host that holds the user's
 // data and streamed with the raw byte scan from any other.
 func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.Reader) error {
 	e := h.e

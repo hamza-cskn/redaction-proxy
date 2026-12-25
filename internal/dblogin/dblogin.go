@@ -48,7 +48,7 @@ type Refusal string
 
 func (r Refusal) Error() string { return string(r) }
 
-// Resolve decides what the password a client sent stands for (brief §6).
+// Resolve decides what the password a client sent stands for.
 // A marker becomes its value only toward a host the value is bound to, in
 // the auth position or for such logins alone (store.Login), or one the user
 // approved it for: the mode of the policy does not widen that. Anything

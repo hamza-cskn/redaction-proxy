@@ -12,7 +12,7 @@ import (
 	"redactproxy/internal/store"
 )
 
-// Provenance of signed and opaque content (D-81). Thinking blocks and
+// Provenance of signed and opaque content. Thinking blocks and
 // encrypted server-tool content come from Anthropic and must go back
 // unmodified: masking a known value the model wrote in its thinking breaks
 // the signature, and the vendor refuses every later turn. A request is

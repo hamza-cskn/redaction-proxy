@@ -1,9 +1,9 @@
-// Package gateway is the agent container's transparent egress gateway
-// (design §3.3). iptables redirects every outbound connection here; the
+// Package gateway is the agent container's transparent egress gateway.
+// iptables redirects every outbound connection here; the
 // gateway learns the original destination, maps synthetic addresses back
-// to the name the agent resolved (§3.4), enforces the allowlist on the
+// to the name the agent resolved, enforces the allowlist on the
 // real destination, and hands HTTP and TLS to the inspector. Other TCP
-// passes through uninspected, as does TLS to pinned hosts (D-44); a
+// passes through uninspected, as does TLS to pinned hosts; a
 // Postgres, Redis or MySQL connection has its login done by the proxy
 // first.
 package gateway
@@ -77,13 +77,13 @@ type Config struct {
 	Names   Names
 	Store   *store.Store
 	// Resolve looks up a real name; Dial connects. Neither is redirected:
-	// the rules match the agent's traffic only (§3.1).
+	// the rules match the agent's traffic only.
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Proxy is the proxy the host's network has in front of the internet;
 	// nil: none. Only DialVerified goes through it.
 	Proxy   *netproxy.Proxy
-	Inspect Inspector // nil: HTTP and TLS are refused (fail closed, N4)
+	Inspect Inspector // nil: HTTP and TLS are refused (fail closed)
 	// Postgres handles a Postgres connection, and must close it: one to a
 	// host the policy lets go uninspected, to log in for the sandbox, or,
 	// with refused set, one strict mode refuses, to tell the client why.
@@ -101,7 +101,7 @@ type Config struct {
 	Pool         netip.Prefix
 	SniffTimeout time.Duration // how long to wait for a client that speaks first
 	Log          *slog.Logger
-	// Strict: the sandbox holds markers only (brief §4). A destination named
+	// Strict: the sandbox holds markers only. A destination named
 	// in clear by a value the dictionary knows is a leak or a guess: refused,
 	// with an alarm. Raw TCP and passthrough TLS go only to hosts the policy
 	// lets go uninspected.
@@ -356,7 +356,7 @@ func (g *Gateway) Serve(l net.Listener) error {
 }
 
 // hashed is how names appear in logs: they may be secrets (internal
-// hostnames) or carry data, so never in clear (N2).
+// hostnames) or carry data, so never in clear.
 func hashed(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:6])
@@ -775,7 +775,7 @@ func neverOf(a netip.Addr, own func() []netip.Addr) bool {
 
 // never: addresses the gateway never dials, whatever the policy says:
 // loopback (the proxy's own listeners), link-local (the cloud metadata
-// endpoint, 169.254.169.254), unspecified and multicast (brief §4.1).
+// endpoint, 169.254.169.254), unspecified and multicast.
 func never(a netip.Addr) bool {
 	a = a.Unmap()
 	return a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsUnspecified() || a.IsMulticast() ||

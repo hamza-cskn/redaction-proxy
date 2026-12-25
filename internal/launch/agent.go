@@ -46,7 +46,7 @@ var agents = map[string]agent{
 			return map[string]string{
 				"OPENCODE_CONFIG_CONTENT": p.OpenCode,
 				"OPENCODE_PASSWORD":       p.SandboxPassword,
-				// OpenCode's own calls out: none (§8 of the brief).
+				// OpenCode's own calls out: none.
 				"OPENCODE_DISABLE_AUTOUPDATE":     "1",
 				"OPENCODE_DISABLE_MODELS_FETCH":   "1",
 				"OPENCODE_DISABLE_FREE_MODELS":    "1",

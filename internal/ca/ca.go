@@ -1,4 +1,4 @@
-// Package ca is the proxy's per-install certificate authority (design §12).
+// Package ca is the proxy's per-install certificate authority.
 // Its private key stays in the proxy, encrypted at rest with a key derived
 // from the store key; only its certificate is handed out, to be installed
 // in the agent container's trust stores. Leaf certificates are minted per

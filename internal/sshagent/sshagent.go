@@ -1,7 +1,7 @@
-// Package sshagent is the ssh-agent socket (design §3.3, D-38): the proxy
+// Package sshagent is the ssh-agent socket: the proxy
 // holds the SSH keys, and the sandbox can list them and have data signed but
 // can't read, add, remove or lock them. The protocol comes from
-// golang.org/x/crypto/ssh/agent (D-87).
+// golang.org/x/crypto/ssh/agent.
 package sshagent
 
 import (
@@ -72,7 +72,7 @@ func (a *Agent) Extension(string, []byte) ([]byte, error) {
 
 // Listen creates the socket file at path, replacing a stale one. It is a
 // file, never an abstract socket: those belong to the network namespace,
-// which the sandbox shares (D-68). Anyone who can reach the file may use it;
+// which the sandbox shares. Anyone who can reach the file may use it;
 // under compose the sandbox and the proxy run as the same user.
 func Listen(path string) (net.Listener, error) {
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {

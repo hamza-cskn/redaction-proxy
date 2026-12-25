@@ -1,11 +1,11 @@
-// Package vendor is the proxy's vendor face (brief §5.2): the sandbox's
+// Package vendor is the proxy's vendor face: the sandbox's
 // LLM traffic, to any of several vendors. The engine holds markers only,
 // so nothing is translated here. A request goes out unchanged but for one
 // header: the auth header carries the marker of this vendor's key, and only
 // there, toward that vendor, is it swapped for the real key. Any value the
 // dictionary knows, found in clear in the URL, a header or the body, in any
-// form the dictionary recognises, goes out as its marker and raises an alarm
-// (invariant 3), but for signed content the face relayed from Anthropic
+// form the dictionary recognises, goes out as its marker and raises an alarm,
+// but for signed content the face relayed from Anthropic
 // (provenance.go). Responses pass through untouched, but for error answers
 // and the error events of a stream: a vendor may echo the request's
 // credential in one, so a known value in it goes back as its marker.
@@ -84,7 +84,7 @@ func ByID(id string) (Vendor, bool) {
 var credentialHeaders = []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key", "Cookie", "Proxy-Authorization"}
 
 // BindHost is the binding a vendor's key carries: it may go to that vendor
-// only (invariant 4). A binding, not the entry's first origin, so a key
+// only. A binding, not the entry's first origin, so a key
 // first seen in a project's .env still works once given for its vendor.
 func BindHost(id string) string { return "vendor:" + id }
 
@@ -243,7 +243,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The auth header must carry, as its marker, a key bound to this vendor:
 	// the launcher's, or one the user gave in the TUI (a marker is a
-	// capability, invariant 4).
+	// capability).
 	cred := strings.TrimPrefix(r.Header.Get(b.v.Header), b.v.Scheme)
 	key, ok := h.keyFor(id, cred)
 	if h.cfg.Debug {
@@ -254,7 +254,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Everything the sandbox wrote, but the credential: a known value in
-	// clear (a guess, or a leak) goes as its marker (invariant 3), and the
+	// clear (a guess, or a leak) goes as its marker, and the
 	// console is told.
 	seen := map[string]bool{}
 	mask := func(s string) string {

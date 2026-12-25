@@ -1,7 +1,7 @@
-// Package egress inspects HTTP and TLS connections the gateway allowed
-// (design §3.3): it terminates TLS with the proxy's CA, checks every request
+// Package egress inspects HTTP and TLS connections the gateway allowed:
+// it terminates TLS with the proxy's CA, checks every request
 // before it leaves, and redacts every response before it reaches the
-// sandbox (R5).
+// sandbox.
 package egress
 
 import (
@@ -70,10 +70,10 @@ type Config struct {
 	ArchiveLimit  int64          // archives up to this size are decompressed and scanned; default 64 MiB
 	InflateLimit  int64          // bytes one archive may decompress to; default 1 GiB
 	// Unpack decodes git packs and archives; in the proxy, in a separate
-	// process (D-48). Nil decodes in this process.
+	// process. Nil decodes in this process.
 	Unpack func(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error
 	Log    *slog.Logger
-	// Strict: the sandbox holds markers only (brief §4). Markers resolve
+	// Strict: the sandbox holds markers only. Markers resolve
 	// only where their value is bound (destination and field); any known
 	// value in clear in a request raises an alarm; header names are
 	// scanned; binary and archive responses from hosts the policy doesn't
@@ -145,7 +145,7 @@ func (e *Egress) rules() *rules {
 	return r
 }
 
-// approved reports the user's approvals, kept in the store (§8).
+// approved reports the user's approvals, kept in the store.
 func (e *Egress) approved(id, host string, pos Position) bool {
 	return e.cfg.Store.Approved(id, host, pos.String())
 }
@@ -434,7 +434,7 @@ func (h *handler) reject(w http.ResponseWriter, blk *blocked) {
 	}
 	reason := blk.reason
 	if blk.queue {
-		// The user decides on the console (§8), which is told of each new
+		// The user decides on the console, which is told of each new
 		// request (store.OnQueue); the agent doesn't wait.
 		reason += asked(e.cfg.Store.Queue(store.Approval{ID: blk.id, Host: d.Host, Position: blk.pos.String(), Reason: blk.reason}))
 		e.flush()

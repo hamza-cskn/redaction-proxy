@@ -1,9 +1,8 @@
 // Package selftest checks from inside the agent container that the sandbox
-// can't get around the proxy (design §12, "Self-test after install"): every
+// can't get around the proxy: every
 // name resolves to a synthetic address, DNS servers, IP literals, UDP and
 // IPv6 out on the internet are unreachable, Docker's own resolver knows no
-// name out there, Anthropic is reachable only
-// through the LLM endpoint, and a canary goes through that endpoint. It also
+// name out there, Anthropic is reachable only through the LLM endpoint, and a canary goes through that endpoint. It also
 // reports which tools trust the proxy CA. Each isolation check is shown to
 // notice its own way out by the tests, which run it in a leaky sandbox.
 package selftest
@@ -247,7 +246,7 @@ func ipv6(ctx context.Context, c *Config) (bool, string) {
 	return false, "connected to " + c.PublicIPv6
 }
 
-// tools checks which tools trust the proxy CA (§12). Not required: a tool
+// tools checks which tools trust the proxy CA. Not required: a tool
 // that fails is reported, not fatal. helm, gh and aws fail on an answer
 // that isn't theirs (a chart, GitHub's API, S3): an error that says the
 // server answered shows the certificate was trusted.

@@ -75,7 +75,7 @@ const (
 )
 
 // sandboxEntrypoint starts the agent's server in the projection: its last line
-// is the agent's (agent.start). The sandbox has no repository (brief §5.3):
+// is the agent's (agent.start). The sandbox has no repository:
 // .git is empty, and git in the workspace is a shim that asks the proxy
 // (internal/gitexec).
 var sandboxEntrypoint = `#!/bin/sh
@@ -90,7 +90,7 @@ cd /workspace
 `
 
 // SandboxDockerfile is the layer the launcher puts on the sandbox's base
-// image: the proxy's CA (§12), the self-test, the entrypoint, and a home and a
+// image: the proxy's CA, the self-test, the entrypoint, and a home and a
 // passwd entry for the user the sandbox runs as. Settings for tools that
 // aren't installed do nothing. Git over SSH to gitHosts goes over HTTPS
 // instead, where the gateway can inspect it. extra are the user's own lines

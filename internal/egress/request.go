@@ -19,7 +19,7 @@ import (
 )
 
 // authHeaders carry credentials: markers there are in the auth position,
-// the field secrets are bound to (§6).
+// the field secrets are bound to.
 var authHeaders = map[string]bool{
 	"authorization": true, "cookie": true, "x-api-key": true, "api-key": true, "x-auth-token": true,
 	"x-access-token": true, "private-token": true, "x-goog-api-key": true, "x-amz-security-token": true,
@@ -49,7 +49,7 @@ type part struct {
 // blocked is why a request may not leave.
 type blocked struct {
 	reason string
-	queue  bool // an approval could allow it (§8)
+	queue  bool // an approval could allow it
 	real   bool // a known value in clear
 	id     string
 	typ    marker.Type // of the known value in clear
@@ -59,7 +59,7 @@ type blocked struct {
 }
 
 // prepare checks the request about to leave (out, a copy of the client's,
-// and its body) and de-redacts its markers in place (§6). It returns the
+// and its body) and de-redacts its markers in place. It returns the
 // body to send, or why the request is blocked.
 func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	// A request signed with a key's marker is checked as it came, before
@@ -219,7 +219,7 @@ func bodyEscaping(contentType string, body []byte) escaping {
 }
 
 // checkReal blocks a known value in real form unless the rules allow it
-// there (§3.3, §9).
+// there.
 func (h *handler) checkReal(p *part) *blocked {
 	for _, hit := range h.e.cfg.Engine.SentHits(p.text) {
 		e, ok := h.e.cfg.Store.Facts(hit.ID)
@@ -264,7 +264,7 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 	last := 0
 	for _, m := range ms {
 		if !h.e.cfg.Store.Registered(m.ID) {
-			continue // marker-shaped text, not a marker (D-80)
+			continue // marker-shaped text, not a marker
 		}
 		e, blk := h.issued(m, "marker not issued in this container")
 		if blk != nil {
@@ -516,7 +516,7 @@ func escape(v string, esc escaping) (string, bool) {
 }
 
 // logDecision records a rule decision: marker ID, type and position, never
-// a value (N2). A marker put back is in the audit trail too, and a request
+// a value. A marker put back is in the audit trail too, and a request
 // that got a value so isn't sent on (sendsOn).
 func (h *handler) logDecision(what, id string, t marker.Type, pos Position, v verdict) {
 	h.valued = h.valued || v.allow

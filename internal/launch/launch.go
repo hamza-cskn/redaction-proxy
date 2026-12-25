@@ -201,7 +201,7 @@ func StateDirOr(named, workspace string) (string, error) {
 	return StateDir(workspace)
 }
 
-// Launch starts the sandbox (§3). It fails closed: a sandbox that isn't
+// Launch starts the sandbox. It fails closed: a sandbox that isn't
 // proven shut by the self-test is stopped again.
 func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	left := "" // what Docker didn't take down when the user stopped the launch
@@ -423,7 +423,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if cfg.Paranoid {
 		fmt.Fprintln(d.Log, "Paranoid mode is on: what is only perhaps a secret is hidden too.")
 	}
-	if len(policy.Passthrough) > 0 { // §12: no de-redaction, no response scanning
+	if len(policy.Passthrough) > 0 { // no de-redaction, no response scanning
 		fmt.Fprintf(d.Log, "not inspected (passed through): %s\n", strings.Join(policy.Passthrough, ", "))
 	}
 	if a.acp {
@@ -726,7 +726,7 @@ func randomHex(n int) string {
 // sandboxTag is the image the launcher builds for container ID id.
 func sandboxTag(id string) string { return "redactproxy-sandbox:" + id }
 
-// containerID is assigned once per state directory and kept (D-57, D-76). One
+// containerID is assigned once per state directory and kept. One
 // that can't be read is the one that the last launch wrote into its compose
 // file, or a new one: each launch registers the project's secrets for the
 // sandbox it starts, and nothing else goes by the ID.

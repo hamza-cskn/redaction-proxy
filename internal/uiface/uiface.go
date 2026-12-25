@@ -1,4 +1,4 @@
-// Package uiface is the proxy's UI face (brief §5.1): the stock OpenCode
+// Package uiface is the proxy's UI face: the stock OpenCode
 // TUI on the host talks to the OpenCode server in the sandbox through it.
 //
 // Downstream, toward the TUI, markers become real values in every JSON
@@ -291,7 +291,7 @@ func (f *Face) upstreamBody(r *http.Request, pol policy, body []byte) ([]byte, e
 }
 
 // credential turns a provider key the user typed into a marker bound to its
-// vendor (§5.2). The real key stays in the store, the sandbox gets the marker.
+// vendor. The real key stays in the store, the sandbox gets the marker.
 func (f *Face) credential(r *http.Request, v any) (any, error) {
 	obj, ok := v.(jsontree.Object)
 	if !ok {

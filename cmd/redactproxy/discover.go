@@ -16,7 +16,7 @@ import (
 
 // discoverCmd lists the secrets found where their place says what they
 // are (internal/discover): source, key and length, never the value. With
-// -out it writes them as a declared-secrets file (D-64) for the proxy's
+// -out it writes them as a declared-secrets file for the proxy's
 // -declared-file, readable by the user only; it never overwrites one.
 func discoverCmd(args []string, out io.Writer, run discover.Runner) error {
 	fs := newFlags("discover")

@@ -718,7 +718,7 @@ func runCommand(stdin, name string, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
-// selftestCmd runs inside the agent container (§12): one JSON line per
+// selftestCmd runs inside the agent container: one JSON line per
 // check; it fails if an isolation check failed.
 func selftestCmd(args []string, getenv func(string) string, out io.Writer,
 	run func(context.Context, selftest.Config) []selftest.Result) error {
@@ -777,7 +777,7 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
-// unpackProcess runs the decoders in a child process (D-48): this binary
+// unpackProcess runs the decoders in a child process: this binary
 // again, as "redactproxy unpack <kind>", with nothing from this process's
 // environment.
 func unpackProcess(self string) *unpack.Process {
@@ -802,7 +802,7 @@ func unpackCmd(args []string, in io.Reader, out io.Writer) error {
 }
 
 // approvalsCmd lists and decides the de-redactions the gateway blocked and
-// queued (§8), in the console's words. It runs between sessions, when the
+// queued, in the console's words. It runs between sessions, when the
 // proxy isn't using the store; a "deny" there only takes the request off the
 // list. Usage: redactproxy approvals [flags] list | approve N | deny N
 func approvalsCmd(args []string, out io.Writer) error {

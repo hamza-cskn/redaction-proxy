@@ -1,6 +1,6 @@
 // Package discover finds secret values where their place says what they
 // are: dotenv files, .NET settings, Kubernetes Secrets. A value found this
-// way can be declared (D-64), so it is matched exactly wherever it shows up
+// way can be declared, so it is matched exactly wherever it shows up
 // later, even where nothing around it looks secret (a password in a log
 // line, a row of a table).
 package discover

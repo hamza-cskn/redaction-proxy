@@ -55,14 +55,14 @@ import (
 // Config holds everything the proxy needs, already read and validated.
 type Config struct {
 	// VendorKeys are the LLM vendors' real keys by vendor ID; the vendor
-	// face (brief §5.2) serves on Listeners.LLM.
+	// face serves on Listeners.LLM.
 	VendorKeys      map[string]string
 	VendorUpstreams map[string]string // vendor ID → base URL, overriding the table (tests)
 	DebugVendor     bool              // log what the sandbox sends the vendor face, never a secret value
 	Client          *http.Client      // for upstream requests
 	StorePath       string
 	StoreKey        []byte // 32 bytes, from the host keychain via the launcher
-	ContainerID     string // launcher-assigned (D-57, D-76)
+	ContainerID     string // launcher-assigned
 	Declared        []string
 	DeclaredDomains []string
 	ProjectNames    []string // what the project calls itself (detect.OwnNames)
@@ -70,7 +70,7 @@ type Config struct {
 	// AuditPath, if set, is the audit trail's file (internal/audit).
 	AuditPath string
 
-	// The egress gateway (§3.3), used when Listeners.Gateway is set.
+	// The egress gateway, used when Listeners.Gateway is set.
 	Policy  *gateway.Policy
 	OrigDst func(net.Conn) (netip.AddrPort, error)                       // SO_ORIGINAL_DST in the container
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error) // real DNS, not the sinkhole
@@ -79,7 +79,7 @@ type Config struct {
 	// through it of its own.
 	NetworkProxy *netproxy.Proxy
 	Never        func() []netip.Addr // addresses never dialed: the proxy's own, its gateway
-	CAPath       string              // the proxy CA, encrypted with a key derived from StoreKey (§12)
+	CAPath       string              // the proxy CA, encrypted with a key derived from StoreKey
 	// DatabasesSocket leads to the databases on the user's computer (database.Relay), and
 	// DatabasesHost is a name for that computer where the socket leads nowhere; "": none.
 	// HostPort is where the console is there: no database.
@@ -94,14 +94,14 @@ type Config struct {
 	// go on event by event, their large bodies are read whole.
 	KubeAPIHosts []string
 	// Unpack decodes git packs and archives, in a separate process in the
-	// binary (D-48); nil decodes in this process.
+	// binary; nil decodes in this process.
 	Unpack func(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error
 
-	// SSHKeys are served on Listeners.SSHAgent (§3.3, D-38).
+	// SSHKeys are served on Listeners.SSHAgent.
 	SSHKeys []sshagent.File
 
 	// Files, if set, is the filesystem face: the projection of the real
-	// workspace the sandbox mounts (brief §5.3). Its Engine, Store, Alarms
+	// workspace the sandbox mounts. Its Engine, Store, Alarms
 	// and Log are filled in here.
 	Files *fsproj.Config
 	// Dirs are directories projected beside the workspace, each as the
@@ -112,7 +112,7 @@ type Config struct {
 	// on Listeners.Git. It needs Files: its Sync and Log are filled in here.
 	Git *gitexec.Config
 
-	// UI, if set, is the UI face on Listeners.Host (brief §5.1).
+	// UI, if set, is the UI face on Listeners.Host.
 	UI *UIConfig
 	// ACP, if set, is the ACP face on Listeners.Host: an editor on the host
 	// talks to the agent in the sandbox (internal/acplink).
@@ -482,7 +482,7 @@ func hideKnown(eng *detect.Engine) func(string) string {
 
 // announceApprovals tells the console of every new request for approval,
 // whichever part queued it: none waits unseen. The log gets the host
-// hashed, as everywhere (N2); the audit trail gets it as aud's Hide does.
+// hashed, as everywhere; the audit trail gets it as aud's Hide does.
 func announceApprovals(st *store.Store, bus *alarm.Bus, log *slog.Logger, aud *audit.Log) {
 	st.OnQueue = func(a store.Approval) {
 		log.Info("approval queued", "number", a.N, "marker_id", a.ID, "type", string(a.Type), "position", a.Position, "host_sha256", dblogin.Hashed(a.Host))
@@ -492,7 +492,7 @@ func announceApprovals(st *store.Store, bus *alarm.Bus, log *slog.Logger, aud *a
 	}
 }
 
-// startGateway builds the egress gateway (§3.3) and its HTTP/TLS inspector.
+// startGateway builds the egress gateway and its HTTP/TLS inspector.
 func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkhole.Server, bus *alarm.Bus,
 	known func(string) (string, string, bool), aud *audit.Log, book *database.Book) (*gateway.Gateway, error) {
 	authority, err := ca.LoadOrCreate(cfg.CAPath, cfg.StoreKey)
@@ -530,7 +530,7 @@ func startGateway(cfg Config, st *store.Store, eng *detect.Engine, names *sinkho
 	return gw, nil
 }
 
-// ParseDeclared parses the declared-secrets file (D-64): a JSON array of
+// ParseDeclared parses the declared-secrets file: a JSON array of
 // strings, the legacy proxy's user_defined_secrets.json format. It returns
 // the deduplicated values and the indexes of entries short enough to match
 // widely. Errors never contain an entry.

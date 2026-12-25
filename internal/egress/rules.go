@@ -13,7 +13,7 @@ import (
 	"redactproxy/internal/store"
 )
 
-// Position is where in a request a value sits (§6: field binding).
+// Position is where in a request a value sits: a secret is bound to a field.
 type Position int
 
 const (
@@ -39,21 +39,21 @@ func (p Position) String() string {
 type verdict struct {
 	allow  bool
 	warn   bool   // allowed, but logged as a warning
-	queue  bool   // blocked; an approval could allow it (§8)
+	queue  bool   // blocked; an approval could allow it
 	reason string // names a rule, never a value
 }
 
 // Approved reports whether the user approved de-redacting the value with
-// this marker ID to host at pos (§8).
+// this marker ID to host at pos.
 type Approved func(id, host string, pos Position) bool
 
-// rules are the de-redaction and binding rules (§6, §7, §9).
+// rules are the de-redaction and binding rules.
 type rules struct {
 	mode     gateway.Mode
 	policy   *gateway.Policy
 	approved Approved
 	// bindings, if set, reports the store's bindings: where a value came
-	// with its destination attached (brief §6).
+	// with its destination attached.
 	bindings func(id, host string, pos Position) bool
 }
 
@@ -65,7 +65,7 @@ func newRules(p *gateway.Policy, approved Approved) *rules {
 }
 
 // providers are the hosts of the provider whose secrets a detection rule
-// names (D-53).
+// names.
 var providers = map[string][]string{
 	"github-token":       {"github.com", "*.github.com", "*.githubusercontent.com"},
 	"gitlab-token":       {"gitlab.com", "*.gitlab.com"},
@@ -241,7 +241,7 @@ func (r *rules) marker(e store.Entry, host string, pos Position) verdict {
 func (r *rules) real(e store.Entry, host string, pos Position) verdict {
 	if r.bindings != nil {
 		// Strict: the sandbox holds no real value, so one in clear is a leak
-		// or a guess (invariant 3).
+		// or a guess.
 		return verdict{reason: "a value the sandbox must not have, in clear"}
 	}
 	if !e.InSandbox {

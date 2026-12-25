@@ -1,4 +1,4 @@
-// Package store is the persistent marker store (design §4.1): the
+// Package store is the persistent marker store: the
 // marker↔value mapping, encrypted on disk with AES-256-GCM.
 package store
 
@@ -42,7 +42,7 @@ const (
 type Origin struct {
 	Source    Source
 	Ref       string // file path or host
-	InSandbox bool   // the sandbox holds the real value (D-77)
+	InSandbox bool   // the sandbox holds the real value
 	Rule      string // the detection rule that found it
 	// Unmatched registers a plain word that is hidden where it was found
 	// but is no known value: detection doesn't match it elsewhere, and
@@ -198,10 +198,10 @@ type Store struct {
 	container string
 	byID      map[string]*Entry
 	texts     map[string][]string   // marker ID → those of the texts by which URLs have the value (reads.go)
-	relayed   map[[32]byte]struct{} // hashes of signed or opaque content relayed from Anthropic (D-81)
-	pending   []Approval            // blocked de-redactions waiting for a decision (§8)
+	relayed   map[[32]byte]struct{} // hashes of signed or opaque content relayed from Anthropic
+	pending   []Approval            // blocked de-redactions waiting for a decision
 	queued    int                   // the next request's number (Approval.N)
-	bindings  map[string][]Binding  // marker ID → where the value may go (brief §6)
+	bindings  map[string][]Binding  // marker ID → where the value may go
 	sent      map[string][]Sent     // host → the values it got that nothing else would match in its answers (sent.go)
 	moved     map[string]*moved     // marker ID → where it was put and no rule finds it (moved.go)
 	matchers  uint64                // changes with those (MovedVersion)
@@ -246,7 +246,7 @@ var earlierMagics = []string{"RPSTORE1", "RPSTORE2"}
 // Open loads or creates the store at path. masterKey (32 bytes, from the host
 // keychain via the launcher) derives the file encryption key and the marker
 // HMAC key. containerID is the launcher-assigned ID of the container this
-// proxy serves (D-57, D-76).
+// proxy serves.
 func Open(path string, masterKey []byte, containerID string) (*Store, error) {
 	if len(masterKey) != 32 {
 		return nil, errors.New("store: master key must be 32 bytes")
@@ -550,7 +550,7 @@ func NonSecret(value string) bool {
 
 // Binding says a value may go to Host in Position: it came with its
 // destination attached (a URL's credentials, a kubeconfig's token, a .netrc
-// entry; brief §6), or beside it (Login).
+// entry), or beside it (Login).
 type Binding struct {
 	Host     string `json:"host"`
 	Position string `json:"position"`
@@ -586,7 +586,7 @@ func (s *Store) BoundHost(id, host string) bool {
 }
 
 // Approval is a blocked de-redaction waiting for, or given, the user's
-// approval (§8). It holds only facts — the value's type, source and rule,
+// approval. It holds only facts — the value's type, source and rule,
 // the destination and the field — never text the agent wrote.
 type Approval struct {
 	ID       string      `json:"id"` // marker ID
@@ -966,7 +966,7 @@ func (s *Store) Lookup(id string) (Entry, bool) {
 }
 
 // InScope returns the entry for a marker ID if it was issued in this store's
-// container (§4.1). Only such markers are ever de-redacted or resolved.
+// container. Only such markers are ever de-redacted or resolved.
 func (s *Store) InScope(id string) (Entry, bool) {
 	e, ok := s.Lookup(id)
 	if !ok || !slices.Contains(e.Containers, s.container) {
@@ -976,7 +976,7 @@ func (s *Store) InScope(id string) (Entry, bool) {
 }
 
 // Registered reports whether id belongs to a registered marker. Only
-// registered markers are exempt from detection (D-80).
+// registered markers are exempt from detection.
 func (s *Store) Registered(id string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -986,7 +986,7 @@ func (s *Store) Registered(id string) bool {
 
 // AddRelayed records the hash of signed or opaque content (a thinking block,
 // an encrypted server-tool result) that the proxy relayed from Anthropic.
-// Only such content goes back to Anthropic unscanned (D-81).
+// Only such content goes back to Anthropic unscanned.
 func (s *Store) AddRelayed(h [32]byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1004,7 +1004,7 @@ func (s *Store) Relayed(h [32]byte) bool {
 	return ok
 }
 
-// Version changes whenever a new value is registered (D-71).
+// Version changes whenever a new value is registered.
 func (s *Store) Version() uint64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

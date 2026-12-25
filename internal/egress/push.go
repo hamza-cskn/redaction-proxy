@@ -20,7 +20,7 @@ var errPushRefused = errors.New("egress: push refused")
 
 // checkPush unpacks what a push sends and blocks it if any object holds a
 // registered marker — a push can't be de-redacted, its objects are
-// content-hashed (§3.3, D-36) — or a known value the rules don't let leave.
+// content-hashed — or a known value the rules don't let leave.
 func (h *handler) checkPush(r *http.Request, body []byte) *blocked {
 	pack, err := gitpack.ReceivePackData(body)
 	if err != nil {

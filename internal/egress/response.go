@@ -19,7 +19,7 @@ import (
 	"redactproxy/internal/store"
 )
 
-// relay passes the response on, redacted (R5): header values, and the body
+// relay passes the response on, redacted: header values, and the body
 // as text or, if binary, scanned for known values.
 func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	e := h.e
@@ -154,8 +154,8 @@ func isHop(k string) bool {
 }
 
 // redactHeader redacts a response header value. A cookie's value is a
-// session secret issued by this host: it becomes a marker bound to the host
-// (§7), so the client sends it back as a marker.
+// session secret issued by this host: it becomes a marker bound to the host,
+// so the client sends it back as a marker.
 func (h *handler) redactHeader(k, v string, o store.Origin) (string, error) {
 	eng := h.engine()
 	if h.publicRegistry() {
@@ -260,7 +260,7 @@ func (h *handler) redactWhole(text string, o store.Origin) (string, error) {
 }
 
 // relayText redacts a text body: as a whole when it fits the buffer, so
-// JSON keys give context (D-59), otherwise as a stream.
+// JSON keys give context, otherwise as a stream.
 func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, contentType string) error {
 	e := h.e
 	// A response the sweep looks for values in (h.resolved) isn't

@@ -36,7 +36,7 @@ type scrubbed struct {
 	kubeHosts     []string          // the servers of mounted kubeconfigs: Kubernetes API hosts
 }
 
-// scrubAll scrubs what the sandbox gets besides the projection (§9):
+// scrubAll scrubs what the sandbox gets besides the projection:
 // credential files become fresh copies, and its environment is scrubbed.
 // A client certificate and its key in a credential file become a stand-in
 // pair authority signs (scrub.Standins); the workspace gets none. The
@@ -214,7 +214,7 @@ func (cfg Config) scrubFile(target string, sc *scrubbed, st *store.Store, eng *d
 	if err != nil {
 		return nil, nil, err
 	}
-	// A credential that names its destination is bound to it (§6).
+	// A credential that names its destination is bound to it.
 	fsproj.BindCredentials(st, eng, target, string(real))
 	// A stand-in goes unasked only where this file binds the real key.
 	for _, sd := range placed {

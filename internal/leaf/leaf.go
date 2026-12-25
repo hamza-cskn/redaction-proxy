@@ -141,7 +141,7 @@ func (t *Translator) resolveAfter(before, s string) string {
 				host = strings.ToLower(host)
 			}
 			if t.cfg.Bound == nil || !t.cfg.Bound(m.ID, host) {
-				continue // shown as a marker: a click sends nothing (§5.1)
+				continue // shown as a marker: a click sends nothing
 			}
 		}
 		real := e.Value

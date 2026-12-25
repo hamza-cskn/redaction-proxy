@@ -1,4 +1,4 @@
-// Package launch starts a sandbox around OpenCode (brief §3): a proxy
+// Package launch starts a sandbox around OpenCode: a proxy
 // container that alone holds real values and network reach, and a sandbox
 // container running OpenCode's server on a projection of the workspace,
 // whose only network leads to the proxy (docs/network.md). Compose is given
@@ -29,15 +29,15 @@ import (
 // Project describes one sandbox.
 type Project struct {
 	Name         string // the Compose project
-	ContainerID  string // launcher-assigned (D-57, D-76)
+	ContainerID  string // launcher-assigned
 	ProxyImage   string
-	SandboxImage string            // the agent's image, with the proxy CA installed (§12)
+	SandboxImage string            // the agent's image, with the proxy CA installed
 	Agent        string            // a name of agents; "": opencode
 	StateDir     string            // host directory for the store and the CA
 	UID, GID     int               // the launcher's user: the proxy and the sandbox run as it
 	PolicyFile   string            // host path of the gateway policy (JSON)
 	Workspace    string            // host path; only the proxy mounts it
-	Files        map[string]string // sandbox path → scrubbed copy of a credential file (§9, D-78)
+	Files        map[string]string // sandbox path → scrubbed copy of a credential file
 	// Dirs: sandbox path → host directory the sandbox gets beside the
 	// workspace, each a projection of its own. Only the proxy mounts them.
 	Dirs         map[string]string
@@ -49,7 +49,7 @@ type Project struct {
 	OpenCode     string   // OpenCode's configuration (JSON), see OpenCodeConfig
 	// SandboxPassword guards the sandbox's server: OpenCode's, or the
 	// bridge to the agent. The sandbox's own tools can read it; no
-	// invariant rests on it (brief §8).
+	// invariant rests on it.
 	SandboxPassword string
 	// VendorUpstreams: vendor ID → base URL in place of the built-in one
 	// (tests).
@@ -57,8 +57,8 @@ type Project struct {
 	UpstreamCA      string // optional host path: private CAs of allowlisted hosts
 	// Network is the proxy of the host's network and its CAs.
 	Network hostNetwork
-	// SSHKeys are host paths of private keys for the ssh-agent socket
-	// (§3.3): the proxy signs with them, the sandbox sees the socket only.
+	// SSHKeys are host paths of private keys for the ssh-agent socket:
+	// the proxy signs with them, the sandbox sees the socket only.
 	SSHKeys []string
 	// DeclaredFile is the host path of a declared-secrets file (optional):
 	// the proxy reads it as a file secret, the sandbox never sees it.
@@ -419,7 +419,7 @@ func (p Project) sandbox(a agent, label map[string]string) service {
 		SecurityOpt: []string{"no-new-privileges:true"},
 		Environment: p.sandboxEnv(a),
 		// Volumes only, and one read-only file: no path of the host's
-		// workspace, no host socket, no secret (invariant 1). With SSH keys,
+		// workspace, no host socket, no secret. With SSH keys,
 		// the proxy's ssh-agent socket, read-only (Compose).
 		Volumes: []mount{
 			{Type: "volume", Source: "projection", Target: workspaceDir},
@@ -564,7 +564,7 @@ func (p Project) check() error {
 // OpenCodeConfig is the sandbox's OpenCode configuration: no updates, no
 // sharing, no snapshots (they need a git directory of OpenCode's own for
 // the workspace, and the sandbox's git there is the proxy's). The vendor face fills in
-// the providers (§5.2).
+// the providers.
 func OpenCodeConfig(providers map[string]any) (string, error) {
 	cfg := map[string]any{"$schema": "https://opencode.ai/config.json", "update": "disable", "share": "disabled",
 		"snapshots": false}

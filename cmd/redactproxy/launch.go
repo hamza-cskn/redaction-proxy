@@ -92,7 +92,7 @@ func launchFlags(args []string) (launch.Config, error) {
 }
 
 // launchCmd starts a sandbox and stays in the foreground as its console:
-// alarms and notices are printed here, never in the TUI (brief §5.1).
+// alarms and notices are printed here, never in the TUI.
 // Ctrl-C, or closing the terminal, stops the sandbox.
 func launchCmd(args []string) error {
 	c, err := launchFlags(args)

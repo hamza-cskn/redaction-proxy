@@ -10,7 +10,7 @@ const (
 
 // events classifies every event type of OpenCode 2.2.7's server
 // (testdata/openapi-2.2.7.json). Unknown types are dropped. tui.* events
-// are dropped: they let the sandbox drive the TUI (§5.1).
+// are dropped: they let the sandbox drive the TUI.
 var events = map[string]evPolicy{
 	"server.connected":               evPass,
 	"agent.updated":                  evResolve,

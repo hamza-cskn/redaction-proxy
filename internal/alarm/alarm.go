@@ -1,4 +1,4 @@
-// Package alarm is the proxy's out-of-band alarm channel (brief §4.3, §5.1).
+// Package alarm is the proxy's out-of-band alarm channel.
 // An alarm says that a value the dictionary knows appeared in clear in data
 // from the marker zone, or that the proxy refused something on a holder rule.
 // Alarms carry facts the proxy verified (a face, a kind, a marker ID, a path
@@ -72,8 +72,8 @@ type Event struct {
 	TooLarge bool `json:"too_large,omitempty"`
 	// Approval is the request this event says is waiting (store.OnQueue).
 	Approval *store.Approval `json:"approval,omitempty"`
-	// ConsoleOnly: the raiser logs the event itself, with names hashed
-	// (N2); the bus doesn't log it.
+	// ConsoleOnly: the raiser logs the event itself, with names hashed;
+	// the bus doesn't log it.
 	ConsoleOnly bool `json:"-"`
 }
 

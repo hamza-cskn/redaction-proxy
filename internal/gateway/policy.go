@@ -16,7 +16,7 @@ import (
 	"redactproxy/internal/database"
 )
 
-// Mode is the de-redaction mode (§6).
+// Mode is the de-redaction mode.
 type Mode string
 
 const (
@@ -26,7 +26,7 @@ const (
 
 // PolicyConfig is the gateway's policy as written in its config file.
 //
-// Allow entries name the destinations the agent may reach (§3.3):
+// Allow entries name the destinations the agent may reach:
 //
 //	example.com          the host on ports 80 and 443
 //	*.example.com        any subdomain (one or more labels), ports 80 and 443
@@ -38,12 +38,12 @@ type PolicyConfig struct {
 	// Downloads are hosts, written as in Allow and without a port, that a
 	// program may only read from: GET and HEAD, on port 443.
 	Downloads   []string `json:"downloads"`
-	Passthrough []string `json:"passthrough"` // TLS not decrypted: pinned or embedded roots (D-44)
-	Registries  []string `json:"registries"`  // public package registries besides the built-in ones (§11)
-	DataHosts   []string `json:"data_hosts"`  // hosts that hold your data: unscannable responses are blocked (§11)
+	Passthrough []string `json:"passthrough"` // TLS not decrypted: pinned or embedded roots
+	Registries  []string `json:"registries"`  // public package registries besides the built-in ones
+	DataHosts   []string `json:"data_hosts"`  // hosts that hold your data: unscannable responses are blocked
 	// Uninspected are hosts the sandbox may reach without inspection: raw
 	// TCP, passthrough TLS, binary and archive responses. Their responses
-	// are not redacted (brief §5.3); strict mode refuses all of these
+	// are not redacted; strict mode refuses all of these
 	// for any other host.
 	Uninspected []string `json:"uninspected"`
 	// PublicGitHub opens GitHub for what it gives to everybody: downloads
@@ -78,11 +78,11 @@ type allowRule struct {
 }
 
 // neverAllowed are Anthropic's hosts. The agent reaches Anthropic only
-// through the LLM endpoint, which redacts (R2, §5 rule 5).
+// through the LLM endpoint, which redacts.
 var neverAllowed = mustPatterns("anthropic.com", "*.anthropic.com", "claude.ai", "*.claude.ai", "claude.com", "*.claude.com")
 
 // publicSurface are services where a request body can become public:
-// de-redaction there goes into header and auth positions only (§6).
+// de-redaction there goes into header and auth positions only.
 var publicSurface = mustPatterns(
 	"github.com", "*.github.com", "*.githubusercontent.com", "gist.github.com",
 	"gitlab.com", "*.gitlab.com", "bitbucket.org", "*.bitbucket.org",
@@ -96,7 +96,7 @@ var publicSurface = mustPatterns(
 	"transfer.sh", "file.io", "0x0.st",
 )
 
-// publicRegistries serve public packages: their archives pass unscanned (§11).
+// publicRegistries serve public packages: their archives pass unscanned.
 var publicRegistries = mustPatterns(
 	"registry.npmjs.org", "registry.npmjs.com", "registry.yarnpkg.com", "files.pythonhosted.org", "pypi.org",
 	"proxy.golang.org", "sum.golang.org", "crates.io", "static.crates.io", "index.crates.io",
@@ -398,13 +398,13 @@ func containsPort(ps []uint16, p uint16) bool {
 	return false
 }
 
-// Passthrough reports whether TLS to host is tunneled undecrypted (D-44).
+// Passthrough reports whether TLS to host is tunneled undecrypted.
 func (p *Policy) Passthrough(host string) bool { return matchAny(p.passthrough, normHost(host)) }
 
 // Uninspected reports whether the user let host go uninspected.
 func (p *Policy) Uninspected(host string) bool { return matchAny(p.uninspected, normHost(host)) }
 
-// Registry reports whether host is a public package registry (§11).
+// Registry reports whether host is a public package registry.
 func (p *Policy) Registry(host string) bool { return matchAny(p.registries, normHost(host)) }
 
 // PublishedFiles reports whether host serves nothing but files published to
@@ -431,11 +431,11 @@ func (p *Policy) PublicGitHub(host string) bool {
 // on to.
 func GitHubFiles(host string) bool { return matchAny(githubFiles, normHost(host)) }
 
-// DataHost reports whether host holds the user's data (§11).
+// DataHost reports whether host holds the user's data.
 func (p *Policy) DataHost(host string) bool { return matchAny(p.dataHosts, normHost(host)) }
 
 // PublicSurface reports whether host is on the built-in list of services
-// with public surfaces (§6).
+// with public surfaces.
 func (p *Policy) PublicSurface(host string) bool { return matchAny(p.public, normHost(host)) }
 
 // PublicSurface is that list itself.

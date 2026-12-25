@@ -1,5 +1,4 @@
-// Package console is the proxy's out-of-band channel to the user (brief
-// §5.1): the launcher's terminal reads alarms from it and sends the user's
+// Package console is the proxy's out-of-band channel to the user: the launcher's terminal reads alarms from it and sends the user's
 // decisions back. It shares the host-facing listener with the UI face under
 // Prefix, behind a token of its own that the TUI never has.
 package console
@@ -32,7 +31,7 @@ const Prefix = "/__redactproxy/"
 type Handler struct {
 	Token  string
 	Alarms *alarm.Bus
-	// Approvals are the blocked de-redactions the user may allow (§8),
+	// Approvals are the blocked de-redactions the user may allow,
 	// decided during the session: the proxy is the store's only writer.
 	Approvals Approvals
 	// File reads a file of the workspace, for what is said of a request
