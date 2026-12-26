@@ -94,6 +94,11 @@ A database on another server opens the same way, with `allow db.dev.example.com:
   since your app needs it to start. `redactproxy -paranoid` hides such values
   too, and more projects won't start; type it at each start. A secret you know
   of goes in a file that you pass with `-declared-file`.
+- **It doesn't let the agent's commands compute with a secret.** A stand-in is swapped
+  where it leaves for the host it belongs to. What works on the value itself in the
+  sandbox (hashes it, signs with it, checks its length) works on the stand-in, and the
+  result is another one. We take it that this isn't done there. Tests do it at times: one
+  can fail for the agent and pass for you. [More](docs/opencode.md#known-limits).
 - **It doesn't stop the agent from changing your project.** Its edits and deletes
   reach your real files. Deleted ones are kept in a trash folder, but keep your
   project in git anyway.

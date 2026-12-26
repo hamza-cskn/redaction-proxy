@@ -2246,6 +2246,21 @@ and two fake services; the unit tests cover the same rules in isolation.
 
 ## Known limits
 
+- **Nothing in the sandbox computes with a secret: we assume it, and promise nothing
+  for what does.** In `default` and `paranoid` a secret is something that is carried,
+  from a file to the host it belongs to, and there the real value takes the stand-in's
+  place. What works on the value itself gets the stand-in, and its result isn't the one
+  that your computer gives: a hash of it that is compared, a signature, a check or a
+  decryption with it, a rule for its length or its characters. The same holds for what
+  is hidden though it is no password: an e-mail address, a phone number, an IP address.
+  What is covered all the same is under "Credential brokers" below.
+
+  You meet it in tests first. A test has a value and the result expected of it side by
+  side, and only the value is hidden. So a test can fail in the sandbox and pass on
+  your computer, and nobody changed anything. Of 152 public projects whose tests pass
+  without the proxy, 80 had one or more that failed with it, and in 63 of these 80 such
+  a value was among the causes (measured on 2026-12-25). Run such a test on your own
+  computer. In proxied mode this doesn't come up: commands have the real values there.
 - **Low-entropy values** can be guessed. Each guess that hits raises an
   alarm (brief §7).
 - **What the dictionary doesn't know crosses.** A secret no detector
