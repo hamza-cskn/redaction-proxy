@@ -1,4 +1,6 @@
 .git
 bin
+dist
+internal/linuxbuild/redactproxy-linux
 secrets
 demo

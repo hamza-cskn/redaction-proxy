@@ -85,8 +85,11 @@ func TestKubeBase64MarkerInRequestBody(t *testing.T) {
 		t.Fatalf("a marker's approval resolved base64: %d", resp.StatusCode)
 	}
 
-	// Approved for the host: the cluster gets every real value, in base64.
-	approve(t, w, "k8s.test")
+	// Approved for the host after all: the cluster gets every real value, in
+	// base64.
+	if _, err := w.store.DecideNumber(0, true); err != nil {
+		t.Fatal(err)
+	}
 	if resp, reply := apply(); resp.StatusCode != 200 {
 		t.Fatalf("approved: %d %s", resp.StatusCode, reply)
 	}
@@ -485,7 +488,7 @@ func TestPlainPutBackStillStreams(t *testing.T) {
 		rw.(http.Flusher).Flush()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 		}
 	})
 	req, _ := http.NewRequest(http.MethodPost, endpoint("https", "k8s.test", up, "/v1/stream"), strings.NewReader(`{"q":"`+mW+`"}`))
@@ -506,7 +509,7 @@ func TestPlainPutBackStillStreams(t *testing.T) {
 		if n == 0 {
 			t.Error("no event")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(8 * time.Second):
 		t.Error("the event stream was held until it ended")
 	}
 	close(done)

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -41,6 +42,56 @@ func TestSecretHeavyURLParts(t *testing.T) {
 	for _, line := range []string{"HOMEPAGE=https://example.com/docs/getting-started", "API=https://api.example.com:8443/v1/items?page=2"} {
 		if res, _ := eng.Redact(line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile}); res.Text != line {
 			t.Errorf("%s redacted: %s", line, res.Text)
+		}
+	}
+}
+
+// What a parameter with a secret's name is given is one whatever it looks like, as
+// behind the name on a line of its own, and so is a passphrase in the path. An
+// address was searched for random-looking parts alone, and those have no blanks.
+func TestSpelledSecretInAnAddress(t *testing.T) {
+	phrase := strings.Join([]string{"hazel", "velvet", "pepper", "pumpkin"}, " ")
+	short := "hun" + "ter2"
+	for _, tc := range []struct{ line, secret, want string }{
+		{"CALLBACK=https://api.shop.com/v1/hook?token=VALUE", phrase, "CALLBACK=https://api.shop.com/v1/hook?token=<token>"},
+		{"CALLBACK=\"https://api.shop.com/v1/hook?id=7&access_token=VALUE&page=2\" # the shop's", phrase, "CALLBACK=\"https://api.shop.com/v1/hook?id=7&access_token=<token>&page=2\" # the shop's"},
+		{"CALLBACK=https://api.shop.com/v1/hook?token=VALUE", short, "CALLBACK=https://api.shop.com/v1/hook?token=<token>"},
+		{"CALLBACK=https://api.shop.com/v1/hook?key=VALUE", short, "CALLBACK=https://api.shop.com/v1/hook?key=<token>"},
+		{"SOCKET=wss://live.shop.com/?client_secret=VALUE", phrase, "SOCKET=wss://live.shop.com/?client_secret=<token>"},
+		{"HOOK=https://api.shop.com/v1/hook/VALUE", phrase, "HOOK=https://api.shop.com/v1/hook/<token>"},
+		{"HOOK='https://api.shop.com/v1/hook/VALUE/orders'", phrase, "HOOK='https://api.shop.com/v1/hook/<token>/orders'"},
+		{"HOOK=https://api.shop.com/v1/hook/VALUE", "Hazel-7 velvet " + "pepper's 42", "HOOK=https://api.shop.com/v1/hook/<token>"},
+		{"HOOK=https://api.shop.com/v1/hook#VALUE", phrase, "HOOK=https://api.shop.com/v1/hook#<token>"},
+	} {
+		res, _ := redactFresh(t, Config{}, strings.Replace(tc.line, "VALUE", tc.secret, 1)+"\n", ProfileSecretHeavy)
+		if got := marker.Pattern.ReplaceAllString(res.Text, "<token>"); got != tc.want+"\n" {
+			t.Errorf("%s with %q: got %q, want %q", tc.line, tc.secret, got, tc.want)
+		}
+	}
+	// A phrase in a path has no name that says what it is: it is hidden there
+	// alone, and stays where the project says the same.
+	res, _ := redactFresh(t, Config{}, "HOOK=https://api.shop.com/v1/hook/"+phrase+"\nTITLE="+phrase+"\n", ProfileSecretHeavy)
+	if strings.Count(res.Text, phrase) != 1 {
+		t.Errorf("a phrase in a path and in another line: %q", res.Text)
+	}
+	// Places of files, settings and what stands for a value.
+	for _, line := range []string{
+		"DOCS=https://wiki.shop.com/pages/Shared Documents/Price list.pdf",
+		"DOCS=https://wiki.shop.com/files/Price list of 2024.pdf",
+		"SHARE=smb://files.shop.com/Orders of this week/All open ones",
+		"APP=file:///C:/Program Files/My very own App/run.exe",
+		"LINK=https://chat.shop.com/send?text=Check out our new app",
+		"DB=mongodb://db.shop.com/orders?authSource=admin&authMechanism=PLAIN&replicaSet=main",
+		"JDBC=jdbc:mysql://db.shop.com/orders?allowPublicKeyRetrieval=true&passwordCharacterEncoding=utf8",
+		"API=https://api.shop.com/v1?token=${API_TOKEN}&page=2",
+		"API=https://api.shop.com/v1?token=<your token>",
+		"API=https://api.shop.com/v1?token={token}",
+		"API=https://api.shop.com/v1?token=&page=2",
+		"TLS=https://api.shop.com/v1?key=/etc/ssl/shop.key",
+		"CACHE=https://api.shop.com/v1?token_ttl=3600&token_type=bearer",
+	} {
+		if res, _ := redactFresh(t, Config{}, line+"\n", ProfileSecretHeavy); res.Text != line+"\n" {
+			t.Errorf("%s became %s", line, res.Text)
 		}
 	}
 }

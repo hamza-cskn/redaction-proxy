@@ -1,4 +1,4 @@
-// Package alarm is the proxy's out-of-band alarm channel (brief §4.3, §5.1).
+// Package alarm is the proxy's out-of-band alarm channel.
 // An alarm says that a value the dictionary knows appeared in clear in data
 // from the marker zone, or that the proxy refused something on a holder rule.
 // Alarms carry facts the proxy verified (a face, a kind, a marker ID, a path
@@ -8,6 +8,7 @@ package alarm
 
 import (
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -50,6 +51,10 @@ type Event struct {
 	Path     string    `json:"path,omitempty"`   // a real workspace path, for the files face
 	Dest     string    `json:"dest,omitempty"`   // a destination host
 	Detail   string    `json:"detail,omitempty"` // a fixed phrase from the proxy, never agent text
+	// Allow is the entry that opens Dest, where the event says no more than
+	// that a host with a public name isn't in the allow list: the console
+	// tells of several such at once (launch, together).
+	Allow string `json:"allow,omitempty"`
 	// Count is how many times the event was raised: one that says of a
 	// value what a kept one says is counted there, not kept again.
 	Count int `json:"count,omitempty"`
@@ -59,12 +64,17 @@ type Event struct {
 	// OfMarker: the sandbox wrote or sent the value's marker, not the
 	// value. Nothing in that says the value is no secret, so the console
 	// doesn't offer to exempt it: the sandbox holds a marker of every
-	// secret and could ask for each this way.
+	// secret and could ask for each this way. It is not set when the marker
+	// has the value matched in more places (fsproj, stayHidden): to exempt
+	// the value is what takes that back.
 	OfMarker bool `json:"of_marker,omitempty"`
+	// TooLarge: the store doesn't keep the value, only what it knows it by.
+	// The console fills it in, as it does Origin.
+	TooLarge bool `json:"too_large,omitempty"`
 	// Approval is the request this event says is waiting (store.OnQueue).
 	Approval *store.Approval `json:"approval,omitempty"`
-	// ConsoleOnly: the raiser logs the event itself, with names hashed
-	// (N2); the bus doesn't log it.
+	// ConsoleOnly: the raiser logs the event itself, with names hashed;
+	// the bus doesn't log it.
 	ConsoleOnly bool `json:"-"`
 }
 
@@ -127,13 +137,7 @@ func (b *Bus) Raise(e Event) {
 	}
 	if e.Severity == Alarm {
 		cut := e.Time.Add(-b.cfg.Window)
-		kept := b.alarms[:0]
-		for _, t := range b.alarms {
-			if t.After(cut) {
-				kept = append(kept, t)
-			}
-		}
-		b.alarms = append(kept, e.Time)
+		b.alarms = append(slices.DeleteFunc(b.alarms, func(t time.Time) bool { return !t.After(cut) }), e.Time)
 		if b.cfg.FreezeAfter > 0 && len(b.alarms) >= b.cfg.FreezeAfter && !b.frozen {
 			b.frozen = true
 			b.cfg.Log.Error("session frozen", "alarms", len(b.alarms))
@@ -141,15 +145,9 @@ func (b *Bus) Raise(e Event) {
 	}
 	// The console gets an event once: line after line of the same value
 	// for the same reason hides the next one that matters.
-	repeat := false
-	for i := range b.recent {
-		if e.repeats(b.recent[i]) {
-			b.recent[i].Count++
-			repeat = true
-			break
-		}
-	}
-	if !repeat {
+	if i := slices.IndexFunc(b.recent, e.repeats); i >= 0 {
+		b.recent[i].Count++
+	} else {
 		b.seq++
 		e.Seq, e.Count = b.seq, 1
 		b.recent = append(b.recent, e)

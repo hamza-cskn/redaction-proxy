@@ -177,7 +177,10 @@ func TestBehaviorIPv4Context(t *testing.T) {
 		{name: "in quotes", text: `"10.0.0.5"`, want: []string{"ip=10.0.0.5"}},
 		{name: "glued to letters", text: "host10.0.0.5port", want: []string{"ip=10.0.0.5"}, keep: []string{"host<ip>port"}},
 		{name: "key=value", text: "addr=10.0.0.5;", want: []string{"ip=10.0.0.5"}, keep: []string{"addr=<ip>;"}},
+		{name: "added by a patch", text: "+10.20.30.41 db1", want: []string{"ip=10.20.30.41"}, keep: []string{"+<ip> db1"}},
 		{name: "comma list", text: "10.0.0.5,10.0.0.6,10.0.0.7", want: []string{"ip=10.0.0.5", "ip=10.0.0.6", "ip=10.0.0.7"}},
+		{name: "a section's number", text: `0.0.0.0/32,"""This host on this network""","[RFC 1122, Section 3.2.1.3]",1981-09`, want: ipNone,
+			note: "plausible's registry of special networks; catchable: Section before four short numbers"},
 		{name: "range of two addresses", text: "10.0.0.1-10.0.0.9", want: []string{"ip=10.0.0.1", "ip=10.0.0.9"}, keep: []string{"<ip>-<ip>"}},
 		{name: "range with dots", text: "10.0.0.1..10.0.0.9", want: []string{"ip=10.0.0.1", "ip=10.0.0.9"}},
 		{name: "range with a short end", text: "10.0.0.1-9", want: []string{"ip=10.0.0.1"}, keep: []string{"<ip>-9"}},
@@ -246,10 +249,10 @@ func TestBehaviorIPv4LookAlikes(t *testing.T) {
 		{name: "firmware version", text: "firmware 1.2.3.4", want: ipNone, gap: testkit.FalsePositive},
 		{name: "package with version", text: "nuget Newtonsoft.Json 13.0.3.1", want: ipNone, gap: testkit.FalsePositive},
 		{name: "assembly attribute", text: `AssemblyVersion("1.0.0.0")`, want: ipNone, gap: testkit.FalsePositive, note: "catchable: the word Version is glued to the bracket"},
-		{name: "short OID", text: "OID 1.3.6.1", want: ipNone, gap: testkit.FalsePositive, note: "catchable: the word OID"},
+		{name: "short OID", text: "OID 1.3.6.1", want: ipNone},
 		{name: "X.509 extension OID", text: "2.5.29.17", want: []string{"ip=2.5.29.17"}, note: "accepted: without context it is an address"},
-		{name: "section number", text: "see section 1.2.3.4 of the spec", want: ipNone, gap: testkit.FalsePositive, note: "catchable: the word section"},
-		{name: "section sign", text: "§ 3.2.1.4 Overview", want: ipNone, gap: testkit.FalsePositive},
+		{name: "section number", text: "see section 1.2.3.4 of the spec", want: ipNone},
+		{name: "section sign", text: "§ 3.2.1.4 Overview", want: ipNone},
 		{name: "semver build metadata", text: "1.0.0+build.1.2.3.4", want: ipNone, gap: testkit.FalsePositive, note: "catchable: part of a longer dotted token"},
 		{name: "semver pre-release", text: "1.0.0-rc.1.2.3.4", want: ipNone, gap: testkit.FalsePositive},
 		{name: "snapshot version", text: "1.2.3.4-SNAPSHOT", want: ipNone, gap: testkit.FalsePositive},
@@ -257,7 +260,7 @@ func TestBehaviorIPv4LookAlikes(t *testing.T) {
 		{name: "tarball name", text: "foo-1.2.3.4.tar.gz", want: ipNone, gap: testkit.FalsePositive, note: "catchable: name-version.ext"},
 		{name: "deb package name", text: "foo_1.2.3.4_amd64.deb", want: ipNone, gap: testkit.FalsePositive},
 		{name: "minified script name", text: "jquery-1.2.3.4.min.js", want: ipNone, gap: testkit.FalsePositive},
-		{name: "docker image tag", text: "image: nginx:1.25.3.1", want: ipNone, gap: testkit.FalsePositive, note: "debatable: name:1.2.3.4 could be host:address"},
+		{name: "docker image tag", text: "image: nginx:1.25.3.1", want: ipNone},
 		{name: "node stack trace path", text: "at Object.<anonymous> (/app/node_modules/pkg-1.2.3.4/index.js:10:5)", want: ipNone, gap: testkit.FalsePositive},
 		{name: "python traceback path", text: `File "/usr/lib/python3/site-packages/foo-1.2.3.4-py3.11.egg/foo.py", line 12`, want: ipNone, gap: testkit.FalsePositive},
 		{name: "lockfile resolved URL", text: "resolved https://registry.npmjs.org/x/-/x-1.2.3.4.tgz", want: ipNone, gap: testkit.FalsePositive},
@@ -272,8 +275,7 @@ func TestBehaviorIPInJSON(t *testing.T) {
 	ipRun(t, []ipCase{
 		// A JSON document is redacted string by string, so the value loses
 		// the key that says it is a version.
-		{name: "package.json version", text: `{"version": "1.2.3.4"}`, want: ipNone, gap: testkit.FalsePositive,
-			note: "the version context is the JSON key; the same pair as plain text is kept"},
+		{name: "package.json version", text: `{"version": "1.2.3.4"}`, want: ipNone},
 		{name: "version key in a JSON fragment", text: `"version": "1.2.3.4"`, want: ipNone},
 		{name: "dependency version", text: `{"dependencies": {"left-pad": "1.2.3.4"}}`, want: ipNone, gap: testkit.FalsePositive,
 			note: "debatable: only the file (package.json) says these are versions"},
@@ -339,6 +341,14 @@ func TestBehaviorIPv6(t *testing.T) {
 		{name: "unbracketed port is swallowed", text: "2a01:4f8::1:8080", want: []string{"ip=2a01:4f8::1:8080"},
 			note: "accepted: without brackets the port is a valid last group"},
 		{name: "nine groups", text: "1:2:3:4:5:6:7:8:9", want: ipNone},
+		// Not the numbers of a colour (TestBehaviorIPv6LookAlikes).
+		{name: "where a colour can stand", text: `parameters: "fd38:2::255:0:0"`, want: []string{"ip=fd38:2::255:0:0"}},
+		{name: "a colour's start and a letter", text: `parameters: "38:2::25f:0:0"`, want: []string{"ip=38:2::25f:0:0"}},
+		{name: "a colour's start and a number over 255", text: `parameters: "38:2::256:0:0"`, want: []string{"ip=38:2::256:0:0"}},
+		{name: "behind a word and a colon", text: "v=spf1 ip6:2a01:4f8::/32 -all", hide: []string{"2a01:4f8"}, gap: testkit.Leak,
+			note: "catchable: the word before the colon is no group; an address known from elsewhere is found"},
+		{name: "a colon behind it", text: "From 2a01:4f8::1: icmp_seq=1 Destination unreachable", hide: []string{"2a01:4f8"}, gap: testkit.Leak,
+			note: "catchable: what follows the colon is no group; an address known from elsewhere is found"},
 		{name: "not hex", text: "2a01:4f8::g", want: ipNone},
 		// Short forms are valid addresses, but in practice they are code.
 		{name: "short form 1::2", text: "1::2", want: ipNone, note: "accepted: Python slices look the same"},
@@ -368,19 +378,21 @@ func TestBehaviorIPv6LookAlikes(t *testing.T) {
 		"x = a[1::2]", "a[::2]", "a[::-1]", "{a: 1, b: 2}",
 		"ratio 16:9:4", "verse 3:16:2", "port mapping 8080:80:tcp", "0000:00:1f.2 SATA controller", "ID 1234:5678", "10::20",
 		`C:\Users\x`,
+		// Colours of a terminal, with nothing or a number for their space.
+		`raw_sequence: "\x1B[38:2::255:0:0m", parameters: "38:2::255:0:0"`, // sharkdp/bat
+		`"1;48:2::10:20:30"`, `"58:2::0:0:255"`, `"38:2:1::20:30"`, `"38:2:0:255:0:0:0:1"`,
 	} {
 		t.Run("kept/"+text, func(t *testing.T) { expectKept(t, testkit.Works, Config{}, text, ProfileDefault) })
 	}
 	ipRun(t, []ipCase{
-		{name: "Rust float method", text: "f64::add(1.0, 2.0)", want: ipNone, gap: testkit.FalsePositive,
-			note: "catchable: two groups, the second without a digit, followed by a bracket"},
-		{name: "C++ scope of hex-like names", text: "Abc1::Def2", want: ipNone, gap: testkit.FalsePositive, note: "debatable: valid as an address"},
+		{name: "Rust float method", text: "f64::add(1.0, 2.0)", want: ipNone},
+		{name: "C++ scope of hex-like names", text: "Abc1::Def2", want: ipNone},
 		{name: "year scope", text: "2024::01", want: ipNone, gap: testkit.FalsePositive, note: "debatable"},
-		{name: "eight-byte key id", text: "key id 01:23:45:67:89:ab:cd:ef", want: ipNone, gap: testkit.FalsePositive,
-			note: "catchable: eight groups of exactly two digits are bytes, not an address"},
+		{name: "eight-byte key id", text: "key id 01:23:45:67:89:ab:cd:ef", want: ipNone},
 		{name: "EUI-64 hardware address", text: "00:1a:2b:ff:fe:3c:4d:5e", want: ipNone, gap: testkit.FalsePositive, note: "same rule as the 6-byte MAC, which is kept"},
-		{name: "fibre channel WWN", text: "wwn 50:06:01:60:3b:a0:1c:2f", want: ipNone, gap: testkit.FalsePositive, note: "catchable: eight two-digit groups"},
-		{name: "truncated fingerprint", text: "ab:cd:ef:01:23:45:67:89", want: ipNone, gap: testkit.FalsePositive},
+		{name: "fibre channel WWN", text: "wwn 50:06:01:60:3b:a0:1c:2f", want: ipNone},
+		{name: "truncated fingerprint", text: "ab:cd:ef:01:23:45:67:89", want: ipNone},
+		{name: "range of lines", text: "--line-range=10::abc", want: ipNone}, // sharkdp/bat
 	})
 }
 
@@ -390,8 +402,8 @@ func TestBehaviorIPKnownValues(t *testing.T) {
 	ipSeq(t, "address seen first", nil, []ipCase{
 		{name: "first sight", text: "10.0.0.5", want: []string{"ip=10.0.0.5"}},
 		{name: "same marker again", text: "ping 10.0.0.5", want: []string{"ip=10.0.0.5"}},
-		{name: "inside a five-part number", text: "110.0.0.5.2", want: ipNone, gap: testkit.Wrong,
-			note: "a fresh engine keeps this; the known address is cut out of the middle"},
+		{name: "inside a five-part number", text: "110.0.0.5.2", want: ipNone, gap: testkit.FalsePositive,
+			note: "a fresh engine keeps this; the known address is cut out of the middle, the safe side, and is put back there (address_test.go)"},
 		{name: "after the version prefix", text: "v10.0.0.5", want: ipNone, gap: testkit.FalsePositive,
 			note: "debatable: a fresh engine keeps it as a version; hiding a known address everywhere is the safe side"},
 		{name: "dashed form of a known address", text: "10-0-0-5.nip.io", hide: []string{"10-0-0-5"}, gap: testkit.Leak,
@@ -400,8 +412,9 @@ func TestBehaviorIPKnownValues(t *testing.T) {
 	})
 	ipSeq(t, "address inside a longer number", nil, []ipCase{
 		{name: "first sight", text: "192.168.1.10", want: []string{"ip=192.168.1.10"}},
-		{name: "digits on both sides", text: "2192.168.1.100", want: ipNone, gap: testkit.Wrong,
-			note: "the output is 2<ip>0: not an address, and the known one is cut out of a number"},
-		{name: "five-part build number", text: "build 192.168.1.10.7", want: ipNone, gap: testkit.Wrong, note: "debatable: safe side"},
+		{name: "digits on both sides", text: "2192.168.1.100", want: ipNone, gap: testkit.FalsePositive,
+			note: "the output is 2<ip>0: not an address, and the known one is cut out of a number, the safe side"},
+		{name: "a number behind it", text: "build 192.168.1.10.7", want: []string{"ip=192.168.1.10"},
+			note: "a build number to a fresh engine; tcpdump writes an address and its port so"},
 	})
 }

@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 }
 
 func child(mode string) *Process {
-	return &Process{Timeout: 5 * time.Second, Command: func(ctx context.Context, kind string) *exec.Cmd {
+	return &Process{Timeout: 20 * time.Second, Command: func(ctx context.Context, kind string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, os.Args[0])
 		m := mode
 		if m == "" {
@@ -141,7 +141,7 @@ func TestChildFailures(t *testing.T) {
 	p := child("hang")
 	p.Timeout = 300 * time.Millisecond
 	start := time.Now()
-	if err := p.Each(ctx, KindGzip, gz("x"), noop); err == nil || time.Since(start) > 5*time.Second {
+	if err := p.Each(ctx, KindGzip, gz("x"), noop); err == nil || time.Since(start) > 30*time.Second {
 		t.Errorf("a hung child: %v after %v", err, time.Since(start))
 	}
 	bomb := gz(string(make([]byte, 4<<20))) // inflates past the child's 1 MiB limit

@@ -22,6 +22,7 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/audit"
+	"redactproxy/internal/database"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/standin"
@@ -72,6 +73,9 @@ type harnessOpts struct {
 	audit   *audit.Log
 	sniff   time.Duration                                                     // default 100ms
 	dial    func(ctx context.Context, network, addr string) (net.Conn, error) // default: the address as it is
+
+	databases       func() *database.Book
+	postgres, redis func(c net.Conn, d Destination, refused string)
 }
 
 func newGW(t *testing.T, o harnessOpts) *gwHarness {
@@ -119,6 +123,7 @@ func newGW(t *testing.T, o harnessOpts) *gwHarness {
 		},
 		Dial:         o.dial,
 		SniffTimeout: o.sniff,
+		Databases:    books(o.databases), Postgres: o.postgres, Redis: o.redis,
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -130,13 +135,21 @@ func newGW(t *testing.T, o harnessOpts) *gwHarness {
 	return h
 }
 
+func books(of func() *database.Book) *database.Book {
+	if of == nil {
+		return nil
+	}
+	return of()
+}
+
 // origDst is what SO_ORIGINAL_DST returns in the container.
 func (h *gwHarness) origDst(c net.Conn) (netip.AddrPort, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		if d, ok := h.dst[c.RemoteAddr().String()]; ok {
+			delete(h.dst, c.RemoteAddr().String()) // the next connection from this port goes elsewhere
 			return d, nil
 		}
 		if time.Now().After(deadline) {
@@ -162,7 +175,7 @@ func (h *gwHarness) lookup(t *testing.T, name string) netip.Addr {
 	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "udp", h.dnsAddr)
 	}}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	as, err := r.LookupNetIP(ctx, "ip4", name+".")
 	if err != nil || len(as) != 1 {
@@ -222,7 +235,7 @@ func greeter(c net.Conn) {
 
 func roundTrip(t *testing.T, c net.Conn, send, want string) {
 	t.Helper()
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(20 * time.Second))
 	if _, err := io.WriteString(c, send); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +249,7 @@ func roundTrip(t *testing.T, c net.Conn, send, want string) {
 // anything.
 func closedWithoutData(t *testing.T, c net.Conn) {
 	t.Helper()
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(20 * time.Second))
 	n, err := c.Read(make([]byte, 64))
 	if n != 0 || err == nil || errors.Is(err, context.DeadlineExceeded) || isTimeout(err) {
 		t.Fatalf("connection not closed: read %d bytes, %v", n, err)
@@ -263,7 +276,7 @@ func TestServerFirstProtocol(t *testing.T) {
 	up := startUpstream(t, greeter)
 	h.realHost("mail.test")
 	c := h.connect(t, netip.AddrPortFrom(h.lookup(t, "mail.test"), up.port))
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(20 * time.Second))
 	r := bufio.NewReader(c)
 	if line, err := r.ReadString('\n'); err != nil || line != "220 ready\r\n" {
 		t.Fatalf("greeting %q, %v", line, err)

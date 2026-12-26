@@ -128,7 +128,10 @@ func TestRegistryMetadata(t *testing.T) {
 	docs := map[string]string{
 		"/clean": `{"name":"body-parser","maintainers":[{"name":"dougwilson","email":"doug@somethingdoug.com"}],"dist":{"integrity":"sha512-` + testkit.Entropy(86, 73) + `"}}`,
 		"/dirty": `{"name":"x","readme":"token ` + scrubbed + `"}`,
+		// A search's answer repeats what was searched for, d="M<address>" too.
+		"/drawn": `{"name":"x","readme":"<path d=\"M23.94.71.18\"/>"}`,
 	}
+	w.store.Register("23.94.71.18", marker.IP, store.Origin{Source: store.SourceFile, Ref: "hosts.txt"})
 	cookie := "__cf_bm=" + testkit.Entropy(43, 74) + "; HttpOnly; Secure; Path=/"
 	etag := `"` + testkit.Entropy(32, 75) + `"`
 	digest := `sha-256="Ec2FrY1rmMkOPtes1khWvKbZTGvPpSWlKibTYRzpwu0="`
@@ -152,6 +155,9 @@ func TestRegistryMetadata(t *testing.T) {
 	}
 	if _, body, _ := w.get(endpoint("https", "registry.npmjs.org", up, "/dirty"), nil); strings.Contains(body, scrubbed) || !strings.Contains(body, "token __redacted_") {
 		t.Fatalf("a known value from a registry isn't masked: %s", body)
+	}
+	if _, body, _ := w.get(endpoint("https", "registry.npmjs.org", up, "/drawn"), nil); strings.Contains(body, "23.94.71.18") || !strings.Contains(body, `d=\"M__redacted_`) {
+		t.Fatalf("a known address from a registry isn't masked in what looks like a drawing: %s", body)
 	}
 	// Any other host's JSON and cookie are redacted as before.
 	resp, body, err = w.get(endpoint("https", "api.test", up, "/clean"), nil)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -17,18 +16,17 @@ import (
 
 // discoverCmd lists the secrets found where their place says what they
 // are (internal/discover): source, key and length, never the value. With
-// -out it writes them as a declared-secrets file (D-64) for the proxy's
+// -out it writes them as a declared-secrets file for the proxy's
 // -declared-file, readable by the user only; it never overwrites one.
 func discoverCmd(args []string, out io.Writer, run discover.Runner) error {
-	fs := flag.NewFlagSet("discover", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("discover")
 	workspace := fs.String("workspace", ".", "the workspace whose configuration files are read")
 	kubeContext := fs.String("kube-context", "", "a kubectl context whose Secrets are read too")
 	outFile := fs.String("out", "", "write the values as a declared-secrets file (JSON array) here")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	found, err := discover.Dir(*workspace)
+	found, unread, err := discover.Search(*workspace)
 	if err != nil {
 		return err
 	}
@@ -45,6 +43,9 @@ func discoverCmd(args []string, out io.Writer, run discover.Runner) error {
 		values = append(values, f.Value)
 	}
 	fmt.Fprintf(out, "%d values\n", len(found))
+	for _, u := range unread {
+		fmt.Fprintf(out, "warning: not searched: %s (%v)\n", u.Path, u.Err)
+	}
 	names, err := discover.Names(*workspace)
 	if err != nil {
 		return err

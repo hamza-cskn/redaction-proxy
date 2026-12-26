@@ -11,9 +11,8 @@ func TestSandboxDockerfileTrustStores(t *testing.T) {
 	d := SandboxDockerfile("base:1", "proxy:1", 1000, 1000, nil, "")
 	for _, want := range []string{
 		"FROM proxy:1 AS proxy\nFROM base:1\n",
-		"RUN if command -v keytool >/dev/null 2>&1; then keytool -importcert -noprompt -cacerts -storepass changeit -alias redactproxy -file " + caFile + "; fi\n",
-		"PIP_CERT=" + bundle, "AWS_CA_BUNDLE=" + bundle, "DENO_CERT=" + bundle, "CARGO_HTTP_CAINFO=" + bundle,
-		"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=" + bundle, "UV_NATIVE_TLS=1", "NODE_EXTRA_CA_CERTS=" + bundle,
+		"PIP_CERT=" + bundle, "AWS_CA_BUNDLE=" + bundle, "DENO_CERT=" + bundle, "CARGO_HTTP_CAINFO=" + bundle, "HEX_CACERTS_PATH=" + bundle,
+		"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=" + bundle, "UV_SYSTEM_CERTS=1", "NODE_EXTRA_CA_CERTS=" + bundle,
 		"USER 1000:1000\n",
 	} {
 		if !strings.Contains(d, want) {

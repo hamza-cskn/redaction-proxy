@@ -7,10 +7,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/marker"
@@ -49,81 +54,213 @@ type Finding struct {
 	Rule       string
 	Value      string
 	prio       int
-	cut        bool // replaced by cutText, not stored
-	plain      bool // a plain word: registered Unmatched (plainWord)
-	weak       bool // a plain word of a secret file under a name that is no secret's: plain unless paranoid
+	cut        bool         // cut (cutOf), not stored
+	plain      bool         // a plain word: registered Unmatched (plainWord)
+	weak       bool         // on weak evidence, plain unless paranoid: a plain word in a secret file under a name that is no secret's, a word of the text's (rule.weak)
+	of         *store.Entry // the known value it is, nil for what a rule found
+	placed     bool         // a guess of paranoid mode's that is a word or a number: registered Unmatched (restLines)
+	spared     bool         // none in a file, by what stands around it (exemptions)
+	open       bool         // nor in another text, as nobody knows it, unless the sandbox chose what stands around it
+	line       *valueLine   // the line that it is of a value over several (lines.go)
+	whole      string       // of the first of them, and of a URL's password: the value as a program reads it, if it is known everywhere
+	inURL      int          // whole is what a program reads here, if it takes off the escapes of a URL's password so many times (InURL)
+	wholePlain bool         // and it is a plain word, known only where it is
+	// Guess: only what stands around it, or its shape, says that it is a
+	// secret (guessed).
+	Guess bool
 }
+
+// InPlace reports whether f hides its value there and says nothing of it
+// anywhere else (store.Origin.Unmatched).
+func (f *Finding) InPlace() bool { return f.plain || f.of != nil && f.of.Unmatched }
 
 // Config holds detection settings.
 type Config struct {
 	// DeclaredDomains are the user's domains: every name under them is a
 	// secret (§2.1).
 	DeclaredDomains []string
-	// Paranoid is the policy's paranoid mode: a plain word found as a
-	// password is a known value like any other (plainWord).
+	// ProjectNames are what the project calls itself (OwnNames).
+	ProjectNames []string
+	// Paranoid is the policy's paranoid mode: a plain word found as a password is a known value
+	// like any other (plainWord), and what a rule leaves visible by a guess is hidden (wary).
 	Paranoid bool
+	// Also is asked too what is a secret in a text, behind all readers: what it
+	// says is taken as it is. Tests give one that fails.
+	Also func(text string) []Finding
 }
 
 // Engine runs every detector. It is safe for concurrent use.
 type Engine struct {
 	store    *store.Store
+	sums     *summer // of the pieces of large values
 	rules    []rule
 	paranoid bool
+	also     func(string) []Finding
+	own      OwnNames // the project's
+	dry      bool     // every finding is cut and none registered (dryRun)
 
+	*matchers
+	ruled map[ruledKey]ruled // what the rules found in the texts of one redaction (settled); nil: not kept
+	blind bool               // only for Hidden, with RulesOnly
+	later *uint64            // only for a Later: values learned after it are found, and nothing else
+
+	// Only for what a host answers (ForAnswers), or if all is matched
+	// (MatchingAll): the engine this one is made of, and the host.
+	base *Engine
+	host string
+	all  bool
+
+	spare func(text string) [][2]int // only for Sparing, of base: these parts are no values
+}
+
+// matchers look for the known values. They are built when a text is read after the store has
+// changed.
+type matchers struct {
 	mu    sync.Mutex
 	known *knownSet
+	moved *movedValues
+	sent  []store.Sent // what the host had got when known was built (ForAnswers)
 }
 
 // New returns an engine that matches known values from st.
 func New(st *store.Store, cfg Config) *Engine {
 	rules := builtinRules()
 	rules = append(rules, formatRules()...)
+	rules = append(rules, placedRules()...)
 	rules = append(rules, gitleaksRules()...)
 	rules = append(rules, hostnameRules(cfg.DeclaredDomains)...)
-	return &Engine{store: st, rules: rules, paranoid: cfg.Paranoid}
+	e := &Engine{store: st, sums: newSummer(st.SumKey()), rules: rules, paranoid: cfg.Paranoid, also: cfg.Also, matchers: &matchers{}}
+	if !cfg.Paranoid {
+		e.own = NewOwnNames(cfg.ProjectNames)
+	}
+	e.takeOver()
+	return e
 }
+
+// Paranoid reports whether the mode is paranoid.
+func (e *Engine) Paranoid() bool { return e.paranoid }
 
 // Scan returns the sensitive spans of text, merged so they don't overlap,
 // in order. Registered markers are never findings (D-80).
 func (e *Engine) Scan(text string, p Profile) []Finding {
-	return e.scanWith(text, p)
+	return e.scanWith(text, p, store.Origin{}, nil)
 }
 
-// scanWith is Scan with extra findings besides the detectors' own.
-func (e *Engine) scanWith(text string, p Profile, extra ...Finding) []Finding {
+// ScanFile is Scan for lines that somebody adds to the file name: each part of text that is
+// added, in order, is read with what stands around it (RedactShown). It finds too what the
+// file's language (namedLiterals), its name (soleLine), or the place in one of files (MovedIn)
+// makes a secret.
+func (e *Engine) ScanFile(name, text string, added [][2]int, p Profile, files ...string) []Finding {
+	if len(added) == 0 {
+		return nil
+	}
+	var src *source
+	if p == ProfileDefault {
+		src = readSource(name, text)
+	}
+	var out []Finding
+	sole := soleLine(name, text, added)
+	for _, w := range windows(text, added, p, src) {
+		fs := e.scanWith(w.text, p, store.Origin{InSettings: settingsFileRE.MatchString(name), InLogins: loginsFile(name)}, nil, append(w.within(sole), w.known...)...)
+		if w.src != nil && len(namedInAny(w.text, w.src)) > 0 {
+			fs = append(fs, e.scanWith(w.text, p, store.Origin{InFile: true}, w.src)...)
+		}
+		for _, v := range e.movedIn(w.text, everything, true, files...) {
+			if v.Seen != store.InClear {
+				fs = append(fs, Finding{Start: v.Start, End: v.End, Type: v.Type, Rule: "moved-value", Value: v.Value, plain: true})
+			}
+		}
+		for _, f := range fs {
+			if f.Start, f.End = f.Start+w.s, f.End+w.s; meets(added, f.Start, f.End) {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
+// scanWith is Scan for text of o, what the file of src holds, or with nil no
+// source file's, with extra findings besides the detectors' own.
+func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, extra ...Finding) []Finding {
 	if text == "" {
 		return nil
 	}
 	masked, exempt := e.maskRegistered(text)
-	fs := append(e.scan(masked, p, 0), extra...)
+	if o.InSettings {
+		extra = append(extra, inAnyLanguage(masked, barePasswords)...)
+		extra = append(extra, inAnyLanguage(masked, func(text string) []Finding { return signedValues(text, true) })...)
+	}
+	if e.paranoid && valuesOf(p, o) && !o.InJSON {
+		extra = append(extra, spareVersions(masked, restLines(masked, p == ProfileSecretHeavy))...)
+	}
+	if o.InLogins {
+		extra = append(extra, loginLines(masked)...)
+		if e.paranoid {
+			extra = append(extra, loginNames(masked)...)
+		}
+	}
+	fs := append(e.scan(masked, p, 0, src), extra...)
+	fs = slices.DeleteFunc(fs, func(f Finding) bool {
+		return f.spared && o.InFile || f.open && !o.Chosen || o.InFile && loginAndHost(masked, f) || e.ownName(f.Type, masked[f.Start:f.End])
+	})
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
-		fs[i].plain = fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p)
+		fs[i].plain = fs[i].placed || fs[i].weak && !e.paranoid || e.plain(fs[i].Rule, fs[i].Type, fs[i].Value, p, o) ||
+			!e.paranoid && p != ProfileSecretHeavy && maybeVersion(text, fs[i]) || fs[i].Type == marker.Password && e.own.Has(fs[i].Value)
+		if l := fs[i].line; l != nil && l.whole != "" && !e.plain(fs[i].Rule, fs[i].Type, l.whole, p, o) {
+			fs[i].whole = l.whole
+		}
+		// The password of a URL without its escapes is what a program writes elsewhere.
+		if v := store.AsRead(fs[i].Rule, fs[i].Value); v != fs[i].Value && !fs[i].plain && !e.plain(fs[i].Rule, fs[i].Type, v, p, o) {
+			fs[i].whole = v
+		}
+		e.readInURL(text, &fs[i], p, o)
 	}
 	return fs
 }
 
-// plain reports whether value, found by rule as a secret of type t in
-// text of profile p, is registered Unmatched: hidden where it was found
-// and matched nowhere else. That is a plain word (plainWord), and a name
-// (named), outside a secret file, unless the mode is paranoid.
-func (e *Engine) plain(rule string, t marker.Type, value string, p Profile) bool {
-	return !e.paranoid && p != ProfileSecretHeavy && (plainWord(rule, t, value) || named(rule, t, value))
+// readInURL notes what a program reads in f's place of text, if that is a URL's password
+// with escapes. A value of the store's is found there too, by no rule for URLs.
+func (e *Engine) readInURL(text string, f *Finding, p Profile, o store.Origin) {
+	if f.cut || !strings.Contains(f.Value, "%") {
+		return
+	}
+	times := InURL(text, f.Start, f.End)
+	if times == 0 {
+		return
+	}
+	if v, ok := unescaped(f.Value, times); ok && !e.store.Exempted(v) {
+		f.whole, f.inURL, f.wholePlain = v, times, f.InPlace() || e.plain(urlRule, f.Type, v, p, o)
+	}
 }
 
-// named reports whether value, found by rule as a secret of type t, is a
-// key, token or secret by its key's name alone that reads as text
-// (textLike). Such a value is random, and after a key's name in code
-// stands any name: token: 'TransientService', "auth": "admin.auth.components",
-// scope: meta.diff.header.to-file. Entropy lets them through: a name has
-// as many different characters as a key. As a known value the name would
-// be a marker wherever the code has it. A secret that a person chose
-// reads as text too (keyboard cat, Summer2024!), so the value is hidden
-// where it was found all the same. What that costs: such a secret, in a
-// file that is no secret file, is in clear outside that place. A password
-// is judged by plainWord alone.
+// plain reports whether value, found by rule as a secret of type t in text of profile p and
+// origin o, is hidden where it was found and matched nowhere else (Unmatched). That is, outside
+// a secret file, a plain word (plainWord), a name (named), text (spokenText) and a version
+// (versionOnly). In paranoid mode it is only a name without a digit under a token's key in a
+// JSON file, which holds data as often as settings: {"token": "large-request"}.
+func (e *Engine) plain(rule string, t marker.Type, value string, p Profile, o store.Origin) bool {
+	if e.paranoid {
+		return o.InJSON && p != ProfileSecretHeavy && t == marker.Token && !strings.ContainsAny(value, "0123456789") && named(rule, t, value)
+	}
+	return p != ProfileSecretHeavy && (plainWord(rule, t, value) || named(rule, t, value) || versionOnly(rule, value) ||
+		secretType(t) && keyRules[rule] && spokenText(value) && (o.InTexts || !o.InFile && e.inPlace(value)))
+}
+
+// inPlace reports whether value is known as one that is hidden only where it was
+// found.
+func (e *Engine) inPlace(value string) bool {
+	en, ok := e.store.Find(value)
+	return ok && en.Unmatched
+}
+
+// named reports whether value, found by rule as a secret of type t, is one by its key's name
+// alone and reads as text (textLike): code has any name there (token: 'TransientService'), and
+// as a known value it would be a marker wherever that stands. What that costs: a secret that a
+// person chose (keyboard cat, Summer2024!), in a file that is no secret file, is in clear
+// outside that place. A password is judged by plainWord alone.
 func named(rule string, t marker.Type, value string) bool {
-	return t != marker.Password && keyRules[rule] && textLike(value)
+	return t != marker.Password && (keyRules[rule] || serviceRules()[rule]) && textLike(value) && !seedNamed("seed", value)
 }
 
 // Result is the outcome of redacting one text.
@@ -131,58 +268,269 @@ type Result struct {
 	Text     string
 	Findings []Finding // their Value fields must never be logged
 	Personal int       // number of personal-data values (data dumps, D-72)
+	// Spans are the places where Text isn't the text that was redacted, in
+	// order. RedactEncoded doesn't set them.
+	Spans []Span
+	// Seen is the store's version Redact ends with: every value known then was looked for in
+	// the text. One learned after it, maybe from the text itself, is Later's.
+	Seen uint64
+	// Names is what a guess took in the code of a file, by its type
+	// (RedactFile): names of the code's, for store.Names.
+	Names map[string]marker.Type
 }
 
-// Redact replaces every finding in text with its marker and registers the
-// values in the store. When that teaches the store new values, the text is
-// redacted again, so every occurrence of a new value is caught (taint
-// sweep, D-79).
+// Span is a part of a redacted text and what stood there, as it stood
+// there: in a JSON string with its escapes. Real must never be logged.
+type Span struct {
+	Start, End int
+	Real       string
+}
+
+// Real returns the text that was redacted, put together from the spans.
+func (r Result) Real() string {
+	if len(r.Spans) == 0 {
+		return r.Text
+	}
+	var b strings.Builder
+	last := 0
+	for _, s := range r.Spans {
+		b.WriteString(r.Text[last:s.Start])
+		b.WriteString(s.Real)
+		last = s.End
+	}
+	b.WriteString(r.Text[last:])
+	return b.String()
+}
+
+// Redact replaces every finding in text with its marker and registers the values in the store.
+// When that teaches the store new values, the text is redacted again, for their other places in
+// it (D-79).
 func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) {
+	return e.redact(text, p, o, nil)
+}
+
+// RedactFile is Redact for the content of the file name. In a source file what a name or a
+// shape alone makes a secret is one only outside of the code (source). And only in a file a
+// known value is none where what stands around it says so (exemptions). What the sandbox put
+// there by its marker and no rule finds is hidden too, by the file's name (Origin.Ref) and the
+// place (moved.go).
+func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res Result, err error) {
+	defer caught(&err)
+	o = ofFile(name, o)
+	if key, value, _ := namedByFile(name, text); key != "" {
+		return e.redactNamedFile(key, value, text, p, o)
+	}
+	var src *source
+	if p == ProfileDefault {
+		src = readSource(name, text)
+	}
+	res, err = e.redact(text, p, o, src)
+	if src != nil && !e.paranoid {
+		res.Names = src.names
+	}
+	if err == nil {
+		res = e.hideMoved(text, res, e.byPlace(text, everything, false, o.Ref), o)
+	}
+	return res, err
+}
+
+// ofFile is o for the content of the file name.
+func ofFile(name string, o store.Origin) store.Origin {
+	o.InFile, o.InTexts, o.InSettings, o.InLogins = true, languageFile(name), settingsFileRE.MatchString(name), loginsFile(name)
+	o.InJSON, o.InCode = strings.HasSuffix(strings.ToLower(name), ".json"), languageOf(name) != nil
+	return o
+}
+
+// dryRun is e for a text that isn't there yet: every finding is cut, and none
+// is registered.
+func (e *Engine) dryRun() *Engine {
+	d := e.like()
+	d.known, d.moved, d.dry = e.knownValues(), e.movedValues(), true
+	return d
+}
+
+// like returns an engine with the store and the rules of e.
+func (e *Engine) like() *Engine {
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own, matchers: &matchers{}}
+}
+
+// settled returns what once does when the store learns nothing from it, or the third time.
+// It is called with e, which keeps what the rules find: they find the same again, and take
+// most of the time.
+func (e *Engine) settled(once func(e *Engine) (Result, error)) (Result, error) {
+	if e.ruled == nil {
+		n := *e
+		n.ruled = map[ruledKey]ruled{}
+		e = &n
+	}
 	for i := 0; ; i++ {
 		v := e.store.Version()
-		res, err := e.redactOnce(text, p, o)
+		res, err := once(e)
+		res.Seen = v
 		if err != nil || e.store.Version() == v || i == 2 {
 			return res, err
 		}
 	}
 }
 
-func (e *Engine) redactOnce(text string, p Profile, o store.Origin) (Result, error) {
-	if res, ok, err := e.redactJSONText(text, p, o); ok {
-		return res, err
-	}
-	return e.apply(text, e.Scan(text, p), o)
+func (e *Engine) redact(text string, p Profile, o store.Origin, src *source) (_ Result, err error) {
+	defer caught(&err)
+	return e.settled(func(e *Engine) (Result, error) { return e.redactOnce(text, p, o, src) })
 }
 
-var jsonStringRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+func (e *Engine) redactOnce(text string, p Profile, o store.Origin, src *source) (Result, error) {
+	if res, ok, err := e.redactJSONText(text, p, o, nil); ok {
+		return res, err
+	}
+	return e.apply(text, e.scanWith(text, p, o, src), o)
+}
 
-// redactJSONText redacts a JSON document string by string, including JSON
-// nested inside strings (tool arguments). A value can't spill into a
-// neighbouring string, Unicode escapes can't hide one, and bytes outside
-// changed strings are kept (ported from the legacy json-text.mjs). A value
-// is redacted with its key as context, so {"password": "…"} is still found.
-func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result, bool, error) {
-	t := strings.TrimLeft(text, " \t\r\n")
-	if t == "" || strings.IndexByte(`{["`, t[0]) < 0 || !json.Valid([]byte(text)) {
+// Hidden returns the parts of text, the content of the file name, that RedactFile would hide.
+// ref is the file's Origin.Ref. It registers nothing.
+func (e *Engine) Hidden(name, text string, p Profile, ref string) ([][2]int, error) {
+	dry := e.dryRun()
+	dry.blind = ref == RulesOnly
+	return hidden(dry.RedactFile(name, text, p, store.Origin{Source: store.SourceFile, Ref: ref}))
+}
+
+// HiddenInOutput is Hidden for a text that is no file's: what git prints.
+func (e *Engine) HiddenInOutput(text string, p Profile) ([][2]int, error) {
+	return hidden(e.dryRun().Redact(text, p, store.Origin{Source: store.SourceSandbox}))
+}
+
+func hidden(res Result, err error) ([][2]int, error) {
+	if err != nil {
+		return nil, err
+	}
+	return res.hidden(), nil
+}
+
+// hidden returns the parts of the text that was redacted that r hides, as
+// [start, end) in it.
+func (r Result) hidden() (out [][2]int) {
+	longer := 0 // the text before the redaction, up to here
+	for _, s := range r.Spans {
+		if IsCut(r.Text[s.Start:s.End]) { // not a string only written in another way
+			out = append(out, [2]int{s.Start + longer, s.Start + longer + len(s.Real)})
+		}
+		longer += len(s.Real) - (s.End - s.Start)
+	}
+	return out
+}
+
+var jsonNumberRE = regexp.MustCompile(`-?[0-9][-+.0-9Ee]*`)
+
+// jsonStrings returns where the strings of text are, a JSON document, with their
+// quotes.
+func jsonStrings(text string) [][2]int {
+	var out [][2]int
+	for s := strings.IndexByte(text, '"'); s >= 0 && s < len(text); {
+		e := s + 1
+		for ; e < len(text) && text[e] != '"'; e++ {
+			if text[e] == '\\' {
+				e++
+			}
+		}
+		e = min(e+1, len(text))
+		out = append(out, [2]int{s, e})
+		n := strings.IndexByte(text[e:], '"')
+		if n < 0 {
+			break
+		}
+		s = e + n
+	}
+	return out
+}
+
+// redactJSONText redacts a JSON document string by string, including JSON nested inside strings
+// (tool arguments): a value can't spill into a neighbouring string, Unicode escapes can't hide
+// one, and bytes outside changed strings are kept. A value has its key as context, and the
+// lines of a list of strings those around them (acrossStrings). A number that is a known value
+// becomes a string, but not in a file, which the sandbox would write back so (exemptions). With
+// shown, only the strings in those parts of text are redacted (RedactShown).
+func (e *Engine) redactJSONText(text string, p Profile, o store.Origin, shown [][2]int) (Result, bool, error) {
+	if !JSONDocument(text) {
 		return Result{}, false, nil
+	}
+	if document, ok := strings.CutPrefix(text, byteOrderMark); ok {
+		shown = slices.Clone(shown)
+		for i := range shown {
+			for end := range shown[i] { // the first line begins with the mark
+				shown[i][end] = max(0, shown[i][end]-len(byteOrderMark))
+			}
+		}
+		res, _, err := e.redactJSONText(document, p, o, shown)
+		res.Text = byteOrderMark + res.Text
+		for i := range res.Spans {
+			res.Spans[i].Start += len(byteOrderMark)
+			res.Spans[i].End += len(byteOrderMark)
+		}
+		return res, true, err
 	}
 	var b strings.Builder
 	var res Result
 	last := 0
 	key := ""
-	// A name/value pair ({"name": "DB_PASSWORD", "value": "…"}, a
-	// Kubernetes container's environment): the name member's value is the
-	// key context of the value member right after it.
-	pairName, valueName := "", ""
+	// The strings that a pair gives a secret's name, by where they start.
+	paired := map[int]namedValue{}
+	for _, v := range pairsOf(text, true) {
+		paired[v.at] = v
+	}
+	pairedInEnglish := map[int]namedValue{}
+	if r := inEnglish(text); r != nil {
+		for _, v := range pairsOf(r.text, true) {
+			pairedInEnglish[r.other(1, v.at, false)] = v
+		}
+	}
 	// Members whose type follows from their object, not from the string alone.
 	byObject := map[int]Finding{}
 	for _, f := range jwkMembers(text) {
 		byObject[f.Start] = f
 	}
 	declared := declaredSecrets(text)
-	for _, m := range jsonStringRE.FindAllStringIndex(text, -1) {
+	prev := ""                // the string before
+	same := map[string]bool{} // what the strings say that are shown (again)
+	for _, p := range shown {
+		for _, m := range jsonStrings(text[p[0]:p[1]]) {
+			same[text[p[0]+m[0]:p[0]+m[1]]] = true
+		}
+	}
+	var place jsonPlace
+	read := 0
+	numbers := func(to int) { // the known values in text[read:to], between two strings
+		if o.InFile || len(e.knownValues().find(text[read:to])) == 0 {
+			return
+		}
+		for _, m := range jsonNumberRE.FindAllStringIndex(text[read:to], -1) {
+			lit := text[read+m[0] : read+m[1]]
+			t, hits := e.MaskKnown(lit)
+			if len(hits) == 0 {
+				continue
+			}
+			if t = `"` + t + `"`; e.dry {
+				t = e.cutOf(lit)
+			}
+			b.WriteString(text[last : read+m[0]])
+			res.Spans = append(res.Spans, Span{Start: b.Len(), End: b.Len() + len(t), Real: lit})
+			res.Findings = append(res.Findings, Finding{Start: read + m[0], End: read + m[1], Type: hits[0].Type, Rule: "known-value", Value: lit})
+			b.WriteString(t)
+			last = read + m[1]
+		}
+	}
+	lits := jsonStrings(text)
+	across := e.acrossStrings(text, lits, p, o, shown)
+	for _, m := range lits {
+		numbers(m[0])
+		place.step(text[read:m[0]], key)
+		read = m[1]
 		var s string
 		if json.Unmarshal([]byte(text[m[0]:m[1]]), &s) != nil {
+			continue
+		}
+		if shown != nil && !meets(shown, m[0], m[1]) && !(same[text[m[0]:m[1]]] && containsAny(strings.ToLower(EnglishName(key)), secretStems)) {
+			if prev = s; nextNonSpace(text, m[1]) == ':' {
+				key = s
+			}
 			continue
 		}
 		var r Result
@@ -194,20 +542,25 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 		case declared[m[1]]: // a secret by its object's word: as under a secret's key
 			r, err = e.redactField("password", s, p, o, "sensitive-json")
 		case nextNonSpace(text, m[1]) == ':': // an object key
-			key = s
-			valueName = ""
-			if s == "value" {
-				valueName = pairName
+			if key = s; isParola(s) && otherWord(text, span{m[0] + 1, m[1] - 1}) {
+				key = ""
 			}
-			pairName = ""
 			r, err = e.Redact(s, p, o)
 		case prevNonSpace(text, m[0]) == ':': // the value of key
-			k := key
-			if key == "value" && valueName != "" {
-				k = valueName
+			if (place.version(key, s) || place.locked(key, s)) && e.stays(s, o) {
+				continue
 			}
-			if key == "name" {
-				pairName = s
+			if e.paranoid && place.required(key, s) && e.stays(s, o) {
+				continue
+			}
+			if !e.paranoid && published(key, s) && e.stays(s, o) {
+				continue // on a page, for everybody
+			}
+			k := key
+			if v := paired[m[0]]; v.name != "" && v.says(s) {
+				k = v.name
+			} else if v := pairedInEnglish[m[0]]; v.name != "" && v.says(EnglishName(s)) {
+				k = v.name
 			}
 			if p == ProfileSecretHeavy && !keyedSecret(k, s) && jsonB64(s) && !e.holdsRegisteredMarker(s) {
 				// A secret's data, as kubectl get secret -o json prints
@@ -215,9 +568,32 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 				r, err = e.whole(s, marker.Token, "secret-heavy-json", o)
 				break
 			}
+			if authorizationRE.MatchString(k) || cookieRE.MatchString(k) {
+				// No secret's name, but one's place: read as it is in any
+				// other text.
+				before := `"` + k + `": "`
+				if cookieRE.MatchString(k) {
+					before = "Cookie: "
+				}
+				r, err = e.redactBetween(before, s, `"`, p, o)
+				break
+			}
 			r, err = e.RedactField(k, s, p, o)
+		case prevNonSpace(text, m[0]) == ',' && secretOption(prev) != "": // "--password", "hunter22"
+			if _, ok := optionTakes(secretOption(prev), s, true); ok {
+				r, err = e.RedactField(secretOption(prev), s, p, o)
+				break
+			}
+			fallthrough
 		default: // an array element or the whole document
+			if place.listed(s) && e.stays(s, o) {
+				continue
+			}
 			r, err = e.Redact(s, p, o)
+		}
+		prev = s
+		if err == nil {
+			r, err = e.redactLine(s, r, across[m[0]], p, o)
 		}
 		if err != nil {
 			return Result{}, true, err
@@ -232,29 +608,141 @@ func (e *Engine) redactJSONText(text string, p Profile, o store.Origin) (Result,
 			return Result{}, true, err
 		}
 		b.WriteString(text[last:m[0]])
+		spans := jsonSpans(text[m[0]:m[1]], string(enc), r.Spans, b.Len())
+		for _, s := range spans { // a cut names its text as it stands here, escapes and all
+			if c := enc[s.Start-b.Len() : s.End-b.Len()]; IsCut(string(c)) {
+				copy(c, e.cutOf(s.Real))
+				if strings.Contains(s.Real, `\/`) { // its other escapes are no part of a piece
+					e.learnLarge(s.Real, marker.Token, "escaped-json", o)
+				}
+			}
+		}
+		res.Spans = append(res.Spans, spans...)
 		b.Write(enc)
 		last = m[1]
 	}
+	numbers(len(text))
 	b.WriteString(text[last:])
 	res.Text = b.String()
 	return res, true, nil
 }
 
+// byteOrderMark is what programs on Windows begin a text with.
+const byteOrderMark = "\ufeff"
+
+// JSONDocument reports whether text is redacted as a JSON document: the
+// values found in it are what its strings say, without their escapes.
+func JSONDocument(text string) bool {
+	text = strings.TrimPrefix(text, byteOrderMark)
+	t := strings.TrimLeft(text, " \t\r\n")
+	return t != "" && strings.IndexByte(`{["`, t[0]) >= 0 && json.Valid([]byte(text))
+}
+
+// InJSON returns value as it has to stand at offset at of text, lines of a JSON document: with
+// the escapes of the string it is in, and before that of each document that string holds in
+// turn (a tool's arguments).
+func InJSON(text string, at int, value string) string {
+	escaped, err := jsontree.Encode(value)
+	if err != nil || len(escaped) == len(value)+2 {
+		return value
+	}
+	quote := func(i, end int) int { // the next one of a string's quotes from i on
+		for ; i < end && text[i] != '"'; i++ {
+			if text[i] == '\\' {
+				i++
+			}
+		}
+		return i
+	}
+	open, in := -1, false
+	for i := quote(0, at); i < at; i = quote(i+1, at) {
+		open, in = i, !in
+	}
+	if !in {
+		return value
+	}
+	if end := quote(at, len(text)); end < len(text) {
+		var s, before string
+		if json.Unmarshal([]byte(text[open:end+1]), &s) == nil && JSONDocument(s) && json.Unmarshal([]byte(text[open:at]+`"`), &before) == nil {
+			escaped, _ = jsontree.Encode(InJSON(s, len(before), value))
+		}
+	}
+	return string(escaped[1 : len(escaped)-1])
+}
+
+// jsonSpans returns the spans of a redacted JSON string: lit is the string as it stood in the
+// document, enc the one written at offset at of the result, and spans those of the text it
+// holds. What Encode writes in another way than lit did (\u00e9, \/) is a span too.
+func jsonSpans(lit, enc string, spans []Span, at int) []Span {
+	in, out := make([]int, 0, 2*len(spans)), make([]int, 0, 2*len(spans))
+	longer := 0 // the text before the redaction, up to here
+	for _, s := range spans {
+		in = append(in, s.Start+longer, s.Start+longer+len(s.Real))
+		out = append(out, s.Start, s.End)
+		longer += len(s.Real) - (s.End - s.Start)
+	}
+	in, out = append(rawOffsets(lit, in), len(lit)), append(rawOffsets(enc, out), len(enc))
+	var all []Span
+	i, o := 0, 0
+	for k := range in {
+		if lit[i:in[k]] != enc[o:out[k]] {
+			all = append(all, Span{Start: at + o, End: at + out[k], Real: lit[i:in[k]]})
+		}
+		i, o = in[k], out[k]
+	}
+	return all
+}
+
+// rawOffsets returns where in lit, a JSON string, the offsets at into the
+// text it holds are. They are in order.
+func rawOffsets(lit string, at []int) []int {
+	hex := func(i int) rune { // the \uXXXX at i, or -1
+		if i+6 > len(lit) || lit[i:i+2] != `\u` {
+			return -1
+		}
+		n, err := strconv.ParseUint(lit[i+2:i+6], 16, 16)
+		if err != nil {
+			return -1
+		}
+		return rune(n)
+	}
+	out := make([]int, 0, len(at))
+	i, n := 1, 0 // in lit, behind its quote, and in its text
+	for _, a := range at {
+		for n < a && i < len(lit)-1 {
+			switch r, size := utf8.DecodeRuneInString(lit[i:]); {
+			case r != '\\':
+				i, n = i+size, n+utf8.RuneLen(r)
+			case hex(i) < 0:
+				i, n = i+2, n+1
+			case utf16.DecodeRune(hex(i), hex(i+6)) != utf8.RuneError:
+				i, n = i+12, n+4
+			case utf16.IsSurrogate(hex(i)):
+				i, n = i+6, n+utf8.RuneLen(utf8.RuneError)
+			default:
+				i, n = i+6, n+utf8.RuneLen(hex(i))
+			}
+		}
+		out = append(out, i)
+	}
+	return out
+}
+
 // keyedSecret reports whether value, stored under key, is a secret by
 // its key alone (RedactField).
 func keyedSecret(key, value string) bool {
-	t, ok := keyType(key)
+	key, value = inKeysEnglish(key, value)
+	t, ok := typeOf(key, value)
 	return ok && keyedValueOK(key, value, true, t)
 }
 
 var camelWords = regexp.MustCompile(`^(?:[A-Z]?[a-z]+)+$|^[A-Z]+$`)
 
-// jsonB64 reports whether v, a JSON string under the secret-heavy profile,
-// is base64 data (secretHeavyB64) that is plausibly base64 at all: it
-// decodes as its padding says, and it isn't letters that read as words
-// (DeploymentConfig).
+// jsonB64 reports whether v, a JSON string under the secret-heavy profile, is base64 data
+// (secretHeavyB64) that decodes as its padding says, and no letters that read as words, or a
+// name with a digit (googleDriveOAuth2Api).
 func jsonB64(v string) bool {
-	if !secretHeavyB64(v) || camelWords.MatchString(v) {
+	if !secretHeavyB64(v) || camelWords.MatchString(v) || textLike(v) {
 		return false
 	}
 	enc := base64.RawStdEncoding
@@ -283,16 +771,17 @@ func prevNonSpace(text string, i int) byte {
 	return 0
 }
 
-// RedactField redacts a structured value, using the key it is stored under
-// as context (D-59): under a secret-like key (password, api_key, …) a
-// plausible value is a secret as a whole, even without a recognizable shape.
+// RedactField redacts a structured value with the key it is stored under as context (D-59):
+// under a secret-like key a plausible value is a secret as a whole, even without a shape.
 func (e *Engine) RedactField(key, value string, p Profile, o store.Origin) (Result, error) {
 	return e.redactField(key, value, p, o, "key-context")
 }
 
 // redactField is RedactField for a value that rule takes as a whole.
-func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule string) (Result, error) {
-	t, ok := keyType(key)
+func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule string) (_ Result, err error) {
+	defer caught(&err)
+	key, judged := inKeysEnglish(key, value)
+	t, ok := typeOf(key, value)
 	if ok && e.holdsRegisteredMarker(value) {
 		// The markers stay; what is left besides them is the value.
 		_, exempt := e.maskRegistered(value)
@@ -304,22 +793,28 @@ func (e *Engine) redactField(key, value string, p Profile, o store.Origin, rule 
 			return e.Redact(value, p, o)
 		}
 		f := Finding{Start: 0, End: len(value), Type: t, Rule: rule, prio: 60}
-		for i := 0; ; i++ {
-			v := e.store.Version()
-			res, err := e.apply(value, e.scanWith(value, p, f), o)
-			if err != nil || e.store.Version() == v || i == 2 {
-				return res, err
+		return e.settled(func(e *Engine) (Result, error) { return e.apply(value, e.scanWith(value, p, o, nil, f), o) })
+	}
+	if !ok || !keyedValueOK(key, judged, true, t) {
+		if e.paranoid && !e.holdsRegisteredMarker(value) {
+			if t, ok := waryField(key, value, p); ok {
+				return e.whole(value, t, "wary-setting", o)
+			}
+			if fs := restField(key, value, p); valuesOf(p, o) && len(fs) > 0 {
+				if fs[0].Start == 0 && fs[0].End == len(value) {
+					o.Unmatched = o.Unmatched || fs[0].placed
+					return e.whole(value, fs[0].Type, fs[0].Rule, o)
+				}
+				return e.apply(value, e.scanWith(value, p, o, nil, fs...), o)
 			}
 		}
-	}
-	if !ok || !keyedValueOK(key, value, true, t) {
 		return e.Redact(value, p, o)
 	}
 	// A recognizable value keeps its own, more specific type.
 	if fs := e.Scan(value, p); len(fs) == 1 && fs[0].Start == 0 && fs[0].End == len(value) {
 		return e.Redact(value, p, o)
 	}
-	o.Unmatched = o.Unmatched || e.plain(rule, t, value, p)
+	o.Unmatched = o.Unmatched || e.plain(rule, t, value, p, o)
 	return e.whole(value, t, rule, o)
 }
 
@@ -337,11 +832,14 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 	if e.store.Exempted(value) {
 		return Result{Text: value}, nil
 	}
-	if value == cutText {
+	if ns := e.noValues(value); len(ns) == 1 && ns[0] == [2]int{0, len(value)} {
 		return Result{Text: value}, nil
 	}
-	if cut(value) {
-		return Result{Text: cutText, Findings: []Finding{{End: len(value), Type: t, Rule: rule, Value: value}}}, nil
+	if e.dry || cut(value) {
+		e.learnLarge(value, t, rule, o)
+		text := e.cutOf(value)
+		return Result{Text: text, Findings: []Finding{{End: len(value), Type: t, Rule: rule, Value: value}},
+			Spans: []Span{{End: len(text), Real: value}}}, nil
 	}
 	oo := o
 	oo.Rule = rule
@@ -350,12 +848,12 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 		return Result{}, err
 	}
 	f := Finding{Start: 0, End: len(value), Type: markerType(mk), Rule: rule, Value: value}
-	return Result{Text: e.shown(mk, value, o), Findings: []Finding{f}}, nil
+	text := e.shown(mk, value, o)
+	return Result{Text: text, Findings: []Finding{f}, Spans: []Span{{End: len(text), Real: value}}}, nil
 }
 
-// shown returns what the sandbox gets in place of value, whose marker is
-// mk: its stand-in when its type has one (an address, a host name, a JWT:
-// what programs parse), else the marker.
+// shown returns what the sandbox gets in place of value, whose marker is mk: its stand-in when
+// it has one (what programs parse: an address, a JWT, a key), else the marker.
 func (e *Engine) shown(mk, value string, o store.Origin) string {
 	m := marker.Pattern.FindStringSubmatch(mk)
 	if m == nil {
@@ -365,10 +863,13 @@ func (e *Engine) shown(mk, value string, o store.Origin) string {
 		res, err := e.Redact(payload, ProfileDefault, o)
 		return res.Text, err == nil
 	})
-	if !ok {
-		return mk
+	if ok {
+		return a
 	}
-	return a
+	if a, ok = e.KeyStandin(m[2]); ok {
+		return a
+	}
+	return mk
 }
 
 func (e *Engine) holdsRegisteredMarker(s string) bool {
@@ -387,23 +888,20 @@ func (e *Engine) plainRegisteredMarker(s string) bool {
 	return false
 }
 
-// RedactAfter redacts text, using prefix only as context for detection. It
-// is for streams: prefix is text already sent on, so a key name in it still
-// marks a value that arrives in text.
+// RedactAfter redacts text of a stream, with prefix, which was sent on already, as context: a
+// key name in it still marks a value that arrives in text.
 func (e *Engine) RedactAfter(prefix, text string, p Profile, o store.Origin) (Result, error) {
 	return e.redactBetween(prefix, text, "", p, o)
 }
 
-// redactBetween is RedactAfter with the text that follows as context too:
-// what a stream holds back. A value at the end of text is judged with what
-// comes after it, as it would be in the whole text: a short known value
+// redactBetween is RedactAfter with the text that follows as context too: a short known value
 // is none when the next byte continues its token.
-func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Origin) (Result, error) {
+func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Origin) (_ Result, err error) {
+	defer caught(&err)
 	full, off := prefix+text+after, len(prefix)
-	for i := 0; ; i++ {
-		v := e.store.Version()
+	return e.settled(func(e *Engine) (Result, error) {
 		var kept []Finding
-		for _, f := range e.Scan(full, p) {
+		for _, f := range e.scanWith(full, p, o, nil) {
 			if f.End <= off || f.Start >= off+len(text) {
 				continue // entirely in text that was already sent, or is yet to come
 			}
@@ -412,28 +910,52 @@ func (e *Engine) redactBetween(prefix, text, after string, p Profile, o store.Or
 			f.Value = text[f.Start:f.End]
 			kept = append(kept, f)
 		}
-		res, err := e.apply(text, kept, o)
-		if err != nil || e.store.Version() == v || i == 2 {
-			return res, err
-		}
-	}
+		return e.apply(text, kept, o)
+	})
 }
 
-// A value too large for the store, or one that can't be judged within the
-// bounds of a scan, is cut: replaced by cutText, which no marker resolves.
-// Every value the store holds is matched in every later scan, so a large
-// one makes each slow.
+// A value too large for the store, or one that can't be judged within the bounds of a scan, is
+// cut: replaced by a text that begins with cutText (cutOf), which no marker resolves. Every
+// value in the store is matched in every later scan; a large one is known by sums of its pieces
+// instead (large.go).
 const (
 	maxStoredLen = 8 << 10
 	cutText      = "__redacted_cut__"
 	// CutText goes on egress where a marker goes, and is refused where
 	// one is: it is a marker with no value to put back.
 	CutText = cutText
+	// cutIDLen is short of what looks random (randomValue): a piece of a
+	// cut is no value.
+	cutIDLen = 12
 )
 
-// cut reports whether value is cut rather than stored: too large, or
-// holding cut text or the marker prefix, whole or in part, which no marker
-// may stand for.
+// CutPattern matches a cut: cutText and the ID of what was cut. The ID tells the cuts of a file
+// apart, so no text is ever put where another stood.
+var CutPattern = regexp.MustCompile(cutText + `[0-9a-f]{` + strconv.Itoa(cutIDLen) + `}__`)
+
+// IsCut reports whether s is a cut and nothing else.
+func IsCut(s string) bool { return CutPattern.FindString(s) == s && s != "" }
+
+// cutRE matches cut text too that names nothing: one typed, or shortened.
+var cutRE = regexp.MustCompile(cutText + `(?:[0-9a-f]{` + strconv.Itoa(cutIDLen) + `}__)?`)
+
+// cuts returns where cut text is in text. With a value in the place of its ID
+// it is none: the sandbox put that there.
+func (e *Engine) cuts(text string) [][2]int {
+	var out [][2]int
+	for _, m := range cutRE.FindAllStringIndex(text, -1) {
+		if _, value := e.store.Find(strings.Trim(text[m[0]+len(cutText):m[1]], "_")); !value {
+			out = append(out, [2]int{m[0], m[1]})
+		}
+	}
+	return out
+}
+
+// cutOf returns what stands in place of value, which is cut.
+func (e *Engine) cutOf(value string) string { return cutText + e.store.ID(value)[:cutIDLen] + "__" }
+
+// cut reports whether value is cut rather than stored: too large, or holding cut text or the
+// marker prefix, whole or in part, which no marker may stand for.
 func cut(value string) bool {
 	const prefix = "__redacted_"
 	return len(value) > maxStoredLen || strings.Contains(value, "redacted_cut") || strings.Contains(value, prefix) ||
@@ -445,7 +967,11 @@ func cut(value string) bool {
 func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error) {
 	kept := fs[:0:0]
 	for _, f := range fs {
-		if !e.store.Exempted(f.Value) {
+		// What the workspace's code has as a name, the sandbox reads there. In git's output,
+		// and in any other text that is no file, it stays as well: a file the sandbox writes
+		// from it has to be the same. Not in paranoid mode, if a rule finds it there.
+		name := f.Guess && !e.paranoid && o.Source != store.SourceFile && e.store.Named(f.Value)
+		if !name && !e.store.Exempted(f.Value) {
 			kept = append(kept, f)
 		}
 	}
@@ -453,20 +979,21 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 	if len(fs) == 0 {
 		return Result{Text: text}, nil
 	}
-	var b strings.Builder
-	b.Grow(len(text))
-	last, personal := 0, 0
+	by, mks, texts := make([]string, len(fs)), make([]string, len(fs)), make([]string, len(fs))
+	personal := 0
 	for i := range fs {
 		f := &fs[i]
-		if f.cut || cut(f.Value) {
-			b.WriteString(text[last:f.Start])
-			b.WriteString(cutText)
-			last = f.End
+		if e.dry || f.cut || cut(f.Value) {
+			e.learnLarge(f.Value, f.Type, f.Rule, o)
+			mks[i] = e.cutOf(f.Value)
+			by[i] = mks[i]
 			continue
 		}
 		oo := o
 		oo.Rule = f.Rule
-		oo.Unmatched = oo.Unmatched || f.plain
+		oo.Unmatched = oo.Unmatched || f.InPlace()
+		oo.Guess = f.Guess
+		oo.Kept = f.of != nil && f.of.Kept
 		mk, err := e.store.Register(f.Value, f.Type, oo)
 		if err != nil {
 			return Result{}, err
@@ -474,19 +1001,110 @@ func (e *Engine) apply(text string, fs []Finding, o store.Origin) (Result, error
 		if markerType(mk).Personal() {
 			personal++
 		}
+		by[i], mks[i] = e.shown(mk, f.Value, o), mk
+		if f.whole != "" && !cut(f.whole) {
+			oo.Unmatched, oo.Kept = o.Unmatched || f.wholePlain, false
+			if strings.HasPrefix(oo.Rule, "known-value") { // of the text: this one is a value by itself
+				oo.Rule = urlRule
+			}
+			read, err := e.store.Register(f.whole, f.Type, oo)
+			if err != nil {
+				return Result{}, err
+			}
+			if v, _ := unescaped(f.Value, f.inURL); v == f.whole { // not of a part of it, in a stream
+				e.store.ReadAs(markerID(mk), markerID(read))
+				if s := e.shown(read, f.whole, o); inEscapes(s) == s { // a stand-in can have signs, and end the URL's user
+					texts[i], by[i], mks[i] = mk, s, read
+				}
+			}
+		}
+		e.noteInURL(text, f, mk, o)
+	}
+	out, spans := replaced(text, fs, by)
+	for e.lost(out, spans, by, mks) || o.InFile && notRead(out, spans, fs, by, mks, texts) {
+		out, spans = replaced(text, fs, by)
+	}
+	return Result{Text: out, Findings: fs, Personal: personal, Spans: spans}, nil
+}
+
+// noteInURL tells the store of f, whose marker is mk, if it is a form in which a URL can have a
+// password: one of a file's that has no escapes where others would, or one of the store's with
+// the escapes of a URL anywhere.
+func (e *Engine) noteInURL(text string, f *Finding, mk string, o store.Origin) {
+	if f.inURL == 0 && o.InFile && secretType(f.Type) && inEscapes(f.Value) != f.Value && InURL(text, f.Start, f.End) == 1 {
+		if v, err := url.PathUnescape(f.Value); err != nil || v == f.Value {
+			e.store.ReadAs(markerID(mk), markerID(mk))
+		}
+	}
+	if f.of != nil && f.of.Reads == "" && f.of.Value != f.Value {
+		if v, _ := unescaped(f.Value, 1); v == f.of.Value {
+			e.store.ReadAs(markerID(mk), f.of.ID)
+		}
+	}
+}
+
+// notRead gives the marker of its text, of texts, to a password that has the marker of what a
+// program reads, where InURL doesn't find the URL in the text for the sandbox any more: who
+// puts the value back there would leave the escapes out. It reports whether there is one.
+func notRead(text string, spans []Span, fs []Finding, by, mks, texts []string) (any bool) {
+	for i, s := range spans {
+		if texts[i] != "" && mks[i] != texts[i] && InURL(text, s.Start, s.End) != fs[i].inURL {
+			by[i], mks[i], any = texts[i], texts[i], true
+		}
+	}
+	return any
+}
+
+// replaced returns text with by[i] in the place of fs[i], and where they are.
+func replaced(text string, fs []Finding, by []string) (string, []Span) {
+	var b strings.Builder
+	b.Grow(len(text))
+	spans := make([]Span, 0, len(fs))
+	last := 0
+	for i := range fs {
+		f := &fs[i]
 		b.WriteString(text[last:f.Start])
-		b.WriteString(e.shown(mk, f.Value, o))
+		spans = append(spans, Span{Start: b.Len(), End: b.Len() + len(by[i]), Real: text[f.Start:f.End]})
+		b.WriteString(by[i])
 		last = f.End
 	}
 	b.WriteString(text[last:])
-	return Result{Text: b.String(), Findings: fs, Personal: personal}, nil
+	return b.String(), spans
 }
 
-// maskRegistered replaces registered markers, their stand-ins, base64
-// runs that hold a marker, and cut text, with NUL bytes so no detector sees them, and
-// returns their spans.
-// Marker-shaped strings that aren't registered are scanned like any other
-// text (D-80).
+// lost gives the marker, which is found anywhere, to the value of a stand-in in text that is
+// not found again where it is (standin.FindAll) and couldn't be taken back: an address's is
+// none with a digit beside it (1198.19.0.5), nor behind what may be a group of an IPv6 address.
+// It reports whether there is one.
+func (e *Engine) lost(text string, spans []Span, by, mks []string) bool {
+	if slices.Equal(by, mks) {
+		return false
+	}
+	found, lost := standin.FindAll(e.store, text), false
+	for i, sp := range spans {
+		for len(found) > 0 && found[0].Start < sp.Start {
+			found = found[1:]
+		}
+		if by[i] != mks[i] && (len(found) == 0 || found[0].Start != sp.Start || found[0].End != sp.End) {
+			by[i], lost = mks[i], true
+		}
+	}
+	return lost
+}
+
+// noValues returns the parts of text that are none by themselves: what was cut (redacted
+// again it would be stored), and what the engine spares.
+func (e *Engine) noValues(text string) [][2]int {
+	spans := e.cuts(text)
+	if e.spare != nil {
+		spans = append(spans, e.spare(text)...)
+	}
+	return spans
+}
+
+// maskRegistered replaces registered markers, their stand-ins, base64 runs that hold a marker,
+// and what is no value (noValues), with NUL bytes so no detector sees them, and returns their
+// spans. Marker-shaped strings that aren't registered are scanned like any other text (D-80).
 func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 	var spans [][2]int
 	for _, m := range standin.FindAll(e.store, text) {
@@ -494,16 +1112,9 @@ func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 			spans = append(spans, [2]int{m.Start, m.End})
 		}
 	}
+	spans = append(spans, standin.CutKeys(e.store, text)...) // what is left of one is no secret either
 	spans = append(spans, e.registeredB64(text)...)
-	// What was cut is no value either: redacted again it would be stored.
-	for i := 0; ; {
-		j := strings.Index(text[i:], cutText)
-		if j < 0 {
-			break
-		}
-		spans = append(spans, [2]int{i + j, i + j + len(cutText)})
-		i += j + len(cutText)
-	}
+	spans = append(spans, e.noValues(text)...)
 	var b []byte
 	for _, sp := range spans {
 		if b == nil {
@@ -519,32 +1130,98 @@ func (e *Engine) maskRegistered(text string) (string, [][2]int) {
 	return string(b), spans
 }
 
-func (e *Engine) scan(text string, p Profile, depth int) []Finding {
-	var out []Finding
-	out = append(out, e.knownValues().find(text)...)
-	out = append(out, privateKeys(text)...)
-	out = append(out, urlPasswords(text)...)
+func (e *Engine) scan(text string, p Profile, depth int, src *source) []Finding {
+	if e.later != nil {
+		return e.scanLater(text, p, depth)
+	}
+	return inTheirLines(text, append(e.scanText(text, p, depth, src), e.scanInEnglish(text, p, depth, src)...))
+}
+
+// ruledKey is a text and how it is read. A redaction reads one source, and with it that
+// file and its names in English.
+type ruledKey struct {
+	text     string
+	profile  Profile
+	inSource bool
+}
+
+// ruled is what the rules find in a text, whatever the store knows.
+type ruled struct{ found, wary []Finding }
+
+func (e *Engine) byRules(text string, p Profile, src *source) ruled {
+	key := ruledKey{text, p, src != nil}
+	if r, ok := e.ruled[key]; ok {
+		return r
+	}
+	out := keyBlocks(text)
+	urls := urlPasswords(text)
+	out = append(append(out, urls...), otherForms(text, urls)...)
+	out = append(out, dsnPasswords(text)...)
 	out = append(out, jwkMembers(text)...)
-	out = append(out, envPairs(text)...)
+	out = append(out, derBlocks(text)...)
+	out = append(out, pairedIn(text, src)...)
+	out = append(out, namedPairs(text, src)...)
+	out = append(out, optionSecrets(text)...)
+	out = append(out, seedPhrases(text)...)
+	out = append(out, discordTokens(text)...)
 	lower := strings.ToLower(text)
 	for i := range e.rules {
-		out = e.rules[i].apply(text, lower, p, out)
+		out = e.rules[i].apply(text, lower, p, src, out)
+	}
+	if more := e.behindBreaks(text, p); more != nil {
+		out = append(withoutLetters(text, out, more), more...)
+	}
+	if containsAny(lower, secretStems) {
+		out = append(append(out, namedLines(text, src)...), signedValues(text, false)...)
+	}
+	r := ruled{found: out}
+	if e.paranoid {
+		r.wary = waryRules(text, p)
+	}
+	if e.ruled != nil {
+		e.ruled[key] = r
+	}
+	return r
+}
+
+func (e *Engine) scanText(text string, p Profile, depth int, src *source) []Finding {
+	var out []Finding
+	known := e.knownValues()
+	large := known.largeFindings(text)
+	out = append(out, known.find(text)...)
+	rs := e.byRules(text, p, src)
+	out = append(out, rs.found...)
+	var wary []Finding
+	if e.paranoid {
+		wary = e.wary(text, src, rs.wary, out)
+	}
+	if src != nil {
+		out = slices.DeleteFunc(src.fit(text, append(out, namedLiterals(text, src)...)), func(f Finding) bool {
+			return f.Rule == "assignment" && noPassword[strings.ToLower(text[f.Start:f.End])]
+		})
+	}
+	for i := range out {
+		out[i].Guess = out[i].Guess || p != ProfileSecretHeavy && guessed(out[i].Rule)
 	}
 	if p == ProfileSecretHeavy {
 		out = append(out, secretHeavy(text)...)
 	}
+	out = inTheirLines(text, out)
 	if depth < maxDecodeDepth {
-		fs, blocks := e.decoded(text, p, depth)
+		fs, blocks := e.decoded(text, p, depth, out)
 		out = append(out, fs...)
-		// What is found in a line of a folded block makes the whole block
-		// one value: never markers per line with lines in clear between.
+		// What is found in a line of a folded block makes the whole block one value: never
+		// markers per line with lines in clear between. Not in a list, where each line stands
+		// for itself.
+		one := slices.DeleteFunc(slices.Clone(blocks), func(bl foldBlock) bool { return bl.rows })
 		for i := range out {
-			for _, bl := range blocks {
+			for _, bl := range one {
 				if out[i].Start < bl.e && bl.s < out[i].End {
 					out[i].Start, out[i].End = min(out[i].Start, bl.s), max(out[i].End, bl.e)
 				}
 			}
 		}
+		large = inBlocks(text, large, blocks)
 	}
 	out = sshTargets(text, out)
 	if p == ProfileAuthorship {
@@ -556,25 +1233,53 @@ func (e *Engine) scan(text string, p Profile, depth int) []Finding {
 		}
 		out = kept
 	}
-	kept := out[:0]
-	for _, f := range out {
-		if !store.NonSecret(wholeAddress(text, f)) {
-			kept = append(kept, f)
+	out = slices.DeleteFunc(out, func(f Finding) bool {
+		return noSecret(text, f) || f.of == nil && (!e.paranoid && defaultBasic(text, f) || setIn(text, text[f.Start:f.End]))
+	})
+	around, own := surroundingsOf(text), []Finding(nil)
+	for i := range out {
+		if around.judge(&out[i]); !out[i].spared {
+			own = append(own, out[i])
 		}
 	}
-	return kept
+	out = typed(append(append(out, beside(text, large, own)...), wary...))
+	if e.also != nil {
+		out = append(out, e.also(text)...)
+	}
+	return out
 }
 
-// wholeAddress returns what f found, or the address it is a half of: an
-// IPv6 address that ends in an IPv4 one (::ffff:127.0.0.1) is found in two
-// halves, and is a secret or none as a whole.
+// typed gives what a rule found without saying what it is the type of a key: the store takes
+// nothing without a type, and a text with one such finding could not be shown at all.
+func typed(fs []Finding) []Finding {
+	for i := range fs {
+		if !fs[i].Type.Valid() {
+			fs[i].Type = marker.APIKey
+		}
+	}
+	return fs
+}
+
+// noSecret reports whether what f found is no secret by its nature (store.NonSecret), or a half
+// of such an address. The IPv4 address at the end of one is a secret by itself, and none by
+// what stands around it (exemptions). A package with its version (packageAtRE) only looks like
+// an e-mail address.
+func noSecret(text string, f Finding) bool {
+	v := text[f.Start:f.End]
+	return store.NonSecret(wholeAddress(text, f)) && (store.NonSecret(v) || strings.Contains(v, ":")) ||
+		f.Type == marker.Email && packageAtRE.MatchString(v)
+}
+
+// wholeAddress returns what f found, or the address it is a half of: an IPv6 address that ends
+// in an IPv4 one (::ffff:127.0.0.1) is found in two halves.
 func wholeAddress(text string, f Finding) string {
+	const longest = 45 // ::ffff:127.0.0.1, all of it written out
 	s, e := f.Start, f.End
 	if f.Type == marker.IP {
-		for s > 0 && (text[s-1] == ':' || isAlnum(text[s-1])) {
+		for s > 0 && f.Start-s <= longest && (text[s-1] == ':' || isAlnum(text[s-1])) {
 			s--
 		}
-		for e < len(text) && (text[e] == '.' || isDigit(text[e])) {
+		for e < len(text) && e-f.End <= longest && (text[e] == '.' || isDigit(text[e])) {
 			e++
 		}
 		if a, err := netip.ParseAddr(text[s:e]); err != nil || !a.Is6() {
@@ -588,11 +1293,9 @@ func wholeAddress(text string, f Finding) string {
 // options, each maybe with a value, and nothing else on the line.
 var sshTargetRE = regexp.MustCompile("[\\s;&|(`]ssh(?:[ \t]+-[^\\s@]*(?:[ \t]+[^\\s\\-@][^\\s@]*)?)*[ \t]+$")
 
-// sshTargets drops an email finding that is the target of an ssh command
-// (ssh ops@bastion.corp) when its host is a finding of its own, an
-// internal or declared name: the host is hidden as a host, which the
-// sandbox can connect to, and the user stays. Under any other host the
-// finding stays an email address.
+// sshTargets drops an email finding that is the target of an ssh command (ssh ops@bastion.corp)
+// when its host is a finding of its own: the host is hidden as one, which the sandbox can
+// connect to, and the user stays.
 func sshTargets(text string, fs []Finding) []Finding {
 	var hosts map[[2]int]bool
 	kept := fs[:0:0]
@@ -628,16 +1331,12 @@ func sshTarget(text string, s int) bool {
 	return sshTargetRE.MatchString(before)
 }
 
-// clipExempt cuts the exempt spans (registered markers) out of findings:
-// a finding keeps the parts of it outside them, without the separators at
-// their ends, so a value next to a marker is still redacted, with the type
-// it was found with. A part is registered like any value and then matched
-// everywhere, so of a secret's part only the words that look like a secret
-// alone are taken: random ones (randomValue), and of a password's part
-// strong ones (strongPassword). "production", "Bearer", "changeme1",
-// "# rotate monthly" or a command next to a marker would make egress
-// matching find them in ordinary traffic. Main dropped every finding that
-// touched a marker.
+// clipExempt cuts the exempt spans (registered markers) out of findings: what is left of one
+// outside them, without the separators at its ends, is still redacted, with its type. A part is
+// registered like any value and then matched everywhere, so of a secret's part only the words
+// that look like a secret alone are taken: random ones, and of a password's part strong ones
+// (strongPassword). "production" or a command next to a marker would be found in ordinary
+// traffic.
 func clipExempt(text string, fs []Finding, spans [][2]int) []Finding {
 	if len(spans) == 0 {
 		return fs
@@ -673,9 +1372,8 @@ func clipExempt(text string, fs []Finding, spans [][2]int) []Finding {
 	return out
 }
 
-// strongPassword reports whether w reads as a chosen password on its own:
-// eight characters or more with lower and upper case letters and digits,
-// and no "/" (a path or URL). Plain words, hunter2xyz or changeme1 don't.
+// strongPassword reports whether w reads as a chosen password on its own: eight characters or
+// more with lower and upper case letters and digits, and no "/" (a path or URL).
 func strongPassword(w string) bool {
 	return len(w) >= 8 && !strings.Contains(w, "/") && strings.ContainsAny(w, "abcdefghijklmnopqrstuvwxyz") &&
 		strings.ContainsAny(w, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") && strings.ContainsAny(w, "0123456789")
@@ -683,9 +1381,8 @@ func strongPassword(w string) bool {
 
 func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 
-// clipSpan returns the parts of text[start:end] outside spans. When spans
-// cut it, each part is trimmed of whitespace and separators, and a part
-// left empty is dropped.
+// clipSpan returns the parts of text[start:end] outside spans. When spans cut it, each part is
+// trimmed of whitespace and separators, and an empty one is dropped.
 func clipSpan(text string, start, end int, spans [][2]int) [][2]int {
 	parts := [][2]int{{start, end}}
 	cut := false
@@ -725,9 +1422,9 @@ func clipSpan(text string, start, end int, spans [][2]int) [][2]int {
 	return kept
 }
 
-// merge joins overlapping findings into one span, so a partial overlap can
-// never leave part of a value unredacted. The merged span takes the type of
-// its highest-priority part.
+// merge joins overlapping findings into one span, so a partial overlap can never leave part of
+// a value unredacted. It has the type of its highest-priority part, and no white space at its
+// ends: YAML needs the one behind a colon.
 func merge(text string, fs []Finding) []Finding {
 	if len(fs) == 0 {
 		return nil
@@ -742,21 +1439,36 @@ func merge(text string, fs []Finding) []Finding {
 	for _, f := range fs[1:] {
 		last := &out[len(out)-1]
 		if f.Start < last.End {
+			if f.Type == marker.Hostname && last.Type == marker.Email && f.End <= last.End {
+				continue // a known host in an address, which stays one: jo@db1.internal
+			}
 			if f.End > last.End {
 				last.End = f.End
 			}
-			if f.prio > last.prio {
+			if f.prio > last.prio || f.prio == last.prio && f.line != nil && last.line == nil { // of a longer value, it says less by itself
 				last.Type, last.Rule, last.prio, last.weak = f.Type, f.Rule, f.prio, f.weak
 			}
-			last.cut = last.cut || f.cut
+			last.cut, last.Guess, last.placed = last.cut || f.cut, last.Guess && f.Guess, last.placed && f.placed
+			if last.line == nil {
+				last.line = f.line
+			}
 			continue
 		}
 		out = append(out, f)
 	}
 	for i := range out {
+		out[i].Start, out[i].End = trimSpace(text, out[i].Start, out[i].End)
 		out[i].Value = text[out[i].Start:out[i].End]
 	}
 	return out
+}
+
+// markerID returns the ID of the marker mk.
+func markerID(mk string) string {
+	if m := marker.Pattern.FindStringSubmatch(mk); m != nil {
+		return m[2]
+	}
+	return ""
 }
 
 func markerType(mk string) marker.Type {

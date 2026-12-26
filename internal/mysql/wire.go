@@ -76,15 +76,9 @@ func readPacket(r io.Reader, max int) (seq byte, payload []byte, err error) {
 
 // packet builds a packet from the parts of its payload.
 func packet(seq byte, parts ...[]byte) []byte {
-	n := 0
-	for _, p := range parts {
-		n += len(p)
-	}
-	out := append(make([]byte, 0, 4+n), byte(n), byte(n>>8), byte(n>>16), seq)
-	for _, p := range parts {
-		out = append(out, p...)
-	}
-	return out
+	payload := bytes.Join(parts, nil)
+	n := len(payload)
+	return append([]byte{byte(n), byte(n >> 8), byte(n >> 16), seq}, payload...)
 }
 
 // errorPacket is an ERR packet. A client that has not read a greeting
@@ -132,10 +126,7 @@ func parseGreeting(p []byte) (greeting, bool) {
 		return g, false
 	}
 	g.nonce = append(bytes.Clone(p[i+4:i+12]), rest[:nonceLen-8]...)
-	name := rest[n:]
-	if j := bytes.IndexByte(name, 0); j >= 0 {
-		name = name[:j]
-	}
+	name, _, _ := bytes.Cut(rest[n:], []byte{0})
 	g.plugin = string(name)
 	return g, true
 }
@@ -219,10 +210,7 @@ func parseResponse(p []byte) (response, bool) {
 	// mysql_native_password asks.
 	r.plugin = nativePassword
 	if r.caps&capPluginAuth != 0 {
-		name := rest
-		if i := bytes.IndexByte(name, 0); i >= 0 {
-			name = name[:i]
-		}
+		name, _, _ := bytes.Cut(rest, []byte{0})
 		r.plugin = string(name)
 	}
 	return r, true

@@ -335,6 +335,9 @@ func (f *fakeDocker) run(_ context.Context, _ io.Reader, _ []string, name string
 	if slices.Contains(args, "selftest") {
 		return []byte(`{"check":"dns-synthetic","ok":true,"required":true}`), nil
 	}
+	if strings.HasSuffix(name+" "+strings.Join(args, " "), " ps -q proxy") { // asked once it is up
+		return []byte("0123456789ab\n"), nil
+	}
 	return nil, nil
 }
 
@@ -521,6 +524,28 @@ func TestDeclaredDomains(t *testing.T) {
 	}
 }
 
+// What the project calls itself reaches the proxy, and the launcher's own scrub knows it too.
+func TestProjectNames(t *testing.T) {
+	p := project()
+	p.ProjectNames = "elixirboilerplate,orders"
+	if cmd := svc(composeOf(t, p), "proxy")["command"].([]any); !slices.Contains(cmd, any("-project-names=elixirboilerplate,orders")) {
+		t.Fatalf("the proxy's command: %v", cmd)
+	}
+	for _, names := range [][]string{nil, {"elixirboilerplate"}} {
+		dir := t.TempDir()
+		write(t, dir+"/app.env", "SESSION_KEY=elixir_boilerplate\n")
+		cfg := Config{StateDir: t.TempDir(), Mounts: map[string]string{"/etc/app.env": dir + "/app.env"}, names: names}
+		sc, err := scrubAll(cfg, make([]byte, 32), "c", proxyCA(t), func(string) string { return "" }, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(sc.files["/etc/app.env"])
+		if err != nil || strings.Contains(string(got), "elixir_boilerplate") != (names != nil) {
+			t.Fatalf("with the names %q the sandbox's copy is %q, %v", names, got, err)
+		}
+	}
+}
+
 // A credential file of the home directory is mounted beside it and copied
 // in by the entrypoint, so its directory is the user's and the file can be
 // written; one elsewhere is mounted in place.
@@ -593,7 +618,7 @@ func TestSelftestOneLine(t *testing.T) {
 		if _, err := Launch(context.Background(), Config{Workspace: t.TempDir(), StateDir: t.TempDir(), ProxyImage: "proxy:t", SandboxBase: "base:t"}, d); err != nil {
 			t.Fatal(err)
 		}
-		if got := log.String(); strings.Contains(got, "self-test ok") == failed || strings.Contains(got, "dns-synthetic") != failed ||
+		if got := log.String(); strings.Contains(got, "Self-test passed") == failed || strings.Contains(got, "dns-synthetic") != failed ||
 			failed && !strings.Contains(got, "FAILED: curl: no CA") {
 			t.Errorf("failed %v:\n%s", failed, got)
 		}

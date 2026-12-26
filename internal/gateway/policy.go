@@ -12,9 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"redactproxy/internal/database"
+	"redactproxy/internal/netutil"
 )
 
-// Mode is the de-redaction mode (§6).
+// Mode is the de-redaction mode.
 type Mode string
 
 const (
@@ -24,23 +27,33 @@ const (
 
 // PolicyConfig is the gateway's policy as written in its config file.
 //
-// Allow entries name the destinations the agent may reach (§3.3):
+// Allow entries name the destinations the agent may reach:
 //
 //	example.com          the host on ports 80 and 443
 //	*.example.com        any subdomain (one or more labels), ports 80 and 443
 //	db.internal:5432     one port; "host:*" allows every port
 //	10.1.0.0/16:5432     addresses, for connections to IP literals
 type PolicyConfig struct {
-	Mode        Mode     `json:"mode"`
-	Allow       []string `json:"allow"`
-	Passthrough []string `json:"passthrough"` // TLS not decrypted: pinned or embedded roots (D-44)
-	Registries  []string `json:"registries"`  // public package registries besides the built-in ones (§11)
-	DataHosts   []string `json:"data_hosts"`  // hosts that hold your data: unscannable responses are blocked (§11)
+	Mode  Mode     `json:"mode"`
+	Allow []string `json:"allow"`
+	// Downloads are hosts, written as in Allow and without a port, that a
+	// program may only read from: GET and HEAD, on port 443.
+	Downloads   []string `json:"downloads"`
+	Passthrough []string `json:"passthrough"` // TLS not decrypted: pinned or embedded roots
+	Registries  []string `json:"registries"`  // public package registries besides the built-in ones
+	DataHosts   []string `json:"data_hosts"`  // hosts that hold your data: unscannable responses are blocked
 	// Uninspected are hosts the sandbox may reach without inspection: raw
 	// TCP, passthrough TLS, binary and archive responses. Their responses
-	// are not redacted (brief §5.3); strict mode refuses all of these
+	// are not redacted; strict mode refuses all of these
 	// for any other host.
 	Uninspected []string `json:"uninspected"`
+	// PublicGitHub opens GitHub for what it gives to everybody: downloads
+	// without a login (egress, github.go). Anything else there takes an allow
+	// entry, as on every host.
+	PublicGitHub bool `json:"public_github"`
+	// Databases are open for a login that the proxy does, and for nothing else: "host:port"
+	// each, localhost for the user's own computer (internal/database).
+	Databases []string `json:"databases,omitempty"`
 }
 
 // Policy decides where connections may go. It is safe for concurrent use.
@@ -48,11 +61,13 @@ type Policy struct {
 	Mode        Mode
 	mu          sync.RWMutex // guards allow, which the console adds to (Allow)
 	allow       []allowRule
+	downloads   []*regexp.Regexp
 	passthrough []*regexp.Regexp
-	public      []*regexp.Regexp
 	registries  []*regexp.Regexp
 	dataHosts   []*regexp.Regexp
 	uninspected []*regexp.Regexp
+	github      bool // PolicyConfig.PublicGitHub
+	databases   []string
 }
 
 type allowRule struct {
@@ -63,11 +78,11 @@ type allowRule struct {
 }
 
 // neverAllowed are Anthropic's hosts. The agent reaches Anthropic only
-// through the LLM endpoint, which redacts (R2, §5 rule 5).
+// through the LLM endpoint, which redacts.
 var neverAllowed = mustPatterns("anthropic.com", "*.anthropic.com", "claude.ai", "*.claude.ai", "claude.com", "*.claude.com")
 
 // publicSurface are services where a request body can become public:
-// de-redaction there goes into header and auth positions only (§6).
+// de-redaction there goes into header and auth positions only.
 var publicSurface = mustPatterns(
 	"github.com", "*.github.com", "*.githubusercontent.com", "gist.github.com",
 	"gitlab.com", "*.gitlab.com", "bitbucket.org", "*.bitbucket.org",
@@ -81,17 +96,61 @@ var publicSurface = mustPatterns(
 	"transfer.sh", "file.io", "0x0.st",
 )
 
-// publicRegistries serve public packages: their archives pass unscanned (§11).
+// publicRegistries serve public packages: their archives pass unscanned.
 var publicRegistries = mustPatterns(
-	"registry.npmjs.org", "registry.yarnpkg.com", "files.pythonhosted.org", "pypi.org",
+	"registry.npmjs.org", "registry.npmjs.com", "registry.yarnpkg.com", "files.pythonhosted.org", "pypi.org",
 	"proxy.golang.org", "sum.golang.org", "crates.io", "static.crates.io", "index.crates.io",
 	"rubygems.org", "*.rubygems.org", "repo.maven.apache.org", "repo1.maven.org", "plugins.gradle.org",
 	"registry-1.docker.io", "production.cloudflare.docker.com", "auth.docker.io",
 	"deb.debian.org", "security.debian.org", "archive.ubuntu.com", "security.ubuntu.com",
 	"ports.ubuntu.com", "dl-cdn.alpinelinux.org", "packages.microsoft.com", "nuget.org", "api.nuget.org",
-	"repo.anaconda.com", "conda.anaconda.org", "pkg.go.dev", "hex.pm", "repo.hex.pm", "packagist.org", "repo.packagist.org",
+	"repo.anaconda.com", "conda.anaconda.org", "pkg.go.dev", "hex.pm", "repo.hex.pm", "builds.hex.pm", "packagist.org", "repo.packagist.org",
 	"binaries.prisma.sh", // Prisma's engines, which its npm package fetches on install and generate
+	"nodejs.org",         // Node and its headers, which Maven and Gradle builds and node-gyp fetch
 )
+
+// publishedFiles are the public registries that serve published files and
+// nothing else: the same bytes to everyone, which the installer checks
+// against a hash. The others answer with documents of their own as well.
+var publishedFiles = mustPatterns(
+	"files.pythonhosted.org", "proxy.golang.org", "sum.golang.org", "index.rubygems.org", "static.crates.io",
+	"repo.maven.apache.org", "repo1.maven.org",
+)
+
+// sendingOn are the registries that keep files somewhere else and answer with
+// a redirect to them, where the operator alone decides where that leads: the
+// proxy follows it in the client's place (egress, sendon.go), so the host it
+// leads to needn't be allowed.
+//
+//   - proxy.golang.org, Google's mirror of Go modules, sends the larger ones on
+//     to its own bucket at storage.googleapis.com, with a URL that it signs. An
+//     author chooses a module's path and versions, which show in the object's
+//     name, and nothing of the host.
+//   - services.gradle.org, Gradle's own, sends every distribution on to the
+//     releases of its repository on GitHub, and GitHub to its host for them.
+//     Nobody but Gradle publishes there.
+//
+// Both send on to hosts where anybody can put files, or read what is asked of
+// them: a bucket, a repository. Allowing those would open them whole. The
+// other registries of the default policy send on to registries (crates.io,
+// plugins.gradle.org) or nowhere, and their redirects go to the client.
+//
+// It is a list of the program's, not of the policy's: a host that somebody
+// else can make redirect must not get on it by a line in a file.
+var sendingOn = mustPatterns("proxy.golang.org", "services.gradle.org")
+
+// publicGitHub are the hosts that public_github opens, each for downloads
+// without a login only. npm, pnpm and Yarn ask codeload themselves, for a
+// dependency that is a repository on GitHub.
+var publicGitHub = mustPatterns("github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com")
+
+// OnlyDownloads says what public_github opens, to the user and to the client.
+const OnlyDownloads = "GitHub is open for downloads without a login only (release files, archives, raw files, git clone and fetch), over HTTPS"
+
+// githubFiles are where GitHub sends such a download on to. The proxy follows,
+// so the ones that hold a release's files stay closed to the sandbox: no
+// program asks them on its own, GitHub signs each of their addresses.
+var githubFiles = mustPatterns("codeload.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
 
 // LoadPolicy reads and validates a policy file.
 func LoadPolicy(path string) (*Policy, error) {
@@ -120,11 +179,18 @@ func ReadPolicyConfig(path string) (PolicyConfig, error) {
 
 // ParsePolicy validates a policy.
 func ParsePolicy(c PolicyConfig) (*Policy, error) {
-	p := &Policy{Mode: c.Mode, public: publicSurface, registries: slices.Clone(publicRegistries)}
+	p := &Policy{Mode: c.Mode, registries: slices.Clone(publicRegistries), github: c.PublicGitHub, databases: c.Databases}
+	for _, e := range c.Databases {
+		if _, err := database.Parse(e); err != nil {
+			return nil, fmt.Errorf("policy databases %q: %w", e, err)
+		}
+	}
 	switch p.Mode {
 	case "":
 		p.Mode = ModeDefault
 	case ModeDefault, ModeParanoid:
+	case "proxied": // a file, which may lie in the project, can't take the sandbox away
+		return nil, errors.New("policy: \"proxied\" is no mode of a policy: it takes the sandbox away, so only the command line can ask for it, each time (redactproxy -proxied)")
 	default:
 		return nil, fmt.Errorf("policy: unknown mode %q", c.Mode)
 	}
@@ -138,7 +204,7 @@ func ParsePolicy(c PolicyConfig) (*Policy, error) {
 	for _, list := range []struct {
 		in  []string
 		out *[]*regexp.Regexp
-	}{{c.Passthrough, &p.passthrough}, {c.Registries, &p.registries}, {c.DataHosts, &p.dataHosts}, {c.Uninspected, &p.uninspected}} {
+	}{{c.Downloads, &p.downloads}, {c.Passthrough, &p.passthrough}, {c.Registries, &p.registries}, {c.DataHosts, &p.dataHosts}, {c.Uninspected, &p.uninspected}} {
 		for _, e := range list.in {
 			re, err := hostPattern(e)
 			if err != nil {
@@ -170,7 +236,7 @@ func (p *Policy) Allow(entry string) error {
 
 // Anthropic reports whether host is one of Anthropic's, which no allow
 // entry opens.
-func (p *Policy) Anthropic(host string) bool { return matchAny(neverAllowed, normHost(host)) }
+func (p *Policy) Anthropic(host string) bool { return matchAny(neverAllowed, netutil.NormHost(host)) }
 
 func parseAllow(e string) (allowRule, error) {
 	host, port := e, ""
@@ -216,7 +282,7 @@ var labelRE = regexp.MustCompile(`^(?:\*|[a-z0-9_*](?:[a-z0-9_*\-]{0,61}[a-z0-9_
 // hostPattern compiles a host pattern: a leading "*." matches one or more
 // labels, and a "*" inside a label matches any run of label characters.
 func hostPattern(p string) (*regexp.Regexp, error) {
-	p = strings.TrimSuffix(strings.ToLower(p), ".")
+	p = netutil.NormHost(p)
 	labels := strings.Split(p, ".")
 	if p == "" || p == "*" || len(labels) < 2 {
 		return nil, fmt.Errorf("policy: %q: not a host pattern", p)
@@ -263,15 +329,8 @@ func mustPatterns(ps ...string) []*regexp.Regexp {
 	return out
 }
 
-func normHost(h string) string { return strings.TrimSuffix(strings.ToLower(h), ".") }
-
 func matchAny(res []*regexp.Regexp, host string) bool {
-	for _, re := range res {
-		if re.MatchString(host) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return re.MatchString(host) })
 }
 
 // Allowed reports whether the agent may connect to host (a name or an IP
@@ -284,7 +343,7 @@ func (p *Policy) Allowed(host string, port uint16) bool {
 // AllowedBy is Allowed, with the allow entry that lets the connection
 // through.
 func (p *Policy) AllowedBy(host string, port uint16) (string, bool) {
-	host = normHost(host)
+	host = netutil.NormHost(host)
 	if host == "" || matchAny(neverAllowed, host) {
 		return "", false
 	}
@@ -295,12 +354,28 @@ func (p *Policy) AllowedBy(host string, port uint16) (string, bool) {
 			return r.entry, true
 		}
 	}
+	if port == 443 && matchAny(p.downloads, host) {
+		return downloadsEntry, true
+	}
 	return "", false
 }
 
+// downloadsEntry is what AllowedBy says of a host that is open by PolicyConfig.Downloads.
+const downloadsEntry = "downloads"
+
+// ReadOnly reports whether host is open for GET and HEAD alone: an allow entry, the
+// console's too, opens it for everything.
+func (p *Policy) ReadOnly(host string) bool {
+	entry, _ := p.AllowedBy(host, 443)
+	return entry == downloadsEntry
+}
+
+// OnlyReads says of such a host what is open there, to the user and to the client.
+const OnlyReads = "this host is open for downloads only (GET and HEAD, over HTTPS)"
+
 // matches reports whether the rule allows host (normalized) on port.
 func (r allowRule) matches(host string, port uint16) bool {
-	if r.ports != nil && !containsPort(r.ports, port) {
+	if r.ports != nil && !slices.Contains(r.ports, port) {
 		return false
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
@@ -309,27 +384,51 @@ func (r allowRule) matches(host string, port uint16) bool {
 	return r.host != nil && r.host.MatchString(host)
 }
 
-func containsPort(ps []uint16, p uint16) bool {
-	for _, x := range ps {
-		if x == p {
-			return true
-		}
-	}
-	return false
+// Passthrough reports whether TLS to host is tunneled undecrypted.
+func (p *Policy) Passthrough(host string) bool {
+	return matchAny(p.passthrough, netutil.NormHost(host))
 }
 
-// Passthrough reports whether TLS to host is tunneled undecrypted (D-44).
-func (p *Policy) Passthrough(host string) bool { return matchAny(p.passthrough, normHost(host)) }
-
 // Uninspected reports whether the user let host go uninspected.
-func (p *Policy) Uninspected(host string) bool { return matchAny(p.uninspected, normHost(host)) }
+func (p *Policy) Uninspected(host string) bool {
+	return matchAny(p.uninspected, netutil.NormHost(host))
+}
 
-// Registry reports whether host is a public package registry (§11).
-func (p *Policy) Registry(host string) bool { return matchAny(p.registries, normHost(host)) }
+// Registry reports whether host is a public package registry.
+func (p *Policy) Registry(host string) bool { return matchAny(p.registries, netutil.NormHost(host)) }
 
-// DataHost reports whether host holds the user's data (§11).
-func (p *Policy) DataHost(host string) bool { return matchAny(p.dataHosts, normHost(host)) }
+// PublishedFiles reports whether host serves nothing but files published to
+// everyone. A registry that the user's policy adds never counts as one: it
+// may be the company's own.
+func (p *Policy) PublishedFiles(host string) bool {
+	return matchAny(publishedFiles, netutil.NormHost(host))
+}
+
+// SendsOn reports whether the proxy follows host's redirects itself.
+func (p *Policy) SendsOn(host string) bool { return matchAny(sendingOn, netutil.NormHost(host)) }
+
+// Databases returns PolicyConfig.Databases.
+func (p *Policy) Databases() []string { return p.databases }
+
+// PublicGitHub reports whether host is one of GitHub's that is open for
+// downloads without a login. A host that the policy says something about
+// itself (it holds the user's data, or nobody looks into its connections) is
+// what the policy says, and not this.
+func (p *Policy) PublicGitHub(host string) bool {
+	return p.github && matchAny(publicGitHub, netutil.NormHost(host)) &&
+		!p.DataHost(host) && !p.Passthrough(host) && !p.Uninspected(host)
+}
+
+// GitHubFiles reports whether GitHub keeps on host what it sends a download
+// on to.
+func GitHubFiles(host string) bool { return matchAny(githubFiles, netutil.NormHost(host)) }
+
+// DataHost reports whether host holds the user's data.
+func (p *Policy) DataHost(host string) bool { return matchAny(p.dataHosts, netutil.NormHost(host)) }
 
 // PublicSurface reports whether host is on the built-in list of services
-// with public surfaces (§6).
-func (p *Policy) PublicSurface(host string) bool { return matchAny(p.public, normHost(host)) }
+// with public surfaces.
+func (p *Policy) PublicSurface(host string) bool { return PublicSurface(host) }
+
+// PublicSurface is that list itself.
+func PublicSurface(host string) bool { return matchAny(publicSurface, netutil.NormHost(host)) }

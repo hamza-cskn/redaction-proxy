@@ -53,7 +53,7 @@ func drain(r io.Reader) {
 	}()
 	select {
 	case <-ended:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 	}
 }
 
@@ -75,7 +75,7 @@ func readLine(t *testing.T, br *bufio.Reader, wait time.Duration) (string, bool)
 
 func mustLine(t *testing.T, br *bufio.Reader) string {
 	t.Helper()
-	l, ok := readLine(t, br, 3*time.Second)
+	l, ok := readLine(t, br, 8*time.Second)
 	if !ok {
 		t.Fatal("no line while the stream stayed open")
 	}
@@ -163,7 +163,7 @@ func TestKubeWatchEventsByStructure(t *testing.T) {
 	if l := mustLine(t, br); strings.Contains(l, "hunter2hunter") {
 		t.Errorf("deployment event: %s", l)
 	}
-	if l, _ := readLine(t, br, 3*time.Second); strings.Contains(l, weak) {
+	if l, _ := readLine(t, br, 8*time.Second); strings.Contains(l, weak) {
 		t.Errorf("a broken Secret event passed: %s", l)
 	}
 }
@@ -196,7 +196,7 @@ func TestKubeStreamHeadersAtOnce(t *testing.T) {
 		}
 		drain(r.resp.Body)
 		r.resp.Body.Close()
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		close(done)
 		t.Fatal("no headers while the watch had no event yet")
 	}

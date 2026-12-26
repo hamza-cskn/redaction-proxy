@@ -1,9 +1,11 @@
 package egress
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"redactproxy/internal/marker"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 // kubectl create secret tls reads the workspace's certificate and key,
@@ -108,6 +111,49 @@ func TestStandinInRequestBody(t *testing.T) {
 	var got map[string]string
 	if err := json.Unmarshal([]byte(body), &got); err != nil || got["certificate"] != certPEM {
 		t.Errorf("the service got %s (%v)", body, err)
+	}
+}
+
+// A public key from a workspace file goes to a service as a certificate does: the
+// sandbox sends its stand-in, which leaves as the real key by the user's approval, and
+// not at all without it.
+func TestPublicKeyStandinInRequestBody(t *testing.T) {
+	w := strictKubeWorld(t, nil)
+	k, _ := rsaPEM(t)
+	der, err := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	res, err := detect.New(w.store, detect.Config{}).Redact(real, detect.ProfileSecretHeavy, store.Origin{Source: store.SourceFile, Ref: "jwt.key.pub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := (&scrub.Standins{Store: w.store}).Data(res.Text)
+	if err != nil || strings.Contains(pub, "__redacted_") {
+		t.Fatalf("no stand-in: %v\n%s", err, pub)
+	}
+	testkit.AssertNoKeyMaterial(t, pub, "the sandbox's copy", der)
+	up := w.serve(true, jsonHandler(`{"kind":"Status","apiVersion":"v1","status":"Success"}`))
+	doc, _ := json.Marshal(map[string]string{"publicKey": pub})
+	send := func() (int, string) {
+		t.Helper()
+		resp, reply, err := w.do(http.MethodPost, endpoint("https", "k8s.test", up, "/keys"), map[string]string{"Content-Type": "application/json"}, string(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, reply
+	}
+	if code, reply := send(); code != http.StatusForbidden || up.count() != 0 {
+		t.Fatalf("unapproved: %d %s", code, reply)
+	}
+	approve(t, w, "k8s.test")
+	if code, reply := send(); code != 200 {
+		t.Fatalf("approved: %d %s", code, reply)
+	}
+	var got map[string]string
+	if _, body := up.last(t); json.Unmarshal([]byte(body), &got) != nil || got["publicKey"] != real {
+		t.Errorf("the service got %s", body)
 	}
 }
 

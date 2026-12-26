@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 // False positives that stopped real projects (docs/live-projects.md). The
@@ -141,10 +142,10 @@ func TestEnvSecretsStayHidden(t *testing.T) {
 }
 
 // A plain word under a key that only reads like a secret's
-// (COOKIE_SAMESITE=strict) is hidden where it stands and matched nowhere
+// (AUTH_ADMIN=strict) is hidden where it stands and matched nowhere
 // else: "strict" is in every script. In paranoid mode it is a known value.
 func TestEnvPlainWordIsNoKnownValue(t *testing.T) {
-	const line, elsewhere = "COOKIE_SAMESITE=strict\n", "'use strict';"
+	const line, elsewhere = "AUTH_ADMIN=strict\n", "'use strict';"
 	e, st := newEngine(t, Config{})
 	res, err := e.Redact(line, ProfileSecretHeavy, store.Origin{Source: store.SourceFile})
 	if err != nil {
@@ -262,6 +263,174 @@ func TestAsyncIsNoPassword(t *testing.T) {
 		"const refreshAuth = async (refreshToken) => {\n",
 	} {
 		if fs := e.Scan(text, ProfileDefault); len(fs) != 0 {
+			t.Errorf("%q: %s", text, describe(fs))
+		}
+	}
+}
+
+// A sentence, a comment or a test's output that names a password teaches no
+// known value by it: an ordinary word stays one in the projects' own files.
+// The texts are the projects' lines, and elsewhere is what broke.
+func TestTextTeachesNoWords(t *testing.T) {
+	for _, c := range []struct{ text, elsewhere string }{
+		// A code span's end in Markdown is not the value's (ether/etherpad-lite).
+		{"and one with `\"password\": null` against `\"null\"`.", "${prop} property is null`);"},
+		// Both of its quotes (sqlpage/SQLPage).
+		{" - Username: `user`, Password: `user`\n", "- [`user.sql`](./user.sql): The user's personal page."},
+		{"  2. login: `admin`, password: `admin`.\n", "The credentials are `admin/admin`."},
+		// What the text speaks of in them (monicahq/monica).
+		{"| IX. Accessible | Pass: `aria-pressed` buttons, `role=\"note\"` |\n", "<button type=\"button\" :aria-pressed=\"on\">"},
+		{"| XI. Short record | Pass: `data-model.md` and `contracts/` omitted |\n", "- [data-model.md](data-model.md)"},
+		{"| Shares closed | Pass: `shared/contact.blade.php` draws initials only |\n", "view('shared/contact.blade.php')"},
+		// In a template literal they have a backslash (n8n-io/n8n).
+		{"set \\`pass: true\\`. Do not leave \\`pass: false\\` after it.\n", "writeCsv('Alice,30,true\\nBob,25,false\\n')"},
+		{"p = `Log in as \\`admin\\`, password: \\`admin\\`.`\n", "p = `The user is \\`admin\\`.`"},
+		// The colon of a sentence, and one that says what is spoken of, with
+		// a digit in its name (authelia/authelia).
+		{"err:  \"invalid password: json: cannot unmarshal number into Go value of type string\",", "    parse-json: 5.2.0\n"},
+		{"\"authentication_backend: file: password: pbkdf2: option 'variant' must be one of 'sha1'\"", "    \"pbkdf2\": {"},
+		{"\"authentication_backend: file: password: sha2crypt: option 'iterations' is configured as '-1'\"", "the sha2crypt hashing settings."},
+		// Letters outside ASCII are letters (fastapi-practices/fastapi_best_architecture).
+		{":param password: 密码\n", "(8, '密码错误锁定阈值', 'USER_SECURITY')"},
+		{"password: пароль\n", "-- введите пароль\n"},
+		// A name under a header for a key (n8n-io/n8n).
+		{"{ headers: { 'x-api-key': 'override' } }", "overrides:\n  lodash: 4.17.21\n"},
+		// A sentence about one, or words in its place (n8n-io/n8n).
+		{"// - Authorization: Bearer provides the user identity\n", " * Creates a proxy that provides access to the environment variables\n"},
+		{"expect(scrubSecretsInText('Authorization: Basic authentication')).toBe(", "	authentication: string,\n"},
+		// A service's name before a name as long as its token (n8n-io/n8n,
+		// danny-avila/LibreChat).
+		{"nodeType('n8n-nodes-base.airtable', ['airtableTokenApi', 'airtableOAuth2Api'], {\n", "name = 'airtableOAuth2Api';\n"},
+		{"discord_forbidden: 'com_ui_discord_install_forbidden',\n", "localize('com_ui_discord_install_forbidden')"},
+		// The directive named in a sentence (paperless-ngx/paperless-ngx,
+		// valkey-io/valkey).
+		{"    -   With the requirepass option PAPERLESS_REDIS =\n", "options={\"verbose\": 1}"},
+		{"/* requirepass config, so passing in NULL */\n", "int connect(valkeyContext *c, cliSSLconfig config, const char **err);"},
+		{" * requirepass config, so passing in NULL */\n", "int connect(valkeyContext *c, cliSSLconfig config, const char **err);"},
+		{"works with old configs. requirepass option set", "options={\"verbose\": 1}"},
+	} {
+		e, st := newEngine(t, Config{})
+		if _, err := e.Redact(c.text, ProfileDefault, fromFile); err != nil {
+			t.Fatal(err)
+		}
+		if everyPath(t, e, c.elsewhere) {
+			t.Errorf("%q\nmakes known: %v\nin %q", c.text, st.Entries(), c.elsewhere)
+		}
+	}
+	// In the same places: a value that is no word, and a word where the
+	// directive stands in a configuration or a command.
+	secrets := strings.NewReplacer("VALUE", "hunter2"+"xyz", "STRONG", testkit.Entropy(9, 9336), "RANDOM", testkit.Entropy(16, 9333),
+		"SHORT", strings.ToLower(testkit.Entropy(15, 9335))).Replace
+	for _, c := range []struct{ text, secret string }{
+		{"and one with `\"password\": VALUE` against", "VALUE"},
+		{" - Username: `user`, Password: `RANDOM`\n", "RANDOM"},
+		{"Start it with `-e ADMIN_PASSWORD=VALUE`.\n", "VALUE"},
+		{"p = `Start it with \\`-e ADMIN_PASSWORD=VALUE\\`.`\n", "VALUE"},
+		{"p = `Log in, password: \\`RANDOM\\`.`\n", "RANDOM"},
+		{"err: \"invalid password: STRONG: refused\",", "STRONG"},
+		{"err: \"invalid password: RANDOM: refused\",", "RANDOM"},
+		{"err: \"invalid api_key: SHORT: refused\",", "SHORT"},
+		{":param password: парольVALUE\n", "парольVALUE"},
+		{"{ headers: { 'x-api-key': 'RANDOM' } }", "RANDOM"},
+		{"// - Authorization: Bearer RANDOM\n", "RANDOM"},
+		{"curl -H 'Authorization: Basic RANDOM' localhost", "RANDOM"},
+		{"With the requirepass VALUE in redis.conf\n", "VALUE"},
+		{"requirepass sunshine\n", "sunshine"},
+		{"  requirepass \"sunshine\"\n", "sunshine"},
+		{"# requirepass sunshine\n", "sunshine"},
+		{"redis-server --requirepass sunshine\n", "sunshine"},
+		{"CONFIG SET requirepass sunshine\n", "sunshine"},
+		{"command: [\"redis-server\", \"--requirepass sunshine\"]\n", "sunshine"},
+		{"start_server {tags {\"acl\"} overrides {requirepass sunshine enable-debug no}} {\n", "sunshine"},
+		{"echo \"requirepass sunshine\" >> /etc/redis/redis.conf\n", "sunshine"},
+		{"echo requirepass sunshine | sudo tee -a /etc/redis/redis.conf\n", "sunshine"},
+		{"redis_conf_set requirepass sunshine\n", "sunshine"},
+		{"    line: requirepass sunshine\n", "sunshine"},
+	} {
+		e, _ := newEngine(t, Config{})
+		c.text, c.secret = secrets(c.text), secrets(c.secret)
+		res, err := e.Redact(c.text, ProfileDefault, fromFile)
+		if err != nil || strings.Contains(res.Text, c.secret) {
+			t.Errorf("%q shows %s: %q %v", c.text, c.secret, res.Text, err)
+		}
+		if !everyPath(t, e, "x = '"+c.secret+"'") {
+			t.Errorf("%q: %s is no known value", c.text, c.secret)
+		}
+	}
+	// A word that is hidden in place only is hidden there.
+	for _, text := range []string{
+		":param password: 密码\n", "'x-api-key': 'override'", "With the requirepass option set", "Password: `sunshine`", "password: `sunshine and more`",
+		secrets("Password: `VALUE`"), secrets("p = `Password: \\`VALUE\\`.`"),
+		"invalid password: json: refused", secrets("invalid password: VALUE: refused"),
+		"Authorization: Bearer provides the user", "Authorization: Bearer my-own-secret",
+	} {
+		e, _ := newEngine(t, Config{})
+		if res, err := e.Redact(text, ProfileDefault, fromFile); err != nil || testkit.Markers(res.Text) != 1 {
+			t.Errorf("%q: %q %v", text, res.Text, err)
+		}
+	}
+}
+
+// Backquotes in a password are no code span: it goes on behind them.
+func TestPasswordWithBackquotes(t *testing.T) {
+	for _, text := range []string{"password=`VALUE", "password=`a`VALUE", "password=a`b`VALUE", "password=\\`a\\`VALUE", "the `password=a`VALUE"} {
+		e, _ := newEngine(t, Config{})
+		v := testkit.Entropy(16, 9338)
+		res, err := e.Redact(strings.ReplaceAll(text, "VALUE", v), ProfileDefault, fromFile)
+		if err != nil || strings.Contains(res.Text, v) {
+			t.Errorf("%q shows it: %q %v", text, res.Text, err)
+		}
+	}
+}
+
+// Text that says a key's name where no value follows it.
+func TestNoPasswordHere(t *testing.T) {
+	for _, text := range []string{
+		// Laravel's casts: how a model stores the column (laravel/laravel).
+		"            'password' => 'hashed',\n",
+		"            'api_secret' => 'encrypted',\n",
+		// go test's verdict (hashicorp/terraform-provider-aws).
+		"--- PASS: TestAccCloudWatchDashboard_updateName (25.33s)\n",
+		"    --- PASS: TestParse/empty (0.00s)\n",
+	} {
+		e, _ := newEngine(t, Config{})
+		if fs := e.Scan(text, ProfileDefault); len(fs) != 0 {
+			t.Errorf("%q: %s", text, describe(fs))
+		}
+	}
+	for _, c := range []struct{ text, secret string }{
+		{"            'password' => 'hashedVALUE',\n", "hashedVALUE"},
+		{"PASS: VALUE\n", "VALUE"},
+		{"DB_PASS: VALUE\n", "VALUE"},
+		{"---\nPASS: VALUE\n", "VALUE"},
+	} {
+		e, _ := newEngine(t, Config{})
+		pw := "hunter2" + "xyz"
+		spanCovered(t, e, strings.ReplaceAll(c.text, "VALUE", pw), strings.ReplaceAll(c.secret, "VALUE", pw))
+	}
+}
+
+// A fraction's digits are no card number, in whatever language it stands
+// (WiseLibs/better-sqlite3, valkey-io/valkey).
+func TestFractionIsNoCard(t *testing.T) {
+	for _, text := range []string{
+		"if( r<464269060800000.0 ){",
+		"return 0.442430344268235 + 0.592178981271708*v",
+		"[-0.5446307051249019, 1.5082477428451468",
+		"    0.415, 0.343669002681250)",
+		"x = 5.4111111111111111e-3",
+	} {
+		e, _ := newEngine(t, Config{})
+		if fs := e.Scan(text, ProfileDefault); len(fs) != 0 {
+			t.Errorf("%q: %s", text, describe(fs))
+		}
+	}
+	for _, text := range []string{
+		"4111111111111111", "Card: 4111111111111111.", "Card 4111111111111111. Expires 12/27", "Card no.4111111111111111",
+		"4111111111111111.\n1 item", "1.4111 1111 1111 1111", "=4111111111111111,", "a.4111111111111111",
+	} {
+		e, _ := newEngine(t, Config{})
+		if fs := e.Scan(text, ProfileDefault); len(fs) != 1 || fs[0].Rule != "card" {
 			t.Errorf("%q: %s", text, describe(fs))
 		}
 	}

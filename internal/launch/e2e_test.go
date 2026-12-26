@@ -480,7 +480,7 @@ func TestEndToEnd(t *testing.T) {
 	t.Cleanup(func() {
 		if os.Getenv("REDACTPROXY_E2E_KEEP") == "" {
 			id := strings.TrimSpace(readFile(filepath.Join(state, "container-id"))) // before Reset removes the state
-			Reset(context.Background(), ws, state, deps)
+			Reset(context.Background(), ws, state, true, deps)
 			if id != "" {
 				exec.Command("docker", "image", "rm", "-f", sandboxTag(id)).Run()
 			}
@@ -507,10 +507,10 @@ func TestEndToEnd(t *testing.T) {
 		if tokenMarker == "" {
 			t.Fatalf("no token marker: %q", out)
 		}
-		// No repository in the sandbox: git there is the proxy's, on the
+		// The sandbox's .git is empty: git there is the proxy's, on the
 		// real one, and shows what the projection shows.
-		out = e.must(e.sandbox("test -e /workspace/.git && echo has-repo; git show HEAD:config.yaml"))
-		if strings.Contains(out, "has-repo") || !strings.Contains(out, "token: "+tokenMarker) || strings.Contains(out, token) {
+		out = e.must(e.sandbox("test -d /workspace/.git && echo \"in .git: [$(ls -A /workspace/.git)]\"; git show HEAD:config.yaml"))
+		if !strings.Contains(out, "in .git: []") || !strings.Contains(out, "token: "+tokenMarker) || strings.Contains(out, token) {
 			t.Fatalf("git in the sandbox: %q", out)
 		}
 	})

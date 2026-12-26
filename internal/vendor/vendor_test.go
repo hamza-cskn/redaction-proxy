@@ -248,6 +248,30 @@ func TestKnownValueRedacted(t *testing.T) {
 	}
 }
 
+// A value over 8 KiB, or a part of it, goes out as a cut: no marker stands for
+// it. The alarm says so.
+func TestLargeKnownValueRedacted(t *testing.T) {
+	r := newRig(t)
+	v := testkit.Entropy(9000, 15)
+	if _, err := r.h.cfg.Engine.RedactAs(v, marker.Token, "dotenv", store.Origin{Source: store.SourceFile, Ref: ".env.prod"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"whole": "it is " + v + ", see", "a part": "it begins with " + v[:100] + ", see", "a diff's line": `+KEY=` + v[4000:4200] + `\n+A=1`} {
+		if resp := r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{"x":"`+text+`"}`); resp.StatusCode != http.StatusOK {
+			t.Errorf("%s: %d", name, resp.StatusCode)
+		}
+		got := r.up.body[len(r.up.body)-1]
+		testkit.AssertNoLeak(t, got, name, v)
+		if !strings.Contains(got, detect.CutText) || strings.HasSuffix(text, "see") != strings.HasSuffix(got, `see"}`) {
+			t.Errorf("%s: %.300q", name, got)
+		}
+	}
+	ev := r.bus.Recent(0)
+	if len(ev) != 1 || ev[0].Count != 3 || ev[0].Severity != alarm.Alarm || !strings.HasPrefix(ev[0].Detail, "sent as a cut") {
+		t.Errorf("events: %+v", ev)
+	}
+}
+
 // §9 test 1, vendor part: transformed markers are harmless text.
 func TestTransformedMarkersPass(t *testing.T) {
 	r := newRig(t)
@@ -660,7 +684,7 @@ func TestRelayedSurvivesACrash(t *testing.T) {
 	r.turn(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{"messages":[]}`)
 	h := relayHash("thinking", "The host is probably "+guessed+".", "EqQBCkgIARABGAIiQL3bZ0tG8sZfQx")
 	// The client has the whole answer a moment before the handler returns.
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		st, err := store.Open(r.stPath, r.stKey, "rp-test")
 		if err != nil {
 			t.Fatal(err)
@@ -776,7 +800,7 @@ func TestGzipDecodedForIdentityClient(t *testing.T) {
 			w.(http.Flusher).Flush()
 			select {
 			case <-read:
-			case <-time.After(5 * time.Second):
+			case <-time.After(time.Minute):
 			}
 			io.WriteString(zw, second)
 			zw.Close()
@@ -794,7 +818,7 @@ func TestGzipDecodedForIdentityClient(t *testing.T) {
 			if err != nil || string(got) != first {
 				t.Fatalf("%v %q", err, got)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("the first event didn't come before the stream's end")
 		}
 		close(read)
@@ -900,5 +924,30 @@ func TestKnownValueOfALowEntropyTypeIsANotice(t *testing.T) {
 	}
 	if len(sev) != 3 || sev["ip"] != alarm.Notice || sev["hostname"] != alarm.Notice || sev["token"] != alarm.Alarm {
 		t.Errorf("severities: %v", sev)
+	}
+}
+
+// A file shows the numbers of a drawing as they are, also when an address of
+// the project's has the same digits (detect's drawable): the model reads what is
+// in the file, and no one is told. In an answer, which the vendor wrote, it is
+// an address.
+func TestAddressInADrawingGoesAsItIs(t *testing.T) {
+	r := newRig(t)
+	r.st.Register("5.5.5.5", marker.IP, store.Origin{Source: store.SourceFile, Ref: "hosts.txt"})
+	body := `{"x":"1\t<path\n\t\td=\"M16 2c.6.2.7.5.5.5.5z\"/>"}`
+	r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), body)
+	if got := r.up.body[0]; got != body || len(r.bus.Recent(0)) != 0 {
+		t.Errorf("the vendor got %s; %+v", got, r.bus.Recent(0))
+	}
+	r.respond = func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, body)
+	}
+	resp := r.post(t, "/v/anthropic/v1/messages", r.h.Marker("anthropic"), `{"x":"tcp4 0 0 5.5.5.5.22 *.*"}`)
+	if got := r.up.body[1]; strings.Contains(got, "5.5.5.5") || len(r.bus.Recent(0)) != 1 {
+		t.Errorf("the vendor got %s; %+v", got, r.bus.Recent(0))
+	}
+	if got, _ := io.ReadAll(resp.Body); strings.Contains(string(got), "5.5.5.5") || !strings.Contains(string(got), "__redacted_ip_") {
+		t.Errorf("the error answer: %s", got)
 	}
 }

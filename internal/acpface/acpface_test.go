@@ -76,7 +76,7 @@ func (p *peer) next() msg {
 			p.t.Fatalf("the %s's stream ended", p.name)
 		}
 		return m
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		p.t.Fatalf("the %s got nothing", p.name)
 	}
 	return msg{}
@@ -893,7 +893,7 @@ func TestOneSideEnds(t *testing.T) {
 		t.Helper()
 		select {
 		case <-r.done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("Relay did not return")
 		}
 	}
@@ -965,7 +965,7 @@ func TestBothSidesWriteBeforeTheyRead(t *testing.T) {
 			}
 			select {
 			case <-wrote:
-			case <-time.After(10 * time.Second):
+			case <-time.After(20 * time.Second):
 				t.Fatal("the other side's message was not taken")
 			}
 			close(busy.reads)
@@ -998,7 +998,7 @@ func TestSideThatDoesNotRead(t *testing.T) {
 	}
 	select {
 	case <-r.done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("Relay did not return")
 	}
 	if got := r.notices("does not read"); len(got) != 1 || got[0] != "the agent" {

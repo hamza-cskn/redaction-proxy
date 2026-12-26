@@ -93,7 +93,7 @@ func TestLegacyAllCategories(t *testing.T) {
 	token := "sk-" + strings.Repeat("a", 24)
 	gh := "ghp_" + strings.Repeat("b", 24)
 	jwt1 := testkit.JWT(`{"alg":"HS256"}`, `{"sub":"example"}`, strings.Repeat("c", 24))
-	pem := testkit.PrivateKey("", "QUJD")
+	pem := testkit.PrivateKey("", "QUJDREVGRw==")
 	got, n := legacyRedact(t, engines(t)(), strings.Join([]string{token, gh, jwt1, pem, "postgres://alice:secret@db.example/app"}, " "))
 	for _, s := range []string{token, gh, jwt1, pem, ":secret@"} {
 		if strings.Contains(got, s) {
@@ -202,8 +202,7 @@ func TestLegacyRedactedTexts(t *testing.T) {
 		{name: "Markdown fence", input: fence + "env\nTOKEN=" + github + "\n" + fence, want: fence + "env\nTOKEN=" + apiM + "\n" + fence, count: 1},
 		{name: "punctuation", input: "(" + github + "),[" + github + "];" + github + "!", want: "(" + apiM + "),[" + apiM + "];" + apiM + "!", count: 3},
 		{name: "Unicode context", input: "anahtar「" + github + "」gizli", want: "anahtar「" + apiM + "」gizli", count: 1},
-		{name: "repeated token across CRLF", input: github + "\r\n" + github, want: apiM, count: 1,
-			why: "lines of base64 alphabet in a row are one folded block: one value"},
+		{name: "repeated token across CRLF", input: github + "\r\n" + github, want: apiM + "\r\n" + apiM, count: 2},
 		{name: "JWT", input: jwt, want: jwtM, count: 1},
 		{name: "JWT with short claims", input: jwtHeader + ".e30." + key, want: jwtM, count: 1},
 		{name: "JWT with padded claims", input: jwtHeader + ".e30=." + key, want: jwtM, count: 1},

@@ -1,11 +1,11 @@
-// Package vendor is the proxy's vendor face (brief §5.2): the sandbox's
+// Package vendor is the proxy's vendor face: the sandbox's
 // LLM traffic, to any of several vendors. The engine holds markers only,
 // so nothing is translated here. A request goes out unchanged but for one
 // header: the auth header carries the marker of this vendor's key, and only
 // there, toward that vendor, is it swapped for the real key. Any value the
 // dictionary knows, found in clear in the URL, a header or the body, in any
-// form the dictionary recognises, goes out as its marker and raises an alarm
-// (invariant 3), but for signed content the face relayed from Anthropic
+// form the dictionary recognises, goes out as its marker and raises an alarm,
+// but for signed content the face relayed from Anthropic
 // (provenance.go). Responses pass through untouched, but for error answers
 // and the error events of a stream: a vendor may echo the request's
 // credential in one, so a known value in it goes back as its marker.
@@ -14,8 +14,6 @@ package vendor
 import (
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,12 +22,16 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netproxy"
+	"redactproxy/internal/netutil"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -78,8 +80,12 @@ func ByID(id string) (Vendor, bool) {
 // that leaves is the one the proxy sets.
 var credentialHeaders = []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key", "Cookie", "Proxy-Authorization"}
 
+// hopHeaders are about the connection or the body as it came.
+var hopHeaders = []string{"Content-Encoding", "Content-Length", "Connection", "Te", "Trailer",
+	"Transfer-Encoding", "Upgrade", "Keep-Alive", "Proxy-Connection", "Host"}
+
 // BindHost is the binding a vendor's key carries: it may go to that vendor
-// only (invariant 4). A binding, not the entry's first origin, so a key
+// only. A binding, not the entry's first origin, so a key
 // first seen in a project's .env still works once given for its vendor.
 func BindHost(id string) string { return "vendor:" + id }
 
@@ -115,6 +121,8 @@ type Config struct {
 	// few that say how the client is set up. It also logs the start of an
 	// error answer's body, masked.
 	Debug bool
+	// Proxied, if set, is proxied mode: there is no sandbox (proxied.go).
+	Proxied *Proxied
 }
 
 type bound struct {
@@ -127,6 +135,28 @@ type bound struct {
 type Handler struct {
 	cfg     Config
 	vendors map[string]*bound
+	mu      sync.Mutex
+	told    map[string]time.Time // what the console was told of a vendor, and when
+	direct  *direct              // nil: the agent is in a sandbox
+}
+
+// retell is how long the console isn't told the same again: the agent tries
+// a model that doesn't answer over and over.
+const retell = 10 * time.Minute
+
+// tell puts a line about a vendor's host on the console. The log has the
+// matter already.
+func (h *Handler) tell(host, kind, detail string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if t, ok := h.told[host+" "+kind]; ok && time.Since(t) < retell {
+		return
+	}
+	if h.told == nil {
+		h.told = map[string]time.Time{}
+	}
+	h.told[host+" "+kind] = time.Now()
+	h.cfg.Alarms.Raise(alarm.Event{Severity: alarm.Notice, Face: "vendor", Kind: kind, Dest: host, Detail: detail, ConsoleOnly: true})
 }
 
 // New registers each key and returns the face. Vendors without a key are
@@ -142,6 +172,10 @@ func New(cfg Config) (*Handler, error) {
 		cfg.Client = http.DefaultClient
 	}
 	h := &Handler{cfg: cfg, vendors: map[string]*bound{}}
+	if cfg.Proxied != nil {
+		h.direct = newDirect(cfg)
+		h.cfg.Client = staysThere(cfg.Client)
+	}
 	for id := range cfg.Keys {
 		if _, ok := ByID(id); !ok {
 			return nil, fmt.Errorf("vendor: unknown vendor %q", id)
@@ -186,12 +220,20 @@ func (h *Handler) IDs() []string {
 			out = append(out, id)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	rest, ok := strings.CutPrefix(r.URL.Path, "/v/")
+	path := r.URL.Path
+	if h.direct != nil {
+		var ok bool
+		if path, ok = h.direct.enter(path); !ok {
+			h.refuse(w, http.StatusForbidden, "this isn't the address that redactproxy -proxied said at its start", "")
+			return
+		}
+	}
+	rest, ok := strings.CutPrefix(path, "/v/")
 	id, sub, _ := strings.Cut(rest, "/")
 	b := h.vendors[id]
 	if !ok || b == nil {
@@ -210,14 +252,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusForbidden, "this vendor's credential reaches the model only", id)
 		return
 	}
-	body, err := readBody(r, h.cfg.MaxBody)
+	body, err := readLimited(r.Body, r.Header.Get("Content-Encoding"), h.cfg.MaxBody)
 	if err != nil {
 		h.refuse(w, http.StatusBadRequest, err.Error(), id)
 		return
 	}
+	if h.direct != nil {
+		if h.cfg.Debug {
+			h.debugRequest(r, id, sub, body, false)
+		}
+		out, err := h.direct.request(r, b, sub, body)
+		if err != nil {
+			h.tell(b.upstream.Host, "a request of the agent's was refused: "+err.Error(), "")
+			h.refuse(w, http.StatusBadRequest, err.Error(), id)
+			return
+		}
+		h.send(w, r, out, id)
+		return
+	}
 	// The auth header must carry, as its marker, a key bound to this vendor:
 	// the launcher's, or one the user gave in the TUI (a marker is a
-	// capability, invariant 4).
+	// capability).
 	cred := strings.TrimPrefix(r.Header.Get(b.v.Header), b.v.Scheme)
 	key, ok := h.keyFor(id, cred)
 	if h.cfg.Debug {
@@ -227,17 +282,58 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusUnauthorized, "the request doesn't carry a key of this vendor's", id)
 		return
 	}
-	// Everything the sandbox wrote, but the credential: a known value in
-	// clear (a guess, or a leak) goes as its marker (invariant 3), and the
-	// console is told.
+	out, err := h.outgoing(r, b, sub, key, body)
+	if err != nil {
+		h.refuse(w, http.StatusBadRequest, "invalid request", id)
+		return
+	}
+	h.send(w, r, out, id)
+}
+
+// send sends r's request, as out, and passes the answer on.
+func (h *Handler) send(w http.ResponseWriter, r *http.Request, out *http.Request, id string) {
+	resp, err := h.cfg.Client.Do(out)
+	if err != nil {
+		if errors.Is(err, errElsewhere) {
+			h.tell(out.URL.Host, errElsewhere.Error()+": your key and the request stay here", "")
+			h.refuse(w, http.StatusBadGateway, errElsewhere.Error(), id)
+			return
+		}
+		reason := "upstream request failed"
+		why, hint := netproxy.Why(err)
+		if why == "" {
+			why = netutil.Why(err.Error())
+		}
+		if why != "" && r.Context().Err() == nil {
+			h.tell(out.URL.Host, "the model can't be reached: "+why, hint)
+			reason = "can't reach " + out.URL.Host + ": " + why
+		}
+		h.refuse(w, http.StatusBadGateway, reason, id)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		hint := "is it whole, and still valid? With another one, start again; one that is kept in the keychain goes with: redactproxy key forget"
+		if h.direct != nil {
+			hint = "the agent sends its own; is it whole, and still valid?"
+		}
+		h.tell(out.URL.Host, "the model's maker doesn't take your key (401)", hint)
+	}
+	h.answer(w, r, resp, id)
+}
+
+// outgoing returns the request as it goes to b with the key. In everything the
+// sandbox wrote, but the credential, a known value in clear (a guess, or a leak)
+// goes as its marker, and the console is told.
+func (h *Handler) outgoing(r *http.Request, b *bound, sub, key string, body []byte) (*http.Request, error) {
 	seen := map[string]bool{}
 	mask := func(s string) string {
-		out, hits := h.cfg.Engine.MaskKnown(s)
+		out, hits := h.cfg.Engine.MaskSent(s)
 		for _, hit := range hits {
 			if !seen[hit.ID] {
 				seen[hit.ID] = true
 				h.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(hit.Type), Face: "vendor", Kind: "known value in a request to an LLM vendor", MarkerID: hit.ID,
-					Type: string(hit.Type), Dest: id, Detail: "sent as its marker"})
+					Type: string(hit.Type), Dest: b.v.ID, Detail: hit.Sent()})
 			}
 		}
 		return out
@@ -249,7 +345,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Toward Anthropic, signed and opaque content the face relayed goes
 	// back as it came (provenance.go).
 	relayed, ok := []byte(nil), false
-	if relaysProvenance(id) {
+	if relaysProvenance(b.v.ID) {
 		relayed, ok = maskRelayed(body, h.cfg.Store, mask)
 	}
 	if !ok {
@@ -258,8 +354,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body = relayed
 	out, err := http.NewRequestWithContext(r.Context(), r.Method, up.String(), bytes.NewReader(body))
 	if err != nil {
-		h.refuse(w, http.StatusBadRequest, "invalid request", id)
-		return
+		return nil, err
 	}
 	for k, vs := range r.Header {
 		if strings.EqualFold(k, b.v.Header) {
@@ -271,8 +366,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Header[mask(k)] = mk
 	}
-	for _, k := range append(credentialHeaders, "Content-Encoding", "Content-Length", "Connection", "Te", "Trailer",
-		"Transfer-Encoding", "Upgrade", "Keep-Alive", "Proxy-Connection", "Host") {
+	for _, k := range slices.Concat(credentialHeaders, hopHeaders) {
 		out.Header.Del(k)
 	}
 	out.Header.Set(b.v.Header, b.v.Scheme+key)
@@ -281,12 +375,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// nothing, so the relayed blocks would come back masked.
 	out.Header.Set("Accept-Encoding", "gzip")
 	out.ContentLength = int64(len(body))
-	resp, err := h.cfg.Client.Do(out)
-	if err != nil {
-		h.refuse(w, http.StatusBadGateway, "upstream request failed", id)
-		return
+	return out, nil
+}
+
+// answer relays the vendor's answer to r.
+func (h *Handler) answer(w http.ResponseWriter, r *http.Request, resp *http.Response, id string) {
+	if h.direct != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		resp.Header.Del("Location") // the agent would go there past the proxy
 	}
-	defer resp.Body.Close()
 	for k, vs := range resp.Header {
 		switch strings.ToLower(k) {
 		case "connection", "transfer-encoding", "keep-alive", "set-cookie":
@@ -299,8 +395,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.errorBody(w, resp, id)
 		return
 	}
-	ct, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
-	sse := strings.EqualFold(strings.TrimSpace(ct), "text/event-stream")
+	if h.direct != nil {
+		h.relay(w, resp, id)
+		return
+	}
+	sse := isStream(resp)
 	// A gzip answer goes decoded to a client that doesn't accept gzip, and a
 	// gzip stream to every client: its error events are read.
 	var src io.Reader = resp.Body
@@ -316,10 +415,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resp.Header.Del("Content-Encoding")
 		resp.ContentLength = -1
 	}
-	var obs *observer
-	if relaysProvenance(id) {
-		obs = newObserver(h.cfg.Store, resp, h.cfg.MaxBody)
-	}
 	var events *sseFilter
 	if sse {
 		// A stream the face can't read isn't relayed: its error events
@@ -333,14 +428,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		events = &sseFilter{h: h, id: id, max: h.cfg.MaxBody}
 		w.Header().Del("Content-Length") // a masked error event changes it
 	}
-	w.WriteHeader(resp.StatusCode)
-	fl, _ := w.(http.Flusher)
-	relay := func(p []byte) {
-		w.Write(p)
-		if fl != nil {
-			fl.Flush()
-		}
+	h.pump(w, resp, src, events, id)
+}
+
+// pump passes the body src of the answer resp on as it comes, through events if it
+// is a stream.
+func (h *Handler) pump(w http.ResponseWriter, resp *http.Response, src io.Reader, events *sseFilter, id string) {
+	var obs *observer
+	if relaysProvenance(id) {
+		obs = newObserver(h.cfg.Store, resp, h.cfg.MaxBody)
 	}
+	w.WriteHeader(resp.StatusCode)
+	live := netutil.NewLive(w)
+	relay := func(p []byte) { live.Write(p) }
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := src.Read(buf)
@@ -374,14 +474,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.cfg.Log.Info("vendor request", "vendor", id, "status", resp.StatusCode)
 }
 
+// isStream reports whether an answer is a stream of events.
+func isStream(resp *http.Response) bool {
+	ct, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	return strings.EqualFold(strings.TrimSpace(ct), "text/event-stream")
+}
+
 // errorBody forwards a vendor's error answer with every known value in its
 // body as its marker: an error may quote the request, its credential
 // included. A body that can't be read whole is replaced.
 func (h *Handler) errorBody(w http.ResponseWriter, resp *http.Response, id string) {
 	body, err := readLimited(resp.Body, resp.Header.Get("Content-Encoding"), h.cfg.MaxBody)
 	if err != nil {
-		body = []byte(fmt.Sprintf(`{"error":{"type":"redaction_proxy","message":%q}}`,
-			"redaction proxy: the vendor's error answer can't be scanned ("+err.Error()+")"))
+		body = fmt.Appendf(nil, `{"error":{"type":"redaction_proxy","message":%q}}`,
+			"redaction proxy: the vendor's error answer can't be scanned ("+err.Error()+")")
 		w.Header().Set("Content-Type", "application/json")
 	}
 	masked, hits := h.cfg.Engine.MaskKnown(string(body))
@@ -410,6 +516,7 @@ type sseFilter struct {
 	h    *Handler
 	id   string
 	max  int64
+	turn *turn  // proxied mode: what the other events become
 	buf  []byte // the current event
 	scan int    // where the next line of buf starts
 }
@@ -438,6 +545,9 @@ func (f *sseFilter) end(out func([]byte)) {
 		f.emit(f.buf, out)
 	}
 	f.buf, f.scan = nil, 0
+	if f.turn != nil {
+		out(f.turn.end())
+	}
 }
 
 func (f *sseFilter) emit(ev []byte, out func([]byte)) {
@@ -453,9 +563,12 @@ func (f *sseFilter) emit(ev []byte, out func([]byte)) {
 		}
 	}
 	if !isError && len(data) > 0 {
-		isError = errorData(strings.Join(data, "\n"))
+		isError = errorData(strings.Join(data, "\n"), f.turn != nil)
 	}
 	if !isError {
+		if f.turn != nil {
+			ev = f.turn.raw(ev, strings.Join(data, "\n"))
+		}
 		out(ev)
 		return
 	}
@@ -465,8 +578,8 @@ func (f *sseFilter) emit(ev []byte, out func([]byte)) {
 }
 
 // errorData reports whether an event's data is a JSON object with a
-// top-level "error" key.
-func errorData(data string) bool {
+// top-level "error" key. set: null under it is no error.
+func errorData(data string, set bool) bool {
 	if !strings.Contains(data, `"error"`) {
 		return false
 	}
@@ -474,8 +587,8 @@ func errorData(data string) bool {
 	if json.Unmarshal([]byte(data), &top) != nil {
 		return false
 	}
-	_, ok := top["error"]
-	return ok
+	e, ok := top["error"]
+	return ok && !(set && string(e) == "null")
 }
 
 // acceptsGzip reports whether an Accept-Encoding header takes gzip. A
@@ -532,17 +645,17 @@ func (h *Handler) debugRequest(r *http.Request, id, sub string, body []byte, bou
 			model = mask(m)
 		}
 	}
-	sort.Strings(query)
-	sort.Strings(headers)
-	sort.Strings(keys)
+	slices.Sort(query)
+	slices.Sort(headers)
+	slices.Sort(keys)
 	h.cfg.Log.Info("vendor request debug", "vendor", id, "method", r.Method, "path", mask(sub), "query_keys", query,
 		"headers", headers, "header_values", safe, "credential_bound_marker", bound, "body_bytes", len(body),
 		"body_keys", keys, "model", model)
 }
 
-// keyFor returns the key whose marker is cred, if it is bound to vendor id.
+// keyFor returns the key whose marker or stand-in is cred, if it is bound to vendor id.
 func (h *Handler) keyFor(id, cred string) (string, bool) {
-	ms := marker.FindAll(cred)
+	ms := standin.FindAll(h.cfg.Store, cred)
 	if len(ms) != 1 || ms[0].Start != 0 || ms[0].End != len(cred) || ms[0].Type != marker.APIKey {
 		return "", false
 	}
@@ -551,10 +664,6 @@ func (h *Handler) keyFor(id, cred string) (string, bool) {
 		return "", false
 	}
 	return e.Value, true
-}
-
-func readBody(r *http.Request, limit int64) ([]byte, error) {
-	return readLimited(r.Body, r.Header.Get("Content-Encoding"), limit)
 }
 
 // readLimited reads a body of at most limit bytes, decoded.
@@ -582,8 +691,7 @@ func readLimited(body io.Reader, encoding string, limit int64) ([]byte, error) {
 }
 
 func (h *Handler) refuse(w http.ResponseWriter, status int, reason, id string) {
-	sum := sha256.Sum256([]byte(id))
-	h.cfg.Log.Warn("vendor request refused", "reason", reason, "status", status, "vendor_sha256", hex.EncodeToString(sum[:6]))
+	h.cfg.Log.Warn("vendor request refused", "reason", reason, "status", status, "vendor_sha256", netutil.Hashed(id))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	fmt.Fprintf(w, `{"error":{"type":"redaction_proxy","message":%q}}`, "redaction proxy: "+reason)

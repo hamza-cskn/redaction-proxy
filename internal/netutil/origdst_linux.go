@@ -11,7 +11,7 @@ import (
 )
 
 // OriginalDst returns the destination a redirected TCP connection had
-// before iptables REDIRECT (§3.1).
+// before iptables REDIRECT.
 func OriginalDst(c net.Conn) (netip.AddrPort, error) {
 	tc, ok := c.(*net.TCPConn)
 	if !ok {

@@ -22,6 +22,7 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -32,10 +33,12 @@ import (
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/ca"
+	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/sinkhole"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -369,6 +372,10 @@ const (
 // rigSecret, when set, is the server's password in place of a random one.
 var rigSecret string
 
+// rigLogin is how long the proxies of the rigs wait for a login: longer than one takes on
+// a busy machine. The test of the wait makes it short.
+var rigLogin = time.Minute
+
 // listedWord has the rigs made in f use a word of detect's list as the
 // server's password: one that is matched nowhere but where it was found.
 func listedWord(t *testing.T, f func()) {
@@ -405,11 +412,11 @@ func newRig(t *testing.T, mode gateway.Mode, serverTLS int) *rig {
 	var tc *tls.Config
 	switch serverTLS {
 	case tlsUnverified:
-		_, tc = serverCA(t, "db.test", "other.test")
+		_, tc = serverCA(t, "db.test", "other.test", "named.test")
 	case tlsWrongName:
 		roots, tc = serverCA(t, "elsewhere.test")
 	case tlsVerified:
-		roots, tc = serverCA(t, "db.test", "other.test")
+		roots, tc = serverCA(t, "db.test", "other.test", "named.test")
 	}
 	r.srv.set(func(k *conf) { k.pass, k.tls = r.secret, tc })
 	log := slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -421,9 +428,12 @@ func newRig(t *testing.T, mode gateway.Mode, serverTLS int) *rig {
 	}
 	var gw *gateway.Gateway
 	face := New(Config{CA: r.ca, Engine: detect.New(r.st, detect.Config{}), Store: r.st, UpstreamRoots: roots, Alarms: r.bus, Log: log,
-		LoginTimeout: 2 * time.Second,
+		LoginTimeout: rigLogin,
 		Dial:         func(ctx context.Context, d gateway.Destination) (net.Conn, error) { return gw.DialDestination(ctx, d) }})
-	gw = gateway.New(gateway.Config{Policy: policy, Names: names{r}, Store: r.st, Strict: true, Log: log, Postgres: face.Serve,
+	book := database.NewBook(database.Config{Open: []string{"localhost:5432", "named.test:5432"}, Dial: func(ctx context.Context, port uint16) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", r.upstream.Load().(string))
+	}})
+	gw = gateway.New(gateway.Config{Policy: policy, Names: names{r}, Store: r.st, Strict: true, Log: log, Postgres: face.Serve, Databases: book,
 		OrigDst: func(net.Conn) (netip.AddrPort, error) { return netip.MustParseAddrPort("198.18.0.7:5432"), nil },
 		Resolve: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr("10.9.9.9")}, nil
@@ -657,6 +667,47 @@ func TestCleartextAndMD5NeedVerifiedTLS(t *testing.T) {
 	}
 }
 
+// To the database on the user's own computer no network lies between, and hardly one has TLS
+// there: every method goes. A program that asks for TLS gets it from the proxy, or does
+// without, as its settings say.
+func TestUsersComputerNeedsNoTLS(t *testing.T) {
+	for _, method := range []string{"scram", "cleartext", "md5", "trust"} {
+		for _, serverTLS := range []int{noTLS, tlsUnverified} {
+			for _, clientTLS := range []bool{false, true} {
+				r := newRig(t, gateway.ModeDefault, serverTLS)
+				r.host.Store("host.docker.internal")
+				r.st.Bind(r.id, store.Binding{Host: "localhost:5432", Position: store.Login, Ref: ".env"})
+				r.srv.set(func(k *conf) { k.method = method })
+				if res := r.connect(opts{tls: clientTLS, password: r.marker}); !res.ok || len(r.pending()) != 0 {
+					t.Errorf("%s, server TLS %d, client TLS %v: %+v, pending %+v", method, serverTLS, clientTLS, res, r.pending())
+				}
+			}
+		}
+	}
+	// It is this server only that the password belongs to there, and only this one's.
+	r := newRig(t, gateway.ModeDefault, noTLS)
+	r.host.Store("localhost")
+	if res := r.connect(opts{password: r.marker}); res.ok || len(r.pending()) != 1 || r.pending()[0].Host != "localhost:5432" {
+		t.Errorf("another server's password: %+v, pending %+v", res, r.pending())
+	}
+}
+
+// A server that the user opened needs no policy. The rules for what goes to it are
+// those of any other: a network lies between.
+func TestOpenDatabase(t *testing.T) {
+	for _, method := range []string{"scram", "cleartext", "md5"} {
+		for _, serverTLS := range []int{noTLS, tlsUnverified, tlsVerified} {
+			r := newRig(t, gateway.ModeDefault, serverTLS)
+			r.host.Store("named.test")
+			r.st.Bind(r.id, store.Binding{Host: "named.test", Position: store.Login, Ref: ".env"})
+			r.srv.set(func(k *conf) { k.method = method })
+			if res := r.connect(opts{tls: true, password: r.marker}); res.ok != (method == "scram" || serverTLS == tlsVerified) {
+				t.Errorf("%s, server TLS %d: %+v", method, serverTLS, res)
+			}
+		}
+	}
+}
+
 // A password that is no marker and no value of the store's is the
 // sandbox's own: it goes as the client would have sent it.
 func TestOwnPassword(t *testing.T) {
@@ -696,12 +747,20 @@ func TestMarkerBoundToAnotherHost(t *testing.T) {
 		if p := r.pending(); len(p) != 1 || p[0].Count != 2 {
 			t.Fatalf("%s: a second try: pending %+v", mode, p)
 		}
+		// The user says no: the client hears whose word it is, and nobody is
+		// asked again.
+		if _, err := r.st.DecideNumber(0, false); err != nil {
+			t.Fatal(err)
+		}
+		if res := r.connect(opts{tls: true, password: r.marker}); res.ok || !strings.Contains(res.err, "the user said no to it on the redactproxy console") || len(r.pending()) != 0 {
+			t.Fatalf("%s: after a no: %+v, pending %+v", mode, res, r.pending())
+		}
 		// A binding to the host in another position is none.
 		r.st.Bind(r.id, store.Binding{Host: "other.test", Position: "body"})
 		if res := r.connect(opts{tls: true, password: r.marker}); res.ok {
 			t.Fatalf("%s: a binding in another position let the marker through", mode)
 		}
-		if err := r.st.Decide(0, true); err != nil {
+		if _, err := r.st.DecideNumber(0, true); err != nil {
 			t.Fatal(err)
 		}
 		if res := r.connect(opts{tls: true, password: r.marker}); !res.ok {
@@ -715,6 +774,34 @@ func TestMarkerBoundToAnotherHost(t *testing.T) {
 	}
 }
 
+// A password that stands beside its server's address in the user's file, and in no URL
+// (store.Login), logs in there with no question.
+func TestPasswordBesideItsHost(t *testing.T) {
+	r := newRig(t, gateway.ModeDefault, tlsVerified)
+	r.host.Store("other.test")
+	r.st.Bind(r.id, store.Binding{Host: "other.test", Position: store.Login, Ref: ".env"})
+	if res := r.connect(opts{tls: true, password: r.marker}); !res.ok || !res.asked || len(r.pending()) != 0 {
+		t.Fatalf("%+v, pending %+v\n%s", res, r.pending(), r.logs)
+	}
+}
+
+// A URL has a password with signs in escapes, postgres://app:Zq7%2FkP2m@db.test, and so has
+// the marker's value. The program reads the marker and logs in with the password itself.
+func TestPasswordOfAURL(t *testing.T) {
+	r := newRig(t, gateway.ModeDefault, tlsVerified)
+	secret := "Zq7/" + testkit.Entropy(12, 78) + "@%4"
+	mk, err := r.st.Register(url.PathEscape(secret), marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "url-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.st.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: "db.test", Position: "auth", Ref: ".env"})
+	r.srv.set(func(k *conf) { k.pass = secret })
+	if res := r.connect(opts{tls: true, password: mk}); !res.ok || !res.asked {
+		t.Fatalf("%+v\n%s", res, r.logs)
+	}
+	testkit.AssertNoLeak(t, r.logs.String(), "the proxy's log", secret)
+}
+
 // What a password may not be.
 func TestPasswordRefused(t *testing.T) {
 	r := newRig(t, gateway.ModeDefault, tlsVerified)
@@ -725,6 +812,10 @@ func TestPasswordRefused(t *testing.T) {
 	}
 	emailID := marker.FindAll(email)[0].ID
 	r.st.Bind(emailID, store.Binding{Host: "db.test", Position: "auth"})
+	alias, ok := standin.For(r.st, emailID, marker.Email, "ada.lovelace@corp.example", nil)
+	if !ok {
+		t.Fatal("no stand-in for the address")
+	}
 	other, _ := store.Open(filepath.Join(t.TempDir(), "s.bin"), bytes.Repeat([]byte{7}, 32), "rp-other")
 	foreign, _ := other.Register(testkit.Entropy(24, 78), marker.Password, store.Origin{})
 	for _, c := range []struct{ name, password, want string }{
@@ -737,6 +828,7 @@ func TestPasswordRefused(t *testing.T) {
 		{"another sandbox's marker", foreign, "not issued"},
 		{"the marker under another type", strings.Replace(r.marker, "password", "token", 1), "not issued"},
 		{"personal data", email, "personal data is never de-redacted"},
+		{"personal data's stand-in", alias, "personal data is never de-redacted"},
 	} {
 		before, _ := r.srv.read()
 		res := r.connect(opts{tls: true, password: c.password})
@@ -880,7 +972,7 @@ func TestPolicy(t *testing.T) {
 	r.host.Store("closed.test")
 	for _, o := range []opts{{}, {tls: true}} {
 		o.password = r.marker
-		if res := r.connect(o); res.ok || res.asked || !strings.Contains(res.err, `"uninspected"`) {
+		if res := r.connect(o); res.ok || res.asked || !strings.Contains(res.err, "allow HOST:PORT") {
 			t.Fatalf("%+v: %+v", o, res)
 		}
 	}
@@ -936,6 +1028,8 @@ func TestClientRefused(t *testing.T) {
 // The deadline is the login's: a server or a client that says nothing is
 // dropped, a session that is logged in may idle.
 func TestLoginDeadlineOnly(t *testing.T) {
+	defer func(d time.Duration) { rigLogin = d }(rigLogin)
+	rigLogin = 2 * time.Second
 	r := newRig(t, gateway.ModeDefault, noTLS)
 	r.srv.set(func(k *conf) { k.method = "silent" })
 	start := time.Now()

@@ -4,11 +4,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 
 	"redactproxy/internal/detect"
-	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
+	"redactproxy/internal/store"
 )
 
 // Values resolved from base64 markers go back into the response of the
@@ -21,6 +22,41 @@ import (
 
 // resolvedValue is a value put back for this request, and its marker.
 type resolvedValue struct{ value, marker string }
+
+// sent notes that the host gets e's value in place of its marker, text[s:end].
+// It can answer with it, and one that is matched only where a rule finds it (a
+// plain word), or not beside a letter, would show there: so it is matched in
+// all that the host answers from now on (engine). Left alone are those of one
+// to three characters, and the words that are everybody's default passwords:
+// they say nothing, and who logs in as admin wants to read that name.
+func (h *handler) sent(e store.Entry, text string, s, end int) {
+	for _, e := range h.forms(e) {
+		if detect.TooShort(e.Value) || detect.CommonWord(e.Value) {
+			continue
+		}
+		for _, how := range []store.Matching{0, store.AsWord, store.AsBytes} {
+			if e.Everywhere = max(e.Everywhere, how); detect.MatchedAt(e, text, s, end) {
+				if how > 0 {
+					h.e.cfg.Store.SendTo(e.ID, h.d.Host, how)
+				}
+				break
+			}
+		}
+	}
+}
+
+// engine returns the engine that reads what the host answers.
+func (h *handler) engine() *detect.Engine {
+	e := h.e.cfg.Engine
+	if h.e.cfg.Store == nil || len(h.e.cfg.Store.SentTo(h.d.Host)) == 0 {
+		return e
+	}
+	if a, ok := h.e.answers.Load(h.d.Host); ok {
+		return a.(*detect.Engine)
+	}
+	a, _ := h.e.answers.LoadOrStore(h.d.Host, e.ForAnswers(h.d.Host))
+	return a.(*detect.Engine)
+}
 
 var b64Encodings = []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding}
 
@@ -38,7 +74,7 @@ func (h *handler) scrubResolved(text string) string {
 	}
 	var b strings.Builder
 	last := 0
-	for _, sp := range markerSpans(text) {
+	for _, sp := range h.markerSpans(text) {
 		if sp[0] < last {
 			continue
 		}
@@ -50,21 +86,21 @@ func (h *handler) scrubResolved(text string) string {
 	return b.String()
 }
 
-// markerSpans are the spans of markers in text and of base64 runs whose
+// markerSpans are the spans of markers and stand-ins in text and of base64 runs whose
 // decoded text holds one, in order.
-func markerSpans(text string) [][2]int {
+func (h *handler) markerSpans(text string) [][2]int {
 	var spans [][2]int
-	for _, m := range marker.FindAll(text) {
+	for _, m := range standin.FindAll(h.e.cfg.Store, text) {
 		spans = append(spans, [2]int{m.Start, m.End})
 	}
 	if detect.MayHoldB64Marker(text) {
 		for _, r := range detect.B64Runs(text) {
-			if len(marker.FindAll(string(r.Decoded))) > 0 {
+			if len(standin.FindAll(h.e.cfg.Store, string(r.Decoded))) > 0 {
 				spans = append(spans, [2]int{r.Start, r.End})
 			}
 		}
 	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
 	return spans
 }
 
@@ -83,7 +119,7 @@ func (h *handler) scrubPlain(text string) string {
 			text = strings.ReplaceAll(text, f, r.marker)
 		}
 		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
-			for k := 0; k < 3; k++ {
+			for k := range 3 {
 				full := enc.EncodeToString([]byte(strings.Repeat("\x00", k) + r.value))
 				core := full[(8*k+5)/6 : 8*(k+len(r.value))/6]
 				if core == "" {

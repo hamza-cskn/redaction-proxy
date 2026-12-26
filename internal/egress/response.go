@@ -8,89 +8,117 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"redactproxy/internal/detect"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 )
 
-// relay passes the response on, redacted (R5): header values, and the body
+// relay passes the response on, redacted: header values, and the body
 // as text or, if binary, scanned for known values.
 func (h *handler) relay(w http.ResponseWriter, resp *http.Response) {
 	e := h.e
-	o := store.Origin{Source: store.SourceResponse, Ref: h.d.Host}
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
-		h.refuse(w, http.StatusBadGateway, "response encoding can't be scanned")
-		return
-	}
-	if !h.relayHeader(w, resp.Header, "", o) {
-		return
-	}
+	o := store.Origin{Source: store.SourceResponse, Ref: h.d.Host, Chosen: h.kubeAPI() && kubeLog(resp.Request)}
 	br := bufio.NewReaderSize(resp.Body, 4096)
 	ct := resp.Header.Get("Content-Type")
 	lines := h.kubeAPI() && kubeStream(ct, resp.Request) && len(h.resolved) == 0
 	follow := h.kubeAPI() && kubeLogFollow(ct, resp.Request) && len(h.resolved) == 0
 	var head []byte
-	if !lines && !follow {
+	empty := false
+	if !lines && !follow && !eventsType(ct) {
 		// A stream that never ends may never fill the peek.
-		head, _ = br.Peek(512)
+		var end error
+		head, end = br.Peek(512)
+		empty = len(head) == 0 && end == io.EOF // no other end: a body that broke off
+	}
+	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") && !empty {
+		h.refuse(w, http.StatusBadGateway, "response encoding can't be scanned")
+		return
+	}
+	// In strict mode a body that can't be redacted stays out, unless it is a file that
+	// everybody gets; held is why it isn't.
+	held, public := "", h.publicFiles()
+	if e.cfg.Strict && !empty && !follow && !lines && !isText(ct, head) && !public && !e.cfg.Policy.Uninspected(h.d.Host) {
+		if held = h.publicFile(resp); held == "" {
+			public = true
+			resp.Header.Del("Set-Cookie") // with it, the client's next request would have a login
+		}
+	}
+	if !h.relayHeader(w, resp.Header, "", o) {
+		return
+	}
+	scanner := h.engine().NewKnownScanner
+	if public {
+		scanner = h.engine().NewPublishedScanner
 	}
 	var err error
 	switch {
 	case follow:
 		// A followed log never ends: its lines go out as they come.
-		w.Header().Del("Content-Length")
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayFollow(w, br, o)
 	case lines:
 		// Its headers go out at once, its lines as they come.
-		w.Header().Del("Content-Length")
 		w.WriteHeader(resp.StatusCode)
 		err = h.relayLines(w, br, o, ct)
-	case isText(ct, head) && h.publicRegistry():
-		// A public registry's metadata (an npm packument of 20 MB, a PyPI
-		// index) is public: the detectors find maintainers' e-mails and
-		// look-alikes there, thousands per install, and take seconds a
-		// document. Known values are still masked: an author's e-mail a
-		// workspace file holds too (composer.lock), and the user's own.
-		w.Header().Del("Content-Length") // masking may change the length
+	case empty:
+		// Nothing in it could be a secret, whatever its type says: 204, 304, a
+		// redirect without a page, the answer to a HEAD.
+		if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified {
+			setLength(w, resp)
+		}
+		w.WriteHeader(resp.StatusCode)
+	case h.clone(resp, ct):
+		setLength(w, resp)
+		w.WriteHeader(resp.StatusCode)
+		_, err = io.Copy(w, br)
+	case h.published(resp):
+		setLength(w, resp)
+		w.WriteHeader(resp.StatusCode)
+		err = h.relayPublished(w, br)
+	case isText(ct, head):
+		// Redacting may change the length. To a HEAD there is no body to redact.
 		if resp.Request != nil && resp.Request.Method == http.MethodHead {
 			setLength(w, resp)
 		}
 		w.WriteHeader(resp.StatusCode)
-		err = h.relayKnown(w, br)
-	case isText(ct, head):
-		w.Header().Del("Content-Length") // redacting may change the length
-		if resp.Request != nil && resp.Request.Method == http.MethodHead {
-			setLength(w, resp) // no body to redact: the length is what the header says
+		if h.publicRegistry() {
+			// A public registry's metadata (an npm packument, a PyPI index) is
+			// public: the detectors would take seconds for a document, and find
+			// maintainers' e-mails and look-alikes by the thousand. Known values
+			// are masked: the user's own, and what a workspace file holds too.
+			err = h.relayKnown(w, br)
+		} else {
+			err = h.relayText(w, br, o, ct)
 		}
-		w.WriteHeader(resp.StatusCode)
-		err = h.relayText(w, br, o, ct)
 	case len(h.resolved) > 0:
 		// Values just put back could come back in it unseen.
 		h.refuse(w, http.StatusBadGateway, "a binary response to a request with values put back can't be checked")
 		return
-	case e.cfg.Strict && !e.cfg.Policy.Registry(h.d.Host) && !e.cfg.Policy.Uninspected(h.d.Host):
+	case held != "":
 		// Binary and archives can't be redacted: what they hold that the
 		// dictionary doesn't know would reach the sandbox in clear.
-		h.refuse(w, http.StatusBadGateway, "a binary or archive response can't be redacted")
+		if e.cfg.HeldBack != nil {
+			e.cfg.HeldBack(h.d)
+		}
+		h.refuse(w, http.StatusBadGateway, "a binary or archive response can't be redacted. One that everybody gets comes in, but "+held+
+			". The user lets the host's files in by listing it under \"registries\" in the policy file")
 		return
-	case isArchive(ct, head) && !e.cfg.Policy.Registry(h.d.Host):
-		err = h.relayArchive(w, resp, br)
+	case isArchive(ct, head) && !h.publicFiles():
+		err = h.relayArchive(w, resp, br, scanner)
 	default:
 		// Public registries' archives, and other binaries, stream through
 		// the known-value scan on their raw bytes.
 		setLength(w, resp)
 		w.WriteHeader(resp.StatusCode)
-		err = h.relayBinary(w, br)
+		err = h.relayBinary(w, br, scanner())
 	}
-	if e.cfg.Store != nil {
-		if ferr := e.cfg.Store.Flush(); ferr != nil {
-			e.cfg.Log.Error("marker store flush failed", "err", ferr)
-		}
-	}
+	e.flush()
 	if err != nil && !errors.Is(err, errRefused) {
 		// The status is out: cut the connection so the client sees a broken
 		// response rather than a complete one.
@@ -122,44 +150,24 @@ func (h *handler) relayHeader(w http.ResponseWriter, hdr http.Header, prefix str
 
 func setLength(w http.ResponseWriter, resp *http.Response) {
 	if resp.ContentLength >= 0 {
-		w.Header().Set("Content-Length", itoa(resp.ContentLength))
+		w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	}
 }
 
 func isHop(k string) bool {
-	for _, h := range hopHeaders {
-		if strings.EqualFold(k, h) {
-			return true
-		}
-	}
-	return false
-}
-
-func itoa(n int64) string {
-	var b [20]byte
-	i := len(b)
-	for {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-		if n == 0 {
-			return string(b[i:])
-		}
-	}
+	return slices.ContainsFunc(hopHeaders, func(h string) bool { return strings.EqualFold(k, h) })
 }
 
 // redactHeader redacts a response header value. A cookie's value is a
-// session secret issued by this host: it becomes a marker bound to the host
-// (§7), so the client sends it back as a marker.
+// session secret issued by this host: it becomes a marker bound to the host,
+// so the client sends it back as a marker.
 func (h *handler) redactHeader(k, v string, o store.Origin) (string, error) {
-	eng := h.e.cfg.Engine
+	eng := h.engine()
 	if h.publicRegistry() {
-		// A public registry's headers are no secrets of the user's: its
-		// CDN's cookie (Cloudflare's __cf_bm on every npm answer), an ETag
-		// and a digest on every rubygems answer. Taken for secrets, each
-		// was one more value in the store, and every new value rebuilds
-		// the known-value matcher and re-scrubs the projection. Known
-		// values are masked, as in the body.
+		// A public registry's headers are no secrets of the user's: its CDN's
+		// cookie, an ETag, a digest. Every value the store takes for one
+		// rebuilds the known-value matcher and scrubs the projection again.
+		// Known values are masked, as in the body.
 		masked, _ := eng.MaskKnown(v)
 		return masked, nil
 	}
@@ -186,8 +194,12 @@ func (h *handler) redactHeader(k, v string, o store.Origin) (string, error) {
 
 // publicRegistry: the host serves public packages (the policy's registries)
 // and the request had no value put back.
-func (h *handler) publicRegistry() bool {
-	return len(h.resolved) == 0 && h.e.cfg.Policy != nil && h.e.cfg.Policy.Registry(h.d.Host)
+func (h *handler) publicRegistry() bool { return len(h.resolved) == 0 && h.publicFiles() }
+
+// publicFiles: what the host answers is public, a package of a registry's or
+// a download that GitHub gives to everybody.
+func (h *handler) publicFiles() bool {
+	return h.github || h.e.cfg.Policy != nil && h.e.cfg.Policy.Registry(h.d.Host)
 }
 
 // plausibleCookie: session identifiers are long and random; short values
@@ -214,6 +226,9 @@ func isText(contentType string, head []byte) bool {
 	return false
 }
 
+// eventsType reports whether a body's type says it is a stream of events.
+func eventsType(contentType string) bool { return strings.HasPrefix(contentType, "text/event-stream") }
+
 // isYAML reports whether a body's type says it is YAML.
 func isYAML(contentType string) bool {
 	mt, _, _ := mime.ParseMediaType(contentType)
@@ -231,15 +246,31 @@ func trimPartialRune(b []byte) []byte {
 	return b
 }
 
+// redactWhole redacts a text body, or a part of one that says something by itself.
+func (h *handler) redactWhole(text string, o store.Origin) (string, error) {
+	body, err := h.redactKubeSecrets([]byte(text), h.kubeAPI(), o)
+	if err != nil {
+		return "", err
+	}
+	// Base64 that holds text (a kubeconfig in an answer) stays base64,
+	// redacted inside, so the client still decodes it.
+	res, err := h.engine().RedactEncoded(string(body), detect.ProfileDefault, o)
+	if err != nil {
+		return "", err
+	}
+	h.learnKeyPairs(string(body))
+	return res.Text, nil
+}
+
 // relayText redacts a text body: as a whole when it fits the buffer, so
-// JSON keys give context (D-59), otherwise as a stream.
+// JSON keys give context, otherwise as a stream.
 func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, contentType string) error {
 	e := h.e
 	// A response the sweep looks for values in (h.resolved) isn't
 	// streamed, event streams included: it is read whole, up to
 	// kubeSecretLimit, and swept whole; past the limit it is cut off.
 	sweep := len(h.resolved) > 0
-	streaming := strings.HasPrefix(contentType, "text/event-stream") && !sweep
+	streaming := eventsType(contentType) && !sweep
 	yaml := isYAML(contentType)
 	kube := h.kubeAPI()
 	buf := make([]byte, 0, 32<<10)
@@ -250,122 +281,147 @@ func (h *handler) relayText(w http.ResponseWriter, r io.Reader, o store.Origin, 
 			return err
 		}
 		fits := len(buf) <= e.cfg.BufferLimit
-		if !fits && sweep {
-			more, err := io.ReadAll(io.LimitReader(r, int64(kubeSecretLimit-len(buf))+1))
-			if err != nil {
-				return err
-			}
-			if buf = append(buf, more...); len(buf) > kubeSecretLimit {
-				return errors.New("egress: a response to a request with values put back is too large to sweep whole")
-			}
-			fits = true
-		}
-		if !fits && kube {
-			// Past the text buffer, a Kubernetes API host's body is read
-			// whole, up to
-			// kubeSecretLimit, before any of it goes out: a Secret can name
-			// itself after its data (a last applied configuration, a YAML
-			// list's kind last), so only the whole body tells.
+		if !fits && (sweep || kube) {
+			// A Kubernetes API host's body is read whole too, before any of it
+			// goes out: a Secret can name itself after its data (a last applied
+			// configuration, a YAML list's kind last), so only all of it tells.
 			more, err := io.ReadAll(io.LimitReader(r, int64(kubeSecretLimit-len(buf))+1))
 			if err != nil {
 				return err
 			}
 			buf = append(buf, more...)
-			switch {
-			case kubeIndicated(buf, yaml) && len(buf) > kubeSecretLimit:
+			fits = sweep || kubeIndicated(buf, yaml)
+			switch large := len(buf) > kubeSecretLimit; {
+			case large && sweep:
+				return errors.New("egress: a response to a request with values put back is too large to sweep whole")
+			case large && fits:
 				return errors.New("egress: Kubernetes Secrets too large to redact by their structure")
-			case kubeIndicated(buf, yaml):
-				fits = true // redacted whole, by structure
 			}
 		}
-		// On every host, not only Kubernetes API hosts: stricter than main,
-		// which passes a YAML Secret through default redaction, and kept
-		// so on purpose, as YAML isn't redacted by structure here.
+		// On every host: YAML isn't redacted by its structure here.
 		if fits && yaml && kubeIndicated(buf, true) {
 			return errKubeSecretYAML
 		}
 		if fits {
-			if buf, err = h.redactKubeSecrets(buf, kube, o); err != nil {
-				return err
-			}
-			// Base64 that holds text (a kubeconfig in an answer) stays
-			// base64, redacted inside, so the client still decodes it.
-			res, err := e.cfg.Engine.RedactEncoded(string(buf), detect.ProfileDefault, o)
+			text, err := h.redactWhole(string(buf), o)
 			if err != nil {
 				return err
 			}
-			h.learnKeyPairs(string(buf))
-			_, err = io.WriteString(w, h.scrubResolved(res.Text))
+			_, err = io.WriteString(w, h.scrubResolved(text))
 			return err
 		}
 	}
-	s := e.cfg.Engine.NewTextStream(detect.ProfileDefault, o)
-	flusher, _ := w.(http.Flusher)
+	live := netutil.NewLive(w)
+	var s interface {
+		Write(text string) (string, error)
+		Lines(text string) (string, error) // Write, for a text that comes slowly
+		Close() (string, error)
+	} = h.engine().NewTextStream(detect.ProfileDefault, o)
+	switch t := bytes.TrimLeft(buf, " \t\r\n\ufeff"); {
+	case len(t) > 0 && (t[0] == '{' || t[0] == '['):
+		s = newJSONStream(h, o)
+	case streaming:
+		s = newEventStream(h, o)
+		live.Flush() // the first event may come much later
+	}
 	emit := func(t string) error {
 		if t == "" {
 			return nil
 		}
-		if _, err := io.WriteString(w, h.scrubResolved(t)); err != nil {
-			return err
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return nil
+		_, err := io.WriteString(live, h.scrubResolved(t))
+		return err
 	}
 	// A Secret is never streamed as text: one that shows only past the
 	// buffer, or in a stream, cuts the response off before its data.
 	var seen []byte
-	secret := func(b []byte) bool {
+	secret := func(b string) bool {
 		if !kube {
-			return false // as on main: other hosts' streams go through
+			return false // other hosts' streams go through
 		}
 		seen = append(seen, b...)
 		hit := kubeIndicated(seen, yaml)
 		seen = append([]byte(nil), seen[max(0, len(seen)-128):]...)
 		return hit
 	}
-	if secret(buf) {
-		return errKubeSecretStream
-	}
-	if len(buf) > 0 {
-		t, err := s.Write(string(buf))
-		if err != nil || emit(t) != nil {
-			return errors.Join(err, errors.New("write failed"))
+	// add adds a text to the stream and passes on what goes on with it.
+	add := func(with func(string) (string, error), text string) error {
+		for {
+			t, err := with(text)
+			if err := errors.Join(emit(t), err); err != nil || t == "" {
+				return err
+			}
+			text = "" // more of what has come may go on
 		}
 	}
-	chunk := make([]byte, 32<<10)
+	parts, stop := partsOf(io.MultiReader(bytes.NewReader(buf), r))
+	defer stop()
+	pause := time.NewTimer(textIdle)
+	defer pause.Stop()
 	for {
-		n, rerr := r.Read(chunk)
-		if n > 0 {
-			if secret(chunk[:n]) {
+		var err error
+		select {
+		case p, ok := <-parts:
+			switch {
+			case !ok:
+				t, err := s.Close()
+				return errors.Join(emit(t), err)
+			case p.err != nil:
+				return p.err
+			case secret(p.text):
 				return errKubeSecretStream
 			}
-			t, err := s.Write(string(chunk[:n]))
-			if err != nil {
-				return err
-			}
-			if err := emit(t); err != nil {
-				return err
-			}
+			err = add(s.Write, p.text)
+			pause.Reset(textIdle)
+		case <-pause.C:
+			err = add(s.Lines, "")
 		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return rerr
+		if err != nil {
+			return err
 		}
 	}
-	t, err := s.Close()
-	if err != nil {
-		return err
-	}
-	return emit(t)
 }
 
-// kubeSecretLimit bounds a text body over the text buffer, read whole
-// before any of it goes out, so a Secret anywhere in it is found first;
-// one that holds a Secret is redacted whole, by its structure. Past it,
+// textIdle is how long a long text pauses before the lines that have come go on:
+// a download has come to its end by then, or waits for the network.
+const textIdle = 250 * time.Millisecond
+
+// bodyPart is a part of a body as it came, or what ended it too early.
+type bodyPart struct {
+	text string
+	err  error
+}
+
+// partsOf reads r on its own, so that a pause in it shows, up to its end or until
+// stop is called.
+func partsOf(r io.Reader) (_ <-chan bodyPart, stop func()) {
+	parts, done := make(chan bodyPart), make(chan struct{})
+	send := func(p bodyPart) bool {
+		select {
+		case parts <- p:
+			return true
+		case <-done:
+			return false
+		}
+	}
+	go func() {
+		defer close(parts)
+		b := make([]byte, 32<<10)
+		for {
+			n, err := r.Read(b)
+			if n > 0 && !send(bodyPart{text: string(b[:n])}) || err == io.EOF {
+				return
+			}
+			if err != nil {
+				send(bodyPart{err: err})
+				return
+			}
+		}
+	}()
+	return parts, func() { close(done) }
+}
+
+// kubeSecretLimit bounds a text body over the text buffer that is read whole
+// before any of it goes out, so a Secret anywhere in it is found first. Past it,
 // the rest streams, cut off where a Secret shows.
 const kubeSecretLimit = 64 << 20
 
@@ -378,6 +434,47 @@ var errKnownValue = errors.New("egress: known value in response")
 // hit.
 const registryTextLimit = 64 << 20
 
+// published reports whether resp is a published file, as anyone gets it: from
+// a host that serves only those, to a request that says no more than which.
+//
+// It goes on as it is. pip, go and Bundler check its hash (.metadata, go.sum,
+// Repr-Digest), so a value masked in it or a cut stops the install, and tells the
+// sandbox which piece of a public text is the user's secret. The file itself
+// says nothing about the user.
+func (h *handler) published(resp *http.Response) bool {
+	r := resp.Request
+	return h.publicRegistry() && h.e.cfg.Policy.PublishedFiles(h.d.Host) && r != nil &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.RawQuery == "" &&
+		r.Header.Get("Authorization") == "" && r.Header.Get("Cookie") == "" &&
+		(resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent)
+}
+
+// relayPublished passes a published file on. A known value in it is logged:
+// the user may not know that it is public.
+func (h *handler) relayPublished(w http.ResponseWriter, r io.Reader) error {
+	_, err := io.Copy(w, io.TeeReader(r, &knownLog{h: h, s: h.e.cfg.Engine.NewKnownScanner()}))
+	return err
+}
+
+// knownLog logs the first known value in what is written to it.
+type knownLog struct {
+	h     *handler
+	s     *detect.KnownScanner
+	found bool
+}
+
+func (k *knownLog) Write(p []byte) (int, error) {
+	if k.found {
+		return len(p), nil
+	}
+	if hit := k.s.Write(p); hit != nil {
+		k.found = true
+		k.h.e.cfg.Log.Warn("known value in a published file, passed on", "type", string(hit.Type), "marker_id", hit.ID,
+			"host_sha256", netutil.Hashed(k.h.d.Host))
+	}
+	return len(p), nil
+}
+
 // relayKnown passes a public registry's text on with the known values in it
 // masked, and nothing else redacted.
 func (h *handler) relayKnown(w http.ResponseWriter, r io.Reader) error {
@@ -386,46 +483,38 @@ func (h *handler) relayKnown(w http.ResponseWriter, r io.Reader) error {
 		return err
 	}
 	if len(b) > registryTextLimit {
-		return h.relayBinary(w, io.MultiReader(bytes.NewReader(b), r))
+		return h.relayBinary(w, io.MultiReader(bytes.NewReader(b), r), h.engine().NewKnownScanner())
 	}
-	text, _ := h.e.cfg.Engine.MaskKnown(string(b))
+	text, _ := h.engine().MaskKnown(string(b))
 	_, err = io.WriteString(w, text)
 	return err
 }
 
 // relayBinary passes a binary body on byte for byte, holding back what could
-// be the start of a known value; a known value cuts the response off.
-func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader) error {
-	s := h.e.cfg.Engine.NewKnownScanner()
-	flusher, _ := w.(http.Flusher)
-	var held []byte // scanned but not yet passed on
+// be the start of a known value; one that s finds cuts the response off.
+func (h *handler) relayBinary(w http.ResponseWriter, r io.Reader, s *detect.KnownScanner) error {
+	live := netutil.NewLive(w) // downloads stream through
+	var held []byte            // scanned but not yet passed on
 	var sent int64
 	chunk := make([]byte, 32<<10)
 	for {
 		n, rerr := r.Read(chunk)
 		if n > 0 {
 			held = append(held, chunk[:n]...)
-			if hit := s.Write(chunk[:n]); hit != nil {
-				h.e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
-					"host_sha256", hashed(h.d.Host))
-				return errKnownValue
+			if err := h.knownIn(s.Write(chunk[:n])); err != nil {
+				return err
 			}
 			if safe := s.Safe(); safe > sent {
 				k := int(safe - sent)
-				if _, err := w.Write(held[:k]); err != nil {
+				if _, err := live.Write(held[:k]); err != nil {
 					return err
-				}
-				if flusher != nil {
-					flusher.Flush() // downloads stream through
 				}
 				held, sent = append(held[:0], held[k:]...), safe
 			}
 		}
 		if rerr == io.EOF {
-			if hit := s.End(); hit != nil {
-				h.e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
-					"host_sha256", hashed(h.d.Host))
-				return errKnownValue
+			if err := h.knownIn(s.End()); err != nil {
+				return err
 			}
 			_, err := w.Write(held)
 			return err
@@ -461,10 +550,8 @@ func kubeStream(contentType string, req *http.Request) bool {
 // watch off, so no line of a document goes out alone.
 func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Origin, contentType string) error {
 	e := h.e
-	flusher, _ := w.(http.Flusher)
-	if flusher != nil {
-		flusher.Flush()
-	}
+	live := netutil.NewLive(w)
+	live.Flush()
 	var pending []byte
 	first := true
 	flushed := time.Now()
@@ -499,7 +586,7 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 			if err != nil {
 				return err
 			}
-			res, err := e.cfg.Engine.RedactEncoded(string(text), detect.ProfileDefault, o)
+			res, err := h.engine().RedactEncoded(string(text), detect.ProfileDefault, o)
 			if err != nil {
 				return err
 			}
@@ -507,18 +594,13 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 			if len(line) < len(pending) {
 				out += "\n"
 			}
-			if _, err := io.WriteString(w, h.scrubResolved(out)); err != nil {
+			if _, err := io.WriteString(live, h.scrubResolved(out)); err != nil {
 				return err
-			}
-			if flusher != nil {
-				flusher.Flush()
 			}
 			pending = pending[:0]
 			// A watch can last for hours: what it taught the store is kept.
-			if time.Since(flushed) > 5*time.Second && e.cfg.Store != nil {
-				if err := e.cfg.Store.Flush(); err != nil {
-					e.cfg.Log.Error("marker store flush failed", "err", err)
-				}
+			if time.Since(flushed) > 5*time.Second {
+				e.flush()
 				flushed = time.Now()
 			}
 		}
@@ -528,11 +610,16 @@ func (h *handler) relayLines(w http.ResponseWriter, r *bufio.Reader, o store.Ori
 	}
 }
 
+// kubeLog reports whether req asks the API server for a pod's log.
+func kubeLog(req *http.Request) bool {
+	return req != nil && strings.HasPrefix(req.URL.Path, "/api/") && strings.HasSuffix(req.URL.Path, "/log")
+}
+
 // kubeLogFollow reports whether a response is a pod's log being followed
 // (kubectl logs -f), which never ends: text from the log path of the API
 // server, asked for with follow.
 func kubeLogFollow(contentType string, req *http.Request) bool {
-	if req == nil || !strings.HasPrefix(req.URL.Path, "/api/") || !strings.HasSuffix(req.URL.Path, "/log") {
+	if !kubeLog(req) {
 		return false
 	}
 	if mt, _, _ := mime.ParseMediaType(contentType); mt != "text/plain" {
@@ -544,22 +631,15 @@ func kubeLogFollow(contentType string, req *http.Request) bool {
 
 // relayFollow redacts a followed log as its lines come.
 func (h *handler) relayFollow(w http.ResponseWriter, r io.Reader, o store.Origin) error {
-	flusher, _ := w.(http.Flusher)
-	if flusher != nil {
-		flusher.Flush()
-	}
+	live := netutil.NewLive(w)
+	live.Flush()
 	s := &lineStream{h: h, o: o, kube: true}
 	emit := func(t string, err error) error {
 		if err != nil || t == "" {
 			return err
 		}
-		if _, err := io.WriteString(w, t); err != nil {
-			return err
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return nil
+		_, err = io.WriteString(live, t)
+		return err
 	}
 	chunk := make([]byte, 32<<10)
 	for {
@@ -583,73 +663,30 @@ func (h *handler) relayFollow(w http.ResponseWriter, r io.Reader, o store.Origin
 // go on at once, each redacted with the lines before it as context, and a
 // private key block waits for its end. It is not safe for concurrent use.
 type lineStream struct {
-	h       *handler
-	o       store.Origin
-	kube    bool   // a Secret printed in the text is redacted by its structure
-	pending []byte // text not yet passed on
-	sent    string // tail of the text already passed on, as context
+	h    *handler
+	o    store.Origin
+	kube bool // a Secret printed in the text is redacted by its structure
+	text *detect.TextStream
 }
 
-const (
-	lineContext = 256      // text already passed on, kept as detection context
-	lineMaxHold = 64 << 10 // longest text held back waiting for a line or a key block to end
-)
-
-// write adds b and returns the redacted lines that can be passed on now.
-func (s *lineStream) write(b []byte) (string, error) {
-	s.pending = append(s.pending, b...)
-	return s.emit(s.hold(bytes.LastIndexByte(s.pending, '\n') + 1))
-}
-
-// words returns the redacted words of a line that hasn't ended: all of it
-// but its last word, which may still go on (values are runs of non-space
-// characters).
-func (s *lineStream) words() (string, error) {
-	return s.emit(s.hold(bytes.LastIndexAny(s.pending, " \t\r\n") + 1))
-}
-
-// hold moves a cut in the pending text before a key block that hasn't
-// ended, and makes one in text held too long.
-func (s *lineStream) hold(cut int) int {
-	if len(s.pending) >= lineMaxHold {
-		if cut == 0 {
-			for cut = len(s.pending) - 1; cut > 0 && !utf8.RuneStart(s.pending[cut]); cut-- {
+func (s *lineStream) stream() *detect.TextStream {
+	if s.text == nil {
+		s.text = s.h.engine().NewTextStream(detect.ProfileDefault, s.o)
+		if s.kube {
+			s.text.Before = func(text string) (string, error) {
+				b, err := s.h.redactKubeInText([]byte(text), s.o)
+				return string(b), err
 			}
 		}
-		return cut
 	}
-	if i := bytes.LastIndex(s.pending[:cut], []byte("-----BEGIN")); i >= 0 && !bytes.Contains(s.pending[i:], []byte("-----END")) {
-		cut = i
-	}
-	return cut
+	return s.text.By(s.h.engine())
 }
+
+// write adds b and returns the redacted lines that can be passed on now.
+func (s *lineStream) write(b []byte) (string, error) { return s.stream().Lines(string(b)) }
+
+// words returns the redacted words of a line that hasn't ended.
+func (s *lineStream) words() (string, error) { return s.stream().Words() }
 
 // flush returns the redacted rest of the text: a line that hasn't ended.
-func (s *lineStream) flush() (string, error) { return s.emit(len(s.pending)) }
-
-func (s *lineStream) emit(cut int) (string, error) {
-	if cut <= 0 {
-		return "", nil
-	}
-	text := s.pending[:cut]
-	if s.kube {
-		var err error
-		if text, err = s.h.redactKubeInText(text, s.o); err != nil {
-			return "", err
-		}
-	}
-	res, err := s.h.e.cfg.Engine.RedactAfter(s.sent, string(text), detect.ProfileDefault, s.o)
-	if err != nil {
-		return "", err
-	}
-	s.sent += string(s.pending[:cut])
-	if len(s.sent) > lineContext {
-		t := s.sent[len(s.sent)-lineContext:]
-		for len(t) > 0 && !utf8.RuneStart(t[0]) {
-			t = t[1:]
-		}
-		s.sent = t
-	}
-	s.pending = append(s.pending[:0], s.pending[cut:]...)
-	return res.Text, nil
-}
+func (s *lineStream) flush() (string, error) { return s.stream().Close() }

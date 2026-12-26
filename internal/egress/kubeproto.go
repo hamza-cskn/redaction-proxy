@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"unicode/utf8"
 
-	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 )
 
 // Kubernetes protobuf requests. kubectl's typed commands (create secret,
@@ -35,7 +35,7 @@ func (h *handler) kubeProtobuf(out *http.Request, body []byte) ([]byte, *blocked
 		return body, nil
 	}
 	held := h.holdsStandin(body) // put back as a marker is (standinMarkers)
-	for _, m := range marker.FindAll(string(body)) {
+	for _, m := range standin.FindAll(h.e.cfg.Store, string(body)) {
 		held = held || h.e.cfg.Store.Registered(m.ID)
 	}
 	if !held {

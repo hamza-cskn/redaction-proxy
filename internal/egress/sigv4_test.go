@@ -15,6 +15,7 @@ import (
 
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -467,7 +468,7 @@ func TestSigV4IssuedKey(t *testing.T) {
 				resp, body = awsCall(w, "POST", sts, "Action=AssumeRole", idMk, secretMk, tokenMk, stsScope, nil)
 			}
 			testkit.AssertNoLeak(t, body, "the sandbox's view", k.id, k.secret, k.token)
-			ms := marker.FindAll(body)
+			ms := standin.FindAll(w.store, body)
 			if resp.StatusCode != 200 || len(ms) != 3 {
 				t.Fatalf("%s: status %d, %d markers: %s\n%s", c.name, resp.StatusCode, len(ms), body, w.logs)
 			}

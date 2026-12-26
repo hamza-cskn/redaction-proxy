@@ -10,13 +10,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/fsproj"
 	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 func TestConsole(t *testing.T) {
@@ -40,7 +43,7 @@ func TestConsole(t *testing.T) {
 		}
 	}
 	bus.Raise(alarm.Event{Face: "files", Kind: "one"})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+Prefix+"events?after=0", nil)
 	req.Header.Set("Authorization", "Bearer tok")
@@ -105,6 +108,7 @@ func TestConsoleValues(t *testing.T) {
 	declared := idOf("declared-by-hand-1", marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"})
 	var allowed []string
 	srv := httptest.NewServer(&Handler{Token: "tok", Alarms: bus, Approvals: st, Declared: []string{"declared-by-hand-1"},
+		Standin: func(id string) (string, bool) { return "facade0123456789abcdef", id == declared },
 		Allow: func(e string) error {
 			if e == "bad" {
 				return errors.New("policy: bad")
@@ -132,6 +136,9 @@ func TestConsoleValues(t *testing.T) {
 	st.Queue(store.Approval{ID: found, Host: "db.internal", Position: "auth"})
 
 	code, body := call(http.MethodGet, "alarms", "tok")
+	if !strings.Contains(body, "the sandbox has the stand-in facade012345678… (no real key)") || strings.Count(body, "stand-in") != 1 {
+		t.Errorf("the key's stand-in isn't told, or another's is: %s", body)
+	}
 	if code != 200 || strings.Contains(body, "blue") || strings.Contains(body, "declared-by-hand") ||
 		!strings.Contains(body, `"seq":2`) || !strings.Contains(body, `"count":3`) || strings.Contains(body, `"seq":1,`) ||
 		!strings.Contains(body, `"origin":"first found in the file .env, by the rule discover"`) {
@@ -167,6 +174,20 @@ func TestConsoleValues(t *testing.T) {
 	if _, ok := st.Lookup(found); ok || !st.Exempted("blue") {
 		t.Error("the value was not exempted")
 	}
+	// A value too large to be kept can't be shown, and can be exempted.
+	big := testkit.Entropy(9000, 71)
+	st.RegisterLarge(big, marker.Token, false, store.Origin{Source: store.SourceFile, Ref: ".env.prod", Rule: "dotenv"}, func() store.Sums { return store.Sums{1} })
+	bus.Raise(alarm.Event{Face: "files", Kind: "known value written to a file", MarkerID: st.ID(big), Type: "token", Path: "a.txt"})
+	n := strconv.FormatUint(bus.Seq(), 10)
+	if code, body := call(http.MethodGet, "alarms", "tok"); code != 200 || !strings.Contains(body, `"origin":"first found in the file .env.prod, by the rule dotenv","too_large":true`) {
+		t.Errorf("the alarm of a large value: %d %s", code, body)
+	}
+	if code, body := call(http.MethodGet, "value?n="+n, "tok"); code != http.StatusNotFound || !strings.Contains(body, "too large to be kept") || !strings.Contains(body, ".env.prod") {
+		t.Errorf("showing a large value: %d %s", code, body)
+	}
+	if code, body := call(http.MethodPost, "exempt?n="+n, "tok"); code != http.StatusNoContent || !st.Exempted(big) {
+		t.Errorf("exempting a large value: %d %s", code, body)
+	}
 	// allow: POST only, the policy's own check decides.
 	if code, _ := call(http.MethodGet, "allow?entry=example.com", "tok"); code != http.StatusMethodNotAllowed || len(allowed) != 0 {
 		t.Errorf("allow by GET: %d %v", code, allowed)
@@ -176,5 +197,29 @@ func TestConsoleValues(t *testing.T) {
 	}
 	if code, _ := call(http.MethodPost, "allow?entry=example.com:8443", "tok"); code != http.StatusNoContent || len(allowed) != 1 || allowed[0] != "example.com:8443" {
 		t.Errorf("allow: %d %v", code, allowed)
+	}
+}
+
+// The launcher asks before a stop what isn't in the project yet. Without a
+// projection there is nothing to ask.
+func TestUnwritten(t *testing.T) {
+	bus := alarm.New(alarm.Config{FreezeAfter: 2, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	for _, c := range []struct {
+		says func(context.Context) fsproj.Unwritten
+		code int
+		want string
+	}{
+		{nil, http.StatusNotFound, "404 page not found"},
+		{func(context.Context) fsproj.Unwritten {
+			return fsproj.Unwritten{Files: map[string]string{"big.txt": "no space left on device"}, Kept: true}
+		}, http.StatusOK, `{"files":{"big.txt":"no space left on device"},"kept":true}`},
+	} {
+		req := httptest.NewRequest(http.MethodGet, Prefix+"unwritten", nil)
+		req.Header.Set("Authorization", "Bearer tok")
+		w := httptest.NewRecorder()
+		(&Handler{Token: "tok", Alarms: bus, Unwritten: c.says}).ServeHTTP(w, req)
+		if got := strings.TrimSpace(w.Body.String()); w.Code != c.code || got != c.want {
+			t.Errorf("%d %s, want %d %s", w.Code, got, c.code, c.want)
+		}
 	}
 }

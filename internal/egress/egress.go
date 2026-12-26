@@ -1,7 +1,7 @@
-// Package egress inspects HTTP and TLS connections the gateway allowed
-// (design §3.3): it terminates TLS with the proxy's CA, checks every request
+// Package egress inspects HTTP and TLS connections the gateway allowed:
+// it terminates TLS with the proxy's CA, checks every request
 // before it leaves, and redacts every response before it reaches the
-// sandbox (R5).
+// sandbox.
 package egress
 
 import (
@@ -9,16 +9,15 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"errors"
 	"io"
 	"log"
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +28,7 @@ import (
 	"redactproxy/internal/ca"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 	"redactproxy/internal/unpack"
 )
@@ -41,17 +41,37 @@ type Config struct {
 	Store  *store.Store
 	// Dial connects to a destination's real address; the gateway's
 	// DialDestination in the proxy.
-	Dial          func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	Dial func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	// DialVerified is Dial for a connection that dialTLS verifies: the
+	// gateway's DialVerified. Nil: Dial.
+	DialVerified func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	// DialPublic connects to a host that a registry sends a request on to
+	// (sendon.go); the gateway's DialPublic. Nil: every redirect goes to the
+	// client.
+	DialPublic func(ctx context.Context, d gateway.Destination) (net.Conn, error)
+	// Public reports whether d is a host of the public internet, by the addresses
+	// that its name has. Nil: none is known to be.
+	Public func(ctx context.Context, d gateway.Destination) bool
+	// HeldBack tells the console that a file from d, which can't be redacted, was
+	// held back. Nil: only the log and the client are told.
+	HeldBack func(d gateway.Destination)
+	// NotADownload tells the console that a request to d, a host of GitHub's
+	// that is open for downloads without a login only, was none (github.go);
+	// the gateway's in the proxy.
+	NotADownload func(d gateway.Destination)
+	// Unreached tells the console that d was not reached, and returns why
+	// in plain words, "" if it can't tell; the gateway's in the proxy.
+	Unreached     func(d gateway.Destination, err error) string
 	UpstreamRoots *x509.CertPool // nil: the system roots
 	BodyLimit     int64          // largest request body accepted; default 64 MiB
 	BufferLimit   int            // text responses up to this size are redacted whole; default 8 MiB
 	ArchiveLimit  int64          // archives up to this size are decompressed and scanned; default 64 MiB
 	InflateLimit  int64          // bytes one archive may decompress to; default 1 GiB
 	// Unpack decodes git packs and archives; in the proxy, in a separate
-	// process (D-48). Nil decodes in this process.
+	// process. Nil decodes in this process.
 	Unpack func(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error
 	Log    *slog.Logger
-	// Strict: the sandbox holds markers only (brief §4). Markers resolve
+	// Strict: the sandbox holds markers only. Markers resolve
 	// only where their value is bound (destination and field); any known
 	// value in clear in a request raises an alarm; header names are
 	// scanned; binary and archive responses from hosts the policy doesn't
@@ -72,7 +92,13 @@ type Config struct {
 }
 
 // Egress inspects connections. It is safe for concurrent use.
-type Egress struct{ cfg Config }
+type Egress struct {
+	cfg     Config
+	answers sync.Map        // host → the *detect.Engine for what it answers (handler.engine)
+	hops    *http.Transport // to where registries send on; nil: nowhere
+	sentOn  sync.Map        // what saySentOn has said
+	github  sync.Map        // what sayDownload has said
+}
 
 // New returns an inspector.
 func New(cfg Config) *Egress {
@@ -91,7 +117,14 @@ func New(cfg Config) *Egress {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	return &Egress{cfg: cfg}
+	if cfg.DialVerified == nil {
+		cfg.DialVerified = cfg.Dial
+	}
+	e := &Egress{cfg: cfg}
+	if cfg.DialPublic != nil {
+		e.hops = e.hopTransport()
+	}
+	return e
 }
 
 func (e *Egress) unpack(ctx context.Context, kind string, input []byte, fn func(unpack.Chunk) error) error {
@@ -110,14 +143,19 @@ func (e *Egress) rules() *rules {
 	return r
 }
 
-// approved reports the user's approvals, kept in the store (§8).
+// approved reports the user's approvals, kept in the store.
 func (e *Egress) approved(id, host string, pos Position) bool {
 	return e.cfg.Store.Approved(id, host, pos.String())
 }
 
-func hashed(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:6])
+// flush writes what the store has learned.
+func (e *Egress) flush() {
+	if e.cfg.Store == nil {
+		return
+	}
+	if err := e.cfg.Store.Flush(); err != nil {
+		e.cfg.Log.Error("marker store flush failed", "err", err)
+	}
 }
 
 // Inspect handles one connection; it is a gateway.Inspector.
@@ -147,19 +185,17 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 		})
 		tc.SetDeadline(time.Now().Add(15 * time.Second))
 		if err := tc.Handshake(); err != nil {
-			e.cfg.Log.Warn("connection blocked", "reason", "tls handshake failed", "host_sha256", hashed(d.Host))
+			e.cfg.Log.Warn("connection blocked", "reason", "tls handshake failed", "host_sha256", netutil.Hashed(d.Host))
 			return
 		}
 		tc.SetDeadline(time.Time{})
 		c, scheme = tc, "https"
 		standin = e.standinOf(tc.ConnectionState().PeerCertificates)
-		// A Redis client's TLS begins like any other; what it then says
-		// does not. HTTP begins with a method's letter or, in HTTP/2, a
-		// protocol agreed on in the handshake, which a Redis client does
-		// not offer; a Redis command begins with "*". Only a host the
-		// policy lets go uninspected is looked at so: for every other one
-		// nothing changes.
-		if e.cfg.Redis != nil && tc.ConnectionState().NegotiatedProtocol == "" && e.cfg.Policy.Uninspected(d.Host) {
+		// Inside TLS a Redis client's command begins with "*", HTTP/1.1 with a
+		// method's letter, and for HTTP/2 the handshake has agreed on it. Only
+		// a host the policy lets go uninspected is looked at so.
+		database := d.Database.Host != "" // where nothing but Redis goes (gateway)
+		if e.cfg.Redis != nil && tc.ConnectionState().NegotiatedProtocol == "" && (database || e.cfg.Policy.Uninspected(d.Host)) {
 			br := bufio.NewReader(tc)
 			tc.SetReadDeadline(time.Now().Add(30 * time.Second)) // as long as a request's header may take
 			first, err := br.Peek(1)
@@ -173,6 +209,10 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 				return
 			}
 			c = pc
+		}
+		if database {
+			e.cfg.Log.Warn("connection blocked", "reason", "it is not the protocol of the database that is open there", "host_sha256", netutil.Hashed(d.Host))
+			return
 		}
 	}
 	tr := e.transport(d, standin, false)
@@ -208,18 +248,15 @@ func (e *Egress) Inspect(c net.Conn, d gateway.Destination, k gateway.Kind) {
 
 var (
 	errMisdirected = errors.New("egress: server name differs from the name the client resolved")
-	errBlocked     = errors.New("egress: request blocked")
 	errEncoding    = errors.New("egress: unsupported content encoding")
 	errStacked     = errors.New("egress: stacked content encodings")
 )
 
 // readBody reads a request body, decoding gzip, up to limit bytes. The
 // body is read to its end, so its trailer, if any, is in r.Trailer.
-// Codings are taken from every Content-Encoding line: a body in more than
-// one (after identity) isn't decoded whole, so it is refused, not sent on
-// with a layer unscanned. Spread over several lines, where only the first
-// used to be read, that is errStacked; a list on one line is errEncoding,
-// as any coding the scanner doesn't know.
+// Codings are taken from every Content-Encoding line. More than one (after
+// identity) is refused, so that no layer goes on unscanned: errStacked if they
+// are on several lines, errEncoding on one, as for a coding that isn't known.
 func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
@@ -260,7 +297,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, erro
 // HTTP Host) is the one it resolved, so a connection to one allowed host
 // can't be steered to another.
 func sameName(name string, d gateway.Destination) bool {
-	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	name = netutil.NormHost(name)
 	if d.Asked != "" {
 		return name == d.Asked
 	}
@@ -293,7 +330,7 @@ func (e *Egress) transport(d gateway.Destination, standin *store.Standin, clearH
 
 // dialTLS connects to d over TLS, verified, offering protos.
 func (e *Egress) dialTLS(ctx context.Context, d gateway.Destination, standin *store.Standin, protos ...string) (*tls.Conn, error) {
-	c, err := e.cfg.Dial(ctx, d)
+	c, err := e.cfg.DialVerified(ctx, d)
 	if err != nil {
 		return nil, err
 	}
@@ -355,10 +392,8 @@ type handler struct {
 	// the connection over is done with it.
 	release func()
 	// resolved are the values put back from base64 markers for the request
-	// being served (ServeHTTP works on its own copy of the handler, as
-	// HTTP/2 serves several at a time on a connection); its response is
-	// redacted against them (scrubResolved), and never streamed, so the
-	// sweep sees it whole.
+	// being served. Its response is redacted against them (scrubResolved), and
+	// never streamed, so the sweep sees it whole.
 	resolved []resolvedValue
 	// signedBy is the key ID (store.KeyPair.KeyID) of the key the request
 	// being served was signed again with, unasked, toward its provider
@@ -367,6 +402,12 @@ type handler struct {
 	// plainValues are the values registered Unmatched in the body being
 	// redacted, checked for known values inside once it is done.
 	plainValues []string
+	// valued: a rule let a value into the request being served, put back or
+	// in clear.
+	valued bool
+	// github: the request being served is a download from GitHub that needs
+	// no login (github.go).
+	github bool
 }
 
 // reject refuses a blocked request with 403: an alarm for a real value
@@ -377,28 +418,30 @@ func (h *handler) reject(w http.ResponseWriter, blk *blocked) {
 		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(blk.typ), Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: blk.id,
 			Dest: d.Host, Detail: "the request was not sent"})
 	}
+	reason := blk.reason
 	if blk.queue {
-		// The user decides on the console (§8), which is told of each new
+		// The user decides on the console, which is told of each new
 		// request (store.OnQueue); the agent doesn't wait.
-		e.cfg.Store.Queue(store.Approval{ID: blk.id, Host: d.Host, Position: blk.pos.String(), Reason: blk.reason})
-		if err := e.cfg.Store.Flush(); err != nil {
-			e.cfg.Log.Error("marker store flush failed", "err", err)
-		}
+		reason += asked(e.cfg.Store.Queue(store.Approval{ID: blk.id, Host: d.Host, Position: blk.pos.String(), Reason: blk.reason}))
+		e.flush()
 	}
-	h.refuse(w, http.StatusForbidden, blk.reason)
+	h.refuse(w, http.StatusForbidden, reason)
 }
 
-// checkTrailer refuses a known value in a request trailer's names or
-// values. Strict: a secret-shaped name too, as in a header (prepare): HTTP
-// changes a name's case, so a value in one isn't matched as it was sent.
+// asked is what the agent is told of a request that the user decides.
+func asked(denied bool) string {
+	if denied {
+		return "; the user said no to it on the proxy's console, so don't try it again"
+	}
+	return "; the user is asked on the proxy's console: try again once they have allowed it"
+}
+
+// checkTrailer refuses a known value in a request trailer's names or values.
+// Strict: a secret-shaped name too, as in a header (prepare).
 func (h *handler) checkTrailer(r *http.Request) *blocked {
 	for k, vs := range r.Trailer {
-		if h.e.cfg.Strict {
-			for _, seg := range strings.Split(k, "-") {
-				if len(seg) > 20 {
-					return &blocked{reason: "a trailer name shaped like a secret", real: true, pos: PosHeader}
-				}
-			}
+		if h.e.cfg.Strict && secretShaped(k) {
+			return &blocked{reason: "a trailer name shaped like a secret", real: true, pos: PosHeader}
 		}
 		for _, s := range append([]string{k}, vs...) {
 			if hits := h.e.cfg.Engine.KnownHits(s); len(hits) > 0 {
@@ -409,14 +452,20 @@ func (h *handler) checkTrailer(r *http.Request) *blocked {
 	return nil
 }
 
+// secretShaped reports whether a header's name could be a secret. HTTP changes a
+// name's case, so a value in one isn't matched as it was sent.
+func secretShaped(name string) bool {
+	return slices.ContainsFunc(strings.Split(name, "-"), func(s string) bool { return len(s) > 20 })
+}
+
 // hopHeaders apply to one connection and are never forwarded.
 var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Connection", "Proxy-Authenticate",
 	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// One handler per request: HTTP/2 serves several at a time.
+	// One handler per request: HTTP/2 serves several at a time on a connection.
 	one := *h
-	one.resolved, one.plainValues = nil, nil
+	one.resolved, one.plainValues, one.valued, one.github = nil, nil, false, false
 	one.serve(w, r)
 }
 
@@ -426,10 +475,24 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	if hh, _, err := net.SplitHostPort(host); err == nil {
 		host = hh
 	}
-	switch {
-	case !sameName(host, d):
+	if !sameName(host, d) {
 		h.refuse(w, http.StatusMisdirectedRequest, "host header differs from the name the client resolved")
 		return
+	}
+	why := h.notADownload(r)
+	if h.github = why == ""; !h.github && h.closed() {
+		h.refuseClosed(w, &blocked{reason: why, missing: asksAPI(d.Host, r)})
+		return
+	}
+	if p := e.cfg.Policy; p != nil && p.ReadOnly(d.Host) &&
+		(r.Method != http.MethodGet && r.Method != http.MethodHead || r.ContentLength != 0 || r.Header.Get("Upgrade") != "") {
+		if e.cfg.NotADownload != nil {
+			e.cfg.NotADownload(d)
+		}
+		h.refuse(w, http.StatusForbidden, gateway.OnlyReads+"; for anything else the user allows it on the proxy's console")
+		return
+	}
+	switch {
 	case isWebSocket(r):
 		h.upgrade(w, r)
 		return
@@ -467,49 +530,77 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.github {
+		if blk := h.saysMore(r, body); blk != nil {
+			if h.github = false; h.closed() {
+				h.refuseClosed(w, blk)
+				return
+			}
+		}
+	}
+
+	out := outgoing(r)
+	out.Header.Del("Content-Encoding") // the body is sent on decoded
+	var blk *blocked
+	if isPush(r) {
+		blk = h.checkPush(r, body)
+	}
+	switch {
+	case h.github: // it holds nothing to put back
+		h.sayDownload()
+		asAnybody(out)
+	case blk == nil:
+		body, blk = h.prepare(out, body)
+	}
+	if blk != nil {
+		h.reject(w, blk)
+		return
+	}
+	h.address(out)
+	// The transport asks for gzip and decodes it: what arrives is scannable.
+	out.Header.Del("Accept-Encoding")
+	out.Body = io.NopCloser(bytes.NewReader(body))
+	out.ContentLength = int64(len(body))
+	resp, err := h.transportFor(r).RoundTrip(out)
+	if err != nil {
+		h.unreached(w, err)
+		return
+	}
+	if resp = h.sendOn(w, out, resp); resp == nil {
+		return
+	}
+	if h.github {
+		resp.Header.Del("Set-Cookie") // with it, the client's next request would be no such download
+	}
+	defer resp.Body.Close()
+	h.relay(w, resp)
+}
+
+// outgoing returns a copy of r to be sent on, without what is for the client's own
+// connection.
+func outgoing(r *http.Request) *http.Request {
 	out := r.Clone(r.Context())
 	out.RequestURI = ""
-	// The body goes on buffered, with a length, and without the trailer.
 	out.Trailer, out.TransferEncoding = nil, nil
 	for _, k := range hopHeaders {
 		out.Header.Del(k)
 	}
-	out.Header.Del("Content-Encoding") // the body is sent on decoded
-	if body, err = func() ([]byte, error) {
-		var blk *blocked
-		if isPush(r) {
-			blk = h.checkPush(r, body)
-		}
-		b := body
-		if blk == nil {
-			b, blk = h.prepare(out, body)
-		}
-		if blk != nil {
-			h.reject(w, blk)
-			return nil, errBlocked
-		}
-		return b, nil
-	}(); err != nil {
-		return
-	}
+	return out
+}
+
+// address sends out to the connection's destination.
+func (h *handler) address(out *http.Request) {
 	out.URL.Scheme = h.scheme
-	out.URL.Host = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
-	out.Host = out.URL.Host
-	if (h.scheme == "https" && d.Port == 443) || (h.scheme == "http" && d.Port == 80) {
-		out.Host = d.Host
+	out.URL.Host = net.JoinHostPort(h.d.Host, strconv.Itoa(int(h.d.Port)))
+	out.Host = h.upstreamHost()
+}
+
+// upstreamHost is the Host the request goes on with.
+func (h *handler) upstreamHost() string {
+	if h.scheme == "https" && h.d.Port == 443 || h.scheme == "http" && h.d.Port == 80 {
+		return h.d.Host
 	}
-	// The transport asks for gzip and decodes it: what arrives is scannable.
-	out.Header.Del("Accept-Encoding")
-	out.Body = io.NopCloser(strings.NewReader(string(body)))
-	out.ContentLength = int64(len(body))
-	resp, err := h.transportFor(r).RoundTrip(out)
-	if err != nil {
-		e.cfg.Log.Warn("upstream request failed", "host_sha256", hashed(d.Host))
-		h.refuse(w, http.StatusBadGateway, "upstream request failed")
-		return
-	}
-	defer resp.Body.Close()
-	h.relay(w, resp)
+	return net.JoinHostPort(h.d.Host, strconv.Itoa(int(h.d.Port)))
 }
 
 // transportFor is the upstream side for r: HTTP/2 in clear for a client
@@ -540,26 +631,19 @@ func (h *handler) grpc(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusBadGateway, "gRPC can't be redacted: it goes only to hosts the policy lists as uninspected")
 		return
 	}
-	out := r.Clone(r.Context())
-	out.RequestURI = ""
-	out.Trailer, out.TransferEncoding = nil, nil
-	for _, k := range hopHeaders {
-		out.Header.Del(k)
-	}
+	out := outgoing(r)
 	out.Header.Set("Te", "trailers") // a gRPC server wants it said
 	if _, blk := h.prepare(out, nil); blk != nil {
 		h.reject(w, blk)
 		return
 	}
-	out.URL.Scheme = h.scheme
-	out.URL.Host = net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
-	out.Host = out.URL.Host
-	out.Body = io.NopCloser(&knownReader{h: h, r: r.Body, s: e.cfg.Engine.NewKnownScanner()})
+	h.address(out)
+	out.Host = out.URL.Host // with its port, whichever that is
+	out.Body = io.NopCloser(&knownReader{h: h, r: r.Body, s: e.cfg.Engine.NewSentScanner()})
 	out.ContentLength = -1
 	resp, err := h.transportFor(r).RoundTrip(out)
 	if err != nil {
-		e.cfg.Log.Warn("upstream request failed", "host_sha256", hashed(d.Host))
-		h.refuse(w, http.StatusBadGateway, "upstream request failed")
+		h.unreached(w, err)
 		return
 	}
 	defer resp.Body.Close()
@@ -571,29 +655,22 @@ func (h *handler) grpc(w http.ResponseWriter, r *http.Request) {
 	if resp.Body == http.NoBody {
 		return // status in the headers and nothing more
 	}
-	flusher, _ := w.(http.Flusher)
-	if flusher != nil {
-		flusher.Flush()
-	}
-	s := e.cfg.Engine.NewKnownScanner()
+	live := netutil.NewLive(w)
+	live.Flush()
+	s := h.engine().NewKnownScanner()
 	chunk := make([]byte, 32<<10)
 	for {
 		n, rerr := resp.Body.Read(chunk)
 		if n > 0 {
-			if hit := s.Write(chunk[:n]); hit != nil {
-				e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(d.Host))
+			if h.knownIn(s.Write(chunk[:n])) != nil {
 				panic(http.ErrAbortHandler)
 			}
-			if _, err := w.Write(chunk[:n]); err != nil {
+			if _, err := live.Write(chunk[:n]); err != nil {
 				panic(http.ErrAbortHandler)
-			}
-			if flusher != nil {
-				flusher.Flush()
 			}
 		}
 		if rerr == io.EOF {
-			if hit := s.End(); hit != nil {
-				e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(d.Host))
+			if h.knownIn(s.End()) != nil {
 				panic(http.ErrAbortHandler)
 			}
 			break
@@ -605,11 +682,7 @@ func (h *handler) grpc(w http.ResponseWriter, r *http.Request) {
 	if !h.relayHeader(w, resp.Trailer, http.TrailerPrefix, o) {
 		panic(http.ErrAbortHandler)
 	}
-	if e.cfg.Store != nil {
-		if err := e.cfg.Store.Flush(); err != nil {
-			e.cfg.Log.Error("marker store flush failed", "err", err)
-		}
-	}
+	e.flush()
 }
 
 // knownReader reads a body that goes on as it comes, scanned for known
@@ -634,21 +707,46 @@ func (k *knownReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// knownIn logs a known value found in what the host answers, with attrs. It returns
+// errKnownValue then, and nil for no hit.
+func (h *handler) knownIn(hit *detect.KnownHit, attrs ...any) error {
+	if hit == nil {
+		return nil
+	}
+	h.e.cfg.Log.Warn("known value in response", append([]any{"type", string(hit.Type), "marker_id", hit.ID, "host_sha256", netutil.Hashed(h.d.Host)}, attrs...)...)
+	return errKnownValue
+}
+
 // knownOut records a known value found in a stream on its way out, and
 // what was done about it.
 func (h *handler) knownOut(hit *detect.KnownHit, done string) {
 	e := h.e
-	e.cfg.Log.Warn("known value in a stream to a service", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", hashed(h.d.Host))
+	e.cfg.Log.Warn("known value in a stream to a service", "type", string(hit.Type), "marker_id", hit.ID, "host_sha256", netutil.Hashed(h.d.Host))
 	if e.cfg.Strict {
 		e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(hit.Type), Face: "egress", Kind: "known value in clear in a stream to a service", MarkerID: hit.ID,
 			Type: string(hit.Type), Dest: h.d.Host, Detail: done})
 	}
 }
 
+// unreached answers a request whose host was not reached, with the reason,
+// but not the name: that goes to the console only.
+func (h *handler) unreached(w http.ResponseWriter, err error) { h.unreachedAt(w, h.d, "the host", err) }
+
+// unreachedAt is unreached for d, which is what to the client.
+func (h *handler) unreachedAt(w http.ResponseWriter, d gateway.Destination, what string, err error) {
+	reason := "upstream request failed"
+	if h.e.cfg.Unreached != nil {
+		if why := h.e.cfg.Unreached(d, err); why != "" {
+			reason = what + " can't be reached: " + why
+		}
+	}
+	h.refuse(w, http.StatusBadGateway, reason)
+}
+
 // refuse answers with an error the agent can read. The reason names a
 // rule, never a value.
 func (h *handler) refuse(w http.ResponseWriter, status int, reason string) {
-	h.e.cfg.Log.Warn("request blocked", "reason", reason, "host_sha256", hashed(h.d.Host), "status", status)
+	h.e.cfg.Log.Warn("request blocked", "reason", reason, "host_sha256", netutil.Hashed(h.d.Host), "status", status)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(status)
 	io.WriteString(w, "redaction proxy: "+reason+"\n")

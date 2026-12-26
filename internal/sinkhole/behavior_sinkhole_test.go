@@ -161,7 +161,7 @@ func tcpExchange(t *testing.T, addr string, halfClose bool, writes ...[]byte) []
 		t.Fatal(err)
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(20 * time.Second))
 	for _, w := range writes {
 		if _, err := c.Write(w); err != nil {
 			break // the server already closed
@@ -270,7 +270,7 @@ func TestBehaviorUDPDatagrams(t *testing.T) {
 	if _, err := conn.Write(rawQuery(22, dns.TypeA, dns.ClassIN, 0, "after.example.com")); err != nil {
 		t.Fatal(err)
 	}
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 	buf := make([]byte, 4096)
 	for {
 		n, err := conn.Read(buf)

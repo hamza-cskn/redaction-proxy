@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -143,8 +145,31 @@ func TestLoadPolicy(t *testing.T) {
 	}
 }
 
-// deploy/default-policy.json, the policy to start from: package
-// registries only, so installs work and nothing else is reachable.
+// A policy file can open databases, each by its address. A launch without one opens none.
+func TestPolicyOnDatabases(t *testing.T) {
+	for policy, want := range map[string]string{
+		`{}`: "", `{"databases": ["localhost:5432", "db.dev.corp:6543"]}`: "localhost:5432 db.dev.corp:6543",
+		`{"databases": ["localhost"]}`: "refused", `{"databases": ["*.dev.corp:5432"]}`: "refused", `{"databases": true}`: "refused",
+	} {
+		file := filepath.Join(t.TempDir(), "policy.json")
+		if err := os.WriteFile(file, []byte(policy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := "refused"
+		if p, err := LoadPolicy(file); err == nil {
+			got = strings.Join(p.Databases(), " ")
+		}
+		if got != want {
+			t.Errorf("%s: %s, want %s", policy, got, want)
+		}
+	}
+	if p, err := LoadPolicy("../../deploy/default-policy.json"); err != nil || len(p.Databases()) != 0 {
+		t.Errorf("the default policy opens some, %v", err)
+	}
+}
+
+// deploy/default-policy.json, the policy to start from: package registries
+// and GitHub's downloads, so installs work and nothing else is reachable.
 func TestDefaultPolicyFile(t *testing.T) {
 	p, err := LoadPolicy("../../deploy/default-policy.json")
 	if err != nil {
@@ -152,7 +177,11 @@ func TestDefaultPolicyFile(t *testing.T) {
 	}
 	for _, host := range []string{"registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "index.crates.io", "services.gradle.org",
 		// Gradle's hosts redirect here: distributions and plugin artifacts.
-		"downloads.gradle.org", "plugins-artifacts.gradle.org"} {
+		"downloads.gradle.org", "plugins-artifacts.gradle.org",
+		// Node for a Maven build (jhipster/jhipster-sample-app), its headers for
+		// node-gyp (RobinBlomberg/kysely-codegen), the list of its versions
+		// (semantic-release/semantic-release).
+		"nodejs.org"} {
 		if !p.Allowed(host, 443) {
 			t.Errorf("%s is not allowed", host)
 		}
@@ -160,9 +189,80 @@ func TestDefaultPolicyFile(t *testing.T) {
 			t.Errorf("%s is no public registry for the gateway", host)
 		}
 	}
-	for _, host := range []string{"github.com", "example.com", "api.anthropic.com"} {
+	// ./gradlew downloads Gradle first, and go a large module: both registries
+	// send on to a host where anybody can put files. The proxy follows them
+	// there (egress, sendon.go), so that these stay closed to the sandbox.
+	for _, host := range []string{"services.gradle.org", "proxy.golang.org"} {
+		if !p.SendsOn(host) {
+			t.Errorf("%s: its redirects aren't followed", host)
+		}
+	}
+	// Fonts and libraries that a build fetches: to read from, over HTTPS.
+	for _, host := range []string{"fonts.googleapis.com", "fonts.gstatic.com", "fonts.bunny.net", "cdn.jsdelivr.net", "api.cdnjs.com", "cdn.sheetjs.com", "registry.npmjs.com", "packagist.org"} {
+		if !p.Allowed(host, 443) || !p.ReadOnly(host) || p.Allowed(host, 80) || p.Allowed(host, 22) {
+			t.Errorf("%s: isn't open for downloads over HTTPS, or for more", host)
+		}
+		if evil := host + ".evil.example"; p.Allowed(evil, 443) || p.Allowed("x."+host, 443) || p.Allowed("x"+host, 443) {
+			t.Errorf("a host that looks like %s is open", host)
+		}
+	}
+	if p.ReadOnly("registry.npmjs.org") {
+		t.Error("the npm registry takes no POST any more")
+	}
+	if err := p.Allow("cdn.jsdelivr.net"); err != nil || p.ReadOnly("cdn.jsdelivr.net") || !p.Allowed("cdn.jsdelivr.net", 80) {
+		t.Errorf("the user's allow doesn't open the rest of a host: %v", err)
+	}
+	for _, host := range []string{"github.com", "release-assets.githubusercontent.com", "storage.googleapis.com", "example.com", "api.anthropic.com",
+		"gstatic.com", "www.gstatic.com", "cdnjs.cloudflare.com", "npmjs.com", "googleapis.com"} {
 		if p.Allowed(host, 443) {
 			t.Errorf("%s is allowed", host)
+		}
+	}
+	// Composer, prebuilt files and install scripts: GitHub is open for what
+	// needs no login (egress, github.go), which is no allow entry.
+	for _, host := range []string{"github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com"} {
+		if !p.PublicGitHub(host) || p.Registry(host) {
+			t.Errorf("%s: open for downloads %v, a registry %v", host, p.PublicGitHub(host), p.Registry(host))
+		}
+	}
+}
+
+// Only what the program names of GitHub's hosts, only if the policy says so,
+// and never what the policy says something else about.
+func TestPublicGitHub(t *testing.T) {
+	hosts := []string{"github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com", "GitHub.com."}
+	others := []string{"gist.github.com", "uploads.github.com", "gist.githubusercontent.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+		"ghcr.io", "npm.pkg.github.com", "www.github.com", "o.github.io", "github.com.evil.example", "xgithub.com", "gitlab.com", "github.corp.example", ""}
+	for _, c := range []struct {
+		policy string
+		open   bool
+	}{
+		{`{"public_github": true}`, true},
+		{`{"public_github": true, "allow": ["github.com"]}`, true},
+		{`{"public_github": false}`, false},
+		{`{}`, false}, // a policy file from before it had the key, or that leaves it out
+		{`{"allow": ["github.com", "api.github.com"]}`, false},
+		{`{"public_github": true, "data_hosts": ["github.com", "*.github.com", "*.githubusercontent.com"]}`, false},
+		{`{"public_github": true, "passthrough": ["github.com", "*.github.com", "*.githubusercontent.com"]}`, false},
+		{`{"public_github": true, "uninspected": ["github.com", "*.github.com", "*.githubusercontent.com"]}`, false},
+	} {
+		path := filepath.Join(t.TempDir(), "policy.json")
+		if err := os.WriteFile(path, []byte(c.policy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p, err := LoadPolicy(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range hosts {
+			if got := p.PublicGitHub(h); got != c.open {
+				t.Errorf("%s: %s is open: %v", c.policy, h, got)
+			}
+		}
+		for _, h := range others {
+			if p.PublicGitHub(h) {
+				t.Errorf("%s: %s is open", c.policy, h)
+			}
 		}
 	}
 }

@@ -3,7 +3,9 @@ package gitexec
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha1"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,6 +85,22 @@ func TestRunRedactsEmails(t *testing.T) {
 			if strings.Contains(r.Stdout, email) {
 				t.Errorf("git %v shows %s", args, email)
 			}
+		}
+	}
+}
+
+// A key that a statement sets has no kind (ENV GPG_KEY E3FF…), and what git says
+// of it is shown all the same. The user took the line out: the history has it.
+func TestGitShowsAKeyOfNoKind(t *testing.T) {
+	image := fmt.Sprintf("FROM debian\nENV GPG_KEY %X\n", sha1.Sum([]byte("a key")))
+	p := newProjected(t, map[string]string{"Dockerfile": image}, func(p *projected) {
+		p.write(p.real, "Dockerfile", "FROM debian\n")
+		p.host("commit", "-aqm", "no key")
+	})
+	line := strings.Split(image, "\n")[1]
+	for _, args := range [][]string{{"log", "-p", "-1"}, {"diff", "HEAD~1", "HEAD"}, {"show", "HEAD~1:Dockerfile"}, {"blame", "HEAD~1", "--", "Dockerfile"}} {
+		if res := p.s.git(t, p.proj, args...); res.Code != 0 || !strings.Contains(res.Stdout, line) {
+			t.Errorf("git %s: exit %d, %q %q", strings.Join(args, " "), res.Code, res.Stdout, res.Stderr)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/unpack"
@@ -25,10 +26,10 @@ func isArchive(contentType string, head []byte) bool {
 	return bytes.HasPrefix(head, []byte{0x1f, 0x8b}) || bytes.HasPrefix(head, []byte("PK\x03\x04"))
 }
 
-// relayArchive decompresses and scans an archive before passing it on
-// (§11). One too big to scan is refused from a host that holds the user's
+// relayArchive decompresses and scans an archive before passing it on.
+// One too big to scan is refused from a host that holds the user's
 // data and streamed with the raw byte scan from any other.
-func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.Reader) error {
+func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.Reader, scanner func() *detect.KnownScanner) error {
 	e := h.e
 	buf, err := io.ReadAll(io.LimitReader(r, e.cfg.ArchiveLimit+1))
 	if err != nil {
@@ -41,9 +42,9 @@ func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.
 		}
 		setLength(w, resp)
 		w.WriteHeader(resp.StatusCode)
-		return h.relayBinary(w, io.MultiReader(bytes.NewReader(buf), r))
+		return h.relayBinary(w, io.MultiReader(bytes.NewReader(buf), r), scanner())
 	}
-	if err := h.scanArchive(resp.Request.Context(), buf); err != nil {
+	if err := h.scanArchive(resp.Request.Context(), buf, scanner); err != nil {
 		reason := "archive could not be scanned"
 		if errors.Is(err, errKnownValue) {
 			reason = "archive holds a value the sandbox must not receive"
@@ -51,7 +52,7 @@ func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.
 		h.refuse(w, http.StatusBadGateway, reason)
 		return errRefused
 	}
-	w.Header().Set("Content-Length", itoa(int64(len(buf))))
+	w.Header().Set("Content-Length", strconv.Itoa(len(buf)))
 	w.WriteHeader(resp.StatusCode)
 	_, err = w.Write(buf)
 	return err
@@ -59,22 +60,15 @@ func (h *handler) relayArchive(w http.ResponseWriter, resp *http.Response, r io.
 
 // scanArchive looks for known values in an archive's decompressed
 // contents: a gzip stream (a tarball's files sit in it uncompressed) or
-// every file of a zip, each with its own scanner.
-func (h *handler) scanArchive(ctx context.Context, buf []byte) error {
+// every file of a zip, each with a scanner of its own.
+func (h *handler) scanArchive(ctx context.Context, buf []byte, scanner func() *detect.KnownScanner) error {
 	kind := unpack.KindZip
 	if bytes.HasPrefix(buf, []byte{0x1f, 0x8b}) {
 		kind = unpack.KindGzip
 	}
 	var s *detect.KnownScanner
 	cur := -1
-	found := func(hit *detect.KnownHit) error {
-		if hit == nil {
-			return nil
-		}
-		h.e.cfg.Log.Warn("known value in response", "type", string(hit.Type), "marker_id", hit.ID,
-			"host_sha256", hashed(h.d.Host), "in", "archive")
-		return errKnownValue
-	}
+	found := func(hit *detect.KnownHit) error { return h.knownIn(hit, "in", "archive") }
 	err := h.e.unpack(ctx, kind, buf, func(c unpack.Chunk) error {
 		if c.Member != cur {
 			if s != nil {
@@ -82,7 +76,7 @@ func (h *handler) scanArchive(ctx context.Context, buf []byte) error {
 					return err
 				}
 			}
-			s, cur = h.e.cfg.Engine.NewKnownScanner(), c.Member
+			s, cur = scanner(), c.Member
 		}
 		return found(s.Write(c.Data))
 	})

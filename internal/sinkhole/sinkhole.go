@@ -1,16 +1,14 @@
-// Package sinkhole is the agent container's DNS server (design §3.1, §3.4).
-// Every A query is answered with a synthetic address from 198.18.0.0/16
-// (D-61; the other half of the range is for the stand-ins of addresses); AAAA queries get an empty answer (D-74). No query is ever
-// forwarded, so DNS can't carry data out of the sandbox. The gateway maps a
-// connection to a synthetic address back to the name the agent asked for,
-// checks the allowlist and resolves the real address itself.
+// Package sinkhole is the agent container's DNS server. Every A query is
+// answered with a synthetic address from 198.18.0.0/16 (the other half of the
+// range is for the stand-ins of addresses), every AAAA query with an empty
+// answer. No query is ever forwarded, so DNS can't carry data out of the
+// sandbox. The gateway maps a connection to a synthetic address back to the name
+// the agent asked for, checks the allowlist and resolves the real address itself.
 package sinkhole
 
 import (
 	"container/list"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"hash/fnv"
 	"io"
@@ -23,20 +21,21 @@ import (
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/dns"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netutil"
 )
 
 // Target is what a synthetic address stands for.
 type Target struct {
 	Name   string // the name the agent resolved: lowercase, no trailing dot
-	Marker bool   // Name is an ip or hostname marker (§3.4)
+	Marker bool   // Name is an ip or hostname marker
 }
 
 // Config configures a sinkhole.
 type Config struct {
-	Pool netip.Prefix // synthetic addresses; default 198.18.0.0/16 (D-61)
+	Pool netip.Prefix // synthetic addresses; default 198.18.0.0/16
 	TTL  uint32       // seconds; default 1, so stale answers expire fast
 	// MarkerKnown reports whether a marker may be resolved: registered in
-	// the store, within this container's scope (§4.1). Only ip and hostname
+	// the store, within this container's scope. Only ip and hostname
 	// markers are ever passed in.
 	MarkerKnown func(marker.Match) bool
 	// Find finds the markers in a name; default marker.FindAll. One that
@@ -162,9 +161,8 @@ func (s *Server) Answer(pkt []byte) []byte {
 		return nil
 	}
 	rcode, addrs := s.resolve(q)
-	// The name may carry data (DNS exfiltration): only a hash is logged (N2).
-	sum := sha256.Sum256([]byte(q.Question.Name))
-	s.cfg.Log.Debug("dns query", "name_sha256", hex.EncodeToString(sum[:6]), "type", q.Question.Type, "rcode", rcode)
+	// The name may carry data (DNS exfiltration): only a hash is logged.
+	s.cfg.Log.Debug("dns query", "name_sha256", netutil.Hashed(q.Question.Name), "type", q.Question.Type, "rcode", rcode)
 	return dns.Response(q, rcode, addrs, s.cfg.TTL)
 }
 
@@ -179,7 +177,7 @@ func (s *Server) resolve(q dns.Query) (int, []netip.Addr) {
 	if s.cfg.Known != nil {
 		if id, typ, ok := s.cfg.Known(t.Name); ok {
 			// A name the dictionary knows, in clear: the sandbox can't have
-			// it but by a leak or a guess (brief §4.3).
+			// it but by a leak or a guess.
 			s.cfg.Alarm(alarm.Event{Face: "dns", Kind: "a DNS query for a name the dictionary knows, in clear", MarkerID: id, Type: typ,
 				Detail: "answered as nonexistent"})
 			return dns.RcodeNameError, nil
@@ -198,7 +196,7 @@ func (s *Server) resolve(q dns.Query) (int, []netip.Addr) {
 	case dns.TypeA, dns.TypeANY:
 		return dns.RcodeSuccess, []netip.Addr{s.address(t)}
 	}
-	return dns.RcodeSuccess, nil // AAAA and every other type: no data (D-74)
+	return dns.RcodeSuccess, nil // AAAA and every other type: no data
 }
 
 // ServeUDP answers queries on pc until it is closed.

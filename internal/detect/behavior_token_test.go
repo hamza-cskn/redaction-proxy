@@ -62,6 +62,22 @@ func tokRun(t *testing.T, cases []tokCase) {
 		}
 		seen[c.name] = true
 		t.Run(c.name, func(t *testing.T) { tokCheck(t, c) })
+		for language, names := range otherLanguages { // a name counts there as it does in English, gaps and all
+			o := c
+			if o.text = names.Replace(c.text); o.text == c.text || names.Replace(c.secret) != c.secret ||
+				language == "French" && c.profile == ProfileSecretHeavy { // there its "passe" always said something
+				continue
+			}
+			o.teach, o.keep = names.Replace(c.teach), nil
+			for _, k := range c.keep {
+				text, marker, found := strings.Cut(k, "__redacted_") // its type stays
+				if text = names.Replace(text); found {
+					text += "__redacted_" + marker
+				}
+				o.keep = append(o.keep, text)
+			}
+			t.Run(c.name+", in "+language, func(t *testing.T) { tokCheck(t, o) })
+		}
 	}
 }
 
@@ -176,6 +192,8 @@ func TestBehaviorTokJWT(t *testing.T) {
 
 	longJWT := testkit.JWT(hdr, `{"sub":"1","data":"`+testkit.Entropy(12000, 22)+`"}`, sig)
 	bigHeader := testkit.JWT(`{"alg":"RS256","x5c":["`+testkit.Entropy(6000, 23)+`"]}`, pay, sig)
+	bigJWE := testkit.JWT(`{"alg":"RSA-OAEP","enc":"A256GCM","x5c":["`+testkit.Entropy(6000, 24)+`"]}`, testkit.Entropy(256, 25), testkit.Entropy(16, 26)) +
+		"." + testkit.Entropy(300, 27) + "." + testkit.Entropy(22, 28)
 	half := len(p) / 2
 	mid := len(h) + 1 + half // inside the payload
 	inSig := len(h) + 1 + len(p) + 1 + 20
@@ -199,8 +217,10 @@ func TestBehaviorTokJWT(t *testing.T) {
 		// Debatable: without "alg" it is not a JWS (RFC 7515), but two base64url
 		// JSON objects and a signature are still someone's token.
 		tokRedact("header without alg", noAlg, noAlg, marker.JWT),
-		// A header with an x5c certificate chain is larger than the header limit.
+		// With a certificate chain in it a header has several kilobytes. In a
+		// JWE it was none from 4 kB on.
 		tokRedact("header of 8 kB (x5c chain)", bigHeader, bigHeader, marker.JWT),
+		tokRedact("header of 8 kB in five parts (JWE)", bigJWE, bigJWE, marker.JWT),
 		tokRedact("standard base64 in the signature", stdSig, stdSig, marker.JWT).gapped(testkit.Leak),
 		tokRedact("standard base64 in header and payload", stdBody, stdBody, marker.JWT).gapped(testkit.Leak),
 		// Header and payload alone carry the claims, and are what is left of
@@ -546,6 +566,7 @@ func TestBehaviorTokMangled(t *testing.T) {
 	teams := "https://acme.webhook.office.com/webhookb2/" + guid + "@3f2504e0-4f89-41d3-9a0c-0305e82c3301/IncomingWebhook/" + teamsKey
 	discordKey := testkit.Entropy(68, 208)
 	discord := "https://discord.com/api/webhooks/123456789012345678/" + discordKey
+	fly, fly2 := "fm2_"+testkit.Entropy(432, 209), "fm2_"+testkit.Entropy(281, 210)
 	tokRun(t, []tokCase{
 		// Debatable: a token in the wrong case isn't usable as it stands, but
 		// only one bit per letter is missing.
@@ -568,7 +589,86 @@ func TestBehaviorTokMangled(t *testing.T) {
 		tokRedact("slack webhook URL with a slash after it", "see "+hook+"/ for alerts", hookKey, marker.Token).keeping("https://hooks.slack.com/services/"),
 		tokRedact("teams webhook URL", "notify "+teams+" now", teamsKey, marker.Token).keeping("https://acme.webhook.office.com/webhookb2/", " now"),
 		tokRedact("discord webhook URL", `hook = "`+discord+`"`, discordKey, marker.Token).keeping("https://discord.com/api/webhooks/123456789012345678/"),
+		// A Fly.io token is two with a comma between, as gitleaks/gitleaks has
+		// one in a comment.
+		tokRedact("the first of two Fly.io tokens", "# FLY_API_TOKEN: FlyV1 "+fly+","+fly2, fly, ""),
+		tokRedact("the last of two Fly.io tokens", "# FLY_API_TOKEN: FlyV1 "+fly+","+fly2, fly2, ""),
+		tokRedact("two Fly.io tokens in quotes", `FLY_API_TOKEN="FlyV1 `+fly+","+fly2+`"`, fly+","+fly2, ""),
 	})
+}
+
+// Most of gitleaks' rules name the signs a token ends at, and those were quotes,
+// spaces and a semicolon: in a line of a CSV file, a pair of tags or an address
+// the token stayed readable, whoever gave it out.
+func TestBehaviorTokBeforeASign(t *testing.T) {
+	const hexa = "0123456789abcdef"
+	var cases []tokCase
+	for i, tok := range []string{
+		"dop_v1_" + digits(64, 220, hexa),
+		"api_org_" + digits(34, 221, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"), // a gap in gitleaks/gitleaks too
+		"shpat_" + digits(32, 222, hexa),
+		"rubygems_" + digits(48, 223, hexa),
+	} {
+		name := []string{"DigitalOcean", "Hugging Face", "Shopify", "RubyGems"}[i]
+		cases = append(cases,
+			tokRedact(name+", in a line of a CSV file", "7,ci,"+tok+",2026-11-02\n", tok, "").keeping("7,ci,", ",2026-11-02"),
+			tokRedact(name+", first of a line", tok+",ci\n", tok, "").keeping(",ci"))
+		for _, text := range []string{
+			"the bot (TOKEN) posts", "[TOKEN](https://example.com)", "{TOKEN}", "<code>TOKEN</code>", "https://api.example.com/v1?t=TOKEN&page=2",
+			"| ci | TOKEN|", `log("got \"TOKEN\"")`, "**TOKEN**", "It is TOKEN.", "It is TOKEN. Rotate it.", "TOKEN: revoked",
+		} {
+			cases = append(cases, tokRedact(name+", "+text, strings.ReplaceAll(text, "TOKEN", tok)+"\n", tok, ""))
+		}
+	}
+	dropbox := digits(15, 225, "abcdefghijklmnopqrstuvwxyz0123456789")
+	tokRun(t, append(cases,
+		// Known gap: a rule that knows a token by a service's name and a length.
+		tokRedact("a service's token before a space", "dropbox="+dropbox+" x", dropbox, ""),
+		tokRedact("a service's token before the next setting", "https://api.example.com/?dropbox="+dropbox+"&x=1", dropbox, "").gapped(testkit.Leak),
+		// Not where a name goes on.
+		tokKeep("a picture's name", "https://example.com/video_box.ico-"+digits(32, 224, hexa)+".png"), // gitleaks/gitleaks
+		tokKeep("a function's name", "static void GLC_CreateLightmapTexturesIndividual(void);"),        // gitleaks/gitleaks
+		tokKeep("a method's name", "if !s.ReadUint24LengthPrefixed(&body) {"),                          // hashicorp/terraform-provider-aws
+		tokKeep("a service's name before one", "f(twitterApiRequest,twitterApiRequestAllItems,x)"),     // n8n-io/n8n
+	))
+}
+
+// A webhook's token has the length its vendor gives it: 24 characters at
+// Slack, 32 for a trigger, 68 at Discord, 32 and a GUID at Teams. A word in its
+// place is no token: as a known value it would be hidden wherever the code has
+// it. The words are from tests and examples of n8n-io/n8n, huginn/huginn,
+// danny-avila/LibreChat and other measured projects. A token that a log cut
+// short is hidden as long as it has 20 characters.
+func TestBehaviorTokWebhookLengths(t *testing.T) {
+	const slack, discord = "https://hooks.slack.com/", "https://discord.com/api/webhooks/123456789012345678/"
+	const teams = "https://acme.webhook.office.com/webhookb2/0f8fad5b-d9cb-469f-a165-70867728950e@3f2504e0-4f89-41d3-9a0c-0305e82c3301/IncomingWebhook/"
+	var cases []tokCase
+	for _, url := range []string{
+		slack + "services/some/random/characters", slack + "services/T0001A2B3/B0004C5D6/REDACTED", slack + "services/YOUR/WEBHOOK/URL", slack + "services/secret",
+		slack + "workflows/T016M3G1GHZ/A04J3BAF7AA/442660231806210747/webhook", slack + "triggers/T016M3G1GHZ/442660231806/trigger",
+		"https://discord.com/api/v10/webhooks/83/short-lived", "https://discord.com/api/webhooks/1153265494955135077/webhook-token",
+		"https://discordapp.com/api/webhooks/1/policy", teams + "identifier/guid",
+	} {
+		cases = append(cases, tokKeep(url, "post to "+url+" or not"))
+	}
+	for i, c := range []struct {
+		url string
+		n   int
+	}{
+		{slack + "services/T0001A2B3/B0004C5D6/|", 24}, {slack + "workflows/T016M3G1GHZ/A04J3BAF7AA/442660231806210747/|", 24},
+		{slack + "triggers/T016M3G1GHZ/442660231806/|", 32}, {slack + "services/T0001A2B3/B0004C5D6/|/more", 24},
+		{discord + "|", 68}, {discord + "|/slack", 68}, {discord + "|?wait=true", 68}, {"https://canary.discordapp.com/api/webhooks/548221675087462410/|", 68},
+		{slack + "services/T0001A2B3/B0004C5D6/|...", 20}, {discord + "|...", 20}, {teams + "|...", 20},
+	} {
+		key := testkit.Entropy(c.n, uint64(230+i))
+		url := strings.Replace(c.url, "|", key, 1)
+		cases = append(cases, tokRedact(c.url, "post to "+url+" or not", key, marker.Token).keeping(strings.Split("post to "+c.url+" or not", "|")...))
+	}
+	key := strings.ToLower(testkit.Entropy(32, 240))
+	for _, key := range []string{key, key + "/7c9e6679-7425-40de-944b-e07fc1f90ae7"} {
+		cases = append(cases, tokRedact(teams+strings.Replace(key, key[:32], "|", 1), "post to "+teams+key+" or not", key, marker.Token).keeping(teams, " or not"))
+	}
+	tokRun(t, cases)
 }
 
 func TestBehaviorTokPlaceholders(t *testing.T) {
@@ -576,22 +676,27 @@ func TestBehaviorTokPlaceholders(t *testing.T) {
 	awsDocID := "AKIA" + "IOSFODNN7" + "EXAMPLE"
 	awsDocSecret := "wJalrXUtnFEMI" + "/K7MDENG/" + "bPxRfiCY" + "EXAMPLEKEY"
 	tokRun(t, []tokCase{
-		tokKeep("github prefix with x", "export GITHUB_TOKEN=ghp_"+x(36)).gapped(testkit.FalsePositive),
-		tokKeep("github prefix with capital X", "ghp_"+strings.Repeat("X", 36)).gapped(testkit.FalsePositive),
+		tokKeep("github prefix with x", "export GITHUB_TOKEN=ghp_"+x(36)),
+		tokKeep("github prefix with capital X", "ghp_"+strings.Repeat("X", 36)),
 		tokKeep("github prefix with stars", "token: ghp_"+strings.Repeat("*", 36)),
-		tokKeep("github prefix with zeros", "ghp_"+strings.Repeat("0", 36)).gapped(testkit.FalsePositive),
+		tokKeep("github prefix with zeros", "ghp_"+strings.Repeat("0", 36)),
 		tokKeep("openai your-key-here", "OPENAI_API_KEY=sk-your-key-here").gapped(testkit.FalsePositive),
 		tokKeep("openai your-api-key-goes-here", "OPENAI_API_KEY=sk-your-openai-api-key-goes-here").gapped(testkit.FalsePositive),
-		tokKeep("openai prefix with x", "sk-"+x(48)).gapped(testkit.FalsePositive),
+		tokKeep("openai prefix with x", "sk-"+x(48)),
 		tokKeep("openai prefix with dots", "OPENAI_API_KEY=sk-..."),
 		tokKeep("anthropic prefix with dots", "ANTHROPIC_API_KEY=sk-ant-api03-...").gapped(testkit.FalsePositive),
-		tokKeep("gitlab prefix with x", "glpat-"+x(20)).gapped(testkit.FalsePositive),
+		tokKeep("gitlab prefix with x", "glpat-"+x(20)),
 		tokKeep("slack your-token-here", "SLACK_BOT_TOKEN=xoxb-your-token-here").gapped(testkit.FalsePositive),
-		tokKeep("huggingface prefix with x", "hf_"+x(34)).gapped(testkit.FalsePositive),
-		tokKeep("google prefix with X", "AIzaSy"+strings.Repeat("X", 33)).gapped(testkit.FalsePositive),
-		tokKeep("aws key id of X", "AKIA"+strings.Repeat("X", 16)).gapped(testkit.FalsePositive),
-		tokKeep("npm prefix with zeros", "npm_"+strings.Repeat("0", 36)).gapped(testkit.FalsePositive),
-		tokKeep("stripe prefix with x", "sk_test_"+x(24)).gapped(testkit.FalsePositive),
+		tokKeep("huggingface prefix with x", "hf_"+x(34)),
+		tokKeep("google prefix with X", "AIzaSy"+strings.Repeat("X", 33)),
+		tokKeep("aws key id of X", "AKIA"+strings.Repeat("X", 16)),
+		tokKeep("npm prefix with zeros", "npm_"+strings.Repeat("0", 36)),
+		tokKeep("stripe prefix with x", "sk_test_"+x(24)),
+		tokKeep("slack prefix with x", "xoxb-"+x(9)+"-"+x(10)+"-"+x(12)), // gitleaks/gitleaks, cmd/generate/config/rules/slack.go
+		// A few of the same characters are no mask, nor is one behind most of a token.
+		tokRedact("github token with x in it", "ghp_"+testkit.Entropy(25, 331)+x(11), "ghp_"+testkit.Entropy(25, 331)+x(11), marker.Token),
+		tokRedact("github token with a mask at its end", "ghp_"+testkit.Entropy(24, 332)+x(12), "ghp_"+testkit.Entropy(24, 332)+x(12), marker.Token),
+		tokRedact("github token with a mask at its start", "ghp_"+x(12)+testkit.Entropy(24, 333), "ghp_"+x(12)+testkit.Entropy(24, 333), marker.Token),
 		// Debatable: AWS's documentation values are public and appear in
 		// every tutorial; redacting them protects nothing.
 		tokKeep("aws documentation key id", "aws_access_key_id = "+awsDocID).gapped(testkit.FalsePositive),
@@ -633,7 +738,7 @@ func TestBehaviorTokAWSSecret(t *testing.T) {
 		tokRedact("JSON from sts", `{"AccessKeyId":"`+id+`","SecretAccessKey":"`+sec+`"}`, sec, marker.APIKey),
 		tokRedact("camelCase in code", `secretAccessKey: "`+sec+`",`, sec, marker.APIKey),
 		tokRedact("terraform", `secret_key = "`+sec+`"`, sec, marker.APIKey),
-		tokRedact("aws configure set", "aws configure set aws_secret_access_key "+sec, sec, marker.APIKey).gapped(testkit.Leak),
+		tokRedact("aws configure set", "aws configure set aws_secret_access_key "+sec, sec, marker.APIKey),
 		// The console's credentials CSV: the header names the column.
 		tokRedact("console CSV", "Access key ID,Secret access key\n"+id+","+sec+"\n", sec, marker.APIKey).gapped(testkit.Leak),
 		tokRedact("next to its key id, no key name", id+":"+sec, sec, "").gapped(testkit.Leak),
@@ -692,9 +797,9 @@ func TestBehaviorTokNotSecrets(t *testing.T) {
 		tokKeep("heavy: md5 checksum in an env line", "CHECKSUM="+md5hex).heavy().gapped(testkit.FalsePositive),
 		tokKeep("heavy: 32 hex characters under a yaml key", "build:\n  etag: "+md5hex+"\n").heavy().gapped(testkit.FalsePositive),
 		tokKeep("heavy: PATH", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin").heavy(),
-		tokKeep("heavy: JAVA_HOME path", "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64").heavy().gapped(testkit.FalsePositive),
-		tokKeep("heavy: ssh agent socket", "SSH_AUTH_SOCK=/tmp/ssh-XXXXabcdEF/agent.4242").heavy().gapped(testkit.FalsePositive),
-		tokKeep("heavy: kubeconfig path", "KUBECONFIG=/home/dev/.kube/config-staging").heavy().gapped(testkit.FalsePositive),
+		tokKeep("heavy: JAVA_HOME path", "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64").heavy(),
+		tokKeep("heavy: ssh agent socket", "SSH_AUTH_SOCK=/tmp/ssh-XXXXabcdEF/agent.4242").heavy(),
+		tokKeep("heavy: kubeconfig path", "KUBECONFIG=/home/dev/.kube/config-staging").heavy(),
 		tokKeep("heavy: locale", "LC_CTYPE=en_US.UTF-8").heavy(),
 		tokKeep("heavy: yaml checksum", "metadata:\n  checksum: "+strings.TrimRight(b64("sum", 32), "=")+"\n").heavy().gapped(testkit.FalsePositive),
 		tokRedact("heavy: random value under an unknown name", "WIDGET_ID="+testkit.Entropy(40, 402), testkit.Entropy(40, 402), marker.Token).heavy(),
@@ -750,7 +855,24 @@ func TestBehaviorTokHeaders(t *testing.T) {
 	tokRun(t, []tokCase{
 		tokRedact("bearer with an opaque token", "Authorization: Bearer "+opaque, opaque, marker.Token),
 		tokRedact("github style token scheme", `curl -H "Authorization: token `+opaque+`" https://api.example.com`, opaque, marker.Token),
-		tokRedact("lower-case header in JSON", `{"headers":{"authorization":"Bearer `+opaque+`"}}`, opaque, "").gapped(testkit.Leak),
+		tokRedact("lower-case header in JSON", `{"headers":{"authorization":"Bearer `+opaque+`"}}`, opaque, marker.Token).keeping(`{"headers":{"authorization":"Bearer `),
+		tokRedact("header in an agent's settings", "{\n  \"mcpServers\": {\n    \"crm\": {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer "+opaque+"\"\n      }\n    }\n  }\n}\n",
+			opaque, marker.Token).keeping(`"https://mcp.example.com/mcp"`, `"Authorization": "Bearer `),
+		tokRedact("header in JSON without a scheme", `{"headers":{"Authorization":"`+opaque+`"}}`, opaque, marker.Token),
+		tokRedact("header in JSON as a name and a value", `{"headers":[{"name":"Authorization","value":"Bearer `+opaque+`"}]}`, opaque, marker.Token),
+		// Postman's way to write a pair, which hides any secret's name.
+		tokRedact("header in JSON as a key and a value", `{"header":[{"key":"Authorization","value":"Bearer `+opaque+`"}]}`, opaque, ""),
+		tokRedact("cookie header in JSON", `{"headers":{"Cookie":"sid=`+opaque+`"}}`, opaque, ""),
+		tokRedact("digest header with an opaque value", "Authorization: Digest "+opaque+"==", opaque+"==", marker.Token),
+		tokRedact("digest header with an opaque value, in quotes", `-H "Authorization: Digest `+opaque+`="`, opaque+"=", marker.Token),
+		// What Digest has by its standard: names and values, and a sum that
+		// holds for one request (psf/requests).
+		tokKeep("digest header", `Authorization: Digest username="alice", realm="api", nonce="abc", response="`+tokHex("digest", 32)+`"`),
+		tokKeep("digest header without quotes", "Authorization: Digest realm=api, username=alice, algorithm=MD5"),
+		tokKeep("digest header in JSON", `{"headers":{"Authorization":"Digest username=\"alice\", realm=\"api\""}}`),
+		tokKeep("header in JSON with a variable", `{"headers":{"Authorization":"Bearer ${CRM_TOKEN}"}}`),
+		tokKeep("header in JSON with an input", `{"headers":{"Authorization":"Bearer ${input:token}"}}`),
+		tokKeep("header in JSON, its description", `{"Authorization":{"type":"string","description":"The token"},"authorization":"required"}`),
 		tokRedact("proxy authorization", "Proxy-Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte("user:"+opaque)),
 			base64.StdEncoding.EncodeToString([]byte("user:"+opaque)), marker.Token),
 		// Some APIs take the raw key, without a scheme word.
@@ -765,6 +887,6 @@ func TestBehaviorTokHeaders(t *testing.T) {
 		tokRedact("bare key= in a URL query", "https://maps.example.com/api?key="+opaque+"&zoom=3", opaque, "").keeping("&zoom=3").gapped(testkit.Leak),
 		// A presigned URL's signature is the credential for that object.
 		tokRedact("S3 presigned URL signature", "https://bucket.s3.amazonaws.com/file.zip?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=3600&X-Amz-Signature="+sig, sig, "").gapped(testkit.Leak),
-		tokRedact("Azure SAS signature", "https://acct.blob.core.windows.net/c/b.txt?sv=2022-11-02&sr=b&sig="+strings.ReplaceAll(sas, "=", "%3D"), sas[:40], "").gapped(testkit.Leak),
+		tokRedact("Azure SAS signature", "https://acct.blob.core.windows.net/c/b.txt?sv=2022-11-02&sr=b&sig="+strings.ReplaceAll(sas, "=", "%3D"), sas[:40], ""),
 	})
 }

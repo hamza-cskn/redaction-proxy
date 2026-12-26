@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -13,6 +14,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -89,24 +91,37 @@ func (h *handler) redactKubeSecrets(body []byte, kube bool, o store.Origin) ([]b
 	v, err := jsontree.Parse(body)
 	if err != nil {
 		if !kube {
-			return body, nil // as on main: only an API server's text is searched
+			return body, nil // only an API server's text is searched
 		}
 		// Several JSON documents (a watch read whole) or text around one:
 		// each Secret by the object around it, or cut off.
 		return h.redactKubeInText(body, o)
 	}
+	v, changed, err := h.kubeDoc(v, o)
+	if err != nil || !changed {
+		return body, err
+	}
+	return jsontree.Encode(v)
+}
+
+// kubeDoc redacts the Secrets in a document, and reports whether it changed
+// anything.
+func (h *handler) kubeDoc(v any, o store.Origin) (any, bool, error) {
 	h.plainValues = h.plainValues[:0]
 	if err := h.learnInner(v, o); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	v, changed, err := h.kubeValue(v, o)
 	if err == nil {
 		err = h.matchWrappers(o)
 	}
-	if err != nil || !changed {
-		return body, err
-	}
-	return jsontree.Encode(v)
+	return v, changed, err
+}
+
+// asKubeSecret registers text as a Secret's value, and returns its marker.
+func (h *handler) asKubeSecret(text string, o store.Origin) (string, error) {
+	res, err := h.e.cfg.Engine.RedactAs(text, marker.Token, "kube-secret", o)
+	return res.Text, err
 }
 
 // matchWrappers registers matched the values registered Unmatched in this
@@ -121,7 +136,7 @@ func (h *handler) matchWrappers(o store.Origin) error {
 		}
 	}
 	for _, v := range wrap {
-		if _, err := h.e.cfg.Engine.RedactAs(v, marker.Token, "kube-secret", o); err != nil {
+		if _, err := h.asKubeSecret(v, o); err != nil {
 			return err
 		}
 	}
@@ -172,13 +187,7 @@ func (h *handler) redactKubeInText(text []byte, o store.Origin) ([]byte, error) 
 		if err != nil {
 			return nil, errKubeSecret
 		}
-		if err := h.learnInner(doc, o); err != nil {
-			return nil, err
-		}
-		doc, changed, err := h.kubeValue(doc, o)
-		if err == nil {
-			err = h.matchWrappers(o)
-		}
+		doc, changed, err := h.kubeDoc(doc, o)
 		if err != nil {
 			return nil, err
 		}
@@ -200,40 +209,58 @@ func (h *handler) redactKubeInText(text []byte, o store.Origin) ([]byte, error) 
 	return append(out, text[last:]...), nil
 }
 
-// hasKind reports whether obj says it is of kind k. A client takes the last
-// of members with the same name, a tree the first: any of them counts.
-func hasKind(obj jsontree.Object, k string) bool {
-	for _, m := range obj {
-		if s, ok := m.Value.(string); ok && m.Key == "kind" && s == k {
-			return true
+// says reports whether a member of obj named key has the value v. A client takes the
+// last of members with the same name, a tree the first: any of them counts.
+func says(obj jsontree.Object, key, v string) bool {
+	return slices.Contains(obj, jsontree.Member{Key: key, Value: v})
+}
+
+// replaced returns s with each element that f changes in place of what it was, and
+// reports whether f changed any. s stays as it is.
+func replaced[S ~[]E, E any](s S, f func(E) (E, bool, error)) (S, bool, error) {
+	var out S
+	for i, e := range s {
+		v, changed, err := f(e)
+		if err != nil {
+			return nil, false, err
+		}
+		if changed {
+			if out == nil {
+				out = slices.Clone(s)
+			}
+			out[i] = v
 		}
 	}
-	return false
+	if out == nil {
+		return s, false, nil
+	}
+	return out, true, nil
 }
 
 // eachMember replaces the value of every member of obj named key, however
 // many there are, by f's result, and reports whether f changed any.
 func eachMember(obj jsontree.Object, key string, f func(any) (any, bool, error)) (jsontree.Object, bool, error) {
-	var out jsontree.Object
-	for i, m := range obj {
+	return replaced(obj, func(m jsontree.Member) (jsontree.Member, bool, error) {
 		if m.Key != key {
-			continue
+			return m, false, nil
 		}
-		v, c, err := f(m.Value)
-		if err != nil {
-			return nil, false, err
-		}
-		if c {
-			if out == nil {
-				out = append(jsontree.Object(nil), obj...)
-			}
-			out[i] = jsontree.Member{Key: key, Value: v}
-		}
+		v, changed, err := f(m.Value)
+		return jsontree.Member{Key: key, Value: v}, changed, err
+	})
+}
+
+// eachItem replaces every object in v, an array, by f's result.
+func eachItem(v any, f func(jsontree.Object) (jsontree.Object, bool, error)) (any, bool, error) {
+	arr, ok := v.(jsontree.Array)
+	if !ok {
+		return v, false, nil
 	}
-	if out == nil {
-		return obj, false, nil
-	}
-	return out, true, nil
+	return replaced(arr, func(it any) (any, bool, error) {
+		if obj, ok := it.(jsontree.Object); ok {
+			return f(obj)
+		}
+		return it, false, nil
+	})
 }
 
 // kubeValue redacts every Secret in v, wherever it sits: alone, in a
@@ -244,75 +271,31 @@ func eachMember(obj jsontree.Object, key string, f func(any) (any, bool, error))
 func (h *handler) kubeValue(v any, o store.Origin) (any, bool, error) {
 	switch v := v.(type) {
 	case jsontree.Object:
-		if hasKind(v, "Secret") {
+		if says(v, "kind", "Secret") {
 			return h.secretObject(v, o)
 		}
-		if hasKind(v, "SecretList") {
-			changed := false
-			out, _, err := eachMember(v, "items", func(items any) (any, bool, error) {
-				arr, ok := items.(jsontree.Array)
-				if !ok {
-					nv, c, err := h.kubeValue(items, o)
-					changed = changed || c
-					return nv, c, err
+		if says(v, "kind", "SecretList") {
+			return eachMember(v, "items", func(items any) (any, bool, error) {
+				if _, ok := items.(jsontree.Array); !ok {
+					return h.kubeValue(items, o)
 				}
-				out := make(jsontree.Array, len(arr))
-				for i, it := range arr {
-					out[i] = it
-					if item, ok := it.(jsontree.Object); ok {
-						s, c, err := h.secretObject(item, o)
-						if err != nil {
-							return nil, false, err
-						}
-						out[i], changed = s, changed || c
-					}
-				}
-				return out, changed, nil
+				return eachItem(items, func(item jsontree.Object) (jsontree.Object, bool, error) { return h.secretObject(item, o) })
 			})
-			return out, changed, err
 		}
 		v, applied, err := h.appliedIn(v, true, o)
 		if err != nil {
 			return nil, false, err
 		}
-		var out jsontree.Object
-		for i, m := range v {
+		v, changed, err := replaced(v, func(m jsontree.Member) (jsontree.Member, bool, error) {
 			if m.Key == "metadata" {
-				continue // appliedIn
+				return m, false, nil // appliedIn
 			}
 			nv, c, err := h.kubeValue(m.Value, o)
-			if err != nil {
-				return nil, false, err
-			}
-			if c {
-				if out == nil {
-					out = append(jsontree.Object(nil), v...)
-				}
-				out[i] = jsontree.Member{Key: m.Key, Value: nv}
-			}
-		}
-		if out == nil {
-			return v, applied, nil
-		}
-		return out, true, nil
+			return jsontree.Member{Key: m.Key, Value: nv}, c, err
+		})
+		return v, applied || changed, err
 	case jsontree.Array:
-		var out jsontree.Array
-		for i, it := range v {
-			nv, c, err := h.kubeValue(it, o)
-			if err != nil {
-				return nil, false, err
-			}
-			if c {
-				if out == nil {
-					out = append(jsontree.Array(nil), v...)
-				}
-				out[i] = nv
-			}
-		}
-		if out == nil {
-			return v, false, nil
-		}
-		return out, true, nil
+		return replaced(v, func(it any) (any, bool, error) { return h.kubeValue(it, o) })
 	}
 	return v, false, nil
 }
@@ -359,8 +342,7 @@ func (h *handler) secretObject(obj jsontree.Object, o store.Origin) (jsontree.Ob
 				s, err := h.kubeWhole(v, o)
 				return s, err == nil, err
 			}
-			m, c, err := h.secretValues(m, k == "data", k == "data" && helmSecret(obj), o)
-			return m, c, err
+			return h.secretValues(m, k == "data", k == "data" && says(obj, "type", helmReleaseType), o)
 		})
 		if err != nil {
 			return nil, false, err
@@ -371,61 +353,49 @@ func (h *handler) secretObject(obj jsontree.Object, o store.Origin) (jsontree.Ob
 	return obj, changed || c, err
 }
 
-// secretValues replaces every value of m by its marker, and reports
-// whether any changed. Where the value is
-// base64 (data), the store holds the decoded value and the marker goes in
-// base64 too, so a client still decodes it and the proxy puts the real
-// value back in base64 (deRedactB64); a value that decodes to binary, which
-// the store can't hold as text, becomes its marker as is. Where the value
-// is plain (stringData), it becomes its marker. A value that isn't a
-// string becomes the marker of its JSON. A helm release (helm) is redacted
-// inside instead.
+// secretValues replaces every value of m by its marker, and reports whether any
+// changed. In base64 (data), the store holds the decoded value and the marker goes
+// in base64 too, so that a client still decodes it (deRedactB64 puts the value
+// back); but one that decodes to binary, which the store can't hold as text, becomes
+// its marker as is. A value that isn't a string becomes the marker of its JSON. A
+// helm release (helm) is redacted inside instead.
 func (h *handler) secretValues(m jsontree.Object, b64, helm bool, o store.Origin) (jsontree.Object, bool, error) {
-	changed := false
-	out := make(jsontree.Object, len(m))
-	for i, mem := range m {
-		out[i] = mem
+	return replaced(m, func(mem jsontree.Member) (jsontree.Member, bool, error) {
 		s, ok := mem.Value.(string)
 		if !ok {
 			if mem.Value == nil {
-				continue
+				return mem, false, nil
 			}
 			v, err := h.kubeWhole(mem.Value, o)
-			if err != nil {
-				return nil, false, err
-			}
-			out[i], changed = jsontree.Member{Key: mem.Key, Value: v}, true
-			continue
+			return jsontree.Member{Key: mem.Key, Value: v}, true, err
 		}
 		if s == "" {
-			continue
+			return mem, false, nil
 		}
-		value, encode := s, false
+		value, encoded := s, false
 		if b64 {
-			if dec, err := base64.StdEncoding.DecodeString(s); err == nil && len(dec) > 0 && utf8.Valid(dec) {
-				value, encode = string(dec), true
-			}
+			value, encoded = textInB64(s)
 		}
-		if helm && encode && mem.Key == "release" {
-			v, ok, err := h.helmRelease(value, o)
-			if err != nil {
-				return nil, false, err
-			}
-			if ok {
-				out[i], changed = jsontree.Member{Key: mem.Key, Value: base64.StdEncoding.EncodeToString([]byte(v))}, changed || v != value
-				continue
+		if helm && encoded && mem.Key == "release" {
+			if v, ok, err := h.helmRelease(value, o); ok || err != nil {
+				return jsontree.Member{Key: mem.Key, Value: base64.StdEncoding.EncodeToString([]byte(v))}, v != value, err
 			}
 		}
 		v, err := h.secretValue(mem.Key, value, o)
-		if err != nil {
-			return nil, false, err
-		}
-		if encode {
+		if encoded {
 			v = base64.StdEncoding.EncodeToString([]byte(v))
 		}
-		out[i], changed = jsontree.Member{Key: mem.Key, Value: v}, changed || v != s
+		return jsontree.Member{Key: mem.Key, Value: v}, v != s, err
+	})
+}
+
+// textInB64 returns the text that s holds in base64, and whether it does; s itself if
+// not.
+func textInB64(s string) (string, bool) {
+	if dec, err := base64.StdEncoding.DecodeString(s); err == nil && len(dec) > 0 && utf8.Valid(dec) {
+		return string(dec), true
 	}
-	return out, changed, nil
+	return s, false
 }
 
 // secretValue returns the marker of value, the value of key in a Secret's
@@ -436,12 +406,11 @@ func (h *handler) secretValue(key, value string, o store.Origin) (string, error)
 	// holds a marker, nor one that holds a known value (checked for the
 	// whole body at once, redactKubeSecrets): unmatched, it would carry
 	// what it holds past the matching.
-	o.Unmatched = plainSecretKeys[strings.ToLower(key)] && len(marker.FindAll(value)) == 0 && !detect.MayHoldB64Marker(value)
+	o.Unmatched = plainSecretKeys[strings.ToLower(key)] && len(standin.FindAll(h.e.cfg.Store, value)) == 0 && !detect.MayHoldB64Marker(value)
 	if o.Unmatched {
 		h.plainValues = append(h.plainValues, value)
 	}
-	res, err := h.e.cfg.Engine.RedactAs(value, marker.Token, "kube-secret", o)
-	return res.Text, err
+	return h.asKubeSecret(value, o)
 }
 
 // kubeWhole redacts a value that isn't a string as one secret: the marker
@@ -451,8 +420,7 @@ func (h *handler) kubeWhole(v any, o store.Origin) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	res, err := h.e.cfg.Engine.RedactAs(string(enc), marker.Token, "kube-secret", o)
-	return res.Text, err
+	return h.asKubeSecret(string(enc), o)
 }
 
 // learnInner learns what the values of the Secrets in v hold strictly
@@ -466,7 +434,7 @@ func (h *handler) kubeWhole(v any, o store.Origin) (string, error) {
 // finding aren't scanned.
 func (h *handler) learnInner(v any, o store.Origin) error {
 	var vals []string
-	collectSecretValues(v, false, &vals)
+	collectSecretValues(v, &vals)
 	var b strings.Builder
 	var spans [][2]int
 	for _, s := range vals {
@@ -499,7 +467,7 @@ func (h *handler) learnInner(v any, o store.Origin) error {
 // collectSecretValues appends the values of every data and stringData map
 // in v (data decoded from base64), every value that isn't a string as its
 // JSON, and those of every last applied configuration.
-func collectSecretValues(v any, b64 bool, out *[]string) {
+func collectSecretValues(v any, out *[]string) {
 	switch v := v.(type) {
 	case jsontree.Object:
 		for _, m := range v {
@@ -515,18 +483,18 @@ func collectSecretValues(v any, b64 bool, out *[]string) {
 			case m.Key == lastApplied:
 				if s, ok := m.Value.(string); ok {
 					if t, err := jsontree.Parse([]byte(s)); err == nil {
-						collectSecretValues(t, false, out)
+						collectSecretValues(t, out)
 					} else {
 						*out = append(*out, s)
 					}
 				}
 			default:
-				collectSecretValues(m.Value, b64, out)
+				collectSecretValues(m.Value, out)
 			}
 		}
 	case jsontree.Array:
 		for _, it := range v {
-			collectSecretValues(it, b64, out)
+			collectSecretValues(it, out)
 		}
 	}
 }
@@ -536,9 +504,7 @@ func appendSecretValue(v any, b64 bool, out *[]string) {
 	case nil:
 	case string:
 		if b64 {
-			if dec, err := base64.StdEncoding.DecodeString(s); err == nil && utf8.Valid(dec) {
-				s = string(dec)
-			}
+			s, _ = textInB64(s)
 		}
 		*out = append(*out, s)
 	default:
@@ -561,8 +527,7 @@ func (h *handler) lastApplied(s string, o store.Origin) (string, error) {
 	v, err := jsontree.Parse([]byte(s))
 	obj, ok := v.(jsontree.Object)
 	if err != nil || !ok {
-		res, err := h.e.cfg.Engine.RedactAs(s, marker.Token, "kube-secret", o)
-		return res.Text, err
+		return h.asKubeSecret(s, o)
 	}
 	if obj, _, err = h.secretObject(obj, o); err != nil {
 		return "", err

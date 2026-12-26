@@ -1,9 +1,11 @@
 package detect
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"redactproxy/internal/marker"
 	"redactproxy/internal/standin"
@@ -280,4 +282,32 @@ func TestPartialSkipsDocumentWithKnownInner(t *testing.T) {
 	if len(e.KnownHits("part "+lone[30:70])) == 0 {
 		t.Fatal("a piece of a document without known inner values passes")
 	}
+}
+
+// Each string of a JSON document is read for itself, by all that the ones before it
+// taught, and what is searched with is made anew for each new value: the time grows
+// with the square of their number. The same passwords in YAML are read at once. (Five
+// versions of a file with 1500 users of a test cost "git log -p" 14 seconds.)
+func TestManyNewPasswordsInJSON(t *testing.T) {
+	const n = 1000
+	var js, yml strings.Builder
+	js.WriteString("[\n")
+	for i := range n {
+		pw := testkit.Entropy(16, uint64(70000+i))
+		fmt.Fprintf(&js, "  {\"name\": \"user%d\", \"password\": \"%s\"},\n", i, pw)
+		fmt.Fprintf(&yml, "- name: user%d\n  password: \"%s\"\n", i, pw)
+	}
+	js.WriteString("  {}\n]\n")
+	took := func(name, text string) time.Duration {
+		e := engines(t)()
+		start := testkit.Spent()
+		res, err := e.RedactFile(name, text, ProfileDefault, store.Origin{Source: store.SourceFile, Ref: name})
+		spent := testkit.Spent() - start
+		if err != nil || len(res.Findings) != n {
+			t.Fatalf("%s: %d passwords found, %v", name, len(res.Findings), err)
+		}
+		return spent
+	}
+	inJSON, inYAML := took("a.json", js.String()), min(took("a.yml", yml.String()), took("a.yml", yml.String()))
+	testkit.Check(t, testkit.Wrong, inJSON < 4*inYAML, "%d new passwords take %v in JSON, and %v in YAML", n, inJSON, inYAML)
 }

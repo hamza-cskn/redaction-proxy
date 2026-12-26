@@ -115,7 +115,7 @@ var behaviorEveryday = []struct {
 		broken("grep -l parseConfig -- '*.go'", "forced: a search over content"),
 		works("ls-files"), works("ls-files -z"), works("ls-files --others --exclude-standard"), works("ls-files '*.go'"),
 		works("ls-files -m"),
-		broken("ls-files --stage", "accidental: modes and blob IDs"),
+		works("ls-files --stage"),
 		broken("ls-files --ignored --exclude-standard --others", "accidental"),
 		broken("ls-tree -r --name-only HEAD", "accidental: names in a commit"),
 		broken("cat-file -p HEAD", "accidental: what show prints"),
@@ -125,7 +125,7 @@ var behaviorEveryday = []struct {
 		works("rev-parse --show-toplevel"), works("rev-parse --is-inside-work-tree"),
 		works("rev-parse --verify --quiet refs/heads/main"), works("rev-parse HEAD^{commit}"),
 		works("rev-parse --abbrev-ref origin/HEAD"),
-		broken("rev-parse --git-dir", "debatable: the answer is a directory the agent can't read, and most tools ask first"),
+		works("rev-parse --git-dir"),
 		works("rev-parse --show-cdup"),
 		works("rev-parse --abbrev-ref --symbolic-full-name @{u}"),
 		works("rev-parse --is-bare-repository"),
@@ -289,7 +289,7 @@ var behaviorEveryday = []struct {
 		broken("sparse-checkout set src docs", "forced: writes the working tree"),
 		broken("range-diff main...feature", "accidental: reading"),
 		broken("cherry -v main", "accidental: reading"),
-		broken("init", "debatable: the workspace is a repository already; elsewhere the container's git runs"),
+		// "init" is answered before the policy (TestInitWhereARepositoryIs).
 	}},
 	// What tools run, from my knowledge of them (not verified here): each
 	// calls the git command, so the policy sees these lines.
@@ -308,8 +308,8 @@ var behaviorEveryday = []struct {
 		works("describe --tags --always"),
 		works("rev-list --count HEAD"),
 		// pre-commit, lint-staged, gh, lazygit and tig all start by asking where .git is.
-		broken("rev-parse --git-dir", "debatable: the directory is empty for them anyway"),
-		broken("rev-parse --git-common-dir", "debatable: same"),
+		works("rev-parse --git-dir"),
+		works("rev-parse --git-common-dir"),
 		works("diff --staged --name-only --diff-filter=ACMR -z"),
 		broken("stash create", "accidental: lint-staged's backup; .git only"),
 		broken("write-tree", "accidental: pre-commit's check for a changed index; .git only"),
@@ -331,7 +331,7 @@ var behaviorEveryday = []struct {
 		works("show-ref --verify --quiet refs/remotes/origin/main"), works("show-ref --exists refs/heads/main"),
 		works("rev-parse --is-shallow-repository"), works("rev-parse --show-object-format"),
 		works("rev-parse --verify --quiet HEAD^{commit}"),
-		broken("rev-parse --absolute-git-dir --git-common-dir", "debatable: the directory is empty for the agent"),
+		works("rev-parse --absolute-git-dir --git-common-dir"),
 		broken("worktree list --porcelain -z", "accidental: reading; but its answer names the proxy's paths"),
 		broken("for-each-ref --count=1 refs/", "accidental: reading; its formats can pad and truncate (%(align))"),
 		works("push -u origin feature"),
@@ -340,10 +340,8 @@ var behaviorEveryday = []struct {
 		// aider: GitPython keeps "git cat-file --batch" open and talks to it on stdin.
 		broken("cat-file --batch-check", "forced: no stdin; aider needs --no-git"),
 		broken("commit -m 'feat: x' --no-verify --no-gpg-sign --author='User (aider) <user@example.com>'", "debatable: the proxy sets the identity"),
-		// opencode: snapshots for undo, in a git directory of its own.
-		broken("--git-dir /home/node/.local/share/opencode/snapshot/p1 --work-tree /workspace add .",
-			"accidental: a repository of the agent's own, outside the workspace; the shim sends it to the proxy by the working directory alone"),
-		broken("--git-dir /home/node/.local/share/opencode/snapshot/p1 --work-tree /workspace write-tree", "accidental: same"),
+		// opencode. Its snapshots for undo, in a git directory of its own, are the
+		// sandbox's git's (TestShadowRepository).
 		works("rev-list --max-parents=0 --all"),
 		// Codex CLI: snapshot commits for undo, built with plumbing.
 		broken("commit-tree -m snapshot HEAD^{tree}", "accidental: .git only"),
@@ -376,9 +374,9 @@ var behaviorDangerous = []struct {
 		danger("checkout --recurse-submodules main"), danger("switch --recurse-submodules main"),
 	}},
 	// Git keeps no copy of an ignored file it deletes, and most of them the
-	// sandbox never saw.
+	// sandbox never saw. What "clean -x" deletes is in clean_test.go.
 	{"ignored files", []behaviorCase{
-		danger("clean -fdx"), danger("clean -f -x"), danger("clean -X -f"), danger("stash -a"), danger("stash --all"),
+		danger("stash -a"), danger("stash --all"),
 		danger("stash push --all"),
 	}},
 	{"programs through configuration", []behaviorCase{
@@ -479,8 +477,8 @@ func behaviorRun(t *testing.T, group string, cases []behaviorCase) {
 	t.Run(group, func(t *testing.T) {
 		works, reasons := 0, map[string]int{}
 		for i, c := range cases {
-			_, err := Check(behaviorSplit(c.line))
-			allowed := err == nil
+			req, err := Check(behaviorSplit(c.line))
+			allowed := err == nil && req.Dropped == ""
 			if allowed == c.want {
 				works++
 			} else {
@@ -815,28 +813,6 @@ func TestBehaviorShimEnvironment(t *testing.T) {
 		_, out := shim("log", "-1", "--format=%an %ad", "--date=short")
 		testkit.Check(t, testkit.Wrong, code != 0 || strings.Contains(out, "(aider) 2001-02-03"),
 			"the commit was made as %q: the variables were dropped without a word", strings.TrimSpace(out))
-	})
-
-	// Tools that keep a repository of their own over the working tree
-	// (Gemini CLI's checkpoints, from my knowledge of it) name it with
-	// GIT_DIR. The shim decides by the working directory alone, so their
-	// commits land in the user's repository.
-	t.Run("GIT_DIR names another repository: the user's own is left alone", func(t *testing.T) {
-		root, _ := setup(t)
-		shadow := filepath.Join(t.TempDir(), "shadow.git")
-		behaviorHost(t, root, "init", "-q", "--bare", shadow)
-		before := behaviorHost(t, root, "rev-parse", "HEAD")
-		os.WriteFile(filepath.Join(root, "README.md"), []byte("work in progress\n"), 0o644)
-		t.Setenv("GIT_DIR", shadow)
-		t.Setenv("GIT_WORK_TREE", root)
-		shim("add", "-A")
-		shim("commit", "-m", "checkpoint")
-		os.Unsetenv("GIT_DIR")
-		os.Unsetenv("GIT_WORK_TREE")
-		after := behaviorHost(t, root, "rev-parse", "HEAD")
-		testkit.Check(t, testkit.Wrong, before == after,
-			"a checkpoint meant for %s was committed to the user's branch: %s", filepath.Base(shadow),
-			strings.TrimSpace(behaviorHost(t, root, "log", "-1", "--format=%s")))
 	})
 }
 

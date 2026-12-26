@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	neturl "net/url"
 	"path/filepath"
 	"strconv"
@@ -27,6 +28,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
@@ -49,6 +51,8 @@ type world struct {
 	orig    map[string]netip.AddrPort
 	limited Config // the egress config, for tests that inspect it
 	caPEM   []byte // the proxy CA certificate, as the agent's trust stores hold it
+
+	storePath string
 }
 
 type syncBuffer struct {
@@ -83,7 +87,8 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 	if seed != nil {
 		seed(filepath.Join(dir, "store.bin"), bytes.Repeat([]byte{8}, 32))
 	}
-	st, err := store.Open(filepath.Join(dir, "store.bin"), bytes.Repeat([]byte{8}, 32), "c1")
+	w.storePath = filepath.Join(dir, "store.bin")
+	st, err := store.Open(w.storePath, bytes.Repeat([]byte{8}, 32), "c1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +135,7 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 			for range 2000 {
 				w.mu.Lock()
 				d, ok := w.orig[c.RemoteAddr().String()]
+				delete(w.orig, c.RemoteAddr().String()) // the next connection from this port goes elsewhere
 				w.mu.Unlock()
 				if ok {
 					return d, nil
@@ -143,7 +149,7 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 		},
 		Dial:         (&net.Dialer{}).DialContext,
-		SniffTimeout: 100 * time.Millisecond,
+		SniffTimeout: 10 * time.Second, // every client here speaks first, git on a busy machine after more than 100 ms
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -157,7 +163,7 @@ func newSeededWorld(t *testing.T, policy gateway.PolicyConfig, tweak func(*Confi
 		go func() { open.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 		}
 	})
 	w.gwAddr = l.Addr().String()
@@ -559,6 +565,36 @@ func echoHandler(rw http.ResponseWriter, r *http.Request) {
 	io.WriteString(rw, "auth="+r.Header.Get("Authorization")+"\nquery="+r.URL.Query().Get("q")+"\npath="+r.URL.Path+"\n")
 }
 
+// A password found in a URL has its signs in escapes there, and so has the marker's value.
+// A program takes it from the URL and sends it without them; in a URL it keeps them.
+func TestPasswordOfAURL(t *testing.T) {
+	w := newWorld(t, allowAll, nil)
+	up := w.serve(true, echoHandler)
+	pw := "Zq7/" + testkit.Entropy(12, 50) + "@%4"
+	inURL := url.PathEscape(pw)
+	mk, _ := w.store.Register(inURL, marker.Password, store.Origin{Source: store.SourceFile, Rule: "url-password"})
+	at := endpoint("https", "api.test", up, "/a?plain="+mk+"&db="+url.QueryEscape("postgres://app:")+mk+url.QueryEscape("@db.test/app"))
+	resp, body, err := w.do("POST", at, map[string]string{
+		"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("app:"+mk)), "Content-Type": "application/json"},
+		`{"password":"`+mk+`","url":"postgres://app:`+mk+`@db.test/app"}`)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	r, sent := up.last(t)
+	if _, got, _ := r.BasicAuth(); got != pw {
+		t.Errorf("Basic: %q", got)
+	}
+	if q := r.URL.Query(); q.Get("plain") != pw || q.Get("db") != "postgres://app:"+inURL+"@db.test/app" {
+		t.Errorf("query: %q", r.URL.RawQuery)
+	}
+	var got struct{ Password, URL string }
+	if err := json.Unmarshal([]byte(sent), &got); err != nil || got.Password != pw || got.URL != "postgres://app:"+inURL+"@db.test/app" {
+		t.Errorf("body %q: %v", sent, err)
+	}
+	testkit.AssertNoLeak(t, body, "echoed response", pw, inURL)
+	testkit.AssertNoLeak(t, w.logs.String(), "logs", pw, inURL)
+}
+
 // Markers are de-redacted at egress (§3.3, R4): the upstream gets the real
 // value, properly encoded for where it sits, and whatever it echoes comes
 // back as the marker again (R5).
@@ -763,13 +799,26 @@ func TestUnsupportedRequests(t *testing.T) {
 // The upstream's certificate is verified against real roots: the proxy
 // never accepts a certificate it can't verify.
 func TestUpstreamCertificateVerified(t *testing.T) {
-	w := newWorld(t, allowAll, nil)
+	var told []string
+	w := newWorld(t, allowAll, func(c *Config) {
+		c.Unreached = func(d gateway.Destination, err error) string {
+			told = append(told, d.Host)
+			return netutil.Why(err.Error())
+		}
+	})
 	srv := httptest.NewTLSServer(jsonHandler(`{}`)) // a certificate no trusted root signed
 	t.Cleanup(srv.Close)
 	u := &upstream{port: srv.Listener.Addr().(*net.TCPAddr).Port}
-	resp, _, err := w.get(endpoint("https", "api.test", u, "/"), nil)
+	resp, body, err := w.get(endpoint("https", "api.test", u, "/"), nil)
 	if err != nil || resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("%v %v", resp, err)
+	}
+	// The sandbox is told why, and the console is told of which host.
+	if !strings.Contains(string(body), "the host can't be reached: its certificate isn't trusted") || strings.Contains(string(body), "api.test") || len(told) != 1 || told[0] != "api.test" {
+		t.Errorf("said %q, told of %q", body, told)
+	}
+	if strings.Contains(w.logs.String(), "api.test") {
+		t.Errorf("the log holds the host's name: %s", w.logs)
 	}
 }
 

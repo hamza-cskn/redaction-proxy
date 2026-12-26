@@ -31,6 +31,7 @@ import (
 	"redactproxy/internal/dblogin"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
@@ -125,12 +126,12 @@ func (f *Face) Serve(c, up net.Conn, d gateway.Destination, refused string) {
 	}
 	defer up.Close()
 	up.SetDeadline(deadline)
-	l := &login{f: f, client: c, up: up, d: d, host: dblogin.NormHost(d.Host)}
+	l := &login{f: f, client: c, up: up, d: d, host: netutil.NormHost(d.Host)}
 	if err := l.run(); err != nil {
 		var r refusal
 		switch {
 		case errors.As(err, &r):
-			f.cfg.Log.Warn("mysql connection refused", "reason", r.msg, "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
+			f.cfg.Log.Warn("mysql connection refused", "reason", r.msg, "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 			if l.greeted {
 				l.toClient(errorPacket(l.cseq+1, r.code, r.state, r.msg))
 			} else {
@@ -138,7 +139,7 @@ func (f *Face) Serve(c, up net.Conn, d gateway.Destination, refused string) {
 			}
 		case err != errForwarded:
 			// A network error's text may name an address: not logged.
-			f.cfg.Log.Warn("mysql connection ended before the login was done", "host_sha256", dblogin.Hashed(d.Host), "port", d.Port)
+			f.cfg.Log.Warn("mysql connection ended before the login was done", "host_sha256", netutil.Hashed(d.Host), "port", d.Port)
 		}
 		return
 	}
@@ -146,7 +147,7 @@ func (f *Face) Serve(c, up net.Conn, d gateway.Destination, refused string) {
 	up.SetDeadline(time.Time{})
 	// Nothing was read ahead of a packet's last byte on either side, so
 	// no byte is lost.
-	dblogin.Relay(l.client, l.up)
+	netutil.Join(l.client, l.up)
 }
 
 // login is one login: the server's side of it toward the client, the
@@ -205,7 +206,7 @@ func (l *login) run() error {
 			return malformed("the client asks for TLS in a packet that is no request for it, or of a server that has none")
 		}
 		tlsRequest = p
-		tc := tls.Server(l.client, l.serverTLS())
+		tc := tls.Server(l.client, dblogin.ServerTLS(l.f.cfg.CA, l.d))
 		if err := tc.Handshake(); err != nil {
 			return err
 		}
@@ -307,7 +308,7 @@ func (l *login) judge(plugin string, nonce, answer []byte) (dblogin.Password, er
 		// only if it is the server's password.
 		return dblogin.Password{}, nil
 	}
-	pw, err := l.f.passwords.Resolve(sent, l.host)
+	pw, err := l.f.passwords.Resolve(sent, l.host, l.d.Port)
 	var r dblogin.Refusal
 	if errors.As(err, &r) {
 		return pw, denied(string(r))
@@ -346,50 +347,15 @@ func (f *Face) find(plugin string, nonce, answer []byte) string {
 	return value
 }
 
-// serverTLS is the proxy as the server the client asked for: a leaf of
-// its CA for the name the client resolved, as for HTTPS, and no other.
-func (l *login) serverTLS() *tls.Config {
-	want := l.d.Asked
-	if want == "" {
-		want = l.d.Host
-	}
-	want = dblogin.NormHost(want)
-	return &tls.Config{
-		GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if h.ServerName != "" && dblogin.NormHost(h.ServerName) != want {
-				return nil, errors.New("mysql: server name differs from the name the client resolved")
-			}
-			return l.f.cfg.CA.Leaf(want)
-		},
-	}
-}
-
 // upstreamTLS asks the server for TLS with request, the head of a
-// client's answer, and does the handshake. It records whether the
-// server's certificate verified, against the roots and for the name
-// egress verifies with: a server whose certificate does not is still
-// spoken to in TLS.
+// client's answer, and does the handshake.
 func (l *login) upstreamTLS(request []byte) error {
 	if err := l.toServer(packet(1, request)); err != nil {
 		return err
 	}
 	// The server says nothing to the request: the handshake is next, and
 	// bytes someone in the middle sends in clear fail it.
-	tc := tls.Client(l.up, &tls.Config{
-		ServerName: l.d.Host,
-		// Verified below, so that a certificate that fails is known as
-		// one, and the connection still encrypted.
-		InsecureSkipVerify: true,
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			opts := x509.VerifyOptions{Roots: l.f.cfg.UpstreamRoots, DNSName: l.d.Host, Intermediates: x509.NewCertPool()}
-			for _, c := range cs.PeerCertificates[1:] {
-				opts.Intermediates.AddCert(c)
-			}
-			_, err := cs.PeerCertificates[0].Verify(opts)
-			l.verified = err == nil
-			return nil
-		},
-	})
+	tc := tls.Client(l.up, dblogin.ClientTLS(l.d.Host, l.f.cfg.UpstreamRoots, &l.verified))
 	if err := tc.Handshake(); err != nil {
 		return malformed("the TLS handshake with the server failed")
 	}
@@ -405,7 +371,7 @@ func (l *login) answer(pw dblogin.Password, plugin string, nonce []byte, send fu
 }
 
 func (l *login) log(pw dblogin.Password, method string) {
-	l.f.cfg.Log.Info("mysql login: marker de-redacted", "marker_id", pw.ID, "method", method, "tls_verified", l.verified, "host_sha256", dblogin.Hashed(l.host))
+	l.f.cfg.Log.Info("mysql login: marker de-redacted", "marker_id", pw.ID, "method", method, "tls_verified", l.verified, "host_sha256", netutil.Hashed(l.host))
 }
 
 // authenticate is the rest of a marker's login, after the first answer

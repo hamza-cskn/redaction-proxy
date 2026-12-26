@@ -188,11 +188,9 @@ func TestBehaviorURLPasswordCharacters(t *testing.T) {
 		{"ampersand", "&", testkit.Works}, {"asterisk", "*", testkit.Works}, {"plus", "+", testkit.Works},
 		{"comma", ",", testkit.Works}, {"semicolon", ";", testkit.Works}, {"equals", "=", testkit.Works},
 		{"tilde", "~", testkit.Works}, {"caret", "^", testkit.Works}, {"pipe", "|", testkit.Works},
-		{"backslash", `\`, testkit.Works}, {"backtick", "`", testkit.Works}, {"brackets", "[]", testkit.FalsePositive},
+		{"backslash", `\`, testkit.Works}, {"backtick", "`", testkit.Works}, {"brackets", "[]", testkit.Works},
 		{"percent sign", "%", testkit.Works},
-		// After a bracket the rest reads as an email, password@host, and the
-		// host is swallowed into the password's marker.
-		{"braces", "{}", testkit.FalsePositive}, {"parentheses", "()", testkit.FalsePositive},
+		{"braces", "{}", testkit.Works}, {"parentheses", "()", testkit.Works},
 		{"percent-escaped at", "%40", testkit.Works}, {"percent-escaped slash", "%2F", testkit.Works},
 		{"two percent escapes", "%3A%23", testkit.Works},
 		{"unicode letters", "üñé", testkit.Works}, {"emoji", "🔑", testkit.Works},
@@ -218,10 +216,10 @@ func TestBehaviorURLPasswordCharacters(t *testing.T) {
 		urlRedact("password that is a provider token", "https://alice:"+testkit.GitHub(4111)+"@github.com/org/repo.git", testkit.GitHub(4111)).keeps("https://alice:", "@github.com/org/repo.git"),
 		urlRedact("password of 300 characters", urlDSN(long(300)), long(300)).span(long(300), marker.Password),
 		urlRedact("password of 500 characters", urlDSN(long(500)), long(500)).span(long(500), marker.Password),
-		// Beyond the 512-byte userinfo limit the URL scanner gives up.
-		urlRedact("password of 600 characters", urlDSN(long(600)), long(600)).leak(),
-		urlRedact("password of 5000 characters", urlDSN(long(5000)), long(5000)).leak(),
-		urlRedact("user name of 600 characters", "postgres://"+strings.Repeat("u", 600)+":"+urlPw+"@"+urlHost+"/app", urlPw).leak(),
+		// With more than 512 bytes before the "@" the URL scanner gave up.
+		urlRedact("password of 600 characters", urlDSN(long(600)), long(600)).span(long(600), marker.Password),
+		urlRedact("password of 5000 characters", urlDSN(long(5000)), long(5000)).span(long(5000), marker.Password),
+		urlRedact("user name of 600 characters", "postgres://"+strings.Repeat("u", 600)+":"+urlPw+"@"+urlHost+"/app", urlPw).span(urlPw, marker.Password),
 		// Once found, the same value is redacted wherever else it stands.
 		urlRedact("the same password again outside the URL", urlDSN(urlPw)+"\nretry with "+urlPw+" failed", urlPw),
 	)
@@ -248,8 +246,8 @@ func TestBehaviorURLBrokenSyntax(t *testing.T) {
 		urlRedact("missing scheme, address as the host", "app:"+pw+"@10.20.30.40:5432/app", pw).leak(),
 		urlRedact("scheme-relative", "//app:"+pw+"@"+urlHost+"/app", pw).span(pw, marker.Password).wrong(),
 		// libpq reads an empty host as the local socket.
-		urlRedact("missing host before the path", "postgres://app:"+pw+"@/app", pw).leak(),
-		urlRedact("missing host at the end of the text", "postgres://app:"+pw+"@", pw).leak(),
+		urlRedact("missing host before the path", "postgres://app:"+pw+"@/app", pw).span(pw, marker.Password).keeps("@/app"),
+		urlRedact("missing host at the end of the text", "postgres://app:"+pw+"@", pw).span(pw, marker.Password),
 		urlRedact("doubled at sign", "postgres://app:"+pw+"@@"+urlHost+"/app", pw).leak(),
 		// Azure Database user names are user@server.
 		urlRedact("at sign in the user name", "postgres://app@pgsrv1:"+pw+"@pgsrv1.postgres.database.azure.com/app", pw).leak(),
@@ -258,7 +256,7 @@ func TestBehaviorURLBrokenSyntax(t *testing.T) {
 		urlRedact("percent-escaped at sign in the user name", "postgres://app%40pgsrv1:"+pw+"@pgsrv1.postgres.database.azure.com/app", pw).span(pw, marker.Password),
 		// A terminal or a mail client wrapped the line.
 		urlRedact("line break inside the password", "postgres://app:"+urlPwA+"\n"+urlPwB+"@"+urlHost+"/app", urlPwA, urlPwB).leak(),
-		urlRedact("line break after the at sign", "postgres://app:"+pw+"@\n"+urlHost+"/app", pw).leak(),
+		urlRedact("line break after the at sign", "postgres://app:"+pw+"@\n"+urlHost+"/app", pw).span(pw, marker.Password),
 		urlRedact("line break before the password", "postgres://app:\n"+pw+"@"+urlHost+"/app", pw).span(pw, marker.Password).wrong(),
 		urlRedact("backslash line continuation in the password", "postgres://app:"+urlPwA+"\\\n"+urlPwB+"@"+urlHost+"/app", urlPwA, urlPwB).leak(),
 		// Debatable: cut before the "@" nothing proves a password, but a
@@ -305,29 +303,29 @@ func TestBehaviorURLPasswordTemplates(t *testing.T) {
 	urlRun(t, []urlCase{
 		urlKeep("shell variable in braces", dsn("${DB_PASS}")),
 		urlKeep("bare shell variable", dsn("$DB_PASS")).fp(),
-		urlKeep("shell variable with a default", dsn("${DB_PASS:-}")).fp(),
+		urlKeep("shell variable with a default", dsn("${DB_PASS:-}")),
 		urlKeep("every part a shell variable", "postgres://${DB_USER}:${DB_PASS}@${DB_HOST}:${DB_PORT}/${DB_NAME}"),
 		urlKeep("command substitution", dsn("$(cat /run/secrets/db_pass)")).fp(),
 		urlKeep("helm value with spaces", dsn("{{ .Values.pw }}")).fp(),
 		urlKeep("helm value without spaces", dsn("{{.Values.pw}}")).fp(),
-		urlKeep("github actions secret", dsn("${{ secrets.DB_PASS }}")).fp(),
-		urlKeep("printf verb", dsn("%s")).fp(),
+		urlKeep("github actions secret", dsn("${{ secrets.DB_PASS }}")),
+		urlKeep("printf verb", dsn("%s")),
 		urlKeep("printf verbs everywhere", `fmt.Sprintf("postgres://%s:%s@%s:%d/%s", user, pass, host, port, name)`),
-		urlKeep("python named format", dsn("%(password)s")).fp(),
-		urlKeep("python f-string field", `f"postgres://{user}:{password}@{host}/{db}"`).fp(),
+		urlKeep("python named format", dsn("%(password)s")),
+		urlKeep("python f-string field", `f"postgres://{user}:{password}@{host}/{db}"`),
 		urlKeep("ruby interpolation", dsn("#{ENV['DB_PASS']}")).fp(),
-		urlKeep("javascript template call", "`postgres://app:${encodeURIComponent(pw)}@"+urlHost+"/app`").fp(),
+		urlKeep("javascript template call", "`postgres://app:${encodeURIComponent(pw)}@"+urlHost+"/app`"),
 		urlKeep("string concatenation", `"postgres://" + user + ":" + pass + "@" + host + "/app"`),
 		urlKeep("placeholder in angle brackets", dsn("<password>")),
 		urlKeep("uppercase placeholder in angle brackets", dsn("<PASSWORD>")),
 		urlKeep("atlas placeholder", "mongodb+srv://<db_username>:<db_password>@cluster0.example.mongodb.net/"),
 		urlKeep("bracket placeholder", "postgresql://postgres:[YOUR-PASSWORD]@db.example.supabase.co:5432/postgres").fp(),
-		urlKeep("uppercase words as placeholders", "postgresql://USER:PASSWORD@HOST:PORT/DATABASE").fp(),
-		urlKeep("the words user and pass", "Use the form scheme://user:pass@host:port/db for the DSN.").fp(),
+		urlKeep("uppercase words as placeholders", "postgresql://USER:PASSWORD@HOST:PORT/DATABASE"),
+		urlKeep("the words user and pass", "Use the form scheme://user:pass@host:port/db for the DSN."),
 		urlKeep("the words username and password", "DATABASE_URL=postgres://username:password@localhost:5432/mydb").fp(),
-		urlKeep("masked with asterisks", dsn("********")).fp(),
+		urlKeep("masked with asterisks", dsn("********")),
 		urlKeep("masked with x", dsn("xxxxxxxx")).fp(),
-		urlKeep("the word redacted", dsn("REDACTED")).fp(),
+		urlKeep("the word redacted", dsn("REDACTED")),
 		urlKeep("placeholder your_password", dsn("YOUR_PASSWORD")).fp(),
 		// The placeholder password is an ordinary word: it must not become a
 		// known value that is then redacted in the prose around it.
@@ -354,7 +352,7 @@ func TestBehaviorURLQueryCredentials(t *testing.T) {
 	urlRun(t, []urlCase{
 		urlRedact("query password", "postgres://"+urlHost+"/app?user=app&password="+urlPw+"&sslmode=require", urlPw).span(urlPw, marker.Password).keeps("?user=app&password=", "&sslmode=require"),
 		urlRedact("query sslpassword", "postgres://"+urlHost+"/app?sslmode=verify-full&sslpassword="+urlPw, urlPw).span(urlPw, marker.Password),
-		urlRedact("query password, percent-escaped", "postgres://"+urlHost+"/app?password="+urlPwA+"%40"+urlPwB+"&x=1", urlPwA, urlPwB).span(urlPwA+"%40"+urlPwB, marker.Password).leak(),
+		urlRedact("query password, percent-escaped", "postgres://"+urlHost+"/app?password="+urlPwA+"%40"+urlPwB+"&x=1", urlPwA, urlPwB).span(urlPwA+"%40"+urlPwB, marker.Password),
 		urlRedact("query pwd", "sqlserver://"+urlHost+"?database=app&pwd="+urlPw, urlPw).span(urlPw, marker.Password),
 		q("access_token").span(urlTok, marker.Token),
 		q("token").span(urlTok, marker.Token),
@@ -363,7 +361,7 @@ func TestBehaviorURLQueryCredentials(t *testing.T) {
 		q("client_secret").span(urlTok, marker.APIKey),
 		q("auth"),
 		q("key").leak(),             // Google style ?key=
-		q("sig").leak(),             // Azure SAS
+		q("sig"),                    // Azure SAS
 		q("signature").leak(),       // signed URLs
 		q("X-Amz-Signature").leak(), // S3 presigned URLs
 		q("X-Amz-Credential"),
@@ -411,8 +409,7 @@ func TestBehaviorURLEmbedded(t *testing.T) {
 		// the rest of the URL for its value.
 		urlRedact("git remote with a token", "origin\thttps://x-access-token:"+urlTok+"@github.com/org/repo.git (fetch)", urlTok).span(urlTok, marker.Password).keeps("@github.com/org/repo.git (fetch)"),
 		urlRedact("npmrc auth token", "//registry.npmjs.org/:_authToken="+urlTok, urlTok).span(urlTok, marker.Token).keeps("//registry.npmjs.org/:_authToken="),
-		// The whole encoded run goes: the URL can't be cut out of it.
-		urlRedact("whole URL percent-encoded in a query", "https://app.example.com/login?next="+url.QueryEscape(dsn), pw).leak(),
+		urlRedact("whole URL percent-encoded in a query", "https://app.example.com/login?next="+url.QueryEscape(dsn), pw),
 		urlRedact("whole URL in base64", "DATABASE_URL_B64="+base64.StdEncoding.EncodeToString([]byte(dsn)), base64.StdEncoding.EncodeToString([]byte(dsn))),
 		// Debatable: under the secret-heavy profile (printenv, .env) the whole
 		// value goes today. The password must go; the host is what the agent
@@ -493,12 +490,12 @@ func TestBehaviorURLOtherConnectionStrings(t *testing.T) {
 		urlRedact("ado.net in appsettings.json", `{"ConnectionStrings": {"Default": "Server=`+urlHost+`;Database=app;User Id=app;Password=`+pw+`;"}}`, pw).keeps(`"Default": "Server=` + urlHost + `;Database=app;User Id=app;Password=`),
 		urlRedact("odbc", "Driver={ODBC Driver 18 for SQL Server};Server=tcp:"+urlHost+",1433;Uid=app;Pwd="+pw+";Encrypt=yes;", pw).span(pw, marker.Password).keeps("Driver={ODBC Driver 18 for SQL Server};Server=tcp:" + urlHost + ",1433;Uid=app;Pwd="),
 		urlRedact("odbc password in braces", "Driver={PostgreSQL};Server="+urlHost+";Uid=app;Pwd={"+pw+"};", pw).span(pw, marker.Password).leak(),
-		urlRedact("unquoted password with a hash", "Server="+urlHost+";User Id=app;Password="+urlPwA+"#"+urlPwB+";", urlPwA, urlPwB).leak(),
-		urlRedact("unquoted password with an ampersand", "Server="+urlHost+";User Id=app;Password="+urlPwA+"&"+urlPwB+";", urlPwA, urlPwB).leak(),
-		urlRedact("unquoted password with a comma", "Server="+urlHost+";User Id=app;Password="+urlPwA+","+urlPwB+";", urlPwA, urlPwB).leak(),
-		urlRedact("unquoted password with a dollar", "Server="+urlHost+";User Id=app;Password="+urlPwA+"$"+urlPwB+";", urlPwA, urlPwB).leak(),
-		urlRedact("unquoted password with a percent", "Server="+urlHost+";User Id=app;Password="+urlPwA+"%"+urlPwB+";", urlPwA, urlPwB).leak(),
-		urlRedact("unquoted password with parentheses", "Server="+urlHost+";User Id=app;Password="+urlPwA+"("+urlPwB+");", urlPwA, urlPwB).leak(),
+		urlRedact("unquoted password with a hash", "Server="+urlHost+";User Id=app;Password="+urlPwA+"#"+urlPwB+";", urlPwA, urlPwB),
+		urlRedact("unquoted password with an ampersand", "Server="+urlHost+";User Id=app;Password="+urlPwA+"&"+urlPwB+";", urlPwA, urlPwB),
+		urlRedact("unquoted password with a comma", "Server="+urlHost+";User Id=app;Password="+urlPwA+","+urlPwB+";", urlPwA, urlPwB),
+		urlRedact("unquoted password with a dollar", "Server="+urlHost+";User Id=app;Password="+urlPwA+"$"+urlPwB+";", urlPwA, urlPwB),
+		urlRedact("unquoted password with a percent", "Server="+urlHost+";User Id=app;Password="+urlPwA+"%"+urlPwB+";", urlPwA, urlPwB),
+		urlRedact("unquoted password with parentheses", "Server="+urlHost+";User Id=app;Password="+urlPwA+"("+urlPwB+");", urlPwA, urlPwB),
 		urlKeep("ado.net without a password", "Server="+urlHost+";Database=app;Integrated Security=true;TrustServerCertificate=true;"),
 		urlKeep("ado.net password template", "Server="+urlHost+";Database=app;User Id=app;Password=${DB_PASS};"),
 
@@ -518,27 +515,27 @@ func TestBehaviorURLOtherConnectionStrings(t *testing.T) {
 		// Command lines.
 		urlRedact("sqlplus", "sqlplus app/"+pw+"@"+urlHost+":1521/ORCL", pw).span(pw, marker.Password).wrong(),
 		urlRedact("sqlplus with a net service name", "sqlplus -s app/"+pw+"@ORCL @report.sql", pw).leak(),
-		urlRedact("go mysql dsn without a scheme", "app:"+pw+"@tcp("+urlHost+":3306)/app?parseTime=true", pw).leak(),
-		urlRedact("go mysql dsn in sql.Open", `sql.Open("mysql", "app:`+pw+`@tcp(127.0.0.1:3306)/app")`, pw).leak(),
+		urlRedact("go mysql dsn without a scheme", "app:"+pw+"@tcp("+urlHost+":3306)/app?parseTime=true", pw).span(pw, marker.Password).keeps("app:", "@tcp("+urlHost+":3306)/app?parseTime=true"),
+		urlRedact("go mysql dsn in sql.Open", `sql.Open("mysql", "app:`+pw+`@tcp(127.0.0.1:3306)/app")`, pw).span(pw, marker.Password),
 		urlRedact("curl -u", "curl -u app:"+pw+" https://api.example.com/v1", pw),
 		urlRedact("curl --user", "curl --user app:"+pw+" https://api.example.com/v1", pw),
-		urlRedact("long option with a space", "mongosh --host "+urlHost+" --username app --password "+pw, pw).leak(),
+		urlRedact("long option with a space", "mongosh --host "+urlHost+" --username app --password "+pw, pw),
 		urlRedact("long option with equals", "wget --user=app --password="+pw+" https://files.example.com/a.zip", pw).span(pw, marker.Password),
-		urlRedact("mongo -p with a space", "mongo -u app -p "+pw+" --authenticationDatabase admin", pw).leak(),
-		urlRedact("redis-cli -a", "redis-cli -h cache.example.com -a "+pw+" ping", pw).leak(),
+		urlRedact("mongo -p with a space", "mongo -u app -p "+pw+" --authenticationDatabase admin", pw),
+		urlRedact("redis-cli -a", "redis-cli -h cache.example.com -a "+pw+" ping", pw),
 		urlRedact("redis AUTH command", "AUTH "+pw, pw).leak(),
 		urlRedact("redis AUTH with a user", "redis-cli> AUTH default "+pw, pw).leak(),
 		urlRedact("redis requirepass", "requirepass "+pw, pw).span(pw, marker.Password),
 		urlRedact("REDISCLI_AUTH variable", "REDISCLI_AUTH="+pw+" redis-cli ping", pw),
-		urlRedact("ldapsearch -w", `ldapsearch -H ldap://ldap.example.com -D "cn=admin,dc=example,dc=com" -w `+pw+` -b dc=example,dc=com`, pw).leak(),
+		urlRedact("ldapsearch -w", `ldapsearch -H ldap://ldap.example.com -D "cn=admin,dc=example,dc=com" -w `+pw+` -b dc=example,dc=com`, pw),
 		urlRedact("smbclient user%password", "smbclient //files.example.com/share -U app%"+pw, pw).leak(),
 		urlRedact("PGPASSWORD prefix", "PGPASSWORD="+pw+" psql -h "+urlHost+" -U app app", pw).span(pw, marker.Password).keeps(" psql -h " + urlHost + " -U app app"),
 		urlRedact("kafka jaas config", `sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="app" password="`+pw+`";`, pw).span(pw, marker.Password).keeps(`required username="app" password="`),
 
 		// Azure.
-		urlRedact("azure storage AccountKey", "DefaultEndpointsProtocol=https;AccountName=acct1;AccountKey="+b64key+";EndpointSuffix=core.windows.net", b64key).keeps("DefaultEndpointsProtocol=https;AccountName=acct1;AccountKey=", ";EndpointSuffix=core.windows.net").leak(),
+		urlRedact("azure storage AccountKey", "DefaultEndpointsProtocol=https;AccountName=acct1;AccountKey="+b64key+";EndpointSuffix=core.windows.net", b64key).keeps("DefaultEndpointsProtocol=https;AccountName=acct1;AccountKey=", ";EndpointSuffix=core.windows.net"),
 		urlRedact("azure service bus SharedAccessKey", "Endpoint=sb://ns1.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey="+b64key, b64key).keeps("Endpoint=sb://ns1.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey="),
-		urlRedact("azure SAS signature", "BlobEndpoint=https://acct1.blob.core.windows.net/;SharedAccessSignature=sv=2022-11-02&ss=b&sig="+url.QueryEscape(b64key), b64key[:40]).leak(),
+		urlRedact("azure SAS signature", "BlobEndpoint=https://acct1.blob.core.windows.net/;SharedAccessSignature=sv=2022-11-02&ss=b&sig="+url.QueryEscape(b64key), b64key[:40]),
 
 		// .pgpass.
 		urlRedact("pgpass line", urlHost+":5432:app:app:"+pw, pw).span(pw, marker.Password).keeps(urlHost + ":5432:app:app:"),
@@ -600,8 +597,9 @@ func TestBehaviorURLAtSignConstants(t *testing.T) {
 		urlKeep("price and time", "3 widgets @ $4.50 each, standup @ 10:30, 50%@max"),
 		urlKeep("systemd template unit", "systemctl restart getty@tty1.service postgresql@14-main.service wg-quick@wg0.service").fp(),
 		urlKeep("systemd timer unit", "systemctl enable backup@daily.timer").fp(),
-		urlKeep("ssh algorithm names", "KexAlgorithms curve25519-sha256@libssh.org\nCiphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com\nMACs hmac-sha2-256-etm@openssh.com").fp(),
-		urlKeep("ssh key type name", "debug1: Offering public key: sk-ssh-ed25519@openssh.com").fp(),
+		urlKeep("ssh algorithm names", "KexAlgorithms curve25519-sha256@libssh.org\nCiphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com\nMACs hmac-sha2-256-etm@openssh.com"),
+		urlKeep("ssh compression (n8n-io/n8n, nodes/Ftp/Ftp.node.ts)", "compress: ['zlib@openssh.com', 'zlib', 'none'],"),
+		urlKeep("ssh key type name", "debug1: Offering public key: sk-ssh-ed25519@openssh.com"),
 		urlKeep("already masked address", "sent to a***@e******.com and ****@****"),
 		urlKeep("matrix room and user", "join #dev:matrix.org, ask @alice:matrix.org"),
 		urlKeep("email-like java package annotation", "@javax.annotation.Nullable String s;"),

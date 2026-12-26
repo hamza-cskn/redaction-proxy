@@ -3,10 +3,10 @@ package gitexec
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -22,13 +23,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
-	"redactproxy/internal/scrub"
+	"redactproxy/internal/netutil"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
@@ -200,7 +203,7 @@ func (s *Server) startRemotes() {
 	defer cancel()
 	_, pinned, err := s.agentConfig(ctx, s.cfg.WorkTree)
 	if err != nil {
-		s.cfg.Log.Error("git remotes are off: the repository's configuration was not read", "err", err)
+		s.cfg.Log.Error("git remotes are off: the repository's configuration was not read", "err", s.told(err))
 		return
 	}
 	r := &s.remotes
@@ -216,14 +219,21 @@ func (s *Server) startRemotes() {
 		s.cfg.Log.Error("git remotes are off", "err", err)
 		return
 	}
-	r.client = &http.Transport{
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+	through := func(dial dialFunc) func(context.Context, string, string) (net.Conn, error) {
+		return func(ctx context.Context, _, addr string) (net.Conn, error) {
 			host, port, _ := net.SplitHostPort(addr)
 			n, _ := strconv.ParseUint(port, 10, 16)
-			return s.dial(ctx, host, uint16(n))
-		},
-		TLSClientConfig: &tls.Config{RootCAs: s.cfg.Roots}, DisableCompression: true,
-		TLSHandshakeTimeout: 30 * time.Second, ResponseHeaderTimeout: 2 * time.Minute, IdleConnTimeout: time.Minute,
+			return s.dial(ctx, dial, host, uint16(n))
+		}
+	}
+	verified := s.cfg.DialVerified
+	if verified == nil {
+		verified = s.cfg.Dial
+	}
+	r.client = &http.Transport{
+		DialContext:        through(s.cfg.Dial),
+		DialTLSContext:     netutil.DialTLS(through(verified), s.cfg.Roots, 30*time.Second),
+		DisableCompression: true, ResponseHeaderTimeout: 2 * time.Minute, IdleConnTimeout: time.Minute,
 	}
 	r.pins, r.ok, r.sessions = map[string]*pin{s.cfg.WorkTree: own}, true, map[string]*session{}
 	go (&http.Server{Handler: http.HandlerFunc(s.forwardHTTP), ReadHeaderTimeout: 10 * time.Second}).Serve(r.http)
@@ -249,11 +259,13 @@ func (s *Server) Close() {
 
 var errNotAllowed = errors.New("the host is not in the policy's allowlist")
 
-func (s *Server) dial(ctx context.Context, host string, port uint16) (net.Conn, error) {
+type dialFunc = func(ctx context.Context, host string, port uint16) (net.Conn, error)
+
+func (s *Server) dial(ctx context.Context, dial dialFunc, host string, port uint16) (net.Conn, error) {
 	if !s.cfg.Allowed(host, port) {
 		return nil, errNotAllowed
 	}
-	return s.cfg.Dial(ctx, host, port)
+	return dial(ctx, host, port)
 }
 
 // open starts a session to targets: a repository's pinned remotes, and a
@@ -310,13 +322,88 @@ func (s *Server) lookup(path string) (*session, int, string, bool) {
 
 // plain gives git's output the remotes' own URLs back.
 func (se *session) plain(s *Server, out []byte) []byte {
+	return se.named(s, out, func(t target) string { return t.url })
+}
+
+// named has what name says of a remote wherever text has this server's endpoint
+// for it.
+func (se *session) named(s *Server, text []byte, name func(t target) string) []byte {
 	for i := len(se.targets) - 1; i >= 0; i-- { // "…/10" before "…/1"
-		t := se.targets[i]
 		for _, local := range []string{se.local("http", s.remotes.http.Addr().String(), i), se.local("git", s.remotes.git.Addr().String(), i)} {
-			out = bytes.ReplaceAll(out, []byte(local), []byte(t.url))
+			text = bytes.ReplaceAll(text, []byte(local), []byte(name(se.targets[i])))
 		}
 	}
-	return out
+	return text
+}
+
+// address is the remote's URL as git writes it into a repository: without the
+// user and the password, and without ".git".
+func (t target) address() string {
+	scheme, rest, ok := strings.Cut(t.url, "://")
+	if !ok {
+		scheme, rest = "", t.url // host:path
+	}
+	host, path, slash := strings.Cut(rest, "/")
+	host = host[strings.LastIndexByte(host, '@')+1:]
+	if ok {
+		host = scheme + "://" + host
+	}
+	if slash {
+		host += "/" + path
+	}
+	return strings.TrimSuffix(strings.TrimRight(host, "/"), ".git")
+}
+
+// ownAddresses corrects what git wrote into the repository at root about where
+// it fetched from: the remote's address in place of this server's endpoint. From
+// FETCH_HEAD a merge takes it into its message, which the next push publishes.
+func (s *Server) ownAddresses(ctx context.Context, root string) {
+	se := sessionOf(ctx)
+	if se == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx) // git wrote until then
+	own := func(text []byte) []byte { return se.named(s, text, target.address) }
+	for _, file := range []string{"FETCH_HEAD", "MERGE_MSG"} {
+		path := filepath.Join(root, ".git", file)
+		b, err := os.ReadFile(path)
+		if now := own(b); err == nil && !bytes.Equal(b, now) {
+			err = os.WriteFile(path, now, 0o644)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.cfg.Log.Error("git notes where it fetched from by an address of the proxy's", "err", err)
+		}
+	}
+	if err := s.reword(ctx, root, own); err != nil {
+		s.cfg.Log.Error("a merge names an address of the proxy's", "err", s.told(err))
+	}
+}
+
+// reword makes the commit at HEAD again if own changes its text, and leaves no
+// trace of the first one in the reflogs.
+func (s *Server) reword(ctx context.Context, root string, own func([]byte) []byte) error {
+	git := func(in string, args ...string) (string, error) {
+		out, err := s.output(ctx, root, in, args...)
+		return string(out), err
+	}
+	was, err := git("", "cat-file", "commit", "HEAD")
+	now := string(own([]byte(was)))
+	if err != nil || now == was {
+		return nil // no commit yet, or none of these
+	}
+	id, err := git(now, "hash-object", "-t", "commit", "-w", "--stdin")
+	if err != nil {
+		return err
+	}
+	why, _ := git("", "log", "-g", "-1", "--format=%gs", "HEAD", "--")
+	if _, err := git("", "update-ref", "-m", strings.TrimSpace(why), "HEAD", strings.TrimSpace(id)); err != nil {
+		return err
+	}
+	branch, _ := git("", "symbolic-ref", "-q", "HEAD")
+	for _, ref := range append(strings.Fields(branch), "HEAD") {
+		git("", "reflog", "delete", "--rewrite", ref+"@{1}")
+	}
+	return nil
 }
 
 // credentials are what may be sent to the target's host: the ones of the
@@ -334,8 +421,9 @@ func (s *Server) credentials(t target) [][2]string {
 		user = "git" // a token's user name is free on GitHub, GitLab, Azure DevOps, Gitea
 	}
 	for _, e := range s.cfg.Store.Entries() {
-		if s.cfg.Store.Bound(e.ID, t.host, "auth") {
-			out = append(out, [2]string{user, e.Value})
+		// The store can have one twice, as it is and with the escapes of a URL.
+		if c := [2]string{user, e.AsRead()}; s.cfg.Store.Bound(e.ID, t.host, "auth") && !slices.Contains(out, c) {
+			out = append(out, c)
 		}
 	}
 	return out
@@ -355,7 +443,7 @@ func (s *Server) forwardHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	t := se.targets[i]
 	if t.unsupported != "" || t.ssh {
-		http.Error(w, se.note("%s: %s", t.url, cmp(t.unsupported, "not an https remote")), http.StatusForbidden)
+		http.Error(w, se.note("%s: %s", t.url, cmp.Or(t.unsupported, "not an https remote")), http.StatusForbidden)
 		return
 	}
 	if !s.cfg.Allowed(t.host, t.port) {
@@ -417,26 +505,9 @@ func (s *Server) forwardHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		w.WriteHeader(resp.StatusCode)
-		io.Copy(flushed{w}, resp.Body)
+		io.Copy(netutil.NewLive(w), resp.Body)
 		return
 	}
-}
-
-func cmp(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
-}
-
-type flushed struct{ w http.ResponseWriter }
-
-func (f flushed) Write(p []byte) (int, error) {
-	n, err := f.w.Write(p)
-	if fl, ok := f.w.(http.Flusher); ok {
-		fl.Flush()
-	}
-	return n, err
 }
 
 // forwardSSH answers git's own protocol ("git://") on the loopback and
@@ -482,7 +553,7 @@ func (s *Server) forwardSSH(c net.Conn) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
 	defer cancel()
-	conn, err := s.dial(ctx, t.host, t.port)
+	conn, err := s.dial(ctx, s.cfg.Dial, t.host, t.port)
 	if err != nil {
 		if errors.Is(err, errNotAllowed) {
 			fail(se.note("%s is not in the policy's allowlist: the remote is not reached", addr))
@@ -499,7 +570,7 @@ func (s *Server) forwardSSH(c net.Conn) {
 		return
 	}
 	conn.SetDeadline(time.Now().Add(30 * time.Second))
-	cc, chans, reqs, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{User: cmp(t.user, "git"),
+	cc, chans, reqs, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{User: cmp.Or(t.user, "git"),
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(s.cfg.SSHKeys...)}, HostKeyCallback: check, HostKeyAlgorithms: algos})
 	if err != nil {
 		s.cfg.Log.Warn("git remote: ssh failed", "err", err)
@@ -591,6 +662,57 @@ func (s *Server) remote(req Request, se *session, held *pin) error {
 	return nil
 }
 
+// fetchOpts are the options of a pull that are its fetch's too.
+var fetchOpts = []string{"--prune", "-p", "--tags", "--no-tags", "-q", "--quiet"}
+
+// fetchFirst fetches what a pull is to bring, which takes as long as the
+// network does. The projection goes on meanwhile: it waits only while git
+// changes the workspace's files (WhileGit), for rest, the pull that is left.
+// That asks the remote once more and finds that it has everything. An error is
+// git's: stderr says why.
+func (s *Server) fetchFirst(ctx context.Context, dir string, req Request) (rest Request, stderr []byte, err error) {
+	fetch := []string{"fetch"}
+	rest = Request{Dir: req.Dir, Opts: req.Opts, Paths: req.Paths}
+	for i, a := range req.Args {
+		switch {
+		case a == "--unshallow":
+			fetch = append(fetch, a)
+			continue // git refuses it where all the commits are
+		case a == "--depth":
+			fetch = append(fetch, a, req.Args[i+1])
+		case slices.Contains(fetchOpts, a) || strings.HasPrefix(a, "--depth="):
+			fetch = append(fetch, a)
+		}
+		rest.Args = append(rest.Args, a)
+	}
+	fetch = append(fetch, "--")
+	for i, p := range req.Paths {
+		if i > 0 {
+			// Into which branch is the pull's business: a fetch doesn't write
+			// the one that is checked out.
+			p, _, _ = strings.Cut(p, ":")
+		}
+		fetch = append(fetch, p)
+	}
+	cmd := s.command(ctx, dir, fetch)
+	var out capped
+	cmd.Stderr = &out
+	err = cmd.Run()
+	return rest, out.Bytes(), err
+}
+
+// newLines are those of text that said doesn't have.
+func newLines(text, said string) string {
+	had := slices.Collect(strings.Lines(said))
+	var b strings.Builder
+	for l := range strings.Lines(text) {
+		if !slices.Contains(had, l) {
+			b.WriteString(l)
+		}
+	}
+	return b.String()
+}
+
 // cloneInto checks where a clone would write: inside the workspace, and
 // never in a .git, the workspace's own included, whatever the name's case
 // or the link it goes through. The clone's files are the remote's, and a
@@ -605,7 +727,7 @@ func (s *Server) cloneInto(dir string, req Request) error {
 		dest = physical(filepath.Join(dir, req.Paths[1]), 0)
 	}
 	rel, err := filepath.Rel(root, dest)
-	if err != nil || !filepath.IsLocal(rel) && rel != "." {
+	if err != nil || !filepath.IsLocal(rel) {
 		return errors.New("a clone goes inside the workspace only")
 	}
 	for _, c := range strings.Split(filepath.ToSlash(rel), "/") {
@@ -624,13 +746,96 @@ var secretTypes = []marker.Type{marker.Password, marker.PasswordHash, marker.Pri
 
 var pushLine = regexp.MustCompile(`^([ +*=!-])\t([^\t]*):([^\t]*)\t`)
 
-// pushCheck scans what a push would add to the remote: the added lines of
-// the commits the remote does not have. A value of a secret type that the
-// remote's tree (as last fetched) does not hold stops the push and waits for
-// the user's approval in the console; approved for the host, it passes. A
-// marker stops it for good: the remote would get the marker, not the value.
-// It returns why the push is refused; a Reply when git itself refuses it.
+// beside is how many lines git prints on either side of those that a push adds: the
+// name of a value can stand on one that was there before. That is as far as the rules
+// look, for a line has its line break at least; an object can be longer that has a name
+// and its value.
+const beside = detect.Nearby
+
+// hunkLines returns how many lines a hunk has of the new version, by its first line.
+// Up to that number a line is a file's, also if it begins like the name of the next
+// file.
+func hunkLines(line string) int {
+	m := hunkPlace.FindStringSubmatch(line)
+	if m == nil {
+		return 0
+	}
+	if m[1] == "" {
+		return 1
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+var (
+	hunkPlace = regexp.MustCompile(`^@@ -[0-9,]+ \+[0-9]+(?:,([0-9]+))? @@`)
+	textRun   = regexp.MustCompile(`[^\x00-\x08\x0e-\x1f\x7f\x{fffd}]{8,}`)
+)
+
+// wide is text with two or four bytes per character, as UTF-16 and UTF-32 have
+// it: the projection hides the values in such a file, and no rule finds one in
+// its bytes. Names that end in a zero byte look like it when eight of them in a
+// row have one letter.
+var wide = regexp.MustCompile(`(?:[^\x00]\x00{1,3}){8,}`)
+
+func isWide(b []byte) bool { return bytes.IndexByte(b, 0) >= 0 && wide.Match(b) }
+
+// readable is a line of a file as the rules read it: of a photo or a font what
+// can be text in it, which takes a tenth of the time.
+func readable(line string) string {
+	if utf8.ValidString(line) && strings.IndexByte(line, 0) < 0 {
+		return line
+	}
+	line = wide.ReplaceAllStringFunc(line, func(s string) string { return strings.ReplaceAll(s, "\x00", "") })
+	return strings.Join(textRun.FindAllString(line, -1), "\n") + "\n"
+}
+
+// scan is the engine's ScanFile, with an error if a reader fails. at is where the
+// file is in the workspace.
+func (s *Server) scan(file, at, text string, added [][2]int, p detect.Profile) (fs []detect.Finding, err error) {
+	defer detect.Caught(&err)
+	return s.engine.ScanFile(file, text, added, p, s.refs(at)...), nil
+}
+
+// pushCheck scans the lines that a push would add to the remote. A value of a
+// secret type that the remote's tree (as last fetched) does not hold stops the
+// push until the user approves it for the host in the console. A marker or a
+// stand-in stops it for good: the remote would get that, not the value. It
+// returns why the push is refused; a Reply when git itself refuses it.
 func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *session) (*Reply, error) {
+	t, srcs, dsts, refused, err := s.pushPlan(ctx, dir, req, se)
+	if refused != nil || err != nil || len(srcs) == 0 {
+		return refused, err
+	}
+	if t == nil || t.name == "" {
+		return nil, errors.New("the proxy could not tell which remote the push goes to")
+	}
+	// A tag can be on a file or a directory. It takes that along, and git log
+	// says nothing of it.
+	list, err := s.output(ctx, dir, strings.Join(srcs, "^{commit}\n")+"^{commit}\n", "cat-file", "--batch-check=%(objecttype)")
+	if err != nil {
+		return nil, errors.New("the proxy could not run git")
+	}
+	for i, kind := range strings.Split(strings.TrimSuffix(string(list), "\n"), "\n") {
+		if kind != "commit" && i < len(srcs) {
+			return nil, fmt.Errorf("%s is not a commit, but a tag or a ref on a file or a directory: what the push would add "+
+				"can't be scanned in this sandbox. Push a branch, or the tag of a commit", srcs[i])
+		}
+	}
+	found, err := s.pushScan(ctx, dir, t.name, srcs)
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	if s.cfg.Store == nil {
+		return nil, errors.New("the push adds a secret, and there is no console to approve it")
+	}
+	return nil, s.pushHeld(found, t.host, s.remoteHolds(ctx, dir, t.name, dsts, found))
+}
+
+// pushPlan has git say what the push would do: the remote it goes to, and the refs
+// that it sends, here (srcs) and there (dsts). Of a push that git refuses it returns
+// the reply.
+func (s *Server) pushPlan(ctx context.Context, dir string, req Request, se *session) (t *target, srcs, dsts []string, refused *Reply, err error) {
 	var stdout, stderr capped
 	// Quiet, git would not say what it pushes.
 	args := slices.DeleteFunc(slices.Clone(req.Args[1:]), func(a string) bool { return a == "-q" || a == "--quiet" })
@@ -639,13 +844,11 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	if err := dry.Run(); err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
-			return nil, errors.New("the proxy could not run git")
+			return nil, nil, nil, nil, errors.New("the proxy could not run git")
 		}
 		// Git refuses the push as it would the real one.
-		return &Reply{Stdout: stdout.String(), Stderr: stderr.String(), Code: exit.ExitCode()}, nil
+		return nil, nil, nil, &Reply{Stdout: stdout.String(), Stderr: stderr.String(), Code: exit.ExitCode()}, nil
 	}
-	var t *target
-	var srcs, dsts []string
 	for _, line := range strings.Split(stdout.String(), "\n") {
 		if to, ok := strings.CutPrefix(line, "To "); ok {
 			if u, err := url.Parse(to); err == nil {
@@ -658,24 +861,35 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 			srcs, dsts = append(srcs, m[2]), append(dsts, m[3])
 		}
 	}
-	if len(srcs) == 0 {
-		return nil, nil
-	}
-	if t == nil || t.name == "" {
-		return nil, errors.New("the proxy could not tell which remote the push goes to")
-	}
-	// The remote's tree, as last fetched: the branches pushed to, and its
-	// default branch.
-	var trees []string
-	for _, d := range append(dsts, "refs/heads/HEAD") {
-		ref := "refs/remotes/" + t.name + "/" + strings.TrimPrefix(d, "refs/heads/")
-		if strings.HasPrefix(d, "refs/heads/") && !slices.Contains(trees, ref) &&
-			s.command(ctx, dir, []string{"rev-parse", "-q", "--verify", ref + "^{commit}"}).Run() == nil {
-			trees = append(trees, ref)
-		}
-	}
-	log := s.command(ctx, dir, slices.Concat([]string{"log", "-p", "-m", "--no-color", "--no-ext-diff", "--no-textconv",
-		"--format=", "-U0", "--not", "--remotes=" + t.name, "--not"}, srcs))
+	return t, srcs, dsts, nil, nil
+}
+
+// pushFinding is a value in what a push adds, and the file that it is in.
+type pushFinding struct {
+	detect.Finding
+	file string
+}
+
+// pushScanner reads the patches of a push, file by file.
+type pushScanner struct {
+	s      *Server
+	repo   string // the repository's directory in the workspace
+	file   string
+	text   strings.Builder // of the file: the lines that it gets, and those beside them
+	added  [][2]int        // where the first are in it
+	found  []pushFinding
+	marked string // the first file that gets a marker or a stand-in
+	cut    string // a cut pattern that the file gets
+	failed error  // of a file that can't be searched
+}
+
+// pushScan returns the values of the secret types in what the commits srcs add to
+// what the remote has.
+func (s *Server) pushScan(ctx context.Context, dir, remote string, srcs []string) ([]pushFinding, error) {
+	// As text: git prints nothing of a file that a .gitattributes calls binary
+	// (-diff), or that has a zero byte.
+	log := s.command(ctx, dir, slices.Concat([]string{"log", "-p", "-m", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
+		"--format=", "-U" + strconv.Itoa(beside), "--not", "--remotes=" + remote, "--not"}, srcs))
 	out, err := log.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -683,79 +897,151 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 	if err := log.Start(); err != nil {
 		return nil, errors.New("the proxy could not run git")
 	}
-	defer log.Wait()
-	defer out.Close()
-	type found struct {
-		f    detect.Finding
-		file string
+	p := &pushScanner{s: s}
+	p.repo, _ = filepath.Rel(s.cfg.WorkTree, s.repoOf(dir))
+	err = p.read(bufio.NewReader(out))
+	out.Close() // git can still be writing
+	if ended := log.Wait(); p.cut != "" {
+		return nil, fmt.Errorf("the push would send %s in place of the text it stands for (%s): only the file it was cut from holds that text. "+
+			"Rename that file with git mv, which works on the real files, and take the cut out of the commits", p.cut, p.file)
+	} else if ended != nil || err != io.EOF {
+		return nil, errors.New("the proxy could not read all that the push would add, so nothing is pushed; try again")
 	}
-	var all []found
-	file, marked := "", ""
-	var added strings.Builder
-	scan := func() {
-		text := added.String()
-		added.Reset()
-		if text == "" {
-			return
-		}
-		for _, m := range marker.FindAll(text) {
-			if s.cfg.Store != nil && s.cfg.Store.Registered(m.ID) && marked == "" {
-				marked = file
-			}
-		}
-		p := detect.ProfileDefault
-		if scrub.SecretFile(file) {
-			p = detect.ProfileSecretHeavy
-		}
-		for _, f := range s.engine.Scan(text, p) {
-			if slices.Contains(secretTypes, f.Type) && !slices.ContainsFunc(all, func(x found) bool { return x.f.Value == f.Value }) {
-				all = append(all, found{f, file})
-			}
-		}
+	if p.scan(false); p.failed != nil {
+		return nil, p.failed
 	}
-	lines := bufio.NewReader(out)
+	if p.marked != "" {
+		return nil, fmt.Errorf("the push would send a marker or a stand-in in place of a value (%s): the commit holds it as it is. "+
+			"Write the file again and commit, or take it out of the commits", p.marked)
+	}
+	return p.found, nil
+}
+
+// read reads patches up to their end, io.EOF then, or up to a cut pattern.
+func (p *pushScanner) read(patches *bufio.Reader) error {
+	left := 0 // lines of the new version that the hunk still has
 	for {
-		line, err := lines.ReadString('\n')
+		line, err := patches.ReadString('\n')
 		switch {
-		case strings.HasPrefix(line, "+++ "):
-			scan()
-			file = strings.TrimPrefix(strings.TrimSpace(line[4:]), "b/")
-		case strings.HasPrefix(line, "diff --git "):
-			scan()
-		case strings.HasPrefix(line, "+"):
-			added.WriteString(line[1:])
-			if added.Len() > 4<<20 {
-				scan()
+		case left > 0 && line != "" && strings.Contains("+ \n", line[:1]):
+			left--
+			if p.add(line); p.cut != "" {
+				return err
 			}
+		case left > 0:
+		case strings.HasPrefix(line, "+++ "):
+			p.scan(false)
+			p.file = patchName(strings.TrimSuffix(line[4:], "\n"))
+		case strings.HasPrefix(line, "diff --git "):
+			p.scan(false)
+		case strings.HasPrefix(line, "@@ "):
+			left = hunkLines(line)
 		}
 		if err != nil {
-			break
+			return err
 		}
 	}
-	scan()
-	if marked != "" {
-		return nil, fmt.Errorf("the push would send a marker in place of a value (%s): the commit holds the marker itself. "+
-			"Write the file again and commit, or take it out of the commits", marked)
+}
+
+// add takes a line of the new version, with its sign.
+func (p *pushScanner) add(line string) {
+	l, at := line[1:], p.text.Len()
+	if l == "" { // an empty line can come without its blank (diff.suppressBlankEmpty)
+		l = line
 	}
-	if len(all) == 0 {
-		return nil, nil
-	}
-	if s.cfg.Store == nil {
-		return nil, errors.New("the push adds a secret, and there is no console to approve it")
-	}
-	// Which of them the remote already holds: one search of its trees for
-	// every line of every value.
-	var held []byte
-	if len(trees) > 0 {
-		var patterns strings.Builder
-		for _, x := range all {
-			patterns.WriteString(strings.TrimSpace(x.f.Value) + "\n")
+	l = readable(l)
+	if p.text.WriteString(l); line[0] == '+' {
+		p.cut = detect.CutPattern.FindString(l)
+		if n := len(p.added); n > 0 && p.added[n-1][1] == at {
+			p.added[n-1][1] = p.text.Len()
+		} else {
+			p.added = append(p.added, [2]int{at, p.text.Len()})
 		}
-		grep := s.command(ctx, dir, slices.Concat([]string{"grep", "-h", "-o", "-I", "-F", "-f", "-"}, trees))
-		grep.Stdin = strings.NewReader(patterns.String())
-		held, _ = grep.Output() // exit 1: none
 	}
-	has := func(v string) bool {
+	if p.text.Len() > p.s.pushPart {
+		p.scan(true)
+	}
+}
+
+// scan searches what there is of the file. If more of it comes, that is read with
+// the end of this.
+func (p *pushScanner) scan(more bool) {
+	part, lines := p.text.String(), p.added
+	p.added = nil
+	if p.text.Reset(); more {
+		from := len(part) - min(len(part)/2, 64<<10)
+		from += strings.IndexByte(part[from:], '\n') + 1
+		p.text.WriteString(part[from:])
+		for _, l := range lines {
+			if l[1] > from {
+				p.added = append(p.added, [2]int{max(l[0]-from, 0), l[1] - from})
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString(part[l[0]:l[1]])
+	}
+	sent, st := b.String(), p.s.cfg.Store
+	if st != nil && p.marked == "" {
+		for _, m := range standin.FindAll(st, sent) {
+			held := sent[m.Start:m.End]
+			if st.Registered(m.ID) && (strings.HasPrefix(held, "__redacted_") || standin.EmailForm(held) || standin.IsKey(sent, m)) {
+				p.marked = p.file
+			}
+		}
+	}
+	profile := detect.ProfileDefault
+	if p.s.secretFile(p.file) {
+		profile = detect.ProfileSecretHeavy
+	}
+	found, err := p.s.scan(p.file, filepath.ToSlash(filepath.Join(p.repo, p.file)), part, lines, profile)
+	if err != nil && p.failed == nil {
+		p.failed = fmt.Errorf("%s can't be searched for secrets, so nothing is pushed: %w. Take it out of the commits", p.file, err)
+	}
+	for _, f := range found {
+		if slices.Contains(secretTypes, f.Type) && !slices.ContainsFunc(p.found, func(x pushFinding) bool { return x.Value == f.Value }) {
+			p.found = append(p.found, pushFinding{f, p.file})
+		}
+	}
+	// The stand-ins of what is no email address read as real ones too.
+	if st != nil && p.marked == "" && slices.ContainsFunc(standin.FindAll(st, sent), func(m marker.Match) bool {
+		return m.Type == marker.IP || m.Type == marker.Hostname || m.Type == marker.JWT
+	}) {
+		p.marked = p.file
+	}
+}
+
+// remoteHolds returns the lines of the values found that the remote's tree has, as
+// last fetched: that of the branches pushed to (dsts), and of its default branch.
+func (s *Server) remoteHolds(ctx context.Context, dir, remote string, dsts []string, found []pushFinding) []byte {
+	var trees []string
+	for _, d := range append(dsts, "refs/heads/HEAD") {
+		ref := "refs/remotes/" + remote + "/" + strings.TrimPrefix(d, "refs/heads/")
+		if strings.HasPrefix(d, "refs/heads/") && !slices.Contains(trees, ref) &&
+			s.command(ctx, dir, []string{"rev-parse", "-q", "--verify", ref + "^{commit}"}).Run() == nil {
+			trees = append(trees, ref)
+		}
+	}
+	if len(trees) == 0 {
+		return nil
+	}
+	var patterns strings.Builder
+	for _, f := range found {
+		patterns.WriteString(strings.TrimSpace(f.Value) + "\n")
+	}
+	held, _ := s.output(ctx, dir, patterns.String(), slices.Concat([]string{"grep", "-h", "-o", "-I", "-F", "-f", "-"}, trees)...) // exit 1: none
+	return held
+}
+
+// pushHeld puts the values found before the user, but for those whose every line is
+// in held, and those that the user has approved for host. It returns why the push
+// waits, or that the user said no; nil if there is nothing to ask.
+func (s *Server) pushHeld(found []pushFinding, host string, held []byte) error {
+	isHeld := func(v string) bool {
 		for _, l := range strings.Split(strings.TrimSpace(v), "\n") {
 			if l = strings.TrimSpace(l); l != "" && !bytes.Contains(held, []byte(l)) {
 				return false
@@ -764,27 +1050,35 @@ func (s *Server) pushCheck(ctx context.Context, dir string, req Request, se *ses
 		return true
 	}
 	var files []string
-	for _, x := range all {
-		if has(x.f.Value) {
+	denied := false
+	for _, f := range found {
+		if isHeld(f.Value) {
 			continue
 		}
-		mk, err := s.cfg.Store.Register(x.f.Value, x.f.Type, store.Origin{Source: store.SourceFile, Ref: "git push", Rule: x.f.Rule})
+		mk, err := s.cfg.Store.Register(f.Value, f.Type, store.Origin{Source: store.SourceFile, Ref: "git push", Rule: f.Rule, Guess: f.Guess, Unmatched: f.InPlace()})
 		ms := marker.FindAll(mk)
 		if err != nil || len(ms) != 1 {
-			return nil, errors.New("the proxy could not register a value of the push")
+			return errors.New("the proxy could not register a value of the push")
 		}
-		if s.cfg.Store.Approved(ms[0].ID, t.host, pushPosition) {
+		id := ms[0].ID
+		if s.cfg.Store.Approved(id, host, pushPosition) {
 			continue
 		}
-		s.cfg.Store.Queue(store.Approval{ID: ms[0].ID, Host: t.host, Position: pushPosition, Reason: "a secret the remote does not hold yet, in a git push"})
-		s.cfg.Log.Warn("git push held", "marker_id", ms[0].ID, "type", string(x.f.Type), "rule", x.f.Rule)
-		if !slices.Contains(files, x.file) {
-			files = append(files, x.file)
+		if s.cfg.Store.Queue(store.Approval{ID: id, Host: host, Position: pushPosition, Reason: "a secret the remote does not hold yet, in a git push"}) {
+			denied = true
+		}
+		s.cfg.Log.Warn("git push held", "marker_id", id, "type", string(f.Type), "rule", f.Rule)
+		if !slices.Contains(files, f.file) {
+			files = append(files, f.file)
 		}
 	}
 	if len(files) == 0 {
-		return nil, nil
+		return nil
 	}
-	return nil, fmt.Errorf("the push adds secrets the remote does not hold yet (in %s). It waits for the user's approval in the "+
+	if denied {
+		return fmt.Errorf("the push adds secrets the remote does not hold yet (in %s), and the user said no to it in the "+
+			"proxy's console: take the values out of the commits", strings.Join(files, ", "))
+	}
+	return fmt.Errorf("the push adds secrets the remote does not hold yet (in %s). It waits for the user's approval in the "+
 		"proxy's console; push again once it is given, or take the values out of the commits", strings.Join(files, ", "))
 }

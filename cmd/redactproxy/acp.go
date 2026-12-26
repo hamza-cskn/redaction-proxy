@@ -3,9 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -21,8 +19,7 @@ import (
 // sandbox (internal/acplink). It never starts a sandbox: "launch" does, and
 // stays as its console.
 func acpCmd(args []string) error {
-	fs := flag.NewFlagSet("acp", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("acp")
 	ws := fs.String("workspace", ".", "the project whose sandbox the agent runs in")
 	state := fs.String("state-dir", "", "its state directory (default ~/.redactproxy/<project>)")
 	if err := parseFlags(fs, args); err != nil {
@@ -57,8 +54,7 @@ func acpCmd(args []string) error {
 // the agent, the command after the flags, for each of its links. With
 // -one it is the process of one link (acplink.ServeOne).
 func acpBridgeCmd(args []string) error {
-	fs := flag.NewFlagSet("acp-bridge", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("acp-bridge")
 	listen := fs.String("listen", ":4096", "the address the proxy reaches the bridge at")
 	one := fs.Bool("one", false, "serve one link, on standard input and output (the bridge starts this itself)")
 	if err := parseFlags(fs, args); err != nil {

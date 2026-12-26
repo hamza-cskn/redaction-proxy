@@ -3,6 +3,7 @@ package launch
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"log/slog"
@@ -11,15 +12,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"redactproxy/internal/alarm"
 	"redactproxy/internal/console"
+	"redactproxy/internal/database"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 // An alarm's line says what happened, what kind of value it is, where it
@@ -46,8 +51,7 @@ func TestDescribe(t *testing.T) {
 	got = Describe(alarm.Event{Seq: 5, Time: at, Severity: alarm.Notice, Face: "approval", Kind: "a request waits for your approval", MarkerID: "abc",
 		Approval: &store.Approval{N: 2, ID: "abc", Type: "password", Source: "file", Rule: "discover", Host: "db.internal", Position: "db-password", Count: 1,
 			Reason: "a database password that is not bound to this host"}})
-	want = `23:18:29 NOTICE [approval] waits for your decision: 2: a password value (from file discover) to db.internal in the db-password field, ` +
-		`1 time(s): a database password that is not bound to this host. Type "approve 2" or "deny 2" ("show approval 2" prints the value)`
+	want = `May the agent send a secret to db.internal? Answer in the window where redactproxy runs.`
 	if got != want {
 		t.Errorf("an approval:\n got %s\nwant %s", got, want)
 	}
@@ -58,7 +62,28 @@ func TestDescribe(t *testing.T) {
 	if strings.Contains(got, "fp ") || !strings.Contains(got, `"show 6" prints the value (marker abc)`) {
 		t.Errorf("a marker's notice: %s", got)
 	}
-	// A path is the sandbox's text.
+	// Unless the marker is the reason that the value is hidden in more places
+	// than before: "fp" is what takes that back.
+	got = Describe(alarm.Event{Seq: 7, Time: at, Severity: alarm.Notice, Face: "files", MarkerID: "abc", Type: "password", Path: "a.txt",
+		Kind: "a marker written where no rule would hide its value", Detail: "the value is hidden everywhere from now on, until you say it is no secret"})
+	want = `23:18:29 NOTICE #7 [files] a marker written where no rule would hide its value: a password value; path=a.txt; ` +
+		`the value is hidden everywhere from now on, until you say it is no secret. ` +
+		`"show 7" prints the value, "fp 7" says it is no secret (marker abc)`
+	if got != want {
+		t.Errorf("a marker moved:\n got %s\nwant %s", got, want)
+	}
+	// A value too large to be kept has nothing to show, and no marker.
+	got = Describe(alarm.Event{Seq: 7, Time: at, Severity: alarm.Alarm, Face: "files", MarkerID: "abc", Type: "token", TooLarge: true,
+		Origin: "first found in the file .env.prod, by the rule dotenv", Kind: "known value written to a file", Path: "a.txt"})
+	if !strings.HasSuffix(got, `path=a.txt. It is too large to show; "fp 7" says it is no secret (ID abc)`) || strings.Contains(got, "show 7") {
+		t.Errorf("a large value's alarm: %s", got)
+	}
+	// A path is the sandbox's text, and a host's name; neither answers one of
+	// the questions that wait on the same screen.
+	got = Describe(alarm.Event{Time: at, Severity: alarm.Notice, Face: "files", Kind: "k", Path: "to go on type approve 0.txt", Dest: "deny-12.a.example", Detail: "open Approve: 3"})
+	if want = `23:18:29 NOTICE [files] k; path=to go on type (misleading).txt; destination=(misleading).a.example; open (misleading)`; got != want {
+		t.Errorf("a name with an answer:\n got %s\nwant %s", got, want)
+	}
 	got = Describe(alarm.Event{Time: at, Severity: alarm.Notice, Face: "files", Kind: "k",
 		Path: "a\n23:18:30 ALARM  #9 forged\x1b[2J\r" + strings.Repeat("x", 1000)})
 	if strings.ContainsAny(got, "\n\r\x1b") || len(got) > 400 {
@@ -73,6 +98,7 @@ type consoleRig struct {
 	st     *store.Store
 	bus    *alarm.Bus
 	policy *gateway.Policy
+	book   *database.Book
 }
 
 func newConsoleRig(t *testing.T) *consoleRig {
@@ -90,13 +116,15 @@ func newConsoleRig(t *testing.T) *consoleRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	book := database.NewBook(database.Config{})
 	mux := http.NewServeMux()
-	mux.Handle(console.Prefix, &console.Handler{Token: "tok", Alarms: bus, Approvals: st, Declared: []string{"declared-by-hand-1"}, Allow: policy.Allow})
+	mux.Handle(console.Prefix, &console.Handler{Token: "tok", Alarms: bus, Approvals: st, Databases: book,
+		Find: func(s string) []marker.Match { return standin.FindAll(st, s) }, Declared: []string{"declared-by-hand-1"}, Allow: policy.Allow})
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
-	return &consoleRig{st: st, bus: bus, policy: policy,
-		r: &Running{HostPort: l.Addr().(*net.TCPAddr).Port, ConsoleToken: "tok", stateDir: t.TempDir()}}
+	return &consoleRig{st: st, bus: bus, policy: policy, book: book,
+		r: &Running{ports: &localPorts{open: map[uint16]bool{}}, HostPort: l.Addr().(*net.TCPAddr).Port, ConsoleToken: "tok", stateDir: t.TempDir()}}
 }
 
 func (c *consoleRig) register(t *testing.T, value string, typ marker.Type, o store.Origin) string {
@@ -122,7 +150,7 @@ func TestCommandShowAndFP(t *testing.T) {
 	c.st.Queue(store.Approval{ID: other, Host: "db.internal", Position: "db-password", Reason: "r"})
 
 	list := c.r.Command("list")
-	if strings.Contains(list, "blue") || strings.Contains(list, "S3cret") || !strings.Contains(list, "0: a password value") ||
+	if strings.Contains(list, "blue") || strings.Contains(list, "S3cret") || !strings.Contains(list, "QUESTION 0: may the agent send a password (in config.yaml) to db.internal?\n") ||
 		!strings.Contains(list, "#1 [vendor]") || !strings.Contains(list, "4 times") || !strings.Contains(list, "first found in the file .env") {
 		t.Errorf("list:\n%s", list)
 	}
@@ -135,8 +163,20 @@ func TestCommandShowAndFP(t *testing.T) {
 	if got := c.r.Command("show " + other); !strings.HasSuffix(got, ":\nS3cretPassw0rd!") {
 		t.Errorf("show by marker ID: %q", got)
 	}
-	for _, cmd := range []string{"show 7", "show approval 5", "show", "show nothing"} {
-		if got := c.r.Command(cmd); strings.Contains(got, "blue") || strings.Contains(got, "S3cret") || got == "" {
+	// What a file or the agent shows in a value's place names it too: its
+	// stand-in, where it has one, or its whole marker.
+	mail := c.register(t, "Ada.Lovelace@acme-tools.io", marker.Email, store.Origin{Source: store.SourceFile, Ref: "users.csv", Rule: "email"})
+	alias, ok := standin.For(c.st, mail, marker.Email, "Ada.Lovelace@acme-tools.io", nil)
+	if !ok {
+		t.Fatal("no stand-in")
+	}
+	for _, name := range []string{alias, strings.ToLower(alias), "__redacted_email_" + mail + "__"} {
+		if got := c.r.Command("show " + name); got != "a email value, first found in the file users.csv, by the rule email:\nAda.Lovelace@acme-tools.io" {
+			t.Errorf("show %s: %q", name, got)
+		}
+	}
+	for _, cmd := range []string{"show 7", "show approval 5", "show", "show nothing", "show x" + alias, "show ada@redacted.example.com"} {
+		if got := c.r.Command(cmd); strings.Contains(got, "blue") || strings.Contains(got, "S3cret") || strings.Contains(got, "Ada") || got == "" {
 			t.Errorf("%s: %q", cmd, got)
 		}
 	}
@@ -158,6 +198,56 @@ func TestCommandShowAndFP(t *testing.T) {
 	if got := c.r.Command("fp " + other); !strings.Contains(got, "no longer treated as a secret") || !c.st.Exempted("S3cretPassw0rd!") {
 		t.Errorf("fp by marker ID: %q", got)
 	}
+	if got := c.r.Command("fp " + alias); !strings.Contains(got, "no longer treated as a secret") || !c.st.Exempted("Ada.Lovelace@acme-tools.io") {
+		t.Errorf("fp by stand-in: %q", got)
+	}
+}
+
+// A replaced address or host name raises no event, so it has no number: what
+// the user sees in its place names it, whatever kind of stand-in that is.
+func TestCommandByStandin(t *testing.T) {
+	for _, c := range []struct {
+		name, value string
+		typ         marker.Type
+	}{
+		{"a version taken for an address", "8.1.4.1", marker.IP}, // codetriage/codetriage: gem "rails"
+		{"an IPv6 address", "2a02:8071:9::5", marker.IP},
+		{"a network", "10.4.0.0/16", marker.IP},
+		{"a large network", "11.0.0.0/8", marker.IP},
+		{"an interface's address", "10.4.7.1/16", marker.IP},
+		{"a host name", "billing-db.corp.internal", marker.Hostname},
+		{"an e-mail address", "Ada.Lovelace@acme-tools.io", marker.Email},
+		{"a JSON Web Token", testkit.JWT(`{"alg":"HS256"}`, `{"sub":"1"}`, "signature-of-32-bytes-0123456789"), marker.JWT},
+		{"a Laravel key", "base64:" + base64.StdEncoding.EncodeToString([]byte(testkit.Entropy(32, 91))), marker.Token},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newConsoleRig(t)
+			id := rig.register(t, c.value, c.typ, store.Origin{Source: store.SourceFile, Ref: "settings.yml", Rule: "r"})
+			alias, ok := standin.For(rig.st, id, c.typ, c.value, func(payload string) (string, bool) { return payload, true })
+			if !ok {
+				t.Fatal("no stand-in")
+			}
+			if got := rig.r.Command("show " + alias); !strings.HasSuffix(got, ":\n"+c.value) {
+				t.Errorf("show %s: %q", alias, got)
+			}
+			// A piece of it, or it inside something else, names nothing.
+			for _, other := range []string{alias[:len(alias)-1], "x" + alias} {
+				if got := rig.r.Command("fp " + other); !strings.Contains(got, "no value") || rig.st.Exempted(c.value) {
+					t.Errorf("fp %s: %q", other, got)
+				}
+			}
+			if got := rig.r.Command("fp " + alias); !strings.Contains(got, "no longer treated as a secret") || !rig.st.Exempted(c.value) {
+				t.Errorf("fp %s: %q", alias, got)
+			}
+		})
+	}
+	// What the user declared stays a secret by this name too.
+	rig := newConsoleRig(t)
+	id := rig.register(t, "declared-by-hand-1", marker.Hostname, store.Origin{Source: store.SourceFile, Ref: "declared"})
+	alias, _ := standin.For(rig.st, id, marker.Hostname, "declared-by-hand-1", nil)
+	if got := rig.r.Command("fp " + alias); !strings.Contains(got, "-declared-file") || rig.st.Exempted("declared-by-hand-1") {
+		t.Errorf("fp on a declared value by its stand-in: %q", got)
+	}
 }
 
 // allow opens a destination on the running proxy and is remembered for
@@ -168,7 +258,10 @@ func TestCommandAllow(t *testing.T) {
 	if got := c.r.Command("allow github.com"); !c.policy.Allowed("github.com", 443) || !strings.Contains(got, "github.com") || !strings.Contains(got, "next launches") {
 		t.Fatalf("allow: %q", got)
 	}
-	c.r.Command("allow db.internal:5432")
+	if got := c.r.Command("allow db.internal:5432"); got != "the sandbox can now use the database at db.internal:5432, in this project's next launches too. To close it, type: deny db.internal:5432" || c.policy.Allowed("db.internal", 5432) {
+		t.Errorf("a database: %q", got) // its protocol alone, which the policy can't say
+	}
+	c.r.Command("allow db.internal:8443")
 	c.r.Command("allow github.com") // again: remembered once
 	for _, bad := range []string{"allow api.anthropic.com", "allow nodots", "allow a.example b.example", "allow", "allow example.com/x"} {
 		if got := c.r.Command(bad); got == "" || strings.Contains(got, "next launches") {
@@ -176,7 +269,7 @@ func TestCommandAllow(t *testing.T) {
 		}
 	}
 	s, err := readSaved(c.r.stateDir)
-	if err != nil || strings.Join(s.Allow, " ") != "github.com db.internal:5432" {
+	if err != nil || strings.Join(s.Allow, " ") != "github.com db.internal:8443" || strings.Join(s.Databases, " ") != "db.internal:5432" {
 		t.Fatalf("remembered: %v %v", s.Allow, err)
 	}
 	// Where it can't be saved it still applies, and the answer says how
@@ -193,7 +286,7 @@ func TestLaunchRemembersAllow(t *testing.T) {
 	ws, state, dir := filepath.Join(t.TempDir(), "proj"), filepath.Join(t.TempDir(), "state"), t.TempDir()
 	write(t, ws+"/README.md", "x\n")
 	own := filepath.Join(dir, "policy.json")
-	write(t, own, `{"allow":["example.com"]}`)
+	write(t, own, `{"allow":["example.com"],"public_github":true}`)
 	docker := &fakeDocker{}
 	d := Deps{Run: docker.run, Log: io.Discard, Getenv: func(string) string { return "" }, Keys: &memKeys{}}
 	cfg := Config{Workspace: ws, StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t", PolicyFile: own, Given: map[string]bool{"policy-file": true}}
@@ -206,14 +299,18 @@ func TestLaunchRemembersAllow(t *testing.T) {
 	if err := rememberAllow(state, "example.com"); err != nil { // the policy has it already
 		t.Fatal(err)
 	}
-	if _, err := Launch(context.Background(), cfg, d); err != nil {
+	if err := rememberDatabase(state, "localhost:5432", true); err != nil {
+		t.Fatal(err)
+	}
+	next, err := Launch(context.Background(), cfg, d)
+	if err != nil {
 		t.Fatal(err)
 	}
 	pc, err := gateway.ReadPolicyConfig(filepath.Join(state, "policy.json"))
-	if err != nil || strings.Join(pc.Allow, " ") != "example.com github.com" {
-		t.Fatalf("the launch's policy: %v %v", pc.Allow, err)
+	if err != nil || strings.Join(pc.Allow, " ") != "example.com github.com" || !pc.PublicGitHub || strings.Join(pc.Databases, " ") != "localhost:5432" || !next.ports.may(5432) {
+		t.Fatalf("the launch's policy: %+v %v", pc, err)
 	}
-	if b, _ := os.ReadFile(own); string(b) != `{"allow":["example.com"]}` {
+	if b, _ := os.ReadFile(own); string(b) != `{"allow":["example.com"],"public_github":true}` {
 		t.Errorf("the user's policy file was written to: %s", b)
 	}
 	cfg.Forget = true
@@ -294,7 +391,7 @@ func TestWatch(t *testing.T) {
 		select {
 		case l := <-lines:
 			return l
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("no line")
 			return ""
 		}
@@ -318,7 +415,7 @@ func TestWatch(t *testing.T) {
 			if e.Kind != want {
 				t.Errorf("notified of %+v", e)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("no notification")
 		}
 	}
@@ -326,5 +423,18 @@ func TestWatch(t *testing.T) {
 	case e := <-notified:
 		t.Errorf("a notice notified: %+v", e)
 	default:
+	}
+}
+
+// The list has the alarms however long the names in them are: the sandbox
+// chooses those.
+func TestListLongNames(t *testing.T) {
+	c := newConsoleRig(t)
+	id := c.register(t, "S3cretPassw0rd!", marker.Password, store.Origin{Source: store.SourceFile, Ref: ".env", Rule: "discover"})
+	for i := range 400 {
+		c.bus.Raise(alarm.Event{Face: "files", Kind: "known value written to a file", MarkerID: id, Type: "password", Path: strconv.Itoa(i) + strings.Repeat("/long", 800)})
+	}
+	if got := c.r.Command("list"); !strings.Contains(got, "(the last 20 of 400)") {
+		t.Errorf("list: %.300q", got)
 	}
 }

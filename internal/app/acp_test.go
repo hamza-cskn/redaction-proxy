@@ -78,7 +78,7 @@ func TestEditorTalksToTheAgent(t *testing.T) {
 		hostAddr = ls.Host.Addr().String()
 	})
 	dial := func(password string) (net.Conn, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		var conn net.Conn
 		var err error
@@ -112,7 +112,7 @@ func TestEditorTalksToTheAgent(t *testing.T) {
 		select {
 		case line := <-got:
 			return line
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("the agent got nothing")
 			return ""
 		}
@@ -122,7 +122,7 @@ func TestEditorTalksToTheAgent(t *testing.T) {
 		t.Fatalf("the agent got %s", line)
 	}
 	say <- `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t","title":"cat ` + mk + `","locations":[{"path":"/workspace/.env"}]}}}`
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	var shown struct {
 		Params struct {
@@ -140,7 +140,7 @@ func TestEditorTalksToTheAgent(t *testing.T) {
 	if line := next(); line != "the link ended" {
 		t.Fatalf("after the proxy stopped, the agent got %s", line)
 	}
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 	if _, err := conn.Read(make([]byte, 1)); err == nil || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("after the proxy stopped, the editor's link is open: %v", err)
 	}

@@ -14,12 +14,13 @@ import (
 	"redactproxy/internal/audit"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 )
 
 // authHeaders carry credentials: markers there are in the auth position,
-// the field secrets are bound to (§6).
+// the field secrets are bound to.
 var authHeaders = map[string]bool{
 	"authorization": true, "cookie": true, "x-api-key": true, "api-key": true, "x-auth-token": true,
 	"x-access-token": true, "private-token": true, "x-goog-api-key": true, "x-amz-security-token": true,
@@ -49,15 +50,17 @@ type part struct {
 // blocked is why a request may not leave.
 type blocked struct {
 	reason string
-	queue  bool // an approval could allow it (§8)
+	queue  bool // an approval could allow it
 	real   bool // a known value in clear
 	id     string
 	typ    marker.Type // of the known value in clear
 	pos    Position
+	// missing: the client is told that there is no such thing (refuseClosed).
+	missing bool
 }
 
 // prepare checks the request about to leave (out, a copy of the client's,
-// and its body) and de-redacts its markers in place (§6). It returns the
+// and its body) and de-redacts its markers in place. It returns the
 // body to send, or why the request is blocked.
 func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	// A request signed with a key's marker is checked as it came, before
@@ -81,9 +84,8 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	if blk != nil {
 		return nil, blk
 	}
-	var parts []*part
-	parts = append(parts,
-		&part{pos: PosURL, text: out.URL.EscapedPath(), esc: escPath, set: func(s string) error {
+	parts := []*part{
+		{pos: PosURL, text: out.URL.EscapedPath(), esc: escPath, set: func(s string) error {
 			p, err := url.PathUnescape(s)
 			if err != nil {
 				return err
@@ -91,11 +93,10 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 			out.URL.Path, out.URL.RawPath = p, s
 			return nil
 		}},
-		&part{pos: PosURL, text: out.URL.RawQuery, esc: escQuery, set: func(s string) error { out.URL.RawQuery = s; return nil }},
-	)
+		{pos: PosURL, text: out.URL.RawQuery, esc: escQuery, set: func(s string) error { out.URL.RawQuery = s; return nil }},
+	}
 	for k, vs := range out.Header {
 		for i, v := range vs {
-			vs, i := vs, i
 			pos := PosHeader
 			if authHeaders[strings.ToLower(k)] {
 				pos = PosAuth
@@ -114,12 +115,8 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	if h.e.cfg.Strict {
 		// Header names carry data too; they are checked, never rewritten.
 		for k := range out.Header {
-			// HTTP changes a name's case, so a value in one isn't matched
-			// as it was sent: a secret-shaped name is refused outright.
-			for _, seg := range strings.Split(k, "-") {
-				if len(seg) > 20 {
-					return nil, &blocked{reason: "a header name shaped like a secret", real: true, pos: PosHeader}
-				}
+			if secretShaped(k) {
+				return nil, &blocked{reason: "a header name shaped like a secret", real: true, pos: PosHeader}
 			}
 			parts = append(parts, &part{pos: PosHeader, text: k, esc: escNone, set: func(string) error { return errors.New("header name") }})
 		}
@@ -133,13 +130,13 @@ func (h *handler) prepare(out *http.Request, body []byte) ([]byte, *blocked) {
 	// What can't be rewritten (a binary body, a header name) is refused.
 	for _, p := range parts {
 		if h.e.cfg.Strict && p.esc != escNone {
-			s, hits := h.e.cfg.Engine.MaskKnown(p.text)
+			s, hits := h.e.cfg.Engine.MaskSent(p.text)
 			if len(hits) == 0 {
 				continue
 			}
 			for _, hit := range hits {
 				h.e.cfg.Alarms.Raise(alarm.Event{Severity: alarm.InClear(hit.Type), Face: "egress", Kind: "known value in clear in a request to a service", MarkerID: hit.ID,
-					Type: string(hit.Type), Dest: h.d.Host, Detail: "sent as its marker"})
+					Type: string(hit.Type), Dest: h.d.Host, Detail: hit.Sent()})
 			}
 			if err := p.set(s); err != nil {
 				return nil, &blocked{reason: "the request could not be rewritten"}
@@ -221,10 +218,10 @@ func bodyEscaping(contentType string, body []byte) escaping {
 }
 
 // checkReal blocks a known value in real form unless the rules allow it
-// there (§3.3, §9).
+// there.
 func (h *handler) checkReal(p *part) *blocked {
-	for _, hit := range h.e.cfg.Engine.KnownHits(p.text) {
-		e, ok := h.e.cfg.Store.Lookup(hit.ID)
+	for _, hit := range h.e.cfg.Engine.SentHits(p.text) {
+		e, ok := h.e.cfg.Store.Facts(hit.ID)
 		if !ok {
 			continue
 		}
@@ -266,12 +263,11 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 	last := 0
 	for _, m := range ms {
 		if !h.e.cfg.Store.Registered(m.ID) {
-			continue // marker-shaped text, not a marker (D-80)
+			continue // marker-shaped text, not a marker
 		}
-		e, ok := h.e.cfg.Store.InScope(m.ID)
-		if !ok || e.Type != m.Type {
-			h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
-			return "", &blocked{reason: "marker not issued in this container"}
+		e, blk := h.issued(m, "marker not issued in this container")
+		if blk != nil {
+			return "", blk
 		}
 		v := h.rules.marker(e, h.d.Host, p.pos)
 		if slices.ContainsFunc(oauth, func(s [2]int) bool { return s[0] <= m.Start && m.End <= s[1] }) {
@@ -281,13 +277,18 @@ func (h *handler) deRedact(p *part) (string, *blocked) {
 		if !v.allow {
 			return "", &blocked{reason: v.reason, queue: v.queue, id: m.ID, pos: p.pos}
 		}
-		val, ok := escape(e.Value, p.esc)
+		real := h.sentAs(e, text, m.Start, m.End, p.esc)
+		if p.esc != escQuery && p.esc != escPath { // a URL within the text: these two escape it
+			real = standin.Spelled(text[m.Start:m.End], real)
+		}
+		val, ok := escape(real, p.esc)
 		if !ok {
-			return "", &blocked{reason: "the value can't be placed in this field safely"}
+			return "", errUnplaceable
 		}
 		if p.esc == escPath && learnedInURL(e) {
 			val = escapePath(e.Value)
 		}
+		h.sent(e, text, m.Start, m.End)
 		b.WriteString(text[last:m.Start])
 		b.WriteString(val)
 		last = m.End
@@ -316,6 +317,20 @@ func formSpans(form string, names map[string]bool) [][2]int {
 		off += len(kv) + 1
 	}
 	return spans
+}
+
+// sentAs returns e's value as a server has to get it where text[s:end] has its marker: as
+// a program reads it (store.Entry.AsRead), or in the password of a URL with the escapes
+// that one has there (detect.Spellings). What esc adds comes on top of them (escape).
+func (h *handler) sentAs(e store.Entry, text string, s, end int, esc escaping) string {
+	times := detect.InURL(text, s, end)
+	if times == 0 {
+		return e.AsRead()
+	}
+	if times > 1 && (esc == escQuery || esc == escPath) {
+		times-- // the escapes of the query that the URL is in are esc's
+	}
+	return detect.Spellings(h.e.cfg.Store, e, times)[0]
 }
 
 // learnedInURL reports whether e's value was taken out of a URL by a rule
@@ -356,15 +371,11 @@ const b64Depth = 2
 
 // nestedMarkerB64 are the pieces every base64 of base64 of a marker holds:
 // detect's test (MayHoldB64Marker) one level up.
-var nestedMarkerB64 = func() []string {
-	core := func(s string, k int) string {
-		enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + s))
-		return enc[(8*k+5)/6 : 8*(k+len(s))/6]
-	}
-	var out []string
-	for k := 0; k < 3; k++ {
-		for j := 0; j < 3; j++ {
-			out = append(out, core(core("__redacted_", k), j))
+var nestedMarkerB64 = func() (out []string) {
+	for _, m := range detect.MarkerB64 {
+		for k := range 3 {
+			enc := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", k) + m))
+			out = append(out, enc[(8*k+5)/6:8*(k+len(m))/6])
 		}
 	}
 	return out
@@ -373,17 +384,7 @@ var nestedMarkerB64 = func() []string {
 // mayHoldB64Marker reports whether text may hold a marker under base64, up
 // to depth levels of it.
 func mayHoldB64Marker(text string, depth int) bool {
-	if detect.MayHoldB64Marker(text) {
-		return true
-	}
-	if depth > 1 {
-		for _, m := range nestedMarkerB64 {
-			if strings.Contains(text, m) {
-				return true
-			}
-		}
-	}
-	return false
+	return detect.MayHoldB64Marker(text) || depth > 1 && slices.ContainsFunc(nestedMarkerB64, func(m string) bool { return strings.Contains(text, m) })
 }
 
 // putBackB64 is deRedactB64 for text, written back as esc, to depth levels
@@ -420,29 +421,17 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 			if !h.e.cfg.Store.Registered(m.ID) {
 				continue
 			}
-			e, ok := h.e.cfg.Store.InScope(m.ID)
-			if !ok || e.Type != m.Type {
-				h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
-				return "", &blocked{reason: "marker not issued in this container"}
+			e, blk := h.issued(m, "marker not issued in this container")
+			if blk == nil {
+				blk = h.allowB64("marker in request (base64)", e)
 			}
-			// The host's own value: first learned from its responses (a
-			// value seen there only later keeps its first origin), or bound
-			// to it.
-			own := e.Source == store.SourceResponse && e.Ref == h.d.Host || h.e.cfg.Store.BoundHost(e.ID, h.d.Host)
-			v := h.rules.b64(e, h.d.Host, own)
-			h.logDecision("marker in request (base64)", m.ID, e.Type, PosBody, v)
-			if !v.allow {
-				// The approval asked for is the host's for its own values,
-				// the marker's for any other.
-				id := m.ID
-				if own {
-					id = ""
-				}
-				return "", &blocked{reason: v.reason, queue: v.queue, id: id, pos: PosBodyB64}
+			if blk != nil {
+				return "", blk
 			}
 			h.resolveSwept(e)
+			h.sent(e, dec, m.Start, m.End)
 			db.WriteString(dec[dl:m.Start])
-			db.WriteString(e.Value)
+			db.WriteString(standin.Spelled(dec[m.Start:m.End], h.sentAs(e, dec, m.Start, m.End, escText)))
 			dl, changed = m.End, true
 		}
 		if !changed {
@@ -451,7 +440,7 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 		db.WriteString(dec[dl:])
 		val, ok := escape(detect.B64Like(text[r.Start:r.End]).EncodeToString([]byte(db.String())), esc)
 		if !ok {
-			return "", &blocked{reason: "the value can't be placed in this field safely"}
+			return "", errUnplaceable
 		}
 		b.WriteString(text[last:r.Start])
 		b.WriteString(val)
@@ -463,6 +452,42 @@ func (h *handler) putBackB64(text string, esc escaping, depth int) (string, *blo
 	b.WriteString(text[last:])
 	return b.String(), nil
 }
+
+// issued returns the value that m stands for, or a block for reason if it was not issued
+// in this container.
+func (h *handler) issued(m marker.Match, reason string) (store.Entry, *blocked) {
+	e, ok := h.e.cfg.Store.InScope(m.ID)
+	if !ok || e.Type != m.Type {
+		h.e.cfg.Log.Warn("request blocked", "reason", "marker not issued in this container", "marker_id", m.ID)
+		return e, &blocked{reason: reason}
+	}
+	return e, nil
+}
+
+// ownValue reports whether e is the host's own value: first learned from its responses
+// (one seen there only later keeps its first origin), or bound to it.
+func (h *handler) ownValue(e store.Entry) bool {
+	return e.Source == store.SourceResponse && e.Ref == h.d.Host || h.e.cfg.Store.BoundHost(e.ID, h.d.Host)
+}
+
+// allowB64 decides whether e's marker, found in base64, is put back (rules.b64); what
+// says where, for the log. The approval asked for is the host's for its own values, the
+// marker's for any other.
+func (h *handler) allowB64(what string, e store.Entry) *blocked {
+	own := h.ownValue(e)
+	v := h.rules.b64(e, h.d.Host, own)
+	h.logDecision(what, e.ID, e.Type, PosBody, v)
+	if v.allow {
+		return nil
+	}
+	blk := &blocked{reason: v.reason, queue: v.queue, pos: PosBodyB64}
+	if !own {
+		blk.id = e.ID
+	}
+	return blk
+}
+
+var errUnplaceable = &blocked{reason: "the value can't be placed in this field safely"}
 
 func escape(v string, esc escaping) (string, bool) {
 	switch esc {
@@ -490,9 +515,11 @@ func escape(v string, esc escaping) (string, bool) {
 }
 
 // logDecision records a rule decision: marker ID, type and position, never
-// a value (N2). A marker put back is in the audit trail too.
+// a value. A marker put back is in the audit trail too, and a request
+// that got a value so isn't sent on (sendsOn).
 func (h *handler) logDecision(what, id string, t marker.Type, pos Position, v verdict) {
-	attrs := []any{"marker_id", id, "type", string(t), "position", pos.String(), "host_sha256", hashed(h.d.Host)}
+	h.valued = h.valued || v.allow
+	attrs := []any{"marker_id", id, "type", string(t), "position", pos.String(), "host_sha256", netutil.Hashed(h.d.Host)}
 	if v.allow && strings.HasPrefix(what, "marker in request") {
 		host := h.d.Host
 		if h.d.Marker {
@@ -511,17 +538,45 @@ func (h *handler) logDecision(what, id string, t marker.Type, pos Position, v ve
 	}
 }
 
-// resolveSwept adds a value put back to those its response is swept for.
-// An Unmatched value is an ordinary word and stays one in the response,
-// but a known value inside it is swept as itself.
-func (h *handler) resolveSwept(e store.Entry) {
-	if !e.Unmatched {
-		h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: e.Marker()})
-		return
+// shownKey returns what the sandbox gets for e in an answer: a key's stand-in, so that a
+// program that sent it finds it again, else the marker.
+func (h *handler) shownKey(e store.Entry) string {
+	if a, ok := standin.OfKey(h.e.cfg.Store, e.ID); ok {
+		return a
 	}
-	for _, hit := range h.e.cfg.Engine.KnownHits(e.Value) {
-		if in, ok := h.e.cfg.Store.Lookup(hit.ID); ok && !in.Unmatched {
-			h.resolved = append(h.resolved, resolvedValue{value: in.Value, marker: in.Marker()})
+	return e.Marker()
+}
+
+// resolveSwept adds a value put back to those its response is swept for. An
+// Unmatched value is an ordinary word, and taken out as one (sent), but a
+// known value inside it is swept as itself.
+func (h *handler) resolveSwept(e store.Entry) {
+	for _, e := range h.forms(e) {
+		if !e.Unmatched {
+			h.resolved = append(h.resolved, resolvedValue{value: e.Value, marker: h.shownKey(e)})
+			continue
+		}
+		for _, hit := range h.e.cfg.Engine.KnownHits(e.Value) {
+			if in, ok := h.e.cfg.Store.Lookup(hit.ID); ok && !in.Unmatched {
+				h.resolved = append(h.resolved, resolvedValue{value: in.Value, marker: h.shownKey(in)})
+			}
 		}
 	}
+}
+
+// forms returns e, and the same password as the store has it besides: with the escapes of a
+// URL, or without (store.ReadAs). A server that got one can answer with another.
+func (h *handler) forms(e store.Entry) []store.Entry {
+	out := []store.Entry{e}
+	for _, id := range h.e.cfg.Store.Alike(e.ID)[1:] {
+		if f, ok := h.e.cfg.Store.Lookup(id); ok {
+			out = append(out, f)
+		}
+	}
+	if v := e.AsRead(); len(out) == 1 && v != e.Value { // from before the store knew them for one
+		read := e
+		read.Value = v
+		out = append(out, read)
+	}
+	return out
 }

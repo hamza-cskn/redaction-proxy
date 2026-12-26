@@ -138,6 +138,30 @@ func TestCompletionMatchesSource(t *testing.T) {
 	}
 }
 
+// The script names the flags whose value is a path: each is a flag that there is.
+func TestCompletionPathFlags(t *testing.T) {
+	var all []string
+	for _, flags := range completionFlags {
+		all = append(all, strings.Fields(flags)...)
+	}
+	_, cases, _ := strings.Cut(bashCompletion, "case $prev in\n")
+	cases, _, _ = strings.Cut(cases, "\n\tesac")
+	named := 0
+	for l := range strings.Lines(cases) {
+		if l = strings.TrimSpace(l); !strings.HasPrefix(l, "-") {
+			continue
+		}
+		for _, f := range strings.Split(strings.TrimSuffix(l, ")"), "|") {
+			if named++; !slices.Contains(all, f) {
+				t.Errorf("the script names %s, which is no flag of any command", f)
+			}
+		}
+	}
+	if named == 0 {
+		t.Error("the script names no flag")
+	}
+}
+
 // What the shell offers, from the script itself.
 func TestCompletionBash(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
@@ -165,11 +189,11 @@ func TestCompletionBash(t *testing.T) {
 		words []string
 		want  []string
 	}{
-		{[]string{"redactproxy", ""}, []string{"acp", "acp-bridge", "approvals", "audit", "completion", "discover", "doctor", "firewall", "health", "launch", "reset", "routes", "selftest", "tui", "unpack", "version"}},
+		{[]string{"redactproxy", ""}, []string{"acp", "acp-bridge", "approvals", "audit", "completion", "databases", "discover", "doctor", "firewall", "health", "key", "launch", "reach", "reset", "routes", "selftest", "stop", "tui", "unpack", "version"}},
 		{[]string{"redactproxy", "la"}, []string{"launch"}},
 		{[]string{"redactproxy", "launch", "-pol"}, []string{"-policy-file"}},
 		{[]string{"redactproxy", "launch", "-ssh"}, []string{"-ssh-key", "-ssh-known-hosts"}},
-		{[]string{"redactproxy", "reset", "-"}, []string{"-state-dir", "-workspace"}},
+		{[]string{"redactproxy", "reset", "-"}, []string{"-forget", "-state-dir", "-workspace", "-yes"}},
 		{[]string{"redactproxy", "approvals", ""}, []string{"approve", "deny", "list"}},
 		{[]string{"redactproxy", "completion", ""}, []string{"bash", "zsh"}},
 		{[]string{"redactproxy", "unpack", ""}, []string{"gitpack", "gzip", "zip"}},

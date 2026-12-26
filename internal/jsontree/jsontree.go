@@ -235,3 +235,14 @@ func (o Object) With(key string, v any) Object {
 	}
 	return append(out, Member{Key: key, Value: v})
 }
+
+// Without returns a copy of o without the members named key.
+func (o Object) Without(key string) Object {
+	out := make(Object, 0, len(o))
+	for _, m := range o {
+		if m.Key != key {
+			out = append(out, m)
+		}
+	}
+	return out
+}

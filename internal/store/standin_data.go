@@ -7,9 +7,9 @@ import "slices"
 // checks that a key matches its certificate, so the projection holds a
 // self-signed certificate and a key made for it in place of the markers.
 // They are data only: a record with Data set stands for one real value,
-// Cert or Key, is trusted by nothing and is never presented (Standins
+// Cert, Key or Pub, is trusted by nothing and is never presented (Standins
 // leaves it out). Values with the same public key share KeyPEM, so a
-// certificate and its key match wherever each is found.
+// certificate, its key and its public key match wherever each is found.
 
 // AllStandins returns every stand-in, those of workspace files after the
 // others.

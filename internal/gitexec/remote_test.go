@@ -1,15 +1,20 @@
 package gitexec
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +25,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/marker"
+	"redactproxy/internal/standin"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -45,6 +52,13 @@ type origin struct {
 // server. launch changes the configuration the server starts with.
 func newOrigin(t *testing.T, url string, launch func(o *origin, cfg *Config)) *origin {
 	t.Helper()
+	return newOriginAhead(t, url, nil, launch)
+}
+
+// newOriginAhead is newOrigin with local files, committed before the
+// sandbox starts, that the remote doesn't have.
+func newOriginAhead(t *testing.T, url string, local map[string]string, launch func(o *origin, cfg *Config)) *origin {
+	t.Helper()
 	backend := ""
 	if out, err := exec.Command("git", "--exec-path").Output(); err == nil {
 		backend = filepath.Join(strings.TrimSpace(string(out)), "git-http-backend")
@@ -61,6 +75,13 @@ func newOrigin(t *testing.T, url string, launch func(o *origin, cfg *Config)) *o
 			p.host("remote", "add", "origin", url)
 			p.host("update-ref", "refs/remotes/origin/main", "HEAD")
 			p.host("-C", o.bare, "config", "http.receivepack", "true")
+			if len(local) > 0 {
+				for f, c := range local {
+					p.write(p.real, f, c)
+				}
+				p.host("add", "-A")
+				p.host("commit", "-q", "-m", "local")
+			}
 		})
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pass, _ := r.BasicAuth()
@@ -211,6 +232,57 @@ func TestRemoteHostNotAllowed(t *testing.T) {
 	}
 }
 
+// A commit that holds a cut in place of the text only the file it was cut
+// from holds is not pushed: a file the sandbox copied has it. The file
+// itself is, and one that git renamed.
+func TestRemotePushCutRefused(t *testing.T) {
+	o := newOrigin(t, httpsRemote, nil)
+	key := testkit.PrivateKey("RSA", testkit.Entropy(9000, 8105))
+	o.write(o.real, "keys.py", "KEY = \"\"\""+key+"\"\"\"\n")
+	o.host("add", "keys.py")
+	o.host("commit", "-q", "-m", "keys")
+	o.host("push", "-q", o.bare, "HEAD:main")
+	o.host("update-ref", "refs/remotes/origin/main", "HEAD")
+	o.git("status")
+	seen := o.read(o.proj, "keys.py")
+	if strings.Contains(seen, key[100:140]) || !strings.Contains(seen, "__redacted_cut__") {
+		t.Fatalf("no cut in the projection: %.200q", seen)
+	}
+	o.write(o.proj, "copy.py", seen)
+	o.git("add", "-A")
+	o.git("commit", "-m", "copy")
+	before := o.remoteGit("rev-parse", "main")
+	r := o.run("push", "origin", "main")
+	if r.Code != refused || !strings.Contains(r.Stderr, "__redacted_cut__") || !strings.Contains(r.Stderr, "copy.py") {
+		t.Errorf("push of a cut: %+v", r)
+	}
+	if got := o.remoteGit("rev-parse", "main"); got != before {
+		t.Errorf("the remote moved to %s", got)
+	}
+	o.git("reset", "--hard", "origin/main")
+	o.git("mv", "keys.py", "tests.py")
+	o.write(o.proj, "README.md", "A redaction reads __redacted_cut__ or so.\n") // no cut
+	o.git("commit", "-am", "renamed")
+	o.git("push", "origin", "main")
+	if got := o.remoteGit("show", "main:tests.py"); !strings.Contains(got, key) {
+		t.Errorf("the remote has %d bytes: %.200q", len(got), got)
+	}
+}
+
+// A guess takes a name in the code for a secret (docs/live-projects.md), in a
+// push too. That it does teaches the store nothing: the code stays code.
+func TestRemotePushOfCode(t *testing.T) {
+	code := "auth = cf_auth_type;\n" // pgbouncer/pgbouncer
+	o := newOriginAhead(t, httpsRemote, map[string]string{"client.c": code}, nil)
+	r := o.run("push", "origin", "main")
+	testkit.Check(t, testkit.FalsePositive, r.Code == 0, "the push of code waits for the user: %+v", r)
+	o.write(o.proj, "b.c", "x = 1;\n")
+	o.git("add", "-A")
+	if got := o.read(o.proj, "client.c"); got != code {
+		t.Errorf("client.c after the push: %q", got)
+	}
+}
+
 // A push that adds a secret the remote does not hold waits for the user; a
 // value the remote holds already goes without a question.
 func TestRemotePushSecretNeedsApproval(t *testing.T) {
@@ -251,7 +323,14 @@ func TestRemotePushSecretNeedsApproval(t *testing.T) {
 	if r := o.run("push", "origin", "main"); r.Code != refused || len(o.st.Pending()) != 1 {
 		t.Fatalf("pushed before the approval: %+v", r)
 	}
-	if err := o.st.Decide(0, true); err != nil {
+	// A no holds: the agent hears whose word it is, and nobody is asked again.
+	if _, err := o.st.DecideNumber(pend[0].N, false); err != nil {
+		t.Fatal(err)
+	}
+	if r := o.run("push", "origin", "main"); r.Code != refused || !strings.Contains(r.Stderr, "the user said no to it") || !strings.Contains(r.Stderr, ".env") || len(o.st.Pending()) != 0 {
+		t.Fatalf("after a no: %+v, pending %+v", r, o.st.Pending())
+	}
+	if _, err := o.st.DecideNumber(pend[0].N, true); err != nil {
 		t.Fatal(err)
 	}
 	o.git("push", "origin", "main")
@@ -260,16 +339,32 @@ func TestRemotePushSecretNeedsApproval(t *testing.T) {
 	}
 }
 
-// A commit that holds a marker in place of its value is not pushed.
+// A commit that holds a marker in place of its value is not pushed, nor one
+// that holds the stand-in of an email address, a person's or a setting's, or of a key.
 func TestRemotePushMarkerRefused(t *testing.T) {
-	o := newOrigin(t, httpsRemote, nil)
-	mark := strings.TrimPrefix(strings.Split(o.read(o.proj, "deploy/app.env"), "\n")[1], "GITHUB_TOKEN=")
-	// As the host would have committed it: the real file holds the marker.
-	o.write(o.real, "notes.txt", "use "+mark+" here\n")
-	o.host("add", "notes.txt")
-	o.host("commit", "-q", "-m", "notes")
-	if r := o.run("push", "origin", "main"); r.Code != refused || !strings.Contains(r.Stderr, "marker") {
-		t.Fatalf("push: %+v", r)
+	for _, value := range []string{"", "alice.smith@acme-tools.io", "MAIL_FROM=noreply@acme-tools.io",
+		"JWT_SECRET=" + testkit.Entropy(32, 8111), "APP_KEY=base64:" + base64.StdEncoding.EncodeToString([]byte(testkit.Entropy(32, 8112)))} {
+		o := newOrigin(t, httpsRemote, nil)
+		mark := strings.TrimPrefix(strings.Split(o.read(o.proj, "deploy/app.env"), "\n")[1], "GITHUB_TOKEN=")
+		if value != "" {
+			// Of a response: no file holds it, so none gets the value back.
+			res, err := o.s.engine.Redact(value, detect.ProfileSecretHeavy, store.Origin{Source: store.SourceResponse, Ref: "crm.test"})
+			if err != nil || !strings.HasSuffix(res.Text, "@"+standin.EmailDomain) && (testkit.Markers(res.Text) != 0 || res.Text == value) {
+				t.Fatalf("%s: %q %v, want a stand-in", value, res.Text, err)
+			}
+			mark = res.Text
+		}
+		// As the host would have committed it: the real file holds the marker.
+		o.write(o.real, "notes.txt", "use "+mark+" here\n")
+		o.host("add", "notes.txt")
+		o.host("commit", "-q", "-m", "notes")
+		before := o.remoteGit("rev-parse", "main")
+		if r := o.run("push", "origin", "main"); r.Code != refused || !strings.Contains(r.Stderr, "marker") || !strings.Contains(r.Stderr, "notes.txt") {
+			t.Errorf("%s: push: %+v", mark, r)
+		}
+		if got := o.remoteGit("rev-parse", "main"); got != before {
+			t.Errorf("%s: the remote moved to %s", mark, got)
+		}
 	}
 }
 
@@ -295,6 +390,34 @@ func TestRemoteRunsNoConfiguredProgram(t *testing.T) {
 	}
 }
 
+// The stand-in of an IP address, a host name or a JWT stops a push too: the
+// remote would get a wrong address that looks right. Only what this store
+// made counts. A repository's own text of that form goes, as the tests of
+// programs that block 198.18.0.0/15 have it.
+func TestRemotePushStandinRefused(t *testing.T) {
+	jwt := testkit.JWT(`{"alg":"HS256","typ":"JWT"}`, `{"aud":"billing","exp":1900000000}`, testkit.Entropy(43, 8105))
+	for _, value := range []string{"10.4.7.2", "fd00:12::7", "db-1.corp.internal", jwt, "", "1.3.6.1.10.4.7.9.443", `<path d="M10.4.7.9"/>`} {
+		o := newOrigin(t, httpsRemote, nil)
+		res, err := o.s.engine.Redact("seen at 10.4.7.9 "+value, detect.ProfileDefault, store.Origin{Source: store.SourceResponse, Ref: "api.test"})
+		if err != nil || testkit.Markers(res.Text) != 0 {
+			t.Fatalf("%q %v, want stand-ins", res.Text, err)
+		}
+		_, text, _ := strings.Cut(strings.TrimPrefix(res.Text, "seen at "), " ")
+		if value == "" {
+			text = "198.19.255.255 2001:db8::7 h0123456789abcdef" + standin.HostSuffix
+		}
+		o.write(o.real, "notes.txt", text+"\n")
+		o.host("add", "notes.txt")
+		o.host("commit", "-q", "-m", "notes")
+		before := o.remoteGit("rev-parse", "main")
+		r := o.run("push", "origin", "main")
+		moved := o.remoteGit("rev-parse", "main") != before
+		if own := value == ""; own != (r.Code == 0) || own != moved || !own && !strings.Contains(r.Stderr, "notes.txt") {
+			t.Errorf("%q for %q: the remote moved: %v, push: %+v", text, value, moved, r)
+		}
+	}
+}
+
 // A clone into the workspace: the files arrive redacted, its .git stays
 // on the real side.
 func TestRemoteClone(t *testing.T) {
@@ -316,8 +439,21 @@ func TestRemoteClone(t *testing.T) {
 	if hooks, _ := os.ReadDir(filepath.Join(o.real, "vendor/lib/.git/hooks")); len(hooks) != 0 {
 		t.Fatalf("the clone has hooks: %v", hooks)
 	}
+	// CMake and Composer say where from the root on.
+	if r := o.git("-C", "deploy", "clone", "-q", httpsRemote, filepath.Join(o.proj, "third_party/lib")); r != (Reply{}) {
+		t.Errorf("a clone into an absolute path: %+v", r)
+	}
+	if got := strings.TrimSpace(o.host("-C", "third_party/lib", "config", "remote.origin.url")); got != httpsRemote {
+		t.Errorf("the remote of the clone in an absolute path: %q", got)
+	}
+	// What the policy doesn't name the proxy doesn't reach: the sandbox's git can try, by
+	// the gateway and without a key.
+	dialed := len(o.dialed)
+	if r := o.run("clone", "https://evil.example/x.git"); !r.Own || r.Code != 0 || len(o.dialed) != dialed {
+		t.Errorf("a clone from a host that isn't in the policy: %+v, reached: %q", r, o.dialed[dialed:])
+	}
 	os.Symlink(".git", filepath.Join(o.real, "link"))
-	for _, args := range [][]string{{"clone", "https://evil.example/x.git"}, {"clone", o.bare, "x"}, {"clone", "file://" + o.bare, "x"},
+	for _, args := range [][]string{{"clone", o.bare, "x"}, {"clone", "file://" + o.bare, "x"},
 		// Never into a .git: a file there can be a hook of the host's git.
 		{"clone", httpsRemote, ".git/hooks/x"}, {"clone", httpsRemote, ".GIT/x"}, {"clone", httpsRemote, "link/x"},
 		{"clone", httpsRemote, "vendor/lib/.git/x"}, {"-C", ".git", "clone", httpsRemote, "x"}, {"-C", ".git", "clone", httpsRemote}} {
@@ -416,6 +552,7 @@ func TestRemoteSSH(t *testing.T) {
 			}
 			return net.Dial("tcp", l.Addr().String())
 		}
+		cfg.DialVerified = noDial(t, "SSH, whose server shows no certificate,")
 	})
 	o.write(o.proj, "README.md", "over ssh\n")
 	o.git("commit", "-am", "ssh")
@@ -436,6 +573,36 @@ func TestRemoteSSH(t *testing.T) {
 	os.WriteFile(known, []byte(knownhosts.Line([]string{"elsewhere.example"}, other.PublicKey())+"\n"), 0o644)
 	if r := o.run("fetch", "origin"); r.Code == 0 || !strings.Contains(r.Stderr, "no key for this host") {
 		t.Fatalf("fetch from a host the file doesn't know: %+v", r)
+	}
+}
+
+// noDial is a way out that what is not to take.
+func noDial(t *testing.T, what string) func(context.Context, string, uint16) (net.Conn, error) {
+	return func(_ context.Context, host string, _ uint16) (net.Conn, error) {
+		t.Errorf("%s went the wrong way out, to %s", what, host)
+		return nil, errors.New("not this way")
+	}
+}
+
+// An HTTPS remote takes the way out for verified connections, which may
+// lead through the network's proxy; one in clear doesn't.
+func TestRemoteWaysOut(t *testing.T) {
+	o := newOrigin(t, httpsRemote, func(_ *origin, cfg *Config) {
+		cfg.DialVerified, cfg.Dial = cfg.Dial, noDial(t, "HTTPS")
+	})
+	if r := o.run("ls-remote", "origin"); r.Code != 0 || !strings.Contains(r.Stdout, "refs/heads/main") {
+		t.Errorf("over HTTPS: %+v", r)
+	}
+	var dialed []uint16
+	o = newOrigin(t, "http://"+remoteHost+"/repo.git", func(_ *origin, cfg *Config) {
+		cfg.Dial = func(_ context.Context, _ string, port uint16) (net.Conn, error) {
+			dialed = append(dialed, port)
+			return nil, errors.New("nobody there")
+		}
+		cfg.DialVerified = noDial(t, "HTTP in clear")
+	})
+	if r := o.run("ls-remote", "origin"); r.Code == 0 || len(dialed) == 0 || dialed[0] != 80 {
+		t.Errorf("in clear: %+v, dialed %v", r, dialed)
 	}
 }
 
@@ -485,5 +652,47 @@ func TestRemoteNestedRepository(t *testing.T) {
 	}
 	if r := o.git("fetch", "origin"); r.Code != 0 {
 		t.Fatalf("the workspace's own remote: %+v", r)
+	}
+}
+
+// A token or a password with signs has them in escapes in .git-credentials, and goes to the
+// server without them.
+func TestPasswordOfAURL(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk, err := st.Register("Zq7%2FkP2m%21x", marker.Password, store.Origin{Source: store.SourceFile, Ref: ".git-credentials", Rule: "url-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Bind(marker.FindAll(mk)[0].ID, store.Binding{Host: remoteHost, Position: "auth", Ref: ".git-credentials"})
+	s := New(Config{WorkTree: t.TempDir(), Store: st, Log: slog.New(slog.DiscardHandler)}, detect.New(st, detect.Config{}))
+	if got := s.credentials(target{host: remoteHost, user: "bot"}); len(got) != 1 || got[0] != [2]string{"bot", "Zq7/kP2m!x"} {
+		t.Errorf("the server gets %q", got)
+	}
+}
+
+// The same password in .env, as it is, is one with it: the server is asked once, and no
+// other server gets either.
+func TestPasswordOfAURLAndOfAFile(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := detect.New(st, detect.Config{})
+	pw := testkit.Entropy(9, 8401) + "/" + testkit.Entropy(8, 8402) + "!x"
+	if _, err := eng.RedactFile("app.yml", "git:\n  password: "+pw+"\n  url: https://bot:"+url.QueryEscape(pw)+"@"+remoteHost+"/shop.git\n",
+		detect.ProfileDefault, store.Origin{Source: store.SourceFile, Ref: "app.yml"}); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := st.Find(pw)
+	st.Bind(e.ID, store.Binding{Host: remoteHost, Position: "auth", Ref: "app.yml"})
+	s := New(Config{WorkTree: t.TempDir(), Store: st, Log: slog.New(slog.DiscardHandler)}, eng)
+	if got := s.credentials(target{host: remoteHost, user: "bot"}); len(got) != 1 || got[0] != [2]string{"bot", pw} {
+		t.Errorf("the server gets %q", got)
+	}
+	if got := s.credentials(target{host: "git.evil.com", user: "bot"}); len(got) != 0 {
+		t.Errorf("another server gets %q", got)
 	}
 }

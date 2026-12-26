@@ -21,6 +21,7 @@ func TestStandinPersists(t *testing.T) {
 	s.AddStandin(Standin{Cert: "cert1", Key: "key1", CertPEM: "c-old", KeyPEM: "k-old"})
 	s.AddStandin(Standin{Cert: "cert1", Key: "key1", CertPEM: "c", KeyPEM: "k", Hosts: []string{"h"}})
 	s.AddStandin(Standin{Cert: "cert2", Key: "key2", CertPEM: "c2", KeyPEM: "k2"})
+	s.AddDataStandin(Standin{Pub: "pub1", PubPEM: "p", KeyPEM: "k"})
 	if err := s.Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -34,6 +35,9 @@ func TestStandinPersists(t *testing.T) {
 	}
 	if n := len(r.Standins()); n != 2 {
 		t.Fatalf("%d stand-ins after a reload, want 2", n)
+	}
+	if all := r.AllStandins(); len(all) != 3 || !reflect.DeepEqual(all[2], Standin{Pub: "pub1", PubPEM: "p", KeyPEM: "k", Data: true}) {
+		t.Fatalf("a workspace file's after a reload: %+v", all)
 	}
 }
 

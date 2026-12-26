@@ -18,37 +18,48 @@ import (
 // are compared through testkit.LegacyView, where a privatekey marker reads
 // [REDACTED_PRIVATE_KEY]. The legacy default and paranoic modes behave the
 // same here, so each case runs once.
+//
+// One rule differs. For the legacy proxy a BEGIN line without its END made
+// everything after it a key, and an END without its BEGIN everything before
+// it. It read a conversation; here whole repositories are read, where code,
+// tests and error messages name one armor line alone. So such a line takes
+// only the key material next to it (keyBlocks), and the bodies in these
+// cases look like base64 of a key, where the legacy suite had words.
 
 const keyM = "[REDACTED_PRIVATE_KEY]"
 
 var keyTypes = []string{"PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"}
 
-// mismatched is no keyTypes entry, so this footer never closes an opening line.
+// mismatched is no keyTypes entry, so this footer never has the label of an opening line.
 const mismatched = "DSA PRIVATE KEY"
+
+// keyLine returns one line of a key for seed.
+func keyLine(seed uint64) string { return testkit.Entropy(48, seed) }
 
 func begin(typ string) string       { return testkit.PEM("BEGIN " + typ) }
 func end(typ string) string         { return testkit.PEM("END " + typ) }
 func block(body, typ string) string { return begin(typ) + "\n" + body + "\n" + end(typ) }
 func putty(version int) string      { return fmt.Sprintf("PuTTY-User-Key-File-%d:", version) }
 
-// keyMarkerRE finds any private-key header or footer left in an output,
+// keyMarkerRE finds the private-key headers and footers left in an output,
 // independently of the detector.
 var keyMarkerRE = regexp.MustCompile(`-----(?:BEGIN|END) (?:(?:[A-Z0-9]+ )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----|\bPuTTY-User-Key-File-\d+:`)
 
 func TestLegacyPrivateKeyShapes(t *testing.T) {
 	ne := engines(t)
+	body := keyLine(1)
 	shapes := []struct {
 		name  string
 		build func(typ string) string
 		want  string
 	}{
-		{"unterminated BEGIN redacts to the end of the string", func(k string) string { return begin(k) + "\nBODY" }, keyM},
-		{"text before an unterminated BEGIN is kept", func(k string) string { return "keep\n" + begin(k) + "\nBODY" }, "keep\n" + keyM},
-		{"mismatched END is treated as unterminated", func(k string) string { return begin(k) + "\nBODY\n" + end(mismatched) + "\nTAIL" }, keyM},
-		{"orphan END redacts back to the string start", func(k string) string { return "BODY\n" + end(k) + "\nkeep" }, keyM + "\nkeep"},
-		{"complete block keeps the text after it", func(k string) string { return block("BODY", k) + "\nkeep" }, keyM + "\nkeep"},
-		{"CRLF block keeps the text after it", func(k string) string { return begin(k) + "\r\nBODY\r\n" + end(k) + "\r\nkeep" }, keyM + "\r\nkeep"},
-		{"extra dashes stay outside the redaction", func(k string) string { return "-" + begin(k) + "-BODY-" + end(k) + "-keep" }, "-" + keyM + "-keep"},
+		{"unterminated BEGIN takes the key after it", func(k string) string { return begin(k) + "\n" + body }, keyM},
+		{"text around an unterminated block is kept", func(k string) string { return "keep it\n" + begin(k) + "\n" + body + "\nkeep it" }, "keep it\n" + keyM + "\nkeep it"},
+		{"mismatched END closes the block", func(k string) string { return begin(k) + "\n" + body + "\n" + end(mismatched) + "\nkeep" }, keyM + "\nkeep"},
+		{"orphan END takes the key before it", func(k string) string { return "keep it\n" + body + "\n" + end(k) + "\nkeep" }, "keep it\n" + keyM + "\nkeep"},
+		{"complete block keeps the text after it", func(k string) string { return block(body, k) + "\nkeep" }, keyM + "\nkeep"},
+		{"CRLF block keeps the text after it", func(k string) string { return begin(k) + "\r\n" + body + "\r\n" + end(k) + "\r\nkeep" }, keyM + "\r\nkeep"},
+		{"extra dashes stay outside the redaction", func(k string) string { return "-" + begin(k) + "-" + body + "-" + end(k) + "-keep" }, "-" + keyM + "-keep"},
 	}
 	for _, typ := range keyTypes {
 		for _, s := range shapes {
@@ -59,7 +70,7 @@ func TestLegacyPrivateKeyShapes(t *testing.T) {
 		}
 	}
 	for _, v := range []int{1, 2, 3, 10} {
-		got, n := legacyRedact(t, ne(), "keep "+putty(v)+" ssh-ed25519\nPrivate-Lines: 1\nBODY")
+		got, n := legacyRedact(t, ne(), "keep "+putty(v)+" ssh-ed25519\nPrivate-Lines: 1\n"+body)
 		if got != "keep "+keyM || n != 1 {
 			t.Errorf("PuTTY v%d header: got %q (%d markers)", v, got, n)
 		}
@@ -69,23 +80,24 @@ func TestLegacyPrivateKeyShapes(t *testing.T) {
 func TestLegacyPrivateKeySequences(t *testing.T) {
 	ne := engines(t)
 	pk := "PRIVATE KEY"
+	s0, s1, s2 := keyLine(10), keyLine(11), keyLine(12)
 	for _, c := range []struct {
 		name, input, want string
 		count             int
 	}{
 		{"two complete blocks keep the text between them",
-			"a " + block("S1", pk) + " b " + block("S2", "EC PRIVATE KEY") + " c", "a " + keyM + " b " + keyM + " c", 2},
+			"a " + block(s1, pk) + " b " + block(s2, "EC PRIVATE KEY") + " c", "a " + keyM + " b " + keyM + " c", 2},
 		{"orphan END before a block redacts only up to itself",
-			"S0 " + end(pk) + " b " + begin(pk) + " S1 " + end(pk) + " c", keyM + " b " + keyM + " c", 2},
-		{"second END after a block redacts the text between them",
-			"a " + begin(pk) + " S1 " + end(pk) + " S2 " + end(pk) + " c", "a " + keyM + keyM + " c", 2},
+			s0 + " " + end(pk) + " b " + begin(pk) + " " + s1 + " " + end(pk) + " c", keyM + " b " + keyM + " c", 2},
+		{"second END after a block redacts the key between them",
+			"a " + begin(pk) + " " + s1 + " " + end(pk) + " " + s2 + " " + end(pk) + " c", "a " + keyM + " " + keyM + " c", 2},
 		{"inner BEGIN of another type stays inside the outer block",
-			"a " + begin(pk) + " S1 " + begin("RSA PRIVATE KEY") + " S2 " + end(pk) + " c", "a " + keyM + " c", 1},
-		{"unterminated outer BEGIN swallows a later complete block",
-			"a " + begin(pk) + " S1 " + begin("RSA PRIVATE KEY") + " S2 " + end("RSA PRIVATE KEY") + " c", "a " + keyM, 1},
-		{"PuTTY header swallows a later END", "a " + putty(3) + " S1 " + end(pk) + " c", "a " + keyM, 1},
+			"a " + begin(pk) + " " + s1 + " " + begin("RSA PRIVATE KEY") + " " + s2 + " " + end(pk) + " c", "a " + keyM + " c", 1},
+		{"unterminated outer BEGIN ends with the block inside it",
+			"a " + begin(pk) + " " + s1 + " " + begin("RSA PRIVATE KEY") + " " + s2 + " " + end("RSA PRIVATE KEY") + " c", "a " + keyM + " c", 1},
+		{"PuTTY header with a later END", "a " + putty(3) + " " + s1 + " " + end(pk) + " c", "a " + keyM + " c", 1},
 		{"PuTTY header after a block keeps the text between them",
-			"a " + begin(pk) + " S1 " + end(pk) + " b " + putty(3) + " S2", "a " + keyM + " b " + keyM, 2},
+			"a " + begin(pk) + " " + s1 + " " + end(pk) + " b " + putty(3) + " " + s2, "a " + keyM + " b " + keyM, 2},
 	} {
 		got, n := legacyRedact(t, ne(), c.input)
 		if got != c.want || n != c.count {
@@ -97,26 +109,27 @@ func TestLegacyPrivateKeySequences(t *testing.T) {
 func TestLegacyPrivateKeyJSONScopes(t *testing.T) {
 	ne := engines(t)
 	pk := "PRIVATE KEY"
+	s1, s2 := keyLine(1), keyLine(2)
 	args := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 	for _, c := range []struct {
 		name        string
 		value, want any
 	}{
 		{"unterminated BEGIN stops at the end of its JSON string",
-			map[string]any{"a": "keep1 " + begin(pk) + "\nS1", "b": "keep2"}, map[string]any{"a": "keep1 " + keyM, "b": "keep2"}},
+			map[string]any{"a": "keep1 " + begin(pk) + "\n" + s1, "b": "keep2"}, map[string]any{"a": "keep1 " + keyM, "b": "keep2"}},
 		{"orphan END stops at the start of its JSON string",
-			map[string]any{"a": "keep1", "b": "S1\n" + end(pk) + " keep2"}, map[string]any{"a": "keep1", "b": keyM + " keep2"}},
+			map[string]any{"a": "keep1", "b": s1 + "\n" + end(pk) + " keep2"}, map[string]any{"a": "keep1", "b": keyM + " keep2"}},
 		{"key split across two JSON strings is redacted in both",
-			map[string]any{"a": "keep1 " + begin(pk) + "\nS1", "b": "S2\n" + end(pk) + " keep2", "c": "keep3"},
+			map[string]any{"a": "keep1 " + begin(pk) + "\n" + s1, "b": s2 + "\n" + end(pk) + " keep2", "c": "keep3"},
 			map[string]any{"a": "keep1 " + keyM, "b": keyM + " keep2", "c": "keep3"}},
-		{"marker in a property name is redacted", map[string]any{begin(pk) + " S1": "keep"}, map[string]any{keyM: "keep"}},
+		{"marker in a property name is redacted", map[string]any{begin(pk) + " " + s1: "keep"}, map[string]any{keyM: "keep"}},
 		{"Messages text block is redacted and its sibling kept",
 			map[string]any{"messages": []any{map[string]any{"role": "user", "content": []any{
-				map[string]any{"type": "text", "text": begin(pk) + "\nS1"}, map[string]any{"type": "text", "text": "keep"}}}}},
+				map[string]any{"type": "text", "text": begin(pk) + "\n" + s1}, map[string]any{"type": "text", "text": "keep"}}}}},
 			map[string]any{"messages": []any{map[string]any{"role": "user", "content": []any{
 				map[string]any{"type": "text", "text": keyM}, map[string]any{"type": "text", "text": "keep"}}}}}},
 		{"JSON nested in tool arguments is redacted",
-			map[string]any{"arguments": args(map[string]any{"k": begin(pk) + " S1", "o": "keep"})},
+			map[string]any{"arguments": args(map[string]any{"k": begin(pk) + " " + s1, "o": "keep"})},
 			map[string]any{"arguments": args(map[string]any{"k": keyM, "o": "keep"})}},
 	} {
 		in, _ := json.Marshal(c.value)
@@ -167,10 +180,10 @@ func TestLegacyPrivateKeyLookAlikes(t *testing.T) {
 		name, text string
 		want       marker.Type // "" = untouched
 	}{
-		{"certificate block", block("QUJD", "CERTIFICATE"), marker.Certificate},
-		{"public key block", block("QUJD", "PUBLIC KEY"), marker.PublicKey},
-		{"RSA public key block", block("QUJD", "RSA PUBLIC KEY"), marker.PublicKey},
-		{"unterminated certificate request", begin("CERTIFICATE REQUEST") + "\nQUJD", marker.Certificate},
+		{"certificate block", block("QUJDREVGRw==", "CERTIFICATE"), marker.Certificate},
+		{"public key block", block("QUJDREVGRw==", "PUBLIC KEY"), marker.PublicKey},
+		{"RSA public key block", block("QUJDREVGRw==", "RSA PUBLIC KEY"), marker.PublicKey},
+		{"unterminated certificate request", begin("CERTIFICATE REQUEST") + "\nQUJDREVGRw==", marker.Certificate},
 		{"orphan CRL footer", end("X509 CRL") + " trailing", ""},
 		{"marker words without dashes", "BEGIN PRIVATE KEY and END PRIVATE KEY without dashes", ""},
 		{"lowercase marker", begin("private key") + " lowercase", ""},
@@ -213,63 +226,50 @@ func TestLegacyPrivateKeyLookAlikes(t *testing.T) {
 }
 
 // pkFuzzCase mirrors the legacy fuzzCase: key material always directly
-// follows an opening line or precedes a closing one, so it sits inside a
-// redacted span. start is how the output must begin.
-func pkFuzzCase(seed uint64) (text string, secrets []string, start string) {
+// follows an opening line or precedes a closing one, so it is hidden with
+// that line. Opening and closing lines stand alone too, and words between
+// all of them. lines is the number of armor lines in the text.
+func pkFuzzCase(seed uint64) (text string, secrets, words []string, lines int) {
 	r := rand.New(rand.NewPCG(seed, 0x5eed))
 	pick := func(items []string) string { return items[r.IntN(len(items))] }
 	seps := []string{" ", "\n", "\r\n", "", "\t"}
-	var words []string
-	for i := range r.IntN(3) {
-		words = append(words, fmt.Sprintf("word%dx%dZ", seed, i))
+	// Words that differ in a number only would read as a line prefix.
+	word := func() string {
+		words = append(words, fmt.Sprintf("(word %d%c)", seed, 'a'+len(words)))
+		return words[len(words)-1]
 	}
-	prefix := strings.Join(words, " ")
-	text = prefix
-	first := ""
+	for range r.IntN(3) {
+		text += word()
+	}
 	for i, n := 0, 1+r.IntN(6); i < n; i++ {
 		roll, sep := r.Float64(), pick(seps)
+		opening := func() string {
+			if r.Float64() < 0.5 {
+				return begin(pick(keyTypes))
+			}
+			return " " + putty(1+r.IntN(3))
+		}
 		switch {
 		case roll < 0.45:
 			secret := testkit.Entropy(16, seed*64+uint64(i))
 			secrets = append(secrets, secret)
 			if r.Float64() < 0.5 {
-				if first == "" {
-					first = "open"
-				}
-				if r.Float64() < 0.5 {
-					text += sep + begin(pick(keyTypes))
-				} else {
-					s := sep
-					if s == "" {
-						s = " "
-					}
-					text += s + putty(1+r.IntN(3))
-				}
-				text += sep + secret
+				text += sep + opening() + sep + secret
 			} else {
-				if first == "" {
-					first = "end"
-				}
 				text += sep + secret + sep + end(pick(keyTypes))
 			}
-		case roll < 0.7:
-			if first == "" {
-				first = "end"
-			}
+			lines++
+		case roll < 0.6:
 			text += sep + end(pick(keyTypes))
+			lines++
+		case roll < 0.7:
+			text += sep + opening()
+			lines++
 		default:
-			text += fmt.Sprintf("%splain%dx%dP", sep, seed, i)
+			text += sep + word()
 		}
 	}
-	switch first {
-	case "":
-		start = text
-	case "end":
-		start = keyM
-	default:
-		start = prefix
-	}
-	return text, secrets, start
+	return text, secrets, words, lines
 }
 
 func TestLegacyPrivateKeyFuzz(t *testing.T) {
@@ -298,7 +298,7 @@ func TestLegacyPrivateKeyFuzz(t *testing.T) {
 	ne := engines(t)
 	for _, w := range wraps {
 		for seed := uint64(1); seed <= seeds; seed++ {
-			text, secrets, start := pkFuzzCase(seed)
+			text, secrets, words, lines := pkFuzzCase(seed)
 			where := fmt.Sprintf("%s, seed %d: %q", w.name, seed, text)
 			e := ne()
 			res, err := e.Redact(w.wrap(text), ProfileDefault, store.Origin{Source: store.SourceSandbox})
@@ -307,16 +307,19 @@ func TestLegacyPrivateKeyFuzz(t *testing.T) {
 			}
 			out := w.unwrap(res.Text)
 			view := testkit.LegacyView(out)
-			if keyMarkerRE.MatchString(out) {
-				t.Fatalf("key header survived, %s\n→ %q", where, out)
+			// Each secret takes the line next to it; a line alone may stay.
+			if n := len(keyMarkerRE.FindAllString(out, -1)); n > lines-len(secrets) {
+				t.Fatalf("%d of %d key headers and footers survived, %s\n→ %q", n, lines, where, out)
 			}
 			for _, s := range secrets {
 				if frag, ok := testkit.FindLeak(out, s); ok {
 					t.Fatalf("key material %q survived, %s\n→ %q", frag, where, out)
 				}
 			}
-			if !strings.HasPrefix(view, start) {
-				t.Fatalf("wrong start, %s\n→ %q, want prefix %q", where, view, start)
+			for _, s := range words {
+				if !strings.Contains(out, s) {
+					t.Fatalf("%q is gone, %s\n→ %q", s, where, out)
+				}
 			}
 			if len(view) > len(text) {
 				t.Fatalf("output grew, %s\n→ %q", where, view)

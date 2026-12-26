@@ -309,6 +309,9 @@ func TestBehaviorEncHarmlessKept(t *testing.T) {
 		{name: "unicode escapes of prose", text: `s = "` + encEach("plain words", `\u%04x`) + `"`},
 		{name: "Kubernetes Secret: short user name", text: "kind: Secret\ndata:\n  username: " + encStd("admin") + "\n", kept: encStd("admin")},
 		{name: "Kubernetes ConfigMap: base64 of prose", text: "kind: ConfigMap\nbinaryData:\n  motd: " + encStd(limProse(90)) + "\n"},
+		// Nothing says that these are no lines of a block, and one so long isn't judged. hexpm, packages.txt
+		{name: "a word on each line", text: strings.Repeat("poison\nphoenix\necto\n", 800)},
+		{name: "a word on each line, over 16 KiB", gap: testkit.FalsePositive, text: strings.Repeat("poison\nphoenix\necto\n", 1200)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -416,7 +419,7 @@ func TestBehaviorEncAcceptedLeaks(t *testing.T) {
 		{name: "string concatenation in the middle", gap: testkit.Leak, text: `token = "` + tok[:20] + `" + "` + tok[20:] + `"`, gone: []string{tok[:20], tok[20:]}},
 		{name: "two JSON strings", gap: testkit.Leak, text: `["` + tok[:20] + `","` + tok[20:] + `"]`, gone: []string{tok[:20], tok[20:]}},
 		{name: "two lines", gap: testkit.Leak, text: "note " + tok[:20] + "\n" + tok[20:] + " end", gone: []string{tok[:20], tok[20:]}},
-		{name: "backslash line continuation", gap: testkit.Leak, text: "TOKEN=" + tok[:20] + "\\\n" + tok[20:] + "\n", gone: []string{tok[20:]}},
+		{name: "backslash line continuation", text: "TOKEN=" + tok[:20] + "\\\n" + tok[20:] + "\n", gone: []string{tok[20:]}},
 
 		// Other characters that look the same: no longer the secret's bytes.
 		{name: "homoglyph in the prefix (Cyrillic h)", gap: testkit.Leak, text: "note gһp_" + body + " end", gone: []string{body}},
@@ -574,6 +577,39 @@ func TestBehaviorEncPercentRunWhole(t *testing.T) {
 					t.Errorf("%v %q: %q is left: %q", p, c.text, s, res.Text)
 				}
 			}
+		}
+	}
+}
+
+// A package's file lies in a cloud's store, and a feed sends to it by a signed address with
+// escapes in it. The signature is the secret there and no more than it: the whole address was
+// one, and pieces of the file's name in it were known in every lock file (microsoft/graphrag,
+// uv.lock with a feed of Azure DevOps).
+func TestSignedAddressOfAPackage(t *testing.T) {
+	const file = "aiohttp-3.14.5-cp311-cp311-manylinux_2_17_x86_64.whl"
+	const lock = "wheels = [\n    { url = \"https://files.example.org/x/idna-3.14.5-cp311-cp311-manylinux_2_17_x86_64.whl\" },\n]\n"
+	sig := testkit.Entropy(20, 9951) + "%2B" + testkit.Entropy(20, 9952) + "%3D"
+	other := testkit.Entropy(20, 9954)
+	azure := "https://store448.vsblob.vsassets.io/b-56b9/8C1F.blob?sv=2019-07-02&sr=b&sig=" + sig + "&se=2026-12-25T10%3A30%3A36Z&sp=r&rscd=attachment%3B%20filename%3D%22" + file + "%22&P2=11"
+	for _, c := range []struct {
+		name, text string
+		secrets    []string
+		readable   bool // the file's name
+	}{
+		{"Azure's", azure, []string{sig, sig[:20]}, true},
+		{"in JSON", "{\"location\": \"" + azure + "\"}\n", []string{sig, sig[:20]}, true},
+		// What only shows without the escapes takes all of the address, as in any other.
+		{"another login in it", azure + "&next=https%3A%2F%2Fapp%3A" + other + "%40db.example.com", []string{sig, other}, false},
+		{"a token in it", azure + "&access_token=" + other, []string{sig, other}, true},
+		{"no signature", "https://store.example.com/a?token=" + other + "%2Bx&pin=4921&rscd=filename%3D" + file, []string{other, "4921"}, false},
+	} {
+		got := redactAll(t, ProfileDefault, c.text, lock)
+		testkit.AssertNoLeak(t, got[0], c.name, c.secrets...)
+		if strings.Contains(got[0], file) != c.readable {
+			t.Errorf("%s: %q", c.name, got[0])
+		}
+		if c.readable && got[1] != lock {
+			t.Errorf("%s: later the lock file is %q", c.name, got[1])
 		}
 	}
 }

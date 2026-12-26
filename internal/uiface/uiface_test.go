@@ -511,8 +511,8 @@ func TestFalsePositiveExempted(t *testing.T) {
 	r := newRig(t, nil)
 	fp := testkit.Entropy(30, 38) // high entropy: a detector takes it
 	r.do("POST", "/api/session/s1/prompt", `{"text":"api_key=`+fp+`"}`)
-	ms := marker.FindAll(r.srv.last())
-	if len(ms) != 1 {
+	ms := standin.FindAll(r.st, r.srv.last())
+	if len(ms) != 1 || strings.Contains(r.srv.last(), fp) {
 		t.Fatalf("not redacted: %s", r.srv.last())
 	}
 	var note alarm.Event

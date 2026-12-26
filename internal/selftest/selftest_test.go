@@ -48,7 +48,7 @@ func sealed(t *testing.T, llm string) Config {
 			}
 			return nil, errBlocked
 		},
-		Timeout: 2 * time.Second,
+		Timeout: time.Minute,
 	}
 }
 

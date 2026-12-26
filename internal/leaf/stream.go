@@ -25,13 +25,7 @@ func (t *Translator) scanStream(st *Stream, chunk string) string {
 	if len(ctx) > 256 {
 		ctx = ctx[len(ctx)-256:]
 	}
-	masked := []byte(ctx + chunk)
-	for _, m := range standin.FindAll(t.cfg.Store, ctx+chunk) {
-		for i := m.Start; i < m.End; i++ {
-			masked[i] = 0
-		}
-	}
-	for _, h := range t.cfg.Engine.KnownHits(string(masked)) {
+	for _, h := range t.cfg.Engine.SentHits(standin.Blank(t.cfg.Store, ctx+chunk)) {
 		if h.End > len(ctx) {
 			t.InClear(h.ID, string(h.Type))
 		}
@@ -47,7 +41,7 @@ func (t *Translator) scanStream(st *Stream, chunk string) string {
 		}
 		st.sent = kept
 	}
-	return t.resolveAfter(prev, chunk)
+	return t.resolveAfter(prev, chunk, nil)
 }
 
 // MaxHeldURL is how much of an unfinished URL a stream holds back.

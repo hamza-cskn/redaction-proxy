@@ -269,8 +269,9 @@ func TestLegacyURIStabilityMatrix(t *testing.T) {
 }
 
 func TestLegacyPortNotationIsNeverAPasswordExemption(t *testing.T) {
-	// Not "${PORT}": a whole ${NAME} holds no value (TestBehaviorURLPasswordTemplates).
-	passwords := []string{"8080", "$PORT", "${PORT:?required}", "{{ .Values.port }}", "{{ .Values.port | default 80 }}",
+	// Not "${PORT}", nor "${PORT:?required}" with what the shell says when it isn't set: they
+	// hold no value (TestBehaviorURLPasswordTemplates, TestReferenceStays). A default does.
+	passwords := []string{"8080", "$PORT", "${PORT:-required}", "{{ .Values.port }}", "{{ .Values.port | default 80 }}",
 		"$(PORT)", "#{port}", `\(port)`, "%(port)d", "{port:d}", "{}"}
 	fresh := engines(t)
 	for _, scheme := range []string{"http", "mongodb", "custom+db.v2"} {
@@ -367,17 +368,18 @@ func TestLegacyTokenShapedFilenamesAreRedacted(t *testing.T) {
 	}
 }
 
-// Deliberate conservative policies the legacy proxy documented as known
-// limitations; the new engine keeps them.
-func TestLegacyKnownLimitations(t *testing.T) {
+// The legacy proxy took everything after a key's first line for the key,
+// and documented these two as known limitations. A first line with no key
+// after it is no key (keyBlocks).
+func TestLegacyKnownLimitationsGone(t *testing.T) {
 	cases := []legacyCase{
-		{name: "PEM marker documentation", input: "Use the marker " + testkit.PEM("BEGIN PRIVATE KEY") + " to recognize PEM files.", want: "Use the marker " + pemM, count: 1},
-		{name: "PuTTY marker in code", input: `const signature = "PuTTY-User-Key-File-3:";`, want: `const signature = "` + pemM, count: 1},
+		{name: "PEM marker documentation", input: "Use the marker " + testkit.PEM("BEGIN PRIVATE KEY") + " to recognize PEM files."},
+		{name: "PuTTY marker in code", input: `const signature = "PuTTY-User-Key-File-3:";`},
 	}
 	var all []legacyCase
 	for _, c := range cases {
-		all = append(all, legacyCase{name: "(plain) " + c.name, input: c.input, want: c.want, count: c.count},
-			legacyCase{name: "(nested JSON) " + c.name, input: testkit.NestedArgs(c.input), want: testkit.NestedArgs(c.want), count: c.count})
+		all = append(all, legacyCase{name: "(plain) " + c.name, input: c.input, want: c.input},
+			legacyCase{name: "(nested JSON) " + c.name, input: testkit.NestedArgs(c.input), want: testkit.NestedArgs(c.input)})
 	}
-	runLegacy(t, "KNOWN LIMITATION ", all)
+	runLegacy(t, "no limitation any more ", all)
 }

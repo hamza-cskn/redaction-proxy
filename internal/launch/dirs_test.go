@@ -165,7 +165,7 @@ func TestLaunchMountDir(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := log.String(); !strings.Contains(got, lib+" is the sandbox's /mnt/lib: a projection, as the workspace is\n") ||
-			!strings.Contains(got, "found 1 secret values") || !strings.Contains(got, "/mnt/lib/customer-4111111111111111.txt") {
+			!strings.Contains(got, "Found 1 secret in the project's settings files") || !strings.Contains(got, "/mnt/lib/customer-4111111111111111.txt") {
 			t.Fatalf("the launch said:\n%s", got)
 		}
 		b, _ := os.ReadFile(filepath.Join(state, "compose.json"))

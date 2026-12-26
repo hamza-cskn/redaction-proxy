@@ -11,8 +11,10 @@ import (
 	"testing"
 
 	"redactproxy/internal/alarm"
+	"redactproxy/internal/database"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/fsproj"
+	"redactproxy/internal/marker"
 	"redactproxy/internal/store"
 	"redactproxy/internal/testkit"
 )
@@ -24,6 +26,7 @@ type projected struct {
 	s          *Server
 	st         *store.Store
 	real, proj string
+	databases  *database.Book // what the files name, as the proxy has it
 }
 
 // newProjected commits files on main, lets prepare go on as the host, and
@@ -37,11 +40,42 @@ func newProjected(t *testing.T, tree map[string]string, prepare func(p *projecte
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &projected{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(dir, "proj")}
-	for _, d := range []string{p.real, p.proj, filepath.Join(dir, "state")} {
+	p := &projected{t: t, real: filepath.Join(dir, "real"), proj: filepath.Join(testkit.Volume(t), "proj")}
+	for _, d := range []string{p.proj, filepath.Join(dir, "state")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	p.init(tree)
+	if prepare != nil {
+		prepare(p)
+	}
+	p.launch()
+	return p
+}
+
+// newProjectedIn is newProjected for a repository in the directory dir of the
+// workspace, which has one of its own.
+func newProjectedIn(t *testing.T, dir string, tree map[string]string, prepare func(p *projected)) *projected {
+	t.Helper()
+	if dir == "." {
+		return newProjected(t, tree, prepare)
+	}
+	var in *projected
+	all := newProjected(t, map[string]string{"top.txt": "hello\n"}, func(p *projected) {
+		in = &projected{t: t, real: filepath.Join(p.real, dir), proj: filepath.Join(p.proj, dir)}
+		in.init(tree)
+		prepare(in)
+	})
+	in.s, in.st = all.s, all.st
+	return in
+}
+
+// init makes the real repository, with the files of tree on main.
+func (p *projected) init(tree map[string]string) {
+	p.t.Helper()
+	if err := os.MkdirAll(p.real, 0o755); err != nil {
+		p.t.Fatal(err)
 	}
 	p.host("init", "-q", "-b", "main")
 	for f, c := range tree {
@@ -49,17 +83,22 @@ func newProjected(t *testing.T, tree map[string]string, prepare func(p *projecte
 	}
 	p.host("add", "-A")
 	p.host("commit", "-q", "-m", "init")
-	if prepare != nil {
-		prepare(p)
-	}
-	st, err := store.Open(filepath.Join(dir, "state", "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
+}
+
+// launch projects the repository and starts the server.
+func (p *projected) launch() {
+	t := p.t
+	t.Helper()
+	state := filepath.Join(filepath.Dir(p.real), "state")
+	st, err := store.Open(filepath.Join(state, "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.st = st
-	eng := detect.New(st, detect.Config{})
+	eng := detect.New(st, readers)
 	quiet := slog.New(slog.DiscardHandler)
-	files, err := fsproj.New(fsproj.Config{Real: p.real, Proj: p.proj, State: filepath.Join(dir, "state"), Engine: eng, Store: st,
+	p.databases = database.NewBook(database.Config{})
+	files, err := fsproj.New(fsproj.Config{Real: p.real, Proj: p.proj, State: state, Engine: eng, Store: st, Databases: p.databases.Names,
 		Alarms: alarm.New(alarm.Config{Log: quiet}), Log: quiet,
 		Git: func(ctx context.Context, args ...string) ([]byte, error) {
 			return exec.CommandContext(ctx, "git", append([]string{"-C", p.real}, args...)...).Output()
@@ -72,14 +111,23 @@ func newProjected(t *testing.T, tree map[string]string, prepare func(p *projecte
 		t.Fatal(err)
 	}
 	p.s = New(Config{WorkTree: p.real, Sandbox: p.proj, UserName: "Agent Smith", UserEmail: "smith@example.com",
-		Sync: files.Sync, Log: quiet}, eng)
-	return p
+		Sync: files.Sync, WhileGit: files.WhileGit, Secret: files.Secret, Ref: files.Ref, Reads: files.Reads, Stays: files.Stays, CleanOwn: files.CleanOwn, Log: quiet}, eng)
+}
+
+// relaunch is the next run: another process, with the store from the disk.
+func (p *projected) relaunch() *projected {
+	n := &projected{t: p.t, real: p.real, proj: testkit.Volume(p.t)}
+	n.launch()
+	return n
 }
 
 // host runs the user's own git on the real repository.
 func (p *projected) host(args ...string) string {
 	p.t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=Host", "-c", "user.email=host@example.com"}, args...)...)
+	// Without what a commit starts in the background: its lock comes and goes
+	// in .git/objects while the test looks.
+	cmd := exec.Command("git", append([]string{"-c", "user.name=Host", "-c", "user.email=host@example.com",
+		"-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
 	cmd.Dir = p.real
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -157,6 +205,35 @@ func TestProjectionCommitHoldsRealValues(t *testing.T) {
 	// From a subdirectory, and the top is the sandbox's path.
 	if r := p.s.git(t, filepath.Join(p.proj, "src"), "rev-parse", "--show-toplevel", "--show-prefix"); r.Stdout != p.proj+"\nsrc/\n" {
 		t.Fatalf("rev-parse in src: %+v", r)
+	}
+}
+
+// After an update the agent's session goes on with markers that no file has any
+// more: other rules took a word for a token (store.SetRules). What it writes
+// with one is committed with the word, and git shows that as the file does.
+func TestProjectionCommitAfterAnUpdate(t *testing.T) {
+	var mark string
+	p := newProjected(t, map[string]string{"a.go": "// all characters count\n"}, func(p *projected) {
+		st, err := store.Open(filepath.Join(filepath.Dir(p.real), "state", "store.bin"), bytes.Repeat([]byte{7}, 32), "c1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.SetRules("others")
+		mark, _ = st.Register("characters", marker.Token, store.Origin{Source: store.SourceFile, Ref: "README.md", Rule: "slack-webhook"})
+		if err := st.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := p.read(p.proj, "a.go"); got != "// all characters count\n" {
+		t.Fatalf("the projection: %q", got)
+	}
+	p.write(p.proj, "a.go", "// all "+mark+" count\n// some "+mark+" more\n")
+	if r := p.git("diff"); !strings.Contains(r.Stdout, "\n+// some characters more") || strings.Contains(r.Stdout, "\n-//") {
+		t.Errorf("diff: %s", r.Stdout)
+	}
+	p.git("commit", "-q", "-am", "more")
+	if got := p.host("show", "HEAD:a.go"); got != "// all characters count\n// some characters more\n" {
+		t.Errorf("committed: %q", got)
 	}
 }
 
@@ -259,5 +336,22 @@ func TestProjectionForcedAddOfIgnoredSecret(t *testing.T) {
 	p.git("add", "-f", "build/out.txt")
 	if got := p.host("diff", "--cached", "--name-only"); got != "build/out.txt\n" {
 		t.Fatalf("staged: %q", got)
+	}
+}
+
+// A format puts what the sandbox likes around a value. An address is hidden in
+// what git prints then, also as a piece of an open one (the multicast
+// 234.120.5.6) and where it would be a number of a drawing, which it is in a
+// file.
+func TestFormatAroundAnAddress(t *testing.T) {
+	const addr = "34.120.5.6"
+	p := newProjected(t, map[string]string{"hosts.txt": "db " + addr + "\n"}, func(p *projected) {
+		p.host("commit", "-q", "--allow-empty", "-m", addr, "-m", "is the new database")
+	})
+	for _, format := range []string{"%s %b", "2%s %b", "23%s %b", "%s/2 %b", "d=\"M%s\" %b", "<polygon points=\"1 %s\"/> %b"} {
+		out := p.git("log", "-1", "--format="+format).Stdout
+		if strings.Contains(out, addr) || !strings.Contains(out, "is the new database") {
+			t.Errorf("--format=%s prints %q", format, out)
+		}
 	}
 }

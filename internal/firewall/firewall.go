@@ -3,7 +3,7 @@
 // every packet to the proxy. There, what arrives from the agent is
 // redirected: DNS to the sinkhole, the reserved address to the proxy's own
 // endpoints, all other TCP to the gateway. Nothing is forwarded, and nothing
-// else reaches the proxy's listeners. IPv6 is not redirected (D-88): the
+// else reaches the proxy's listeners. IPv6 is not redirected: the
 // agent's network has none, and from elsewhere it is dropped.
 package firewall
 

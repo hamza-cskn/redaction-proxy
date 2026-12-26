@@ -121,7 +121,7 @@ func TestFileStandins(t *testing.T) {
 		return b
 	}
 	assertNoKeyMaterial(t, s, k)
-	testkit.AssertNoLeak(t, s, "scrubbed kubeconfig", certPEM[100:140], b64(certPEM)[100:140])
+	testkit.AssertNoLeak(t, s, "scrubbed kubeconfig", testkit.Signature(certPEM), testkit.Signature(b64(certPEM)))
 	if !marker.Pattern.MatchString(field("certificate-authority-data")) {
 		t.Errorf("the CA is not a marker: %q", field("certificate-authority-data"))
 	}

@@ -1,9 +1,10 @@
-// Package gitexec runs git for the sandbox. The sandbox has no .git: a shim
-// sends each git command to the proxy, which runs the real git on the real
-// repository and returns the output redacted. The sandbox reads a projection
-// of the working tree (internal/fsproj), so the server syncs it before and
-// after each command: git sees the sandbox's edits with their real values,
-// and what git writes into the working tree reaches the sandbox redacted.
+// Package gitexec runs git for the sandbox. The sandbox's .git is empty: a shim
+// sends each git command that concerns the user's repository to the proxy
+// (route.go), which runs the real git on the real repository and returns the
+// output redacted. The sandbox reads a projection of the working tree
+// (internal/fsproj), which is synced before and after each command: git sees the
+// sandbox's edits with their real values, and what it writes reaches the sandbox
+// redacted.
 //
 // Git runs next to the proxy's keys, so what the agent may ask for is an
 // allowlist: subcommands and, for each, the exact options. Nothing here
@@ -102,13 +103,15 @@ var (
 		"rm": {opts: []map[string]kind{set(flag, "-r", "-f", "--force", "--cached", "-q", "--quiet", "-n", "--dry-run",
 			"--ignore-unmatch")}},
 		"mv": {opts: []map[string]kind{set(flag, "-f", "--force", "-k", "-n", "--dry-run", "-v", "--verbose")}},
-		// Untracked files only: ignored ones (-x, -X) are mostly files the
-		// sandbox never sees, and git keeps no copy of what it deletes.
+		// Of ignored files (-x, -X) only the sandbox's own (clean.go): the user's
+		// it mostly never sees, and git keeps no copy of what it deletes.
 		"clean": {opts: []map[string]kind{set(flag, "-f", "--force", "-d", "-n", "--dry-run", "-q", "--quiet",
-			"-fd", "-df", "-nd", "-dn")}},
+			"-x", "-X")}},
 		"rev-parse": {opts: []map[string]kind{set(flag, "--abbrev-ref", "--short", "--show-toplevel",
 			"--is-inside-work-tree", "--show-prefix", "--verify", "-q", "--quiet", "--show-cdup", "--symbolic-full-name",
-			"--symbolic", "--is-bare-repository", "--is-shallow-repository", "--show-object-format")}},
+			"--symbolic", "--is-bare-repository", "--is-shallow-repository", "--show-object-format",
+			// Where the .git is: the sandbox has an empty one there.
+			"--git-dir", "--absolute-git-dir", "--git-common-dir", "--git-path", "--path-format", "--is-inside-git-dir")}},
 		// Names and hashes of refs and commits: build scripts' version
 		// strings and counts, Claude Code's branch checks.
 		"describe": {opts: []map[string]kind{set(flag, "--tags", "--all", "--always", "--dirty", "--long", "--abbrev",
@@ -121,7 +124,7 @@ var (
 		// One argument reads; a second would point the ref elsewhere.
 		"symbolic-ref": {opts: []map[string]kind{set(flag, "-q", "--quiet", "--short", "--no-recurse")}, check: oneRef},
 		"ls-files": {opts: []map[string]kind{set(flag, "-c", "--cached", "-m", "--modified", "-o", "--others",
-			"-d", "--deleted", "--exclude-standard", "-z", "--error-unmatch")}},
+			"-d", "--deleted", "--exclude-standard", "-z", "--error-unmatch", "-s", "--stage")}, check: exported},
 		// Remotes (remote.go): the server checks the remote's name against
 		// the ones the repository had at the start. No option names the
 		// program to run on the other side.
@@ -169,6 +172,17 @@ func stashCommand(opts, rest []string) error {
 	return nil
 }
 
+// setuptools-scm lists a project's files so: those that the .gitattributes doesn't keep
+// out of an archive. Other attributes, and other paths with this one, nobody asks for.
+const notExported = ":(exclude,attr:export-ignore)"
+
+func exported(_, rest []string) error {
+	if slices.Contains(rest, notExported) && !slices.Equal(rest, []string{".", notExported}) {
+		return fmt.Errorf("%s goes with the path . alone", notExported)
+	}
+	return nil
+}
+
 func oneRef(_, rest []string) error {
 	if len(rest) != 1 {
 		return fmt.Errorf("only reading one ref")
@@ -189,6 +203,13 @@ func remoteRead(_, rest []string) error {
 func remoteName(_, rest []string) error {
 	if len(rest) > 0 && !plainRemote.MatchString(rest[0]) {
 		return fmt.Errorf("the remote is given by its name (origin): one the repository had when the sandbox started")
+	}
+	for _, ref := range rest {
+		// Behind "--" too: git's pull hands its arguments to a fetch without
+		// that, which would take this for an option.
+		if strings.HasPrefix(ref, "-") {
+			return fmt.Errorf("%q is no branch and no tag", ref)
+		}
 	}
 	return nil
 }
@@ -225,12 +246,39 @@ func configRead(opts, rest []string) error {
 	return fmt.Errorf("only --list, or one name to read")
 }
 
+// setsHooksPath reports whether the arguments of "git config" change
+// core.hooksPath for the repository. That is how the installers of hooks begin
+// (husky, lefthook), and what many a package.json has under "prepare".
+func setsHooksPath(args []string) bool {
+	var rest []string
+	change := false
+	for i, a := range args {
+		switch {
+		case slices.Contains([]string{"--add", "--replace-all", "--unset", "--unset-all"}, a), i == 0 && (a == "set" || a == "unset"):
+			change = true
+		case strings.HasPrefix(a, "-") && a != "--local":
+			return false
+		case a != "--local":
+			rest = append(rest, a)
+		}
+	}
+	return len(rest) > 0 && strings.EqualFold(rest[0], "core.hooksPath") && (change || len(rest) == 2)
+}
+
 // Request is a git command the policy allows.
 type Request struct {
-	Dir   string   // from "-C": absolute, or relative to the caller's directory; "" for none
-	Args  []string // the subcommand and its arguments
-	Opts  []string // its options, without their values
-	Paths []string // its other arguments: revisions and paths
+	// Dropped, if set, says why the command isn't run although nothing is wrong
+	// with it: the caller goes on without what it would have done.
+	Dropped string
+	Dir     string   // from "-C": absolute, or relative to the caller's directory; "" for none
+	Args    []string // the subcommand and its arguments
+	Opts    []string // its options, without their values
+	Paths   []string // its other arguments: revisions and paths
+}
+
+// has reports whether the command has one of opts.
+func (r Request) has(opts ...string) bool {
+	return slices.ContainsFunc(r.Opts, func(o string) bool { return slices.Contains(opts, o) })
 }
 
 // Check applies the policy to a git command line (without "git"). Errors
@@ -274,6 +322,15 @@ sub:
 		return req, fmt.Errorf("no git command given")
 	}
 	name := argv[i]
+	if name == "config" && setsHooksPath(argv[i+1:]) {
+		// To refuse it would stop an "npm install", and to do it would have the
+		// user's git run what the sandbox writes.
+		return Request{Dropped: "core.hooksPath is not changed: hooks don't run for the git of this sandbox, " +
+			"and the setting is the user's repository's"}, nil
+	}
+	if name == "clean" {
+		argv = append(slices.Clone(argv[:i+1]), apart(argv[i+1:])...)
+	}
 	c, ok := commands[name]
 	if !ok {
 		return req, fmt.Errorf("git %s is not available in this sandbox: this directory is a git repository "+
@@ -286,7 +343,7 @@ sub:
 		a := argv[j]
 		switch {
 		case paths || !strings.HasPrefix(a, "-") || a == "-":
-			if err := inside(a); err != nil {
+			if err := inside(a); err != nil && (name != "ls-files" || a != notExported) {
 				return req, err
 			}
 			if err := shaped(a); err != nil {
@@ -294,6 +351,11 @@ sub:
 			}
 			rest = append(rest, a)
 		case a == "--":
+			// Git stashes the files "list" and "x" then, and what is checked here
+			// is a list.
+			if name == "stash" && len(rest) == 0 {
+				return req, fmt.Errorf("git stash: name the command first (git stash push -- file)")
+			}
 			paths = true
 		default:
 			opt, _, attached := strings.Cut(a, "=")
@@ -323,7 +385,7 @@ sub:
 		}
 	}
 	req.Args, req.Opts, req.Paths = argv[i:], opts, rest
-	return req, nil
+	return req, plainFormat(req.Args)
 }
 
 func (c command) kindOf(opt string) kind {

@@ -46,11 +46,11 @@ func everyPath(t *testing.T, e *Engine, text string) bool {
 			t.Fatalf("%q cut at %d: Redact found %v, the scanner %v", text, cut, found, hit != nil)
 		}
 		ts := e.NewTextStream(ProfileDefault, store.Origin{Source: store.SourceResponse})
-		a, err := ts.Write(text[:cut])
+		a, err := writeNow(ts, text[:cut])
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, _ := ts.Write(text[cut:])
+		b, _ := writeNow(ts, text[cut:])
 		c, _ := ts.Close()
 		if got := a + b + c; got != res.Text {
 			t.Fatalf("%q cut at %d: the stream gave %q, Redact %q", text, cut, got, res.Text)
@@ -308,16 +308,14 @@ func TestTextStreamTokenAtAForcedCut(t *testing.T) {
 		next string
 		want int
 	}{{"c", 0}, {"-", 1}} {
-		for pad := streamMaxPending - 80; pad < streamMaxPending+80; pad += 7 {
-			text := strings.Repeat("-", pad) + "a1b2" + c.next + strings.Repeat("z", 200)
-			for _, first := range []int{pad + 4 + streamHoldBack, pad + 5 + streamHoldBack, len(text) - 1} {
-				ts := e.NewTextStream(ProfileDefault, store.Origin{Source: store.SourceResponse})
-				a, _ := ts.Write(text[:first])
-				b, _ := ts.Write(text[first:])
-				d, _ := ts.Close()
-				if got := testkit.Markers(a + b + d); got != c.want {
-					t.Fatalf("followed by %q, %d bytes before, first write %d: %d markers", c.next, pad, first, got)
-				}
+		for at := range 6 { // the piece ends at each place of the value and beside it
+			pad := streamPiece - streamAhead - at
+			text := strings.Repeat("-", pad) + "a1b2" + c.next + strings.Repeat("z", streamAhead)
+			ts := e.NewTextStream(ProfileDefault, store.Origin{Source: store.SourceResponse})
+			a, _ := ts.Write(text)
+			b, _ := ts.Close()
+			if len(a) < pad-streamHold || testkit.Markers(a+b) != c.want {
+				t.Fatalf("followed by %q, %d bytes before: %d go on, %d markers", c.next, pad, len(a), testkit.Markers(a+b))
 			}
 		}
 	}
@@ -346,12 +344,12 @@ func TestCommonWord(t *testing.T) {
 			t.Errorf("%s", w)
 		}
 	}
-	for _, w := range []string{"password", "PASSWORD", " Secret ", "admin", "root", "test", "guest", "default", "example", "changeme", "postgres", "mysql", "redis", "123456", "xxxx", "****", "0000"} {
+	for _, w := range []string{"password", "PASSWORD", " Secret ", "admin", "root", "test", "guest", "default", "example", "changeme", "postgres", "mysql", "redis", "123456", "xxxx", "****", "0000", "Argon2", "pbkdf2"} {
 		if !CommonWord(w) {
 			t.Errorf("%s is not on the list", w)
 		}
 	}
-	for _, w := range []string{"", "blue", "monkey", "hunter2", "password1", "Pw-12345", "a1b2", "4821", "s3cret"} {
+	for _, w := range []string{"", "blue", "monkey", "hunter2", "password1", "Pw-12345", "a1b2", "4821", "s3cret", "argon24", "myargon2"} {
 		if CommonWord(w) {
 			t.Errorf("%q is on the list", w)
 		}
@@ -366,6 +364,74 @@ func TestCommonWord(t *testing.T) {
 		res, _ := e.Redact(text, ProfileDefault, store.Origin{})
 		if got := testkit.Markers(res.Text); got != want {
 			t.Errorf("%q: %d markers", text, got)
+		}
+	}
+}
+
+// A word that the sandbox put elsewhere by its marker is known as a whole word,
+// however long it is. The scanner of a stream has to know what stands before the
+// word: it looked at one of the word's own letters when there were more than
+// eight, took the word for a piece of a longer one, and let a password through in
+// a request, a streamed answer and a binary file.
+func TestLongWordInAStream(t *testing.T) {
+	for _, v := range []string{"sunshine", "marigolds", "Registration", strings.Repeat("marigold", 9)} {
+		e, st := newEngine(t, Config{})
+		if _, err := st.Register(v, marker.Password, store.Origin{Source: store.SourceFile, Unmatched: true}); err != nil {
+			t.Fatal(err)
+		}
+		en, _ := st.Find(v)
+		st.MatchEverywhere(en.ID, store.AsWord)
+		for text, want := range map[string]bool{
+			v: true, "x = '" + v + "'": true, "a longer text before the word " + v + " and behind": true, "a-" + v + "-b": true,
+			v + "s": false, "a longer text before the word_" + v: false, "x = '" + v + "2'": false,
+		} {
+			if len(v) > 64 && strings.Contains(text, "_") {
+				continue // what stands before so long a word is not known any more: it counts
+			}
+			if got := everyPath(t, e, text); got != want {
+				t.Errorf("%q: known %v", text, got)
+			}
+		}
+	}
+}
+
+// What can be a name in code, and what is hidden there as well.
+func TestCodeWord(t *testing.T) {
+	for v, want := range map[string]bool{
+		"tiger": true, "sunshineLane": true, "cf_auth_type": true, "time.Local": true, "correct_horse_battery": true, "TigerService": true,
+		"Tiger" + "2024": false, "hunter" + "2": false, "kfjqwpdl": false, "correct-horse-battery": false, "two words": false, "tiger!": false,
+		testkit.Entropy(24, 9410): false,
+	} {
+		if CodeWord(v) != want {
+			t.Errorf("%q: %v", v, !want)
+		}
+	}
+}
+
+// A language's own word is matched nowhere, whoever found it as a password, in a store
+// from before as well. The user's own declaration holds.
+func TestKeywordIsNotMatched(t *testing.T) {
+	const code = "class A { import(b) { return new this.class } }"
+	for _, cfg := range []Config{{}, paranoid} {
+		for _, c := range []struct {
+			typ    marker.Type
+			o      store.Origin
+			hidden bool
+		}{
+			{marker.Declared, store.Origin{Source: store.SourceFile, Rule: "discover"}, false},
+			{marker.Password, store.Origin{Source: store.SourceFile, Rule: "secret-heavy-line"}, false},
+			{marker.Declared, store.Origin{Source: store.SourceFile, Ref: "declared"}, true},
+		} {
+			e, st := newEngine(t, cfg)
+			if _, err := st.Register("class", c.typ, c.o); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := e.RedactFile("a.js", code, ProfileDefault, fromFile); err != nil || (res.Text != code) != c.hidden {
+				t.Errorf("%+v, paranoid %v: %q %v", c.o, cfg.Paranoid, res.Text, err)
+			}
+			if res, err := e.RedactFile("a.js", "f({password: \"class\"})", ProfileDefault, fromFile); err != nil || strings.Contains(res.Text, "class") {
+				t.Errorf("%+v, paranoid %v: the password shows: %q %v", c.o, cfg.Paranoid, res.Text, err)
+			}
 		}
 	}
 }

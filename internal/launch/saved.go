@@ -4,13 +4,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"redactproxy/internal/database"
 	"redactproxy/internal/gateway"
+	"redactproxy/internal/statedir"
 )
 
 // Saved is what a project's launches remember, in launch.json of the state
@@ -34,12 +39,32 @@ type Saved struct {
 	DeclaredDomains   string            `json:"declared_domains,omitempty"`
 	AllowedURL        string            `json:"allowed_url,omitempty"`
 	Agent             string            `json:"agent,omitempty"`
+	// AnyFolder: the user wants this folder for a workspace, though it is
+	// hardly a project (Folder).
+	AnyFolder bool `json:"any_folder,omitempty"`
+	// NoWindow: the user opens OpenCode's window on their own.
+	NoWindow bool `json:"no_window,omitempty"`
+	// NoTools: the project's languages and tools are the user's to bring.
+	NoTools bool `json:"no_tools,omitempty"`
+	// Tools are the images that hold them (Config.tools), the last one the
+	// one that the sandbox's stands on. Lost are the ways to bring one that
+	// went wrong, by the image that would have come of it.
+	Tools []string        `json:"tools,omitempty"`
+	Lost  map[string]Lost `json:"lost_tools,omitempty"`
 	// Files: host path of a credential file → what the user answered when
 	// the launcher offered it.
 	Files map[string]Answer `json:"files,omitempty"`
 	// Allow are the allow entries the user typed on the console ("allow"):
 	// each launch adds them to the policy it starts the proxy with.
 	Allow []string `json:"allow,omitempty"`
+	// Databases are the databases they opened there.
+	Databases []string `json:"databases,omitempty"`
+	// Unasked are the databases on this computer that the files named before the first
+	// sandbox ran, until the user has answered whether it may use them (askDatabases).
+	Unasked []database.Named `json:"databases_unasked,omitempty"`
+	// Stopped is when the last sandbox was gone; zero while one runs, or when
+	// nobody was there to see it end (store.SandboxGone).
+	Stopped time.Time `json:"stopped,omitzero"`
 }
 
 // Answer is the user's answer about one credential file. Hosts are the
@@ -95,10 +120,20 @@ func remember(cfg *Config) (Saved, error) {
 	if cfg.Given["mount"] {
 		s.Mounts = cfg.Mounts
 	} else if len(s.Mounts) > 0 {
-		cfg.Mounts = map[string]string{}
-		for t, h := range s.Mounts {
-			cfg.Mounts[t] = h
-		}
+		cfg.Mounts = maps.Clone(s.Mounts)
+	}
+	if cfg.Given["any-folder"] {
+		s.AnyFolder = cfg.AnyFolder
+	}
+	if cfg.Given["no-window"] {
+		s.NoWindow = cfg.NoWindow
+	} else {
+		cfg.NoWindow = s.NoWindow
+	}
+	if cfg.Given["no-tools"] {
+		s.NoTools, s.Lost = cfg.NoTools, nil // looked for once more
+	} else {
+		cfg.NoTools = s.NoTools
 	}
 	if cfg.Given["port"] {
 		s.HostPort = cfg.HostPort
@@ -111,15 +146,52 @@ func remember(cfg *Config) (Saved, error) {
 // readSaved reads the project's saved launch; none is an empty one.
 func readSaved(stateDir string) (Saved, error) {
 	var s Saved
-	p := filepath.Join(stateDir, savedFile)
-	if b, err := os.ReadFile(p); err == nil {
-		if err := json.Unmarshal(b, &s); err != nil {
-			return s, fmt.Errorf("launch: %s: %w (-forget starts it anew)", p, err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	b, err := os.ReadFile(filepath.Join(stateDir, savedFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	} else if err != nil {
 		return s, err
 	}
+	if json.Unmarshal(b, &s) != nil {
+		return Saved{}, &Trouble{Cause: "the settings that were saved for this project can't be read any more",
+			Fix: "redactproxy launch -forget starts it without them; if you once gave options, such as -policy-file, give them again with it"}
+	}
 	return s, nil
+}
+
+// lately are the ways to bring a tool that went wrong a short while ago. A day
+// later there can be an image, or a server is back.
+func (s Saved) lately(now time.Time) map[string]Lost {
+	lost := map[string]Lost{}
+	for tag, l := range s.Lost {
+		if ago := now.Sub(l.At); ago >= 0 && ago < lostFor {
+			lost[tag] = l
+		}
+	}
+	return lost
+}
+
+// mend makes room for new files where those of the state directory can't be
+// read and nothing is lost with them: what a full disk left of a first start.
+// The settings stay in the way if a sandbox ever started with them. They may
+// have named a policy file, and to go on without it would allow more than the
+// user did.
+func mend(stateDir string, log io.Writer) {
+	broken := func(name string, whole func([]byte) bool) bool {
+		file := filepath.Join(stateDir, name)
+		b, err := os.ReadFile(file)
+		return err == nil && !whole(b) && os.Remove(file) == nil
+	}
+	anew := false
+	for _, name := range []string{statedir.IDFile, caStore} {
+		anew = broken(name, func(b []byte) bool { return statedir.Mark(name, b) }) || anew
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, composeFile)); errors.Is(err, os.ErrNotExist) {
+		anew = broken(savedFile, func(b []byte) bool { return json.Unmarshal(b, &Saved{}) == nil }) || anew
+	}
+	if anew {
+		fmt.Fprintln(log, "Some of redactproxy's own files for this project were broken, and it makes new ones. Nothing of yours is lost.")
+	}
 }
 
 // rememberAllow saves an allow entry the running proxy took from the
@@ -136,22 +208,45 @@ func rememberAllow(stateDir, entry string) error {
 	return s.save(stateDir)
 }
 
+var errNotRemembered = errors.New("no launch remembers it")
+
+// rememberDatabase saves for the project's next launches that a database is open, or takes
+// it out again.
+func rememberDatabase(stateDir, addr string, open bool) error {
+	if _, err := os.Stat(stateDir); err != nil {
+		return err
+	}
+	s, err := readSaved(stateDir)
+	had := slices.Contains(s.Databases, addr)
+	// The user has spoken of it: no launch asks.
+	s.Unasked = slices.DeleteFunc(s.Unasked, func(n database.Named) bool { return n.String() == addr })
+	switch {
+	case err != nil || open && had:
+		return err
+	case open:
+		s.Databases = append(s.Databases, addr)
+	case !had:
+		return errNotRemembered
+	default:
+		s.Databases = slices.DeleteFunc(s.Databases, func(a string) bool { return a == addr })
+	}
+	return s.save(stateDir)
+}
+
 func (s Saved) save(stateDir string) error {
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(stateDir, savedFile), append(b, '\n'), 0o600)
+	return statedir.Write(filepath.Join(stateDir, savedFile), append(b, '\n'), 0o600)
 }
 
 // credentialFiles adds the credential files of the user's home (Detect) to
 // cfg, and returns the hosts they name for the policy's allow list: only
-// the files the user let it have. With -home-credentials (HomeCredentials)
-// it has them all, and that is saved as a yes for each. Without it, a file
-// with a yes saved for every host it names is used; one with no answer, or
-// that names a host the yes didn't cover, is left out, said once in one
-// line, and saved as a no. Nothing is asked. A -mount on a file's place
-// stands in front of it.
+// the files the user let it have. Nothing is asked: -home-credentials is a yes
+// to all of them, and is saved for each. Without it, a file is used that has a
+// yes saved for every host it names; any other is left out, said once in one
+// line, and saved as a no. A -mount on a file's place stands in front of it.
 func (cfg *Config) credentialFiles(d Deps, pc gateway.PolicyConfig, s *Saved) ([]string, error) {
 	if d.Home == "" {
 		return nil, nil

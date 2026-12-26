@@ -1,0 +1,141 @@
+The line above or below a key is no key. A test compares with one, a program
+looks for one, a text explains one: where the other line is missing, the text
+between them is code. It was hidden up to the end of the file, and pieces of
+it in all other files.
+
+=== a line above a key teaches no code
+-- Stirling-Tools/Stirling-PDF: app/proprietary/src/main/java/stirling/software/proprietary/policy/webhook/WebhookIds.java --
+        return ENCODER.encodeToString(buffer);
+-- Stirling-Tools/Stirling-PDF: app/core/src/test/java/stirling/software/SPDF/service/OsTrustStoreTest.java --
+        return "<%= BEGIN CERTIFICATE %>\n"
+                + Base64.getMimeEncoder(64, "\n".getBytes()).encodeToString(cert.getEncoded());
+-- Stirling-Tools/Stirling-PDF: app/proprietary/src/main/java/stirling/software/proprietary/connectedaccount/ConnectedAccountService.java --
+                                CredentialEncryption.encryptBytes(bytes);
+-- Stirling-Tools/Stirling-PDF: app/proprietary/src/test/java/stirling/software/proprietary/policy/asset/JpaPolicyAssetStoreDbTest.java --
+        byte[] content = "<%= BEGIN PRIVATE KEY %>".getBytes();
+        assertArrayEquals(content, CredentialEncryption.decryptBytes(atRest));
+-- Yelp/detect-secrets: detect_secrets/main.py --
+    if args.only_allowlisted:
+        secrets = SecretsCollection(root=args.custom_root)
+-- Yelp/detect-secrets: tests/plugins/private_key_test.py --
+            '<%= BEGIN PRIVATE KEY %>\n'
+        secrets = SecretsCollection()
+-- atuinsh/atuin: crates/atuin-common/build.rs --
+    } else {
+        Blocks::Drop
+    }
+-- atuinsh/atuin: crates/atuin-daemon/src/session_capture/tools.rs --
+        } else {
+        "{}{}{}<%= END PGP PRIVATE KEY BLOCK %>\nlog line of output",
+-- danny-avila/LibreChat: packages/data-schemas/src/methods/insights.ts --
+    const heatmap = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+    for (const cell of heatmapCells) {
+    }
+-- danny-avila/LibreChat: packages/api/src/admin/secrets.spec.ts (source) --
+    '{"type":"service_account","private_key":"<%= BEGIN PRIVATE KEY %>x"}';
+    endpoints: { azureOpenAI: azure() },
+    redactResolvedConfigSecrets(resolved.config);
+    for (const target of [resolved.endpoints.azureOpenAI, resolved.config.endpoints.azureOpenAI]) {
+    }
+-- firebase/php-jwt: composer.json --
+        "phpseclib/phpseclib": "^3.0||^4.0.1"
+-- firebase/php-jwt: src/JWT.php --
+<?php
+        return \str_replace('=', '', \strtr(\base64_encode($input), '+/', '-_'));
+-- firebase/php-jwt: src/JWK.php --
+<?php
+                return new Key($publicKey, $jwk['alg']);
+        return "<%= BEGIN PUBLIC KEY %>\r\n" .
+            \chunk_split(\base64_encode($rsaPublicKey), 64) .
+-- firebase/php-jwt: README.md (source) --
+$privateRsKey = '<%= BEGIN RSA PRIVATE KEY %> ...';
+$publicKey = '<%= BEGIN PUBLIC KEY %> ...';
+* PS256 support requires phpseclib/phpseclib
+$decoded = JWT::decode($jwt, new Key($publicKey, 'PS256'));
+-- go-gitea/gitea: cmd/web.go --
+	source := fmt.Sprintf("%s:%s", setting.HTTPAddr, setting.PortToRedirect)
+-- go-gitea/gitea: tests/integration/api_packages_debian_test.go --
+	t.Run("RepositoryKey", func(t *testing.T) {
+		assert.Contains(t, resp.Body.String(), "<%= BEGIN PGP PUBLIC KEY BLOCK %>")
+	})
+						uploadURL := fmt.Sprintf("%s/pool/%s/%s/upload", rootURL, distribution, component)
+-- hashicorp/terraform-provider-aws: internal/types/aws_region.go --
+	return regexache.MustCompile(CanonicalRegionPattern).MatchString(s)
+-- hashicorp/terraform-provider-aws: internal/service/iam/server_certificate_data_source_test.go --
+					resource.TestMatchResourceAttr(dataSourceName, "certificate_body", regexache.MustCompile("^<%= BEGIN CERTIFICATE %>")),
+					resource.TestMatchResourceAttr(dataSourceName, "path", regexache.MustCompile("/test-path/")),
+-- jpadilla/pyjwt: jwt/algorithms.py --
+def get_default_algorithms() -> dict[str, Algorithm]:
+-- jpadilla/pyjwt: tests/test_advisory.py --
+        #            b"<%= BEGIN RSA PUBLIC KEY %>",
+        algorithm_names = list(get_default_algorithms())
+-- n8n-io/n8n: packages/nodes-base/nodes/Odoo/v1/GenericFunctions.ts --
+	} catch (error) {
+		throw new NodeApiError(this.getNode(), error as JsonObject);
+	}
+-- n8n-io/n8n: packages/@n8n/utils/src/lru-cache.ts --
+			throw new Error('LruCache capacity must be at least 1');
+-- n8n-io/n8n: packages/@n8n/utils/src/client-assertion.ts --
+			'The Certificate field must contain a PEM certificate (<%= BEGIN CERTIFICATE %>).',
+	} catch (error) {
+		throw new Error(
+-- node-saml/node-saml: src/xml.ts --
+    const publicCert = keyInfoToPem(options.publicCert, "CERTIFICATE", "publicCert");
+-- node-saml/node-saml: test/crypto.spec.ts --
+            `<%= BEGIN CERTIFICATE %>\n${TEST_CERT_MULTILINE}\n<%= END PUBLIC KEY %>`,
+        expect(() => keyInfoToPem(trailing, "CERTIFICATE", "idpCert")).to.throw(
+            "<%= BEGIN CERTIFICATE %>\nI'm not base64\n<%= END CERTIFICATE %>",
+-- outline/outline: server/env.ts --
+    } catch (_err) {
+      throw new Error(
+-- outline/outline: server/storage/files/S3Storage.cloudfront.test.ts (source) --
+    mockEnv.AWS_CLOUDFRONT_PRIVATE_KEY = "<%= BEGIN RSA PRIVATE KEY %>";
+      throw new Error("signing failed");
+-- taskforcesh/bullmq: src/classes/redis-relay-backend.ts --
+  private readonly connectionOpts: ConnectionOptions;
+-- taskforcesh/bullmq: rust/tests/connection_test.rs --
+            root_cert: Some(b"<%= BEGIN CERTIFICATE %>".to_vec()),
+        QueueOptions {
+            connection: RedisConnectionOptions {
+-- taskforcesh/bullmq: rust/src/options.rs --
+        Self {
+            connection: RedisConnectionOptions::default(),
+        }
+
+=== a line above one key and a line below another teach no code
+-- n8n-io/n8n: packages/nodes-base/nodes/Kafka/utils.ts --
+	const tls = asNodeError(ctx, () => {
+		const { ca, cert, key } = readTlsMaterial(credentials, 'Schema Registry');
+	});
+-- n8n-io/n8n: packages/@n8n/utils/src/format-pem-block.test.ts --
+		const mismatched = `<%= BEGIN RSA PRIVATE KEY %>${'A'.repeat(64)}<%= END EC PRIVATE KEY %>`;
+
+	it('should keep a multiline encrypted PEM with Proc-Type/DEK-Info unchanged', () => {
+		const encrypted = `<%= BEGIN RSA PRIVATE KEY %>
+<%= END RSA PRIVATE KEY %>`;
+	});
+
+=== the text behind a line above a key stays
+-- plausible/analytics: extra/lib/plausible/auth/sso/saml_config.ex --
+    if String.starts_with?(cleaned, "<%= BEGIN CERTIFICATE %>") do
+
+=== the place of a key in an example is no key
+gap: false positive, the line and its three dots are taken for the value of $publicKey
+-- firebase/php-jwt: README.md --
+$publicKey = '<%= BEGIN PUBLIC KEY %> ...';
+
+=== a long text behind a line above a key is not cut
+-- charmbracelet/crush: internal/redact/redact_window_test.go --
+		`const header = "<%= BEGIN PRIVATE KEY %>"`,
+<%= code 9000 %>
+-- danny-avila/LibreChat: vendor/code/browser-enrollment-protocol.js --
+  if (typeof value !== 'string' || value.length > 4096 || !value.startsWith('<%= BEGIN PUBLIC KEY %>\n')) return false;
+<%= code 9000 %>
+-- toss/es-toolkit: .yarn/releases/yarn-4.12.0.cjs --
+var tJ="<%= BEGIN PUBLIC KEY %>";function n2t(t){switch(t.keyType){case"rsa":return i2t(t);case"ed25519":return s2t(t)}}
+<%= code 9000 %>
+-- atuinsh/atuin: crates/atuin-common/src/secrets/structural.rs --
+                redacted: "<%= BEGIN OPENSSH PRIVATE KEY %>****<%= END OPENSSH PRIVATE KEY %>",
+<%= code 9000 %>
+                redacted: "<%= BEGIN OPENSSH PRIVATE KEY %>****",
+<%= code 9000 %>

@@ -1,4 +1,4 @@
-// Package uiface is the proxy's UI face (brief §5.1): the stock OpenCode
+// Package uiface is the proxy's UI face: the stock OpenCode
 // TUI on the host talks to the OpenCode server in the sandbox through it.
 //
 // Downstream, toward the TUI, markers become real values in every JSON
@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -40,6 +41,7 @@ import (
 	"redactproxy/internal/detect"
 	"redactproxy/internal/jsontree"
 	"redactproxy/internal/leaf"
+	"redactproxy/internal/netutil"
 	"redactproxy/internal/store"
 	"redactproxy/internal/vendor"
 )
@@ -92,9 +94,10 @@ func New(cfg Config) *Face {
 	}
 	f := &Face{cfg: cfg, text: leaf.New(leaf.Config{Face: "ui", Shown: "the TUI",
 		Engine: cfg.Engine, Store: cfg.Store, Alarms: cfg.Alarms, Bound: cfg.Bound})}
+	parameter := regexp.MustCompile(`\\\{[A-Za-z]+\\\}`)
 	for _, r := range routes {
 		pat := regexp.QuoteMeta(r.path)
-		pat = regexp.MustCompile(`\\\{[A-Za-z]+\\\}`).ReplaceAllString(pat, `[^/]+`)
+		pat = parameter.ReplaceAllString(pat, `[^/]+`)
 		pat = strings.ReplaceAll(pat, `/\*`, `/.*`)
 		f.re = append(f.re, &compiled{r.method, regexp.MustCompile("^" + pat + "$"), r.pol})
 	}
@@ -112,8 +115,7 @@ func (f *Face) policy(method, path string) policy {
 
 // integrationID is the {integrationID} segment of /api/integration/{id}/...
 func integrationID(path string) string {
-	rest, _ := strings.CutPrefix(path, "/api/integration/")
-	id, _, _ := strings.Cut(rest, "/")
+	id, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/integration/"), "/")
 	return id
 }
 
@@ -190,8 +192,8 @@ func (f *Face) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	ct := resp.Header.Get("Content-Type")
-	if v := resp.Header.Get("Content-Type"); v != "" {
-		w.Header().Set("Content-Type", v)
+	if ct != "" {
+		w.Header().Set("Content-Type", ct)
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	if strings.HasPrefix(ct, "text/event-stream") {
@@ -276,7 +278,7 @@ func (f *Face) upstreamBody(r *http.Request, pol policy, body []byte) ([]byte, e
 			}
 			return sandboxDir // a host path outside the workspace never goes
 		}
-		if strings.HasPrefix(s, "data:") && strings.Contains(s[:min(len(s), 80)], ";base64,") {
+		if leaf.Binary(s) {
 			walkErr = errBinary
 			return s
 		}
@@ -289,7 +291,7 @@ func (f *Face) upstreamBody(r *http.Request, pol policy, body []byte) ([]byte, e
 }
 
 // credential turns a provider key the user typed into a marker bound to its
-// vendor (§5.2). The real key stays in the store, the sandbox gets the marker.
+// vendor. The real key stays in the store, the sandbox gets the marker.
 func (f *Face) credential(r *http.Request, v any) (any, error) {
 	obj, ok := v.(jsontree.Object)
 	if !ok {
@@ -355,7 +357,7 @@ func (f *Face) downstreamBody(ct string, b []byte) []byte {
 	if utf8.Valid(b) {
 		return []byte(f.text.Resolve(string(b)))
 	}
-	if hit := f.cfg.Engine.ScanKnown(b); hit != nil {
+	if hit := f.cfg.Engine.NewSentScanner().All(b); hit != nil {
 		f.text.InClear(hit.ID, string(hit.Type))
 	}
 	return b
@@ -365,7 +367,7 @@ func (f *Face) downstreamBody(ct string, b []byte) []byte {
 
 // stream relays the server's events: each "data:" line is one event.
 func (f *Face) stream(w http.ResponseWriter, body io.Reader) {
-	fl, _ := w.(http.Flusher)
+	live := netutil.NewLive(w)
 	st := streams{}
 	sc := bufio.NewScanner(body)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
@@ -374,25 +376,15 @@ func (f *Face) stream(w http.ResponseWriter, body io.Reader) {
 		data, ok := strings.CutPrefix(line, "data: ")
 		if !ok {
 			if strings.HasPrefix(line, ":") { // heartbeats
-				io.WriteString(w, line+"\n\n")
-				if fl != nil {
-					fl.Flush()
-				}
+				io.WriteString(live, line+"\n\n")
 			}
 			continue
 		}
 		if f.cfg.Alarms.Frozen() {
 			return // nothing from the sandbox reaches the TUI until you resume
 		}
-		out, ok := f.event(st, []byte(data))
-		if !ok {
-			continue
-		}
-		w.Write([]byte("data: "))
-		w.Write(out)
-		w.Write([]byte("\n\n"))
-		if fl != nil {
-			fl.Flush()
+		if out, ok := f.event(st, []byte(data)); ok {
+			live.Write(slices.Concat([]byte("data: "), out, []byte("\n\n")))
 		}
 	}
 }
@@ -413,8 +405,9 @@ var endOf = map[string]string{
 }
 
 func streamKey(typ string, data jsontree.Object) string {
+	ordinal, _ := data.Get("ordinal")
 	return typ + "|" + data.String("sessionID") + "|" + data.String("assistantMessageID") + "|" +
-		ordinal(data) + "|" + data.String("id")
+		fmt.Sprint(ordinal) + "|" + data.String("id")
 }
 
 // event filters one event. ok is false when it is dropped.
@@ -425,7 +418,7 @@ func (f *Face) event(st streams, raw []byte) ([]byte, bool) {
 		return nil, false
 	}
 	typ := obj.String("type")
-	switch eventPolicy(typ) {
+	switch events[typ] {
 	case evDrop:
 		// A value the dictionary knows, in what the sandbox tried to put
 		// in the TUI: a guess, alarmed as on any other path.
@@ -457,8 +450,7 @@ func (f *Face) event(st streams, raw []byte) ([]byte, bool) {
 		return out, err == nil
 	}
 	if d, ok := endOf[typ]; ok && data != nil {
-		key := streamKey(d, data)
-		delete(st, key)
+		delete(st, streamKey(d, data))
 	}
 	out, err := jsontree.Encode(leaf.Walk(obj, "", func(k, s string) string {
 		if k == "type" || k == "id" {
@@ -476,9 +468,4 @@ func (f *Face) refuse(w http.ResponseWriter, status int, reason string, r *http.
 	w.WriteHeader(status)
 	b, _ := json.Marshal(map[string]any{"_tag": "RedactionProxy", "message": "redaction proxy: " + reason})
 	w.Write(b)
-}
-
-func ordinal(data jsontree.Object) string {
-	v, _ := data.Get("ordinal")
-	return fmt.Sprint(v)
 }

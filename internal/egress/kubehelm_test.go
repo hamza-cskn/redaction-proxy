@@ -98,6 +98,9 @@ func helmGet(t *testing.T, w *world, body string) string {
 	return s.Data["release"]
 }
 
+// helmContact is an address in the release of helmFixture.
+const helmContact = "ops.team@acme-tools.io"
+
 // helmFixture is a release with secrets in its values, its manifest and its
 // chart's files, and those secrets.
 func helmFixture() (rel map[string]any, manifest string, secrets []string, known string) {
@@ -106,6 +109,7 @@ func helmFixture() (rel map[string]any, manifest string, secrets []string, known
 	manifest = "---\n# Source: web/templates/cm.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\ndata:\n  mode: fast\n" +
 		"---\n# Source: web/templates/secret.yaml\napiVersion: v1\nkind: Secret\nmetadata:\n  name: web\n  labels:\n    app: web\ntype: Opaque\n" +
 		"data:\n  password: " + base64.StdEncoding.EncodeToString([]byte(weak)) + "\n  \"quoted.key\": \"" + base64.StdEncoding.EncodeToString([]byte(conn)) + "\" # a comment\n" +
+		"  contact: " + base64.StdEncoding.EncodeToString([]byte(helmContact)) + "\n" +
 		"stringData:\n  conn: " + conn + "\n  notes: |\n    first-line-2024\n    second-line-2024\n  empty: \"\"\n" +
 		"---\n# Source: web/templates/deploy.yaml\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
 	binary := append([]byte{0, 1, 2, 0xff, 0xfe, 0, 0x9c}, []byte(known+"\x00\xff")...)
@@ -116,8 +120,8 @@ func helmFixture() (rel map[string]any, manifest string, secrets []string, known
 		"chart": map[string]any{"metadata": map[string]any{"name": "web", "version": "0.1.0"},
 			"templates": []helmFile{{"templates/cm.yaml", []byte("kind: ConfigMap\ndata:\n  mode: {{ .Values.mode }}\n  token: " + token + "\n")}},
 			"files":     []helmFile{{"logo.bin", binary}}},
-		"config": map[string]any{"mode": "fast", "db": map[string]any{"password": pw}, "extra": string(extra)}, "manifest": manifest}
-	return rel, manifest, []string{pw, token, known, weak, conn, "first-line-2024", "second-line-2024", odd}, known
+		"config": map[string]any{"mode": "fast", "contact": helmContact, "db": map[string]any{"password": pw}, "extra": string(extra)}, "manifest": manifest}
+	return rel, manifest, []string{pw, token, known, weak, conn, helmContact, "first-line-2024", "second-line-2024", odd}, known
 }
 
 // A helm release reaches the sandbox as a release helm reads: its values,
@@ -130,6 +134,7 @@ func TestHelmReleaseRedactedInside(t *testing.T) {
 	if _, err := w.store.Register(known, marker.Token, store.Origin{Source: store.SourceFile, Rule: "github-token"}); err != nil {
 		t.Fatal(err)
 	}
+	contact := w.alias(helmContact, marker.Email)
 	data := helmGet(t, w, helmSecretJSON(packRelease(t, rel)))
 	got, js := unpackRelease(t, data)
 	noKubeLeak(t, js+got.Manifest, "release", secrets...)
@@ -161,6 +166,11 @@ func TestHelmReleaseRedactedInside(t *testing.T) {
 			dec, err := base64.StdEncoding.DecodeString(v)
 			if ms := marker.FindAll(string(dec)); err != nil || len(ms) != 1 || ms[0].End != len(dec) {
 				t.Errorf("data line %q: want base64 of a marker", l)
+			}
+		case "contact":
+			dec, err := base64.StdEncoding.DecodeString(v)
+			if err != nil || string(dec) != contact || got.Config["contact"] != contact {
+				t.Errorf("data line %q (%s), config %v: want the address's stand-in, in base64 under data", l, dec, got.Config["contact"])
 			}
 		case "conn":
 			if ms := marker.FindAll(v); len(ms) != 1 || ms[0].Start != 0 || ms[0].End != len(v) {
@@ -271,7 +281,10 @@ func TestHelmReleaseWrittenBackReal(t *testing.T) {
 	if _, err := w.store.Register(known, marker.Token, store.Origin{Source: store.SourceFile, Rule: "github-token"}); err != nil {
 		t.Fatal(err)
 	}
-	w.store.Bind(marker.FindAll(mustMarker(t, w, known))[0].ID, store.Binding{Host: "k8s.test", Position: "auth", Ref: "kubeconfig"})
+	w.alias(helmContact, marker.Email)
+	for _, v := range []string{known, helmContact} {
+		w.store.Bind(marker.FindAll(mustMarker(t, w, v))[0].ID, store.Binding{Host: "k8s.test", Position: "auth", Ref: "kubeconfig"})
+	}
 	data := helmGet(t, w, helmSecretJSON(packRelease(t, rel)))
 	_, read := unpackRelease(t, data)
 	noKubeLeak(t, read, "release read", secrets...)
@@ -353,21 +366,39 @@ func TestHelmReleaseForeignMarker(t *testing.T) {
 		t.Errorf("the cluster got %s", js)
 	}
 
-	// A marker in a base64 run too long to be read, or under more base64 than is read, can't be put
-	// back: such a release isn't written. Nor is one whose base64 goes deeper than can be checked.
-	n := up.count()
 	b64 := func(s string, n int) string {
 		for ; n > 0; n-- {
 			s = base64.StdEncoding.EncodeToString([]byte(s))
 		}
 		return s
 	}
+	long := func(s string) string {
+		return b64(strings.Repeat("some text ", 6000)+"token: "+s+" and more", 1)
+	}
+	blobs := func(blob string) string {
+		return helmProtobuf(packRelease(t, map[string]any{"name": "web", "config": map[string]any{"blob": blob}}))
+	}
+	// A base64 run is read whatever its length.
+	body = blobs(long(mk))
+	if resp, reply := post(); resp.StatusCode != 200 {
+		t.Fatalf("a long run: %d %s", resp.StatusCode, reply)
+	}
+	got, _ = sentRelease(t, up)
+	if cfg, _ := got["config"].(map[string]any); cfg["blob"] != long(token) {
+		t.Error("the cluster didn't get the value in a long run")
+	}
+
+	// A marker that isn't approved for this cluster, in a run of any length, or one under more base64
+	// than is read, can't be put back: such a release isn't written. Nor is one whose base64 goes
+	// deeper than can be checked.
+	n := up.count()
+	_, other := bindToken(t, w, "third.test", 96)
 	for name, blob := range map[string]string{
-		"long run":     b64(strings.Repeat("some text ", 6000)+"token: "+mk+" and more", 1),
-		"three levels": b64("token: "+mk+" and more", 3),
-		"too deep":     b64("nothing here but text, and enough of it to be a run", 9),
+		"another one, in a long run": long(other),
+		"three levels":               b64("token: "+mk+" and more", 3),
+		"too deep":                   b64("nothing here but text, and enough of it to be a run", 9),
 	} {
-		body = helmProtobuf(packRelease(t, map[string]any{"name": "web", "config": map[string]any{"blob": blob}}))
+		body = blobs(blob)
 		if resp, reply := post(); resp.StatusCode != http.StatusForbidden || up.count() != n {
 			t.Errorf("%s: %d %s", name, resp.StatusCode, reply)
 		}
