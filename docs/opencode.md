@@ -1381,10 +1381,100 @@ are there (`internal/vendor/proxied.go`; "Proxied mode").
 The sandbox holds markers only, so a value from the dictionary in clear in
 what it writes or sends is the model's guess (low-entropy values like
 hostnames can be guessed from context) or a leak. The proxy can't tell
-them apart. Wherever it can, it **redacts** the value, turning it into its
+them apart. On every way out of the sandbox, to the model, to a service, to
+DNS and in a push, it **redacts** the value, turning it into its
 marker, raises an alarm on the console (one line per value, place and
 reason, counted after that),
-and the session goes on.
+and the session goes on. Your own disk is no way out: see the next part.
+
+### What the agent types is in your file as typed
+
+An agent writes a test with the route `/api/v1/auth/email/login`. A line in
+your notes had made a password of that route. The sandbox showed the file as
+written and its test passed, and your file had `__redacted_password_…__` in
+it three times, which the agent then committed. A marker in your own file
+protects little: you have the value, and the agent has it too, since it
+typed it. So in `default` mode:
+
+- **What somebody can write without having read it here is in your file as
+  it was typed**, whole or as a piece of a line: an address, a host, a mail
+  address, a route, a word or a phrase, a password like `Tiger2024`, a phone
+  number, the head that every token of a kind begins with
+  (`eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9`), a test's card number. So it is in
+  a binary file, and in the name of a file or a folder that the agent makes.
+  The console says so once for a value, in a notice:
+  `the sandbox wrote text that is the same as a known value … your file has
+  it as it was typed: nothing was changed or held back`. Nothing is broken,
+  and nothing is to do.
+- **What nobody can guess is its marker there, with an alarm**, as before:
+  an issuer's token, a line of a key, a password's hash, a signed token, a
+  key in hex, a random password of 16 characters and more. There it is a
+  leak. A new file with such a value in its name stays in the sandbox, and a
+  binary file with one is not written. So it is with whatever you declared
+  (`-declared-file`), however plain, and with every value in `paranoid`
+  mode.
+
+**What stands in clear on your disk now that didn't before:** a secret of
+yours that is no random value, in a file where the agent wrote it. For that
+the agent must have it already: by a guess, or because it leaked. If it is
+`DB_PASSWORD=Tiger2024` from your `.env` and the agent writes it into the
+README, your README has the password, and the console's notice is all that
+tells you. Before, the README had a marker, and an alarm said so. A push from
+the sandbox still asks you first (below); one from your own terminal doesn't.
+Random values under 16 characters (`d2LkV78zLx!t`), a card's real number and
+an IBAN are on this side of the line too: no measure tells them from a
+test's.
+
+**The line** is drawn by the text that was typed, and by its type, which the
+marker names too: the agent has both, so the answer tells it nothing. An
+address, a host, a mail address and a phone number are always typed. In any
+other value a piece counts as random if it is 16 characters or more of one
+run, has many different characters, and doesn't read as words, a path or a
+name (the measure of "A name under a token's key" below); so does a key in
+hex of 32 digits, with dashes or without, and a word of 24 characters and
+more with signs in it (a framework's secret key, a hash with its salt). Text
+in base64 or behind percent signs is read as the text that it is. Of the
+38,931 places that the rules hide outside of tests in 220 real projects,
+2,228 have a value that counts as random. Known to fall on the wrong side:
+an example's key that everybody knows (`0123456789abcdef0123456789abcdef`) is
+a marker.
+
+**The agent can't find out more than before** whether what it typed is a
+secret. It reads its own text back in both cases, until the file is read
+anew (the dictionary grew, you saved the file, the next start): then it sees
+the marker, in both cases, as before. `git diff`, `git status` and `git log`
+show the marker in both cases, as before. A file with a random value in its
+name is missing in `git status`, and one with a plain value is there under
+the marker: that tells which side the value is on, which the agent can work
+out from the text.
+
+**Your file doesn't hold the value because the agent typed it.** A marker
+that the agent writes into the same file stays a marker (a list of ten
+thousand passwords, and below it the marker of yours), and a host that the
+agent wrote beside the value is bound to nothing, at the next start neither.
+From the next start on the file is yours like any other: the value is hidden
+in it where it is known from elsewhere, an edit of other lines leaves that
+line as it is, and a marker that the agent writes there then becomes the
+value, as in every file that has it.
+
+**`fp N` repairs your files.** When you say that a value is no secret, every
+file of yours that has its marker gets the value in its place, in both modes:
+at once, and later when such a file comes from another branch. Before, the
+marker stayed for good. Each start names the files that have a marker of a
+value which still is one, ten values at most, with `show N` and `fp N` as
+ever: the agent sees such a file as it wrote it, so nobody else tells you. A
+value that was written in another form (in base64, with a URL's escapes)
+comes back in its plain form.
+
+| What the sandbox writes to your side | Before | Now, in `default` mode |
+|---|---|---|
+| A line of a file, a known value in it | its marker in your file, with an alarm (a notice for an address or a host); the value itself if the file holds it, or the project, for an address, a host and a mail address, though the console said "marker" | as typed, with one notice, if it can be typed without having been read; else as before. The console says what your file has |
+| A binary file with a known value in it | not written, alarm | written if every such value can be typed so; else as before |
+| The name of a new file or folder | the file stays in the sandbox (but for an address, a host or a mail address that the project holds) | the file arrives under the name that was typed; with a random value in it, as before |
+| A link | stays in the sandbox | the same |
+| A commit's message, the name of a branch or a tag, a stash's or a merge's message | as typed, whatever the value, with no word on the console; a marker there stays a marker | the same |
+| What the agent shows in OpenCode's window or in an editor (ACP) | as it is, with an alarm | the same |
+
 
 **A large value**, over 8 KiB, has no marker. The store keeps sums of its
 pieces, 32 characters each, made with a key of the store's, and by them its
@@ -1763,9 +1853,9 @@ number in a JSON answer becomes a text (`{"pin": "__redacted_…__"}`), as no
 marker is a number.
 
 An IP address or a host name has few forms, so the sandbox may hold the
-same one by chance. For these the handling is the same, but the console
-gets a **notice**, not an alarm (`alarm.InClear`). The exceptions are the
-DNS name and the destination address in clear: they still alarm.
+same one by chance. For these the handling is the same on the ways out, but
+the console gets a **notice**, not an alarm (`alarm.InClear`). The exceptions
+are the DNS name and the destination address in clear: they still alarm.
 
 | Path | What happens |
 |---|---|
@@ -1775,8 +1865,8 @@ DNS name and the destination address in clear: they still alarm.
 | Gateway, binary body or header name | can't be rewritten: refused |
 | Gateway, destination address in clear | can't be rewritten: refused |
 | DNS name in clear | can't be rewritten: answered as nonexistent |
-| A file the sandbox writes | the line goes back with the value as its marker; in a file that holds the value the marker becomes the value |
-| A file name the sandbox creates | the name's value becomes its marker; such a file stays in the sandbox |
+| A file the sandbox writes | in `default` mode as typed, if it can be typed without having been read (above). Else the line goes back with the value as its marker; in a file that holds the value the marker becomes the value |
+| A file name the sandbox creates | the same: as typed, or the name's value becomes its marker, and such a file stays in the sandbox |
 | A value the sandbox wrote that becomes known later | redacted in the projection; the real file keeps it |
 
 **Why no freeze:** it used to freeze after three alarms in ten minutes.
