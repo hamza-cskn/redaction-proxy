@@ -34,7 +34,8 @@ type project struct {
 }
 
 type file struct {
-	dir, kind string
+	dir, name string
+	kind      string
 	depth     int
 	text      string
 }
@@ -64,7 +65,23 @@ func words(s string) map[string]bool {
 
 // read reads the project below fsys: breadth first, so that what is nearest to
 // the root is there when it gets too much. With all, it looks aside too.
-func read(fsys fs.FS, all bool) *project {
+func read(fsys fs.FS, all bool) *project { return readAs(fsys, all, kind, most) }
+
+// most is how much is read of a file of a kind.
+func most(k string) int {
+	switch {
+	case locks[k]:
+		return maxLock
+	case atTop[k]:
+		return 4 << 10
+	case silent[k]:
+		return 0
+	}
+	return maxFile
+}
+
+// readAs is read for the files that kind names, of each as much as most says.
+func readAs(fsys fs.FS, all bool, kind func(dir, name string) string, most func(kind string) int) *project {
 	p := &project{code: map[string]int{}, top: map[string]bool{}, paths: map[string]int{}}
 	dirs, entries, size := []string{"."}, 0, 0
 	for n := 0; n < len(dirs) && n < maxDirs && entries < maxEntries; n++ {
@@ -88,19 +105,10 @@ func read(fsys fs.FS, all bool) *project {
 			if k == "" || len(p.files) >= maxFiles || size >= maxText {
 				continue
 			}
-			most := maxFile
-			switch {
-			case locks[k]:
-				most = maxLock
-			case atTop[k]:
-				most = 4 << 10
-			case silent[k]:
-				most = 0
-			}
-			text := head(fsys, at, most)
+			text := head(fsys, at, most(k))
 			size += len(text)
 			p.paths[at] = len(p.files)
-			p.files = append(p.files, file{dir: dir, kind: k, depth: depth, text: text})
+			p.files = append(p.files, file{dir: dir, name: e.Name(), kind: k, depth: depth, text: text})
 		}
 	}
 	return p
