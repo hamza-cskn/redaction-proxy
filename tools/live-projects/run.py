@@ -1,7 +1,7 @@
 """Opens real projects the way a user and an agent would, with and without
 redaction proxy, and measures where each one gets stuck (docs/live-projects.md).
 
-    python3 tools/live-projects/run.py SRC_DIR OUT_DIR [project ...] [--mode=baseline|proxy|both|answered|bare|paranoid]
+    python3 tools/live-projects/run.py SRC_DIR OUT_DIR [project ...] [--mode=baseline|proxy|both|answered|bare|paranoid|setup]
 
 SRC_DIR/<project>/repo is a clone of the project (projects.py names the
 repository); it is copied, never run on this machine: every command of the
@@ -26,14 +26,20 @@ is prepared: no tools for the sandbox, and the services run on this machine,
 where the project's files call them localhost, as on a developer's computer;
 the only lines in the policy are what that developer would type to open them
 ("databases", counted as "typed"), and the launcher stays running. paranoid: bare
-in all of that, with the policy's "mode": "paranoid". Then it checks that no
-generated secret is in what the sandbox sees: its files, its processes'
-environment and command lines, every step's output, and the proxy's log.
+in all of that, with the policy's "mode": "paranoid". setup: bare too, but
+somebody says yes to the one question of the start, about what the project's
+files ask for; so the policy opens no database, and after that answer nobody
+says anything. "asked_at_start" has the question's lines, "friction" what would
+still have to be answered later. A settings file that a step copies from its
+template before anything else is there at the launch already: this user has
+worked in the folder before. Then it checks that no generated secret is in what
+the sandbox sees: its files, its processes' environment and command lines,
+every step's output, and the proxy's log.
 
 With BY_HAND=true a project that opened then gets the steps that somebody wrote
 by hand (byhand/<project>.json), in the same box. They are there for what they
 print, which somebody reads, and count for nothing in the project's result."""
-import base64, gzip, json, os, re, secrets, shlex, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
+import base64, glob, gzip, json, os, re, secrets, shlex, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'live'))
@@ -57,7 +63,7 @@ BY_HAND = os.environ.get('BY_HAND') == 'true'
 MARK = os.environ.pop('MARK', '')
 UID, GID = os.getuid(), os.getgid()
 # The modes with nothing prepared by hand.
-AS_BARE = ('bare', 'paranoid')
+AS_BARE = ('bare', 'paranoid', 'setup')
 # The databases that the sandbox can use on this computer, by the service's image.
 SANDBOX_DATABASES = ('postgres', 'mysql', 'mariadb', 'redis')
 # The one project whose bare run also looks at how that way to them behaves.
@@ -150,6 +156,29 @@ def to_open(p):
     return out
 
 
+def worked_in(p):
+    """The recipe for a folder that its user has worked in before. What a step
+    copies first within the project, as its README says ("cp config.example.js
+    config.js"), is there before the launch, as what "copy" names is, and the
+    step doesn't do it again."""
+    copy, steps = dict(p.get('copy', {})), []
+    for s in p['steps']:
+        while s[0] != 'serve' and (m := re.match(r'cp ([^\s/]\S*) ([^\s/]\S*)(?: && |$)', s[1])):
+            copy[m.group(2)] = m.group(1)
+            s = [s[0], s[1][m.end():], *s[2:]]
+        if s[1]:
+            steps.append(s)
+    return dict(p, copy=copy, steps=steps)
+
+
+def question(said):
+    """The lines of the start's one question, each with its number, as
+    "redactproxy launch" printed them, and the one that says how many more the
+    next start asks about."""
+    m = re.search(r"^Before the sandbox starts\. This project's files ask for .*?^Open them\?", said, re.M | re.S)
+    return re.findall(r'^ *(\d+ .*|There are \d+ more, .*)$', m.group(0), re.M) if m else []
+
+
 # In the sandbox, for a database that is gone: connect, say that nothing more
 # comes, and read to the end. A connect that is refused brings nothing either.
 NOTHING_COMES = """import socket, sys
@@ -201,7 +230,7 @@ def fill_all(v, S):
 
 class Run:
     def __init__(self, name, mode, src, out):
-        self.name, self.mode, self.p = name, mode, PROJECTS[name]
+        self.name, self.mode, self.p = name, mode, worked_in(PROJECTS[name]) if mode == 'setup' else PROJECTS[name]
         self.alone = UNATTENDED and mode != 'answered' or mode in AS_BARE
         self.on_host = mode in AS_BARE or DB_ON_HOST and mode != 'baseline'
         self.out = out
@@ -226,7 +255,8 @@ class Run:
         # The workspace as the user has it: the clone, with their files.
         shutil.copytree(os.path.join(src, name, 'repo'), self.ws, symlinks=True)
         for dst, frm in self.p.get('copy', {}).items():
-            shutil.copy(os.path.join(self.ws, frm), os.path.join(self.ws, dst))
+            for f in glob.glob(os.path.join(self.ws, frm)) or [os.path.join(self.ws, frm)]:
+                shutil.copy(f, os.path.join(self.ws, dst))
         for path, text in self.p.get('files', {}).items():
             write(os.path.join(self.ws, path), fill(text, self.S))
         for path, edits in self.p.get('edit', {}).items():
@@ -442,6 +472,9 @@ class Run:
     def paranoid(self):
         self.proxy()
 
+    def setup(self):
+        self.proxy()
+
     def proxy(self):
         bin_ = os.path.join(self.out, 'redactproxy')
         r = run(bin_, 'discover', '-workspace', self.ws, '-out', os.path.join(self.dir, 'declared.json'), check=False)
@@ -460,7 +493,7 @@ class Run:
         if self.mode == 'paranoid':
             policy['mode'] = 'paranoid'
         if self.mode in AS_BARE:  # nothing opens by itself: the user's word
-            policy['databases'] = to_open(self.p)
+            policy['databases'] = to_open(self.p) if self.mode != 'setup' else []
             self.result['typed'] = len(policy['databases'])
         extra = {'services': {}}
         self.cleanup = []
@@ -491,7 +524,8 @@ class Run:
         t0 = time.time()
         try:
             # Tools by hand or by the launcher, never both: so it shows which does what.
-            t.up(policy, extra, sandbox_dockerfile=dockerfile, no_tools=self.mode not in AS_BARE, stay=self.mode in AS_BARE)
+            t.up(policy, extra, sandbox_dockerfile=dockerfile, no_tools=self.mode not in AS_BARE, stay=self.mode in AS_BARE,
+                 setup='y' if self.mode == 'setup' else None)
         except SystemExit as e:
             self.result['stuck_at'] = 'launch'
             text = str(e)[-3000:]
@@ -501,9 +535,11 @@ class Run:
                     text += '\n--- launch.log ends with ---\n' + last_lines(f.read())
             self.result['launch_error'] = text
             self.say('--- launch failed\n' + text)
+            self.at_start(str(e))
             return
         self.result['setup_seconds'] = round(time.time() - t0, 1)
         self.say('--- launched\n' + t.said)
+        self.at_start(t.said)
         self.result['tools'] = [l.strip() for l in t.said.splitlines() if re.match(r'This project needs |The sandbox (is without|has) |Missing in the sandbox|\s+\d+ of \d+  ', l)]
         self.box = t.container('sandbox')
         if os.environ.get('KEEP'):  # to read the store while debugging a kept run
@@ -515,6 +551,8 @@ class Run:
             self.ready(lambda alias: t.container('rplive-' + alias))
         if self.mode in AS_BARE:
             self.result['databases'] = self.databases()
+        if self.mode == 'setup':  # one that no file names isn't asked about, and the console hears of no try to reach it
+            self.result['friction'] += [{'kind': 'allow', 'host': a, 'step': 'launch'} for a in to_open(self.p) if a not in self.result['databases']['opened']]
         self.result['ok'] = self.steps()
         self.result['memory'] = self.memory()  # memory.peak: the most the steps took
         self.result['refused'] = sorted(self.blocked)
@@ -523,6 +561,19 @@ class Run:
         self.leaks()
         if self.mode in AS_BARE and self.name == CHECKED:  # last: it ends the launcher
             self.result['database_checks'] = self.database_checks()
+
+    def at_start(self, said):
+        """In the mode "setup": what the start asked, and what became of it by
+        the launcher's own word (launch.json)."""
+        if self.mode != 'setup':
+            return
+        kept, f = {}, os.path.join(self.dir, 'state', 'launch.json')
+        if os.path.exists(f):
+            with open(f) as file:
+                kept = json.load(file)
+        self.result['asked_at_start'] = question(said)
+        self.result['opened_at_start'] = {k: kept[k] for k in ('downloads', 'ignored_files', 'databases', 'allow', 'show_real_values_in') if kept.get(k)}
+        self.result['left_closed'] = kept.get('closed', [])
 
     def databases(self):
         """What the console knows of databases: "named" are those the project's

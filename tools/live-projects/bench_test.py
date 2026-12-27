@@ -12,6 +12,36 @@ LIST = open(os.path.join(bench.HERE, 'bench.txt')).read()
 NAMES = {'open': {'repo': 'https://github.com/a/open'}, 'stuck': {'repo': 'https://github.com/a/stuck'},
          'own': {'repo': 'https://github.com/a/own'}, 'gone': {'repo': 'https://github.com/a/gone'}}
 
+# What "redactproxy launch" prints before the sandbox starts, for an invented project.
+ASKED = """Found 2 secrets
+
+Before the sandbox starts. This project's files ask for things that are closed:
+
+Hosts to download from. Open, a program in the sandbox can download from one (GET, over HTTPS) and
+send nothing there.
+  1  maven.example.org   a Maven repository in build.gradle
+
+Settings files that git ignores, so the sandbox doesn't have them. Open, the agent gets one as it gets
+your .env: its secrets are stand-ins, and what the agent changes in it reaches your file.
+  2  app.conf            beside its template app.conf.example
+  3  "conf/my own.ini"   .gitignore names it
+
+Databases on your computer. Open, the agent can read and change what is in there, whichever project it
+belongs to. With an administrator's login it can also run programs on your computer.
+  10 localhost:5432      (PostgreSQL) in .env
+
+There are 2 more, which stay closed: the next start asks about them.
+
+If you didn't write these files and don't know a name, leave it closed: "redactproxy setup" asks again.
+Open them?  y: all   1 3: only these   Enter: none
+> y
+Open for downloads: maven.example.org.
+Preparing the sandbox ...
+  1  of what an image build prints
+"""
+LINES = ['1  maven.example.org   a Maven repository in build.gradle', '2  app.conf            beside its template app.conf.example',
+         '3  "conf/my own.ini"   .gitignore names it', '10 localhost:5432      (PostgreSQL) in .env', 'There are 2 more, which stay closed: the next start asks about them.']
+
 
 def result(*steps, **more):
     """As run.py writes it: (step, ok, tail)."""
@@ -76,6 +106,47 @@ class Bench(unittest.TestCase):
         self.assertIn('**1 of 2 open in paranoid mode', text)
         self.assertIn('| [stuck](https://github.com/a/stuck) | opens | stuck at `install` | 1 | **db: step output** |', text)
         self.assertIn('\n    why it stopped', text)
+
+    def test_setup_table(self):
+        ok = result(('test', True, ''), leaks={}, searched={'sandbox files': 9})
+        bare = result(('install', False, 'no answer from the host'), leaks={}, searched={'sandbox files': 9}, typed=1, friction=[{'kind': 'allow', 'host': 'cdn.example:443'}])
+        yes = dict(ok, asked_at_start=LINES, left_closed=['database localhost:1'], friction=[
+            {'kind': 'approve', 'host': 'a|b'}, {'kind': 'fp', 'marker': 'h0', 'value': 'time.Local', 'type': 'host', 'origin': 'a.go'}, {'kind': 'blocked', 'dest': 'x'}])
+        lost = {'stuck_at': 'launch', 'launch_error': 'no docker', 'asked_at_start': []}
+        text = bench.setup_table(list(NAMES), NAMES, {'open': (ok, dict(ok, typed=0), dict(ok, asked_at_start=LINES[:1], left_closed=[])),
+                                                      'stuck': (ok, bare, yes), 'own': (result(('install', False, 'x')), {}, {}), 'gone': (ok, ok, lost)})
+        self.assertIn('**2 of 3 open once somebody says yes to the one question of the start, and 2 with nothing prepared.** 1 open and ask nobody anything after', text)
+        self.assertIn('The start asked 2 of them something, 5 lines in all. Still to be answered later: approve x1, fp x1. With nothing prepared: allow x1, and there the user had typed 1 lines', text)
+        self.assertIn('\n| [open](https://github.com/a/open) | opens | opens | opens | 1: maven.example.org | - / - | none / none |\n', text)
+        self.assertIn('\n| [stuck](https://github.com/a/stuck) | opens | stuck at `install` | opens | 4: maven.example.org, app.conf, ?conf/my?own.ini?, localhost:5432; stayed closed: localhost:1; '
+                      '2 more at the next start | typed x1, allow cdn.example:443 / approve a?b, fp x1 | none / none |\n', text)
+        self.assertIn('\n| [own](https://github.com/a/own) | stuck at `install` | - | - | - | - / - | - / - |\n', text)
+        self.assertIn('\n| [gone](https://github.com/a/gone) | opens | opens | stuck at `launch` | - | - / - | none / - |\n', text)
+        self.assertIn('With it, and nothing prepared, `install` failed:\n\n    no answer from the host\n', text)
+        self.assertIn('h0 stands for time.Local (host, a.go)', text)
+        self.assertNotIn('by hand', text)
+        # With the steps by hand, how many of them ended with 0.
+        ran = lambda *exits: dict(ok, by_hand=[{'exit': e} for e in exits])
+        text = bench.setup_table(['open', 'gone'], NAMES, {'open': (ran(0, 0, 0), ran(0, 1, 124), ran(0, 0, 1)), 'gone': (ran(0), {}, dict(lost, by_hand=self.hand('a')))})
+        self.assertIn('\n| [open](https://github.com/a/open) | 3 of 3 | 1 of 3 | 2 of 3 | - |', text)
+        self.assertIn('\n| [gone](https://github.com/a/gone) | 1 of 1 | **no result** | stuck at `launch` | - |', text)
+        self.assertIn('steps that somebody wrote by hand', text)
+
+    def test_which_table(self):
+        """Which modes ran, their results tell."""
+        ok = result(('install', True, ''), leaks={}, searched={'sandbox files': 9})
+        for ran, head, kept in ((('baseline', 'proxy', 'bare'), 'open behind redaction proxy', {'without', 'with', 'answered', 'bare', 'not_allowed'}),
+                                (('baseline', 'paranoid'), 'open in paranoid mode', {'without', 'paranoid'}),
+                                (('baseline', 'bare', 'setup'), '1 of 1 open once somebody says yes', {'without', 'bare', 'setup'})):
+            with self.subTest(ran), tempfile.TemporaryDirectory() as d, mock.patch.object(bench, 'HERE', d), mock.patch.dict(os.environ, BY_HAND='false'), \
+                    mock.patch.object(bench.sys, 'argv', ['', 'table', d]), contextlib.redirect_stdout(io.StringIO()) as out, warnings.catch_warnings(action='ignore'):
+                run.write(os.path.join(d, 'repos.json'), json.dumps({'open': dict(NAMES['open'], commit='0')}))
+                run.write(os.path.join(d, 'bench.txt'), 'open\n')
+                for mode in ran:
+                    run.write(os.path.join(d, 'open-%s.json' % mode), json.dumps(ok))
+                bench.main()
+                self.assertIn(head, out.getvalue())
+                self.assertEqual(set(json.load(open(os.path.join(d, 'bench.json')))[0]), kept | {'project', 'repo', 'commit'})
 
     def test_table_fits(self):
         long = result(('install', False, 'x' * 399 + '\n' + 'y\n' * 29), leaks={}, searched={'sandbox files': 1},
@@ -148,6 +219,92 @@ class Bench(unittest.TestCase):
                         exec=lambda cmd, timeout=0: (int(cmd == 'b'), ''), events=lambda: [])
         self.assertTrue(r.steps())
         self.assertEqual(r.result['left_out'], ['test'])
+
+    def test_a_folder_that_somebody_worked_in(self):
+        """What a step copies first is the user's: there before the launch, and
+        the step does the rest."""
+        made = {}
+        for name, p in REPOS.items():
+            q = run.worked_in(p)
+            made[name] = {k: v for k, v in q['copy'].items() if k not in p.get('copy', {})}
+            self.assertEqual(dict(q, copy=p.get('copy', {}), steps=p['steps']), dict(p, copy=p.get('copy', {})))
+            if not made[name]:
+                self.assertEqual(q['steps'], p['steps'])
+        self.assertEqual({k: v for k, v in made.items() if v}, {
+            'mirotalk': {'app/src/config.js': 'app/src/config.template.js'}, 'slim4-skeleton': {'config/env.php': 'config/env.example.php'},
+            'lobsters': {'config/': '.github/workflows/check/*', 'config/database.yml': 'config/database.yml.sample'}})
+        self.assertNotIn('config', [s[0] for s in run.worked_in(REPOS['mirotalk'])['steps']])
+        self.assertIn(['migrate', 'bin/rails db:schema:load db:seed'], run.worked_in(REPOS['lobsters'])['steps'])
+
+    def start(self, d, mode, **p):
+        """A run of an invented project in a mode, up to where the launcher
+        starts: a stand-in for it hears how, and says what p has under "said".
+        Returns the run, and what the launcher got: the databases in the policy,
+        the rest, the files of the workspace."""
+        got = []
+
+        class Launcher:
+            token = 't'
+
+            def __init__(self, name, port):
+                self.dir, self.port = os.path.join(d, 'none'), port
+
+            def up(self, policy, extra, **how):
+                got.extend([policy['databases'], how, sorted(os.listdir(self.ws))])
+                run.write(os.path.join(self.dir, 'state', 'launch.json'), json.dumps(p.get('kept', {})))
+                self.said = p['said']
+                if p.get('fails'):
+                    raise SystemExit('launch failed:\n' + self.said + 'x' * 5000)
+
+            def container(self, service):
+                return service
+
+            def console(self, verb):
+                return json.dumps([{'host': 'localhost', 'port': 5432, 'kind': 'postgres', 'open': True}])
+
+        project = {'secrets': {}, 'db_hosts': ['@@h_db@@:5432', '@@h_cache@@:6379'], 'copy': {'.env': '.env.example'}, 'steps': [['config', 'cp app.conf.example app.conf']],
+                   'services': {'db': {'image': 'postgres:18', 'ready': ['true']}, 'cache': {'image': 'redis:8', 'ready': ['true']}}}
+        for name in ('.env.example', 'app.conf.example'):
+            run.write(os.path.join(d, 'src', 'a', 'repo', name), 'x')
+        with mock.patch.multiple(run, PROJECTS={'a': project}, Live=Launcher, UNATTENDED=True, BY_HAND=False, run=lambda *a, **kw: subprocess.CompletedProcess(a, 0, '', '')), \
+                contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings(action='ignore'):  # it doesn't close the policy
+            r = run.Run('a', mode, os.path.join(d, 'src'), os.path.join(d, 'out'))
+            r.__dict__.update(get=lambda path: '{"seq": 1}', steps=lambda: True, memory=str, words=list, leaks=lambda: None)
+            getattr(r, mode)()
+            r.log.close()
+        return r, got
+
+    def test_setup_is_bare_and_a_yes(self):
+        opened = {'downloads': ['maven.example.org'], 'ignored_files': ['app.conf', 'conf/my own.ini'], 'databases': ['localhost:5432'], 'allow': ['api.example.org'], 'show_real_values_in': ['seeds']}
+        kept = dict(opened, closed=['database localhost:1'], tools=['x'], port=7600)
+        nobody = ASKED.split('Open them?')[0] + 'Nobody is here to answer, so all of it stays closed. To answer: redactproxy setup\n\n'
+        bare = {'sandbox_dockerfile': None, 'no_tools': False, 'stay': True, 'setup': None}
+        for mode in ('bare', 'paranoid'):
+            with self.subTest(mode), tempfile.TemporaryDirectory() as d:
+                r, got = self.start(d, mode, said=nobody)
+                self.assertEqual(got, [['localhost:5432', 'localhost:6379'], bare, ['.env', '.env.example', 'app.conf.example']])
+                self.assertEqual((r.alone, r.result['typed'], r.result['friction']), (True, 2, []))
+                self.assertFalse({'asked_at_start', 'opened_at_start', 'left_closed'} & set(r.result))
+        for fails in (False, True):  # what was asked is known also where the start goes wrong after it
+            with self.subTest(fails=fails), tempfile.TemporaryDirectory() as d:
+                r, got = self.start(d, 'setup', said=ASKED, kept=kept, fails=fails)
+                self.assertEqual(got, [[], dict(bare, setup='y'), ['.env', '.env.example', 'app.conf', 'app.conf.example']])
+                self.assertEqual((r.alone, r.result['typed']), (True, 0))
+                self.assertEqual((r.result['asked_at_start'], r.result['opened_at_start'], r.result['left_closed']), (LINES, opened, ['database localhost:1']))
+                self.assertEqual((r.result['stuck_at'], r.result['friction']), ('launch', []) if fails else (None, [{'kind': 'allow', 'host': 'localhost:6379', 'step': 'launch'}]))
+        with tempfile.TemporaryDirectory() as d:  # a project that asks for nothing
+            r, _ = self.start(d, 'setup', said='Found 2 secrets\nPreparing the sandbox ...\n')
+            self.assertEqual((r.result['asked_at_start'], r.result['opened_at_start'], r.result['left_closed']), ([], {}, []))
+
+    def test_the_answer_reaches_the_launcher(self):
+        args = []
+        for answer in ({}, {'setup': 'y'}):
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(run.live, 'run'), contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings(action='ignore'):
+                t = object.__new__(run.Live)
+                t.__dict__.update(dir=d, ws='ws', sandbox_base='b', port=1, store_key='k', stay=lambda: run.write(t.path('run.json'), '{"project": "p", "console_token": "c"}'))
+                t.up({}, {}, stay=True, **answer)
+                args.append([a.replace(d, '') for a in t.args])
+        self.assertEqual(args[1], args[0] + ['-setup', 'y'])
 
     def test_a_step_that_ends_with_0(self):
         said = {'curl -o /tmp/a x': (0, '500'), 'cat /tmp/a': (0, '{"error": "no database"}')}

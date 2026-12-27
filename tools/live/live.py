@@ -70,10 +70,12 @@ class Live:
         return d
 
     # --- launch ------------------------------------------------------------
-    def up(self, policy, extra, mounts=(), env_file=None, upstream_ca=None, declared=None, ssh_keys=(), ssh_known_hosts=None, sandbox_dockerfile=None, no_tools=False, stay=False):
+    def up(self, policy, extra, mounts=(), env_file=None, upstream_ca=None, declared=None, ssh_keys=(), ssh_known_hosts=None, sandbox_dockerfile=None, no_tools=False, stay=False,
+           setup=None):
         """Starts proxy, sandbox and the fakes (extra: a Compose document). With
         stay the launcher goes on running until down, as "redactproxy launch"
-        does: the sandbox reaches this computer's databases only so long."""
+        does: the sandbox reaches this computer's databases only so long. setup
+        is typed at the start's question, which nobody answers without it."""
         write(self.path('policy.json'), json.dumps(policy))
         write(self.path('extra.json'), json.dumps(extra))
         self.launcher = self.path('launch')
@@ -84,7 +86,7 @@ class Live:
         for src, dst in mounts:
             self.args += ['-mount', '%s:%s' % (src, dst)]
         for flag, v in (('-env-file', env_file), ('-upstream-ca-file', upstream_ca), ('-declared-file', declared), ('-ssh-known-hosts', ssh_known_hosts),
-                        ('-sandbox-dockerfile', sandbox_dockerfile)):
+                        ('-sandbox-dockerfile', sandbox_dockerfile), ('-setup', setup)):
             if v:
                 self.args += [flag, v]
         if no_tools:

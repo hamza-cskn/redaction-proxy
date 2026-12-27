@@ -7,7 +7,8 @@ help (.github/workflows/bench.yml, docs/live-projects.md).
     bench.py table OUT          what run.py left in OUT, as Markdown; all of it in OUT/bench.json
 
 With BY_HAND=true list and table are about the projects for which somebody
-wrote steps by hand (byhand/), and the table is about these steps."""
+wrote steps by hand (byhand/), and the table is about these steps. Where
+run.py --mode=setup ran, it is about the start's one question."""
 import glob, json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -62,6 +63,22 @@ def asked(r):
     return ', '.join('%s x%d' % kv for kv in sorted(n.items()) if kv[0] != 'blocked') or '-'
 
 
+def later(r):
+    """As asked(), with the names, and the lines that --mode=bare has typed for its user."""
+    said = ['typed x%d' % r['typed']] if r.get('typed') else []
+    said += ['%s %s' % (f['kind'], plain(f['host'])) for f in r.get('friction', []) if f['kind'] in ('allow', 'approve')]
+    fps = sum(f['kind'] == 'fp' for f in r.get('friction', []))
+    return few(said + (['fp x%d' % fps] if fps else []))
+
+
+def few(names, most=10):
+    return ', '.join(names[:most]) + (' and %d more' % (len(names) - most) if len(names) > most else '') or '-'
+
+
+def plain(name):
+    return re.sub(r'[^\w.:/\[\]-]', '?', name)
+
+
 def leaks(r):
     if 'leaks' not in r:
         return '-'
@@ -89,10 +106,11 @@ def failure(r):
     return r.get('stuck_at') or 'setup', '\n'.join(text.splitlines()[-30:])
 
 
-def details(name, b, p, a, z):
-    """Why a project isn't open, or its tests fail: for each way it was run."""
+def details(name, ways, p):
+    """Why a project isn't open, or its tests fail: for each way it was run
+    [(how, result)], and what p, one of them, says of the proxy."""
     out = []
-    for how, r in (('Without redaction proxy', b), ('With it', p), ('With it, and somebody who answers', a), ('With it, and nothing prepared', z)):
+    for how, r in ways:
         if r and not r.get('ok'):
             step, text = failure(r)
             out += ['', '%s, `%s` failed:' % (how, step), '', code(text) or '    (it wrote nothing)']
@@ -118,7 +136,7 @@ def table(names, repos, results):
         rows.append('| [%s](%s) | %s | %s | %s | %s | %s / %s | %s | %s | %s | %s | %s / %s |' % (
             n, repos[n]['repo'], state(b), state(p), '%s: %s' % (state(a), asked(a)) if a else '-', state(z) if z else '-', tests(b), tests(p), cell('; '.join(p.get('setup', []))) or '-',
             asked(p), ', '.join(re.sub(r'[^\w.:\[\]-]', '?', h) for h in p.get('refused', [])) or '-', leaks(p) if not a or leaks(a) == leaks(p) else '%s; answered: %s' % (leaks(p), leaks(a)), *took))
-        more.append(details(n, b, p, a, z))
+        more.append(details(n, (('Without redaction proxy', b), ('With it', p), ('With it, and somebody who answers', a), ('With it, and nothing prepared', z)), p))
     # Whose tests pass without it, and with it too.
     fair = [n for n in kinds['open'] if tests(results[n][0]) == 'pass']
     head = ['**%d of %d open behind redaction proxy with nobody at the console.** %d open only without it; %d of these open once somebody answers the console. '
@@ -130,9 +148,13 @@ def table(names, repos, results):
                 sum(not results[n][1].get('setup') for n in kinds['open']), len(fair), sum(tests(results[n][1]) == 'pass' for n in fair)), '',
             '| project | without | with | with somebody who answers: what it took | with nothing prepared | tests: without / with | by hand before the start | not answered | hosts refused | leaks | seconds of the steps: without / with |',
             '|---|---|---|---|---|---|---|---|---|---|---|']
-    text = '\n'.join(head + rows + ['', ''])
+    return fitting('\n'.join(head + rows + ['', '']), more)
+
+
+def fitting(text, more):
+    """A table and as much below it as GitHub shows: no summary beyond 1 MiB."""
     for m in more:
-        if len((text + m).encode()) > 900000:  # GitHub shows no summary beyond 1 MiB
+        if len((text + m).encode()) > 900000:
             return text + 'The others are in bench.json.'
         text += m + '\n' if m else ''
     return text
@@ -150,25 +172,57 @@ def paranoid_table(names, repos, results):
             step, text = failure(z)
             more.append('\n'.join(['<details><summary>%s</summary>' % n, '', 'In paranoid mode, `%s` failed:' % step, '',
                                    code(text) or '    (it wrote nothing)', '', '</details>', '']))
-    text = '\n'.join(['**%d of %d open in paranoid mode with nothing prepared by hand.**' % (opened, ran), '',
-                      '| project | without | paranoid | typed lines | leaks |', '|---|---|---|---|---|'] + rows + ['', ''])
-    for m in more:
-        if len((text + m).encode()) > 900000:
-            return text + 'The others are in bench.json.'
-        text += m + '\n'
-    return text
+    return fitting('\n'.join(['**%d of %d open in paranoid mode with nothing prepared by hand.**' % (opened, ran), '',
+                              '| project | without | paranoid | typed lines | leaks |', '|---|---|---|---|---|'] + rows + ['', '']), more)
+
+
+def ended(r):
+    """How many of the steps by hand ended with 0, or why none of them ran."""
+    return '%d of %d' % (sum(s['exit'] == 0 for s in r['by_hand']), len(r['by_hand'])) if opens(r) else state(r)
 
 
 def by_hand_table(names, repos, results):
     """For a run of the steps that somebody wrote by hand; results as table() has them."""
-    def ended(r):
-        return '%d of %d' % (sum(s['exit'] == 0 for s in r['by_hand']), len(r['by_hand'])) if opens(r) else state(r)
     rows = []
     for n in names:
         b, p, _, z = results[n]
         rows.append('| [%s](%s) | %s | %s | %s | %s / %s |' % (n, repos[n]['repo'], ended(b), ended(p), ended(z), leaks(p), leaks(z)))
     return '\n'.join(['How many of the steps that somebody wrote by hand ended with 0. What they printed says more: it is in bench.json, and in each job\'s log.', '',
                       '| project | without | with | with nothing prepared | leaks: with / with nothing prepared |', '|---|---|---|---|---|'] + rows)
+
+
+def at_start(r):
+    """The names in the start's one question, and what of it stayed closed."""
+    lines = r.get('asked_at_start', [])
+    names = [plain(m.group(1)) for m in (re.match(r'\d+ +("(?:\\.|[^"\\])*"|\S+)', line) for line in lines) if m]
+    closed = [plain(c.split(' ', 1)[-1]) for c in r.get('left_closed', [])]
+    more = [re.sub(r'\D', '', line) for line in lines if line.startswith('There are ')]
+    return ('%d: %s' % (len(names), few(names)) if names else '-') + (
+        '; stayed closed: ' + few(closed) if closed else '') + ('; %s more at the next start' % more[0] if more else '')
+
+
+def setup_table(names, repos, results):
+    """For a run of "[setup]": results: project -> (without, with nothing
+    prepared, the same with a yes to the one question of the start)."""
+    rows, more, ran = [], [], []
+    for n in names:
+        b, z, s = results[n]
+        if opens(b) and None not in (opens(z), opens(s)):
+            ran.append((z, s))
+        ways = [ended(r) if 'by_hand' in r else state(r) if r or opens(b) else '-' for r in (b, z, s)]
+        rows.append('| [%s](%s) | %s | %s | %s / %s | %s / %s |' % (n, repos[n]['repo'], ' | '.join(ways), at_start(s), later(z), later(s), leaks(z), leaks(s)))
+        more.append(details(n, (('Without redaction proxy', b), ('With it, and nothing prepared', z), ('The same, and yes to the one question', s)), s))
+    bare, yes = [z for z, _ in ran], [s for _, s in ran]
+    lines = [sum(line[0].isdigit() for line in s.get('asked_at_start', [])) for s in yes]
+    left = [asked({'friction': sum((r.get('friction', []) for r in way), [])}) for way in (yes, bare)]
+    head = ['**%d of %d open once somebody says yes to the one question of the start, and %d with nothing prepared.** %d open and ask nobody anything after that one answer.' % (
+                sum(map(opens, yes)), len(ran), sum(map(opens, bare)), sum(opens(s) and asked(s) == '-' for s in yes)), '',
+            'The start asked %d of them something, %d lines in all. Still to be answered later: %s. With nothing prepared: %s, and there the user had typed %d lines before the start, one for each database on the computer ("typed").' % (
+                sum(map(bool, lines)), sum(lines), *left, sum(z.get('typed', 0) for z in bare)), '']
+    if any('by_hand' in b for b, _, _ in results.values()):
+        head += ['"3 of 4": so many of the steps that somebody wrote by hand ended with 0. What they printed says more: it is in bench.json, and in each job\'s log.', '']
+    return fitting('\n'.join(head + ['| project | without | with nothing prepared | with a yes at the start | asked at the start | still to be answered later: with nothing prepared / with the yes | leaks: with nothing prepared / with the yes |',
+                                     '|---|---|---|---|---|---|---|'] + rows + ['', '']), more)
 
 
 def main():
@@ -185,12 +239,14 @@ def main():
         def load(n, mode):
             f = os.path.join(what[1], '%s-%s.json' % (n, mode))
             return json.load(open(f)) if os.path.exists(f) else {}
-        par = {n: (load(n, 'baseline'), load(n, 'paranoid')) for n in names}
-        if any(z for _, z in par.values()):
-            json.dump([{'project': n, 'repo': repos[n]['repo'], 'commit': repos[n]['commit'], 'without': b, 'paranoid': z} for n, (b, z) in par.items()],
-                      open(os.path.join(what[1], 'bench.json'), 'w'), indent=1)
-            print(paranoid_table(names, repos, par))
-            return
+        # The last mode of each ran only if the commit's message asked for it.
+        for modes, show in ((('baseline', 'paranoid'), paranoid_table), (('baseline', 'bare', 'setup'), setup_table)):
+            results = {n: tuple(load(n, mode) for mode in modes) for n in names}
+            if any(r[-1] for r in results.values()):
+                json.dump([dict(zip(('project', 'repo', 'commit', 'without') + modes[1:], (n, repos[n]['repo'], repos[n]['commit']) + r)) for n, r in results.items()],
+                          open(os.path.join(what[1], 'bench.json'), 'w'), indent=1)
+                print(show(names, repos, results))
+                return
         results = {n: tuple(load(n, mode) for mode in ('baseline', 'proxy', 'answered', 'bare')) for n in names}
         json.dump([{'project': n, 'repo': repos[n]['repo'], 'commit': repos[n]['commit'], 'not_allowed': repos[n].get('registries', []),
                     'without': b, 'with': p, 'answered': a, 'bare': z} for n, (b, p, a, z) in results.items()], open(os.path.join(what[1], 'bench.json'), 'w'), indent=1)
