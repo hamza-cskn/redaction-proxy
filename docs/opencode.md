@@ -1850,6 +1850,16 @@ password that is hidden in its place only stays hidden at the new place, and
 both hold at the next start. A value that the agent copies from a test into
 the program's own files is a secret from the next start on, in the test too.
 
+**What the agent is told.** A few lines of its standing instructions say what
+a marker and a stand-in are, that they are used as they are, that test files
+are shown as they are, and how it proposes a file whose replaced values break
+a test: its path in the list `show_real_values_in` of `redactproxy.json` at
+the project's root, about which you are asked at the next start. Until you say
+yes nothing changes. The lines are a read-only file of the proxy's own
+(`/etc/redactproxy/AGENTS.md` for OpenCode, `/etc/claude-code/CLAUDE.md` for
+Claude Code); your own `AGENTS.md` and `CLAUDE.md` are untouched, and a file
+that you mount at one of those two places keeps its place.
+
 **A store from before.** What an earlier version took for a secret in a test
 file is matched nowhere any more, unless a file outside the tests has it; its
 marker still resolves. The log says how many values that were.

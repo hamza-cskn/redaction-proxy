@@ -329,7 +329,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	p := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxTag(id), Agent: cfg.Agent,
 		StateDir: cfg.StateDir, UID: os.Getuid(), GID: os.Getgid(), PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
-		Files: sc.files, Dirs: cfg.dirs, SandboxEnv: sc.env, HostPort: cfg.HostPort, SandboxPassword: randomHex(24),
+		Files: sc.files, AgentNote: sc.note, Dirs: cfg.dirs, SandboxEnv: sc.env, HostPort: cfg.HostPort, SandboxPassword: randomHex(24),
 		ClaudeToken: sc.vendorMarkers["claude-agent"], AnthropicKey: sc.vendorMarkers["anthropic"], VendorUpstreams: cfg.VendorUpstreams,
 		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, ProjectNames: strings.Join(cfg.names, ","),
 		KubeAPIHosts: sc.kubeHosts, SandboxMemory: cfg.SandboxMemory, Network: *nw,

@@ -1,7 +1,9 @@
 # Usage context
 
 What an agent working in the sandbox should know. One short item per
-topic; the details are in the linked docs.
+topic; the details are in the linked docs. The agent itself is told the
+first of it in a few lines of its standing instructions (see "Test files are
+read as they are" in [opencode.md](opencode.md)).
 
 ## Git
 

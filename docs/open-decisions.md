@@ -243,6 +243,8 @@ They came with the `final` merge; the commit that undoes one is found inside it,
 - **B. Adding it to the system prompt** (vendor face). Plus: it is there in every request. Minus: the rule "LLM traffic is not translated, only the key changes" breaks; it affects the prompt cache.
 - **C. Going on showing the user the real value in the TUI, saying nothing to the model** (today's state). Plus: no work. Minus: the misunderstandings above.
 
+**Built, not yet the user's decision:** A, in a few lines (`internal/launch/agentnote.go`): a read-only file of the proxy's own at `/etc/redactproxy/AGENTS.md`, which OpenCode's configuration names under `instructions`, and at `/etc/claude-code/CLAUDE.md`, where Claude Code reads the system's instructions. Both places were read off the pinned programs (OpenCode 2.2.7, Claude Code 2.1.323), not tried with a running agent. It is no file of the workspace or of the home, so it clashes with none of the user's; a file or directory that the user mounts at those places keeps its place.
+
 ---
 
 ## 8. Git LFS and the user's git settings
