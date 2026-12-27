@@ -339,6 +339,9 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 	if err != nil {
 		return nil, err
 	}
+	if !cfg.Paranoid {
+		found = slices.DeleteFunc(found, func(f discover.Finding) bool { return testSettings(f.Source) })
+	}
 	if cfg.KubeContext != "" {
 		if d.Kubectl == nil {
 			return nil, errors.New("launch: -kube-context needs kubectl")
@@ -375,4 +378,12 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 		fmt.Fprintf(d.Log, "warning: the agent sees this file name as it is, and the model can't name it back once redacted: %s\n", n)
 	}
 	return values, nil
+}
+
+// testSettings reports whether the settings file source is one of the project's tests
+// and no file that tools log in with: appsettings.json in a folder of tests. What it holds
+// is the tests' data, which the agent reads as it is (detect.Unredacted). Declared here, it
+// would be hidden there after all. A .env is read wherever it is.
+func testSettings(source string) bool {
+	return !scrub.SecretFile(source) && detect.TestFile(source)
 }

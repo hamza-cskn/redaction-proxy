@@ -491,7 +491,9 @@ the next launch goes on with the same file:
   `approval_asked`, `approval_granted` and `approval_denied`;
   `secret_swapped`, a marker put back for its value toward a host (HTTP,
   and the PostgreSQL, MySQL and Redis logins); `false_positive` (`fp`);
-  `policy_allow` (`allow`) and `policy_deny` (`deny HOST:PORT`). `"by":"user"`
+  `policy_allow` (`allow`) and `policy_deny` (`deny HOST:PORT`). `files_shown_as_is`, once
+  at the start: how many test files and approved files the agent reads as they
+  are (`"entry":"tests:412/approved:38"`). `"by":"user"`
   marks what you decided at the console.
 - **A line never holds a value.** It has a marker ID and the value's type,
   a host, a port, the field, and the proxy's fixed phrases; no body, no
@@ -642,6 +644,8 @@ responses), e.g. `{"allow": ["registry.npmjs.org", "api.stripe.com"]}`.
 out, or write `false`, and GitHub is blocked like any other host.
 `"databases": ["localhost:5432"]` opens databases at each launch, as `allow
 HOST:PORT` does on the console ("A database on your own computer").
+`"unredacted": ["demo/seeds/"]` names files that the agent reads as they are,
+beyond the project's tests ("Test files are read as they are").
 Its `mode` is `default` or `paranoid`: in `paranoid` a plain word found
 as a password and a guessed value that is also a name in your code are
 matched everywhere (see "A known value in clear"), and what the rules
@@ -1780,6 +1784,81 @@ False positives (a placeholder like `db.internal`) and harmless guesses
 tripped it, and a guess kept in the conversation history blocked every
 later request. Redacting removes the second problem; `fp` on the
 console removes a false positive from the dictionary for good.
+
+## Test files are read as they are
+
+A project's tests are full of passwords, keys, addresses and e-mail addresses
+that are data: a login the test itself creates, a key it signs with, a host
+that doesn't exist. Hidden, they break the tests for the agent and protect
+nobody. So in `default` mode the agent reads the project's test files as you
+wrote them, and they go to the model so. A line at the start says how many
+files that is, and the audit trail has it (`files_shown_as_is`).
+
+**What still is hidden there.** A value that the proxy knows as a secret from
+anywhere else: your `.env`, a settings file, a credential file, what you
+declared, what a file outside the tests has. It is hidden in the tests from the
+moment it is known, whichever file is read first, and also when the settings
+file comes during the session. A token whose form names its issuer (`AKIA…`,
+`ghp_…`, `sk_live_…`, `sk_test_…`, `xoxb-…`) stays hidden as well, and so does
+a file that tools log in with (`.env`, `.npmrc`, `credentials.json`, a
+kubeconfig) and a file that git ignores. A key or certificate file among the
+tests (`.pem`, `.key`, `.p12`, `id_rsa`) is the tests' data and is read as it
+is.
+
+**What a test file is.** Paths count from the project's root, at any depth,
+in any case.
+
+- A folder whose name begins or ends with the word `test`, `tests` or
+  `testing` (`tests`, `__tests__`, `src/test`, `Shop.UnitTests`,
+  `integration-tests`, `androidTest`), or that is called `spec`, `specs`,
+  `e2e`, `testdata`, `unittest(s)`, `__mocks__`, `__fixtures__` or
+  `__snapshots__`. Everything below it counts.
+- A file of source code whose name begins or ends with `test` or `tests`
+  (`login_test.go`, `test_login.py`, `tests.py`, `cart.test.ts`,
+  `UserTest.java`, `UserTests.cs`, `user_test.exs`, `url_unittest.cc`), and
+  `user_spec.rb`, `cart.spec.ts`, `login.cy.js`, `OrderIT.java`,
+  `conftest.py`, `phpunit.xml`, `*.phpt`, `*.snap`.
+- Not: `fixtures`, `mocks`, `seeds`, `examples`, `samples`, `demo`, `docs`
+  and `benchmarks` by themselves (below a folder of tests they count); CI
+  files; tests inside a source file of the program.
+- "Test" is also the name of a place where a program runs, with servers and
+  passwords of its own. So a settings or data file counts only through its
+  folder, never by its own name (`application-test.yml`,
+  `appsettings.Test.json`, `docker-compose.test.yml` are hidden as before),
+  and a folder called just `test` or `testing` doesn't count below
+  `environments`, `envs`, `overlays`, `inventories`, `clusters`, `stages`,
+  `stacks`, `deploy`, `deployments`, `k8s`, `kubernetes`, `helm`, `charts`,
+  `terraform`, `ansible`, `infra`, `ops`, `.github`, `.gitlab` or `.circleci`.
+
+**More files, by your yes.** `"unredacted": ["demo/seeds/", "e2e/*/users.sql"]`
+in the policy names paths whose files the agent reads as they are too: from
+the project's root, `/` at the end for a folder with all below it, `*` for a
+part of one name. Anything else (`!`, `**`, a path from `/`, `..`) stops the
+start with a sentence, so that a list written for another tool, which names
+what is kept *from* an agent, is never read as this one. At most 64 paths.
+Such a file shows an issuer's token too, and a path without `*` that names one
+file opens even a `.env`. It never shows what your settings hold. Nothing that
+the agent writes in the project opens a file: the list is the policy's, which
+the launch writes from what you approved.
+
+**What it costs, and what is done about it.** A real password that you wrote
+into a test file, and nowhere else, is read by the agent and goes to the
+model's maker. That is the price of this rule; `paranoid` mode doesn't pay it.
+A hijacked agent gains nothing by moving a file: a secret keeps its marker
+wherever its file goes (`mv`, `cp`, `git mv`, a renamed folder, a link), a
+password that is hidden in its place only stays hidden at the new place, and
+both hold at the next start. A value that the agent copies from a test into
+the program's own files is a secret from the next start on, in the test too.
+
+**A store from before.** What an earlier version took for a secret in a test
+file is matched nowhere any more, unless a file outside the tests has it; its
+marker still resolves. The log says how many values that were.
+
+**Not here.** `paranoid` mode hides test files as it did, and takes no notice
+of `unredacted`; a notice says so. Proxied mode is unchanged. Archives and
+database files among the tests stay out of the sandbox as everywhere.
+A path of `unredacted` also names the file of the same path in a directory
+that you mounted beside the workspace.
 
 ## Code in a source file
 
