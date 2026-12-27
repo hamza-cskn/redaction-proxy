@@ -1,11 +1,15 @@
 package launch
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"redactproxy/internal/store"
 )
 
 // proposing is a project with a file of proposals, and an ignored settings file that no
@@ -121,5 +125,87 @@ func TestProposalsOfOtherThings(t *testing.T) {
 		if q, _, policy, _ := setupOf(t, ws, &Saved{}, "y"); q != "" || openedBy(policy, nil) != nothing3 {
 			t.Errorf("%s: asked\n%s\nand opened %s", name, q, openedBy(policy, nil))
 		}
+	}
+}
+
+// shownProject is a project whose redactproxy.json asks that the agent reads some files as
+// they are.
+func shownProject(t *testing.T, paths string) string {
+	t.Helper()
+	return repository(t, map[string]string{
+		"redactproxy.json":     `{"show_real_values_in": ` + paths + `}`,
+		"main.py":              "\n",
+		"seeds/users.sql":      "INSERT INTO users VALUES ('a');\n",
+		"seeds/orders.sql":     "INSERT INTO orders VALUES (1);\n",
+		"e2e/shop/data.sql":    "\n",
+		"e2e/shop/fixture.yml": "\n",
+	}, nil)
+}
+
+// The paths under "show_real_values_in" are asked about last, with what a yes
+// costs and how many files each is. A yes puts them into the proxy's policy.
+func TestShownPathsAreAskedAbout(t *testing.T) {
+	ws := shownProject(t, `["seeds/", "e2e/*/*.sql", "fixtures/"]`)
+	saved := &Saved{}
+	q, said, policy, _ := setupOf(t, ws, saved, "1 2")
+	want := "\nFiles that the agent reads as they are, with the real values in them: its redactproxy.json asks for\nthat (\"show_real_values_in\"). " +
+		"A password or a key in one of these files that stands nowhere in your .env or settings goes to the sandbox and to the model's maker as it is. " +
+		"Leave out a file that holds anything real.\n  1  seeds/        2 files\n  2  e2e/*/*.sql   1 file\n  3  fixtures/     no file now\n"
+	if !strings.Contains(q, want) {
+		t.Errorf("the question is\n%s\nwithout:\n%s", q, want)
+	}
+	if got := strings.Join(policy.Unredacted, " "); got != "seeds/ e2e/*/*.sql" || !strings.Contains(said, "The agent reads as they are: seeds/, e2e/*/*.sql.\n") || !strings.Contains(said, "Left closed: fixtures/.\n") {
+		t.Errorf("the policy shows %q; it said\n%s", got, said)
+	}
+	// The next start asks nothing, and the paths count.
+	q, said, policy, _ = setupOf(t, ws, saved, "y")
+	if got := strings.Join(policy.Unredacted, " "); q != "" || got != "seeds/ e2e/*/*.sql" || !strings.Contains(said, "As you set it up: 2 paths of files that the agent reads as they are") {
+		t.Errorf("the next start asked\n%s\nsaid\n%s\nand the policy shows %q", q, said, got)
+	}
+	// A path that the file no longer has counts no more, without a question. A new one is asked about.
+	write(t, ws+"/redactproxy.json", `{"show_real_values_in": ["e2e/*/*.sql", "e2e/shop/"]}`)
+	q, _, policy, _ = setupOf(t, ws, saved, "")
+	if got := strings.Join(policy.Unredacted, " "); got != "e2e/*/*.sql" || !strings.Contains(q, "  1  e2e/shop/   2 files\n") || strings.Contains(q, "seeds") {
+		t.Errorf("after the file changed the policy shows %q, and the start asked\n%s", got, q)
+	}
+	os.Remove(filepath.Join(ws, "redactproxy.json"))
+	if _, _, policy, _ = setupOf(t, ws, saved, ""); len(policy.Unredacted) != 0 {
+		t.Errorf("without the file the policy shows %q", policy.Unredacted)
+	}
+}
+
+// In paranoid mode nothing is shown as it is: it isn't asked, and an earlier
+// yes doesn't count there.
+func TestShownPathsNotInParanoidMode(t *testing.T) {
+	ws := shownProject(t, `["seeds/"]`)
+	for _, saved := range []*Saved{{}, {ShownPaths: []string{"seeds/"}}} {
+		cfg := Config{Workspace: ws, StateDir: t.TempDir(), ProxyImage: "proxy:t", SandboxBase: "base:t", Paranoid: true}
+		policy, _ := cfg.check()
+		q := ""
+		d := Deps{Log: io.Discard, Line: func(_ context.Context, s string) string { q = s; return "y" }}
+		if err := cfg.setup(context.Background(), d, &policy, saved, func(store.Changed) bool { return false }, false); err != nil {
+			t.Fatal(err)
+		}
+		if q != "" || len(policy.Unredacted) != 0 {
+			t.Errorf("paranoid: asked\n%s\nand the policy shows %q", q, policy.Unredacted)
+		}
+	}
+}
+
+// A path that an agent wrote into the file opens by its number alone, and one
+// that has no meaning isn't asked about at all: a list written for another
+// tool would mean the opposite.
+func TestShownPathsOfAnAgentAndOfAnotherTool(t *testing.T) {
+	ws := shownProject(t, `["seeds/", "**/*.sql", "!seeds/users.sql", "/etc/", "*", "../other/", "# secrets"]`)
+	then := time.Date(2020, 2, 2, 2, 2, 2, 0, time.UTC)
+	os.Chtimes(filepath.Join(ws, "redactproxy.json"), then, then)
+	q, _, policy, _ := setupOf(t, ws, &Saved{}, "y", "redactproxy.json")
+	if !strings.Contains(q, "and only a number opens one.\n  1  seeds/   files that the agent reads as they are, real values too: 2 files\n") ||
+		!strings.Contains(q, "\nredactproxy.json has 6 under \"show_real_values_in\" that are left out: no path from the project's root (tests/data/, e2e/*.sql), or more than 64.\n") ||
+		strings.Contains(q, "  2  ") || len(policy.Unredacted) != 0 {
+		t.Errorf("the question is\n%s\nand y shows %q", q, policy.Unredacted)
+	}
+	if _, _, policy, _ = setupOf(t, ws, &Saved{}, "1", "redactproxy.json"); strings.Join(policy.Unredacted, " ") != "seeds/" {
+		t.Errorf("1 shows %q", policy.Unredacted)
 	}
 }

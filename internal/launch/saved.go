@@ -69,6 +69,9 @@ type Saved struct {
 	Downloads    []string `json:"downloads,omitempty"`
 	IgnoredFiles []string `json:"ignored_files,omitempty"`
 	Closed       []string `json:"closed,omitempty"`
+	// ShownPaths are the paths of the project's redactproxy.json whose files the user
+	// lets the agent read as they are. One counts while that file still has it.
+	ShownPaths []string `json:"show_real_values_in,omitempty"`
 	// Stopped is when the last sandbox was gone; zero while one runs, or when
 	// nobody was there to see it end (store.SandboxGone).
 	Stopped time.Time `json:"stopped,omitzero"`

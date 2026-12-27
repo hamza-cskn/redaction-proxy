@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 
+	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/tools"
 )
@@ -35,6 +36,9 @@ type proposals struct {
 	Downloads    []string
 	Allow        []string
 	IgnoredFiles []string
+	// Shown are paths whose files the agent would read as they are
+	// (detect.CheckShownPath).
+	Shown []string
 	// Notes say what of the file was left out, in the launcher's words.
 	Notes []string
 }
@@ -45,6 +49,7 @@ var proposalKeys = map[string]func(string) bool{
 	"downloads":     tools.HostName,
 	"allow":         tools.HostName,
 	"ignored_files": func(p string) bool { return p != "" && len(p) <= 1024 },
+	exemptionKey:    func(p string) bool { return detect.CheckShownPath(p) == nil },
 }
 
 // readProposals reads the workspace's proposal file; without one it has
@@ -77,8 +82,6 @@ func readProposals(workspace string) (p proposals) {
 		ok, known := proposalKeys[key]
 		var entries []string
 		switch {
-		case key == exemptionKey:
-			continue // read where it is asked about
 		case !known:
 			note("asks for %s, which no start asks about: left out.", strconv.Quote(gateway.Quiet(cleanTo(60, key))))
 			continue
@@ -99,8 +102,11 @@ func readProposals(workspace string) (p proposals) {
 		}
 		if bad > 0 {
 			what := "no host's whole name"
-			if key == "ignored_files" {
+			switch key {
+			case "ignored_files":
 				what = "no file's path"
+			case exemptionKey:
+				what = "no path from the project's root (tests/data/, e2e/*.sql)"
 			}
 			note("has %d under %q that are left out: %s, or more than %d.", bad, key, what, maxProposed)
 		}
@@ -111,10 +117,14 @@ func readProposals(workspace string) (p proposals) {
 			p.Allow = entries
 		case "ignored_files":
 			p.IgnoredFiles = entries
+		case exemptionKey:
+			p.Shown = entries
 		}
 	}
 	return p
 }
 
-// exemptionKey is the list of paths whose files the agent reads as they are.
+// exemptionKey is the list of paths whose files the agent reads as they are,
+// with the real values in them. It hides nothing from the agent: the name says
+// so, since lists of paths for agents mostly mean the opposite.
 const exemptionKey = "show_real_values_in"
