@@ -339,6 +339,27 @@ func (p *project) readAlone(f fsproj.File) error {
 
 func lineOf(text string, at int) int { return 1 + strings.Count(text[:at], "\n") }
 
+// lineOfKey is the line of text where value stands behind the name of key, or the first that has
+// value if none does: a word that is a secret can stand in a comment above it. It is 0 if text
+// doesn't have it.
+func lineOfKey(text, key, value string) (line int) {
+	key, _, _ = strings.Cut(key, " (")
+	key = key[strings.LastIndexAny(key, ":.")+1:]
+	for i, from := 0, 0; value != ""; from = i + 1 {
+		if i = strings.Index(text[from:], value); i < 0 {
+			break
+		}
+		i += from
+		if strings.Contains(text[strings.LastIndexByte(text[:i], '\n')+1:i], key) {
+			return lineOf(text, i)
+		}
+		if line == 0 {
+			line = lineOf(text, i)
+		}
+	}
+	return line
+}
+
 // from is where the value of h was learned, by what k knows. One that is a piece of another
 // value, that value in another form, or what stands around it, is from where that is.
 func (p *project) from(k knowledge, h hidden) place {
@@ -367,10 +388,7 @@ func (p *project) from(k knowledge, h hidden) place {
 	pl, ok := k.learned[ent.Value]
 	if !ok || ent.Rule == "discover" {
 		pl = place{file: ent.Ref, key: ent.Key, rule: ent.Rule}
-		text := string(p.files[ent.Ref].Was)
-		if i := strings.Index(text, ent.Value); i >= 0 {
-			pl.line = lineOf(text, i)
-		}
+		pl.line = lineOfKey(string(p.files[ent.Ref].Was), ent.Key, ent.Value)
 	}
 	pl.rule = through + pl.rule
 	k.from[h.id] = pl

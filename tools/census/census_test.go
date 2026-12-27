@@ -95,7 +95,7 @@ func TestCensus(t *testing.T) {
 	pw, key := "Kx7mQ2v"+"Lp9sZt4wRb6nHd3fGj5kYc8r", "q8Wz5Tn"+"1Yc7Vb0Xe"
 	part := pw[8:]
 	dir := folder(t, map[string]string{
-		".env.test":             "APP_NAME=shop\nAPP_SECRET=" + key + "\n",
+		".env.test":             "# It was " + key + " at first.\nAPP_NAME=shop\nAPP_SECRET=" + key + "\n",
 		"backup.zip":            "PK\x03\x04 " + pw,
 		"config/app.yml":        "host: example.com\npassword: " + pw + "\nport: 8080\nagain: " + pw + "\n",
 		"config/app.json":       "{\"title\": \"caf\\u00e9\", \"password\": \"Zt4wR\\\"b6nHd3f\", \"port\": 1}\n",
@@ -112,18 +112,19 @@ func TestCensus(t *testing.T) {
 	}
 	learned := "assignment\tconfig/app.yml:2\t" + pw + "\t"
 	want(t, said(t, dir, false),
-		"line\t.env.test\t2\tdeclared\tsecret-heavy-env\t\t"+key+"\tAPP_SECRET="+key+"\tAPP_SECRET=<key>",
+		"line\t.env.test\t1\tdeclared\tsecret-heavy-env\t.env.test:3\t"+key+"\t# It was "+key+" at first.\t# It was <key> at first.",
+		"line\t.env.test\t3\tdeclared\tsecret-heavy-env\t\t"+key+"\tAPP_SECRET="+key+"\tAPP_SECRET=<key>",
 		"left out\tbackup.zip\t\t\t\t\t\t\tzip archive: a scrubber can't see into it",
 		`line	config/app.json	1	password	key-context		Zt4wR\"b6nHd3f	{"title": "caf\u00e9", "password": "Zt4wR\"b6nHd3f", "port": 1}	{"title": "caf\u00e9", "password": "<password>", "port": 1}`,
 		"line\tconfig/app.yml\t2\tpassword\tassignment\t\t"+pw+"\tpassword: "+pw+"\tpassword: <password>",
 		"line\tconfig/app.yml\t4\tpassword\t"+learned+"again: "+pw+"\tagain: <password>",
-		"left out\tdata.bin\t\tdeclared\tdiscover\t.env.test:2 (APP_SECRET)\t"+key+"\t\tbinary file holding a known value",
+		"left out\tdata.bin\t\tdeclared\tdiscover\t.env.test:3 (APP_SECRET)\t"+key+"\t\tbinary file holding a known value",
 		"left out\tdata.bin\t\tpassword\t"+learned+"\tbinary file holding a known value",
 		"line\tdocs/notes.txt\t2\tpassword\t"+learned+"It was\\t"+pw+" in May,\tIt was\\t<password> in May,",
 		"line\tdocs/notes.txt\t3\tpassword\tknown-value-partial of assignment\tconfig/app.yml:2\t"+part+"\tand "+part+" before.\tand <password> before.",
 		"link\tlatest\t\tpassword\t"+learned+"seeds/"+pw+"\tseeds/<password>",
 		"name\tseeds/"+pw+"\t\tpassword\t"+learned+pw+"\t<password>",
-		"line\tsrc/main.go\t3\tdeclared\tdiscover\t.env.test:2 (APP_SECRET)\t"+key+"\tconst key = \""+key+"\"\tconst key = \"<key>\"",
+		"line\tsrc/main.go\t3\tdeclared\tdiscover\t.env.test:3 (APP_SECRET)\t"+key+"\tconst key = \""+key+"\"\tconst key = \"<key>\"",
 	)
 }
 
