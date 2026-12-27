@@ -22,6 +22,7 @@ import (
 // today's rule. In paranoid mode all of it is hidden, the approved path too.
 func TestTestFilesThroughApp(t *testing.T) {
 	const fixture, settings, seeded, old = "Xk9mQ2pLw7Zt", "Rr8wQ1zzKp4v", "Hh3kT9vvBn2c", "Jj7dW4ssLm8q"
+	const rustOld, rustOwn = "Ww5cV8ggNd2r", "Zr8-kPq2-Wm5x-Tn9v" // in a Rust file: its tests' and the program's, both in the old store
 	for _, mode := range []gateway.Mode{gateway.ModeDefault, gateway.ModeParanoid} {
 		var keyMarker, auditPath string
 		var fc *fsproj.Config
@@ -40,6 +41,7 @@ func TestTestFilesThroughApp(t *testing.T) {
 				"tests/test_login.py":  "password = \"" + fixture + "\"\nold = \"" + old + "\"\nshared = \"" + settings + "\"\n",
 				"app/settings.yml":     "db:\n  password: " + settings + "\n",
 				"demo/seeds/users.sql": "-- password = \"" + seeded + "\"\n",
+				"src/auth.rs":          "const API_PASSWORD: &str = \"" + rustOwn + "\";\n\n#[cfg(test)]\nmod tests {\n    fn logs_in() {\n        let password = \"" + rustOld + "\";\n    }\n}\n",
 			} {
 				if err := os.MkdirAll(filepath.Dir(filepath.Join(fc.Real, f)), 0o755); err != nil {
 					t.Fatal(err)
@@ -63,9 +65,14 @@ func TestTestFilesThroughApp(t *testing.T) {
 			if _, err := st.Register(old, marker.Password, store.Origin{Source: store.SourceFile, Ref: "tests/test_login.py", Rule: "assignment"}); err != nil {
 				t.Fatal(err)
 			}
+			for _, v := range []string{rustOld, rustOwn} {
+				if _, err := st.Register(v, marker.Password, store.Origin{Source: store.SourceFile, Ref: "src/auth.rs", Rule: "assignment"}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			st.Flush()
 		})
-		said := "the test logs in with " + fixture + " and " + old + ", the seeds with " + seeded + ", the program with " + settings
+		said := "the test logs in with " + fixture + " and " + old + " and " + rustOld + ", the seeds with " + seeded + ", the program with " + settings
 		if code := r.ask(t, keyMarker, said); code != 200 {
 			t.Fatalf("%s: status %d", mode, code)
 		}
@@ -78,6 +85,9 @@ func TestTestFilesThroughApp(t *testing.T) {
 		}
 		shown := mode == gateway.ModeDefault
 		test, sent := read("tests/test_login.py"), r.bodies()
+		if rs := read("src/auth.rs"); strings.Contains(rs, rustOld) != shown || strings.Contains(sent, rustOld) != shown || strings.Contains(rs, rustOwn) {
+			t.Errorf("%s: the Rust file reads %q, sent %q", mode, rs, sent)
+		}
 		for _, v := range []string{fixture, old} {
 			if strings.Contains(test, v) != shown {
 				t.Errorf("%s: the test file shows %s: %v", mode, v, !shown)

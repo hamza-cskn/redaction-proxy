@@ -1820,7 +1820,14 @@ in any case.
   `conftest.py`, `phpunit.xml`, `*.phpt`, `*.snap`.
 - Not: `fixtures`, `mocks`, `seeds`, `examples`, `samples`, `demo`, `docs`
   and `benchmarks` by themselves (below a folder of tests they count); CI
-  files; tests inside a source file of the program.
+  files; tests inside a source file of the program, but for Rust's.
+- In a Rust file, the module of its tests: from `#[cfg(test)]` and
+  `mod tests {` (any name) at the start of two lines to the next line that is
+  just `}`, with every line between indented or empty, as rustfmt writes it.
+  No brace is counted. Where the text doesn't say so where the tests end, the
+  file has none, and all of it is read as the program's. The program's own
+  lines in the file are hidden as before, and what they hold is hidden in the
+  tests below them too.
 - "Test" is also the name of a place where a program runs, with servers and
   passwords of its own. So a settings or data file counts only through its
   folder, never by its own name (`application-test.yml`,

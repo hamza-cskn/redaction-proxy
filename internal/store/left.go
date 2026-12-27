@@ -20,6 +20,10 @@ type AsIs uint8
 const (
 	// AsIsNothing is every file's that nothing else is said of.
 	AsIsNothing AsIs = iota
+	// AsIsParts is a file of the program that has tests in parts of it, which the
+	// text tells (detect's rustTests). There it is as AsIsTests, elsewhere as
+	// AsIsNothing.
+	AsIsParts
 	// AsIsNamed leaves what a rule takes for a secret by the name in front of it
 	// alone. What has a secret's form stays hidden.
 	AsIsNamed
