@@ -67,6 +67,9 @@ type Project struct {
 	DeclaredDomains string
 	// ProjectNames: comma-separated names that the project has for itself.
 	ProjectNames string
+	// Let are the settings files of the workspace that git ignores and the
+	// user let the sandbox have (fsproj.Config.Let).
+	Let []string
 	// KubeAPIHosts are the servers of the kubeconfigs the user mounts,
 	// read on the real side: the proxy streams their watches event by
 	// event. The sandbox can't add one.
@@ -279,6 +282,9 @@ func (p Project) Compose() ([]byte, error) {
 	}
 	if p.ProjectNames != "" {
 		proxy.Command = append(proxy.Command, "-project-names="+p.ProjectNames)
+	}
+	for _, f := range p.Let {
+		proxy.Command = append(proxy.Command, "-let-file="+f)
 	}
 	if p.Git {
 		proxy.Command = append(proxy.Command, fmt.Sprintf("-git-listen=:%d", gitPort), "-git-worktree="+workspaceDir,

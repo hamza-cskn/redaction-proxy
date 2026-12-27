@@ -117,7 +117,7 @@ func (p *Projector) mayTake(ctx context.Context, names *diskNames, f, real strin
 	disk, there := names.path(real)
 	if ignored, err := p.ignored(ctx, disk); err != nil {
 		return false, err
-	} else if ignored && !scrub.SecretFile(real) {
+	} else if ignored && !scrub.SecretFile(real) && !p.let(real) {
 		p.local[f] = true
 		return false, nil
 	}

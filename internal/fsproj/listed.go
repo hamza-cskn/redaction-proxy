@@ -100,8 +100,8 @@ func (p *Projector) listRepo(ctx context.Context, set map[string]fileInfo, dir s
 		return err
 	}
 	for _, f := range ignored {
-		if scrub.SecretFile(f) && !p.skipped(f) && !strings.HasSuffix(f, "/") {
-			set[f] = fileInfo{secret: true}
+		if (scrub.SecretFile(f) || p.let(f)) && !p.skipped(f) && !strings.HasSuffix(f, "/") {
+			set[f] = fileInfo{secret: scrub.SecretFile(f) || p.letAsSecret(f)}
 		}
 	}
 	return nil

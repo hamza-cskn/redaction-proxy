@@ -48,13 +48,7 @@ var (
 	// wrote (coverage.xml, dmypy.json), and that is nobody's settings.
 	settingsExtRE  = regexp.MustCompile(`(?i)\.(?:conf|cfg|ini|properties|toml|ya?ml|json|xml|txt|py|ts|js|mjs|cjs|rb|php)$`)
 	settingsNameRE = regexp.MustCompile(`(?i)conf|setting|secret|credential|key|local|env|param|database|\.(?:ini|properties|toml)$`)
-	// sourceExtRE are settings written as code (SourceFile).
-	sourceExtRE = regexp.MustCompile(`(?i)\.(?:py|ts|tsx|js|jsx|mjs|cjs|rb|php|go|java|kt|cs|rs|exs?)$`)
 )
-
-// SourceFile reports whether a settings file is code by its name. Read by the
-// rules for secret files, code turns into markers and no longer runs.
-func SourceFile(p string) bool { return sourceExtRE.MatchString(p) }
 
 // hostGit runs git in the workspace for what it tracks and ignores. As the
 // proxy's does (fsproj), it reads no settings of the user's and runs no

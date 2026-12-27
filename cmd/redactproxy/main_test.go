@@ -681,6 +681,12 @@ func TestParseDir(t *testing.T) {
 		cfg.Dirs[1].Name != "/src/lib" || cfg.Dirs[1].State != dir || cfg.Files == nil || cfg.Files.Name != "" {
 		t.Fatalf("dirs: %+v", cfg.Dirs)
 	}
+	// The ignored settings files that the user let in are the workspace's alone.
+	cfg, _, err = parse(quiet, []string{"-store-key-file", key, "-store", filepath.Join(dir, "store.bin"),
+		"-workspace-real", dir, "-projection", dir, "-let-file", "paperless.conf", "-let-file", "conf/a=b, c.ini", "-dir", "/real-1=/projection-1=/mnt/a"})
+	if err != nil || !slices.Equal(cfg.Files.Let, []string{"paperless.conf", "conf/a=b, c.ini"}) || cfg.Dirs[0].Let != nil {
+		t.Fatalf("let: %v, %+v", err, cfg.Files)
+	}
 	for _, bad := range []string{"/real-1=/projection-1", "/real-1=/projection-1=lib", "/real-1=/projection-1=/", "=/projection-1=/mnt/a", "/real-1=/projection-1=/mnt/../a"} {
 		if _, _, err := parse(quiet, []string{"-store-key-file", key, "-dir", bad}); err == nil {
 			t.Errorf("-dir %s: accepted", bad)

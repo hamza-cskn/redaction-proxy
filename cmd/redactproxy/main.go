@@ -369,7 +369,8 @@ func parse(log *slog.Logger, args []string) (cfg app.Config, at addrs, err error
 	acpPwFile := fs.String("acp-password-file", "", "file holding the password of the host's redactproxy acp (with -acp-bridge)")
 	realDir := fs.String("workspace-real", "", "the real workspace; with -projection, the filesystem face projects it")
 	projDir := fs.String("projection", "", "the projection the sandbox mounts")
-	var dirs stringList
+	var dirs, letFiles stringList
+	fs.Var(&letFiles, "let-file", "a file of the workspace that git ignores and the user let the sandbox have, by its path from the root (repeatable; the launcher sets it)")
 	fs.Var(&dirs, "dir", "real=projection=name: a directory projected beside the workspace, known to the sandbox as name (repeatable; the launcher sets it)")
 	gitListen := fs.String("git-listen", "", "address of the git endpoint for the sandbox's git shim; empty disables it (needs -workspace-real)")
 	gitWorkTree := fs.String("git-worktree", "", "the path the sandbox knows the workspace by")
@@ -463,7 +464,7 @@ func parse(log *slog.Logger, args []string) (cfg app.Config, at addrs, err error
 	}
 	// A repository's file list is git's: what it ignores stays out.
 	if *realDir != "" {
-		cfg.Files = &fsproj.Config{Real: *realDir, Proj: *projDir, State: filepath.Dir(*storePath), Git: gitOf(*realDir)}
+		cfg.Files = &fsproj.Config{Real: *realDir, Proj: *projDir, State: filepath.Dir(*storePath), Git: gitOf(*realDir), Let: letFiles}
 	}
 	for _, d := range dirs {
 		v := strings.SplitN(d, "=", 3)
