@@ -92,11 +92,15 @@ func hostOf(address string) string {
 		return ""
 	}
 	name := strings.ToLower(u.Hostname())
-	if len(name) > 253 || !hostNameRE.MatchString(name) {
+	if !HostName(name) {
 		return ""
 	}
 	return name
 }
+
+// HostName reports whether name is a host's whole name on the public internet
+// and nothing else: no pattern, no port, no address.
+func HostName(name string) bool { return len(name) <= 253 && hostNameRE.MatchString(name) }
 
 var (
 	uvRegistryRE = regexp.MustCompile(`\bregistry = "(https://[^"\s]+)"`)

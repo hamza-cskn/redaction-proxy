@@ -34,6 +34,8 @@ type scrubbed struct {
 	vendorMarkers map[string]string // vendor ID → its key's marker, for the sandbox
 	upstreamCAs   []string          // PEM: the CAs of the clusters in mounted kubeconfigs
 	kubeHosts     []string          // the servers of mounted kubeconfigs: Kubernetes API hosts
+	// wrote reports whether a sandbox may have made the last change to a file.
+	wrote func(store.Changed) bool
 }
 
 // scrubAll scrubs what the sandbox gets besides the projection:
@@ -51,6 +53,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		return sc, err
 	}
 	cfg.stopped = st.SandboxGone(cfg.stopped)
+	sc.wrote = st.BySandbox
 	// What an earlier launch mounted says nothing about this one: a signing
 	// key is a mounted file's only by the files below.
 	st.ResetMounted()
