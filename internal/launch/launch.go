@@ -695,8 +695,12 @@ func (c Config) check() (gateway.PolicyConfig, error) {
 			return gateway.PolicyConfig{}, err
 		}
 	}
-	// Without a policy file: the public package registries, and what GitHub
-	// gives to everybody.
+	return c.policy()
+}
+
+// policy is the user's policy: their file's, or without one the public package
+// registries and what GitHub gives to everybody.
+func (c Config) policy() (gateway.PolicyConfig, error) {
 	var pc gateway.PolicyConfig
 	err := json.Unmarshal([]byte(DefaultPolicy), &pc)
 	if c.PolicyFile != "" {

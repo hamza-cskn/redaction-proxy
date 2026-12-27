@@ -117,6 +117,7 @@ usage: redactproxy <command> [flags]
   tui         open OpenCode on the running sandbox, in another terminal window
   stop        stop the sandbox of this folder, when its window is gone
   reset       remove the sandbox of this folder, with its sessions and settings
+  setup       show what you opened for this folder at its start, ask again, or take it back
   key forget  take the model's key out of this computer's keychain, if you let it be kept there
   doctor      check that this computer has what it needs, and say how to fix what's missing
   acp         what an editor starts as its agent: the link to the project's running sandbox (docs/acp.md)
@@ -135,10 +136,10 @@ real secrets, and only what it sends to its model is searched for them.
 
 // plainErrors are the commands a person types: their failure is printed
 // in plain words. The proxy and the commands of the containers log JSON.
-var plainErrors = map[string]bool{"launch": true, "discover": true, "stop": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true, "key": true, "reach": true}
+var plainErrors = map[string]bool{"launch": true, "discover": true, "stop": true, "reset": true, "setup": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true, "key": true, "reach": true}
 
 // hostCommands are those that need the sandbox, or this machine's Docker.
-var hostCommands = map[string]bool{"launch": true, "tui": true, "acp": true, "stop": true, "reset": true, "doctor": true}
+var hostCommands = map[string]bool{"launch": true, "tui": true, "acp": true, "stop": true, "reset": true, "setup": true, "doctor": true}
 
 // onWindows is what they say there. The proxy's launcher is Linux's: it
 // starts containers as the user, and keeps to the paths and modes of Linux.
@@ -218,6 +219,9 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if name == "reset" {
 		return resetCmd(args)
+	}
+	if name == "setup" {
+		return setupCmd(args)
 	}
 	if name == "discover" {
 		return discoverCmd(args, os.Stdout, kubectl)

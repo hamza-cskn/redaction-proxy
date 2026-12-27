@@ -148,13 +148,18 @@ const (
 )
 
 // block is the question: every line with its number, under its kind's words.
-func block(items []asked, more int) string {
+// again: it is "redactproxy setup" that asks, not a start.
+func block(items []asked, more int, again bool) string {
 	var b strings.Builder
 	things := "things that are"
 	if len(items) == 1 {
 		things = "one thing that is"
 	}
-	fmt.Fprintf(&b, "\nBefore the sandbox starts. This project's files ask for %s closed:\n", things)
+	before := "Before the sandbox starts. "
+	if again {
+		before = ""
+	}
+	fmt.Fprintf(&b, "\n%sThis project's files ask for %s closed:\n", before, things)
 	width := 0
 	for _, a := range items {
 		width = max(width, len(shown(a.key)))
@@ -220,9 +225,9 @@ func (cfg *Config) setup(ctx context.Context, d Deps, policy *gateway.PolicyConf
 			saved.sayOpened(d)
 		}
 	case d.Line == nil:
-		fmt.Fprint(d.Log, block(items, more)+"Nobody is here to answer, so all of it stays closed. To answer: redactproxy setup\n\n")
+		fmt.Fprint(d.Log, block(items, more, all)+"Nobody is here to answer, so all of it stays closed. To answer: redactproxy setup\n\n")
 	default:
-		chosen, ok := chosenOf(d.Line(ctx, block(items, more)+askedHow), items)
+		chosen, ok := chosenOf(d.Line(ctx, block(items, more, all)+askedHow), items)
 		for tries := 0; !ok && tries < 2 && ctx.Err() == nil; tries++ {
 			chosen, ok = chosenOf(d.Line(ctx, "That is no answer. "+askedHow), items)
 		}
@@ -321,4 +326,116 @@ func (cfg *Config) open(d Deps, policy *gateway.PolicyConfig, saved *Saved) erro
 		return nil
 	}
 	return cfg.writePolicy(*policy)
+}
+
+// Setup is "redactproxy setup": it says what the user opened at a start's
+// question, asks again about all that is closed, what they left closed before
+// too, and takes back what they name. show: it says it and asks nothing. While
+// the project's sandbox runs it only shows: that one has its answers already.
+func Setup(ctx context.Context, workspace, stateDir string, show bool, d Deps) error {
+	cfg := Config{Workspace: workspace}
+	var err error
+	if cfg.StateDir, err = StateDirOr(stateDir, workspace); err != nil {
+		return err
+	}
+	saved, err := readSaved(cfg.StateDir)
+	if err != nil {
+		return err
+	}
+	cfg.PolicyFile = saved.PolicyFile
+	policy, err := cfg.policy()
+	if err != nil {
+		return err
+	}
+	cfg.Paranoid = policy.Mode == gateway.ModeParanoid
+	for _, e := range saved.Allow {
+		if _, err := gateway.ParsePolicy(gateway.PolicyConfig{Allow: []string{e}}); err == nil {
+			policy.Allow = append(policy.Allow, e)
+		}
+	}
+	policy.Databases = append(policy.Databases, saved.Databases...)
+	_, statErr := os.Stat(filepath.Join(cfg.StateDir, savedFile))
+	started := statErr == nil
+	running := false
+	if started {
+		out, err := docker{run: d.Run, project: projectOf(workspace)}.compose(ctx, nil, "ps", "-q")
+		running = err != nil || strings.TrimSpace(out) != "" // not known: as if it ran
+	}
+	// Whether an agent wrote a file, the store knows. Where it can't be asked,
+	// every file may be one's.
+	wrote := func(store.Changed) bool { return running }
+	if st, _, err := openKept(cfg.StateDir, d); err != nil {
+		wrote = func(store.Changed) bool { return true }
+	} else if st != nil && !running {
+		st.SandboxGone(saved.Stopped)
+		wrote = st.BySandbox
+	}
+
+	var open []string
+	for _, k := range []struct {
+		words string
+		names []string
+	}{{"Open for downloads", saved.Downloads}, {"Ignored settings files that the sandbox gets", saved.IgnoredFiles}, {"Databases that the sandbox can use", saved.Databases}} {
+		if len(k.names) > 0 {
+			shownNames := make([]string, len(k.names))
+			for i, n := range k.names {
+				shownNames[i] = shown(n)
+			}
+			fmt.Fprintf(d.Log, "%s: %s.\n", k.words, strings.Join(shownNames, ", "))
+			open = append(open, k.names...)
+		}
+	}
+	if len(open) == 0 {
+		fmt.Fprintln(d.Log, "Nothing is open that a start of this project asked about.")
+	}
+	ask := !show && !running && started && d.Line != nil
+	if !ask {
+		if items, more := cfg.closed(ctx, policy, &saved, wrote, true); len(items) > 0 {
+			fmt.Fprint(d.Log, block(items, more, true))
+		} else {
+			fmt.Fprintln(d.Log, "This project's files ask for nothing that is closed.")
+		}
+		switch {
+		case show:
+		case running:
+			fmt.Fprintln(d.Log, "The sandbox of this project runs, with the answers it started with. To change them, stop it first: Ctrl-C in its window, or redactproxy stop.")
+		case !started:
+			fmt.Fprintln(d.Log, "This project wasn't started yet. Its first start asks this: redactproxy")
+		default:
+			fmt.Fprintln(d.Log, "Nobody is here to answer: run it in a terminal.")
+		}
+		return ctx.Err()
+	}
+	if items, _ := cfg.closed(ctx, policy, &saved, wrote, true); len(items) == 0 {
+		fmt.Fprintln(d.Log, "This project's files ask for nothing that is closed.")
+	} else if err := cfg.setup(ctx, d, &policy, &saved, wrote, true); err != nil {
+		return err
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	name := strings.TrimSpace(d.Line(ctx, "To take one back, type its name as it stands above. Enter: all of it stays"))
+	if err := ctx.Err(); err != nil || name == "" {
+		return err
+	}
+	kind := ""
+	for _, k := range []struct {
+		kind string
+		of   *[]string
+	}{{askHost, &saved.Downloads}, {askFile, &saved.IgnoredFiles}, {askDatabase, &saved.Databases}} {
+		if slices.Contains(*k.of, name) {
+			*k.of = slices.DeleteFunc(*k.of, func(n string) bool { return n == name })
+			kind = k.kind
+		}
+	}
+	if kind == "" {
+		fmt.Fprintf(d.Log, "Nothing that is open has that name: %s. Nothing changed.\n", shown(name))
+		return nil
+	}
+	saved.Closed = append(saved.Closed, asked{kind: kind, key: name}.id())
+	if err := saved.save(cfg.StateDir); err != nil {
+		return err
+	}
+	fmt.Fprintf(d.Log, "Closed again from the next start on: %s.\n", shown(name))
+	return nil
 }
