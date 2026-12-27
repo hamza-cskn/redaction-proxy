@@ -183,7 +183,11 @@ func TestLaunchMountDir(t *testing.T) {
 		if b, _ := os.ReadFile(copies[0]); !strings.Contains(string(b), "machine git.corp.example login ci password __redacted_") {
 			t.Errorf("the sandbox's .netrc: %s", b)
 		}
-		if m, _ := filepath.Glob(filepath.Join(state, "mounts", "*")); len(m) != 1 {
+		// Beside the file's copy the folder has what the agent is told (agentNote), and
+		// nothing of the directory.
+		m, _ := filepath.Glob(filepath.Join(state, "mounts", "*"))
+		m = slices.DeleteFunc(m, func(f string) bool { return filepath.Base(f) == agentNoteName })
+		if len(m) != 1 {
 			t.Errorf("the directory was copied: %v", m)
 		}
 		grepState(t, state, envSecret, npmToken)
