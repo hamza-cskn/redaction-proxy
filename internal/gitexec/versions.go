@@ -775,10 +775,14 @@ func (g *gitLines) profile(v *version) detect.Profile {
 	return detect.ProfileDefault
 }
 
+// InAVersion stands behind a file's name where the store says that a value was found in
+// what git has of it.
+const InAVersion = ", in a version that git has"
+
 // readings returns what is hidden in the shown parts of text, by each of the ways
 // in which v is read, and by the place where the sandbox put it.
 func (g *gitLines) readings(v *version, text string, shown [][2]int) ([][]detect.Cut, error) {
-	o := store.Origin{Source: store.SourceFile, Ref: v.name + ", in a version that git has"}
+	o := store.Origin{Source: store.SourceFile, Ref: v.name + InAVersion}
 	if v.name == "" {
 		o = store.Origin{Source: store.SourceSandbox, Ref: "git show"}
 	}

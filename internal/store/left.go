@@ -61,3 +61,33 @@ func (s *Store) Carries(id string) bool {
 	e := s.byID[id]
 	return e != nil && s.onlyHere(e)
 }
+
+// Unlearn makes stale what an earlier run took for a secret in a file that shows its
+// values as they are now, shown says which: the store from before tests were read so, or
+// from before the user approved a path. Such a value is matched nowhere until a file
+// that isn't shown so has it too, which the first read of the workspace finds out; its
+// marker goes on standing for it. Left as they are: what the user declared, a vendor's
+// key, a value that may go to a host, and one whose marker the sandbox took to another
+// place. It returns how many values it made stale.
+func (s *Store) Unlearn(shown func(ref string) bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, e := range s.byID {
+		if e.Stale && !e.Kept || e.Source != SourceFile || e.Rule == KeyRule || !e.byRules() || s.onlyHere(e) || len(s.bindings[e.ID]) > 0 || !shown(e.Ref) {
+			continue
+		}
+		e.Stale, e.Kept = true, false
+		n++
+	}
+	for i := range s.large {
+		if l := &s.large[i]; l.ID != "" && !l.Stale && !l.Moved && l.Source == SourceFile && shown(l.Ref) {
+			l.Stale = true
+			n++
+		}
+	}
+	if n > 0 {
+		s.anew()
+	}
+	return n
+}

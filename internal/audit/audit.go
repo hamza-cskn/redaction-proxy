@@ -33,10 +33,11 @@ const (
 	ApprovalAsked   = "approval_asked"
 	ApprovalGranted = "approval_granted"
 	ApprovalDenied  = "approval_denied"
-	Swapped         = "secret_swapped" // a marker put back for its value, toward Host
-	FalsePositive   = "false_positive" // the user said a value is no secret
-	PolicyAllow     = "policy_allow"   // an allow entry added while the proxy runs
-	PolicyDeny      = "policy_deny"    // a database that the user closed
+	Swapped         = "secret_swapped"    // a marker put back for its value, toward Host
+	FalsePositive   = "false_positive"    // the user said a value is no secret
+	PolicyAllow     = "policy_allow"      // an allow entry added while the proxy runs
+	PolicyDeny      = "policy_deny"       // a database that the user closed
+	ShownAsIs       = "files_shown_as_is" // Entry says how many files the agent reads as they are: tests:412/approved:38
 )
 
 // ByUser: the user decided, at the console.
