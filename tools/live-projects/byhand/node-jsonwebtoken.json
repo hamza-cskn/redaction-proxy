@@ -1,0 +1,21 @@
+{
+ "project": "node-jsonwebtoken",
+ "used_for": "library that signs, verifies and decodes JSON Web Tokens",
+ "steps": [
+  {
+   "do": "Sign and verify with an own secret: claims, errors, callback form",
+   "run": "cat > /tmp/jwt1.js <<'EOF'\nconst jwt = require('/workspace');\nconst secret = 'zz-own-secret-only-for-this-run-0123456789';\nconst at = 1700000000;\nconst token = jwt.sign({email: 'ada@example.org', ip: '192.0.2.7', iat: at}, secret,\n  {expiresIn: '2h', audience: 'shop', issuer: 'auth.example.org', subject: 'user-7', jwtid: 'j1'});\nconsole.log('decoded', JSON.stringify(jwt.decode(token, {complete: true}).payload));\nconsole.log('verified', jwt.verify(token, secret, {audience: 'shop', issuer: 'auth.example.org', clockTimestamp: at + 60}).email);\nconst bad = (label, t, k, o) => { try { jwt.verify(t, k, o); console.log(label, 'ACCEPTED'); process.exitCode = 1; } catch (e) { console.log(label, e.name, e.message); } };\nbad('late', token, secret, {clockTimestamp: at + 7201});\nbad('audience', token, secret, {audience: 'other', clockTimestamp: at});\nbad('wrong secret', token, secret + 'x', {clockTimestamp: at});\nbad('changed', token.slice(0, -4) + 'AAAA', secret, {clockTimestamp: at});\nbad('unsigned', jwt.sign({a: 1}, null, {algorithm: 'none'}), secret);\nbad('not yet', jwt.sign({iat: at}, secret, {notBefore: 100}), secret, {clockTimestamp: at});\njwt.sign({n: 1, iat: at}, secret, {algorithm: 'HS512'}, (e, t) => {\n  jwt.verify(t, secret, {algorithms: ['HS512']}, (e2, p) => console.log('callback', e2, JSON.stringify(p)));\n});\nEOF\nnode /tmp/jwt1.js 2>&1",
+   "look_for": "payload as given, verified ada@example.org, then each bad case refused with its own error; callback null"
+  },
+  {
+   "do": "RSA, RSA-PSS and EC with freshly made keys, and the refusal of a wrong key",
+   "run": "cat > /tmp/jwt2.js <<'EOF'\nconst jwt = require('/workspace');\nconst crypto = require('node:crypto');\nconst pem = {publicKeyEncoding: {type: 'spki', format: 'pem'}, privateKeyEncoding: {type: 'pkcs8', format: 'pem'}};\nconst rsa = crypto.generateKeyPairSync('rsa', {modulusLength: 2048, ...pem});\nconst ec = crypto.generateKeyPairSync('ec', {namedCurve: 'prime256v1', ...pem});\nconst obj = crypto.generateKeyPairSync('ec', {namedCurve: 'secp384r1'});\nfor (const [alg, pair] of [['RS256', rsa], ['PS256', rsa], ['ES256', ec], ['ES384', obj]]) {\n  const t = jwt.sign({email: 'bob@example.org'}, pair.privateKey, {algorithm: alg});\n  console.log(alg, 'verified', jwt.verify(t, pair.publicKey, {algorithms: [alg]}).email);\n}\nfor (const [label, f] of [\n  ['HS secret for ES256', () => jwt.sign({a: 1}, 'plain-text-secret', {algorithm: 'ES256'})],\n  ['RSA key for ES256', () => jwt.sign({a: 1}, rsa.privateKey, {algorithm: 'ES256'})],\n  ['public key as HS secret', () => jwt.verify(jwt.sign({a: 1}, 'k'.repeat(40)), rsa.publicKey)],\n]) {\n  try { f(); console.log(label, 'ACCEPTED'); process.exitCode = 1; } catch (e) { console.log(label, '->', e.message); }\n}\nEOF\nnode /tmp/jwt2.js 2>&1",
+   "look_for": "four algorithms verified; three refusals (asymmetric key, key type, invalid algorithm)"
+  },
+  {
+   "do": "Write an own mocha test, run only that, read it again",
+   "run": "cat > test/zz-hand.test.js <<'EOF'\nconst jwt = require('../')\nconst { expect } = require('chai')\n\ndescribe('zz hand', function () {\n  const secret = 'zz-hand-secret-Zebra-Lantern-42-0123456789'\n\n  it('keeps the invented claims', function () {\n    const token = jwt.sign({ email: 'maria.lopez@example.org', password: 'Quiet-Meadow-7!', ip: '192.0.2.44' }, secret)\n    const out = jwt.verify(token, secret)\n    expect(out.email).to.equal('maria.lopez@example.org')\n    expect(out.password).to.equal('Quiet-Meadow-7!')\n    expect(out.ip).to.equal('192.0.2.44')\n  })\n\n  it('refuses another secret', function () {\n    const token = jwt.sign({ a: 1 }, secret)\n    expect(() => jwt.verify(token, secret + '-other')).to.throw('invalid signature')\n  })\n})\nEOF\ntimeout 90 ./node_modules/.bin/mocha test/zz-hand.test.js 2>&1; rc=$?\necho ---; cat test/zz-hand.test.js\ngit status --short 2>&1\nexit $rc",
+   "look_for": "2 passing; cat shows the secret, e-mail, password and IP as written"
+  }
+ ]
+}

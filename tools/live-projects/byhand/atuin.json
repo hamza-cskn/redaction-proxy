@@ -1,0 +1,26 @@
+{
+ "project": "atuin",
+ "used_for": "Keep, search and sync shell history; import it from other shells",
+ "steps": [
+  {
+   "do": "Record commands, search, stats, delete some, and use the key-value store",
+   "run": "unset HISTFILE; export HOME=/tmp/at1 XDG_CONFIG_HOME=/tmp/at1/.config XDG_DATA_HOME=/tmp/at1/.local/share ATUIN_UPDATE_CHECK=false\nrm -rf $HOME; mkdir -p $HOME; A=/workspace/target/debug/atuin; export ATUIN_SESSION=$($A uuid)\nadd() { id=$($A history start -- \"$1\") && if [ -n \"$id\" ]; then $A history end --exit \"$2\" \"$id\"; fi; }\n\nadd 'git commit -m \"fix login\"' 0; add 'docker compose up -d' 0; add 'ssh grace@192.0.2.10 uptime' 0; add 'echo mail ada@example.org' 0; add 'make broken' 2\necho '--- history'; $A history list --cmd-only 2>&1\necho '--- search ssh'; $A search --cmd-only ssh 2>&1\necho '--- exit 2'; $A search --cmd-only --exit 2 2>&1\necho '--- stats'; $A stats --count 3 2>&1 | sed 's/\\x1b\\[[0-9;]*m//g'\n$A search --delete docker 2>&1 | head -5\necho '--- after deleting docker'; $A history list --cmd-only 2>&1\necho '--- kv'; $A kv set --key contact grace@example.org 2>&1 && $A kv get contact 2>&1 && $A kv list 2>&1 && $A kv delete contact 2>&1 && $A kv list 2>&1",
+   "look_for": "Five commands listed, search and exit filter find the right ones, docker gone after delete, kv gives the address back"
+  },
+  {
+   "do": "Are commands with credentials left out of history? (own made-up values)",
+   "run": "unset HISTFILE; export HOME=/tmp/at2 XDG_CONFIG_HOME=/tmp/at2/.config XDG_DATA_HOME=/tmp/at2/.local/share ATUIN_UPDATE_CHECK=false\nrm -rf $HOME; mkdir -p $HOME; A=/workspace/target/debug/atuin; export ATUIN_SESSION=$($A uuid)\nadd() { id=$($A history start -- \"$1\") && if [ -n \"$id\" ]; then $A history end --exit \"$2\" \"$id\"; fi; }\n\nK=\"sk_te\"\"st_$(printf 'rplive%018d' 7)\"\nadd \"curl https://api.example.org/v1?key=$K\" 0\nadd 'export AWS_SECRET_ACCESS_KEY=rplivePlainValue0123456789abcdefghijkl' 0\nadd ' echo starts with a space' 0\nadd 'psql postgres://grace:Tr0ub4dor-rplive-77@192.0.2.7/app' 0\nadd 'echo kept' 0\n$A history list --cmd-only 2>&1",
+   "look_for": "Only the psql line and 'echo kept' are listed"
+  },
+  {
+   "do": "Import xonsh history: a database made here, then the project's own test database",
+   "run": "unset HISTFILE; export HOME=/tmp/at3 XDG_CONFIG_HOME=/tmp/at3/.config XDG_DATA_HOME=/tmp/at3/.local/share ATUIN_UPDATE_CHECK=false\nrm -rf $HOME; mkdir -p $HOME; A=/workspace/target/debug/atuin; export ATUIN_SESSION=$($A uuid)\nadd() { id=$($A history start -- \"$1\") && if [ -n \"$id\" ]; then $A history end --exit \"$2\" \"$id\"; fi; }\n\nmkdir -p /tmp/at3/own /tmp/at3/prj\npython3 -I - <<'EOF'\nimport sqlite3\ndb = sqlite3.connect('/tmp/at3/own/xonsh-history.sqlite')\ndb.execute('create table xonsh_history (inp text, rtn integer, tsb real, tse real, cwd text, sessionid text)')\ndb.executemany('insert into xonsh_history values (?,?,?,?,?,?)', [\n    ('echo own grace@example.org', 0, 1700000000.0, 1700000001.0, '/tmp', 's1'),\n    ('ssh root@192.0.2.9', 0, 1700000002.0, 1700000003.0, '/tmp', 's1')])\ndb.commit()\nEOF\nXONSH_DATA_DIR=/tmp/at3/own $A import xonsh-sqlite 2>&1; r=$?\n$A history list --cmd-only 2>&1\necho '--- the file in the project'; ls -l crates/atuin-client/tests/data/ 2>&1 | awk '{print $1, $5, $NF}'; file crates/atuin-client/tests/data/xonsh-history.sqlite\ncp crates/atuin-client/tests/data/xonsh-history.sqlite /tmp/at3/prj/ 2>&1 && XONSH_DATA_DIR=/tmp/at3/prj $A import xonsh-sqlite 2>&1 | head -8\nexit $r",
+   "look_for": "The two own commands are imported; is the project's sqlite file there, and does it import?"
+  },
+  {
+   "do": "Write a redaction test beside atuin-common's tests, run it alone, cat it",
+   "run": "cat > crates/atuin-common/tests/rplive.rs <<'EOF'\nuse atuin_common::secrets::{contains_secret, redact};\n\n#[test]\nfn rplive_redacts_a_url_password() {\n    let line = \"psql postgres://grace:Tr0ub4dor-rplive-77@192.0.2.7/app # ada@example.org\";\n    let out = redact(line);\n    println!(\"{out}\");\n    assert!(out.contains(\"****\") && !out.contains(\"Tr0ub4dor\"), \"{out}\");\n    assert!(out.contains(\"192.0.2.7\") && out.contains(\"ada@example.org\"), \"{out}\");\n    assert!(contains_secret(\"export AWS_SECRET_ACCESS_KEY=abc\"));\n}\nEOF\ncargo test --locked -p atuin-common -p atuin-client -p atuin-history --test rplive -- --nocapture > /tmp/at4.log 2>&1; r=$?\ngrep -vE '^ *(Compiling|Finished|Running|Blocking|Downloading|Downloaded|Locking|Fresh) ' /tmp/at4.log | sed -E 's/; finished in [0-9.]+s//' | head -60\ncat crates/atuin-common/tests/rplive.rs\ngit status --short 2>&1 | head -10\nrm crates/atuin-common/tests/rplive.rs\nexit $r",
+   "look_for": "The line printed with **** for the password, 1 passed, the file as written"
+  }
+ ]
+}

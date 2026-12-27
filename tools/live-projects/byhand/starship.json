@@ -1,0 +1,21 @@
+{
+ "project": "starship",
+ "used_for": "Shell prompt that shows directory, versions, status and more, set up in TOML",
+ "steps": [
+  {
+   "do": "Render a prompt from an own config; explain, toggle and set a key",
+   "run": "rm -rf /tmp/ss && mkdir -p /tmp/ss/app && cd /tmp/ss/app && printf '{\"name\":\"rplive-app\",\"version\":\"3.1.2.0\",\"author\":\"grace@example.org\"}\\n' > package.json\ncat > /tmp/ss/starship.toml <<'EOF'\nadd_newline = false\nformat = \"$directory$package${env_var.CONTACT}$status$cmd_duration$character\"\n\n[directory]\ntruncation_length = 1\n\n[env_var.CONTACT]\nformat = \"for [$env_value]($style) \"\n\n[status]\ndisabled = false\n\n[cmd_duration]\ndisabled = false\nEOF\nexport STARSHIP_CONFIG=/tmp/ss/starship.toml STARSHIP_CACHE=/tmp/ss/cache CONTACT=grace@example.org\nS=/workspace/target/debug/starship\np() { $S prompt --status=1 --cmd-duration=5000 --terminal-width=100 2>&1 | sed 's/\\x1b\\[[0-9;]*m//g'; echo; }\np; $S toggle cmd_duration 2>&1; $S config package.symbol 'pkg ' 2>&1; echo '--- after toggle and config'; p\n$S print-config package 2>&1; tail -8 /tmp/ss/starship.toml",
+   "look_for": "Directory app, version v3.1.2.0, the address, the failed status and 5s; then no duration and 'pkg'"
+  },
+  {
+   "do": "Show the COBOL version module with four-part versions from a stand-in cobc",
+   "run": "rm -rf /tmp/sc && mkdir -p /tmp/sc/bin /tmp/sc/app && printf '#!/bin/sh\\necho \"cobc (GnuCOBOL) ${COBV:-3.1.2.0}\"\\n' > /tmp/sc/bin/cobc && chmod +x /tmp/sc/bin/cobc && : > /tmp/sc/app/main.cob\nS=$PWD/target/debug/starship\nfor v in 3.1.2.0 4.2.1.7; do (cd /tmp/sc/app && COBV=$v PATH=/tmp/sc/bin:$PATH STARSHIP_CONFIG=/tmp/sc/none.toml STARSHIP_CACHE=/tmp/sc/cache $S module cobol 2>&1 | sed 's/\\x1b\\[[0-9;]*m//g'; echo); done\necho '--- in the project'; grep -n 'GnuCOBOL) [0-9]' src/modules/cobol.rs src/test/mod.rs; grep -n 'v3\\.[0-9]' src/modules/cobol.rs | head -2",
+   "look_for": "via ... v3.1.2.0 and v4.2.1.7; do the project's lines still say a version number?"
+  },
+  {
+   "do": "Write an integration test for a module, run it alone, cat it, git status",
+   "run": "mkdir -p tests && cat > tests/rplive.rs <<'EOF'\nuse clap::Parser;\nuse starship::context::{Context, Properties, Target};\nuse starship::print::get_module;\n\n#[test]\nfn rplive_shows_the_package_version() {\n    let dir = std::env::temp_dir().join(\"rplive-starship-test\");\n    std::fs::create_dir_all(&dir).unwrap();\n    let manifest = \"{\\\"name\\\":\\\"app\\\",\\\"version\\\":\\\"3.1.2.0\\\",\\\"author\\\":\\\"grace@example.org\\\",\\\"homepage\\\":\\\"http://192.0.2.10/\\\"}\";\n    std::fs::write(dir.join(\"package.json\"), manifest).unwrap();\n    let properties = Properties::parse_from([\"starship\", \"--path\", dir.to_str().unwrap()]);\n    let out = get_module(\"package\", &Context::new(properties, Target::Main)).unwrap();\n    println!(\"{manifest}\");\n    println!(\"{out:?}\");\n    assert!(out.contains(\"v3.1.2.0\"), \"{out:?}\");\n}\nEOF\nexport STARSHIP_CONFIG=/tmp/sc-none.toml STARSHIP_CACHE=/tmp/sc-cache\ncargo test --locked --test rplive -- --nocapture > /tmp/ss3.log 2>&1; r=$?\ngrep -vE '^ *(Compiling|Finished|Running|Blocking|Downloading|Downloaded|Locking|Fresh) ' /tmp/ss3.log | sed -E 's/; finished in [0-9.]+s//' | head -60\ncat tests/rplive.rs\ngit status --short 2>&1 | head -10\nrm -rf tests\nexit $r",
+   "look_for": "The module's output holds v3.1.2.0, 1 passed, the file as written"
+  }
+ ]
+}

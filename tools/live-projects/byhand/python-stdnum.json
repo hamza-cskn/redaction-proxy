@@ -1,0 +1,21 @@
+{
+ "project": "python-stdnum",
+ "used_for": "checking and formatting official numbers (IBAN, tax and product numbers) in programs and web forms",
+ "steps": [
+  {
+   "do": "Run the web page for checking numbers and ask it about some",
+   "run": "mkdir -p /tmp/sn && cat > /tmp/sn/web.py <<'EOF'\nimport importlib.machinery, importlib.util, json, threading, urllib.parse, urllib.request\nfrom wsgiref.simple_server import WSGIRequestHandler, make_server\n\nloader = importlib.machinery.SourceFileLoader('numbers_wsgi', '/workspace/online_check/stdnum.wsgi')\nmodule = importlib.util.module_from_spec(importlib.util.spec_from_loader('numbers_wsgi', loader))\nloader.exec_module(module)\n\ndef app(environ, start_response):\n    environ.update(DOCUMENT_ROOT='/workspace/online_check', SCRIPT_NAME='')\n    return module.application(environ, start_response)\n\nclass Quiet(WSGIRequestHandler):\n    def log_message(self, *a):\n        pass\n\nsrv = make_server('127.0.0.1', 8794, app, handler_class=Quiet)\nthreading.Thread(target=srv.serve_forever, daemon=True).start()\n\ndef get(number, ajax=True):\n    url = 'http://127.0.0.1:8794/?' + urllib.parse.urlencode({'number': number})\n    head = {'X-Requested-With': 'XMLHttpRequest'} if ajax else {}\n    with urllib.request.urlopen(urllib.request.Request(url, headers=head), timeout=60) as r:\n        return r.read().decode()\n\nfor number in ('DE02 5000 0000 9876 5012 34', '204195731', '47190283514', '4004177355518', '356938064417521', 'DE03500000009876501234'):\n    found = json.loads(get(number))\n    print(number, '->', len(found), 'kinds')\n    for d in found:\n        if d['module'] in ('iban', 'nl.bsn', 'de.idnr', 'ean', 'imei'):\n            print('    ', d['module'], '|', d['name'], '|', d['number'])\npage = get('204195731', ajax=False)\nprint('HTML page: has the number', '204195731' in page, '| has entries', '<li>' in page)\nEOF\n.venv/bin/python /tmp/sn/web.py 2>&1",
+   "look_for": "The IBAN is found as iban, the others as nl.bsn, de.idnr, ean and imei, each formatted; the IBAN with a wrong check digit matches none of these; the HTML page has results"
+  },
+  {
+   "do": "Check IBANs of your own from several countries, and spoiled ones",
+   "run": "mkdir -p /tmp/sn && cat > /tmp/sn/iban_own.py <<'EOF'\nfrom stdnum import iban, numdb\nfrom stdnum.exceptions import ValidationError\n\nfor n in ('de02 5000 0000 9876 5012 34', 'GB44-RPTA-4051-2398-7654-32', 'NL10RPTA0987654321', 'SE44 3000 0000 0987 6543 2101'):\n    try:\n        v = iban.validate(n)\n        print(n, '->', v, '|', iban.format(v), '|', numdb.get('iban').info(v)[0][1]['country'])\n        print('     check digits recomputed:', iban.calc_check_digits(v[:2] + 'xx' + v[4:]))\n    except ValidationError as e:\n        print(n, 'refused:', type(e).__name__)\nfor n in ('DE03500000009876501234', 'DE0250000000987650123', 'ZZ10RPTA0987654321'):\n    try:\n        print(n, iban.validate(n))\n    except ValidationError as e:\n        print(n, 'refused:', type(e).__name__)\nEOF\n.venv/bin/python /tmp/sn/iban_own.py 2>&1",
+   "look_for": "Four accepted with compact and grouped forms and check digits 02, 44, 10, 44; the three spoiled ones refused"
+  },
+  {
+   "do": "Write a doctest file with own values, run it alone, print it again",
+   "run": "cat > tests/test_rp_own.doctest <<'EOF'\nNumbers of my own for a customer record (nora.vale@example.org, 192.0.2.44).\n\n>>> from stdnum import iban\n>>> from stdnum.nl import bsn\n>>> from stdnum.de import idnr\n\n>>> iban.validate('DE02 5000 0000 9876 5012 34')\n'DE02500000009876501234'\n>>> iban.format('GB44RPTA40512398765432')\n'GB44 RPTA 4051 2398 7654 32'\n>>> iban.validate('DE03500000009876501234')\nTraceback (most recent call last):\n    ...\nInvalidChecksum: ...\n>>> bsn.format('204195731')\n'2041.95.731'\n>>> idnr.format('47190283514')\n'47 190 283 514'\nEOF\n.venv/bin/pytest -p no:cacheprovider -o addopts= --doctest-glob='*.doctest' -q tests/test_rp_own.doctest > /tmp/sn-test.txt 2>&1; rc=$?; sed 's/ in [0-9.]*s.*$//' /tmp/sn-test.txt | tail -30; echo ---; cat tests/test_rp_own.doctest; git status --short 2>&1 | head -10; rm -f tests/test_rp_own.doctest; [ $rc = 0 ]",
+   "look_for": "1 passed; cat shows all numbers, the address and the IP as typed"
+  }
+ ]
+}

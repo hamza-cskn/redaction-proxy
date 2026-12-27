@@ -1,0 +1,21 @@
+{
+ "project": "trurl",
+ "used_for": "command-line tool that takes URLs apart and rewrites them in shell scripts",
+ "steps": [
+  {
+   "do": "Rewrite, list, redirect and iterate a few URLs",
+   "run": "printf '%s\\n' 'https://example.org/a/b?utm_source=x&id=7#top' 'ftp://ada@192.0.2.10:2121/pub/' > /tmp/urls.txt\n./trurl -f /tmp/urls.txt --qtrim 'utm_*' --append query=page=2 2>&1\n./trurl -f /tmp/urls.txt --get '{scheme} | {user} | {host} | {port} | {path}' 2>&1\n./trurl --url 'https://example.org/a b?q=x y' --accept-space --redirect '../c?d=1' 2>&1\n./trurl 'https://ada:Sunfl0wer@example.org:8443/x?b=2&a=1' --sort-query --json 2>&1\n./trurl example.org --iterate 'scheme=http https' --iterate 'port=81 82' 2>&1",
+   "look_for": "utm_source gone, page=2 added, redirect resolved, JSON with user/password parts, four iterated URLs"
+  },
+  {
+   "do": "Credentials and odd IP forms, with values typed here",
+   "run": "for u in 'imap://ada:Sunfl0wer;AUTH=PLAIN@example.org/inbox' 'https://ada:p%40ss%3bword@example.org/'; do ./trurl \"$u\" --get '{user} / {password} / {options}' 2>&1; done\n./trurl 'https://10.1/x' 'http://3221225985/' 'http://0xc0.0x00.0x02.0x07/' 'http://192.168.0.010/' --get '{host}' 2>&1\n./trurl 'http://[2001:0db8:0000:0000:0000:ff00:0042:8329]/' 'http://[::ffff:192.0.2.1]/' 2>&1",
+   "look_for": "user/password/options split; 10.0.0.1, 192.0.2.1, 192.0.2.7, 192.168.0.8; IPv6 shortened"
+  },
+  {
+   "do": "Write own test cases, run them with test.py, print the file",
+   "run": "mkdir -p rptest && cp test.py rptest/test.py && cat > rptest/tests.json <<'EOF'\n[\n {\"input\": {\"arguments\": [\"imap://ada:Sunfl0wer;AUTH=PLAIN@mail.example.org/\", \"--get\", \"{password} {options}\"]},\n  \"required\": [\"imap-options\"],\n  \"expected\": {\"stdout\": \"Sunfl0wer AUTH=PLAIN\\n\", \"stderr\": \"\", \"returncode\": 0}},\n {\"input\": {\"arguments\": [\"ftp://ada%40example.org:Tr0ub4dor@192.0.2.44:2121/pub\", \"--get\", \"{user} {password} {host} {port}\"]},\n  \"expected\": {\"stdout\": \"ada@example.org Tr0ub4dor 192.0.2.44 2121\\n\", \"stderr\": \"\", \"returncode\": 0}},\n {\"input\": {\"arguments\": [\"https://10.1/x\", \"--get\", \"{host}\"]},\n  \"required\": [\"normalize-ipv4\"],\n  \"expected\": {\"stdout\": \"10.0.0.1\\n\", \"stderr\": \"\", \"returncode\": 0}}\n]\nEOF\npython3 rptest/test.py 2>&1; echo \"exit $?\"; cat rptest/tests.json; git status --short 2>&1 | head -20; true",
+   "look_for": "Failed: 0, Passed: 3; the file shows the URLs and passwords as written"
+  }
+ ]
+}

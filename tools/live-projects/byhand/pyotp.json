@@ -1,0 +1,21 @@
+{
+ "project": "pyotp",
+ "used_for": "one-time codes for two-factor login, as authenticator apps make them",
+ "steps": [
+  {
+   "do": "Enrol a user, check the codes a second implementation makes, block reuse",
+   "run": "cat > /tmp/otp_site.py <<'EOF'\nimport base64, hashlib, hmac, struct, warnings\nimport pyotp\n\ndef phone(uri, when):  # an authenticator app of its own: RFC 6238 by hand\n    q = dict(p.split('=', 1) for p in uri.split('?')[1].split('&'))\n    key = base64.b32decode(q['secret'] + '=' * (-len(q['secret']) % 8))\n    h = hmac.new(key, struct.pack('>Q', when // 30), hashlib.sha1).digest()\n    o = h[-1] & 15\n    return '%06d' % ((struct.unpack('>I', h[o:o + 4])[0] & 0x7fffffff) % 10 ** 6)\n\nsecret = pyotp.random_base32()\ntotp = pyotp.TOTP(secret)\nuri = totp.provisioning_uri(name='nora.vale@example.org', issuer_name='Demo Shop')\nprint(uri.replace(secret, 'SECRET'))\nback = pyotp.parse_uri(uri)\nprint('read back:', back.name, '/', back.issuer, '/ same secret:', back.secret == secret)\nt = 1900000010\nprint('code of the app accepted:', totp.verify(phone(uri, t), for_time=t))\nprint('30 s old, no window:', totp.verify(phone(uri, t - 30), for_time=t), '| window 1:', totp.verify(phone(uri, t - 30), for_time=t, valid_window=1))\nprint('2 min old:', totp.verify(phone(uri, t - 120), for_time=t, valid_window=1))\nlast = totp.verify_and_get_timecode(phone(uri, t), for_time=t)\nagain = totp.verify_and_get_timecode(phone(uri, t), for_time=t)\nprint('same code twice gives the same step, so the site can refuse it:', last == again)\ntry:\n    totp.verify_and_get_timecode('000000' if phone(uri, t) != '000000' else '000001', for_time=t)\nexcept pyotp.OTPVerificationError as e:\n    print('wrong code:', e)\nprint('code of now:', totp.verify(totp.now()))\nEOF\n.venv/bin/python /tmp/otp_site.py 2>&1",
+   "look_for": "An otpauth URI for Demo%20Shop:nora.vale%40example.org; True, False|True, False, True, \"OTP verification failed\", True"
+  },
+  {
+   "do": "Codes for a secret of your own, against values computed beforehand",
+   "run": "cat > /tmp/otp_own.py <<'EOF'\nimport hashlib\nimport pyotp\n\nS = 'OJYCA33XNYQG65DQEBZWKZLEEBXG64TBEAZDANBR'\nh = pyotp.HOTP(S)\nprint('HOTP', [h.at(i) for i in range(3)], 'expected', ['988441', '986294', '181978'])\nfor when, six, eight in ((59, '986294', '00993186'), (1111111111, '925661', '21492017'), (2000000000, '017021', '72771732')):\n    a = pyotp.TOTP(S)\n    b = pyotp.TOTP(S, digits=8, digest=hashlib.sha256)\n    print(when, a.at(when), a.verify(six, for_time=when), b.at(when), b.verify(eight, for_time=when))\nu = pyotp.TOTP(S, name='nora.vale@example.org', issuer='Demo').provisioning_uri()\nprint(u)\nprint(pyotp.parse_uri(u).at(59))\nh_uri = h.provisioning_uri(name='nora', issuer_name='Demo', initial_count=2)\nprint(h_uri)\nprint(pyotp.parse_uri(h_uri).at(0))\nEOF\n.venv/bin/python /tmp/otp_own.py 2>&1",
+   "look_for": "HOTP equals expected; every time line matches and says True True; both URIs carry the typed secret; 986294 and 181978"
+  },
+  {
+   "do": "Write a unittest with own values, run it alone, print it again",
+   "run": "cat > test_rp_own.py <<'EOF'\nimport unittest\n\nimport pyotp\n\nSECRET = 'OJYCA33XNYQG65DQEBZWKZLEEBXG64TBEAZDANBR'\nEMAIL = \"nora.vale@example.org\"\n\n\nclass OwnValues(unittest.TestCase):\n    def test_counter_codes(self):\n        self.assertEqual([pyotp.HOTP(SECRET).at(i) for i in range(3)], [\"988441\", \"986294\", \"181978\"])\n\n    def test_uri(self):\n        uri = pyotp.TOTP(SECRET).provisioning_uri(name=EMAIL, issuer_name=\"Demo\")\n        self.assertEqual(uri, \"otpauth://totp/Demo:nora.vale%40example.org?secret=OJYCA33XNYQG65DQEBZWKZLEEBXG64TBEAZDANBR&issuer=Demo\")\nEOF\n.venv/bin/python -m unittest test_rp_own -v > /tmp/otp-test.txt 2>&1; rc=$?; sed 's/ in [0-9.]*s$//' /tmp/otp-test.txt; echo ---; cat test_rp_own.py; git status --short 2>&1 | head -10; rm -f test_rp_own.py; [ $rc = 0 ]",
+   "look_for": "2 tests OK; cat shows the secret, the address and the URI as typed"
+  }
+ ]
+}

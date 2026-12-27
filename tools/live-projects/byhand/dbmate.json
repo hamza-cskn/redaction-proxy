@@ -1,0 +1,21 @@
+{
+ "project": "dbmate",
+ "used_for": "database migrations from the command line: new, up, rollback, status, dump",
+ "steps": [
+  {
+   "do": "Two migrations in a scratch database: up, rollback, up, dump, drop",
+   "run": "set -a; . ./.env; set +a\nU=$(printf '%s' \"$DATABASE_URL\" | sed 's/myapp_development/rplive_hand/')\nrm -rf /tmp/rpdb; mkdir -p /tmp/rpdb/m\nd() { dist/dbmate -u \"$U\" -d /tmp/rpdb/m -s /tmp/rpdb/schema.sql \"$@\" 2>&1; }\nprintf '%s\\n' '-- migrate:up' 'create table people (id serial primary key, email text not null);' \"insert into people (email) values ('rplive.tester@example.org');\" '-- migrate:down' 'drop table people;' > /tmp/rpdb/m/20260101000001_people.sql\nprintf '%s\\n' '-- migrate:up' 'alter table people add column note text;' \"update people set note = 'seen from 192.0.2.44';\" '-- migrate:down' 'alter table people drop column note;' > /tmp/rpdb/m/20260101000002_note.sql\nd drop >/dev/null\nd --no-dump-schema up && d status && d --no-dump-schema rollback && d status && d --no-dump-schema migrate; rc=$?\nd dump; grep -A5 'CREATE TABLE public.people' /tmp/rpdb/schema.sql\nd status\nd drop\nexit $rc",
+   "look_for": "Applied 2, then 1 after rollback, 2 again; people table with email and note; database dropped"
+  },
+  {
+   "do": "Log in with a URL-encoded password of our own; then a closed port",
+   "run": "set -a; . ./.env; set +a\nU=$(printf '%s' \"$DATABASE_URL\" | sed 's/myapp_development/rplive_hand/')\nrm -rf /tmp/rpdb; mkdir -p /tmp/rpdb/m\nd() { dist/dbmate -u \"$U\" -d /tmp/rpdb/m -s /tmp/rpdb/schema.sql \"$@\" 2>&1; }\nPW='rp[^*()x1'\nprintf '%s\\n' '-- migrate:up' \"create role rplive_u login superuser password '$PW';\" '-- migrate:down' 'drop role rplive_u;' > /tmp/rpdb/m/20260101000001_role.sql\nd drop >/dev/null\nd --no-dump-schema up\nENC=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=\"\"))' \"$PW\")\nV=$(printf '%s' \"$U\" | sed \"s|//[^@]*@|//rplive_u:$ENC@|\")\necho \"--- as rplive_u with the URL-encoded password\"\ndist/dbmate -u \"$V\" -d /tmp/rpdb/m status 2>&1; rc=$?\necho \"--- closed port on the database host\"\ndist/dbmate -u \"$(printf '%s' \"$U\" | sed 's/:5432/:404/')\" -d /tmp/rpdb/m status 2>&1\nd --no-dump-schema rollback; d drop\nexit $rc",
+   "look_for": "status as rplive_u shows Applied: 1; the closed port gives 'connection refused'"
+  },
+  {
+   "do": "Write a URL test beside the postgres driver with own values, run only it",
+   "run": "cat > pkg/driver/postgres/rplive_test.go <<'EOF'\npackage postgres\n\nimport (\n\t\"net/url\"\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/require\"\n)\n\nfunc TestRpliveURL(t *testing.T) {\n\tu, err := url.Parse(\"postgres://rplive%2Btester:rp%5B%5E%2A%28%29x1@192.0.2.10:6543/foo\")\n\trequire.NoError(t, err)\n\tout, err := url.Parse(connectionString(u))\n\trequire.NoError(t, err)\n\tpw, _ := out.User.Password()\n\trequire.Equal(t, \"rplive+tester\", out.User.Username())\n\trequire.Equal(t, \"rp[^*()x1\", pw)\n\trequire.Equal(t, \"192.0.2.10:6543\", out.Host)\n\tt.Log(\"contact: rplive.tester@example.org\")\n}\nEOF\ngo test -count=1 -run Rplive -v ./pkg/driver/postgres > /tmp/rptest.log 2>&1; rc=$?\ncat /tmp/rptest.log | sed 's/[0-9.]*s$//' | head -30\necho \"--- the file\"; cat pkg/driver/postgres/rplive_test.go\ngit status --short 2>&1 | head\nrm pkg/driver/postgres/rplive_test.go\nexit $rc",
+   "look_for": "PASS; the file printed exactly as written; git status shows it"
+  }
+ ]
+}

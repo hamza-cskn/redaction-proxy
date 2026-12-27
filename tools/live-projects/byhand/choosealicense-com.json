@@ -1,0 +1,21 @@
+{
+ "project": "choosealicense-com",
+ "used_for": "A Jekyll website that helps people choose an open source license; contributors add license texts.",
+ "steps": [
+  {
+   "do": "Browse the pages, then add a license as a contributor and build the site",
+   "run": "for p in / /licenses/ /appendix/ /no-permission/ /community/ /licenses/apache-2.0/ /licenses/vim/ /de/licenses/mit/; do\n  code=$(curl -s -o /tmp/rp.html -w '%{http_code}' \"http://127.0.0.1:4000$p\")\n  printf '%s %s | %s\\n' \"$code\" \"$p\" \"$(tr '\\n' ' ' < /tmp/rp.html | sed -n 's/.*<title>\\([^<]*\\)<\\/title>.*/\\1/p')\"\ndone\nprintf -- '---\\ntitle: Heron License\\nspdx-id: LicenseRef-Heron\\nhidden: false\\ndescription: A made-up license for a try.\\nhow: Copy it.\\npermissions:\\n  - commercial-use\\nconditions:\\n  - include-copyright\\nlimitations:\\n  - liability\\n---\\n\\nCopyright (c) [year] [fullname]\\n\\nSend thanks to heron@rp-byhand.example.org from 192.0.2.44.\\n' > _licenses/rp-byhand.txt\ntimeout 90 bundle exec jekyll build -d /tmp/rpbh-site > /tmp/rp-build.log 2>&1; rc=$?\nrm _licenses/rp-byhand.txt\ntail -4 /tmp/rp-build.log\nf=/tmp/rpbh-site/licenses/rp-byhand/index.html\ngrep -o '<title>[^<]*' $f\ngrep -E 'Send thanks|Copyright \\(c\\)' $f\necho \"links to it in /licenses/: $(grep -c 'licenses/rp-byhand' /tmp/rpbh-site/licenses/index.html)\"\nrm -rf /tmp/rpbh-site\nexit $rc",
+   "look_for": "200 and a title for each page; the new license page shows heron@... and 192.0.2.44 as typed and is linked from the list."
+  },
+  {
+   "do": "Look at the vim license lines the wrapping test complains about",
+   "run": "awk 'length > 78 {print FILENAME\":\"FNR\": \"length}' _licenses/vim.txt\nrg -n '@' _licenses/vim.txt\nbundle exec rspec spec/license_wrap_spec.rb 2>&1 | grep -v '^Finished' | tail -15\ncurl -s http://127.0.0.1:4000/licenses/vim/ | grep -E '@(vim|[a-z0-9.]*example)' | head -5",
+   "look_for": "Which lines of vim.txt are over 78 and what addresses they hold; the spec result; the served page shows the same addresses."
+  },
+  {
+   "do": "Write an own spec, run only it, lint it, print it again",
+   "run": "cat > spec/rp_byhand_spec.rb <<'EOF'\n# frozen_string_literal: true\n\nrequire 'spec_helper'\n\ndescribe 'rp byhand' do\n  let(:email) { 'kite.walker@rp-byhand.example.org' }\n\n  it 'finds the vim license with its two addresses' do\n    vim = licenses.find { |l| l['spdx-lcase'] == 'vim' }\n    expect(vim['content'].scan('@').length).to be >= 2\n  end\n\n  it 'keeps what I typed' do\n    expect(email.split('@').last).to eq('rp-byhand.example.org')\n    expect('192.0.2.44'.split('.').map(&:to_i).sum).to eq(238)\n  end\nend\nEOF\nbundle exec rspec spec/rp_byhand_spec.rb 2>&1 | grep -v '^Finished' | tail -15; \nbundle exec rubocop spec/rp_byhand_spec.rb 2>&1 | tail -8\ncat spec/rp_byhand_spec.rb\ngit status --short 2>&1 | head -20\nrm spec/rp_byhand_spec.rb",
+   "look_for": "2 examples, 0 failures, rubocop clean; the file still shows the address and IP as typed."
+  }
+ ]
+}

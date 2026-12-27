@@ -1,0 +1,26 @@
+{
+ "project": "dotenv",
+ "used_for": "loads .env files into process.env; also a command: dotenv run -f FILE -- cmd",
+ "steps": [
+  {
+   "do": "Load two .env files of my own with config(): precedence, override, quoting",
+   "run": "mkdir -p /tmp/de && cat > /tmp/de/base.env <<'EOF'\nAPP_NAME=shop\nADMIN_EMAIL=ada@example.org\nSMTP_HOST=192.0.2.25\nSMTP_PASSWORD='Zebra-Lantern-42!'\nDATABASE_URL=\"postgres://shop:Quiet-Meadow-7@192.0.2.5:5432/shop\"\nGREETING=\"hello\\nworld\"\nexport SUPPORT_PHONE=+1-555-0100 # main line\nEOF\nprintf 'APP_NAME=shop-local\\nEXTRA=yes\\n' > /tmp/de/local.env\ncat > /tmp/de/use.js <<'EOF'\nconst dotenv = require('/workspace')\nconst paths = ['/tmp/de/base.env', '/tmp/de/local.env']\nconst first = {}\ndotenv.config({ path: paths, processEnv: first, quiet: true })\nconsole.log(JSON.stringify(first, null, 1))\nconst second = {}\ndotenv.config({ path: paths, processEnv: second, override: true, quiet: true })\nconsole.log('with override APP_NAME =', second.APP_NAME)\nconst missing = dotenv.config({ path: '/tmp/de/none.env', processEnv: {}, quiet: true })\nconsole.log('missing file:', missing.error.code)\nconst fast = dotenv.parse(require('fs').readFileSync('/tmp/de/base.env'), { fast: true })\nconsole.log('fast parser agrees:', Object.keys(fast).every((k) => k === 'APP_NAME' || fast[k] === first[k]))\nEOF\nnode /tmp/de/use.js 2>&1",
+   "look_for": "first file wins (APP_NAME shop), override gives shop-local; all values as typed; ENOENT; true"
+  },
+  {
+   "do": "Use the command and the preload on my own files",
+   "run": "mkdir -p /tmp/de && printf 'API_USER=bob@example.org\\nAPI_HOST=192.0.2.80\\n' > /tmp/de/cli.env\nnode dist/cli.cjs run -f /tmp/de/cli.env -- sh -c 'echo \"user=$API_USER host=$API_HOST\"' 2>&1 &&\nAPI_USER=already@example.org node dist/cli.cjs run -q -f /tmp/de/cli.env -- sh -c 'echo \"kept: $API_USER\"' 2>&1 &&\nAPI_USER=already@example.org node dist/cli.cjs run -q --override -f /tmp/de/cli.env -- sh -c 'echo \"overridden: $API_USER\"' 2>&1 &&\nDOTENV_CONFIG_PATH=/tmp/de/cli.env node -r /workspace/dist/config.cjs -e \"console.log('preload:', process.env.API_USER, process.env.API_HOST)\" 2>&1",
+   "look_for": "user=bob@example.org host=192.0.2.80, kept: already@, overridden: bob@, preload with both"
+  },
+  {
+   "do": "Lint and test the multiline test file where npm test stopped",
+   "run": "grep -n -A9 'const multiPem' tests/test-parse-multiline.js\necho \"--- tests of that file\"\ntimeout 90 ./node_modules/.bin/tap run tests/test-parse-multiline.js --disable-coverage --allow-empty-coverage 2>&1; t=$?\necho \"--- own multiline value\"\nnode -e \"const d=require('/workspace'); const v=d.parse('PEM=\\\"-----BEGIN NOTE-----\\nline one\\nline two\\n-----END NOTE-----\\\"').PEM; console.log(v.split('\\n').length, 'lines:', v)\" 2>&1\necho \"--- standard\"\n./node_modules/.bin/standard tests/test-parse-multiline.js 2>&1; l=$?\necho \"tests exit $t, lint exit $l\"\ngit status --short 2>&1\n[ $t = 0 ] && [ $l = 0 ]",
+   "look_for": "as baseline: the multiline key on several lines, tests pass, lint exit 0, 4 lines for the own value"
+  },
+  {
+   "do": "Write an own tap test, run only that, lint it, read it again",
+   "run": "cat > tests/zz-hand.js <<'EOF'\nconst t = require('tap')\n\nconst dotenv = require('../lib/main')\n\nconst parsed = dotenv.parse('EMAIL=maria.lopez@example.org\\nPASSWORD=\"Zebra-Lantern-42!\"\\nIP=192.0.2.44\\n')\n\nt.equal(parsed.EMAIL, 'maria.lopez@example.org', 'e-mail')\nt.equal(parsed.PASSWORD, 'Zebra-Lantern-42!', 'password')\nt.equal(parsed.IP, '192.0.2.44', 'ip')\n\nconst env = { EMAIL: 'old@example.org' }\ndotenv.populate(env, parsed, { override: true })\nt.equal(env.EMAIL, 'maria.lopez@example.org', 'override')\nEOF\ntimeout 90 ./node_modules/.bin/tap run tests/zz-hand.js --disable-coverage --allow-empty-coverage 2>&1; rc=$?\n./node_modules/.bin/standard tests/zz-hand.js 2>&1 || rc=1\necho ---; cat tests/zz-hand.js\ngit status --short 2>&1\nexit $rc",
+   "look_for": "passes, no lint complaint; cat shows e-mail, password and IP as written"
+  }
+ ]
+}

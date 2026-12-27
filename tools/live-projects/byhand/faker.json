@@ -1,0 +1,21 @@
+{
+ "project": "faker",
+ "used_for": "library that makes fake names, addresses, finance and internet data, reproducibly by seed",
+ "steps": [
+  {
+   "do": "Seeded people, addresses and texts in several languages",
+   "run": "cat > /tmp/f.mjs <<'EOF'\nimport {faker, fakerDE, fakerTR, fakerJA} from '/workspace/dist/index.js';\nfor (const [n, f] of [['en', faker], ['de', fakerDE], ['tr', fakerTR], ['ja', fakerJA]]) {\n  f.seed(2024);\n  f.setDefaultRefDate('2025-01-01T00:00:00Z');\n  const p = {name: f.person.fullName(), job: f.person.jobTitle(), city: f.location.city(), street: f.location.streetAddress(),\n    zip: f.location.zipCode(), phone: f.phone.number(), mail: f.internet.email(), born: f.date.birthdate().toISOString().slice(0, 10)};\n  console.log(n, JSON.stringify(p));\n}\nfaker.seed(7);\nconsole.log(faker.helpers.multiple(() => faker.commerce.productName(), {count: 3}).join(' | '));\nconsole.log(faker.helpers.fake('{{person.firstName}} paid {{finance.amount}} {{finance.currencyCode}} to {{company.name}}'));\nconsole.log(faker.helpers.shuffle(['a', 'b', 'c', 'd', 'e']).join(''), faker.number.int({min: 1, max: 1000}), faker.string.uuid());\nconsole.log(faker.helpers.arrayElement(['ada@example.org', '192.0.2.7', '+1 555 0100']));\nEOF\nnode /tmp/f.mjs 2>&1",
+   "look_for": "the same lines as baseline; no marker inside names, phones or addresses"
+  },
+  {
+   "do": "The kinds where seeded tests failed: IBAN, card, IP, e-mail, phone",
+   "run": "cat > /tmp/f2.mjs <<'EOF'\nimport {faker} from '/workspace/dist/index.js';\nconst make = () => {\n  faker.seed(1337);\n  return {\n    iban: faker.finance.iban({countryCode: 'DE', formatted: true}),\n    anyIban: faker.finance.iban(),\n    visa: faker.finance.creditCardNumber({issuer: 'visa'}),\n    pattern: faker.finance.creditCardNumber('63[7-9]#-####-####-###L'),\n    ipv4: faker.internet.ipv4({cidrBlock: '192.0.2.0/24'}),\n    anyV4: faker.internet.ipv4(),\n    ipv6: faker.internet.ipv6(),\n    mail: faker.internet.email({firstName: 'Ada', lastName: 'Yilmaz', provider: 'example.org'}),\n    imei: faker.phone.imei(),\n  };\n};\nconst a = make();\nObject.entries(a).forEach(([k, x]) => console.log(k.padEnd(8), x));\nconsole.log('same seed, same values:', JSON.stringify(a) === JSON.stringify(make()));\nconst luhn = (s) => [...s.replace(/\\D/g, '')].reverse().reduce((t, d, i) => t + (i % 2 ? [0, 2, 4, 6, 8, 1, 3, 5, 7, 9][d] : +d), 0) % 10 === 0;\nconst mod97 = (s) => { const x = s.replace(/ /g, ''); return BigInt([...x.slice(4) + x.slice(0, 4)].map((c) => parseInt(c, 36)).join('')) % 97n === 1n; };\nconsole.log('card check digits:', luhn(a.visa), luhn(a.pattern), ' iban checksums:', mod97(a.iban), mod97(a.anyIban));\nEOF\nnode /tmp/f2.mjs 2>&1",
+   "look_for": "the same values as baseline; same seed true; all check digits true"
+  },
+  {
+   "do": "Write an own vitest file, run only that, read it again",
+   "run": "cat > test/zz-hand.spec.ts <<'EOF'\nimport { describe, expect, it } from 'vitest';\nimport { faker } from '../src';\n\ndescribe('zz hand', () => {\n  it('picks and builds from invented values', () => {\n    faker.seed(5);\n    expect(faker.helpers.arrayElement(['maria.lopez@example.org'])).toBe('maria.lopez@example.org');\n    expect(faker.helpers.arrayElement(['Zebra-Lantern-42!'])).toBe('Zebra-Lantern-42!');\n    expect(faker.internet.ipv4({ cidrBlock: '192.0.2.44/32' })).toBe('192.0.2.44');\n    expect(faker.internet.email({ provider: 'example.org' })).toMatch(/@example\\.org$/);\n  });\n});\nEOF\ntimeout 100 ./node_modules/.bin/vitest run test/zz-hand.spec.ts 2>&1 | grep -vE 'Duration|Start at|VITEST_SEQUENCE_SEED'\n./node_modules/.bin/vitest run test/zz-hand.spec.ts >/dev/null 2>&1; rc=$?\necho ---; cat test/zz-hand.spec.ts\ngit status --short 2>&1 | head -20\nexit $rc",
+   "look_for": "1 passed; cat shows the e-mail, password and IP as written"
+  }
+ ]
+}

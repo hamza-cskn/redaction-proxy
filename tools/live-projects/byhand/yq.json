@@ -1,0 +1,21 @@
+{
+ "project": "yq",
+ "used_for": "Read, edit, merge and convert YAML, JSON and other config files",
+ "steps": [
+  {
+   "do": "Edit a config in place, merge two files, convert to JSON, XML and properties",
+   "run": "rm -rf /tmp/y && mkdir -p /tmp/y && cd /tmp/y && cat > app.yaml <<'EOF'\n# service settings\nowner: grace@example.org\nservers:\n  - name: web\n    host: 192.0.2.10\n    port: 8080\n  - name: worker\n    host: 192.0.2.11\n    port: 9090\nEOF\ncat > prod.yaml <<'EOF'\nservers:\n  - name: web\n    host: 192.0.2.20\n    port: 443\ndebug: false\nEOF\nprintf '{\"user\":{\"mail\":\"ada@example.org\",\"ip\":\"2001:db8::7\"}}\\n' > u.json\n/tmp/yq -i '(.servers[] | select(.name == \"web\")).port = 8443 | .servers += [{\"name\": \"cron\", \"host\": \"192.0.2.12\"}] | del(.servers[] | select(.name == \"worker\"))' app.yaml 2>&1 &&\ncat app.yaml && echo '--- owner from env' && ADMIN=ada@example.org /tmp/yq '.owner = strenv(ADMIN)' app.yaml 2>&1 | head -3 &&\necho '--- merged' && /tmp/yq ea '. as $item ireduce ({}; . * $item)' app.yaml prod.yaml 2>&1 &&\necho '--- json, xml, props' && /tmp/yq -o=json -I=0 '.servers[0]' app.yaml 2>&1 && /tmp/yq -o=xml '.servers[0]' app.yaml 2>&1 && /tmp/yq -p=json -o=props '.' u.json 2>&1",
+   "look_for": "web's port 8443, cron added, worker gone, comment kept; merge and the three formats show the same values"
+  },
+  {
+   "do": "Compute with timestamps and '::' values typed here; show the project test's line",
+   "run": "/tmp/yq -n '1675301929 | from_unix | tz(\"UTC\")' 2>&1 &&\nprintf 'a: 2023-02-02T01:38:49Z\\n' | /tmp/yq '.a += \"3h10m\" | .a, (.a | tag), (.a | to_unix)' 2>&1 &&\nprintf 'short: \"::1\"\\nlong: 2001:db8::ffff\\nyear: \"::2023\"\\nnote: \"(!!timestamp)::2023-02-02T01:38:49Z\"\\n' | /tmp/yq -o=json '.' 2>&1; r=$?\necho '--- in pkg/yqlib/operator_datetime_test.go'\ngrep -n -A2 '1675301929 | from_unix' pkg/yqlib/operator_datetime_test.go\nexit $r",
+   "look_for": "2023-02-02T01:38:49Z, then 04:48:49Z with !!timestamp; the '::' values come out as typed; is the test file's line intact?"
+  },
+  {
+   "do": "Write a test beside yqlib's own, run it alone, cat it, git status",
+   "run": "cat > pkg/yqlib/rplive_test.go <<'EOF'\npackage yqlib\n\nimport (\n\t\"testing\"\n\n\t\"github.com/mikefarah/yq/v4/test\"\n)\n\nfunc TestRplive(t *testing.T) {\n\tinput := \"owner: grace@example.org\\npassword: Tr0ub4dor-rplive-77\\nhost: 192.0.2.10\\nseen: \\\"(!!timestamp)::2023\\\"\\n\"\n\tencoder := NewYamlEncoder(ConfiguredYamlPreferences)\n\tdecoder := NewYamlDecoder(ConfiguredYamlPreferences)\n\tgot, err := NewStringEvaluator().Evaluate(`.owner, .password, .host, .seen`, input, encoder, decoder)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\ttest.AssertResult(t, \"grace@example.org\\nTr0ub4dor-rplive-77\\n192.0.2.10\\n(!!timestamp)::2023\\n\", got)\n}\nEOF\ngo test -count=1 -v -run 'TestRplive$' ./pkg/yqlib > /tmp/yq3.log 2>&1; r=$?\nsed -E 's/\\(?[0-9]+\\.[0-9]+s\\)?//g' /tmp/yq3.log | head -50\ncat pkg/yqlib/rplive_test.go\ngit status --short 2>&1 | head -10\nrm pkg/yqlib/rplive_test.go\nexit $r",
+   "look_for": "PASS, and the file reads as written"
+  }
+ ]
+}

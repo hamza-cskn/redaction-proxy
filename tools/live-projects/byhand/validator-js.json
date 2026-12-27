@@ -1,0 +1,21 @@
+{
+ "project": "validator-js",
+ "used_for": "library of string validators and sanitizers",
+ "steps": [
+  {
+   "do": "Validate and clean a sign-up form of my own",
+   "run": "cat > /tmp/v.js <<'EOF'\nconst v = require('/workspace');\nconst form = {email: '  Ada.Lovelace+news@Example.ORG ', phone: '+15555550100', site: 'https://shop.example.org/a?q=1',\n  ip: '2001:db8::7', ip4: '192.0.2.44', born: '1990-02-28', age: '36', name: '<b>Ada</b>', uuid: '123e4567-e89b-42d3-a456-426614174000',\n  mac: '00:00:5e:00:53:01', domain: 'intranet.example.org', json: '{\"a\":1}'};\nconst email = v.normalizeEmail(v.trim(form.email));\nconsole.log('email', v.isEmail(v.trim(form.email)), email);\nconsole.log('phone any', v.isMobilePhone(form.phone, 'any', {strictMode: true}));\nconsole.log('url', v.isURL(form.site), v.isURL('javascript:alert(1)'), v.isURL('http://192.0.2.44:8080/x'));\nconsole.log('ip', v.isIP(form.ip, 6), v.isIP(form.ip4, 4), v.isIP('999.1.1.1'), v.isIPRange('192.0.2.0/24'));\nconsole.log('date', v.isDate(form.born, {format: 'YYYY-MM-DD'}), v.isDate('1990-02-30', {format: 'YYYY-MM-DD'}));\nconsole.log('int', v.isInt(form.age, {min: 18, max: 120}), v.toInt(form.age) + 1);\nconsole.log('escape', v.escape(form.name), '|', v.unescape(v.escape(form.name)));\nconsole.log('ids', v.isUUID(form.uuid, 4), v.isMACAddress(form.mac), v.isFQDN(form.domain), v.isJSON(form.json));\nconsole.log('weak', v.isStrongPassword('abc'), 'strong', v.isStrongPassword('Zebra-Lantern-42!'));\nconsole.log('card', v.isCreditCard('4111 1111 1111 1111'), 'iban', v.isIBAN('GB82 WEST 1234 5698 7654 32'));\nEOF\nnode /tmp/v.js 2>&1",
+   "look_for": "email true ada.lovelace+news@example.org (normalized); true/false as the values deserve"
+  },
+  {
+   "do": "Phone numbers of several countries, where the tests stopped",
+   "run": "cat > /tmp/v2.js <<'EOF'\nconst v = require('/workspace');\nfor (const [locale, good, bad] of [\n  ['de-CH', '+41751112233', '+41041112233'],\n  ['en-US', '+1 555 555 0100', '555-01'],\n  ['de-DE', '+4915112345678', '+4912'],\n  ['en-GB', '07400123456', '0740012'],\n  ['tr-TR', '+905001234567', '+90500'],\n]) console.log(locale, good, v.isMobilePhone(good, locale), '|', bad, v.isMobilePhone(bad, locale));\nconsole.log('any of two', v.isMobilePhone('07400123456', ['de-DE', 'en-GB']));\ntry { v.isMobilePhone('123', 'xx-XX'); console.log('unknown locale accepted'); } catch (e) { console.log('unknown locale:', e.message); }\nEOF\nnode /tmp/v2.js 2>&1",
+   "look_for": "for each country true then false, except where the pattern says otherwise; the same as baseline"
+  },
+  {
+   "do": "Write an own mocha test, run only that, read it again",
+   "run": "cat > test/zz-hand.test.js <<'EOF'\nimport assert from 'assert';\nimport validator from '../src/index';\n\ndescribe('zz hand', () => {\n  it('accepts invented contact data', () => {\n    assert.strictEqual(validator.isEmail('maria.lopez@example.org'), true);\n    assert.strictEqual(validator.isStrongPassword('Zebra-Lantern-42!'), true);\n    assert.strictEqual(validator.isIP('192.0.2.44', 4), true);\n    assert.strictEqual(validator.isMobilePhone('+41751112233', 'de-CH'), true);\n    assert.strictEqual(validator.normalizeEmail('Maria.Lopez@Example.ORG'), 'maria.lopez@example.org');\n  });\n});\nEOF\ntimeout 100 ./node_modules/.bin/mocha --require @babel/register test/zz-hand.test.js 2>&1; rc=$?\necho ---; cat test/zz-hand.test.js\ngit status --short 2>&1 | head -20\nexit $rc",
+   "look_for": "1 passing; cat shows the e-mail, password, IP and phone as written; git status what the build and I changed"
+  }
+ ]
+}

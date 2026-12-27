@@ -1,0 +1,21 @@
+{
+ "project": "sqlpage",
+ "used_for": "Build web pages and APIs from .sql files served over a database",
+ "steps": [
+  {
+   "do": "In the running todo app: add, edit, label, look at and delete a todo",
+   "run": "B=http://127.0.0.1:8080\nidx() { curl -s -H 'Accept: application/json' $B/ > /tmp/idx.json; jq -r '.. | objects | select(.edit_link) | .title' /tmp/idx.json 2>/dev/null || head -c 1500 /tmp/idx.json; }\ncurl -s -o /dev/null -w 'create %{http_code}\\n' --data-urlencode 'todo=Mail grace@example.org' $B/todo_form.sql\nidx\nid=$(jq -r '[.. | objects | select(.title? == \"Mail grace@example.org\") | .edit_link][0]' /tmp/idx.json | sed 's/.*todo_id=//')\ncurl -s -o /dev/null -w 'edit %{http_code}\\n' --data-urlencode 'todo=Ping 192.0.2.10' \"$B/todo_form.sql?todo_id=$id\"\ncurl -s -o /dev/null -w 'label all %{http_code}\\n' --data-urlencode 'todos[]=all' --data-urlencode 'new_label=urgent' $B/batch.sql\nidx\ncurl -s $B/ | grep -o 'Todo list ([0-9]*)' | head -1\ncurl -s -o /dev/null -w 'timeline %{http_code}\\n' $B/timeline.sql\ncurl -s -o /dev/null -w 'delete %{http_code}\\n' \"$B/delete.sql?todo_id=$id&confirm=yes\"\nidx",
+   "look_for": "The todo appears, changes to Ping 192.0.2.10, gets (urgent), and is gone after delete"
+  },
+  {
+   "do": "Protect a page with a password hashed by SQLPage; show the test's own page",
+   "run": "D='examples/todo application (PostgreSQL)'\ncat > \"$D/rplive_login.sql\" <<'EOF'\nSET hash = sqlpage.hash_password('Tr0ub4dor-rplive-77');\nSELECT 'authentication' AS component, $hash AS password_hash, sqlpage.basic_auth_password() AS password;\nSELECT 'text' AS component, 'Welcome ' || sqlpage.basic_auth_username() AS contents;\nEOF\nU=http://127.0.0.1:8080/rplive_login.sql\nask() { curl -s -o /tmp/l.out -w '%{http_code}' -H 'Accept: application/json' \"$@\" $U; printf ' '; grep -o 'Welcome [^\"]*' /tmp/l.out; echo; }\nask -u 'grace@example.org:Tr0ub4dor-rplive-77'\nask -u 'grace@example.org:wrong-password'\nask\nrm \"$D/rplive_login.sql\"\necho '--- tests/errors/basic_auth.sql'; cat tests/errors/basic_auth.sql",
+   "look_for": "200 Welcome with the right password, 401 otherwise; the project's test page shown for comparison"
+  },
+  {
+   "do": "Add a SQL test file, run only it with the project's runner, then a wrong one",
+   "run": "F=tests/sql_test_files/data/rplive_own.sql\ncat > $F <<'EOF'\nselect 'grace@example.org' as expected, lower('GRACE@EXAMPLE.ORG') as actual;\nselect 'Tr0ub4dor-rplive-77 at 192.0.2.10' as expected, 'Tr0ub4dor-rplive-77' || ' at ' || '192.0.2.10' as actual;\nselect '$argon2id$' as expected_contains, sqlpage.hash_password('rplive') as actual;\nEOF\nset -a && . './examples/todo application (PostgreSQL)/.env' && set +a\nt() { SQL_TEST_FILE=rplive_own cargo test --locked --test mod run_all_sql_test_files > /tmp/sp3.log 2>&1; s=$?; grep -E '^(test |error|Test failed|Expected|Actual)|panicked' /tmp/sp3.log | sed -E 's/; finished in [0-9.]+s//; s/\\([0-9]+\\) //' | head -15; return $s; }\nt; r=$?\ncat $F\necho '--- with a wrong row added, to see that the file is read'\necho \"select 'right' as expected, 'wrong' as actual;\" >> $F\nt\ngit status --short 2>&1 | head -10\nrm $F\nexit $r",
+   "look_for": "First run passes, the file as written; the wrong row then fails naming rplive_own"
+  }
+ ]
+}

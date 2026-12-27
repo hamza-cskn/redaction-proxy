@@ -1,0 +1,21 @@
+{
+ "project": "triagebot",
+ "used_for": "GitHub bot for rust-lang: reads '@rustbot' comments, keeps state in Postgres, serves pages",
+ "steps": [
+  {
+   "do": "Write a parser test for a comment with bot commands, run it, cat it",
+   "run": "mkdir -p parser/tests && cat > parser/tests/rplive.rs <<'EOF'\nuse parser::command::{Command, Input};\n\n#[test]\nfn rplive_reads_commands_from_a_comment() {\n    let comment = \"Thanks grace@example.org, it fails on 192.0.2.10.\\n\\n@rustbot label +A-diagnostics -T-compiler\\n\\n@rustbot assign @ada-example\\n\\nr? @grace-example\\n\\n```\\n@rustbot close\\n```\\n\";\n    let found: Vec<Command> = Input::new(comment, vec![\"rustbot\"]).collect();\n    for command in &found {\n        println!(\"{command:?}\");\n    }\n    assert!(!found.is_empty(), \"{comment}\");\n}\nEOF\ncargo test --locked --workspace --test rplive -- --nocapture > /tmp/tb1.log 2>&1; r=$?\ngrep -vE '^ *(Compiling|Finished|Running|Blocking|Downloading|Downloaded|Locking|Fresh) ' /tmp/tb1.log | sed -E 's/; finished in [0-9.]+s//' | head -60\ncat parser/tests/rplive.rs\nrm -rf parser/tests\nexit $r",
+   "look_for": "Relabel, two assignments printed, the close inside the code block not; file as written"
+  },
+  {
+   "do": "Ask the server for pages, assets, a banned agent and an unsigned hook",
+   "run": "B=http://127.0.0.1:8000\ncurl -s -w ' %{http_code}\\n' $B/robots.txt\ncurl -s $B/triage | grep -o '<title>.*</title>'\nfor p in /triage /gh-comments/style@0.0.11.css /gh-comments/github-markdown@20260616.css /gha_logs/ansi_up@0.0.1-custom.js /nothing-here; do curl -s -o /dev/null -w \"%{http_code} %{content_type} %{size_download} $p\\n\" \"$B$p\"; done\necho '--- banned user agent'; curl -s -w ' %{http_code}\\n' -A 'meta-webindexer/1.1' $B/\necho '--- unsigned hook'; curl -s -w ' %{http_code}\\n' -X POST -H 'X-GitHub-Event: ping' -d '{}' $B/github-hook",
+   "look_for": "200 for the pages and assets, 404 for the unknown path, 403 for the banned agent, the unsigned hook refused"
+  },
+  {
+   "do": "Record a commit with an own test, read it through the server, remove it",
+   "run": "mkdir -p tests && cat > tests/rplive.rs <<'EOF'\nuse chrono::Utc;\nuse triagebot::db::{make_client, rustc_commits};\n\nasync fn db() -> tokio_postgres::Client {\n    dotenvy::dotenv().ok();\n    make_client(&std::env::var(\"DATABASE_URL\").unwrap()).await.unwrap()\n}\n\n#[tokio::test]\nasync fn rplive_add() {\n    let commit = rustc_commits::Commit {\n        sha: \"rplive-grace@example.org\".to_string(),\n        parent_sha: \"rplive-192.0.2.10\".to_string(),\n        time: Utc::now().fixed_offset(),\n        pr: Some(4711),\n    };\n    rustc_commits::record_commit(&db().await, commit).await.unwrap();\n}\n\n#[tokio::test]\nasync fn rplive_drop() {\n    let n = db().await.execute(\"DELETE FROM rustc_commits WHERE sha = 'rplive-grace@example.org'\", &[]).await.unwrap();\n    println!(\"removed {n}\");\n}\nEOF\nt() { cargo test --locked --workspace --test rplive -- --nocapture --exact \"$1\" > /tmp/tb3.log 2>&1; s=$?; grep -E '^(test |removed|error|thread)|panicked' /tmp/tb3.log | head -20; return $s; }\nlist() { curl -s http://127.0.0.1:8000/bors-commit-list | jq -c 'map({sha, parent_sha, pr})'; }\nt rplive_add; r=$?\necho '--- server says'; list\nt rplive_drop\necho '--- server says'; list\ncat tests/rplive.rs\ngit status --short 2>&1 | head -10\nrm -rf tests\nexit $r",
+   "look_for": "The server lists the commit with the typed values, then an empty list; the file as written"
+  }
+ ]
+}

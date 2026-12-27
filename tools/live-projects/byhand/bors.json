@@ -1,0 +1,21 @@
+{
+ "project": "bors",
+ "used_for": "Merge-queue bot: reads '@bors' PR comments and keeps state in Postgres",
+ "steps": [
+  {
+   "do": "Write a test that parses a PR comment with bors's command parser, and run it",
+   "run": "cat > tests/rplive.rs <<'EOF'\nuse bors::CommandParser;\n\n#[test]\nfn rplive_parses_a_review_comment() {\n    let parser = CommandParser::new(String::from(\"@bors\").into());\n    let comment = \"Looks good, thanks grace@example.org!\\n\\n@bors r=grace,ada p=5 rollup=never\\n\\n`@bors r-` is only quoted\\n\\n@bors try jobs=test-192-0-2-10,dist-x86_64\\n\\n@bors delegate=ada\\n\\n@bors treeclosed=100\\n\\n@bors dance\\n\";\n    let commands = parser.parse_commands(comment);\n    for command in &commands {\n        println!(\"{command:?}\");\n    }\n    assert_eq!(commands.len(), 5);\n}\nEOF\ncargo test --locked --workspace --test rplive -- --nocapture > /tmp/bors1.log 2>&1; r=$?\ngrep -vE '^ *(Compiling|Finished|Running|Blocking|Downloading|Downloaded|Locking|Fresh) ' /tmp/bors1.log | sed -E 's/; finished in [0-9.]+s//' | head -60\ncat tests/rplive.rs\nrm tests/rplive.rs\nexit $r",
+   "look_for": "Approve, try, delegate, treeclosed and an unknown command printed (the quoted r- ignored), 1 passed, file as written"
+  },
+  {
+   "do": "Store a closed tree in the database and read it back, with a test of one's own",
+   "run": "cat > tests/rplive_db.rs <<'EOF'\nuse bors::{PgDbClient, TreeState};\n\n#[sqlx::test(migrations = \"./migrations\")]\nasync fn rplive_closes_and_opens_a_tree(pool: sqlx::PgPool) {\n    let db = PgDbClient::new(pool);\n    let closed = TreeState::Closed {\n        priority: 100,\n        source: \"https://example.org/pr/1\".to_string(),\n        reason: Some(\"ask grace@example.org about 192.0.2.10\".to_string()),\n    };\n    db.upsert_repository(&\"rplive/demo\".parse().unwrap(), closed.clone()).await.unwrap();\n    let repo = db.get_repository(&\"rplive/demo\".parse().unwrap()).await.unwrap().unwrap();\n    println!(\"{} {:?}\", repo.name, repo.tree_state);\n    assert_eq!(repo.tree_state, closed);\n\n    db.upsert_repository(&\"rplive/demo\".parse().unwrap(), TreeState::Open).await.unwrap();\n    let repo = db.get_repository(&\"rplive/demo\".parse().unwrap()).await.unwrap().unwrap();\n    println!(\"{} {:?}\", repo.name, repo.tree_state);\n    assert_eq!(repo.tree_state, TreeState::Open);\n}\nEOF\ncargo test --locked --workspace --test rplive_db -- --nocapture > /tmp/bors2.log 2>&1; r=$?\ngrep -vE '^ *(Compiling|Finished|Running|Blocking|Downloading|Downloaded|Locking|Fresh) ' /tmp/bors2.log | sed -E 's/; finished in [0-9.]+s//' | head -60\ncat tests/rplive_db.rs\ngit status --short 2>&1 | head -10\nrm tests/rplive_db.rs\nexit $r",
+   "look_for": "Closed with the reason as typed, then Open, 1 passed, the file as written"
+  },
+  {
+   "do": "Add a migration with sqlx, apply it, revert it, as when changing the schema",
+   "run": "ls migrations > /tmp/bors.before\nsqlx migrate add -r rplive_note 2>&1 | sed 's/[0-9]\\{14\\}/VERSION/g'\nup=$(ls migrations/*_rplive_note.up.sql) && down=$(ls migrations/*_rplive_note.down.sql) &&\necho \"ALTER TABLE repository ADD COLUMN rplive_note TEXT NOT NULL DEFAULT 'grace@example.org';\" > $up &&\necho 'ALTER TABLE repository DROP COLUMN rplive_note;' > $down &&\nsqlx migrate run 2>&1 | sed -E 's/[0-9]{14}/VERSION/g; s/ \\([0-9.]+[^)]*\\)//' &&\nsqlx migrate info 2>&1 | tail -3 | sed -E 's/[0-9]{14}/VERSION/g' &&\ncat $up && git status --short 2>&1 | sed -E 's/[0-9]{14}/VERSION/g' | head -10 &&\nsqlx migrate revert 2>&1 | sed -E 's/[0-9]{14}/VERSION/g; s/ \\([0-9.]+[^)]*\\)//'; r=$?\nrm -f migrations/*_rplive_note.*.sql\nls migrations | diff /tmp/bors.before - && echo 'migrations folder as before'\nexit $r",
+   "look_for": "The migration is applied and listed as installed, the .sql holds the address as written, then reverted"
+  }
+ ]
+}

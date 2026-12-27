@@ -1,0 +1,21 @@
+{
+ "project": "memcached",
+ "used_for": "in-memory key/value cache that applications talk to over TCP",
+ "steps": [
+  {
+   "do": "Use the running server: store, CAS, incr, meta commands, expiry, refusals",
+   "run": "cat > /tmp/mc.py <<'EOF'\nimport socket, time\nu, p = open('auth.txt').read().strip().split(':', 1)\ns = socket.create_connection(('127.0.0.1', 11211), 5); f = s.makefile('rb')\ndef line(): return f.readline().decode().rstrip('\\r\\n')\ndef cmd(c, data=None, show=None):\n    s.sendall((c + '\\r\\n').encode() + (b'' if data is None else data.encode() + b'\\r\\n'))\n    out = [line()]\n    if c.split()[0] in ('get', 'gets', 'stats'):\n        while out[-1] not in ('END',) and 'ERROR' not in out[-1]: out.append(line())\n    elif out[0].startswith('VA '): out.append(line())\n    return out\ndef show(c, data=None): print(c if not c.startswith('set auth') else 'auth', '->', ' / '.join(cmd(c, data)))\na = u + ' ' + p\nprint('auth ->', cmd('set auth 0 0 %d' % len(a), a)[0])\nv = 'ada@example.org from 192.0.2.10'\nshow('set rp:user 5 0 %d' % len(v), v)\nshow('get rp:user')\nshow('add rp:user 0 0 1', 'x'); show('replace rp:none 0 0 1', 'x')\nshow('append rp:user 0 0 3', ' ok'); show('prepend rp:user 0 0 3', 'hi ')\ng = cmd('gets rp:user'); cas = g[0].split()[-1]; print(g[1])\nshow('set rp:n 0 0 2', '10'); show('incr rp:n 5'); show('decr rp:n 3')\nfor who in ('first', 'second'):\n    print('cas', who, '->', cmd('cas rp:user 0 0 3 ' + cas, 'new')[0])\nshow('ms rp:meta 5 T60 F7', 'hello'); show('mg rp:meta v s f')\nshow('set rp:short 0 1 2', 'hi'); time.sleep(2.5); show('get rp:short')\nshow('delete rp:n'); show('get rp:n rp:user')\nst = dict(l.split()[1:3] for l in cmd('stats') if l.startswith('STAT'))\nprint('version', st['version'], 'auth_errors', st['auth_errors'])\nEOF\npython3 /tmp/mc.py 2>&1\npython3 -c 'import socket\nfor c in (b\"get rp:user\\r\\n\", b\"set x 0 0 9\\r\\nada wrong\\r\\n\"):\n    s = socket.create_connection((\"127.0.0.1\", 11211), 5); s.sendall(c); print(s.makefile(\"rb\").readline().decode().strip())' 2>&1",
+   "look_for": "each command answered as the protocol says: NOT_STORED, cas STORED then EXISTS, expired key gone, unauthenticated refused"
+  },
+  {
+   "do": "Look at the lines the tests tripped over, and run the auth tests",
+   "run": "echo 'longest lines of doc/protocol.txt (limit 80 with line end):'\nawk 'length($0) > 79 {print FNR\": \"$0}' doc/protocol.txt\nsed -n '129,131p' doc/protocol.txt\ngrep -n 'getcwd' t/binary-sasl.t t/issue_67.t t/lib/MemcachedTest.pm\nprove t/line-lengths.t t/ascii-auth.t t/ascii-auth2.t 2>&1 | grep -v '^Files='\ngit status --short 2>&1 | head -15; true",
+   "look_for": "whether doc/protocol.txt and the getcwd lines read as upstream; auth tests pass"
+  },
+  {
+   "do": "Write a Perl test with an own login, run only it, print the file",
+   "run": "cat > t/rplive.t <<'EOF'\n#!/usr/bin/env perl\nuse strict;\nuse Test::More tests => 4;\nuse FindBin qw($Bin);\nuse lib \"$Bin/lib\";\nuse MemcachedTest;\nuse Cwd;\n\nmy $pwd = getcwd;\nmy $authfile = \"/tmp/rplive-authfile.$$\";\nopen(my $fh, '>', $authfile) or die \"open: $!\";\nprint $fh \"ada:Sunfl0wer-pw\\n\";\nclose($fh);\n\nmy $server = new_memcached(\"-Y $authfile -U 0\");\nmy $sock = $server->sock;\nmy $login = 'ada Sunfl0wer-pw';\nprint $sock \"set x 0 0 \" . length($login) . \"\\r\\n$login\\r\\n\";\nis(scalar <$sock>, \"STORED\\r\\n\", \"logged in\");\nmy $value = 'ada@example.org at 192.0.2.10';\nprint $sock \"set user 0 0 \" . length($value) . \"\\r\\n$value\\r\\n\";\nis(scalar <$sock>, \"STORED\\r\\n\", \"stored\");\nmem_get_is($sock, \"user\", 'ada@example.org at 192.0.2.10');\nok(-x \"$pwd/memcached-debug\", \"getcwd is the build directory\");\nunlink $authfile;\nEOF\nprove t/rplive.t > /tmp/prove.log 2>&1; rc=$?; grep -v '^Files=' /tmp/prove.log; cat t/rplive.t; git status --short 2>&1 | head -15; rm -f t/rplive.t; exit $rc",
+   "look_for": "All tests successful; login, address and getcwd in the file as written"
+  }
+ ]
+}

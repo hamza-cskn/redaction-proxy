@@ -1,0 +1,21 @@
+{
+ "project": "valkey",
+ "used_for": "in-memory data store (a Redis fork) that applications use for cache, queues and data",
+ "steps": [
+  {
+   "do": "Lists, hashes, sorted sets, MULTI, stream, Lua, a limited ACL user, expiry",
+   "run": "export REDISCLI_AUTH=\"$(sed -n 's/^requirepass //p' valkey.conf)\"\nsrc/valkey-cli <<'EOF' 2>&1\nRPUSH rp:q job1 job2 job3\nLPOP rp:q\nLRANGE rp:q 0 -1\nHSET rp:user:1 name Ada email ada@example.org ip 192.0.2.10\nHGETALL rp:user:1\nZADD rp:score 10 ada 30 bob 20 cem\nZREVRANGE rp:score 0 -1 WITHSCORES\nSET rp:n 1\nMULTI\nINCR rp:n\nINCRBY rp:n 40\nEXEC\nXADD rp:log 1-1 event login who ada@example.org\nXRANGE rp:log - +\nEVAL \"return server.call('llen', KEYS[1])\" 1 rp:q\nACL SETUSER rpapp on >Sunfl0wer-pw ~app:* +get +set +ping\nEOF\nprintf '%s\\n' 'SET app:x hello' 'GET app:x' 'GET rp:n' | src/valkey-cli --user rpapp -a Sunfl0wer-pw --no-auth-warning 2>&1\nsrc/valkey-cli set rp:tmp v px 300 2>&1; sleep 1; src/valkey-cli exists rp:tmp 2>&1\nsrc/valkey-cli del rp:q rp:user:1 rp:score rp:n rp:log app:x 2>&1; src/valkey-cli acl deluser rpapp 2>&1",
+   "look_for": "each command answers as expected; rpapp refused outside app:*; expired key gives 0"
+  },
+  {
+   "do": "A server of own with requirepass foobar, the value the auth tests use",
+   "run": "grep -n 'requirepass\\|auth foobar\\|r auth' tests/unit/auth.tcl | head -8\nsrc/valkey-server --port 6391 --requirepass foobar --save '' --dir /tmp --daemonize yes --pidfile /tmp/rp-own.pid --logfile /tmp/rp-own.log 2>&1; sleep 1\nfor pw in foobar wrong!; do echo \"with $pw:\"; src/valkey-cli -p 6391 -a \"$pw\" --no-auth-warning ping 2>&1; done\necho 'without:'; env -u REDISCLI_AUTH src/valkey-cli -p 6391 set k v 2>&1\nsrc/valkey-cli -p 6391 -a foobar --no-auth-warning shutdown nosave 2>&1; true",
+   "look_for": "PONG with foobar, WRONGPASS with another, NOAUTH without; the lines of auth.tcl"
+  },
+  {
+   "do": "Write a Tcl test unit with an own password, run only it, print the file",
+   "run": "cat > tests/unit/rplive.tcl <<'EOF'\nstart_server {tags {\"auth external:skip\"} overrides {requirepass Sunfl0wer-pw}} {\n    test {rplive: a command before AUTH is refused} {\n        assert_error {NOAUTH*} {r get rp:user}\n    }\n\n    test {rplive: the password of the test opens the server} {\n        assert_equal {OK} [r auth Sunfl0wer-pw]\n    }\n\n    test {rplive: an e-mail and an address are kept as written} {\n        r set rp:user ada@example.org\n        r hset rp:host addr 192.0.2.10\n        assert_equal {ada@example.org} [r get rp:user]\n        assert_equal {192.0.2.10} [r hget rp:host addr]\n        assert_equal 15 [r strlen rp:user]\n    }\n}\nEOF\n./runtest --single unit/rplive > /tmp/rt.log 2>&1; rc=$?\ngrep -E '\\[(ok|err|exception|skip|timeout)\\]|passed|failed|rror|WRONGPASS' /tmp/rt.log | sed 's/ ([0-9]* ms)//' | head -30\ncat tests/unit/rplive.tcl; git status --short 2>&1 | head -15; rm -f tests/unit/rplive.tcl; exit $rc",
+   "look_for": "3 tests ok; password, e-mail and address in the file as written"
+  }
+ ]
+}

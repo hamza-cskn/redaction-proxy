@@ -1,0 +1,21 @@
+{
+ "project": "ipaddr-js",
+ "used_for": "library that parses and classifies IPv4 and IPv6 addresses",
+ "steps": [
+  {
+   "do": "Sort a visitor log by network and apply an allow list",
+   "run": "cat > /tmp/ip.mjs <<'EOF'\nimport * as ipaddr from '/workspace/lib/ipaddr.js';\n\nconst nets = {office: [ipaddr.parseCIDR('192.0.2.0/24'), ipaddr.parseCIDR('2001:db8:10::/48')], vpn: ipaddr.parseCIDR('10.8.0.0/16')};\nfor (const s of ['192.0.2.55', '10.8.3.4', '8.8.8.8', '::ffff:192.0.2.9', '2001:db8:10::1', '2001:db8:11::1', '127.0.0.1', '169.254.1.1', 'fe80::1%eth0', 'fc00::2', '224.0.0.1', '100.64.0.1']) {\n  const a = ipaddr.process(s);\n  console.log(s.padEnd(18), a.kind(), a.toString().padEnd(18), a.range().padEnd(16), ipaddr.subnetMatch(a, nets, 'other'));\n}\nEOF\nnode /tmp/ip.mjs 2>&1",
+   "look_for": "office, vpn and other as the list says; private, loopback, linkLocal and so on in the range column"
+  },
+  {
+   "do": "Text forms, masks and byte arrays, where the tests failed",
+   "run": "cat > /tmp/ip2.mjs <<'EOF'\nimport {IPv4, IPv6, parse, parseCIDR, isValid, fromByteArray} from '/workspace/lib/ipaddr.js';\nconsole.log(new IPv4([192, 168, 1, 1]).toString(), new IPv6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1]).toString());\nfor (const s of ['0xc0.168.1.1', '0300.0250.01.01', '3232235777', '192.168.257', '10.1']) console.log('weird', s, '->', parse(s).toString());\nconst v6 = parse('2001:0DB8:0000:0000:0000:ff00:0042:8329');\nconsole.log(v6.toNormalizedString(), v6.toFixedLengthString(), v6.toRFC5952String());\nconsole.log('mapped', parse('192.0.2.1').toIPv4MappedAddress().toString(), parse('::ffff:c000:201').toIPv4Address().toString());\nconsole.log('cidr', parseCIDR('10.20.30.40/20').toString(), parse('10.20.31.1').match(parseCIDR('10.20.16.0/20')));\nconsole.log('net', IPv4.networkAddressFromCIDR('192.0.2.77/26').toString(), IPv4.broadcastAddressFromCIDR('192.0.2.77/26').toString());\nconsole.log('mask', IPv4.subnetMaskFromPrefixLength(19).toString(), IPv4.parse('255.255.240.0').prefixLengthFromSubnetMask(), IPv6.subnetMaskFromPrefixLength(56).toString());\nconsole.log('bytes', JSON.stringify(parse('192.0.2.200').toByteArray()), fromByteArray([10, 0, 0, 7]).toString());\nconsole.log('valid', isValid('192.0.2.1'), isValid('192.0.2.300'), isValid('2001:db8::g'));\nEOF\nnode /tmp/ip2.mjs 2>&1",
+   "look_for": "the standard forms of the typed addresses, the same as baseline"
+  },
+  {
+   "do": "Write an own node:test file, run only that, read it again",
+   "run": "cat > test/zz-hand.test.js <<'EOF'\nimport { test } from 'node:test';\nimport assert from 'node:assert';\nimport { parse, parseCIDR } from '../lib/ipaddr.js';\n\ntest('invented addresses stay what I wrote', () => {\n    assert.strictEqual(parse('192.0.2.44').toString(), '192.0.2.44');\n    assert.strictEqual(parse('10.11.12.13').range(), 'private');\n    assert.strictEqual(parse('2001:db8::44').toNormalizedString(), '2001:db8:0:0:0:0:0:44');\n    assert.ok(parse('192.168.7.9').match(parseCIDR('192.168.0.0/16')));\n    assert.deepStrictEqual(parse('198.51.100.23').toByteArray(), [198, 51, 100, 23]);\n});\nEOF\ntimeout 60 node --test test/zz-hand.test.js 2>&1 | grep -v duration_ms; node --test test/zz-hand.test.js >/dev/null 2>&1; rc=$?\necho ---; cat test/zz-hand.test.js\ngit status --short 2>&1\nexit $rc",
+   "look_for": "pass 1; cat shows every address as written"
+  }
+ ]
+}

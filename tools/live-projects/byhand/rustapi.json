@@ -1,0 +1,21 @@
+{
+ "project": "rustapi",
+ "used_for": "REST API for users and their cats, on Postgres",
+ "steps": [
+  {
+   "do": "Register, log in, then create, list, read, rename and delete a cat",
+   "run": "B=http://127.0.0.1:8080; J='Content-Type: application/json'\nF='walk(if type == \"object\" then del(.id, .user, .created_at, .updated_at, .access_token) else . end)'\nreq() { c=$(curl -s -D /tmp/h.out -o /tmp/r.out -w '%{http_code}' \"$@\"); echo \"$c $(jq -c \"$F\" /tmp/r.out 2>/dev/null)\"; }\nreq -H \"$J\" -d '{\"name\":\"Grace\",\"email\":\"grace@example.org\",\"password\":\"Tr0ub4dor-rplive-77\"}' $B/users\ncurl -s -H \"$J\" -d '{\"email\":\"grace@example.org\",\"password\":\"Tr0ub4dor-rplive-77\"}' $B/users/authenticate > /tmp/login.json\njq -c '{email: .user.email, token_parts: (.access_token | split(\".\") | length)}' /tmp/login.json\nA=\"Authorization: Bearer $(jq -r .access_token /tmp/login.json)\"\nreq -H \"$A\" -H \"$J\" -d '{\"name\":\"Minnos grace@example.org\"}' $B/v1/cats\nid=$(jq -r .id /tmp/r.out)\nreq -H \"$A\" -H \"$J\" -d '{\"name\":\"Ada 192.0.2.10\"}' $B/v1/cats\nreq -H \"$A\" \"$B/v1/cats?limit=10\"; grep -i '^x-pagination' /tmp/h.out\nreq -H \"$A\" $B/v1/cats/$id\nreq -X PUT -H \"$A\" -H \"$J\" -d '{\"name\":\"Felix\"}' $B/v1/cats/$id\nreq -X DELETE -H \"$A\" $B/v1/cats/$id\nreq -H \"$A\" $B/v1/cats/$id",
+   "look_for": "201, a three-part token, two cats created and counted, rename 200, delete 204, then 404"
+  },
+  {
+   "do": "See refusals: short password, bad or double e-mail, wrong login",
+   "run": "B=http://127.0.0.1:8080; J='Content-Type: application/json'\nreq() { c=$(curl -s -o /tmp/r.out -w '%{http_code}' \"$@\"); echo \"$c $(jq -c 'if .user then .user.email else del(.id, .created_at, .updated_at) end' /tmp/r.out 2>/dev/null)\"; }\nfor p in short seven77 eight888; do printf '%s: ' $p; req -H \"$J\" -d \"{\\\"name\\\":\\\"Val\\\",\\\"email\\\":\\\"val@example.org\\\",\\\"password\\\":\\\"$p\\\"}\" $B/users; done\necho '--- same e-mail again'; req -H \"$J\" -d '{\"name\":\"Val\",\"email\":\"val@example.org\",\"password\":\"eight888\"}' $B/users\necho '--- bad e-mail'; req -H \"$J\" -d '{\"name\":\"Val\",\"email\":\"not-an-address\",\"password\":\"eight888\"}' $B/users\necho '--- wrong password, unknown user'; req -H \"$J\" -d '{\"email\":\"val@example.org\",\"password\":\"wrong-one-123\"}' $B/users/authenticate; req -H \"$J\" -d '{\"email\":\"nobody@example.org\",\"password\":\"eight888\"}' $B/users/authenticate\necho '--- no token, wrong method'; req $B/v1/cats; req -X DELETE $B/users",
+   "look_for": "422 for 5 and 7 characters, 201 for 8, then 409, 422, 401, 401, 401, 405"
+  },
+  {
+   "do": "Add an own test to the API tests, run only it, cat it, git diff",
+   "run": "cp tests/api/main.rs /tmp/api-main.rs\ncat > tests/api/rplive.rs <<'EOF'\nuse pretty_assertions::assert_eq;\nuse serde_json::{Value, json};\nuse sqlx::PgPool;\n\nuse crate::helpers::TestApp;\n\n#[sqlx::test]\nasync fn rplive_short_password_is_refused(db: PgPool) {\n    let app = TestApp::spawn(db).await;\n    let client = reqwest::Client::new();\n    for (password, status) in [(\"short\", 422), (\"Tr0ub4dor-rplive-77\", 201)] {\n        let body = json!({\"name\": \"Grace\", \"email\": \"grace@example.org\", \"password\": password});\n        let response = client.post(app.url(\"/users\")).json(&body).send().await.unwrap();\n        let code = response.status().as_u16();\n        let answer: Value = response.json().await.unwrap();\n        println!(\"{password} -> {code} {}\", answer[\"email\"]);\n        assert_eq!(code, status, \"{answer}\");\n    }\n}\nEOF\necho 'mod rplive;' >> tests/api/main.rs\nset -a && . ./.env && set +a\ncargo test --locked --test api rplive -- --nocapture > /tmp/ra3.log 2>&1; r=$?\ngrep -vE '^ *(Compiling|Finished|Running|Blocking|Downloading|Downloaded|Locking|Fresh) ' /tmp/ra3.log | sed -E 's/; finished in [0-9.]+s//' | head -60\ncat tests/api/rplive.rs\ngit diff -- tests/api/main.rs 2>&1 | tail -4\ngit status --short 2>&1 | head -10\ncp /tmp/api-main.rs tests/api/main.rs; rm tests/api/rplive.rs\nexit $r",
+   "look_for": "short -> 422, the long one -> 201 with the address, 1 passed, the file as written"
+  }
+ ]
+}

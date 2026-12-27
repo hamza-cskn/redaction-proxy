@@ -1,0 +1,21 @@
+{
+ "project": "bat",
+ "used_for": "Show files with syntax highlighting, line numbers and git changes",
+ "steps": [
+  {
+   "do": "View a range, show hidden characters, highlight JSON from stdin",
+   "run": "B=./target/debug/bat\nprintf 'server {\\n\\tlisten 8080;\\n\\tadmin grace@example.org;\\n\\tallow 192.0.2.10;\\n}\\n' > /tmp/site.conf\n$B --color=never --decorations=always --style=header,numbers,grid --terminal-width=60 --line-range 2:4 /tmp/site.conf 2>&1 &&\necho '--- show all' && $B --color=never -p -A /tmp/site.conf 2>&1 &&\necho '--- json from stdin, colours shown' && echo '{\"user\":\"ada@example.org\",\"ips\":[\"192.0.2.1\",\"2001:db8::1\"]}' | $B -f --theme 'Monokai Extended' -p -l json 2>&1 | cat -v &&\necho '--- languages' && $B --list-languages 2>&1 | grep -E '^(Rust|TOML|Git Config|JSON)'",
+   "look_for": "Lines 2 to 4 with numbers and the file name, tabs and line ends made visible, colour codes around each JSON value"
+  },
+  {
+   "do": "Highlight an own git config, then the one the failing test uses",
+   "run": "B=./target/debug/bat\nprintf '[user]\\n    email = grace@example.org\\n    name = mfoo\\n' > /tmp/rplive.gitconfig\n$B -f --theme 'Monokai Extended' -p /tmp/rplive.gitconfig 2>&1 | cat -v; \necho '--- the project file'; cat tests/examples/git/.config/git/config\necho '--- highlighted as the test does it'; XDG_CONFIG_HOME=$PWD/tests/examples/git/.config $B -f --theme 'Monokai Extended' -p tests/examples/git/.config/git/config 2>&1 | cat -v\necho '--- what the test expects'; grep -n 'email.*@' tests/integration_tests.rs | head -3 | cut -c1-200",
+   "look_for": "Own address comes out whole inside the colour codes; does the project's address agree in file, output and test?"
+  },
+  {
+   "do": "Write a library test beside bat's tests, run it alone, cat it, git diff",
+   "run": "cat > tests/rplive_test.rs <<'EOF'\nuse bat::PrettyPrinter;\n\n#[test]\nfn rplive_prints_what_it_was_given() {\n    let source = b\"[user]\\n    email = grace@example.org\\n    password = Tr0ub4dor-rplive-77\\n    host = 192.0.2.10\\n\";\n    let mut out = String::new();\n    PrettyPrinter::new()\n        .input_from_bytes(source)\n        .colored_output(false)\n        .line_numbers(true)\n        .print_with_writer(Some(&mut out))\n        .unwrap();\n    print!(\"{out}\");\n    assert!(out.contains(\"email = grace@example.org\"), \"{out}\");\n    assert!(out.contains(\"password = Tr0ub4dor-rplive-77\"), \"{out}\");\n    assert!(out.contains(\"host = 192.0.2.10\"), \"{out}\");\n}\nEOF\ncargo test --test rplive_test -- --nocapture > /tmp/bat3.log 2>&1; r=$?\ngrep -vE '^ *(Compiling|Finished|Running|Blocking|Downloading|Downloaded|Locking|Fresh) ' /tmp/bat3.log | sed -E 's/; finished in [0-9.]+s//' | head -60\ncat tests/rplive_test.rs\ngit status --short 2>&1 | head -10\ngit diff --stat 2>&1 | tail -3\nrm tests/rplive_test.rs\nexit $r",
+   "look_for": "Four numbered lines, 1 passed, the file as written"
+  }
+ ]
+}

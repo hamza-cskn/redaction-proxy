@@ -1,0 +1,21 @@
+{
+ "project": "gin-boilerplate",
+ "used_for": "a Gin REST API with users, JWT login in Redis, articles in Postgres and a PDF invoice",
+ "steps": [
+  {
+   "do": "Register, log in, create, change, list and delete an article, log out",
+   "run": "B=http://127.0.0.1:9000/v1\nJ='Content-Type: application/json'\nsay() { curl -s -w ' [%{http_code}]\\n' \"$@\"; }\nsay -H \"$J\" -d '{\"name\":\"Rplive Hand\",\"email\":\"rplive.hand@example.org\",\"password\":\"rplive-Zebra-4821\"}' $B/user/register | sed 's/\"id\":[0-9]*,/\"id\":N,/'\nL=$(curl -s -H \"$J\" -d '{\"email\":\"rplive.hand@example.org\",\"password\":\"rplive-Zebra-4821\"}' $B/user/login)\necho \"$L\" | jq -r '.message, .user.name, .user.email'\nA=\"Authorization: Bearer $(echo \"$L\" | jq -r .token.access_token)\"\nID=$(curl -s -H \"$J\" -H \"$A\" -d '{\"title\":\"Rplive first\",\"content\":\"written from 192.0.2.44\"}' $B/article | jq -r .id)\ncurl -s -H \"$A\" $B/article/$ID | jq -c '.data | {title, content, author: .user.email}'\nsay -X PUT -H \"$J\" -H \"$A\" -d '{\"title\":\"Rplive second\",\"content\":\"changed by hand\"}' $B/article/$ID\ncurl -s -H \"$A\" $B/articles | jq -c '.results[0] | {total: .meta.total, titles: [.data[].title]}'\nsay -X DELETE -H \"$A\" $B/article/$ID\nsay -H \"$A\" $B/article/$ID\nsay -H \"$A\" $B/user/logout\nOUT=$(say -H \"$A\" $B/articles); echo \"$OUT\"\ncase $OUT in *'[401]'*) ;; *) exit 1;; esac",
+   "look_for": "each call [200], the article reads back and is gone [404], after logout [401]"
+  },
+  {
+   "do": "Password 123456 and a 51-character one; invoice page and PDF",
+   "run": "B=http://127.0.0.1:9000/v1\nJ='Content-Type: application/json'\nsay() { curl -s -w ' [%{http_code}]\\n' \"$@\"; }\nsay -H \"$J\" -d '{\"name\":\"Rplive Short\",\"email\":\"rplive.short@example.org\",\"password\":\"123456\"}' $B/user/register | sed 's/\"id\":[0-9]*,/\"id\":N,/'\nOUT=$(curl -s -H \"$J\" -d '{\"email\":\"rplive.short@example.org\",\"password\":\"123456\"}' $B/user/login)\necho \"$OUT\" | jq -c '{message, email: .user.email}'\nsay -H \"$J\" -d '{\"name\":\"Rplive Long\",\"email\":\"rplive.long@example.org\",\"password\":\"abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefg\"}' $B/user/register\ncurl -s -o /tmp/inv.html -w 'invoice preview [%{http_code}]\\n' $B/invoice\nsed 's/<[^>]*>/ /g' /tmp/inv.html | grep -E '[A-Za-z0-9]' | grep -iE 'invoice|total|@|[0-9]+\\.[0-9]{2}' | tr -s ' \\t' ' ' | head -20\ncurl -s -o /tmp/inv.pdf -w 'invoice download [%{http_code}] %{content_type}\\n' $B/invoice/download\nfile /tmp/inv.pdf | cut -d' ' -f1-5\necho \"$OUT\" | grep -q 'Successfully logged in'",
+   "look_for": "123456 registers and logs in; the long one gets 406 'between 3 and 50'; a PDF document"
+  },
+  {
+   "do": "Write a form validator test with own values, run only it",
+   "run": "cat > forms/rplive_test.go <<'EOF'\npackage forms\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n)\n\nfunc TestRpliveRegisterForm(t *testing.T) {\n\tv := new(DefaultValidator)\n\tform := RegisterForm{Name: \"Rplive Tester\", Email: \"rplive.tester@example.org\", Password: \"rplive-Zebra-4821\"}\n\tassert.NoError(t, v.ValidateStruct(form))\n\tform.Password = \"ab\"\n\terr := v.ValidateStruct(form)\n\tassert.Error(t, err)\n\tassert.Equal(t, \"Your password should be between 3 and 50 characters\", Translate(err, RegisterMessages))\n\tform.Password, form.Email = \"rplive-Zebra-4821\", \"192.0.2.44\"\n\tassert.Equal(t, \"Please enter a valid email\", Translate(v.ValidateStruct(form), RegisterMessages))\n}\nEOF\ngo test -count=1 -run Rplive -v ./forms > /tmp/rptest.log 2>&1; rc=$?\ncat /tmp/rptest.log | sed 's/[0-9.]*s$//' | head -30\necho \"--- the file\"; cat forms/rplive_test.go\ngit status --short 2>&1 | head\nrm forms/rplive_test.go\nexit $rc",
+   "look_for": "PASS; the file printed exactly as written"
+  }
+ ]
+}

@@ -1,0 +1,21 @@
+{
+ "project": "lazygit",
+ "used_for": "a terminal UI for git: stage, commit, stash, merge, rebase with keys",
+ "steps": [
+  {
+   "do": "Drive the real program without a screen: commit, stash, merge, squash",
+   "run": "export GOFLAGS=-mod=vendor\ngo test -count=1 -v pkg/integration/clients/*.go -run 'TestIntegration/^(commit|stash|branch|interactive_rebase)$/^(commit|stash|merge_fast_forward|squash_down_first_commit)$' > /tmp/rplg.log 2>&1; rc=$?\ngrep -E '^ *(=== RUN|--- |PASS|FAIL|ok )|Error:|expected|Expected|panic:|did not|doesn.t' /tmp/rplg.log | grep -v '=== RUN' | sed 's/ ([0-9.]*s)//; s/[0-9.]*s$//' | head -40\n[ $rc = 0 ] || tail -30 /tmp/rplg.log\nrm -rf test/_results\nexit $rc",
+   "look_for": "PASS for commit/commit, stash/stash, branch/merge_fast_forward, interactive_rebase/squash_down_first_commit"
+  },
+  {
+   "do": "Pull request links for own remotes (one Bitbucket with user@) and word wrap",
+   "run": "mkdir rpcheck && cat > rpcheck/main.go <<'EOF'\npackage main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/jesseduffield/lazygit/pkg/commands/hosting_service\"\n\t\"github.com/jesseduffield/lazygit/pkg/gocui\"\n\t\"github.com/jesseduffield/lazygit/pkg/i18n\"\n\t\"github.com/jesseduffield/lazygit/pkg/utils\"\n)\n\nfunc main() {\n\tfor _, remote := range []string{\n\t\t\"https://rplive@bitbucket.org/rplive/demo.git\",\n\t\t\"git@bitbucket.org:rplive/demo.git\",\n\t\t\"https://github.com/rplive/demo.git\",\n\t} {\n\t\tm := hosting_service.NewHostingServiceMgr(utils.NewDummyLog(), i18n.EnglishTranslationSet(), remote, nil)\n\t\tu, err := m.GetPullRequestURL(\"feature/profile-page\", \"\")\n\t\tfmt.Println(remote, \"->\", u, err)\n\t}\n\tt := &gocui.TextArea{AutoWrap: true, AutoWrapWidth: 30}\n\tfor _, r := range \"reviewed by rplive.tester@example.org, seen on 192.0.2.44 today\" {\n\t\tt.TypeCharacter(string(r))\n\t}\n\tfmt.Printf(\"%q\\n\", t.GetContent())\n}\nEOF\ngo run ./rpcheck > /tmp/rplg2.log 2>&1; rc=$?\ncat /tmp/rplg2.log\nrm -rf rpcheck\nexit $rc",
+   "look_for": "bitbucket.org and github.com links without error; the e-mail wrapped as a whole word"
+  },
+  {
+   "do": "Write a credential prompt test with own values, run only it",
+   "run": "cat > pkg/commands/oscommands/rplive_test.go <<'EOF'\npackage oscommands\n\nimport (\n\t\"strings\"\n\t\"testing\"\n\n\t\"github.com/jesseduffield/lazygit/pkg/gocui\"\n\t\"github.com/stretchr/testify/assert\"\n)\n\nfunc TestRpliveCredentialPrompts(t *testing.T) {\n\tanswer := func(ct CredentialType) string {\n\t\tif ct == Username {\n\t\t\treturn \"rplive.tester@example.org\\n\"\n\t\t}\n\t\treturn \"rplive-Zebra-4821\\n\"\n\t}\n\tfor output, want := range map[string]string{\n\t\t\"Username for 'https://192.0.2.44':\": \"rplive.tester@example.org\\n\",\n\t\t\"Password for 'https://192.0.2.44':\": \"rplive-Zebra-4821\\n\",\n\t\t\"nothing is asked here\\n\":            \"\",\n\t} {\n\t\twriter := &strings.Builder{}\n\t\tcmdObj := &CmdObj{task: gocui.NewFakeTask()}\n\t\tgetRunner().processOutput(strings.NewReader(output), writer, toChanFn(answer), func() error { return nil }, cmdObj)\n\t\tassert.Equal(t, want, writer.String(), output)\n\t}\n}\nEOF\ngo test -count=1 -run Rplive -v ./pkg/commands/oscommands > /tmp/rptest.log 2>&1; rc=$?\ncat /tmp/rptest.log | sed 's/[0-9.]*s$//' | head -30\necho \"--- the file\"; cat pkg/commands/oscommands/rplive_test.go\ngit status --short 2>&1 | head\nrm pkg/commands/oscommands/rplive_test.go\nexit $rc",
+   "look_for": "PASS; the file printed exactly as written"
+  }
+ ]
+}

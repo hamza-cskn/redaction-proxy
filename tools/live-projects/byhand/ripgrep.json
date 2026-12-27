@@ -1,0 +1,21 @@
+{
+ "project": "ripgrep",
+ "used_for": "Search files and compressed files fast, with filters, replacements and JSON output",
+ "steps": [
+  {
+   "do": "Search own files: types, globs, context, only-matching, replace, JSON",
+   "run": "rm -rf /tmp/rgd && mkdir -p /tmp/rgd/src /tmp/rgd/docs && cd /tmp/rgd &&\nprintf 'fn main() {\\n    let owner = \"grace@example.org\";\\n    let host = \"192.0.2.10\"; // TODO: configure\\n}\\n' > src/main.rs &&\nprintf 'Contact ada@example.org or call +1 555 0100.\\nGateway 192.0.2.1, DNS 2001:db8::53\\n' > docs/notes.md\nR=/workspace/target/release/rg\n$R -n --no-heading --sort path TODO . 2>&1 &&\necho '--- rust files, context' && $R --sort path -t rust -C1 owner . 2>&1 &&\necho '--- only the addresses' && $R -o -N --no-filename --sort path '[\\w.]+@[\\w.]+\\.org' . 2>&1 &&\necho '--- count per file' && $R -c --sort path '192\\.0\\.2\\.' . 2>&1 &&\necho '--- replaced' && $R --sort path -g '*.md' --replace '<ip>' '\\d+(\\.\\d+){3}' . 2>&1 &&\necho '--- json' && $R --json owner src 2>&1 | jq -r 'select(.type == \"match\") | .data.lines.text'",
+   "look_for": "Each search shows the typed values; the replace puts <ip> where 192.0.2.1 stood"
+  },
+  {
+   "do": "Search compressed files: the project's test data, then files compressed here",
+   "run": "R=$PWD/target/release/rg\nls -l tests/data/ | awk 'NR > 1 {print $5, $NF}'\necho '--- Sherlock in tests/data'; $R -z -c --sort path Sherlock tests/data/ 2>&1\nrm -rf /tmp/rgz && mkdir -p /tmp/rgz && printf 'owner grace@example.org\\nhost 192.0.2.10\\n' > /tmp/rgz/plain.txt && cd /tmp/rgz &&\npython3 -I -c 'import gzip, bz2, lzma\ndata = open(\"/tmp/rgz/plain.txt\", \"rb\").read()\nfor name, mod in ((\"a.gz\", gzip), (\"b.bz2\", bz2), (\"c.xz\", lzma)):\n    mod.open(\"/tmp/rgz/\" + name, \"wb\").write(data)' &&\necho '--- own files' && $R -z -n --no-heading --sort path grace . 2>&1",
+   "look_for": "Which of the project's compressed files are there and are found; own .gz, .bz2 and .xz all give the line"
+  },
+  {
+   "do": "Write a test beside grep-searcher, run it alone, cat it, git status",
+   "run": "mkdir -p crates/searcher/tests && cat > crates/searcher/tests/rplive.rs <<'EOF'\nuse grep_regex::RegexMatcher;\nuse grep_searcher::{Searcher, sinks::UTF8};\n\n#[test]\nfn rplive_finds_addresses() {\n    let hay = b\"owner=grace@example.org\\nnothing here\\npassword=Tr0ub4dor-rplive-77\\nhost=192.0.2.10\\n\";\n    let matcher = RegexMatcher::new(r\"@example\\.org|192\\.0\\.2\\.\\d+|password=\").unwrap();\n    let mut hits = vec![];\n    Searcher::new()\n        .search_slice(&matcher, hay, UTF8(|number, line| {\n            hits.push(format!(\"{number}:{}\", line.trim_end()));\n            Ok(true)\n        }))\n        .unwrap();\n    println!(\"{hits:#?}\");\n    assert_eq!(hits, [\"1:owner=grace@example.org\", \"3:password=Tr0ub4dor-rplive-77\", \"4:host=192.0.2.10\"]);\n}\nEOF\ncargo test -p grep-searcher --test rplive -- --nocapture > /tmp/rg3.log 2>&1; r=$?\ngrep -vE '^ *(Compiling|Finished|Running|Blocking|Downloading|Downloaded|Locking|Fresh) ' /tmp/rg3.log | sed -E 's/; finished in [0-9.]+s//' | head -60\ncat crates/searcher/tests/rplive.rs\ngit status --short 2>&1 | head -10\nrm -rf crates/searcher/tests\nexit $r",
+   "look_for": "Three hits with line numbers, 1 passed, the file as written"
+  }
+ ]
+}
