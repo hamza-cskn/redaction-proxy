@@ -58,9 +58,9 @@ func TestProjectionsGit(t *testing.T) {
 	}
 	ctx, list := context.Background(), []string{"ls-files", "--others"}
 	for args, want := range map[string]string{"": "main.go\n", other: ""} {
-		cmd := gitIn(ctx, real, list)
+		cmd := gitexec.ListCommand(ctx, real, list)
 		if args != "" {
-			cmd = gitIn(ctx, real, append([]string{"-C", args}, list...))
+			cmd = gitexec.ListCommand(ctx, real, append([]string{"-C", args}, list...))
 		}
 		// So git's own tests have it take a repository for somebody else's.
 		cmd.Env = append(cmd.Env, "GIT_TEST_ASSUME_DIFFERENT_OWNER=1")

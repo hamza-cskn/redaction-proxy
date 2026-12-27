@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"redactproxy/internal/gitexec"
 	"redactproxy/internal/launch"
 	"redactproxy/internal/netproxy"
 	"redactproxy/internal/vendor"
@@ -28,7 +29,7 @@ func proxiedCmd(c launch.Config) error {
 	defer stop()
 	signal.Ignore(syscall.SIGPIPE)
 	out := screen{os.Stdout}
-	r, err := launch.Proxied(ctx, c, deps(launch.Exec, out), launch.ProxiedDeps{Git: gitOf, Client: proxiedClient})
+	r, err := launch.Proxied(ctx, c, deps(launch.Exec, out), launch.ProxiedDeps{Git: gitexec.Lister, Client: proxiedClient})
 	if errors.Is(err, launch.ErrStopped) {
 		fmt.Println("\nStopped. Nothing is left running.")
 		return nil
