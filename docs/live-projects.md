@@ -130,4 +130,4 @@ go run ./tools/census PROJECT_DIR after.tsv
 diff before.tsv after.tsv
 ```
 
-`-mode paranoid` does the same for that mode. The values are written out: use it on projects whose secrets anyone may read. A folder without `.git` counts as one where git ignores nothing, and there folders of packages and caches (`node_modules`, `venv`) are left out even if the project's repository has such a one of its own.
+`-mode paranoid` does the same for that mode. The values are written out: use it on projects whose secrets anyone may read. Use a clone, with the `.env` that a user has in it: a value that stands there is hidden wherever else it stands. A tarball from GitHub has no `.env`, and may lack more, tests first of all, for a project can mark what stays out (`export-ignore`). A folder without `.git` counts as one where git ignores nothing, and there folders of packages and caches (`node_modules`, `venv`) are left out even if the project's repository has such a one of its own.
