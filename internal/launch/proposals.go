@@ -2,12 +2,16 @@ package launch
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
 	"strconv"
+	"strings"
+	"time"
 
 	"redactproxy/internal/detect"
 	"redactproxy/internal/gateway"
@@ -128,3 +132,52 @@ func readProposals(workspace string) (p proposals) {
 // with the real values in them. It hides nothing from the agent: the name says
 // so, since lists of paths for agents mostly mean the opposite.
 const exemptionKey = "show_real_values_in"
+
+// told is what the file proposes, in one sentence for the console; "" if it
+// proposes nothing.
+func (p proposals) told() string {
+	var parts []string
+	for _, k := range []struct {
+		words string
+		names []string
+	}{{"for downloads", p.Downloads}, {"for everything, sending too", p.Allow}, {"ignored settings files", p.IgnoredFiles}, {"files that the agent reads as they are", p.Shown}} {
+		if len(k.names) == 0 {
+			continue
+		}
+		names := make([]string, 0, 5)
+		for _, n := range k.names[:min(len(k.names), 4)] {
+			names = append(names, shown(n))
+		}
+		if more := len(k.names) - len(names); more > 0 {
+			names = append(names, fmt.Sprintf("%d more", more))
+		}
+		parts = append(parts, k.words+": "+strings.Join(names, ", "))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// watchProposals says on the console when the project's redactproxy.json
+// proposes something else than before: the agent can write that file. What it
+// says opens nothing, in this sandbox or a later one, before the user has
+// answered the next start's question.
+func (r *Running) watchProposals(ctx context.Context, out io.Writer) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(again):
+		}
+		now := readProposals(r.workspace).told()
+		r.proposed.Lock()
+		changed := now != r.proposed.is
+		r.proposed.is = now
+		r.proposed.Unlock()
+		switch {
+		case !changed:
+		case now == "":
+			fmt.Fprintln(out, ProposalFile+" changed, and proposes nothing now.")
+		default:
+			fmt.Fprintln(out, ProposalFile+" changed. It now proposes: "+now+". Nothing of it is open. The next start asks you about it, and only your answer there opens it.")
+		}
+	}
+}

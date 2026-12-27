@@ -40,6 +40,9 @@ func (r *Running) Watch(ctx context.Context, out io.Writer, notify func(alarm.Ev
 	hosts := &together{out: out}
 	defer hosts.tell()
 	out = hosts
+	if !r.proxied {
+		go r.watchProposals(ctx, out)
+	}
 	// The connections the gateway blocked before the console opened are
 	// the self-test's, dialed on purpose: no news.
 	if !r.watched {

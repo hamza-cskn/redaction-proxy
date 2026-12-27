@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"redactproxy/deploy"
@@ -184,6 +185,12 @@ type Running struct {
 	watched      bool
 	after, quiet uint64
 	proxied      bool // there is no sandbox (Proxied)
+	// proposed is what the project's redactproxy.json proposed when Watch last
+	// looked (proposals.told).
+	proposed struct {
+		sync.Mutex
+		is string
+	}
 }
 
 // ErrNoStoreKey: the launcher's environment holds no store key.
@@ -419,6 +426,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	r := &Running{local: local, ports: ports, Project: project, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort,
 		ConsoleToken: randomHex(32), UIPassword: link.Password, dc: dc, stateDir: cfg.StateDir, network: nw,
 		workspace: cfg.Workspace, image: p.ProxyImage}
+	r.proposed.is = readProposals(cfg.Workspace).told()
 	faceEnv := UIPasswordEnv
 	if a.acp {
 		faceEnv = ACPPasswordEnv

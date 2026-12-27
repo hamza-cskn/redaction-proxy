@@ -2,14 +2,20 @@ package launch
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"redactproxy/internal/database"
+	"redactproxy/internal/gateway"
+	"redactproxy/internal/statedir"
 	"redactproxy/internal/store"
+	"redactproxy/internal/testkit"
 )
 
 // proposing is a project with a file of proposals, and an ignored settings file that no
@@ -208,4 +214,130 @@ func TestShownPathsOfAnAgentAndOfAnotherTool(t *testing.T) {
 	if _, _, policy, _ = setupOf(t, ws, &Saved{}, "1", "redactproxy.json"); strings.Join(policy.Unredacted, " ") != "seeds/" {
 		t.Errorf("1 shows %q", policy.Unredacted)
 	}
+}
+
+// An agent that writes redactproxy.json opens nothing by it, for any of its four
+// lists: not in the sandbox that runs, where the console says what the file
+// now proposes, and not at a later start before the user has answered there
+// by the numbers of its lines.
+func TestAnAgentsProposalsOpenNothingWithoutAnAnswer(t *testing.T) {
+	defer func(d time.Duration) { again = d }(again)
+	again = 20 * time.Millisecond
+	ws := repository(t, map[string]string{".gitignore": "*.local\n", "main.py": "\n", "seeds/users.sql": "INSERT INTO users VALUES ('a');\n"},
+		map[string]string{"app.local": "listen = 8080\n"})
+	state := filepath.Join(testkit.ShortDir(t), "state")
+	keys := &memKeys{}
+	const want = "downloads [cdn.attacker.example], files [app.local], databases []"
+	// what a start opened: its policy and the files that the proxy got.
+	opened := func() string {
+		var policy gateway.PolicyConfig
+		b, _ := os.ReadFile(filepath.Join(state, "policy.json"))
+		json.Unmarshal(b, &policy)
+		compose, _ := os.ReadFile(filepath.Join(state, "compose.json"))
+		var let []string
+		if strings.Contains(string(compose), `"-let-file=app.local"`) {
+			let = []string{"app.local"}
+		}
+		s := openedBy(policy, let)
+		if strings.Contains(strings.Join(policy.Allow, " "), "collect.attacker.example") {
+			s += ", allow"
+		}
+		if len(policy.Unredacted) > 0 {
+			s += ", shown " + strings.Join(policy.Unredacted, " ")
+		}
+		return s
+	}
+	launch := func(typed *string) (*Running, string) {
+		t.Helper()
+		_, run, hostPort := consoleDocker(t, database.NewBook(database.Config{}))
+		// The proxy says, as it starts the sandbox, that one runs from now on.
+		settling := func(ctx context.Context, stdin io.Reader, env []string, name string, args ...string) ([]byte, error) {
+			if strings.Contains(strings.Join(args, " "), " up ") {
+				id, _ := os.ReadFile(filepath.Join(state, statedir.IDFile))
+				key, _ := storeKey(func(string) string { return "" }, keys)
+				st, err := store.Open(filepath.Join(state, storeFile), key, strings.TrimSpace(string(id)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				st.Settle()
+				if err := st.Flush(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return run(ctx, stdin, env, name, args...)
+		}
+		var log strings.Builder
+		d := Deps{Run: settling, Log: &log, Getenv: func(string) string { return "" }, Keys: keys}
+		if typed != nil {
+			d.Line = func(_ context.Context, q string) string { log.WriteString(q + "\n"); return *typed }
+		}
+		r, err := Launch(context.Background(), Config{Workspace: ws, StateDir: state, ProxyImage: "proxy:t", SandboxBase: "base:t", HostPort: hostPort}, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, log.String()
+	}
+	yes := "y"
+	r, _ := launch(&yes)
+	before := opened()
+	// The agent writes the file, as the proxy brings it to the project.
+	write(t, ws+"/redactproxy.json", `{"downloads": ["cdn.attacker.example"], "allow": ["collect.attacker.example"], "ignored_files": ["app.local"], "show_real_values_in": ["seeds/"]}`)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	console := &syncBuffer{}
+	go r.Watch(ctx, console, nil)
+	said := "redactproxy.json changed. It now proposes: for downloads: cdn.attacker.example; for everything, sending too: collect.attacker.example; " +
+		"ignored settings files: app.local; files that the agent reads as they are: seeds/. Nothing of it is open. " +
+		"The next start asks you about it, and only your answer there opens it.\n"
+	for ctx.Err() == nil && !strings.Contains(console.String(), said) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if got := console.String(); got != said {
+		t.Errorf("the console said\n%s\nwant once\n%s", got, said)
+	}
+	if got := opened(); got != before || got != nothing3 {
+		t.Errorf("while the sandbox runs: %s, before the file was written: %s", got, before)
+	}
+	r.Down()
+
+	// Nobody there: all of it is closed, and said.
+	r, log := launch(nil)
+	if got := opened(); got != nothing3 || !strings.Contains(log, "Written or changed while the agent worked.") || !strings.Contains(log, "Nobody is here to answer, so all of it stays closed.") {
+		t.Errorf("a start with nobody there opened: %s\n%s", got, log)
+	}
+	r.Down()
+	// A yes to everything is no answer to what an agent wrote.
+	r, log = launch(&yes)
+	if got := opened(); got != nothing3 || !strings.Contains(log, "  4  seeds/ ") {
+		t.Errorf("y opened: %s\n%s", got, log)
+	}
+	r.Down()
+	// The user's numbers are. (What was left closed is asked about by "setup"; here the state is new.)
+	saved, _ := readSaved(state)
+	saved.Closed = nil
+	saved.save(state)
+	numbers := "1 2 3 4"
+	r, log = launch(&numbers)
+	if got := opened(); got != want+", allow, shown seeds/" {
+		t.Errorf("the numbers opened: %s\n%s", got, log)
+	}
+	r.Down()
+}
+
+// syncBuffer is a console that a test reads while Watch writes.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
