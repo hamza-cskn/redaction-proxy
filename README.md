@@ -36,9 +36,12 @@ yourself](#from-source) instead of that line.
    it. After that a start takes about ten seconds, longer in a large project.
    If your project needs more than Node.js and Python (Go, Rust, Java, .NET,
    PHP, Ruby, another version), the first start finds that out and brings it.
-4. **It asks for the database,** the first time, if your project names one on your
-   computer (`localhost:5432`) and somebody is there to answer. `y` lets the
-   agent use it; Enter keeps it closed.
+4. **It asks one question,** the first time, if your project's files ask for
+   something that is closed: a host that its packages come from, a settings
+   file that git ignores, a database on your computer (`localhost:5432`). Each
+   is a numbered line. `y` opens all, `1 3` only those, Enter nothing. The
+   answer is kept, and later starts ask only about what is new.
+   `redactproxy setup` shows it again and takes it back.
 5. **OpenCode opens in a second window.** Work there as you always do. Where it
    can't open one, it prints the line to type in a new window yourself.
 

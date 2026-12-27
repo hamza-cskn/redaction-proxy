@@ -14,7 +14,9 @@ whole setup:
   their own shell. Never ask them to paste it to you.
 - **Don't decide for the user.** Ask before you edit their shell profile or
   write a policy file. On the proxy's console, never type `approve`, `allow`
-  or `fp`.
+  or `fp`, and never answer the question that a start asks ("Open them?"):
+  that answer is the user's. You may write what the project needs into
+  `redactproxy.json`; the user is asked about it at the next start.
 
 ## 1. Check what is needed
 
@@ -82,9 +84,11 @@ redactproxy discover -workspace /path/to/their/project
 Tell the user the count. If they expect secrets the proxy doesn't find, point
 them to `-declared-file` in [opencode.md](opencode.md).
 
-If the project uses PostgreSQL, MySQL or Redis on the user's computer, the first start
-asks whether the agent may use it. Later the user opens it with a command, for example
-`allow localhost:5432`. Tell them to open a development or test database only,
+The first start asks one question about what the project's files ask for: hosts that
+packages come from, settings files that git ignores, PostgreSQL, MySQL or Redis on the
+user's computer. `redactproxy setup -show` prints it without asking; you may run that and
+explain the lines. Later the user opens a database with a command, for example
+`allow localhost:5432`, or runs `redactproxy setup`. Tell them to open a development or test database only,
 never one that holds real customer data. More is in [opencode.md](opencode.md), "A
 database on your own computer".
 

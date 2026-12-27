@@ -177,6 +177,94 @@ More flags:
   one CPU less than the machine has: a fork bomb or a runaway build ends
   there, and the proxy and your machine go on.
 
+### What the start asks
+
+A project's own files often say what it needs that is closed. The launcher
+reads them before it builds anything, and asks once, about all of it:
+
+```
+Before the sandbox starts. This project's files ask for things that are closed:
+
+Hosts to download from. Open, a program in the sandbox can download from one (GET, over HTTPS) and
+send nothing there.
+  1  maven.example.org     a Maven repository in build.gradle
+
+Settings files that git ignores, so the sandbox doesn't have them. Open, the agent gets one as it gets
+your .env: its secrets are stand-ins, and what the agent changes in it reaches your file.
+  2  paperless.conf        beside its template paperless.conf.example
+
+Databases on your computer. Open, the agent can read and change what is in there, whichever project it
+belongs to. With an administrator's login it can also run programs on your computer.
+  3  localhost:5432        (PostgreSQL) in .env
+
+If you didn't write these files and don't know a name, leave it closed: "redactproxy setup" asks again.
+Open them?  y: all   1 3: only these   Enter: none
+```
+
+- **Enter opens nothing**, and everything is as it was before this question
+  existed: when the project needs one of them, the console says what was
+  refused and what to type.
+- **The answer is kept** for the project, in `launch.json` outside the
+  project's folder, the no too. A later start asks only about what is new, and
+  says in one line what you set up. `redactproxy setup` shows what is open,
+  asks again about all that is closed, and takes back what you name;
+  `redactproxy setup -show` only shows. Stop the sandbox first: a running one
+  has its answers.
+- **Where nobody can answer** (a pipe, a script), the lines are printed, all of
+  it stays closed, and the start goes on.
+- **A file opens nothing.** A line is a name, the file that has it, and the
+  launcher's words. At most twelve of a kind are asked about at one start.
+  A line whose file changed while an agent worked in the project stands under
+  "Written or changed while the agent worked", and `y` leaves it closed: only
+  its number opens it. Read those before you type one.
+
+**Which hosts.** Those that a package file names where it says where packages
+come from: an index in `uv.lock` and `pyproject.toml`, the registry of
+`yarn.lock`, a repository in `pom.xml`, `build.gradle` and `settings.gradle`,
+the provider of `libman.json`. One is opened for downloads only, over HTTPS:
+nothing can be sent there. A host that a download is redirected to, or that a
+tool has built in, no file names: it shows on the console as before, with
+`allow HOST`.
+
+**Which settings files.** A file that exists in your folder and git ignores,
+which a `.gitignore` of the project names by its own line (`/paperless.conf`,
+not `*.conf`) and whose name reads as settings, or which has a template of the
+project beside it (`configuration_example.py`, `app.example.ini`). Text of at
+most 256 KiB, no link. It is read by the rules for a `.env`: a value under any
+name that says secret is a stand-in. **Settings that are code**
+(`configuration.py`, `mikro-orm.config.ts`) are read as the project's other
+code is, because a stand-in in the place of every value would stop the code
+from running; the line says so. So a secret in such a file that only the rules
+for a `.env` would find (a random word under a name that says nothing) shows in
+`default` mode. In `paranoid` mode such a file is read as a `.env` too, and the
+code may not run with it.
+
+**`redactproxy.json`.** What no file of the project's tools names, the project
+can list in `redactproxy.json` at its root, and so can the agent when it finds
+out what is missing:
+
+```json
+{
+  "downloads": ["cdn.npmmirror.com"],
+  "allow": ["api.staging.example.com"],
+  "ignored_files": ["config/local.yml"],
+  "show_real_values_in": ["demo/seeds/", "e2e/*/users.sql"]
+}
+```
+
+The file proposes and opens nothing: its entries are lines of the same
+question at the next start. `allow` is what typing `allow HOST` opens, sending
+too. `show_real_values_in` are paths whose files the agent reads **as they
+are, with the real values in them** (it hides nothing from the agent, the
+opposite of an ignore list): see ["Test files are read as they
+are"](#test-files-are-read-as-they-are). They are asked about last, with the
+number of files of each; a yes counts while the file still has the path, and
+never in `paranoid` mode. Nothing else can be asked for there, and it has no
+place for a reason: a key like `"uninspected"` is named and left out. When the
+file changes while the sandbox runs, the console says what it now proposes;
+none of it is open before you have answered the next start's question, and
+what an agent wrote opens by its number only.
+
 ### OpenCode's window
 
 When the sandbox is ready the launcher opens OpenCode in a second window: a
