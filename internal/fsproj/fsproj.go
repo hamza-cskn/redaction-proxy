@@ -75,6 +75,7 @@ type Projector struct {
 	local   map[string]bool   // projected paths that stay in the sandbox
 	held    map[string]bool   // identifier marker IDs the repository contains
 	clear   map[string]bool   // marker IDs of stale values: whether the sandbox reads them (readInClear)
+	typed   map[string]bool   // marker IDs of the values the user was told of that went to a file as typed (tellTyped)
 	lists   map[string]bool   // files named as PgBouncer's list of users (findLists), by anycase.Fold; false: not any more
 	ignore  map[string]bool   // real paths that git ignores: secret files, the only ones of them that are projected
 	version uint64            // the store's version at the last re-scrub
@@ -184,6 +185,7 @@ type entry struct {
 	waitKey  statKey
 	waitFrom time.Time
 	behind   bool // not redacted with the grown dictionary yet (rescrub)
+	back     int  // how many of the values that are none any more were looked for in it (putBack)
 	// seen is the store's version whose values were looked for in the file
 	// when it was projected, its name included (CatchUp).
 	seen uint64
@@ -286,6 +288,8 @@ func (p *Projector) Initial(ctx context.Context) (err error) {
 		return err
 	}
 	p.tellKept(found)
+	p.putBack()
+	p.tellMarkers()
 	p.lines = lines{}
 	for _, e := range p.byReal {
 		p.noteLines(e)
@@ -495,6 +499,7 @@ func (p *Projector) pass(ctx context.Context) (err error) {
 	if err := p.sandboxNew(ctx); err != nil {
 		return err
 	}
+	p.putBack()
 	if more, err := p.findLists(set); err != nil { // the sandbox may have changed the settings
 		return err
 	} else if more {
