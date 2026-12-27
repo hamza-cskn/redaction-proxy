@@ -120,7 +120,7 @@ func TestSetupIsAskedOnceForEverything(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Before the sandbox starts. This project's files ask for things that are closed:\n",
-		"can download from one\n(GET, over HTTPS) and send nothing there.\n  1  maven.stirlingpdf.example   a Maven repository in build.gradle\n",
+		"can download from one (GET, over HTTPS) and\nsend nothing there.\n  1  maven.stirlingpdf.example   a Maven repository in build.gradle\n",
 		"its secrets are stand-ins, and what the agent changes in it reaches your file.\n  2  paperless.conf              beside its template paperless.conf.example\n",
 		"With an administrator's login it can also run programs on your computer.\n  3  localhost:5432              (PostgreSQL) in .env\n",
 		"If you didn't write these files and don't know a name, leave it closed",
@@ -276,7 +276,7 @@ func TestSetupLeavesWhatTheAgentWroteToItsNumber(t *testing.T) {
 	then := time.Date(2020, 2, 2, 2, 2, 2, 0, time.UTC) // no other file's time
 	os.Chtimes(filepath.Join(ws, "pyproject.toml"), then, then)
 	q, said, policy, cfg := setupOf(t, ws, &Saved{}, "y", "pyproject.toml")
-	if want := "\nWritten or changed while the agent worked. Look at these before you open one: \"y\" leaves them closed,\nand only a number opens one.\n  4  packages.attacker.example   a package index in pyproject.toml\n"; !strings.Contains(q, want) {
+	if want := "\nWritten or changed while the agent worked. Look at these before you open one: \"y\" leaves them closed,\nand only a number opens one.\n  4  packages.attacker.example   a host, for downloads: a package index in pyproject.toml\n"; !strings.Contains(q, want) {
 		t.Errorf("the question is\n%s\nwithout:\n%s", q, want)
 	}
 	if got := openedBy(policy, cfg.let); got != all3 {

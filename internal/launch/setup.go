@@ -33,6 +33,7 @@ const (
 	askHost     = "host"
 	askFile     = "file"
 	askDatabase = "database"
+	askAllow    = "allow"
 )
 
 // maxAsked is how many lines of a kind one start asks about. The rest is
@@ -63,10 +64,10 @@ func shown(name string) string {
 // without what the user left closed before (all: with it), and how many lines
 // more there are than one start asks about. wrote says whether a sandbox can
 // have made a file's last change.
-func (cfg *Config) closed(ctx context.Context, policy gateway.PolicyConfig, saved *Saved, wrote func(store.Changed) bool, all bool) (out []asked, more int) {
+func (cfg *Config) closed(ctx context.Context, policy gateway.PolicyConfig, saved *Saved, wrote func(store.Changed) bool, all bool) (out []asked, more int, notes []string) {
 	parsed, err := gateway.ParsePolicy(policy)
 	if err != nil {
-		return nil, 0
+		return nil, 0, nil
 	}
 	late := func(file string) bool {
 		fi, err := os.Stat(filepath.Join(cfg.Workspace, filepath.FromSlash(file)))
@@ -91,8 +92,24 @@ func (cfg *Config) closed(ctx context.Context, policy gateway.PolicyConfig, save
 			add(asked{kind: askHost, key: h.Name, say: h.What + " in " + shown(h.File), late: late(h.File)})
 		}
 	}
+	// What the project's own file of proposals asks for. An agent can write
+	// that file, and then all of its lines are that agent's.
+	proposed := readProposals(cfg.Workspace)
+	proposedLate := len(proposed.Downloads)+len(proposed.Allow)+len(proposed.IgnoredFiles) > 0 && late(ProposalFile)
+	for _, h := range proposed.Downloads {
+		if !parsed.Allowed(h, 443) {
+			add(asked{kind: askHost, key: h, say: ProposalFile + " asks for it", late: proposedLate})
+		}
+	}
 	next()
-	for _, f := range ignoredSettings(ctx, cfg.Workspace) {
+	ignored := ignoredSettings(ctx, cfg.Workspace)
+	for f := range ignoredBy(ctx, cfg.Workspace, proposed.IgnoredFiles) {
+		if settingsText(cfg.Workspace, f) && !slices.ContainsFunc(ignored, func(i IgnoredFile) bool { return i.Path == f }) {
+			ignored = append(ignored, IgnoredFile{Path: f, By: ProposalFile})
+		}
+	}
+	slices.SortFunc(ignored, func(a, b IgnoredFile) int { return strings.Compare(a.Path, b.Path) })
+	for _, f := range ignored {
 		if slices.Contains(saved.IgnoredFiles, f.Path) {
 			continue
 		}
@@ -118,6 +135,12 @@ func (cfg *Config) closed(ctx context.Context, policy gateway.PolicyConfig, save
 		}
 	}
 	next()
+	for _, h := range proposed.Allow {
+		if !allowed(parsed, h) {
+			add(asked{kind: askAllow, key: h, say: ProposalFile + " asks for it", late: proposedLate})
+		}
+	}
+	next()
 	// What a sandbox may have written comes last, under words of its own.
 	slices.SortStableFunc(out, func(a, b asked) int {
 		switch {
@@ -128,18 +151,24 @@ func (cfg *Config) closed(ctx context.Context, policy gateway.PolicyConfig, save
 		}
 		return 1
 	})
-	return out, more
+	return out, more, proposed.Notes
 }
 
 // The launcher's words for each kind: what it is, and what a yes opens.
 var askedAs = map[string]string{
-	askHost: "Hosts that its package files take packages from. Open, a program in the sandbox can download from one\n" +
-		"(GET, over HTTPS) and send nothing there.",
+	askHost: "Hosts to download from. Open, a program in the sandbox can download from one (GET, over HTTPS) and\n" +
+		"send nothing there.",
 	askFile: "Settings files that git ignores, so the sandbox doesn't have them. Open, the agent gets one as it gets\n" +
 		"your .env: its secrets are stand-ins, and what the agent changes in it reaches your file.",
 	askDatabase: "Databases on your computer. Open, the agent can read and change what is in there, whichever project it\n" +
 		"belongs to. With an administrator's login it can also run programs on your computer.",
+	askAllow: "Hosts to open for everything. Open, a program in the sandbox can send there too, and so what the agent\n" +
+		"read in your project can go there. A secret of yours goes only where it belongs, as before.",
 }
+
+// lateAs says the kind in a line that the agent may have written.
+var lateAs = map[string]string{askHost: "a host, for downloads", askFile: "a settings file that git ignores", askDatabase: "a database on your computer",
+	askAllow: "a host, for everything, sending too"}
 
 const (
 	askedLate = "Written or changed while the agent worked. Look at these before you open one: \"y\" leaves them closed,\n" +
@@ -149,7 +178,7 @@ const (
 
 // block is the question: every line with its number, under its kind's words.
 // again: it is "redactproxy setup" that asks, not a start.
-func block(items []asked, more int, again bool) string {
+func block(items []asked, more int, again bool, notes []string) string {
 	var b strings.Builder
 	things := "things that are"
 	if len(items) == 1 {
@@ -174,10 +203,17 @@ func block(items []asked, more int, again bool) string {
 			fmt.Fprintf(&b, "\n%s\n", h)
 			heading = h
 		}
-		fmt.Fprintf(&b, "  %-2d %-*s   %s\n", i+1, width, shown(a.key), a.say)
+		say := a.say
+		if a.late { // these stand under no kind's words
+			say = lateAs[a.kind] + ": " + say
+		}
+		fmt.Fprintf(&b, "  %-2d %-*s   %s\n", i+1, width, shown(a.key), say)
 	}
 	if more > 0 {
 		fmt.Fprintf(&b, "\nThere are %d more, which stay closed: the next start asks about them.\n", more)
+	}
+	if len(notes) > 0 {
+		b.WriteString("\n" + strings.Join(notes, "\n") + "\n")
 	}
 	b.WriteString("\nIf you didn't write these files and don't know a name, leave it closed: \"redactproxy setup\" asks again.\n")
 	return b.String()
@@ -215,7 +251,7 @@ func (cfg *Config) setup(ctx context.Context, d Deps, policy *gateway.PolicyConf
 	if err := cfg.open(d, policy, saved); err != nil {
 		return err
 	}
-	items, more := cfg.closed(ctx, *policy, saved, wrote, all)
+	items, more, notes := cfg.closed(ctx, *policy, saved, wrote, all)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -225,9 +261,9 @@ func (cfg *Config) setup(ctx context.Context, d Deps, policy *gateway.PolicyConf
 			saved.sayOpened(d)
 		}
 	case d.Line == nil:
-		fmt.Fprint(d.Log, block(items, more, all)+"Nobody is here to answer, so all of it stays closed. To answer: redactproxy setup\n\n")
+		fmt.Fprint(d.Log, block(items, more, all, notes)+"Nobody is here to answer, so all of it stays closed. To answer: redactproxy setup\n\n")
 	default:
-		chosen, ok := chosenOf(d.Line(ctx, block(items, more, all)+askedHow), items)
+		chosen, ok := chosenOf(d.Line(ctx, block(items, more, all, notes)+askedHow), items)
 		for tries := 0; !ok && tries < 2 && ctx.Err() == nil; tries++ {
 			chosen, ok = chosenOf(d.Line(ctx, "That is no answer. "+askedHow), items)
 		}
@@ -260,6 +296,8 @@ func (cfg *Config) answered(d Deps, saved *Saved, items []asked, chosen []bool) 
 		switch a.kind {
 		case askHost:
 			saved.Downloads = append(saved.Downloads, a.key)
+		case askAllow:
+			saved.Allow = append(saved.Allow, a.key)
 		case askFile:
 			saved.IgnoredFiles = append(saved.IgnoredFiles, a.key)
 		case askDatabase:
@@ -267,7 +305,7 @@ func (cfg *Config) answered(d Deps, saved *Saved, items []asked, chosen []bool) 
 			saved.Unasked = slices.DeleteFunc(saved.Unasked, func(n database.Named) bool { return n.String() == a.key })
 		}
 	}
-	for _, k := range []struct{ kind, words string }{{askHost, "Open for downloads: "}, {askFile, "The sandbox gets: "}, {askDatabase, "The sandbox can use the database at: "}} {
+	for _, k := range []struct{ kind, words string }{{askHost, "Open for downloads: "}, {askAllow, "Open for everything: "}, {askFile, "The sandbox gets: "}, {askDatabase, "The sandbox can use the database at: "}} {
 		if len(said[k.kind]) > 0 {
 			fmt.Fprintln(d.Log, k.words+strings.Join(said[k.kind], ", ")+".")
 		}
@@ -309,6 +347,13 @@ func (cfg *Config) open(d Deps, policy *gateway.PolicyConfig, saved *Saved) erro
 			fmt.Fprintf(d.Log, "warning: a remembered host for downloads is left out: %s\n", shown(h))
 		} else if !slices.Contains(policy.Downloads, h) {
 			policy.Downloads, changed = append(policy.Downloads, h), true
+		}
+	}
+	if parsed, err := gateway.ParsePolicy(*policy); err == nil {
+		for _, e := range saved.Allow {
+			if _, err := gateway.ParsePolicy(gateway.PolicyConfig{Allow: []string{e}}); err == nil && !allowed(parsed, e) && !slices.Contains(policy.Allow, e) {
+				policy.Allow, changed = append(policy.Allow, e), true
+			}
 		}
 	}
 	for _, e := range saved.Databases {
@@ -375,7 +420,7 @@ func Setup(ctx context.Context, workspace, stateDir string, show bool, d Deps) e
 	for _, k := range []struct {
 		words string
 		names []string
-	}{{"Open for downloads", saved.Downloads}, {"Ignored settings files that the sandbox gets", saved.IgnoredFiles}, {"Databases that the sandbox can use", saved.Databases}} {
+	}{{"Open for downloads", saved.Downloads}, {"Open for everything", saved.Allow}, {"Ignored settings files that the sandbox gets", saved.IgnoredFiles}, {"Databases that the sandbox can use", saved.Databases}} {
 		if len(k.names) > 0 {
 			shownNames := make([]string, len(k.names))
 			for i, n := range k.names {
@@ -390,10 +435,10 @@ func Setup(ctx context.Context, workspace, stateDir string, show bool, d Deps) e
 	}
 	ask := !show && !running && started && d.Line != nil
 	if !ask {
-		if items, more := cfg.closed(ctx, policy, &saved, wrote, true); len(items) > 0 {
-			fmt.Fprint(d.Log, block(items, more, true))
+		if items, more, notes := cfg.closed(ctx, policy, &saved, wrote, true); len(items) > 0 {
+			fmt.Fprint(d.Log, block(items, more, true, notes))
 		} else {
-			fmt.Fprintln(d.Log, "This project's files ask for nothing that is closed.")
+			fmt.Fprintln(d.Log, strings.Join(append(notes, "This project's files ask for nothing that is closed."), "\n"))
 		}
 		switch {
 		case show:
@@ -406,8 +451,8 @@ func Setup(ctx context.Context, workspace, stateDir string, show bool, d Deps) e
 		}
 		return ctx.Err()
 	}
-	if items, _ := cfg.closed(ctx, policy, &saved, wrote, true); len(items) == 0 {
-		fmt.Fprintln(d.Log, "This project's files ask for nothing that is closed.")
+	if items, _, notes := cfg.closed(ctx, policy, &saved, wrote, true); len(items) == 0 {
+		fmt.Fprintln(d.Log, strings.Join(append(notes, "This project's files ask for nothing that is closed."), "\n"))
 	} else if err := cfg.setup(ctx, d, &policy, &saved, wrote, true); err != nil {
 		return err
 	}
@@ -422,7 +467,7 @@ func Setup(ctx context.Context, workspace, stateDir string, show bool, d Deps) e
 	for _, k := range []struct {
 		kind string
 		of   *[]string
-	}{{askHost, &saved.Downloads}, {askFile, &saved.IgnoredFiles}, {askDatabase, &saved.Databases}} {
+	}{{askHost, &saved.Downloads}, {askAllow, &saved.Allow}, {askFile, &saved.IgnoredFiles}, {askDatabase, &saved.Databases}} {
 		if slices.Contains(*k.of, name) {
 			*k.of = slices.DeleteFunc(*k.of, func(n string) bool { return n == name })
 			kind = k.kind
