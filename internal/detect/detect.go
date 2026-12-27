@@ -59,6 +59,7 @@ type Finding struct {
 	weak       bool         // on weak evidence, plain unless paranoid: a plain word in a secret file under a name that is no secret's, a word of the text's (rule.weak)
 	of         *store.Entry // the known value it is, nil for what a rule found
 	placed     bool         // a guess of paranoid mode's that is a word or a number: registered Unmatched (restLines)
+	has        bool         // a known value is in what it decodes to
 	spared     bool         // none in a file, by what stands around it (exemptions)
 	open       bool         // nor in another text, as nobody knows it, unless the sandbox chose what stands around it
 	line       *valueLine   // the line that it is of a value over several (lines.go)
@@ -87,6 +88,9 @@ type Config struct {
 	// Also is asked too what is a secret in a text, behind all readers: what it
 	// says is taken as it is. Tests give one that fails.
 	Also func(text string) []Finding
+	// Unredacted says which files show their values as they are; nil: none. It
+	// counts for nothing in paranoid mode.
+	Unredacted *Unredacted
 }
 
 // Engine runs every detector. It is safe for concurrent use.
@@ -97,7 +101,9 @@ type Engine struct {
 	paranoid bool
 	also     func(string) []Finding
 	own      OwnNames // the project's
-	dry      bool     // every finding is cut and none registered (dryRun)
+	// unredacted says which files show as it is what only a rule finds; nil: none.
+	unredacted *Unredacted
+	dry        bool // every finding is cut and none registered (dryRun)
 
 	*matchers
 	ruled map[ruledKey]ruled // what the rules found in the texts of one redaction (settled); nil: not kept
@@ -132,6 +138,7 @@ func New(st *store.Store, cfg Config) *Engine {
 	e := &Engine{store: st, sums: newSummer(st.SumKey()), rules: rules, paranoid: cfg.Paranoid, also: cfg.Also, matchers: &matchers{}}
 	if !cfg.Paranoid {
 		e.own = NewOwnNames(cfg.ProjectNames)
+		e.unredacted = cfg.Unredacted
 	}
 	e.takeOver()
 	return e
@@ -160,10 +167,11 @@ func (e *Engine) ScanFile(name, text string, added [][2]int, p Profile, files ..
 	}
 	var out []Finding
 	sole := soleLine(name, text, added)
+	asIs := e.unredacted.of(name, p, false)
 	for _, w := range windows(text, added, p, src) {
-		fs := e.scanWith(w.text, p, store.Origin{InSettings: settingsFileRE.MatchString(name), InLogins: loginsFile(name)}, nil, append(w.within(sole), w.known...)...)
+		fs := e.scanWith(w.text, p, store.Origin{InSettings: settingsFileRE.MatchString(name), InLogins: loginsFile(name), AsIs: asIs}, nil, append(w.within(sole), w.known...)...)
 		if w.src != nil && len(namedInAny(w.text, w.src)) > 0 {
-			fs = append(fs, e.scanWith(w.text, p, store.Origin{InFile: true}, w.src)...)
+			fs = append(fs, e.scanWith(w.text, p, store.Origin{InFile: true, AsIs: asIs}, w.src)...)
 		}
 		for _, v := range e.movedIn(w.text, everything, true, files...) {
 			if v.Seen != store.InClear {
@@ -201,7 +209,8 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 	}
 	fs := append(e.scan(masked, p, 0, src), extra...)
 	fs = slices.DeleteFunc(fs, func(f Finding) bool {
-		return f.spared && o.InFile || f.open && !o.Chosen || o.InFile && loginAndHost(masked, f) || e.ownName(f.Type, masked[f.Start:f.End])
+		return f.spared && o.InFile || f.open && !o.Chosen || o.InFile && loginAndHost(masked, f) || e.ownName(f.Type, masked[f.Start:f.End]) ||
+			e.leaves(masked, f, o)
 	})
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
@@ -316,7 +325,7 @@ func (e *Engine) Redact(text string, p Profile, o store.Origin) (Result, error) 
 // place (moved.go).
 func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res Result, err error) {
 	defer caught(&err)
-	o = ofFile(name, o)
+	o = e.ofFile(name, p, o)
 	if key, value, _ := namedByFile(name, text); key != "" {
 		return e.redactNamedFile(key, value, text, p, o)
 	}
@@ -334,10 +343,12 @@ func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res R
 	return res, err
 }
 
-// ofFile is o for the content of the file name.
-func ofFile(name string, o store.Origin) store.Origin {
+// ofFile is o for the content of the file name, read with profile p. A caller that
+// knows more of the file than its name can have said already that it is shown as it is.
+func (e *Engine) ofFile(name string, p Profile, o store.Origin) store.Origin {
 	o.InFile, o.InTexts, o.InSettings, o.InLogins = true, languageFile(name), settingsFileRE.MatchString(name), loginsFile(name)
 	o.InJSON, o.InCode = strings.HasSuffix(strings.ToLower(name), ".json"), languageOf(name) != nil
+	o.AsIs = max(o.AsIs, e.unredacted.of(name, p, o.Ignored))
 	return o
 }
 
@@ -351,7 +362,7 @@ func (e *Engine) dryRun() *Engine {
 
 // like returns an engine with the store and the rules of e.
 func (e *Engine) like() *Engine {
-	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own, matchers: &matchers{}}
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own, unredacted: e.unredacted, matchers: &matchers{}}
 }
 
 // settled returns what once does when the store learns nothing from it, or the third time.
@@ -834,6 +845,10 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 	}
 	if ns := e.noValues(value); len(ns) == 1 && ns[0] == [2]int{0, len(value)} {
 		return Result{Text: value}, nil
+	}
+	if e.leaves(value, Finding{End: len(value), Rule: rule}, o) {
+		// What the store knows in it, or a rule that isn't left finds, stays hidden.
+		return e.apply(value, e.scanWith(value, ProfileDefault, o, nil), o)
 	}
 	if e.dry || cut(value) {
 		e.learnLarge(value, t, rule, o)

@@ -84,7 +84,8 @@ func (e *Engine) decoded(text string, p Profile, depth int, found []Finding) ([]
 			return
 		}
 		best := strongest(fs)
-		out = append(out, Finding{Start: s, End: end, Type: best.Type, Rule: "decoded/" + best.Rule, prio: best.prio, spared: best.spared})
+		has := slices.ContainsFunc(fs, func(f Finding) bool { return f.of != nil || f.has })
+		out = append(out, Finding{Start: s, End: end, Type: best.Type, Rule: "decoded/" + best.Rule, prio: best.prio, spared: best.spared, has: has})
 	}
 	// A block folded over lines is one value: one marker, or one cut past the budget.
 	var blocks []foldBlock

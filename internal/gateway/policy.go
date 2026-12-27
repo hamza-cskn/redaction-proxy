@@ -54,6 +54,10 @@ type PolicyConfig struct {
 	// Databases are open for a login that the proxy does, and for nothing else: "host:port"
 	// each, localhost for the user's own computer (internal/database).
 	Databases []string `json:"databases,omitempty"`
+	// Unredacted are paths in the workspace whose files the agent reads as they are, beyond
+	// the tests that are known by their names (detect.CheckShownPath says how a path is
+	// written). Paranoid mode takes no notice of them.
+	Unredacted []string `json:"unredacted,omitempty"`
 }
 
 // Policy decides where connections may go. It is safe for concurrent use.
@@ -68,6 +72,7 @@ type Policy struct {
 	uninspected []*regexp.Regexp
 	github      bool // PolicyConfig.PublicGitHub
 	databases   []string
+	unredacted  []string
 }
 
 type allowRule struct {
@@ -179,7 +184,7 @@ func ReadPolicyConfig(path string) (PolicyConfig, error) {
 
 // ParsePolicy validates a policy.
 func ParsePolicy(c PolicyConfig) (*Policy, error) {
-	p := &Policy{Mode: c.Mode, registries: slices.Clone(publicRegistries), github: c.PublicGitHub, databases: c.Databases}
+	p := &Policy{Mode: c.Mode, registries: slices.Clone(publicRegistries), github: c.PublicGitHub, databases: c.Databases, unredacted: c.Unredacted}
 	for _, e := range c.Databases {
 		if _, err := database.Parse(e); err != nil {
 			return nil, fmt.Errorf("policy databases %q: %w", e, err)
@@ -409,6 +414,10 @@ func (p *Policy) SendsOn(host string) bool { return matchAny(sendingOn, netutil.
 
 // Databases returns PolicyConfig.Databases.
 func (p *Policy) Databases() []string { return p.databases }
+
+// Unredacted returns PolicyConfig.Unredacted, as it was written: who reads the
+// files says whether a path means anything.
+func (p *Policy) Unredacted() []string { return p.unredacted }
 
 // PublicGitHub reports whether host is one of GitHub's that is open for
 // downloads without a login. A host that the policy says something about

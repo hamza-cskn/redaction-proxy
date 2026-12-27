@@ -79,6 +79,7 @@ type Projector struct {
 	held    map[string]bool   // identifier marker IDs the repository contains
 	clear   map[string]bool   // marker IDs of stale values: whether the sandbox reads them (readInClear)
 	lists   map[string]bool   // files named as PgBouncer's list of users (findLists), by anycase.Fold; false: not any more
+	ignore  map[string]bool   // real paths that git ignores: secret files, the only ones of them that are projected
 	version uint64            // the store's version at the last re-scrub
 	moves   uint64            // and Store.Moves when all files were settled
 	// names is what guesses took in the code, during the first projection
