@@ -470,3 +470,46 @@ func TestAsRead(t *testing.T) {
 		}
 	}
 }
+
+// A store from before the tests were read as they are: what only a rule found in a
+// test's file is matched nowhere, its marker still resolves, and another file that has
+// it makes it known again. What the user declared, what the sandbox moved and what a
+// file outside the tests had stay as they are.
+func TestUnlearn(t *testing.T) {
+	st := openStore(t, filepath.Join(t.TempDir(), "store.bin"))
+	reg := func(v string, typ marker.Type, o Origin) string {
+		t.Helper()
+		mk, err := st.Register(v, typ, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return marker.FindAll(mk)[0].ID
+	}
+	inTest := Origin{Source: SourceFile, Ref: "tests/a_test.py", Rule: "assignment"}
+	fixture := reg("Xk9mQ2pLw7Zt", marker.Password, inTest)
+	settings := reg("Rr8wQ1zzKp4v", marker.Password, Origin{Source: SourceFile, Ref: "config/app.yml", Rule: "assignment"})
+	declared := reg("Hh3kT9vvBn2c", marker.Declared, Origin{Source: SourceFile, Ref: "declared"})
+	found := reg("Jj7dW4ssLm8q", marker.Declared, Origin{Source: SourceFile, Ref: "tests/appsettings.json", Rule: "discover", Key: "Password"})
+	moved := reg("Ss5gN8ccVx1f", marker.Password, inTest)
+	st.MatchEverywhere(moved, AsWord)
+	answered := reg("Bb6nR3ttYc9d", marker.Token, Origin{Source: SourceResponse, Ref: "tests/a_test.py", Rule: "assignment"})
+
+	shown := func(ref string) bool { return strings.HasPrefix(ref, "tests/") }
+	if n := st.Unlearn(shown); n != 2 {
+		t.Errorf("Unlearn made %d values stale, want 2", n)
+	}
+	for id, want := range map[string]bool{fixture: true, found: true, settings: false, declared: false, moved: false, answered: false} {
+		e, ok := st.Lookup(id)
+		if !ok || e.Stale != want {
+			t.Errorf("%s (%s): stale %v, want %v", e.Value, e.Ref, e.Stale, want)
+		}
+	}
+	if n := st.Unlearn(shown); n != 0 {
+		t.Errorf("a second Unlearn made %d values stale", n)
+	}
+	// A file outside the tests has it too: known again, as if it were new.
+	reg("Xk9mQ2pLw7Zt", marker.Password, Origin{Source: SourceFile, Ref: "config/app.yml", Rule: "assignment"})
+	if e, _ := st.Lookup(fixture); e.Stale || e.Unmatched {
+		t.Errorf("found again outside the tests, the value is %+v", e)
+	}
+}

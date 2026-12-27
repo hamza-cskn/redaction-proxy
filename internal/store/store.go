@@ -35,6 +35,7 @@ const (
 	SourceSandbox  Source = "sandbox"  // sandbox output seen on the LLM path
 	SourceResponse Source = "response" // a response from a host (Anthropic or a third party)
 	SourceUser     Source = "user"     // typed or pasted by the user in the TUI
+	SourceAgent    Source = "agent"    // what an agent without a sandbox sends to its model (proxied mode)
 )
 
 // Origin describes one observation of a value. It never holds the value.
@@ -63,6 +64,10 @@ type Origin struct {
 	// program's output. Chosen says that it is what a command prints that the
 	// sandbox gave: whatever stands around a value says nothing about it.
 	InFile, Chosen bool
+	// AsIs says what the file shows as it stands (left.go). Ignored says that git
+	// ignores the file: it is somebody's own, and no name of a folder opens it.
+	AsIs    AsIs
+	Ignored bool
 	// InTexts says that the file holds what a program says in some language.
 	InTexts bool
 	// InLogins says that the file is a list of logins, a name and a password on
@@ -206,6 +211,7 @@ type Store struct {
 	matchers  uint64                // changes with those (MovedVersion)
 	moves     uint64                // and with every new place (Moves)
 	exempt    map[[32]byte]bool     // hashes of values the user said are no secrets
+	left      map[[32]byte]struct{} // of values that a file shows as they are (Leave); not written
 	approved  []Approval
 	denied    []Approval // what the user said no to, for as long as the store is open
 	// When a sandbox could write into the workspace (see era.go).
@@ -903,6 +909,9 @@ func (s *Store) learn(id string) {
 	s.learned = append(s.learned, id)
 	if e := s.byID[id]; e != nil { // none: a large value's (RegisterLarge)
 		e.Learned = s.version
+		if len(s.left) > 0 && !e.Unmatched && !e.Stale {
+			delete(s.left, sha256.Sum256([]byte(e.Value)))
+		}
 	}
 	s.dirty = true
 }

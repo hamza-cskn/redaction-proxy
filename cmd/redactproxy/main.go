@@ -66,7 +66,7 @@ func start(args []string, goos string) int {
 	case len(args) == 0 && terminal(os.Stdin) && terminal(os.Stdout):
 		// The name alone, typed in a project: what everybody wants first.
 		args = []string{"launch"}
-	case len(args) > 0 && (args[0] == "-paranoid" || args[0] == "--paranoid"): // no flag of the proxy's
+	case len(args) > 0 && slices.Contains([]string{"-paranoid", "--paranoid", "-proxied", "--proxied"}, args[0]): // no flag of the proxy's
 		args = append([]string{"launch"}, args...)
 	case len(args) == 0: // the proxy itself never starts without flags
 		fmt.Fprint(os.Stderr, usage)
@@ -117,6 +117,7 @@ usage: redactproxy <command> [flags]
   tui         open OpenCode on the running sandbox, in another terminal window
   stop        stop the sandbox of this folder, when its window is gone
   reset       remove the sandbox of this folder, with its sessions and settings
+  setup       show what you opened for this folder at its start, ask again, or take it back
   key forget  take the model's key out of this computer's keychain, if you let it be kept there
   doctor      check that this computer has what it needs, and say how to fix what's missing
   acp         what an editor starts as its agent: the link to the project's running sandbox (docs/acp.md)
@@ -127,14 +128,18 @@ usage: redactproxy <command> [flags]
   version     print this build's version
 
 "redactproxy <command> -h" lists a command's flags.
+
+"redactproxy -paranoid" hides what is only perhaps a secret too. "redactproxy -proxied"
+starts no sandbox and needs no Docker: your own agent runs on this computer, with your
+real secrets, and only what it sends to its model is searched for them.
 `
 
 // plainErrors are the commands a person types: their failure is printed
 // in plain words. The proxy and the commands of the containers log JSON.
-var plainErrors = map[string]bool{"launch": true, "discover": true, "stop": true, "reset": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true, "key": true, "reach": true}
+var plainErrors = map[string]bool{"launch": true, "discover": true, "stop": true, "reset": true, "setup": true, "approvals": true, "completion": true, "version": true, "doctor": true, "tui": true, "audit": true, "key": true, "reach": true}
 
 // hostCommands are those that need the sandbox, or this machine's Docker.
-var hostCommands = map[string]bool{"launch": true, "tui": true, "acp": true, "stop": true, "reset": true, "doctor": true}
+var hostCommands = map[string]bool{"launch": true, "tui": true, "acp": true, "stop": true, "reset": true, "setup": true, "doctor": true}
 
 // onWindows is what they say there. The proxy's launcher is Linux's: it
 // starts containers as the user, and keeps to the paths and modes of Linux.
@@ -214,6 +219,9 @@ func run(log *slog.Logger, args []string) error {
 	}
 	if name == "reset" {
 		return resetCmd(args)
+	}
+	if name == "setup" {
+		return setupCmd(args)
 	}
 	if name == "discover" {
 		return discoverCmd(args, os.Stdout, kubectl)
@@ -365,7 +373,8 @@ func parse(log *slog.Logger, args []string) (cfg app.Config, at addrs, err error
 	acpPwFile := fs.String("acp-password-file", "", "file holding the password of the host's redactproxy acp (with -acp-bridge)")
 	realDir := fs.String("workspace-real", "", "the real workspace; with -projection, the filesystem face projects it")
 	projDir := fs.String("projection", "", "the projection the sandbox mounts")
-	var dirs stringList
+	var dirs, letFiles stringList
+	fs.Var(&letFiles, "let-file", "a file of the workspace that git ignores and the user let the sandbox have, by its path from the root (repeatable; the launcher sets it)")
 	fs.Var(&dirs, "dir", "real=projection=name: a directory projected beside the workspace, known to the sandbox as name (repeatable; the launcher sets it)")
 	gitListen := fs.String("git-listen", "", "address of the git endpoint for the sandbox's git shim; empty disables it (needs -workspace-real)")
 	gitWorkTree := fs.String("git-worktree", "", "the path the sandbox knows the workspace by")
@@ -459,7 +468,7 @@ func parse(log *slog.Logger, args []string) (cfg app.Config, at addrs, err error
 	}
 	// A repository's file list is git's: what it ignores stays out.
 	if *realDir != "" {
-		cfg.Files = &fsproj.Config{Real: *realDir, Proj: *projDir, State: filepath.Dir(*storePath), Git: gitOf(*realDir)}
+		cfg.Files = &fsproj.Config{Real: *realDir, Proj: *projDir, State: filepath.Dir(*storePath), Git: gitOf(*realDir), Let: letFiles}
 	}
 	for _, d := range dirs {
 		v := strings.SplitN(d, "=", 3)
@@ -506,18 +515,21 @@ func parse(log *slog.Logger, args []string) (cfg app.Config, at addrs, err error
 		}
 	}
 	at = addrs{llm: *listen, dns: *dnsListen, gateway: *gwListen, sshAgent: *sshSocket, host: *hostListen, git: *gitListen, ready: *readyFile}
-	tr := &http.Transport{
-		DialContext:           dialer.DialContext,
+	cfg.Client = modelClient(cfg.NetworkProxy, networkRoots, dialer.DialContext)
+	return cfg, at, nil
+}
+
+// modelClient asks the models. It goes the way the sandbox's HTTPS goes, and trusts
+// the network's CAs too, but not those of the user's own hosts and clusters.
+func modelClient(p *netproxy.Proxy, roots *x509.CertPool, dial netproxy.Dialer) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DialContext:           dial,
 		ForceAttemptHTTP2:     true,
 		ResponseHeaderTimeout: 10 * time.Minute,
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
-	}
-	// The model goes the way the sandbox's HTTPS goes, and trusts the
-	// network's CAs too, but not those of the user's own hosts and clusters.
-	tr.DialTLSContext = verifiedDial(cfg.NetworkProxy, networkRoots, dialer.DialContext, "h2", "http/1.1")
-	cfg.Client = &http.Client{Transport: tr}
-	return cfg, at, nil
+		DialTLSContext:        verifiedDial(p, roots, dial, "h2", "http/1.1"),
+	}}
 }
 
 // firewallCmd installs the rules of the proxy's network namespace

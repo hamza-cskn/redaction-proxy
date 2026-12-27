@@ -71,6 +71,7 @@ func main() {
 	flag.Var(&extra, "extra", "")
 	home := flag.String("home", "", "a home directory whose credential files are offered")
 	yes := flag.Bool("yes", false, "give them to the sandbox (-home-credentials)")
+	setup := flag.String("setup", "", "the answer to the start's question about what the project's files ask for, as a user types it: y, or the numbers of its lines; without it nobody is there, and all of it stays closed")
 	keyDir := flag.String("key-dir", "", "keep the store key in a key file here")
 	stay := flag.Bool("stay", false, "run until SIGTERM or SIGINT, as redactproxy launch does: the sandbox reaches the databases on this computer so long")
 	flag.Parse()
@@ -84,6 +85,13 @@ func main() {
 	}
 	d := launch.Deps{Run: launch.Exec, Log: os.Stdout, Getenv: os.Getenv, Home: *home}
 	c.HomeCredentials = *yes
+	if c.Given["setup"] {
+		// The question is printed, as a terminal shows it, and answered the same way each time it comes.
+		d.Line = func(_ context.Context, q string) string {
+			fmt.Printf("%s\n> %s\n", q, *setup)
+			return *setup
+		}
+	}
 	if *keyDir != "" {
 		d.Keys = launch.KeyFile{Dir: *keyDir}
 	}

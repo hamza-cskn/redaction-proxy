@@ -29,11 +29,14 @@ import (
 
 type scrubbed struct {
 	files         map[string]string // sandbox path → scrubbed copy of a credential file
+	note          string            // what the agent is told (agentNote), a file beside the copies
 	env           []string
 	vendorKeys    map[string]string // vendor ID → real key, for the proxy
 	vendorMarkers map[string]string // vendor ID → its key's marker, for the sandbox
 	upstreamCAs   []string          // PEM: the CAs of the clusters in mounted kubeconfigs
 	kubeHosts     []string          // the servers of mounted kubeconfigs: Kubernetes API hosts
+	// wrote reports whether a sandbox may have made the last change to a file.
+	wrote func(store.Changed) bool
 }
 
 // scrubAll scrubs what the sandbox gets besides the projection:
@@ -51,6 +54,7 @@ func scrubAll(cfg Config, key []byte, id string, authority *ca.CA, getenv func(s
 		return sc, err
 	}
 	cfg.stopped = st.SandboxGone(cfg.stopped)
+	sc.wrote = st.BySandbox
 	// What an earlier launch mounted says nothing about this one: a signing
 	// key is a mounted file's only by the files below.
 	st.ResetMounted()
@@ -178,6 +182,8 @@ func (cfg Config) scrubFiles(sc *scrubbed, st *store.Store, eng *detect.Engine, 
 		}
 		copies["ssh_known_hosts"], sc.files[knownHostsFile] = b, filepath.Join(mounts, "ssh_known_hosts")
 	}
+	credentials := len(copies)
+	copies[agentNoteName], sc.note = []byte(agentNote(cfg.Paranoid)), filepath.Join(mounts, agentNoteName)
 	if err := scrub.WriteOverlay(mounts, copies); err != nil {
 		return 0, err
 	}
@@ -189,7 +195,7 @@ func (cfg Config) scrubFiles(sc *scrubbed, st *store.Store, eng *detect.Engine, 
 			return 0, err
 		}
 	}
-	return len(copies), nil
+	return credentials, nil
 }
 
 // scrubFile is the sandbox's copy of the credential file mounted at target,
@@ -303,6 +309,28 @@ func tellKeys(log io.Writer, eng *detect.Engine, st *store.Store, found []discov
 		strings.Join(names, ", "), more, standin.KeyHead)
 }
 
+// usable returns each value of found once, without those too short to look for
+// everywhere, and how many these are.
+func usable(found []discover.Finding) (values []discover.Finding, short int) {
+	seen := map[string]bool{}
+	for _, f := range found {
+		if _, _, err := detect.ValidateDeclared([]string{f.Value}); err != nil {
+			continue
+		} else if utf8.RuneCountInString(f.Value) < 4 {
+			short++
+		} else if !seen[f.Value] {
+			seen[f.Value], values = true, append(values, f)
+		}
+	}
+	return values, short
+}
+
+func sayShort(w io.Writer, short int) {
+	if short > 0 {
+		fmt.Fprintf(w, "Values shorter than four characters stay as they are, they would match everywhere: %d.\n", short)
+	}
+}
+
 // discover finds the workspace's secrets where their place says what they
 // are (internal/discover), and a kubectl context's if the user named one.
 // They are declared values: matched exactly wherever they show up. Only
@@ -313,6 +341,9 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 	found, err := d.search(cfg.Workspace, "", cfg.Paranoid)
 	if err != nil {
 		return nil, err
+	}
+	if !cfg.Paranoid {
+		found = slices.DeleteFunc(found, func(f discover.Finding) bool { return testSettings(f.Source) })
 	}
 	if cfg.KubeContext != "" {
 		if d.Kubectl == nil {
@@ -329,26 +360,13 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 		return nil, err
 	}
 	found = append(found, more...)
-	var values []discover.Finding
-	seen := map[string]bool{}
-	short := 0
-	for _, f := range found {
-		if _, _, err := detect.ValidateDeclared([]string{f.Value}); err != nil {
-			continue
-		} else if utf8.RuneCountInString(f.Value) < 4 {
-			short++
-		} else if !seen[f.Value] {
-			seen[f.Value], values = true, append(values, f)
-		}
-	}
+	values, short := usable(found)
 	if len(values) == 0 {
 		fmt.Fprintln(d.Log, "No secrets found in the project's settings files.")
 	} else {
 		fmt.Fprintf(d.Log, "Found %s in the project's settings files: the agent gets stand-ins.\n", count(len(values), "secret"))
 	}
-	if short > 0 {
-		fmt.Fprintf(d.Log, "Values shorter than four characters stay as they are, they would match everywhere: %d.\n", short)
-	}
+	sayShort(d.Log, short)
 	if dirs := installed(cfg.Workspace); len(dirs) > 0 {
 		fmt.Fprintf(d.Log, "Not shared: %s. The agent installs its own in the sandbox, the first time; they stay there.\n", strings.Join(dirs, " and "))
 	}
@@ -363,4 +381,12 @@ func (cfg Config) discover(ctx context.Context, d Deps) ([]discover.Finding, err
 		fmt.Fprintf(d.Log, "warning: the agent sees this file name as it is, and the model can't name it back once redacted: %s\n", n)
 	}
 	return values, nil
+}
+
+// testSettings reports whether the settings file source is one of the project's tests
+// and no file that tools log in with: appsettings.json in a folder of tests. What it holds
+// is the tests' data, which the agent reads as it is (detect.Unredacted). Declared here, it
+// would be hidden there after all. A .env is read wherever it is.
+func testSettings(source string) bool {
+	return !scrub.SecretFile(source) && detect.TestFile(source)
 }

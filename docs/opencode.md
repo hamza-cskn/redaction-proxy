@@ -177,6 +177,94 @@ More flags:
   one CPU less than the machine has: a fork bomb or a runaway build ends
   there, and the proxy and your machine go on.
 
+### What the start asks
+
+A project's own files often say what it needs that is closed. The launcher
+reads them before it builds anything, and asks once, about all of it:
+
+```
+Before the sandbox starts. This project's files ask for things that are closed:
+
+Hosts to download from. Open, a program in the sandbox can download from one (GET, over HTTPS) and
+send nothing there.
+  1  maven.example.org     a Maven repository in build.gradle
+
+Settings files that git ignores, so the sandbox doesn't have them. Open, the agent gets one as it gets
+your .env: its secrets are stand-ins, and what the agent changes in it reaches your file.
+  2  paperless.conf        beside its template paperless.conf.example
+
+Databases on your computer. Open, the agent can read and change what is in there, whichever project it
+belongs to. With an administrator's login it can also run programs on your computer.
+  3  localhost:5432        (PostgreSQL) in .env
+
+If you didn't write these files and don't know a name, leave it closed: "redactproxy setup" asks again.
+Open them?  y: all   1 3: only these   Enter: none
+```
+
+- **Enter opens nothing**, and everything is as it was before this question
+  existed: when the project needs one of them, the console says what was
+  refused and what to type.
+- **The answer is kept** for the project, in `launch.json` outside the
+  project's folder, the no too. A later start asks only about what is new, and
+  says in one line what you set up. `redactproxy setup` shows what is open,
+  asks again about all that is closed, and takes back what you name;
+  `redactproxy setup -show` only shows. Stop the sandbox first: a running one
+  has its answers.
+- **Where nobody can answer** (a pipe, a script), the lines are printed, all of
+  it stays closed, and the start goes on.
+- **A file opens nothing.** A line is a name, the file that has it, and the
+  launcher's words. At most twelve of a kind are asked about at one start.
+  A line whose file changed while an agent worked in the project stands under
+  "Written or changed while the agent worked", and `y` leaves it closed: only
+  its number opens it. Read those before you type one.
+
+**Which hosts.** Those that a package file names where it says where packages
+come from: an index in `uv.lock` and `pyproject.toml`, the registry of
+`yarn.lock`, a repository in `pom.xml`, `build.gradle` and `settings.gradle`,
+the provider of `libman.json`. One is opened for downloads only, over HTTPS:
+nothing can be sent there. A host that a download is redirected to, or that a
+tool has built in, no file names: it shows on the console as before, with
+`allow HOST`.
+
+**Which settings files.** A file that exists in your folder and git ignores,
+which a `.gitignore` of the project names by its own line (`/paperless.conf`,
+not `*.conf`) and whose name reads as settings, or which has a template of the
+project beside it (`configuration_example.py`, `app.example.ini`). Text of at
+most 256 KiB, no link. It is read by the rules for a `.env`: a value under any
+name that says secret is a stand-in. **Settings that are code**
+(`configuration.py`, `mikro-orm.config.ts`) are read as the project's other
+code is, because a stand-in in the place of every value would stop the code
+from running; the line says so. So a secret in such a file that only the rules
+for a `.env` would find (a random word under a name that says nothing) shows in
+`default` mode. In `paranoid` mode such a file is read as a `.env` too, and the
+code may not run with it.
+
+**`redactproxy.json`.** What no file of the project's tools names, the project
+can list in `redactproxy.json` at its root, and so can the agent when it finds
+out what is missing:
+
+```json
+{
+  "downloads": ["cdn.npmmirror.com"],
+  "allow": ["api.staging.example.com"],
+  "ignored_files": ["config/local.yml"],
+  "show_real_values_in": ["demo/seeds/", "e2e/*/users.sql"]
+}
+```
+
+The file proposes and opens nothing: its entries are lines of the same
+question at the next start. `allow` is what typing `allow HOST` opens, sending
+too. `show_real_values_in` are paths whose files the agent reads **as they
+are, with the real values in them** (it hides nothing from the agent, the
+opposite of an ignore list): see ["Test files are read as they
+are"](#test-files-are-read-as-they-are). They are asked about last, with the
+number of files of each; a yes counts while the file still has the path, and
+never in `paranoid` mode. Nothing else can be asked for there, and it has no
+place for a reason: a key like `"uninspected"` is named and left out. When the
+file changes while the sandbox runs, the console says what it now proposes;
+none of it is open before you have answered the next start's question, and
+what an agent wrote opens by its number only.
+
 ### OpenCode's window
 
 When the sandbox is ready the launcher opens OpenCode in a second window: a
@@ -491,7 +579,9 @@ the next launch goes on with the same file:
   `approval_asked`, `approval_granted` and `approval_denied`;
   `secret_swapped`, a marker put back for its value toward a host (HTTP,
   and the PostgreSQL, MySQL and Redis logins); `false_positive` (`fp`);
-  `policy_allow` (`allow`) and `policy_deny` (`deny HOST:PORT`). `"by":"user"`
+  `policy_allow` (`allow`) and `policy_deny` (`deny HOST:PORT`). `files_shown_as_is`, once
+  at the start: how many test files and approved files the agent reads as they
+  are (`"entry":"tests:412/approved:38"`). `"by":"user"`
   marks what you decided at the console.
 - **A line never holds a value.** It has a marker ID and the value's type,
   a host, a port, the field, and the proxy's fixed phrases; no body, no
@@ -642,6 +732,8 @@ responses), e.g. `{"allow": ["registry.npmjs.org", "api.stripe.com"]}`.
 out, or write `false`, and GitHub is blocked like any other host.
 `"databases": ["localhost:5432"]` opens databases at each launch, as `allow
 HOST:PORT` does on the console ("A database on your own computer").
+`"unredacted": ["demo/seeds/"]` names files that the agent reads as they are,
+beyond the project's tests ("Test files are read as they are").
 Its `mode` is `default` or `paranoid`: in `paranoid` a plain word found
 as a password and a guessed value that is also a name in your code are
 matched everywhere (see "A known value in clear"), and what the rules
@@ -652,7 +744,8 @@ the rest of the policy as it is, the default one or yours. It isn't
 remembered: the next launch without it has the policy's own mode. The console
 says at the start that the mode is on. A sandbox that runs already keeps its
 mode: a second launch is refused, with this flag as with another policy file.
-Stop it first (Ctrl-C, or `redactproxy stop`).
+Stop it first (Ctrl-C, or `redactproxy stop`). There is no `mode` for a start without
+a sandbox: only the command line can ask for that (see "Proxied mode").
 
 A host that is missing shows on the console when the
 sandbox dials it, and `allow HOST` there opens it without a restart
@@ -969,6 +1062,101 @@ another server").
   pools use to reset a connection) sends the marker's scramble to the
   server, which refuses it.
 
+### Proxied mode
+
+`redactproxy -proxied` starts no sandbox and needs no Docker. Your own agent (Claude
+Code, OpenCode, ...) runs on your computer, on your real files, and only its traffic
+to the model goes through the proxy.
+
+```
+cd my-project
+redactproxy -proxied
+```
+
+It prints the address, and for Claude Code the line to type in another window:
+`ANTHROPIC_BASE_URL=http://127.0.0.1:7100/<token>/v/anthropic claude`. Any other agent
+gets the address of its model's maker as its base URL; OpenCode has it as
+`provider.<id>.options.baseURL` in its settings. The agent keeps its own key or login.
+
+**It protects less than the sandbox,** and says so at each start: what the agent runs
+has your real secrets and the whole network. Only the model doesn't see them.
+
+|  | `default`, `paranoid` | `proxied` |
+|---|---|---|
+| The model sees | stand-ins | stand-ins |
+| The agent's commands see | stand-ins | your real secrets |
+| The network of these commands | the policy's hosts | all of it |
+| A file the agent changes | goes through the proxy | is changed at once |
+
+- **To the model** goes what the agent sends, after the rules of `default` have
+  searched it: prompts, files it read, output of commands, inputs of its tools. The
+  start learns the values of the project's files first, as a sandbox's does, so a
+  password from `.env` is hidden in a log too. A file's name counts, where the agent's
+  tool says it.
+- **To the agent** go the real values in the place of each marker and stand-in, in
+  texts and above all in the inputs of its tools. What it read from a file it writes
+  back as it was, and in a JSON file, or one line of it, a value has the escapes that it
+  needs. The input of a tool arrives whole and not in pieces.
+- **Where a marker stays one, or a value may be wrong, the console says so.** Look at
+  the file then:
+  - A marker that the model misspelled stands for nothing. Nobody guesses for what: it
+    is left as it is.
+  - A value of more than 8 KiB has a short mark in its place, and what it stands for is
+    known until the proxy ends. After a restart the agent has to read the file again.
+  - A value with a quote, a backslash or several lines goes as it is into a command, or
+    into a file other than its own. How it has to be quoted there is in no data.
+- **The next request** has the same markers for the same values, so the vendor's
+  prompt cache holds. It breaks once when a value becomes known in the middle of a
+  session.
+- **What the vendor signed** (Anthropic's thinking) stays as it is, both ways. Where
+  the agent shows it to you, you see markers in it.
+- **Your key** goes as the agent sends it, in its header, to the vendor in the
+  address and to no other. Anywhere else it is hidden. Cookies aren't passed on. If the
+  vendor redirects to another host, the proxy doesn't follow: neither the key nor the
+  request goes there, the agent gets an error, and the console says so.
+- **The address is a secret.** Who has it can send a marker and have the model repeat
+  it, which gives the value. So it has a random token, listens on this computer's
+  loopback alone, and other users and web pages don't know it. It is kept in the
+  project's state directory (`proxied/token`) and stays the same, so it can stand in
+  an agent's settings.
+- **Which mode it is, is asked for at each start.** It isn't remembered, and no file can
+  turn it on: a policy with `"mode": "proxied"` is an error. So is `-paranoid` beside it, and a
+  flag that is for the sandbox. `-workspace`, `-state-dir`, `-port`, `-declared-file`
+  and `-declared-domains` work; the last two are taken from the sandbox's launches of
+  this project if you leave them out.
+- **On the console** you can type `list`, `show N`, `fp N`, `resume` and `stop`. Once it
+  is stopped the agent reaches no model: it doesn't go around the proxy by itself.
+
+It covers Anthropic's messages, OpenAI's chat completions (and what DeepSeek, xAI and
+OpenRouter have like them), OpenAI's responses and Google's `generateContent`, as whole
+answers and as streams. JSON of another shape is searched and resolved too, string by
+string, but a marker that a stream cuts in two stays a marker there. What can't be
+searched isn't sent, and the agent and the console are told: a form with a file, a
+compressed body other than gzip, a WebSocket.
+
+What it doesn't cover:
+
+- **Pictures and PDFs** go to the model as they are. The console says so for each.
+- **What the agent sends elsewhere** isn't seen here: its telemetry, web searches, MCP
+  servers.
+- **Bedrock, Vertex, Azure and Codex with a ChatGPT login** have no address here.
+- **A weak value is hidden where a rule finds it** and not wherever it is quoted, as in
+  `default` ("A known value in clear"). A value that you add to a file while it runs is
+  known once it passes in a request.
+- **A password that is an ordinary word** (`sunshine`) is hidden where a rule finds it
+  and where the agent has it from a marker of the model's, after a restart too: the
+  proxy tells that place by the characters beside the word. If the agent writes a new
+  text around it, the word goes in clear. Hidden everywhere it would change your code.
+- **A value that nothing marks as one** goes in clear if it isn't in a file that the
+  start learned: `cat ~/.vault-token` prints a bare word, and no name beside it says
+  what it is.
+- **A word of the API's** (`user`, `tool_use`, the name of a tool or a model) stays where
+  the API reads it, even if a password is the same.
+- **The model can use a value without seeing it**: a marker that it writes into a
+  command or a URL is the real value when the agent runs it. What a page or a file
+  tells the model to do can so send a secret away. The sandbox is what prevents that.
+- **The model's maker sees** your user name and folders in paths.
+
 ### Finding secrets beforehand
 
 ```
@@ -1011,6 +1199,9 @@ eval "$(redactproxy completion bash)"    # or: completion zsh, after compinit
 completes the subcommands, their flags and the proxy's own flags.
 
 ## The faces
+
+In proxied mode there is no sandbox, and only the LLM vendor's face and the console
+are there (`internal/vendor/proxied.go`; "Proxied mode").
 
 - **Filesystem** (`internal/fsproj`). The sandbox sees a projection of the
   workspace, never a bind mount.
@@ -1682,6 +1873,98 @@ tripped it, and a guess kept in the conversation history blocked every
 later request. Redacting removes the second problem; `fp` on the
 console removes a false positive from the dictionary for good.
 
+## Test files are read as they are
+
+A project's tests are full of passwords, keys, addresses and e-mail addresses
+that are data: a login the test itself creates, a key it signs with, a host
+that doesn't exist. Hidden, they break the tests for the agent and protect
+nobody. So in `default` mode the agent reads the project's test files as you
+wrote them, and they go to the model so. A line at the start says how many
+files that is, and the audit trail has it (`files_shown_as_is`).
+
+**What still is hidden there.** A value that the proxy knows as a secret from
+anywhere else: your `.env`, a settings file, a credential file, what you
+declared, what a file outside the tests has. It is hidden in the tests from the
+moment it is known, whichever file is read first, and also when the settings
+file comes during the session. A token whose form names its issuer (`AKIA…`,
+`ghp_…`, `sk_live_…`, `sk_test_…`, `xoxb-…`) stays hidden as well, and so does
+a file that tools log in with (`.env`, `.npmrc`, `credentials.json`, a
+kubeconfig) and a file that git ignores. A key or certificate file among the
+tests (`.pem`, `.key`, `.p12`, `id_rsa`) is the tests' data and is read as it
+is.
+
+**What a test file is.** Paths count from the project's root, at any depth,
+in any case.
+
+- A folder whose name begins or ends with the word `test`, `tests` or
+  `testing` (`tests`, `__tests__`, `src/test`, `Shop.UnitTests`,
+  `integration-tests`, `androidTest`), or that is called `spec`, `specs`,
+  `e2e`, `testdata`, `unittest(s)`, `__mocks__`, `__fixtures__` or
+  `__snapshots__`. Everything below it counts.
+- A file of source code whose name begins or ends with `test` or `tests`
+  (`login_test.go`, `test_login.py`, `tests.py`, `cart.test.ts`,
+  `UserTest.java`, `UserTests.cs`, `user_test.exs`, `url_unittest.cc`), and
+  `user_spec.rb`, `cart.spec.ts`, `login.cy.js`, `OrderIT.java`,
+  `conftest.py`, `phpunit.xml`, `*.phpt`, `*.snap`.
+- Not: `fixtures`, `mocks`, `seeds`, `examples`, `samples`, `demo`, `docs`
+  and `benchmarks` by themselves (below a folder of tests they count); CI
+  files; tests inside a source file of the program, but for Rust's.
+- In a Rust file, the module of its tests: from `#[cfg(test)]` and
+  `mod tests {` (any name) at the start of two lines to the next line that is
+  just `}`, with every line between indented or empty, as rustfmt writes it.
+  No brace is counted. Where the text doesn't say so where the tests end, the
+  file has none, and all of it is read as the program's. The program's own
+  lines in the file are hidden as before, and what they hold is hidden in the
+  tests below them too.
+- "Test" is also the name of a place where a program runs, with servers and
+  passwords of its own. So a settings or data file counts only through its
+  folder, never by its own name (`application-test.yml`,
+  `appsettings.Test.json`, `docker-compose.test.yml` are hidden as before),
+  and a folder called just `test` or `testing` doesn't count below
+  `environments`, `envs`, `overlays`, `inventories`, `clusters`, `stages`,
+  `stacks`, `deploy`, `deployments`, `k8s`, `kubernetes`, `helm`, `charts`,
+  `terraform`, `ansible`, `infra`, `ops`, `.github`, `.gitlab` or `.circleci`.
+
+**More files, by your yes.** `"unredacted": ["demo/seeds/", "e2e/*/users.sql"]`
+in the policy names paths whose files the agent reads as they are too: from
+the project's root, `/` at the end for a folder with all below it, `*` for a
+part of one name. Anything else (`!`, `**`, a path from `/`, `..`) stops the
+start with a sentence, so that a list written for another tool, which names
+what is kept *from* an agent, is never read as this one. At most 64 paths.
+Such a file shows an issuer's token too, and a path without `*` that names one
+file opens even a `.env`. It never shows what your settings hold. Nothing that
+the agent writes in the project opens a file: the list is the policy's, which
+the launch writes from what you approved.
+
+**What it costs, and what is done about it.** A real password that you wrote
+into a test file, and nowhere else, is read by the agent and goes to the
+model's maker. That is the price of this rule; `paranoid` mode doesn't pay it.
+A hijacked agent gains nothing by moving a file: a secret keeps its marker
+wherever its file goes (`mv`, `cp`, `git mv`, a renamed folder, a link), a
+password that is hidden in its place only stays hidden at the new place, and
+both hold at the next start. A value that the agent copies from a test into
+the program's own files is a secret from the next start on, in the test too.
+
+**What the agent is told.** A few lines of its standing instructions say what
+a marker and a stand-in are, that they are used as they are, that test files
+are shown as they are, and how it proposes a file whose replaced values break
+a test: its path in the list `show_real_values_in` of `redactproxy.json` at
+the project's root, about which you are asked at the next start. Until you say
+yes nothing changes. The lines are a read-only file of the proxy's own
+(`/etc/redactproxy/AGENTS.md` for OpenCode, `/etc/claude-code/CLAUDE.md` for
+Claude Code); your own `AGENTS.md` and `CLAUDE.md` are untouched, and a file
+that you mount at one of those two places keeps its place.
+
+**A store from before.** What an earlier version took for a secret in a test
+file is matched nowhere any more, unless a file outside the tests has it; its
+marker still resolves. The log says how many values that were.
+
+**Not here.** `paranoid` mode hides test files as it did, and takes no notice
+of `unredacted`; a notice says so. Proxied mode is unchanged. Archives and
+database files among the tests stay out of the sandbox as everywhere.
+A path of `unredacted` also names the file of the same path in a directory
+that you mounted beside the workspace.
+
 ## Code in a source file
 
 `password: String?`, `token := parser.Next()`, `time.Local` and
@@ -2147,6 +2430,21 @@ and two fake services; the unit tests cover the same rules in isolation.
 
 ## Known limits
 
+- **Nothing in the sandbox computes with a secret: we assume it, and promise nothing
+  for what does.** In `default` and `paranoid` a secret is something that is carried,
+  from a file to the host it belongs to, and there the real value takes the stand-in's
+  place. What works on the value itself gets the stand-in, and its result isn't the one
+  that your computer gives: a hash of it that is compared, a signature, a check or a
+  decryption with it, a rule for its length or its characters. The same holds for what
+  is hidden though it is no password: an e-mail address, a phone number, an IP address.
+  What is covered all the same is under "Credential brokers" below.
+
+  You meet it in tests first. A test has a value and the result expected of it side by
+  side, and only the value is hidden. So a test can fail in the sandbox and pass on
+  your computer, and nobody changed anything. Of 152 public projects whose tests pass
+  without the proxy, 80 had one or more that failed with it, and in 63 of these 80 such
+  a value was among the causes (measured on 2026-12-25). Run such a test on your own
+  computer. In proxied mode this doesn't come up: commands have the real values there.
 - **Low-entropy values** can be guessed. Each guess that hits raises an
   alarm (brief §7).
 - **What the dictionary doesn't know crosses.** A secret no detector

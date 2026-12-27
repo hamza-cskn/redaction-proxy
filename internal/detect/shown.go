@@ -34,7 +34,7 @@ type Cut struct {
 // looks for what the store has learned.
 func (e *Engine) RedactShown(name, text string, shown [][2]int, p Profile, o store.Origin) (_ []Cut, err error) {
 	defer caught(&err)
-	o = ofFile(name, o)
+	o = e.ofFile(name, p, o)
 	if len(shown) == 0 {
 		return nil, nil
 	}

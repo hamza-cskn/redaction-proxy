@@ -36,9 +36,12 @@ yourself](#from-source) instead of that line.
    it. After that a start takes about ten seconds, longer in a large project.
    If your project needs more than Node.js and Python (Go, Rust, Java, .NET,
    PHP, Ruby, another version), the first start finds that out and brings it.
-4. **It asks for the database,** the first time, if your project names one on your
-   computer (`localhost:5432`) and somebody is there to answer. `y` lets the
-   agent use it; Enter keeps it closed.
+4. **It asks one question,** the first time, if your project's files ask for
+   something that is closed: a host that its packages come from, a settings
+   file that git ignores, a database on your computer (`localhost:5432`). Each
+   is a numbered line. `y` opens all, `1 3` only those, Enter nothing. The
+   answer is kept, and later starts ask only about what is new.
+   `redactproxy setup` shows it again and takes it back.
 5. **OpenCode opens in a second window.** Work there as you always do. Where it
    can't open one, it prints the line to type in a new window yourself.
 
@@ -94,9 +97,22 @@ A database on another server opens the same way, with `allow db.dev.example.com:
   since your app needs it to start. `redactproxy -paranoid` hides such values
   too, and more projects won't start; type it at each start. A secret you know
   of goes in a file that you pass with `-declared-file`.
+- **It doesn't let the agent's commands compute with a secret.** A stand-in is swapped
+  where it leaves for the host it belongs to. What works on the value itself in the
+  sandbox (hashes it, signs with it, checks its length) works on the stand-in, and the
+  result is another one. We take it that this isn't done there. Tests do it at times: one
+  can fail for the agent and pass for you. [More](docs/opencode.md#known-limits).
 - **It doesn't stop the agent from changing your project.** Its edits and deletes
   reach your real files. Deleted ones are kept in a trash folder, but keep your
   project in git anyway.
+
+## Without a sandbox
+
+`redactproxy -proxied` needs no Docker: your own agent, such as Claude Code, runs on
+your computer as always, and only what it sends to its model goes through the proxy. The
+model sees stand-ins, and the agent gets the real values back. It protects less: the
+commands that the agent runs have your real secrets and the whole network.
+[More](docs/opencode.md#proxied-mode).
 
 ## Good to know
 

@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"redactproxy/deploy"
@@ -100,8 +101,13 @@ type Config struct {
 	// Paranoid: the policy's mode is paranoid, whatever its file says. After check it
 	// says which one holds, for the scrub and for discover.
 	Paranoid bool
+	// Proxied: no sandbox, the agent runs on this computer (Proxied). It is never saved.
+	Proxied bool
 	// stopped is when the project's last sandbox was gone (Saved.Stopped).
 	stopped time.Time
+	// let are the ignored settings files that the user let the sandbox have
+	// (Saved.IgnoredFiles), as far as they are still such files.
+	let []string
 	// dirs are the directories of Mounts, taken out of it (splitDirs):
 	// sandbox path → host directory, each projected as the workspace is.
 	dirs map[string]string
@@ -178,6 +184,13 @@ type Running struct {
 	// quiet the last of the self-test's.
 	watched      bool
 	after, quiet uint64
+	proxied      bool // there is no sandbox (Proxied)
+	// proposed is what the project's redactproxy.json proposed when Watch last
+	// looked (proposals.told).
+	proposed struct {
+		sync.Mutex
+		is string
+	}
 }
 
 // ErrNoStoreKey: the launcher's environment holds no store key.
@@ -277,10 +290,6 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if err := cfg.complete(d, &policy, &saved); err != nil {
 		return nil, err
 	}
-	ports := &localPorts{console: uint16(cfg.HostPort), open: map[uint16]bool{}}
-	for _, e := range policy.Databases {
-		ports.set(e, true)
-	}
 	key, err := storeKey(d.Getenv, d.Keys)
 	if err != nil {
 		return nil, err
@@ -302,6 +311,15 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	sc, err := scrubAll(cfg, key, id, authority, d.Getenv, d.Log)
 	if err != nil {
 		return nil, otherKey(err)
+	}
+	// What the project's files ask for that is closed: one question, and its
+	// answer is the user's for every later start.
+	if err := cfg.setup(ctx, d, &policy, &saved, sc.wrote, false); err != nil {
+		return nil, err
+	}
+	ports := &localPorts{console: uint16(cfg.HostPort), open: map[uint16]bool{}}
+	for _, e := range policy.Databases {
+		ports.set(e, true)
 	}
 	nw, err := d.hostNetwork(ctx, cfg.StateDir)
 	if err != nil {
@@ -326,10 +344,10 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	p := Project{
 		Name: project, ContainerID: id, ProxyImage: cfg.ProxyImage, SandboxImage: sandboxTag(id), Agent: cfg.Agent,
 		StateDir: cfg.StateDir, UID: os.Getuid(), GID: os.Getgid(), PolicyFile: cfg.PolicyFile, Workspace: cfg.Workspace,
-		Files: sc.files, Dirs: cfg.dirs, SandboxEnv: sc.env, HostPort: cfg.HostPort, SandboxPassword: randomHex(24),
+		Files: sc.files, AgentNote: sc.note, Dirs: cfg.dirs, SandboxEnv: sc.env, HostPort: cfg.HostPort, SandboxPassword: randomHex(24),
 		ClaudeToken: sc.vendorMarkers["claude-agent"], AnthropicKey: sc.vendorMarkers["anthropic"], VendorUpstreams: cfg.VendorUpstreams,
 		SSHKeys: cfg.SSHKeys, DeclaredFile: cfg.DeclaredFile, DeclaredDomains: cfg.DeclaredDomains, ProjectNames: strings.Join(cfg.names, ","),
-		KubeAPIHosts: sc.kubeHosts, SandboxMemory: cfg.SandboxMemory, Network: *nw,
+		KubeAPIHosts: sc.kubeHosts, Let: cfg.let, SandboxMemory: cfg.SandboxMemory, Network: *nw,
 	}
 	fmt.Fprintln(d.Log, "Preparing the sandbox ...")
 	build := func(base string) error {
@@ -408,6 +426,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	r := &Running{local: local, ports: ports, Project: project, NoWindow: cfg.NoWindow, ComposeFile: file, HostPort: cfg.HostPort,
 		ConsoleToken: randomHex(32), UIPassword: link.Password, dc: dc, stateDir: cfg.StateDir, network: nw,
 		workspace: cfg.Workspace, image: p.ProxyImage}
+	r.proposed.is = readProposals(cfg.Workspace).told()
 	faceEnv := UIPasswordEnv
 	if a.acp {
 		faceEnv = ACPPasswordEnv
@@ -459,8 +478,11 @@ func (r *Running) start(ctx context.Context, d Deps, a agent, keys []string, lin
 	}
 	// Only the proxy's first start knows them. A launch that ends before the user has
 	// answered leaves them to the next.
+	// What the user left closed at this start's question (setup) is answered.
 	if all, err := r.databases(); err == nil && len(closedHere(all)) > 0 {
-		saved.Unasked = closedHere(all)
+		saved.Unasked = slices.DeleteFunc(closedHere(all), func(n database.Named) bool {
+			return slices.Contains(saved.Closed, asked{kind: askDatabase, key: n.String()}.id())
+		})
 		saved.save(r.stateDir)
 	}
 	// The sandbox's routes: everything goes to the proxy (docs/network.md).
@@ -541,6 +563,11 @@ func (cfg *Config) complete(d Deps, policy *gateway.PolicyConfig, saved *Saved) 
 	if cfg.PolicyFile != "" && !cfg.Paranoid && len(allow)+len(saved.Databases) == 0 {
 		return nil // the user's own says it all
 	}
+	return cfg.writePolicy(*policy)
+}
+
+// writePolicy makes policy the proxy's: cfg.PolicyFile is then the file with it.
+func (cfg *Config) writePolicy(policy gateway.PolicyConfig) error {
 	b, err := json.MarshalIndent(policy, "", "  ")
 	if err != nil {
 		return err
@@ -676,8 +703,12 @@ func (c Config) check() (gateway.PolicyConfig, error) {
 			return gateway.PolicyConfig{}, err
 		}
 	}
-	// Without a policy file: the public package registries, and what GitHub
-	// gives to everybody.
+	return c.policy()
+}
+
+// policy is the user's policy: their file's, or without one the public package
+// registries and what GitHub gives to everybody.
+func (c Config) policy() (gateway.PolicyConfig, error) {
 	var pc gateway.PolicyConfig
 	err := json.Unmarshal([]byte(DefaultPolicy), &pc)
 	if c.PolicyFile != "" {

@@ -62,6 +62,16 @@ type Saved struct {
 	// Unasked are the databases on this computer that the files named before the first
 	// sandbox ran, until the user has answered whether it may use them (askDatabases).
 	Unasked []database.Named `json:"databases_unasked,omitempty"`
+	// Downloads are the hosts that the user opened for downloads at a start's question
+	// (setup.go), and IgnoredFiles the settings files that git ignores and they let the
+	// sandbox have, by path. Closed is what they left closed there, by kind and name: no
+	// start asks about it again.
+	Downloads    []string `json:"downloads,omitempty"`
+	IgnoredFiles []string `json:"ignored_files,omitempty"`
+	Closed       []string `json:"closed,omitempty"`
+	// ShownPaths are the paths of the project's redactproxy.json whose files the user
+	// lets the agent read as they are. One counts while that file still has it.
+	ShownPaths []string `json:"show_real_values_in,omitempty"`
 	// Stopped is when the last sandbox was gone; zero while one runs, or when
 	// nobody was there to see it end (store.SandboxGone).
 	Stopped time.Time `json:"stopped,omitzero"`

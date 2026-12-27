@@ -597,3 +597,17 @@ func TestComposeGit(t *testing.T) {
 		}
 	}
 }
+
+// The settings files that the user let in reach the proxy one by one, whatever
+// stands in a name; without any, nothing is said of them.
+func TestLetFilesReachTheProxy(t *testing.T) {
+	p := project()
+	p.Let = []string{"paperless.conf", "conf/a=b, c.ini"}
+	cmd := strs(svc(composeOf(t, p), "proxy")["command"])
+	if !slices.Contains(cmd, "-let-file=paperless.conf") || !slices.Contains(cmd, "-let-file=conf/a=b, c.ini") {
+		t.Errorf("command: %q", cmd)
+	}
+	if cmd := strs(svc(composeOf(t, project()), "proxy")["command"]); strings.Contains(strings.Join(cmd, " "), "let-file") {
+		t.Errorf("command: %q", cmd)
+	}
+}

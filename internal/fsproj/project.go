@@ -43,11 +43,39 @@ func container(b []byte) string {
 
 // origin of a value found in a workspace file.
 func (p *Projector) origin(real string) store.Origin {
-	o := store.Origin{Source: store.SourceFile, Ref: p.shown(real), Changed: store.Now()}
+	o := store.Origin{Source: store.SourceFile, Ref: p.shown(real), Changed: store.Now(), Ignored: p.ignore[real]}
 	if fi, err := p.real.Stat(real); err == nil {
 		o.Changed = store.ChangedOf(fi)
 	}
 	return o
+}
+
+// ofName is origin for a text that is the file's name or, of a link, its target: what
+// the file's content shows as it is, that shows too (detect.Unredacted). The content is
+// read by its name, and needs no telling.
+func (p *Projector) ofName(real string) store.Origin {
+	o := p.origin(real)
+	o.AsIs = p.cfg.Engine.AsIs(real, p.profile(real), o.Ignored)
+	return o
+}
+
+// ShownAsIs returns how many of the files that the sandbox has show as it is what only
+// a rule would hide: the project's tests by their names, and what the user approved.
+func (p *Projector) ShownAsIs() (tests, approved int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for real, e := range p.byReal {
+		if e.kind != kindText {
+			continue
+		}
+		switch p.cfg.Engine.AsIs(real, p.profile(real), p.ignore[real]) {
+		case store.AsIsTests:
+			tests++
+		case store.AsIsAll:
+			approved++
+		}
+	}
+	return tests, approved
 }
 
 // project projects one real path, or records why it is withheld. Of one that can't
@@ -137,7 +165,7 @@ func (p *Projector) redactLink(e *entry) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
-	res, err := p.cfg.Engine.Redact(target, detect.ProfileDefault, p.origin(e.real))
+	res, err := p.cfg.Engine.Redact(target, detect.ProfileDefault, p.ofName(e.real))
 	e.kind, e.r0, e.p0, e.seen = kindLink, []byte(target), []byte(res.Text), res.Seen
 	return true, err
 }
@@ -234,7 +262,7 @@ func (p *Projector) redactText(e *entry, text string) (spans []detect.Span, ok b
 func (p *Projector) projectName(real string) (string, error) {
 	parts := strings.Split(real, "/")
 	for i, c := range parts {
-		res, err := p.cfg.Engine.Redact(c, detect.ProfileDefault, p.origin(real))
+		res, err := p.cfg.Engine.Redact(c, detect.ProfileDefault, p.ofName(real))
 		if err != nil {
 			return "", err
 		}

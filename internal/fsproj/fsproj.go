@@ -54,7 +54,10 @@ type Config struct {
 	Databases func([]database.Named)
 	// Git runs git in the real workspace, and no program that a repository's
 	// settings name; nil when it is not a repository.
-	Git     func(ctx context.Context, args ...string) ([]byte, error)
+	Git func(ctx context.Context, args ...string) ([]byte, error)
+	// Let are the files that git ignores and the user let the sandbox have all
+	// the same: their settings, by path from the workspace's root (let.go).
+	Let     []string
 	Engine  *detect.Engine
 	Store   *store.Store
 	Alarms  *alarm.Bus
@@ -76,6 +79,7 @@ type Projector struct {
 	held    map[string]bool   // identifier marker IDs the repository contains
 	clear   map[string]bool   // marker IDs of stale values: whether the sandbox reads them (readInClear)
 	lists   map[string]bool   // files named as PgBouncer's list of users (findLists), by anycase.Fold; false: not any more
+	ignore  map[string]bool   // real paths that git ignores: secret files, the only ones of them that are projected
 	version uint64            // the store's version at the last re-scrub
 	moves   uint64            // and Store.Moves when all files were settled
 	// names is what guesses took in the code, during the first projection
