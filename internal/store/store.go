@@ -211,6 +211,7 @@ type Store struct {
 	matchers  uint64                // changes with those (MovedVersion)
 	moves     uint64                // and with every new place (Moves)
 	exempt    map[[32]byte]bool     // hashes of values the user said are no secrets
+	returned  []Returned            // and what stood for them (returned.go)
 	left      map[[32]byte]struct{} // of values that a file shows as they are (Leave); not written
 	approved  []Approval
 	denied    []Approval // what the user said no to, for as long as the store is open
@@ -373,6 +374,7 @@ func (s *Store) load() error {
 		}
 		s.exempt[sum] = true
 	}
+	s.returned = c.Returned
 	for _, h := range c.Relayed {
 		sum, ok := parseSum(h)
 		if !ok {
@@ -425,6 +427,8 @@ type contents struct {
 	Named    []string             `json:"named_hosts,omitempty"`
 	// Moved are the values that were put where no rule finds them, by marker ID.
 	Moved map[string]movedValue `json:"moved,omitempty"`
+	// Returned are the values that are no secrets any more, by their markers.
+	Returned []Returned `json:"returned,omitempty"`
 }
 
 // KeyRule is the rule of the entry that is the store's own key.
@@ -1049,7 +1053,7 @@ func (s *Store) Flush() error {
 	slices.SortFunc(entries, func(a, b *Entry) int { return strings.Compare(a.ID, b.ID) })
 	plain, err := json.Marshal(contents{Rules: s.rules, Entries: entries, Relayed: sumsOf(s.relayed), Pending: s.pending, Approved: s.approved,
 		Bindings: s.bindings, Exempt: sumsOf(s.exempt), Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
-		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent, Queued: s.queued, Ran: s.ran, Gone: s.gone, Watched: s.watched, Named: s.namedHosts(), Moved: s.movedValues()})
+		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent, Queued: s.queued, Ran: s.ran, Gone: s.gone, Watched: s.watched, Named: s.namedHosts(), Moved: s.movedValues(), Returned: s.returned})
 	if err != nil {
 		return err
 	}
