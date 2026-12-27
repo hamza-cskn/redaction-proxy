@@ -117,7 +117,7 @@ DB_ON_HOST=1 python3 tools/live-projects/run.py SRC OUT microblog --mode=proxy
 python3 tools/live-projects/summary.py OUT                      # table
 ```
 
-Docker, Go and Python 3 are needed; the network is only for the clone, the Docker Official images and the package installs inside containers. The containers are `rplive-p-*` and `rp-rplive-*`, deleted at the end of the run; the images (`rplive-proxy`, `rplive-p-*-plain`) stay. `KEEP=1` leaves the run up, `SKIP_PROXY_BUILD=1` doesn't rebuild the proxy image.
+Docker, Go and Python 3 are needed; the network is only for the clone, the Docker Official images and the package installs inside containers. The project is copied into a folder with the name of its repository, as a user's clone has it: the proxy takes the folder's name for the project's own and doesn't hide it. The containers are `rplive-p-*` and, the launcher's, `rp-<repository>-*`, deleted at the end of the run; the images (`rplive-proxy`, `rplive-p-*-plain`) stay. `KEEP=1` leaves the run up, `SKIP_PROXY_BUILD=1` doesn't rebuild the proxy image.
 
 ## In GitHub Actions, with nobody at the console
 

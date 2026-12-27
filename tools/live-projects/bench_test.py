@@ -262,7 +262,7 @@ class Bench(unittest.TestCase):
             def console(self, verb):
                 return json.dumps([{'host': 'localhost', 'port': 5432, 'kind': 'postgres', 'open': True}])
 
-        project = {'secrets': {}, 'db_hosts': ['@@h_db@@:5432', '@@h_cache@@:6379'], 'copy': {'.env': '.env.example'}, 'steps': [['config', 'cp app.conf.example app.conf']],
+        project = {'repo': 'https://example.org/a/a', 'secrets': {}, 'db_hosts': ['@@h_db@@:5432', '@@h_cache@@:6379'], 'copy': {'.env': '.env.example'}, 'steps': [['config', 'cp app.conf.example app.conf']],
                    'services': {'db': {'image': 'postgres:18', 'ready': ['true']}, 'cache': {'image': 'redis:8', 'ready': ['true']}}}
         for name in ('.env.example', 'app.conf.example'):
             run.write(os.path.join(d, 'src', 'a', 'repo', name), 'x')
@@ -295,6 +295,19 @@ class Bench(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:  # a project that asks for nothing
             r, _ = self.start(d, 'setup', said='Found 2 secrets\nPreparing the sandbox ...\n')
             self.assertEqual((r.result['asked_at_start'], r.result['opened_at_start'], r.result['left_closed']), ([], {}, []))
+
+    def test_the_folder_has_the_repositorys_name(self):
+        for name, p in REPOS.items():
+            self.assertRegex(os.path.basename(p['repo']), r'^[\w.-]+(?<!\.git)$', name)
+        for mode in ('baseline', 'proxy', 'answered', *run.AS_BARE):
+            with self.subTest(mode), tempfile.TemporaryDirectory() as d:
+                run.write(os.path.join(d, 'src', 'shop-js', 'repo', 'state'), 'x')
+                with mock.patch.multiple(run, PROJECTS={'shop-js': {'repo': 'https://example.org/a/Shop.js', 'secrets': {}, 'steps': []}}, BY_HAND=False):
+                    r = run.Run('shop-js', mode, os.path.join(d, 'src'), os.path.join(d, 'out'))
+                r.log.close()
+                self.assertEqual((os.path.relpath(r.ws, r.dir), os.listdir(r.ws), r.S['ws']), ('rplive-shop-js-ws/Shop.js', ['state'], r.ws))
+                r.down()
+                self.assertEqual(os.listdir(os.path.join(d, 'out', 'runs')), [])
 
     def test_the_answer_reaches_the_launcher(self):
         args = []

@@ -6,9 +6,10 @@ redaction proxy, and measures where each one gets stuck (docs/live-projects.md).
 SRC_DIR/<project>/repo is a clone of the project (projects.py names the
 repository); it is copied, never run on this machine: every command of the
 project runs in a container. Fake secrets are generated per run. Docker
-resources are named rplive-* (the launcher's are rp-rplive-*) and removed at
-the end of each run. Results go to OUT_DIR/<project>-<mode>.json, with the
-console lines and every step's output in OUT_DIR/<project>-<mode>.log.
+resources are named rplive-* (the launcher's rp-<repository>-*, after the
+project's folder, as a user's are) and removed at the end of each run. Results
+go to OUT_DIR/<project>-<mode>.json, with the console lines and every step's
+output in OUT_DIR/<project>-<mode>.log.
 
 baseline: the same image the sandbox is built from, with the same tools, on a
 network with the project's services, no proxy. proxy: discover, then the
@@ -237,7 +238,9 @@ class Run:
         # A new directory each run: Docker Desktop may still know a removed one.
         self.dir = os.path.join(out, 'runs', '%s-%s-%d' % (name, mode, time.time()))
         os.makedirs(self.dir)
-        self.ws = os.path.join(self.dir, 'rplive-%s-ws' % name)
+        # The folder has the name that "git clone" gives it: the proxy takes that
+        # for the project's own name, and doesn't hide it.
+        self.ws = os.path.join(self.dir, 'rplive-%s-ws' % name, os.path.basename(self.p['repo']))
         self.S = {k: fake(v) for k, v in self.p['secrets'].items()}
         # A key that every browser gets (Stripe's pk_test_) is none either.
         self.secrets = {k: v for k, v in self.S.items() if k not in self.p.get('published', ())}
