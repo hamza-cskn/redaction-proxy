@@ -28,8 +28,12 @@ the only lines in the policy are what that developer would type to open them
 ("databases", counted as "typed"), and the launcher stays running. paranoid: bare
 in all of that, with the policy's "mode": "paranoid". Then it checks that no
 generated secret is in what the sandbox sees: its files, its processes'
-environment and command lines, every step's output, and the proxy's log."""
-import base64, json, os, re, secrets, shlex, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
+environment and command lines, every step's output, and the proxy's log.
+
+With BY_HAND=true a project that opened then gets the steps that somebody wrote
+by hand (byhand/<project>.json), in the same box. They are there for what they
+print, which somebody reads, and count for nothing in the project's result."""
+import base64, gzip, json, os, re, secrets, shlex, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'live'))
@@ -47,6 +51,10 @@ HOST_SUFFIX = os.environ.get('HOST_SUFFIX', '.rplive.internal')
 # project's files name them host.docker.internal (docs/opencode.md).
 DB_ON_HOST = bool(os.environ.get('DB_ON_HOST'))
 UNATTENDED = bool(os.environ.get('UNATTENDED'))
+BY_HAND = os.environ.get('BY_HAND') == 'true'
+# A word that the workflow makes up and writes into its log before anything of the
+# project runs. Nothing here passes it on: a line that has it is no project's.
+MARK = os.environ.pop('MARK', '')
 UID, GID = os.getuid(), os.getgid()
 # The modes with nothing prepared by hand.
 AS_BARE = ('bare', 'paranoid')
@@ -111,6 +119,20 @@ def block(tag, result):
     pair of lines is the harness's own, whatever a project printed before."""
     # GitHub's log hides what follows "Bearer ", the quote behind it too.
     return '=== rplive result %s begin ===\n%s\n=== rplive result %s end ===' % (tag, result.replace('Bearer ', 'Bearer\\u0020'), tag)
+
+
+def whole(tag, result):
+    """The result for a program to cut out exactly as it is: GitHub's log hides
+    what looks like a secret and rewrites what looks like an error, so packed and
+    in base64 (base64 -d | gunzip). MARK is in the lines around it: a project can
+    print such lines too, also in a later mode, but not with that word."""
+    return block('%s %s' % (MARK, tag), base64.encodebytes(gzip.compress(result.encode())).decode().rstrip())
+
+
+def both_ends(text, most=20000):
+    """A long output's beginning and end, and between them how much is missing."""
+    n = most // 2
+    return text if len(text) <= most else '%s\n[... %d characters are missing here ...]\n%s' % (text[:n], len(text) - 2 * n, text[-n:])
 
 
 def flat(text):
@@ -198,6 +220,9 @@ class Run:
         self.log = open(os.path.join(out, self.tag + '.log'), 'w')
         self.seen = []  # everything the sandbox printed
         self.result = {'project': name, 'mode': mode, 'steps': [], 'friction': [], 'ok': False, 'opens': False, 'stuck_at': None}
+        if BY_HAND:  # a step that ran has its exit code there
+            with open(os.path.join(HERE, 'byhand', name + '.json'), encoding='utf-8') as f:
+                self.result['by_hand'] = [dict(s, exit='not run') for s in json.load(f)['steps']]
         # The workspace as the user has it: the clone, with their files.
         shutil.copytree(os.path.join(src, name, 'repo'), self.ws, symlinks=True)
         for dst, frm in self.p.get('copy', {}).items():
@@ -315,6 +340,22 @@ class Run:
         self.result['opens'] = True
         return not self.result['stuck_at']
 
+    def by_hand(self):
+        """The steps that somebody wrote by hand, if the project opened: each once,
+        whatever became of the one before, and nobody answers."""
+        steps = self.result.get('by_hand', []) if self.result['opens'] else []
+        sandbox = steps and self.mode != 'baseline'
+        if sandbox:
+            self.events()  # what came before is not theirs
+        for s in steps:
+            self.at, self.heard, t0 = s['do'], [], time.time()
+            rc, out = self.exec(s['run'], timeout=300)
+            s.update(exit=rc, seconds=round(time.time() - t0, 1), output=both_ends(out))
+            self.say('--- by hand: %s: exit code %d\n%s' % (s['do'], rc, s['output']))
+            if sandbox:
+                self.events()
+                s['console'] = [c['text'] for c in self.words()]
+
     def why(self, entry, server):
         """Beside a failed step: its exit code, what is known about memory,
         and what the server wrote, if the step asked one."""
@@ -363,6 +404,7 @@ class Run:
         self.result['setup_seconds'] = round(time.time() - t0, 1)
         self.result['ok'] = self.steps()
         self.result['memory'] = self.memory()  # memory.peak: the most the steps took
+        self.by_hand()
 
     def run_services(self, net=None, ports=None):
         """The services as containers of their own: on net under their
@@ -477,6 +519,7 @@ class Run:
         self.result['memory'] = self.memory()  # memory.peak: the most the steps took
         self.result['refused'] = sorted(self.blocked)
         self.result['console'] = self.words()
+        self.by_hand()
         self.leaks()
         if self.mode in AS_BARE and self.name == CHECKED:  # last: it ends the launcher
             self.result['database_checks'] = self.database_checks()
@@ -708,6 +751,9 @@ def main():
                 text = json.dumps(r.result, indent=2)
                 with open(os.path.join(out, r.tag + '.json'), 'w') as f:  # first: a run that is stopped has seconds left
                     f.write(text)
+                if BY_HAND:  # their outputs would break the JSON that the log shows
+                    print(whole(r.tag, text), flush=True)
+                    text = json.dumps({k: v for k, v in r.result.items() if k != 'by_hand'}, indent=2)
                 print(block(r.tag, text), flush=True)
                 r.down()
                 r.say('RESULT ' + json.dumps({k: r.result.get(k) for k in ('ok', 'stuck_at', 'wall_seconds', 'friction', 'leaks')}))

@@ -3,6 +3,9 @@
 # those that tools/live-projects/bench.txt names; the run's page gets one
 # table (docs/live-projects.md). With "[paranoid]" in the message of the last
 # commit they run only without the proxy and, with nothing prepared, in paranoid mode.
+# With "[by hand]" only those run for which somebody wrote steps by hand
+# (tools/live-projects/byhand): without the proxy, with it, and with nothing
+# prepared. These steps come after the recipe's.
 #
 # This runs the projects' own code. The computer it runs on is GitHub's and
 # gone afterwards, there is no secret on it, and nothing here may write to
@@ -15,6 +18,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  BY_HAND: ${{ contains(github.event.head_commit.message, '[by hand]') }}
 
 defaults:
   run:
@@ -50,7 +56,7 @@ jobs:
       PROJECTS: tools/live-projects/repos.json
       SKIP_PROXY_BUILD: 1 # "make images" did
       UNATTENDED: 1
-      PARANOID: ${{ contains(github.event.head_commit.message, '[paranoid]') }}
+      PARANOID: ${{ contains(github.event.head_commit.message, '[paranoid]') && !contains(github.event.head_commit.message, '[by hand]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,23 +69,28 @@ jobs:
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup
       - name: The images of the proxy and the sandbox
         run: make images PROXY_IMAGE=rplive-proxy:latest
+      # The log is what the steps by hand are read from. A word for the lines
+      # that count in it, before anything of the project is here to print it.
+      - if: ${{ env.BY_HAND == 'true' }}
+        run: echo "MARK=$(openssl rand -hex 16)" | tee -a "$GITHUB_ENV"
       - run: python3 tools/live-projects/bench.py clone "$PROJECT" "$RUNNER_TEMP/src"
-      # What a project prints is no command to GitHub's runner.
+      # What a project prints is no command to GitHub's runner. Steps by hand
+      # can take 40 minutes more: six, each 5 minutes at most.
       - name: Without redaction proxy
-        timeout-minutes: 40
+        timeout-minutes: ${{ env.BY_HAND == 'true' && 80 || 40 }}
         run: |
           echo "::stop-commands::$(openssl rand -hex 16)"
           exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=baseline
       - name: With it, and nobody at the console
         if: ${{ !cancelled() && env.PARANOID != 'true' }}
-        timeout-minutes: 50
+        timeout-minutes: ${{ env.BY_HAND == 'true' && 90 || 50 }}
         run: |
           echo "::stop-commands::$(openssl rand -hex 16)"
           exec python3 tools/live-projects/run.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" "$PROJECT" --mode=proxy
       # For a project that opens without it and stops with nobody there: what
       # would somebody have to answer, and does it open then?
       - name: With it, and somebody who answers
-        if: ${{ !cancelled() && env.PARANOID != 'true' }}
+        if: ${{ !cancelled() && env.PARANOID != 'true' && env.BY_HAND != 'true' }}
         timeout-minutes: 60
         run: |
           echo "::stop-commands::$(openssl rand -hex 16)"
@@ -92,7 +103,7 @@ jobs:
       # computer itself: what a person has who types "redactproxy launch".
       - name: With it, nobody at the console, and nothing prepared
         if: ${{ !cancelled() && env.PARANOID != 'true' }}
-        timeout-minutes: 50
+        timeout-minutes: ${{ env.BY_HAND == 'true' && 90 || 50 }}
         run: |
           echo "::stop-commands::$(openssl rand -hex 16)"
           jq -e .opens "$RUNNER_TEMP/out/$PROJECT-baseline.json" > /dev/null || exit 0

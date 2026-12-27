@@ -4,18 +4,26 @@ help (.github/workflows/bench.yml, docs/live-projects.md).
 
     bench.py list               the projects of bench.txt, as the workflow takes them
     bench.py clone PROJECT SRC  its repository at its commit, as SRC/PROJECT/repo
-    bench.py table OUT          what run.py left in OUT, as Markdown; all of it in OUT/bench.json"""
-import json, os, re, subprocess, sys
+    bench.py table OUT          what run.py left in OUT, as Markdown; all of it in OUT/bench.json
+
+With BY_HAND=true list and table are about the projects for which somebody
+wrote steps by hand (byhand/), and the table is about these steps."""
+import glob, json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def listed(text, repos):
+def listed(text, repos, where='bench.txt'):
     names = [n for n in (line.split('#')[0].strip() for line in text.splitlines()) if n]
     wrong = [n for n in names if n not in repos]
     if wrong or not 0 < len(names) <= 256 or len(set(names)) < len(names):  # GitHub runs 256 jobs of a kind
-        sys.exit('bench.txt: 1 to 256 names of repos.json, each once; not one of them: %s' % (', '.join(wrong) or '-'))
+        sys.exit('%s: 1 to 256 names of repos.json, each once; not one of them: %s' % (where, ', '.join(wrong) or '-'))
     return names
+
+
+def by_hand():
+    """The projects for which somebody wrote steps by hand."""
+    return sorted(os.path.basename(f)[:-5] for f in glob.glob(os.path.join(HERE, 'byhand', '*.json')))
 
 
 def clone(repo, commit, to, submodules=False):
@@ -151,9 +159,22 @@ def paranoid_table(names, repos, results):
     return text
 
 
+def by_hand_table(names, repos, results):
+    """For a run of the steps that somebody wrote by hand; results as table() has them."""
+    def ended(r):
+        return '%d of %d' % (sum(s['exit'] == 0 for s in r['by_hand']), len(r['by_hand'])) if opens(r) else state(r)
+    rows = []
+    for n in names:
+        b, p, _, z = results[n]
+        rows.append('| [%s](%s) | %s | %s | %s | %s / %s |' % (n, repos[n]['repo'], ended(b), ended(p), ended(z), leaks(p), leaks(z)))
+    return '\n'.join(['How many of the steps that somebody wrote by hand ended with 0. What they printed says more: it is in bench.json, and in each job\'s log.', '',
+                      '| project | without | with | with nothing prepared | leaks: with / with nothing prepared |', '|---|---|---|---|---|'] + rows)
+
+
 def main():
     repos = json.load(open(os.path.join(HERE, 'repos.json')))
-    names = listed(open(os.path.join(HERE, 'bench.txt')).read(), repos)
+    hand = os.environ.get('BY_HAND') == 'true'
+    names = listed('\n'.join(by_hand()), repos, 'byhand/') if hand else listed(open(os.path.join(HERE, 'bench.txt')).read(), repos)
     what = sys.argv[1:]
     if what == ['list']:
         print('projects=' + json.dumps(names))
@@ -173,7 +194,7 @@ def main():
         results = {n: tuple(load(n, mode) for mode in ('baseline', 'proxy', 'answered', 'bare')) for n in names}
         json.dump([{'project': n, 'repo': repos[n]['repo'], 'commit': repos[n]['commit'], 'not_allowed': repos[n].get('registries', []),
                     'without': b, 'with': p, 'answered': a, 'bare': z} for n, (b, p, a, z) in results.items()], open(os.path.join(what[1], 'bench.json'), 'w'), indent=1)
-        print(table(names, repos, results))
+        print((by_hand_table if hand else table)(names, repos, results))
     else:
         sys.exit(__doc__)
 

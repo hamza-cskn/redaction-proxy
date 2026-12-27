@@ -127,3 +127,17 @@ Each push to the branch `claude/bench` starts `.github/workflows/bench.yml`: one
 - **Paranoid only:** with `[paranoid]` in the last commit's message the same projects are opened only without the proxy and with `--mode=paranoid` (like `bare`, with `"mode": "paranoid"` in the policy).
 - **For other projects** move the `#` at the beginning of the lines in `bench.txt` and push. The recipes are in `repos.json`: repo, pinned commit, services, generated secrets, steps and expected output. They were written by reading and run here for the first time: a step that fails without the proxy too may be the recipe's fault.
 - **Price:** standard runners are free in a public repo. In a private one each job takes from the account's monthly minutes, and when those are used up it costs money.
+
+### Steps by hand
+
+Where a project opens and its automated tests fail only because a value in their own data is hidden, the tests can't say whether the project is usable in the sandbox. For such projects somebody wrote down what a person would type who uses the project and works on it, 3 to 6 commands each, in `tools/live-projects/byhand/PROJECT.json`:
+
+```
+{"project": "trurl", "used_for": "takes URLs apart and changes them",
+ "steps": [{"do": "Change the port", "run": "./trurl --url https://example.org/a --set port=8080", "look_for": "https://example.org:8080/a"}, …]}
+```
+
+- **To start such a run** push to `claude/bench` with `[by hand]` in the last commit's message. Only the projects with such a file are opened: without the proxy, with it, and with nothing prepared (`--mode=bare`). On your own computer: `BY_HAND=true PROJECTS=tools/live-projects/repos.json python3 tools/live-projects/run.py SRC OUT PROJECT`.
+- **After the recipe's steps**, in the same container and with the server still up, each command runs once, for 5 minutes at most. Nobody answers at the console, and one that fails stops nothing. They count for nothing in whether the project opens; where it doesn't open they don't run.
+- **The result** has to be read by somebody, the three ways beside each other: `by_hand` in `bench.json` has for each command what it wrote (of more than 20,000 characters the first and the last 10,000), its exit code, and what the console said meanwhile. The table on the run's page only counts those that ended with 0.
+- **In the job's log** this result stands packed (`base64 -d | gunzip`), because GitHub hides there what looks like a secret: between `=== rplive result WORD PROJECT-proxy begin ===` and `… end ===`. WORD is new for each job and stands in its log as `MARK=WORD` before the project is fetched: a project can print such lines too, but not with that word.

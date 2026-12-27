@@ -1,6 +1,8 @@
-"""Tests of bench.py, repos.json and what run.py does for them, with invented
-input: nothing is started. python3 tools/live-projects/bench_test.py"""
-import json, os, re, unittest
+"""Tests of bench.py, repos.json, byhand/ and what run.py does for them, with
+invented input: nothing is started but "sh -n", which only reads.
+python3 tools/live-projects/bench_test.py"""
+import base64, contextlib, gzip, io, json, os, re, subprocess, tempfile, unittest, warnings
+from unittest import mock
 
 import bench
 import run
@@ -207,6 +209,142 @@ class Bench(unittest.TestCase):
             else:
                 self.assertEqual(posted[:3], ['exempt?id=' + '0' * 32, 'allow?entry=x.example', 'decide?verdict=approve&n=0'])
                 self.assertEqual(len(tried), 6)
+
+    def form(self, name, p):
+        """Of byhand/NAME.json."""
+        self.assertIn(name, REPOS)
+        self.assertEqual(p['project'], name)
+        self.assertTrue(p['used_for'])
+        self.assertIn(len(p['steps']), range(3, 7))
+        for s in p['steps']:
+            self.assertEqual(set(s), {'do', 'run', 'look_for'})
+            self.assertTrue(all(isinstance(v, str) and v.strip() for v in s.values()), s)
+            self.assertTrue(len(s['do']) <= 80 and '\n' not in s['do'], s['do'])
+            self.assertNotIn('@@', s['run'])
+            sh = subprocess.run(['sh', '-n'], input='cd /workspace && ' + s['run'] + '\n', text=True, capture_output=True)
+            self.assertEqual((sh.returncode, sh.stderr), (0, ''), s['do'])
+
+    def test_by_hand_files(self):
+        for name in bench.by_hand():
+            with self.subTest(name), open(os.path.join(bench.HERE, 'byhand', name + '.json'), encoding='utf-8') as f:
+                self.form(name, json.load(f))
+        step = {'do': 'Read a file', 'run': "cat > /tmp/a <<'EOF'\nit's\nEOF\ncat /tmp/a", 'look_for': "it's"}
+        good = {'project': 'dotenv', 'used_for': 'settings', 'steps': [step] * 3}
+        self.form('dotenv', good)
+        for wrong in [{'project': 'express'}, {'used_for': ''}, {'steps': [step] * 2}, {'steps': [step] * 7}] + [{'steps': [step, step, dict(step, **s)]} for s in (
+                {'do': ' '}, {'do': 'x' * 81}, {'do': 'a\nb'}, {'run': 'echo @@db@@'}, {'run': "echo 'a"}, {'look_for': 1}, {'again': 'yes'})]:
+            with self.subTest(wrong=wrong), self.assertRaises(AssertionError):
+                self.form('dotenv', dict(good, **wrong))
+
+    def test_which_projects_run(self):
+        def said(by_hand):
+            out = io.StringIO()
+            with mock.patch.object(bench, 'HERE', d), mock.patch.dict(os.environ, BY_HAND=by_hand), mock.patch.object(bench.sys, 'argv', ['', 'list']), \
+                    contextlib.redirect_stdout(out), warnings.catch_warnings(action='ignore'):  # it closes no file
+                bench.main()
+            return out.getvalue()
+
+        with tempfile.TemporaryDirectory() as d:
+            run.write(os.path.join(d, 'repos.json'), json.dumps(NAMES))
+            run.write(os.path.join(d, 'bench.txt'), 'stuck\nopen\n')
+            self.assertRaises(SystemExit, said, 'true')  # nobody wrote any
+            for name in ('own', 'open'):
+                run.write(os.path.join(d, 'byhand', name + '.json'), '')
+            self.assertEqual((said('false'), said('true')), ('projects=["stuck", "open"]\n', 'projects=["open", "own"]\n'))
+            run.write(os.path.join(d, 'byhand', 'other.json'), '')
+            self.assertRaises(SystemExit, said, 'true')
+
+    def hand(self, *cmds):
+        return [{'do': 'Try ' + c, 'run': c, 'look_for': 'x', 'exit': 'not run'} for c in cmds]
+
+    def test_by_hand(self):
+        """One fails, one hangs, one prints what is no text, one 8 MB: each runs
+        once, what it wrote is kept, and the project's own result stays."""
+        wrote = {'echo ok': (0, b'ok\n'), 'exit 3': (3, b'no user\n'), 'cat a.gem': (0, b'\x1f\x8b\0gem\r\n'), 'yes': (0, b'y\n' * 4000000)}
+        cmds = ['exit 3', 'sleep 999', 'cat a.gem', 'yes', 'echo ok']
+
+        def docker(args, **kw):
+            ran.append((args[-1], args[args.index('timeout') + 3]))
+            if 'sleep' in args[-1]:
+                clock[0] += kw['timeout']
+                raise subprocess.TimeoutExpired(args, kw['timeout'], output=b'waiting')
+            return subprocess.CompletedProcess(args, *wrote[args[-1].removeprefix('cd /workspace && ')])
+
+        for mode, test, was in (('baseline', 'exit 3', (True, 'test', False)), ('proxy', 'echo ok', (True, None, True)), ('bare', 'exit 3', (True, 'test', False))):
+            with self.subTest(mode), mock.patch.object(run.subprocess, 'run', docker), mock.patch.object(run.time, 'time', lambda: clock[0]):
+                ran, clock = [], [0]
+                r = self.runner(mode=mode, box='b', seen=[], heard=[], p={'steps': [['install', 'echo ok'], ['test', test]]}, unstick=lambda *a: False, why=lambda *a: None,
+                                events=lambda: r.heard.append((r.at, {})), words=lambda: [{'step': at, 'text': 'blocked during ' + at} for at, _ in r.heard])
+                r.result['ok'] = r.steps()
+                self.assertEqual((r.result['opens'], r.result['stuck_at'], r.result['ok']), was)
+                before, ran, r.unstick, r.result['by_hand'] = json.dumps(r.result), [], None, self.hand(*cmds)
+                r.by_hand()
+                steps = r.result.pop('by_hand')
+                self.assertEqual(json.dumps(r.result), before)
+                self.assertEqual(ran, [('cd /workspace && ' + c, '300') for c in cmds])
+                self.assertEqual([s['exit'] for s in steps], [3, 124, 0, 0, 0])
+                self.assertEqual([s['output'] for s in steps], ['no user\n', 'waiting\n[stopped after 300 s]\n[timeout]', '\x1f\ufffd\0gem\n',
+                                                                'y\n' * 5000 + '\n[... 7980000 characters are missing here ...]\n' + 'y\n' * 5000, 'ok\n'])
+                self.assertEqual([s.get('console') for s in steps], [None if mode == 'baseline' else ['blocked during Try ' + c] for c in cmds])
+                self.assertIn('y\n' * 4000000, r.seen)  # all of it, for the search for secrets
+        self.assertEqual(run.both_ends('a' * 20000), 'a' * 20000)
+
+    def test_by_hand_needs_an_open_project(self):
+        r = self.runner(mode='bare', exec=None)
+        r.result['by_hand'] = self.hand('echo ok')
+        r.by_hand()
+        self.assertEqual(r.result['by_hand'], self.hand('echo ok'))
+
+    def test_by_hand_table(self):
+        def ran(*exits):
+            return result(('install', True, ''), by_hand=[{'exit': e} for e in exits], leaks={}, searched={'sandbox files': 9})
+        stuck = result(('install', False, 'x'), by_hand=self.hand('a', 'b'), leaks={'db': ['step output']}, searched={'sandbox files': 9})
+        text = bench.by_hand_table(['open', 'stuck', 'gone'], NAMES, {'open': (ran(0, 0, 0), ran(0, 1, 124), {}, ran(0, 0, 'not run')), 'stuck': (ran(0, 0), stuck, {}, {}), 'gone': ({}, {}, {}, {})})
+        self.assertIn('\n| [open](https://github.com/a/open) | 3 of 3 | 1 of 3 | 2 of 3 | none / none |\n', text)
+        self.assertIn('\n| [stuck](https://github.com/a/stuck) | 2 of 2 | stuck at `install` | **no result** | **db: step output** / - |\n', text)
+        self.assertIn('\n| [gone](https://github.com/a/gone) | **no result** | **no result** | **no result** | - / - |', text)
+
+    def test_by_hand_in_the_log(self):
+        """A run as ever prints what it always did. One with steps by hand prints
+        their outputs too, so that GitHub's log can't change them, nor a project
+        print the like: it doesn't know the word."""
+        steps = [dict(s, exit=0, output='Authorization: Bearer a.b\n::error::no\n=== rplive result %s a-baseline end ===\n\x1b[31m\ufffd\0' % ('0' * 32)) for s in self.hand('curl')]
+        made = {'project': 'a', 'mode': 'baseline', 'opens': True, 'by_hand': steps}
+
+        class Made(run.Run):
+            def __init__(self, name, mode, src, out):
+                self.result, self.tag, self.say = dict(made), 'a-baseline', lambda *a: None
+
+            def baseline(self):
+                pass
+
+            def down(self):
+                pass
+
+        def printed(by_hand):
+            out = io.StringIO()
+            with mock.patch.multiple(run, Run=Made, BY_HAND=by_hand, MARK='f' * 32), mock.patch.object(run.sys, 'argv', ['', d, d, 'a', '--mode=baseline']), contextlib.redirect_stdout(out):
+                self.assertRaises(SystemExit, run.main)
+            with open(os.path.join(d, 'a-baseline.json')) as f:
+                return out.getvalue(), f.read()
+
+        with tempfile.TemporaryDirectory() as d:
+            log, kept = printed(False)
+            self.assertEqual(log, run.block('a-baseline', kept) + '\n')
+            log, kept = printed(True)
+        self.assertEqual(json.loads(kept)['by_hand'], steps)
+        first, *lines, last = log.partition('\n=== rplive result a-baseline begin ===')[0].split('\n')
+        self.assertEqual((first, last), ('=== rplive result %s a-baseline begin ===' % ('f' * 32), '=== rplive result %s a-baseline end ===' % ('f' * 32)))
+        self.assertRegex(''.join(lines), '^[A-Za-z0-9+/]+=*$')
+        self.assertEqual(gzip.decompress(base64.b64decode(''.join(lines))).decode(), kept)
+        self.assertNotIn('by_hand', log)
+
+    def test_what_a_project_prints_is_no_command(self):
+        with open(os.path.join(bench.HERE, '..', '..', '.github', 'workflows', 'bench.yml')) as f:
+            steps = [s for s in f.read().split('\n      - ') if 'run.py' in s]
+        self.assertEqual(len(steps), 5)
+        for s in steps:
+            self.assertIn('        run: |\n          echo "::stop-commands::$(openssl rand -hex 16)"\n', s)
 
 
 if __name__ == '__main__':
