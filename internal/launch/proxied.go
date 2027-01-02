@@ -17,8 +17,6 @@ import (
 	"time"
 
 	"redactproxy/internal/app"
-	"redactproxy/internal/detect"
-	"redactproxy/internal/discover"
 	"redactproxy/internal/fsproj"
 	"redactproxy/internal/gateway"
 	"redactproxy/internal/marker"
@@ -261,7 +259,7 @@ func (cfg *Config) learnProxied(d Deps, key []byte, id, token, file string) erro
 	if err := cfg.registerFound(st); err != nil {
 		return err
 	}
-	cfg.names = slices.Sorted(maps.Keys(detect.NewOwnNames(discover.OwnNames(cfg.Workspace))))
+	cfg.names = cfg.ownNames()
 	return st.Flush()
 }
 

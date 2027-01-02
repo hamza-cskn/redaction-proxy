@@ -122,8 +122,8 @@ func TestSandboxMakesNoNames(t *testing.T) {
 
 // A password that is a word, and that the sandbox writes as a name in the code before the
 // code had one like it, stays one on the real disk: a marker there would break it. It is
-// a guess all the same, and the console says so; where it is no code it becomes a marker,
-// as any known value.
+// a guess all the same, and the console says so; where it is no code it becomes a marker
+// in paranoid mode, as any known value, and is the word that was typed in default mode.
 func TestNewNameStaysCode(t *testing.T) {
 	defer func() { readers = detect.Config{} }()
 	for _, readers.Paranoid = range []bool{false, true} {
@@ -140,7 +140,11 @@ func TestNewNameStaysCode(t *testing.T) {
 			t.Errorf("paranoid %v: nobody was told", readers.Paranoid)
 		}
 		r.sandboxWrite("text.js", "x = \"tiger\"\n")
-		if got := r.readReal("text.js"); got != "x = \""+mk+"\"\n" {
+		want := "x = \"tiger\"\n"
+		if readers.Paranoid {
+			want = "x = \"" + mk + "\"\n"
+		}
+		if got := r.readReal("text.js"); got != want {
 			t.Errorf("paranoid %v: text.js on the real disk: %q", readers.Paranoid, got)
 		}
 		// Edited again, now and in the next run, whatever the sandbox sees there.

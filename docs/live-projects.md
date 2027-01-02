@@ -142,3 +142,16 @@ Where a project opens and its automated tests fail only because a value in their
 - **After the recipe's steps**, in the same container and with the server still up, each command runs once, for 5 minutes at most. Nobody answers at the console, and one that fails stops nothing. They count for nothing in whether the project opens; where it doesn't open they don't run.
 - **The result** has to be read by somebody, the three ways beside each other: `by_hand` in `bench.json` has for each command what it wrote (of more than 20,000 characters the first and the last 10,000), its exit code, and what the console said meanwhile. The table on the run's page only counts those that ended with 0.
 - **In the job's log** this result stands packed (`base64 -d | gunzip`), because GitHub hides there what looks like a secret: between `=== rplive result WORD PROJECT-proxy begin ===` and `… end ===`. WORD is new for each job and stands in its log as `MARK=WORD` before the project is fetched: a project can print such lines too, but not with that word.
+
+## What a rule does to a project, without a sandbox
+
+`tools/census` says for a project on disk what the sandbox would have otherwise than its user: each hidden place with its line before and after, the rule behind it, and where the value was learned if that is another file; the files that are left out, and why; the names that are changed. It needs no Docker, runs nothing of the project and writes nothing into it. The markers are the same in each run, so `diff` shows what a changed rule does:
+
+```
+go run ./tools/census PROJECT_DIR before.tsv
+# change the rule
+go run ./tools/census PROJECT_DIR after.tsv
+diff before.tsv after.tsv
+```
+
+`-mode paranoid` does the same for that mode. The values are written out: use it on projects whose secrets anyone may read. Use a clone, with the `.env` that a user has in it: a value that stands there is hidden wherever else it stands. A tarball from GitHub has no `.env`, and may lack more, tests first of all, for a project can mark what stays out (`export-ignore`). A folder without `.git` counts as one where git ignores nothing, and there folders of packages and caches (`node_modules`, `venv`) are left out even if the project's repository has such a one of its own.

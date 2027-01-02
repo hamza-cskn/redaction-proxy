@@ -36,8 +36,10 @@ type namedDatabase struct {
 }
 
 // namedDatabases returns the databases that the workspace's files name, each
-// once, with the first file that does.
-func namedDatabases(ctx context.Context, workspace string) (out []namedDatabase) {
+// once, with the first file that does. also are files that git ignores and
+// the sandbox may get: the settings files that the start asks about, whose
+// database is the one that the program uses.
+func namedDatabases(ctx context.Context, workspace string, also []string) (out []namedDatabase) {
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return nil
@@ -57,6 +59,11 @@ func namedDatabases(ctx context.Context, workspace string) (out []namedDatabase)
 	}
 	// A large project has tens of thousands of files, and this is before every start.
 	files := workspaceFiles(ctx, workspace)
+	for _, f := range also {
+		if !slices.Contains(files, f) {
+			files = append(files, f)
+		}
+	}
 	type found struct {
 		names   []database.Named
 		changed store.Changed

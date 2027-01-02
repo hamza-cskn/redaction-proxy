@@ -3,6 +3,7 @@ package fsproj
 import (
 	"os"
 	"path/filepath"
+	"redactproxy/internal/detect"
 	"strings"
 	"testing"
 )
@@ -83,24 +84,27 @@ func TestIgnoredSettingsEditedAndTakenBack(t *testing.T) {
 	}
 }
 
-// Settings that are code are read as code in default mode, or they would no longer run. So
-// a secret that only the rules for secret files find shows there: here a random one
-// under a name that says nothing. The same line in a file of plain settings is hidden, and
-// paranoid mode reads the code as a secret file too.
+// Settings that are code stay code in default mode, or they would no longer run, and their
+// values are a secret file's: a random one is hidden under a name that says nothing, as the
+// same line is in a file of plain settings. Paranoid mode reads the whole file as a secret
+// file.
 func TestIgnoredSettingsThatAreCode(t *testing.T) {
 	const line = "PEPPER = 'q7Hw2ErT9yUi4O1pLk6J'\n"
-	defer func(was bool) { readers.Paranoid = was }(readers.Paranoid)
+	defer func(was detect.Config) { readers = was }(readers)
 	for _, c := range []struct {
 		file     string
 		paranoid bool
 		shows    bool
 	}{
-		{"local_settings.py", false, true}, // the loosening, in default mode only
+		{"local_settings.py", false, false},
 		{"local_settings.py", true, false},
 		{"local.conf", false, false},
 		{"local.conf", true, false},
 	} {
-		readers.Paranoid = c.paranoid
+		readers.Paranoid, readers.SecretCode = c.paranoid, nil
+		if LetAsCode(c.file) { // as the proxy's start says it (internal/app)
+			readers.SecretCode = []string{c.file}
+		}
 		r := newRig(t, true, map[string]string{".gitignore": "/" + c.file + "\n", c.file: "DEBUG = False\n" + line})
 		r.cfg.Let = []string{c.file}
 		r.relaunch(nil)

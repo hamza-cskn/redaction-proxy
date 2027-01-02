@@ -1140,22 +1140,23 @@ func TestSigningKeysPaired(t *testing.T) {
 // may hold the same one by chance.
 func TestClearLowEntropyValueWrittenIsANotice(t *testing.T) {
 	r := newRig(t, false, map[string]string{"b.txt": "hello\n", "c.bin": "\x00\x01\n"})
-	mk, _ := r.st.Register("10.20.30.40", marker.IP, store.Origin{Source: store.SourceFile, Ref: "kubeconfig"})
+	r.st.Register("10.20.30.40", marker.IP, store.Origin{Source: store.SourceFile, Ref: "kubeconfig"})
+	// An address is written by many who never read it here: it is in the files as typed.
 	r.sandboxWrite("b.txt", "hello\nping 10.20.30.40\n")
-	if got := r.readReal("b.txt"); got != "hello\nping "+mk+"\n" {
+	if got := r.readReal("b.txt"); got != "hello\nping 10.20.30.40\n" {
 		t.Fatalf("b.txt on disk: %q", got)
 	}
 	r.sandboxWrite("c.bin", "\x00\x0110.20.30.40\n")
-	if got := r.readReal("c.bin"); got != "\x00\x01\n" {
+	if got := r.readReal("c.bin"); got != "\x00\x0110.20.30.40\n" {
 		t.Fatalf("c.bin on disk: %q", got)
 	}
 	n := 0
 	for _, e := range r.events(alarm.Notice) {
-		if e.Kind == "known value written to a file" {
+		if e.Kind == typedKind {
 			n++
 		}
 	}
-	if n != 2 || len(r.events(alarm.Alarm)) != 0 {
+	if n != 1 || len(r.events(alarm.Alarm)) != 0 { // once for the value
 		t.Fatalf("%d notices, alarms: %+v", n, r.events(alarm.Alarm))
 	}
 }

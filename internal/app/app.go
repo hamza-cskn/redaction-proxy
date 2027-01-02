@@ -206,7 +206,16 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if err != nil {
 		return err
 	}
-	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains, ProjectNames: cfg.ProjectNames, Paranoid: paranoid, Unredacted: shown})
+	// The ignored settings files that the user let the sandbox have, and that are code.
+	var code []string
+	if cfg.Files != nil {
+		for _, f := range cfg.Files.Let {
+			if fsproj.LetAsCode(f) {
+				code = append(code, f)
+			}
+		}
+	}
+	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains, ProjectNames: cfg.ProjectNames, Paranoid: paranoid, Unredacted: shown, SecretCode: code})
 	unlearned := 0
 	if shown != nil {
 		// Before any file is read: what the files outside the tests have is found again.

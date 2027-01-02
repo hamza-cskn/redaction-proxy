@@ -112,16 +112,19 @@ func (cfg *Config) closed(ctx context.Context, policy gateway.PolicyConfig, save
 		}
 	}
 	slices.SortFunc(ignored, func(a, b IgnoredFile) int { return strings.Compare(a.Path, b.Path) })
+	// The ignored files that the sandbox may get, now or by an earlier yes.
+	letOrAsked := slices.Clone(saved.IgnoredFiles)
 	for _, f := range ignored {
 		if slices.Contains(saved.IgnoredFiles, f.Path) {
 			continue
 		}
+		letOrAsked = append(letOrAsked, f.Path)
 		say := shown(f.By) + " names it"
 		if f.Template {
 			say = "beside its template " + shown(f.By)
 		}
 		if fsproj.LetAsCode(f.Path) && !cfg.Paranoid {
-			say += "; it is code, and is read as the project's other code is"
+			say += "; it is code: its code stays, and a weak password under a name that says nothing can show"
 		}
 		add(asked{kind: askFile, key: f.Path, say: say, late: late(f.By)})
 	}
@@ -132,7 +135,7 @@ func (cfg *Config) closed(ctx context.Context, policy gateway.PolicyConfig, save
 			open[a.String()] = true
 		}
 	}
-	for _, n := range namedDatabases(ctx, cfg.Workspace) {
+	for _, n := range namedDatabases(ctx, cfg.Workspace, letOrAsked) {
 		if n.Host == database.Local && !open[n.String()] && int(n.Port) != cfg.HostPort && !slices.Contains(database.Dockers, n.Port) {
 			add(asked{kind: askDatabase, key: n.String(), say: "(" + string(n.Kind) + ") in " + shown(n.File), late: wrote(n.changed)})
 		}
