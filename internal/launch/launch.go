@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -307,7 +306,7 @@ func Launch(ctx context.Context, cfg Config, d Deps) (_ *Running, err error) {
 	if cfg.discovered, err = cfg.discover(ctx, d); err != nil {
 		return nil, err
 	}
-	cfg.names = slices.Sorted(maps.Keys(detect.NewOwnNames(discover.OwnNames(cfg.Workspace))))
+	cfg.names = cfg.ownNames()
 	sc, err := scrubAll(cfg, key, id, authority, d.Getenv, d.Log)
 	if err != nil {
 		return nil, otherKey(err)

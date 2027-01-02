@@ -139,7 +139,7 @@ func TestRepositoryInsideSomebodyElses(t *testing.T) {
 	}
 	for k, v := range map[string]string{
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",
-		// As the proxy's git has it (gitIn in cmd/redactproxy): this folder and no other.
+		// As the proxy's git has it (gitexec.Lister): this folder and no other.
 		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": r.real,
 	} {
 		t.Setenv(k, v)

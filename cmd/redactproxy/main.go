@@ -314,27 +314,6 @@ func listenAt(addr string) (net.Listener, error) {
 	return net.Listen("tcp", addr)
 }
 
-// gitIn is git with args in real, a repository of the user's, for what it tracks
-// and ignores (fsproj). It reads no settings of theirs, and so not whether they
-// trust the repository of another user: their own git said yes, or the launcher
-// had started nothing (launch.Folder).
-func gitIn(ctx context.Context, real string, args []string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", real, "-c", "safe.directory=" + real, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
-	cmd.Env = []string{"HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
-	return cmd
-}
-
-// gitOf is gitIn for the projection of real; nil where that is no repository.
-func gitOf(real string) func(ctx context.Context, args ...string) ([]byte, error) {
-	if fi, err := os.Lstat(filepath.Join(real, ".git")); err != nil || !fi.IsDir() {
-		return nil
-	}
-	return func(ctx context.Context, args ...string) ([]byte, error) {
-		out, err := gitIn(ctx, real, args).Output()
-		return out, gitexec.Said(err)
-	}
-}
-
 // parse turns the command line into the app's configuration, reading the
 // secret files it names. Secret values are never logged.
 func parse(log *slog.Logger, args []string) (cfg app.Config, at addrs, err error) {
@@ -468,14 +447,14 @@ func parse(log *slog.Logger, args []string) (cfg app.Config, at addrs, err error
 	}
 	// A repository's file list is git's: what it ignores stays out.
 	if *realDir != "" {
-		cfg.Files = &fsproj.Config{Real: *realDir, Proj: *projDir, State: filepath.Dir(*storePath), Git: gitOf(*realDir), Let: letFiles}
+		cfg.Files = &fsproj.Config{Real: *realDir, Proj: *projDir, State: filepath.Dir(*storePath), Git: gitexec.Lister(*realDir), Let: letFiles}
 	}
 	for _, d := range dirs {
 		v := strings.SplitN(d, "=", 3)
 		if len(v) != 3 || v[0] == "" || v[1] == "" || !path.IsAbs(v[2]) || path.Clean(v[2]) != v[2] || v[2] == "/" {
 			return cfg, at, fmt.Errorf("-dir %q: want real=projection=name, the name an absolute path", d)
 		}
-		cfg.Dirs = append(cfg.Dirs, fsproj.Config{Real: v[0], Proj: v[1], Name: v[2], State: filepath.Dir(*storePath), Git: gitOf(v[0])})
+		cfg.Dirs = append(cfg.Dirs, fsproj.Config{Real: v[0], Proj: v[1], Name: v[2], State: filepath.Dir(*storePath), Git: gitexec.Lister(v[0])})
 	}
 	if *gitListen != "" {
 		if *realDir == "" || *gitWorkTree == "" {
