@@ -90,9 +90,11 @@ func (s *Store) copyOf(e *Entry) Entry {
 func (s *Store) exemptEntry(e *Entry) {
 	for _, piece := range s.byID {
 		if ofAnother(piece.Rule) && piece != e && piece.byRules() && strings.Contains(e.Value, piece.Value) {
+			s.returns(piece)
 			s.drop(piece.ID)
 		}
 	}
 	s.exempt[sha256.Sum256([]byte(e.Value))] = true
+	s.returns(e)
 	s.drop(e.ID)
 }

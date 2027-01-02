@@ -44,6 +44,7 @@ import (
 	"redactproxy/internal/netutil"
 	"redactproxy/internal/postgres"
 	"redactproxy/internal/redis"
+	"redactproxy/internal/scrub"
 	"redactproxy/internal/sinkhole"
 	"redactproxy/internal/sshagent"
 	"redactproxy/internal/standin"
@@ -200,8 +201,17 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if err := registerDeclared(cfg.Log, st, cfg.Declared); err != nil {
 		return err
 	}
-	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains, ProjectNames: cfg.ProjectNames,
-		Paranoid: cfg.Policy != nil && cfg.Policy.Mode == gateway.ModeParanoid})
+	paranoid := cfg.Policy != nil && cfg.Policy.Mode == gateway.ModeParanoid
+	shown, err := unredacted(cfg, paranoid)
+	if err != nil {
+		return err
+	}
+	eng := detect.New(st, detect.Config{DeclaredDomains: cfg.DeclaredDomains, ProjectNames: cfg.ProjectNames, Paranoid: paranoid, Unredacted: shown})
+	unlearned := 0
+	if shown != nil {
+		// Before any file is read: what the files outside the tests have is found again.
+		unlearned = st.Unlearn(func(ref string) bool { return shownAsIs(eng, ref) })
+	}
 	if aud != nil {
 		aud.Hide = hideKnown(eng)
 		aud.Record(audit.Event{Event: audit.SessionStart})
@@ -259,6 +269,7 @@ func Run(ctx context.Context, cfg Config, ls Listeners) error {
 	if err := fsproj.CatchUp(trees...); err != nil {
 		return err
 	}
+	tellShown(cfg, bus, aud, trees, shown != nil, unlearned)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 
 	errc := make(chan error, 8)
@@ -562,4 +573,63 @@ func registerDeclared(log *slog.Logger, st *store.Store, values []string) error 
 		log.Info("declared secrets loaded", "count", len(values))
 	}
 	return st.Flush()
+}
+
+// unredacted returns which files of the workspace show their values as they are: the
+// project's tests and what the policy names, for a sandbox in default mode. In paranoid
+// mode, and where no workspace is projected, it is nil: nothing is left anywhere.
+func unredacted(cfg Config, paranoid bool) (*detect.Unredacted, error) {
+	if cfg.Files == nil || paranoid {
+		return nil, nil
+	}
+	var paths []string
+	if cfg.Policy != nil {
+		paths = cfg.Policy.Unredacted()
+	}
+	u, err := detect.NewUnredacted(paths)
+	if err != nil {
+		return nil, fmt.Errorf("policy: unredacted: %w", err)
+	}
+	return u, nil
+}
+
+// shownAsIs reports whether ref, where the store says a value was found, is a file that
+// eng reads as it is.
+func shownAsIs(eng *detect.Engine, ref string) bool {
+	ref = strings.TrimSuffix(ref, gitexec.InAVersion)
+	p := detect.ProfileDefault
+	if scrub.SecretFile(ref) {
+		p = detect.ProfileSecretHeavy
+	}
+	return eng.AsIs(ref, p, false) != store.AsIsNothing
+}
+
+// tellShown says once at the start how many files the agent reads as they are, on the
+// console and in the audit trail: nothing else would show the user that it happens. In
+// paranoid mode it says that the policy's paths count for nothing.
+func tellShown(cfg Config, bus *alarm.Bus, aud *audit.Log, trees []*fsproj.Projector, on bool, unlearned int) {
+	if !on {
+		if cfg.Policy != nil && len(cfg.Policy.Unredacted()) > 0 {
+			bus.Raise(alarm.Event{Severity: alarm.Notice, Face: "files", Kind: "paranoid mode shows no file as it is: the paths approved for that count for nothing"})
+		}
+		return
+	}
+	tests, approved := 0, 0
+	for _, t := range trees {
+		a, b := t.ShownAsIs()
+		tests, approved = tests+a, approved+b
+	}
+	if unlearned > 0 {
+		cfg.Log.Info("values that earlier runs hid in files now shown as they are: matched nowhere unless another file has them", "values", unlearned)
+	}
+	if tests+approved == 0 {
+		return
+	}
+	detail := fmt.Sprintf("%d test files", tests)
+	if approved > 0 {
+		detail += fmt.Sprintf(", %d files by your approval", approved)
+	}
+	bus.Raise(alarm.Event{Severity: alarm.Notice, Face: "files", Detail: detail,
+		Kind: "values in test files are shown to the agent as they are; what your settings hold stays hidden there"})
+	aud.Record(audit.Event{Event: audit.ShownAsIs, Face: "files", Entry: fmt.Sprintf("tests:%d/approved:%d", tests, approved)})
 }

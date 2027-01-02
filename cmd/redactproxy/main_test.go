@@ -58,9 +58,9 @@ func TestProjectionsGit(t *testing.T) {
 	}
 	ctx, list := context.Background(), []string{"ls-files", "--others"}
 	for args, want := range map[string]string{"": "main.go\n", other: ""} {
-		cmd := gitIn(ctx, real, list)
+		cmd := gitexec.ListCommand(ctx, real, list)
 		if args != "" {
-			cmd = gitIn(ctx, real, append([]string{"-C", args}, list...))
+			cmd = gitexec.ListCommand(ctx, real, append([]string{"-C", args}, list...))
 		}
 		// So git's own tests have it take a repository for somebody else's.
 		cmd.Env = append(cmd.Env, "GIT_TEST_ASSUME_DIFFERENT_OWNER=1")
@@ -680,6 +680,12 @@ func TestParseDir(t *testing.T) {
 	if len(cfg.Dirs) != 2 || cfg.Dirs[0].Real != "/real-1" || cfg.Dirs[0].Proj != "/projection-1" || cfg.Dirs[0].Name != "/mnt/a=b" ||
 		cfg.Dirs[1].Name != "/src/lib" || cfg.Dirs[1].State != dir || cfg.Files == nil || cfg.Files.Name != "" {
 		t.Fatalf("dirs: %+v", cfg.Dirs)
+	}
+	// The ignored settings files that the user let in are the workspace's alone.
+	cfg, _, err = parse(quiet, []string{"-store-key-file", key, "-store", filepath.Join(dir, "store.bin"),
+		"-workspace-real", dir, "-projection", dir, "-let-file", "paperless.conf", "-let-file", "conf/a=b, c.ini", "-dir", "/real-1=/projection-1=/mnt/a"})
+	if err != nil || !slices.Equal(cfg.Files.Let, []string{"paperless.conf", "conf/a=b, c.ini"}) || cfg.Dirs[0].Let != nil {
+		t.Fatalf("let: %v, %+v", err, cfg.Files)
 	}
 	for _, bad := range []string{"/real-1=/projection-1", "/real-1=/projection-1=lib", "/real-1=/projection-1=/", "=/projection-1=/mnt/a", "/real-1=/projection-1=/mnt/../a"} {
 		if _, _, err := parse(quiet, []string{"-store-key-file", key, "-dir", bad}); err == nil {

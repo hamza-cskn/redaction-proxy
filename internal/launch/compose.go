@@ -38,6 +38,7 @@ type Project struct {
 	PolicyFile   string            // host path of the gateway policy (JSON)
 	Workspace    string            // host path; only the proxy mounts it
 	Files        map[string]string // sandbox path → scrubbed copy of a credential file
+	AgentNote    string            // the file that tells the agent what it sees (agentNote); "" for none
 	// Dirs: sandbox path → host directory the sandbox gets beside the
 	// workspace, each a projection of its own. Only the proxy mounts them.
 	Dirs         map[string]string
@@ -67,6 +68,9 @@ type Project struct {
 	DeclaredDomains string
 	// ProjectNames: comma-separated names that the project has for itself.
 	ProjectNames string
+	// Let are the settings files of the workspace that git ignores and the
+	// user let the sandbox have (fsproj.Config.Let).
+	Let []string
 	// KubeAPIHosts are the servers of the kubeconfigs the user mounts,
 	// read on the real side: the proxy streams their watches event by
 	// event. The sandbox can't add one.
@@ -280,6 +284,9 @@ func (p Project) Compose() ([]byte, error) {
 	if p.ProjectNames != "" {
 		proxy.Command = append(proxy.Command, "-project-names="+p.ProjectNames)
 	}
+	for _, f := range p.Let {
+		proxy.Command = append(proxy.Command, "-let-file="+f)
+	}
 	if p.Git {
 		proxy.Command = append(proxy.Command, fmt.Sprintf("-git-listen=:%d", gitPort), "-git-worktree="+workspaceDir,
 			"-git-user-name="+p.GitUserName, "-git-user-email="+p.GitUserEmail)
@@ -312,6 +319,11 @@ func (p Project) Compose() ([]byte, error) {
 			at = homeFiles + "/" + rel
 		}
 		sandbox.Volumes = append(sandbox.Volumes, mount{Type: "bind", Source: p.Files[t], Target: at, ReadOnly: true})
+	}
+	for _, t := range agentNoteFiles {
+		if p.AgentNote != "" && !p.brings(t) {
+			sandbox.Volumes = append(sandbox.Volumes, mount{Type: "bind", Source: p.AgentNote, Target: t, ReadOnly: true})
+		}
 	}
 
 	// A directory beside the workspace is given as the workspace is: the
@@ -567,7 +579,7 @@ func (p Project) check() error {
 // the providers.
 func OpenCodeConfig(providers map[string]any) (string, error) {
 	cfg := map[string]any{"$schema": "https://opencode.ai/config.json", "update": "disable", "share": "disabled",
-		"snapshots": false}
+		"snapshots": false, "instructions": []string{openCodeNote}}
 	if len(providers) > 0 {
 		cfg["providers"] = providers
 	}

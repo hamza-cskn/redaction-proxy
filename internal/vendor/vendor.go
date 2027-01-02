@@ -80,6 +80,10 @@ func ByID(id string) (Vendor, bool) {
 // that leaves is the one the proxy sets.
 var credentialHeaders = []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key", "Cookie", "Proxy-Authorization"}
 
+// hopHeaders are about the connection or the body as it came.
+var hopHeaders = []string{"Content-Encoding", "Content-Length", "Connection", "Te", "Trailer",
+	"Transfer-Encoding", "Upgrade", "Keep-Alive", "Proxy-Connection", "Host"}
+
 // BindHost is the binding a vendor's key carries: it may go to that vendor
 // only. A binding, not the entry's first origin, so a key
 // first seen in a project's .env still works once given for its vendor.
@@ -117,6 +121,8 @@ type Config struct {
 	// few that say how the client is set up. It also logs the start of an
 	// error answer's body, masked.
 	Debug bool
+	// Proxied, if set, is proxied mode: there is no sandbox (proxied.go).
+	Proxied *Proxied
 }
 
 type bound struct {
@@ -131,6 +137,7 @@ type Handler struct {
 	vendors map[string]*bound
 	mu      sync.Mutex
 	told    map[string]time.Time // what the console was told of a vendor, and when
+	direct  *direct              // nil: the agent is in a sandbox
 }
 
 // retell is how long the console isn't told the same again: the agent tries
@@ -165,6 +172,10 @@ func New(cfg Config) (*Handler, error) {
 		cfg.Client = http.DefaultClient
 	}
 	h := &Handler{cfg: cfg, vendors: map[string]*bound{}}
+	if cfg.Proxied != nil {
+		h.direct = newDirect(cfg)
+		h.cfg.Client = staysThere(cfg.Client)
+	}
 	for id := range cfg.Keys {
 		if _, ok := ByID(id); !ok {
 			return nil, fmt.Errorf("vendor: unknown vendor %q", id)
@@ -214,7 +225,15 @@ func (h *Handler) IDs() []string {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	rest, ok := strings.CutPrefix(r.URL.Path, "/v/")
+	path := r.URL.Path
+	if h.direct != nil {
+		var ok bool
+		if path, ok = h.direct.enter(path); !ok {
+			h.refuse(w, http.StatusForbidden, "this isn't the address that redactproxy -proxied said at its start", "")
+			return
+		}
+	}
+	rest, ok := strings.CutPrefix(path, "/v/")
 	id, sub, _ := strings.Cut(rest, "/")
 	b := h.vendors[id]
 	if !ok || b == nil {
@@ -238,6 +257,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusBadRequest, err.Error(), id)
 		return
 	}
+	if h.direct != nil {
+		if h.cfg.Debug {
+			h.debugRequest(r, id, sub, body, false)
+		}
+		out, err := h.direct.request(r, b, sub, body)
+		if err != nil {
+			h.tell(b.upstream.Host, "a request of the agent's was refused: "+err.Error(), "")
+			h.refuse(w, http.StatusBadRequest, err.Error(), id)
+			return
+		}
+		h.send(w, r, out, id)
+		return
+	}
 	// The auth header must carry, as its marker, a key bound to this vendor:
 	// the launcher's, or one the user gave in the TUI (a marker is a
 	// capability).
@@ -255,8 +287,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusBadRequest, "invalid request", id)
 		return
 	}
+	h.send(w, r, out, id)
+}
+
+// send sends r's request, as out, and passes the answer on.
+func (h *Handler) send(w http.ResponseWriter, r *http.Request, out *http.Request, id string) {
 	resp, err := h.cfg.Client.Do(out)
 	if err != nil {
+		if errors.Is(err, errElsewhere) {
+			h.tell(out.URL.Host, errElsewhere.Error()+": your key and the request stay here", "")
+			h.refuse(w, http.StatusBadGateway, errElsewhere.Error(), id)
+			return
+		}
 		reason := "upstream request failed"
 		why, hint := netproxy.Why(err)
 		if why == "" {
@@ -271,8 +313,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
-		h.tell(out.URL.Host, "the model's maker doesn't take your key (401)",
-			"is it whole, and still valid? With another one, start again; one that is kept in the keychain goes with: redactproxy key forget")
+		hint := "is it whole, and still valid? With another one, start again; one that is kept in the keychain goes with: redactproxy key forget"
+		if h.direct != nil {
+			hint = "the agent sends its own; is it whole, and still valid?"
+		}
+		h.tell(out.URL.Host, "the model's maker doesn't take your key (401)", hint)
 	}
 	h.answer(w, r, resp, id)
 }
@@ -321,8 +366,7 @@ func (h *Handler) outgoing(r *http.Request, b *bound, sub, key string, body []by
 		}
 		out.Header[mask(k)] = mk
 	}
-	for _, k := range append(credentialHeaders, "Content-Encoding", "Content-Length", "Connection", "Te", "Trailer",
-		"Transfer-Encoding", "Upgrade", "Keep-Alive", "Proxy-Connection", "Host") {
+	for _, k := range slices.Concat(credentialHeaders, hopHeaders) {
 		out.Header.Del(k)
 	}
 	out.Header.Set(b.v.Header, b.v.Scheme+key)
@@ -336,6 +380,9 @@ func (h *Handler) outgoing(r *http.Request, b *bound, sub, key string, body []by
 
 // answer relays the vendor's answer to r.
 func (h *Handler) answer(w http.ResponseWriter, r *http.Request, resp *http.Response, id string) {
+	if h.direct != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		resp.Header.Del("Location") // the agent would go there past the proxy
+	}
 	for k, vs := range resp.Header {
 		switch strings.ToLower(k) {
 		case "connection", "transfer-encoding", "keep-alive", "set-cookie":
@@ -346,6 +393,10 @@ func (h *Handler) answer(w http.ResponseWriter, r *http.Request, resp *http.Resp
 	// An error answer, a stream or not, may quote the request.
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		h.errorBody(w, resp, id)
+		return
+	}
+	if h.direct != nil {
+		h.relay(w, resp, id)
 		return
 	}
 	sse := isStream(resp)
@@ -364,10 +415,6 @@ func (h *Handler) answer(w http.ResponseWriter, r *http.Request, resp *http.Resp
 		resp.Header.Del("Content-Encoding")
 		resp.ContentLength = -1
 	}
-	var obs *observer
-	if relaysProvenance(id) {
-		obs = newObserver(h.cfg.Store, resp, h.cfg.MaxBody)
-	}
 	var events *sseFilter
 	if sse {
 		// A stream the face can't read isn't relayed: its error events
@@ -380,6 +427,16 @@ func (h *Handler) answer(w http.ResponseWriter, r *http.Request, resp *http.Resp
 		}
 		events = &sseFilter{h: h, id: id, max: h.cfg.MaxBody}
 		w.Header().Del("Content-Length") // a masked error event changes it
+	}
+	h.pump(w, resp, src, events, id)
+}
+
+// pump passes the body src of the answer resp on as it comes, through events if it
+// is a stream.
+func (h *Handler) pump(w http.ResponseWriter, resp *http.Response, src io.Reader, events *sseFilter, id string) {
+	var obs *observer
+	if relaysProvenance(id) {
+		obs = newObserver(h.cfg.Store, resp, h.cfg.MaxBody)
 	}
 	w.WriteHeader(resp.StatusCode)
 	live := netutil.NewLive(w)
@@ -459,6 +516,7 @@ type sseFilter struct {
 	h    *Handler
 	id   string
 	max  int64
+	turn *turn  // proxied mode: what the other events become
 	buf  []byte // the current event
 	scan int    // where the next line of buf starts
 }
@@ -487,6 +545,9 @@ func (f *sseFilter) end(out func([]byte)) {
 		f.emit(f.buf, out)
 	}
 	f.buf, f.scan = nil, 0
+	if f.turn != nil {
+		out(f.turn.end())
+	}
 }
 
 func (f *sseFilter) emit(ev []byte, out func([]byte)) {
@@ -502,9 +563,12 @@ func (f *sseFilter) emit(ev []byte, out func([]byte)) {
 		}
 	}
 	if !isError && len(data) > 0 {
-		isError = errorData(strings.Join(data, "\n"))
+		isError = errorData(strings.Join(data, "\n"), f.turn != nil)
 	}
 	if !isError {
+		if f.turn != nil {
+			ev = f.turn.raw(ev, strings.Join(data, "\n"))
+		}
 		out(ev)
 		return
 	}
@@ -514,8 +578,8 @@ func (f *sseFilter) emit(ev []byte, out func([]byte)) {
 }
 
 // errorData reports whether an event's data is a JSON object with a
-// top-level "error" key.
-func errorData(data string) bool {
+// top-level "error" key. set: null under it is no error.
+func errorData(data string, set bool) bool {
 	if !strings.Contains(data, `"error"`) {
 		return false
 	}
@@ -523,8 +587,8 @@ func errorData(data string) bool {
 	if json.Unmarshal([]byte(data), &top) != nil {
 		return false
 	}
-	_, ok := top["error"]
-	return ok
+	e, ok := top["error"]
+	return ok && !(set && string(e) == "null")
 }
 
 // acceptsGzip reports whether an Accept-Encoding header takes gzip. A

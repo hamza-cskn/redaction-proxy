@@ -35,6 +35,7 @@ const (
 	SourceSandbox  Source = "sandbox"  // sandbox output seen on the LLM path
 	SourceResponse Source = "response" // a response from a host (Anthropic or a third party)
 	SourceUser     Source = "user"     // typed or pasted by the user in the TUI
+	SourceAgent    Source = "agent"    // what an agent without a sandbox sends to its model (proxied mode)
 )
 
 // Origin describes one observation of a value. It never holds the value.
@@ -63,6 +64,10 @@ type Origin struct {
 	// program's output. Chosen says that it is what a command prints that the
 	// sandbox gave: whatever stands around a value says nothing about it.
 	InFile, Chosen bool
+	// AsIs says what the file shows as it stands (left.go). Ignored says that git
+	// ignores the file: it is somebody's own, and no name of a folder opens it.
+	AsIs    AsIs
+	Ignored bool
 	// InTexts says that the file holds what a program says in some language.
 	InTexts bool
 	// InLogins says that the file is a list of logins, a name and a password on
@@ -206,6 +211,8 @@ type Store struct {
 	matchers  uint64                // changes with those (MovedVersion)
 	moves     uint64                // and with every new place (Moves)
 	exempt    map[[32]byte]bool     // hashes of values the user said are no secrets
+	returned  []Returned            // and what stood for them (returned.go)
+	left      map[[32]byte]struct{} // of values that a file shows as they are (Leave); not written
 	approved  []Approval
 	denied    []Approval // what the user said no to, for as long as the store is open
 	// When a sandbox could write into the workspace (see era.go).
@@ -367,6 +374,7 @@ func (s *Store) load() error {
 		}
 		s.exempt[sum] = true
 	}
+	s.returned = c.Returned
 	for _, h := range c.Relayed {
 		sum, ok := parseSum(h)
 		if !ok {
@@ -419,6 +427,8 @@ type contents struct {
 	Named    []string             `json:"named_hosts,omitempty"`
 	// Moved are the values that were put where no rule finds them, by marker ID.
 	Moved map[string]movedValue `json:"moved,omitempty"`
+	// Returned are the values that are no secrets any more, by their markers.
+	Returned []Returned `json:"returned,omitempty"`
 }
 
 // KeyRule is the rule of the entry that is the store's own key.
@@ -903,6 +913,9 @@ func (s *Store) learn(id string) {
 	s.learned = append(s.learned, id)
 	if e := s.byID[id]; e != nil { // none: a large value's (RegisterLarge)
 		e.Learned = s.version
+		if len(s.left) > 0 && !e.Unmatched && !e.Stale {
+			delete(s.left, sha256.Sum256([]byte(e.Value)))
+		}
 	}
 	s.dirty = true
 }
@@ -1040,7 +1053,7 @@ func (s *Store) Flush() error {
 	slices.SortFunc(entries, func(a, b *Entry) int { return strings.Compare(a.ID, b.ID) })
 	plain, err := json.Marshal(contents{Rules: s.rules, Entries: entries, Relayed: sumsOf(s.relayed), Pending: s.pending, Approved: s.approved,
 		Bindings: s.bindings, Exempt: sumsOf(s.exempt), Standins: s.standins, Aliases: s.aliases, Replaced: s.replaced(),
-		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent, Queued: s.queued, Ran: s.ran, Gone: s.gone, Watched: s.watched, Named: s.namedHosts(), Moved: s.movedValues()})
+		KeyPairs: s.keyPairs, Signed: s.signed, Large: s.large, Sent: s.sent, Queued: s.queued, Ran: s.ran, Gone: s.gone, Watched: s.watched, Named: s.namedHosts(), Moved: s.movedValues(), Returned: s.returned})
 	if err != nil {
 		return err
 	}

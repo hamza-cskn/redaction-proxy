@@ -29,13 +29,13 @@ func (p *Projector) Secret(file string) bool {
 			return true
 		}
 	}
-	return p.profile(file) == detect.ProfileSecretHeavy
+	return p.profile(file) == detect.ProfileSecretHeavy || p.let(file)
 }
 
 // nextProfile is the profile of real in the next run, by the settings as they
 // are now.
 func (p *Projector) nextProfile(real string) detect.Profile {
-	if scrub.SecretFile(real) || p.lists[anycase.Fold(real)] {
+	if scrub.SecretFile(real) || p.lists[anycase.Fold(real)] || p.letAsSecret(real) {
 		return detect.ProfileSecretHeavy
 	}
 	return detect.ProfileDefault

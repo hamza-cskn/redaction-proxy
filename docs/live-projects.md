@@ -118,3 +118,16 @@ python3 tools/live-projects/summary.py OUT                      # table
 ```
 
 Docker, Go and Python 3 are needed; the network is only for the clone, the Docker Official images and the package installs inside containers. The containers are `rplive-p-*` and `rp-rplive-*`, deleted at the end of the run; the images (`rplive-proxy`, `rplive-p-*-plain`) stay. `KEEP=1` leaves the run up, `SKIP_PROXY_BUILD=1` doesn't rebuild the proxy image.
+
+## What a rule does to a project, without a sandbox
+
+`tools/census` says for a project on disk what the sandbox would have otherwise than its user: each hidden place with its line before and after, the rule behind it, and where the value was learned if that is another file; the files that are left out, and why; the names that are changed. It needs no Docker, runs nothing of the project and writes nothing into it. The markers are the same in each run, so `diff` shows what a changed rule does:
+
+```
+go run ./tools/census PROJECT_DIR before.tsv
+# change the rule
+go run ./tools/census PROJECT_DIR after.tsv
+diff before.tsv after.tsv
+```
+
+`-mode paranoid` does the same for that mode. The values are written out: use it on projects whose secrets anyone may read. Use a clone, with the `.env` that a user has in it: a value that stands there is hidden wherever else it stands. A tarball from GitHub has no `.env`, and may lack more, tests first of all, for a project can mark what stays out (`export-ignore`). A folder without `.git` counts as one where git ignores nothing, and there folders of packages and caches (`node_modules`, `venv`) are left out even if the project's repository has such a one of its own.

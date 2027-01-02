@@ -41,7 +41,7 @@ func (t *Translator) scanStream(st *Stream, chunk string) string {
 		}
 		st.sent = kept
 	}
-	return t.resolveAfter(prev, chunk)
+	return t.resolveAfter(prev, chunk, nil)
 }
 
 // MaxHeldURL is how much of an unfinished URL a stream holds back.

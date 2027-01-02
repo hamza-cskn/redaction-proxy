@@ -100,8 +100,9 @@ func (p *Projector) listRepo(ctx context.Context, set map[string]fileInfo, dir s
 		return err
 	}
 	for _, f := range ignored {
-		if scrub.SecretFile(f) && !p.skipped(f) && !strings.HasSuffix(f, "/") {
-			set[f] = fileInfo{secret: true}
+		if (scrub.SecretFile(f) || p.let(f)) && !p.skipped(f) && !strings.HasSuffix(f, "/") {
+			set[f] = fileInfo{secret: scrub.SecretFile(f) || p.letAsSecret(f)}
+			p.ignores(f)
 		}
 	}
 	return nil
@@ -284,4 +285,13 @@ func (p *Projector) ignored(ctx context.Context, real string) (bool, error) {
 func saysNo(err error) bool {
 	var ended interface{ ExitCode() int }
 	return errors.As(err, &ended) && ended.ExitCode() == 1
+}
+
+// ignores notes that git ignores the real path, a secret file that is projected all
+// the same. It is somebody's own, and stays so if it is committed later in the session.
+func (p *Projector) ignores(real string) {
+	if p.ignore == nil {
+		p.ignore = map[string]bool{}
+	}
+	p.ignore[real] = true
 }

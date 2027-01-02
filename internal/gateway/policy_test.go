@@ -266,3 +266,21 @@ func TestPublicGitHub(t *testing.T) {
 		}
 	}
 }
+
+// The paths whose files are shown as they are come through the policy as written.
+func TestPolicyUnredacted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.WriteFile(path, []byte(`{"unredacted": ["demo/seeds/", "e2e/*/users.sql"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := LoadPolicy(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(p.Unredacted(), " "); got != "demo/seeds/ e2e/*/users.sql" {
+		t.Errorf("Unredacted() = %q", got)
+	}
+	if p, err := LoadPolicy("../../deploy/default-policy.json"); err != nil || len(p.Unredacted()) != 0 {
+		t.Errorf("the default policy shows %v as it is, %v", p.Unredacted(), err)
+	}
+}

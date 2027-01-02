@@ -6,6 +6,7 @@ import (
 	"maps"
 	"strings"
 
+	"redactproxy/internal/alarm"
 	"redactproxy/internal/detect"
 	"redactproxy/internal/scrub"
 	"redactproxy/internal/standin"
@@ -117,9 +118,11 @@ func (p *Projector) mayTake(ctx context.Context, names *diskNames, f, real strin
 	disk, there := names.path(real)
 	if ignored, err := p.ignored(ctx, disk); err != nil {
 		return false, err
-	} else if ignored && !scrub.SecretFile(real) {
+	} else if ignored && !scrub.SecretFile(real) && !p.let(real) {
 		p.local[f] = true
 		return false, nil
+	} else if ignored {
+		p.ignores(real)
 	}
 	fi, err := p.real.Lstat(real)
 	if !there || err != nil {
@@ -143,8 +146,9 @@ func (p *Projector) mayTake(ctx context.Context, names *diskNames, f, real strin
 // created: identifiers the repository holds resolve; a name with any other
 // marker stays in the sandbox.
 func (p *Projector) realName(proj string) (string, bool) {
-	proj, _ = p.mask(&entry{real: proj}, proj, nil) // a value in clear: as its marker
+	proj, _, _, said := p.mask(&entry{real: proj}, proj, nil) // a value in clear: as its marker, or as it was typed
 	stays := func() (string, bool) {
+		p.tellMasked(detailed(said, "the file stays in the sandbox"), nil)
 		p.notice("a file name with a marker that isn't put back in names stays in the sandbox", "")
 		return "", false
 	}
@@ -175,7 +179,18 @@ func (p *Projector) realName(proj string) (string, bool) {
 			return stays() // the sandbox would see it in the name
 		}
 	}
+	p.tellMasked(detailed(said, "the file has the name that the sandbox gave it: the project has the value there already"), nil)
 	return b.String(), true
+}
+
+// detailed is said, what mask says of a name, with what became of the file.
+func detailed(said []alarm.Event, detail string) []alarm.Event {
+	for i := range said {
+		if said[i].Detail == "" {
+			said[i].Detail = detail
+		}
+	}
+	return said
 }
 
 // Stays reports whether what the sandbox makes in the folder dir of the projection is
