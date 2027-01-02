@@ -404,3 +404,28 @@ func TestSetupAnswersForTheDatabaseQuestion(t *testing.T) {
 		t.Errorf("the start said\n%s\nwithout: %s", log.String(), want)
 	}
 }
+
+// The database that the program uses is the one in the ignored settings file, not the
+// one in its template. The question that offers the file offers that database too, as
+// in nestjs-realworld-example-app.
+func TestSetupAsksAboutTheDatabaseOfAnIgnoredSettingsFile(t *testing.T) {
+	config := func(port string) string {
+		return "import { defineConfig } from '@mikro-orm/mysql';\n\nexport default defineConfig({\n  host: 'localhost',\n  port: " + port + ",\n  user: 'root',\n  password: '',\n  dbName: 'nestjsrealworld',\n});\n"
+	}
+	ws := repository(t, map[string]string{
+		".gitignore":                      "src/mikro-orm.config.ts\n",
+		"src/mikro-orm.config.ts.example": config("3307"),
+	}, map[string]string{"src/mikro-orm.config.ts": config("3306")})
+	state := filepath.Join(testkit.ShortDir(t), "state")
+	s := start(t, ws, state, []string{"y"})
+	if len(s.asked) != 1 || !strings.Contains(s.asked[0], "localhost:3306 ") || !strings.Contains(s.asked[0], "in src/mikro-orm.config.ts\n") {
+		t.Fatalf("the start asks: %q", s.asked)
+	}
+	if got, want := s.opened(), "downloads [], files [src/mikro-orm.config.ts], databases [localhost:3307 localhost:3306]"; got != want {
+		t.Errorf("the yes opened %s, not %s", got, want)
+	}
+	// The next day the file is in the sandbox, its database is open, and nobody asks.
+	if s = start(t, ws, state, []string{}); s.opened() != "downloads [], files [src/mikro-orm.config.ts], databases [localhost:3307 localhost:3306]" {
+		t.Errorf("the next day: %s", s.opened())
+	}
+}
