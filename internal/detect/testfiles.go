@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -146,11 +147,58 @@ func (u *Unredacted) of(name string, p Profile, ignored bool) store.AsIs {
 			return store.AsIsAll
 		}
 	}
-	if login || ignored || !TestFile(name) {
+	switch {
+	case login || ignored:
 		return store.AsIsNothing
+	case TestFile(name):
+		return store.AsIsTests
+	case strings.HasSuffix(file[len(file)-1], ".rs"):
+		return store.AsIsParts
 	}
-	return store.AsIsTests
+	return store.AsIsNothing
 }
+
+// rustTests returns the parts of a Rust source file that are its tests: from
+//
+//	#[cfg(test)]
+//	mod tests {
+//
+// at the start of two lines to the next line that is just "}". Rust keeps a file's unit
+// tests so, and the compiler leaves them out of the program.
+//
+// Nothing is guessed: no brace is counted, since a string or a comment can hold one.
+// Between the two every line is indented or empty, as rustfmt writes it. If one is not,
+// it can't be told from the text where the tests end, and the file has no such part. A
+// part that ends early by this leaves more hidden, never less.
+func rustTests(text string) [][2]int {
+	var parts [][2]int
+	start, state := 0, 0 // state: 0 outside, 1 after #[cfg(test)], 2 inside
+	for at := 0; at < len(text); {
+		end := strings.IndexByte(text[at:], '\n')
+		if end < 0 {
+			end = len(text) - at
+		}
+		line := strings.TrimRight(text[at:at+end], " \t\r")
+		switch {
+		case state == 2 && line == "}":
+			parts, state = append(parts, [2]int{start, at}), 0
+		case state == 2 && line != "" && line[0] != ' ' && line[0] != '\t':
+			state = 0
+		case state == 1 && rustModRE.MatchString(line):
+			start, state = at+end, 2
+		case state == 1 && strings.HasPrefix(line, "#["): // another attribute of the module
+		case state != 2:
+			state = 0
+		}
+		if state == 0 && line == "#[cfg(test)]" {
+			state = 1
+		}
+		at += end + 1
+	}
+	return parts
+}
+
+var rustModRE = regexp.MustCompile(`^(pub(\([a-z]+\))? )?mod [A-Za-z_][A-Za-z0-9_]* \{$`)
 
 // AsIs returns what the file name shows as it is when e reads it with profile p
 // (RedactFile). ignored says that git ignores it.
@@ -281,16 +329,25 @@ func byKeyName(rule string) bool { return keyRules[rule] || serviceRules()[rule]
 // (fsproj's stayHidden asks the same through Hidden, and keeps the place hidden for good).
 // A value that is cut, or that holds a known one in another form, is nobody's to judge.
 //
+// A Rust file's tests are such a file inside one of the program (parts, from rustTests).
+//
 // In any other file nothing is left, and what is found there is a known value from then on,
 // in the tests too. In a text that is no file (what git prints, a host's answer, what the
 // user types) a value is left that a file shows: else that text would make it a known one.
-func (e *Engine) leaves(text string, f Finding, o store.Origin) bool {
+func (e *Engine) leaves(text string, f Finding, o store.Origin, parts [][2]int) bool {
 	if f.of != nil || f.cut || f.has || strings.Contains(f.Rule, "known-value") || f.Rule == "moved-value" {
 		return false
 	}
 	s, end := trimSpace(text, f.Start, f.End)
 	v := text[s:end]
-	switch o.AsIs {
+	kind := o.AsIs
+	if kind == store.AsIsParts {
+		kind = store.AsIsNothing
+		if slices.ContainsFunc(parts, func(p [2]int) bool { return p[0] <= f.Start && f.End <= p[1] }) {
+			kind = store.AsIsTests
+		}
+	}
+	switch kind {
 	case store.AsIsNothing:
 		return !o.InFile && e.store.Left(v)
 	case store.AsIsNamed:

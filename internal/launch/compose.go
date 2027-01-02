@@ -38,6 +38,7 @@ type Project struct {
 	PolicyFile   string            // host path of the gateway policy (JSON)
 	Workspace    string            // host path; only the proxy mounts it
 	Files        map[string]string // sandbox path → scrubbed copy of a credential file
+	AgentNote    string            // the file that tells the agent what it sees (agentNote); "" for none
 	// Dirs: sandbox path → host directory the sandbox gets beside the
 	// workspace, each a projection of its own. Only the proxy mounts them.
 	Dirs         map[string]string
@@ -319,6 +320,11 @@ func (p Project) Compose() ([]byte, error) {
 		}
 		sandbox.Volumes = append(sandbox.Volumes, mount{Type: "bind", Source: p.Files[t], Target: at, ReadOnly: true})
 	}
+	for _, t := range agentNoteFiles {
+		if p.AgentNote != "" && !p.brings(t) {
+			sandbox.Volumes = append(sandbox.Volumes, mount{Type: "bind", Source: p.AgentNote, Target: t, ReadOnly: true})
+		}
+	}
 
 	// A directory beside the workspace is given as the workspace is: the
 	// proxy has the real one and fills a volume, the sandbox mounts the
@@ -573,7 +579,7 @@ func (p Project) check() error {
 // the providers.
 func OpenCodeConfig(providers map[string]any) (string, error) {
 	cfg := map[string]any{"$schema": "https://opencode.ai/config.json", "update": "disable", "share": "disabled",
-		"snapshots": false}
+		"snapshots": false, "instructions": []string{openCodeNote}}
 	if len(providers) > 0 {
 		cfg["providers"] = providers
 	}

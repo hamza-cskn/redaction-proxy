@@ -208,9 +208,13 @@ func (e *Engine) scanWith(text string, p Profile, o store.Origin, src *source, e
 		}
 	}
 	fs := append(e.scan(masked, p, 0, src), extra...)
+	var parts [][2]int
+	if o.AsIs == store.AsIsParts {
+		parts = rustTests(masked)
+	}
 	fs = slices.DeleteFunc(fs, func(f Finding) bool {
 		return f.spared && o.InFile || f.open && !o.Chosen || o.InFile && loginAndHost(masked, f) || e.ownName(f.Type, masked[f.Start:f.End]) ||
-			e.leaves(masked, f, o)
+			e.leaves(masked, f, o, parts)
 	})
 	fs = merge(text, clipExempt(text, fs, exempt))
 	for i := range fs {
@@ -846,7 +850,7 @@ func (e *Engine) whole(value string, t marker.Type, rule string, o store.Origin)
 	if ns := e.noValues(value); len(ns) == 1 && ns[0] == [2]int{0, len(value)} {
 		return Result{Text: value}, nil
 	}
-	if e.leaves(value, Finding{End: len(value), Rule: rule}, o) {
+	if e.leaves(value, Finding{End: len(value), Rule: rule}, o, nil) {
 		// What the store knows in it, or a rule that isn't left finds, stays hidden.
 		return e.apply(value, e.scanWith(value, ProfileDefault, o, nil), o)
 	}

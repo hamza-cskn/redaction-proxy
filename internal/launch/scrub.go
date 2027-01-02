@@ -29,6 +29,7 @@ import (
 
 type scrubbed struct {
 	files         map[string]string // sandbox path → scrubbed copy of a credential file
+	note          string            // what the agent is told (agentNote), a file beside the copies
 	env           []string
 	vendorKeys    map[string]string // vendor ID → real key, for the proxy
 	vendorMarkers map[string]string // vendor ID → its key's marker, for the sandbox
@@ -181,6 +182,8 @@ func (cfg Config) scrubFiles(sc *scrubbed, st *store.Store, eng *detect.Engine, 
 		}
 		copies["ssh_known_hosts"], sc.files[knownHostsFile] = b, filepath.Join(mounts, "ssh_known_hosts")
 	}
+	credentials := len(copies)
+	copies[agentNoteName], sc.note = []byte(agentNote(cfg.Paranoid)), filepath.Join(mounts, agentNoteName)
 	if err := scrub.WriteOverlay(mounts, copies); err != nil {
 		return 0, err
 	}
@@ -192,7 +195,7 @@ func (cfg Config) scrubFiles(sc *scrubbed, st *store.Store, eng *detect.Engine, 
 			return 0, err
 		}
 	}
-	return len(copies), nil
+	return credentials, nil
 }
 
 // scrubFile is the sandbox's copy of the credential file mounted at target,

@@ -378,3 +378,48 @@ func TestDoorsIntoTests(t *testing.T) {
 		})
 	}
 }
+
+// A value that only a test file gives is known nowhere. The title of a test reads as a
+// password to a rule ("… with changed password: /api/v1/auth/email/login (POST)"): the route
+// is no secret in the program's files, and a new file of the agent's that has the same
+// text reaches the user's disk as it was typed, with no marker in it.
+func TestValueOfATestIsKnownNowhere(t *testing.T) {
+	const route = "/api/v1/auth/email/login"
+	title := "  it('should login with changed password: " + route + " (POST)', () => {\n"
+	for _, git := range []bool{false, true} {
+		showTests(t)
+		r := newRig(t, git, map[string]string{
+			"test/user/auth.e2e-spec.ts":  "describe('Auth', () => {\n" + title + "  });\n});\n",
+			"src/auth/auth.controller.ts": "const login = '" + route + "';\n",
+			"tests/test_login.py":         fixture(),
+		})
+		r.wantClear("the test", "test/user/auth.e2e-spec.ts", route)
+		r.wantClear("the program", "src/auth/auth.controller.ts", route)
+		for _, v := range []string{route, fixturePassword, fixtureMail, fixtureAddr} {
+			if en, ok := r.st.Find(v); ok {
+				t.Errorf("%s is in the store: %+v", v, en)
+			}
+		}
+		typed := map[string]string{
+			"docs/api.md":          "Login: POST " + route + "\npassword: " + route + "\n",
+			"src/auth/routes.ts":   "export const routes = { login: '" + route + "', password: '" + fixturePassword + "' };\n",
+			"notes/accounts.yml":   "admin:\n  password: " + fixturePassword + "\n  mail: " + fixtureMail + "\n  host: " + fixtureAddr + "\n",
+			"test/new.e2e-spec.ts": title,
+		}
+		for f, c := range typed {
+			r.sandboxWrite(f, c)
+		}
+		r.sync()
+		for f, c := range typed {
+			if got := r.readReal(f); got != c {
+				t.Errorf("%s reaches the user's disk as %q", f, got)
+			}
+			if got := r.readProj(f); got != c {
+				t.Errorf("the agent reads %s back as %q", f, got)
+			}
+		}
+		if got := r.readReal("test/user/auth.e2e-spec.ts"); !strings.Contains(got, title) {
+			t.Errorf("the user's test is %q", got)
+		}
+	}
+}
