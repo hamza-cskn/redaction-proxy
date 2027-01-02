@@ -83,14 +83,25 @@ func (p *Projector) wouldRun(e *entry, p1 []byte) bool {
 }
 
 // sentIn reports whether p1, a binary file that the sandbox wrote as e, has a known
-// value in it, and alarms that.
+// value in it that is not taken as it was written (asTyped), and alarms that.
 func (p *Projector) sentIn(e *entry, p1 []byte) bool {
 	hit := p.cfg.Engine.NewSentScanner().All(p1)
-	if hit != nil {
-		p.raise(alarm.Event{Severity: alarm.InClear(hit.Type), Kind: "known value written to a file", MarkerID: hit.ID, Type: string(hit.Type), Path: e.real,
-			Detail: "the write was not taken to the real disk"})
+	if hit == nil {
+		return false
 	}
-	return hit != nil
+	if hits := p.cfg.Engine.SentHits(string(p1)); len(hits) > 0 {
+		if i := slices.IndexFunc(hits, func(h detect.KnownHit) bool { return !p.asTyped(h, string(p1[h.Start:h.End])) }); i < 0 {
+			for _, h := range hits {
+				p.tellTyped(e.real, h)
+			}
+			return false
+		} else {
+			hit = &hits[i]
+		}
+	}
+	p.raise(alarm.Event{Severity: alarm.InClear(hit.Type), Kind: "known value written to a file", MarkerID: hit.ID, Type: string(hit.Type), Path: e.real,
+		Detail: "the write was not taken to the real disk"})
+	return true
 }
 
 // writeMerged writes m, what p1 makes of e, to the real disk. It reports false if it
@@ -203,8 +214,12 @@ func (p *Projector) merge(e *entry, p1 string, enc encoding, written map[string]
 			// or a leak) becomes its marker, which then resolves as any
 			// marker does, only in a file that holds the value. A word that is a
 			// name in the code there stays one: the user's code has to run.
-			masked, alarmed := p.mask(e, nl[i], func(at int, id string) bool { return code()[starts[i]+at] == id })
+			masked, alarmed, typed, said := p.mask(e, nl[i], func(at int, id string) bool { return code()[starts[i]+at] == id })
 			line, in, ids := p.resolve(e, masked, alarmed)
+			p.tellMasked(said, ids)
+			if len(typed) > 0 { // known already: no news when the dictionary grows (scrubAgain)
+				ids = union(ids, typed)
+			}
 			written[line] = ids
 			r, in, own := e.fill(line, in)
 			out.add(r, nl[i], in)
@@ -257,6 +272,15 @@ func (b *mergeBuilder) done() merged {
 	return b.merged
 }
 
+// union returns a with what b has.
+func union(a, b map[string]bool) map[string]bool {
+	if a == nil {
+		return b
+	}
+	maps.Copy(a, b)
+	return a
+}
+
 // tell reports whether the user is still to be told of the large value id in e.
 func (e *entry) tell(id string) bool {
 	if e.told[id] {
@@ -270,20 +294,29 @@ func (e *entry) tell(id string) bool {
 }
 
 // mask turns the dictionary values in clear in a line the sandbox wrote
-// into their markers, and alarms each. It returns the IDs it alarmed. A value that code
-// says is a name in the code, by where it is in the line and its ID, stays as it is.
-func (p *Projector) mask(e *entry, line string, code func(at int, id string) bool) (string, map[string]bool) {
+// into their markers. It returns the IDs of these, and what the console is to hear of
+// them (tellMasked). A value that code
+// says is a name in the code, by where it is in the line and its ID, stays as it is, and
+// so does one that goes as it was typed (asTyped): the IDs of these are typed.
+func (p *Projector) mask(e *entry, line string, code func(at int, id string) bool) (_ string, alarmed, typed map[string]bool, said []alarm.Event) {
 	var names []detect.KnownHit
 	out, hits := p.cfg.Engine.MarkKnownBut(line, func(h detect.KnownHit) bool {
-		if h.Large || code == nil || !code(h.Start, h.ID) {
+		switch {
+		case !h.Large && code != nil && code(h.Start, h.ID):
+			names = append(names, h)
+		case p.asTyped(h, line[h.Start:h.End]):
+			p.tellTyped(e.real, h)
+			if typed == nil {
+				typed = map[string]bool{}
+			}
+			typed[h.ID] = true
+		default:
 			return false
 		}
-		names = append(names, h)
 		return true
 	})
-	var alarmed map[string]bool
 	for i, h := range append(names, hits...) {
-		detail := "taken to the real disk as its marker"
+		detail := ""
 		if i < len(names) {
 			detail = "taken to the real disk as it is: it is a name in the code there"
 		} else if h.Large {
@@ -292,13 +325,76 @@ func (p *Projector) mask(e *entry, line string, code func(at int, id string) boo
 			}
 			detail = "taken to the real disk as it is: it is too large for a marker"
 		}
-		p.raise(alarm.Event{Severity: alarm.InClear(h.Type), Kind: "known value written to a file", MarkerID: h.ID, Type: string(h.Type), Path: e.real, Detail: detail})
+		said = append(said, alarm.Event{Severity: alarm.InClear(h.Type), Kind: "known value written to a file", MarkerID: h.ID, Type: string(h.Type), Path: e.real, Detail: detail})
 		if alarmed == nil {
 			alarmed = map[string]bool{}
 		}
 		alarmed[h.ID] = true
 	}
-	return out, alarmed
+	return out, alarmed, typed, said
+}
+
+// The console says of a known value in clear what became of it in the user's file. A
+// marker that mask made is the value again where the file holds it, or the project, if
+// it is an address (resolve): then the file is as the sandbox wrote it.
+const (
+	wentAsMarker = "taken to the real disk as its marker"
+	wentAsValue  = "taken to the real disk as it is: the project has the value there already"
+)
+
+// tellMasked raises what mask has to say, once it is known which of the markers became
+// their values again: those of put.
+func (p *Projector) tellMasked(said []alarm.Event, put map[string]bool) {
+	for _, ev := range said {
+		if ev.Detail == "" {
+			ev.Detail = wentAsMarker
+			if put[ev.MarkerID] {
+				ev.Detail = wentAsValue
+			}
+		}
+		p.raise(ev)
+	}
+}
+
+// What the sandbox writes to the user's own disk in clear, and what is a known value, is a
+// guess or a leak. As its marker it protects little there: the user has the value, and the
+// sandbox has it too, since it wrote it. But the file is broken, and the sandbox, which
+// reads its own text back, goes on and commits it. So in default mode a value that
+// somebody can write without having read it here (detect.Guessable) reaches the disk as it
+// was written, and the user is told once, in a notice. One that looks random is a leak, and
+// what the user declared is theirs to say: these go as their markers, with an alarm, as
+// all do in paranoid mode. What leaves the sandbox for anywhere else is not asked here.
+//
+// The file doesn't hold the value for that (entry.holders): a marker in the same write is
+// no value there, and a host beside it binds nothing (newBindings). From the next
+// projection on it is a file of the user's like any other.
+
+// asTyped reports whether h, a known value that the sandbox wrote as text, goes to the
+// user's disk as it was written.
+func (p *Projector) asTyped(h detect.KnownHit, text string) bool {
+	if h.Large || p.cfg.Engine.Paranoid() {
+		return false
+	}
+	ent, ok := p.cfg.Store.Lookup(h.ID)
+	return ok && !ent.ByUser() && detect.Guessable(h.Type, text)
+}
+
+// typedKind is what the console says of such a value, once in a run.
+const typedKind = "the sandbox wrote text that is the same as a known value"
+
+// tellTyped tells the user of h, which went to the file real as it was typed.
+func (p *Projector) tellTyped(real string, h detect.KnownHit) {
+	if p.typed[h.ID] {
+		return
+	}
+	if p.typed == nil {
+		p.typed = map[string]bool{}
+	}
+	p.typed[h.ID] = true
+	p.notice(typedKind, real, func(ev *alarm.Event) {
+		ev.MarkerID, ev.Type = h.ID, string(h.Type)
+		ev.Detail = "your file has it as it was typed: nothing was changed or held back"
+	})
 }
 
 // resolve replaces the markers in a line the sandbox wrote, and their
