@@ -88,6 +88,10 @@ type Config struct {
 	// Also is asked too what is a secret in a text, behind all readers: what it
 	// says is taken as it is. Tests give one that fails.
 	Also func(text string) []Finding
+	// SecretCode are the files of the workspace, by their paths from its root, that are
+	// code and hold settings that git ignores, and that the user let the sandbox have.
+	// Their code is read as code, and their values as those of a secret file (letcode.go).
+	SecretCode []string
 	// Unredacted says which files show their values as they are; nil: none. It
 	// counts for nothing in paranoid mode.
 	Unredacted *Unredacted
@@ -103,6 +107,8 @@ type Engine struct {
 	own      OwnNames // the project's
 	// unredacted says which files show as it is what only a rule finds; nil: none.
 	unredacted *Unredacted
+	// secretCode are the settings files that are code (Config.SecretCode).
+	secretCode map[string]bool
 	dry        bool // every finding is cut and none registered (dryRun)
 
 	*matchers
@@ -139,6 +145,10 @@ func New(st *store.Store, cfg Config) *Engine {
 	if !cfg.Paranoid {
 		e.own = NewOwnNames(cfg.ProjectNames)
 		e.unredacted = cfg.Unredacted
+		e.secretCode = map[string]bool{}
+		for _, f := range cfg.SecretCode {
+			e.secretCode[f] = true
+		}
 	}
 	e.takeOver()
 	return e
@@ -166,6 +176,17 @@ func (e *Engine) ScanFile(name, text string, added [][2]int, p Profile, files ..
 		src = readSource(name, text)
 	}
 	var out []Finding
+	if e.secretCode[name] && p == ProfileDefault && !e.paranoid {
+		if src == nil {
+			p = ProfileSecretHeavy
+		} else {
+			for _, f := range e.codeValues(name, text, src) {
+				if meets(added, f.Start, f.End) {
+					out = append(out, f)
+				}
+			}
+		}
+	}
 	sole := soleLine(name, text, added)
 	asIs := e.unredacted.of(name, p, false)
 	for _, w := range windows(text, added, p, src) {
@@ -337,7 +358,22 @@ func (e *Engine) RedactFile(name, text string, p Profile, o store.Origin) (res R
 	if p == ProfileDefault {
 		src = readSource(name, text)
 	}
-	res, err = e.redact(text, p, o, src)
+	// Settings that are code, which the user let the sandbox have: the values are a secret
+	// file's. One that can't be read as code is a secret file as a whole.
+	var values []Finding
+	if e.secretCode[name] && p == ProfileDefault && !e.paranoid {
+		if src == nil {
+			p = ProfileSecretHeavy
+		} else {
+			values = e.codeValues(name, text, src)
+		}
+	}
+	res, err = e.settled(func(e *Engine) (Result, error) {
+		if res, ok, err := e.redactJSONText(text, p, o, nil); ok {
+			return res, err
+		}
+		return e.apply(text, e.scanWith(text, p, o, src, values...), o)
+	})
 	if src != nil && !e.paranoid {
 		res.Names = src.names
 	}
@@ -366,7 +402,7 @@ func (e *Engine) dryRun() *Engine {
 
 // like returns an engine with the store and the rules of e.
 func (e *Engine) like() *Engine {
-	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own, unredacted: e.unredacted, matchers: &matchers{}}
+	return &Engine{store: e.store, sums: e.sums, rules: e.rules, paranoid: e.paranoid, also: e.also, own: e.own, unredacted: e.unredacted, secretCode: e.secretCode, matchers: &matchers{}}
 }
 
 // settled returns what once does when the store learns nothing from it, or the third time.

@@ -12,16 +12,16 @@ import (
 //
 // The file is read by the rules for secret files, as a .env is. Settings that
 // are code (netbox's configuration.py, mikro-orm.config.ts) would turn into
-// markers by those and no longer run: they are read as the project's other
-// code is, and by the rules for secret files in paranoid mode only. That is a
-// loosening of default mode: a password in such a file under a name that says
-// nothing can show.
+// markers by those and no longer run. Their code is read as code, and each of
+// their values as a secret file's (detect.Config.SecretCode); in paranoid mode
+// the whole file is a secret file.
 
 // codeRE are the names of settings that are code.
 var codeRE = regexp.MustCompile(`(?i)\.(?:py|ts|tsx|js|jsx|mjs|cjs|rb|php|go|java|kt|cs|rs|exs?)$`)
 
 // LetAsCode reports whether a file that the user lets the sandbox have is
-// read as code in default mode, by its name.
+// code by its name: in default mode its code stays, and its values are a secret
+// file's.
 func LetAsCode(file string) bool { return codeRE.MatchString(file) }
 
 // let reports whether the user let the sandbox have the real file, which git

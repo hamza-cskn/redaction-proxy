@@ -124,7 +124,7 @@ func (cfg *Config) closed(ctx context.Context, policy gateway.PolicyConfig, save
 			say = "beside its template " + shown(f.By)
 		}
 		if fsproj.LetAsCode(f.Path) && !cfg.Paranoid {
-			say += "; it is code, and is read as the project's other code is"
+			say += "; it is code: its code stays, and a weak password under a name that says nothing can show"
 		}
 		add(asked{kind: askFile, key: f.Path, say: say, late: late(f.By)})
 	}

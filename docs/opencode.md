@@ -232,12 +232,17 @@ not `*.conf`) and whose name reads as settings, or which has a template of the
 project beside it (`configuration_example.py`, `app.example.ini`). Text of at
 most 256 KiB, no link. It is read by the rules for a `.env`: a value under any
 name that says secret is a stand-in. **Settings that are code**
-(`configuration.py`, `mikro-orm.config.ts`) are read as the project's other
-code is, because a stand-in in the place of every value would stop the code
-from running; the line says so. So a secret in such a file that only the rules
-for a `.env` would find (a random word under a name that says nothing) shows in
-`default` mode. In `paranoid` mode such a file is read as a `.env` too, and the
-code may not run with it.
+(`configuration.py`, `mikro-orm.config.ts`) keep their code, because a stand-in
+in the place of every value would stop it from running, and each of their
+values is judged as a `.env`'s is: every string, also in a list, under a name
+inside other names, as an argument, and in a line that is commented out. One
+that stands under a name that says secret is hidden, and so is every value
+that looks random, whatever it is called. The path of a module, a host, a time
+zone and a name that is looked up in the environment stay as they are. **What
+shows now:** in `default` mode, a weak password in such a file under a name
+that says nothing (`MAGIC = 'kedi12'`), or as a bare argument
+(`connect('shop', 'kedi12')`). In `paranoid` mode such a file is read as a
+`.env` as a whole, and the code may not run with it.
 
 **`redactproxy.json`.** What no file of the project's tools names, the project
 can list in `redactproxy.json` at its root, and so can the agent when it finds

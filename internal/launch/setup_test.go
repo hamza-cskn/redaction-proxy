@@ -314,7 +314,7 @@ func TestSetupShowsNamesAsNames(t *testing.T) {
 		"  1  (misleading).conf            beside its template (misleading).conf.example\n",
 		"  2  conf/local.ini               beside its template conf/local.ini.example\n",
 		"  3  \"conf/type y to go on.ini\"   .gitignore names it\n",
-		"  4  settings/local.py            beside its template settings/local_sample.py; it is code, and is read as the project's other code is\n",
+		"  4  settings/local.py            beside its template settings/local_sample.py; it is code: its code stays, and a weak password under a name that says nothing can show\n",
 	} {
 		if !strings.Contains(q, want) {
 			t.Errorf("the question is\n%s\nwithout:\n%s", q, want)
